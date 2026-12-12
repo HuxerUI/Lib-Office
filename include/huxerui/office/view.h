@@ -207,6 +207,8 @@ struct ParagraphSettings {
   bool keep_lines_together = false;
   /// Prevent orphan/widow single lines across page boundaries.
   bool widow_control = true;
+  /// Custom tab stops in ascending position order.
+  std::vector<TabStop> tab_stops;
 
   bool operator==(const ParagraphSettings&) const = default;
 };
@@ -492,6 +494,12 @@ public:
   bool SetSelectedParagraphLineSpacing(double spacing) const;
   /// @brief Applies complete paragraph alignment, indentation, spacing, shading, outline level, and pagination in one Undo step.
   bool ApplySelectedParagraphSettings(const ParagraphSettings& settings) const;
+  /// @brief Replaces the custom tab stops of the selected Word paragraph, sorted by position.
+  bool SetSelectedParagraphTabStops(std::vector<TabStop> stops) const;
+  /// @brief Adds a tab stop at position_pt (replacing one within 2pt) on the selected Word paragraph.
+  bool AddSelectedParagraphTabStop(double position_pt, TabAlign align = TabAlign::Left) const;
+  /// @brief Removes the tab stop nearest to position_pt within tolerance_pt on the selected Word paragraph.
+  bool RemoveSelectedParagraphTabStop(double position_pt, double tolerance_pt = 6.0) const;
   /// @brief Sets the heading level (0 for Normal, 1..6 for Heading 1..6) of the selected Word paragraph.
   bool SetSelectedParagraphHeading(std::uint32_t level) const;
   /// @brief Toggles bullet or numbered list formatting on the selected Word paragraph.

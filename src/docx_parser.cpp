@@ -524,6 +524,26 @@ OfficeParagraph ParseParagraph(DocxCtx& ctx, pugi::xml_node p_node, std::vector<
       auto val = AttrLocal(wc, "val");
       para.widow_control = (!val || (*val != "0" && *val != "false"));
     }
+    if (auto tabs = FindChildLocal(ppr, "tabs")) {
+      for (auto t = tabs.first_child(); t; t = t.next_sibling()) {
+        const std::string_view tn = t.name();
+        if (tn.size() < 3 || tn.substr(tn.size() - 3) != "tab") continue;
+        auto val = AttrLocal(t, "val");
+        auto pos = AttrLocal(t, "pos");
+        if (!pos) continue;
+        const auto n = ParseInt(*pos);
+        if (!n || *n < 0) continue;
+        TabStop ts;
+        ts.position_pt = *n / kTwipsPerPoint;
+        if (val && *val == "clear") continue;
+        if (val && *val == "center") ts.align = TabAlign::Center;
+        else if (val && (*val == "right" || *val == "end")) ts.align = TabAlign::Right;
+        else if (val && *val == "decimal") ts.align = TabAlign::Decimal;
+        para.tab_stops.push_back(ts);
+      }
+      std::sort(para.tab_stops.begin(), para.tab_stops.end(),
+                [](const TabStop& a, const TabStop& b) { return a.position_pt < b.position_pt; });
+    }
     if (auto jc = FindChildLocal(ppr, "jc")) {
       if (auto val = AttrLocal(jc, "val")) {
         if (*val == "left" || *val == "start") para.align = ParagraphAlign::Left;

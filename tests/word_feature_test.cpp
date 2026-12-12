@@ -1,5 +1,7 @@
 #include "test_support.h"
 
+#include "internal/para_layout.h"
+
 #include <string>
 
 using namespace huxerui;
@@ -86,11 +88,100 @@ void TestParagraphSettingsClampAndBodyLevel() {
   EXPECT(Near(p.space_before_pt, 0.0));
 }
 
+void TestParagraphIndentGeometryAndSpacing() {
+  std::cout << "Running TestParagraphIndentGeometryAndSpacing...\n";
+  using namespace huxerui::office::internal;
+  const auto first = ComputeParagraphIndentGeometry(400.0F, 20.0F, 10.0F, 30.0F);
+  EXPECT(Near(first.origin_shift, 20.0));
+  EXPECT(Near(first.first_offset, 30.0));
+  EXPECT(Near(first.rest_offset, 0.0));
+  EXPECT(Near(first.first_width, 340.0));
+  EXPECT(Near(first.rest_width, 370.0));
+
+  const auto hang = ComputeParagraphIndentGeometry(400.0F, 36.0F, 0.0F, -24.0F);
+  EXPECT(Near(hang.origin_shift, 12.0));
+  EXPECT(Near(hang.first_offset, 0.0));
+  EXPECT(Near(hang.rest_offset, 24.0));
+  EXPECT(Near(hang.first_width, 388.0));
+  EXPECT(Near(hang.rest_width, 364.0));
+
+  const auto over = ComputeParagraphIndentGeometry(400.0F, 10.0F, 0.0F, -50.0F);
+  EXPECT(Near(over.origin_shift, 0.0));
+  EXPECT(Near(over.rest_offset, 10.0));
+
+  const auto narrow = ComputeParagraphIndentGeometry(60.0F, 100.0F, 100.0F, 0.0F, 40.0F);
+  EXPECT(Near(narrow.first_width, 40.0));
+  EXPECT(Near(narrow.rest_width, 40.0));
+
+  EXPECT(Near(ResolveLineAdvance(20.0F, 1.15), 20.0));
+  EXPECT(Near(ResolveLineAdvance(20.0F, 2.3), 40.0));
+  EXPECT(ResolveLineAdvance(20.0F, 1.0) < 20.0F);
+  EXPECT(Near(ResolveLineAdvance(20.0F, 0.1), 12.0));
+
+  const auto gaps = DistributeJustifyGaps(30.0F, 3);
+  EXPECT(gaps.size() == 3 && Near(gaps[0], 10.0) && Near(gaps[2], 10.0));
+  EXPECT(DistributeJustifyGaps(-5.0F, 2)[1] == 0.0F);
+  EXPECT(DistributeJustifyGaps(10.0F, 0).empty());
+}
+
+void TestTabStopsResolveParseAndRoundTrip() {
+  std::cout << "Running TestTabStopsResolveParseAndRoundTrip...\n";
+  using namespace huxerui::office::internal;
+  const std::vector<TabStop> stops = {{72.0, TabAlign::Left}, {216.0, TabAlign::Center}, {360.0, TabAlign::Right}};
+  EXPECT(Near(ResolveTabStopX(10.0F, stops, 1.0F, 36.0F), 72.0));
+  EXPECT(Near(ResolveTabStopX(80.0F, stops, 1.0F, 36.0F), 216.0));
+  EXPECT(Near(ResolveTabStopX(400.0F, stops, 1.0F, 36.0F), 432.0));
+  EXPECT(Near(ResolveTabStopX(10.0F, stops, 2.0F, 72.0F), 144.0));
+  EXPECT(Near(ResolveTabStopX(10.0F, {}, 1.0F, 36.0F), 36.0));
+  EXPECT(ResolveTabStopAlign(100.0F, stops, 1.0F) == TabAlign::Center);
+  EXPECT(ResolveTabStopAlign(500.0F, stops, 1.0F) == TabAlign::Left);
+
+  EXPECT(FormatTabStopList(stops) == "72L, 216C, 360R");
+  const auto parsed = ParseTabStopList("360r; 72, 216 C, 100.5D, junk");
+  EXPECT(parsed.size() == 4);
+  EXPECT(Near(parsed[0].position_pt, 72.0) && parsed[0].align == TabAlign::Left);
+  EXPECT(Near(parsed[1].position_pt, 100.5) && parsed[1].align == TabAlign::Decimal);
+  EXPECT(parsed[2].align == TabAlign::Center);
+  EXPECT(parsed[3].align == TabAlign::Right);
+  EXPECT(ParseTabStopList("").empty());
+
+  OfficeController c = MakeWordController();
+  c.SelectBlock(2);
+  EXPECT(c.AddSelectedParagraphTabStop(144.0, TabAlign::Right));
+  EXPECT(c.AddSelectedParagraphTabStop(72.0));
+  EXPECT(c.AddSelectedParagraphTabStop(143.0, TabAlign::Center));
+  const auto& ts = Para(c, 2).tab_stops;
+  EXPECT(ts.size() == 2);
+  EXPECT(Near(ts[0].position_pt, 72.0));
+  EXPECT(ts[1].align == TabAlign::Center);
+  EXPECT(!c.RemoveSelectedParagraphTabStop(300.0));
+  EXPECT(c.RemoveSelectedParagraphTabStop(75.0));
+  EXPECT(Para(c, 2).tab_stops.size() == 1);
+  EXPECT(c.SetSelectedParagraphTabStops({{432.0, TabAlign::Decimal}, {36.0, TabAlign::Left}}));
+  EXPECT(Near(Para(c, 2).tab_stops[0].position_pt, 36.0));
+
+  auto bytes = c.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& rts = reopened.Value().Word()->blocks[2].paragraph.tab_stops;
+  EXPECT(rts.size() == 2);
+  EXPECT(Near(rts[1].position_pt, 432.0) && rts[1].align == TabAlign::Decimal);
+
+  ParagraphSettings s;
+  s.tab_stops = ParseTabStopList("200R, 100");
+  c.SelectBlock(1);
+  EXPECT(c.ApplySelectedParagraphSettings(s));
+  EXPECT(Para(c, 1).tab_stops.size() == 2 && Near(Para(c, 1).tab_stops[0].position_pt, 100.0));
+}
+
 } // namespace
 
 void RunWordFeatureTests() {
   TestParagraphSettingsApplyAndRoundTrip();
   TestParagraphSettingsClampAndBodyLevel();
+  TestParagraphIndentGeometryAndSpacing();
+  TestTabStopsResolveParseAndRoundTrip();
 }
 
 } // namespace office_test

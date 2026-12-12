@@ -142,7 +142,8 @@ void AppendDocxParagraph(pugi::xml_node parent,
   const std::string shd_rgb = NormalizeRgb6(p.shading_rgb);
   if (p.heading_level > 0 || !p.style_id.empty() || p.align != ParagraphAlign::Default ||
       p.list.has_value() || has_spacing || has_ind || !shd_rgb.empty() ||
-      p.page_break_before || p.keep_with_next || p.keep_lines_together || !p.widow_control) {
+      p.page_break_before || p.keep_with_next || p.keep_lines_together || !p.widow_control ||
+      !p.tab_stops.empty()) {
     auto ppr = pnode.append_child("w:pPr");
     if (p.heading_level >= 1 && p.heading_level <= 6) {
       ppr.append_child("w:pStyle").append_attribute("w:val") =
@@ -166,6 +167,18 @@ void AppendDocxParagraph(pugi::xml_node parent,
       shd.append_attribute("w:val") = "clear";
       shd.append_attribute("w:color") = "auto";
       shd.append_attribute("w:fill") = shd_rgb.c_str();
+    }
+    if (!p.tab_stops.empty()) {
+      auto tabs = ppr.append_child("w:tabs");
+      for (const auto& ts : p.tab_stops) {
+        auto t = tabs.append_child("w:tab");
+        const char* v = "left";
+        if (ts.align == TabAlign::Center) v = "center";
+        else if (ts.align == TabAlign::Right) v = "right";
+        else if (ts.align == TabAlign::Decimal) v = "decimal";
+        t.append_attribute("w:val") = v;
+        t.append_attribute("w:pos") = static_cast<int>(std::llround(ts.position_pt * 20.0));
+      }
     }
     if (has_spacing) {
       auto sp = ppr.append_child("w:spacing");

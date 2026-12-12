@@ -1826,10 +1826,57 @@ bool OfficeController::ApplySelectedParagraphSettings(const ParagraphSettings& s
     p.keep_with_next = settings.keep_with_next;
     p.keep_lines_together = settings.keep_lines_together;
     p.widow_control = settings.widow_control;
+    p.tab_stops = settings.tab_stops;
+    std::sort(p.tab_stops.begin(), p.tab_stops.end(),
+              [](const TabStop& a, const TabStop& b) { return a.position_pt < b.position_pt; });
   }
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;
+}
+
+bool OfficeController::SetSelectedParagraphTabStops(std::vector<TabStop> stops) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (state_->selected_block >= cur.size() || cur[state_->selected_block].kind != BlockKind::Paragraph) return false;
+  for (auto& s : stops) s.position_pt = std::clamp(s.position_pt, 0.0, 1584.0);
+  std::sort(stops.begin(), stops.end(), [](const TabStop& a, const TabStop& b) { return a.position_pt < b.position_pt; });
+  state_->PushUndoAndDetach();
+  state_->doc->Word()->blocks[state_->selected_block].paragraph.tab_stops = std::move(stops);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::AddSelectedParagraphTabStop(double position_pt, TabAlign align) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (state_->selected_block >= cur.size() || cur[state_->selected_block].kind != BlockKind::Paragraph) return false;
+  std::vector<TabStop> stops = cur[state_->selected_block].paragraph.tab_stops;
+  stops.erase(std::remove_if(stops.begin(), stops.end(),
+                             [&](const TabStop& t) { return std::fabs(t.position_pt - position_pt) < 2.0; }),
+              stops.end());
+  stops.push_back(TabStop{.position_pt = position_pt, .align = align});
+  return SetSelectedParagraphTabStops(std::move(stops));
+}
+
+bool OfficeController::RemoveSelectedParagraphTabStop(double position_pt, double tolerance_pt) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (state_->selected_block >= cur.size() || cur[state_->selected_block].kind != BlockKind::Paragraph) return false;
+  std::vector<TabStop> stops = cur[state_->selected_block].paragraph.tab_stops;
+  auto best = stops.end();
+  double best_d = tolerance_pt;
+  for (auto it = stops.begin(); it != stops.end(); ++it) {
+    const double d = std::fabs(it->position_pt - position_pt);
+    if (d <= best_d) {
+      best_d = d;
+      best = it;
+    }
+  }
+  if (best == stops.end()) return false;
+  stops.erase(best);
+  return SetSelectedParagraphTabStops(std::move(stops));
 }
 
 bool OfficeController::SetTableCellVerticalAlign(std::size_t block_index, std::size_t row, std::size_t col,

@@ -1,5 +1,6 @@
 #include "internal/word_editor.h"
 #include "internal/controller_access.h"
+#include "internal/para_layout.h"
 
 #include <huxerui/huxerui.h>
 #include <huxerui_office_resources.h>
@@ -195,7 +196,7 @@ struct WordSlot {
   TableBorderPreset table_border_preset = TableBorderPreset::All;
   Color table_border_color = Color::Rgb(208, 214, 224);
 
-  std::optional<TextLayout> layout;
+  std::optional<ParagraphLayout> layout;
 
   TextOffset Length() const noexcept { return doc_end - doc_start; }
 };
@@ -450,15 +451,13 @@ struct WordLayoutEngine {
         }
         const float base_sz = ParagraphBaseFontSize(para) * z;
         const FontWeight base_w = ParagraphBaseWeight(para);
-        const float ls_extra = static_cast<float>(std::max(0.0, para.line_spacing - 1.0)) * 7.0F * z;
         const float top_gap = ((para.heading_level == 1) ? 4.0F
                                : (para.heading_level >= 2 ? 13.0F : 3.0F)) * z +
-                              ls_extra * 0.45F + static_cast<float>(std::max(0.0, para.space_before_pt)) * z;
+                              static_cast<float>(std::max(0.0, para.space_before_pt)) * z;
         const float bot_gap = ((para.heading_level == 1) ? 10.0F : 5.0F) * z +
-                              ls_extra * 0.45F + static_cast<float>(std::max(0.0, para.space_after_pt)) * z;
+                              static_cast<float>(std::max(0.0, para.space_after_pt)) * z;
         const float base_left = static_cast<float>(std::max(0.0, para.indent_left_pt)) * z;
         const float first_delta = static_cast<float>(para.first_line_indent_pt) * z;
-        const float left_indent = std::max(0.0F, base_left + first_delta);
         const float right_indent = static_cast<float>(std::max(0.0, para.indent_right_pt)) * z;
 
         std::string marker;
@@ -495,15 +494,23 @@ struct WordLayoutEngine {
 
         const bool is_quote = (para.style_id == "Quote");
         const float quote_pad = is_quote ? (12.0F * z) : 0.0F;
-        const float text_x_rel = left_indent + marker_w + quote_pad;
-        const float text_w = std::max(80.0F, content_w - text_x_rel - right_indent);
+        const float lead_w = marker_w + quote_pad;
+        const ParagraphIndentGeometry ig = ComputeParagraphIndentGeometry(
+            std::max(80.0F, content_w - lead_w), base_left, right_indent, first_delta, 80.0F);
+        const float left_indent = ig.origin_shift;
+        const float text_x_rel = left_indent + lead_w;
 
         const std::string font_family =
             para.runs.empty() ? std::string{} : para.runs.front().font_family;
         const TextStyle base_style{MakeRunFont(font_family, base_sz, base_w, FontSlant::Normal), ink};
         const AttributedText attr = BuildEditableParagraphAttributedText(para, z, show_tracked);
-        const TextLayoutOptions lo{.align = ToTextAlign(para.align), .wrap = TextWrap::Word};
-        TextLayout tl = measurer.CreateTextLayout(attr, base_style, text_w, lo);
+        ParagraphLayoutParams plp;
+        plp.indent = ig;
+        plp.line_spacing = para.line_spacing;
+        plp.align = para.align;
+        plp.tab_stops = para.tab_stops;
+        plp.zoom = z;
+        ParagraphLayout tl = ParagraphLayout::Build(measurer, attr, base_style, plp);
         const float text_h = std::max(base_sz * 1.35F, tl.Metrics().size.height);
         const float block_h = top_gap + text_h + bot_gap;
         const float keep_extra = (page_mode && para.keep_with_next && bi + 1 < word.blocks.size()) ? (36.0F * z) : 0.0F;
@@ -527,7 +534,7 @@ struct WordLayoutEngine {
         slot.text_origin = {cx + text_x_rel, text_y};
         slot.box_rect = {cx + left_indent, text_y - 2.0F, std::max(80.0F, content_w - left_indent - right_indent), text_h + 4.0F};
         slot.marker_text = std::move(marker);
-        slot.marker_rect = {cx + left_indent, text_y, std::max(0.0F, marker_w - 4.0F * z), base_sz * 1.4F};
+        slot.marker_rect = {cx + left_indent + ig.first_offset, text_y, std::max(0.0F, marker_w - 4.0F * z), base_sz * 1.4F};
         slot.is_checklist = is_checklist;
         slot.is_quote = is_quote;
         slot.is_hit = hit_set.contains(bi);
@@ -575,7 +582,7 @@ struct WordLayoutEngine {
           std::uint32_t col_span = 1;
           bool skip = false;
           std::string plain;
-          std::optional<TextLayout> layout;
+          std::optional<ParagraphLayout> layout;
           bool is_hdr = false;
           Color fill = Color::White();
           TableVerticalAlign valign = TableVerticalAlign::Top;
@@ -664,7 +671,7 @@ struct WordLayoutEngine {
             if (cp.row_span == 1) {
               rh = std::max(rh, cp.needed_h);
             }
-            cp.layout = std::move(ctl);
+            cp.layout = ParagraphLayout(std::move(ctl));
             row_prep.push_back(std::move(cp));
           }
           row_heights[r] = rh;
@@ -973,7 +980,7 @@ struct WordLayoutEngine {
         total_length = slot.doc_end;
         slot.box_rect = {bx, by, content_w, tbh};
         slot.text_origin = {bx + tb_px, by + tb_py};
-        slot.layout = std::move(tbl_tl);
+        slot.layout = ParagraphLayout(std::move(tbl_tl));
         slots.push_back(std::move(slot));
         cursor_y += tbh + 12.0F * z;
         continue;
@@ -1656,9 +1663,16 @@ public:
           }
           return TextInputKeyResult::Handled;
         }
-        if (!shared_->controller.AdjustSelectedParagraphListLevel(mods.shift ? -1 : 1)) {
-          shared_->controller.AdjustSelectedParagraphIndent(mods.shift ? -24.0 : 24.0);
+        const bool at_para_start = (si < layout_.slots.size() && sel.IsCollapsed() &&
+                                    sel.active == layout_.slots[si].doc_start);
+        if (at_para_start && shared_->controller.AdjustSelectedParagraphListLevel(mods.shift ? -1 : 1)) {
+          return TextInputKeyResult::Handled;
         }
+        if (mods.shift) {
+          shared_->controller.AdjustSelectedParagraphIndent(-24.0);
+          return TextInputKeyResult::Handled;
+        }
+        ReplaceDocRange(sel.Range(), "\t");
         return TextInputKeyResult::Handled;
       }
       case Key::Enter: {
@@ -3194,10 +3208,10 @@ public:
       if (!sl.layout || !sl.box_rect.Intersects(visible)) continue;
       if (sl.is_table_cell) {
         paint.PushClip(sl.box_rect);
-        paint.DrawText(sl.text_origin, *sl.layout);
+        sl.layout->Paint(paint, sl.text_origin);
         paint.PopClip();
       } else {
-        paint.DrawText(sl.text_origin, *sl.layout);
+        sl.layout->Paint(paint, sl.text_origin);
       }
     }
 

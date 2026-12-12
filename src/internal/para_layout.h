@@ -1,0 +1,100 @@
+#pragma once
+
+#include <huxerui/office/model.h>
+
+#include <huxerui/geometry.h>
+#include <huxerui/paint.h>
+#include <huxerui/text.h>
+
+#include <cstddef>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace huxerui::office::internal {
+
+/// Horizontal geometry of a paragraph's first and subsequent lines relative to the slot origin.
+struct ParagraphIndentGeometry {
+  float first_offset = 0.0F;
+  float rest_offset = 0.0F;
+  float first_width = 0.0F;
+  float rest_width = 0.0F;
+  float origin_shift = 0.0F;
+
+  bool operator==(const ParagraphIndentGeometry&) const = default;
+};
+
+/// Resolves first-line and hanging indentation into per-line offsets and widths, keeping widths >= min_width.
+ParagraphIndentGeometry ComputeParagraphIndentGeometry(float content_width, float left_indent, float right_indent,
+                                                       float first_line_indent, float min_width = 40.0F);
+
+/// Returns the vertical advance for one line given its natural height and an OOXML line spacing multiplier.
+float ResolveLineAdvance(float natural_height, double line_spacing);
+
+/// Distributes extra width evenly across gap_count inter-word gaps for justified text.
+std::vector<float> DistributeJustifyGaps(float extra_width, std::size_t gap_count);
+
+/// Returns the x position (relative to the paragraph origin) where text following a tab at current_x starts.
+float ResolveTabStopX(float current_x, std::span<const TabStop> stops, float zoom, float default_interval);
+
+/// Returns the alignment of the tab stop that resolves at current_x.
+TabAlign ResolveTabStopAlign(float current_x, std::span<const TabStop> stops, float zoom);
+
+/// Copies a UTF-16 range of an attributed paragraph, shifting style and link ranges to the slice origin.
+AttributedText SliceAttributedText(const AttributedText& text, TextRange range);
+
+/// Formats tab stops as "72L, 216C, 432R, 300D" for compact dialog editing.
+std::string FormatTabStopList(std::span<const TabStop> stops);
+
+/// Parses "72L, 216C, 432R" style lists (alignment suffix optional, defaults to left) into sorted tab stops.
+std::vector<TabStop> ParseTabStopList(std::string_view text);
+
+struct ParagraphLayoutParams {
+  ParagraphIndentGeometry indent;
+  double line_spacing = 1.15;
+  ParagraphAlign align = ParagraphAlign::Left;
+  std::vector<TabStop> tab_stops;
+  float zoom = 1.0F;
+};
+
+/// Multi-segment paragraph layout supporting first-line/hanging indent, true line spacing, justification,
+/// and tab stops while exposing the TextLayout query surface used by the editor.
+class ParagraphLayout final {
+public:
+  explicit ParagraphLayout(TextLayout single);
+
+  /// Builds a layout using measurer; falls back to a single TextLayout when no advanced feature is active.
+  static ParagraphLayout Build(TextMeasurer& measurer, const AttributedText& text, const TextStyle& style,
+                               const ParagraphLayoutParams& params);
+
+  TextLayoutMetrics Metrics() const;
+  std::span<const TextLineMetrics> Lines() const;
+  std::size_t LineIndex(TextPosition position) const;
+  TextPosition HitTest(Point point) const;
+  Rect CaretRect(TextPosition position) const;
+  std::vector<Rect> RangeRects(TextRange range) const;
+  TextOffset PreviousCaretOffset(TextOffset offset) const;
+  TextOffset NextCaretOffset(TextOffset offset) const;
+  void Paint(PaintContext& paint, Point origin) const;
+  std::size_t SegmentCount() const noexcept { return segments_.size(); }
+
+private:
+  struct Segment {
+    TextRange range;
+    TextLayout layout;
+    Point offset;
+    std::size_t line = 0;
+  };
+
+  ParagraphLayout() = default;
+  std::size_t SegmentFor(TextOffset offset, TextAffinity affinity) const;
+
+  std::vector<Segment> segments_;
+  std::vector<TextLineMetrics> lines_;
+  TextLayoutMetrics metrics_{};
+  TextOffset length_ = 0;
+};
+
+} // namespace huxerui::office::internal

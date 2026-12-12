@@ -1,6 +1,7 @@
 #include <huxerui/office/view.h>
 
 #include "internal/controller_access.h"
+#include "internal/para_layout.h"
 #include "internal/slide_stage.h"
 #include "internal/spreadsheet_view.h"
 #include "internal/view_chrome.h"
@@ -1521,18 +1522,22 @@ View WordHorizontalRuler(OfficeController controller, float base_page_w, float m
   const float mr = margin_r_pt * zoom;
   double left_pt = 0.0;
   double first_pt = 0.0;
+  double right_pt = 0.0;
+  std::vector<TabStop> tabs;
   if (const OfficeDocument* doc = controller.Document(); doc && doc->Word()) {
     const std::size_t sb = controller.SelectedBlockIndex();
     if (sb < doc->Word()->blocks.size() && doc->Word()->blocks[sb].kind == BlockKind::Paragraph) {
       left_pt = doc->Word()->blocks[sb].paragraph.indent_left_pt;
       first_pt = doc->Word()->blocks[sb].paragraph.first_line_indent_pt;
+      right_pt = doc->Word()->blocks[sb].paragraph.indent_right_pt;
+      tabs = doc->Word()->blocks[sb].paragraph.tab_stops;
     }
   }
   auto dragging_mode = UseState<int>(0); // 0=none, 1=first-line, 2=left-indent, 3=left-margin, 4=right-margin
 
   return Row {
     Spacer(),
-    Canvas([ml, mr, zoom, left_pt, first_pt, pal](PaintContext& p, Size s) {
+    Canvas([ml, mr, zoom, left_pt, first_pt, right_pt, tabs, pal](PaintContext& p, Size s) {
       p.DrawRect({0.0F, 0.0F, s.width, s.height}, pal.surface);
       p.DrawRect({0.0F, 0.0F, ml, s.height}, Color::Rgb(228, 233, 240));
       p.DrawRect({s.width - mr, 0.0F, mr, s.height}, Color::Rgb(228, 233, 240));
@@ -1554,18 +1559,56 @@ View WordHorizontalRuler(OfficeController controller, float base_page_w, float m
       const float max_indent_x = std::max(ml, s.width - mr - 40.0F);
       const float left_x = std::clamp(ml + static_cast<float>(left_pt) * zoom, ml, max_indent_x);
       const float first_x = std::clamp(ml + static_cast<float>(left_pt + first_pt) * zoom, ml, max_indent_x);
+      const float right_x = std::clamp(s.width - mr - static_cast<float>(right_pt) * zoom, ml + 40.0F, s.width - mr);
+      for (const auto& ts : tabs) {
+        const float tx = ml + static_cast<float>(ts.position_pt) * zoom;
+        if (tx < ml || tx > s.width - mr) continue;
+        const Color tc = Color::Rgb(31, 41, 55);
+        const StrokeStyle ts_st{.width = 1.6F};
+        const float by = s.height - 3.0F;
+        switch (ts.align) {
+          case TabAlign::Center:
+            p.DrawLine({tx, by - 6.0F}, {tx, by}, tc, ts_st);
+            p.DrawLine({tx - 4.0F, by}, {tx + 4.0F, by}, tc, ts_st);
+            break;
+          case TabAlign::Right:
+            p.DrawLine({tx, by - 6.0F}, {tx, by}, tc, ts_st);
+            p.DrawLine({tx - 5.0F, by}, {tx, by}, tc, ts_st);
+            break;
+          case TabAlign::Decimal:
+            p.DrawLine({tx, by - 6.0F}, {tx, by}, tc, ts_st);
+            p.DrawLine({tx - 4.0F, by}, {tx + 4.0F, by}, tc, ts_st);
+            p.DrawRect({tx + 2.0F, by - 4.0F, 1.6F, 1.6F}, tc);
+            break;
+          default:
+            p.DrawLine({tx, by - 6.0F}, {tx, by}, tc, ts_st);
+            p.DrawLine({tx, by}, {tx + 5.0F, by}, tc, ts_st);
+            break;
+        }
+      }
       // Left margin edge, first-line indent, left indent, and right margin handle
       p.DrawLine({ml, 0.0F}, {ml, s.height}, Color::Rgb(148, 163, 184), tick);
       p.DrawLine({s.width - mr, 0.0F}, {s.width - mr, s.height}, Color::Rgb(148, 163, 184), tick);
       p.DrawRect({first_x - 3.5F, 2.0F, 7.0F, 6.0F}, pal.accent, CornerRadii{1.5F});
       p.DrawRect({left_x - 3.5F, s.height - 7.0F, 7.0F, 6.0F}, pal.accent, CornerRadii{1.5F});
       p.DrawRect({s.width - mr - 3.5F, s.height - 7.0F, 7.0F, 6.0F}, pal.accent, CornerRadii{1.5F});
+      p.DrawRect({right_x - 3.0F, s.height - 12.0F, 6.0F, 4.0F}, pal.accent_border, CornerRadii{1.0F});
       p.DrawLine({0.0F, s.height - 0.5F}, {s.width, s.height - 0.5F}, pal.hairline, tick);
     })
         .With(Frame{.width = paper_w, .height = 22.0F},
               PointerCursor(editable ? PointerCursorKind::ResizeHorizontal : PointerCursorKind::Default))
         .On<ViewEvents::Pointer>([editable, controller, paper_w, ml, mr, margin_l_pt, margin_r_pt, zoom, left_pt, first_pt, dragging_mode](const PointerEvent& ev) {
           if (!editable) return;
+          if (ev.type == PointerEventType::Down && ev.changed_button == PointerButton::Secondary) {
+            const double pos_pt = static_cast<double>(ev.position.x - ml) / std::max(0.25, static_cast<double>(zoom));
+            if (pos_pt < 0.0 || ev.position.x > paper_w - mr) return;
+            if (!controller.RemoveSelectedParagraphTabStop(pos_pt, 6.0)) {
+              const TabAlign next_align = ev.modifiers.shift ? TabAlign::Right
+                                          : (ev.modifiers.control ? TabAlign::Center : TabAlign::Left);
+              controller.AddSelectedParagraphTabStop(std::round(pos_pt / 6.0) * 6.0, next_align);
+            }
+            return;
+          }
           if (ev.type == PointerEventType::Up || ev.type == PointerEventType::Cancel) {
             dragging_mode = 0;
             return;
@@ -1683,6 +1726,7 @@ View ParagraphSettingsPopoverBody(OfficeController controller, OfficePalette pal
   bool init_kn = false;
   bool init_kl = false;
   bool init_wc = true;
+  std::string init_tabs;
   if (const OfficeDocument* d = controller.Document(); d && d->Word()) {
     const std::size_t sb = controller.SelectedBlockIndex();
     if (sb < d->Word()->blocks.size() && d->Word()->blocks[sb].kind == BlockKind::Paragraph) {
@@ -1706,6 +1750,7 @@ View ParagraphSettingsPopoverBody(OfficeController controller, OfficePalette pal
       init_kn = p.keep_with_next;
       init_kl = p.keep_lines_together;
       init_wc = p.widow_control;
+      init_tabs = FormatTabStopList(p.tab_stops);
     }
   }
 
@@ -1724,6 +1769,7 @@ View ParagraphSettingsPopoverBody(OfficeController controller, OfficePalette pal
   auto kn_st = UseState<bool>(bool{init_kn});
   auto kl_st = UseState<bool>(bool{init_kl});
   auto wc_st = UseState<bool>(bool{init_wc});
+  auto tabs_val = UseState(TextEditingValue::FromText(init_tabs));
 
   const int cur_tab = dlg_tab;
   const ParagraphAlign cur_align = static_cast<ParagraphAlign>(static_cast<int>(align_st));
@@ -1929,6 +1975,13 @@ View ParagraphSettingsPopoverBody(OfficeController controller, OfficePalette pal
     body.Add(check_row(Tr(strings::dlg_para_keep_next), cur_kn, [kn_st, cur_kn] { kn_st = !cur_kn; }));
     body.Add(check_row(Tr(strings::dlg_para_keep_lines), cur_kl, [kl_st, cur_kl] { kl_st = !cur_kl; }));
     body.Add(check_row(Tr(strings::dlg_para_page_break_before), cur_pbb, [pbb_st, cur_pbb] { pbb_st = !cur_pbb; }));
+    body.Add(Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)));
+    body.Add(Text(Tr(strings::dlg_para_tabs)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}));
+    body.Add(Theme(input_theme,
+                   TextField(tabs_val)
+                       .Placeholder("72L, 216C, 432R")
+                       .OnChanged([tabs_val](const TextEditingValue& v) { tabs_val = v; })
+                       .With(CrossAlign(CrossAxisAlignment::Stretch))));
   }
 
   body.Add(Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)));
@@ -1937,8 +1990,9 @@ View ParagraphSettingsPopoverBody(OfficeController controller, OfficePalette pal
         MiniToggle(Tr(strings::dlg_para_reset), pal, false, true, FontWeight::Regular, FontSlant::Normal,
                    TextDecoration::None,
                    [align_st, outline_st, left_val, right_val, special_st, special_val,
-                    before_val, after_val, ls_val, shading_st, pbb_st, kn_st, kl_st, wc_st] {
+                    before_val, after_val, ls_val, shading_st, pbb_st, kn_st, kl_st, wc_st, tabs_val] {
                      align_st = static_cast<int>(ParagraphAlign::Left);
+                     tabs_val = TextEditingValue::FromText("");
                      outline_st = 0;
                      left_val = TextEditingValue::FromText("0");
                      right_val = TextEditingValue::FromText("0");
@@ -1965,8 +2019,9 @@ View ParagraphSettingsPopoverBody(OfficeController controller, OfficePalette pal
             CornerRadius(4.0F),
             PointerCursor(PointerCursorKind::Hand))
             .OnClick([controller, align_st, outline_st, left_val, right_val, special_st, special_val,
-                      before_val, after_val, ls_val, shading_st, pbb_st, kn_st, kl_st, wc_st, ctx] {
+                      before_val, after_val, ls_val, shading_st, pbb_st, kn_st, kl_st, wc_st, tabs_val, ctx] {
               ParagraphSettings s;
+              s.tab_stops = ParseTabStopList(tabs_val->text);
               s.align = static_cast<ParagraphAlign>(static_cast<int>(align_st));
               s.outline_level = static_cast<std::uint32_t>(std::max(0, static_cast<int>(outline_st)));
               s.indent_left_pt = ParseDoubleSafe(left_val->text, 0.0);

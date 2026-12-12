@@ -98,6 +98,24 @@ struct ListInfo {
   bool operator==(const ListInfo&) const = default;
 };
 
+/// @brief Alignment of text at a paragraph tab stop.
+enum class TabAlign : std::uint8_t {
+  Left = 0,
+  Center,
+  Right,
+  Decimal,
+};
+
+/// @brief A custom paragraph tab stop measured from the left page margin.
+struct TabStop {
+  /// Position in typographic points from the left content edge.
+  double position_pt = 36.0;
+  /// Alignment of the text following the tab character.
+  TabAlign align = TabAlign::Left;
+
+  bool operator==(const TabStop&) const = default;
+};
+
 /// @brief A paragraph containing styled inline runs and optional heading, list, image, or math attachments.
 struct OfficeParagraph {
   /// Ordered inline text runs.
@@ -130,6 +148,8 @@ struct OfficeParagraph {
   bool keep_lines_together = false;
   /// Prevent orphan/widow single lines across page boundaries when true.
   bool widow_control = true;
+  /// Custom tab stops in ascending position order.
+  std::vector<TabStop> tab_stops;
   /// Six-digit uppercase RGB hex paragraph shading color without '#', when shaded.
   std::string shading_rgb;
   /// Present when the paragraph belongs to an ordered or unordered list.
