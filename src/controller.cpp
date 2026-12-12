@@ -1,4 +1,5 @@
 #include "internal/controller_state.h"
+#include "internal/search_util.h"
 
 namespace huxerui::office {
 
@@ -281,6 +282,8 @@ void OfficeController::ResetZoom() const { SetZoom(1.0F); }
 
 std::string OfficeController::SearchQuery() const { (void)state_->ObserveUi(); return state_->search_query; }
 
+SearchOptions OfficeController::ActiveSearchOptions() const { (void)state_->ObserveUi(); return state_->search_opts; }
+
 void OfficeController::SetSearchQuery(std::string query, SearchOptions options) const {
   state_->search_query = std::move(query);
   state_->search_opts = options;
@@ -313,22 +316,15 @@ bool OfficeController::ReplaceCurrentSearchMatch(std::string_view replacement) c
   const std::size_t idx = std::min(state_->active_match, state_->search_matches.size() - 1);
   const SearchMatch match = state_->search_matches[idx];
   const std::string query = state_->search_query;
-  const bool cs = state_->search_opts.case_sensitive;
+  const SearchOptions sopts = state_->search_opts;
 
   auto replace_first_in_runs = [&](std::vector<OfficeRun>& runs) -> bool {
     std::string plain;
     for (const auto& r : runs) {
       if (!r.is_deletion && !r.hidden) plain += r.text;
     }
-    std::string hay = plain;
-    std::string needle = query;
-    if (!cs) {
-      for (char& c : hay) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-      for (char& c : needle) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    const std::size_t found = hay.find(needle);
-    if (found == std::string::npos) return false;
-    std::string updated = plain.substr(0, found) + std::string(replacement) + plain.substr(found + query.size());
+    std::string updated = plain;
+    if (!internal::ReplaceFirstMatch(updated, query, replacement, sopts)) return false;
     OfficeParagraph tmp;
     tmp.runs = std::move(runs);
     ApplyDeltaEditPreservingRuns(tmp, updated);
@@ -359,7 +355,7 @@ bool OfficeController::ReplaceCurrentSearchMatch(std::string_view replacement) c
     if (match.sheet_index < wb->sheets.size()) {
       auto& sh = wb->sheets[match.sheet_index];
       if (OfficeCell* cell = sh.MutableCellAt(match.row, match.col); cell && cell->formula.empty()) {
-        if (ReplaceSubstringInPlace(cell->raw_value, query, replacement, cs) > 0) {
+        if (internal::ReplaceFirstMatch(cell->raw_value, query, replacement, sopts)) {
           cell->formatted_value = cell->raw_value;
           sh.RecalculateFormulas();
           changed = true;
@@ -369,7 +365,7 @@ bool OfficeController::ReplaceCurrentSearchMatch(std::string_view replacement) c
   } else if (Presentation* pr = state_->doc->PresentationData()) {
     if (match.slide_index < pr->slides.size()) {
       auto& sl = pr->slides[match.slide_index];
-      if (ReplaceSubstringInPlace(sl.title, query, replacement, cs) > 0) {
+      if (internal::ReplaceFirstMatch(sl.title, query, replacement, sopts)) {
         changed = true;
       } else {
         for (auto& el : sl.elements) {
@@ -400,21 +396,35 @@ std::size_t OfficeController::ReplaceAll(std::string_view find_text, std::string
   if (!state_->doc || find_text.empty()) return 0;
   state_->PushUndoAndDetach();
   std::size_t replaced = 0;
+  auto replace_all_in_runs = [&](std::vector<OfficeRun>& runs) -> std::size_t {
+    std::string plain;
+    for (const auto& r : runs) {
+      if (!r.is_deletion && !r.hidden) plain += r.text;
+    }
+    std::string updated = plain;
+    const std::size_t n = internal::ReplaceAllMatches(updated, find_text, replacement, options);
+    if (n == 0) return 0;
+    OfficeParagraph tmp;
+    tmp.runs = std::move(runs);
+    ApplyDeltaEditPreservingRuns(tmp, updated);
+    runs = std::move(tmp.runs);
+    return n;
+  };
   if (WordDocument* w = state_->doc->Word()) {
     for (auto& blk : w->blocks) {
       if (blk.kind == BlockKind::Paragraph) {
-        for (auto& r : blk.paragraph.runs) {
-          replaced += ReplaceSubstringInPlace(r.text, find_text, replacement, options.case_sensitive);
-        }
+        replaced += replace_all_in_runs(blk.paragraph.runs);
       } else if (blk.kind == BlockKind::Table) {
         for (auto& row : blk.table.rows) {
           for (auto& cell : row.cells) {
             for (auto& p : cell.paragraphs) {
-              for (auto& r : p.runs) {
-                replaced += ReplaceSubstringInPlace(r.text, find_text, replacement, options.case_sensitive);
-              }
+              replaced += replace_all_in_runs(p.runs);
             }
           }
+        }
+      } else if (blk.kind == BlockKind::TextBox) {
+        for (auto& p : blk.textbox_paragraphs) {
+          replaced += replace_all_in_runs(p.runs);
         }
       }
     }
@@ -424,7 +434,7 @@ std::size_t OfficeController::ReplaceAll(std::string_view find_text, std::string
       for (auto& row : sh.rows) {
         for (auto& cell : row.cells) {
           if (!cell.formula.empty()) continue;
-          const std::size_t n = ReplaceSubstringInPlace(cell.raw_value, find_text, replacement, options.case_sensitive);
+          const std::size_t n = internal::ReplaceAllMatches(cell.raw_value, find_text, replacement, options);
           if (n > 0) {
             cell.formatted_value = cell.raw_value;
             replaced += n;
@@ -436,12 +446,10 @@ std::size_t OfficeController::ReplaceAll(std::string_view find_text, std::string
     }
   } else if (Presentation* pr = state_->doc->PresentationData()) {
     for (auto& sl : pr->slides) {
-      replaced += ReplaceSubstringInPlace(sl.title, find_text, replacement, options.case_sensitive);
+      replaced += internal::ReplaceAllMatches(sl.title, find_text, replacement, options);
       for (auto& el : sl.elements) {
         for (auto& p : el.paragraphs) {
-          for (auto& r : p.runs) {
-            replaced += ReplaceSubstringInPlace(r.text, find_text, replacement, options.case_sensitive);
-          }
+          replaced += replace_all_in_runs(p.runs);
         }
       }
     }

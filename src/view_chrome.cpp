@@ -3108,6 +3108,106 @@ View TablePropertiesPopoverBody(OfficeController controller, OfficePalette pal, 
   }.With(Spacing(6.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
+[[huxerui::composable]]
+View FontSettingsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
+  const OfficeRun r = controller.ActiveWordRunStyle();
+  auto fam_val = UseState(TextEditingValue::FromText(r.font_family));
+  auto sz_val = UseState(TextEditingValue::FromText(FormatPtInput(r.font_size_pt.value_or(11.0))));
+  auto sp_val = UseState(TextEditingValue::FromText(FormatPtInput(r.char_spacing_pt)));
+  auto sc_val = UseState(TextEditingValue::FromText(std::to_string(r.char_scale_percent)));
+  auto b_st = UseState<bool>(bool{r.bold});
+  auto i_st = UseState<bool>(bool{r.italic});
+  auto u_st = UseState<bool>(bool{r.underline});
+  auto s_st = UseState<bool>(bool{r.strikethrough});
+  auto sup_st = UseState<bool>(bool{r.superscript});
+  auto sub_st = UseState<bool>(bool{r.subscript});
+  auto col_st = UseState(std::string{r.color_rgb});
+  auto hl_st = UseState(std::string{r.highlight});
+
+  const bool cb = b_st, ci = i_st, cu = u_st, cs = s_st, csup = sup_st, csub = sub_st;
+  const std::string ccol = col_st, chl = hl_st;
+  auto input_theme = CompactInputTheme(pal.accent, false, 11.5F, FontWeight::Regular, pal.ink, 24.0F);
+  auto num_row = [&](std::string lbl, State<TextEditingValue> st, float w) {
+    return Row {
+      Text(std::move(lbl)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
+      Theme(input_theme, TextField(st).OnChanged([st](const TextEditingValue& v) { st = v; }).With(Frame{.width = w})),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center));
+  };
+  auto swatches = [&](State<std::string> st, const std::string& cur, const std::array<const char*, 6>& cols) {
+    Views sw;
+    for (const char* hex : cols) {
+      const bool clr = (hex[0] == '\0');
+      const bool sel = (cur == hex);
+      sw.Add(Column {}.With(
+                 Frame{.width = 16.0F, .height = 16.0F},
+                 Background(clr ? Color::White() : ParseHexColor(hex, pal.accent)),
+                 Border(sel ? pal.accent : (clr ? pal.danger : pal.border_strong), sel ? 2.0F : 1.0F),
+                 CornerRadius(3.0F),
+                 PointerCursor(PointerCursorKind::Hand))
+                 .OnClick([st, h = std::string(hex)] { st = h; }));
+    }
+    return Row { std::move(sw) }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center));
+  };
+
+  return Column {
+    Text(Tr(strings::dlg_font_title)).Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+    num_row(Tr(strings::dlg_font_family), fam_val, 152.0F),
+    num_row(Tr(strings::dlg_font_size), sz_val, 80.0F),
+    Row {
+      Text(Tr(strings::dlg_font_effects)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
+      MiniToggle("B", pal, cb, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None, [b_st, cb] { b_st = !cb; }, 26.0F),
+      MiniToggle("I", pal, ci, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None, [i_st, ci] { i_st = !ci; }, 26.0F),
+      MiniToggle("U", pal, cu, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline, [u_st, cu] { u_st = !cu; }, 26.0F),
+      MiniToggle("S", pal, cs, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::StrikeThrough, [s_st, cs] { s_st = !cs; }, 26.0F),
+      MiniToggle("x\xC2\xB2", pal, csup, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                 [sup_st, sub_st, csup] { sup_st = !csup; if (!csup) sub_st = false; }, 28.0F),
+      MiniToggle("x\xE2\x82\x82", pal, csub, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                 [sub_st, sup_st, csub] { sub_st = !csub; if (!csub) sup_st = false; }, 28.0F),
+    }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)),
+    num_row(Tr(strings::dlg_font_spacing), sp_val, 80.0F),
+    num_row(Tr(strings::dlg_font_scale), sc_val, 80.0F),
+    Row {
+      Text(Tr(strings::dlg_font_color)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
+      swatches(col_st, ccol, {"", "1F2328", "2B579A", "C42B1C", "217346", "7C3AED"}),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      Text(Tr(strings::dlg_font_highlight)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
+      swatches(hl_st, chl, {"", "FFF59D", "C8E6C9", "BBDEFB", "FFCDD2", "E1BEE7"}),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      Spacer(),
+      MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
+                 TextDecoration::None, [ctx] { ctx.Dismiss(); }, 58.0F),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(14.0F, 5.0F)),
+          Background(pal.accent),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, fam_val, sz_val, sp_val, sc_val, b_st, i_st, u_st, s_st, sup_st, sub_st, col_st, hl_st, ctx] {
+            FontSettings fs;
+            fs.font_family = fam_val->text;
+            fs.font_size_pt = ParseDoubleSafe(sz_val->text, 11.0);
+            fs.char_spacing_pt = ParseDoubleSafe(sp_val->text, 0.0);
+            fs.char_scale_percent = static_cast<int>(std::llround(ParseDoubleSafe(sc_val->text, 100.0)));
+            fs.bold = static_cast<bool>(b_st);
+            fs.italic = static_cast<bool>(i_st);
+            fs.underline = static_cast<bool>(u_st);
+            fs.strikethrough = static_cast<bool>(s_st);
+            fs.superscript = static_cast<bool>(sup_st);
+            fs.subscript = static_cast<bool>(sub_st);
+            fs.color_rgb = static_cast<std::string>(col_st);
+            fs.highlight = static_cast<std::string>(hl_st);
+            controller.ApplySelectedFontSettings(fs);
+            ctx.Dismiss();
+          }),
+    }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(6.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
 
 #undef Tr
 } // namespace huxerui::office::internal

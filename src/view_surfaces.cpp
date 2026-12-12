@@ -201,6 +201,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
                              l_cut = Tr(strings::ctx_cut), l_copy = Tr(strings::ctx_copy), l_paste = Tr(strings::ctx_paste),
                              l_paste_plain = Tr(strings::ctx_paste_plain),
                              l_para_dlg = Tr(strings::ctx_paragraph_settings),
+                             l_font_dlg = Tr(strings::ctx_font_settings),
                              l_fmt_copy = Tr(strings::ctx_format_painter), l_fmt_apply = Tr(strings::ctx_apply_format),
                              l_norm = Tr(strings::ctx_style_normal), l_h1 = Tr(strings::ctx_style_h1),
                              l_h2 = Tr(strings::ctx_style_h2), l_bul = Tr(strings::ctx_style_bullet),
@@ -305,6 +306,11 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
         opts.push_back({.is_divider = true});
       }
     }
+    opts.push_back({.label = l_font_dlg, .icon = IconKind::TextCase, .on_select = [ctx_popup, pal, controller, pos] {
+      ctx_popup.ShowAt(pos, [controller, pal](PopupContext ctx) -> View {
+        return OfficePopoverShell(FontSettingsPopoverBody(controller, pal, ctx), 320.0F, pal);
+      }, PopupOptions{});
+    }});
     opts.push_back({.label = l_para_dlg, .icon = IconKind::LineSpacing, .on_select = [ctx_popup, pal, controller, pos] {
       ctx_popup.ShowAt(pos, [controller, pal](PopupContext ctx) -> View {
         return OfficePopoverShell(ParagraphSettingsPopoverBody(controller, pal, ctx), 352.0F, pal);

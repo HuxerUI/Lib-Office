@@ -733,6 +733,12 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                     ShowOfficeColorPopup(popup, highlight_anchor, pal, cur_hl, clr, th, st,
                                          [controller](std::string hex) { controller.SetSelectedParagraphHighlight(std::move(hex)); });
                   }),
+              MiniToggle("Aa", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                         [popup, font_anchor, pal, controller] {
+                           popup.Show(font_anchor, [controller, pal](PopupContext ctx) -> View {
+                             return OfficePopoverShell(FontSettingsPopoverBody(controller, pal, ctx), 320.0F, pal);
+                           }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+                         }, 26.0F),
             }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),
           }.With(Spacing(4.0F)),
           Tr(strings::grp_font), pal));

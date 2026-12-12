@@ -3,6 +3,7 @@
 #include <huxerui/office/package.h>
 
 #include "internal/number_format.h"
+#include "internal/search_util.h"
 #include "internal/zip.h"
 
 #include <algorithm>
@@ -1223,7 +1224,7 @@ std::vector<SearchMatch> OfficeDocument::Search(std::string_view query, SearchOp
       } else if (blk.kind == BlockKind::TextBox) {
         for (const auto& p : blk.textbox_paragraphs) text.append(p.PlainText()).push_back(' ');
       }
-      if (ContainsQuery(text, query, options.case_sensitive)) {
+      if (internal::MatchesQuery(text, query, options)) {
         matches.push_back(SearchMatch{
             .locator = "docx:block=" + std::to_string(i + 1),
             .snippet = text.size() > 100 ? (text.substr(0, 100) + "...") : text,
@@ -1235,9 +1236,9 @@ std::vector<SearchMatch> OfficeDocument::Search(std::string_view query, SearchOp
       const auto& ws = workbook_->sheets[s];
       for (const auto& row : ws.rows) {
         for (const auto& cell : row.cells) {
-          const bool hit = ContainsQuery(cell.DisplayText(), query, options.case_sensitive) ||
+          const bool hit = internal::MatchesQuery(cell.DisplayText(), query, options) ||
                            (options.search_formulas &&
-                            ContainsQuery(cell.formula, query, options.case_sensitive));
+                            internal::MatchesQuery(cell.formula, query, options));
           if (hit) {
             matches.push_back(SearchMatch{
                 .locator = "xlsx:" + ws.name + "!" + cell.ref,
@@ -1257,7 +1258,7 @@ std::vector<SearchMatch> OfficeDocument::Search(std::string_view query, SearchOp
       std::string text = sl.title;
       for (const auto& el : sl.elements) text.append(" ").append(el.PlainText());
       if (options.search_notes) text.append(" ").append(sl.NotesText());
-      if (ContainsQuery(text, query, options.case_sensitive)) {
+      if (internal::MatchesQuery(text, query, options)) {
         matches.push_back(SearchMatch{
             .locator = "pptx:slide=" + std::to_string(sl.index),
             .snippet = !sl.title.empty() ? sl.title : (text.size() > 80 ? text.substr(0, 80) : text),

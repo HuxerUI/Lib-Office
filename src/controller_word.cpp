@@ -809,6 +809,26 @@ bool OfficeController::SetSelectedParagraphHighlight(std::string highlight_rgb) 
   return ApplyWordCharStyle(*state_, *this, [&highlight_rgb](OfficeRun& r) { r.highlight = highlight_rgb; });
 }
 
+bool OfficeController::ApplySelectedFontSettings(const FontSettings& settings) const {
+  const double sz = std::clamp(settings.font_size_pt, 6.0, 144.0);
+  const double sp = std::clamp(settings.char_spacing_pt, -10.0, 60.0);
+  const int sc = std::clamp(settings.char_scale_percent, 50, 200);
+  return ApplyWordCharStyle(*state_, *this, [&](OfficeRun& r) {
+    r.font_family = settings.font_family;
+    r.font_size_pt = sz;
+    r.bold = settings.bold;
+    r.italic = settings.italic;
+    r.underline = settings.underline;
+    r.strikethrough = settings.strikethrough;
+    r.superscript = settings.superscript && !settings.subscript;
+    r.subscript = settings.subscript && !settings.superscript;
+    r.color_rgb = settings.color_rgb;
+    r.highlight = settings.highlight;
+    r.char_spacing_pt = sp;
+    r.char_scale_percent = sc;
+  });
+}
+
 bool OfficeController::ClearSelectedParagraphFormatting() const {
   if (!state_->doc || !state_->doc->Word()) return false;
   const auto& cur_blocks = state_->doc->Word()->blocks;

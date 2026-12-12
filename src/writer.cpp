@@ -234,7 +234,7 @@ void AppendDocxParagraph(pugi::xml_node parent,
     if (run.bold || run.italic || run.underline || run.strikethrough || run.hidden ||
         run.superscript || run.subscript || !run.highlight.empty() ||
         run.font_size_pt.has_value() || !run.color_rgb.empty() || !run.font_family.empty() ||
-        !run.east_asia_font.empty()) {
+        !run.east_asia_font.empty() || std::fabs(run.char_spacing_pt) > 0.01 || run.char_scale_percent != 100) {
       auto rpr = rnode.append_child("w:rPr");
       if (!run.font_family.empty() || !run.east_asia_font.empty()) {
         auto rf = rpr.append_child("w:rFonts");
@@ -257,6 +257,13 @@ void AppendDocxParagraph(pugi::xml_node parent,
       if (run.font_size_pt) {
         rpr.append_child("w:sz").append_attribute("w:val") =
             static_cast<int>(std::llround(*run.font_size_pt * 2.0));
+      }
+      if (std::fabs(run.char_spacing_pt) > 0.01) {
+        rpr.append_child("w:spacing").append_attribute("w:val") =
+            static_cast<int>(std::llround(run.char_spacing_pt * 20.0));
+      }
+      if (run.char_scale_percent != 100) {
+        rpr.append_child("w:w").append_attribute("w:val") = std::clamp(run.char_scale_percent, 50, 200);
       }
       if (!run.highlight.empty()) {
         const std::string hnorm = NormalizeRgb6(run.highlight);

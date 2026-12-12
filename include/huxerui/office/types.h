@@ -247,6 +247,12 @@ struct WriteOptions {
 struct SearchOptions {
   /// Perform case-sensitive matching when true; ASCII case-insensitive matching when false.
   bool case_sensitive = false;
+  /// Require matches to align on word boundaries when true.
+  bool whole_word = false;
+  /// Interpret query as an ECMAScript regular expression when true.
+  bool use_regex = false;
+  /// Interpret '*' (any sequence) and '?' (any single character) wildcards when true and use_regex is false.
+  bool use_wildcards = false;
   /// Match against raw Excel formula text in addition to formatted cell display text.
   bool search_formulas = true;
   /// Include PowerPoint speaker notes in search results.

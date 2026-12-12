@@ -1,6 +1,7 @@
 #include "internal/word_editor.h"
 #include "internal/controller_access.h"
 #include "internal/para_layout.h"
+#include "internal/search_util.h"
 
 #include <huxerui/huxerui.h>
 #include <huxerui_office_resources.h>
@@ -3238,16 +3239,15 @@ public:
     }
 
     // Exact word-level search match highlight (amber-orange for focused match, yellow for others)
-    if (!search_q_lower.empty()) {
+    if (!search_q.empty()) {
+      const SearchOptions sopts = shared_->controller.ActiveSearchOptions();
       for (const auto& sl : layout.slots) {
         if (!sl.layout || !sl.box_rect.Intersects(visible) || sl.plain_text.empty()) continue;
-        std::string hay = sl.plain_text;
-        for (char& ch : hay) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        std::size_t pos = 0;
+        const auto spans = FindQuerySpans(sl.plain_text, search_q, sopts);
         bool first_in_active = (active_match_blk && *active_match_blk == sl.block_index);
-        while ((pos = hay.find(search_q_lower, pos)) != std::string::npos) {
-          const TextOffset u0 = static_cast<TextOffset>(Utf8ToUtf16Len(std::string_view(sl.plain_text).substr(0, pos)));
-          const TextOffset u1 = static_cast<TextOffset>(Utf8ToUtf16Len(std::string_view(sl.plain_text).substr(0, pos + search_q.size())));
+        for (const auto& [b0, b1] : spans) {
+          const TextOffset u0 = static_cast<TextOffset>(Utf8ToUtf16Len(std::string_view(sl.plain_text).substr(0, b0)));
+          const TextOffset u1 = static_cast<TextOffset>(Utf8ToUtf16Len(std::string_view(sl.plain_text).substr(0, b1)));
           const Color hit_col = first_in_active ? Color::Rgb(255, 168, 38, 0.72F) : Color::Rgb(255, 240, 128, 0.75F);
           first_in_active = false;
           for (Rect hr : sl.layout->RangeRects(TextRange{u0, u1})) {
@@ -3257,7 +3257,6 @@ public:
               paint.DrawRect(hr, hit_col, CornerRadii{2.0F});
             }
           }
-          pos += std::max<std::size_t>(1, search_q_lower.size());
         }
       }
     }

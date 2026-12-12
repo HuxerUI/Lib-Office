@@ -179,6 +179,24 @@ struct OfficeEvents {
   struct DocumentChanged : Event<void()> {};
 };
 
+/// @brief Aggregated Word font/character settings applied atomically by ApplySelectedFontSettings().
+struct FontSettings {
+  std::string font_family;
+  double font_size_pt = 11.0;
+  bool bold = false;
+  bool italic = false;
+  bool underline = false;
+  bool strikethrough = false;
+  bool superscript = false;
+  bool subscript = false;
+  std::string color_rgb;
+  std::string highlight;
+  double char_spacing_pt = 0.0;
+  int char_scale_percent = 100;
+
+  bool operator==(const FontSettings&) const = default;
+};
+
 /// @brief Aggregated Word table formatting properties applied by ApplyTableProperties().
 struct TableProperties {
   ParagraphAlign align = ParagraphAlign::Left;
@@ -341,6 +359,8 @@ public:
 
   /// @brief Returns the active search query string.
   std::string SearchQuery() const;
+  /// @brief Returns the active search options (case, whole word, regex, wildcards).
+  SearchOptions ActiveSearchOptions() const;
   /// @brief Updates the search query, refreshes matches, and focuses the first match.
   /// @param query UTF-8 query string; empty clears search results.
   /// @param options Search behavior flags.
@@ -524,6 +544,8 @@ public:
   bool SetSelectedParagraphColor(std::string color_rgb) const;
   /// @brief Adjusts the font size of the selected Word paragraph by delta_pt.
   bool AdjustSelectedParagraphFontSize(double delta_pt) const;
+  /// @brief Applies complete font family, size, style, color, highlight, spacing, and scale in one Undo step.
+  bool ApplySelectedFontSettings(const FontSettings& settings) const;
   /// @brief Sets page margins on the primary Word section in points.
   bool SetWordPageMargins(double left_right_pt, double top_bottom_pt) const;
   /// @brief Sets independent left and right page margins on the primary Word section in points.

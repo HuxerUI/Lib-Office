@@ -187,4 +187,6 @@ View WordVerticalRuler(OfficeController controller, float margin_top_pt, float z
 View TablePropertiesPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
                                 std::size_t block_index);
 
+View FontSettingsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);
+
 } // namespace huxerui::office::internal

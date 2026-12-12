@@ -64,6 +64,10 @@ struct OfficeRun {
   std::string east_asia_font;
   /// Font size in typographic points, when explicitly set on the run.
   std::optional<double> font_size_pt;
+  /// Additional character spacing in typographic points (positive expands, negative condenses).
+  double char_spacing_pt = 0.0;
+  /// Horizontal character width scaling percentage (50..200, default 100).
+  int char_scale_percent = 100;
   /// Six-digit uppercase RGB hex color without '#' (for example, "1F2328").
   std::string color_rgb;
   /// Highlight color name or hex string, when present.

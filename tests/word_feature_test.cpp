@@ -228,6 +228,61 @@ void TestSquareImageWrapLineBoxAndCustomTableProps() {
   EXPECT(rt.rows[0].cant_split && rt.rows[0].is_header_row);
 }
 
+void TestFontSettingsAndAdvancedSearchReplace() {
+  std::cout << "Running TestFontSettingsAndAdvancedSearchReplace...\n";
+  OfficeController c = MakeWordController();
+  c.SelectBlock(1);
+  FontSettings fs;
+  fs.font_family = "Georgia";
+  fs.font_size_pt = 14.5;
+  fs.bold = true;
+  fs.italic = true;
+  fs.underline = true;
+  fs.strikethrough = true;
+  fs.superscript = true;
+  fs.color_rgb = "2B579A";
+  fs.highlight = "FFF59D";
+  fs.char_spacing_pt = 2.5;
+  fs.char_scale_percent = 120;
+  EXPECT(c.ApplySelectedFontSettings(fs));
+  const OfficeRun& r = Para(c, 1).runs.front();
+  EXPECT(r.font_family == "Georgia" && r.font_size_pt && Near(*r.font_size_pt, 14.5));
+  EXPECT(r.bold && r.italic && r.underline && r.strikethrough && r.superscript && !r.subscript);
+  EXPECT(r.color_rgb == "2B579A" && r.highlight == "FFF59D");
+  EXPECT(Near(r.char_spacing_pt, 2.5) && r.char_scale_percent == 120);
+
+  auto saved = c.Document()->SaveToBytes();
+  EXPECT(saved.Succeeded());
+  auto reopened = OfficeDocument::Open(saved.Value());
+  EXPECT(reopened.Succeeded());
+  const OfficeRun& rr = reopened.Value().Word()->blocks[1].paragraph.runs.front();
+  EXPECT(Near(rr.char_spacing_pt, 2.5));
+  EXPECT(rr.char_scale_percent == 120);
+
+  OfficeDocument sdoc = OfficeDocument::CreateWord("Search");
+  sdoc.AppendParagraph("cat catalog Cat C_at cat123", 0);
+  sdoc.AppendParagraph("item-01 item-99 item-ab", 0);
+  OfficeController sc(std::move(sdoc));
+
+  sc.SetSearchQuery("Cat", SearchOptions{.case_sensitive = true});
+  EXPECT(sc.SearchMatches().size() == 1);
+  EXPECT(sc.ActiveSearchOptions().case_sensitive);
+
+  const std::size_t ww_n = sc.ReplaceAll("cat", "dog", SearchOptions{.case_sensitive = true, .whole_word = true});
+  EXPECT(ww_n == 1);
+  EXPECT(Para(sc, 1).PlainText() == "dog catalog Cat C_at cat123");
+
+  const std::size_t rx_n = sc.ReplaceAll("item-[0-9]{2}", "ITEM", SearchOptions{.use_regex = true});
+  EXPECT(rx_n == 2);
+  EXPECT(Para(sc, 2).PlainText() == "ITEM ITEM item-ab");
+
+  const std::size_t wc_n = sc.ReplaceAll("c?t*", "X", SearchOptions{.case_sensitive = false, .whole_word = true, .use_wildcards = true});
+  EXPECT(wc_n >= 1);
+
+  sc.SetSearchQuery("[unclosed", SearchOptions{.use_regex = true});
+  EXPECT(sc.SearchMatches().empty());
+}
+
 } // namespace
 
 void RunWordFeatureTests() {
@@ -236,6 +291,7 @@ void RunWordFeatureTests() {
   TestParagraphIndentGeometryAndSpacing();
   TestTabStopsResolveParseAndRoundTrip();
   TestSquareImageWrapLineBoxAndCustomTableProps();
+  TestFontSettingsAndAdvancedSearchReplace();
 }
 
 } // namespace office_test

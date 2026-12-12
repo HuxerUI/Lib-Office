@@ -280,6 +280,16 @@ void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para,
       }
     }
     tmpl.hidden = IsOnOffTrue(FindChildLocal(rpr, "vanish"));
+    if (auto sp = FindChildLocal(rpr, "spacing")) {
+      if (auto v = AttrLocal(sp, "val")) {
+        if (auto n = ParseInt(*v)) tmpl.char_spacing_pt = static_cast<double>(*n) / kTwipsPerPoint;
+      }
+    }
+    if (auto sc = FindChildLocal(rpr, "w")) {
+      if (auto v = AttrLocal(sc, "val")) {
+        if (auto n = ParseInt(*v); n && *n >= 10 && *n <= 600) tmpl.char_scale_percent = static_cast<int>(*n);
+      }
+    }
     if (auto sz = FindChildLocal(rpr, "sz")) {
       if (auto v = AttrLocal(sz, "val")) {
         if (auto hp = ParseInt(*v); hp && *hp > 0) tmpl.font_size_pt = static_cast<double>(*hp) / 2.0;
@@ -344,6 +354,8 @@ void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para,
       const bool same = prev.bold == tmpl.bold && prev.italic == tmpl.italic &&
                         prev.underline == tmpl.underline && prev.strikethrough == tmpl.strikethrough &&
                         prev.superscript == tmpl.superscript && prev.subscript == tmpl.subscript &&
+                        std::fabs(prev.char_spacing_pt - tmpl.char_spacing_pt) < 0.01 &&
+                        prev.char_scale_percent == tmpl.char_scale_percent &&
                         prev.monospace == tmpl.monospace && prev.hidden == tmpl.hidden &&
                         prev.font_family == tmpl.font_family &&
                         prev.east_asia_font == tmpl.east_asia_font &&

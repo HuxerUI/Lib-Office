@@ -51,6 +51,20 @@ View OfficeSearchBar(OfficeController controller) {
   auto query_val = UseState(TextEditingValue::FromText(controller.SearchQuery()));
   auto replace_val = UseState(TextEditingValue::FromText(""));
   auto replaced_count = UseState<std::optional<std::size_t>>(std::nullopt);
+  const SearchOptions cur_opts = controller.ActiveSearchOptions();
+  auto case_st = UseState<bool>(bool{cur_opts.case_sensitive});
+  auto word_st = UseState<bool>(bool{cur_opts.whole_word});
+  auto regex_st = UseState<bool>(bool{cur_opts.use_regex});
+  auto wild_st = UseState<bool>(bool{cur_opts.use_wildcards});
+  const bool opt_case = case_st, opt_word = word_st, opt_regex = regex_st, opt_wild = wild_st;
+  auto make_opts = [](bool cs, bool ww, bool rx, bool wc) {
+    SearchOptions o;
+    o.case_sensitive = cs;
+    o.whole_word = ww;
+    o.use_regex = rx;
+    o.use_wildcards = wc;
+    return o;
+  };
   const auto matches = controller.SearchMatches();
   const std::size_t active = controller.ActiveSearchMatchIndex();
 
@@ -69,13 +83,35 @@ View OfficeSearchBar(OfficeController controller) {
     Theme(theme,
           TextField(query_val)
               .Placeholder(Tr(strings::search_placeholder))
-              .OnChanged([controller, query_val, replaced_count](const TextEditingValue& v) {
+              .OnChanged([controller, query_val, replaced_count, make_opts, case_st, word_st, regex_st, wild_st](const TextEditingValue& v) {
                 query_val = v;
                 replaced_count = std::nullopt;
-                controller.SetSearchQuery(v.text);
+                controller.SetSearchQuery(v.text, make_opts(case_st, word_st, regex_st, wild_st));
               })
               .OnSubmitted([controller] { controller.NextSearchMatch(); })
-              .With(Frame{.width = 200.0F})),
+              .With(Frame{.width = 180.0F})),
+    MiniToggle("Aa", pal, opt_case, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+               [controller, query_val, case_st, word_st, regex_st, wild_st, make_opts, opt_case] {
+                 case_st = !opt_case;
+                 controller.SetSearchQuery(query_val->text, make_opts(!opt_case, word_st, regex_st, wild_st));
+               }, 26.0F),
+    MiniToggle("W", pal, opt_word, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+               [controller, query_val, case_st, word_st, regex_st, wild_st, make_opts, opt_word] {
+                 word_st = !opt_word;
+                 controller.SetSearchQuery(query_val->text, make_opts(case_st, !opt_word, regex_st, wild_st));
+               }, 24.0F),
+    MiniToggle(".*", pal, opt_regex, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+               [controller, query_val, case_st, word_st, regex_st, wild_st, make_opts, opt_regex] {
+                 regex_st = !opt_regex;
+                 if (!opt_regex) wild_st = false;
+                 controller.SetSearchQuery(query_val->text, make_opts(case_st, word_st, !opt_regex, !opt_regex ? false : static_cast<bool>(wild_st)));
+               }, 26.0F),
+    MiniToggle("*?", pal, opt_wild, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+               [controller, query_val, case_st, word_st, regex_st, wild_st, make_opts, opt_wild] {
+                 wild_st = !opt_wild;
+                 if (!opt_wild) regex_st = false;
+                 controller.SetSearchQuery(query_val->text, make_opts(case_st, word_st, !opt_wild ? false : static_cast<bool>(regex_st), !opt_wild));
+               }, 26.0F),
     Text(badge).Style(TextStyle{Font::System(11.0F), matches.empty() ? pal.ink_muted : pal.accent_ink}),
     MiniIconToggle(IconKind::ChevronLeft, pal, false, !matches.empty(), [controller] { controller.PrevSearchMatch(); }, 22.0F),
     MiniIconToggle(IconKind::ChevronRight, pal, false, !matches.empty(), [controller] { controller.NextSearchMatch(); }, 22.0F),
@@ -84,7 +120,7 @@ View OfficeSearchBar(OfficeController controller) {
           TextField(replace_val)
               .Placeholder(Tr(strings::replace_placeholder))
               .OnChanged([replace_val](const TextEditingValue& v) { replace_val = v; })
-              .With(Frame{.width = 175.0F})),
+              .With(Frame{.width = 155.0F})),
     MiniToggle(Tr(strings::replace_one), pal, false, !query_val->text.empty() && !matches.empty(), FontWeight::Medium,
                FontSlant::Normal, TextDecoration::None,
                [controller, query_val, replace_val, replaced_count] {
@@ -96,9 +132,10 @@ View OfficeSearchBar(OfficeController controller) {
                }, 54.0F),
     MiniToggle(Tr(strings::replace_all), pal, false, !query_val->text.empty(), FontWeight::Medium,
                FontSlant::Normal, TextDecoration::None,
-               [controller, query_val, replace_val, replaced_count] {
+               [controller, query_val, replace_val, replaced_count, make_opts, case_st, word_st, regex_st, wild_st] {
                  if (!query_val->text.empty()) {
-                   replaced_count = controller.ReplaceAll(query_val->text, replace_val->text);
+                   replaced_count = controller.ReplaceAll(
+                       query_val->text, replace_val->text, make_opts(case_st, word_st, regex_st, wild_st));
                  }
                }, 78.0F),
     MiniIconToggle(IconKind::Close, pal, false, true, [controller, query_val, replace_val, replaced_count] {
