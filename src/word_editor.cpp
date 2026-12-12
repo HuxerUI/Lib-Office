@@ -470,10 +470,12 @@ struct WordLayoutEngine {
                 }
                 for (const auto& run : row.cells[c].paragraphs[pi].runs) {
                   if (run.text.empty() || run.is_deletion || run.hidden) continue;
-                  const float rsz = run.font_size_pt.has_value()
-                                        ? std::clamp(static_cast<float>(*run.font_size_pt) * 1.12F * z, 9.0F, 48.0F * z)
-                                        : 12.0F * z;
-                  const FontWeight rw = (run.bold || hdr) ? FontWeight::Bold : FontWeight::Regular;
+                  float rsz = run.font_size_pt.has_value()
+                                  ? std::clamp(static_cast<float>(*run.font_size_pt) * 1.12F * z, 9.0F, 48.0F * z)
+                                  : 12.0F * z;
+                  if (run.superscript || run.subscript) rsz = std::max(8.5F, rsz * 0.78F);
+                  const FontWeight rw = (run.bold || (hdr && !run.italic && run.color_rgb.empty() && run.highlight.empty() && !run.underline && !run.strikethrough))
+                                            ? FontWeight::Bold : FontWeight::Regular;
                   const FontSlant rsl = run.italic ? FontSlant::Italic : FontSlant::Normal;
                   TextSpanStyle span_st;
                   span_st.font = MakeRunFont(run.font_family, rsz, rw, rsl);
@@ -862,18 +864,11 @@ public:
     const auto& as = layout_.slots[a_idx];
     active_slot_index_ = f_idx;
 
-    if (fs.is_table_cell && a_idx == f_idx) {
+    if (as.is_table_cell && fs.is_table_cell && as.block_index == fs.block_index) {
       table_slot_active_ = true;
-      shared_->controller.SelectTableCell(fs.block_index, fs.row, fs.col);
-      const std::size_t la = static_cast<std::size_t>(std::clamp<TextOffset>(sel.anchor - fs.doc_start, 0, fs.Length()));
+      const std::size_t la = static_cast<std::size_t>(std::clamp<TextOffset>(sel.anchor - as.doc_start, 0, as.Length()));
       const std::size_t lf = static_cast<std::size_t>(std::clamp<TextOffset>(sel.active - fs.doc_start, 0, fs.Length()));
-      shared_->controller.SetWordRangeSelection(fs.block_index, la, fs.block_index, lf);
-    } else if (as.is_table_cell && fs.is_table_cell && as.block_index == fs.block_index) {
-      table_slot_active_ = true;
-      shared_->controller.SelectTableCell(fs.block_index, fs.row, fs.col);
-      const std::size_t ao = (sel.anchor <= sel.active) ? 0 : 1;
-      const std::size_t fo = (sel.anchor <= sel.active) ? 1 : 0;
-      shared_->controller.SetWordRangeSelection(as.block_index, ao, fs.block_index, fo);
+      shared_->controller.SetTableCellSelection(fs.block_index, as.row, as.col, la, fs.row, fs.col, lf);
     } else {
       table_slot_active_ = false;
       const std::size_t ab = as.block_index;
@@ -1169,10 +1164,25 @@ public:
         if (!shared_->options.editable) return TextInputKeyResult::Unhandled;
         const std::size_t si = layout_.SlotIndexForDocOffset(sel.active);
         if (si < layout_.slots.size() && layout_.slots[si].is_table_cell) {
-          const std::size_t next_si = mods.shift ? (si > 0 ? si - 1 : si)
-                                                 : (si + 1 < layout_.slots.size() ? si + 1 : si);
-          const auto& nsl = layout_.slots[next_si];
-          SetDocSelection(TextSelection{nsl.doc_start, nsl.doc_end, TextAffinity::Downstream});
+          const auto& cur_sl = layout_.slots[si];
+          if (mods.shift) {
+            if (si > 0 && layout_.slots[si - 1].is_table_cell &&
+                layout_.slots[si - 1].block_index == cur_sl.block_index) {
+              const auto& psl = layout_.slots[si - 1];
+              SetDocSelection(TextSelection{psl.doc_start, psl.doc_end, TextAffinity::Downstream});
+            }
+          } else {
+            if (si + 1 < layout_.slots.size() && layout_.slots[si + 1].is_table_cell &&
+                layout_.slots[si + 1].block_index == cur_sl.block_index) {
+              const auto& nsl = layout_.slots[si + 1];
+              SetDocSelection(TextSelection{nsl.doc_start, nsl.doc_end, TextAffinity::Downstream});
+            } else {
+              shared_->controller.InsertTableRow(cur_sl.block_index, cur_sl.row, true);
+              shared_->controller.SelectTableCell(cur_sl.block_index, cur_sl.row + 1, 0);
+              has_doc_selection_ = false;
+              ++content_bump_;
+            }
+          }
           return TextInputKeyResult::Handled;
         }
         shared_->controller.AdjustSelectedParagraphIndent(mods.shift ? -24.0 : 24.0);
@@ -1184,14 +1194,7 @@ public:
         composition_.reset();
         const std::size_t si = layout_.SlotIndexForDocOffset(sel.active);
         if (si < layout_.slots.size() && layout_.slots[si].is_table_cell) {
-          // Move down one cell or append row
-          const auto& sl = layout_.slots[si];
-          if (auto below = layout_.FindTableCellSlot(sl.block_index, sl.row + 1, sl.col)) {
-            const auto& bsl = layout_.slots[*below];
-            SetDocSelection(TextSelection{bsl.doc_start, bsl.doc_start, TextAffinity::Downstream});
-          } else {
-            shared_->controller.InsertTableRow(sl.block_index, sl.row, true);
-          }
+          ReplaceDocRange(sel.Range(), "\n");
           return TextInputKeyResult::Handled;
         }
         if (!sel.IsCollapsed()) {
@@ -1378,6 +1381,20 @@ private:
       return std::nullopt;
     };
 
+    if (ws.in_table_cell) {
+      const auto a_slot = layout_.FindTableCellSlot(ws.anchor_block, ws.anchor_row, ws.anchor_col);
+      const auto f_slot = layout_.FindTableCellSlot(ws.focus_block, ws.focus_row, ws.focus_col);
+      if (a_slot && f_slot) {
+        const auto& as = layout_.slots[*a_slot];
+        const auto& fs = layout_.slots[*f_slot];
+        const TextOffset a_off = as.doc_start +
+                                 std::clamp<TextOffset>(static_cast<TextOffset>(ws.anchor_utf16), 0, as.Length());
+        const TextOffset f_off = fs.doc_start +
+                                 std::clamp<TextOffset>(static_cast<TextOffset>(ws.focus_utf16), 0, fs.Length());
+        return TextSelection{a_off, f_off, affinity_};
+      }
+    }
+
     if (!ws.HasRange()) {
       if (auto cs = layout_.FindTableCellSlot(sb, tc.first, tc.second)) {
         const auto& sl = layout_.slots[*cs];
@@ -1450,13 +1467,10 @@ private:
     const auto& sl_e = layout_.slots[e_idx];
 
     if (s_idx == e_idx && sl_s.is_table_cell) {
-      const TextOffset ls = std::clamp<TextOffset>(range.start - sl_s.doc_start, 0, sl_s.Length());
-      const TextOffset le = std::clamp<TextOffset>(range.end - sl_s.doc_start, ls, sl_s.Length());
-      const std::size_t b0 = Utf16ToUtf8Byte(sl_s.plain_text, static_cast<std::size_t>(ls));
-      const std::size_t b1 = Utf16ToUtf8Byte(sl_s.plain_text, static_cast<std::size_t>(le));
-      std::string next = sl_s.plain_text.substr(0, b0) + std::string(text) + sl_s.plain_text.substr(b1);
-      shared_->controller.EditTableCellText(sl_s.block_index, sl_s.row, sl_s.col, std::move(next));
-      const TextOffset next_doc = sl_s.doc_start + ls + static_cast<TextOffset>(Utf8ToUtf16Len(text));
+      const std::size_t ls = static_cast<std::size_t>(std::clamp<TextOffset>(range.start - sl_s.doc_start, 0, sl_s.Length()));
+      const std::size_t le = static_cast<std::size_t>(std::clamp<TextOffset>(range.end - sl_s.doc_start, static_cast<TextOffset>(ls), sl_s.Length()));
+      shared_->controller.ReplaceTableCellRange(sl_s.block_index, sl_s.row, sl_s.col, ls, le, text);
+      const TextOffset next_doc = sl_s.doc_start + static_cast<TextOffset>(ls + Utf8ToUtf16Len(text));
       doc_selection_ = TextSelection{next_doc, next_doc, TextAffinity::Downstream};
       has_doc_selection_ = true;
       synced_doc_rev_ = ControllerAccess::DocRevision(shared_->controller);
@@ -1472,12 +1486,10 @@ private:
       for (std::size_t i = s_idx; i <= e_idx && i < layout_.slots.size(); ++i) {
         const auto& sl = layout_.slots[i];
         if (!sl.is_table_cell) continue;
-        const TextOffset ls = (i == s_idx) ? std::clamp<TextOffset>(range.start - sl.doc_start, 0, sl.Length()) : 0;
-        const TextOffset le = (i == e_idx) ? std::clamp<TextOffset>(range.end - sl.doc_start, ls, sl.Length()) : sl.Length();
-        const std::size_t b0 = Utf16ToUtf8Byte(sl.plain_text, static_cast<std::size_t>(ls));
-        const std::size_t b1 = Utf16ToUtf8Byte(sl.plain_text, static_cast<std::size_t>(le));
-        std::string next = sl.plain_text.substr(0, b0) + (i == s_idx ? std::string(text) : std::string{}) + sl.plain_text.substr(b1);
-        shared_->controller.EditTableCellText(sl.block_index, sl.row, sl.col, std::move(next));
+        const std::size_t ls = (i == s_idx) ? static_cast<std::size_t>(std::clamp<TextOffset>(range.start - sl.doc_start, 0, sl.Length())) : 0;
+        const std::size_t le = (i == e_idx) ? static_cast<std::size_t>(std::clamp<TextOffset>(range.end - sl.doc_start, static_cast<TextOffset>(ls), sl.Length())) : static_cast<std::size_t>(sl.Length());
+        shared_->controller.ReplaceTableCellRange(sl.block_index, sl.row, sl.col, ls, le,
+                                                  i == s_idx ? text : std::string_view{});
       }
       const TextOffset next_doc = range.start + static_cast<TextOffset>(Utf8ToUtf16Len(text));
       doc_selection_ = TextSelection{next_doc, next_doc, TextAffinity::Downstream};

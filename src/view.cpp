@@ -2090,11 +2090,10 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                                     sel_block < doc->Word()->blocks.size() &&
                                     doc->Word()->blocks[sel_block].kind == BlockKind::Table);
 
-  // Track table selection transition so selecting a table naturally exposes contextual Table Tools
+  // Expose contextual Table Tools tab without stealing the active Home tab (matches Word/WPS UX)
   auto was_table_sel = UseState(false);
   if (word_table_selected && !was_table_sel) {
     was_table_sel = true;
-    active_tab = 5; // Auto-focus contextual Table Tools tab (just like WPS Writer / Word)
   } else if (!word_table_selected && was_table_sel) {
     was_table_sel = false;
     if (active_tab == 5) active_tab = 0;
@@ -3381,20 +3380,33 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
                               l_dr = Tr(strings::ctx_delete_row), l_dc = Tr(strings::ctx_delete_col),
                               l_bd = Tr(strings::ctx_toggle_borders), l_dt = Tr(strings::ctx_delete_table)](
                                  std::size_t blk_idx, std::size_t r, std::size_t c, Point pos) {
-    controller.SelectTableCell(blk_idx, r, c);
-    auto mini = [pal, controller, blk_idx, r, c](const PopupContext&) -> View {
+    const WordSelection cur_ws = controller.ActiveWordSelection();
+    if (!cur_ws.in_table_cell || !cur_ws.HasRange() || cur_ws.focus_block != blk_idx) {
+      controller.SelectTableCell(blk_idx, r, c);
+    }
+    const OfficeRun run_st = controller.ActiveWordRunStyle();
+    auto mini = [pal, controller, blk_idx, r, c, run_st](const PopupContext&) -> View {
       return Row {
+        MiniToggle("B", pal, run_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                   [controller] { controller.ToggleSelectedParagraphBold(); }),
+        MiniToggle("I", pal, run_st.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
+                   [controller] { controller.ToggleSelectedParagraphItalic(); }),
+        MiniToggle("U", pal, run_st.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
+                   [controller] { controller.ToggleSelectedParagraphUnderline(); }),
+        MiniIconToggle(IconKind::Highlighter, pal, !run_st.highlight.empty(), true,
+                       [controller, hl = run_st.highlight] {
+                         controller.SetSelectedParagraphHighlight(hl.empty() ? "FFF59D" : "");
+                       }, 24.0F),
+        Column {}.With(Frame{.width = 1.0F, .height = 16.0F}, Background(pal.hairline)),
         MiniIconToggle(IconKind::AlignLeft, pal, false, true,
-                       [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Left); }, 26.0F),
+                       [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Left); }, 24.0F),
         MiniIconToggle(IconKind::AlignCenter, pal, false, true,
-                       [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Center); }, 26.0F),
+                       [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Center); }, 24.0F),
         MiniIconToggle(IconKind::AlignRight, pal, false, true,
-                       [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Right); }, 26.0F),
+                       [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Right); }, 24.0F),
         MiniIconToggle(IconKind::FillBucket, pal, false, true,
-                       [controller, blk_idx, r, c] { controller.SetTableCellFill(blk_idx, r, c, "E8F0FE"); }, 26.0F),
-        MiniIconToggle(IconKind::Borders, pal, false, true,
-                       [controller, blk_idx] { controller.ToggleTableBorders(blk_idx); }, 26.0F),
-      }.With(Spacing(3.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center));
+                       [controller, blk_idx, r, c] { controller.SetTableCellFill(blk_idx, r, c, "E8F0FE"); }, 24.0F),
+      }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center));
     };
     ShowOfficeContextMenuAt(ctx_popup, pos, pal, std::move(mini), {
         {.label = l_cut, .shortcut = "Ctrl+X", .icon = IconKind::Cut, .on_select = [copy_to_clip] { copy_to_clip(true); }},

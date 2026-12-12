@@ -600,6 +600,51 @@ void TestInteractiveEditingAndFormatting() {
     EXPECT(!tbl.rows[1].cells[0].paragraphs[0].runs.empty());
     EXPECT(tbl.rows[1].cells[0].paragraphs[0].runs[0].bold);
   }
+
+  // Word table cell sub-range rich formatting, style-preserving edit, and multi-paragraph cells
+  {
+    OfficeController ctrl(OfficeDocument::CreateWord("Rich Table Cell"));
+    const std::size_t tbl_idx = ctrl.InsertTable(2, 2);
+    ctrl.EditTableCellText(tbl_idx, 1, 0, "Hello Rich Table");
+    ctrl.EditTableCellText(tbl_idx, 1, 1, "Other Cell");
+
+    // Select only "Rich" [6, 10) inside cell (1, 0) and apply bold + yellow highlight
+    ctrl.SetTableCellSelection(tbl_idx, 1, 0, 6, 1, 0, 10);
+    EXPECT(ctrl.CopySelectionText() == "Rich");
+    EXPECT(ctrl.ToggleSelectedParagraphBold());
+    EXPECT(ctrl.SetSelectedParagraphHighlight("FFF59D"));
+
+    const auto& c10 = ctrl.Document()->Word()->blocks[tbl_idx].table.rows[1].cells[0];
+    EXPECT(c10.paragraphs.size() == 1);
+    EXPECT(c10.paragraphs[0].runs.size() == 3);
+    EXPECT(c10.paragraphs[0].runs[0].text == "Hello ");
+    EXPECT(!c10.paragraphs[0].runs[0].bold);
+    EXPECT(c10.paragraphs[0].runs[1].text == "Rich");
+    EXPECT(c10.paragraphs[0].runs[1].bold);
+    EXPECT(c10.paragraphs[0].runs[1].highlight == "FFF59D");
+    EXPECT(c10.paragraphs[0].runs[2].text == " Table");
+    EXPECT(!c10.paragraphs[0].runs[2].bold);
+
+    // Adjacent cell (1, 1) must remain untouched!
+    const auto& c11 = ctrl.Document()->Word()->blocks[tbl_idx].table.rows[1].cells[1];
+    EXPECT(!c11.paragraphs[0].runs[0].bold);
+    EXPECT(c11.paragraphs[0].runs[0].highlight.empty());
+
+    // ActiveWordRunStyle inside cell (1, 0) at offset 7 must report bold + highlight!
+    ctrl.SetTableCellSelection(tbl_idx, 1, 0, 7, 1, 0, 7);
+    const OfficeRun sampled = ctrl.ActiveWordRunStyle();
+    EXPECT(sampled.bold);
+    EXPECT(sampled.highlight == "FFF59D");
+
+    // Style-preserving edit + multi-paragraph split inside table cell
+    EXPECT(ctrl.ReplaceTableCellRange(tbl_idx, 1, 0, 10, 10, "\nSecond"));
+    const auto& c10_after = ctrl.Document()->Word()->blocks[tbl_idx].table.rows[1].cells[0];
+    EXPECT(c10_after.paragraphs.size() == 2);
+    EXPECT(c10_after.paragraphs[0].PlainText() == "Hello Rich");
+    EXPECT(c10_after.paragraphs[1].PlainText() == "Second Table");
+    EXPECT(c10_after.paragraphs[0].runs[1].bold);
+    EXPECT(c10_after.paragraphs[0].runs[1].highlight == "FFF59D");
+  }
 }
 
 int main() {

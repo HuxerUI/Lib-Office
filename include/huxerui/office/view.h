@@ -14,6 +14,7 @@
 #include <source_location>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include <huxerui/event.h>
@@ -59,7 +60,7 @@ struct SelectionMetrics {
   bool operator==(const SelectionMetrics&) const = default;
 };
 
-/// @brief Directed UTF-16 selection range across one or more Word paragraph blocks.
+/// @brief Directed UTF-16 selection range across Word paragraphs or table cells.
 struct WordSelection {
   /// 0-based active (focus) Word block index.
   std::size_t block_index = 0;
@@ -75,9 +76,22 @@ struct WordSelection {
   std::size_t focus_block = 0;
   /// Directed selection active (focus) offset in UTF-16 code units.
   std::size_t focus_utf16 = 0;
+  /// True when both anchor and focus reside within a Word table block.
+  bool in_table_cell = false;
+  /// 0-based anchor table row when in_table_cell is true.
+  std::size_t anchor_row = 0;
+  /// 0-based anchor table column when in_table_cell is true.
+  std::size_t anchor_col = 0;
+  /// 0-based focus table row when in_table_cell is true.
+  std::size_t focus_row = 0;
+  /// 0-based focus table column when in_table_cell is true.
+  std::size_t focus_col = 0;
 
-  /// Returns true when at least one character or paragraph break is selected.
+  /// Returns true when at least one character, cell boundary, or paragraph break is selected.
   bool HasRange() const noexcept {
+    if (in_table_cell && anchor_block == focus_block) {
+      return anchor_row != focus_row || anchor_col != focus_col || anchor_utf16 != focus_utf16;
+    }
     return anchor_block != focus_block || anchor_utf16 != focus_utf16 || utf16_start < utf16_end;
   }
 
@@ -93,6 +107,20 @@ struct WordSelection {
     if (anchor_block > focus_block) return {anchor_block, anchor_utf16};
     if (focus_block > anchor_block) return {focus_block, focus_utf16};
     return {anchor_block, std::max(anchor_utf16, focus_utf16)};
+  }
+
+  /// Returns ordered (row, col, utf16) start endpoint when in_table_cell is true.
+  std::tuple<std::size_t, std::size_t, std::size_t> OrderedTableStart() const noexcept {
+    const auto a = std::make_tuple(anchor_row, anchor_col, anchor_utf16);
+    const auto f = std::make_tuple(focus_row, focus_col, focus_utf16);
+    return (a <= f) ? a : f;
+  }
+
+  /// Returns ordered (row, col, utf16) end endpoint when in_table_cell is true.
+  std::tuple<std::size_t, std::size_t, std::size_t> OrderedTableEnd() const noexcept {
+    const auto a = std::make_tuple(anchor_row, anchor_col, anchor_utf16);
+    const auto f = std::make_tuple(focus_row, focus_col, focus_utf16);
+    return (a >= f) ? a : f;
   }
 
   bool operator==(const WordSelection&) const = default;
@@ -329,6 +357,13 @@ public:
   std::pair<std::size_t, std::size_t> SelectedTableCell() const;
   /// @brief Selects a Word table block and records the active (row, col) cell for contextual Table Tools.
   void SelectTableCell(std::size_t block_index, std::size_t row, std::size_t col) const;
+  /// @brief Updates a directed UTF-16 selection range inside one or more cells of a Word table.
+  void SetTableCellSelection(std::size_t block_index, std::size_t anchor_row, std::size_t anchor_col,
+                             std::size_t anchor_utf16, std::size_t focus_row, std::size_t focus_col,
+                             std::size_t focus_utf16) const;
+  /// @brief Replaces a UTF-16 text range inside a Word table cell while preserving run styles and multi-paragraph structure.
+  bool ReplaceTableCellRange(std::size_t block_index, std::size_t row, std::size_t col,
+                             std::size_t utf16_start, std::size_t utf16_end, std::string_view replacement) const;
   /// @brief Builds the heading outline for the active Word document.
   std::vector<OutlineItem> WordOutline() const;
   /// @brief Edits the text of a Word paragraph block, recording an Undo snapshot.
