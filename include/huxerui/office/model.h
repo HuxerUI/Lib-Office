@@ -267,6 +267,8 @@ struct OfficeComment {
   std::string anchor;
   /// True when the comment is marked resolved.
   bool resolved = false;
+  /// Ordered reply messages posted under this comment thread.
+  std::vector<std::string> replies;
 
   bool operator==(const OfficeComment&) const = default;
 };
@@ -279,6 +281,8 @@ struct Footnote {
   bool is_endnote = false;
   /// Paragraphs comprising the note body.
   std::vector<OfficeParagraph> paragraphs;
+  /// 0-based anchor Word block index referencing this footnote.
+  std::size_t anchor_block = 0;
 
   /// @brief Concatenates the note's paragraphs with newline separators.
   /// @return Plain UTF-8 note text.

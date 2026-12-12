@@ -314,7 +314,12 @@ struct WordLayoutEngine {
     const float page_gap = page_mode ? 22.0F * z : 0.0F;
     const float header_h = (page_mode && !word.header_text.empty()) ? (28.0F * z) : 0.0F;
     const float footer_h = (page_mode && (!word.footer_text.empty() || word.show_page_numbers)) ? (30.0F * z) : 0.0F;
-    const float content_w = std::max(240.0F, paper_w - 2.0F * margin_x);
+    const float footnote_reserve = (page_mode && !word.footnotes.empty()) ? (42.0F * z) : 0.0F;
+    const float full_content_w = std::max(240.0F, paper_w - 2.0F * margin_x);
+    const std::uint32_t col_n = page_mode ? std::clamp<std::uint32_t>(word.columns, 1, 3) : 1;
+    const float col_gutter = (col_n > 1) ? (18.0F * z) : 0.0F;
+    const float content_w = std::max(140.0F, (full_content_w - col_gutter * static_cast<float>(col_n - 1)) /
+                                                 static_cast<float>(col_n));
 
     auto start_new_page = [&]() -> LaidOutPage& {
       const std::size_t idx = pages.size();
@@ -323,21 +328,32 @@ struct WordLayoutEngine {
       pg.page_number = idx + 1;
       pg.paper_rect = {page_x, py, paper_w, paper_h};
       pg.content_rect = {page_x + margin_x, py + margin_y + header_h,
-                         content_w, std::max(120.0F, paper_h - 2.0F * margin_y - header_h - footer_h)};
+                         full_content_w, std::max(120.0F, paper_h - 2.0F * margin_y - header_h - footer_h - footnote_reserve)};
       pages.push_back(pg);
       return pages.back();
     };
 
     start_new_page();
+    std::uint32_t cur_col = 0;
     float cursor_y = pages.back().content_rect.y;
     const Color ink = Color::Rgb(28, 33, 41);
+
+    auto active_col_x = [&]() -> float {
+      return pages.back().content_rect.x + static_cast<float>(cur_col) * (content_w + col_gutter);
+    };
 
     auto ensure_fits = [&](float needed_h) {
       if (!page_mode) return;
       const Rect& cr = pages.back().content_rect;
       if (cursor_y > cr.y + 4.0F && cursor_y + needed_h > cr.y + cr.height) {
-        start_new_page();
-        cursor_y = pages.back().content_rect.y;
+        if (cur_col + 1 < col_n) {
+          ++cur_col;
+          cursor_y = cr.y;
+        } else {
+          start_new_page();
+          cur_col = 0;
+          cursor_y = pages.back().content_rect.y;
+        }
       }
     };
 
@@ -423,7 +439,7 @@ struct WordLayoutEngine {
 
         ensure_fits(block_h);
         const std::size_t p_idx = pages.size() - 1;
-        const float cx = pages.back().content_rect.x;
+        const float cx = active_col_x();
         const float text_y = cursor_y + top_gap;
 
         WordSlot slot;
@@ -2570,6 +2586,29 @@ public:
                        StrokeStyle{.width = editing_hdr ? 1.2F : 0.8F});
       }
 
+      if (layout.page_mode && !word.footnotes.empty()) {
+        std::vector<const Footnote*> page_fns;
+        for (const auto& fn : word.footnotes) {
+          std::size_t fn_pg = 0;
+          if (auto ps = layout.FindParagraphSlot(fn.anchor_block)) {
+            fn_pg = layout.slots[*ps].page_index;
+          }
+          if (fn_pg + 1 == pg.page_number) page_fns.push_back(&fn);
+        }
+        if (!page_fns.empty()) {
+          const float fn_top = pg.content_rect.y + pg.content_rect.height + 6.0F * z;
+          paint.DrawLine({pg.content_rect.x, fn_top}, {pg.content_rect.x + pg.content_rect.width * 0.35F, fn_top},
+                         Color::Rgb(164, 174, 188), StrokeStyle{.width = 0.85F});
+          float fn_y = fn_top + 4.0F * z;
+          for (const Footnote* fn : page_fns) {
+            const std::string line = "[" + fn->id + "] " + fn->PlainText();
+            paint.DrawText({pg.content_rect.x, fn_y, pg.content_rect.width, 14.0F * z}, line,
+                           TextStyle{Font::System(9.5F * z), Color::Rgb(86, 96, 110)});
+            fn_y += 14.0F * z;
+          }
+        }
+      }
+
       if (layout.page_mode && (!word.footer_text.empty() || word.show_page_numbers ||
                                hf_mode == WordRichClient::HeaderFooterEditMode::Footer)) {
         const float fy = pg.paper_rect.y + pg.paper_rect.height - layout.margin_y * 0.72F;
@@ -2857,6 +2896,50 @@ public:
       for (const auto& pg : layout.pages) {
         if (pg.content_rect.Intersects(visible)) {
           paint.DrawRect(pg.content_rect, Color::Rgb(255, 255, 255, 0.45F));
+        }
+      }
+    }
+
+    // 8. Paint anchored Margin Comment Bubbles beside A4 pages when Comments view is enabled
+    if (layout.page_mode && shared_->controller.ShowComments() && !word.comments.empty() && !layout.pages.empty()) {
+      const float right_edge = layout.pages.front().paper_rect.x + layout.pages.front().paper_rect.width;
+      const float avail_w = bounds.width - right_edge - 18.0F;
+      if (avail_w >= 130.0F) {
+        const float card_w = std::min(196.0F, avail_w);
+        const float card_x = right_edge + 12.0F;
+        float last_bottom = 0.0F;
+        for (const auto& c : word.comments) {
+          std::size_t blk_idx = 0;
+          const std::size_t eq = c.anchor.find("block=");
+          if (eq != std::string::npos) {
+            blk_idx = static_cast<std::size_t>(std::max(0, std::atoi(c.anchor.c_str() + eq + 6) - 1));
+          }
+          float anchor_y = layout.pages.front().content_rect.y;
+          if (auto ps = layout.FindParagraphSlot(blk_idx)) {
+            anchor_y = layout.slots[*ps].box_rect.y;
+          }
+          const float cy = std::max(anchor_y, last_bottom + 8.0F);
+          const float ch = c.replies.empty() ? 54.0F : 70.0F;
+          const Rect card{card_x, cy, card_w, ch};
+          last_bottom = cy + ch;
+          if (!card.Intersects(visible)) continue;
+          const Color bg = c.resolved ? Color::Rgb(245, 248, 250) : Color::Rgb(255, 251, 235);
+          const Color br = c.resolved ? Color::Rgb(205, 214, 224) : Color::Rgb(234, 206, 134);
+          paint.DrawLine({right_edge - 4.0F, anchor_y + 10.0F}, {card_x, cy + 12.0F}, br, StrokeStyle{.width = 1.0F});
+          paint.DrawRect(card, bg, CornerRadii{6.0F});
+          paint.DrawBorder(card, br, StrokeStyle{.width = 1.0F}, CornerRadii{6.0F});
+          const std::string hdr = (c.author.empty() ? "Reviewer" : c.author) + (c.resolved ? " [Resolved]" : "");
+          paint.DrawText({card.x + 8.0F, card.y + 6.0F, card.width - 16.0F, 15.0F}, hdr,
+                         TextStyle{Font::System(10.5F).WithWeight(FontWeight::SemiBold),
+                                   c.resolved ? Color::Rgb(110, 120, 132) : Color::Rgb(146, 102, 16)});
+          paint.DrawText({card.x + 8.0F, card.y + 23.0F, card.width - 16.0F, 26.0F}, c.text,
+                         TextStyle{Font::System(10.5F), Color::Rgb(56, 64, 76)},
+                         TextLayoutOptions{.wrap = TextWrap::Word});
+          if (!c.replies.empty()) {
+            paint.DrawText({card.x + 8.0F, card.y + 50.0F, card.width - 16.0F, 15.0F},
+                           c.replies.back(),
+                           TextStyle{Font::System(9.5F), Color::Rgb(92, 102, 116)});
+          }
         }
       }
     }

@@ -750,6 +750,34 @@ void TestInteractiveEditingAndFormatting() {
     const std::size_t ch_idx = ctrl.InsertChart(ChartKind::Bar, "Metrics", {"Q1", "Q2"}, {10.0, 20.0});
     EXPECT(ctrl.ResizeChartBlock(ch_idx, 260.0));
     EXPECT(std::fabs(ctrl.Document()->Word()->blocks[ch_idx].chart.height_pt - 260.0) < 0.1);
+
+    // P3: Character-level Track Changes, per-change Accept/Reject, Comment replies/resolve, Footnotes, TOC, 3-Columns
+    const std::size_t p_tc = ctrl.AddParagraph("Budget is 50k");
+    ctrl.SetTrackChangesRecording(true);
+    ctrl.SetWordSelection(p_tc, 10, 13);
+    EXPECT(ctrl.ReplaceWordSelection("65k"));
+    ctrl.SetTrackChangesRecording(false);
+    const auto& tcs = ctrl.Document()->Word()->tracked_changes;
+    EXPECT(tcs.size() >= 2);
+    const std::size_t tc_count_before = tcs.size();
+    EXPECT(ctrl.AcceptTrackedChange(tc_count_before - 1));
+    EXPECT(ctrl.Document()->Word()->tracked_changes.size() == tc_count_before - 1);
+    EXPECT(ctrl.RejectTrackedChange(tc_count_before - 2));
+    EXPECT(ctrl.Document()->Word()->blocks[p_tc].paragraph.PlainText().find("50k") != std::string::npos);
+
+    EXPECT(ctrl.AddWordComment("Alice", "Check numbers"));
+    const std::size_t ci = ctrl.Document()->Word()->comments.size() - 1;
+    EXPECT(ctrl.ReplyToWordComment(ci, "Bob", "Verified"));
+    EXPECT(ctrl.Document()->Word()->comments[ci].replies.size() == 1);
+    EXPECT(ctrl.ToggleWordCommentResolved(ci));
+    EXPECT(ctrl.Document()->Word()->comments[ci].resolved);
+    EXPECT(ctrl.DeleteWordComment(ci));
+
+    EXPECT(ctrl.InsertFootnote("Q4 audited figure.") == 1);
+    EXPECT(ctrl.Document()->Word()->footnotes.size() == 1);
+    EXPECT(ctrl.SetWordColumns(3));
+    EXPECT(ctrl.Document()->Word()->columns == 3);
+    EXPECT(ctrl.InsertTableOfContents() <= 1);
   }
 }
 

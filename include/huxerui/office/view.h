@@ -462,8 +462,12 @@ public:
   bool SetWordPageColor(std::string page_color_rgb) const;
   /// @brief Updates running header/footer text and page-number visibility on the Word document.
   bool SetWordHeaderFooter(std::string header_text, std::string footer_text, bool show_page_numbers) const;
-  /// @brief Sets the Word page column count hint (1 or 2).
+  /// @brief Sets the Word page column count hint (1, 2, or 3).
   bool SetWordColumns(std::uint32_t columns) const;
+  /// @brief Inserts a numbered footnote anchored at the active Word caret/block.
+  std::size_t InsertFootnote(std::string text) const;
+  /// @brief Generates and inserts a Table of Contents section from all document headings (H1..H6).
+  std::size_t InsertTableOfContents() const;
   /// @brief Inserts a structured table after the selected Word block, recording an Undo snapshot.
   std::size_t InsertTable(std::size_t rows = 3, std::size_t cols = 3) const;
   /// @brief Inserts a new row above or below row_index inside a Word table block.
@@ -532,8 +536,18 @@ public:
   std::size_t InsertPageBreak() const;
   /// @brief Appends a review comment to the active Word document.
   bool AddWordComment(std::string author, std::string text) const;
+  /// @brief Appends a reply to an existing Word review comment by 0-based index.
+  bool ReplyToWordComment(std::size_t comment_index, std::string author, std::string reply_text) const;
+  /// @brief Toggles the resolved status on an existing Word review comment.
+  bool ToggleWordCommentResolved(std::size_t comment_index) const;
+  /// @brief Deletes an existing Word review comment by 0-based index.
+  bool DeleteWordComment(std::size_t comment_index) const;
   /// @brief Deletes the currently selected Word block when more than one block exists.
   bool DeleteSelectedBlock() const;
+  /// @brief Accepts a single tracked change by 0-based index.
+  bool AcceptTrackedChange(std::size_t change_index) const;
+  /// @brief Rejects a single tracked change by 0-based index.
+  bool RejectTrackedChange(std::size_t change_index) const;
   /// @brief Accepts all tracked changes in the Word document, recording an Undo snapshot.
   bool AcceptAllTrackedChanges() const;
   /// @brief Rejects all tracked changes in the Word document, recording an Undo snapshot.

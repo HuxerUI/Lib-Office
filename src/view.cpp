@@ -2956,6 +2956,10 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                         }, true).With(chart_anchor),
             FlatToolBtn(OfficeIcon(IconKind::TextBox, pal.accent, 16.0F), Tr(strings::btn_textbox), pal, false, true,
                         [controller] { controller.InsertTextBox("Highlight callout note"); }),
+            FlatToolBtn(OfficeIcon(IconKind::NumberList, pal.accent, 16.0F), Tr(strings::btn_toc), pal, false, true,
+                        [controller] { controller.InsertTableOfContents(); }),
+            FlatToolBtn(OfficeIcon(IconKind::Comment, pal.accent, 16.0F), Tr(strings::btn_footnote), pal, false, true,
+                        [controller] { controller.InsertFootnote("Footnote reference explanation."); }),
           }.With(Spacing(2.0F)),
           Tr(strings::grp_media), pal));
 
@@ -3098,6 +3102,19 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                                .on_select = [controller] { controller.SetWordPageSize(841.9, 1190.6); }},
                           }, 200.0F);
                         }, true).With(page_size_anchor),
+            Column {
+              Row {
+                MiniToggle("1C", pal, (doc && doc->Word() && doc->Word()->columns <= 1), true,
+                           FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                           [controller] { controller.SetWordColumns(1); }, 30.0F),
+                MiniToggle("2C", pal, (doc && doc->Word() && doc->Word()->columns == 2), true,
+                           FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                           [controller] { controller.SetWordColumns(2); }, 30.0F),
+                MiniToggle("3C", pal, (doc && doc->Word() && doc->Word()->columns == 3), true,
+                           FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                           [controller] { controller.SetWordColumns(3); }, 30.0F),
+              }.With(Spacing(2.0F)),
+            }.With(MainAlign(MainAxisAlignment::Center)),
           }.With(Spacing(3.0F)),
           Tr(strings::grp_page_setup), pal));
 
@@ -3422,10 +3439,7 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
   const WordDocument& word = *doc->Word();
   const float zoom = controller.Zoom();
   const bool page_mode = (controller.WordMode() == WordLayoutMode::PageLayout);
-  const bool show_tracked = controller.ShowTrackedChanges();
   const bool show_ruler = options.show_ruler && controller.ShowRuler();
-  const std::size_t sel_block = controller.SelectedBlockIndex();
-  const auto matches = controller.SearchMatches();
 
   auto ctx_popup = UsePopup();
   auto mini_popup = UsePopup();
@@ -3616,94 +3630,39 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
     }, 228.0F);
   };
 
-  std::unordered_set<std::size_t> hit_set;
-  hit_set.reserve(matches.size());
-  for (const auto& m : matches) hit_set.insert(m.block_index);
-
   float base_page_w = options.page_width;
   float margin_x = 72.0F;
-  float margin_y = 54.0F;
   if (!word.sections.empty()) {
     const auto& sec = word.sections.front();
     const float ratio = static_cast<float>(sec.width_pt / 595.3);
     base_page_w = (sec.landscape ? 1040.0F : options.page_width) * std::clamp(ratio, 0.85F, 1.35F);
     margin_x = static_cast<float>(std::clamp(sec.margin_left_pt, 24.0, 144.0));
-    margin_y = static_cast<float>(std::clamp(sec.margin_top_pt, 24.0, 120.0));
   }
   if (!page_mode) {
     margin_x = 32.0F;
-    margin_y = 28.0F;
   }
-  const float paper_w = base_page_w * zoom;
-  const float content_w = std::max(320.0F, (base_page_w - 2.0F * margin_x) * zoom);
-  const Color paper_bg = word.page_color_rgb.empty() ? pal.surface : ParseHexColor(word.page_color_rgb, pal.surface);
 
-  View document_surface;
-  if (word.blocks.size() <= 400) {
-    internal::WordEditorCallbacks editor_cbs{
-        .on_paragraph_context_menu = [open_word_para_ctx, dismiss_mini](std::size_t idx, Point pos) {
-          dismiss_mini();
-          open_word_para_ctx(idx, pos);
-        },
-        .on_table_context_menu = [open_word_table_ctx, dismiss_mini](std::size_t idx, std::size_t r, std::size_t c, Point pos) {
-          dismiss_mini();
-          open_word_table_ctx(idx, r, c, pos);
-        },
-        .on_selection_toolbar = [open_selection_mini_bar](Point pos) {
-          open_selection_mini_bar(pos);
-        },
-        .on_dismiss_selection_toolbar = [dismiss_mini] {
-          dismiss_mini();
-        },
-        .on_link_activated = [app_handle](std::string_view url) {
-          (void)url;
-          (void)app_handle;
-        },
-    };
-    document_surface = internal::WordRichDocumentSurface(controller, options, std::move(editor_cbs));
-  } else {
-    auto hits_snap = std::make_shared<std::unordered_set<std::size_t>>(std::move(hit_set));
-    document_surface = VirtualList(
-        word.blocks.size(),
-        [doc, hits_snap, pal, paper_bg, zoom, page_mode, show_tracked, paper_w, margin_x, content_w,
-         sel_block, controller](std::size_t idx) -> View {
-          const auto& blk = doc->Word()->blocks[idx];
-          View inner;
-          if (blk.kind == BlockKind::Paragraph) {
-            const bool is_hit = hits_snap->contains(idx);
-            const bool is_sel = (idx == sel_block);
-            const float base_sz = ParagraphBaseFontSize(blk.paragraph) * zoom;
-            const FontWeight base_w = ParagraphBaseWeight(blk.paragraph);
-            inner = Text(BuildParagraphAttributedText(blk.paragraph, zoom, show_tracked, pal))
-                        .Align(ToTextAlign(blk.paragraph.align))
-                        .Style(TextStyle{Font::System(base_sz).WithWeight(base_w), pal.ink})
-                        .With(Padding(EdgeInsets::Symmetric(0.0F, 4.0F * zoom)),
-                              Background(is_hit ? Color::Rgb(255, 245, 198)
-                                                : (is_sel ? Color::Rgb(246, 250, 255) : Color::Transparent())))
-                        .OnClick([controller, idx] { controller.SelectBlock(idx); });
-          } else if (blk.kind == BlockKind::Table) {
-            inner = RenderWordTable(blk.table, pal, content_w, zoom, false, false, idx,
-                                    {static_cast<std::size_t>(-1), static_cast<std::size_t>(-1)},
-                                    {}, {}, {});
-          } else {
-            inner = Column {}.With(Frame{.height = 8.0F});
-          }
-          if (page_mode) {
-            return Row {
-              Spacer(),
-              Column { std::move(inner) }.With(
-                  Frame{.width = paper_w},
-                  Padding(EdgeInsets::Symmetric(margin_x * zoom, 2.0F * zoom)),
-                  Background(paper_bg),
-                  CrossAlign(CrossAxisAlignment::Stretch)),
-              Spacer(),
-            }.Key(idx);
-          }
-          return Column { std::move(inner) }
-              .With(Padding(EdgeInsets::Symmetric(32.0F, 2.0F)), Background(paper_bg))
-              .Key(idx);
-        }).EstimatedItemExtent(32.0F).With(Grow(), Background(page_mode ? pal.desk_bg : paper_bg), ScrollBar());
-  }
+  internal::WordEditorCallbacks editor_cbs{
+      .on_paragraph_context_menu = [open_word_para_ctx, dismiss_mini](std::size_t idx, Point pos) {
+        dismiss_mini();
+        open_word_para_ctx(idx, pos);
+      },
+      .on_table_context_menu = [open_word_table_ctx, dismiss_mini](std::size_t idx, std::size_t r, std::size_t c, Point pos) {
+        dismiss_mini();
+        open_word_table_ctx(idx, r, c, pos);
+      },
+      .on_selection_toolbar = [open_selection_mini_bar](Point pos) {
+        open_selection_mini_bar(pos);
+      },
+      .on_dismiss_selection_toolbar = [dismiss_mini] {
+        dismiss_mini();
+      },
+      .on_link_activated = [app_handle](std::string_view url) {
+        (void)url;
+        (void)app_handle;
+      },
+  };
+  View document_surface = internal::WordRichDocumentSurface(controller, options, std::move(editor_cbs));
 
   Views root;
   if (page_mode && show_ruler) {
@@ -4904,7 +4863,8 @@ huxerui::View OfficeInspectorView(OfficeController controller) {
               MiniToggle(Tr(strings::btn_reject_all), pal, false, true, FontWeight::Medium, FontSlant::Normal,
                          TextDecoration::None, [controller] { controller.RejectAllTrackedChanges(); }, 86.0F),
             }.With(Spacing(6.0F)));
-        for (const auto& tc : w->tracked_changes) {
+        for (std::size_t ti = 0; ti < w->tracked_changes.size(); ++ti) {
+          const auto& tc = w->tracked_changes[ti];
           const bool is_del = (tc.kind == TrackedChange::Kind::Deletion);
           const std::string author = tc.author.empty() ? "Author" : tc.author;
           const std::string action_hdr = UseString(StringVariant::Format(
@@ -4919,6 +4879,14 @@ huxerui::View OfficeInspectorView(OfficeController controller) {
                   Text(tc.text).Style(TextStyle{
                       Font::System(11.5F), pal.ink,
                       is_del ? TextDecoration::StrikeThrough : TextDecoration::Underline}),
+                  Row {
+                    MiniToggle(Tr(strings::btn_accept_one), pal, false, true, FontWeight::Medium,
+                               FontSlant::Normal, TextDecoration::None,
+                               [controller, ti] { controller.AcceptTrackedChange(ti); }, 46.0F),
+                    MiniToggle(Tr(strings::btn_reject_one), pal, false, true, FontWeight::Regular,
+                               FontSlant::Normal, TextDecoration::None,
+                               [controller, ti] { controller.RejectTrackedChange(ti); }, 46.0F),
+                  }.With(Spacing(4.0F), Padding(EdgeInsets{.top = 3.0F})),
                 }.With(Grow(), Spacing(2.0F), Padding(EdgeInsets::Symmetric(8.0F, 6.0F))),
               }.With(Background(pal.surface), Border(pal.hairline, 1.0F), CornerRadius(5.0F),
                      CrossAlign(CrossAxisAlignment::Stretch)));
@@ -4953,28 +4921,41 @@ huxerui::View OfficeInspectorView(OfficeController controller) {
                        }, 44.0F),
           }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
 
-      for (const auto& c : w->comments) {
+      for (std::size_t ci = 0; ci < w->comments.size(); ++ci) {
+        const auto& c = w->comments[ci];
         const std::string initial = SafeFirstUtf8CodePoint(c.author, "R");
-        body.Add(
-            Column {
+        Views c_items;
+        c_items.Add(
+            Row {
               Row {
-                Row {
-                  Text(initial).Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::Bold), Color::White()}),
-                }.With(
-                    Frame{.width = 20.0F, .height = 20.0F},
-                    MainAlign(MainAxisAlignment::Center),
-                    CrossAlign(CrossAxisAlignment::Center),
-                    Background(pal.accent),
-                    CornerRadius(10.0F)),
-                Text(c.author.empty() ? "Reviewer" : c.author)
-                    .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
-              }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
-              Text(c.text).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}),
-            }.With(
+                Text(initial).Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::Bold), Color::White()}),
+              }.With(
+                  Frame{.width = 20.0F, .height = 20.0F},
+                  MainAlign(MainAxisAlignment::Center),
+                  CrossAlign(CrossAxisAlignment::Center),
+                  Background(c.resolved ? pal.ink_muted : pal.accent),
+                  CornerRadius(10.0F)),
+              Text(c.author.empty() ? "Reviewer" : c.author)
+                  .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), pal.ink})
+                  .With(Grow()),
+              MiniToggle(c.resolved ? Tr(strings::btn_resolved) : Tr(strings::btn_resolve), pal, c.resolved, true,
+                         FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                         [controller, ci] { controller.ToggleWordCommentResolved(ci); }, 48.0F),
+              MiniIconToggle(IconKind::Close, pal, false, true,
+                             [controller, ci] { controller.DeleteWordComment(ci); }, 20.0F),
+            }.With(Spacing(5.0F), CrossAlign(CrossAxisAlignment::Center)));
+        c_items.Add(Text(c.text).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}));
+        for (const auto& rep : c.replies) {
+          c_items.Add(Text(rep)
+                          .Style(TextStyle{Font::System(10.5F), pal.ink_muted})
+                          .With(Padding(EdgeInsets{.left = 10.0F})));
+        }
+        body.Add(
+            Column { std::move(c_items) }.With(
                 Spacing(5.0F),
                 Padding(10.0F),
-                Background(Color::Rgb(255, 252, 240)),
-                Border(Color::Rgb(235, 218, 168), 1.0F),
+                Background(c.resolved ? pal.surface_alt : Color::Rgb(255, 252, 240)),
+                Border(c.resolved ? pal.hairline : Color::Rgb(235, 218, 168), 1.0F),
                 CornerRadius(6.0F),
                 CrossAlign(CrossAxisAlignment::Stretch)));
       }

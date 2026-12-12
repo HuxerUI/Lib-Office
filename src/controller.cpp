@@ -1656,14 +1656,51 @@ bool OfficeController::ReplaceWordSelection(std::string_view replacement) const 
                  blocks.begin() + static_cast<std::ptrdiff_t>(eb + 1));
   }
 
+  std::string deleted_for_track;
+  if (state_->track_changes_recording && sb == eb && eb < blocks.size() && blocks[eb].kind == BlockKind::Paragraph) {
+    const std::size_t b_end = Utf16OffsetToUtf8Byte(s_plain, eo_raw);
+    if (b_end > b_start && b_end <= s_plain.size()) {
+      deleted_for_track = s_plain.substr(b_start, b_end - b_start);
+    }
+  }
+  const std::string track_author =
+      state_->doc->Metadata().creator.empty() ? "User" : state_->doc->Metadata().creator;
+  const std::string track_loc = "docx:block=" + std::to_string(sb + 1);
+
   std::size_t final_block = sb;
   std::size_t final_u16 = so_raw;
   if (lines.size() <= 1) {
     const std::string_view ins = lines.empty() ? std::string_view{} : lines.front();
     std::vector<OfficeRun> merged = std::move(prefix_runs);
+    if (state_->track_changes_recording && !deleted_for_track.empty()) {
+      OfficeRun del = caret_style;
+      del.text = deleted_for_track;
+      del.is_deletion = true;
+      del.is_insertion = false;
+      del.revision_author = track_author;
+      merged.push_back(std::move(del));
+      auto& tcs = state_->doc->Word()->tracked_changes;
+      tcs.push_back(TrackedChange{
+          TrackedChange::Kind::Deletion, std::to_string(tcs.size() + 1),
+          track_author, "", deleted_for_track, track_loc});
+    }
     if (!ins.empty()) {
       OfficeRun nr = caret_style;
       nr.text = std::string(ins);
+      if (state_->track_changes_recording) {
+        nr.is_insertion = true;
+        nr.is_deletion = false;
+        nr.revision_author = track_author;
+        auto& tcs = state_->doc->Word()->tracked_changes;
+        if (!tcs.empty() && tcs.back().kind == TrackedChange::Kind::Insertion &&
+            tcs.back().locator == track_loc && tcs.back().author == track_author) {
+          tcs.back().text.append(ins);
+        } else {
+          tcs.push_back(TrackedChange{
+              TrackedChange::Kind::Insertion, std::to_string(tcs.size() + 1),
+              track_author, "", std::string(ins), track_loc});
+        }
+      }
       merged.push_back(std::move(nr));
     }
     for (auto& sr : suffix_runs) merged.push_back(std::move(sr));
@@ -2479,6 +2516,40 @@ bool OfficeController::AddWordComment(std::string author, std::string text) cons
   return true;
 }
 
+bool OfficeController::ReplyToWordComment(std::size_t comment_index, std::string author,
+                                          std::string reply_text) const {
+  if (!state_->doc || !state_->doc->Word() || reply_text.empty()) return false;
+  if (comment_index >= state_->doc->Word()->comments.size()) return false;
+  state_->PushUndoAndDetach();
+  const std::string who = author.empty() ? "You" : std::move(author);
+  state_->doc->Word()->comments[comment_index].replies.push_back(who + ": " + std::move(reply_text));
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ToggleWordCommentResolved(std::size_t comment_index) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  if (comment_index >= state_->doc->Word()->comments.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& c = state_->doc->Word()->comments[comment_index];
+  c.resolved = !c.resolved;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::DeleteWordComment(std::size_t comment_index) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  if (comment_index >= state_->doc->Word()->comments.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& cs = state_->doc->Word()->comments;
+  cs.erase(cs.begin() + static_cast<std::ptrdiff_t>(comment_index));
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
 bool OfficeController::SetSelectedParagraphAlign(ParagraphAlign align) const {
   if (!state_->doc || !state_->doc->Word()) return false;
   const auto& cur_blocks = state_->doc->Word()->blocks;
@@ -2608,6 +2679,70 @@ bool OfficeController::DeleteSelectedBlock() const {
   auto& blocks = state_->doc->Word()->blocks;
   blocks.erase(blocks.begin() + static_cast<std::ptrdiff_t>(state_->selected_block));
   if (state_->selected_block >= blocks.size()) state_->selected_block = blocks.size() - 1;
+  state_->dirty = true;
+  state_->RefreshSearch();
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::AcceptTrackedChange(std::size_t change_index) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur_tcs = state_->doc->Word()->tracked_changes;
+  if (change_index >= cur_tcs.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& w = *state_->doc->Word();
+  const TrackedChange tc = w.tracked_changes[change_index];
+  bool matched = false;
+  for (auto& blk : w.blocks) {
+    if (blk.kind != BlockKind::Paragraph) continue;
+    auto& runs = blk.paragraph.runs;
+    for (auto it = runs.begin(); it != runs.end(); ++it) {
+      if (tc.kind == TrackedChange::Kind::Deletion && it->is_deletion && it->text == tc.text) {
+        runs.erase(it);
+        matched = true;
+        break;
+      }
+      if (tc.kind == TrackedChange::Kind::Insertion && it->is_insertion && it->text == tc.text) {
+        it->is_insertion = false;
+        matched = true;
+        break;
+      }
+    }
+    if (matched) { CoalesceRuns(runs); break; }
+  }
+  w.tracked_changes.erase(w.tracked_changes.begin() + static_cast<std::ptrdiff_t>(change_index));
+  state_->dirty = true;
+  state_->RefreshSearch();
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::RejectTrackedChange(std::size_t change_index) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur_tcs = state_->doc->Word()->tracked_changes;
+  if (change_index >= cur_tcs.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& w = *state_->doc->Word();
+  const TrackedChange tc = w.tracked_changes[change_index];
+  bool matched = false;
+  for (auto& blk : w.blocks) {
+    if (blk.kind != BlockKind::Paragraph) continue;
+    auto& runs = blk.paragraph.runs;
+    for (auto it = runs.begin(); it != runs.end(); ++it) {
+      if (tc.kind == TrackedChange::Kind::Deletion && it->is_deletion && it->text == tc.text) {
+        it->is_deletion = false;
+        matched = true;
+        break;
+      }
+      if (tc.kind == TrackedChange::Kind::Insertion && it->is_insertion && it->text == tc.text) {
+        runs.erase(it);
+        matched = true;
+        break;
+      }
+    }
+    if (matched) { CoalesceRuns(runs); break; }
+  }
+  w.tracked_changes.erase(w.tracked_changes.begin() + static_cast<std::ptrdiff_t>(change_index));
   state_->dirty = true;
   state_->RefreshSearch();
   state_->NotifyDocChanged();
@@ -3552,10 +3687,75 @@ bool OfficeController::SetWordHeaderFooter(std::string header_text, std::string 
 bool OfficeController::SetWordColumns(std::uint32_t columns) const {
   if (!state_->doc || !state_->doc->Word()) return false;
   state_->PushUndoAndDetach();
-  state_->doc->Word()->columns = std::clamp<std::uint32_t>(columns, 1, 2);
+  state_->doc->Word()->columns = std::clamp<std::uint32_t>(columns, 1, 3);
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;
+}
+
+std::size_t OfficeController::InsertFootnote(std::string text) const {
+  if (!state_->doc || !state_->doc->Word() || text.empty()) return 0;
+  state_->PushUndoAndDetach();
+  auto& w = *state_->doc->Word();
+  const std::size_t num = w.footnotes.size() + 1;
+  Footnote fn;
+  fn.id = std::to_string(num);
+  fn.anchor_block = std::min(state_->selected_block, w.blocks.empty() ? 0 : w.blocks.size() - 1);
+  OfficeParagraph fp;
+  fp.runs.push_back(OfficeRun{.text = std::move(text)});
+  fn.paragraphs.push_back(std::move(fp));
+  w.footnotes.push_back(std::move(fn));
+  // Append superscript reference marker [N] into active paragraph
+  if (state_->selected_block < w.blocks.size() && w.blocks[state_->selected_block].kind == BlockKind::Paragraph) {
+    w.blocks[state_->selected_block].paragraph.runs.push_back(OfficeRun{
+        .text = "[" + std::to_string(num) + "]",
+        .superscript = true,
+        .color_rgb = "2B579A",
+    });
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return num;
+}
+
+std::size_t OfficeController::InsertTableOfContents() const {
+  if (!state_->doc || !state_->doc->Word()) return 0;
+  const auto outline = state_->doc->Word()->BuildOutline();
+  if (outline.empty()) return 0;
+  state_->PushUndoAndDetach();
+  auto& blocks = state_->doc->Word()->blocks;
+  // Insert TOC right after title heading (if block 0 is H1), otherwise at top
+  std::size_t insert_at = (!blocks.empty() && blocks[0].kind == BlockKind::Paragraph &&
+                           blocks[0].paragraph.heading_level == 1)
+                              ? 1
+                              : 0;
+  std::vector<DocumentBlock> toc_blocks;
+  {
+    OfficeParagraph hdr;
+    hdr.heading_level = 2;
+    hdr.style_id = "Heading2";
+    hdr.runs.push_back(OfficeRun{.text = "Table of Contents", .bold = true});
+    toc_blocks.push_back(DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(hdr)});
+  }
+  for (const auto& item : outline) {
+    OfficeParagraph entry;
+    entry.indent_left_pt = static_cast<double>(item.level > 1 ? (item.level - 1) * 18 : 0);
+    entry.runs.push_back(OfficeRun{
+        .text = item.title,
+        .bold = (item.level == 1),
+        .color_rgb = "2B579A",
+    });
+    toc_blocks.push_back(DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(entry)});
+  }
+  toc_blocks.push_back(DocumentBlock{.kind = BlockKind::HorizontalRule});
+  blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(insert_at),
+                std::make_move_iterator(toc_blocks.begin()),
+                std::make_move_iterator(toc_blocks.end()));
+  state_->selected_block = insert_at;
+  state_->dirty = true;
+  state_->RefreshSearch();
+  state_->NotifyDocChanged();
+  return insert_at;
 }
 
 bool OfficeController::InsertTableRow(std::size_t block_index, std::size_t row_index, bool below) const {
