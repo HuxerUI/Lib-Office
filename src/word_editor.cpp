@@ -2248,7 +2248,7 @@ public:
     return node.IsEnabled() && node.ContentBounds().Contains(point);
   }
 
-  PointerResult OnPointer(ViewNode&, const PointerEvent& event) override {
+  PointerResult OnPointer(ViewNode& node, const PointerEvent& event) override {
     if (!client_->Layout().valid) return PointerResult::Ignored;
     if (event.type == PointerEventType::Down) {
       if (event.changed_button == PointerButton::Secondary) {
@@ -2474,14 +2474,14 @@ public:
           const TextSelection sel = client_->CurrentDocSelection();
           if (!sel.IsCollapsed()) {
             const auto rects = client_->Layout().RangeRects(sel.Range());
-            Point anchor_pt = event.position;
+            Point local_pt = event.position;
             if (!rects.empty()) {
               const Rect nr = client_->DocToNode(rects.front());
-              anchor_pt = {nr.x + std::min(nr.width * 0.5F, 120.0F), std::max(12.0F, nr.y - 44.0F)};
-            } else {
-              anchor_pt = {event.position.x, std::max(12.0F, event.position.y - 44.0F)};
+              local_pt = {nr.x + std::min(nr.width * 0.5F, 120.0F), nr.y};
             }
-            shared_->callbacks.on_selection_toolbar(anchor_pt);
+            const Point win_pt = node.LocalToWindow(local_pt);
+            shared_->callbacks.on_selection_toolbar(
+                Point{std::max(16.0F, win_pt.x - 110.0F), std::max(80.0F, win_pt.y - 44.0F)});
           }
         }
         return PointerResult::Handled;
@@ -2919,7 +2919,7 @@ public:
             anchor_y = layout.slots[*ps].box_rect.y;
           }
           const float cy = std::max(anchor_y, last_bottom + 8.0F);
-          const float ch = c.replies.empty() ? 54.0F : 70.0F;
+          const float ch = c.replies.empty() ? 74.0F : 92.0F;
           const Rect card{card_x, cy, card_w, ch};
           last_bottom = cy + ch;
           if (!card.Intersects(visible)) continue;
@@ -2932,11 +2932,11 @@ public:
           paint.DrawText({card.x + 8.0F, card.y + 6.0F, card.width - 16.0F, 15.0F}, hdr,
                          TextStyle{Font::System(10.5F).WithWeight(FontWeight::SemiBold),
                                    c.resolved ? Color::Rgb(110, 120, 132) : Color::Rgb(146, 102, 16)});
-          paint.DrawText({card.x + 8.0F, card.y + 23.0F, card.width - 16.0F, 26.0F}, c.text,
+          paint.DrawText({card.x + 8.0F, card.y + 23.0F, card.width - 16.0F, 44.0F}, c.text,
                          TextStyle{Font::System(10.5F), Color::Rgb(56, 64, 76)},
                          TextLayoutOptions{.wrap = TextWrap::Word});
           if (!c.replies.empty()) {
-            paint.DrawText({card.x + 8.0F, card.y + 50.0F, card.width - 16.0F, 15.0F},
+            paint.DrawText({card.x + 8.0F, card.y + 70.0F, card.width - 16.0F, 16.0F},
                            c.replies.back(),
                            TextStyle{Font::System(9.5F), Color::Rgb(92, 102, 116)});
           }
