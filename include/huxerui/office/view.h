@@ -746,6 +746,20 @@ public:
   bool ReorderSlideElementZ(std::size_t element_index, bool to_front) const;
   /// @brief Duplicates an element on the active slide with a small diagonal offset and selects the copy.
   bool DuplicateSlideElement(std::size_t element_index) const;
+  /// @brief Adds a styled geometric vector shape (Rectangle, RoundedRect, Ellipse, ArrowRight, Badge) to the active slide.
+  bool AddShapeToActiveSlide(SlideShapeKind kind, std::string text = {},
+                             std::string fill_rgb = {}, std::string stroke_rgb = {}) const;
+  /// @brief Updates plain text inside a slide element (syncing slide.title when editing a Title element).
+  bool EditSlideElementText(std::size_t element_index, std::string text) const;
+  /// @brief Updates visual styling (fill, stroke, text color, font size, alignment) on a slide element.
+  bool StyleSlideElement(std::size_t element_index,
+                         std::optional<std::string> fill_rgb = std::nullopt,
+                         std::optional<std::string> stroke_rgb = std::nullopt,
+                         std::optional<std::string> text_rgb = std::nullopt,
+                         std::optional<double> font_size_pt = std::nullopt,
+                         std::optional<ParagraphAlign> align = std::nullopt) const;
+  /// @brief Moves a slide directly from from_index to to_index (for thumbnail drag-to-reorder).
+  bool MoveSlideTo(std::size_t from_index, std::size_t to_index) const;
   /// @brief Sets the transition effect name ("none", "fade", "push", "wipe", "zoom") on the active slide.
   bool SetActiveSlideTransition(std::string transition) const;
   /// @brief Sets a custom slide background RGB hex (or empty to follow theme) on the active slide.

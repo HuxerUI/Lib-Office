@@ -935,6 +935,22 @@ void TestInteractiveEditingAndFormatting() {
     EXPECT(pctrl.SelectedSlideElementIndex() == 0);
     EXPECT(pctrl.ReorderSlideElementZ(0, true));
     EXPECT(pctrl.SelectedSlideElementIndex() == n_els - 1);
+
+    // B2-2: Geometric shapes library, in-place element text & style editing, and slide drag reorder
+    EXPECT(pctrl.AddShapeToActiveSlide(SlideShapeKind::ArrowRight, "Launch", "2B579A", "1E3A5F"));
+    const auto sh_i = pctrl.SelectedSlideElementIndex();
+    EXPECT(sh_i.has_value());
+    EXPECT(pctrl.Document()->PresentationData()->slides[1].elements[*sh_i].shape_kind == SlideShapeKind::ArrowRight);
+    EXPECT(pctrl.EditSlideElementText(*sh_i, "Ship v1.0"));
+    EXPECT(pctrl.Document()->PresentationData()->slides[1].elements[*sh_i].PlainText() == "Ship v1.0");
+    EXPECT(pctrl.StyleSlideElement(*sh_i, std::string("217346"), std::nullopt, std::string("FFFFFF"), 18.0,
+                                   ParagraphAlign::Center));
+    const auto& styled = pctrl.Document()->PresentationData()->slides[1].elements[*sh_i];
+    EXPECT(styled.fill_rgb == "217346" && styled.text_rgb == "FFFFFF" &&
+           styled.font_size_pt.has_value() && std::fabs(*styled.font_size_pt - 18.0) < 0.1);
+    EXPECT(pctrl.MoveSlideTo(1, 0));
+    EXPECT(pctrl.ActiveSlideIndex() == 0);
+    EXPECT(pctrl.Document()->PresentationData()->slides[0].title == "Roadmap");
   }
 }
 

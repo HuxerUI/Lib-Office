@@ -5628,6 +5628,140 @@ bool OfficeController::DuplicateSlideElement(std::size_t element_index) const {
   return true;
 }
 
+bool OfficeController::AddShapeToActiveSlide(SlideShapeKind kind, std::string text,
+                                             std::string fill_rgb, std::string stroke_rgb) const {
+  if (!state_->doc || !state_->doc->PresentationData()) return false;
+  if (state_->active_slide >= state_->doc->PresentationData()->slides.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& sl = state_->doc->PresentationData()->slides[state_->active_slide];
+  const double shift = static_cast<double>(sl.elements.size() % 6) * 20.0;
+  SlideElement el;
+  el.kind = SlideElementKind::Shape;
+  el.shape_kind = kind;
+  el.id = std::to_string(sl.elements.size() + 80);
+  el.x_pt = 140.0 + shift;
+  el.y_pt = 220.0 + shift * 0.6;
+  switch (kind) {
+    case SlideShapeKind::Rectangle:
+      el.name = "Rectangle";
+      el.width_pt = 210.0;
+      el.height_pt = 110.0;
+      el.fill_rgb = fill_rgb.empty() ? "EBF3FE" : std::move(fill_rgb);
+      el.stroke_rgb = stroke_rgb.empty() ? "2B579A" : std::move(stroke_rgb);
+      el.text_rgb = "1E3A5F";
+      if (text.empty()) text = "Process Step";
+      break;
+    case SlideShapeKind::RoundedRect:
+      el.name = "Rounded Rectangle";
+      el.width_pt = 230.0;
+      el.height_pt = 104.0;
+      el.fill_rgb = fill_rgb.empty() ? "FFF4EE" : std::move(fill_rgb);
+      el.stroke_rgb = stroke_rgb.empty() ? "D24726" : std::move(stroke_rgb);
+      el.text_rgb = "7C2D12";
+      if (text.empty()) text = "Highlight Card";
+      break;
+    case SlideShapeKind::Ellipse:
+      el.name = "Ellipse";
+      el.width_pt = 156.0;
+      el.height_pt = 156.0;
+      el.fill_rgb = fill_rgb.empty() ? "E8F5EE" : std::move(fill_rgb);
+      el.stroke_rgb = stroke_rgb.empty() ? "217346" : std::move(stroke_rgb);
+      el.text_rgb = "14532D";
+      if (text.empty()) text = "Core Node";
+      break;
+    case SlideShapeKind::ArrowRight:
+      el.name = "Right Arrow";
+      el.width_pt = 190.0;
+      el.height_pt = 76.0;
+      el.fill_rgb = fill_rgb.empty() ? "2B579A" : std::move(fill_rgb);
+      el.stroke_rgb = stroke_rgb.empty() ? "1E3A5F" : std::move(stroke_rgb);
+      el.text_rgb = "FFFFFF";
+      if (text.empty()) text = "Next";
+      break;
+    case SlideShapeKind::Badge:
+    default:
+      el.name = "Badge";
+      el.width_pt = 160.0;
+      el.height_pt = 44.0;
+      el.fill_rgb = fill_rgb.empty() ? "D24726" : std::move(fill_rgb);
+      el.stroke_rgb = stroke_rgb.empty() ? "B8391B" : std::move(stroke_rgb);
+      el.text_rgb = "FFFFFF";
+      if (text.empty()) text = "KEY MILESTONE";
+      break;
+  }
+  el.align = ParagraphAlign::Center;
+  el.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = std::move(text), .bold = true}}});
+  sl.elements.push_back(std::move(el));
+  state_->selected_slide_element = sl.elements.size() - 1;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::EditSlideElementText(std::size_t element_index, std::string text) const {
+  if (!state_->doc || !state_->doc->PresentationData()) return false;
+  const auto& slides = state_->doc->PresentationData()->slides;
+  if (state_->active_slide >= slides.size() || element_index >= slides[state_->active_slide].elements.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& sl = state_->doc->PresentationData()->slides[state_->active_slide];
+  auto& el = sl.elements[element_index];
+  if (el.kind == SlideElementKind::Title) {
+    sl.title = text;
+  }
+  const bool was_bold = !el.paragraphs.empty() && !el.paragraphs.front().runs.empty() && el.paragraphs.front().runs.front().bold;
+  el.paragraphs.clear();
+  std::size_t p = 0;
+  while (p <= text.size()) {
+    const std::size_t nl = text.find('\n', p);
+    std::string line = (nl == std::string::npos) ? text.substr(p) : text.substr(p, nl - p);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    el.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = std::move(line), .bold = was_bold}}});
+    if (nl == std::string::npos) break;
+    p = nl + 1;
+  }
+  state_->dirty = true;
+  state_->RefreshSearch();
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::StyleSlideElement(std::size_t element_index,
+                                         std::optional<std::string> fill_rgb,
+                                         std::optional<std::string> stroke_rgb,
+                                         std::optional<std::string> text_rgb,
+                                         std::optional<double> font_size_pt,
+                                         std::optional<ParagraphAlign> align) const {
+  if (!state_->doc || !state_->doc->PresentationData()) return false;
+  const auto& slides = state_->doc->PresentationData()->slides;
+  if (state_->active_slide >= slides.size() || element_index >= slides[state_->active_slide].elements.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& el = state_->doc->PresentationData()->slides[state_->active_slide].elements[element_index];
+  if (fill_rgb.has_value()) el.fill_rgb = std::move(*fill_rgb);
+  if (stroke_rgb.has_value()) el.stroke_rgb = std::move(*stroke_rgb);
+  if (text_rgb.has_value()) el.text_rgb = std::move(*text_rgb);
+  if (font_size_pt.has_value()) el.font_size_pt = std::clamp(*font_size_pt, 8.0, 72.0);
+  if (align.has_value()) el.align = *align;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::MoveSlideTo(std::size_t from_index, std::size_t to_index) const {
+  if (!state_->doc || !state_->doc->PresentationData()) return false;
+  const std::size_t n = state_->doc->PresentationData()->slides.size();
+  if (from_index >= n || to_index >= n || from_index == to_index) return false;
+  state_->PushUndoAndDetach();
+  if (!state_->doc->MoveSlide(from_index, to_index)) {
+    state_->RollbackUndoDetach();
+    return false;
+  }
+  state_->active_slide = to_index;
+  state_->selected_slide_element.reset();
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
 bool OfficeController::SetActiveSlideTransition(std::string transition) const {
   if (!state_->doc || !state_->doc->PresentationData()) return false;
   if (state_->active_slide >= state_->doc->PresentationData()->slides.size()) return false;

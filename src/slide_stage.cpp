@@ -19,6 +19,9 @@
 #include <huxerui/huxerui.h>
 #include <huxerui/paint.h>
 #include <huxerui/text.h>
+#include <huxerui/text_input.h>
+#include <huxerui/theme.h>
+#include <huxerui/vector.h>
 
 #include "internal/controller_access.h"
 
@@ -280,11 +283,62 @@ void PaintSlideElement(PaintContext& paint, const OfficeDocument& doc, const Sli
 
   // Title, Subtitle, Body, TextBox, Shape
   const std::string text = el.PlainText();
-  if (el.kind == SlideElementKind::TextBox || el.kind == SlideElementKind::Shape) {
-    const Color fill_c = Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.12F};
+  const Color fill_c = !el.fill_rgb.empty()
+                           ? ParseHex(el.fill_rgb, Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.14F})
+                           : Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.12F};
+  const Color stroke_c = !el.stroke_rgb.empty() ? ParseHex(el.stroke_rgb, theme.stripe) : theme.stripe;
+  const StrokeStyle shape_stroke{.width = std::max(0.75F, 1.5F * scale)};
+
+  if (el.kind == SlideElementKind::Shape && el.shape_kind != SlideShapeKind::None) {
+    if (el.shape_kind == SlideShapeKind::Rectangle) {
+      paint.DrawRect(r, fill_c, CornerRadii{2.0F * scale});
+      paint.DrawBorder(r, stroke_c, shape_stroke, CornerRadii{2.0F * scale});
+    } else if (el.shape_kind == SlideShapeKind::RoundedRect) {
+      paint.DrawRect(r, fill_c, CornerRadii{14.0F * scale});
+      paint.DrawBorder(r, stroke_c, shape_stroke, CornerRadii{14.0F * scale});
+    } else if (el.shape_kind == SlideShapeKind::Badge) {
+      const float rad = std::min(r.height, r.width) * 0.5F;
+      paint.DrawRect(r, fill_c, CornerRadii{rad});
+      paint.DrawBorder(r, stroke_c, shape_stroke, CornerRadii{rad});
+    } else if (el.shape_kind == SlideShapeKind::Ellipse) {
+      Path ell;
+      const float cx = r.x + r.width * 0.5F;
+      const float cy = r.y + r.height * 0.5F;
+      const float rx = std::max(1.0F, r.width * 0.5F - 1.0F);
+      const float ry = std::max(1.0F, r.height * 0.5F - 1.0F);
+      constexpr int kSegs = 36;
+      for (int si = 0; si < kSegs; ++si) {
+        const float a = static_cast<float>(si) * (6.2831853F / static_cast<float>(kSegs));
+        const Point pt{cx + rx * std::cos(a), cy + ry * std::sin(a)};
+        if (si == 0) ell.MoveTo(pt);
+        else ell.LineTo(pt);
+      }
+      ell.Close();
+      paint.FillPath(ell, fill_c);
+      paint.StrokePath(ell, stroke_c, shape_stroke);
+    } else if (el.shape_kind == SlideShapeKind::ArrowRight) {
+      const float shaft_t = r.y + r.height * 0.24F;
+      const float shaft_b = r.y + r.height * 0.76F;
+      const float head_x = r.x + r.width * 0.64F;
+      Path arr;
+      arr.MoveTo({r.x, shaft_t})
+          .LineTo({head_x, shaft_t})
+          .LineTo({head_x, r.y})
+          .LineTo({r.x + r.width, r.y + r.height * 0.5F})
+          .LineTo({head_x, r.y + r.height})
+          .LineTo({head_x, shaft_b})
+          .LineTo({r.x, shaft_b})
+          .Close();
+      paint.FillPath(arr, fill_c);
+      paint.StrokePath(arr, stroke_c, shape_stroke);
+    }
+  } else if (el.kind == SlideElementKind::TextBox || el.kind == SlideElementKind::Shape) {
     paint.DrawRect(r, fill_c, CornerRadii{6.0F * scale});
-    paint.DrawBorder(r, theme.stripe, StrokeStyle{.width = std::max(0.75F, 1.25F * scale)},
+    paint.DrawBorder(r, stroke_c, StrokeStyle{.width = std::max(0.75F, 1.25F * scale)},
                      CornerRadii{6.0F * scale});
+  } else if (!el.fill_rgb.empty() || !el.stroke_rgb.empty()) {
+    if (!el.fill_rgb.empty()) paint.DrawRect(r, fill_c, CornerRadii{4.0F * scale});
+    if (!el.stroke_rgb.empty()) paint.DrawBorder(r, stroke_c, shape_stroke, CornerRadii{4.0F * scale});
   }
 
   float fsize = 15.0F;
@@ -305,12 +359,20 @@ void PaintSlideElement(PaintContext& paint, const OfficeDocument& doc, const Sli
     ta = is_title_layout ? TextAlign::Center : TextAlign::Leading;
     tva = TextVerticalAlign::Center;
   } else if (el.kind == SlideElementKind::TextBox || el.kind == SlideElementKind::Shape) {
-    fsize = 13.5F;
+    fsize = (el.shape_kind == SlideShapeKind::Badge) ? 12.0F : 13.5F;
+    fw = (el.kind == SlideElementKind::Shape) ? FontWeight::SemiBold : FontWeight::Regular;
     ink = theme.title_ink;
+    ta = (el.kind == SlideElementKind::Shape) ? TextAlign::Center : TextAlign::Leading;
     tva = TextVerticalAlign::Center;
   } else if (is_title_layout) {
     ta = TextAlign::Center;
   }
+
+  if (el.font_size_pt.has_value()) fsize = static_cast<float>(*el.font_size_pt);
+  if (!el.text_rgb.empty()) ink = ParseHex(el.text_rgb, ink);
+  if (el.align == ParagraphAlign::Left) ta = TextAlign::Leading;
+  else if (el.align == ParagraphAlign::Center) ta = TextAlign::Center;
+  else if (el.align == ParagraphAlign::Right) ta = TextAlign::Trailing;
 
   if (!text.empty()) {
     const float px = 8.0F * scale;
@@ -324,6 +386,22 @@ void PaintSlideElement(PaintContext& paint, const OfficeDocument& doc, const Sli
   }
 }
 
+bool IsTextEditableSlideElement(SlideElementKind k) {
+  return k == SlideElementKind::Title || k == SlideElementKind::Subtitle ||
+         k == SlideElementKind::Body || k == SlideElementKind::TextBox ||
+         k == SlideElementKind::Shape;
+}
+
+struct InlineSlideEditInfo {
+  bool active = false;
+  std::size_t slide_index = 0;
+  std::size_t element_index = 0;
+  std::string initial_text;
+  Rect rect{};
+  float font_size = 14.0F;
+  TextAlign align = TextAlign::Leading;
+};
+
 enum class StageDragMode { None, Move, ResizeNW, ResizeN, ResizeNE, ResizeE, ResizeSE, ResizeS, ResizeSW, ResizeW };
 
 struct SnapGuide {
@@ -336,6 +414,7 @@ struct StageSharedState {
   bool editable = true;
   SlideStageCallbacks callbacks;
   ViewHandle stage_handle;
+  State<InlineSlideEditInfo> inline_edit;
 };
 
 struct SlideStageModifier;
@@ -428,10 +507,32 @@ public:
 
           shared_->controller.SelectSlideElement(hit);
           const RectPt rp = ResolveElementRectPt(slide, *hit, slide_w, slide_h);
-          if (is_double && shared_->callbacks.on_double_click_element) {
-            shared_->callbacks.on_double_click_element(*hit, to_px(rp));
+          if (is_double) {
+            const auto& el = slide.elements[*hit];
+            if (IsTextEditableSlideElement(el.kind)) {
+              const float fs = el.font_size_pt.has_value()
+                                   ? static_cast<float>(*el.font_size_pt) * scale
+                                   : ((el.kind == SlideElementKind::Title) ? 24.0F * scale : 14.0F * scale);
+              TextAlign ta = TextAlign::Leading;
+              if (el.align == ParagraphAlign::Center || el.kind == SlideElementKind::Shape) ta = TextAlign::Center;
+              else if (el.align == ParagraphAlign::Right) ta = TextAlign::Trailing;
+              shared_->inline_edit = InlineSlideEditInfo{
+                  .active = true,
+                  .slide_index = s_idx,
+                  .element_index = *hit,
+                  .initial_text = el.PlainText(),
+                  .rect = to_px(rp),
+                  .font_size = std::clamp(fs, 11.0F, 32.0F),
+                  .align = ta,
+              };
+            }
+            if (shared_->callbacks.on_double_click_element) {
+              shared_->callbacks.on_double_click_element(*hit, to_px(rp));
+            }
             return PointerResult::Handled;
           }
+          const InlineSlideEditInfo cur_ed = shared_->inline_edit;
+          if (cur_ed.active) shared_->inline_edit = InlineSlideEditInfo{};
 
           drag_mode_ = StageDragMode::Move;
           drag_pointer_id_ = event.pointer_id;
@@ -446,6 +547,8 @@ public:
         }
 
         // 3. Clicked empty canvas -> deselect
+        const InlineSlideEditInfo cur_ed = shared_->inline_edit;
+        if (cur_ed.active) shared_->inline_edit = InlineSlideEditInfo{};
         shared_->controller.SelectSlideElement(std::nullopt);
         dirty_paint_ = true;
         InvalidatePaint();
@@ -739,29 +842,95 @@ void PaintSlideContent(PaintContext& paint, const OfficeDocument& doc, const Sli
 }
 
 [[huxerui::composable]]
+View FloatingSlideTextEditor(OfficeController controller, InlineSlideEditInfo info,
+                             State<InlineSlideEditInfo> edit_state, ViewHandle stage_handle) {
+  auto val = UseState(TextEditingValue::FromText(info.initial_text));
+  auto synced_key = UseState<std::uint64_t>(0);
+  auto tf_handle = UseViewHandle();
+  const std::uint64_t cur_key = (static_cast<std::uint64_t>(info.slide_index) << 32) |
+                                (static_cast<std::uint64_t>(info.element_index) + 1);
+  if (synced_key != cur_key) {
+    val = TextEditingValue::FromText(info.initial_text);
+    synced_key = cur_key;
+    UseApplicationTaskScope().Post([tf_handle] { (void)tf_handle.RequestFocus(false); });
+  }
+  TextFieldStyle tf = TextFieldStyle::Default();
+  tf.variant = TextFieldVariant::Outlined;
+  tf.show_label = false;
+  tf.text_style = TextStyle{Font::System(info.font_size), Color::Rgb(24, 32, 46)};
+  tf.caret = Color::Rgb(210, 71, 38);
+  tf.selection = Color::Rgb(210, 71, 38, 0.22F);
+  tf.border_width = 2.0F;
+  tf.focused_border_width = 2.0F;
+  tf.padding = EdgeInsets::Symmetric(6.0F, 4.0F);
+  tf.outlined.background = Color::Rgb(255, 255, 255, 0.96F);
+  tf.outlined.border = Color::Rgb(26, 115, 232);
+  tf.outlined.focused_border = Color::Rgb(26, 115, 232);
+  tf.outlined.corner_radii = CornerRadii{4.0F};
+  tf.outlined.minimum_height = std::max(28.0F, info.rect.height);
+  ThemeDefinition def;
+  def.Set(std::move(tf));
+
+  return Column {
+    Column {}.With(Frame{.height = std::max(0.0F, info.rect.y)}),
+    Row {
+      Column {}.With(Frame{.width = std::max(0.0F, info.rect.x)}),
+      Theme(def,
+            TextField(val)
+                .Align(info.align)
+                .LineLimits(TextFieldLineLimits::MultiLine(1, 8))
+                .OnChanged([controller, info, val](const TextEditingValue& v) {
+                  val = v;
+                  controller.EditSlideElementText(info.element_index, v.text);
+                })
+                .With(Frame{.width = std::max(96.0F, info.rect.width),
+                            .height = std::max(32.0F, info.rect.height)},
+                      tf_handle)
+                .On<ViewEvents::KeyDown>([edit_state, stage_handle](const KeyEvent& ev) {
+                  if (ev.key == Key::Escape) {
+                    edit_state = InlineSlideEditInfo{};
+                    (void)stage_handle.RequestFocus(false);
+                    return true;
+                  }
+                  return false;
+                })),
+    },
+  }.With(Grow());
+}
+
+[[huxerui::composable]]
 huxerui::View SlideStageSurface(OfficeController controller, bool editable, SlideStageCallbacks callbacks) {
   auto doc = ControllerAccess::SharedDoc(controller);
   if (!doc || !doc->PresentationData() || doc->PresentationData()->slides.empty()) {
     return Column {}.With(Frame{.width = 640.0F, .height = 360.0F});
   }
   const auto& pres = *doc->PresentationData();
+  const std::size_t active_s = std::min(controller.ActiveSlideIndex(), pres.slides.size() - 1);
   const float zoom = controller.Zoom();
   const float aspect_h = static_cast<float>(pres.slide_height_pt / std::max(1.0, pres.slide_width_pt));
   const float stage_w = std::clamp(static_cast<float>(pres.slide_width_pt) * 0.86F * zoom, 500.0F, 1280.0F);
   const float stage_h = stage_w * aspect_h;
+  const float scale = static_cast<float>(stage_w / std::max(100.0, pres.slide_width_pt));
 
   const std::uint64_t d_rev = ControllerAccess::DocRevision(controller);
   const std::uint64_t u_rev = ControllerAccess::UiRevision(controller);
   auto stage_handle = UseViewHandle();
+  auto inline_edit = UseState<InlineSlideEditInfo>(InlineSlideEditInfo{});
+  auto last_slide = UseState<std::size_t>(std::size_t{active_s});
+  if (last_slide != active_s) {
+    inline_edit = InlineSlideEditInfo{};
+    last_slide = active_s;
+  }
 
   auto shared = std::make_shared<StageSharedState>(StageSharedState{
       .controller = controller,
       .editable = editable,
       .callbacks = std::move(callbacks),
       .stage_handle = stage_handle,
+      .inline_edit = inline_edit,
   });
 
-  return Column {}.With(
+  View stage = Column {}.With(
       Frame{.width = stage_w, .height = stage_h},
       Border(Color::Rgb(203, 210, 220), 1.0F),
       Shadow{Color::Rgb(15, 23, 42, 0.14F), {0.0F, 6.0F}, 20.0F, 0.0F},
@@ -773,18 +942,37 @@ huxerui::View SlideStageSurface(OfficeController controller, bool editable, Slid
           shared->callbacks.on_context_menu(shared->controller.SelectedSlideElementIndex(), window_pos);
         }
       })
-      .On<ViewEvents::KeyDown>([shared, controller](const KeyEvent& ev) {
+      .On<ViewEvents::KeyDown>([shared, controller, scale](const KeyEvent& ev) {
+        const InlineSlideEditInfo cur_ed = shared->inline_edit;
+        if (cur_ed.active) return false;
         if (!shared->editable) return false;
         auto sel = controller.SelectedSlideElementIndex();
         if (!sel) return false;
         auto d = ControllerAccess::SharedDoc(controller);
         if (!d || !d->PresentationData() || d->PresentationData()->slides.empty()) return false;
         const auto& p = *d->PresentationData();
-        const auto& sl = p.slides[std::min(controller.ActiveSlideIndex(), p.slides.size() - 1)];
+        const std::size_t si = std::min(controller.ActiveSlideIndex(), p.slides.size() - 1);
+        const auto& sl = p.slides[si];
         if (*sel >= sl.elements.size()) return false;
 
         if (ev.key == Key::Escape) {
           controller.SelectSlideElement(std::nullopt);
+          return true;
+        }
+        if (ev.key == Key::Enter && IsTextEditableSlideElement(sl.elements[*sel].kind)) {
+          const auto& el = sl.elements[*sel];
+          const RectPt rp = ResolveElementRectPt(sl, *sel, p.slide_width_pt, p.slide_height_pt);
+          shared->inline_edit = InlineSlideEditInfo{
+              .active = true,
+              .slide_index = si,
+              .element_index = *sel,
+              .initial_text = el.PlainText(),
+              .rect = {static_cast<float>(rp.x) * scale, static_cast<float>(rp.y) * scale,
+                       static_cast<float>(rp.w) * scale, static_cast<float>(rp.h) * scale},
+              .font_size = std::clamp((el.kind == SlideElementKind::Title ? 24.0F : 14.0F) * scale, 11.0F, 32.0F),
+              .align = (el.align == ParagraphAlign::Center || el.kind == SlideElementKind::Shape)
+                           ? TextAlign::Center : TextAlign::Leading,
+          };
           return true;
         }
         if (ev.key == Key::Delete || ev.key == Key::Backspace) {
@@ -802,6 +990,15 @@ huxerui::View SlideStageSurface(OfficeController controller, bool editable, Slid
         }
         return false;
       });
+
+  const InlineSlideEditInfo ed = inline_edit;
+  if (ed.active && editable) {
+    return Stack {
+      std::move(stage),
+      FloatingSlideTextEditor(controller, ed, inline_edit, stage_handle),
+    }.With(Frame{.width = stage_w, .height = stage_h});
+  }
+  return stage;
 }
 
 } // namespace huxerui::office::internal

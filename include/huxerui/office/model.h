@@ -820,10 +820,28 @@ enum class SlideElementKind {
   Video,    ///< Embedded or linked video player card.
 };
 
+/// @brief Geometric vector preset for slide shape elements.
+enum class SlideShapeKind {
+  /// Default non-geometric text container.
+  None,
+  /// Sharp-cornered rectangle.
+  Rectangle,
+  /// Rounded rectangle card.
+  RoundedRect,
+  /// Circle or ellipse.
+  Ellipse,
+  /// Block right-pointing arrow.
+  ArrowRight,
+  /// Pill-shaped highlight badge.
+  Badge,
+};
+
 /// @brief One positioned element on a PowerPoint slide.
 struct SlideElement {
   /// Semantic element category.
   SlideElementKind kind = SlideElementKind::Shape;
+  /// Vector shape geometry preset when kind == SlideElementKind::Shape.
+  SlideShapeKind shape_kind = SlideShapeKind::None;
   /// Shape identifier (cNvPr/@id).
   std::string id;
   /// Shape display name (cNvPr/@name).
@@ -836,6 +854,16 @@ struct SlideElement {
   double width_pt = 0.0;
   /// Element height in typographic points.
   double height_pt = 0.0;
+  /// Optional six-digit uppercase RGB hex shape fill color without '#'.
+  std::string fill_rgb;
+  /// Optional six-digit uppercase RGB hex shape outline color without '#'.
+  std::string stroke_rgb;
+  /// Optional six-digit uppercase RGB hex text foreground color without '#'.
+  std::string text_rgb;
+  /// Optional explicit font size in typographic points.
+  std::optional<double> font_size_pt;
+  /// Optional horizontal text alignment override inside the element.
+  ParagraphAlign align = ParagraphAlign::Default;
   /// Paragraphs contained in text shapes and placeholders.
   std::vector<OfficeParagraph> paragraphs;
   /// Populated when kind == SlideElementKind::Table.

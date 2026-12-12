@@ -2160,6 +2160,9 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
   auto cf_anchor = UseViewHandle();
   auto slide_layout_anchor = UseViewHandle();
   auto slide_bg_anchor = UseViewHandle();
+  auto shape_anchor = UseViewHandle();
+  auto shape_fill_anchor = UseViewHandle();
+  auto shape_stroke_anchor = UseViewHandle();
   auto tbl_fill_anchor = UseViewHandle();
 
   const OfficeDocument* doc = controller.Document();
@@ -2912,10 +2915,25 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
           },
           Tr(strings::grp_slide_layout), pal));
 
+      auto open_shapes_popup = [popup, shape_anchor, pal, controller,
+                                s0 = Tr(strings::shape_rect), s1 = Tr(strings::shape_round_rect),
+                                s2 = Tr(strings::shape_ellipse), s3 = Tr(strings::shape_arrow),
+                                s4 = Tr(strings::shape_badge)] {
+        ShowOfficeMenuPopup(popup, shape_anchor, pal, {
+            {.label = s0, .icon = IconKind::Borders, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::Rectangle); }},
+            {.label = s1, .icon = IconKind::TextBox, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::RoundedRect); }},
+            {.label = s2, .icon = IconKind::Palette, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::Ellipse); }},
+            {.label = s3, .icon = IconKind::ChevronRight, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::ArrowRight); }},
+            {.label = s4, .icon = IconKind::Sparkle, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::Badge); }},
+        }, 176.0F);
+      };
+
       groups.Add(RibbonGroup(
           Row {
             FlatToolBtn(OfficeIcon(IconKind::TextBox, pal.accent, 16.0F), Tr(strings::btn_textbox), pal, false, true,
                         [controller] { controller.AddTextBoxToActiveSlide("Key insight callout"); }),
+            FlatToolBtn(OfficeIcon(IconKind::Sparkle, pal.accent, 16.0F), Tr(strings::btn_shapes), pal, false, true,
+                        open_shapes_popup, true).With(shape_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Picture, pal.accent, 16.0F), Tr(strings::btn_picture), pal, false, true,
                         open_picture_popup, true).With(picture_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Video, pal.accent, 16.0F), Tr(strings::btn_video), pal, false, true,
@@ -2930,6 +2948,57 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                         }, true).With(table_anchor),
           }.With(Spacing(1.0F)),
           Tr(strings::grp_slide_insert), pal));
+
+      if (auto sel_el = controller.SelectedSlideElementIndex();
+          sel_el.has_value() && doc && doc->PresentationData() &&
+          controller.ActiveSlideIndex() < doc->PresentationData()->slides.size() &&
+          *sel_el < doc->PresentationData()->slides[controller.ActiveSlideIndex()].elements.size()) {
+        const auto& el = doc->PresentationData()->slides[controller.ActiveSlideIndex()].elements[*sel_el];
+        const std::size_t ei = *sel_el;
+        groups.Add(RibbonGroup(
+            Column {
+              Row {
+                IconColorSplitBtn(
+                    IconKind::FillBucket,
+                    el.fill_rgb.empty() ? pal.accent_soft : ParseHexColor(el.fill_rgb, pal.accent_soft),
+                    pal, shape_fill_anchor,
+                    [popup, shape_fill_anchor, pal, cur = el.fill_rgb, controller, ei,
+                     clr = Tr(strings::menu_auto_color), th = Tr(strings::color_theme), st = Tr(strings::color_standard)] {
+                      ShowOfficeColorPopup(popup, shape_fill_anchor, pal, cur, clr, th, st,
+                                           [controller, ei](std::string hex) {
+                                             controller.StyleSlideElement(ei, std::move(hex));
+                                           });
+                    }),
+                FontColorSplitBtn(
+                    el.text_rgb.empty() ? pal.ink : ParseHexColor(el.text_rgb, pal.ink),
+                    pal, shape_stroke_anchor,
+                    [popup, shape_stroke_anchor, pal, cur = el.text_rgb, controller, ei,
+                     clr = Tr(strings::menu_auto_color), th = Tr(strings::color_theme), st = Tr(strings::color_standard)] {
+                      ShowOfficeColorPopup(popup, shape_stroke_anchor, pal, cur, clr, th, st,
+                                           [controller, ei](std::string hex) {
+                                             controller.StyleSlideElement(ei, std::nullopt, std::nullopt, std::move(hex));
+                                           });
+                    }),
+              }.With(Spacing(3.0F)),
+              Row {
+                MiniIconToggle(IconKind::AlignLeft, pal, el.align == ParagraphAlign::Left, true,
+                               [controller, ei] { controller.StyleSlideElement(ei, std::nullopt, std::nullopt, std::nullopt, std::nullopt, ParagraphAlign::Left); }, 22.0F),
+                MiniIconToggle(IconKind::AlignCenter, pal, el.align == ParagraphAlign::Center, true,
+                               [controller, ei] { controller.StyleSlideElement(ei, std::nullopt, std::nullopt, std::nullopt, std::nullopt, ParagraphAlign::Center); }, 22.0F),
+                MiniIconToggle(IconKind::AlignRight, pal, el.align == ParagraphAlign::Right, true,
+                               [controller, ei] { controller.StyleSlideElement(ei, std::nullopt, std::nullopt, std::nullopt, std::nullopt, ParagraphAlign::Right); }, 22.0F),
+                MiniToggle("A+", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                           [controller, ei, cur_fs = el.font_size_pt.value_or(15.0)] {
+                             controller.StyleSlideElement(ei, std::nullopt, std::nullopt, std::nullopt, cur_fs + 2.0);
+                           }, 24.0F),
+                MiniToggle("A-", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                           [controller, ei, cur_fs = el.font_size_pt.value_or(15.0)] {
+                             controller.StyleSlideElement(ei, std::nullopt, std::nullopt, std::nullopt, cur_fs - 2.0);
+                           }, 24.0F),
+              }.With(Spacing(2.0F)),
+            }.With(Spacing(4.0F)),
+            Tr(strings::btn_shapes), pal));
+      }
 
       groups.Add(RibbonGroup(
           Row {
@@ -3087,6 +3156,19 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                         }, true).With(table_anchor),
             FlatToolBtn(OfficeIcon(IconKind::TextBox, pal.ink, 16.0F), Tr(strings::btn_textbox), pal, false, true,
                         [controller] { controller.AddTextBoxToActiveSlide("Callout annotation"); }),
+            FlatToolBtn(OfficeIcon(IconKind::Sparkle, pal.accent, 16.0F), Tr(strings::btn_shapes), pal, false, true,
+                        [popup, shape_anchor, pal, controller,
+                         s0 = Tr(strings::shape_rect), s1 = Tr(strings::shape_round_rect),
+                         s2 = Tr(strings::shape_ellipse), s3 = Tr(strings::shape_arrow),
+                         s4 = Tr(strings::shape_badge)] {
+                          ShowOfficeMenuPopup(popup, shape_anchor, pal, {
+                              {.label = s0, .icon = IconKind::Borders, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::Rectangle); }},
+                              {.label = s1, .icon = IconKind::TextBox, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::RoundedRect); }},
+                              {.label = s2, .icon = IconKind::Palette, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::Ellipse); }},
+                              {.label = s3, .icon = IconKind::ChevronRight, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::ArrowRight); }},
+                              {.label = s4, .icon = IconKind::Sparkle, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::Badge); }},
+                          }, 176.0F);
+                        }, true).With(shape_anchor),
           }.With(Spacing(2.0F)),
           Tr(strings::grp_slide_insert), pal, false));
     }
@@ -4093,7 +4175,6 @@ huxerui::View SlideThumbnailListView(OfficeController controller, bool editable)
   if (!doc || !doc->PresentationData()) return Column {}.With(Frame{.width = 192.0F});
 
   const auto& pres = *doc->PresentationData();
-  const SlideVisualTheme theme = ResolveSlideTheme(pres.theme_id);
   const std::size_t active = controller.ActiveSlideIndex();
   auto thumb_ctx = UsePopup();
 
@@ -4137,18 +4218,17 @@ huxerui::View SlideThumbnailListView(OfficeController controller, bool editable)
     }, 20.0F));
   }
 
+  auto doc_sp = internal::ControllerAccess::SharedDoc(controller);
+  auto drag_from = UseState<std::optional<std::size_t>>(std::nullopt);
+  const float thumb_w = 154.0F;
+  const float thumb_h = std::clamp(thumb_w * static_cast<float>(pres.slide_height_pt / std::max(1.0, pres.slide_width_pt)), 76.0F, 118.0F);
+
   Views thumbs;
   for (std::size_t i = 0; i < pres.slides.size(); ++i) {
     const bool is_cur = (i == active);
     const auto& slide = pres.slides[i];
-    const Color card_bg = slide.background_rgb.empty() ? theme.slide_bg : ParseHexColor(slide.background_rgb, theme.slide_bg);
-    std::string body_preview;
-    for (const auto& el : slide.elements) {
-      if (el.kind == SlideElementKind::Body || el.kind == SlideElementKind::TextBox) {
-        body_preview = el.PlainText();
-        if (!body_preview.empty()) break;
-      }
-    }
+    const std::optional<std::size_t> cur_drag = drag_from;
+    const bool is_dragging_this = (cur_drag.has_value() && *cur_drag == i);
 
     thumbs.Add(
         Row {
@@ -4161,31 +4241,34 @@ huxerui::View SlideThumbnailListView(OfficeController controller, bool editable)
                 : View(Column {}.With(Frame{.height = 1.0F})),
           }.With(Frame{.width = 18.0F}, Spacing(3.0F), Padding(EdgeInsets{.top = 4.0F}),
                  CrossAlign(CrossAxisAlignment::Center)),
-          Column {
-            Column {}.With(Frame{.height = 4.0F}, Background(theme.stripe)),
-            Column {
-              Text(slide.title.empty() ? ("Slide " + std::to_string(i + 1)) : slide.title)
-                  .LineLimit(1)
-                  .Overflow(TextOverflow::Ellipsis)
-                  .Style(TextStyle{Font::System(9.5F).WithWeight(FontWeight::Bold), theme.title_ink}),
-              Text(body_preview.empty() ? " " : body_preview)
-                  .LineLimit(3)
-                  .Overflow(TextOverflow::Ellipsis)
-                  .Style(TextStyle{Font::System(7.5F), theme.body_ink}),
-            }.With(Spacing(3.0F), Padding(EdgeInsets::Symmetric(7.0F, 6.0F)), CrossAlign(CrossAxisAlignment::Stretch)),
-          }.With(
-              Frame{.width = 154.0F, .height = 90.0F},
-              Background(card_bg),
+          Canvas([doc_sp, i](PaintContext& p, Size s) {
+            if (!doc_sp || !doc_sp->PresentationData() || i >= doc_sp->PresentationData()->slides.size()) return;
+            const auto& pr = *doc_sp->PresentationData();
+            internal::PaintSlideContent(p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
+          }).With(
+              Frame{.width = thumb_w, .height = thumb_h},
               Border(is_cur ? pal.accent : pal.border_strong, is_cur ? 2.0F : 1.0F),
-              CornerRadius(3.0F),
-              CrossAlign(CrossAxisAlignment::Stretch)),
+              CornerRadius(3.0F)),
         }.Key(i).With(
             Spacing(4.0F),
             Padding(EdgeInsets::Symmetric(4.0F, 4.0F)),
-            Background(is_cur ? pal.accent_soft : Color::Transparent()),
+            Background(is_dragging_this ? Color{pal.accent.red, pal.accent.green, pal.accent.blue, 0.16F}
+                                        : (is_cur ? pal.accent_soft : Color::Transparent())),
             CornerRadius(4.0F),
             PointerCursor(PointerCursorKind::Hand))
-            .OnClick([controller, i] { controller.SetActiveSlide(i); })
+            .On<ViewEvents::Pointer>([controller, editable, i, drag_from](const PointerEvent& ev) {
+              if (ev.changed_button == PointerButton::Secondary) return;
+              if (ev.type == PointerEventType::Down) {
+                controller.SetActiveSlide(i);
+                if (editable) drag_from = i;
+              } else if (ev.type == PointerEventType::Up) {
+                const std::optional<std::size_t> from = drag_from;
+                drag_from = std::nullopt;
+                if (editable && from.has_value() && *from != i) {
+                  controller.MoveSlideTo(*from, i);
+                }
+              }
+            })
             .On<ViewEvents::ContextMenuRequested>([open_thumb_ctx, i](Point pos) {
               open_thumb_ctx(i, pos);
             }));
@@ -4216,39 +4299,26 @@ huxerui::View SlideStageView(OfficeController controller, bool editable) {
   }
 
   const auto& pres = *doc->PresentationData();
-  const SlideVisualTheme theme = ResolveSlideTheme(pres.theme_id);
 
   if (controller.SlideSorterMode()) {
+    auto doc_sp = internal::ControllerAccess::SharedDoc(controller);
     Views grid_rows;
     const std::size_t per_row = 3;
     for (std::size_t r0 = 0; r0 < pres.slides.size(); r0 += per_row) {
       Views row_cards;
       for (std::size_t i = r0; i < std::min(pres.slides.size(), r0 + per_row); ++i) {
-        const auto& sl = pres.slides[i];
         const bool is_cur = (i == controller.ActiveSlideIndex());
-        const Color card_bg = sl.background_rgb.empty() ? theme.slide_bg : ParseHexColor(sl.background_rgb, theme.slide_bg);
         row_cards.Add(
             Column {
-              Column {}.With(Frame{.height = 5.0F}, Background(theme.stripe)),
-              Column {
-                Text(sl.title.empty() ? ("Slide " + std::to_string(i + 1)) : sl.title)
-                    .LineLimit(2)
-                    .Overflow(TextOverflow::Ellipsis)
-                    .Style(TextStyle{Font::System(13.0F).WithWeight(FontWeight::Bold), theme.title_ink}),
-                Spacer(),
-                Row {
-                  Text(std::to_string(i + 1)).Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::Bold), pal.accent}),
-                  Spacer(),
-                  Text(sl.layout_name.empty() ? Tr(strings::slides_title) : sl.layout_name)
-                      .Style(TextStyle{Font::System(9.5F), theme.footer_ink}),
-                },
-              }.With(Grow(), Padding(12.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+              Canvas([doc_sp, i](PaintContext& p, Size s) {
+                if (!doc_sp || !doc_sp->PresentationData() || i >= doc_sp->PresentationData()->slides.size()) return;
+                const auto& pr = *doc_sp->PresentationData();
+                internal::PaintSlideContent(p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
+              }).With(Frame{.width = 260.0F, .height = 148.0F}),
             }.Key(i).With(
-                Frame{.width = 260.0F, .height = 152.0F},
-                Background(card_bg),
+                Frame{.width = 262.0F, .height = 150.0F},
                 Border(is_cur ? pal.accent : pal.border_strong, is_cur ? 2.5F : 1.0F),
                 CornerRadius(6.0F),
-                CrossAlign(CrossAxisAlignment::Stretch),
                 PointerCursor(PointerCursorKind::Hand))
                 .OnClick([controller, i] {
                   controller.SetActiveSlide(i);
