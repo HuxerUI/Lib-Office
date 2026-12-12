@@ -2155,6 +2155,7 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
   auto autosum_anchor = UseViewHandle();
   auto cell_fill_anchor = UseViewHandle();
   auto cell_text_anchor = UseViewHandle();
+  auto cell_border_anchor = UseViewHandle();
   auto slide_layout_anchor = UseViewHandle();
   auto slide_bg_anchor = UseViewHandle();
   auto tbl_fill_anchor = UseViewHandle();
@@ -2697,6 +2698,7 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
       std::string cell_fill, cell_text_col, cell_font;
       double cell_size = 12.0;
       ParagraphAlign cell_align = ParagraphAlign::Default;
+      TableVerticalAlign cell_valign = TableVerticalAlign::Center;
       if (doc && doc->WorkbookData() && controller.ActiveSheetIndex() < doc->WorkbookData()->sheets.size()) {
         const auto sel = controller.ActiveCellSelection();
         if (const OfficeCell* c = doc->WorkbookData()->sheets[controller.ActiveSheetIndex()].CellAt(sel.anchor_row, sel.anchor_col)) {
@@ -2707,10 +2709,12 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
           cell_fill = c->fill_rgb;
           cell_text_col = c->text_rgb;
           cell_align = c->align;
+          cell_valign = c->vertical_align;
           cell_font = c->font_family;
           if (c->font_size_pt.has_value()) cell_size = *c->font_size_pt;
         }
       }
+      const bool cell_merged = controller.IsActiveSelectionMerged();
 
       groups.Add(RibbonGroup(
           Column {
@@ -2730,8 +2734,18 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                                 ShowFontSizePopup(popup, size_anchor, pal, cell_size, hc, hp,
                                                   [controller](double pt) { controller.SetActiveCellFontSize(pt); });
                               }),
-              MiniIconToggle(IconKind::WrapText, pal, cell_wrap, true,
-                             [controller] { controller.ToggleActiveCellWrapText(); }, 25.0F),
+              MiniIconToggle(IconKind::Borders, pal, false, true,
+                             [popup, cell_border_anchor, pal, controller,
+                              l_all = Tr(strings::tbl_border_all), l_out = Tr(strings::tbl_border_outer),
+                              l_bot = Tr(strings::menu_border_bottom), l_none = Tr(strings::tbl_border_none)] {
+                               ShowOfficeMenuPopup(popup, cell_border_anchor, pal, {
+                                   {.label = l_all, .icon = IconKind::Borders, .on_select = [controller] { controller.SetActiveCellBorders("all"); }},
+                                   {.label = l_out, .icon = IconKind::Borders, .on_select = [controller] { controller.SetActiveCellBorders("outer"); }},
+                                   {.label = l_bot, .icon = IconKind::Borders, .on_select = [controller] { controller.SetActiveCellBorders("bottom"); }},
+                                   {.is_divider = true},
+                                   {.label = l_none, .icon = IconKind::Close, .on_select = [controller] { controller.SetActiveCellBorders("none"); }},
+                               }, 156.0F);
+                             }, 25.0F).With(cell_border_anchor),
             }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)),
             Row {
               MiniToggle("B", pal, cell_bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
@@ -2763,13 +2777,29 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                              [controller] { controller.SetActiveCellAlign(ParagraphAlign::Center); }, 22.0F),
               MiniIconToggle(IconKind::AlignRight, pal, cell_align == ParagraphAlign::Right, true,
                              [controller] { controller.SetActiveCellAlign(ParagraphAlign::Right); }, 22.0F),
+              MiniToggle("T", pal, cell_valign == TableVerticalAlign::Top, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                         [controller] { controller.SetActiveCellVerticalAlign(TableVerticalAlign::Top); }, 20.0F),
+              MiniToggle("M", pal, cell_valign == TableVerticalAlign::Center, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                         [controller] { controller.SetActiveCellVerticalAlign(TableVerticalAlign::Center); }, 20.0F),
+              MiniToggle("B", pal, cell_valign == TableVerticalAlign::Bottom, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                         [controller] { controller.SetActiveCellVerticalAlign(TableVerticalAlign::Bottom); }, 20.0F),
+              MiniIconToggle(IconKind::WrapText, pal, cell_wrap, true,
+                             [controller] { controller.ToggleActiveCellWrapText(); }, 22.0F),
             }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),
           }.With(Spacing(4.0F)),
           Tr(strings::grp_font_fill), pal));
 
       groups.Add(RibbonGroup(
+          Row {
+            FlatToolBtn(OfficeIcon(IconKind::Table, pal.accent, 16.0F), Tr(strings::btn_merge_center), pal,
+                        cell_merged, true,
+                        [controller] { controller.ToggleMergeAndCenterSelection(); }),
+          },
+          Tr(strings::grp_alignment), pal));
+
+      groups.Add(RibbonGroup(
           Column {
-            ComboBoxTrigger(Tr(strings::menu_num_general), 108.0F, pal, num_fmt_anchor,
+            ComboBoxTrigger(Tr(strings::menu_num_general), 124.0F, pal, num_fmt_anchor,
                             [popup, num_fmt_anchor, pal, controller,
                              l_gen = Tr(strings::menu_num_general), l_usd = Tr(strings::menu_num_usd),
                              l_cny = Tr(strings::menu_num_cny), l_pct = Tr(strings::menu_num_percent),
@@ -2785,14 +2815,18 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                             }),
             Row {
               MiniToggle("$", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-                         [controller] { controller.FormatActiveCellNumber("currency"); }, 24.0F),
+                         [controller] { controller.FormatActiveCellNumber("currency"); }, 22.0F),
               MiniToggle("\xC2\xA5", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-                         [controller] { controller.FormatActiveCellNumber("cny"); }, 24.0F),
+                         [controller] { controller.FormatActiveCellNumber("cny"); }, 22.0F),
               MiniToggle("%", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-                         [controller] { controller.FormatActiveCellNumber("percent"); }, 24.0F),
+                         [controller] { controller.FormatActiveCellNumber("percent"); }, 22.0F),
               MiniToggle(",", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-                         [controller] { controller.FormatActiveCellNumber("comma"); }, 24.0F),
-            }.With(Spacing(3.0F)),
+                         [controller] { controller.FormatActiveCellNumber("comma"); }, 20.0F),
+              MiniToggle(".00", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                         [controller] { controller.AdjustActiveCellDecimals(1); }, 26.0F),
+              MiniToggle(".0", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                         [controller] { controller.AdjustActiveCellDecimals(-1); }, 22.0F),
+            }.With(Spacing(2.0F)),
           }.With(Spacing(4.0F)),
           Tr(strings::grp_number), pal));
 
@@ -3754,7 +3788,7 @@ huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOp
                          l_dr = Tr(strings::btn_del_row), l_dc = Tr(strings::btn_del_col),
                          l_sum = Tr(strings::ctx_auto_sum), l_asc = Tr(strings::ctx_sort_asc),
                          l_desc = Tr(strings::ctx_sort_desc), l_frz = Tr(strings::ctx_freeze_top),
-                         l_frz_col = Tr(strings::ctx_freeze_col)](Point pos) {
+                         l_frz_col = Tr(strings::ctx_freeze_col), l_merge = Tr(strings::btn_merge_center)](Point pos) {
     auto mini = [pal, controller](const PopupContext&) -> View {
       return Row {
         MiniToggle("B", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
@@ -3801,6 +3835,8 @@ huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOp
         {.label = l_dc, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteColumnAtSelection(); }},
         {.is_divider = true},
         {.label = l_sum, .icon = IconKind::AutoSum, .on_select = [controller] { controller.AutoSumActiveCell(); }},
+        {.label = l_merge, .icon = IconKind::Table, .checked = controller.IsActiveSelectionMerged(),
+         .on_select = [controller] { controller.ToggleMergeAndCenterSelection(); }},
         {.label = l_asc, .icon = IconKind::SortAsc, .on_select = [controller] { controller.SortActiveSheetByColumn(true); }},
         {.label = l_desc, .icon = IconKind::SortDesc, .on_select = [controller] { controller.SortActiveSheetByColumn(false); }},
         {.label = l_frz, .icon = IconKind::Freeze, .checked = controller.IsTopRowFrozen(), .on_select = [controller] { controller.ToggleFreezeTopRow(); }},

@@ -2959,6 +2959,486 @@ bool OfficeController::ToggleFreezeFirstColumn() const {
   return true;
 }
 
+namespace {
+
+OfficeCell* EnsureSheetCell(Worksheet& ws, std::uint32_t r, std::uint32_t c) {
+  if (OfficeCell* existing = ws.MutableCellAt(r, c)) return existing;
+  ws.SetCellInput(r, c, " ");
+  if (OfficeCell* created = ws.MutableCellAt(r, c)) {
+    created->raw_value.clear();
+    created->formatted_value.clear();
+    created->type = CellValueType::Empty;
+    return created;
+  }
+  return nullptr;
+}
+
+std::string ShiftFormulaReferences(std::string_view formula, int dr, int dc) {
+  std::string out;
+  out.reserve(formula.size() + 8);
+  bool in_quotes = false;
+  std::size_t i = 0;
+  while (i < formula.size()) {
+    const char ch = formula[i];
+    if (ch == '"') {
+      in_quotes = !in_quotes;
+      out.push_back(ch);
+      ++i;
+      continue;
+    }
+    if (in_quotes) {
+      out.push_back(ch);
+      ++i;
+      continue;
+    }
+    const bool prev_ident = (i > 0 && (std::isalnum(static_cast<unsigned char>(formula[i - 1])) || formula[i - 1] == '_'));
+    if (!prev_ident && (ch == '$' || std::isalpha(static_cast<unsigned char>(ch)))) {
+      std::size_t p = i;
+      bool abs_col = false;
+      if (p < formula.size() && formula[p] == '$') { abs_col = true; ++p; }
+      const std::size_t col_start = p;
+      while (p < formula.size() && std::isalpha(static_cast<unsigned char>(formula[p]))) ++p;
+      const std::size_t col_len = p - col_start;
+      bool abs_row = false;
+      if (col_len >= 1 && col_len <= 3) {
+        if (p < formula.size() && formula[p] == '$') { abs_row = true; ++p; }
+        const std::size_t row_start = p;
+        while (p < formula.size() && std::isdigit(static_cast<unsigned char>(formula[p]))) ++p;
+        const std::size_t row_len = p - row_start;
+        const bool next_ident = (p < formula.size() &&
+                                 (std::isalnum(static_cast<unsigned char>(formula[p])) || formula[p] == '_' || formula[p] == '('));
+        if (row_len >= 1 && !next_ident) {
+          std::uint32_t col = 0;
+          for (std::size_t k = col_start; k < col_start + col_len; ++k) {
+            const char uc = static_cast<char>(std::toupper(static_cast<unsigned char>(formula[k])));
+            col = col * 26U + static_cast<std::uint32_t>(uc - 'A' + 1);
+          }
+          std::uint32_t row = 0;
+          for (std::size_t k = row_start; k < row_start + row_len; ++k) {
+            row = row * 10U + static_cast<std::uint32_t>(formula[k] - '0');
+          }
+          if (col >= 1 && row >= 1) {
+            const std::uint32_t new_col = abs_col ? col : static_cast<std::uint32_t>(std::max<int>(1, static_cast<int>(col) + dc));
+            const std::uint32_t new_row = abs_row ? row : static_cast<std::uint32_t>(std::max<int>(1, static_cast<int>(row) + dr));
+            if (abs_col) out.push_back('$');
+            out += CellAddress::ColumnToLetters(new_col);
+            if (abs_row) out.push_back('$');
+            out += std::to_string(new_row);
+            i = p;
+            continue;
+          }
+        }
+      }
+    }
+    out.push_back(ch);
+    ++i;
+  }
+  return out;
+}
+
+bool SplitTrailingInteger(std::string_view text, std::string& prefix, std::int64_t& num) {
+  if (text.empty()) return false;
+  std::size_t p = text.size();
+  while (p > 0 && std::isdigit(static_cast<unsigned char>(text[p - 1]))) --p;
+  if (p == text.size() || p == 0) return false;
+  prefix = std::string(text.substr(0, p));
+  try {
+    num = std::stoll(std::string(text.substr(p)));
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+void CopyCellStyle(OfficeCell& dst, const OfficeCell& src) {
+  dst.bold = src.bold;
+  dst.italic = src.italic;
+  dst.underline = src.underline;
+  dst.font_family = src.font_family;
+  dst.font_size_pt = src.font_size_pt;
+  dst.fill_rgb = src.fill_rgb;
+  dst.text_rgb = src.text_rgb;
+  dst.align = src.align;
+  dst.vertical_align = src.vertical_align;
+  dst.wrap_text = src.wrap_text;
+  dst.border_top = src.border_top;
+  dst.border_bottom = src.border_bottom;
+  dst.border_left = src.border_left;
+  dst.border_right = src.border_right;
+  dst.border_rgb = src.border_rgb;
+}
+
+} // namespace
+
+bool OfficeController::AutoFillRange(std::uint32_t src_r0, std::uint32_t src_c0,
+                                     std::uint32_t src_r1, std::uint32_t src_c1,
+                                     std::uint32_t dst_r0, std::uint32_t dst_c0,
+                                     std::uint32_t dst_r1, std::uint32_t dst_c1) const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  if (src_r0 > src_r1) std::swap(src_r0, src_r1);
+  if (src_c0 > src_c1) std::swap(src_c0, src_c1);
+  if (dst_r0 > dst_r1) std::swap(dst_r0, dst_r1);
+  if (dst_c0 > dst_c1) std::swap(dst_c0, dst_c1);
+  if (src_r0 == dst_r0 && src_r1 == dst_r1 && src_c0 == dst_c0 && src_c1 == dst_c1) return false;
+
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  const std::uint32_t src_h = src_r1 - src_r0 + 1;
+  const std::uint32_t src_w = src_c1 - src_c0 + 1;
+
+  // Snapshot source cells before mutating
+  std::vector<std::vector<std::optional<OfficeCell>>> src(src_h, std::vector<std::optional<OfficeCell>>(src_w));
+  for (std::uint32_t dr = 0; dr < src_h; ++dr) {
+    for (std::uint32_t dc = 0; dc < src_w; ++dc) {
+      if (const OfficeCell* c = ws.CellAt(src_r0 + dr, src_c0 + dc)) src[dr][dc] = *c;
+    }
+  }
+
+  const bool vertical_fill = (dst_r1 > src_r1 || dst_r0 < src_r0);
+  for (std::uint32_t r = dst_r0; r <= dst_r1; ++r) {
+    for (std::uint32_t c = dst_c0; c <= dst_c1; ++c) {
+      if (r >= src_r0 && r <= src_r1 && c >= src_c0 && c <= src_c1) continue;
+
+      if (vertical_fill) {
+        const std::uint32_t sc_off = (c >= src_c0 && c <= src_c1) ? (c - src_c0) : 0;
+        const int step_idx = static_cast<int>(r) - static_cast<int>(src_r0);
+        const std::uint32_t sr_off = static_cast<std::uint32_t>(((step_idx % static_cast<int>(src_h)) + static_cast<int>(src_h)) % static_cast<int>(src_h));
+        const auto& tmpl = src[sr_off][sc_off];
+        if (!tmpl) continue;
+
+        if (!tmpl->formula.empty()) {
+          const int dr_shift = static_cast<int>(r) - static_cast<int>(src_r0 + sr_off);
+          const int dc_shift = static_cast<int>(c) - static_cast<int>(src_c0 + sc_off);
+          ws.SetCellInput(r, c, "=" + ShiftFormulaReferences(tmpl->formula, dr_shift, dc_shift));
+        } else if (src_h >= 2 && src[0][sc_off] && src[src_h - 1][sc_off] &&
+                   src[0][sc_off]->numeric_value && src[src_h - 1][sc_off]->numeric_value) {
+          const double v0 = *src[0][sc_off]->numeric_value;
+          const double v1 = *src[src_h - 1][sc_off]->numeric_value;
+          const double step = (v1 - v0) / static_cast<double>(src_h - 1);
+          const double val = v0 + step * static_cast<double>(step_idx);
+          char buf[64];
+          std::snprintf(buf, sizeof(buf), "%.12g", val);
+          ws.SetCellInput(r, c, buf);
+        } else {
+          std::string pref;
+          std::int64_t base_n = 0;
+          if (src_h == 1 && SplitTrailingInteger(tmpl->DisplayText(), pref, base_n)) {
+            ws.SetCellInput(r, c, pref + std::to_string(base_n + step_idx));
+          } else {
+            ws.SetCellInput(r, c, tmpl->FormulaBarText());
+          }
+        }
+        if (OfficeCell* dst_cell = ws.MutableCellAt(r, c)) CopyCellStyle(*dst_cell, *tmpl);
+      } else {
+        const std::uint32_t sr_off = (r >= src_r0 && r <= src_r1) ? (r - src_r0) : 0;
+        const int step_idx = static_cast<int>(c) - static_cast<int>(src_c0);
+        const std::uint32_t sc_off = static_cast<std::uint32_t>(((step_idx % static_cast<int>(src_w)) + static_cast<int>(src_w)) % static_cast<int>(src_w));
+        const auto& tmpl = src[sr_off][sc_off];
+        if (!tmpl) continue;
+
+        if (!tmpl->formula.empty()) {
+          const int dr_shift = static_cast<int>(r) - static_cast<int>(src_r0 + sr_off);
+          const int dc_shift = static_cast<int>(c) - static_cast<int>(src_c0 + sc_off);
+          ws.SetCellInput(r, c, "=" + ShiftFormulaReferences(tmpl->formula, dr_shift, dc_shift));
+        } else if (src_w >= 2 && src[sr_off][0] && src[sr_off][src_w - 1] &&
+                   src[sr_off][0]->numeric_value && src[sr_off][src_w - 1]->numeric_value) {
+          const double v0 = *src[sr_off][0]->numeric_value;
+          const double v1 = *src[sr_off][src_w - 1]->numeric_value;
+          const double step = (v1 - v0) / static_cast<double>(src_w - 1);
+          const double val = v0 + step * static_cast<double>(step_idx);
+          char buf[64];
+          std::snprintf(buf, sizeof(buf), "%.12g", val);
+          ws.SetCellInput(r, c, buf);
+        } else {
+          std::string pref;
+          std::int64_t base_n = 0;
+          if (src_w == 1 && SplitTrailingInteger(tmpl->DisplayText(), pref, base_n)) {
+            ws.SetCellInput(r, c, pref + std::to_string(base_n + step_idx));
+          } else {
+            ws.SetCellInput(r, c, tmpl->FormulaBarText());
+          }
+        }
+        if (OfficeCell* dst_cell = ws.MutableCellAt(r, c)) CopyCellStyle(*dst_cell, *tmpl);
+      }
+    }
+  }
+
+  ws.RecalculateFormulas();
+  state_->active_cell = CellSelection{dst_r0, dst_c0, dst_r1, dst_c1};
+  state_->dirty = true;
+  state_->RefreshSearch();
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ResizeSheetColumn(std::uint32_t col, double width_pt) const {
+  if (col == 0 || !state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  ws.col_widths_pt[col] = std::clamp(width_pt, 36.0, 480.0);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ResizeSheetRow(std::uint32_t row, double height_pt) const {
+  if (row == 0 || !state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  const double clamped = std::clamp(height_pt, 18.0, 240.0);
+  auto it = std::lower_bound(ws.rows.begin(), ws.rows.end(), row,
+                             [](const SheetRow& sr, std::uint32_t idx) { return sr.row_index < idx; });
+  if (it != ws.rows.end() && it->row_index == row) {
+    it->height_pt = clamped;
+  } else {
+    SheetRow sr;
+    sr.row_index = row;
+    sr.height_pt = clamped;
+    ws.rows.insert(it, std::move(sr));
+    ws.max_row = std::max(ws.max_row, row);
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::AutoFitSheetColumn(std::uint32_t col) const {
+  if (col == 0 || !state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  const auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  double max_px = 64.0;
+  for (const auto& sr : ws.rows) {
+    for (const auto& cell : sr.cells) {
+      if (cell.col != col) continue;
+      const std::string_view txt = cell.DisplayText();
+      // Count UTF-8 characters roughly (CJK glyphs count ~14px, ASCII ~7.5px)
+      double est = 20.0;
+      for (std::size_t i = 0; i < txt.size();) {
+        const unsigned char b = static_cast<unsigned char>(txt[i]);
+        if (b < 0x80U) { est += 7.5; ++i; }
+        else if ((b & 0xE0U) == 0xC0U) { est += 11.0; i += 2; }
+        else if ((b & 0xF0U) == 0xE0U) { est += 14.0; i += 3; }
+        else { est += 14.0; i += 4; }
+      }
+      if (cell.bold) est *= 1.08;
+      max_px = std::max(max_px, est);
+    }
+  }
+  return ResizeSheetColumn(col, std::clamp(max_px, 56.0, 340.0));
+}
+
+bool OfficeController::IsActiveSelectionMerged() const {
+  (void)state_->ObserveDoc();
+  (void)state_->ObserveUi();
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  const auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  for (const auto& mr : ws.merged_ranges) {
+    if (mr.start_row <= r1 && mr.end_row >= r0 && mr.start_col <= c1 && mr.end_col >= c0) return true;
+  }
+  return false;
+}
+
+bool OfficeController::ToggleMergeAndCenterSelection() const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+
+  const auto& cur_ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  bool overlaps = false;
+  for (const auto& mr : cur_ws.merged_ranges) {
+    if (mr.start_row <= r1 && mr.end_row >= r0 && mr.start_col <= c1 && mr.end_col >= c0) {
+      overlaps = true;
+      break;
+    }
+  }
+  if (!overlaps && r0 == r1 && c0 == c1) return false;
+
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  if (overlaps) {
+    std::vector<MergedRange> kept;
+    for (const auto& mr : ws.merged_ranges) {
+      if (!(mr.start_row <= r1 && mr.end_row >= r0 && mr.start_col <= c1 && mr.end_col >= c0)) {
+        kept.push_back(mr);
+      }
+    }
+    ws.merged_ranges = std::move(kept);
+  } else {
+    // Preserve top-left (or first non-empty) value in top-left cell and clear subordinate cells
+    std::string preserved;
+    if (const OfficeCell* tl = ws.CellAt(r0, c0); tl && !tl->FormulaBarText().empty()) {
+      preserved = tl->FormulaBarText();
+    }
+    for (std::uint32_t r = r0; r <= r1; ++r) {
+      for (std::uint32_t c = c0; c <= c1; ++c) {
+        if (r == r0 && c == c0) continue;
+        if (preserved.empty()) {
+          if (const OfficeCell* sub = ws.CellAt(r, c); sub && !sub->FormulaBarText().empty()) {
+            preserved = sub->FormulaBarText();
+          }
+        }
+        ws.SetCellInput(r, c, "");
+      }
+    }
+    if (!preserved.empty()) ws.SetCellInput(r0, c0, preserved);
+    if (OfficeCell* anchor = EnsureSheetCell(ws, r0, c0)) {
+      anchor->align = ParagraphAlign::Center;
+      anchor->vertical_align = TableVerticalAlign::Center;
+    }
+    ws.merged_ranges.push_back(MergedRange{
+        .ref = CellAddress::Format(r0, c0) + ":" + CellAddress::Format(r1, c1),
+        .start_row = r0,
+        .start_col = c0,
+        .end_row = r1,
+        .end_col = c1,
+    });
+    ws.RecalculateFormulas();
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::SetActiveCellBorders(std::string_view preset, std::string border_rgb) const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+
+  for (std::uint32_t r = r0; r <= r1; ++r) {
+    for (std::uint32_t c = c0; c <= c1; ++c) {
+      OfficeCell* cell = (preset == "none") ? ws.MutableCellAt(r, c) : EnsureSheetCell(ws, r, c);
+      if (!cell) continue;
+      if (preset == "all") {
+        cell->border_top = cell->border_bottom = cell->border_left = cell->border_right = true;
+        if (!border_rgb.empty()) cell->border_rgb = border_rgb;
+      } else if (preset == "outer") {
+        if (r == r0) cell->border_top = true;
+        if (r == r1) cell->border_bottom = true;
+        if (c == c0) cell->border_left = true;
+        if (c == c1) cell->border_right = true;
+        if (!border_rgb.empty()) cell->border_rgb = border_rgb;
+      } else if (preset == "bottom") {
+        if (r == r1) cell->border_bottom = true;
+        if (!border_rgb.empty()) cell->border_rgb = border_rgb;
+      } else {
+        cell->border_top = cell->border_bottom = cell->border_left = cell->border_right = false;
+        cell->border_rgb.clear();
+      }
+    }
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::SetActiveCellVerticalAlign(TableVerticalAlign valign) const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  for (std::uint32_t r = r0; r <= r1; ++r) {
+    for (std::uint32_t c = c0; c <= c1; ++c) {
+      if (OfficeCell* cell = EnsureSheetCell(ws, r, c)) cell->vertical_align = valign;
+    }
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::AdjustActiveCellDecimals(int delta) const {
+  if (delta == 0 || !state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  bool any_changed = false;
+  for (std::uint32_t r = r0; r <= r1; ++r) {
+    for (std::uint32_t c = c0; c <= c1; ++c) {
+      OfficeCell* cell = ws.MutableCellAt(r, c);
+      if (!cell || !cell->numeric_value.has_value()) continue;
+      const double v = *cell->numeric_value;
+      const std::string& disp = cell->formatted_value.empty() ? cell->raw_value : cell->formatted_value;
+      const bool is_pct = (!cell->number_format.empty() && cell->number_format.find('%') != std::string::npos) ||
+                          (!disp.empty() && disp.back() == '%');
+      const bool is_usd = (!cell->number_format.empty() && cell->number_format.find('$') != std::string::npos) ||
+                          (!disp.empty() && disp.front() == '$');
+      const bool is_cny = (!cell->number_format.empty() && cell->number_format.find("\xC2\xA5") != std::string::npos) ||
+                          (disp.size() >= 2 && disp[0] == '\xC2' && disp[1] == '\xA5');
+      const bool use_comma = is_usd || is_cny || (cell->number_format.find(',') != std::string::npos) ||
+                             (disp.find(',') != std::string::npos);
+
+      int cur_dec = 0;
+      if (const std::size_t dot = disp.find('.'); dot != std::string::npos) {
+        std::size_t p = dot + 1;
+        while (p < disp.size() && std::isdigit(static_cast<unsigned char>(disp[p]))) { ++cur_dec; ++p; }
+      }
+      const int next_dec = std::clamp(cur_dec + delta, 0, 6);
+      if (is_pct) {
+        char buf[64];
+        const double pv = std::fabs(v) <= 1.5 ? (v * 100.0) : v;
+        std::snprintf(buf, sizeof(buf), "%.*f%%", next_dec, pv);
+        cell->formatted_value = buf;
+        cell->number_format = (next_dec == 0) ? "0%" : ("0." + std::string(static_cast<std::size_t>(next_dec), '0') + "%");
+      } else {
+        std::string num_str;
+        if (use_comma) {
+          num_str = FormatWithCommas(v, next_dec);
+        } else {
+          char buf[64];
+          std::snprintf(buf, sizeof(buf), "%.*f", next_dec, v);
+          num_str = buf;
+        }
+        const std::string dec_pat = (next_dec == 0) ? "" : ("." + std::string(static_cast<std::size_t>(next_dec), '0'));
+        if (is_usd) {
+          cell->formatted_value = "$" + num_str;
+          cell->number_format = "$#,##0" + dec_pat;
+        } else if (is_cny) {
+          cell->formatted_value = "\xC2\xA5" + num_str;
+          cell->number_format = "\xC2\xA5#,##0" + dec_pat;
+        } else if (use_comma) {
+          cell->formatted_value = num_str;
+          cell->number_format = "#,##0" + dec_pat;
+        } else {
+          cell->formatted_value = num_str;
+          cell->number_format = "0" + dec_pat;
+        }
+      }
+      any_changed = true;
+    }
+  }
+  if (!any_changed) {
+    state_->RollbackUndoDetach();
+    return false;
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
 bool OfficeController::EditCell(std::uint32_t row, std::uint32_t col, std::string_view input) const {
   if (!state_->doc || !state_->doc->WorkbookData()) return false;
   state_->PushUndoAndDetach();

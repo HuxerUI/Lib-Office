@@ -591,6 +591,25 @@ public:
   bool IsFirstColumnFrozen() const;
   /// @brief Toggles freezing the first column of the active worksheet.
   bool ToggleFreezeFirstColumn() const;
+  /// @brief Auto-fills target range from source range with arithmetic series, suffix patterns, or shifted formulas.
+  bool AutoFillRange(std::uint32_t src_r0, std::uint32_t src_c0, std::uint32_t src_r1, std::uint32_t src_c1,
+                     std::uint32_t dst_r0, std::uint32_t dst_c0, std::uint32_t dst_r1, std::uint32_t dst_c1) const;
+  /// @brief Resizes a worksheet column width in logical pixels (clamped 36..480).
+  bool ResizeSheetColumn(std::uint32_t col, double width_pt) const;
+  /// @brief Resizes a worksheet row height in logical pixels (clamped 18..240).
+  bool ResizeSheetRow(std::uint32_t row, double height_pt) const;
+  /// @brief Auto-fits a worksheet column width to its widest cell display text.
+  bool AutoFitSheetColumn(std::uint32_t col) const;
+  /// @brief Returns whether the active selection overlaps a merged cell range.
+  bool IsActiveSelectionMerged() const;
+  /// @brief Merges & centers the active multi-cell selection, or unmerges overlapping merged ranges.
+  bool ToggleMergeAndCenterSelection() const;
+  /// @brief Sets cell borders on the active selection ("all", "outer", "bottom", "none").
+  bool SetActiveCellBorders(std::string_view preset, std::string border_rgb = {}) const;
+  /// @brief Sets vertical text alignment on all cells in the active selection.
+  bool SetActiveCellVerticalAlign(TableVerticalAlign valign) const;
+  /// @brief Increases (+1) or decreases (-1) displayed decimal places on numeric cells in the active selection.
+  bool AdjustActiveCellDecimals(int delta) const;
   /// @brief Edits a cell on the active worksheet, recalculates formulas, and records an Undo snapshot.
   /// @param row 1-based row coordinate.
   /// @param col 1-based column coordinate.

@@ -803,6 +803,53 @@ void TestInteractiveEditingAndFormatting() {
     EXPECT(ctrl.IsFirstColumnFrozen());
     EXPECT(ctrl.ToggleFreezeFirstColumn());
     EXPECT(!ctrl.IsFirstColumnFrozen());
+
+    // B1-2: Fill Handle AutoFill (arithmetic progression, suffix increment, relative formula shift),
+    // column/row resize + auto-fit, Merge & Center, borders, vertical alignment, and decimal places
+    ctrl.EditCell(1, 1, "Q1");
+    EXPECT(ctrl.AutoFillRange(1, 1, 1, 1, 1, 1, 1, 4));
+    EXPECT(ctrl.Document()->WorkbookData()->sheets[0].CellAt(1, 4)->DisplayText() == "Q4");
+
+    ctrl.EditCell(2, 1, "10");
+    ctrl.EditCell(3, 1, "20");
+    EXPECT(ctrl.AutoFillRange(2, 1, 3, 1, 2, 1, 5, 1));
+    EXPECT(std::fabs(*ctrl.Document()->WorkbookData()->sheets[0].CellAt(5, 1)->numeric_value - 40.0) < 0.01);
+
+    ctrl.EditCell(2, 2, "=A2*2+$A$2");
+    EXPECT(ctrl.AutoFillRange(2, 2, 2, 2, 2, 2, 4, 2));
+    const auto* f4 = ctrl.Document()->WorkbookData()->sheets[0].CellAt(4, 2);
+    EXPECT(f4 && f4->formula == "A4*2+$A$2");
+    EXPECT(f4 && f4->numeric_value && std::fabs(*f4->numeric_value - 70.0) < 0.01);
+
+    EXPECT(ctrl.ResizeSheetColumn(1, 160.0));
+    EXPECT(std::fabs(ctrl.Document()->WorkbookData()->sheets[0].col_widths_pt.at(1) - 160.0) < 0.1);
+    EXPECT(ctrl.AutoFitSheetColumn(1));
+    EXPECT(ctrl.ResizeSheetRow(2, 42.0));
+
+    ctrl.SelectRange(7, 1, 8, 3);
+    ctrl.EditCell(7, 1, "Merged Header");
+    ctrl.SelectRange(7, 1, 8, 3);
+    EXPECT(!ctrl.IsActiveSelectionMerged());
+    EXPECT(ctrl.ToggleMergeAndCenterSelection());
+    EXPECT(ctrl.IsActiveSelectionMerged());
+    EXPECT(ctrl.Document()->WorkbookData()->sheets[0].merged_ranges.size() == 1);
+    EXPECT(ctrl.ToggleMergeAndCenterSelection());
+    EXPECT(!ctrl.IsActiveSelectionMerged());
+
+    ctrl.SelectRange(2, 1, 3, 2);
+    EXPECT(ctrl.SetActiveCellBorders("outer", "1F2937"));
+    EXPECT(ctrl.Document()->WorkbookData()->sheets[0].CellAt(2, 1)->border_top);
+    EXPECT(ctrl.Document()->WorkbookData()->sheets[0].CellAt(2, 1)->border_left);
+    EXPECT(ctrl.SetActiveCellVerticalAlign(TableVerticalAlign::Top));
+    EXPECT(ctrl.Document()->WorkbookData()->sheets[0].CellAt(2, 1)->vertical_align == TableVerticalAlign::Top);
+
+    ctrl.SelectCell(2, 1);
+    EXPECT(ctrl.FormatActiveCellNumber("fixed2"));
+    EXPECT(ctrl.Document()->WorkbookData()->sheets[0].CellAt(2, 1)->DisplayText() == "10.00");
+    EXPECT(ctrl.AdjustActiveCellDecimals(1));
+    EXPECT(ctrl.Document()->WorkbookData()->sheets[0].CellAt(2, 1)->DisplayText() == "10.000");
+    EXPECT(ctrl.AdjustActiveCellDecimals(-2));
+    EXPECT(ctrl.Document()->WorkbookData()->sheets[0].CellAt(2, 1)->DisplayText() == "10.0");
   }
 }
 

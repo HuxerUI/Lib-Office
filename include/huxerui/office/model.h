@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -560,8 +561,20 @@ struct OfficeCell {
   std::string text_rgb;
   /// Explicit horizontal alignment override for the cell.
   ParagraphAlign align = ParagraphAlign::Default;
+  /// Explicit vertical alignment override for the cell.
+  TableVerticalAlign vertical_align = TableVerticalAlign::Center;
   /// Wrap long cell text across multiple lines when true.
   bool wrap_text = false;
+  /// Explicit top border drawn over the gridline.
+  bool border_top = false;
+  /// Explicit bottom border drawn over the gridline.
+  bool border_bottom = false;
+  /// Explicit left border drawn over the gridline.
+  bool border_left = false;
+  /// Explicit right border drawn over the gridline.
+  bool border_right = false;
+  /// Six-digit uppercase RGB hex border color without '#', or empty for default slate.
+  std::string border_rgb;
 
   /// @brief Returns formatted_value when nonempty, otherwise raw_value.
   /// @return Borrowed view of the display string.
@@ -670,6 +683,8 @@ struct Worksheet {
   std::size_t formula_error_count = 0;
   /// Embedded data charts anchored on this worksheet.
   std::vector<OfficeChart> charts;
+  /// Explicit per-column widths in logical pixels (1-based column -> width).
+  std::unordered_map<std::uint32_t, double> col_widths_pt;
 
   /// @brief Looks up a cell by 1-based coordinates.
   /// @param row 1-based row coordinate.

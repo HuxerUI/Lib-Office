@@ -8,6 +8,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include <huxerui/app.h>
 #include <huxerui/clipboard.h>
@@ -49,6 +51,14 @@ TextAlign ToTextAlign(ParagraphAlign a) {
   }
 }
 
+TextVerticalAlign ToTextVerticalAlign(TableVerticalAlign va) {
+  switch (va) {
+    case TableVerticalAlign::Top: return TextVerticalAlign::Top;
+    case TableVerticalAlign::Bottom: return TextVerticalAlign::Bottom;
+    default: return TextVerticalAlign::Center;
+  }
+}
+
 Font MakeCellFont(std::string_view family, float size_px, FontWeight weight, FontSlant slant) {
   if (family == "Consolas" || family == "Courier New" || family == "Cascadia Mono" || family == "Monospace") {
     return Font::Monospace(size_px).WithWeight(weight).WithSlant(slant);
@@ -57,6 +67,15 @@ Font MakeCellFont(std::string_view family, float size_px, FontWeight weight, Fon
     return Font::Named(std::string(family), size_px).WithWeight(weight).WithSlant(slant);
   }
   return Font::System(size_px).WithWeight(weight).WithSlant(slant);
+}
+
+const MergedRange* FindMergedRange(const Worksheet& ws, std::uint32_t r, std::uint32_t c) {
+  for (const auto& mr : ws.merged_ranges) {
+    if (r >= mr.start_row && r <= mr.end_row && c >= mr.start_col && c <= mr.end_col) {
+      return &mr;
+    }
+  }
+  return nullptr;
 }
 
 struct InlineCellEditInfo {
@@ -79,6 +98,8 @@ struct SpreadsheetSharedState {
 };
 
 struct SpreadsheetGridModifier;
+
+enum class DragMode { None, SelectRange, FillHandle, ResizeCol, ResizeRow };
 
 class SpreadsheetGridExtension final : public NodeExtension {
 public:
@@ -116,8 +137,8 @@ public:
 
     const Rect cb = node.ContentBounds();
     const GridMetrics m = ComputeMetrics(ws, Size{cb.width, cb.height});
-    const float sx = shared_->scroll_x;
-    const float sy = shared_->scroll_y;
+    const float sx = std::clamp<float>(shared_->scroll_x, 0.0F, m.max_scroll_x);
+    const float sy = std::clamp<float>(shared_->scroll_y, 0.0F, m.max_scroll_y);
 
     if (event.type == PointerEventType::Down) {
       if (event.changed_button == PointerButton::Secondary) {
@@ -138,7 +159,8 @@ public:
 
       if (event.changed_button == PointerButton::Primary || event.changed_button == PointerButton::None) {
         (void)shared_->grid_handle.RequestFocus(false);
-        // Click on top-left corner selects populated region
+
+        // 1. Top-left select-all corner
         if (event.position.x < m.row_hdr_w && event.position.y < m.col_hdr_h) {
           CancelInlineEdit();
           shared_->controller.SelectRange(1, 1, std::max<std::uint32_t>(1, ws.max_row),
@@ -146,48 +168,127 @@ public:
           InvalidatePaint();
           return PointerResult::Handled;
         }
-        // Click on column header selects column
+
+        // 2. Column header border drag-resize / double-click auto-fit / select column
         if (event.position.y < m.col_hdr_h && event.position.x >= m.row_hdr_w) {
           CancelInlineEdit();
+          if (shared_->options.editable) {
+            if (auto col_edge = HitTestColDivider(event.position.x, m, sx)) {
+              const auto now = std::chrono::steady_clock::now();
+              const double ms = std::chrono::duration<double, std::milli>(now - last_hdr_click_time_).count();
+              const bool is_double = (ms < 420.0 && last_hdr_click_col_ == *col_edge);
+              last_hdr_click_time_ = now;
+              last_hdr_click_col_ = *col_edge;
+              if (is_double) {
+                shared_->controller.AutoFitSheetColumn(*col_edge);
+                dirty_paint_ = true;
+                InvalidatePaint();
+                return PointerResult::Handled;
+              }
+              drag_mode_ = DragMode::ResizeCol;
+              drag_pointer_id_ = event.pointer_id;
+              resize_index_ = *col_edge;
+              resize_start_coord_ = event.position.x;
+              resize_start_extent_ = m.ColWidth(*col_edge);
+              live_resize_extent_ = resize_start_extent_;
+              dirty_paint_ = true;
+              InvalidatePaint();
+              return PointerResult::Capture;
+            }
+          }
           const std::uint32_t c = ColAtX(event.position.x, m, sx);
           shared_->controller.SelectRange(1, c, std::max<std::uint32_t>(ws.max_row, 50U), c);
           InvalidatePaint();
           return PointerResult::Handled;
         }
-        // Click on row header selects row
+
+        // 3. Row header border drag-resize / select row
         if (event.position.x < m.row_hdr_w && event.position.y >= m.col_hdr_h) {
           CancelInlineEdit();
+          if (shared_->options.editable) {
+            if (auto row_edge = HitTestRowDivider(event.position.y, m, sy)) {
+              drag_mode_ = DragMode::ResizeRow;
+              drag_pointer_id_ = event.pointer_id;
+              resize_index_ = *row_edge;
+              resize_start_coord_ = event.position.y;
+              resize_start_extent_ = m.RowHeight(*row_edge);
+              live_resize_extent_ = resize_start_extent_;
+              dirty_paint_ = true;
+              InvalidatePaint();
+              return PointerResult::Capture;
+            }
+          }
           const std::uint32_t r = RowAtY(event.position.y, m, sy);
           shared_->controller.SelectRange(r, 1, r, std::max<std::uint32_t>(ws.max_col, 16U));
           InvalidatePaint();
           return PointerResult::Handled;
         }
 
+        // 4. Fill Handle hit-test on bottom-right corner of active selection
+        if (shared_->options.editable) {
+          const CellSelection cur = shared_->controller.ActiveCellSelection();
+          const std::uint32_t r0 = std::min(cur.anchor_row, cur.end_row);
+          const std::uint32_t r1 = std::max(cur.anchor_row, cur.end_row);
+          const std::uint32_t c0 = std::min(cur.anchor_col, cur.end_col);
+          const std::uint32_t c1 = std::max(cur.anchor_col, cur.end_col);
+          const float hx = CellRightX(c1, m, sx, c1 <= m.frozen_cols);
+          const float hy = CellBottomY(r1, m, sy, r1 <= m.frozen_rows);
+          if (std::fabs(event.position.x - hx) <= 7.0F && std::fabs(event.position.y - hy) <= 7.0F) {
+            CancelInlineEdit();
+            drag_mode_ = DragMode::FillHandle;
+            drag_pointer_id_ = event.pointer_id;
+            fill_src_r0_ = r0;
+            fill_src_c0_ = c0;
+            fill_src_r1_ = r1;
+            fill_src_c1_ = c1;
+            fill_dst_r0_ = r0;
+            fill_dst_c0_ = c0;
+            fill_dst_r1_ = r1;
+            fill_dst_c1_ = c1;
+            drag_pos_ = event.position;
+            dirty_paint_ = true;
+            InvalidatePaint();
+            return PointerResult::Capture;
+          }
+        }
+
+        // 5. Cell click / double-click / drag-select
         if (auto cell = HitTestCell(event.position, m, sx, sy)) {
+          std::uint32_t target_r = cell->first;
+          std::uint32_t target_c = cell->second;
+          const MergedRange* mr = FindMergedRange(ws, target_r, target_c);
+          if (mr) {
+            target_r = mr->start_row;
+            target_c = mr->start_col;
+          }
+
           const auto now = std::chrono::steady_clock::now();
           const double ms = std::chrono::duration<double, std::milli>(now - last_click_time_).count();
-          const bool same_cell = (cell->first == last_click_r_ && cell->second == last_click_c_);
+          const bool same_cell = (target_r == last_click_r_ && target_c == last_click_c_);
           const bool is_double = (ms < 420.0 && same_cell);
           last_click_time_ = now;
-          last_click_r_ = cell->first;
-          last_click_c_ = cell->second;
+          last_click_r_ = target_r;
+          last_click_c_ = target_c;
 
           if (is_double && shared_->options.editable) {
-            shared_->controller.SelectCell(cell->first, cell->second);
-            BeginInlineEdit(cell->first, cell->second, shared_->controller.ActiveFormulaBarText(), m, sx, sy);
+            shared_->controller.SelectCell(target_r, target_c);
+            BeginInlineEdit(target_r, target_c, ws, shared_->controller.ActiveFormulaBarText(), m, sx, sy);
             return PointerResult::Handled;
           }
 
           CancelInlineEdit();
           const CellSelection cur = shared_->controller.ActiveCellSelection();
           if (event.modifiers.shift) {
-            shared_->controller.SelectRange(cur.anchor_row, cur.anchor_col, cell->first, cell->second);
+            shared_->controller.SelectRange(cur.anchor_row, cur.anchor_col, target_r, target_c);
+          } else if (mr) {
+            shared_->controller.SelectRange(mr->start_row, mr->start_col, mr->end_row, mr->end_col);
           } else {
-            shared_->controller.SelectCell(cell->first, cell->second);
+            shared_->controller.SelectCell(target_r, target_c);
           }
+          drag_mode_ = DragMode::SelectRange;
           drag_pointer_id_ = event.pointer_id;
-          drag_anchor_r_ = event.modifiers.shift ? cur.anchor_row : cell->first;
-          drag_anchor_c_ = event.modifiers.shift ? cur.anchor_col : cell->second;
+          drag_anchor_r_ = event.modifiers.shift ? cur.anchor_row : target_r;
+          drag_anchor_c_ = event.modifiers.shift ? cur.anchor_col : target_c;
           drag_pos_ = event.position;
           dirty_paint_ = true;
           InvalidatePaint();
@@ -199,15 +300,56 @@ public:
     if (drag_pointer_id_ && *drag_pointer_id_ == event.pointer_id) {
       if (event.type == PointerEventType::Move) {
         drag_pos_ = event.position;
-        const std::uint32_t r = RowAtY(event.position.y, m, sy);
-        const std::uint32_t c = ColAtX(event.position.x, m, sx);
-        shared_->controller.SelectRange(drag_anchor_r_, drag_anchor_c_, r, c);
-        dirty_paint_ = true;
-        InvalidatePaint();
-        return PointerResult::Handled;
+        if (drag_mode_ == DragMode::ResizeCol) {
+          live_resize_extent_ = std::clamp(resize_start_extent_ + (event.position.x - resize_start_coord_),
+                                           36.0F * m.zoom, 480.0F * m.zoom);
+          dirty_paint_ = true;
+          InvalidatePaint();
+          return PointerResult::Handled;
+        }
+        if (drag_mode_ == DragMode::ResizeRow) {
+          live_resize_extent_ = std::clamp(resize_start_extent_ + (event.position.y - resize_start_coord_),
+                                           18.0F * m.zoom, 240.0F * m.zoom);
+          dirty_paint_ = true;
+          InvalidatePaint();
+          return PointerResult::Handled;
+        }
+        if (drag_mode_ == DragMode::FillHandle) {
+          const std::uint32_t r = RowAtY(event.position.y, m, sy);
+          const std::uint32_t c = ColAtX(event.position.x, m, sx);
+          UpdateFillTarget(r, c);
+          dirty_paint_ = true;
+          InvalidatePaint();
+          return PointerResult::Handled;
+        }
+        if (drag_mode_ == DragMode::SelectRange) {
+          const std::uint32_t r = RowAtY(event.position.y, m, sy);
+          const std::uint32_t c = ColAtX(event.position.x, m, sx);
+          shared_->controller.SelectRange(drag_anchor_r_, drag_anchor_c_, r, c);
+          dirty_paint_ = true;
+          InvalidatePaint();
+          return PointerResult::Handled;
+        }
       }
       if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
+        const DragMode finished = drag_mode_;
+        drag_mode_ = DragMode::None;
         drag_pointer_id_.reset();
+        if (event.type == PointerEventType::Up) {
+          if (finished == DragMode::ResizeCol && resize_index_ > 0) {
+            shared_->controller.ResizeSheetColumn(resize_index_, static_cast<double>(live_resize_extent_ / m.zoom));
+          } else if (finished == DragMode::ResizeRow && resize_index_ > 0) {
+            shared_->controller.ResizeSheetRow(resize_index_, static_cast<double>(live_resize_extent_ / m.zoom));
+          } else if (finished == DragMode::FillHandle) {
+            if (fill_dst_r0_ != fill_src_r0_ || fill_dst_r1_ != fill_src_r1_ ||
+                fill_dst_c0_ != fill_src_c0_ || fill_dst_c1_ != fill_src_c1_) {
+              shared_->controller.AutoFillRange(fill_src_r0_, fill_src_c0_, fill_src_r1_, fill_src_c1_,
+                                                fill_dst_r0_, fill_dst_c0_, fill_dst_r1_, fill_dst_c1_);
+            }
+          }
+        }
+        dirty_paint_ = true;
+        InvalidatePaint();
         return PointerResult::Handled;
       }
     }
@@ -215,7 +357,9 @@ public:
   }
 
   FrameResult OnFrame(ViewNode& node, const FrameInfo& frame) override {
-    if (!drag_pointer_id_) return {.needs_frame = false};
+    if (!drag_pointer_id_ || (drag_mode_ != DragMode::SelectRange && drag_mode_ != DragMode::FillHandle)) {
+      return {.needs_frame = false};
+    }
     auto doc = ControllerAccess::SharedDoc(shared_->controller);
     if (!doc || !doc->WorkbookData() || doc->WorkbookData()->sheets.empty()) return {.needs_frame = false};
     const auto& sheets = doc->WorkbookData()->sheets;
@@ -247,7 +391,11 @@ public:
       shared_->scroll_y = sy;
       const std::uint32_t r = RowAtY(drag_pos_.y, m, sy);
       const std::uint32_t c = ColAtX(drag_pos_.x, m, sx);
-      shared_->controller.SelectRange(drag_anchor_r_, drag_anchor_c_, r, c);
+      if (drag_mode_ == DragMode::FillHandle) {
+        UpdateFillTarget(r, c);
+      } else {
+        shared_->controller.SelectRange(drag_anchor_r_, drag_anchor_c_, r, c);
+      }
       InvalidatePaint();
     }
     return {.needs_frame = true};
@@ -271,6 +419,7 @@ public:
     const Color accent_ink = Color::Rgb(22, 86, 50);
     const Color hdr_bg = Color::Rgb(245, 247, 250);
     const Color border_strong = Color::Rgb(203, 210, 220);
+    const Color cell_border_default = Color::Rgb(55, 65, 81);
     const Color grid_col = shared_->controller.ShowGridLines() ? Color::Rgb(218, 223, 229) : Color::Transparent();
     const Color ink = Color::Rgb(31, 35, 40);
     const Color ink_sec = Color::Rgb(82, 91, 102);
@@ -288,24 +437,29 @@ public:
     paint.DrawRect({0.0F, 0.0F, bounds.width, bounds.height}, Color::White());
 
     const StrokeStyle line1{.width = 1.0F};
+    const StrokeStyle line125{.width = 1.25F};
     const StrokeStyle line2{.width = 2.0F};
 
-    auto draw_cell = [&](std::uint32_t r, std::uint32_t c, float x, float y) {
-      const SheetRow* sr = nullptr;
+    auto lookup_cell = [&](std::uint32_t r, std::uint32_t c) -> const OfficeCell* {
       if (auto it = row_lookup->find(r); it != row_lookup->end() && it->second < ws.rows.size()) {
-        sr = &ws.rows[it->second];
-      }
-      const OfficeCell* cell = nullptr;
-      if (sr) {
-        for (const auto& cc : sr->cells) {
-          if (cc.col == c) { cell = &cc; break; }
+        for (const auto& cc : ws.rows[it->second].cells) {
+          if (cc.col == c) return &cc;
         }
       }
-      paint.DrawRect({x, y, m.col_w, m.row_h},
+      return nullptr;
+    };
+
+    auto draw_cell_rect = [&](std::uint32_t r, std::uint32_t c, float x, float y, float w, float h, bool is_merged) {
+      const OfficeCell* cell = lookup_cell(r, c);
+      paint.DrawRect({x, y, w, h},
                      (cell && !cell->fill_rgb.empty()) ? ParseHexColor(cell->fill_rgb, Color::White()) : Color::White());
       if (grid_col.alpha > 0.01F) {
-        paint.DrawLine({x + m.col_w - 0.5F, y}, {x + m.col_w - 0.5F, y + m.row_h}, grid_col, line1);
-        paint.DrawLine({x, y + m.row_h - 0.5F}, {x + m.col_w, y + m.row_h - 0.5F}, grid_col, line1);
+        paint.DrawLine({x + w - 0.5F, y}, {x + w - 0.5F, y + h}, grid_col, line1);
+        paint.DrawLine({x, y + h - 0.5F}, {x + w, y + h - 0.5F}, grid_col, line1);
+        if (is_merged) {
+          paint.DrawLine({x, y}, {x + w, y}, grid_col, line1);
+          paint.DrawLine({x, y}, {x, y + h}, grid_col, line1);
+        }
       }
       if (cell) {
         const std::string disp = (show_formulas && !cell->formula.empty())
@@ -319,16 +473,56 @@ public:
           const Color txt_c = is_err ? danger
                                      : (!cell->text_rgb.empty() ? ParseHexColor(cell->text_rgb, ink) : ink);
           const float csz = (cell->font_size_pt.has_value() ? static_cast<float>(*cell->font_size_pt) : 12.0F) * m.zoom;
-          paint.PushClip({x + 2.0F, y, m.col_w - 4.0F, m.row_h});
-          paint.DrawText({x + 6.0F, y, m.col_w - 12.0F, m.row_h}, disp,
+          paint.PushClip({x + 2.0F, y + 1.0F, std::max(0.0F, w - 4.0F), std::max(0.0F, h - 2.0F)});
+          paint.DrawText({x + 6.0F, y + 2.0F, std::max(0.0F, w - 12.0F), std::max(0.0F, h - 4.0F)}, disp,
                          TextStyle{MakeCellFont(cell->font_family, csz,
                                                 cell->bold ? FontWeight::Bold : FontWeight::Regular,
                                                 cell->italic ? FontSlant::Italic : FontSlant::Normal),
                                    txt_c,
                                    cell->underline ? TextDecoration::Underline : TextDecoration::None},
-                         TextLayoutOptions{.align = ta, .vertical_align = TextVerticalAlign::Center,
+                         TextLayoutOptions{.align = ta,
+                                           .vertical_align = ToTextVerticalAlign(cell->vertical_align),
                                            .wrap = cell->wrap_text ? TextWrap::Word : TextWrap::NoWrap});
           paint.PopClip();
+        }
+        // Explicit user cell borders drawn over gridlines
+        if (cell->border_top || cell->border_bottom || cell->border_left || cell->border_right) {
+          const Color bc = cell->border_rgb.empty() ? cell_border_default
+                                                    : ParseHexColor(cell->border_rgb, cell_border_default);
+          if (cell->border_top) paint.DrawLine({x, y + 0.5F}, {x + w, y + 0.5F}, bc, line125);
+          if (cell->border_bottom) paint.DrawLine({x, y + h - 0.5F}, {x + w, y + h - 0.5F}, bc, line125);
+          if (cell->border_left) paint.DrawLine({x + 0.5F, y}, {x + 0.5F, y + h}, bc, line125);
+          if (cell->border_right) paint.DrawLine({x + w - 0.5F, y}, {x + w - 0.5F, y + h}, bc, line125);
+        }
+      }
+    };
+
+    auto draw_quadrant_cells = [&](std::uint32_t r_start, std::uint32_t r_end,
+                                   std::uint32_t c_start, std::uint32_t c_end,
+                                   bool is_frozen_r, bool is_frozen_c) {
+      for (std::uint32_t r = r_start; r <= r_end; ++r) {
+        const float rh = m.RowHeight(r);
+        if (rh <= 0.1F) continue;
+        const float y = CellTopY(r, m, sy, is_frozen_r);
+        for (std::uint32_t c = c_start; c <= c_end; ++c) {
+          if (const MergedRange* mr = FindMergedRange(ws, r, c)) {
+            // Skip subordinate cells; merged spans are painted in a second pass over the quadrant
+            (void)mr;
+            continue;
+          }
+          const float x = CellLeftX(c, m, sx, is_frozen_c);
+          draw_cell_rect(r, c, x, y, m.ColWidth(c), rh, false);
+        }
+      }
+      // Second pass: paint merged cell regions overlapping this quadrant
+      for (const auto& mr : ws.merged_ranges) {
+        if (mr.end_row < r_start || mr.start_row > r_end || mr.end_col < c_start || mr.start_col > c_end) continue;
+        const float x0 = CellLeftX(mr.start_col, m, sx, is_frozen_c);
+        const float x1 = CellRightX(mr.end_col, m, sx, is_frozen_c);
+        const float y0 = CellTopY(mr.start_row, m, sy, is_frozen_r);
+        const float y1 = CellBottomY(mr.end_row, m, sy, is_frozen_r);
+        if (x1 > x0 && y1 > y0) {
+          draw_cell_rect(mr.start_row, mr.start_col, x0, y0, x1 - x0, y1 - y0, true);
         }
       }
     };
@@ -336,73 +530,71 @@ public:
     auto draw_selection_overlay = [&](const Rect& clip_rect, bool is_frozen_r, bool is_frozen_c) {
       paint.PushClip(clip_rect);
       const float x0 = CellLeftX(sel_c0, m, sx, is_frozen_c);
-      const float x1 = CellLeftX(sel_c1, m, sx, is_frozen_c) + m.col_w;
+      const float x1 = CellRightX(sel_c1, m, sx, is_frozen_c);
       const float y0 = CellTopY(sel_r0, m, sy, is_frozen_r);
-      const float y1 = CellTopY(sel_r1, m, sy, is_frozen_r) + m.row_h;
+      const float y1 = CellBottomY(sel_r1, m, sy, is_frozen_r);
       const Rect sr{x0, y0, x1 - x0, y1 - y0};
       if (sr.Intersects(clip_rect)) {
         const bool multi = (sel_r1 > sel_r0 || sel_c1 > sel_c0);
         if (multi) {
           paint.DrawRect(sr, Color{accent.red, accent.green, accent.blue, 0.10F});
-          // Keep anchor cell white-tinted like Excel
           const float ax = CellLeftX(sel.anchor_col, m, sx, is_frozen_c);
           const float ay = CellTopY(sel.anchor_row, m, sy, is_frozen_r);
-          paint.DrawRect({ax + 1.0F, ay + 1.0F, m.col_w - 2.0F, m.row_h - 2.0F}, Color::Rgb(255, 255, 255, 0.45F));
+          paint.DrawRect({ax + 1.0F, ay + 1.0F, m.ColWidth(sel.anchor_col) - 2.0F,
+                          std::max(0.0F, m.RowHeight(sel.anchor_row) - 2.0F)},
+                         Color::Rgb(255, 255, 255, 0.45F));
         }
-        paint.DrawBorder({sr.x + 0.5F, sr.y + 0.5F, sr.width - 1.0F, sr.height - 1.0F}, accent, line2);
+        paint.DrawBorder({sr.x + 0.5F, sr.y + 0.5F, std::max(0.0F, sr.width - 1.0F), std::max(0.0F, sr.height - 1.0F)},
+                         accent, line2);
         // Bottom-right Fill Handle square
         paint.DrawRect({sr.x + sr.width - 5.5F, sr.y + sr.height - 5.5F, 6.0F, 6.0F}, accent);
         paint.DrawBorder({sr.x + sr.width - 5.5F, sr.y + sr.height - 5.5F, 6.0F, 6.0F}, Color::White(), line1);
+      }
+      // Live Fill Handle target preview overlay
+      if (drag_mode_ == DragMode::FillHandle) {
+        const float fx0 = CellLeftX(fill_dst_c0_, m, sx, is_frozen_c);
+        const float fx1 = CellRightX(fill_dst_c1_, m, sx, is_frozen_c);
+        const float fy0 = CellTopY(fill_dst_r0_, m, sy, is_frozen_r);
+        const float fy1 = CellBottomY(fill_dst_r1_, m, sy, is_frozen_r);
+        const Rect fr{fx0, fy0, fx1 - fx0, fy1 - fy0};
+        if (fr.Intersects(clip_rect)) {
+          paint.DrawRect(fr, Color{accent.red, accent.green, accent.blue, 0.08F});
+          paint.DrawBorder({fr.x + 1.0F, fr.y + 1.0F, std::max(0.0F, fr.width - 2.0F), std::max(0.0F, fr.height - 2.0F)},
+                           Color::Rgb(22, 128, 72), StrokeStyle{.width = 2.0F});
+        }
       }
       paint.PopClip();
     };
 
     const float body_x = m.row_hdr_w + m.frozen_w;
     const float body_y = m.col_hdr_h + m.frozen_h;
-    const std::uint32_t first_vis_r = m.frozen_rows + 1 + static_cast<std::uint32_t>(std::max(0.0F, sy) / m.row_h);
-    const std::uint32_t last_vis_r = std::min(m.total_rows, first_vis_r + static_cast<std::uint32_t>(bounds.height / m.row_h) + 2);
-    const std::uint32_t first_vis_c = m.frozen_cols + 1 + static_cast<std::uint32_t>(std::max(0.0F, sx) / m.col_w);
-    const std::uint32_t last_vis_c = std::min(m.total_cols, first_vis_c + static_cast<std::uint32_t>(bounds.width / m.col_w) + 2);
+    const std::uint32_t first_vis_r = RowAtY(body_y, m, sy);
+    const std::uint32_t last_vis_r = std::min(m.total_rows, RowAtY(bounds.height + 40.0F, m, sy) + 1);
+    const std::uint32_t first_vis_c = ColAtX(body_x, m, sx);
+    const std::uint32_t last_vis_c = std::min(m.total_cols, ColAtX(bounds.width + 60.0F, m, sx) + 1);
 
     // 1. Main scrollable quadrant
     const Rect main_clip{body_x, body_y, std::max(0.0F, bounds.width - body_x), std::max(0.0F, bounds.height - body_y)};
     paint.PushClip(main_clip);
-    for (std::uint32_t r = first_vis_r; r <= last_vis_r; ++r) {
-      const float y = body_y + static_cast<float>(r - m.frozen_rows - 1) * m.row_h - sy;
-      for (std::uint32_t c = first_vis_c; c <= last_vis_c; ++c) {
-        const float x = body_x + static_cast<float>(c - m.frozen_cols - 1) * m.col_w - sx;
-        draw_cell(r, c, x, y);
-      }
-    }
+    draw_quadrant_cells(std::max(first_vis_r, m.frozen_rows + 1), last_vis_r,
+                        std::max(first_vis_c, m.frozen_cols + 1), last_vis_c, false, false);
     paint.PopClip();
     draw_selection_overlay(main_clip, false, false);
 
-    // 2. Frozen top rows (horizontally scrolled, vertically sticky)
+    // 2. Frozen top rows
     if (m.frozen_rows > 0) {
       const Rect frow_clip{body_x, m.col_hdr_h, std::max(0.0F, bounds.width - body_x), m.frozen_h};
       paint.PushClip(frow_clip);
-      for (std::uint32_t r = 1; r <= m.frozen_rows; ++r) {
-        const float y = m.col_hdr_h + static_cast<float>(r - 1) * m.row_h;
-        for (std::uint32_t c = first_vis_c; c <= last_vis_c; ++c) {
-          const float x = body_x + static_cast<float>(c - m.frozen_cols - 1) * m.col_w - sx;
-          draw_cell(r, c, x, y);
-        }
-      }
+      draw_quadrant_cells(1, m.frozen_rows, std::max(first_vis_c, m.frozen_cols + 1), last_vis_c, true, false);
       paint.PopClip();
       draw_selection_overlay(frow_clip, true, false);
     }
 
-    // 3. Frozen left columns (vertically scrolled, horizontally sticky)
+    // 3. Frozen left columns
     if (m.frozen_cols > 0) {
       const Rect fcol_clip{m.row_hdr_w, body_y, m.frozen_w, std::max(0.0F, bounds.height - body_y)};
       paint.PushClip(fcol_clip);
-      for (std::uint32_t r = first_vis_r; r <= last_vis_r; ++r) {
-        const float y = body_y + static_cast<float>(r - m.frozen_rows - 1) * m.row_h - sy;
-        for (std::uint32_t c = 1; c <= m.frozen_cols; ++c) {
-          const float x = m.row_hdr_w + static_cast<float>(c - 1) * m.col_w;
-          draw_cell(r, c, x, y);
-        }
-      }
+      draw_quadrant_cells(std::max(first_vis_r, m.frozen_rows + 1), last_vis_r, 1, m.frozen_cols, false, true);
       paint.PopClip();
       draw_selection_overlay(fcol_clip, false, true);
     }
@@ -411,13 +603,7 @@ public:
     if (m.frozen_rows > 0 && m.frozen_cols > 0) {
       const Rect fboth_clip{m.row_hdr_w, m.col_hdr_h, m.frozen_w, m.frozen_h};
       paint.PushClip(fboth_clip);
-      for (std::uint32_t r = 1; r <= m.frozen_rows; ++r) {
-        const float y = m.col_hdr_h + static_cast<float>(r - 1) * m.row_h;
-        for (std::uint32_t c = 1; c <= m.frozen_cols; ++c) {
-          const float x = m.row_hdr_w + static_cast<float>(c - 1) * m.col_w;
-          draw_cell(r, c, x, y);
-        }
-      }
+      draw_quadrant_cells(1, m.frozen_rows, 1, m.frozen_cols, true, true);
       paint.PopClip();
       draw_selection_overlay(fboth_clip, true, true);
     }
@@ -432,24 +618,25 @@ public:
 
     // 5. Sticky Column Headers (A, B, ..., Z, AA...)
     auto draw_col_hdr = [&](std::uint32_t c, float x) {
+      const float cw = m.ColWidth(c);
       const bool active = (c >= sel_c0 && c <= sel_c1);
-      paint.DrawRect({x, 0.0F, m.col_w, m.col_hdr_h}, active ? accent_soft : hdr_bg);
-      if (active) paint.DrawRect({x, m.col_hdr_h - 2.0F, m.col_w, 2.0F}, accent);
-      paint.DrawLine({x + m.col_w - 0.5F, 0.0F}, {x + m.col_w - 0.5F, m.col_hdr_h}, Color::Rgb(218, 223, 229), line1);
-      paint.DrawText({x, 0.0F, m.col_w, m.col_hdr_h}, CellAddress::ColumnToLetters(c),
+      paint.DrawRect({x, 0.0F, cw, m.col_hdr_h}, active ? accent_soft : hdr_bg);
+      if (active) paint.DrawRect({x, m.col_hdr_h - 2.0F, cw, 2.0F}, accent);
+      paint.DrawLine({x + cw - 0.5F, 0.0F}, {x + cw - 0.5F, m.col_hdr_h}, Color::Rgb(218, 223, 229), line1);
+      paint.DrawText({x, 0.0F, cw, m.col_hdr_h}, CellAddress::ColumnToLetters(c),
                      TextStyle{Font::System(11.5F * m.zoom).WithWeight(active ? FontWeight::Bold : FontWeight::Medium),
                                active ? accent_ink : ink_sec},
                      TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
     };
     paint.PushClip({body_x, 0.0F, std::max(0.0F, bounds.width - body_x), m.col_hdr_h});
-    for (std::uint32_t c = first_vis_c; c <= last_vis_c; ++c) {
-      draw_col_hdr(c, body_x + static_cast<float>(c - m.frozen_cols - 1) * m.col_w - sx);
+    for (std::uint32_t c = std::max(first_vis_c, m.frozen_cols + 1); c <= last_vis_c; ++c) {
+      draw_col_hdr(c, CellLeftX(c, m, sx, false));
     }
     paint.PopClip();
     if (m.frozen_cols > 0) {
       paint.PushClip({m.row_hdr_w, 0.0F, m.frozen_w, m.col_hdr_h});
       for (std::uint32_t c = 1; c <= m.frozen_cols; ++c) {
-        draw_col_hdr(c, m.row_hdr_w + static_cast<float>(c - 1) * m.col_w);
+        draw_col_hdr(c, CellLeftX(c, m, sx, true));
       }
       paint.PopClip();
     }
@@ -457,36 +644,47 @@ public:
 
     // 6. Sticky Row Headers (1, 2, 3...)
     auto draw_row_hdr = [&](std::uint32_t r, float y) {
+      const float rh = m.RowHeight(r);
+      if (rh <= 0.1F) return;
       const bool active = (r >= sel_r0 && r <= sel_r1);
-      paint.DrawRect({0.0F, y, m.row_hdr_w, m.row_h}, active ? accent_soft : hdr_bg);
-      if (active) paint.DrawRect({m.row_hdr_w - 2.0F, y, 2.0F, m.row_h}, accent);
-      paint.DrawLine({0.0F, y + m.row_h - 0.5F}, {m.row_hdr_w, y + m.row_h - 0.5F}, Color::Rgb(218, 223, 229), line1);
-      paint.DrawText({0.0F, y, m.row_hdr_w, m.row_h}, std::to_string(r),
+      paint.DrawRect({0.0F, y, m.row_hdr_w, rh}, active ? accent_soft : hdr_bg);
+      if (active) paint.DrawRect({m.row_hdr_w - 2.0F, y, 2.0F, rh}, accent);
+      paint.DrawLine({0.0F, y + rh - 0.5F}, {m.row_hdr_w, y + rh - 0.5F}, Color::Rgb(218, 223, 229), line1);
+      paint.DrawText({0.0F, y, m.row_hdr_w, rh}, std::to_string(r),
                      TextStyle{Font::System(11.0F * m.zoom).WithWeight(active ? FontWeight::Bold : FontWeight::Regular),
                                active ? accent_ink : ink_sec},
                      TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
     };
     paint.PushClip({0.0F, body_y, m.row_hdr_w, std::max(0.0F, bounds.height - body_y)});
-    for (std::uint32_t r = first_vis_r; r <= last_vis_r; ++r) {
-      draw_row_hdr(r, body_y + static_cast<float>(r - m.frozen_rows - 1) * m.row_h - sy);
+    for (std::uint32_t r = std::max(first_vis_r, m.frozen_rows + 1); r <= last_vis_r; ++r) {
+      draw_row_hdr(r, CellTopY(r, m, sy, false));
     }
     paint.PopClip();
     if (m.frozen_rows > 0) {
       paint.PushClip({0.0F, m.col_hdr_h, m.row_hdr_w, m.frozen_h});
       for (std::uint32_t r = 1; r <= m.frozen_rows; ++r) {
-        draw_row_hdr(r, m.col_hdr_h + static_cast<float>(r - 1) * m.row_h);
+        draw_row_hdr(r, CellTopY(r, m, sy, true));
       }
       paint.PopClip();
     }
     paint.DrawLine({m.row_hdr_w - 0.5F, 0.0F}, {m.row_hdr_w - 0.5F, bounds.height}, border_strong, line1);
 
-    // 7. Top-left select-all corner
+    // 7. Live resize guide line
+    if (drag_mode_ == DragMode::ResizeCol && resize_index_ >= 1 && resize_index_ <= m.total_cols) {
+      const float gx = CellRightX(resize_index_, m, sx, resize_index_ <= m.frozen_cols);
+      paint.DrawLine({gx, 0.0F}, {gx, bounds.height}, Color::Rgb(24, 119, 242), StrokeStyle{.width = 1.5F});
+    } else if (drag_mode_ == DragMode::ResizeRow && resize_index_ >= 1 && resize_index_ <= m.total_rows) {
+      const float gy = CellBottomY(resize_index_, m, sy, resize_index_ <= m.frozen_rows);
+      paint.DrawLine({0.0F, gy}, {bounds.width, gy}, Color::Rgb(24, 119, 242), StrokeStyle{.width = 1.5F});
+    }
+
+    // 8. Top-left select-all corner
     paint.DrawRect({0.0F, 0.0F, m.row_hdr_w, m.col_hdr_h}, hdr_bg);
     paint.DrawLine({m.row_hdr_w - 0.5F, 0.0F}, {m.row_hdr_w - 0.5F, m.col_hdr_h}, border_strong, line1);
     paint.DrawLine({0.0F, m.col_hdr_h - 0.5F}, {m.row_hdr_w, m.col_hdr_h - 0.5F}, border_strong, line1);
     paint.DrawRect({m.row_hdr_w - 10.0F, m.col_hdr_h - 10.0F, 7.0F, 7.0F}, Color::Rgb(196, 204, 214), CornerRadii{1.0F});
 
-    // 8. Subtle scroll thumb indicators (vertical & horizontal)
+    // 9. Subtle scroll thumb indicators
     if (m.max_scroll_y > 1.0F && bounds.height > m.col_hdr_h + 30.0F) {
       const float track_h = bounds.height - m.col_hdr_h - 10.0F;
       const float thumb_h = std::max(28.0F, track_h * (track_h / (track_h + m.max_scroll_y)));
@@ -507,8 +705,8 @@ public:
 private:
   struct GridMetrics {
     float zoom = 1.0F;
-    float row_h = 26.0F;
-    float col_w = 112.0F;
+    float default_row_h = 26.0F;
+    float default_col_w = 112.0F;
     float row_hdr_w = 48.0F;
     float col_hdr_h = 26.0F;
     std::uint32_t total_rows = 100;
@@ -519,23 +717,85 @@ private:
     float frozen_h = 0.0F;
     float max_scroll_x = 0.0F;
     float max_scroll_y = 0.0F;
+    std::vector<float> col_x; // size total_cols + 1 (0-based cumulative)
+    std::vector<std::pair<std::uint32_t, float>> custom_rows; // sorted by 1-based row_index
+
+    float ColWidth(std::uint32_t col) const {
+      if (col < 1 || col > total_cols) return default_col_w;
+      return col_x[col] - col_x[col - 1];
+    }
+
+    float ColOffset(std::uint32_t col) const {
+      if (col < 1) return 0.0F;
+      if (col > total_cols) return col_x.back();
+      return col_x[col - 1];
+    }
+
+    float RowHeight(std::uint32_t row) const {
+      auto it = std::lower_bound(custom_rows.begin(), custom_rows.end(), row,
+                                 [](const auto& p, std::uint32_t r) { return p.first < r; });
+      if (it != custom_rows.end() && it->first == row) return it->second;
+      return default_row_h;
+    }
+
+    float RowOffset(std::uint32_t row) const {
+      if (row <= 1) return 0.0F;
+      float y = static_cast<float>(row - 1) * default_row_h;
+      for (const auto& [ri, rh] : custom_rows) {
+        if (ri >= row) break;
+        y += (rh - default_row_h);
+      }
+      return y;
+    }
   };
 
   GridMetrics ComputeMetrics(const Worksheet& ws, Size vp) const {
     GridMetrics m;
     m.zoom = shared_->controller.Zoom();
-    m.row_h = std::max(22.0F, 26.0F * m.zoom);
-    m.col_w = std::max(80.0F, 112.0F * m.zoom);
+    m.default_row_h = std::max(22.0F, 26.0F * m.zoom);
+    m.default_col_w = std::max(80.0F, 112.0F * m.zoom);
     m.row_hdr_w = std::max(44.0F, 48.0F * m.zoom);
-    m.col_hdr_h = m.row_h;
+    m.col_hdr_h = m.default_row_h;
     m.total_rows = std::max(shared_->options.min_display_rows, ws.max_row + 30);
     m.total_cols = std::max<std::uint32_t>({shared_->options.min_display_cols, ws.max_col + 12, 36U});
     m.frozen_rows = std::min<std::uint32_t>(ws.frozen_rows, 4U);
     m.frozen_cols = std::min<std::uint32_t>(ws.frozen_cols, 4U);
-    m.frozen_w = static_cast<float>(m.frozen_cols) * m.col_w;
-    m.frozen_h = static_cast<float>(m.frozen_rows) * m.row_h;
-    const float scroll_cols_w = static_cast<float>(m.total_cols > m.frozen_cols ? (m.total_cols - m.frozen_cols) : 0) * m.col_w;
-    const float scroll_rows_h = static_cast<float>(m.total_rows > m.frozen_rows ? (m.total_rows - m.frozen_rows) : 0) * m.row_h;
+
+    m.col_x.resize(m.total_cols + 1, 0.0F);
+    for (std::uint32_t c = 1; c <= m.total_cols; ++c) {
+      float cw = m.default_col_w;
+      if (auto it = ws.col_widths_pt.find(c); it != ws.col_widths_pt.end()) {
+        cw = std::clamp(static_cast<float>(it->second) * m.zoom, 32.0F * m.zoom, 520.0F * m.zoom);
+      }
+      if (drag_mode_ == DragMode::ResizeCol && resize_index_ == c) {
+        cw = live_resize_extent_;
+      }
+      m.col_x[c] = m.col_x[c - 1] + cw;
+    }
+
+    for (const auto& sr : ws.rows) {
+      if (sr.row_index < 1 || sr.row_index > m.total_rows) continue;
+      if (sr.hidden) {
+        m.custom_rows.push_back({sr.row_index, 0.0F});
+      } else if (sr.height_pt.has_value()) {
+        m.custom_rows.push_back({sr.row_index, std::clamp(static_cast<float>(*sr.height_pt) * m.zoom,
+                                                          16.0F * m.zoom, 260.0F * m.zoom)});
+      }
+    }
+    if (drag_mode_ == DragMode::ResizeRow && resize_index_ >= 1 && resize_index_ <= m.total_rows) {
+      auto it = std::lower_bound(m.custom_rows.begin(), m.custom_rows.end(), resize_index_,
+                                 [](const auto& p, std::uint32_t r) { return p.first < r; });
+      if (it != m.custom_rows.end() && it->first == resize_index_) {
+        it->second = live_resize_extent_;
+      } else {
+        m.custom_rows.insert(it, {resize_index_, live_resize_extent_});
+      }
+    }
+
+    m.frozen_w = (m.frozen_cols > 0) ? m.col_x[m.frozen_cols] : 0.0F;
+    m.frozen_h = (m.frozen_rows > 0) ? m.RowOffset(m.frozen_rows + 1) : 0.0F;
+    const float scroll_cols_w = m.col_x.back() - m.frozen_w;
+    const float scroll_rows_h = m.RowOffset(m.total_rows + 1) - m.frozen_h;
     m.max_scroll_x = std::max(0.0F, scroll_cols_w - std::max(0.0F, vp.width - m.row_hdr_w - m.frozen_w) + 24.0F);
     m.max_scroll_y = std::max(0.0F, scroll_rows_h - std::max(0.0F, vp.height - m.col_hdr_h - m.frozen_h) + 24.0F);
     return m;
@@ -543,36 +803,81 @@ private:
 
   static float CellLeftX(std::uint32_t col, const GridMetrics& m, float sx, bool frozen_pane) {
     if (col <= m.frozen_cols || frozen_pane) {
-      return m.row_hdr_w + static_cast<float>(col - 1) * m.col_w;
+      return m.row_hdr_w + m.ColOffset(col);
     }
-    return m.row_hdr_w + m.frozen_w + static_cast<float>(col - m.frozen_cols - 1) * m.col_w - sx;
+    return m.row_hdr_w + m.frozen_w + (m.ColOffset(col) - m.frozen_w) - sx;
+  }
+
+  static float CellRightX(std::uint32_t col, const GridMetrics& m, float sx, bool frozen_pane) {
+    return CellLeftX(col, m, sx, frozen_pane) + m.ColWidth(col);
   }
 
   static float CellTopY(std::uint32_t row, const GridMetrics& m, float sy, bool frozen_pane) {
     if (row <= m.frozen_rows || frozen_pane) {
-      return m.col_hdr_h + static_cast<float>(row - 1) * m.row_h;
+      return m.col_hdr_h + m.RowOffset(row);
     }
-    return m.col_hdr_h + m.frozen_h + static_cast<float>(row - m.frozen_rows - 1) * m.row_h - sy;
+    return m.col_hdr_h + m.frozen_h + (m.RowOffset(row) - m.frozen_h) - sy;
+  }
+
+  static float CellBottomY(std::uint32_t row, const GridMetrics& m, float sy, bool frozen_pane) {
+    return CellTopY(row, m, sy, frozen_pane) + m.RowHeight(row);
   }
 
   static std::uint32_t ColAtX(float x, const GridMetrics& m, float sx) {
+    float doc_x = 0.0F;
     if (m.frozen_cols > 0 && x < m.row_hdr_w + m.frozen_w) {
-      const int idx = static_cast<int>((x - m.row_hdr_w) / m.col_w) + 1;
-      return static_cast<std::uint32_t>(std::clamp(idx, 1, static_cast<int>(m.frozen_cols)));
+      doc_x = std::max(0.0F, x - m.row_hdr_w);
+    } else {
+      doc_x = m.frozen_w + std::max(0.0F, x - (m.row_hdr_w + m.frozen_w) + sx);
     }
-    const float rel = x - (m.row_hdr_w + m.frozen_w) + sx;
-    const int idx = static_cast<int>(m.frozen_cols) + static_cast<int>(std::floor(rel / m.col_w)) + 1;
-    return static_cast<std::uint32_t>(std::clamp(idx, 1, static_cast<int>(m.total_cols)));
+    auto it = std::upper_bound(m.col_x.begin() + 1, m.col_x.end(), doc_x);
+    const std::size_t idx = static_cast<std::size_t>(std::distance(m.col_x.begin(), it));
+    return static_cast<std::uint32_t>(std::clamp<std::size_t>(idx, 1, m.total_cols));
   }
 
   static std::uint32_t RowAtY(float y, const GridMetrics& m, float sy) {
+    float doc_y = 0.0F;
     if (m.frozen_rows > 0 && y < m.col_hdr_h + m.frozen_h) {
-      const int idx = static_cast<int>((y - m.col_hdr_h) / m.row_h) + 1;
-      return static_cast<std::uint32_t>(std::clamp(idx, 1, static_cast<int>(m.frozen_rows)));
+      doc_y = std::max(0.0F, y - m.col_hdr_h);
+    } else {
+      doc_y = m.frozen_h + std::max(0.0F, y - (m.col_hdr_h + m.frozen_h) + sy);
     }
-    const float rel = y - (m.col_hdr_h + m.frozen_h) + sy;
-    const int idx = static_cast<int>(m.frozen_rows) + static_cast<int>(std::floor(rel / m.row_h)) + 1;
-    return static_cast<std::uint32_t>(std::clamp(idx, 1, static_cast<int>(m.total_rows)));
+    if (m.custom_rows.empty()) {
+      const int idx = static_cast<int>(std::floor(doc_y / m.default_row_h)) + 1;
+      return static_cast<std::uint32_t>(std::clamp(idx, 1, static_cast<int>(m.total_rows)));
+    }
+    // Binary search 1..total_rows using RowOffset
+    std::uint32_t lo = 1;
+    std::uint32_t hi = m.total_rows;
+    while (lo < hi) {
+      const std::uint32_t mid = lo + (hi - lo + 1) / 2;
+      if (m.RowOffset(mid) <= doc_y) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  }
+
+  static std::optional<std::uint32_t> HitTestColDivider(float x, const GridMetrics& m, float sx) {
+    for (std::uint32_t c = 1; c <= m.total_cols; ++c) {
+      const bool fr = (c <= m.frozen_cols);
+      const float edge = CellRightX(c, m, sx, fr);
+      if (!fr && edge < m.row_hdr_w + m.frozen_w) continue;
+      if (std::fabs(x - edge) <= 5.0F) return c;
+      if (!fr && edge > x + 40.0F) break;
+    }
+    return std::nullopt;
+  }
+
+  static std::optional<std::uint32_t> HitTestRowDivider(float y, const GridMetrics& m, float sy) {
+    const std::uint32_t approx = RowAtY(y, m, sy);
+    const std::uint32_t lo = (approx > 2) ? (approx - 2) : 1;
+    const std::uint32_t hi = std::min(m.total_rows, approx + 2);
+    for (std::uint32_t r = lo; r <= hi; ++r) {
+      const bool fr = (r <= m.frozen_rows);
+      const float edge = CellBottomY(r, m, sy, fr);
+      if (std::fabs(y - edge) <= 4.0F) return r;
+    }
+    return std::nullopt;
   }
 
   static std::optional<std::pair<std::uint32_t, std::uint32_t>> HitTestCell(
@@ -581,16 +886,49 @@ private:
     return std::make_pair(RowAtY(p.y, m, sy), ColAtX(p.x, m, sx));
   }
 
-  void BeginInlineEdit(std::uint32_t r, std::uint32_t c, std::string init_txt,
+  void UpdateFillTarget(std::uint32_t r, std::uint32_t c) {
+    const int dr_down = (r > fill_src_r1_) ? static_cast<int>(r - fill_src_r1_) : 0;
+    const int dr_up = (r < fill_src_r0_) ? static_cast<int>(fill_src_r0_ - r) : 0;
+    const int dc_right = (c > fill_src_c1_) ? static_cast<int>(c - fill_src_c1_) : 0;
+    const int dc_left = (c < fill_src_c0_) ? static_cast<int>(fill_src_c0_ - c) : 0;
+    const int max_v = std::max(dr_down, dr_up);
+    const int max_h = std::max(dc_right, dc_left);
+    if (max_v >= max_h && max_v > 0) {
+      fill_dst_c0_ = fill_src_c0_;
+      fill_dst_c1_ = fill_src_c1_;
+      fill_dst_r0_ = std::min(fill_src_r0_, r);
+      fill_dst_r1_ = std::max(fill_src_r1_, r);
+    } else if (max_h > 0) {
+      fill_dst_r0_ = fill_src_r0_;
+      fill_dst_r1_ = fill_src_r1_;
+      fill_dst_c0_ = std::min(fill_src_c0_, c);
+      fill_dst_c1_ = std::max(fill_src_c1_, c);
+    } else {
+      fill_dst_r0_ = fill_src_r0_;
+      fill_dst_r1_ = fill_src_r1_;
+      fill_dst_c0_ = fill_src_c0_;
+      fill_dst_c1_ = fill_src_c1_;
+    }
+  }
+
+  void BeginInlineEdit(std::uint32_t r, std::uint32_t c, const Worksheet& ws, std::string init_txt,
                        const GridMetrics& m, float sx, float sy) {
-    const float x = CellLeftX(c, m, sx, c <= m.frozen_cols);
-    const float y = CellTopY(r, m, sy, r <= m.frozen_rows);
+    float x = CellLeftX(c, m, sx, c <= m.frozen_cols);
+    float y = CellTopY(r, m, sy, r <= m.frozen_rows);
+    float w = m.ColWidth(c);
+    float h = m.RowHeight(r);
+    if (const MergedRange* mr = FindMergedRange(ws, r, c)) {
+      x = CellLeftX(mr->start_col, m, sx, mr->start_col <= m.frozen_cols);
+      y = CellTopY(mr->start_row, m, sy, mr->start_row <= m.frozen_rows);
+      w = CellRightX(mr->end_col, m, sx, mr->end_col <= m.frozen_cols) - x;
+      h = CellBottomY(mr->end_row, m, sy, mr->end_row <= m.frozen_rows) - y;
+    }
     shared_->inline_edit = InlineCellEditInfo{
         .active = true,
         .row = r,
         .col = c,
         .initial_text = std::move(init_txt),
-        .rect = {x, y, m.col_w, m.row_h},
+        .rect = {x, y, w, h},
     };
   }
 
@@ -608,13 +946,28 @@ private:
   float obs_sx_ = 0.0F;
   float obs_sy_ = 0.0F;
   bool dirty_paint_ = false;
+  DragMode drag_mode_ = DragMode::None;
   std::optional<std::int64_t> drag_pointer_id_;
   std::uint32_t drag_anchor_r_ = 1;
   std::uint32_t drag_anchor_c_ = 1;
   Point drag_pos_{};
+  std::uint32_t resize_index_ = 0;
+  float resize_start_coord_ = 0.0F;
+  float resize_start_extent_ = 0.0F;
+  float live_resize_extent_ = 0.0F;
+  std::uint32_t fill_src_r0_ = 1;
+  std::uint32_t fill_src_c0_ = 1;
+  std::uint32_t fill_src_r1_ = 1;
+  std::uint32_t fill_src_c1_ = 1;
+  std::uint32_t fill_dst_r0_ = 1;
+  std::uint32_t fill_dst_c0_ = 1;
+  std::uint32_t fill_dst_r1_ = 1;
+  std::uint32_t fill_dst_c1_ = 1;
   std::chrono::steady_clock::time_point last_click_time_{};
   std::uint32_t last_click_r_ = 0;
   std::uint32_t last_click_c_ = 0;
+  std::chrono::steady_clock::time_point last_hdr_click_time_{};
+  std::uint32_t last_hdr_click_col_ = 0;
 };
 
 struct SpreadsheetGridModifier {
@@ -833,6 +1186,34 @@ huxerui::View SpreadsheetGridSurface(OfficeController controller, SpreadsheetVie
           }
         };
 
+        auto open_editor_at_anchor = [&](std::string init_txt) {
+          const float z = controller.Zoom();
+          const float rh = std::max(22.0F, 26.0F * z);
+          const float cw = std::max(80.0F, 112.0F * z);
+          const float hw = std::max(44.0F, 48.0F * z);
+          const float cur_sx = shared->scroll_x;
+          const float cur_sy = shared->scroll_y;
+          const std::uint32_t fr = std::min<std::uint32_t>(ws.frozen_rows, 4U);
+          const std::uint32_t fc = std::min<std::uint32_t>(ws.frozen_cols, 4U);
+          float x = hw;
+          for (std::uint32_t c = 1; c < sel.anchor_col; ++c) {
+            auto it = ws.col_widths_pt.find(c);
+            x += (it != ws.col_widths_pt.end()) ? (static_cast<float>(it->second) * z) : cw;
+          }
+          if (sel.anchor_col > fc) x -= cur_sx;
+          float cell_w = cw;
+          if (auto it = ws.col_widths_pt.find(sel.anchor_col); it != ws.col_widths_pt.end()) {
+            cell_w = static_cast<float>(it->second) * z;
+          }
+          const float y = (sel.anchor_row <= fr)
+                              ? (rh + static_cast<float>(sel.anchor_row - 1) * rh)
+                              : (rh + static_cast<float>(fr) * rh + static_cast<float>(sel.anchor_row - fr - 1) * rh - cur_sy);
+          shared->inline_edit = InlineCellEditInfo{
+              .active = true, .row = sel.anchor_row, .col = sel.anchor_col,
+              .initial_text = std::move(init_txt), .rect = {x, y, cell_w, rh},
+          };
+        };
+
         switch (ev.key) {
           case Key::ArrowUp: move_cell(-1, 0, ev.modifiers.shift); return true;
           case Key::ArrowDown: move_cell(1, 0, ev.modifiers.shift); return true;
@@ -851,24 +1232,7 @@ huxerui::View SpreadsheetGridSurface(OfficeController controller, SpreadsheetVie
             return false;
           case Key::F2:
             if (shared->options.editable) {
-              const float z = controller.Zoom();
-              const float rh = std::max(22.0F, 26.0F * z);
-              const float cw = std::max(80.0F, 112.0F * z);
-              const float hw = std::max(44.0F, 48.0F * z);
-              const float cur_sx = shared->scroll_x;
-              const float cur_sy = shared->scroll_y;
-              const std::uint32_t fr = std::min<std::uint32_t>(ws.frozen_rows, 4U);
-              const std::uint32_t fc = std::min<std::uint32_t>(ws.frozen_cols, 4U);
-              const float x = (sel.anchor_col <= fc)
-                                  ? (hw + static_cast<float>(sel.anchor_col - 1) * cw)
-                                  : (hw + static_cast<float>(fc) * cw + static_cast<float>(sel.anchor_col - fc - 1) * cw - cur_sx);
-              const float y = (sel.anchor_row <= fr)
-                                  ? (rh + static_cast<float>(sel.anchor_row - 1) * rh)
-                                  : (rh + static_cast<float>(fr) * rh + static_cast<float>(sel.anchor_row - fr - 1) * rh - cur_sy);
-              shared->inline_edit = InlineCellEditInfo{
-                  .active = true, .row = sel.anchor_row, .col = sel.anchor_col,
-                  .initial_text = controller.ActiveFormulaBarText(), .rect = {x, y, cw, rh},
-              };
+              open_editor_at_anchor(controller.ActiveFormulaBarText());
               return true;
             }
             return false;
@@ -878,24 +1242,7 @@ huxerui::View SpreadsheetGridSurface(OfficeController controller, SpreadsheetVie
         if (shared->options.editable && !ctrl && !ev.modifiers.alt && !ev.text.empty()) {
           const unsigned char c0 = static_cast<unsigned char>(ev.text[0]);
           if (c0 >= 32U && c0 != 127U) {
-            const float z = controller.Zoom();
-            const float rh = std::max(22.0F, 26.0F * z);
-            const float cw = std::max(80.0F, 112.0F * z);
-            const float hw = std::max(44.0F, 48.0F * z);
-            const float cur_sx = shared->scroll_x;
-            const float cur_sy = shared->scroll_y;
-            const std::uint32_t fr = std::min<std::uint32_t>(ws.frozen_rows, 4U);
-            const std::uint32_t fc = std::min<std::uint32_t>(ws.frozen_cols, 4U);
-            const float x = (sel.anchor_col <= fc)
-                                ? (hw + static_cast<float>(sel.anchor_col - 1) * cw)
-                                : (hw + static_cast<float>(fc) * cw + static_cast<float>(sel.anchor_col - fc - 1) * cw - cur_sx);
-            const float y = (sel.anchor_row <= fr)
-                                ? (rh + static_cast<float>(sel.anchor_row - 1) * rh)
-                                : (rh + static_cast<float>(fr) * rh + static_cast<float>(sel.anchor_row - fr - 1) * rh - cur_sy);
-            shared->inline_edit = InlineCellEditInfo{
-                .active = true, .row = sel.anchor_row, .col = sel.anchor_col,
-                .initial_text = ev.text, .rect = {x, y, cw, rh},
-            };
+            open_editor_at_anchor(ev.text);
             return true;
           }
         }
