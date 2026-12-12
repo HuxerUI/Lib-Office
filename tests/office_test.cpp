@@ -779,6 +779,31 @@ void TestInteractiveEditingAndFormatting() {
     EXPECT(ctrl.Document()->Word()->columns == 3);
     EXPECT(ctrl.InsertTableOfContents() <= 1);
   }
+
+  // B1-1: Spreadsheet rectangular TSV paste, multi-cell range clear, and first-column freeze
+  {
+    OfficeController ctrl(OfficeDocument::CreateWorkbook("GridTest"));
+    ctrl.SelectCell(2, 2);
+    EXPECT(ctrl.PasteTextAtSelection("10\t20\n30\t=B2+C2"));
+    const auto& ws0 = ctrl.Document()->WorkbookData()->sheets[0];
+    EXPECT(ws0.CellAt(2, 2) && ws0.CellAt(2, 2)->DisplayText() == "10");
+    EXPECT(ws0.CellAt(2, 3) && ws0.CellAt(2, 3)->DisplayText() == "20");
+    EXPECT(ws0.CellAt(3, 2) && ws0.CellAt(3, 2)->DisplayText() == "30");
+    EXPECT(ws0.CellAt(3, 3) && ws0.CellAt(3, 3)->numeric_value &&
+           std::fabs(*ws0.CellAt(3, 3)->numeric_value - 30.0) < 0.01);
+
+    ctrl.SelectRange(2, 2, 3, 3);
+    EXPECT(ctrl.ClearActiveCell());
+    const auto& ws1 = ctrl.Document()->WorkbookData()->sheets[0];
+    EXPECT(!ws1.CellAt(2, 2) || ws1.CellAt(2, 2)->DisplayText().empty());
+    EXPECT(!ws1.CellAt(3, 3) || ws1.CellAt(3, 3)->DisplayText().empty());
+
+    EXPECT(!ctrl.IsFirstColumnFrozen());
+    EXPECT(ctrl.ToggleFreezeFirstColumn());
+    EXPECT(ctrl.IsFirstColumnFrozen());
+    EXPECT(ctrl.ToggleFreezeFirstColumn());
+    EXPECT(!ctrl.IsFirstColumnFrozen());
+  }
 }
 
 int main() {

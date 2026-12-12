@@ -587,6 +587,10 @@ public:
   bool IsTopRowFrozen() const;
   /// @brief Toggles freezing the first row of the active worksheet.
   bool ToggleFreezeTopRow() const;
+  /// @brief Returns whether the first column of the active worksheet is frozen.
+  bool IsFirstColumnFrozen() const;
+  /// @brief Toggles freezing the first column of the active worksheet.
+  bool ToggleFreezeFirstColumn() const;
   /// @brief Edits a cell on the active worksheet, recalculates formulas, and records an Undo snapshot.
   /// @param row 1-based row coordinate.
   /// @param col 1-based column coordinate.

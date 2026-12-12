@@ -1,6 +1,7 @@
 #include <huxerui/office/view.h>
 
 #include "internal/controller_access.h"
+#include "internal/spreadsheet_view.h"
 #include "internal/word_editor.h"
 
 #include <huxerui_office_resources.h>
@@ -3319,6 +3320,8 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                         [controller] { controller.SetShowFormulaBar(!controller.ShowFormulaBar()); }),
             FlatToolBtn(OfficeIcon(IconKind::Freeze, pal.accent, 16.0F), Tr(strings::btn_freeze), pal, controller.IsTopRowFrozen(), true,
                         [controller] { controller.ToggleFreezeTopRow(); }),
+            FlatToolBtn(OfficeIcon(IconKind::Freeze, pal.accent, 16.0F), Tr(strings::ctx_freeze_col), pal, controller.IsFirstColumnFrozen(), true,
+                        [controller] { controller.ToggleFreezeFirstColumn(); }),
           }.With(Spacing(3.0F)),
           Tr(strings::grp_window), pal, false));
     } else if (fmt == DocumentFormat::Pptx) {
@@ -3733,35 +3736,6 @@ huxerui::View SpreadsheetFormulaBar(OfficeController controller, bool editable) 
 }
 
 [[huxerui::composable]]
-View InCellSpreadsheetEditor(OfficeController controller, std::uint32_t r, std::uint32_t c,
-                             std::string initial_text, float row_h, float col_w, float zoom,
-                             OfficePalette pal, State<bool> editing_active) {
-  auto val = UseState(TextEditingValue::FromText(initial_text));
-  auto synced_rc = UseState(std::uint64_t{(static_cast<std::uint64_t>(r) << 32) | c});
-  const std::uint64_t key = (static_cast<std::uint64_t>(r) << 32) | c;
-  if (synced_rc != key) {
-    val = TextEditingValue::FromText(initial_text);
-    synced_rc = key;
-  }
-  auto theme = CompactInputTheme(pal.accent, true, 12.0F * zoom, FontWeight::Regular, pal.ink, row_h - 4.0F, {}, Color::White());
-  return Row {
-    Theme(theme,
-          TextField(val)
-              .OnChanged([val](const TextEditingValue& v) { val = v; })
-              .OnSubmitted([controller, r, c, val, editing_active] {
-                controller.EditCell(r, c, val->text);
-                editing_active = false;
-                controller.MoveCellSelection(1, 0);
-              })
-              .With(Grow(), Padding(EdgeInsets::Symmetric(4.0F, 0.0F)))),
-  }.With(
-      Frame{.width = col_w, .height = row_h},
-      Background(Color::White()),
-      Border(pal.accent, 2.0F),
-      CrossAlign(CrossAxisAlignment::Center));
-}
-
-[[huxerui::composable]]
 huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions options) {
   const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx);
   auto doc = internal::ControllerAccess::SharedDoc(controller);
@@ -3770,9 +3744,6 @@ huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOp
         .With(Padding(24.0F), Grow(), Background(pal.surface));
   }
 
-  auto editing_active = UseState(false);
-  auto edit_row = UseState<std::uint32_t>(0);
-  auto edit_col = UseState<std::uint32_t>(0);
   auto ctx_popup = UsePopup();
   auto app_handle = UseApplication();
 
@@ -3782,7 +3753,8 @@ huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOp
                          l_ir = Tr(strings::btn_ins_row), l_ic = Tr(strings::btn_ins_col),
                          l_dr = Tr(strings::btn_del_row), l_dc = Tr(strings::btn_del_col),
                          l_sum = Tr(strings::ctx_auto_sum), l_asc = Tr(strings::ctx_sort_asc),
-                         l_desc = Tr(strings::ctx_sort_desc), l_frz = Tr(strings::ctx_freeze_top)](Point pos) {
+                         l_desc = Tr(strings::ctx_sort_desc), l_frz = Tr(strings::ctx_freeze_top),
+                         l_frz_col = Tr(strings::ctx_freeze_col)](Point pos) {
     auto mini = [pal, controller](const PopupContext&) -> View {
       return Row {
         MiniToggle("B", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
@@ -3831,207 +3803,20 @@ huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOp
         {.label = l_sum, .icon = IconKind::AutoSum, .on_select = [controller] { controller.AutoSumActiveCell(); }},
         {.label = l_asc, .icon = IconKind::SortAsc, .on_select = [controller] { controller.SortActiveSheetByColumn(true); }},
         {.label = l_desc, .icon = IconKind::SortDesc, .on_select = [controller] { controller.SortActiveSheetByColumn(false); }},
-        {.label = l_frz, .icon = IconKind::Freeze, .on_select = [controller] { controller.ToggleFreezeTopRow(); }},
-    }, 232.0F);
+        {.label = l_frz, .icon = IconKind::Freeze, .checked = controller.IsTopRowFrozen(), .on_select = [controller] { controller.ToggleFreezeTopRow(); }},
+        {.label = l_frz_col, .icon = IconKind::Freeze, .checked = controller.IsFirstColumnFrozen(), .on_select = [controller] { controller.ToggleFreezeFirstColumn(); }},
+    }, 238.0F);
   };
 
   const auto& sheets = doc->WorkbookData()->sheets;
   const std::size_t s_idx = std::min(controller.ActiveSheetIndex(), sheets.size() - 1);
   const Worksheet& ws = sheets[s_idx];
   const float zoom = controller.Zoom();
-  const bool grid_lines = controller.ShowGridLines();
-  const bool show_formulas = controller.ShowFormulas();
-  const CellSelection sel = controller.ActiveCellSelection();
-  const std::uint32_t sel_r0 = std::min(sel.anchor_row, sel.end_row);
-  const std::uint32_t sel_r1 = std::max(sel.anchor_row, sel.end_row);
-  const std::uint32_t sel_c0 = std::min(sel.anchor_col, sel.end_col);
-  const std::uint32_t sel_c1 = std::max(sel.anchor_col, sel.end_col);
-
-  const bool is_editing_cell = editing_active && options.editable &&
-                               (edit_row == sel.anchor_row) && (edit_col == sel.anchor_col);
-
-  const std::uint32_t total_rows = std::max(options.min_display_rows, ws.max_row + 10);
-  const std::uint32_t total_cols = std::clamp(std::max(options.min_display_cols, ws.max_col + 2), 8U, 26U);
-  const float row_h = std::max(24.0F, 26.0F * zoom);
-  const float col_w = std::max(84.0F, 114.0F * zoom);
-  const float hdr_w = std::max(44.0F, 48.0F * zoom);
-  const float total_w = hdr_w + static_cast<float>(total_cols) * col_w;
-  const bool top_frozen = (ws.frozen_rows > 0);
-
-  auto row_lookup = internal::ControllerAccess::SheetRowLookup(controller, s_idx);
-  const Color grid_col = grid_lines ? Color::Rgb(218, 223, 229) : Color::Transparent();
-
-  View col_header = Canvas([total_cols, hdr_w, col_w, row_h, sel_c0, sel_c1, pal, zoom](PaintContext& p, Size s) {
-    p.DrawRect({0.0F, 0.0F, s.width, s.height}, Color::Rgb(245, 247, 250));
-    const StrokeStyle line{.width = 1.0F};
-    p.DrawLine({0.0F, s.height - 0.5F}, {s.width, s.height - 0.5F}, pal.border_strong, line);
-    p.DrawLine({hdr_w - 0.5F, 0.0F}, {hdr_w - 0.5F, s.height}, pal.border_strong, line);
-    p.DrawRect({hdr_w - 10.0F, s.height - 10.0F, 7.0F, 7.0F}, Color::Rgb(198, 205, 214), CornerRadii{1.0F});
-    for (std::uint32_t c = 1; c <= total_cols; ++c) {
-      const float x = hdr_w + static_cast<float>(c - 1) * col_w;
-      const bool active = (c >= sel_c0 && c <= sel_c1);
-      if (active) {
-        p.DrawRect({x, 0.0F, col_w, s.height}, pal.accent_soft);
-        p.DrawRect({x, s.height - 2.0F, col_w, 2.0F}, pal.accent);
-      }
-      p.DrawLine({x + col_w - 0.5F, 0.0F}, {x + col_w - 0.5F, s.height}, Color::Rgb(218, 223, 229), line);
-      p.DrawText({x, 0.0F, col_w, s.height}, CellAddress::ColumnToLetters(c),
-                 TextStyle{Font::System(11.5F * zoom).WithWeight(active ? FontWeight::Bold : FontWeight::Medium),
-                           active ? pal.accent_ink : pal.ink_secondary},
-                 TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
-    }
-  }).With(Frame{.width = total_w, .height = row_h}, PointerCursor(PointerCursorKind::Hand))
-      .On<ViewEvents::Pointer>([controller, hdr_w, col_w, total_cols, total_rows, editing_active](const PointerEvent& ev) {
-        if (ev.type != PointerEventType::Down) return;
-        editing_active = false;
-        if (ev.position.x > hdr_w) {
-          const auto c = static_cast<std::uint32_t>((ev.position.x - hdr_w) / col_w) + 1;
-          if (c <= total_cols) controller.SelectRange(1, c, std::min(total_rows, 50U), c);
-        }
-      });
-
-  View grid_body = VirtualList(
-      total_rows,
-      [doc, s_idx, row_lookup, total_cols, row_h, col_w, hdr_w, total_w, zoom,
-       grid_col, pal, sel, sel_r0, sel_r1, sel_c0, sel_c1, top_frozen, show_formulas,
-       is_editing_cell, edit_row, edit_col, editing_active, options, controller, open_excel_ctx](std::size_t idx) -> View {
-        const auto r = static_cast<std::uint32_t>(idx + 1);
-        const bool row_in_sel = (r >= sel_r0 && r <= sel_r1);
-        const bool row_has_inline_edit = is_editing_cell && (r == sel.anchor_row);
-
-        View row_canvas = Canvas(
-            [doc, s_idx, row_lookup, r, total_cols, hdr_w, col_w, zoom, grid_col, pal,
-             sel, sel_r0, sel_r1, sel_c0, sel_c1, row_in_sel, top_frozen, show_formulas](PaintContext& p, Size s) {
-              const auto& ws_ref = doc->WorkbookData()->sheets[s_idx];
-              const SheetRow* sr = nullptr;
-              if (auto it = row_lookup->find(r); it != row_lookup->end() && it->second < ws_ref.rows.size()) {
-                sr = &ws_ref.rows[it->second];
-              }
-              const StrokeStyle line{.width = 1.0F};
-
-              p.DrawRect({0.0F, 0.0F, hdr_w, s.height}, row_in_sel ? pal.accent_soft : Color::Rgb(245, 247, 250));
-              if (row_in_sel) p.DrawRect({hdr_w - 2.0F, 0.0F, 2.0F, s.height}, pal.accent);
-              p.DrawLine({hdr_w - 0.5F, 0.0F}, {hdr_w - 0.5F, s.height}, pal.border_strong, line);
-              p.DrawLine({0.0F, s.height - 0.5F}, {hdr_w, s.height - 0.5F}, Color::Rgb(218, 223, 229), line);
-              p.DrawText({0.0F, 0.0F, hdr_w, s.height}, std::to_string(r),
-                         TextStyle{Font::System(11.0F * zoom).WithWeight(row_in_sel ? FontWeight::Bold : FontWeight::Regular),
-                                   row_in_sel ? pal.accent_ink : pal.ink_secondary},
-                         TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
-
-              p.DrawRect({hdr_w, 0.0F, s.width - hdr_w, s.height}, pal.surface);
-              for (std::uint32_t c = 1; c <= total_cols; ++c) {
-                const float x = hdr_w + static_cast<float>(c - 1) * col_w;
-                p.DrawLine({x + col_w - 0.5F, 0.0F}, {x + col_w - 0.5F, s.height}, grid_col, line);
-              }
-              p.DrawLine({hdr_w, s.height - 0.5F}, {s.width, s.height - 0.5F},
-                         (top_frozen && r == 1) ? pal.accent : grid_col,
-                         StrokeStyle{.width = (top_frozen && r == 1) ? 1.5F : 1.0F});
-
-              if (sr) {
-                for (const auto& cell : sr->cells) {
-                  if (cell.col < 1 || cell.col > total_cols) continue;
-                  const float x = hdr_w + static_cast<float>(cell.col - 1) * col_w;
-                  if (!cell.fill_rgb.empty()) {
-                    p.DrawRect({x + 0.5F, 0.5F, col_w - 1.5F, s.height - 1.5F},
-                               ParseHexColor(cell.fill_rgb, pal.surface));
-                  }
-                  const std::string disp = (show_formulas && !cell.formula.empty())
-                                               ? ("=" + cell.formula)
-                                               : std::string(cell.DisplayText());
-                  if (disp.empty()) continue;
-                  const bool is_num = (cell.type == CellValueType::Number || cell.numeric_value.has_value()) && !show_formulas;
-                  const bool is_err = (cell.type == CellValueType::Error);
-                  TextAlign ta = is_num ? TextAlign::Trailing : TextAlign::Leading;
-                  if (cell.align != ParagraphAlign::Default) ta = ToTextAlign(cell.align);
-                  const Color ink = is_err ? pal.danger
-                                           : (!cell.text_rgb.empty() ? ParseHexColor(cell.text_rgb, pal.ink) : pal.ink);
-                  const float csz = (cell.font_size_pt.has_value() ? static_cast<float>(*cell.font_size_pt) : 12.0F) * zoom;
-                  p.PushClip({x + 2.0F, 0.0F, col_w - 4.0F, s.height});
-                  p.DrawText({x + 6.0F, 0.0F, col_w - 12.0F, s.height}, disp,
-                             TextStyle{MakeRunFont(cell.font_family, csz,
-                                                   cell.bold ? FontWeight::Bold : FontWeight::Regular,
-                                                   cell.italic ? FontSlant::Italic : FontSlant::Normal),
-                                       ink,
-                                       cell.underline ? TextDecoration::Underline : TextDecoration::None},
-                             TextLayoutOptions{.align = ta, .vertical_align = TextVerticalAlign::Center,
-                                               .wrap = cell.wrap_text ? TextWrap::Word : TextWrap::NoWrap});
-                  p.PopClip();
-                }
-              }
-
-              if (row_in_sel && sel_c0 <= total_cols) {
-                const std::uint32_t c_end = std::min(sel_c1, total_cols);
-                const float x0 = hdr_w + static_cast<float>(sel_c0 - 1) * col_w;
-                const float sel_w = static_cast<float>(c_end - sel_c0 + 1) * col_w;
-                const bool multi = (sel_r1 > sel_r0 || sel_c1 > sel_c0);
-                if (multi) {
-                  p.DrawRect({x0 + 1.0F, 0.0F, sel_w - 2.0F, s.height}, Color{pal.accent.red, pal.accent.green, pal.accent.blue, 0.10F});
-                }
-                const StrokeStyle b2{.width = 2.0F};
-                p.DrawLine({x0 + 1.0F, 0.0F}, {x0 + 1.0F, s.height}, pal.accent, b2);
-                p.DrawLine({x0 + sel_w - 1.0F, 0.0F}, {x0 + sel_w - 1.0F, s.height}, pal.accent, b2);
-                if (r == sel_r0) p.DrawLine({x0, 1.0F}, {x0 + sel_w, 1.0F}, pal.accent, b2);
-                if (r == sel_r1) {
-                  p.DrawLine({x0, s.height - 1.0F}, {x0 + sel_w, s.height - 1.0F}, pal.accent, b2);
-                  p.DrawRect({x0 + sel_w - 5.0F, s.height - 5.0F, 5.0F, 5.0F}, pal.accent);
-                }
-              }
-            }).With(Frame{.width = total_w, .height = row_h}, PointerCursor(PointerCursorKind::Crosshair))
-            .On<ViewEvents::Pointer>([controller, r, hdr_w, col_w, total_cols, sel, sel_r0, sel_r1, sel_c0, sel_c1,
-                                      options, editing_active, edit_row, edit_col](const PointerEvent& ev) {
-              if (ev.type != PointerEventType::Down) return;
-              if (ev.changed_button == PointerButton::Secondary) {
-                editing_active = false;
-                if (ev.position.x > hdr_w) {
-                  const auto c = static_cast<std::uint32_t>((ev.position.x - hdr_w) / col_w) + 1;
-                  if (c >= 1 && c <= total_cols) {
-                    const bool inside_sel = (r >= sel_r0 && r <= sel_r1 && c >= sel_c0 && c <= sel_c1);
-                    if (!inside_sel) controller.SelectCell(r, c);
-                  }
-                }
-                return;
-              }
-              if (ev.position.x <= hdr_w) {
-                editing_active = false;
-                controller.SelectRange(r, 1, r, total_cols);
-                return;
-              }
-              const auto c = static_cast<std::uint32_t>((ev.position.x - hdr_w) / col_w) + 1;
-              if (c < 1 || c > total_cols) return;
-              if (ev.modifiers.shift) {
-                editing_active = false;
-                controller.SelectRange(sel.anchor_row, sel.anchor_col, r, c);
-              } else if (options.editable && sel.anchor_row == r && sel.anchor_col == c &&
-                         sel.end_row == r && sel.end_col == c) {
-                edit_row = r;
-                edit_col = c;
-                editing_active = true;
-              } else {
-                editing_active = false;
-                controller.SelectCell(r, c);
-              }
-            })
-            .On<ViewEvents::ContextMenuRequested>([open_excel_ctx](Point pos) {
-              open_excel_ctx(pos);
-            });
-
-        if (row_has_inline_edit && sel.anchor_col >= 1 && sel.anchor_col <= total_cols) {
-          const float edit_x = hdr_w + static_cast<float>(sel.anchor_col - 1) * col_w;
-          const std::string cur_txt = controller.ActiveFormulaBarText();
-          return Stack {
-            std::move(row_canvas),
-            Row {
-              Column {}.With(Frame{.width = edit_x}),
-              InCellSpreadsheetEditor(controller, r, sel.anchor_col, cur_txt, row_h, col_w, zoom, pal, editing_active),
-            }.With(Frame{.width = total_w, .height = row_h}),
-          }.Key(idx).With(Frame{.width = total_w, .height = row_h});
-        }
-        return std::move(row_canvas).Key(idx);
-      }).EstimatedItemExtent(row_h).With(Grow(), Background(pal.surface), ScrollBar());
 
   Views grid_col_views;
-  grid_col_views.Add(std::move(col_header));
-  grid_col_views.Add(std::move(grid_body));
+  grid_col_views.Add(internal::SpreadsheetGridSurface(
+      controller, options,
+      internal::SpreadsheetSurfaceCallbacks{.on_context_menu = open_excel_ctx}));
 
   if (!ws.charts.empty()) {
     Views chart_strip;
@@ -4047,15 +3832,7 @@ huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOp
             .With(Frame{.height = 250.0F}, Background(pal.chrome_bg), Border(pal.hairline, 1.0F)));
   }
 
-  return Column { std::move(grid_col_views) }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch))
-      .On<ViewEvents::ScrollInput>([controller](const ScrollInputEvent& ev) {
-        if (ev.modifiers.control) {
-          if (ev.delta_y > 0.0F) controller.ZoomIn();
-          else if (ev.delta_y < 0.0F) controller.ZoomOut();
-          return true;
-        }
-        return false;
-      });
+  return Column { std::move(grid_col_views) }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]

@@ -1324,7 +1324,46 @@ bool OfficeController::PasteTextAtSelection(std::string_view text) const {
     return false;
   }
   if (state_->doc->WorkbookData()) {
-    return CommitFormulaBar(text);
+    const bool is_tsv = (text.find('\t') != std::string_view::npos || text.find('\n') != std::string_view::npos);
+    if (!is_tsv) {
+      return CommitFormulaBar(text);
+    }
+    if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+    state_->PushUndoAndDetach();
+    auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+    const std::uint32_t base_r = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
+    const std::uint32_t base_c = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
+    std::uint32_t max_r = base_r;
+    std::uint32_t max_c = base_c;
+    std::size_t lp = 0;
+    std::uint32_t row_off = 0;
+    while (lp <= text.size()) {
+      const std::size_t nl = text.find('\n', lp);
+      std::string_view line = (nl == std::string_view::npos) ? text.substr(lp) : text.substr(lp, nl - lp);
+      if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+      if (nl == std::string_view::npos && line.empty() && row_off > 0) break;
+      std::size_t cp = 0;
+      std::uint32_t col_off = 0;
+      while (cp <= line.size()) {
+        const std::size_t tb = line.find('\t', cp);
+        std::string_view val = (tb == std::string_view::npos) ? line.substr(cp) : line.substr(cp, tb - cp);
+        ws.SetCellInput(base_r + row_off, base_c + col_off, val);
+        max_r = std::max(max_r, base_r + row_off);
+        max_c = std::max(max_c, base_c + col_off);
+        if (tb == std::string_view::npos) break;
+        cp = tb + 1;
+        ++col_off;
+      }
+      if (nl == std::string_view::npos) break;
+      lp = nl + 1;
+      ++row_off;
+    }
+    ws.RecalculateFormulas();
+    state_->active_cell = CellSelection{base_r, base_c, max_r, max_c};
+    state_->dirty = true;
+    state_->RefreshSearch();
+    state_->NotifyDocChanged();
+    return true;
   }
   if (state_->doc->PresentationData()) {
     return EditActiveSlideBody(std::string(text));
@@ -2900,6 +2939,26 @@ bool OfficeController::ToggleFreezeTopRow() const {
   return true;
 }
 
+bool OfficeController::IsFirstColumnFrozen() const {
+  (void)state_->ObserveDoc();
+  (void)state_->ObserveUi();
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  const auto& sheets = state_->doc->WorkbookData()->sheets;
+  if (state_->active_sheet >= sheets.size()) return false;
+  return sheets[state_->active_sheet].frozen_cols > 0;
+}
+
+bool OfficeController::ToggleFreezeFirstColumn() const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  ws.frozen_cols = (ws.frozen_cols > 0) ? 0 : 1;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
 bool OfficeController::EditCell(std::uint32_t row, std::uint32_t col, std::string_view input) const {
   if (!state_->doc || !state_->doc->WorkbookData()) return false;
   state_->PushUndoAndDetach();
@@ -3270,7 +3329,29 @@ bool OfficeController::SortActiveSheetByColumn(bool ascending) const {
 }
 
 bool OfficeController::ClearActiveCell() const {
-  return CommitFormulaBar({});
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  if (r0 == r1 && c0 == c1) {
+    return CommitFormulaBar({});
+  }
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  for (std::uint32_t r = r0; r <= r1; ++r) {
+    for (std::uint32_t c = c0; c <= c1; ++c) {
+      if (ws.CellAt(r, c) != nullptr) {
+        ws.SetCellInput(r, c, {});
+      }
+    }
+  }
+  ws.RecalculateFormulas();
+  state_->dirty = true;
+  state_->RefreshSearch();
+  state_->NotifyDocChanged();
+  return true;
 }
 
 bool OfficeController::AutoSumActiveCell() const {
