@@ -1021,6 +1021,12 @@ enum class SlideShapeKind {
   ArrowRight,
   /// Pill-shaped highlight badge.
   Badge,
+  /// Straight vector line segment.
+  Line,
+  /// Double-headed horizontal arrow.
+  DoubleArrow,
+  /// Elbow or straight connector line with end arrowhead.
+  Connector,
 };
 
 /// @brief One positioned element on a PowerPoint slide.
@@ -1033,6 +1039,8 @@ struct SlideElement {
   std::string id;
   /// Shape display name (cNvPr/@name).
   std::string name;
+  /// Optional logical group identifier linking sibling elements moved together.
+  std::string group_id;
   /// Horizontal offset from the slide's top-left corner in typographic points.
   double x_pt = 0.0;
   /// Vertical offset from the slide's top-left corner in typographic points.
@@ -1043,8 +1051,18 @@ struct SlideElement {
   double height_pt = 0.0;
   /// Clockwise rotation angle in degrees.
   double rotation_deg = 0.0;
+  /// Element fill opacity multiplier in [0.1, 1.0].
+  double opacity = 1.0;
+  /// True when a soft drop shadow is rendered beneath the element.
+  bool has_shadow = false;
+  /// True when the element outline uses a dashed stroke pattern.
+  bool dashed_stroke = false;
+  /// True when a text box is rendered without a visible border or card background.
+  bool borderless = false;
   /// Optional six-digit uppercase RGB hex shape fill color without '#'.
   std::string fill_rgb;
+  /// Optional six-digit uppercase RGB hex second stop for a linear gradient fill.
+  std::string gradient_end_rgb;
   /// Optional six-digit uppercase RGB hex shape outline color without '#'.
   std::string stroke_rgb;
   /// Optional six-digit uppercase RGB hex text foreground color without '#'.

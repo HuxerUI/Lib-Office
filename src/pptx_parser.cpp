@@ -129,11 +129,58 @@ void ParseTransform(pugi::xml_node sp_pr, SlideElement& el) {
   }
 }
 
+std::optional<double> ParsePptDouble(std::string_view sv) {
+  if (sv.empty()) return std::nullopt;
+  try {
+    return std::stod(std::string(sv));
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
+void ParseDescrMeta(std::string_view descr, SlideElement& el) {
+  std::size_t pos = 0;
+  while (pos < descr.size()) {
+    const std::size_t semi = descr.find(';', pos);
+    const std::string_view tok = (semi == std::string_view::npos) ? descr.substr(pos) : descr.substr(pos, semi - pos);
+    if (tok.rfind("group=", 0) == 0) el.group_id = std::string(tok.substr(6));
+    else if (tok == "borderless=1") el.borderless = true;
+    if (semi == std::string_view::npos) break;
+    pos = semi + 1;
+  }
+}
+
 void ParseShapeStyle(pugi::xml_node sp_pr, bool is_placeholder, bool is_txbox, SlideElement& el) {
   if (!sp_pr) return;
   if (auto sf = FindChildLocal(sp_pr, "solidFill")) {
     if (auto srgb = FindChildLocal(sf, "srgbClr")) {
       if (auto v = AttrLocal(srgb, "val")) el.fill_rgb = std::string(*v);
+      if (auto alpha = FindChildLocal(srgb, "alpha")) {
+        if (auto av = AttrLocal(alpha, "val")) {
+          if (auto n = ParsePptDouble(*av)) el.opacity = std::clamp(*n / 100000.0, 0.1, 1.0);
+        }
+      }
+    }
+  } else if (auto gf = FindChildLocal(sp_pr, "gradFill")) {
+    if (auto gslst = FindChildLocal(gf, "gsLst")) {
+      int stop_i = 0;
+      for (pugi::xml_node gs : gslst.children()) {
+        if (gs.type() != pugi::node_element || NodeLocalName(gs) != "gs") continue;
+        if (auto srgb = FindChildLocal(gs, "srgbClr")) {
+          if (auto v = AttrLocal(srgb, "val")) {
+            if (stop_i == 0) el.fill_rgb = std::string(*v);
+            else el.gradient_end_rgb = std::string(*v);
+          }
+          if (stop_i == 0) {
+            if (auto alpha = FindChildLocal(srgb, "alpha")) {
+              if (auto av = AttrLocal(alpha, "val")) {
+                if (auto n = ParsePptDouble(*av)) el.opacity = std::clamp(*n / 100000.0, 0.1, 1.0);
+              }
+            }
+          }
+        }
+        ++stop_i;
+      }
     }
   }
   if (auto ln = FindChildLocal(sp_pr, "ln")) {
@@ -142,6 +189,13 @@ void ParseShapeStyle(pugi::xml_node sp_pr, bool is_placeholder, bool is_txbox, S
         if (auto v = AttrLocal(srgb, "val")) el.stroke_rgb = std::string(*v);
       }
     }
+    if (auto pd = FindChildLocal(ln, "prstDash")) {
+      const std::string_view dv = AttrLocal(pd, "val").value_or("");
+      if (!dv.empty() && dv != "solid") el.dashed_stroke = true;
+    }
+  }
+  if (auto eff = FindChildLocal(sp_pr, "effectLst")) {
+    if (FindChildLocal(eff, "outerShdw")) el.has_shadow = true;
   }
   if (!is_placeholder) {
     if (auto pg = FindChildLocal(sp_pr, "prstGeom")) {
@@ -150,6 +204,9 @@ void ParseShapeStyle(pugi::xml_node sp_pr, bool is_placeholder, bool is_txbox, S
         else if (*prst == "ellipse") el.shape_kind = SlideShapeKind::Ellipse;
         else if (*prst == "rightArrow") el.shape_kind = SlideShapeKind::ArrowRight;
         else if (*prst == "snipRoundRect" || *prst == "round2SameRect") el.shape_kind = SlideShapeKind::Badge;
+        else if (*prst == "line") el.shape_kind = SlideShapeKind::Line;
+        else if (*prst == "leftRightArrow") el.shape_kind = SlideShapeKind::DoubleArrow;
+        else if (*prst == "straightConnector1" || *prst == "bentConnector3") el.shape_kind = SlideShapeKind::Connector;
         else if (*prst == "rect" && !is_txbox && (!el.fill_rgb.empty() || !el.stroke_rgb.empty())) {
           el.shape_kind = SlideShapeKind::Rectangle;
         }
@@ -159,6 +216,85 @@ void ParseShapeStyle(pugi::xml_node sp_pr, bool is_placeholder, bool is_txbox, S
       }
     }
   }
+}
+
+std::optional<OfficeChart> ParsePptChartPart(const PackageState& pkg, const std::string& chart_path) {
+  auto cxml = pkg.ReadXmlPart(chart_path);
+  if (!cxml.Succeeded()) return std::nullopt;
+  pugi::xml_node croot = FindChildLocal(cxml.Value().document_element(), "chart");
+  if (!croot) return std::nullopt;
+  OfficeChart ch;
+  auto collect_local = [](auto&& self, pugi::xml_node node, std::string_view local, std::string& out) -> void {
+    if (node.type() == pugi::node_element && NodeLocalName(node) == local) out += node.text().as_string();
+    for (pugi::xml_node child : node.children()) self(self, child, local, out);
+  };
+  if (auto tn = FindChildLocal(croot, "title")) {
+    std::string t;
+    collect_local(collect_local, tn, "t", t);
+    if (t.empty()) collect_local(collect_local, tn, "v", t);
+    ch.title = std::move(t);
+  }
+  ch.show_legend = static_cast<bool>(FindChildLocal(croot, "legend"));
+  pugi::xml_node plot = FindChildLocal(croot, "plotArea");
+  if (!plot) return std::nullopt;
+  pugi::xml_node type_node;
+  for (pugi::xml_node child : plot.children()) {
+    if (child.type() != pugi::node_element) continue;
+    const std::string_view cn = NodeLocalName(child);
+    if (cn == "pieChart" || cn == "pie3DChart" || cn == "doughnutChart") { ch.kind = ChartKind::Pie; type_node = child; break; }
+    if (cn == "lineChart" || cn == "line3DChart" || cn == "areaChart") { ch.kind = ChartKind::Line; type_node = child; break; }
+    if (cn == "barChart" || cn == "bar3DChart") { ch.kind = ChartKind::Bar; type_node = child; break; }
+  }
+  if (!type_node) return std::nullopt;
+  if (auto dlbls = FindChildLocal(type_node, "dLbls")) {
+    if (auto sv = FindChildLocal(dlbls, "showVal")) {
+      const std::string_view val = AttrLocal(sv, "val").value_or("1");
+      ch.show_data_labels = (val != "0" && val != "false");
+    }
+  }
+  std::size_t si = 0;
+  for (pugi::xml_node ser : type_node.children()) {
+    if (ser.type() != pugi::node_element || NodeLocalName(ser) != "ser") continue;
+    std::string sname;
+    if (auto tx = FindChildLocal(ser, "tx")) collect_local(collect_local, tx, "v", sname);
+    std::string srgb;
+    if (auto sp = FindChildLocal(ser, "spPr")) {
+      if (auto sf = FindChildLocal(sp, "solidFill")) {
+        if (auto clr = FindChildLocal(sf, "srgbClr")) {
+          if (auto v = AttrLocal(clr, "val")) srgb = std::string(*v);
+        }
+      }
+    }
+    if (si == 0) {
+      if (auto cat = FindChildLocal(ser, "cat")) {
+        pugi::xml_node cache = FindChildLocal(cat, "strLit");
+        if (!cache) { if (auto sr = FindChildLocal(cat, "strRef")) cache = FindChildLocal(sr, "strCache"); }
+        if (cache) {
+          for (pugi::xml_node pt : cache.children()) {
+            if (pt.type() == pugi::node_element && NodeLocalName(pt) == "pt") {
+              if (auto v = FindChildLocal(pt, "v")) ch.categories.push_back(InnerText(v));
+            }
+          }
+        }
+      }
+    }
+    std::vector<double> vals;
+    if (auto val = FindChildLocal(ser, "val")) {
+      pugi::xml_node cache = FindChildLocal(val, "numLit");
+      if (!cache) { if (auto nr = FindChildLocal(val, "numRef")) cache = FindChildLocal(nr, "numCache"); }
+      if (cache) {
+        for (pugi::xml_node pt : cache.children()) {
+          if (pt.type() == pugi::node_element && NodeLocalName(pt) == "pt") {
+            if (auto v = FindChildLocal(pt, "v")) vals.push_back(ParsePptDouble(InnerText(v)).value_or(0.0));
+          }
+        }
+      }
+    }
+    if (si == 0) { ch.series_name = std::move(sname); ch.accent_rgb = std::move(srgb); ch.values = std::move(vals); }
+    else if (!vals.empty()) ch.extra_series.push_back(ChartSeries{std::move(sname), std::move(vals), std::move(srgb)});
+    ++si;
+  }
+  return ch;
 }
 
 OfficeTable ParseDrawingTable(pugi::xml_node tbl_node,
@@ -179,6 +315,13 @@ OfficeTable ParseDrawingTable(pugi::xml_node tbl_node,
       if (auto hm = AttrLocal(tc, "hMerge"); hm && (*hm == "1" || *hm == "true")) cell.is_merged_continuation = true;
       if (auto vm = AttrLocal(tc, "vMerge"); vm && (*vm == "1" || *vm == "true")) cell.is_merged_continuation = true;
       if (auto txb = FindChildLocal(tc, "txBody")) cell.paragraphs = ParseTextBody(txb, rels, fonts_used);
+      if (auto tc_pr = FindChildLocal(tc, "tcPr")) {
+        if (auto sf = FindChildLocal(tc_pr, "solidFill")) {
+          if (auto srgb = FindChildLocal(sf, "srgbClr")) {
+            if (auto v = AttrLocal(srgb, "val")) cell.background_rgb = std::string(*v);
+          }
+        }
+      }
       row.cells.push_back(std::move(cell));
     }
     table.rows.push_back(std::move(row));
@@ -214,6 +357,7 @@ void ParseShapeTree(const PackageState& pkg,
         if (auto cnv = FindChildLocal(nv, "cNvPr")) {
           if (auto id = AttrLocal(cnv, "id")) el.id = std::string(*id);
           if (auto nm = AttrLocal(cnv, "name")) el.name = std::string(*nm);
+          if (auto ds = AttrLocal(cnv, "descr")) ParseDescrMeta(*ds, el);
         }
         if (auto cnv_sp = FindChildLocal(nv, "cNvSpPr")) {
           if (auto tb = AttrLocal(cnv_sp, "txBox"); tb && (*tb == "1" || *tb == "true")) is_txbox = true;
@@ -278,6 +422,7 @@ void ParseShapeTree(const PackageState& pkg,
         if (auto cnv = FindChildLocal(nv, "cNvPr")) {
           if (auto id = AttrLocal(cnv, "id")) el.id = std::string(*id);
           if (auto nm = AttrLocal(cnv, "name")) el.name = std::string(*nm);
+          if (auto ds = AttrLocal(cnv, "descr")) ParseDescrMeta(*ds, el);
         }
       }
       ParseTransform(c, el);
@@ -285,8 +430,13 @@ void ParseShapeTree(const PackageState& pkg,
         el.kind = SlideElementKind::Table;
         el.table = ParseDrawingTable(tbl, rels, fonts_used);
         out.push_back(std::move(el));
-      } else if (FindDescendantLocal(c, "chart")) {
+      } else if (auto ch_node = FindDescendantLocal(c, "chart")) {
         el.kind = SlideElementKind::Chart;
+        if (auto crid = AttrRelId(ch_node)) {
+          if (auto it = rels.find(std::string(*crid)); it != rels.end() && !it->second.is_external) {
+            el.chart = ParsePptChartPart(pkg, it->second.resolved_target);
+          }
+        }
         out.push_back(std::move(el));
       } else if (FindDescendantLocal(c, "relIds")) {
         el.kind = SlideElementKind::Diagram;

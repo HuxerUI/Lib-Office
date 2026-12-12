@@ -906,6 +906,11 @@ public:
   bool InsertSlideTableColumn(std::size_t element_index, std::size_t col_index, bool right = true) const;
   /// @brief Deletes a column inside a table element on the active slide.
   bool DeleteSlideTableColumn(std::size_t element_index, std::size_t col_index) const;
+  /// @brief Sets or clears the fill RGB hex color on a cell inside a slide table element.
+  bool SetSlideTableCellFill(std::size_t element_index, std::size_t row, std::size_t col, std::string fill_rgb) const;
+  /// @brief Merges a rectangular cell range [r0..r1] x [c0..c1] inside a slide table element.
+  bool MergeSlideTableCells(std::size_t element_index, std::size_t r0, std::size_t c0,
+                            std::size_t r1, std::size_t c1) const;
   /// @brief Edits a cell inside a table element on the active slide.
   bool EditActiveSlideTableCell(std::size_t element_index, std::size_t row, std::size_t col, std::string text) const;
   /// @brief Adds an embedded PNG/JPEG picture element to the active slide.
@@ -915,6 +920,10 @@ public:
   bool AddVideoToActiveSlide(std::string title, std::string source_path, std::string duration = "02:15") const;
   /// @brief Adds a visual data chart element to the active slide.
   bool AddChartToActiveSlide(ChartKind kind, std::string title) const;
+  /// @brief Updates title, chart kind, categories, values, and data-label visibility of a slide chart element.
+  bool EditSlideChart(std::size_t element_index, std::string title, ChartKind kind,
+                      std::vector<std::string> categories, std::vector<double> values,
+                      bool show_data_labels = false) const;
   /// @brief Changes the chart kind of a chart element on the active slide.
   bool SetSlideChartKind(std::size_t element_index, ChartKind kind) const;
   /// @brief Removes an element by index from the active slide.
@@ -960,6 +969,24 @@ public:
                          std::optional<std::string> text_rgb = std::nullopt,
                          std::optional<double> font_size_pt = std::nullopt,
                          std::optional<ParagraphAlign> align = std::nullopt) const;
+  /// @brief Updates advanced visual appearance (opacity, drop shadow, dashed stroke, gradient, borderless) on selected slide elements.
+  bool SetSelectedSlideElementAppearance(std::optional<double> opacity = std::nullopt,
+                                         std::optional<bool> has_shadow = std::nullopt,
+                                         std::optional<bool> dashed_stroke = std::nullopt,
+                                         std::optional<std::string> gradient_end_rgb = std::nullopt,
+                                         std::optional<bool> borderless = std::nullopt) const;
+  /// @brief Toggles bold text formatting across paragraphs of the currently selected slide elements.
+  bool ToggleSelectedSlideElementBold() const;
+  /// @brief Toggles italic text formatting across paragraphs of the currently selected slide elements.
+  bool ToggleSelectedSlideElementItalic() const;
+  /// @brief Toggles underline text formatting across paragraphs of the currently selected slide elements.
+  bool ToggleSelectedSlideElementUnderline() const;
+  /// @brief Toggles bulleted or numbered list markers across paragraphs of the currently selected slide elements.
+  bool ToggleSelectedSlideElementBullets(bool ordered = false) const;
+  /// @brief Groups two or more currently selected slide elements so they move together as one logical unit.
+  bool GroupSelectedSlideElements() const;
+  /// @brief Ungroups all logical groups intersecting the current slide element selection.
+  bool UngroupSelectedSlideElements() const;
   /// @brief Moves a slide directly from from_index to to_index (for thumbnail drag-to-reorder).
   bool MoveSlideTo(std::size_t from_index, std::size_t to_index) const;
   /// @brief Sets the transition effect name ("none", "fade", "push", "wipe", "zoom") on the active slide.

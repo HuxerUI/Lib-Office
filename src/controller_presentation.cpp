@@ -242,6 +242,62 @@ bool OfficeController::DeleteSlideTableColumn(std::size_t element_index, std::si
   return true;
 }
 
+bool OfficeController::SetSlideTableCellFill(std::size_t element_index, std::size_t row, std::size_t col,
+                                             std::string fill_rgb) const {
+  if (!state_->doc || !state_->doc->PresentationData()) return false;
+  const auto& slides = state_->doc->PresentationData()->slides;
+  if (state_->active_slide >= slides.size() || element_index >= slides[state_->active_slide].elements.size()) return false;
+  const auto& tbl_opt = slides[state_->active_slide].elements[element_index].table;
+  if (!tbl_opt || row >= tbl_opt->rows.size() || col >= tbl_opt->rows[row].cells.size()) return false;
+  state_->PushUndoAndDetach();
+  state_->doc->PresentationData()->slides[state_->active_slide].elements[element_index]
+      .table->rows[row].cells[col].background_rgb = std::move(fill_rgb);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::MergeSlideTableCells(std::size_t element_index, std::size_t r0, std::size_t c0,
+                                            std::size_t r1, std::size_t c1) const {
+  if (!state_->doc || !state_->doc->PresentationData()) return false;
+  const auto& slides = state_->doc->PresentationData()->slides;
+  if (state_->active_slide >= slides.size() || element_index >= slides[state_->active_slide].elements.size()) return false;
+  const auto& tbl_opt = slides[state_->active_slide].elements[element_index].table;
+  if (!tbl_opt || tbl_opt->rows.empty()) return false;
+  if (r0 > r1) std::swap(r0, r1);
+  if (c0 > c1) std::swap(c0, c1);
+  if (r0 == r1 && c0 == c1) return false;
+  if (r1 >= tbl_opt->rows.size()) return false;
+  for (std::size_t r = r0; r <= r1; ++r) {
+    if (c1 >= tbl_opt->rows[r].cells.size()) return false;
+  }
+  state_->PushUndoAndDetach();
+  auto& tbl = *state_->doc->PresentationData()->slides[state_->active_slide].elements[element_index].table;
+  auto& anchor = tbl.rows[r0].cells[c0];
+  std::string merged = anchor.PlainText();
+  for (std::size_t r = r0; r <= r1; ++r) {
+    for (std::size_t c = c0; c <= c1; ++c) {
+      if (r == r0 && c == c0) continue;
+      const std::string t = tbl.rows[r].cells[c].PlainText();
+      if (!t.empty()) {
+        if (!merged.empty()) merged += " ";
+        merged += t;
+      }
+      tbl.rows[r].cells[c].paragraphs.clear();
+      tbl.rows[r].cells[c].col_span = 1;
+      tbl.rows[r].cells[c].row_span = 1;
+      tbl.rows[r].cells[c].is_merged_continuation = true;
+    }
+  }
+  anchor.col_span = static_cast<std::uint32_t>(c1 - c0 + 1);
+  anchor.row_span = static_cast<std::uint32_t>(r1 - r0 + 1);
+  anchor.is_merged_continuation = false;
+  anchor.paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = std::move(merged)}}}};
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
 bool OfficeController::AddImageToActiveSlide(Bytes encoded_bytes, std::string filename,
                                              std::string caption, std::string content_type) const {
   if (!state_->doc || !state_->doc->PresentationData()) return false;
@@ -321,6 +377,27 @@ bool OfficeController::AddChartToActiveSlide(ChartKind kind, std::string title) 
   auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
   els.push_back(std::move(el));
   state_->selected_slide_element = els.size() - 1;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::EditSlideChart(std::size_t element_index, std::string title, ChartKind kind,
+                                      std::vector<std::string> categories, std::vector<double> values,
+                                      bool show_data_labels) const {
+  if (!state_->doc || !state_->doc->PresentationData()) return false;
+  const auto& slides = state_->doc->PresentationData()->slides;
+  if (state_->active_slide >= slides.size() || element_index >= slides[state_->active_slide].elements.size()) return false;
+  if (!slides[state_->active_slide].elements[element_index].chart) return false;
+  state_->PushUndoAndDetach();
+  auto& el = state_->doc->PresentationData()->slides[state_->active_slide].elements[element_index];
+  auto& ch = *el.chart;
+  ch.title = std::move(title);
+  el.name = ch.title.empty() ? "Slide Chart" : ch.title;
+  ch.kind = kind;
+  if (!categories.empty()) ch.categories = std::move(categories);
+  if (!values.empty()) ch.values = std::move(values);
+  ch.show_data_labels = show_data_labels;
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;
@@ -424,9 +501,27 @@ bool OfficeController::MoveSlideElementsBy(const std::vector<std::size_t>& indic
   state_->PushUndoAndDetach();
   const auto& pres = *state_->doc->PresentationData();
   auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
-  bool any = false;
+  // Expand move set with all sibling elements sharing any selected element's non-empty group_id
+  std::vector<std::size_t> expanded;
+  std::vector<std::string> group_ids;
   for (std::size_t idx : indices) {
-    if (idx >= els.size()) continue;
+    if (idx < els.size()) {
+      if (std::find(expanded.begin(), expanded.end(), idx) == expanded.end()) expanded.push_back(idx);
+      if (!els[idx].group_id.empty() &&
+          std::find(group_ids.begin(), group_ids.end(), els[idx].group_id) == group_ids.end()) {
+        group_ids.push_back(els[idx].group_id);
+      }
+    }
+  }
+  for (const auto& gid : group_ids) {
+    for (std::size_t k = 0; k < els.size(); ++k) {
+      if (els[k].group_id == gid && std::find(expanded.begin(), expanded.end(), k) == expanded.end()) {
+        expanded.push_back(k);
+      }
+    }
+  }
+  bool any = false;
+  for (std::size_t idx : expanded) {
     auto& el = els[idx];
     if (el.width_pt <= 1.0) el.width_pt = 320.0;
     if (el.height_pt <= 1.0) el.height_pt = 80.0;
@@ -659,6 +754,31 @@ bool OfficeController::AddShapeToActiveSlide(SlideShapeKind kind, std::string te
       el.text_rgb = "FFFFFF";
       if (text.empty()) text = "Next";
       break;
+    case SlideShapeKind::Line:
+      el.name = "Line";
+      el.width_pt = 240.0;
+      el.height_pt = 28.0;
+      el.fill_rgb = "";
+      el.stroke_rgb = stroke_rgb.empty() ? "2B579A" : std::move(stroke_rgb);
+      el.text_rgb = "1E3A5F";
+      break;
+    case SlideShapeKind::DoubleArrow:
+      el.name = "Double Arrow";
+      el.width_pt = 220.0;
+      el.height_pt = 64.0;
+      el.fill_rgb = fill_rgb.empty() ? "217346" : std::move(fill_rgb);
+      el.stroke_rgb = stroke_rgb.empty() ? "14532D" : std::move(stroke_rgb);
+      el.text_rgb = "FFFFFF";
+      if (text.empty()) text = "Sync";
+      break;
+    case SlideShapeKind::Connector:
+      el.name = "Connector";
+      el.width_pt = 200.0;
+      el.height_pt = 76.0;
+      el.fill_rgb = "";
+      el.stroke_rgb = stroke_rgb.empty() ? "D24726" : std::move(stroke_rgb);
+      el.text_rgb = "7C2D12";
+      break;
     case SlideShapeKind::Badge:
     default:
       el.name = "Badge";
@@ -690,13 +810,19 @@ bool OfficeController::EditSlideElementText(std::size_t element_index, std::stri
     sl.title = text;
   }
   const bool was_bold = !el.paragraphs.empty() && !el.paragraphs.front().runs.empty() && el.paragraphs.front().runs.front().bold;
+  const bool was_italic = !el.paragraphs.empty() && !el.paragraphs.front().runs.empty() && el.paragraphs.front().runs.front().italic;
+  const bool was_under = !el.paragraphs.empty() && !el.paragraphs.front().runs.empty() && el.paragraphs.front().runs.front().underline;
+  const auto prev_list = !el.paragraphs.empty() ? el.paragraphs.front().list : std::nullopt;
   el.paragraphs.clear();
   std::size_t p = 0;
   while (p <= text.size()) {
     const std::size_t nl = text.find('\n', p);
     std::string line = (nl == std::string::npos) ? text.substr(p) : text.substr(p, nl - p);
     if (!line.empty() && line.back() == '\r') line.pop_back();
-    el.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = std::move(line), .bold = was_bold}}});
+    OfficeParagraph para;
+    para.list = prev_list;
+    para.runs.push_back(OfficeRun{.text = std::move(line), .bold = was_bold, .italic = was_italic, .underline = was_under});
+    el.paragraphs.push_back(std::move(para));
     if (nl == std::string::npos) break;
     p = nl + 1;
   }
@@ -896,6 +1022,191 @@ bool OfficeController::ToggleActiveSlideHidden() const {
   state_->PushUndoAndDetach();
   auto& s = state_->doc->PresentationData()->slides[state_->active_slide];
   s.hidden = !s.hidden;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::SetSelectedSlideElementAppearance(std::optional<double> opacity,
+                                                         std::optional<bool> has_shadow,
+                                                         std::optional<bool> dashed_stroke,
+                                                         std::optional<std::string> gradient_end_rgb,
+                                                         std::optional<bool> borderless) const {
+  const std::vector<std::size_t> sel = SelectedSlideElements();
+  if (sel.empty() || !state_->doc || !state_->doc->PresentationData()) return false;
+  if (state_->active_slide >= state_->doc->PresentationData()->slides.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  for (std::size_t idx : sel) {
+    if (idx >= els.size()) continue;
+    auto& el = els[idx];
+    if (opacity.has_value()) el.opacity = std::clamp(*opacity, 0.1, 1.0);
+    if (has_shadow.has_value()) el.has_shadow = *has_shadow;
+    if (dashed_stroke.has_value()) el.dashed_stroke = *dashed_stroke;
+    if (gradient_end_rgb.has_value()) el.gradient_end_rgb = *gradient_end_rgb;
+    if (borderless.has_value()) el.borderless = *borderless;
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ToggleSelectedSlideElementBold() const {
+  const std::vector<std::size_t> sel = SelectedSlideElements();
+  if (sel.empty() || !state_->doc || !state_->doc->PresentationData()) return false;
+  if (state_->active_slide >= state_->doc->PresentationData()->slides.size()) return false;
+  const auto& els_ro = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  bool all_on = true;
+  bool any_run = false;
+  for (std::size_t idx : sel) {
+    if (idx >= els_ro.size()) continue;
+    for (const auto& p : els_ro[idx].paragraphs) {
+      for (const auto& r : p.runs) { any_run = true; if (!r.bold) all_on = false; }
+    }
+  }
+  if (!any_run) return false;
+  state_->PushUndoAndDetach();
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  for (std::size_t idx : sel) {
+    if (idx >= els.size()) continue;
+    for (auto& p : els[idx].paragraphs) for (auto& r : p.runs) r.bold = !all_on;
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ToggleSelectedSlideElementItalic() const {
+  const std::vector<std::size_t> sel = SelectedSlideElements();
+  if (sel.empty() || !state_->doc || !state_->doc->PresentationData()) return false;
+  if (state_->active_slide >= state_->doc->PresentationData()->slides.size()) return false;
+  const auto& els_ro = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  bool all_on = true;
+  bool any_run = false;
+  for (std::size_t idx : sel) {
+    if (idx >= els_ro.size()) continue;
+    for (const auto& p : els_ro[idx].paragraphs) {
+      for (const auto& r : p.runs) { any_run = true; if (!r.italic) all_on = false; }
+    }
+  }
+  if (!any_run) return false;
+  state_->PushUndoAndDetach();
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  for (std::size_t idx : sel) {
+    if (idx >= els.size()) continue;
+    for (auto& p : els[idx].paragraphs) for (auto& r : p.runs) r.italic = !all_on;
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ToggleSelectedSlideElementUnderline() const {
+  const std::vector<std::size_t> sel = SelectedSlideElements();
+  if (sel.empty() || !state_->doc || !state_->doc->PresentationData()) return false;
+  if (state_->active_slide >= state_->doc->PresentationData()->slides.size()) return false;
+  const auto& els_ro = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  bool all_on = true;
+  bool any_run = false;
+  for (std::size_t idx : sel) {
+    if (idx >= els_ro.size()) continue;
+    for (const auto& p : els_ro[idx].paragraphs) {
+      for (const auto& r : p.runs) { any_run = true; if (!r.underline) all_on = false; }
+    }
+  }
+  if (!any_run) return false;
+  state_->PushUndoAndDetach();
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  for (std::size_t idx : sel) {
+    if (idx >= els.size()) continue;
+    for (auto& p : els[idx].paragraphs) for (auto& r : p.runs) r.underline = !all_on;
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ToggleSelectedSlideElementBullets(bool ordered) const {
+  const std::vector<std::size_t> sel = SelectedSlideElements();
+  if (sel.empty() || !state_->doc || !state_->doc->PresentationData()) return false;
+  if (state_->active_slide >= state_->doc->PresentationData()->slides.size()) return false;
+  const auto& els_ro = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  bool all_matching = true;
+  bool any_para = false;
+  for (std::size_t idx : sel) {
+    if (idx >= els_ro.size()) continue;
+    for (const auto& p : els_ro[idx].paragraphs) {
+      any_para = true;
+      if (!p.list.has_value() || p.list->is_ordered != ordered) all_matching = false;
+    }
+  }
+  if (!any_para) return false;
+  state_->PushUndoAndDetach();
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  for (std::size_t idx : sel) {
+    if (idx >= els.size()) continue;
+    for (auto& p : els[idx].paragraphs) {
+      if (all_matching) {
+        p.list.reset();
+      } else {
+        ListInfo li;
+        li.is_ordered = ordered;
+        li.level = 0;
+        li.marker = ordered ? "1." : "\xE2\x80\xA2";
+        p.list = std::move(li);
+      }
+    }
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::GroupSelectedSlideElements() const {
+  const std::vector<std::size_t> sel = SelectedSlideElements();
+  if (sel.size() < 2 || !state_->doc || !state_->doc->PresentationData()) return false;
+  if (state_->active_slide >= state_->doc->PresentationData()->slides.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  std::size_t max_id = 0;
+  for (const auto& el : els) {
+    if (el.group_id.rfind("grp_", 0) == 0) {
+      try {
+        max_id = std::max<std::size_t>(max_id, std::stoull(el.group_id.substr(4)));
+      } catch (...) {
+      }
+    }
+  }
+  const std::string gid = "grp_" + std::to_string(max_id + 1);
+  for (std::size_t idx : sel) {
+    if (idx < els.size()) els[idx].group_id = gid;
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::UngroupSelectedSlideElements() const {
+  const std::vector<std::size_t> sel = SelectedSlideElements();
+  if (sel.empty() || !state_->doc || !state_->doc->PresentationData()) return false;
+  if (state_->active_slide >= state_->doc->PresentationData()->slides.size()) return false;
+  const auto& els_ro = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  std::vector<std::string> gids;
+  for (std::size_t idx : sel) {
+    if (idx < els_ro.size() && !els_ro[idx].group_id.empty()) {
+      if (std::find(gids.begin(), gids.end(), els_ro[idx].group_id) == gids.end()) {
+        gids.push_back(els_ro[idx].group_id);
+      }
+    }
+  }
+  if (gids.empty()) return false;
+  state_->PushUndoAndDetach();
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  for (auto& el : els) {
+    if (std::find(gids.begin(), gids.end(), el.group_id) != gids.end()) {
+      el.group_id.clear();
+    }
+  }
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;

@@ -154,13 +154,20 @@ void PaintTableInRect(PaintContext& paint, const OfficeTable& tbl, Rect r, float
     const Color row_bg = hdr ? accent : ((ri % 2 == 1) ? Color::White() : Color::Rgb(246, 248, 250));
     const float ry = r.y + static_cast<float>(ri) * rh;
     for (std::size_t ci = 0; ci < nc; ++ci) {
+      const OfficeTableCell* cell = (ci < tbl.rows[ri].cells.size()) ? &tbl.rows[ri].cells[ci] : nullptr;
+      if (cell && cell->is_merged_continuation) continue;
+      const std::uint32_t cs = cell ? std::max<std::uint32_t>(1, cell->col_span) : 1U;
+      const std::uint32_t rs = cell ? std::max<std::uint32_t>(1, cell->row_span) : 1U;
       const float cx = r.x + static_cast<float>(ci) * cw;
-      const Rect cr{cx, ry, cw, rh};
-      paint.DrawRect(cr, row_bg);
+      const Rect cr{cx, ry, cw * static_cast<float>(std::min<std::size_t>(cs, nc - ci)),
+                    rh * static_cast<float>(std::min<std::size_t>(rs, nr - ri))};
+      const Color cell_bg = (cell && !cell->background_rgb.empty()) ? ParseHex(cell->background_rgb, row_bg) : row_bg;
+      paint.DrawRect(cr, cell_bg);
       paint.DrawBorder(cr, Color::Rgb(203, 210, 220), border);
-      if (ci < tbl.rows[ri].cells.size()) {
-        const std::string txt = tbl.rows[ri].cells[ci].PlainText();
+      if (cell) {
+        const std::string txt = cell->PlainText();
         if (!txt.empty() && scale >= 0.25F) {
+          const bool use_light_ink = hdr && cell->background_rgb.empty();
           paint.PushClip({cr.x + 2.0F * scale, cr.y + 1.0F * scale,
                           std::max(0.0F, cr.width - 4.0F * scale), std::max(0.0F, cr.height - 2.0F * scale)});
           paint.DrawText({cr.x + 5.0F * scale, cr.y + 2.0F * scale,
@@ -168,7 +175,7 @@ void PaintTableInRect(PaintContext& paint, const OfficeTable& tbl, Rect r, float
                          txt,
                          TextStyle{Font::System(std::max(5.5F, 11.0F * scale))
                                        .WithWeight(hdr ? FontWeight::Bold : FontWeight::Regular),
-                                   hdr ? Color::White() : ink},
+                                   use_light_ink ? Color::White() : ink},
                          TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
           paint.PopClip();
         }
@@ -227,24 +234,39 @@ void PaintSlideElement(PaintContext& paint, const OfficeDocument& doc, const Sli
   }
 
   // Title, Subtitle, Body, TextBox, Shape
-  const std::string text = el.PlainText();
-  const Color fill_c = !el.fill_rgb.empty()
-                           ? ParseHex(el.fill_rgb, Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.14F})
-                           : Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.12F};
-  const Color stroke_c = !el.stroke_rgb.empty() ? ParseHex(el.stroke_rgb, theme.stripe) : theme.stripe;
-  const StrokeStyle shape_stroke{.width = std::max(0.75F, 1.5F * scale)};
+  const float eff_alpha = static_cast<float>(std::clamp(el.opacity, 0.1, 1.0));
+  auto with_alpha = [&](Color c) -> Color {
+    return Color{c.red, c.green, c.blue, std::clamp(c.alpha * eff_alpha, 0.0F, 1.0F)};
+  };
+  const Color fill_c = with_alpha(!el.fill_rgb.empty()
+                                      ? ParseHex(el.fill_rgb, Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.14F})
+                                      : Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.12F});
+  const bool has_grad = !el.fill_rgb.empty() && !el.gradient_end_rgb.empty();
+  const Color grad_end_c = has_grad ? with_alpha(ParseHex(el.gradient_end_rgb, fill_c)) : fill_c;
+  const Brush shape_brush = has_grad
+                                ? Brush(LinearGradient{.stops = {{0.0F, fill_c}, {1.0F, grad_end_c}}})
+                                : Brush(fill_c);
+  const Color stroke_c = with_alpha(!el.stroke_rgb.empty() ? ParseHex(el.stroke_rgb, theme.stripe) : theme.stripe);
+  StrokeStyle shape_stroke{.width = std::max(0.75F, 1.5F * scale)};
+  if (el.dashed_stroke) shape_stroke.dash_pattern = {6.0F * scale, 4.0F * scale};
+  const Color shadow_col = Color::Rgb(15, 23, 42, 0.18F);
 
   if (el.kind == SlideElementKind::Shape && el.shape_kind != SlideShapeKind::None) {
     if (el.shape_kind == SlideShapeKind::Rectangle) {
-      paint.DrawRect(r, fill_c, CornerRadii{2.0F * scale});
-      paint.DrawBorder(r, stroke_c, shape_stroke, CornerRadii{2.0F * scale});
+      const CornerRadii cr{2.0F * scale};
+      if (el.has_shadow) paint.DrawRect({r.x + 3.0F * scale, r.y + 4.0F * scale, r.width, r.height}, shadow_col, cr);
+      paint.FillPath(Path::RoundedRect(r, cr), shape_brush);
+      paint.DrawBorder(r, stroke_c, shape_stroke, cr);
     } else if (el.shape_kind == SlideShapeKind::RoundedRect) {
-      paint.DrawRect(r, fill_c, CornerRadii{14.0F * scale});
-      paint.DrawBorder(r, stroke_c, shape_stroke, CornerRadii{14.0F * scale});
+      const CornerRadii cr{14.0F * scale};
+      if (el.has_shadow) paint.DrawRect({r.x + 3.0F * scale, r.y + 4.0F * scale, r.width, r.height}, shadow_col, cr);
+      paint.FillPath(Path::RoundedRect(r, cr), shape_brush);
+      paint.DrawBorder(r, stroke_c, shape_stroke, cr);
     } else if (el.shape_kind == SlideShapeKind::Badge) {
-      const float rad = std::min(r.height, r.width) * 0.5F;
-      paint.DrawRect(r, fill_c, CornerRadii{rad});
-      paint.DrawBorder(r, stroke_c, shape_stroke, CornerRadii{rad});
+      const CornerRadii cr{std::min(r.height, r.width) * 0.5F};
+      if (el.has_shadow) paint.DrawRect({r.x + 2.0F * scale, r.y + 3.0F * scale, r.width, r.height}, shadow_col, cr);
+      paint.FillPath(Path::RoundedRect(r, cr), shape_brush);
+      paint.DrawBorder(r, stroke_c, shape_stroke, cr);
     } else if (el.shape_kind == SlideShapeKind::Ellipse) {
       Path ell;
       const float cx = r.x + r.width * 0.5F;
@@ -259,7 +281,8 @@ void PaintSlideElement(PaintContext& paint, const OfficeDocument& doc, const Sli
         else ell.LineTo(pt);
       }
       ell.Close();
-      paint.FillPath(ell, fill_c);
+      if (el.has_shadow) paint.DrawPathShadow(ell, shadow_col, {3.0F * scale, 4.0F * scale}, 6.0F * scale);
+      paint.FillPath(ell, shape_brush);
       paint.StrokePath(ell, stroke_c, shape_stroke);
     } else if (el.shape_kind == SlideShapeKind::ArrowRight) {
       const float shaft_t = r.y + r.height * 0.24F;
@@ -274,20 +297,73 @@ void PaintSlideElement(PaintContext& paint, const OfficeDocument& doc, const Sli
           .LineTo({head_x, shaft_b})
           .LineTo({r.x, shaft_b})
           .Close();
-      paint.FillPath(arr, fill_c);
+      if (el.has_shadow) paint.DrawPathShadow(arr, shadow_col, {3.0F * scale, 4.0F * scale}, 5.0F * scale);
+      paint.FillPath(arr, shape_brush);
       paint.StrokePath(arr, stroke_c, shape_stroke);
+    } else if (el.shape_kind == SlideShapeKind::DoubleArrow) {
+      const float shaft_t = r.y + r.height * 0.26F;
+      const float shaft_b = r.y + r.height * 0.74F;
+      const float head_w = std::min(r.width * 0.28F, r.height * 0.65F);
+      const float lx = r.x + head_w;
+      const float rx = r.x + r.width - head_w;
+      const float my = r.y + r.height * 0.5F;
+      Path arr;
+      arr.MoveTo({r.x, my})
+          .LineTo({lx, r.y})
+          .LineTo({lx, shaft_t})
+          .LineTo({rx, shaft_t})
+          .LineTo({rx, r.y})
+          .LineTo({r.x + r.width, my})
+          .LineTo({rx, r.y + r.height})
+          .LineTo({rx, shaft_b})
+          .LineTo({lx, shaft_b})
+          .LineTo({lx, r.y + r.height})
+          .Close();
+      if (el.has_shadow) paint.DrawPathShadow(arr, shadow_col, {3.0F * scale, 4.0F * scale}, 5.0F * scale);
+      paint.FillPath(arr, shape_brush);
+      paint.StrokePath(arr, stroke_c, shape_stroke);
+    } else if (el.shape_kind == SlideShapeKind::Line) {
+      const float cy = r.y + r.height * 0.5F;
+      StrokeStyle ls = shape_stroke;
+      ls.width = std::max(1.4F, 2.4F * scale);
+      Path lp;
+      lp.MoveTo({r.x + 2.0F, cy}).LineTo({r.x + r.width - 2.0F, cy});
+      paint.StrokePath(lp, stroke_c, ls);
+    } else if (el.shape_kind == SlideShapeKind::Connector) {
+      const float mx = r.x + r.width * 0.5F;
+      const float y0 = r.y + 8.0F * scale;
+      const float y1 = r.y + r.height - 8.0F * scale;
+      StrokeStyle ls = shape_stroke;
+      ls.width = std::max(1.4F, 2.2F * scale);
+      Path cp;
+      cp.MoveTo({r.x + 4.0F * scale, y0})
+          .LineTo({mx, y0})
+          .LineTo({mx, y1})
+          .LineTo({r.x + r.width - 10.0F * scale, y1});
+      paint.StrokePath(cp, stroke_c, ls);
+      const float ah = std::max(5.0F, 8.0F * scale);
+      Path head;
+      head.MoveTo({r.x + r.width - 2.0F * scale, y1})
+          .LineTo({r.x + r.width - 2.0F * scale - ah, y1 - ah * 0.55F})
+          .LineTo({r.x + r.width - 2.0F * scale - ah, y1 + ah * 0.55F})
+          .Close();
+      paint.FillPath(head, stroke_c);
     }
-  } else if (el.kind == SlideElementKind::TextBox || el.kind == SlideElementKind::Shape) {
-    paint.DrawRect(r, fill_c, CornerRadii{6.0F * scale});
-    paint.DrawBorder(r, stroke_c, StrokeStyle{.width = std::max(0.75F, 1.25F * scale)},
-                     CornerRadii{6.0F * scale});
+  } else if ((el.kind == SlideElementKind::TextBox || el.kind == SlideElementKind::Shape) && !el.borderless) {
+    const CornerRadii cr{6.0F * scale};
+    if (el.has_shadow) paint.DrawRect({r.x + 3.0F * scale, r.y + 4.0F * scale, r.width, r.height}, shadow_col, cr);
+    paint.FillPath(Path::RoundedRect(r, cr), shape_brush);
+    paint.DrawBorder(r, stroke_c, shape_stroke, cr);
   } else if (!el.fill_rgb.empty() || !el.stroke_rgb.empty()) {
-    if (!el.fill_rgb.empty()) paint.DrawRect(r, fill_c, CornerRadii{4.0F * scale});
-    if (!el.stroke_rgb.empty()) paint.DrawBorder(r, stroke_c, shape_stroke, CornerRadii{4.0F * scale});
+    const CornerRadii cr{4.0F * scale};
+    if (!el.fill_rgb.empty()) paint.FillPath(Path::RoundedRect(r, cr), shape_brush);
+    if (!el.stroke_rgb.empty() && !el.borderless) paint.DrawBorder(r, stroke_c, shape_stroke, cr);
   }
 
   float fsize = 15.0F;
   FontWeight fw = FontWeight::Regular;
+  FontSlant fs = FontSlant::Normal;
+  TextDecoration dec = TextDecoration::None;
   Color ink = theme.body_ink;
   TextAlign ta = TextAlign::Leading;
   TextVerticalAlign tva = TextVerticalAlign::Top;
@@ -319,13 +395,37 @@ void PaintSlideElement(PaintContext& paint, const OfficeDocument& doc, const Sli
   else if (el.align == ParagraphAlign::Center) ta = TextAlign::Center;
   else if (el.align == ParagraphAlign::Right) ta = TextAlign::Trailing;
 
+  if (!el.paragraphs.empty() && !el.paragraphs.front().runs.empty()) {
+    const auto& r0 = el.paragraphs.front().runs.front();
+    if (r0.bold) fw = FontWeight::Bold;
+    if (r0.italic) fs = FontSlant::Italic;
+    if (r0.underline) dec = TextDecoration::Underline;
+  }
+
+  std::string text;
+  std::size_t ord_num = 1;
+  for (std::size_t pi = 0; pi < el.paragraphs.size(); ++pi) {
+    if (pi > 0) text.push_back('\n');
+    const auto& p = el.paragraphs[pi];
+    if (p.list.has_value()) {
+      if (p.list->is_ordered) {
+        text += std::to_string(ord_num++) + ". ";
+      } else {
+        text += "\xE2\x80\xA2 ";
+      }
+    } else {
+      ord_num = 1;
+    }
+    text += p.PlainText();
+  }
+
   if (!text.empty()) {
     const float px = 8.0F * scale;
     const float py = 6.0F * scale;
     paint.PushClip(r);
     paint.DrawText({r.x + px, r.y + py, std::max(0.0F, r.width - px * 2.0F), std::max(0.0F, r.height - py * 2.0F)},
                    text,
-                   TextStyle{Font::System(std::max(5.0F, fsize * scale)).WithWeight(fw), ink},
+                   TextStyle{Font::System(std::max(5.0F, fsize * scale)).WithWeight(fw).WithSlant(fs), ink, dec},
                    TextLayoutOptions{.align = ta, .vertical_align = tva, .wrap = TextWrap::Word});
     paint.PopClip();
   }

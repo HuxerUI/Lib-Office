@@ -1512,10 +1512,96 @@ const char* PptPrstGeomForShape(SlideShapeKind kind) {
     case SlideShapeKind::Ellipse: return "ellipse";
     case SlideShapeKind::ArrowRight: return "rightArrow";
     case SlideShapeKind::Badge: return "snipRoundRect";
+    case SlideShapeKind::Line: return "line";
+    case SlideShapeKind::DoubleArrow: return "leftRightArrow";
+    case SlideShapeKind::Connector: return "straightConnector1";
     case SlideShapeKind::Rectangle:
     case SlideShapeKind::None:
     default: return "rect";
   }
+}
+
+pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch) {
+  pugi::xml_document chdoc;
+  AddXmlDecl(chdoc);
+  auto cs = chdoc.append_child("c:chartSpace");
+  cs.append_attribute("xmlns:c") = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+  cs.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  cs.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  auto cnode = cs.append_child("c:chart");
+  if (!ch.title.empty()) {
+    auto title_p = cnode.append_child("c:title").append_child("c:tx").append_child("c:rich");
+    title_p.append_child("a:bodyPr");
+    title_p.append_child("a:lstStyle");
+    title_p.append_child("a:p").append_child("a:r").append_child("a:t").text().set(ch.title.c_str());
+  }
+  auto plot = cnode.append_child("c:plotArea");
+  plot.append_child("c:layout");
+  pugi::xml_node chart_type_node;
+  if (ch.kind == ChartKind::Pie) {
+    chart_type_node = plot.append_child("c:pieChart");
+    chart_type_node.append_child("c:varyColors").append_attribute("val") = "1";
+  } else if (ch.kind == ChartKind::Line) {
+    chart_type_node = plot.append_child("c:lineChart");
+    chart_type_node.append_child("c:grouping").append_attribute("val") = "standard";
+  } else {
+    chart_type_node = plot.append_child("c:barChart");
+    chart_type_node.append_child("c:barDir").append_attribute("val") = "col";
+    chart_type_node.append_child("c:grouping").append_attribute("val") = "clustered";
+  }
+  auto write_series = [&](std::size_t idx, const std::string& sname, const std::vector<double>& vals,
+                          const std::string& rgb) {
+    auto ser = chart_type_node.append_child("c:ser");
+    ser.append_child("c:idx").append_attribute("val") = static_cast<unsigned long long>(idx);
+    ser.append_child("c:order").append_attribute("val") = static_cast<unsigned long long>(idx);
+    if (!sname.empty()) ser.append_child("c:tx").append_child("c:v").text().set(sname.c_str());
+    if (rgb.size() == 6) {
+      ser.append_child("c:spPr").append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") =
+          rgb.c_str();
+    }
+    if (!ch.categories.empty()) {
+      auto cache = ser.append_child("c:cat").append_child("c:strLit");
+      cache.append_child("c:ptCount").append_attribute("val") = static_cast<unsigned long long>(ch.categories.size());
+      for (std::size_t k = 0; k < ch.categories.size(); ++k) {
+        auto pt = cache.append_child("c:pt");
+        pt.append_attribute("idx") = static_cast<unsigned long long>(k);
+        pt.append_child("c:v").text().set(ch.categories[k].c_str());
+      }
+    }
+    auto val_cache = ser.append_child("c:val").append_child("c:numLit");
+    val_cache.append_child("c:ptCount").append_attribute("val") = static_cast<unsigned long long>(vals.size());
+    for (std::size_t k = 0; k < vals.size(); ++k) {
+      auto pt = val_cache.append_child("c:pt");
+      pt.append_attribute("idx") = static_cast<unsigned long long>(k);
+      char vbuf[64];
+      std::snprintf(vbuf, sizeof(vbuf), "%.12g", vals[k]);
+      pt.append_child("c:v").text().set(vbuf);
+    }
+  };
+  write_series(0, ch.series_name, ch.values, ch.accent_rgb);
+  for (std::size_t es = 0; es < ch.extra_series.size(); ++es) {
+    write_series(es + 1, ch.extra_series[es].name, ch.extra_series[es].values, ch.extra_series[es].color_rgb);
+  }
+  chart_type_node.append_child("c:dLbls").append_child("c:showVal").append_attribute("val") =
+      ch.show_data_labels ? "1" : "0";
+  if (ch.kind != ChartKind::Pie) {
+    chart_type_node.append_child("c:axId").append_attribute("val") = "1";
+    chart_type_node.append_child("c:axId").append_attribute("val") = "2";
+    auto cax = plot.append_child("c:catAx");
+    cax.append_child("c:axId").append_attribute("val") = "1";
+    cax.append_child("c:scaling").append_child("c:orientation").append_attribute("val") = "minMax";
+    cax.append_child("c:axPos").append_attribute("val") = "b";
+    cax.append_child("c:crossAx").append_attribute("val") = "2";
+    auto vax = plot.append_child("c:valAx");
+    vax.append_child("c:axId").append_attribute("val") = "2";
+    vax.append_child("c:scaling").append_child("c:orientation").append_attribute("val") = "minMax";
+    vax.append_child("c:axPos").append_attribute("val") = "l";
+    vax.append_child("c:crossAx").append_attribute("val") = "1";
+  }
+  if (ch.show_legend) {
+    cnode.append_child("c:legend").append_child("c:legendPos").append_attribute("val") = "b";
+  }
+  return chdoc;
 }
 
 void EmitDrawingXfrm(pugi::xml_node parent, double x_pt, double y_pt, double w_pt, double h_pt,
@@ -1749,6 +1835,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
   };
 
   bool any_comments = false;
+  std::size_t next_ppt_chart = 1;
 
   for (std::size_t i = 0; i < pres->slides.size(); ++i) {
     const auto& slide = pres->slides[i];
@@ -1855,14 +1942,44 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
             auto tc = tr.append_child("a:tc");
             if (cell.col_span > 1) tc.append_attribute("gridSpan") = cell.col_span;
             if (cell.row_span > 1) tc.append_attribute("rowSpan") = cell.row_span;
+            if (cell.is_merged_continuation) tc.append_attribute("hMerge") = "1";
             auto txb = tc.append_child("a:txBody");
             txb.append_child("a:bodyPr");
             txb.append_child("a:lstStyle");
             txb.append_child("a:p").append_child("a:r").append_child("a:t").text().set(
                 cell.PlainText().c_str());
-            tc.append_child("a:tcPr");
+            auto tc_pr = tc.append_child("a:tcPr");
+            if (const std::string crgb = NormalizeRgb6(cell.background_rgb); !crgb.empty()) {
+              tc_pr.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = crgb.c_str();
+            }
           }
         }
+      } else if (el.kind == SlideElementKind::Chart && el.chart.has_value()) {
+        const std::string cnum = std::to_string(next_ppt_chart++);
+        const std::string cpath = "ppt/charts/chart" + cnum + ".xml";
+        const std::string crid = "rChart" + std::to_string(next_srel++);
+        add_ovr("/" + cpath, "application/vnd.openxmlformats-officedocument.drawingml.chart+xml");
+        auto cr = sr.append_child("Relationship");
+        cr.append_attribute("Id") = crid.c_str();
+        cr.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart";
+        cr.append_attribute("Target") = ("../charts/chart" + cnum + ".xml").c_str();
+        entries.push_back(MakeXmlEntry(cpath, BuildChartSpaceXml(*el.chart), opts.compress));
+
+        auto gf = tree.append_child("p:graphicFrame");
+        auto nv = gf.append_child("p:nvGraphicFramePr");
+        auto cnv = nv.append_child("p:cNvPr");
+        cnv.append_attribute("id") = static_cast<unsigned long long>(shape_id++);
+        cnv.append_attribute("name") = el.name.empty() ? "Chart" : el.name.c_str();
+        if (!el.group_id.empty()) cnv.append_attribute("descr") = ("group=" + el.group_id).c_str();
+        nv.append_child("p:cNvGraphicFramePr");
+        nv.append_child("p:nvPr");
+        EmitDrawingXfrm(gf, ex, ey, ew, eh, el.rotation_deg, true);
+        auto gd = gf.append_child("a:graphic").append_child("a:graphicData");
+        gd.append_attribute("uri") = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+        auto chref = gd.append_child("c:chart");
+        chref.append_attribute("xmlns:c") = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+        chref.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        chref.append_attribute("r:id") = crid.c_str();
       } else if (el.kind == SlideElementKind::Picture && !el.image_id.empty()) {
         const std::string mpart = ensure_ppt_media(el.image_id);
         if (!mpart.empty()) {
@@ -1898,6 +2015,10 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         auto cnv = nv.append_child("p:cNvPr");
         cnv.append_attribute("id") = static_cast<unsigned long long>(shape_id++);
         cnv.append_attribute("name") = el.name.empty() ? "Shape" : el.name.c_str();
+        std::string meta_descr;
+        if (!el.group_id.empty()) meta_descr += "group=" + el.group_id + ";";
+        if (el.borderless) meta_descr += "borderless=1;";
+        if (!meta_descr.empty()) cnv.append_attribute("descr") = meta_descr.c_str();
         auto cnv_sp = nv.append_child("p:cNvSpPr");
         if (el.kind == SlideElementKind::TextBox) cnv_sp.append_attribute("txBox") = "1";
         auto nvpr = nv.append_child("p:nvPr");
@@ -1910,8 +2031,25 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         auto pg = sp_pr.append_child("a:prstGeom");
         pg.append_attribute("prst") = PptPrstGeomForShape(el.shape_kind);
         pg.append_child("a:avLst");
-        if (const std::string frgb = NormalizeRgb6(el.fill_rgb); !frgb.empty()) {
-          sp_pr.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = frgb.c_str();
+        const std::string frgb = NormalizeRgb6(el.fill_rgb);
+        const std::string grgb = NormalizeRgb6(el.gradient_end_rgb);
+        const int alpha_val = static_cast<int>(std::llround(std::clamp(el.opacity, 0.1, 1.0) * 100000.0));
+        if (!frgb.empty() && !grgb.empty()) {
+          auto gslst = sp_pr.append_child("a:gradFill").append_child("a:gsLst");
+          auto gs0 = gslst.append_child("a:gs");
+          gs0.append_attribute("pos") = "0";
+          auto c0 = gs0.append_child("a:srgbClr");
+          c0.append_attribute("val") = frgb.c_str();
+          if (alpha_val < 99500) c0.append_child("a:alpha").append_attribute("val") = alpha_val;
+          auto gs1 = gslst.append_child("a:gs");
+          gs1.append_attribute("pos") = "100000";
+          auto c1 = gs1.append_child("a:srgbClr");
+          c1.append_attribute("val") = grgb.c_str();
+          if (alpha_val < 99500) c1.append_child("a:alpha").append_attribute("val") = alpha_val;
+        } else if (!frgb.empty()) {
+          auto c0 = sp_pr.append_child("a:solidFill").append_child("a:srgbClr");
+          c0.append_attribute("val") = frgb.c_str();
+          if (alpha_val < 99500) c0.append_child("a:alpha").append_attribute("val") = alpha_val;
         } else {
           sp_pr.append_child("a:noFill");
         }
@@ -1919,6 +2057,13 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
           auto ln = sp_pr.append_child("a:ln");
           ln.append_attribute("w") = "12700";
           ln.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = srgb.c_str();
+          if (el.dashed_stroke) ln.append_child("a:prstDash").append_attribute("val") = "dash";
+        }
+        if (el.has_shadow) {
+          auto sh = sp_pr.append_child("a:effectLst").append_child("a:outerShdw");
+          sh.append_attribute("blurRad") = "50800";
+          sh.append_attribute("dist") = "38100";
+          sh.append_attribute("dir") = "2700000";
         }
         auto txb = sp.append_child("p:txBody");
         EmitDrawingParagraphs(txb, el);

@@ -1058,14 +1058,18 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
       auto open_shapes_popup = [popup, shape_anchor, pal, controller,
                                 s0 = Tr(strings::shape_rect), s1 = Tr(strings::shape_round_rect),
                                 s2 = Tr(strings::shape_ellipse), s3 = Tr(strings::shape_arrow),
-                                s4 = Tr(strings::shape_badge)] {
+                                s4 = Tr(strings::shape_badge), s5 = Tr(strings::shape_line),
+                                s6 = Tr(strings::shape_double_arrow), s7 = Tr(strings::shape_connector)] {
         ShowOfficeMenuPopup(popup, shape_anchor, pal, {
             {.label = s0, .icon = IconKind::Borders, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::Rectangle); }},
             {.label = s1, .icon = IconKind::TextBox, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::RoundedRect); }},
             {.label = s2, .icon = IconKind::Palette, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::Ellipse); }},
             {.label = s3, .icon = IconKind::ChevronRight, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::ArrowRight); }},
             {.label = s4, .icon = IconKind::Sparkle, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::Badge); }},
-        }, 176.0F);
+            {.label = s5, .icon = IconKind::Borders, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::Line); }},
+            {.label = s6, .icon = IconKind::ChevronRight, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::DoubleArrow); }},
+            {.label = s7, .icon = IconKind::Link, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::Connector); }},
+        }, 186.0F);
       };
 
       groups.Add(RibbonGroup(
@@ -1119,6 +1123,18 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                                              controller.StyleSlideElement(ei, std::nullopt, std::nullopt, std::move(hex));
                                            });
                     }),
+                MiniToggle("B", pal, !el.paragraphs.empty() && !el.paragraphs.front().runs.empty() && el.paragraphs.front().runs.front().bold,
+                           true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                           [controller] { controller.ToggleSelectedSlideElementBold(); }, 22.0F),
+                MiniToggle("I", pal, !el.paragraphs.empty() && !el.paragraphs.front().runs.empty() && el.paragraphs.front().runs.front().italic,
+                           true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
+                           [controller] { controller.ToggleSelectedSlideElementItalic(); }, 22.0F),
+                MiniIconToggle(IconKind::BulletList, pal, !el.paragraphs.empty() && el.paragraphs.front().list.has_value(), true,
+                               [controller] { controller.ToggleSelectedSlideElementBullets(false); }, 22.0F),
+                MiniToggle(Tr(strings::btn_shadow), pal, el.has_shadow, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                           [controller, next = !el.has_shadow] { controller.SetSelectedSlideElementAppearance(std::nullopt, next); }, 44.0F),
+                MiniToggle(Tr(strings::btn_dashed), pal, el.dashed_stroke, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                           [controller, next = !el.dashed_stroke] { controller.SetSelectedSlideElementAppearance(std::nullopt, std::nullopt, next); }, 44.0F),
               }.With(Spacing(3.0F)),
               Row {
                 MiniIconToggle(IconKind::AlignLeft, pal, el.align == ParagraphAlign::Left, true,
@@ -1158,6 +1174,11 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                            [controller] { controller.RotateSelectedSlideElementsBy(90.0); }, 34.0F),
                 MiniToggle("0\xC2\xB0", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
                            [controller, ei] { controller.RotateSlideElement(ei, 0.0); }, 28.0F),
+                MiniToggle(Tr(strings::btn_group), pal, !el.group_id.empty(), true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                           [controller, grouped = !el.group_id.empty()] {
+                             if (grouped) controller.UngroupSelectedSlideElements();
+                             else controller.GroupSelectedSlideElements();
+                           }, 44.0F),
                 MiniIconToggle(IconKind::Duplicate, pal, false, true,
                                [controller, ei] { controller.DuplicateSlideElement(ei); }, 24.0F),
                 MiniIconToggle(IconKind::Trash, pal, false, true,
@@ -1350,14 +1371,18 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                         [popup, shape_anchor, pal, controller,
                          s0 = Tr(strings::shape_rect), s1 = Tr(strings::shape_round_rect),
                          s2 = Tr(strings::shape_ellipse), s3 = Tr(strings::shape_arrow),
-                         s4 = Tr(strings::shape_badge)] {
+                         s4 = Tr(strings::shape_badge), s5 = Tr(strings::shape_line),
+                         s6 = Tr(strings::shape_double_arrow), s7 = Tr(strings::shape_connector)] {
                           ShowOfficeMenuPopup(popup, shape_anchor, pal, {
                               {.label = s0, .icon = IconKind::Borders, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::Rectangle); }},
                               {.label = s1, .icon = IconKind::TextBox, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::RoundedRect); }},
                               {.label = s2, .icon = IconKind::Palette, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::Ellipse); }},
                               {.label = s3, .icon = IconKind::ChevronRight, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::ArrowRight); }},
                               {.label = s4, .icon = IconKind::Sparkle, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::Badge); }},
-                          }, 176.0F);
+                              {.label = s5, .icon = IconKind::Borders, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::Line); }},
+                              {.label = s6, .icon = IconKind::ChevronRight, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::DoubleArrow); }},
+                              {.label = s7, .icon = IconKind::Link, .on_select = [controller] { controller.AddShapeToActiveSlide(SlideShapeKind::Connector); }},
+                          }, 186.0F);
                         }, true).With(shape_anchor),
           }.With(Spacing(2.0F)),
           Tr(strings::grp_slide_insert), pal, false));
