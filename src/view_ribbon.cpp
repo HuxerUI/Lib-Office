@@ -1308,6 +1308,12 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                         [controller] { controller.SortActiveSheetByColumn(true); }),
             FlatToolBtn(OfficeIcon(IconKind::SortDesc, pal.accent, 16.0F), Tr(strings::btn_sort_za), pal, false, true,
                         [controller] { controller.SortActiveSheetByColumn(false); }),
+            FlatToolBtn(OfficeIcon(IconKind::SortAsc, pal.ink, 16.0F), Tr(strings::ctx_multi_sort), pal, false, true,
+                        [popup, cf_anchor, pal, controller] {
+                          popup.Show(cf_anchor, [controller, pal](PopupContext ctx) -> View {
+                            return OfficePopoverShell(MultiSortPopoverBody(controller, pal, ctx), 292.0F, pal);
+                          }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+                        }, true),
             FlatToolBtn(OfficeIcon(IconKind::Grid, pal.accent, 16.0F), Tr(strings::btn_autofilter), pal,
                         controller.IsAutoFilterEnabled(), true,
                         [controller] { controller.ToggleAutoFilter(); }),

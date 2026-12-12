@@ -1341,6 +1341,20 @@ void TestExcelChartsHideSortAndFormulaPick() {
   EXPECT(ctrl.ActiveFormulaDraft() == "=SUM(C2:C4");
   EXPECT(!ctrl.IsFormulaReferencePickActive());
   ctrl.SetFormulaEditingDraft(false, {});
+
+  // Name Box address jump, cell comment, and Paste Values Only
+  EXPECT(ctrl.SelectCellByAddress("C12"));
+  EXPECT(ctrl.ActiveCellSelection().anchor_row == 12 && ctrl.ActiveCellSelection().anchor_col == 3);
+  EXPECT(ctrl.SelectCellByAddress("b2:d5"));
+  EXPECT(ctrl.ActiveCellSelection().anchor_row == 2 && ctrl.ActiveCellSelection().end_row == 5 &&
+         ctrl.ActiveCellSelection().anchor_col == 2 && ctrl.ActiveCellSelection().end_col == 4);
+  ctrl.SelectCell(2, 3);
+  EXPECT(ctrl.SetActiveCellComment("Reviewer", "Check Q2 target"));
+  EXPECT(ctrl.Document()->WorkbookData()->sheets[0].CellAt(2, 3)->comment == "Check Q2 target");
+  EXPECT(!ctrl.Document()->WorkbookData()->sheets[0].comments.empty());
+  ctrl.SelectCell(6, 1);
+  EXPECT(ctrl.PasteSpecialAtSelection("=SUM(A1:A2)\t123", "values"));
+  EXPECT(ctrl.Document()->WorkbookData()->sheets[0].CellAt(6, 1)->formula.empty());
 }
 
 void TestWordRulerMarginsImageWrapAndChartEdit() {

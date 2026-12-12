@@ -91,6 +91,9 @@ struct SpreadsheetSharedState {
   Point window_origin{};
   std::optional<LayerId> active_edit_layer;
   bool inline_edit_active = false;
+  SpreadsheetContextTarget last_ctx_target = SpreadsheetContextTarget::Cell;
+  std::uint32_t last_ctx_row = 1;
+  std::uint32_t last_ctx_col = 1;
   std::function<void(std::uint32_t, std::uint32_t, std::string, Rect)> open_inline_editor;
   std::function<void()> close_inline_editor;
 };
@@ -171,7 +174,22 @@ public:
       drag_pointer_id_.reset();
       if (event.changed_button == PointerButton::Secondary) {
         CancelInlineEdit();
-        if (auto cell = HitTestCell(event.position, m, sx, sy)) {
+        if (event.position.y < m.col_hdr_h && event.position.x >= m.row_hdr_w) {
+          const std::uint32_t col = ColAtX(event.position.x, m, sx);
+          shared_->last_ctx_target = SpreadsheetContextTarget::ColHeader;
+          shared_->last_ctx_row = 1;
+          shared_->last_ctx_col = col;
+          shared_->controller.SelectRange(1, col, m.total_rows, col);
+        } else if (event.position.x < m.row_hdr_w && event.position.y >= m.col_hdr_h) {
+          const std::uint32_t row = RowAtY(event.position.y, m, sy);
+          shared_->last_ctx_target = SpreadsheetContextTarget::RowHeader;
+          shared_->last_ctx_row = row;
+          shared_->last_ctx_col = 1;
+          shared_->controller.SelectRange(row, 1, row, m.total_cols);
+        } else if (auto cell = HitTestCell(event.position, m, sx, sy)) {
+          shared_->last_ctx_target = SpreadsheetContextTarget::Cell;
+          shared_->last_ctx_row = cell->first;
+          shared_->last_ctx_col = cell->second;
           const CellSelection sel = shared_->controller.ActiveCellSelection();
           const std::uint32_t r0 = std::min(sel.anchor_row, sel.end_row);
           const std::uint32_t r1 = std::max(sel.anchor_row, sel.end_row);
@@ -180,6 +198,11 @@ public:
           if (!(cell->first >= r0 && cell->first <= r1 && cell->second >= c0 && cell->second <= c1)) {
             shared_->controller.SelectCell(cell->first, cell->second);
           }
+        } else {
+          const CellSelection sel = shared_->controller.ActiveCellSelection();
+          shared_->last_ctx_target = SpreadsheetContextTarget::Cell;
+          shared_->last_ctx_row = sel.anchor_row;
+          shared_->last_ctx_col = sel.anchor_col;
         }
         InvalidatePaint();
         return PointerResult::Ignored;
@@ -234,6 +257,17 @@ public:
             const Rect close_btn{cr.x + cr.width - 26.0F, cr.y + 5.0F, 20.0F, 20.0F};
             if (shared_->options.editable && close_btn.Contains(event.position)) {
               shared_->controller.RemoveSheetChart(ci);
+              dirty_paint_ = true;
+              InvalidatePaint();
+              return PointerResult::Handled;
+            }
+            const Rect kind_btn{cr.x + cr.width - 68.0F, cr.y + 5.0F, 38.0F, 20.0F};
+            if (shared_->options.editable && kind_btn.Contains(event.position)) {
+              const ChartKind cur = ws.charts[ci].kind;
+              const ChartKind next = (cur == ChartKind::Bar)
+                                         ? ChartKind::Line
+                                         : (cur == ChartKind::Line ? ChartKind::Pie : ChartKind::Bar);
+              shared_->controller.SetSheetChartKind(ci, next);
               dirty_paint_ = true;
               InvalidatePaint();
               return PointerResult::Handled;
@@ -1224,9 +1258,15 @@ private:
     paint.DrawRect({r.x + 1.0F, r.y + 1.0F, r.width - 2.0F, 28.0F}, Color::Rgb(248, 250, 252), CornerRadii{5.0F});
     paint.DrawLine({r.x, r.y + 29.0F}, {r.x + r.width, r.y + 29.0F}, Color::Rgb(226, 232, 240), StrokeStyle{.width = 1.0F});
     const std::string title = ch.title.empty() ? "Chart" : ch.title;
-    paint.DrawText({r.x + 10.0F, r.y + 4.0F, std::max(0.0F, r.width - 42.0F), 22.0F}, title,
+    paint.DrawText({r.x + 10.0F, r.y + 4.0F, std::max(0.0F, r.width - 82.0F), 22.0F}, title,
                    TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(30, 41, 59)},
                    TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+    // Chart kind switcher badge
+    const Rect kb{r.x + r.width - 68.0F, r.y + 5.0F, 38.0F, 18.0F};
+    paint.DrawRect(kb, Color::Rgb(232, 244, 238), CornerRadii{4.0F});
+    const char* klabel = (ch.kind == ChartKind::Line) ? "Line" : (ch.kind == ChartKind::Pie ? "Pie" : "Bar");
+    paint.DrawText(kb, klabel, TextStyle{Font::System(9.5F).WithWeight(FontWeight::SemiBold), accent},
+                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
     // Close "x" button
     const Rect cb{r.x + r.width - 24.0F, r.y + 5.0F, 18.0F, 18.0F};
     paint.DrawRect(cb, Color::Rgb(241, 245, 249), CornerRadii{4.0F});
@@ -1681,7 +1721,8 @@ huxerui::View SpreadsheetGridSurface(OfficeController controller, SpreadsheetVie
       SpreadsheetGridModifier{shared, d_rev, u_rev, sx, sy})
       .On<ViewEvents::ContextMenuRequested>([shared](Point window_pos) {
         if (shared->callbacks.on_context_menu) {
-          shared->callbacks.on_context_menu(window_pos);
+          shared->callbacks.on_context_menu(shared->last_ctx_target, shared->last_ctx_row,
+                                            shared->last_ctx_col, window_pos);
         }
       })
       .On<ViewEvents::ScrollInput>([shared, controller](const ScrollInputEvent& ev) {

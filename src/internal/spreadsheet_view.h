@@ -8,8 +8,14 @@
 
 namespace huxerui::office::internal {
 
+enum class SpreadsheetContextTarget : std::uint8_t {
+  Cell = 0,
+  RowHeader,
+  ColHeader,
+};
+
 struct SpreadsheetSurfaceCallbacks {
-  std::function<void(Point window_pos)> on_context_menu;
+  std::function<void(SpreadsheetContextTarget target, std::uint32_t row, std::uint32_t col, Point window_pos)> on_context_menu;
   std::function<void(std::uint32_t col, Point window_pos)> on_filter_column;
 };
 

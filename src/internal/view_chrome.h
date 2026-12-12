@@ -167,4 +167,17 @@ huxerui::View ChartDataPopoverBody(OfficeController controller, OfficePalette pa
 huxerui::View ImagePropsPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx,
                                     std::size_t block_index);
 
+[[huxerui::composable]]
+huxerui::View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx);
+
+[[huxerui::composable]]
+huxerui::View MultiSortPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx);
+
+[[huxerui::composable]]
+huxerui::View RowColSizePopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx,
+                                    bool is_row, std::uint32_t index);
+
+[[huxerui::composable]]
+huxerui::View CellCommentPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx);
+
 } // namespace huxerui::office::internal

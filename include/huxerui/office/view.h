@@ -573,6 +573,12 @@ public:
   CellSelection ActiveCellSelection() const;
   /// @brief Selects a single cell by 1-based coordinates.
   void SelectCell(std::uint32_t row, std::uint32_t col) const;
+  /// @brief Parses an A1 cell or range address (for example, "C12" or "B2:D5") and selects it.
+  bool SelectCellByAddress(std::string_view a1_or_range) const;
+  /// @brief Sets or clears (when comment_text is empty) a review comment on the active anchor cell.
+  bool SetActiveCellComment(std::string author, std::string comment_text) const;
+  /// @brief Pastes clipboard content into the active spreadsheet selection using mode ("values", "formulas", "format").
+  bool PasteSpecialAtSelection(std::string_view clipboard_text, std::string_view mode) const;
   /// @brief Selects a rectangular range by 1-based inclusive coordinates.
   void SelectRange(std::uint32_t start_row, std::uint32_t start_col,
                    std::uint32_t end_row, std::uint32_t end_col) const;

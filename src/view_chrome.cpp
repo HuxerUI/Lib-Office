@@ -1991,6 +1991,323 @@ View ImagePropsPopoverBody(OfficeController controller, OfficePalette pal, Popup
   }.With(Spacing(6.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
+[[huxerui::composable]]
+View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
+  std::string init_num = "general";
+  ParagraphAlign init_ha = ParagraphAlign::Left;
+  TableVerticalAlign init_va = TableVerticalAlign::Center;
+  bool init_wrap = false;
+  std::string init_border = "all";
+  std::string init_fill;
+  if (const OfficeDocument* d = controller.Document(); d && d->WorkbookData()) {
+    const auto& sheets = d->WorkbookData()->sheets;
+    const std::size_t si = std::min(controller.ActiveSheetIndex(), sheets.empty() ? 0 : sheets.size() - 1);
+    if (!sheets.empty()) {
+      const auto sel = controller.ActiveCellSelection();
+      if (const OfficeCell* c = sheets[si].CellAt(sel.anchor_row, sel.anchor_col)) {
+        if (c->number_format.find('%') != std::string::npos) init_num = "percent";
+        else if (c->number_format.find('$') != std::string::npos) init_num = "currency";
+        else if (c->number_format.find("\xC2\xA5") != std::string::npos) init_num = "cny";
+        else if (c->number_format.find("#,##0") != std::string::npos) init_num = "comma";
+        else if (c->number_format == "0.00") init_num = "fixed2";
+        init_ha = (c->align == ParagraphAlign::Default) ? ParagraphAlign::Left : c->align;
+        init_va = c->vertical_align;
+        init_wrap = c->wrap_text;
+        init_fill = c->fill_rgb;
+      }
+    }
+  }
+
+  auto num_st = UseState(init_num);
+  auto ha_st = UseState(init_ha);
+  auto va_st = UseState(init_va);
+  auto wrap_st = UseState(init_wrap);
+  auto border_st = UseState(init_border);
+  auto fill_st = UseState(init_fill);
+
+  const std::string cur_num = num_st;
+  const ParagraphAlign cur_ha = ha_st;
+  const TableVerticalAlign cur_va = va_st;
+  const bool cur_wrap = wrap_st;
+  const std::string cur_border = border_st;
+  const std::string cur_fill = fill_st;
+
+  Views fill_dots;
+  for (const char* hex : {"", "E8F0FE", "E6F4EA", "FEF7E0", "FCE8E6", "F3E8FD", "F1F5F9"}) {
+    const bool clear = (hex[0] == '\0');
+    const bool active = (cur_fill == hex);
+    fill_dots.Add(Column {}.With(
+                      Frame{.width = 20.0F, .height = 20.0F},
+                      Background(clear ? Color::White() : ParseHexColor(hex, pal.accent_soft)),
+                      Border(active ? pal.accent : (clear ? pal.danger : pal.border_strong), active ? 2.0F : 1.0F),
+                      CornerRadius(4.0F),
+                      PointerCursor(PointerCursorKind::Hand))
+                      .OnClick([fill_st, h = std::string(hex)] { fill_st = h; }));
+  }
+
+  return Column {
+    Text(Tr(strings::dlg_cell_fmt_title))
+        .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+    Text(Tr(strings::dlg_cell_num_fmt)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
+    Row {
+      MiniToggle(Tr(strings::menu_num_general), pal, cur_num == "general", true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = std::string("general"); }, 82.0F),
+      MiniToggle(Tr(strings::menu_num_usd), pal, cur_num == "currency", true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = std::string("currency"); }, 86.0F),
+      MiniToggle(Tr(strings::menu_num_cny), pal, cur_num == "cny", true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = std::string("cny"); }, 86.0F),
+    }.With(Spacing(4.0F)),
+    Row {
+      MiniToggle(Tr(strings::menu_num_percent), pal, cur_num == "percent", true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = std::string("percent"); }, 82.0F),
+      MiniToggle(Tr(strings::menu_num_comma), pal, cur_num == "comma", true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = std::string("comma"); }, 86.0F),
+      MiniToggle(Tr(strings::menu_num_fixed2), pal, cur_num == "fixed2", true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = std::string("fixed2"); }, 86.0F),
+    }.With(Spacing(4.0F)),
+    Row {
+      Text(Tr(strings::dlg_cell_halign)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
+      MiniIconToggle(IconKind::AlignLeft, pal, cur_ha == ParagraphAlign::Left, true,
+                     [ha_st] { ha_st = ParagraphAlign::Left; }, 28.0F),
+      MiniIconToggle(IconKind::AlignCenter, pal, cur_ha == ParagraphAlign::Center, true,
+                     [ha_st] { ha_st = ParagraphAlign::Center; }, 28.0F),
+      MiniIconToggle(IconKind::AlignRight, pal, cur_ha == ParagraphAlign::Right, true,
+                     [ha_st] { ha_st = ParagraphAlign::Right; }, 28.0F),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      Text(Tr(strings::dlg_cell_valign)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
+      MiniToggle(Tr(strings::tbl_valign_top), pal, cur_va == TableVerticalAlign::Top, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [va_st] { va_st = TableVerticalAlign::Top; }, 54.0F),
+      MiniToggle(Tr(strings::tbl_valign_mid), pal, cur_va == TableVerticalAlign::Center, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [va_st] { va_st = TableVerticalAlign::Center; }, 54.0F),
+      MiniToggle(Tr(strings::tbl_valign_bot), pal, cur_va == TableVerticalAlign::Bottom, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [va_st] { va_st = TableVerticalAlign::Bottom; }, 54.0F),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      Text(Tr(strings::dlg_cell_borders)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
+      MiniToggle(Tr(strings::tbl_border_all), pal, cur_border == "all", true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [border_st] { border_st = std::string("all"); }, 54.0F),
+      MiniToggle(Tr(strings::tbl_border_outer), pal, cur_border == "outer", true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [border_st] { border_st = std::string("outer"); }, 54.0F),
+      MiniToggle(Tr(strings::tbl_border_none), pal, cur_border == "none", true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [border_st] { border_st = std::string("none"); }, 54.0F),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      Text(Tr(strings::dlg_cell_fill)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
+      Row { std::move(fill_dots) }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      Row {
+        cur_wrap ? OfficeIcon(IconKind::Check, Color::White(), 11.0F)
+                 : View(Column {}.With(Frame{.width = 11.0F, .height = 11.0F})),
+      }.With(
+          Frame{.width = 16.0F, .height = 16.0F},
+          MainAlign(MainAxisAlignment::Center),
+          CrossAlign(CrossAxisAlignment::Center),
+          Background(cur_wrap ? pal.accent : pal.surface),
+          Border(cur_wrap ? pal.accent : pal.border_strong, 1.0F),
+          CornerRadius(3.0F)),
+      Text(Tr(strings::dlg_cell_wrap)).Style(TextStyle{Font::System(11.5F), pal.ink}),
+    }.With(Spacing(7.0F), Padding(EdgeInsets::Symmetric(2.0F, 2.0F)),
+           CrossAlign(CrossAxisAlignment::Center), PointerCursor(PointerCursorKind::Hand))
+        .OnClick([wrap_st, cur_wrap] { wrap_st = !cur_wrap; }),
+    Row {
+      Spacer(),
+      MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
+                 TextDecoration::None, [ctx] { ctx.Dismiss(); }, 62.0F),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(14.0F, 5.0F)),
+          Background(pal.accent),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, num_st, ha_st, va_st, wrap_st, border_st, fill_st, init_wrap, ctx] {
+            const std::string n = num_st;
+            const ParagraphAlign ha = ha_st;
+            const TableVerticalAlign va = va_st;
+            const bool wr = wrap_st;
+            const std::string bd = border_st;
+            const std::string fl = fill_st;
+            controller.FormatActiveCellNumber(n);
+            controller.SetActiveCellAlign(ha);
+            controller.SetActiveCellVerticalAlign(va);
+            controller.SetActiveCellBorders(bd);
+            controller.SetActiveCellFillColor(fl);
+            if (wr != init_wrap) controller.ToggleActiveCellWrapText();
+            ctx.Dismiss();
+          }),
+    }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(7.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View MultiSortPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
+  std::uint32_t max_col = 4;
+  if (const OfficeDocument* d = controller.Document(); d && d->WorkbookData() && !d->WorkbookData()->sheets.empty()) {
+    const std::size_t si = std::min(controller.ActiveSheetIndex(), d->WorkbookData()->sheets.size() - 1);
+    max_col = std::clamp<std::uint32_t>(d->WorkbookData()->sheets[si].max_col, 2, 16);
+  }
+  const std::uint32_t init_c1 = std::clamp<std::uint32_t>(controller.ActiveCellSelection().anchor_col, 1, max_col);
+  const std::uint32_t init_c2 = (init_c1 < max_col) ? (init_c1 + 1) : 1;
+
+  auto c1_st = UseState(init_c1);
+  auto a1_st = UseState(true);
+  auto c2_st = UseState(init_c2);
+  auto a2_st = UseState(true);
+  const std::uint32_t c1 = c1_st;
+  const bool a1 = a1_st;
+  const std::uint32_t c2 = c2_st;
+  const bool a2 = a2_st;
+
+  auto col_picker = [&](std::string label, State<std::uint32_t> col_state, std::uint32_t cur_c,
+                        State<bool> asc_state, bool cur_asc) {
+    return Row {
+      Text(std::move(label)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
+      MiniToggle("-", pal, false, cur_c > 1, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                 [col_state, cur_c] { if (cur_c > 1) col_state = cur_c - 1; }, 22.0F),
+      Text(CellAddress::ColumnToLetters(cur_c))
+          .Align(TextAlign::Center)
+          .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), pal.ink})
+          .With(Frame{.width = 28.0F}),
+      MiniToggle("+", pal, false, cur_c < max_col, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                 [col_state, cur_c, max_col] { if (cur_c < max_col) col_state = cur_c + 1; }, 22.0F),
+      MiniToggle(cur_asc ? Tr(strings::dlg_sort_asc) : Tr(strings::dlg_sort_desc), pal, true, true,
+                 FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [asc_state, cur_asc] { asc_state = !cur_asc; }, 74.0F),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center));
+  };
+
+  return Column {
+    Text(Tr(strings::dlg_sort_title))
+        .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+    col_picker(Tr(strings::dlg_sort_primary), c1_st, c1, a1_st, a1),
+    col_picker(Tr(strings::dlg_sort_secondary), c2_st, c2, a2_st, a2),
+    Row {
+      Spacer(),
+      MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
+                 TextDecoration::None, [ctx] { ctx.Dismiss(); }, 62.0F),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(14.0F, 5.0F)),
+          Background(pal.accent),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, c1, a1, c2, a2, ctx] {
+            controller.SortActiveSheetMultiColumn(c1, a1, c2, a2);
+            ctx.Dismiss();
+          }),
+    }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View RowColSizePopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
+                           bool is_row, std::uint32_t index) {
+  double init_sz = is_row ? 26.0 : 112.0;
+  if (const OfficeDocument* d = controller.Document(); d && d->WorkbookData() && !d->WorkbookData()->sheets.empty()) {
+    const std::size_t si = std::min(controller.ActiveSheetIndex(), d->WorkbookData()->sheets.size() - 1);
+    const auto& ws = d->WorkbookData()->sheets[si];
+    if (is_row) {
+      for (const auto& sr : ws.rows) {
+        if (sr.row_index == index && sr.height_pt.has_value()) {
+          init_sz = *sr.height_pt;
+          break;
+        }
+      }
+    } else {
+      if (auto it = ws.col_widths_pt.find(index); it != ws.col_widths_pt.end()) init_sz = it->second;
+    }
+  }
+  auto val = UseState(TextEditingValue::FromText(FormatPtInput(init_sz)));
+  auto input_theme = CompactInputTheme(pal.accent, false, 12.0F, FontWeight::Regular, pal.ink, 26.0F);
+  return Column {
+    Text(is_row ? Tr(strings::dlg_row_height_title) : Tr(strings::dlg_col_width_title))
+        .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Theme(input_theme,
+          TextField(val)
+              .OnChanged([val](const TextEditingValue& v) { val = v; })
+              .OnSubmitted([controller, is_row, index, val, ctx] {
+                const double px = ParseDoubleSafe(val->text, is_row ? 26.0 : 112.0);
+                if (is_row) controller.ResizeSheetRow(index, px);
+                else controller.ResizeSheetColumn(index, px);
+                ctx.Dismiss();
+              })),
+    Row {
+      !is_row ? MiniToggle(Tr(strings::ctx_autofit_col), pal, false, true, FontWeight::Regular,
+                           FontSlant::Normal, TextDecoration::None,
+                           [controller, index, ctx] {
+                             controller.AutoFitSheetColumn(index);
+                             ctx.Dismiss();
+                           }, 106.0F)
+              : View(Column {}.With(Frame{.width = 1.0F})),
+      Spacer(),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(14.0F, 5.0F)),
+          Background(pal.accent),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, is_row, index, val, ctx] {
+            const double px = ParseDoubleSafe(val->text, is_row ? 26.0 : 112.0);
+            if (is_row) controller.ResizeSheetRow(index, px);
+            else controller.ResizeSheetColumn(index, px);
+            ctx.Dismiss();
+          }),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View CellCommentPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
+  std::string init_cmt;
+  if (const OfficeDocument* d = controller.Document(); d && d->WorkbookData() && !d->WorkbookData()->sheets.empty()) {
+    const std::size_t si = std::min(controller.ActiveSheetIndex(), d->WorkbookData()->sheets.size() - 1);
+    const auto sel = controller.ActiveCellSelection();
+    if (const OfficeCell* c = d->WorkbookData()->sheets[si].CellAt(sel.anchor_row, sel.anchor_col); c && !c->comment.empty()) {
+      init_cmt = c->comment;
+    }
+  }
+  auto val = UseState(TextEditingValue::FromText(init_cmt));
+  auto input_theme = CompactInputTheme(pal.accent, false, 12.0F, FontWeight::Regular, pal.ink, 28.0F);
+  return Column {
+    Text(Tr(strings::dlg_cell_comment_title))
+        .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Theme(input_theme,
+          TextField(val)
+              .Placeholder(Tr(strings::dlg_cell_comment_placeholder))
+              .OnChanged([val](const TextEditingValue& v) { val = v; })
+              .OnSubmitted([controller, val, ctx] {
+                controller.SetActiveCellComment("You", val->text);
+                ctx.Dismiss();
+              })),
+    Row {
+      Spacer(),
+      MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
+                 TextDecoration::None, [ctx] { ctx.Dismiss(); }, 62.0F),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(14.0F, 5.0F)),
+          Background(pal.accent),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, val, ctx] {
+            controller.SetActiveCellComment("You", val->text);
+            ctx.Dismiss();
+          }),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
 
 #undef Tr
 } // namespace huxerui::office::internal

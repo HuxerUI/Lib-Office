@@ -1606,5 +1606,90 @@ bool OfficeController::SetSheetChartKind(std::size_t chart_index, ChartKind kind
   return true;
 }
 
+bool OfficeController::SelectCellByAddress(std::string_view a1_or_range) const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  auto trim = [](std::string_view sv) {
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '$')) sv.remove_prefix(1);
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
+    return sv;
+  };
+  auto parse_single = [&](std::string_view tok) -> std::optional<std::pair<std::uint32_t, std::uint32_t>> {
+    tok = trim(tok);
+    std::string clean;
+    for (char ch : tok) {
+      if (ch == '$') continue;
+      if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+      clean.push_back(ch);
+    }
+    if (clean.empty()) return std::nullopt;
+    auto addr = CellAddress::Parse(clean);
+    if (!addr || addr->first == 0 || addr->second == 0) return std::nullopt;
+    return addr;
+  };
+  const std::size_t colon = a1_or_range.find(':');
+  if (colon != std::string_view::npos) {
+    auto a = parse_single(a1_or_range.substr(0, colon));
+    auto b = parse_single(a1_or_range.substr(colon + 1));
+    if (!a || !b) return false;
+    SelectRange(a->first, a->second, b->first, b->second);
+    return true;
+  }
+  auto a = parse_single(a1_or_range);
+  if (!a) return false;
+  SelectCell(a->first, a->second);
+  return true;
+}
+
+bool OfficeController::SetActiveCellComment(std::string author, std::string comment_text) const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  OfficeCell* cell = ws.MutableCellAt(state_->active_cell.anchor_row, state_->active_cell.anchor_col);
+  if (!cell) {
+    state_->RollbackUndoDetach();
+    return false;
+  }
+  cell->comment = comment_text;
+  const std::string ref = CellAddress::Format(state_->active_cell.anchor_row, state_->active_cell.anchor_col);
+  ws.comments.erase(std::remove_if(ws.comments.begin(), ws.comments.end(),
+                                   [&](const OfficeComment& c) { return c.anchor == ref; }),
+                    ws.comments.end());
+  if (!comment_text.empty()) {
+    ws.comments.push_back(OfficeComment{
+        .author = author.empty() ? "You" : std::move(author),
+        .text = std::move(comment_text),
+        .anchor = ref,
+    });
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::PasteSpecialAtSelection(std::string_view clipboard_text, std::string_view mode) const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (mode == "format") {
+    return ApplyCopiedFormatToSelection();
+  }
+  if (clipboard_text.empty()) return false;
+  if (mode == "values") {
+    std::string cleaned(clipboard_text);
+    // Strip leading '=' on each cell so formulas paste as literal values
+    std::string out;
+    out.reserve(cleaned.size());
+    bool at_cell_start = true;
+    for (char ch : cleaned) {
+      if (at_cell_start && ch == '=') {
+        at_cell_start = false;
+        continue;
+      }
+      out.push_back(ch);
+      at_cell_start = (ch == '\t' || ch == '\n');
+    }
+    return PasteTextAtSelection(out);
+  }
+  return PasteTextAtSelection(clipboard_text);
+}
 
 } // namespace huxerui::office

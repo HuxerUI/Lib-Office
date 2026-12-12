@@ -501,6 +501,7 @@ huxerui::View SpreadsheetFormulaBar(OfficeController controller, bool editable) 
   const std::uint64_t doc_rev = internal::ControllerAccess::DocRevision(controller);
 
   auto input_val = UseState(TextEditingValue::FromText(formula_text));
+  auto name_box_val = UseState(TextEditingValue::FromText(addr));
   auto synced_addr = UseState(std::string(addr));
   auto synced_doc_rev = UseState(std::uint64_t{doc_rev});
   auto synced_draft = UseState(std::string{});
@@ -512,22 +513,26 @@ huxerui::View SpreadsheetFormulaBar(OfficeController controller, bool editable) 
     synced_draft = active_draft;
   } else if (prev_addr != addr || synced_doc_rev != doc_rev) {
     input_val = TextEditingValue::FromText(formula_text);
+    name_box_val = TextEditingValue::FromText(addr);
     synced_addr = addr;
     synced_doc_rev = doc_rev;
     synced_draft = std::string{};
   }
 
   auto fx_theme = CompactInputTheme(pal.accent, true, 12.5F, FontWeight::Regular, pal.ink, 24.0F);
+  auto nb_theme = CompactInputTheme(pal.accent, true, 12.0F, FontWeight::Medium, pal.ink, 24.0F);
 
   return Row {
-    Row {
-      Text(addr)
-          .Align(TextAlign::Center)
-          .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), pal.ink}),
-    }.With(
-        Frame{.width = 84.0F, .height = 26.0F},
-        MainAlign(MainAxisAlignment::Center),
-        CrossAlign(CrossAxisAlignment::Center)),
+    Theme(nb_theme,
+          TextField(name_box_val)
+              .Align(TextAlign::Center)
+              .OnChanged([name_box_val](const TextEditingValue& v) { name_box_val = v; })
+              .OnSubmitted([controller, name_box_val, addr] {
+                if (!controller.SelectCellByAddress(name_box_val->text)) {
+                  name_box_val = TextEditingValue::FromText(addr);
+                }
+              })
+              .With(Frame{.width = 86.0F, .height = 26.0F})),
     Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(pal.hairline)),
     Row {
       MiniIconToggle(IconKind::Close, pal, false, editable, [controller, input_val, formula_text] {
@@ -581,12 +586,62 @@ huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOp
 
   auto open_excel_ctx = [ctx_popup, pal, controller, app_handle,
                          l_cut = Tr(strings::ctx_cut), l_copy = Tr(strings::ctx_copy),
-                         l_paste = Tr(strings::ctx_paste), l_clr = Tr(strings::ctx_clear_content),
+                         l_paste = Tr(strings::ctx_paste), l_paste_val = Tr(strings::ctx_paste_values),
+                         l_paste_fmt = Tr(strings::ctx_paste_format), l_clr = Tr(strings::ctx_clear_content),
+                         l_fmt_cells = Tr(strings::ctx_format_cells), l_cmt = Tr(strings::ctx_cell_comment),
                          l_ir = Tr(strings::btn_ins_row), l_ic = Tr(strings::btn_ins_col),
                          l_dr = Tr(strings::btn_del_row), l_dc = Tr(strings::btn_del_col),
+                         l_rh = Tr(strings::ctx_row_height), l_cw = Tr(strings::ctx_col_width),
+                         l_af = Tr(strings::ctx_autofit_col),
                          l_sum = Tr(strings::ctx_auto_sum), l_asc = Tr(strings::ctx_sort_asc),
-                         l_desc = Tr(strings::ctx_sort_desc), l_frz = Tr(strings::ctx_freeze_top),
-                         l_frz_col = Tr(strings::ctx_freeze_col), l_merge = Tr(strings::btn_merge_center)](Point pos) {
+                         l_desc = Tr(strings::ctx_sort_desc), l_msort = Tr(strings::ctx_multi_sort),
+                         l_frz = Tr(strings::ctx_freeze_top), l_frz_col = Tr(strings::ctx_freeze_col),
+                         l_merge = Tr(strings::btn_merge_center),
+                         l_hr = Tr(strings::ctx_hide_row), l_hc = Tr(strings::ctx_hide_col),
+                         l_unall = Tr(strings::ctx_unhide_all), l_unr = Tr(strings::ctx_unhide_rows),
+                         l_unc = Tr(strings::ctx_unhide_cols)](
+                            internal::SpreadsheetContextTarget target, std::uint32_t row, std::uint32_t col, Point pos) {
+    if (target == internal::SpreadsheetContextTarget::RowHeader) {
+      ShowOfficeContextMenuAt(ctx_popup, pos, pal, {}, {
+          {.label = l_ir, .icon = IconKind::RowPlus, .on_select = [controller] { controller.InsertRowAtSelection(); }},
+          {.label = l_dr, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteRowAtSelection(); }},
+          {.is_divider = true},
+          {.label = l_rh, .icon = IconKind::LineSpacing, .on_select = [ctx_popup, pal, controller, row, pos] {
+            ctx_popup.ShowAt(pos, [controller, pal, row](PopupContext ctx) -> View {
+              return OfficePopoverShell(RowColSizePopoverBody(controller, pal, ctx, true, row), 232.0F, pal);
+            }, PopupOptions{});
+          }},
+          {.label = l_hr, .icon = IconKind::Table, .on_select = [controller] { controller.HideActiveRow(); }},
+          {.label = l_unr, .icon = IconKind::Freeze, .on_select = [controller] { controller.UnhideAllRows(); }},
+          {.is_divider = true},
+          {.label = l_frz, .icon = IconKind::Freeze, .checked = controller.IsTopRowFrozen(),
+           .on_select = [controller] { controller.ToggleFreezeTopRow(); }},
+      }, 224.0F);
+      return;
+    }
+    if (target == internal::SpreadsheetContextTarget::ColHeader) {
+      ShowOfficeContextMenuAt(ctx_popup, pos, pal, {}, {
+          {.label = l_ic, .icon = IconKind::ColPlus, .on_select = [controller] { controller.InsertColumnAtSelection(); }},
+          {.label = l_dc, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteColumnAtSelection(); }},
+          {.is_divider = true},
+          {.label = l_cw, .icon = IconKind::LineSpacing, .on_select = [ctx_popup, pal, controller, col, pos] {
+            ctx_popup.ShowAt(pos, [controller, pal, col](PopupContext ctx) -> View {
+              return OfficePopoverShell(RowColSizePopoverBody(controller, pal, ctx, false, col), 248.0F, pal);
+            }, PopupOptions{});
+          }},
+          {.label = l_af, .icon = IconKind::Grid, .on_select = [controller, col] { controller.AutoFitSheetColumn(col); }},
+          {.is_divider = true},
+          {.label = l_asc, .icon = IconKind::SortAsc, .on_select = [controller] { controller.SortActiveSheetByColumn(true); }},
+          {.label = l_desc, .icon = IconKind::SortDesc, .on_select = [controller] { controller.SortActiveSheetByColumn(false); }},
+          {.is_divider = true},
+          {.label = l_hc, .icon = IconKind::Table, .on_select = [controller] { controller.HideActiveColumn(); }},
+          {.label = l_unc, .icon = IconKind::Freeze, .on_select = [controller] { controller.UnhideAllColumns(); }},
+          {.label = l_frz_col, .icon = IconKind::Freeze, .checked = controller.IsFirstColumnFrozen(),
+           .on_select = [controller] { controller.ToggleFreezeFirstColumn(); }},
+      }, 228.0F);
+      return;
+    }
+
     auto mini = [pal, controller](const PopupContext&) -> View {
       return Row {
         MiniToggle("B", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
@@ -623,8 +678,27 @@ huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOp
             if (auto sys = cb->ReadText(); sys && !sys->empty()) controller.PasteTextAtSelection(*sys);
           }
         }},
+        {.label = l_paste_val, .icon = IconKind::Paste, .on_select = [controller, app_handle] {
+          if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
+            if (auto sys = cb->ReadText(); sys && !sys->empty()) controller.PasteSpecialAtSelection(*sys, "values");
+          }
+        }},
+        {.label = l_paste_fmt, .icon = IconKind::Brush, .on_select = [controller] {
+          controller.PasteSpecialAtSelection({}, "format");
+        }},
         {.label = l_clr, .shortcut = "Del", .icon = IconKind::Close, .on_select = [controller] {
           controller.ClearActiveCell();
+        }},
+        {.is_divider = true},
+        {.label = l_fmt_cells, .icon = IconKind::Palette, .on_select = [ctx_popup, pal, controller, pos] {
+          ctx_popup.ShowAt(pos, [controller, pal](PopupContext ctx) -> View {
+            return OfficePopoverShell(CellFormatPopoverBody(controller, pal, ctx), 296.0F, pal);
+          }, PopupOptions{});
+        }},
+        {.label = l_cmt, .icon = IconKind::Comment, .on_select = [ctx_popup, pal, controller, pos] {
+          ctx_popup.ShowAt(pos, [controller, pal](PopupContext ctx) -> View {
+            return OfficePopoverShell(CellCommentPopoverBody(controller, pal, ctx), 268.0F, pal);
+          }, PopupOptions{});
         }},
         {.is_divider = true},
         {.label = l_ir, .icon = IconKind::RowPlus, .on_select = [controller] { controller.InsertRowAtSelection(); }},
@@ -637,22 +711,22 @@ huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOp
          .on_select = [controller] { controller.ToggleMergeAndCenterSelection(); }},
         {.label = l_asc, .icon = IconKind::SortAsc, .on_select = [controller] { controller.SortActiveSheetByColumn(true); }},
         {.label = l_desc, .icon = IconKind::SortDesc, .on_select = [controller] { controller.SortActiveSheetByColumn(false); }},
+        {.label = l_msort, .icon = IconKind::SortAsc, .on_select = [ctx_popup, pal, controller, pos] {
+          ctx_popup.ShowAt(pos, [controller, pal](PopupContext ctx) -> View {
+            return OfficePopoverShell(MultiSortPopoverBody(controller, pal, ctx), 292.0F, pal);
+          }, PopupOptions{});
+        }},
         {.label = l_frz, .icon = IconKind::Freeze, .checked = controller.IsTopRowFrozen(), .on_select = [controller] { controller.ToggleFreezeTopRow(); }},
         {.label = l_frz_col, .icon = IconKind::Freeze, .checked = controller.IsFirstColumnFrozen(), .on_select = [controller] { controller.ToggleFreezeFirstColumn(); }},
         {.is_divider = true},
-        {.label = "Hide Row", .icon = IconKind::Table, .on_select = [controller] { controller.HideActiveRow(); }},
-        {.label = "Hide Column", .icon = IconKind::Table, .on_select = [controller] { controller.HideActiveColumn(); }},
-        {.label = "Unhide All Rows & Columns", .icon = IconKind::Freeze, .on_select = [controller] {
+        {.label = l_hr, .icon = IconKind::Table, .on_select = [controller] { controller.HideActiveRow(); }},
+        {.label = l_hc, .icon = IconKind::Table, .on_select = [controller] { controller.HideActiveColumn(); }},
+        {.label = l_unall, .icon = IconKind::Freeze, .on_select = [controller] {
           controller.UnhideAllRows();
           controller.UnhideAllColumns();
         }},
-    }, 238.0F);
+    }, 256.0F);
   };
-
-  const auto& sheets = doc->WorkbookData()->sheets;
-  const std::size_t s_idx = std::min(controller.ActiveSheetIndex(), sheets.size() - 1);
-  const Worksheet& ws = sheets[s_idx];
-  const float zoom = controller.Zoom();
 
   auto open_filter_popup = [ctx_popup, pal, controller,
                             l_asc = Tr(strings::ctx_sort_asc), l_desc = Tr(strings::ctx_sort_desc),
@@ -681,29 +755,12 @@ huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOp
     ShowOfficeContextMenuAt(ctx_popup, pos, pal, {}, std::move(items), 210.0F);
   };
 
-  Views grid_col_views;
-  grid_col_views.Add(internal::SpreadsheetGridSurface(
+  return internal::SpreadsheetGridSurface(
       controller, options,
       internal::SpreadsheetSurfaceCallbacks{
           .on_context_menu = open_excel_ctx,
           .on_filter_column = open_filter_popup,
-      }));
-
-  if (!ws.charts.empty()) {
-    Views chart_strip;
-    for (std::size_t ci = 0; ci < ws.charts.size(); ++ci) {
-      chart_strip.Add(OfficeChartCard(
-          ws.charts[ci], pal, 380.0F, zoom,
-          [controller, ci](ChartKind k) { controller.SetSheetChartKind(ci, k); },
-          [controller, ci] { controller.RemoveSheetChart(ci); }));
-    }
-    grid_col_views.Add(
-        ScrollView(Row { std::move(chart_strip) }.With(Spacing(10.0F), Padding(10.0F)))
-            .ScrollAxis(Axis::Horizontal)
-            .With(Frame{.height = 250.0F}, Background(pal.chrome_bg), Border(pal.hairline, 1.0F)));
-  }
-
-  return Column { std::move(grid_col_views) }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+      });
 }
 
 [[huxerui::composable]]
