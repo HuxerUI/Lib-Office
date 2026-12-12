@@ -442,7 +442,8 @@ void ParseSectPr(DocxCtx& ctx, pugi::xml_node sect) {
   if (auto cols = FindChildLocal(sect, "cols")) {
     if (auto num = AttrLocal(cols, "num")) {
       if (auto n = ParseInt(*num); n && *n >= 1 && *n <= 4) {
-        ctx.word->columns = static_cast<std::uint32_t>(*n);
+        ps.columns = static_cast<std::uint32_t>(*n);
+        if (ctx.word->sections.empty()) ctx.word->columns = ps.columns;
       }
     }
   }
@@ -701,6 +702,10 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
     if (ln == "p") {
       std::vector<DocumentBlock> extras;
       auto para = ParseParagraph(ctx, c, &extras);
+      pugi::xml_node inline_sect;
+      if (auto ppr = FindChildLocal(c, "pPr")) {
+        inline_sect = FindChildLocal(ppr, "sectPr");
+      }
       if (para.runs.empty() && !para.image_ids.empty()) {
         for (const auto& img_id : para.image_ids) {
           DocumentBlock ib;
@@ -726,6 +731,17 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
       for (auto& ex : extras) {
         ++ctx.block_counter;
         if (!emit(std::move(ex))) return false;
+      }
+      if (inline_sect && ctx.word) {
+        ParseSectPr(ctx, inline_sect);
+        DocumentBlock sb;
+        sb.kind = BlockKind::SectionBreak;
+        sb.section_index = ctx.word->sections.size();
+        if (auto st = FindChildLocal(inline_sect, "type")) {
+          if (auto sv = AttrLocal(st, "val"); sv && *sv == "continuous") sb.section_continuous = true;
+        }
+        ++ctx.block_counter;
+        if (!emit(std::move(sb))) return false;
       }
     } else if (ln == "tbl") {
       ++ctx.block_counter;

@@ -22,6 +22,11 @@ void OfficeController::SetShowRuler(bool show) const {
   if (state_->show_ruler != show) { state_->show_ruler = show; state_->NotifyUiChanged(); }
 }
 
+bool OfficeController::ShowFormattingMarks() const { (void)state_->ObserveUi(); return state_->show_formatting_marks; }
+void OfficeController::SetShowFormattingMarks(bool show) const {
+  if (state_->show_formatting_marks != show) { state_->show_formatting_marks = show; state_->NotifyUiChanged(); }
+}
+
 bool OfficeController::TrackChangesRecording() const { (void)state_->ObserveUi(); return state_->track_changes_recording; }
 void OfficeController::SetTrackChangesRecording(bool enabled) const {
   if (state_->track_changes_recording != enabled) {
@@ -2443,6 +2448,57 @@ std::size_t OfficeController::InsertFootnote(std::string text) const {
   state_->dirty = true;
   state_->NotifyDocChanged();
   return num;
+}
+
+bool OfficeController::EditFootnote(std::size_t footnote_index, std::string text) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  if (footnote_index >= state_->doc->Word()->footnotes.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& fn = state_->doc->Word()->footnotes[footnote_index];
+  fn.paragraphs.clear();
+  OfficeParagraph fp;
+  fp.runs.push_back(OfficeRun{.text = std::move(text)});
+  fn.paragraphs.push_back(std::move(fp));
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::DeleteFootnote(std::size_t footnote_index) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  if (footnote_index >= state_->doc->Word()->footnotes.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& fns = state_->doc->Word()->footnotes;
+  fns.erase(fns.begin() + static_cast<std::ptrdiff_t>(footnote_index));
+  for (std::size_t i = 0; i < fns.size(); ++i) fns[i].id = std::to_string(i + 1);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+std::size_t OfficeController::InsertSectionBreak(bool next_page, bool landscape, std::uint32_t columns) const {
+  if (!state_->doc || !state_->doc->Word()) return 0;
+  state_->PushUndoAndDetach();
+  auto& w = *state_->doc->Word();
+  if (w.sections.empty()) w.sections.emplace_back();
+  PageSetup next_sec = w.sections.back();
+  if (next_sec.landscape != landscape) {
+    std::swap(next_sec.width_pt, next_sec.height_pt);
+    next_sec.landscape = landscape;
+  }
+  next_sec.columns = std::clamp<std::uint32_t>(columns, 1, 3);
+  w.sections.push_back(next_sec);
+  const std::size_t sec_idx = w.sections.size() - 1;
+  DocumentBlock sb;
+  sb.kind = BlockKind::SectionBreak;
+  sb.section_index = sec_idx;
+  sb.section_continuous = !next_page;
+  const std::size_t pos = std::min(state_->selected_block + 1, w.blocks.size());
+  w.blocks.insert(w.blocks.begin() + static_cast<std::ptrdiff_t>(pos), std::move(sb));
+  state_->selected_block = pos;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return pos;
 }
 
 } // namespace huxerui::office

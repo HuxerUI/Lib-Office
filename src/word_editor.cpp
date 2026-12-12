@@ -229,6 +229,7 @@ struct LaidOutBlockVisual {
   std::optional<OfficeVideo> video;
   std::optional<OfficeToc> toc;
   std::string textbox_text;
+  bool section_continuous = false;
 };
 
 struct LaidOutPage {
@@ -308,36 +309,70 @@ struct WordLayoutEngine {
       my = 28.0F;
     }
 
-    paper_w = base_page_w * z;
-    paper_h = base_page_h * z;
-    margin_x = mx_l * z;
-    const float margin_r = mx_r * z;
-    margin_y = my * z;
-
-    const float page_x = page_mode ? std::max(20.0F, (canvas_width - paper_w) * 0.5F) : 0.0F;
     const float top_pad = page_mode ? 22.0F : 0.0F;
     const float page_gap = page_mode ? 22.0F * z : 0.0F;
     const float header_h = (page_mode && !word.header_text.empty()) ? (28.0F * z) : 0.0F;
     const float footer_h = (page_mode && (!word.footer_text.empty() || word.show_page_numbers)) ? (30.0F * z) : 0.0F;
-    const float footnote_reserve = (page_mode && !word.footnotes.empty()) ? (42.0F * z) : 0.0F;
-    const float full_content_w = std::max(240.0F, paper_w - margin_x - margin_r);
-    const std::uint32_t col_n = page_mode ? std::clamp<std::uint32_t>(word.columns, 1, 3) : 1;
-    const float col_gutter = (col_n > 1) ? (18.0F * z) : 0.0F;
-    const float content_w = std::max(140.0F, (full_content_w - col_gutter * static_cast<float>(col_n - 1)) /
-                                                 static_cast<float>(col_n));
+    const float footnote_reserve =
+        (page_mode && !word.footnotes.empty())
+            ? (std::min<float>(140.0F, 18.0F + static_cast<float>(word.footnotes.size()) * 15.0F) * z)
+            : 0.0F;
 
+    float cur_paper_w = base_page_w * z;
+    float cur_paper_h = base_page_h * z;
+    float cur_margin_l = mx_l * z;
+    float cur_margin_r = mx_r * z;
+    float cur_margin_y = my * z;
+    float cur_page_x = page_mode ? std::max(20.0F, (canvas_width - cur_paper_w) * 0.5F) : 0.0F;
+    float full_content_w = std::max(240.0F, cur_paper_w - cur_margin_l - cur_margin_r);
+    std::uint32_t col_n = page_mode ? std::clamp<std::uint32_t>(word.columns, 1, 3) : 1;
+    float col_gutter = (col_n > 1) ? (18.0F * z) : 0.0F;
+    float content_w = std::max(140.0F, (full_content_w - col_gutter * static_cast<float>(col_n - 1)) /
+                                           static_cast<float>(col_n));
+
+    auto apply_section = [&](std::size_t sec_idx) {
+      if (!page_mode) return;
+      const PageSetup& sec = (!word.sections.empty())
+                                 ? word.sections[std::min(sec_idx, word.sections.size() - 1)]
+                                 : PageSetup{};
+      const float ratio = static_cast<float>(sec.width_pt / 595.3);
+      const float bw = (sec.landscape ? 1040.0F : opts.page_width) * std::clamp(ratio, 0.85F, 1.35F);
+      const float aspect = static_cast<float>(sec.height_pt / std::max(100.0, sec.width_pt));
+      const float bh = bw * std::clamp(aspect, 0.65F, 1.65F);
+      cur_paper_w = bw * z;
+      cur_paper_h = bh * z;
+      cur_margin_l = static_cast<float>(std::clamp(sec.margin_left_pt, 24.0, 180.0)) * z;
+      cur_margin_r = static_cast<float>(std::clamp(sec.margin_right_pt, 24.0, 180.0)) * z;
+      cur_margin_y = static_cast<float>(std::clamp(sec.margin_top_pt, 24.0, 120.0)) * z;
+      cur_page_x = std::max(20.0F, (canvas_width - cur_paper_w) * 0.5F);
+      full_content_w = std::max(240.0F, cur_paper_w - cur_margin_l - cur_margin_r);
+      const std::uint32_t sc = (sec_idx == 0) ? std::max(sec.columns, word.columns) : sec.columns;
+      col_n = std::clamp<std::uint32_t>(sc, 1, 3);
+      col_gutter = (col_n > 1) ? (18.0F * z) : 0.0F;
+      content_w = std::max(140.0F, (full_content_w - col_gutter * static_cast<float>(col_n - 1)) /
+                                       static_cast<float>(col_n));
+    };
+
+    paper_w = cur_paper_w;
+    paper_h = cur_paper_h;
+    margin_x = cur_margin_l;
+    margin_y = cur_margin_y;
+
+    float next_page_y = top_pad;
     auto start_new_page = [&]() -> LaidOutPage& {
       const std::size_t idx = pages.size();
-      const float py = top_pad + static_cast<float>(idx) * (paper_h + page_gap);
+      const float py = next_page_y;
       LaidOutPage pg;
       pg.page_number = idx + 1;
-      pg.paper_rect = {page_x, py, paper_w, paper_h};
-      pg.content_rect = {page_x + margin_x, py + margin_y + header_h,
-                         full_content_w, std::max(120.0F, paper_h - 2.0F * margin_y - header_h - footer_h - footnote_reserve)};
+      pg.paper_rect = {cur_page_x, py, cur_paper_w, cur_paper_h};
+      pg.content_rect = {cur_page_x + cur_margin_l, py + cur_margin_y + header_h,
+                         full_content_w, std::max(120.0F, cur_paper_h - 2.0F * cur_margin_y - header_h - footer_h - footnote_reserve)};
+      next_page_y = py + cur_paper_h + page_gap;
       pages.push_back(pg);
       return pages.back();
     };
 
+    apply_section(0);
     start_new_page();
     std::uint32_t cur_col = 0;
     float cursor_y = pages.back().content_rect.y;
@@ -368,17 +403,39 @@ struct WordLayoutEngine {
       const auto& blk = word.blocks[bi];
 
       if (blk.kind == BlockKind::PageBreak) {
+        LaidOutBlockVisual vis;
+        vis.kind = BlockKind::PageBreak;
+        vis.block_index = bi;
+        vis.page_index = pages.size() - 1;
+        vis.bounds = {pages.back().content_rect.x, cursor_y, full_content_w, 20.0F * z};
+        visuals.push_back(std::move(vis));
         if (page_mode) {
           start_new_page();
+          cur_col = 0;
           cursor_y = pages.back().content_rect.y;
         } else {
-          LaidOutBlockVisual vis;
-          vis.kind = BlockKind::PageBreak;
-          vis.block_index = bi;
-          vis.page_index = pages.size() - 1;
-          vis.bounds = {pages.back().content_rect.x, cursor_y, content_w, 26.0F * z};
-          visuals.push_back(std::move(vis));
-          cursor_y += 28.0F * z;
+          cursor_y += 26.0F * z;
+        }
+        ordered_levels.fill(0);
+        continue;
+      }
+
+      if (blk.kind == BlockKind::SectionBreak) {
+        LaidOutBlockVisual vis;
+        vis.kind = BlockKind::SectionBreak;
+        vis.block_index = bi;
+        vis.page_index = pages.size() - 1;
+        vis.section_continuous = blk.section_continuous;
+        vis.bounds = {pages.back().content_rect.x, cursor_y, full_content_w, 20.0F * z};
+        visuals.push_back(std::move(vis));
+        apply_section(blk.section_index);
+        if (page_mode && !blk.section_continuous) {
+          start_new_page();
+          cur_col = 0;
+          cursor_y = pages.back().content_rect.y;
+        } else {
+          cur_col = 0;
+          cursor_y += 26.0F * z;
         }
         ordered_levels.fill(0);
         continue;
@@ -957,8 +1014,7 @@ struct WordLayoutEngine {
     }
 
     if (page_mode) {
-      total_height = top_pad + static_cast<float>(pages.size()) * paper_h +
-                     static_cast<float>(pages.size() > 0 ? pages.size() - 1 : 0) * page_gap + 32.0F;
+      total_height = next_page_y + 32.0F;
     } else {
       pages.back().paper_rect.height = std::max(600.0F, cursor_y + 80.0F);
       total_height = pages.back().paper_rect.height;
@@ -1476,7 +1532,8 @@ public:
       const std::size_t sb = shared_->controller.SelectedBlockIndex();
       if (doc && doc->Word() && sb < doc->Word()->blocks.size()) {
         const BlockKind bk = doc->Word()->blocks[sb].kind;
-        if (bk == BlockKind::Image || bk == BlockKind::Chart || bk == BlockKind::Video || bk == BlockKind::Toc) {
+        if (bk == BlockKind::Image || bk == BlockKind::Chart || bk == BlockKind::Video ||
+            bk == BlockKind::Toc || bk == BlockKind::PageBreak || bk == BlockKind::SectionBreak) {
           shared_->controller.DeleteSelectedBlock();
           has_doc_selection_ = false;
           ++content_bump_;
@@ -2809,9 +2866,26 @@ public:
                        TextStyle{Font::System(11.0F * z), Color::Rgb(226, 232, 242)});
       } else if (vis.kind == BlockKind::HorizontalRule) {
         paint.DrawRect(vis.bounds, Color::Rgb(198, 206, 218));
-      } else if (vis.kind == BlockKind::PageBreak) {
-        const float cy = vis.bounds.y + vis.bounds.height * 0.5F;
-        paint.DrawLine({vis.bounds.x, cy}, {vis.bounds.x + vis.bounds.width, cy}, Color::Rgb(198, 206, 218), StrokeStyle{.width = 1.0F});
+      } else if (vis.kind == BlockKind::PageBreak || vis.kind == BlockKind::SectionBreak) {
+        const bool show_marks = shared_->controller.ShowFormattingMarks();
+        const bool is_sel = (vis.block_index == cur_sel_blk);
+        if (!layout.page_mode || show_marks || is_sel) {
+          const float cy = vis.bounds.y + vis.bounds.height * 0.5F;
+          const Color line_c = is_sel ? accent : Color::Rgb(156, 172, 194);
+          for (float dx = vis.bounds.x; dx < vis.bounds.x + vis.bounds.width; dx += 8.0F * z) {
+            paint.DrawLine({dx, cy}, {std::min(dx + 4.0F * z, vis.bounds.x + vis.bounds.width), cy},
+                           line_c, StrokeStyle{.width = is_sel ? 1.3F : 0.9F});
+          }
+          const std::string tag = (vis.kind == BlockKind::PageBreak)
+                                      ? "Page Break"
+                                      : (vis.section_continuous ? "Section Break (Continuous)" : "Section Break (Next Page)");
+          const float tw = (vis.kind == BlockKind::PageBreak) ? 88.0F * z : 164.0F * z;
+          const Rect pill{vis.bounds.x + (vis.bounds.width - tw) * 0.5F, cy - 8.5F * z, tw, 17.0F * z};
+          paint.DrawRect(pill, is_sel ? Color::Rgb(233, 241, 252) : Color::White(), CornerRadii{4.0F});
+          paint.DrawBorder(pill, line_c, StrokeStyle{.width = 0.8F}, CornerRadii{4.0F});
+          paint.DrawText(pill, tag, TextStyle{Font::System(9.0F * z).WithWeight(FontWeight::Medium), line_c},
+                         TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+        }
       } else if (vis.kind == BlockKind::Toc && vis.toc) {
         const bool sel_toc = (vis.block_index == cur_sel_blk);
         paint.DrawRect(vis.bounds, Color::Rgb(249, 251, 254), CornerRadii{6.0F});
@@ -3020,6 +3094,11 @@ public:
                        TextStyle{Font::System(12.5F * z).WithWeight(FontWeight::SemiBold),
                                  sl.is_checklist ? accent : Color::Rgb(56, 64, 76)},
                        TextLayoutOptions{.align = TextAlign::Trailing});
+      }
+      if (shared_->controller.ShowFormattingMarks() && sl.layout) {
+        const Rect cr = sl.layout->CaretRect(TextPosition{sl.Length(), TextAffinity::Downstream});
+        paint.DrawText({sl.text_origin.x + cr.x + 2.0F, sl.text_origin.y + cr.y, 14.0F * z, std::max(14.0F * z, cr.height)},
+                       "\xC2\xB6", TextStyle{Font::System(10.5F * z), Color::Rgb(118, 152, 206)});
       }
     }
 

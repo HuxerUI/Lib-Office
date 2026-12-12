@@ -184,4 +184,7 @@ huxerui::View CellCommentPopoverBody(OfficeController controller, OfficePalette 
 huxerui::View TocSettingsPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx,
                                      std::size_t block_index);
 
+[[huxerui::composable]]
+huxerui::View FootnotePopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx);
+
 } // namespace huxerui::office::internal

@@ -1084,6 +1084,17 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                         [controller] { controller.InsertParagraphAfter(controller.SelectedBlockIndex()); }),
             FlatToolBtn(OfficeIcon(IconKind::PageBreak, pal.ink, 16.0F), Tr(strings::btn_page_break), pal, false, true,
                         [controller] { controller.InsertPageBreak(); }),
+            FlatToolBtn(OfficeIcon(IconKind::PageLayout, pal.accent, 16.0F), Tr(strings::btn_section_break), pal, false, true,
+                        [popup, hf_anchor, pal, controller,
+                         s_np = Tr(strings::menu_sec_next_page), s_land = Tr(strings::menu_sec_landscape),
+                         s_2c = Tr(strings::menu_sec_two_col), s_cont = Tr(strings::menu_sec_continuous)] {
+                          ShowOfficeMenuPopup(popup, hf_anchor, pal, {
+                              {.label = s_np, .icon = IconKind::PageBreak, .on_select = [controller] { controller.InsertSectionBreak(true, false, 1); }},
+                              {.label = s_land, .icon = IconKind::Orient, .on_select = [controller] { controller.InsertSectionBreak(true, true, 1); }},
+                              {.label = s_2c, .icon = IconKind::PageLayout, .on_select = [controller] { controller.InsertSectionBreak(true, false, 2); }},
+                              {.label = s_cont, .icon = IconKind::Divider, .on_select = [controller] { controller.InsertSectionBreak(false, false, 1); }},
+                          }, 216.0F);
+                        }, true),
             FlatToolBtn(OfficeIcon(IconKind::Divider, pal.ink, 16.0F), Tr(strings::btn_hr), pal, false, true,
                         [controller] { controller.InsertHorizontalRule(); }),
           }.With(Spacing(2.0F)),
@@ -1129,7 +1140,11 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
             FlatToolBtn(OfficeIcon(IconKind::NumberList, pal.accent, 16.0F), Tr(strings::btn_toc), pal, false, true,
                         [controller] { controller.InsertTableOfContents(); }),
             FlatToolBtn(OfficeIcon(IconKind::Comment, pal.accent, 16.0F), Tr(strings::btn_footnote), pal, false, true,
-                        [controller] { controller.InsertFootnote("Footnote reference explanation."); }),
+                        [popup, link_anchor, pal, controller] {
+                          popup.Show(link_anchor, [controller, pal](PopupContext ctx) -> View {
+                            return OfficePopoverShell(FootnotePopoverBody(controller, pal, ctx), 272.0F, pal);
+                          }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+                        }),
           }.With(Spacing(2.0F)),
           Tr(strings::grp_media), pal));
 
@@ -1537,6 +1552,9 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                         [controller] { controller.SetWordMode(WordLayoutMode::WebFlow); }),
             FlatToolBtn(OfficeIcon(IconKind::Ruler, pal.accent, 16.0F), Tr(strings::btn_ruler), pal, controller.ShowRuler(), true,
                         [controller] { controller.SetShowRuler(!controller.ShowRuler()); }),
+            FlatToolBtn(OfficeIcon(IconKind::LineSpacing, pal.accent, 16.0F), Tr(strings::btn_fmt_marks), pal,
+                        controller.ShowFormattingMarks(), true,
+                        [controller] { controller.SetShowFormattingMarks(!controller.ShowFormattingMarks()); }),
           }.With(Spacing(3.0F)),
           Tr(strings::grp_doc_views), pal, false));
     } else if (fmt == DocumentFormat::Xlsx) {

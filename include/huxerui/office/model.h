@@ -354,6 +354,8 @@ struct PageSetup {
   double margin_left_pt = 90.0;
   /// Right margin in points.
   double margin_right_pt = 90.0;
+  /// Column count for this section (1..3).
+  std::uint32_t columns = 1;
 
   bool operator==(const PageSetup&) const = default;
 };
@@ -496,6 +498,10 @@ struct DocumentBlock {
   OfficeChart chart;
   /// Populated when kind == BlockKind::Toc.
   OfficeToc toc;
+  /// Target 0-based index into WordDocument::sections when kind == BlockKind::SectionBreak.
+  std::size_t section_index = 0;
+  /// True when a SectionBreak starts a new section continuously on the same page instead of a new page.
+  bool section_continuous = false;
 
   bool operator==(const DocumentBlock&) const = default;
 };

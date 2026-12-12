@@ -328,7 +328,11 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
     }});
     opts.push_back({.label = l_ins_t, .icon = IconKind::Table, .on_select = [controller] { controller.InsertTable(3, 3); }});
     opts.push_back({.label = l_ins_pb, .icon = IconKind::PageBreak, .on_select = [controller] { controller.InsertPageBreak(); }});
-    opts.push_back({.label = l_ins_fn, .icon = IconKind::Comment, .on_select = [controller] { controller.InsertFootnote("Footnote note"); }});
+    opts.push_back({.label = l_ins_fn, .icon = IconKind::Comment, .on_select = [ctx_popup, pal, controller, pos] {
+      ctx_popup.ShowAt(pos, [controller, pal](PopupContext ctx) -> View {
+        return OfficePopoverShell(FootnotePopoverBody(controller, pal, ctx), 272.0F, pal);
+      }, PopupOptions{});
+    }});
     opts.push_back({.label = l_link, .icon = IconKind::Link, .on_select = [ctx_popup, pal, controller, pos] {
       const OfficeRun cur_r = controller.ActiveWordRunStyle();
       const std::string sel_t = controller.ActiveWordSelection().HasRange() ? controller.CopySelectionText() : std::string{};

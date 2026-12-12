@@ -471,6 +471,18 @@ OfficeResult<huxerui::Bytes> SerializeDocx(const OfficeDocument& doc, const Writ
       }
     } else if (blk.kind == BlockKind::PageBreak) {
       body.append_child("w:p").append_child("w:r").append_child("w:br").append_attribute("w:type") = "page";
+    } else if (blk.kind == BlockKind::SectionBreak) {
+      const PageSetup sps = (blk.section_index > 0 && blk.section_index - 1 < w->sections.size())
+                                ? w->sections[blk.section_index - 1]
+                                : (!w->sections.empty() ? w->sections.front() : PageSetup{});
+      auto sp_p = body.append_child("w:p");
+      auto sp_sect = sp_p.append_child("w:pPr").append_child("w:sectPr");
+      sp_sect.append_child("w:type").append_attribute("w:val") = blk.section_continuous ? "continuous" : "nextPage";
+      auto pgsz = sp_sect.append_child("w:pgSz");
+      pgsz.append_attribute("w:w") = static_cast<int>(std::llround(sps.width_pt * 20.0));
+      pgsz.append_attribute("w:h") = static_cast<int>(std::llround(sps.height_pt * 20.0));
+      if (sps.landscape) pgsz.append_attribute("w:orient") = "landscape";
+      if (sps.columns > 1) sp_sect.append_child("w:cols").append_attribute("w:num") = sps.columns;
     } else if (blk.kind == BlockKind::HorizontalRule) {
       auto ppr = body.append_child("w:p").append_child("w:pPr");
       auto btm = ppr.append_child("w:pBdr").append_child("w:bottom");

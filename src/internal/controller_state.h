@@ -511,6 +511,7 @@ struct OfficeController::StateData {
   bool show_comments = true;
   bool show_tracked_changes = true;
   bool show_ruler = true;
+  bool show_formatting_marks = false;
   bool track_changes_recording = false;
   std::size_t selected_block = 0;
   std::size_t selected_table_row = 0;

@@ -1435,6 +1435,28 @@ void TestWordRulerMarginsImageWrapAndChartEdit() {
   EXPECT(hf_reopened.Succeeded() && hf_reopened.Value().Word() != nullptr);
   EXPECT(hf_reopened.Value().Word()->different_first_page);
   EXPECT(hf_reopened.Value().Word()->first_page_header_text == "Cover Page Header");
+
+  // SectionBreak (landscape 2-col section) + Formatting Marks toggle + Footnote edit/delete + DOCX round-trip
+  ctrl.SetShowFormattingMarks(true);
+  EXPECT(ctrl.ShowFormattingMarks());
+  const std::size_t sb_idx = ctrl.InsertSectionBreak(true, true, 2);
+  EXPECT(ctrl.Document()->Word()->blocks[sb_idx].kind == BlockKind::SectionBreak);
+  EXPECT(ctrl.Document()->Word()->sections.size() >= 2);
+  EXPECT(ctrl.Document()->Word()->sections.back().landscape && ctrl.Document()->Word()->sections.back().columns == 2);
+  const std::size_t fn_id = ctrl.InsertFootnote("Initial footnote");
+  EXPECT(fn_id >= 1);
+  EXPECT(ctrl.EditFootnote(fn_id - 1, "Updated footnote text"));
+  EXPECT(ctrl.Document()->Word()->footnotes[fn_id - 1].PlainText() == "Updated footnote text");
+  auto sb_saved = ctrl.SaveToBytes();
+  EXPECT(sb_saved.Succeeded());
+  auto sb_reopened = OfficeDocument::Open(sb_saved.Value());
+  EXPECT(sb_reopened.Succeeded() && sb_reopened.Value().Word() != nullptr);
+  bool found_sb = false;
+  for (const auto& b : sb_reopened.Value().Word()->blocks) {
+    if (b.kind == BlockKind::SectionBreak) found_sb = true;
+  }
+  EXPECT(found_sb);
+  EXPECT(ctrl.DeleteFootnote(fn_id - 1));
 }
 
 void TestPptMultiSelectAlignRotateAndTableEdit() {

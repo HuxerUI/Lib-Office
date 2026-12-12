@@ -340,6 +340,10 @@ public:
   bool ShowRuler() const;
   /// @brief Toggles visibility of the Word horizontal centimeter ruler.
   void SetShowRuler(bool show) const;
+  /// @brief Returns whether non-printing formatting marks (pilcrows, page/section break lines) are shown.
+  bool ShowFormattingMarks() const;
+  /// @brief Toggles visibility of non-printing formatting marks in WordCanvasView.
+  void SetShowFormattingMarks(bool show) const;
   /// @brief Returns whether edits record tracked insertions/deletions.
   bool TrackChangesRecording() const;
   /// @brief Enables or disables recording Word edits as tracked changes.
@@ -490,6 +494,12 @@ public:
   bool SetWordColumns(std::uint32_t columns) const;
   /// @brief Inserts a numbered footnote anchored at the active Word caret/block.
   std::size_t InsertFootnote(std::string text) const;
+  /// @brief Updates the text of an existing footnote by 0-based index.
+  bool EditFootnote(std::size_t footnote_index, std::string text) const;
+  /// @brief Deletes an existing footnote by 0-based index.
+  bool DeleteFootnote(std::size_t footnote_index) const;
+  /// @brief Inserts a SectionBreak after the selected Word block with its own PageSetup (orientation, columns).
+  std::size_t InsertSectionBreak(bool next_page = true, bool landscape = false, std::uint32_t columns = 1) const;
   /// @brief Generates and inserts (or updates in-place) a structured Table of Contents block from document headings.
   std::size_t InsertTableOfContents(std::string title = {}, std::uint32_t max_level = 3,
                                     bool show_page_numbers = true) const;

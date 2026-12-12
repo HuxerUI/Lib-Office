@@ -2386,6 +2386,41 @@ View TocSettingsPopoverBody(OfficeController controller, OfficePalette pal, Popu
   }.With(Spacing(7.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
+[[huxerui::composable]]
+View FootnotePopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
+  auto val = UseState(TextEditingValue::FromText(""));
+  auto input_theme = CompactInputTheme(pal.accent, false, 12.0F, FontWeight::Regular, pal.ink, 28.0F);
+  return Column {
+    Text(Tr(strings::dlg_fn_title))
+        .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Theme(input_theme,
+          TextField(val)
+              .Placeholder(Tr(strings::dlg_fn_placeholder))
+              .OnChanged([val](const TextEditingValue& v) { val = v; })
+              .OnSubmitted([controller, val, ctx] {
+                if (!val->text.empty()) controller.InsertFootnote(val->text);
+                ctx.Dismiss();
+              })),
+    Row {
+      Spacer(),
+      MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
+                 TextDecoration::None, [ctx] { ctx.Dismiss(); }, 62.0F),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(14.0F, 5.0F)),
+          Background(pal.accent),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, val, ctx] {
+            if (!val->text.empty()) controller.InsertFootnote(val->text);
+            ctx.Dismiss();
+          }),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
 
 #undef Tr
 } // namespace huxerui::office::internal
