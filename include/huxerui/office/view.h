@@ -789,6 +789,12 @@ public:
   bool AlignSelectedSlideElements(std::string_view mode) const;
   /// @brief Sets the clockwise rotation angle in degrees on a slide element.
   bool RotateSlideElement(std::size_t element_index, double rotation_deg) const;
+  /// @brief Rotates all currently selected slide elements by delta_deg degrees in a single Undo step.
+  bool RotateSelectedSlideElementsBy(double delta_deg) const;
+  /// @brief Moves an element forward (+1) or backward (-1) by one z-order step on the active slide.
+  bool StepSlideElementZ(std::size_t element_index, bool forward) const;
+  /// @brief Toggles the hidden state on the active slide.
+  bool ToggleActiveSlideHidden() const;
   /// @brief Updates the freeform position and size (in slide points) of an element on the active slide.
   bool MoveResizeSlideElement(std::size_t element_index, double x_pt, double y_pt,
                               double width_pt, double height_pt) const;

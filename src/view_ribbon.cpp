@@ -935,6 +935,33 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
               }.With(Spacing(2.0F)),
             }.With(Spacing(4.0F)),
             Tr(strings::btn_shapes), pal));
+
+        groups.Add(RibbonGroup(
+            Column {
+              Row {
+                MiniIconToggle(IconKind::AlignLeft, pal, false, true,
+                               [controller] { controller.AlignSelectedSlideElements("left"); }, 24.0F),
+                MiniIconToggle(IconKind::AlignCenter, pal, false, true,
+                               [controller] { controller.AlignSelectedSlideElements("center"); }, 24.0F),
+                MiniIconToggle(IconKind::AlignRight, pal, false, true,
+                               [controller] { controller.AlignSelectedSlideElements("right"); }, 24.0F),
+                MiniIconToggle(IconKind::ArrowUp, pal, false, true,
+                               [controller, ei] { controller.StepSlideElementZ(ei, true); }, 24.0F),
+                MiniIconToggle(IconKind::ArrowDown, pal, false, true,
+                               [controller, ei] { controller.StepSlideElementZ(ei, false); }, 24.0F),
+              }.With(Spacing(2.0F)),
+              Row {
+                MiniToggle("90\xC2\xB0", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                           [controller] { controller.RotateSelectedSlideElementsBy(90.0); }, 34.0F),
+                MiniToggle("0\xC2\xB0", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                           [controller, ei] { controller.RotateSlideElement(ei, 0.0); }, 28.0F),
+                MiniIconToggle(IconKind::Duplicate, pal, false, true,
+                               [controller, ei] { controller.DuplicateSlideElement(ei); }, 24.0F),
+                MiniIconToggle(IconKind::Trash, pal, false, true,
+                               [controller] { controller.RemoveSelectedSlideElements(); }, 24.0F),
+              }.With(Spacing(2.0F)),
+            }.With(Spacing(4.0F)),
+            Tr(strings::grp_arrange), pal));
       }
 
       groups.Add(RibbonGroup(

@@ -1433,6 +1433,18 @@ void TestPptMultiSelectAlignRotateAndTableEdit() {
   ctrl.SetSelectedSlideElements({a, b});
   EXPECT(ctrl.RemoveSelectedSlideElements());
   EXPECT(ctrl.Document()->PresentationData()->slides[0].elements.size() == before_del - 2);
+
+  // Step Z-order, RotateSelectedSlideElementsBy +90, and Hide Slide toggle
+  ctrl.AddShapeToActiveSlide(SlideShapeKind::Rectangle, "Front");
+  const auto front_idx = *ctrl.SelectedSlideElementIndex();
+  EXPECT(ctrl.StepSlideElementZ(front_idx, false));
+  EXPECT(*ctrl.SelectedSlideElementIndex() == front_idx - 1);
+  EXPECT(ctrl.RotateSelectedSlideElementsBy(90.0));
+  EXPECT(std::fabs(ctrl.Document()->PresentationData()->slides[0].elements[*ctrl.SelectedSlideElementIndex()].rotation_deg - 90.0) < 0.01);
+  EXPECT(ctrl.ToggleActiveSlideHidden());
+  EXPECT(ctrl.Document()->PresentationData()->slides[0].hidden);
+  EXPECT(ctrl.ToggleActiveSlideHidden());
+  EXPECT(!ctrl.Document()->PresentationData()->slides[0].hidden);
 }
 
 void TestStressLargeXlsxAndResilience() {

@@ -842,5 +842,63 @@ bool OfficeController::EditActiveSlideNotes(std::string notes_text) const {
   return true;
 }
 
+bool OfficeController::StepSlideElementZ(std::size_t element_index, bool forward) const {
+  if (!state_->doc || !state_->doc->PresentationData()) return false;
+  const auto& slides = state_->doc->PresentationData()->slides;
+  if (state_->active_slide >= slides.size()) return false;
+  const std::size_t n = slides[state_->active_slide].elements.size();
+  if (element_index >= n) return false;
+  const std::size_t target = forward ? (element_index + 1) : (element_index > 0 ? element_index - 1 : 0);
+  if (target >= n || target == element_index) return false;
+  state_->PushUndoAndDetach();
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  std::swap(els[element_index], els[target]);
+  state_->selected_slide_element = target;
+  state_->selected_slide_elements = {target};
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::RotateSelectedSlideElementsBy(double delta_deg) const {
+  if (!state_->doc || !state_->doc->PresentationData()) return false;
+  const auto& slides = state_->doc->PresentationData()->slides;
+  if (state_->active_slide >= slides.size()) return false;
+  std::vector<std::size_t> targets = state_->selected_slide_elements;
+  if (targets.empty() && state_->selected_slide_element.has_value()) {
+    targets.push_back(*state_->selected_slide_element);
+  }
+  if (targets.empty()) return false;
+  state_->PushUndoAndDetach();
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  bool changed = false;
+  for (std::size_t idx : targets) {
+    if (idx < els.size()) {
+      double next = std::fmod(els[idx].rotation_deg + delta_deg, 360.0);
+      if (next > 180.0) next -= 360.0;
+      if (next < -180.0) next += 360.0;
+      els[idx].rotation_deg = next;
+      changed = true;
+    }
+  }
+  if (!changed) {
+    state_->RollbackUndoDetach();
+    return false;
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ToggleActiveSlideHidden() const {
+  if (!state_->doc || !state_->doc->PresentationData()) return false;
+  if (state_->active_slide >= state_->doc->PresentationData()->slides.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& s = state_->doc->PresentationData()->slides[state_->active_slide];
+  s.hidden = !s.hidden;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
 
 } // namespace huxerui::office

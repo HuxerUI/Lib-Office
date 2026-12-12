@@ -926,20 +926,59 @@ huxerui::View SlideThumbnailListView(OfficeController controller, bool editable)
 
   auto open_thumb_ctx = [thumb_ctx, pal, controller,
                          l_new = Tr(strings::ctx_new_slide), l_dup = Tr(strings::ctx_dup_slide),
+                         l_lay_t = Tr(strings::layout_title), l_lay_c = Tr(strings::layout_content),
+                         l_lay_2 = Tr(strings::layout_two_col), l_lay_b = Tr(strings::layout_blank),
+                         l_hide = Tr(strings::ctx_hide_slide),
                          l_up = Tr(strings::ctx_move_up), l_dn = Tr(strings::ctx_move_down),
                          l_del = Tr(strings::ctx_delete_slide), l_play = Tr(strings::ctx_present_from_here)](
                             std::size_t slide_i, Point pos) {
     controller.SetActiveSlide(slide_i);
-    ShowOfficeContextMenuAt(thumb_ctx, pos, pal, {}, {
+    bool is_hidden = false;
+    std::string cur_lay;
+    if (const OfficeDocument* d = controller.Document();
+        d && d->PresentationData() && slide_i < d->PresentationData()->slides.size()) {
+      is_hidden = d->PresentationData()->slides[slide_i].hidden;
+      cur_lay = d->PresentationData()->slides[slide_i].layout_name;
+    }
+    auto bg_bar = [pal, controller](const PopupContext& ctx) -> View {
+      Views dots;
+      for (const char* hex : {"", "FFFFFF", "F8FAFC", "EFF6FF", "FEF3C7", "1E293B"}) {
+        const bool clear = (hex[0] == '\0');
+        dots.Add(Column {}.With(
+                     Frame{.width = 18.0F, .height = 18.0F},
+                     Background(clear ? Color::White() : ParseHexColor(hex, Color::White())),
+                     Border(clear ? pal.danger : pal.border_strong, 1.0F),
+                     CornerRadius(9.0F),
+                     PointerCursor(PointerCursorKind::Hand))
+                     .OnClick([controller, h = std::string(hex), ctx] {
+                       controller.SetActiveSlideBackground(h);
+                       ctx.Dismiss();
+                     }));
+      }
+      return Row { std::move(dots) }.With(Spacing(5.0F), Padding(EdgeInsets::Symmetric(6.0F, 4.0F)),
+                                          CrossAlign(CrossAxisAlignment::Center));
+    };
+    ShowOfficeContextMenuAt(thumb_ctx, pos, pal, std::move(bg_bar), {
         {.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { controller.AddSlide(); }},
         {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.DuplicateActiveSlide(); }},
+        {.label = l_hide, .icon = IconKind::Close, .checked = is_hidden,
+         .on_select = [controller] { controller.ToggleActiveSlideHidden(); }},
+        {.is_divider = true},
+        {.label = l_lay_t, .checked = (cur_lay == "Title Slide"),
+         .on_select = [controller] { controller.SetActiveSlideLayout("Title Slide"); }},
+        {.label = l_lay_c, .checked = (cur_lay == "Title & Content" || cur_lay.empty()),
+         .on_select = [controller] { controller.SetActiveSlideLayout("Title & Content"); }},
+        {.label = l_lay_2, .checked = (cur_lay == "Two Column"),
+         .on_select = [controller] { controller.SetActiveSlideLayout("Two Column"); }},
+        {.label = l_lay_b, .checked = (cur_lay == "Blank"),
+         .on_select = [controller] { controller.SetActiveSlideLayout("Blank"); }},
         {.is_divider = true},
         {.label = l_up, .icon = IconKind::ArrowUp, .on_select = [controller] { controller.MoveActiveSlide(-1); }},
         {.label = l_dn, .icon = IconKind::ArrowDown, .on_select = [controller] { controller.MoveActiveSlide(1); }},
         {.is_divider = true},
         {.label = l_play, .icon = IconKind::Play, .on_select = [controller] { controller.SetPresenting(true); }},
         {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteActiveSlide(); }},
-    }, 212.0F);
+    }, 220.0F);
   };
 
   Views header;
@@ -981,7 +1020,8 @@ huxerui::View SlideThumbnailListView(OfficeController controller, bool editable)
           Column {
             Text(std::to_string(i + 1))
                 .Style(TextStyle{Font::System(11.0F).WithWeight(is_cur ? FontWeight::Bold : FontWeight::Regular),
-                                 is_cur ? pal.accent : pal.ink_muted}),
+                                 slide.hidden ? pal.danger : (is_cur ? pal.accent : pal.ink_muted),
+                                 slide.hidden ? TextDecoration::StrikeThrough : TextDecoration::None}),
             (slide.transition != "none" && !slide.transition.empty())
                 ? OfficeIcon(IconKind::Sparkle, pal.accent, 10.0F)
                 : View(Column {}.With(Frame{.height = 1.0F})),
@@ -1048,28 +1088,61 @@ huxerui::View SlideStageView(OfficeController controller, bool editable) {
 
   if (controller.SlideSorterMode()) {
     auto doc_sp = internal::ControllerAccess::SharedDoc(controller);
+    auto sorter_ctx = UsePopup();
     Views grid_rows;
     const std::size_t per_row = 3;
     for (std::size_t r0 = 0; r0 < pres.slides.size(); r0 += per_row) {
       Views row_cards;
       for (std::size_t i = r0; i < std::min(pres.slides.size(), r0 + per_row); ++i) {
         const bool is_cur = (i == controller.ActiveSlideIndex());
+        const auto& sl = pres.slides[i];
+        const std::string caption = std::to_string(i + 1) + ". " + (sl.title.empty() ? "Slide" : sl.title);
         row_cards.Add(
             Column {
               Canvas([doc_sp, i](PaintContext& p, Size s) {
                 if (!doc_sp || !doc_sp->PresentationData() || i >= doc_sp->PresentationData()->slides.size()) return;
                 const auto& pr = *doc_sp->PresentationData();
                 internal::PaintSlideContent(p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
-              }).With(Frame{.width = 260.0F, .height = 148.0F}),
+              }).With(Frame{.width = 260.0F, .height = 146.0F}),
+              Row {
+                Text(caption)
+                    .LineLimit(1)
+                    .Overflow(TextOverflow::Ellipsis)
+                    .Style(TextStyle{Font::System(11.0F).WithWeight(is_cur ? FontWeight::SemiBold : FontWeight::Regular),
+                                     sl.hidden ? pal.danger : pal.ink_secondary,
+                                     sl.hidden ? TextDecoration::StrikeThrough : TextDecoration::None})
+                    .With(Grow()),
+              }.With(Frame{.height = 24.0F}, Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
+                     Background(pal.surface), CrossAlign(CrossAxisAlignment::Center)),
             }.Key(i).With(
-                Frame{.width = 262.0F, .height = 150.0F},
+                Frame{.width = 262.0F, .height = 172.0F},
                 Border(is_cur ? pal.accent : pal.border_strong, is_cur ? 2.5F : 1.0F),
                 CornerRadius(6.0F),
+                CrossAlign(CrossAxisAlignment::Stretch),
                 PointerCursor(PointerCursorKind::Hand))
                 .OnClick([controller, i] {
                   controller.SetActiveSlide(i);
                   controller.SetSlideSorterMode(false);
-                }));
+                })
+                .On<ViewEvents::ContextMenuRequested>(
+                    [sorter_ctx, pal, controller, i, is_hid = sl.hidden,
+                     l_new = Tr(strings::ctx_new_slide), l_dup = Tr(strings::ctx_dup_slide),
+                     l_hide = Tr(strings::ctx_hide_slide), l_del = Tr(strings::ctx_delete_slide),
+                     l_play = Tr(strings::ctx_present_from_here)](Point pos) {
+                      controller.SetActiveSlide(i);
+                      ShowOfficeContextMenuAt(sorter_ctx, pos, pal, {}, {
+                          {.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { controller.AddSlide(); }},
+                          {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.DuplicateActiveSlide(); }},
+                          {.label = l_hide, .icon = IconKind::Close, .checked = is_hid,
+                           .on_select = [controller] { controller.ToggleActiveSlideHidden(); }},
+                          {.is_divider = true},
+                          {.label = l_play, .icon = IconKind::Play, .on_select = [controller] {
+                            controller.SetSlideSorterMode(false);
+                            controller.SetPresenting(true);
+                          }},
+                          {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteActiveSlide(); }},
+                      }, 200.0F);
+                    }));
       }
       grid_rows.Add(Row { std::move(row_cards) }.With(Spacing(16.0F)));
     }
@@ -1081,21 +1154,88 @@ huxerui::View SlideStageView(OfficeController controller, bool editable) {
   auto app_handle = UseApplication();
 
   auto open_slide_ctx = [stage_ctx, pal, controller, app_handle,
-                         l_front = Tr(strings::ctx_bring_front), l_back = Tr(strings::ctx_send_back),
+                         l_front = Tr(strings::ctx_bring_front), l_fwd = Tr(strings::ctx_bring_forward),
+                         l_bwd = Tr(strings::ctx_send_backward), l_back = Tr(strings::ctx_send_back),
+                         l_rot90 = Tr(strings::ctx_rotate_90), l_rotrst = Tr(strings::ctx_rotate_reset),
+                         l_al_l = Tr(strings::ctx_align_left), l_al_c = Tr(strings::ctx_align_center),
+                         l_al_r = Tr(strings::ctx_align_right), l_al_t = Tr(strings::ctx_align_top),
+                         l_al_m = Tr(strings::ctx_align_middle), l_al_b = Tr(strings::ctx_align_bottom),
+                         l_dh = Tr(strings::ctx_dist_h), l_dv = Tr(strings::ctx_dist_v),
+                         l_rb = Tr(strings::ctx_insert_row_below), l_cr = Tr(strings::ctx_insert_col_right),
+                         l_dr = Tr(strings::ctx_delete_row), l_dc = Tr(strings::ctx_delete_col),
                          l_dup_el = Tr(strings::ctx_dup_element), l_del_el = Tr(strings::ctx_del_element),
                          l_copy = Tr(strings::ctx_copy), l_paste = Tr(strings::ctx_paste),
                          l_new = Tr(strings::ctx_new_slide), l_dup = Tr(strings::ctx_dup_slide),
                          l_tb = Tr(strings::ctx_insert_textbox), l_tbl = Tr(strings::ctx_insert_table),
                          l_ch = Tr(strings::ctx_insert_chart), l_play = Tr(strings::ctx_present_from_here),
                          l_del = Tr(strings::ctx_delete_slide)](std::optional<std::size_t> el_idx, Point pos) {
+    std::function<View(const PopupContext&)> mini_bar;
     std::vector<OfficeMenuOption> items;
     if (el_idx.has_value()) {
       const std::size_t ei = *el_idx;
+      mini_bar = [pal, controller, ei](const PopupContext& ctx) -> View {
+        Views dots;
+        for (const char* hex : {"2B579A", "217346", "D24726", "D97706", "7C3AED", "E2E8F0", ""}) {
+          const bool clear = (hex[0] == '\0');
+          dots.Add(Column {}.With(
+                       Frame{.width = 16.0F, .height = 16.0F},
+                       Background(clear ? Color::White() : ParseHexColor(hex, pal.accent)),
+                       Border(clear ? pal.danger : pal.border_strong, 1.0F),
+                       CornerRadius(8.0F),
+                       PointerCursor(PointerCursorKind::Hand))
+                       .OnClick([controller, ei, h = std::string(hex), ctx] {
+                         controller.StyleSlideElement(ei, h);
+                         ctx.Dismiss();
+                       }));
+        }
+        return Row {
+          OfficeIcon(IconKind::FillBucket, pal.ink_secondary, 13.0F),
+          Row { std::move(dots) }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+        }.With(Spacing(6.0F), Padding(EdgeInsets::Symmetric(6.0F, 4.0F)), CrossAlign(CrossAxisAlignment::Center));
+      };
+
+      // If the right-clicked element contains a table, expose table row/col mutations at top
+      if (const OfficeDocument* d = controller.Document(); d && d->PresentationData()) {
+        const auto& sls = d->PresentationData()->slides;
+        const std::size_t si = controller.ActiveSlideIndex();
+        if (si < sls.size() && ei < sls[si].elements.size() && sls[si].elements[ei].table.has_value()) {
+          const auto& tbl = *sls[si].elements[ei].table;
+          const std::size_t last_r = tbl.rows.empty() ? 0 : (tbl.rows.size() - 1);
+          const std::size_t last_c = tbl.ColCount() == 0 ? 0 : (tbl.ColCount() - 1);
+          items.push_back({.label = l_rb, .icon = IconKind::RowPlus, .on_select = [controller, ei, last_r] {
+            controller.InsertSlideTableRow(ei, last_r, true);
+          }});
+          items.push_back({.label = l_cr, .icon = IconKind::ColPlus, .on_select = [controller, ei, last_c] {
+            controller.InsertSlideTableColumn(ei, last_c, true);
+          }});
+          items.push_back({.label = l_dr, .icon = IconKind::Trash, .on_select = [controller, ei, last_r] {
+            controller.DeleteSlideTableRow(ei, last_r);
+          }});
+          items.push_back({.label = l_dc, .icon = IconKind::Trash, .on_select = [controller, ei, last_c] {
+            controller.DeleteSlideTableColumn(ei, last_c);
+          }});
+          items.push_back({.is_divider = true});
+        }
+      }
+
       items.push_back({.label = l_front, .icon = IconKind::ArrowUp, .on_select = [controller, ei] {
         controller.ReorderSlideElementZ(ei, true);
       }});
+      items.push_back({.label = l_fwd, .icon = IconKind::ArrowUp, .on_select = [controller, ei] {
+        controller.StepSlideElementZ(ei, true);
+      }});
+      items.push_back({.label = l_bwd, .icon = IconKind::ArrowDown, .on_select = [controller, ei] {
+        controller.StepSlideElementZ(ei, false);
+      }});
       items.push_back({.label = l_back, .icon = IconKind::ArrowDown, .on_select = [controller, ei] {
         controller.ReorderSlideElementZ(ei, false);
+      }});
+      items.push_back({.is_divider = true});
+      items.push_back({.label = l_rot90, .icon = IconKind::Orient, .on_select = [controller] {
+        controller.RotateSelectedSlideElementsBy(90.0);
+      }});
+      items.push_back({.label = l_rotrst, .icon = IconKind::Orient, .on_select = [controller, ei] {
+        controller.RotateSlideElement(ei, 0.0);
       }});
       items.push_back({.label = l_dup_el, .icon = IconKind::Duplicate, .on_select = [controller, ei] {
         controller.DuplicateSlideElement(ei);
@@ -1104,20 +1244,29 @@ huxerui::View SlideStageView(OfficeController controller, bool editable) {
         controller.RemoveSelectedSlideElements();
       }});
       items.push_back({.is_divider = true});
-      items.push_back({.label = "Align Left", .icon = IconKind::AlignLeft, .on_select = [controller] {
+      items.push_back({.label = l_al_l, .icon = IconKind::AlignLeft, .on_select = [controller] {
         controller.AlignSelectedSlideElements("left");
       }});
-      items.push_back({.label = "Align Center", .icon = IconKind::AlignCenter, .on_select = [controller] {
+      items.push_back({.label = l_al_c, .icon = IconKind::AlignCenter, .on_select = [controller] {
         controller.AlignSelectedSlideElements("center");
       }});
-      items.push_back({.label = "Align Right", .icon = IconKind::AlignRight, .on_select = [controller] {
+      items.push_back({.label = l_al_r, .icon = IconKind::AlignRight, .on_select = [controller] {
         controller.AlignSelectedSlideElements("right");
       }});
+      items.push_back({.label = l_al_t, .icon = IconKind::ArrowUp, .on_select = [controller] {
+        controller.AlignSelectedSlideElements("top");
+      }});
+      items.push_back({.label = l_al_m, .icon = IconKind::AlignCenter, .on_select = [controller] {
+        controller.AlignSelectedSlideElements("middle");
+      }});
+      items.push_back({.label = l_al_b, .icon = IconKind::ArrowDown, .on_select = [controller] {
+        controller.AlignSelectedSlideElements("bottom");
+      }});
       if (controller.SelectedSlideElements().size() >= 3) {
-        items.push_back({.label = "Distribute Horizontally", .icon = IconKind::AlignCenter, .on_select = [controller] {
+        items.push_back({.label = l_dh, .icon = IconKind::AlignCenter, .on_select = [controller] {
           controller.AlignSelectedSlideElements("distribute_h");
         }});
-        items.push_back({.label = "Distribute Vertically", .icon = IconKind::AlignCenter, .on_select = [controller] {
+        items.push_back({.label = l_dv, .icon = IconKind::AlignCenter, .on_select = [controller] {
           controller.AlignSelectedSlideElements("distribute_v");
         }});
       }
@@ -1144,7 +1293,7 @@ huxerui::View SlideStageView(OfficeController controller, bool editable) {
     items.push_back({.is_divider = true});
     items.push_back({.label = l_play, .icon = IconKind::Play, .on_select = [controller] { controller.SetPresenting(true); }});
     items.push_back({.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteActiveSlide(); }});
-    ShowOfficeContextMenuAt(stage_ctx, pos, pal, {}, std::move(items), 228.0F);
+    ShowOfficeContextMenuAt(stage_ctx, pos, pal, std::move(mini_bar), std::move(items), 238.0F);
   };
 
   View stage_canvas = internal::SlideStageSurface(
@@ -1195,7 +1344,7 @@ huxerui::View SlideNotesView(OfficeController controller, bool editable) {
     Column {}.With(Frame{.width = 1.0F, .height = 20.0F}, Background(pal.hairline)),
     Theme(theme,
           TextField(notes_val)
-              .Placeholder("Click to add speaker notes...")
+              .Placeholder(Tr(strings::ppt_notes_placeholder))
               .OnChanged([controller, notes_val](const TextEditingValue& v) {
                 notes_val = v;
                 controller.EditActiveSlideNotes(v.text);
