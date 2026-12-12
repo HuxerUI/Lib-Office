@@ -48,7 +48,8 @@ namespace strings = huxerui_office::strings;
 [[huxerui::composable]]
 View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbacks) {
   const DocumentFormat fmt = controller.Format();
-  const OfficePalette pal = PaletteFor(fmt);
+  const OfficeThemeMode theme_mode = controller.ThemeMode();
+  const OfficePalette pal = PaletteFor(fmt, theme_mode);
   const bool is_zh = (Tr(strings::use_cn_sizes) == "1");
   auto active_tab = UseState<std::size_t>(0);
   auto last_fmt = UseState<int>(static_cast<int>(fmt));
@@ -278,6 +279,10 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             if (callbacks.on_open) {
               items.push_back({.label = l_open, .shortcut = "Ctrl+O", .icon = IconKind::FileMenu, .on_select = callbacks.on_open});
             }
+            items.push_back({.label = Tr(strings::bs_new), .icon = IconKind::FileMenu, .on_select = [controller] {
+              controller.SetBackstageOpen(true);
+            }});
+            items.push_back({.is_divider = true});
             if (callbacks.on_save_as) {
               items.push_back({.label = l_save, .shortcut = "Ctrl+S", .icon = IconKind::Paste, .on_select = callbacks.on_save_as});
             }
@@ -1773,10 +1778,27 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
         Tr(strings::grp_zoom), pal));
     if (fmt == DocumentFormat::Docx) {
       const bool is_page = (controller.WordMode() == WordLayoutMode::PageLayout);
+      const WordPageViewMode pvm = controller.WordPageView();
       groups.Add(RibbonGroup(
           Row {
-            FlatToolBtn(OfficeIcon(IconKind::PageLayout, pal.accent, 16.0F), Tr(strings::btn_page_view), pal, is_page, true,
-                        [controller] { controller.SetWordMode(WordLayoutMode::PageLayout); }),
+            FlatToolBtn(OfficeIcon(IconKind::PageLayout, pal.accent, 16.0F), Tr(strings::btn_page_view), pal,
+                        is_page && pvm == WordPageViewMode::SinglePage, true,
+                        [controller] {
+                          controller.SetWordMode(WordLayoutMode::PageLayout);
+                          controller.SetWordPageView(WordPageViewMode::SinglePage);
+                        }),
+            FlatToolBtn(OfficeIcon(IconKind::Orient, pal.accent, 16.0F), Tr(strings::btn_fit_width), pal,
+                        is_page && pvm == WordPageViewMode::FitWidth, true,
+                        [controller] {
+                          controller.SetWordMode(WordLayoutMode::PageLayout);
+                          controller.SetWordPageView(WordPageViewMode::FitWidth);
+                        }),
+            FlatToolBtn(OfficeIcon(IconKind::Sorter, pal.accent, 16.0F), Tr(strings::btn_dual_page), pal,
+                        is_page && pvm == WordPageViewMode::DualPage, true,
+                        [controller] {
+                          controller.SetWordMode(WordLayoutMode::PageLayout);
+                          controller.SetWordPageView(WordPageViewMode::DualPage);
+                        }),
             FlatToolBtn(OfficeIcon(IconKind::WebLayout, pal.accent, 16.0F), Tr(strings::btn_web_view), pal, !is_page, true,
                         [controller] { controller.SetWordMode(WordLayoutMode::WebFlow); }),
             FlatToolBtn(OfficeIcon(IconKind::Ruler, pal.accent, 16.0F), Tr(strings::btn_ruler), pal, controller.ShowRuler(), true,
@@ -1785,7 +1807,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                         controller.ShowFormattingMarks(), true,
                         [controller] { controller.SetShowFormattingMarks(!controller.ShowFormattingMarks()); }),
           }.With(Spacing(3.0F)),
-          Tr(strings::grp_doc_views), pal, false));
+          Tr(strings::grp_doc_views), pal));
     } else if (fmt == DocumentFormat::Xlsx) {
       groups.Add(RibbonGroup(
           Row {
@@ -1798,7 +1820,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             FlatToolBtn(OfficeIcon(IconKind::Freeze, pal.accent, 16.0F), Tr(strings::ctx_freeze_col), pal, controller.IsFirstColumnFrozen(), true,
                         [controller] { controller.ToggleFreezeFirstColumn(); }),
           }.With(Spacing(3.0F)),
-          Tr(strings::grp_window), pal, false));
+          Tr(strings::grp_window), pal));
     } else if (fmt == DocumentFormat::Pptx) {
       const bool sorter = controller.SlideSorterMode();
       groups.Add(RibbonGroup(
@@ -1810,8 +1832,21 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             FlatToolBtn(OfficeIcon(IconKind::Notes, pal.accent, 16.0F), Tr(strings::btn_notes), pal, controller.ShowSpeakerNotes(), true,
                         [controller] { controller.SetShowSpeakerNotes(!controller.ShowSpeakerNotes()); }),
           }.With(Spacing(3.0F)),
-          Tr(strings::grp_presentation_views), pal, false));
+          Tr(strings::grp_presentation_views), pal));
     }
+    groups.Add(RibbonGroup(
+        Row {
+          FlatToolBtn(OfficeIcon(IconKind::Palette, pal.accent, 16.0F), Tr(strings::theme_light), pal,
+                      theme_mode == OfficeThemeMode::Light, true,
+                      [controller] { controller.SetThemeMode(OfficeThemeMode::Light); }),
+          FlatToolBtn(OfficeIcon(IconKind::Palette, pal.ink, 16.0F), Tr(strings::theme_dark), pal,
+                      theme_mode == OfficeThemeMode::Dark, true,
+                      [controller] { controller.SetThemeMode(OfficeThemeMode::Dark); }),
+          FlatToolBtn(OfficeIcon(IconKind::Palette, Color::Rgb(33, 115, 70), 16.0F), Tr(strings::theme_eyecare), pal,
+                      theme_mode == OfficeThemeMode::EyeCare, true,
+                      [controller] { controller.SetThemeMode(OfficeThemeMode::EyeCare); }),
+        }.With(Spacing(3.0F)),
+        Tr(strings::bs_theme), pal, false));
   }
 
   return Column {

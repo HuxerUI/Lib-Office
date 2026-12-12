@@ -78,7 +78,7 @@ struct SlideVisualTheme {
 std::string FormatExtName(DocumentFormat fmt);
 std::string SafeFirstUtf8CodePoint(std::string_view s, std::string_view fallback = "R");
 void SafeTruncateUtf8(std::string& s, std::size_t max_bytes);
-OfficePalette PaletteFor(DocumentFormat fmt);
+OfficePalette PaletteFor(DocumentFormat fmt, OfficeThemeMode mode = OfficeThemeMode::Light);
 Color ParseHexColor(std::string_view hex, Color fallback);
 Font MakeRunFont(std::string_view family, float size_px, FontWeight weight,
                           FontSlant slant);
@@ -190,5 +190,7 @@ View TablePropertiesPopoverBody(OfficeController controller, OfficePalette pal, 
 View FontSettingsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);
 
 View SlideMasterPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);
+
+View OfficeBackstageView(OfficeController controller, OfficePalette pal);
 
 } // namespace huxerui::office::internal

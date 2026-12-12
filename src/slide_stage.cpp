@@ -1531,7 +1531,27 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
       })
       .On<ViewEvents::KeyDown>([shared, controller, scale](const KeyEvent& ev) {
         if (shared->inline_edit_active) return false;
+        const bool ctrl = (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt;
+        if (ev.key == Key::F5) {
+          if (ev.modifiers.shift) controller.SetPresenting(true);
+          else { controller.SetActiveSlide(0); controller.SetPresenting(true); }
+          return true;
+        }
         if (!shared->editable) return false;
+        if (ctrl) {
+          if (ev.key == Key::Z) { if (ev.modifiers.shift) controller.Redo(); else controller.Undo(); return true; }
+          if (ev.key == Key::Y) { controller.Redo(); return true; }
+          if (ev.key == Key::B) { return controller.ToggleSelectedSlideElementBold(); }
+          if (ev.key == Key::I) { return controller.ToggleSelectedSlideElementItalic(); }
+          if (ev.key == Key::U) { return controller.ToggleSelectedSlideElementUnderline(); }
+          if (ev.key == Key::G) {
+            return ev.modifiers.shift ? controller.UngroupSelectedSlideElements() : controller.GroupSelectedSlideElements();
+          }
+          if (ev.key == Key::D) {
+            if (auto s = controller.SelectedSlideElementIndex()) return controller.DuplicateSlideElement(*s);
+            return false;
+          }
+        }
         auto sel = controller.SelectedSlideElementIndex();
         if (!sel) return false;
         auto d = ControllerAccess::SharedDoc(controller);

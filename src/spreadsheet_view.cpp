@@ -2025,6 +2025,47 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
           if (ev.key == Key::B && shared->options.editable) { controller.ToggleActiveCellBold(); return true; }
           if (ev.key == Key::I && shared->options.editable) { controller.ToggleActiveCellItalic(); return true; }
           if (ev.key == Key::U && shared->options.editable) { controller.ToggleActiveCellUnderline(); return true; }
+          if (ev.key == Key::L && ev.modifiers.shift && shared->options.editable) {
+            controller.ToggleAutoFilter();
+            return true;
+          }
+          auto jump_edge = [&](int dr, int dc) {
+            std::uint32_t r = sel.anchor_row;
+            std::uint32_t c = sel.anchor_col;
+            auto non_empty = [&](std::uint32_t rr, std::uint32_t cc) {
+              const OfficeCell* ce = ws.CellAt(rr, cc);
+              return ce && !ce->DisplayText().empty();
+            };
+            const bool start_filled = non_empty(r, c);
+            std::uint32_t nr = static_cast<std::uint32_t>(std::clamp<int>(static_cast<int>(r) + dr, 1, static_cast<int>(max_r)));
+            std::uint32_t nc = static_cast<std::uint32_t>(std::clamp<int>(static_cast<int>(c) + dc, 1, static_cast<int>(max_c)));
+            if (start_filled && non_empty(nr, nc)) {
+              while (true) {
+                const int tr = static_cast<int>(r) + dr;
+                const int tc = static_cast<int>(c) + dc;
+                if (tr < 1 || tr > static_cast<int>(max_r) || tc < 1 || tc > static_cast<int>(max_c)) break;
+                if (!non_empty(static_cast<std::uint32_t>(tr), static_cast<std::uint32_t>(tc))) break;
+                r = static_cast<std::uint32_t>(tr);
+                c = static_cast<std::uint32_t>(tc);
+              }
+            } else {
+              r = nr;
+              c = nc;
+              while (!non_empty(r, c)) {
+                const int tr = static_cast<int>(r) + dr;
+                const int tc = static_cast<int>(c) + dc;
+                if (tr < 1 || tr > static_cast<int>(max_r) || tc < 1 || tc > static_cast<int>(max_c)) break;
+                r = static_cast<std::uint32_t>(tr);
+                c = static_cast<std::uint32_t>(tc);
+              }
+            }
+            if (ev.modifiers.shift) controller.SelectRange(sel.anchor_row, sel.anchor_col, r, c);
+            else controller.SelectCell(r, c);
+          };
+          if (ev.key == Key::ArrowUp) { jump_edge(-1, 0); return true; }
+          if (ev.key == Key::ArrowDown) { jump_edge(1, 0); return true; }
+          if (ev.key == Key::ArrowLeft) { jump_edge(0, -1); return true; }
+          if (ev.key == Key::ArrowRight) { jump_edge(0, 1); return true; }
         }
 
         auto move_cell = [&](int dr, int dc, bool extend) {

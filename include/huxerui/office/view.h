@@ -247,6 +247,32 @@ struct ParagraphSettings {
   bool operator==(const ParagraphSettings&) const = default;
 };
 
+/// @brief Visual chrome and desk theme mode across Office surfaces.
+enum class OfficeThemeMode : std::uint8_t {
+  Light = 0,   ///< Classic bright Office chrome and light canvas desk.
+  Dark = 1,    ///< High-contrast dark slate chrome and charcoal canvas desk.
+  EyeCare = 2, ///< Soft sage-green eye-protection chrome and reading paper tint.
+};
+
+/// @brief Word Page Layout multi-page viewing mode.
+enum class WordPageViewMode : std::uint8_t {
+  SinglePage = 0, ///< Vertical single-column A4 page stream.
+  FitWidth = 1,   ///< Auto-fit page width cleanly to the viewport width.
+  DualPage = 2,   ///< Side-by-side two-page spread when viewport width permits.
+};
+
+/// @brief Entry describing a recently opened or created Office document for the Backstage view.
+struct RecentDocumentEntry {
+  /// Document display title.
+  std::string title;
+  /// Optional local file path or template label.
+  std::string path;
+  /// Document format.
+  DocumentFormat format = DocumentFormat::Docx;
+
+  bool operator==(const RecentDocumentEntry&) const = default;
+};
+
 /// @brief Copyable handle to a shared interactive Office document session.
 ///
 /// Copies share the same underlying session state. When created via UseOfficeController(), mutations increment
@@ -356,6 +382,27 @@ public:
   void ZoomOut() const;
   /// @brief Resets zoom to 100% (1.0F).
   void ResetZoom() const;
+
+  /// @brief Returns the active visual theme mode (Light, Dark, or EyeCare).
+  OfficeThemeMode ThemeMode() const;
+  /// @brief Switches the active visual theme mode across Ribbon, Status Bar, Inspector, and Canvas.
+  void SetThemeMode(OfficeThemeMode mode) const;
+  /// @brief Returns the active Word page layout viewing mode (SinglePage, FitWidth, or DualPage).
+  WordPageViewMode WordPageView() const;
+  /// @brief Switches the Word page layout viewing mode.
+  void SetWordPageView(WordPageViewMode mode) const;
+  /// @brief Returns whether the Backstage File overlay is currently open.
+  bool BackstageOpen() const;
+  /// @brief Opens or closes the Backstage File overlay.
+  void SetBackstageOpen(bool open) const;
+  /// @brief Returns the list of recently opened or created documents (most recent first).
+  std::vector<RecentDocumentEntry> RecentDocuments() const;
+  /// @brief Records a document entry in the session recent-documents list (deduplicated, capped at 12).
+  void RecordRecentDocument(std::string title, std::string path, DocumentFormat format) const;
+  /// @brief Clears the session recent-documents list.
+  void ClearRecentDocuments() const;
+  /// @brief Creates a pre-populated document from a built-in starter template ("blank_word", "business_report", "budget_sheet", "pitch_deck").
+  static OfficeDocument CreateDocumentFromTemplate(std::string_view template_id);
 
   /// @brief Returns the active search query string.
   std::string SearchQuery() const;

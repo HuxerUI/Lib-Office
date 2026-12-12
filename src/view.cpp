@@ -47,7 +47,7 @@ namespace strings = huxerui_office::strings;
 
 [[huxerui::composable]]
 View OfficeSearchBar(OfficeController controller) {
-  const OfficePalette pal = PaletteFor(controller.Format());
+  const OfficePalette pal = PaletteFor(controller.Format(), controller.ThemeMode());
   auto query_val = UseState(TextEditingValue::FromText(controller.SearchQuery()));
   auto replace_val = UseState(TextEditingValue::FromText(""));
   auto replaced_count = UseState<std::optional<std::size_t>>(std::nullopt);
@@ -154,10 +154,94 @@ View OfficeSearchBar(OfficeController controller) {
       CrossAlign(CrossAxisAlignment::Center));
 }
 
+namespace {
+
+struct ZoomSliderModifier;
+
+class ZoomSliderExtension final : public NodeExtension {
+public:
+  ZoomSliderExtension(ViewNode&, const ZoomSliderModifier& mod);
+  void Update(ViewNode&, const ZoomSliderModifier& mod);
+
+  bool HitTest(ViewNode& node, Point pt) const override {
+    return node.IsEnabled() && node.ContentBounds().Contains(pt);
+  }
+
+  PointerResult OnPointer(ViewNode& node, const PointerEvent& ev) override {
+    const Rect b = node.ContentBounds();
+    auto apply_x = [&](float px) {
+      const float usable = std::max(8.0F, b.width - 8.0F);
+      const float norm = std::clamp((px - 4.0F) / usable, 0.0F, 1.0F);
+      const float next_zoom = std::round((0.5F + norm * 2.5F) * 20.0F) / 20.0F;
+      controller_.SetZoom(next_zoom);
+      InvalidatePaint();
+    };
+    if (ev.type == PointerEventType::Down &&
+        (ev.changed_button == PointerButton::Primary || ev.changed_button == PointerButton::None)) {
+      dragging_ = true;
+      apply_x(ev.position.x);
+      return PointerResult::Handled;
+    }
+    if (ev.type == PointerEventType::Move && dragging_) {
+      apply_x(ev.position.x);
+      return PointerResult::Handled;
+    }
+    if ((ev.type == PointerEventType::Up || ev.type == PointerEventType::Cancel) && dragging_) {
+      dragging_ = false;
+      return PointerResult::Handled;
+    }
+    return PointerResult::Ignored;
+  }
+
+  void PaintAboveContent(const ViewNode& node, PaintContext& p) const override {
+    const Rect b = node.ContentBounds();
+    const float norm = std::clamp((zoom_ - 0.5F) / 2.5F, 0.0F, 1.0F);
+    const float y = b.y + b.height * 0.5F;
+    const float x0 = b.x + 4.0F;
+    const float x1 = b.x + b.width - 4.0F;
+    const float x = x0 + norm * std::max(0.0F, x1 - x0);
+    p.DrawLine({x0, y}, {x1, y}, track_color_, StrokeStyle{.width = 2.0F, .cap = StrokeCap::Round});
+    p.DrawLine({x0, y}, {x, y}, accent_color_, StrokeStyle{.width = 2.0F, .cap = StrokeCap::Round});
+    p.DrawCircle({x, y}, 4.5F, accent_color_);
+  }
+
+private:
+  OfficeController controller_;
+  float zoom_ = 1.0F;
+  Color accent_color_;
+  Color track_color_;
+  bool dragging_ = false;
+};
+
+struct ZoomSliderModifier {
+  using Extension = ZoomSliderExtension;
+  OfficeController controller;
+  float zoom = 1.0F;
+  Color accent_color;
+  Color track_color;
+  bool operator==(const ZoomSliderModifier&) const = default;
+};
+
+ZoomSliderExtension::ZoomSliderExtension(ViewNode&, const ZoomSliderModifier& mod)
+    : controller_(mod.controller), zoom_(mod.zoom), accent_color_(mod.accent_color), track_color_(mod.track_color) {}
+
+void ZoomSliderExtension::Update(ViewNode&, const ZoomSliderModifier& mod) {
+  controller_ = mod.controller;
+  if (std::fabs(zoom_ - mod.zoom) > 0.001F || accent_color_ != mod.accent_color || track_color_ != mod.track_color) {
+    zoom_ = mod.zoom;
+    accent_color_ = mod.accent_color;
+    track_color_ = mod.track_color;
+    InvalidatePaint();
+  }
+}
+
+} // namespace
+
 [[huxerui::composable]]
 View OfficeStatusBar(OfficeController controller) {
   const DocumentFormat fmt = controller.Format();
-  const OfficePalette pal = PaletteFor(fmt);
+  const OfficeThemeMode theme_mode = controller.ThemeMode();
+  const OfficePalette pal = PaletteFor(fmt, theme_mode);
   const bool is_zh = (Tr(strings::use_cn_sizes) == "1");
   const DocumentStats st = controller.Stats();
   const float zoom = controller.Zoom();
@@ -194,13 +278,28 @@ View OfficeStatusBar(OfficeController controller) {
 
   const bool dirty = controller.IsDirty();
   const int pct = static_cast<int>(std::round(zoom * 100.0F));
-  const float norm = std::clamp((zoom - 0.5F) / 2.5F, 0.0F, 1.0F);
 
   Views right_items;
   if (fmt == DocumentFormat::Docx) {
     const bool is_page = (controller.WordMode() == WordLayoutMode::PageLayout);
-    right_items.Add(MiniIconToggle(IconKind::PageLayout, pal, is_page, true,
-                                   [controller] { controller.SetWordMode(WordLayoutMode::PageLayout); }, 24.0F));
+    const WordPageViewMode pvm = controller.WordPageView();
+    right_items.Add(MiniIconToggle(IconKind::PageLayout, pal, is_page && pvm == WordPageViewMode::SinglePage, true,
+                                   [controller] {
+                                     controller.SetWordMode(WordLayoutMode::PageLayout);
+                                     controller.SetWordPageView(WordPageViewMode::SinglePage);
+                                   }, 24.0F));
+    right_items.Add(MiniToggle("2P", pal, is_page && pvm == WordPageViewMode::DualPage, true, FontWeight::SemiBold,
+                               FontSlant::Normal, TextDecoration::None,
+                               [controller] {
+                                 controller.SetWordMode(WordLayoutMode::PageLayout);
+                                 controller.SetWordPageView(WordPageViewMode::DualPage);
+                               }, 26.0F));
+    right_items.Add(MiniToggle("Fit", pal, is_page && pvm == WordPageViewMode::FitWidth, true, FontWeight::Medium,
+                               FontSlant::Normal, TextDecoration::None,
+                               [controller] {
+                                 controller.SetWordMode(WordLayoutMode::PageLayout);
+                                 controller.SetWordPageView(WordPageViewMode::FitWidth);
+                               }, 28.0F));
     right_items.Add(MiniIconToggle(IconKind::WebLayout, pal, !is_page, true,
                                    [controller] { controller.SetWordMode(WordLayoutMode::WebFlow); }, 24.0F));
   } else if (fmt == DocumentFormat::Pptx) {
@@ -209,16 +308,21 @@ View OfficeStatusBar(OfficeController controller) {
     right_items.Add(MiniIconToggle(IconKind::Play, pal, controller.IsPresenting(), true,
                                    [controller] { controller.SetPresenting(!controller.IsPresenting()); }, 24.0F));
   }
+  const std::string theme_lbl = (theme_mode == OfficeThemeMode::Dark)
+                                    ? Tr(strings::theme_dark)
+                                    : (theme_mode == OfficeThemeMode::EyeCare ? Tr(strings::theme_eyecare)
+                                                                              : Tr(strings::theme_light));
+  right_items.Add(MiniToggle(theme_lbl, pal, theme_mode != OfficeThemeMode::Light, true, FontWeight::Regular,
+                             FontSlant::Normal, TextDecoration::None,
+                             [controller, theme_mode] {
+                               const auto next = static_cast<OfficeThemeMode>((static_cast<int>(theme_mode) + 1) % 3);
+                               controller.SetThemeMode(next);
+                             }, 56.0F));
   right_items.Add(MiniIconToggle(IconKind::ZoomMinus, pal, false, true, [controller] { controller.ZoomOut(); }, 22.0F));
   right_items.Add(
-      Canvas([norm, pal](PaintContext& p, Size s) {
-        const float y = s.height * 0.5F;
-        p.DrawLine({4.0F, y}, {s.width - 4.0F, y}, pal.border_strong, StrokeStyle{.width = 2.0F, .cap = StrokeCap::Round});
-        const float x = 4.0F + norm * (s.width - 8.0F);
-        p.DrawLine({4.0F, y}, {x, y}, pal.accent, StrokeStyle{.width = 2.0F, .cap = StrokeCap::Round});
-        p.DrawCircle({x, y}, 4.5F, pal.accent);
-      }).With(Frame{.width = 96.0F, .height = 18.0F}, PointerCursor(PointerCursorKind::Hand))
-          .OnClick([controller] { controller.ResetZoom(); }));
+      Column {}.With(Frame{.width = 96.0F, .height = 18.0F},
+                     PointerCursor(PointerCursorKind::Hand),
+                     ZoomSliderModifier{controller, zoom, pal.accent, pal.border_strong}));
   right_items.Add(MiniIconToggle(IconKind::ZoomPlus, pal, false, true, [controller] { controller.ZoomIn(); }, 22.0F));
   right_items.Add(
       Text(std::to_string(pct) + "%")
@@ -288,7 +392,7 @@ View OfficeStatusBar(OfficeController controller) {
 
 [[huxerui::composable]]
 View OfficeInspectorView(OfficeController controller) {
-  const OfficePalette pal = PaletteFor(controller.Format());
+  const OfficePalette pal = PaletteFor(controller.Format(), controller.ThemeMode());
   auto tab = UseState<std::size_t>(0);
   auto cached_doc_ptr = UseState<std::uintptr_t>(0);
   auto cached_rev = UseState<std::uint64_t>(static_cast<std::uint64_t>(-1));
@@ -570,6 +674,9 @@ View OfficeInspectorView(OfficeController controller) {
 [[huxerui::composable]]
 View OfficeView(OfficeController controller, OfficeViewOptions options) {
   const DocumentFormat fmt = controller.Format();
+  if (controller.BackstageOpen()) {
+    return OfficeBackstageView(controller, PaletteFor(fmt, controller.ThemeMode()));
+  }
   if (fmt == DocumentFormat::Docx) {
     return WordCanvasView(controller, options.word);
   }

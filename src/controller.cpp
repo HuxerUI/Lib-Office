@@ -280,6 +280,112 @@ void OfficeController::ZoomIn() const { SetZoom(state_->zoom + 0.1F); }
 void OfficeController::ZoomOut() const { SetZoom(state_->zoom - 0.1F); }
 void OfficeController::ResetZoom() const { SetZoom(1.0F); }
 
+OfficeThemeMode OfficeController::ThemeMode() const {
+  (void)state_->ObserveUi();
+  return state_->theme_mode;
+}
+
+void OfficeController::SetThemeMode(OfficeThemeMode mode) const {
+  if (state_->theme_mode != mode) {
+    state_->theme_mode = mode;
+    state_->NotifyUiChanged();
+  }
+}
+
+WordPageViewMode OfficeController::WordPageView() const {
+  (void)state_->ObserveUi();
+  return state_->word_page_view;
+}
+
+void OfficeController::SetWordPageView(WordPageViewMode mode) const {
+  if (state_->word_page_view != mode) {
+    state_->word_page_view = mode;
+    state_->NotifyUiChanged();
+  }
+}
+
+bool OfficeController::BackstageOpen() const {
+  (void)state_->ObserveMeta();
+  return state_->backstage_open;
+}
+
+void OfficeController::SetBackstageOpen(bool open) const {
+  if (state_->backstage_open != open) {
+    state_->backstage_open = open;
+    state_->NotifyMetaChanged();
+  }
+}
+
+std::vector<RecentDocumentEntry> OfficeController::RecentDocuments() const {
+  (void)state_->ObserveUi();
+  return state_->recent_docs;
+}
+
+void OfficeController::RecordRecentDocument(std::string title, std::string path, DocumentFormat format) const {
+  auto& list = state_->recent_docs;
+  list.erase(std::remove_if(list.begin(), list.end(), [&](const RecentDocumentEntry& e) {
+               return (!path.empty() && e.path == path) || (path.empty() && e.title == title && e.format == format);
+             }),
+             list.end());
+  list.insert(list.begin(), RecentDocumentEntry{.title = std::move(title), .path = std::move(path), .format = format});
+  if (list.size() > 12) list.resize(12);
+  state_->NotifyUiChanged();
+}
+
+void OfficeController::ClearRecentDocuments() const {
+  if (!state_->recent_docs.empty()) {
+    state_->recent_docs.clear();
+    state_->NotifyUiChanged();
+  }
+}
+
+OfficeDocument OfficeController::CreateDocumentFromTemplate(std::string_view template_id) {
+  if (template_id == "business_report") {
+    OfficeDocument doc = OfficeDocument::CreateWord("Quarterly Business Report");
+    doc.AppendParagraph("Executive Summary", 2);
+    doc.AppendParagraph("Revenue expanded 24% year-over-year across core enterprise accounts with healthy operating margins.");
+    doc.AppendParagraph("Key Milestones", 2);
+    doc.AppendParagraph("Launched unified cross-platform Office workstation with live OOXML editing.");
+    doc.AppendParagraph("Completed high-throughput streaming workbook verification for 100k+ rows.");
+    if (auto* w = doc.Word()) {
+      w->header_text = "Quarterly Business Report";
+      w->footer_text = "Confidential";
+      w->show_page_numbers = true;
+    }
+    return doc;
+  }
+  if (template_id == "budget_sheet") {
+    OfficeDocument doc = OfficeDocument::CreateWorkbook("Q4 Budget Planner");
+    if (auto* wb = doc.WorkbookData(); wb && !wb->sheets.empty()) {
+      auto& ws = wb->sheets[0];
+      ws.name = "Budget";
+      ws.SetCellInput(1, 1, "Category");
+      ws.SetCellInput(1, 2, "Planned");
+      ws.SetCellInput(1, 3, "Actual");
+      ws.SetCellInput(1, 4, "Variance");
+      ws.SetCellInput(2, 1, "Engineering"); ws.SetCellInput(2, 2, "180000"); ws.SetCellInput(2, 3, "172500"); ws.SetCellInput(2, 4, "=B2-C2");
+      ws.SetCellInput(3, 1, "Design"); ws.SetCellInput(3, 2, "65000"); ws.SetCellInput(3, 3, "62000"); ws.SetCellInput(3, 4, "=B3-C3");
+      ws.SetCellInput(4, 1, "Marketing"); ws.SetCellInput(4, 2, "95000"); ws.SetCellInput(4, 3, "91000"); ws.SetCellInput(4, 4, "=B4-C4");
+      ws.SetCellInput(5, 1, "Total"); ws.SetCellInput(5, 2, "=SUM(B2:B4)"); ws.SetCellInput(5, 3, "=SUM(C2:C4)"); ws.SetCellInput(5, 4, "=SUM(D2:D4)");
+      wb->RecalculateFormulas();
+    }
+    return doc;
+  }
+  if (template_id == "pitch_deck") {
+    OfficeDocument doc = OfficeDocument::CreatePresentation("Product Pitch Deck");
+    doc.AddSlide("Problem & Opportunity", "Modern teams need fast, native, zero-GPL OOXML document workflows.");
+    doc.AddSlide("Product Architecture", "Native C++20 rendering for Word, Excel, and PowerPoint on HuxerUI.");
+    doc.AddSlide("Roadmap & Next Steps", "Q1: Core suite launch\nQ2: Cloud collaboration\nQ3: AI Agent integration");
+    if (auto* pres = doc.PresentationData()) {
+      pres->theme_id = "office_blue";
+      pres->master.logo_text = "HUXERUI";
+      pres->master.footer_text = "Product Pitch Deck";
+    }
+    return doc;
+  }
+  return OfficeDocument::CreateWord("Untitled Document");
+}
+
 std::string OfficeController::SearchQuery() const { (void)state_->ObserveUi(); return state_->search_query; }
 
 SearchOptions OfficeController::ActiveSearchOptions() const { (void)state_->ObserveUi(); return state_->search_opts; }

@@ -540,6 +540,10 @@ struct OfficeController::StateData {
   bool is_presenting = false;
   bool presenter_view_mode = false;
   bool slide_sorter_mode = false;
+  OfficeThemeMode theme_mode = OfficeThemeMode::Light;
+  WordPageViewMode word_page_view = WordPageViewMode::SinglePage;
+  bool backstage_open = false;
+  std::vector<RecentDocumentEntry> recent_docs;
 
   struct CopiedFormat {
     bool valid = false;

@@ -76,7 +76,7 @@ void SafeTruncateUtf8(std::string& s, std::size_t max_bytes) {
 }
 
 
-OfficePalette PaletteFor(DocumentFormat fmt) {
+OfficePalette PaletteFor(DocumentFormat fmt, OfficeThemeMode mode) {
   OfficePalette p;
   if (fmt == DocumentFormat::Xlsx) {
     p.accent = Color::Rgb(33, 115, 70);
@@ -99,6 +99,36 @@ OfficePalette PaletteFor(DocumentFormat fmt) {
     p.accent_ink = Color::Rgb(28, 63, 118);
     p.tab_strip = Color::Rgb(239, 243, 249);
     p.ribbon_tray = Color::Rgb(239, 243, 249);
+  }
+  if (mode == OfficeThemeMode::Dark) {
+    p.ribbon_tray = Color::Rgb(28, 34, 46);
+    p.tab_strip = Color::Rgb(24, 29, 40);
+    p.desk_bg = Color::Rgb(18, 22, 30);
+    p.chrome_bg = Color::Rgb(26, 31, 42);
+    p.surface = Color::Rgb(34, 41, 55);
+    p.surface_alt = Color::Rgb(41, 49, 66);
+    p.hairline = Color::Rgb(54, 64, 84);
+    p.border_strong = Color::Rgb(74, 87, 112);
+    p.ink = Color::Rgb(235, 241, 248);
+    p.ink_secondary = Color::Rgb(178, 190, 208);
+    p.ink_muted = Color::Rgb(126, 139, 160);
+    p.accent_soft = Color::Rgb(44, 58, 82);
+    p.accent_border = Color::Rgb(86, 124, 184);
+    p.accent_ink = Color::Rgb(147, 197, 253);
+    if (fmt == DocumentFormat::Xlsx) p.accent_ink = Color::Rgb(110, 231, 183);
+    else if (fmt == DocumentFormat::Pptx) p.accent_ink = Color::Rgb(253, 186, 116);
+  } else if (mode == OfficeThemeMode::EyeCare) {
+    p.ribbon_tray = Color::Rgb(220, 235, 217);
+    p.tab_strip = Color::Rgb(215, 231, 212);
+    p.desk_bg = Color::Rgb(204, 224, 200);
+    p.chrome_bg = Color::Rgb(226, 239, 223);
+    p.surface = Color::Rgb(236, 246, 233);
+    p.surface_alt = Color::Rgb(226, 239, 223);
+    p.hairline = Color::Rgb(190, 212, 186);
+    p.border_strong = Color::Rgb(162, 190, 158);
+    p.ink = Color::Rgb(30, 44, 34);
+    p.ink_secondary = Color::Rgb(68, 88, 74);
+    p.ink_muted = Color::Rgb(108, 128, 114);
   }
   return p;
 }
@@ -3160,6 +3190,137 @@ View SlideMasterPopoverBody(OfficeController controller, OfficePalette pal, Popu
           }),
     }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
   }.With(Spacing(6.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View OfficeBackstageView(OfficeController controller, OfficePalette pal) {
+  auto nav_tab = UseState<int>(0);
+  const int cur_nav = nav_tab;
+  const OfficeThemeMode cur_theme = controller.ThemeMode();
+  const DocumentStats st = controller.Stats();
+  const OfficeDocument* doc = controller.Document();
+  const auto recents = controller.RecentDocuments();
+
+  auto nav_item = [&](int idx, std::string lbl) -> View {
+    const bool active = (cur_nav == idx);
+    return Row {
+      Text(std::move(lbl)).Style(TextStyle{
+          Font::System(12.5F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Regular),
+          Color::White()}),
+    }.With(
+        Padding(EdgeInsets::Symmetric(14.0F, 9.0F)),
+        Background(active ? Color::Rgb(255, 255, 255, 0.22F) : Color::Transparent()),
+        CornerRadius(6.0F),
+        PointerCursor(PointerCursorKind::Hand))
+        .OnClick([nav_tab, idx] { nav_tab = idx; });
+  };
+
+  View sidebar = Column {
+    Row {
+      OfficeIcon(IconKind::ChevronLeft, Color::White(), 14.0F),
+      Text(Tr(strings::bs_close)).Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+    }.With(Spacing(6.0F), Padding(EdgeInsets::Symmetric(12.0F, 9.0F)),
+           Background(Color::Rgb(255, 255, 255, 0.14F)), CornerRadius(6.0F),
+           CrossAlign(CrossAxisAlignment::Center), PointerCursor(PointerCursorKind::Hand))
+        .OnClick([controller] { controller.SetBackstageOpen(false); }),
+    Column {}.With(Frame{.height = 10.0F}),
+    nav_item(0, Tr(strings::bs_new)),
+    nav_item(1, Tr(strings::bs_recent)),
+    nav_item(2, Tr(strings::bs_info)),
+    Spacer(),
+    Text(Tr(strings::bs_theme)).Style(TextStyle{Font::System(10.5F), Color::Rgb(255, 255, 255, 0.72F)}),
+    Row {
+      MiniToggle(Tr(strings::theme_light), pal, cur_theme == OfficeThemeMode::Light, true, FontWeight::Medium,
+                 FontSlant::Normal, TextDecoration::None, [controller] { controller.SetThemeMode(OfficeThemeMode::Light); }, 52.0F),
+      MiniToggle(Tr(strings::theme_dark), pal, cur_theme == OfficeThemeMode::Dark, true, FontWeight::Medium,
+                 FontSlant::Normal, TextDecoration::None, [controller] { controller.SetThemeMode(OfficeThemeMode::Dark); }, 52.0F),
+      MiniToggle(Tr(strings::theme_eyecare), pal, cur_theme == OfficeThemeMode::EyeCare, true, FontWeight::Medium,
+                 FontSlant::Normal, TextDecoration::None, [controller] { controller.SetThemeMode(OfficeThemeMode::EyeCare); }, 64.0F),
+    }.With(Spacing(4.0F)),
+  }.With(Frame{.width = 210.0F}, Spacing(6.0F), Padding(16.0F), Background(pal.accent),
+         CrossAlign(CrossAxisAlignment::Stretch));
+
+  Views content;
+  if (cur_nav == 0) {
+    content.Add(Text(Tr(strings::bs_new))
+                    .Style(TextStyle{Font::System(18.0F).WithWeight(FontWeight::SemiBold), pal.ink}));
+    auto tpl_card = [&](std::string tid, std::string title, std::string sub, Color badge_col, std::string glyph) -> View {
+      return Column {
+        Row {
+          Text(std::move(glyph)).Style(TextStyle{Font::System(14.0F).WithWeight(FontWeight::Bold), Color::White()}),
+        }.With(Frame{.width = 36.0F, .height = 36.0F}, MainAlign(MainAxisAlignment::Center),
+               CrossAlign(CrossAxisAlignment::Center), Background(badge_col), CornerRadius(8.0F)),
+        Text(std::move(title)).Style(TextStyle{Font::System(13.0F).WithWeight(FontWeight::SemiBold), pal.ink}),
+        Text(std::move(sub)).Style(TextStyle{Font::System(11.0F), pal.ink_muted}),
+      }.With(Frame{.width = 178.0F, .height = 112.0F}, Spacing(6.0F), Padding(14.0F),
+             Background(pal.surface), Border(pal.border_strong, 1.0F), CornerRadius(8.0F),
+             PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, tid = std::move(tid)] {
+            OfficeDocument next = OfficeController::CreateDocumentFromTemplate(tid);
+            const std::string title = next.Metadata().title;
+            const DocumentFormat f = next.Format();
+            controller.Load(std::move(next), title);
+            controller.RecordRecentDocument(title, "template:" + tid, f);
+            controller.SetBackstageOpen(false);
+          });
+    };
+    content.Add(Row {
+      tpl_card("blank_word", Tr(strings::tpl_blank_word), ".docx", Color::Rgb(43, 87, 154), "W"),
+      tpl_card("business_report", Tr(strings::tpl_report), ".docx", Color::Rgb(37, 99, 235), "W"),
+      tpl_card("budget_sheet", Tr(strings::tpl_budget), ".xlsx", Color::Rgb(33, 115, 70), "X"),
+      tpl_card("pitch_deck", Tr(strings::tpl_pitch), ".pptx", Color::Rgb(210, 71, 38), "P"),
+    }.With(Spacing(12.0F)));
+  } else if (cur_nav == 1) {
+    content.Add(Row {
+      Text(Tr(strings::bs_recent))
+          .Style(TextStyle{Font::System(18.0F).WithWeight(FontWeight::SemiBold), pal.ink}).With(Grow()),
+      MiniToggle(Tr(strings::bs_clear_recent), pal, false, !recents.empty(), FontWeight::Medium,
+                 FontSlant::Normal, TextDecoration::None, [controller] { controller.ClearRecentDocuments(); }, 82.0F),
+    }.With(CrossAlign(CrossAxisAlignment::Center)));
+    if (recents.empty()) {
+      content.Add(Text(Tr(strings::bs_no_recent)).Style(TextStyle{Font::System(12.5F), pal.ink_muted}));
+    } else {
+      for (const auto& entry : recents) {
+        const Color bc = (entry.format == DocumentFormat::Xlsx)
+                             ? Color::Rgb(33, 115, 70)
+                             : (entry.format == DocumentFormat::Pptx ? Color::Rgb(210, 71, 38) : Color::Rgb(43, 87, 154));
+        const char* g = (entry.format == DocumentFormat::Xlsx) ? "X" : (entry.format == DocumentFormat::Pptx ? "P" : "W");
+        content.Add(Row {
+          Row { Text(g).Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::Bold), Color::White()}) }
+              .With(Frame{.width = 24.0F, .height = 24.0F}, MainAlign(MainAxisAlignment::Center),
+                    CrossAlign(CrossAxisAlignment::Center), Background(bc), CornerRadius(5.0F)),
+          Column {
+            Text(entry.title).Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::Medium), pal.ink}),
+            Text(entry.path.empty() ? FormatExtName(entry.format) : entry.path)
+                .Style(TextStyle{Font::System(10.5F), pal.ink_muted}),
+          }.With(Grow(), Spacing(2.0F)),
+        }.With(Spacing(10.0F), Padding(10.0F), Background(pal.surface), Border(pal.hairline, 1.0F),
+               CornerRadius(6.0F), CrossAlign(CrossAxisAlignment::Center)));
+      }
+    }
+  } else {
+    content.Add(Text(Tr(strings::bs_info))
+                    .Style(TextStyle{Font::System(18.0F).WithWeight(FontWeight::SemiBold), pal.ink}));
+    auto info_row = [&](std::string k, std::string v) -> View {
+      return Row {
+        Text(std::move(k)).Style(TextStyle{Font::System(12.0F), pal.ink_muted}).With(Frame{.width = 120.0F}),
+        Text(std::move(v)).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), pal.ink}),
+      }.With(Padding(EdgeInsets::Symmetric(10.0F, 6.0F)), Background(pal.surface), Border(pal.hairline, 1.0F), CornerRadius(5.0F));
+    };
+    content.Add(info_row(Tr(strings::insp_title), controller.DisplayName()));
+    content.Add(info_row(Tr(strings::insp_format), FormatExtName(controller.Format())));
+    if (doc) {
+      content.Add(info_row(Tr(strings::insp_author), doc->Metadata().creator.empty() ? "-" : doc->Metadata().creator));
+    }
+    content.Add(info_row(Tr(strings::word_count_words), std::to_string(st.word_count)));
+    content.Add(info_row(Tr(strings::word_count_paragraphs), std::to_string(st.paragraph_count)));
+  }
+
+  return Row {
+    std::move(sidebar),
+    ScrollView(Column { std::move(content) }.With(Spacing(12.0F), Padding(24.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+        .With(Grow(), Background(pal.chrome_bg), ScrollBar()),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 #undef Tr

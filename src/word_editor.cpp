@@ -1078,6 +1078,58 @@ struct WordLayoutEngine {
       }
     }
 
+    if (page_mode && dual_page_ && pages.size() >= 2 && canvas_width >= 680.0F) {
+      const float col_gap = 22.0F * z;
+      float row_y = top_pad;
+      std::vector<Point> page_deltas(pages.size(), Point{0.0F, 0.0F});
+      for (std::size_t pi = 0; pi < pages.size(); pi += 2) {
+        const float w0 = pages[pi].paper_rect.width;
+        const float h0 = pages[pi].paper_rect.height;
+        if (pi + 1 < pages.size()) {
+          const float w1 = pages[pi + 1].paper_rect.width;
+          const float h1 = pages[pi + 1].paper_rect.height;
+          const float pair_w = w0 + col_gap + w1;
+          const float left_x = std::max(16.0F, (canvas_width - pair_w) * 0.5F);
+          page_deltas[pi] = {left_x - pages[pi].paper_rect.x, row_y - pages[pi].paper_rect.y};
+          page_deltas[pi + 1] = {left_x + w0 + col_gap - pages[pi + 1].paper_rect.x, row_y - pages[pi + 1].paper_rect.y};
+          row_y += std::max(h0, h1) + page_gap;
+        } else {
+          const float left_x = std::max(16.0F, (canvas_width - w0) * 0.5F);
+          page_deltas[pi] = {left_x - pages[pi].paper_rect.x, row_y - pages[pi].paper_rect.y};
+          row_y += h0 + page_gap;
+        }
+      }
+      for (std::size_t pi = 0; pi < pages.size(); ++pi) {
+        const Point d = page_deltas[pi];
+        pages[pi].paper_rect.x += d.x; pages[pi].paper_rect.y += d.y;
+        pages[pi].content_rect.x += d.x; pages[pi].content_rect.y += d.y;
+      }
+      for (auto& sl : slots) {
+        if (sl.page_index < page_deltas.size()) {
+          const Point d = page_deltas[sl.page_index];
+          sl.box_rect.x += d.x; sl.box_rect.y += d.y;
+          sl.text_origin.x += d.x; sl.text_origin.y += d.y;
+        }
+      }
+      for (auto& tbl : tables) {
+        if (tbl.page_index < page_deltas.size()) {
+          const Point d = page_deltas[tbl.page_index];
+          tbl.bounds.x += d.x; tbl.bounds.y += d.y;
+          tbl.add_row_btn.x += d.x; tbl.add_row_btn.y += d.y;
+          tbl.add_col_btn.x += d.x; tbl.add_col_btn.y += d.y;
+          for (auto& cx : tbl.col_x) cx += d.x;
+          for (auto& ry : tbl.row_y) ry += d.y;
+        }
+      }
+      for (auto& vis : visuals) {
+        if (vis.page_index < page_deltas.size()) {
+          const Point d = page_deltas[vis.page_index];
+          vis.bounds.x += d.x; vis.bounds.y += d.y;
+        }
+      }
+      next_page_y = row_y;
+    }
+
     if (page_mode) {
       total_height = next_page_y + 32.0F;
     } else {
@@ -1086,6 +1138,8 @@ struct WordLayoutEngine {
     }
     valid = true;
   }
+
+  bool dual_page_ = false;
 
   std::size_t SlotIndexForDocOffset(TextOffset offset) const {
     if (slots.empty()) return 0;
@@ -2346,8 +2400,16 @@ public:
     const std::uint64_t d_rev = ControllerAccess::DocRevision(shared_->controller);
     const std::uint64_t u_rev = ControllerAccess::UiRevision(shared_->controller);
     const std::uint64_t l_rev = client_->LocalRevision();
-    const float zoom = shared_->controller.Zoom();
+    const float raw_zoom = shared_->controller.Zoom();
     const bool page_mode = (shared_->controller.WordMode() == WordLayoutMode::PageLayout);
+    const WordPageViewMode pvm = shared_->controller.WordPageView();
+    const bool dual_page = page_mode && (pvm == WordPageViewMode::DualPage);
+    float zoom = raw_zoom;
+    if (page_mode && pvm == WordPageViewMode::FitWidth) {
+      zoom = std::clamp((bounds.width - 52.0F) / std::max(300.0F, shared_->options.page_width), 0.5F, 2.5F);
+    } else if (dual_page) {
+      zoom = std::min(raw_zoom, std::clamp((bounds.width - 68.0F) / std::max(600.0F, shared_->options.page_width * 2.0F), 0.45F, 1.5F));
+    }
     const bool show_tracked = shared_->controller.ShowTrackedChanges();
 
     auto& layout = client_->Layout();
@@ -2356,10 +2418,12 @@ public:
                               std::fabs(layout.canvas_width - bounds.width) > 0.5F ||
                               std::fabs(layout.zoom - zoom) > 0.001F ||
                               layout.page_mode != page_mode ||
+                              layout.dual_page_ != dual_page ||
                               observed_tracked_ != show_tracked;
 
     if (needs_layout) {
       observed_tracked_ = show_tracked;
+      layout.dual_page_ = dual_page;
       std::unordered_set<std::size_t> hit_set;
       for (const auto& m : shared_->controller.SearchMatches()) hit_set.insert(m.block_index);
       layout.Rebuild(measurer, *doc, *doc->Word(), bounds.width, zoom, page_mode, show_tracked,
@@ -2780,7 +2844,17 @@ public:
   void PaintBehindContent(const ViewNode& node, PaintContext& paint) const override {
     const Rect b = node.ContentBounds();
     const bool page_mode = client_->Layout().page_mode;
-    paint.DrawRect(b, page_mode ? Color::Rgb(234, 237, 242) : Color::White());
+    const OfficeThemeMode tm = shared_->controller.ThemeMode();
+    Color desk = Color::Rgb(234, 237, 242);
+    Color web_bg = Color::White();
+    if (tm == OfficeThemeMode::Dark) {
+      desk = Color::Rgb(18, 22, 30);
+      web_bg = Color::Rgb(242, 244, 248);
+    } else if (tm == OfficeThemeMode::EyeCare) {
+      desk = Color::Rgb(204, 224, 200);
+      web_bg = Color::Rgb(236, 246, 233);
+    }
+    paint.DrawRect(b, page_mode ? desk : web_bg);
   }
 
   void PaintAboveContent(const ViewNode& node, PaintContext& paint) const override {
@@ -2794,7 +2868,10 @@ public:
     const float scroll_y = shared_->scroll.Metrics().offset;
     const Rect visible{0.0F, scroll_y, bounds.width, bounds.height};
     const Color accent = Color::Rgb(43, 87, 154);
-    const Color paper_bg = word.page_color_rgb.empty() ? Color::White() : ParseHexColor(word.page_color_rgb, Color::White());
+    const Color default_paper = (shared_->controller.ThemeMode() == OfficeThemeMode::EyeCare)
+                                    ? Color::Rgb(237, 246, 234)
+                                    : Color::White();
+    const Color paper_bg = word.page_color_rgb.empty() ? default_paper : ParseHexColor(word.page_color_rgb, default_paper);
     const float z = layout.zoom;
 
     paint.PushClip(bounds);
