@@ -1,6 +1,7 @@
 #include <huxerui/office/view.h>
 
 #include "internal/controller_access.h"
+#include "internal/slide_stage.h"
 #include "internal/spreadsheet_view.h"
 #include "internal/word_editor.h"
 
@@ -4216,7 +4217,6 @@ huxerui::View SlideStageView(OfficeController controller, bool editable) {
 
   const auto& pres = *doc->PresentationData();
   const SlideVisualTheme theme = ResolveSlideTheme(pres.theme_id);
-  const float zoom = controller.Zoom();
 
   if (controller.SlideSorterMode()) {
     Views grid_rows;
@@ -4261,227 +4261,67 @@ huxerui::View SlideStageView(OfficeController controller, bool editable) {
         .With(Grow(), Background(pal.desk_bg), ScrollBar());
   }
 
-  const std::size_t idx = std::min(controller.ActiveSlideIndex(), pres.slides.size() - 1);
-  const Slide& slide = pres.slides[idx];
-  const Color slide_bg = slide.background_rgb.empty() ? theme.slide_bg : ParseHexColor(slide.background_rgb, theme.slide_bg);
-
-  std::string body_joined;
-  for (const auto& el : slide.elements) {
-    if (el.kind == SlideElementKind::Body) {
-      if (!body_joined.empty()) body_joined.push_back('\n');
-      body_joined.append(el.PlainText());
-    }
-  }
-
-  auto title_val = UseState(TextEditingValue::FromText(slide.title));
-  auto body_val = UseState(TextEditingValue::FromText(body_joined));
-  auto synced_idx = UseState(std::size_t{idx});
-  auto last_title = UseState(std::string(slide.title));
-  auto last_body = UseState(std::string(body_joined));
-  auto edit_tbl_el = UseState<std::size_t>(static_cast<std::size_t>(-1));
-  auto edit_tbl_r = UseState<std::size_t>(0);
-  auto edit_tbl_c = UseState<std::size_t>(0);
   auto stage_ctx = UsePopup();
   auto app_handle = UseApplication();
 
   auto open_slide_ctx = [stage_ctx, pal, controller, app_handle,
+                         l_front = Tr(strings::ctx_bring_front), l_back = Tr(strings::ctx_send_back),
+                         l_dup_el = Tr(strings::ctx_dup_element), l_del_el = Tr(strings::ctx_del_element),
                          l_copy = Tr(strings::ctx_copy), l_paste = Tr(strings::ctx_paste),
                          l_new = Tr(strings::ctx_new_slide), l_dup = Tr(strings::ctx_dup_slide),
                          l_tb = Tr(strings::ctx_insert_textbox), l_tbl = Tr(strings::ctx_insert_table),
                          l_ch = Tr(strings::ctx_insert_chart), l_play = Tr(strings::ctx_present_from_here),
-                         l_del = Tr(strings::ctx_delete_slide)](Point pos) {
-    ShowOfficeContextMenuAt(stage_ctx, pos, pal, {}, {
-        {.label = l_copy, .shortcut = "Ctrl+C", .icon = IconKind::Copy, .on_select = [controller, app_handle] {
-          const std::string t = controller.CopySelectionText();
-          if (!t.empty()) {
-            if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) (void)cb->WriteText(t);
-          }
-        }},
-        {.label = l_paste, .shortcut = "Ctrl+V", .icon = IconKind::Paste, .on_select = [controller, app_handle] {
-          if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
-            if (auto sys = cb->ReadText(); sys && !sys->empty()) controller.PasteTextAtSelection(*sys);
-          }
-        }},
-        {.is_divider = true},
-        {.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { controller.AddSlide(); }},
-        {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.DuplicateActiveSlide(); }},
-        {.is_divider = true},
-        {.label = l_tb, .icon = IconKind::TextBox, .on_select = [controller] { controller.AddTextBoxToActiveSlide(); }},
-        {.label = l_tbl, .icon = IconKind::Table, .on_select = [controller] { controller.AddTableToActiveSlide(3, 3); }},
-        {.label = l_ch, .icon = IconKind::Chart, .on_select = [controller] { controller.AddChartToActiveSlide(ChartKind::Bar, "Metrics"); }},
-        {.is_divider = true},
-        {.label = l_play, .icon = IconKind::Play, .on_select = [controller] { controller.SetPresenting(true); }},
-        {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteActiveSlide(); }},
-    }, 224.0F);
+                         l_del = Tr(strings::ctx_delete_slide)](std::optional<std::size_t> el_idx, Point pos) {
+    std::vector<OfficeMenuOption> items;
+    if (el_idx.has_value()) {
+      const std::size_t ei = *el_idx;
+      items.push_back({.label = l_front, .icon = IconKind::ArrowUp, .on_select = [controller, ei] {
+        controller.ReorderSlideElementZ(ei, true);
+      }});
+      items.push_back({.label = l_back, .icon = IconKind::ArrowDown, .on_select = [controller, ei] {
+        controller.ReorderSlideElementZ(ei, false);
+      }});
+      items.push_back({.label = l_dup_el, .icon = IconKind::Duplicate, .on_select = [controller, ei] {
+        controller.DuplicateSlideElement(ei);
+      }});
+      items.push_back({.label = l_del_el, .shortcut = "Del", .icon = IconKind::Trash, .on_select = [controller, ei] {
+        controller.RemoveSlideElement(ei);
+      }});
+      items.push_back({.is_divider = true});
+    }
+    items.push_back({.label = l_copy, .shortcut = "Ctrl+C", .icon = IconKind::Copy, .on_select = [controller, app_handle] {
+      const std::string t = controller.CopySelectionText();
+      if (!t.empty()) {
+        if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) (void)cb->WriteText(t);
+      }
+    }});
+    items.push_back({.label = l_paste, .shortcut = "Ctrl+V", .icon = IconKind::Paste, .on_select = [controller, app_handle] {
+      if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
+        if (auto sys = cb->ReadText(); sys && !sys->empty()) controller.PasteTextAtSelection(*sys);
+      }
+    }});
+    items.push_back({.is_divider = true});
+    items.push_back({.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { controller.AddSlide(); }});
+    items.push_back({.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.DuplicateActiveSlide(); }});
+    items.push_back({.is_divider = true});
+    items.push_back({.label = l_tb, .icon = IconKind::TextBox, .on_select = [controller] { controller.AddTextBoxToActiveSlide(); }});
+    items.push_back({.label = l_tbl, .icon = IconKind::Table, .on_select = [controller] { controller.AddTableToActiveSlide(3, 3); }});
+    items.push_back({.label = l_ch, .icon = IconKind::Chart, .on_select = [controller] { controller.AddChartToActiveSlide(ChartKind::Bar, "Metrics"); }});
+    items.push_back({.is_divider = true});
+    items.push_back({.label = l_play, .icon = IconKind::Play, .on_select = [controller] { controller.SetPresenting(true); }});
+    items.push_back({.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteActiveSlide(); }});
+    ShowOfficeContextMenuAt(stage_ctx, pos, pal, {}, std::move(items), 228.0F);
   };
 
-  const std::string& prev_t = last_title;
-  const std::string& prev_b = last_body;
-  if (synced_idx != idx) {
-    title_val = TextEditingValue::FromText(slide.title);
-    body_val = TextEditingValue::FromText(body_joined);
-    last_title = slide.title;
-    last_body = body_joined;
-    synced_idx = idx;
-    edit_tbl_el = static_cast<std::size_t>(-1);
-  } else {
-    if (prev_t != slide.title) {
-      title_val = TextEditingValue::FromText(slide.title);
-      last_title = slide.title;
-    }
-    if (prev_b != body_joined) {
-      body_val = TextEditingValue::FromText(body_joined);
-      last_body = body_joined;
-    }
-  }
-
-  const float aspect_h_over_w = static_cast<float>(pres.slide_height_pt / std::max(1.0, pres.slide_width_pt));
-  const float stage_w = std::clamp(static_cast<float>(pres.slide_width_pt) * 0.86F * zoom, 500.0F, 1280.0F);
-  const float stage_h = stage_w * aspect_h_over_w;
-  const bool is_title_layout = (slide.layout_name == "Title Slide" || slide.layout_name == "Section Header");
-  const float inner_w = stage_w - 88.0F * zoom;
-
-  Views stage_items;
-  if (editable) {
-    auto title_theme = CompactInputTheme(theme.stripe, true, (is_title_layout ? 32.0F : 26.0F) * zoom,
-                                         FontWeight::Bold, theme.title_ink, 40.0F * zoom, {}, slide_bg);
-    auto body_theme = CompactInputTheme(theme.stripe, true, 15.0F * zoom, FontWeight::Regular,
-                                        theme.body_ink, 80.0F * zoom, {}, slide_bg);
-
-    stage_items.Add(
-        Theme(title_theme,
-              TextField(title_val)
-                  .Placeholder(Tr(strings::ppt_title_placeholder))
-                  .Align(is_title_layout ? TextAlign::Center : TextAlign::Leading)
-                  .OnChanged([controller, title_val, last_title](const TextEditingValue& v) {
-                    title_val = v;
-                    last_title = v.text;
-                    controller.EditActiveSlideTitle(v.text);
-                  })));
-    stage_items.Add(Column {}.With(Frame{.height = 2.0F}, Background(theme.divider)));
-    stage_items.Add(
-        Theme(body_theme,
-              TextField(body_val)
-                  .Placeholder(Tr(strings::ppt_body_placeholder))
-                  .Align(is_title_layout ? TextAlign::Center : TextAlign::Leading)
-                  .LineLimits(TextFieldLineLimits::MultiLine(3, 8))
-                  .OnChanged([controller, body_val, last_body](const TextEditingValue& v) {
-                    body_val = v;
-                    last_body = v.text;
-                    controller.EditActiveSlideBody(v.text);
-                  })));
-  } else {
-    stage_items.Add(
-        Text(slide.title)
-            .Align(is_title_layout ? TextAlign::Center : TextAlign::Leading)
-            .Style(TextStyle{Font::System((is_title_layout ? 32.0F : 26.0F) * zoom).WithWeight(FontWeight::Bold),
-                             theme.title_ink}));
-    stage_items.Add(Column {}.With(Frame{.height = 2.0F}, Background(theme.divider)));
-    stage_items.Add(
-        Text(body_joined)
-            .Align(is_title_layout ? TextAlign::Center : TextAlign::Leading)
-            .Style(TextStyle{Font::System(15.0F * zoom), theme.body_ink}));
-  }
-
-  const std::size_t active_te = edit_tbl_el;
-  const std::size_t active_tr = edit_tbl_r;
-  const std::size_t active_tc = edit_tbl_c;
-  for (std::size_t ei = 0; ei < slide.elements.size(); ++ei) {
-    const auto& el = slide.elements[ei];
-    if (el.kind == SlideElementKind::TextBox) {
-      stage_items.Add(
-          Row {
-            Text(el.PlainText()).Style(TextStyle{Font::System(13.0F * zoom), theme.title_ink}).With(Grow()),
-            editable ? MiniIconToggle(IconKind::Trash, pal, false, true,
-                                      [controller, ei] { controller.RemoveSlideElement(ei); }, 22.0F)
-                     : View(Column {}.With(Frame{.width = 1.0F})),
-          }.With(
-              Spacing(6.0F),
-              Padding(10.0F * zoom),
-              Background(Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.12F}),
-              Border(theme.stripe, 1.0F),
-              CornerRadius(5.0F),
-              CrossAlign(CrossAxisAlignment::Center)));
-    } else if (el.kind == SlideElementKind::Picture && !el.image_id.empty()) {
-      stage_items.Add(EmbeddedImageCard(
-          *doc, el.image_id, el.alt_text, 70.0, inner_w, pal, editable, {},
-          [controller, ei] { controller.RemoveSlideElement(ei); }));
-    } else if (el.kind == SlideElementKind::Video && el.video) {
-      stage_items.Add(EmbeddedVideoCard(
-          *el.video, pal, inner_w * 0.78F, zoom,
-          editable ? std::function<void()>([controller, ei] { controller.RemoveSlideElement(ei); })
-                   : std::function<void()>{}));
-    } else if (el.kind == SlideElementKind::Chart && el.chart) {
-      stage_items.Add(OfficeChartCard(
-          *el.chart, pal, inner_w, zoom,
-          [controller, ei](ChartKind k) { controller.SetSlideChartKind(ei, k); },
-          editable ? std::function<void()>([controller, ei] { controller.RemoveSlideElement(ei); })
-                   : std::function<void()>{}));
-    } else if (el.kind == SlideElementKind::Table && el.table) {
-      const std::pair<std::size_t, std::size_t> cell_pair =
-          (active_te == ei) ? std::make_pair(active_tr, active_tc)
-                            : std::make_pair(static_cast<std::size_t>(-1), static_cast<std::size_t>(-1));
-      const std::size_t last_r = el.table->rows.empty() ? 0 : el.table->rows.size() - 1;
-      const std::size_t last_c = el.table->ColCount() > 0 ? el.table->ColCount() - 1 : 0;
-      stage_items.Add(RenderWordTable(
-          *el.table, pal, inner_w, zoom, editable, active_te == ei, ei + 500, cell_pair,
-          [edit_tbl_el, edit_tbl_r, edit_tbl_c, ei](std::size_t r, std::size_t c) {
-            edit_tbl_el = ei;
-            edit_tbl_r = r;
-            edit_tbl_c = c;
-          },
-          [controller, ei](std::size_t r, std::size_t c, std::string txt) {
-            controller.EditActiveSlideTableCell(ei, r, c, std::move(txt));
-          },
-          [edit_tbl_el] { edit_tbl_el = static_cast<std::size_t>(-1); },
-          [controller, ei, last_r] { controller.InsertSlideTableRow(ei, last_r, true); },
-          [controller, ei, last_c] { controller.InsertSlideTableColumn(ei, last_c, true); }));
-    }
-  }
-
-  stage_items.Add(Spacer());
-  stage_items.Add(
-      Row {
-        Text(slide.layout_name.empty() ? Tr(strings::library_name) : slide.layout_name)
-            .Style(TextStyle{Font::System(10.5F * zoom), theme.footer_ink}),
-        Spacer(),
-        Text(std::to_string(idx + 1) + " / " + std::to_string(pres.slides.size()))
-            .Style(TextStyle{Font::System(10.5F * zoom), theme.footer_ink}),
-      });
-
-  bool has_extra_blocks = false;
-  for (const auto& el : slide.elements) {
-    if (el.kind == SlideElementKind::TextBox || el.kind == SlideElementKind::Picture ||
-        el.kind == SlideElementKind::Video || el.kind == SlideElementKind::Chart ||
-        el.kind == SlideElementKind::Table) {
-      has_extra_blocks = true;
-      break;
-    }
-  }
-  View slide_card = Column {
-    Column {}.With(Frame{.height = 6.0F * zoom}, Background(theme.stripe)),
-    Column { std::move(stage_items) }.With(
-        Grow(),
-        Spacing(12.0F * zoom),
-        Padding(EdgeInsets::Symmetric(44.0F * zoom, 30.0F * zoom)),
-        CrossAlign(CrossAxisAlignment::Stretch)),
-  }.With(
-      Frame{.width = stage_w,
-            .height = !has_extra_blocks ? std::optional<float>(stage_h) : std::nullopt,
-            .min_height = stage_h},
-      Background(slide_bg),
-      Border(pal.border_strong, 1.0F),
-      Shadow{Color::Rgb(15, 23, 42, 0.09F), {0.0F, 3.0F}, 12.0F, 0.0F},
-      CrossAlign(CrossAxisAlignment::Stretch))
-      .On<ViewEvents::ContextMenuRequested>([open_slide_ctx](Point pos) {
-        open_slide_ctx(pos);
-      });
+  View stage_canvas = internal::SlideStageSurface(
+      controller, editable,
+      internal::SlideStageCallbacks{.on_context_menu = open_slide_ctx});
 
   return ScrollView(
       Column {
         Row {
           Spacer(),
-          std::move(slide_card),
+          std::move(stage_canvas),
           Spacer(),
         },
       }.With(Padding(28.0F), CrossAlign(CrossAxisAlignment::Stretch)))

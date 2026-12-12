@@ -735,6 +735,17 @@ public:
   bool SetSlideChartKind(std::size_t element_index, ChartKind kind) const;
   /// @brief Removes an element by index from the active slide.
   bool RemoveSlideElement(std::size_t element_index) const;
+  /// @brief Returns the 0-based index of the currently selected element on the active slide, if any.
+  std::optional<std::size_t> SelectedSlideElementIndex() const;
+  /// @brief Selects (or deselects when nullopt) an element on the active slide.
+  void SelectSlideElement(std::optional<std::size_t> element_index) const;
+  /// @brief Updates the freeform position and size (in slide points) of an element on the active slide.
+  bool MoveResizeSlideElement(std::size_t element_index, double x_pt, double y_pt,
+                              double width_pt, double height_pt) const;
+  /// @brief Moves an element to the top (to_front=true) or bottom (to_front=false) of the slide z-order.
+  bool ReorderSlideElementZ(std::size_t element_index, bool to_front) const;
+  /// @brief Duplicates an element on the active slide with a small diagonal offset and selects the copy.
+  bool DuplicateSlideElement(std::size_t element_index) const;
   /// @brief Sets the transition effect name ("none", "fade", "push", "wipe", "zoom") on the active slide.
   bool SetActiveSlideTransition(std::string transition) const;
   /// @brief Sets a custom slide background RGB hex (or empty to follow theme) on the active slide.

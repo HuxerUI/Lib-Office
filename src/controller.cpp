@@ -526,6 +526,7 @@ struct OfficeController::StateData {
   bool show_formulas = false;
 
   std::size_t active_slide = 0;
+  std::optional<std::size_t> selected_slide_element;
   bool show_speaker_notes = true;
   bool is_presenting = false;
   bool slide_sorter_mode = false;
@@ -4004,7 +4005,11 @@ std::size_t OfficeController::ActiveSlideIndex() const { (void)state_->ObserveUi
 void OfficeController::SetActiveSlide(std::size_t slide_index) const {
   if (!state_->doc || !state_->doc->PresentationData()) return;
   if (slide_index >= state_->doc->PresentationData()->slides.size()) return;
-  if (state_->active_slide != slide_index) { state_->active_slide = slide_index; state_->NotifyUiChanged(); }
+  if (state_->active_slide != slide_index) {
+    state_->active_slide = slide_index;
+    state_->selected_slide_element.reset();
+    state_->NotifyUiChanged();
+  }
 }
 
 void OfficeController::NextSlide() const {
@@ -4069,10 +4074,16 @@ bool OfficeController::AddTextBoxToActiveSlide(std::string text) const {
   el.kind = SlideElementKind::TextBox;
   el.id = std::to_string(sl.elements.size() + 10);
   el.name = "TextBox " + el.id;
+  const double shift = static_cast<double>(sl.elements.size() % 5) * 18.0;
+  el.x_pt = 96.0 + shift;
+  el.y_pt = 320.0 + shift * 0.5;
+  el.width_pt = 340.0;
+  el.height_pt = 76.0;
   OfficeParagraph p;
   p.runs.push_back(OfficeRun{.text = std::move(text)});
   el.paragraphs.push_back(std::move(p));
   sl.elements.push_back(std::move(el));
+  state_->selected_slide_element = sl.elements.size() - 1;
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;
@@ -4106,8 +4117,13 @@ bool OfficeController::AddTableToActiveSlide(std::size_t rows, std::size_t cols)
   el.kind = SlideElementKind::Table;
   el.id = std::to_string(sl.elements.size() + 20);
   el.name = "Table " + el.id;
+  el.x_pt = 72.0;
+  el.y_pt = 210.0;
+  el.width_pt = 520.0;
+  el.height_pt = std::clamp(static_cast<double>(rows) * 34.0 + 14.0, 96.0, 260.0);
   el.table = std::move(tbl);
   sl.elements.push_back(std::move(el));
+  state_->selected_slide_element = sl.elements.size() - 1;
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;
@@ -5437,9 +5453,15 @@ bool OfficeController::AddImageToActiveSlide(huxerui::Bytes encoded_bytes, std::
   SlideElement el;
   el.kind = SlideElementKind::Picture;
   el.name = asset.alt_text;
+  el.x_pt = 520.0;
+  el.y_pt = 150.0;
+  el.width_pt = 340.0;
+  el.height_pt = 220.0;
   el.image_id = id;
   el.alt_text = std::move(caption);
-  state_->doc->PresentationData()->slides[state_->active_slide].elements.push_back(std::move(el));
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  els.push_back(std::move(el));
+  state_->selected_slide_element = els.size() - 1;
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;
@@ -5452,12 +5474,18 @@ bool OfficeController::AddVideoToActiveSlide(std::string title, std::string sour
   SlideElement el;
   el.kind = SlideElementKind::Video;
   el.name = title.empty() ? "Slide Video" : title;
+  el.x_pt = 500.0;
+  el.y_pt = 160.0;
+  el.width_pt = 360.0;
+  el.height_pt = 210.0;
   el.video = OfficeVideo{
       .title = title.empty() ? "Slide Video" : std::move(title),
       .source_path = std::move(source_path),
       .duration_text = duration.empty() ? "02:15" : std::move(duration),
   };
-  state_->doc->PresentationData()->slides[state_->active_slide].elements.push_back(std::move(el));
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  els.push_back(std::move(el));
+  state_->selected_slide_element = els.size() - 1;
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;
@@ -5470,6 +5498,10 @@ bool OfficeController::AddChartToActiveSlide(ChartKind kind, std::string title) 
   SlideElement el;
   el.kind = SlideElementKind::Chart;
   el.name = title.empty() ? "Slide Chart" : title;
+  el.x_pt = 480.0;
+  el.y_pt = 150.0;
+  el.width_pt = 400.0;
+  el.height_pt = 250.0;
   el.chart = OfficeChart{
       .kind = kind,
       .title = title.empty() ? "Quarterly Growth" : std::move(title),
@@ -5477,7 +5509,9 @@ bool OfficeController::AddChartToActiveSlide(ChartKind kind, std::string title) 
       .values = {34.0, 58.0, 74.0, 96.0},
       .height_pt = 175.0,
   };
-  state_->doc->PresentationData()->slides[state_->active_slide].elements.push_back(std::move(el));
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  els.push_back(std::move(el));
+  state_->selected_slide_element = els.size() - 1;
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;
@@ -5502,6 +5536,93 @@ bool OfficeController::RemoveSlideElement(std::size_t element_index) const {
   state_->PushUndoAndDetach();
   auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
   els.erase(els.begin() + static_cast<std::ptrdiff_t>(element_index));
+  if (state_->selected_slide_element) {
+    if (*state_->selected_slide_element == element_index) state_->selected_slide_element.reset();
+    else if (*state_->selected_slide_element > element_index) *state_->selected_slide_element -= 1;
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+std::optional<std::size_t> OfficeController::SelectedSlideElementIndex() const {
+  (void)state_->ObserveUi();
+  if (!state_->doc || !state_->doc->PresentationData()) return std::nullopt;
+  const auto& slides = state_->doc->PresentationData()->slides;
+  if (state_->active_slide >= slides.size() || !state_->selected_slide_element) return std::nullopt;
+  if (*state_->selected_slide_element >= slides[state_->active_slide].elements.size()) return std::nullopt;
+  return state_->selected_slide_element;
+}
+
+void OfficeController::SelectSlideElement(std::optional<std::size_t> element_index) const {
+  if (element_index && state_->doc && state_->doc->PresentationData()) {
+    const auto& slides = state_->doc->PresentationData()->slides;
+    if (state_->active_slide >= slides.size() || *element_index >= slides[state_->active_slide].elements.size()) {
+      element_index.reset();
+    }
+  }
+  if (state_->selected_slide_element != element_index) {
+    state_->selected_slide_element = element_index;
+    state_->NotifyUiChanged();
+  }
+}
+
+bool OfficeController::MoveResizeSlideElement(std::size_t element_index, double x_pt, double y_pt,
+                                              double width_pt, double height_pt) const {
+  if (!state_->doc || !state_->doc->PresentationData()) return false;
+  const auto& slides = state_->doc->PresentationData()->slides;
+  if (state_->active_slide >= slides.size() || element_index >= slides[state_->active_slide].elements.size()) return false;
+  state_->PushUndoAndDetach();
+  const auto& pres = *state_->doc->PresentationData();
+  auto& el = state_->doc->PresentationData()->slides[state_->active_slide].elements[element_index];
+  el.width_pt = std::clamp(width_pt, 48.0, std::max(48.0, pres.slide_width_pt));
+  el.height_pt = std::clamp(height_pt, 28.0, std::max(28.0, pres.slide_height_pt));
+  el.x_pt = std::clamp(x_pt, -el.width_pt * 0.5, pres.slide_width_pt - 24.0);
+  el.y_pt = std::clamp(y_pt, -el.height_pt * 0.5, pres.slide_height_pt - 24.0);
+  state_->selected_slide_element = element_index;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ReorderSlideElementZ(std::size_t element_index, bool to_front) const {
+  if (!state_->doc || !state_->doc->PresentationData()) return false;
+  const auto& slides = state_->doc->PresentationData()->slides;
+  if (state_->active_slide >= slides.size()) return false;
+  const std::size_t n = slides[state_->active_slide].elements.size();
+  if (element_index >= n || n <= 1) return false;
+  const std::size_t target = to_front ? (n - 1) : 0;
+  if (element_index == target) return false;
+  state_->PushUndoAndDetach();
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  SlideElement item = std::move(els[element_index]);
+  els.erase(els.begin() + static_cast<std::ptrdiff_t>(element_index));
+  els.insert(els.begin() + static_cast<std::ptrdiff_t>(target), std::move(item));
+  state_->selected_slide_element = target;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::DuplicateSlideElement(std::size_t element_index) const {
+  if (!state_->doc || !state_->doc->PresentationData()) return false;
+  const auto& slides = state_->doc->PresentationData()->slides;
+  if (state_->active_slide >= slides.size() || element_index >= slides[state_->active_slide].elements.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& pres = *state_->doc->PresentationData();
+  auto& els = pres.slides[state_->active_slide].elements;
+  SlideElement copy = els[element_index];
+  if (copy.width_pt <= 1.0 || copy.height_pt <= 1.0) {
+    copy.x_pt = 96.0;
+    copy.y_pt = 160.0;
+    copy.width_pt = 320.0;
+    copy.height_pt = 90.0;
+  }
+  copy.x_pt = std::min(pres.slide_width_pt - 48.0, copy.x_pt + 22.0);
+  copy.y_pt = std::min(pres.slide_height_pt - 36.0, copy.y_pt + 22.0);
+  copy.id = std::to_string(els.size() + 50);
+  els.push_back(std::move(copy));
+  state_->selected_slide_element = els.size() - 1;
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;

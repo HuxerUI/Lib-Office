@@ -917,6 +917,25 @@ void TestInteractiveEditingAndFormatting() {
     EXPECT(fctrl.SetActiveSheetTabColor("2B579A"));
     EXPECT(fctrl.Document()->WorkbookData()->sheets[0].tab_color_rgb == "2B579A");
   }
+
+  // B2-1: Freeform slide canvas selection, move/resize, z-order, and duplicate element
+  {
+    OfficeController pctrl(OfficeDocument::CreatePresentation("Freeform Deck"));
+    pctrl.AddSlide("Roadmap", "Q1-Q4 Milestones");
+    EXPECT(pctrl.AddTextBoxToActiveSlide("Callout A"));
+    const auto sel0 = pctrl.SelectedSlideElementIndex();
+    EXPECT(sel0.has_value());
+    EXPECT(pctrl.MoveResizeSlideElement(*sel0, 120.0, 260.0, 360.0, 88.0));
+    const auto& el = pctrl.Document()->PresentationData()->slides[1].elements[*sel0];
+    EXPECT(std::fabs(el.x_pt - 120.0) < 0.1 && std::fabs(el.width_pt - 360.0) < 0.1);
+    EXPECT(pctrl.DuplicateSlideElement(*sel0));
+    const std::size_t n_els = pctrl.Document()->PresentationData()->slides[1].elements.size();
+    EXPECT(pctrl.SelectedSlideElementIndex() == n_els - 1);
+    EXPECT(pctrl.ReorderSlideElementZ(n_els - 1, false));
+    EXPECT(pctrl.SelectedSlideElementIndex() == 0);
+    EXPECT(pctrl.ReorderSlideElementZ(0, true));
+    EXPECT(pctrl.SelectedSlideElementIndex() == n_els - 1);
+  }
 }
 
 int main() {

@@ -1364,10 +1364,24 @@ std::size_t OfficeDocument::AddSlide(std::string title, std::string body) {
   s.index = static_cast<std::uint32_t>(pres.slides.size() + 1);
   s.slide_id = std::to_string(256 + pres.slides.size());
   s.title = title.empty() ? ("Slide " + std::to_string(s.index)) : std::move(title);
+  s.elements.push_back(SlideElement{
+      .kind = SlideElementKind::Title,
+      .id = "1",
+      .name = "Title",
+      .x_pt = 56.0,
+      .y_pt = 36.0,
+      .width_pt = std::max(320.0, pres.slide_width_pt - 112.0),
+      .height_pt = 64.0,
+      .paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = s.title, .bold = true}}}}});
   if (!body.empty()) {
     s.elements.push_back(SlideElement{
         .kind = SlideElementKind::Body,
+        .id = "2",
         .name = "Body",
+        .x_pt = 56.0,
+        .y_pt = 122.0,
+        .width_pt = std::max(320.0, pres.slide_width_pt - 112.0),
+        .height_pt = 210.0,
         .paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = std::move(body)}}}}});
   }
   pres.slides.push_back(std::move(s));
