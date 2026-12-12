@@ -3831,17 +3831,17 @@ huxerui::View SpreadsheetFormulaBar(OfficeController controller, bool editable) 
   const CellSelection sel = controller.ActiveCellSelection();
   const std::string addr = sel.Address();
   const std::string formula_text = controller.ActiveFormulaBarText();
-  const std::uint64_t rev = controller.Revision();
+  const std::uint64_t doc_rev = internal::ControllerAccess::DocRevision(controller);
 
   auto input_val = UseState(TextEditingValue::FromText(formula_text));
   auto synced_addr = UseState(std::string(addr));
-  auto synced_rev = UseState(std::uint64_t{rev});
+  auto synced_doc_rev = UseState(std::uint64_t{doc_rev});
 
   const std::string& prev_addr = synced_addr;
-  if (prev_addr != addr || synced_rev != rev) {
+  if (prev_addr != addr || synced_doc_rev != doc_rev) {
     input_val = TextEditingValue::FromText(formula_text);
     synced_addr = addr;
-    synced_rev = rev;
+    synced_doc_rev = doc_rev;
   }
 
   auto fx_theme = CompactInputTheme(pal.accent, true, 12.5F, FontWeight::Regular, pal.ink, 24.0F);

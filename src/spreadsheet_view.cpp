@@ -78,23 +78,21 @@ const MergedRange* FindMergedRange(const Worksheet& ws, std::uint32_t r, std::ui
   return nullptr;
 }
 
-struct InlineCellEditInfo {
-  bool active = false;
-  std::uint32_t row = 1;
-  std::uint32_t col = 1;
-  std::string initial_text;
-  Rect rect{};
-};
-
 struct SpreadsheetSharedState {
   OfficeController controller;
   SpreadsheetViewOptions options;
   SpreadsheetSurfaceCallbacks callbacks;
   std::shared_ptr<Clipboard> clipboard;
   ViewHandle grid_handle;
+  PopupHandle edit_popup;
   State<float> scroll_x;
   State<float> scroll_y;
-  State<InlineCellEditInfo> inline_edit;
+  State<PointerCursorKind> cursor_kind;
+  Point window_origin{};
+  std::optional<LayerId> active_edit_layer;
+  bool inline_edit_active = false;
+  std::function<void(std::uint32_t, std::uint32_t, std::string, Rect)> open_inline_editor;
+  std::function<void()> close_inline_editor;
 };
 
 struct SpreadsheetGridModifier;
@@ -113,6 +111,7 @@ public:
   PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer&) override {
     const Rect cb = node.ContentBounds();
     viewport_size_ = Size{cb.width, cb.height};
+    shared_->window_origin = node.LocalToWindow(Point{0.0F, 0.0F});
     const std::uint64_t d_rev = ControllerAccess::DocRevision(shared_->controller);
     const std::uint64_t u_rev = ControllerAccess::UiRevision(shared_->controller);
     const float sx = shared_->scroll_x;
@@ -128,6 +127,33 @@ public:
     return changed ? PaintInvalidation::Foreground : PaintInvalidation::None;
   }
 
+  void OnHover(ViewNode& node, const HoverEvent& event) override {
+    if (event.type == HoverEventType::Leave) {
+      if (!drag_pointer_id_) {
+        SetCursor(PointerCursorKind::Default);
+      }
+      return;
+    }
+    if (drag_pointer_id_) {
+      SetCursor(CursorForDragMode(drag_mode_));
+      return;
+    }
+    auto doc = ControllerAccess::SharedDoc(shared_->controller);
+    if (!doc || !doc->WorkbookData() || doc->WorkbookData()->sheets.empty()) {
+      SetCursor(PointerCursorKind::Default);
+      return;
+    }
+    const auto& sheets = doc->WorkbookData()->sheets;
+    const std::size_t s_idx = std::min(shared_->controller.ActiveSheetIndex(), sheets.size() - 1);
+    const Worksheet& ws = sheets[s_idx];
+    const Rect cb = node.ContentBounds();
+    const GridMetrics m = ComputeMetrics(ws, Size{cb.width, cb.height});
+    const float sx = std::clamp<float>(shared_->scroll_x, 0.0F, m.max_scroll_x);
+    const float sy = std::clamp<float>(shared_->scroll_y, 0.0F, m.max_scroll_y);
+
+    SetCursor(ResolveHoverCursor(event.position, ws, m, sx, sy));
+  }
+
   PointerResult OnPointer(ViewNode& node, const PointerEvent& event) override {
     auto doc = ControllerAccess::SharedDoc(shared_->controller);
     if (!doc || !doc->WorkbookData() || doc->WorkbookData()->sheets.empty()) return PointerResult::Ignored;
@@ -141,6 +167,8 @@ public:
     const float sy = std::clamp<float>(shared_->scroll_y, 0.0F, m.max_scroll_y);
 
     if (event.type == PointerEventType::Down) {
+      drag_mode_ = DragMode::None;
+      drag_pointer_id_.reset();
       if (event.changed_button == PointerButton::Secondary) {
         CancelInlineEdit();
         if (auto cell = HitTestCell(event.position, m, sx, sy)) {
@@ -191,6 +219,7 @@ public:
               resize_start_coord_ = event.position.x;
               resize_start_extent_ = m.ColWidth(*col_edge);
               live_resize_extent_ = resize_start_extent_;
+              SetCursor(PointerCursorKind::ResizeHorizontal);
               dirty_paint_ = true;
               InvalidatePaint();
               return PointerResult::Capture;
@@ -213,6 +242,7 @@ public:
               resize_start_coord_ = event.position.y;
               resize_start_extent_ = m.RowHeight(*row_edge);
               live_resize_extent_ = resize_start_extent_;
+              SetCursor(PointerCursorKind::ResizeVertical);
               dirty_paint_ = true;
               InvalidatePaint();
               return PointerResult::Capture;
@@ -245,7 +275,10 @@ public:
             fill_dst_c0_ = c0;
             fill_dst_r1_ = r1;
             fill_dst_c1_ = c1;
+            last_drag_r_ = r1;
+            last_drag_c_ = c1;
             drag_pos_ = event.position;
+            SetCursor(PointerCursorKind::Crosshair);
             dirty_paint_ = true;
             InvalidatePaint();
             return PointerResult::Capture;
@@ -303,6 +336,8 @@ public:
           drag_pointer_id_ = event.pointer_id;
           drag_anchor_r_ = event.modifiers.shift ? cur.anchor_row : target_r;
           drag_anchor_c_ = event.modifiers.shift ? cur.anchor_col : target_c;
+          last_drag_r_ = target_r;
+          last_drag_c_ = target_c;
           drag_pos_ = event.position;
           dirty_paint_ = true;
           InvalidatePaint();
@@ -311,7 +346,8 @@ public:
       }
     }
 
-    if (drag_pointer_id_ && *drag_pointer_id_ == event.pointer_id) {
+    if (drag_pointer_id_ &&
+        (*drag_pointer_id_ == event.pointer_id || event.type == PointerEventType::Cancel)) {
       if (event.type == PointerEventType::Move) {
         drag_pos_ = event.position;
         if (drag_mode_ == DragMode::ResizeCol) {
@@ -331,17 +367,25 @@ public:
         if (drag_mode_ == DragMode::FillHandle) {
           const std::uint32_t r = RowAtY(event.position.y, m, sy);
           const std::uint32_t c = ColAtX(event.position.x, m, sx);
-          UpdateFillTarget(r, c);
-          dirty_paint_ = true;
-          InvalidatePaint();
+          if (r != last_drag_r_ || c != last_drag_c_) {
+            last_drag_r_ = r;
+            last_drag_c_ = c;
+            UpdateFillTarget(r, c);
+            dirty_paint_ = true;
+            InvalidatePaint();
+          }
           return PointerResult::Handled;
         }
         if (drag_mode_ == DragMode::SelectRange) {
           const std::uint32_t r = RowAtY(event.position.y, m, sy);
           const std::uint32_t c = ColAtX(event.position.x, m, sx);
-          shared_->controller.SelectRange(drag_anchor_r_, drag_anchor_c_, r, c);
-          dirty_paint_ = true;
-          InvalidatePaint();
+          if (r != last_drag_r_ || c != last_drag_c_) {
+            last_drag_r_ = r;
+            last_drag_c_ = c;
+            shared_->controller.SelectRange(drag_anchor_r_, drag_anchor_c_, r, c);
+            dirty_paint_ = true;
+            InvalidatePaint();
+          }
           return PointerResult::Handled;
         }
       }
@@ -362,6 +406,7 @@ public:
             }
           }
         }
+        SetCursor(ResolveHoverCursor(event.position, ws, m, sx, sy));
         dirty_paint_ = true;
         InvalidatePaint();
         return PointerResult::Handled;
@@ -386,14 +431,14 @@ public:
     float sy = shared_->scroll_y;
     bool moved = false;
     const float speed = 520.0F * static_cast<float>(frame.delta_time);
-    if (drag_pos_.y > sz.height - 16.0F) {
+    if (drag_pos_.y > sz.height - 16.0F && sy < m.max_scroll_y) {
       sy = std::clamp(sy + speed, 0.0F, m.max_scroll_y);
       moved = true;
     } else if (drag_pos_.y < m.col_hdr_h + m.frozen_h + 8.0F && sy > 0.0F) {
       sy = std::max(0.0F, sy - speed);
       moved = true;
     }
-    if (drag_pos_.x > sz.width - 16.0F) {
+    if (drag_pos_.x > sz.width - 16.0F && sx < m.max_scroll_x) {
       sx = std::clamp(sx + speed, 0.0F, m.max_scroll_x);
       moved = true;
     } else if (drag_pos_.x < m.row_hdr_w + m.frozen_w + 8.0F && sx > 0.0F) {
@@ -405,14 +450,17 @@ public:
       shared_->scroll_y = sy;
       const std::uint32_t r = RowAtY(drag_pos_.y, m, sy);
       const std::uint32_t c = ColAtX(drag_pos_.x, m, sx);
+      last_drag_r_ = r;
+      last_drag_c_ = c;
       if (drag_mode_ == DragMode::FillHandle) {
         UpdateFillTarget(r, c);
       } else {
         shared_->controller.SelectRange(drag_anchor_r_, drag_anchor_c_, r, c);
       }
       InvalidatePaint();
+      return {.needs_frame = true};
     }
-    return {.needs_frame = true};
+    return {.needs_frame = false};
   }
 
   void PaintAboveContent(const ViewNode& node, PaintContext& paint) const override {
@@ -862,6 +910,10 @@ private:
                                                           16.0F * m.zoom, 260.0F * m.zoom)});
       }
     }
+    if (m.custom_rows.size() > 1) {
+      std::sort(m.custom_rows.begin(), m.custom_rows.end(),
+                [](const auto& a, const auto& b) { return a.first < b.first; });
+    }
     if (drag_mode_ == DragMode::ResizeRow && resize_index_ >= 1 && resize_index_ <= m.total_rows) {
       auto it = std::lower_bound(m.custom_rows.begin(), m.custom_rows.end(), resize_index_,
                                  [](const auto& p, std::uint32_t r) { return p.first < r; });
@@ -991,6 +1043,60 @@ private:
     }
   }
 
+  void SetCursor(PointerCursorKind next) {
+    const PointerCursorKind cur = shared_->cursor_kind;
+    if (cur != next) {
+      shared_->cursor_kind = next;
+    }
+  }
+
+  static PointerCursorKind CursorForDragMode(DragMode mode) {
+    switch (mode) {
+      case DragMode::ResizeCol: return PointerCursorKind::ResizeHorizontal;
+      case DragMode::ResizeRow: return PointerCursorKind::ResizeVertical;
+      case DragMode::FillHandle: return PointerCursorKind::Crosshair;
+      default: return PointerCursorKind::Default;
+    }
+  }
+
+  PointerCursorKind ResolveHoverCursor(Point pt, const Worksheet& ws, const GridMetrics& m,
+                                       float sx, float sy) const {
+    if (pt.x < m.row_hdr_w && pt.y < m.col_hdr_h) {
+      return PointerCursorKind::Hand;
+    }
+    if (pt.y < m.col_hdr_h && pt.x >= m.row_hdr_w) {
+      if (shared_->options.editable && HitTestColDivider(pt.x, m, sx).has_value()) {
+        return PointerCursorKind::ResizeHorizontal;
+      }
+      return PointerCursorKind::Hand;
+    }
+    if (pt.x < m.row_hdr_w && pt.y >= m.col_hdr_h) {
+      if (shared_->options.editable && HitTestRowDivider(pt.y, m, sy).has_value()) {
+        return PointerCursorKind::ResizeVertical;
+      }
+      return PointerCursorKind::Hand;
+    }
+    if (shared_->options.editable) {
+      const CellSelection cur = shared_->controller.ActiveCellSelection();
+      const std::uint32_t r1 = std::max(cur.anchor_row, cur.end_row);
+      const std::uint32_t c1 = std::max(cur.anchor_col, cur.end_col);
+      const float hx = CellRightX(c1, m, sx, c1 <= m.frozen_cols);
+      const float hy = CellBottomY(r1, m, sy, r1 <= m.frozen_rows);
+      if (std::fabs(pt.x - hx) <= 7.0F && std::fabs(pt.y - hy) <= 7.0F) {
+        return PointerCursorKind::Crosshair;
+      }
+    }
+    if (!ws.auto_filter_ref.empty() && shared_->callbacks.on_filter_column) {
+      if (auto cell = HitTestCell(pt, m, sx, sy); cell && cell->first == 1 && cell->second <= std::max<std::uint32_t>(ws.max_col, 1U)) {
+        const float cx_r = CellRightX(cell->second, m, sx, cell->second <= m.frozen_cols);
+        if (pt.x >= cx_r - 20.0F && pt.x <= cx_r) {
+          return PointerCursorKind::Hand;
+        }
+      }
+    }
+    return PointerCursorKind::Default;
+  }
+
   void BeginInlineEdit(std::uint32_t r, std::uint32_t c, const Worksheet& ws, std::string init_txt,
                        const GridMetrics& m, float sx, float sy) {
     float x = CellLeftX(c, m, sx, c <= m.frozen_cols);
@@ -1003,19 +1109,14 @@ private:
       w = CellRightX(mr->end_col, m, sx, mr->end_col <= m.frozen_cols) - x;
       h = CellBottomY(mr->end_row, m, sy, mr->end_row <= m.frozen_rows) - y;
     }
-    shared_->inline_edit = InlineCellEditInfo{
-        .active = true,
-        .row = r,
-        .col = c,
-        .initial_text = std::move(init_txt),
-        .rect = {x, y, w, h},
-    };
+    if (shared_->open_inline_editor) {
+      shared_->open_inline_editor(r, c, std::move(init_txt), Rect{x, y, w, h});
+    }
   }
 
   void CancelInlineEdit() {
-    const InlineCellEditInfo cur = shared_->inline_edit;
-    if (cur.active) {
-      shared_->inline_edit = InlineCellEditInfo{};
+    if (shared_->inline_edit_active && shared_->close_inline_editor) {
+      shared_->close_inline_editor();
     }
   }
 
@@ -1030,6 +1131,8 @@ private:
   std::optional<std::int64_t> drag_pointer_id_;
   std::uint32_t drag_anchor_r_ = 1;
   std::uint32_t drag_anchor_c_ = 1;
+  std::uint32_t last_drag_r_ = 1;
+  std::uint32_t last_drag_c_ = 1;
   Point drag_pos_{};
   std::uint32_t resize_index_ = 0;
   float resize_start_coord_ = 0.0F;
@@ -1108,16 +1211,13 @@ void AutoFocusOnceExtension::Update(ViewNode&, const AutoFocusOnceModifier& mod)
 }
 
 [[huxerui::composable]]
-View FloatingCellEditor(OfficeController controller, InlineCellEditInfo info,
-                        State<InlineCellEditInfo> edit_state, ViewHandle grid_handle) {
-  auto val = UseState(TextEditingValue::FromText(info.initial_text));
-  auto synced_key = UseState<std::uint64_t>(0);
+View PopupCellEditor(PopupContext ctx, std::shared_ptr<SpreadsheetSharedState> shared,
+                     std::uint32_t row, std::uint32_t col, std::string initial_text, Rect rect,
+                     std::shared_ptr<std::string> draft, std::shared_ptr<bool> finalized) {
+  auto val = UseState(TextEditingValue::FromText(initial_text));
   auto tf_handle = UseViewHandle();
-  const std::uint64_t cur_key = (static_cast<std::uint64_t>(info.row) << 32) | info.col;
-  if (synced_key != cur_key) {
-    val = TextEditingValue::FromText(info.initial_text);
-    synced_key = cur_key;
-  }
+  const std::uint64_t cur_key = (static_cast<std::uint64_t>(row) << 32) | col;
+
   TextFieldStyle tf = TextFieldStyle::Default();
   tf.variant = TextFieldVariant::Outlined;
   tf.show_label = false;
@@ -1131,44 +1231,47 @@ View FloatingCellEditor(OfficeController controller, InlineCellEditInfo info,
   tf.outlined.border = Color::Rgb(33, 115, 70);
   tf.outlined.focused_border = Color::Rgb(33, 115, 70);
   tf.outlined.corner_radii = CornerRadii{0.0F};
-  tf.outlined.minimum_height = std::max(22.0F, info.rect.height);
+  tf.outlined.minimum_height = std::max(22.0F, rect.height);
   ThemeDefinition def;
   def.Set(std::move(tf));
 
-  return Column {
-    Column {}.With(Frame{.height = std::max(0.0F, info.rect.y)}),
-    Row {
-      Column {}.With(Frame{.width = std::max(0.0F, info.rect.x)}),
-      Theme(def,
-            TextField(val)
-                .OnChanged([val](const TextEditingValue& v) { val = v; })
-                .OnSubmitted([controller, info, val, edit_state, grid_handle] {
-                  controller.EditCell(info.row, info.col, val->text);
-                  edit_state = InlineCellEditInfo{};
-                  controller.MoveCellSelection(1, 0);
-                  (void)grid_handle.RequestFocus(false);
-                })
-                .With(Frame{.width = std::max(80.0F, info.rect.width + 24.0F),
-                            .height = std::max(22.0F, info.rect.height)},
-                      tf_handle,
-                      AutoFocusOnceModifier{tf_handle, cur_key})
-                .On<ViewEvents::KeyDown>([controller, info, val, edit_state, grid_handle](const KeyEvent& ev) {
-                  if (ev.key == Key::Escape) {
-                    edit_state = InlineCellEditInfo{};
-                    (void)grid_handle.RequestFocus(false);
-                    return true;
-                  }
-                  if (ev.key == Key::Tab) {
-                    controller.EditCell(info.row, info.col, val->text);
-                    edit_state = InlineCellEditInfo{};
-                    controller.MoveCellSelection(0, ev.modifiers.shift ? -1 : 1);
-                    (void)grid_handle.RequestFocus(false);
-                    return true;
-                  }
-                  return false;
-                })),
-    },
-  }.With(Grow());
+  auto finish = [ctx, shared, row, col, initial_text, draft, finalized](bool commit, int move_dr, int move_dc) {
+    if (*finalized) return;
+    *finalized = true;
+    shared->inline_edit_active = false;
+    shared->active_edit_layer.reset();
+    if (commit && *draft != initial_text) {
+      shared->controller.EditCell(row, col, *draft);
+    }
+    if (move_dr != 0 || move_dc != 0) {
+      shared->controller.MoveCellSelection(move_dr, move_dc);
+    }
+    (void)ctx.Dismiss();
+    (void)shared->grid_handle.RequestFocus(false);
+  };
+
+  return Theme(def,
+               TextField(val)
+                   .OnChanged([val, draft](const TextEditingValue& v) {
+                     val = v;
+                     *draft = v.text;
+                   })
+                   .OnSubmitted([finish] { finish(true, 1, 0); })
+                   .With(Frame{.width = std::max(88.0F, rect.width + 20.0F),
+                               .height = std::max(24.0F, rect.height)},
+                         tf_handle,
+                         AutoFocusOnceModifier{tf_handle, cur_key})
+                   .On<ViewEvents::KeyDown>([finish](const KeyEvent& ev) {
+                     if (ev.key == Key::Escape) {
+                       finish(false, 0, 0);
+                       return true;
+                     }
+                     if (ev.key == Key::Tab) {
+                       finish(true, 0, ev.modifiers.shift ? -1 : 1);
+                       return true;
+                     }
+                     return false;
+                   }));
 }
 
 } // namespace
@@ -1182,38 +1285,108 @@ huxerui::View SpreadsheetGridSurface(OfficeController controller, SpreadsheetVie
 
   auto scroll_x = UseState<float>(0.0F);
   auto scroll_y = UseState<float>(0.0F);
+  auto cursor_kind = UseState<PointerCursorKind>(PointerCursorKind::Default);
   auto last_sheet = UseState<std::size_t>(std::size_t{active_sheet});
-  auto inline_edit = UseState<InlineCellEditInfo>(InlineCellEditInfo{});
   auto grid_handle = UseViewHandle();
+  auto edit_popup = UsePopup();
   auto app_handle = UseApplication();
+
+  auto shared_state = UseState(std::make_shared<SpreadsheetSharedState>(SpreadsheetSharedState{
+      .controller = controller,
+      .options = options,
+      .callbacks = callbacks,
+      .clipboard = app_handle.Clipboard(),
+      .grid_handle = grid_handle,
+      .edit_popup = edit_popup,
+      .scroll_x = scroll_x,
+      .scroll_y = scroll_y,
+      .cursor_kind = cursor_kind,
+  }));
+  std::shared_ptr<SpreadsheetSharedState> shared = shared_state;
+  shared->controller = controller;
+  shared->options = options;
+  shared->callbacks = std::move(callbacks);
+  shared->clipboard = app_handle.Clipboard();
+  shared->grid_handle = grid_handle;
+  shared->edit_popup = edit_popup;
+  shared->scroll_x = scroll_x;
+  shared->scroll_y = scroll_y;
+  shared->cursor_kind = cursor_kind;
+
+  if (!shared->close_inline_editor) {
+    shared->close_inline_editor = [shared] {
+      if (shared->active_edit_layer) {
+        const LayerId lid = *shared->active_edit_layer;
+        shared->active_edit_layer.reset();
+        shared->inline_edit_active = false;
+        (void)shared->edit_popup.Dismiss(lid);
+      } else {
+        shared->inline_edit_active = false;
+      }
+    };
+  }
+  if (!shared->open_inline_editor) {
+    shared->open_inline_editor = [shared](std::uint32_t r, std::uint32_t c, std::string init_txt, Rect rect) {
+      if (!shared->options.editable) return;
+      if (shared->close_inline_editor) shared->close_inline_editor();
+
+      auto draft = std::make_shared<std::string>(init_txt);
+      auto finalized = std::make_shared<bool>(false);
+      auto layer_box = std::make_shared<std::optional<LayerId>>();
+
+      PopupOptions pop_opts;
+      pop_opts.placement = {AnchorSide::Below, AnchorAlignment::Start};
+      pop_opts.gap = 0.0F;
+      pop_opts.viewport_margin = 2.0F;
+      pop_opts.dismiss_on_outside_press = true;
+      pop_opts.dismiss_on_cancel = true;
+      pop_opts.on_dismiss_request = [shared, r, c, orig = init_txt, draft, finalized, layer_box] {
+        if (!*finalized) {
+          *finalized = true;
+          shared->inline_edit_active = false;
+          shared->active_edit_layer.reset();
+          if (*draft != orig) {
+            shared->controller.EditCell(r, c, *draft);
+          }
+        }
+        if (*layer_box) {
+          (void)shared->edit_popup.Dismiss(**layer_box);
+        }
+        (void)shared->grid_handle.RequestFocus(false);
+      };
+
+      const Point win_pt{
+          std::max(2.0F, shared->window_origin.x + rect.x),
+          std::max(2.0F, shared->window_origin.y + rect.y),
+      };
+      const LayerId lid = shared->edit_popup.ShowAt(
+          win_pt,
+          [shared, r, c, init_txt = std::move(init_txt), rect, draft, finalized](PopupContext ctx) -> View {
+            return PopupCellEditor(ctx, shared, r, c, init_txt, rect, draft, finalized);
+          },
+          std::move(pop_opts));
+      *layer_box = lid;
+      shared->active_edit_layer = lid;
+      shared->inline_edit_active = true;
+    };
+  }
 
   if (last_sheet != active_sheet) {
     scroll_x = 0.0F;
     scroll_y = 0.0F;
-    inline_edit = InlineCellEditInfo{};
     last_sheet = active_sheet;
   }
 
-  auto shared = std::make_shared<SpreadsheetSharedState>(SpreadsheetSharedState{
-      .controller = controller,
-      .options = options,
-      .callbacks = std::move(callbacks),
-      .clipboard = app_handle.Clipboard(),
-      .grid_handle = grid_handle,
-      .scroll_x = scroll_x,
-      .scroll_y = scroll_y,
-      .inline_edit = inline_edit,
-  });
-
   const float sx = scroll_x;
   const float sy = scroll_y;
+  const PointerCursorKind cur_cursor = cursor_kind;
 
-  View grid_surface = Column {}.With(
+  return Column {}.With(
       Grow(),
       CrossAlign(CrossAxisAlignment::Stretch),
       Focusable{},
       grid_handle,
-      PointerCursor(PointerCursorKind::Crosshair),
+      PointerCursor(cur_cursor),
       SpreadsheetGridModifier{shared, d_rev, u_rev, sx, sy})
       .On<ViewEvents::ContextMenuRequested>([shared](Point window_pos) {
         if (shared->callbacks.on_context_menu) {
@@ -1248,8 +1421,7 @@ huxerui::View SpreadsheetGridSurface(OfficeController controller, SpreadsheetVie
         return true;
       })
       .On<ViewEvents::KeyDown>([shared, controller](const KeyEvent& ev) {
-        const InlineCellEditInfo cur_ed = shared->inline_edit;
-        if (cur_ed.active) return false;
+        if (shared->inline_edit_active) return false;
         auto doc = ControllerAccess::SharedDoc(controller);
         if (!doc || !doc->WorkbookData() || doc->WorkbookData()->sheets.empty()) return false;
         const auto& sheets = doc->WorkbookData()->sheets;
@@ -1327,10 +1499,9 @@ huxerui::View SpreadsheetGridSurface(OfficeController controller, SpreadsheetVie
           const float y = (sel.anchor_row <= fr)
                               ? (rh + static_cast<float>(sel.anchor_row - 1) * rh)
                               : (rh + static_cast<float>(fr) * rh + static_cast<float>(sel.anchor_row - fr - 1) * rh - cur_sy);
-          shared->inline_edit = InlineCellEditInfo{
-              .active = true, .row = sel.anchor_row, .col = sel.anchor_col,
-              .initial_text = std::move(init_txt), .rect = {x, y, cell_w, rh},
-          };
+          if (shared->open_inline_editor) {
+            shared->open_inline_editor(sel.anchor_row, sel.anchor_col, std::move(init_txt), Rect{x, y, cell_w, rh});
+          }
         };
 
         switch (ev.key) {
@@ -1367,15 +1538,6 @@ huxerui::View SpreadsheetGridSurface(OfficeController controller, SpreadsheetVie
         }
         return false;
       });
-
-  const InlineCellEditInfo ed = inline_edit;
-  if (ed.active && options.editable) {
-    return Stack {
-      std::move(grid_surface),
-      FloatingCellEditor(controller, ed, inline_edit, grid_handle),
-    }.With(Grow());
-  }
-  return grid_surface;
 }
 
 } // namespace huxerui::office::internal
