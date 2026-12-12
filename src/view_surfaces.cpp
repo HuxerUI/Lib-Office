@@ -571,7 +571,18 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
             Border(pal.accent_border, 1.0F),
             CrossAlign(CrossAxisAlignment::Center)));
   }
-  root.Add(std::move(document_surface));
+  if (page_mode && show_ruler) {
+    const float margin_top_pt = !word.sections.empty()
+                                    ? static_cast<float>(std::clamp(word.sections.front().margin_top_pt, 24.0, 144.0))
+                                    : 72.0F;
+    root.Add(
+        Row {
+          WordVerticalRuler(controller, margin_top_pt, zoom, pal, options.editable),
+          std::move(document_surface),
+        }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)));
+  } else {
+    root.Add(std::move(document_surface));
+  }
   return Column { std::move(root) }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
 }
 

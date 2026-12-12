@@ -187,4 +187,14 @@ huxerui::View TocSettingsPopoverBody(OfficeController controller, OfficePalette 
 [[huxerui::composable]]
 huxerui::View FootnotePopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx);
 
+[[huxerui::composable]]
+huxerui::View CustomMarginsPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx);
+
+[[huxerui::composable]]
+huxerui::View CustomWatermarkPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx);
+
+[[huxerui::composable]]
+huxerui::View WordVerticalRuler(OfficeController controller, float margin_top_pt, float zoom,
+                                const OfficePalette& pal, bool editable);
+
 } // namespace huxerui::office::internal

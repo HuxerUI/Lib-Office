@@ -104,18 +104,26 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                                     !cross_block_sel &&
                                     sel_block < doc->Word()->blocks.size() &&
                                     doc->Word()->blocks[sel_block].kind == BlockKind::Table);
-
-  // Expose contextual Table Tools tab without stealing the active Home tab (matches Word/WPS UX)
-  auto was_table_sel = UseState(false);
-  if (word_table_selected && !was_table_sel) {
-    was_table_sel = true;
-  } else if (!word_table_selected && was_table_sel) {
-    was_table_sel = false;
-    if (active_tab == 5) active_tab = 0;
-  }
-
+  const bool word_image_selected = (fmt == DocumentFormat::Docx && doc && doc->Word() &&
+                                    !cross_block_sel &&
+                                    sel_block < doc->Word()->blocks.size() &&
+                                    doc->Word()->blocks[sel_block].kind == BlockKind::Image);
+  const bool word_chart_selected = (fmt == DocumentFormat::Docx && doc && doc->Word() &&
+                                    !cross_block_sel &&
+                                    sel_block < doc->Word()->blocks.size() &&
+                                    doc->Word()->blocks[sel_block].kind == BlockKind::Chart);
   const bool word_hf_active =
       (fmt == DocumentFormat::Docx && controller.WordHeaderFooterEditMode() != HeaderFooterEditTarget::None);
+  const bool has_word_contextual = (word_hf_active || word_table_selected || word_image_selected || word_chart_selected);
+
+  auto was_ctx_sel = UseState(false);
+  if (has_word_contextual && !was_ctx_sel) {
+    was_ctx_sel = true;
+  } else if (!has_word_contextual && was_ctx_sel) {
+    was_ctx_sel = false;
+    if (active_tab == 6) active_tab = 0;
+  }
+
   std::vector<std::string> tabs;
   if (fmt == DocumentFormat::Xlsx) {
     tabs = {Tr(strings::tab_home), Tr(strings::tab_insert), Tr(strings::tab_formulas),
@@ -125,11 +133,15 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
             Tr(strings::tab_transitions), Tr(strings::tab_slideshow), Tr(strings::tab_view)};
   } else {
     tabs = {Tr(strings::tab_home), Tr(strings::tab_insert), Tr(strings::tab_layout),
-            Tr(strings::tab_review), Tr(strings::tab_view)};
+            Tr(strings::tab_references), Tr(strings::tab_review), Tr(strings::tab_view)};
     if (word_hf_active) {
       tabs.push_back(Tr(strings::tab_header_footer));
     } else if (word_table_selected) {
       tabs.push_back(Tr(strings::tab_table_tools));
+    } else if (word_image_selected) {
+      tabs.push_back(Tr(strings::tab_picture_tools));
+    } else if (word_chart_selected) {
+      tabs.push_back(Tr(strings::tab_chart_tools));
     }
   }
   const std::size_t cur_tab = word_hf_active ? (tabs.size() - 1) : std::min<std::size_t>(active_tab, tabs.size() - 1);
@@ -290,7 +302,7 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
 
   for (std::size_t i = 0; i < tabs.size(); ++i) {
     const bool active = (i == cur_tab);
-    const bool is_contextual = (fmt == DocumentFormat::Docx && i == 5);
+    const bool is_contextual = (fmt == DocumentFormat::Docx && i == 6);
     tab_row.Add(
         Column {
           Column {}.With(
@@ -321,7 +333,7 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
 
   // Elevated Floating Ribbon Card Content
   Views groups;
-  if (fmt == DocumentFormat::Docx && cur_tab == 5 && word_hf_active && doc && doc->Word()) {
+  if (fmt == DocumentFormat::Docx && cur_tab == 6 && word_hf_active && doc && doc->Word()) {
     const auto& w = *doc->Word();
     const bool dfp = w.different_first_page;
     const bool doe = w.different_odd_even;
@@ -417,7 +429,72 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                       [controller] { controller.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::None); }),
         },
         Tr(strings::grp_hf_close), pal, false));
-  } else if (fmt == DocumentFormat::Docx && cur_tab == 5 && word_table_selected) {
+  } else if (fmt == DocumentFormat::Docx && cur_tab == 6 && word_image_selected && doc && doc->Word()) {
+    const auto& ib = doc->Word()->blocks[sel_block];
+    groups.Add(RibbonGroup(
+        Column {
+          Row {
+            MiniToggle("40%", pal, std::fabs(ib.image_width_percent - 40.0) < 6.0, true, FontWeight::Regular,
+                       FontSlant::Normal, TextDecoration::None, [controller, sel_block] { controller.ResizeImageBlock(sel_block, 40.0); }, 40.0F),
+            MiniToggle("65%", pal, std::fabs(ib.image_width_percent - 65.0) < 6.0, true, FontWeight::Regular,
+                       FontSlant::Normal, TextDecoration::None, [controller, sel_block] { controller.ResizeImageBlock(sel_block, 65.0); }, 40.0F),
+            MiniToggle("85%", pal, std::fabs(ib.image_width_percent - 85.0) < 6.0, true, FontWeight::Regular,
+                       FontSlant::Normal, TextDecoration::None, [controller, sel_block] { controller.ResizeImageBlock(sel_block, 85.0); }, 40.0F),
+            MiniToggle("100%", pal, ib.image_width_percent > 94.0, true, FontWeight::Regular,
+                       FontSlant::Normal, TextDecoration::None, [controller, sel_block] { controller.ResizeImageBlock(sel_block, 100.0); }, 44.0F),
+          }.With(Spacing(3.0F)),
+          Row {
+            MiniIconToggle(IconKind::Picture, pal, ib.image_wrap == ImageWrapMode::Inline, true,
+                           [controller, sel_block] { controller.SetImageBlockWrapMode(sel_block, ImageWrapMode::Inline); }, 28.0F),
+            MiniIconToggle(IconKind::AlignLeft, pal, ib.image_wrap == ImageWrapMode::SquareLeft, true,
+                           [controller, sel_block] { controller.SetImageBlockWrapMode(sel_block, ImageWrapMode::SquareLeft); }, 28.0F),
+            MiniIconToggle(IconKind::AlignRight, pal, ib.image_wrap == ImageWrapMode::SquareRight, true,
+                           [controller, sel_block] { controller.SetImageBlockWrapMode(sel_block, ImageWrapMode::SquareRight); }, 28.0F),
+            MiniToggle(Tr(strings::ctx_edit_image), pal, false, true, FontWeight::Medium, FontSlant::Normal,
+                       TextDecoration::None,
+                       [popup, picture_anchor, pal, controller, sel_block] {
+                         popup.Show(picture_anchor, [controller, pal, sel_block](PopupContext ctx) -> View {
+                           return OfficePopoverShell(ImagePropsPopoverBody(controller, pal, ctx, sel_block), 278.0F, pal);
+                         }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+                       }, 96.0F).With(picture_anchor),
+          }.With(Spacing(3.0F)),
+        }.With(Spacing(4.0F)),
+        Tr(strings::grp_picture_arrange), pal));
+    groups.Add(RibbonGroup(
+        Row {
+          FlatToolBtn(OfficeIcon(IconKind::Trash, pal.danger, 16.0F), Tr(strings::btn_delete), pal, false, true,
+                      [controller] { controller.DeleteSelectedBlock(); }),
+        },
+        Tr(strings::grp_editing), pal, false));
+  } else if (fmt == DocumentFormat::Docx && cur_tab == 6 && word_chart_selected && doc && doc->Word()) {
+    const auto& cb = doc->Word()->blocks[sel_block].chart;
+    groups.Add(RibbonGroup(
+        Row {
+          FlatToolBtn(OfficeIcon(IconKind::Chart, pal.accent, 16.0F), Tr(strings::btn_bar_chart), pal,
+                      cb.kind == ChartKind::Bar, true,
+                      [controller, sel_block] { controller.SetWordChartKind(sel_block, ChartKind::Bar); }),
+          FlatToolBtn(OfficeIcon(IconKind::Chart, Color::Rgb(33, 115, 70), 16.0F), Tr(strings::btn_line_chart), pal,
+                      cb.kind == ChartKind::Line, true,
+                      [controller, sel_block] { controller.SetWordChartKind(sel_block, ChartKind::Line); }),
+          FlatToolBtn(OfficeIcon(IconKind::Palette, Color::Rgb(210, 71, 38), 16.0F), Tr(strings::btn_pie_chart), pal,
+                      cb.kind == ChartKind::Pie, true,
+                      [controller, sel_block] { controller.SetWordChartKind(sel_block, ChartKind::Pie); }),
+          FlatToolBtn(OfficeIcon(IconKind::TrackEdit, pal.accent, 16.0F), Tr(strings::ctx_edit_chart_data), pal,
+                      false, true,
+                      [popup, chart_anchor, pal, controller, sel_block] {
+                        popup.Show(chart_anchor, [controller, pal, sel_block](PopupContext ctx) -> View {
+                          return OfficePopoverShell(ChartDataPopoverBody(controller, pal, ctx, sel_block), 296.0F, pal);
+                        }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+                      }).With(chart_anchor),
+        }.With(Spacing(3.0F)),
+        Tr(strings::grp_chart_design), pal));
+    groups.Add(RibbonGroup(
+        Row {
+          FlatToolBtn(OfficeIcon(IconKind::Trash, pal.danger, 16.0F), Tr(strings::btn_delete), pal, false, true,
+                      [controller] { controller.DeleteSelectedBlock(); }),
+        },
+        Tr(strings::grp_editing), pal, false));
+  } else if (fmt == DocumentFormat::Docx && cur_tab == 6 && word_table_selected) {
     // Contextual Word Table Tools Ribbon Tab (replaces in-page ugly blue pill bar!)
     const auto& tbl = doc->Word()->blocks[sel_block].table;
     const auto [cr, cc] = controller.SelectedTableCell();
@@ -1274,7 +1351,8 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                         [popup, margin_anchor, pal, cur_ml, controller,
                          l_n = Tr(strings::menu_margin_normal), s_n = Tr(strings::menu_margin_normal_sub),
                          l_nar = Tr(strings::menu_margin_narrow), s_nar = Tr(strings::menu_margin_narrow_sub),
-                         l_w = Tr(strings::menu_margin_wide), s_w = Tr(strings::menu_margin_wide_sub)] {
+                         l_w = Tr(strings::menu_margin_wide), s_w = Tr(strings::menu_margin_wide_sub),
+                         l_cust = Tr(strings::menu_custom_margins)] {
                           ShowOfficeMenuPopup(popup, margin_anchor, pal, {
                               {.label = l_n, .subtitle = s_n, .icon = IconKind::Margins, .checked = std::fabs(cur_ml - 90.0) < 5.0,
                                .on_select = [controller] { controller.SetWordPageMargins(90.0, 72.0); }},
@@ -1282,7 +1360,13 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                                .on_select = [controller] { controller.SetWordPageMargins(36.0, 36.0); }},
                               {.label = l_w, .subtitle = s_w, .icon = IconKind::Margins, .checked = cur_ml > 105.0,
                                .on_select = [controller] { controller.SetWordPageMargins(120.0, 84.0); }},
-                          }, 236.0F);
+                              {.is_divider = true},
+                              {.label = l_cust, .icon = IconKind::Margins, .on_select = [popup, margin_anchor, pal, controller] {
+                                popup.Show(margin_anchor, [controller, pal](PopupContext ctx) -> View {
+                                  return OfficePopoverShell(CustomMarginsPopoverBody(controller, pal, ctx), 268.0F, pal);
+                                }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+                              }},
+                          }, 244.0F);
                         }, true).With(margin_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Orient, pal.accent, 16.0F), Tr(strings::btn_orientation), pal, false, true,
                         [popup, orient_anchor, pal, cur_land, controller,
@@ -1330,7 +1414,8 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                         !cur_wm.empty(), true,
                         [popup, watermark_anchor, pal, cur_wm, controller,
                          l_none = Tr(strings::menu_no_watermark), l_conf = Tr(strings::menu_wm_confidential),
-                         l_draft = Tr(strings::menu_wm_draft), l_samp = Tr(strings::menu_wm_sample)] {
+                         l_draft = Tr(strings::menu_wm_draft), l_samp = Tr(strings::menu_wm_sample),
+                         l_cust = Tr(strings::menu_custom_watermark)] {
                           ShowOfficeMenuPopup(popup, watermark_anchor, pal, {
                               {.label = l_none, .checked = cur_wm.empty(), .on_select = [controller] { controller.SetWordWatermark(""); }},
                               {.is_divider = true},
@@ -1340,7 +1425,13 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                                .on_select = [controller, l_draft] { controller.SetWordWatermark(l_draft); }},
                               {.label = l_samp, .icon = IconKind::Watermark, .checked = cur_wm == l_samp,
                                .on_select = [controller, l_samp] { controller.SetWordWatermark(l_samp); }},
-                          }, 172.0F);
+                              {.is_divider = true},
+                              {.label = l_cust, .icon = IconKind::TrackEdit, .on_select = [popup, watermark_anchor, pal, controller] {
+                                popup.Show(watermark_anchor, [controller, pal](PopupContext ctx) -> View {
+                                  return OfficePopoverShell(CustomWatermarkPopoverBody(controller, pal, ctx), 274.0F, pal);
+                                }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+                              }},
+                          }, 186.0F);
                         }, true).With(watermark_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Palette, pal.accent, 16.0F), Tr(strings::btn_page_color), pal,
                         !cur_pc.empty(), true,
@@ -1424,8 +1515,48 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
           }.With(Spacing(2.0F)),
           Tr(strings::grp_slide_setup), pal, false));
     }
-  } else if (cur_tab == 3) {
-    // Tab 3: Word=Review, Excel=Data, PPT=Transitions
+  } else if (fmt == DocumentFormat::Docx && cur_tab == 3) {
+    // Word References Tab: TOC (Insert / Update / Configure), Footnotes, Breaks
+    std::optional<std::size_t> toc_block;
+    if (doc && doc->Word()) {
+      for (std::size_t bi = 0; bi < doc->Word()->blocks.size(); ++bi) {
+        if (doc->Word()->blocks[bi].kind == BlockKind::Toc) {
+          toc_block = bi;
+          break;
+        }
+      }
+    }
+    groups.Add(RibbonGroup(
+        Row {
+          FlatToolBtn(OfficeIcon(IconKind::NumberList, pal.accent, 16.0F), Tr(strings::btn_toc), pal, false, true,
+                      [controller] { controller.InsertTableOfContents(); }),
+          FlatToolBtn(OfficeIcon(IconKind::Check, pal.accent, 16.0F), Tr(strings::btn_update_toc), pal, false,
+                      toc_block.has_value(), [controller] { controller.UpdateTableOfContents(); }),
+          FlatToolBtn(OfficeIcon(IconKind::TrackEdit, pal.ink, 16.0F), Tr(strings::ctx_edit_toc), pal, false,
+                      toc_block.has_value(),
+                      [popup, link_anchor, pal, controller, toc_block] {
+                        if (!toc_block.has_value()) return;
+                        popup.Show(link_anchor, [controller, pal, bi = *toc_block](PopupContext ctx) -> View {
+                          return OfficePopoverShell(TocSettingsPopoverBody(controller, pal, ctx, bi), 282.0F, pal);
+                        }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+                      }).With(link_anchor),
+        }.With(Spacing(3.0F)),
+        Tr(strings::grp_toc), pal));
+    groups.Add(RibbonGroup(
+        Row {
+          FlatToolBtn(OfficeIcon(IconKind::Comment, pal.accent, 16.0F), Tr(strings::btn_footnote), pal, false, true,
+                      [popup, hf_anchor, pal, controller] {
+                        popup.Show(hf_anchor, [controller, pal](PopupContext ctx) -> View {
+                          return OfficePopoverShell(FootnotePopoverBody(controller, pal, ctx), 272.0F, pal);
+                        }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+                      }).With(hf_anchor),
+          FlatToolBtn(OfficeIcon(IconKind::HeaderFooter, pal.ink, 16.0F), Tr(strings::btn_edit_header), pal, false, true,
+                      [controller] { controller.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::Header); }),
+        }.With(Spacing(3.0F)),
+        Tr(strings::grp_footnotes), pal, false));
+  } else if ((fmt == DocumentFormat::Docx && cur_tab == 4) ||
+             (fmt != DocumentFormat::Docx && cur_tab == 3)) {
+    // Word=Review (tab 4), Excel=Data (tab 3), PPT=Transitions (tab 3)
     if (fmt == DocumentFormat::Docx) {
       groups.Add(RibbonGroup(
           Row {

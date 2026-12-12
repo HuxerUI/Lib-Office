@@ -258,6 +258,8 @@ huxerui::View OfficeInspectorView(OfficeController controller) {
   auto cached_tab = UseState<std::size_t>(static_cast<std::size_t>(-1));
   auto cached_text = UseState<std::string>("");
   auto new_comment_val = UseState(TextEditingValue::FromText(""));
+  auto reply_open_idx = UseState<std::optional<std::size_t>>(std::nullopt);
+  auto reply_val = UseState(TextEditingValue::FromText(""));
 
   const OfficeDocument* doc = controller.Document();
   const std::uint64_t doc_rev = internal::ControllerAccess::DocRevision(controller);
@@ -421,6 +423,44 @@ huxerui::View OfficeInspectorView(OfficeController controller) {
           c_items.Add(Text(rep)
                           .Style(TextStyle{Font::System(10.5F), pal.ink_muted})
                           .With(Padding(EdgeInsets{.left = 10.0F})));
+        }
+        const std::optional<std::size_t> cur_reply_idx = reply_open_idx;
+        if (cur_reply_idx.has_value() && *cur_reply_idx == ci) {
+          c_items.Add(
+              Row {
+                Theme(c_theme,
+                      TextField(reply_val)
+                          .Placeholder(Tr(strings::insp_reply_placeholder))
+                          .OnChanged([reply_val](const TextEditingValue& v) { reply_val = v; })
+                          .OnSubmitted([controller, ci, reply_val, reply_open_idx] {
+                            if (!reply_val->text.empty()) {
+                              controller.ReplyToWordComment(ci, "You", reply_val->text);
+                              reply_val = TextEditingValue::FromText("");
+                              reply_open_idx = std::nullopt;
+                            }
+                          })
+                          .With(Grow())),
+                MiniToggle(Tr(strings::btn_reply), pal, true, !reply_val->text.empty(), FontWeight::SemiBold,
+                           FontSlant::Normal, TextDecoration::None,
+                           [controller, ci, reply_val, reply_open_idx] {
+                             if (!reply_val->text.empty()) {
+                               controller.ReplyToWordComment(ci, "You", reply_val->text);
+                               reply_val = TextEditingValue::FromText("");
+                               reply_open_idx = std::nullopt;
+                             }
+                           }, 44.0F),
+              }.With(Spacing(4.0F), Padding(EdgeInsets{.top = 2.0F}), CrossAlign(CrossAxisAlignment::Center)));
+        } else {
+          c_items.Add(
+              Row {
+                Spacer(),
+                MiniToggle(Tr(strings::btn_reply), pal, false, true, FontWeight::Regular, FontSlant::Normal,
+                           TextDecoration::None,
+                           [reply_open_idx, reply_val, ci] {
+                             reply_open_idx = ci;
+                             reply_val = TextEditingValue::FromText("");
+                           }, 48.0F),
+              }.With(CrossAlign(CrossAxisAlignment::Center)));
         }
         body.Add(
             Column { std::move(c_items) }.With(

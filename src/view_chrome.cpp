@@ -2421,6 +2421,151 @@ View FootnotePopoverBody(OfficeController controller, OfficePalette pal, PopupCo
   }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
+[[huxerui::composable]]
+View CustomMarginsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
+  double init_t = 72.0, init_b = 72.0, init_l = 90.0, init_r = 90.0;
+  if (const OfficeDocument* d = controller.Document(); d && d->Word() && !d->Word()->sections.empty()) {
+    const auto& s = d->Word()->sections.front();
+    init_t = s.margin_top_pt;
+    init_b = s.margin_bottom_pt;
+    init_l = s.margin_left_pt;
+    init_r = s.margin_right_pt;
+  }
+  auto top_v = UseState(TextEditingValue::FromText(FormatPtInput(init_t)));
+  auto bot_v = UseState(TextEditingValue::FromText(FormatPtInput(init_b)));
+  auto left_v = UseState(TextEditingValue::FromText(FormatPtInput(init_l)));
+  auto right_v = UseState(TextEditingValue::FromText(FormatPtInput(init_r)));
+  auto input_theme = CompactInputTheme(pal.accent, false, 11.5F, FontWeight::Regular, pal.ink, 24.0F);
+
+  auto row_in = [&](std::string lbl, State<TextEditingValue> st) {
+    return Row {
+      Text(std::move(lbl)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
+      Theme(input_theme,
+            TextField(st)
+                .OnChanged([st](const TextEditingValue& v) { st = v; })
+                .With(Frame{.width = 76.0F})),
+    }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center));
+  };
+
+  return Column {
+    Text(Tr(strings::dlg_margins_title))
+        .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+    row_in(Tr(strings::dlg_margin_top), top_v),
+    row_in(Tr(strings::dlg_margin_bottom), bot_v),
+    row_in(Tr(strings::dlg_margin_left), left_v),
+    row_in(Tr(strings::dlg_margin_right), right_v),
+    Row {
+      Spacer(),
+      MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
+                 TextDecoration::None, [ctx] { ctx.Dismiss(); }, 62.0F),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(14.0F, 5.0F)),
+          Background(pal.accent),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, top_v, bot_v, left_v, right_v, ctx] {
+            const double t = ParseDoubleSafe(top_v->text, 72.0);
+            const double b = ParseDoubleSafe(bot_v->text, 72.0);
+            const double l = ParseDoubleSafe(left_v->text, 90.0);
+            const double r = ParseDoubleSafe(right_v->text, 90.0);
+            controller.SetWordPageMargins(l, 0.5 * (t + b));
+            controller.SetWordPageMarginsLR(l, r);
+            ctx.Dismiss();
+          }),
+    }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(7.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View CustomWatermarkPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
+  std::string init_wm;
+  if (const OfficeDocument* d = controller.Document(); d && d->Word()) {
+    init_wm = d->Word()->watermark_text;
+  }
+  auto wm_v = UseState(TextEditingValue::FromText(init_wm));
+  auto input_theme = CompactInputTheme(pal.accent, false, 12.0F, FontWeight::Regular, pal.ink, 28.0F);
+  return Column {
+    Text(Tr(strings::dlg_watermark_title))
+        .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Theme(input_theme,
+          TextField(wm_v)
+              .Placeholder(Tr(strings::dlg_watermark_placeholder))
+              .OnChanged([wm_v](const TextEditingValue& v) { wm_v = v; })
+              .OnSubmitted([controller, wm_v, ctx] {
+                controller.SetWordWatermark(wm_v->text);
+                ctx.Dismiss();
+              })),
+    Row {
+      Spacer(),
+      MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
+                 TextDecoration::None, [ctx] { ctx.Dismiss(); }, 62.0F),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(14.0F, 5.0F)),
+          Background(pal.accent),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, wm_v, ctx] {
+            controller.SetWordWatermark(wm_v->text);
+            ctx.Dismiss();
+          }),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View WordVerticalRuler(OfficeController controller, float margin_top_pt, float zoom,
+                       const OfficePalette& pal, bool editable) {
+  const float mt = (22.0F + margin_top_pt * zoom);
+  auto dragging = UseState(false);
+  return Canvas([mt, zoom, pal](PaintContext& p, Size s) {
+    p.DrawRect({0.0F, 0.0F, s.width, s.height}, pal.surface);
+    p.DrawRect({0.0F, 0.0F, s.width, std::min(s.height, mt)}, Color::Rgb(228, 233, 240));
+    const float step = std::max(18.0F, 36.0F * zoom);
+    const StrokeStyle tick{.width = 1.0F};
+    for (int i = 0; i < 40; ++i) {
+      const float y = mt + static_cast<float>(i) * step;
+      if (y > s.height) break;
+      p.DrawLine({s.width - 6.0F, y}, {s.width, y}, pal.ink_muted, tick);
+      if (i > 0) {
+        p.DrawText({1.0F, y - 6.0F, s.width - 6.0F, 12.0F}, std::to_string(i),
+                   TextStyle{Font::System(8.5F), pal.ink_muted},
+                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+      }
+    }
+    p.DrawLine({0.0F, mt}, {s.width, mt}, pal.accent, StrokeStyle{.width = 1.2F});
+    p.DrawLine({s.width - 0.5F, 0.0F}, {s.width - 0.5F, s.height}, pal.hairline, tick);
+  })
+      .With(Frame{.width = 22.0F},
+            CrossAlign(CrossAxisAlignment::Stretch),
+            PointerCursor(editable ? PointerCursorKind::ResizeVertical : PointerCursorKind::Default))
+      .On<ViewEvents::Pointer>([editable, controller, zoom, dragging](const PointerEvent& ev) {
+        if (!editable) return;
+        if (ev.type == PointerEventType::Up || ev.type == PointerEventType::Cancel) {
+          dragging = false;
+          return;
+        }
+        if (ev.type == PointerEventType::Down &&
+            (ev.changed_button == PointerButton::Primary || ev.changed_button == PointerButton::None)) {
+          dragging = true;
+        }
+        if (!dragging) return;
+        const double inv_z = 1.0 / std::max(0.25, static_cast<double>(zoom));
+        const double next_tb = std::round(std::clamp((static_cast<double>(ev.position.y) - 22.0) * inv_z, 24.0, 144.0) / 4.0) * 4.0;
+        double cur_ml = 90.0;
+        if (const OfficeDocument* d = controller.Document(); d && d->Word() && !d->Word()->sections.empty()) {
+          cur_ml = d->Word()->sections.front().margin_left_pt;
+        }
+        controller.SetWordPageMargins(cur_ml, next_tb);
+      });
+}
+
 
 #undef Tr
 } // namespace huxerui::office::internal
