@@ -1022,6 +1022,7 @@ struct WordEditorState {
   WordEditorCallbacks callbacks;
   ScrollController scroll;
   State<float> content_height;
+  State<PointerCursorKind> cursor_kind;
   std::shared_ptr<Clipboard> clipboard;
   bool last_ctx_is_table = false;
   std::size_t last_ctx_block = 0;
@@ -2248,6 +2249,28 @@ public:
     return node.IsEnabled() && node.ContentBounds().Contains(point);
   }
 
+  void OnHover(ViewNode&, const HoverEvent& event) override {
+    if (event.type == HoverEventType::Leave) {
+      if (!resize_drag_ && !visual_resize_drag_ && !drag_pointer_id_) {
+        SetCursor(PointerCursorKind::Default);
+      }
+      return;
+    }
+    if (resize_drag_) {
+      SetCursor(resize_drag_->is_col ? PointerCursorKind::ResizeHorizontal : PointerCursorKind::ResizeVertical);
+      return;
+    }
+    if (visual_resize_drag_) {
+      SetCursor(CursorForVisualHandle(visual_resize_drag_->handle_idx));
+      return;
+    }
+    if (drag_pointer_id_) {
+      SetCursor(shared_->options.editable ? PointerCursorKind::Text : PointerCursorKind::Default);
+      return;
+    }
+    SetCursor(ResolveHoverCursor(event.position));
+  }
+
   PointerResult OnPointer(ViewNode& node, const PointerEvent& event) override {
     if (!client_->Layout().valid) return PointerResult::Ignored;
     if (event.type == PointerEventType::Down) {
@@ -2274,7 +2297,7 @@ public:
           constexpr float kHitSlop = 4.5F;
           for (const auto& tm : client_->Layout().tables) {
             if (doc_pt.y >= tm.bounds.y && doc_pt.y <= tm.bounds.y + tm.bounds.height) {
-              for (std::size_t c = 0; c + 1 < tm.col_widths.size() && c + 1 < tm.col_x.size(); ++c) {
+              for (std::size_t c = 0; c < tm.col_widths.size() && c + 1 < tm.col_x.size(); ++c) {
                 if (std::fabs(doc_pt.x - tm.col_x[c + 1]) <= kHitSlop) {
                   resize_drag_ = TableResizeDrag{
                       .pointer_id = event.pointer_id,
@@ -2286,6 +2309,7 @@ public:
                       .initial_size_px = tm.col_widths[c],
                       .table_bounds = tm.bounds,
                   };
+                  SetCursor(PointerCursorKind::ResizeHorizontal);
                   InvalidatePaint();
                   return PointerResult::Capture;
                 }
@@ -2304,6 +2328,7 @@ public:
                       .initial_size_px = tm.row_heights[r],
                       .table_bounds = tm.bounds,
                   };
+                  SetCursor(PointerCursorKind::ResizeVertical);
                   InvalidatePaint();
                   return PointerResult::Capture;
                 }
@@ -2373,6 +2398,7 @@ public:
                       .orig_bounds = b,
                       .cur_bounds = b,
                   };
+                  SetCursor(CursorForVisualHandle(hi));
                   InvalidatePaint();
                   return PointerResult::Capture;
                 }
@@ -2433,6 +2459,7 @@ public:
           }
         }
         visual_resize_drag_.reset();
+        SetCursor(ResolveHoverCursor(event.position));
         InvalidatePaint();
         return PointerResult::Handled;
       }
@@ -2456,6 +2483,7 @@ public:
           }
         }
         resize_drag_.reset();
+        SetCursor(ResolveHoverCursor(event.position));
         InvalidatePaint();
         return PointerResult::Handled;
       }
@@ -2949,6 +2977,108 @@ public:
   }
 
 private:
+  void SetCursor(PointerCursorKind next) {
+    const PointerCursorKind cur = shared_->cursor_kind;
+    if (cur != next) {
+      shared_->cursor_kind = next;
+    }
+  }
+
+  static PointerCursorKind CursorForVisualHandle(std::size_t handle_idx) {
+    switch (handle_idx) {
+      case 0:
+      case 4: return PointerCursorKind::ResizeNorthWestSouthEast;
+      case 2:
+      case 6: return PointerCursorKind::ResizeNorthEastSouthWest;
+      case 1:
+      case 5: return PointerCursorKind::ResizeVertical;
+      case 3:
+      case 7: return PointerCursorKind::ResizeHorizontal;
+      default: return PointerCursorKind::Default;
+    }
+  }
+
+  PointerCursorKind ResolveHoverCursor(Point node_pt) const {
+    if (!client_ || !client_->Layout().valid) {
+      return shared_->options.editable ? PointerCursorKind::Text : PointerCursorKind::Default;
+    }
+    const auto& layout = client_->Layout();
+    const Point doc_pt = client_->NodeToDoc(node_pt);
+
+    if (shared_->options.editable) {
+      const std::size_t sel_blk = shared_->controller.SelectedBlockIndex();
+
+      // 1. Table edge "+" add-row / add-col buttons
+      for (const auto& tm : layout.tables) {
+        if (tm.block_index == sel_blk &&
+            (tm.add_row_btn.Contains(doc_pt) || tm.add_col_btn.Contains(doc_pt))) {
+          return PointerCursorKind::Hand;
+        }
+      }
+
+      // 2. Table column dividers (ResizeHorizontal) and row bottom edges (ResizeVertical)
+      constexpr float kHitSlop = 4.5F;
+      for (const auto& tm : layout.tables) {
+        if (doc_pt.y >= tm.bounds.y && doc_pt.y <= tm.bounds.y + tm.bounds.height) {
+          for (std::size_t c = 0; c < tm.col_widths.size() && c + 1 < tm.col_x.size(); ++c) {
+            if (std::fabs(doc_pt.x - tm.col_x[c + 1]) <= kHitSlop) {
+              return PointerCursorKind::ResizeHorizontal;
+            }
+          }
+        }
+        if (doc_pt.x >= tm.bounds.x && doc_pt.x <= tm.bounds.x + tm.bounds.width) {
+          for (std::size_t r = 0; r < tm.row_heights.size() && r + 1 < tm.row_y.size(); ++r) {
+            if (std::fabs(doc_pt.y - tm.row_y[r + 1]) <= kHitSlop) {
+              return PointerCursorKind::ResizeVertical;
+            }
+          }
+        }
+      }
+
+      // 3. Visual object (Image / Chart / Video) 8 resize handles & body
+      for (const auto& vis : layout.visuals) {
+        if (vis.kind != BlockKind::Image && vis.kind != BlockKind::Chart && vis.kind != BlockKind::Video) continue;
+        if (vis.block_index == sel_blk) {
+          const Rect& b = vis.bounds;
+          const std::array<Point, 8> handles = {{
+              {b.x, b.y}, {b.x + b.width * 0.5F, b.y}, {b.x + b.width, b.y},
+              {b.x + b.width, b.y + b.height * 0.5F}, {b.x + b.width, b.y + b.height},
+              {b.x + b.width * 0.5F, b.y + b.height}, {b.x, b.y + b.height}, {b.x, b.y + b.height * 0.5F},
+          }};
+          for (std::size_t hi = 0; hi < handles.size(); ++hi) {
+            if (std::fabs(doc_pt.x - handles[hi].x) <= 7.0F && std::fabs(doc_pt.y - handles[hi].y) <= 7.0F) {
+              return CursorForVisualHandle(hi);
+            }
+          }
+        }
+        if (vis.bounds.Contains(doc_pt)) {
+          return PointerCursorKind::Hand;
+        }
+      }
+
+      // 4. Checklist checkboxes
+      for (const auto& sl : layout.slots) {
+        if (!sl.is_table_cell && sl.is_checklist && sl.marker_rect.Contains(doc_pt)) {
+          return PointerCursorKind::Hand;
+        }
+      }
+    }
+
+    // 5. Paper content area vs outer grey background
+    if (!shared_->options.editable) {
+      return PointerCursorKind::Default;
+    }
+    if (layout.page_mode) {
+      for (const auto& pg : layout.pages) {
+        if (pg.paper_rect.Contains(doc_pt)) {
+          return PointerCursorKind::Text;
+        }
+      }
+      return PointerCursorKind::Default;
+    }
+    return PointerCursorKind::Text;
+  }
+
   std::shared_ptr<WordEditorState> shared_;
   std::shared_ptr<WordRichClient> client_;
   std::uint64_t observed_doc_rev_ = 0;
@@ -3019,18 +3149,30 @@ huxerui::View WordRichDocumentSurface(OfficeController controller, WordViewOptio
 
   auto scroll = UseScrollController();
   auto content_h = UseState<float>(1180.0F);
+  auto cursor_kind = UseState<PointerCursorKind>(
+      options.editable ? PointerCursorKind::Text : PointerCursorKind::Default);
   auto app_handle = UseApplication();
 
-  auto shared = std::make_shared<WordEditorState>(WordEditorState{
+  auto shared_state = UseState(std::make_shared<WordEditorState>(WordEditorState{
       .controller = controller,
       .options = options,
-      .callbacks = std::move(callbacks),
+      .callbacks = callbacks,
       .scroll = scroll,
       .content_height = content_h,
+      .cursor_kind = cursor_kind,
       .clipboard = app_handle.Clipboard(),
-  });
+  }));
+  std::shared_ptr<WordEditorState> shared = shared_state;
+  shared->controller = controller;
+  shared->options = options;
+  shared->callbacks = std::move(callbacks);
+  shared->scroll = scroll;
+  shared->content_height = content_h;
+  shared->cursor_kind = cursor_kind;
+  shared->clipboard = app_handle.Clipboard();
 
   const float h_val = content_h;
+  const PointerCursorKind cur_cursor = cursor_kind;
   View scroll_body = ScrollView(
                          Canvas([](PaintContext&, Size) {}).With(Frame{.height = std::max(600.0F, h_val)}))
                          .Controller(scroll)
@@ -3043,7 +3185,7 @@ huxerui::View WordRichDocumentSurface(OfficeController controller, WordViewOptio
       Grow(),
       CrossAlign(CrossAxisAlignment::Stretch),
       Focusable{},
-      PointerCursor(options.editable ? PointerCursorKind::Text : PointerCursorKind::Default),
+      PointerCursor(cur_cursor),
       WordRichSurfaceModifier{shared, d_rev, u_rev})
       .On<ViewEvents::ContextMenuRequested>([shared](Point window_pos) {
         if (shared->last_ctx_is_table) {
