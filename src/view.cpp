@@ -260,11 +260,21 @@ huxerui::View OfficeInspectorView(OfficeController controller) {
   auto new_comment_val = UseState(TextEditingValue::FromText(""));
   auto reply_open_idx = UseState<std::optional<std::size_t>>(std::nullopt);
   auto reply_val = UseState(TextEditingValue::FromText(""));
+  auto reply_doc_ptr = UseState<std::uintptr_t>(0);
 
   const OfficeDocument* doc = controller.Document();
   const std::uint64_t doc_rev = internal::ControllerAccess::DocRevision(controller);
   const std::uintptr_t doc_key = reinterpret_cast<std::uintptr_t>(doc);
   const std::size_t cur_tab = tab;
+  if (reply_doc_ptr != doc_key) {
+    reply_doc_ptr = doc_key;
+    reply_open_idx = std::nullopt;
+    reply_val = TextEditingValue::FromText("");
+  } else if (const std::optional<std::size_t> open_r = reply_open_idx;
+             open_r.has_value() && (!doc || !doc->Word() || *open_r >= doc->Word()->comments.size())) {
+    reply_open_idx = std::nullopt;
+    reply_val = TextEditingValue::FromText("");
+  }
 
   if (doc && cur_tab != 0 && (cached_doc_ptr != doc_key || cached_rev != doc_rev || cached_tab != cur_tab)) {
     std::string rendered;
@@ -416,7 +426,11 @@ huxerui::View OfficeInspectorView(OfficeController controller) {
                          FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
                          [controller, ci] { controller.ToggleWordCommentResolved(ci); }, 48.0F),
               MiniIconToggle(IconKind::Close, pal, false, true,
-                             [controller, ci] { controller.DeleteWordComment(ci); }, 20.0F),
+                             [controller, ci, reply_open_idx, reply_val] {
+                               reply_open_idx = std::nullopt;
+                               reply_val = TextEditingValue::FromText("");
+                               controller.DeleteWordComment(ci);
+                             }, 20.0F),
             }.With(Spacing(5.0F), CrossAlign(CrossAxisAlignment::Center)));
         c_items.Add(Text(c.text).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}));
         for (const auto& rep : c.replies) {

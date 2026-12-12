@@ -1545,8 +1545,9 @@ View WordHorizontalRuler(OfficeController controller, float base_page_w, float m
           p.DrawLine({x + step * 0.5F, s.height - 4.0F}, {x + step * 0.5F, s.height}, pal.border_strong, tick);
         }
       }
-      const float left_x = std::clamp(ml + static_cast<float>(left_pt) * zoom, ml, s.width - mr - 40.0F);
-      const float first_x = std::clamp(ml + static_cast<float>(left_pt + first_pt) * zoom, ml, s.width - mr - 40.0F);
+      const float max_indent_x = std::max(ml, s.width - mr - 40.0F);
+      const float left_x = std::clamp(ml + static_cast<float>(left_pt) * zoom, ml, max_indent_x);
+      const float first_x = std::clamp(ml + static_cast<float>(left_pt + first_pt) * zoom, ml, max_indent_x);
       // Left margin edge, first-line indent, left indent, and right margin handle
       p.DrawLine({ml, 0.0F}, {ml, s.height}, Color::Rgb(148, 163, 184), tick);
       p.DrawLine({s.width - mr, 0.0F}, {s.width - mr, s.height}, Color::Rgb(148, 163, 184), tick);
@@ -1560,6 +1561,10 @@ View WordHorizontalRuler(OfficeController controller, float base_page_w, float m
         .On<ViewEvents::Pointer>([editable, controller, paper_w, ml, mr, margin_l_pt, margin_r_pt, zoom, left_pt, first_pt, dragging_mode](const PointerEvent& ev) {
           if (!editable) return;
           if (ev.type == PointerEventType::Up || ev.type == PointerEventType::Cancel) {
+            dragging_mode = 0;
+            return;
+          }
+          if (ev.type == PointerEventType::Move && !ev.IsButtonPressed(PointerButton::Primary)) {
             dragging_mode = 0;
             return;
           }
@@ -2548,6 +2553,10 @@ View WordVerticalRuler(OfficeController controller, float margin_top_pt, float z
       .On<ViewEvents::Pointer>([editable, controller, zoom, dragging](const PointerEvent& ev) {
         if (!editable) return;
         if (ev.type == PointerEventType::Up || ev.type == PointerEventType::Cancel) {
+          dragging = false;
+          return;
+        }
+        if (ev.type == PointerEventType::Move && !ev.IsButtonPressed(PointerButton::Primary)) {
           dragging = false;
           return;
         }

@@ -51,6 +51,11 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
   const OfficePalette pal = PaletteFor(fmt);
   const bool is_zh = (Tr(strings::use_cn_sizes) == "1");
   auto active_tab = UseState<std::size_t>(0);
+  auto last_fmt = UseState<int>(static_cast<int>(fmt));
+  if (last_fmt != static_cast<int>(fmt)) {
+    last_fmt = static_cast<int>(fmt);
+    active_tab = 0;
+  }
   auto clipboard_buf = UseState<std::string>("");
   auto popup = UsePopup();
   auto file_picker = UseService<FilePicker>();
@@ -327,7 +332,12 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
             CornerRadius(5.0F),
             CrossAlign(CrossAxisAlignment::Stretch),
             PointerCursor(PointerCursorKind::Hand))
-            .OnClick([active_tab, i] { active_tab = i; }));
+            .OnClick([controller, active_tab, i, word_hf_active, is_contextual] {
+              if (word_hf_active && !is_contextual) {
+                controller.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::None);
+              }
+              active_tab = i;
+            }));
   }
   tab_row.Add(Spacer());
 

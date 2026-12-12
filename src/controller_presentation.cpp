@@ -430,8 +430,8 @@ bool OfficeController::MoveSlideElementsBy(const std::vector<std::size_t>& indic
     auto& el = els[idx];
     if (el.width_pt <= 1.0) el.width_pt = 320.0;
     if (el.height_pt <= 1.0) el.height_pt = 80.0;
-    el.x_pt = std::clamp(el.x_pt + dx_pt, -el.width_pt * 0.5, pres.slide_width_pt - 24.0);
-    el.y_pt = std::clamp(el.y_pt + dy_pt, -el.height_pt * 0.5, pres.slide_height_pt - 24.0);
+    el.x_pt = std::clamp(el.x_pt + dx_pt, -el.width_pt * 0.5, std::max(-el.width_pt * 0.5, pres.slide_width_pt - 24.0));
+    el.y_pt = std::clamp(el.y_pt + dy_pt, -el.height_pt * 0.5, std::max(-el.height_pt * 0.5, pres.slide_height_pt - 24.0));
     any = true;
   }
   if (!any) return false;
@@ -558,8 +558,8 @@ bool OfficeController::MoveResizeSlideElement(std::size_t element_index, double 
   auto& el = state_->doc->PresentationData()->slides[state_->active_slide].elements[element_index];
   el.width_pt = std::clamp(width_pt, 48.0, std::max(48.0, pres.slide_width_pt));
   el.height_pt = std::clamp(height_pt, 28.0, std::max(28.0, pres.slide_height_pt));
-  el.x_pt = std::clamp(x_pt, -el.width_pt * 0.5, pres.slide_width_pt - 24.0);
-  el.y_pt = std::clamp(y_pt, -el.height_pt * 0.5, pres.slide_height_pt - 24.0);
+  el.x_pt = std::clamp(x_pt, -el.width_pt * 0.5, std::max(-el.width_pt * 0.5, pres.slide_width_pt - 24.0));
+  el.y_pt = std::clamp(y_pt, -el.height_pt * 0.5, std::max(-el.height_pt * 0.5, pres.slide_height_pt - 24.0));
   state_->selected_slide_element = element_index;
   state_->dirty = true;
   state_->NotifyDocChanged();

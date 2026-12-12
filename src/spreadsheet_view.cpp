@@ -119,24 +119,47 @@ public:
     const std::uint64_t u_rev = ControllerAccess::UiRevision(shared_->controller);
     const float sx = shared_->scroll_x;
     const float sy = shared_->scroll_y;
-    const bool changed = (d_rev != obs_doc_rev_ || u_rev != obs_ui_rev_ ||
-                          std::fabs(sx - obs_sx_) > 0.1F || std::fabs(sy - obs_sy_) > 0.1F ||
-                          dirty_paint_);
+    const bool scroll_or_doc_changed = (d_rev != obs_doc_rev_ || u_rev != obs_ui_rev_ ||
+                                        std::fabs(sx - obs_sx_) > 0.1F || std::fabs(sy - obs_sy_) > 0.1F);
+    const bool changed = (scroll_or_doc_changed || dirty_paint_);
     obs_doc_rev_ = d_rev;
     obs_ui_rev_ = u_rev;
     obs_sx_ = sx;
     obs_sy_ = sy;
     dirty_paint_ = false;
+    if (scroll_or_doc_changed && last_hover_pos_.has_value() && !drag_pointer_id_) {
+      auto doc = ControllerAccess::SharedDoc(shared_->controller);
+      if (doc && doc->WorkbookData() && !doc->WorkbookData()->sheets.empty()) {
+        const auto& sheets = doc->WorkbookData()->sheets;
+        const Worksheet& ws = sheets[std::min(shared_->controller.ActiveSheetIndex(), sheets.size() - 1)];
+        const GridMetrics m = ComputeMetrics(ws, viewport_size_);
+        SetCursor(ResolveHoverCursor(*last_hover_pos_, ws, m,
+                                     std::clamp<float>(sx, 0.0F, m.max_scroll_x),
+                                     std::clamp<float>(sy, 0.0F, m.max_scroll_y)));
+      }
+    }
     return changed ? PaintInvalidation::Foreground : PaintInvalidation::None;
+  }
+
+  void OnFocusChanged(ViewNode&, bool focused, bool) override {
+    if (!focused && drag_pointer_id_) {
+      drag_mode_ = DragMode::None;
+      drag_pointer_id_.reset();
+      SetCursor(PointerCursorKind::Default);
+      dirty_paint_ = true;
+      InvalidatePaint();
+    }
   }
 
   void OnHover(ViewNode& node, const HoverEvent& event) override {
     if (event.type == HoverEventType::Leave) {
+      last_hover_pos_.reset();
       if (!drag_pointer_id_) {
         SetCursor(PointerCursorKind::Default);
       }
       return;
     }
+    last_hover_pos_ = event.position;
     if (drag_pointer_id_) {
       SetCursor(CursorForDragMode(drag_mode_));
       return;
@@ -556,7 +579,12 @@ public:
             }
           }
         }
-        SetCursor(ResolveHoverCursor(event.position, ws, m, sx, sy));
+        if (event.type == PointerEventType::Cancel) {
+          SetCursor(PointerCursorKind::Default);
+        } else {
+          last_hover_pos_ = event.position;
+          SetCursor(ResolveHoverCursor(event.position, ws, m, sx, sy));
+        }
         dirty_paint_ = true;
         InvalidatePaint();
         return PointerResult::Handled;
@@ -1381,7 +1409,8 @@ private:
       const Rect cr = ChartCardRect(ws.charts[ci], m, sx, sy);
       if (!cr.Contains(pt)) continue;
       const Rect close_btn{cr.x + cr.width - 26.0F, cr.y + 5.0F, 20.0F, 20.0F};
-      if (close_btn.Contains(pt)) return PointerCursorKind::Hand;
+      const Rect kind_btn{cr.x + cr.width - 68.0F, cr.y + 5.0F, 38.0F, 20.0F};
+      if (close_btn.Contains(pt) || kind_btn.Contains(pt)) return PointerCursorKind::Hand;
       if (pt.y <= cr.y + 30.0F) return PointerCursorKind::Move;
       return PointerCursorKind::Default;
     }
@@ -1453,6 +1482,7 @@ private:
   bool dirty_paint_ = false;
   DragMode drag_mode_ = DragMode::None;
   std::optional<std::int64_t> drag_pointer_id_;
+  std::optional<Point> last_hover_pos_;
   std::uint32_t drag_anchor_r_ = 1;
   std::uint32_t drag_anchor_c_ = 1;
   std::uint32_t last_drag_r_ = 1;
@@ -1702,10 +1732,16 @@ huxerui::View SpreadsheetGridSurface(OfficeController controller, SpreadsheetVie
     };
   }
 
-  if (last_sheet != active_sheet) {
+  const std::uintptr_t doc_ptr = reinterpret_cast<std::uintptr_t>(controller.Document());
+  auto last_doc_ptr = UseState<std::uintptr_t>(std::uintptr_t{doc_ptr});
+  if (last_sheet != active_sheet || last_doc_ptr != doc_ptr) {
     scroll_x = 0.0F;
     scroll_y = 0.0F;
     last_sheet = active_sheet;
+    last_doc_ptr = doc_ptr;
+    if (shared->inline_edit_active && shared->close_inline_editor) {
+      shared->close_inline_editor();
+    }
   }
 
   const float sx = scroll_x;

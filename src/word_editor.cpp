@@ -856,8 +856,9 @@ struct WordLayoutEngine {
             }
           }
         }
+        const float min_img_w = std::min(140.0F, content_w);
         const float img_w = std::clamp(content_w * static_cast<float>(blk.image_width_percent / 100.0),
-                                       140.0F, content_w);
+                                       min_img_w, content_w);
         float img_h = img_w * 0.5625F;
         if (decoded) {
           const Size intr = decoded->IntrinsicSize();
@@ -2331,8 +2332,10 @@ public:
       ControllerAccess::SetWordPageMetrics(shared_->controller, active_pg, layout.pages.size());
     }
 
+    const float cur_scroll = shared_->scroll.Metrics().offset;
+    const bool scroll_changed = (std::fabs(observed_scroll_ - cur_scroll) > 0.25F);
     const bool changed = needs_layout || observed_doc_rev_ != d_rev || observed_ui_rev_ != u_rev ||
-                         observed_local_rev_ != l_rev || observed_scroll_ != shared_->scroll.Metrics().offset;
+                         observed_local_rev_ != l_rev || scroll_changed;
     if (observed_doc_rev_ != d_rev || observed_ui_rev_ != u_rev || observed_local_rev_ != l_rev) {
       blink_start_.reset();
       caret_visible_ = true;
@@ -2340,7 +2343,12 @@ public:
     observed_doc_rev_ = d_rev;
     observed_ui_rev_ = u_rev;
     observed_local_rev_ = l_rev;
-    observed_scroll_ = shared_->scroll.Metrics().offset;
+    observed_scroll_ = cur_scroll;
+    // Re-resolve cursor when layout or scroll offset moves content under a stationary pointer
+    if ((needs_layout || scroll_changed) && last_hover_pos_.has_value() &&
+        !resize_drag_ && !visual_resize_drag_ && !drag_pointer_id_) {
+      SetCursor(ResolveHoverCursor(*last_hover_pos_));
+    }
     return changed ? PaintInvalidation::Foreground : PaintInvalidation::None;
   }
 
@@ -2350,11 +2358,13 @@ public:
 
   void OnHover(ViewNode&, const HoverEvent& event) override {
     if (event.type == HoverEventType::Leave) {
+      last_hover_pos_.reset();
       if (!resize_drag_ && !visual_resize_drag_ && !drag_pointer_id_) {
         SetCursor(PointerCursorKind::Default);
       }
       return;
     }
+    last_hover_pos_ = event.position;
     if (resize_drag_) {
       SetCursor(resize_drag_->is_col ? PointerCursorKind::ResizeHorizontal : PointerCursorKind::ResizeVertical);
       return;
@@ -2373,6 +2383,9 @@ public:
   PointerResult OnPointer(ViewNode& node, const PointerEvent& event) override {
     if (!client_->Layout().valid) return PointerResult::Ignored;
     if (event.type == PointerEventType::Down) {
+      resize_drag_.reset();
+      visual_resize_drag_.reset();
+      drag_pointer_id_.reset();
       if (event.changed_button == PointerButton::Secondary) {
         client_->PrepareRightClickTarget(event.position);
         InvalidatePaint();
@@ -2548,7 +2561,8 @@ public:
         return PointerResult::Capture;
       }
     }
-    if (visual_resize_drag_ && visual_resize_drag_->pointer_id == event.pointer_id) {
+    if (visual_resize_drag_ &&
+        (visual_resize_drag_->pointer_id == event.pointer_id || event.type == PointerEventType::Cancel)) {
       const Point doc_pt = client_->NodeToDoc(event.position);
       const float dx = doc_pt.x - visual_resize_drag_->start_doc_pt.x;
       const float dy = doc_pt.y - visual_resize_drag_->start_doc_pt.y;
@@ -2586,12 +2600,18 @@ public:
           }
         }
         visual_resize_drag_.reset();
-        SetCursor(ResolveHoverCursor(event.position));
+        if (event.type == PointerEventType::Cancel) {
+          SetCursor(PointerCursorKind::Default);
+        } else {
+          last_hover_pos_ = event.position;
+          SetCursor(ResolveHoverCursor(event.position));
+        }
         InvalidatePaint();
         return PointerResult::Handled;
       }
     }
-    if (resize_drag_ && resize_drag_->pointer_id == event.pointer_id) {
+    if (resize_drag_ &&
+        (resize_drag_->pointer_id == event.pointer_id || event.type == PointerEventType::Cancel)) {
       const Point doc_pt = client_->NodeToDoc(event.position);
       if (event.type == PointerEventType::Move) {
         resize_drag_->cur_doc_pos = resize_drag_->is_col ? doc_pt.x : doc_pt.y;
@@ -2610,12 +2630,18 @@ public:
           }
         }
         resize_drag_.reset();
-        SetCursor(ResolveHoverCursor(event.position));
+        if (event.type == PointerEventType::Cancel) {
+          SetCursor(PointerCursorKind::Default);
+        } else {
+          last_hover_pos_ = event.position;
+          SetCursor(ResolveHoverCursor(event.position));
+        }
         InvalidatePaint();
         return PointerResult::Handled;
       }
     }
-    if (drag_pointer_id_ && *drag_pointer_id_ == event.pointer_id) {
+    if (drag_pointer_id_ &&
+        (*drag_pointer_id_ == event.pointer_id || event.type == PointerEventType::Cancel)) {
       if (event.type == PointerEventType::Move) {
         drag_pos_ = event.position;
         client_->SelectAtPoint(event.position, true, 1);
@@ -2638,6 +2664,12 @@ public:
             shared_->callbacks.on_selection_toolbar(
                 Point{std::max(16.0F, win_pt.x - 110.0F), std::max(80.0F, win_pt.y - 44.0F)});
           }
+        }
+        if (event.type == PointerEventType::Cancel) {
+          SetCursor(PointerCursorKind::Default);
+        } else {
+          last_hover_pos_ = event.position;
+          SetCursor(ResolveHoverCursor(event.position));
         }
         return PointerResult::Handled;
       }
@@ -2678,6 +2710,16 @@ public:
     blink_start_.reset();
     caret_visible_ = focused;
     shared_->controller.SetTypingCaretMode(focused && shared_->options.editable);
+    if (!focused) {
+      resize_drag_.reset();
+      visual_resize_drag_.reset();
+      drag_pointer_id_.reset();
+      if (!last_hover_pos_.has_value()) {
+        SetCursor(PointerCursorKind::Default);
+      } else {
+        SetCursor(ResolveHoverCursor(*last_hover_pos_));
+      }
+    }
     InvalidatePaint();
   }
 
@@ -2954,13 +2996,6 @@ public:
       paint.DrawRect(visual_resize_drag_->cur_bounds, Color::Rgb(43, 87, 154, 0.08F));
       paint.DrawBorder(visual_resize_drag_->cur_bounds, accent, StrokeStyle{.width = 1.6F});
     }
-    // Dim page body softly when Header/Footer editing mode is active (WPS / Word visual parity)
-    if (layout.page_mode && shared_->controller.WordHeaderFooterEditMode() != HeaderFooterEditTarget::None) {
-      for (const auto& pg : layout.pages) {
-        if (!pg.paper_rect.Intersects(visible)) continue;
-        paint.DrawRect(pg.content_rect, Color::Rgb(255, 255, 255, 0.42F));
-      }
-    }
 
     // 3. Paint Table Cell backgrounds + borders + active-table '+' edge buttons
     const TextSelection sel = client_->CurrentDocSelection();
@@ -3175,7 +3210,9 @@ public:
     }
 
     // Dim document body subtly when editing Header or Footer in-place
-    if (layout.page_mode && client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None) {
+    if (layout.page_mode &&
+        (shared_->controller.WordHeaderFooterEditMode() != HeaderFooterEditTarget::None ||
+         client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None)) {
       for (const auto& pg : layout.pages) {
         if (pg.content_rect.Intersects(visible)) {
           paint.DrawRect(pg.content_rect, Color::Rgb(255, 255, 255, 0.45F));
@@ -3290,8 +3327,19 @@ private:
         }
       }
 
-      // 3. Visual object (Image / Chart / Video) 8 resize handles & body
+      // 3. Visual object (Image / Chart / Video / TOC / Break markers) 8 resize handles & body
       for (const auto& vis : layout.visuals) {
+        if (vis.kind == BlockKind::Toc) {
+          if (vis.bounds.Contains(doc_pt)) return PointerCursorKind::Hand;
+          continue;
+        }
+        if (vis.kind == BlockKind::PageBreak || vis.kind == BlockKind::SectionBreak) {
+          if ((!layout.page_mode || shared_->controller.ShowFormattingMarks() || vis.block_index == sel_blk) &&
+              vis.bounds.Contains(doc_pt)) {
+            return PointerCursorKind::Hand;
+          }
+          continue;
+        }
         if (vis.kind != BlockKind::Image && vis.kind != BlockKind::Chart && vis.kind != BlockKind::Video) continue;
         if (vis.block_index == sel_blk) {
           const Rect& b = vis.bounds;
@@ -3363,6 +3411,7 @@ private:
   std::optional<VisualResizeDrag> visual_resize_drag_;
   std::optional<TableResizeDrag> resize_drag_;
   std::optional<std::int64_t> drag_pointer_id_;
+  std::optional<Point> last_hover_pos_;
   Point drag_pos_{};
   std::chrono::steady_clock::time_point last_click_time_{};
   Point last_click_pos_{};

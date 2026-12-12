@@ -454,14 +454,44 @@ public:
     obs_doc_rev_ = d_rev;
     obs_ui_rev_ = u_rev;
     dirty_paint_ = false;
+    if (changed && !drag_pointer_id_ && last_hover_pos_) {
+      if (!shared_->editable) {
+        SetCursor(PointerCursorKind::Default);
+      } else if (auto doc = ControllerAccess::SharedDoc(shared_->controller);
+                 doc && doc->PresentationData() && !doc->PresentationData()->slides.empty()) {
+        const auto& pres = *doc->PresentationData();
+        const std::size_t s_idx = std::min(shared_->controller.ActiveSlideIndex(), pres.slides.size() - 1);
+        const Rect bounds = node.ContentBounds();
+        const double slide_w = std::max(100.0, pres.slide_width_pt);
+        const double slide_h = std::max(100.0, pres.slide_height_pt);
+        const float scale = static_cast<float>(bounds.width / slide_w);
+        SetCursor(ResolveHoverCursor(*last_hover_pos_, pres.slides[s_idx], slide_w, slide_h, scale));
+      } else {
+        SetCursor(PointerCursorKind::Default);
+      }
+    }
     return changed ? PaintInvalidation::Foreground : PaintInvalidation::None;
+  }
+
+  void OnFocusChanged(ViewNode&, bool focused, bool) override {
+    if (!focused && drag_pointer_id_) {
+      drag_mode_ = StageDragMode::None;
+      drag_pointer_id_.reset();
+      drag_group_.clear();
+      active_guides_.clear();
+      SetCursor(PointerCursorKind::Default);
+      dirty_paint_ = true;
+      InvalidatePaint();
+    }
   }
 
   void OnHover(ViewNode& node, const HoverEvent& event) override {
     if (event.type == HoverEventType::Leave) {
+      last_hover_pos_.reset();
       if (!drag_pointer_id_) SetCursor(PointerCursorKind::Default);
       return;
     }
+    last_hover_pos_ = event.position;
     if (drag_pointer_id_) {
       SetCursor(CursorForDragMode(drag_mode_));
       return;
@@ -747,7 +777,11 @@ public:
             }
           }
         }
-        SetCursor(ResolveHoverCursor(event.position, slide, slide_w, slide_h, scale));
+        if (event.type == PointerEventType::Cancel) {
+          SetCursor(PointerCursorKind::Default);
+        } else {
+          SetCursor(ResolveHoverCursor(event.position, slide, slide_w, slide_h, scale));
+        }
         dirty_paint_ = true;
         InvalidatePaint();
         return PointerResult::Handled;
@@ -923,17 +957,17 @@ private:
 
     if (west) {
       const double right = orig.x + orig.w;
-      r.x = std::clamp(orig.x + dx, 0.0, right - kMinW);
-      r.w = right - r.x;
+      r.x = std::clamp(orig.x + dx, 0.0, std::max(0.0, right - kMinW));
+      r.w = std::max(kMinW, right - r.x);
     } else if (east) {
-      r.w = std::clamp(orig.w + dx, kMinW, slide_w - orig.x);
+      r.w = std::clamp(orig.w + dx, kMinW, std::max(kMinW, slide_w - orig.x));
     }
     if (north) {
       const double bottom = orig.y + orig.h;
-      r.y = std::clamp(orig.y + dy, 0.0, bottom - kMinH);
-      r.h = bottom - r.y;
+      r.y = std::clamp(orig.y + dy, 0.0, std::max(0.0, bottom - kMinH));
+      r.h = std::max(kMinH, bottom - r.y);
     } else if (south) {
-      r.h = std::clamp(orig.h + dy, kMinH, slide_h - orig.y);
+      r.h = std::clamp(orig.h + dy, kMinH, std::max(kMinH, slide_h - orig.y));
     }
     return r;
   }
@@ -1008,6 +1042,7 @@ private:
   double live_rot_deg_ = 0.0;
   std::chrono::steady_clock::time_point last_click_time_{};
   std::optional<std::size_t> last_click_el_;
+  std::optional<Point> last_hover_pos_;
 };
 
 struct SlideStageModifier {
@@ -1356,6 +1391,18 @@ huxerui::View SlideStageSurface(OfficeController controller, bool editable, Slid
       shared->active_edit_layer = lid;
       shared->inline_edit_active = true;
     };
+  }
+
+  const std::uintptr_t doc_ptr = reinterpret_cast<std::uintptr_t>(doc.get());
+  const std::size_t active_slide = std::min(controller.ActiveSlideIndex(), pres.slides.size() - 1);
+  auto last_doc_ptr = UseState<std::uintptr_t>(std::uintptr_t{doc_ptr});
+  auto last_slide_idx = UseState<std::size_t>(std::size_t{active_slide});
+  if (last_doc_ptr != doc_ptr || last_slide_idx != active_slide) {
+    last_doc_ptr = doc_ptr;
+    last_slide_idx = active_slide;
+    if (shared->inline_edit_active && shared->close_inline_editor) {
+      shared->close_inline_editor();
+    }
   }
 
   const PointerCursorKind cur_cursor = cursor_kind;

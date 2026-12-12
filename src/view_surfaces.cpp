@@ -498,10 +498,19 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
 
   Views root;
   const HeaderFooterEditTarget hf_mode = controller.WordHeaderFooterEditMode();
+  const std::uintptr_t cur_doc_ptr = reinterpret_cast<std::uintptr_t>(doc.get());
+  auto last_doc_ptr = UseState<std::uintptr_t>(std::uintptr_t{cur_doc_ptr});
   auto hf_variant = UseState<std::string>("default");
   auto hf_hdr_val = UseState(TextEditingValue::FromText(word.header_text));
   auto hf_ftr_val = UseState(TextEditingValue::FromText(word.footer_text));
   auto hf_synced_key = UseState<std::string>("");
+  if (last_doc_ptr != cur_doc_ptr) {
+    last_doc_ptr = cur_doc_ptr;
+    hf_variant = std::string("default");
+    dismiss_mini();
+  } else if (hf_mode != HeaderFooterEditTarget::None) {
+    dismiss_mini();
+  }
 
   if (page_mode && show_ruler) {
     const float margin_r_pt = !word.sections.empty()
@@ -515,7 +524,8 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
                                                    : (cur_var == "even" ? word.even_page_header_text : word.header_text);
     const std::string cur_f = (cur_var == "first") ? word.first_page_footer_text
                                                    : (cur_var == "even" ? word.even_page_footer_text : word.footer_text);
-    const std::string sync_k = cur_var + "|" + cur_h + "|" + cur_f;
+    const std::string doc_tag = std::to_string(cur_doc_ptr) + "|";
+    const std::string sync_k = doc_tag + cur_var + "|" + cur_h + "|" + cur_f;
     const std::string prev_sk = hf_synced_key;
     if (prev_sk != sync_k) {
       hf_hdr_val = TextEditingValue::FromText(cur_h);
@@ -539,18 +549,18 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
           Theme(hf_in_theme,
                 TextField(hf_hdr_val)
                     .Placeholder(Tr(strings::hf_header_placeholder))
-                    .OnChanged([controller, hf_hdr_val, hf_ftr_val, hf_synced_key, cur_var](const TextEditingValue& v) {
+                    .OnChanged([controller, hf_hdr_val, hf_ftr_val, hf_synced_key, cur_var, doc_tag](const TextEditingValue& v) {
                       hf_hdr_val = v;
-                      hf_synced_key = cur_var + "|" + v.text + "|" + hf_ftr_val->text;
+                      hf_synced_key = doc_tag + cur_var + "|" + v.text + "|" + hf_ftr_val->text;
                       controller.SetWordVariantHeaderFooter(cur_var, v.text, hf_ftr_val->text);
                     })
                     .With(Grow())),
           Theme(hf_in_theme,
                 TextField(hf_ftr_val)
                     .Placeholder(Tr(strings::hf_footer_placeholder))
-                    .OnChanged([controller, hf_hdr_val, hf_ftr_val, hf_synced_key, cur_var](const TextEditingValue& v) {
+                    .OnChanged([controller, hf_hdr_val, hf_ftr_val, hf_synced_key, cur_var, doc_tag](const TextEditingValue& v) {
                       hf_ftr_val = v;
-                      hf_synced_key = cur_var + "|" + hf_hdr_val->text + "|" + v.text;
+                      hf_synced_key = doc_tag + cur_var + "|" + hf_hdr_val->text + "|" + v.text;
                       controller.SetWordVariantHeaderFooter(cur_var, hf_hdr_val->text, v.text);
                     })
                     .With(Grow())),
@@ -1099,7 +1109,13 @@ huxerui::View SlideThumbnailListView(OfficeController controller, bool editable)
   }
 
   auto doc_sp = internal::ControllerAccess::SharedDoc(controller);
+  const std::uintptr_t cur_doc_ptr = reinterpret_cast<std::uintptr_t>(doc_sp.get());
+  auto last_doc_ptr = UseState<std::uintptr_t>(std::uintptr_t{cur_doc_ptr});
   auto drag_from = UseState<std::optional<std::size_t>>(std::nullopt);
+  if (last_doc_ptr != cur_doc_ptr) {
+    last_doc_ptr = cur_doc_ptr;
+    drag_from = std::nullopt;
+  }
   const float thumb_w = 154.0F;
   const float thumb_h = std::clamp(thumb_w * static_cast<float>(pres.slide_height_pt / std::max(1.0, pres.slide_width_pt)), 76.0F, 118.0F);
 
@@ -1139,6 +1155,11 @@ huxerui::View SlideThumbnailListView(OfficeController controller, bool editable)
             PointerCursor(PointerCursorKind::Hand))
             .On<ViewEvents::Pointer>([controller, editable, i, drag_from](const PointerEvent& ev) {
               if (ev.changed_button == PointerButton::Secondary) return;
+              if (ev.type == PointerEventType::Cancel ||
+                  (ev.type == PointerEventType::Move && !ev.IsButtonPressed(PointerButton::Primary))) {
+                drag_from = std::nullopt;
+                return;
+              }
               if (ev.type == PointerEventType::Down) {
                 controller.SetActiveSlide(i);
                 if (editable) drag_from = i;
@@ -1423,12 +1444,19 @@ huxerui::View SlideNotesView(OfficeController controller, bool editable) {
   }
   const std::size_t idx = std::min(controller.ActiveSlideIndex(), doc->PresentationData()->slides.size() - 1);
   const std::string cur_notes = doc->PresentationData()->slides[idx].NotesText();
+  const std::uintptr_t cur_doc_ptr = reinterpret_cast<std::uintptr_t>(doc);
+  const std::uint64_t doc_rev = internal::ControllerAccess::DocRevision(controller);
 
   auto notes_val = UseState(TextEditingValue::FromText(cur_notes));
   auto synced_idx = UseState(std::size_t{idx});
-  if (synced_idx != idx) {
+  auto synced_doc_ptr = UseState<std::uintptr_t>(std::uintptr_t{cur_doc_ptr});
+  auto synced_doc_rev = UseState<std::uint64_t>(std::uint64_t{doc_rev});
+  if (synced_idx != idx || synced_doc_ptr != cur_doc_ptr ||
+      (synced_doc_rev != doc_rev && notes_val->text != cur_notes)) {
     notes_val = TextEditingValue::FromText(cur_notes);
     synced_idx = idx;
+    synced_doc_ptr = cur_doc_ptr;
+    synced_doc_rev = doc_rev;
   }
 
   auto theme = CompactInputTheme(pal.accent, true, 12.0F, FontWeight::Regular, pal.ink_secondary, 26.0F);
