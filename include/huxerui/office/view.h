@@ -517,6 +517,11 @@ public:
                           std::vector<std::string> categories, std::vector<double> values) const;
   /// @brief Updates the chart visualization kind (Bar, Line, Pie) of an existing Word chart block.
   bool SetWordChartKind(std::size_t block_index, ChartKind kind) const;
+  /// @brief Resizes the display height in typographic points (100..480) of a Word chart block.
+  bool ResizeChartBlock(std::size_t block_index, double height_pt) const;
+  /// @brief Replaces a UTF-16 text range inside a Word TextBox block while preserving run styles.
+  bool ReplaceTextBoxRange(std::size_t block_index, std::size_t utf16_start, std::size_t utf16_end,
+                           std::string_view replacement) const;
   /// @brief Inserts a formatted hyperlink paragraph after the selected Word block.
   std::size_t InsertHyperlink(std::string label, std::string url) const;
   /// @brief Inserts a horizontal divider line after the selected Word block.

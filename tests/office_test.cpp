@@ -734,6 +734,22 @@ void TestInteractiveEditingAndFormatting() {
     EXPECT(!ctrl.SearchMatches().empty());
     EXPECT(ctrl.ReplaceCurrentSearchMatch("ALPHA"));
     EXPECT(ctrl.Document()->Word()->blocks[p_adv].paragraph.PlainText() == "ALPHA beta alpha");
+
+    // In-place TextBox rich editing and Chart height resize
+    const std::size_t tb_idx = ctrl.InsertTextBox("Callout Text");
+    EXPECT(ctrl.ReplaceTextBoxRange(tb_idx, 8, 12, "Rich\nLine2"));
+    const auto& tb_paras = ctrl.Document()->Word()->blocks[tb_idx].textbox_paragraphs;
+    EXPECT(tb_paras.size() == 2);
+    EXPECT(tb_paras[0].PlainText() == "Callout Rich");
+    EXPECT(tb_paras[1].PlainText() == "Line2");
+    ctrl.SetWordSelection(tb_idx, 8, 12);
+    EXPECT(ctrl.ToggleSelectedParagraphBold());
+    EXPECT(ctrl.Document()->Word()->blocks[tb_idx].textbox_paragraphs[0].runs.size() == 2);
+    EXPECT(ctrl.Document()->Word()->blocks[tb_idx].textbox_paragraphs[0].runs[1].bold);
+
+    const std::size_t ch_idx = ctrl.InsertChart(ChartKind::Bar, "Metrics", {"Q1", "Q2"}, {10.0, 20.0});
+    EXPECT(ctrl.ResizeChartBlock(ch_idx, 260.0));
+    EXPECT(std::fabs(ctrl.Document()->Word()->blocks[ch_idx].chart.height_pt - 260.0) < 0.1);
   }
 }
 

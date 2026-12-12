@@ -170,6 +170,7 @@ AttributedText BuildEditableParagraphAttributedText(const OfficeParagraph& p, fl
 
 struct WordSlot {
   bool is_table_cell = false;
+  bool is_textbox = false;
   std::size_t block_index = 0;
   std::size_t row = 0;
   std::size_t col = 0;
@@ -235,10 +236,22 @@ struct LaidOutPage {
   Rect content_rect{};
 };
 
+struct LaidOutRepeatHeaderCell {
+  Rect box_rect{};
+  Point text_origin{};
+  Color fill = Color::Rgb(241, 245, 251);
+  Color border_color = Color::Rgb(208, 214, 224);
+  TableBorderPreset border_preset = TableBorderPreset::All;
+  bool show_borders = true;
+  std::string text;
+  ParagraphAlign align = ParagraphAlign::Left;
+};
+
 struct WordLayoutEngine {
   std::vector<LaidOutPage> pages;
   std::vector<WordSlot> slots;
   std::vector<LaidOutTableMeta> tables;
+  std::vector<LaidOutRepeatHeaderCell> repeat_headers;
   std::vector<LaidOutBlockVisual> visuals;
   TextOffset total_length = 0;
   float total_height = 600.0F;
@@ -262,6 +275,7 @@ struct WordLayoutEngine {
     pages.clear();
     slots.clear();
     tables.clear();
+    repeat_headers.clear();
     visuals.clear();
     total_length = 0;
     zoom = z;
@@ -587,20 +601,106 @@ struct WordLayoutEngine {
         float tbl_h = 0.0F;
         for (float rh : row_heights) tbl_h += rh;
 
-        ensure_fits(tbl_h + 16.0F * z);
-        const std::size_t p_idx = pages.size() - 1;
-        float tx = pages.back().content_rect.x;
-        if (tbl.table_align == ParagraphAlign::Center) {
-          tx += std::max(0.0F, (content_w - total_tbl_w) * 0.5F);
-        } else if (tbl.table_align == ParagraphAlign::Right) {
-          tx += std::max(0.0F, content_w - total_tbl_w);
-        }
-        const float ty = cursor_y + 6.0F * z;
+        // Place table rows across pages (splitting row-by-row with repeating header rows when taller than remaining page)
+        const bool has_hdr_row = !tbl.rows.empty() && tbl.rows[0].is_header_row;
+        const float hdr_h = has_hdr_row && !row_heights.empty() ? row_heights[0] : 0.0F;
+        auto calc_tx = [&]() -> float {
+          float x = pages.back().content_rect.x;
+          if (tbl.table_align == ParagraphAlign::Center) x += std::max(0.0F, (content_w - total_tbl_w) * 0.5F);
+          else if (tbl.table_align == ParagraphAlign::Right) x += std::max(0.0F, content_w - total_tbl_w);
+          return x;
+        };
 
-        std::vector<float> row_y(row_heights.size() + 1, ty);
-        for (std::size_t r = 0; r < row_heights.size(); ++r) {
-          row_y[r + 1] = row_y[r] + row_heights[r];
+        if (page_mode && !row_heights.empty()) {
+          const float first_need = row_heights[0] + (row_heights.size() > 1 ? row_heights[1] : 0.0F) + 16.0F * z;
+          ensure_fits(first_need);
         }
+
+        std::size_t seg_start_row = 0;
+        std::size_t seg_page_idx = pages.size() - 1;
+        float seg_tx = calc_tx();
+        float seg_top_y = cursor_y + 6.0F * z;
+        float cur_row_y = seg_top_y;
+        std::vector<float> seg_row_y{seg_top_y};
+        std::vector<float> seg_row_heights;
+        std::vector<std::size_t> row_page(grid.size(), seg_page_idx);
+        std::vector<float> row_abs_y(grid.size(), seg_top_y);
+
+        auto flush_table_segment = [&](bool is_last_seg) {
+          if (seg_row_heights.empty()) return;
+          const float seg_h = cur_row_y - seg_top_y;
+          LaidOutTableMeta meta;
+          meta.block_index = bi;
+          meta.page_index = seg_page_idx;
+          meta.bounds = {seg_tx, seg_top_y, total_tbl_w, seg_h};
+          meta.add_col_btn = {meta.bounds.x + meta.bounds.width + 6.0F,
+                              meta.bounds.y + meta.bounds.height * 0.5F - 9.0F, 18.0F, 18.0F};
+          meta.add_row_btn = {meta.bounds.x + meta.bounds.width * 0.5F - 9.0F,
+                              meta.bounds.y + meta.bounds.height + 5.0F, 18.0F, 18.0F};
+          meta.row_count = tbl.rows.size();
+          meta.col_count = col_count;
+          meta.show_borders = tbl.show_borders;
+          meta.has_header_row = has_hdr_row;
+          meta.border_preset = tbl.border_preset;
+          meta.border_color = border_col;
+          meta.col_widths = col_widths;
+          meta.row_heights = seg_row_heights;
+          meta.row_y = seg_row_y;
+          meta.col_x.resize(col_offsets.size());
+          for (std::size_t c = 0; c < col_offsets.size(); ++c) meta.col_x[c] = seg_tx + col_offsets[c];
+          if (!is_last_seg) {
+            meta.add_row_btn = {};
+          }
+          tables.push_back(std::move(meta));
+        };
+
+        for (std::size_t r = 0; r < grid.size(); ++r) {
+          const float rh = row_heights[r];
+          if (page_mode && r > seg_start_row) {
+            const Rect& cr = pages.back().content_rect;
+            if (cur_row_y + rh > cr.y + cr.height) {
+              flush_table_segment(false);
+              start_new_page();
+              seg_page_idx = pages.size() - 1;
+              seg_tx = calc_tx();
+              seg_top_y = pages.back().content_rect.y;
+              cur_row_y = seg_top_y;
+              seg_row_y = {seg_top_y};
+              seg_row_heights.clear();
+              seg_start_row = r;
+
+              // Emit visual repeating header row at top of continuation page
+              if (has_hdr_row && !grid.empty()) {
+                for (std::size_t c = 0; c < grid[0].size(); ++c) {
+                  const auto& hcp = grid[0][c];
+                  if (hcp.skip) continue;
+                  const std::size_t c_end = std::min(col_count, c + static_cast<std::size_t>(hcp.col_span));
+                  const float cx0 = seg_tx + col_offsets[c];
+                  const float cw0 = col_offsets[c_end] - col_offsets[c];
+                  repeat_headers.push_back(LaidOutRepeatHeaderCell{
+                      .box_rect = {cx0, cur_row_y, cw0, hdr_h},
+                      .text_origin = {cx0 + cell_px, cur_row_y + cell_py},
+                      .fill = hcp.fill,
+                      .border_color = border_col,
+                      .border_preset = tbl.border_preset,
+                      .show_borders = tbl.show_borders,
+                      .text = hcp.plain,
+                      .align = (c < tbl.rows[0].cells.size()) ? tbl.rows[0].cells[c].align : ParagraphAlign::Left,
+                  });
+                }
+                cur_row_y += hdr_h;
+                seg_row_y.push_back(cur_row_y);
+                seg_row_heights.push_back(hdr_h);
+              }
+            }
+          }
+          row_page[r] = seg_page_idx;
+          row_abs_y[r] = cur_row_y;
+          cur_row_y += rh;
+          seg_row_y.push_back(cur_row_y);
+          seg_row_heights.push_back(rh);
+        }
+        flush_table_segment(true);
 
         for (std::size_t r = 0; r < grid.size(); ++r) {
           for (std::size_t c = 0; c < grid[r].size(); ++c) {
@@ -611,7 +711,7 @@ struct WordLayoutEngine {
             slot.block_index = bi;
             slot.row = r;
             slot.col = c;
-            slot.page_index = p_idx;
+            slot.page_index = row_page[r];
             if (!slots.empty()) total_length += 1;
             slot.doc_start = total_length;
             slot.plain_text = std::move(cp.plain);
@@ -619,11 +719,18 @@ struct WordLayoutEngine {
             total_length = slot.doc_end;
 
             const std::size_t c_end = std::min(col_count, c + static_cast<std::size_t>(cp.col_span));
-            const std::size_t r_end = std::min(row_heights.size(), r + static_cast<std::size_t>(cp.row_span));
-            const float cell_x = tx + col_offsets[c];
+            const float cell_x = pages[row_page[r]].content_rect.x +
+                                 (tbl.table_align == ParagraphAlign::Center ? std::max(0.0F, (content_w - total_tbl_w) * 0.5F)
+                                  : (tbl.table_align == ParagraphAlign::Right ? std::max(0.0F, content_w - total_tbl_w) : 0.0F)) +
+                                 col_offsets[c];
             const float cell_w = col_offsets[c_end] - col_offsets[c];
-            const float cell_y = row_y[r];
-            const float cell_h = row_y[r_end] - row_y[r];
+            const float cell_y = row_abs_y[r];
+            float cell_h = 0.0F;
+            for (std::size_t k = 0; k < cp.row_span && r + k < row_heights.size(); ++k) {
+              if (row_page[r + k] != row_page[r]) break;
+              cell_h += row_heights[r + k];
+            }
+            if (cell_h <= 0.0F) cell_h = row_heights[r];
 
             float text_y = cell_y + cell_py;
             if (cp.valign == TableVerticalAlign::Center) {
@@ -644,28 +751,7 @@ struct WordLayoutEngine {
           }
         }
 
-        LaidOutTableMeta meta;
-        meta.block_index = bi;
-        meta.page_index = p_idx;
-        meta.bounds = {tx, ty, total_tbl_w, tbl_h};
-        meta.add_col_btn = {meta.bounds.x + meta.bounds.width + 6.0F,
-                            meta.bounds.y + meta.bounds.height * 0.5F - 9.0F, 18.0F, 18.0F};
-        meta.add_row_btn = {meta.bounds.x + meta.bounds.width * 0.5F - 9.0F,
-                            meta.bounds.y + meta.bounds.height + 5.0F, 18.0F, 18.0F};
-        meta.row_count = tbl.rows.size();
-        meta.col_count = col_count;
-        meta.show_borders = tbl.show_borders;
-        meta.has_header_row = !tbl.rows.empty() && tbl.rows[0].is_header_row;
-        meta.border_preset = tbl.border_preset;
-        meta.border_color = border_col;
-        meta.col_widths = std::move(col_widths);
-        meta.row_heights = std::move(row_heights);
-        meta.row_y = std::move(row_y);
-        meta.col_x.resize(col_offsets.size());
-        for (std::size_t c = 0; c < col_offsets.size(); ++c) meta.col_x[c] = tx + col_offsets[c];
-        tables.push_back(std::move(meta));
-
-        cursor_y = ty + tbl_h + 14.0F * z;
+        cursor_y = cur_row_y + 14.0F * z;
         continue;
       }
 
@@ -741,19 +827,60 @@ struct WordLayoutEngine {
 
       if (blk.kind == BlockKind::TextBox) {
         std::string txt;
-        for (const auto& tp : blk.textbox_paragraphs) {
-          if (!txt.empty()) txt += '\n';
-          txt += tp.PlainText();
+        std::vector<TextSpan> tb_spans;
+        const TextStyle tb_base{Font::System(12.0F * z), ink};
+        for (std::size_t pi = 0; pi < blk.textbox_paragraphs.size(); ++pi) {
+          if (pi > 0) {
+            txt += '\n';
+            TextSpanStyle sep;
+            sep.font = tb_base.font;
+            sep.foreground = ink;
+            tb_spans.push_back(TextSpan("\n").Style(std::move(sep)));
+          }
+          txt += blk.textbox_paragraphs[pi].PlainText();
+          for (const auto& run : blk.textbox_paragraphs[pi].runs) {
+            if (run.text.empty() || run.is_deletion || run.hidden) continue;
+            const float rsz = run.font_size_pt.has_value()
+                                  ? std::clamp(static_cast<float>(*run.font_size_pt) * 1.12F * z, 9.0F, 48.0F * z)
+                                  : 12.0F * z;
+            TextSpanStyle sst;
+            sst.font = MakeRunFont(run.font_family, rsz, run.bold ? FontWeight::Bold : FontWeight::Regular,
+                                   run.italic ? FontSlant::Italic : FontSlant::Normal);
+            sst.foreground = !run.color_rgb.empty() ? ParseHexColor(run.color_rgb, ink) : ink;
+            if (!run.highlight.empty()) sst.background = ParseHexColor(run.highlight, Color::Rgb(255, 245, 157));
+            TextDecoration deco = TextDecoration::None;
+            if (run.underline) deco = deco | TextDecoration::Underline;
+            if (run.strikethrough) deco = deco | TextDecoration::StrikeThrough;
+            if (deco != TextDecoration::None) sst.decoration = deco;
+            tb_spans.push_back(TextSpan(run.text).Style(std::move(sst)));
+          }
         }
-        const float tbh = 54.0F * z;
+        const float tb_px = 12.0F * z;
+        const float tb_py = 10.0F * z;
+        AttributedText tb_at = tb_spans.empty() ? AttributedText(txt) : AttributedText(std::move(tb_spans));
+        TextLayout tbl_tl = measurer.CreateTextLayout(
+            tb_at, tb_base, std::max(80.0F, content_w - 2.0F * tb_px),
+            TextLayoutOptions{.align = TextAlign::Leading, .wrap = TextWrap::Word});
+        const float tbh = std::max(46.0F * z, tbl_tl.Metrics().size.height + 2.0F * tb_py);
         ensure_fits(tbh + 12.0F * z);
-        LaidOutBlockVisual vis;
-        vis.kind = BlockKind::TextBox;
-        vis.block_index = bi;
-        vis.page_index = pages.size() - 1;
-        vis.bounds = {pages.back().content_rect.x, cursor_y + 6.0F * z, content_w, tbh};
-        vis.textbox_text = std::move(txt);
-        visuals.push_back(std::move(vis));
+        const std::size_t p_idx = pages.size() - 1;
+        const float bx = pages.back().content_rect.x;
+        const float by = cursor_y + 6.0F * z;
+
+        WordSlot slot;
+        slot.is_table_cell = false;
+        slot.is_textbox = true;
+        slot.block_index = bi;
+        slot.page_index = p_idx;
+        if (!slots.empty()) total_length += 1;
+        slot.doc_start = total_length;
+        slot.plain_text = std::move(txt);
+        slot.doc_end = slot.doc_start + static_cast<TextOffset>(Utf8ToUtf16Len(slot.plain_text));
+        total_length = slot.doc_end;
+        slot.box_rect = {bx, by, content_w, tbh};
+        slot.text_origin = {bx + tb_px, by + tb_py};
+        slot.layout = std::move(tbl_tl);
+        slots.push_back(std::move(slot));
         cursor_y += tbh + 12.0F * z;
         continue;
       }
@@ -1236,12 +1363,67 @@ public:
     return {TextInputResultCode::Ok, id, layout_.HitTest(NodeToDoc(point))};
   }
 
+  enum class HeaderFooterEditMode : std::uint8_t { None = 0, Header, Footer };
+  HeaderFooterEditMode HeaderFooterMode() const noexcept { return hf_mode_; }
+  void SetHeaderFooterMode(HeaderFooterEditMode mode) {
+    if (hf_mode_ != mode) {
+      hf_mode_ = mode;
+      ++local_rev_;
+    }
+  }
+  bool EditHeaderFooterText(std::string_view insert, bool backspace) {
+    if (hf_mode_ == HeaderFooterEditMode::None || !shared_->options.editable) return false;
+    auto doc = ControllerAccess::SharedDoc(shared_->controller);
+    if (!doc || !doc->Word()) return false;
+    std::string h = doc->Word()->header_text;
+    std::string f = doc->Word()->footer_text;
+    const bool show_pn = doc->Word()->show_page_numbers;
+    std::string& target = (hf_mode_ == HeaderFooterEditMode::Header) ? h : f;
+    if (backspace) {
+      if (!target.empty()) {
+        std::size_t i = target.size() - 1;
+        while (i > 0 && (static_cast<unsigned char>(target[i]) & 0xC0U) == 0x80U) --i;
+        target.erase(i);
+      }
+    } else if (!insert.empty()) {
+      target.append(insert);
+    }
+    shared_->controller.SetWordHeaderFooter(std::move(h), std::move(f), show_pn);
+    ++local_rev_;
+    return true;
+  }
+
   TextInputKeyResult HandleTextKey(const KeyEvent& event) override {
     if (event.type != KeyEventType::Down || !layout_.valid || layout_.slots.empty()) {
       return TextInputKeyResult::Unhandled;
     }
     if (shared_->callbacks.on_dismiss_selection_toolbar) {
       shared_->callbacks.on_dismiss_selection_toolbar();
+    }
+    if (hf_mode_ != HeaderFooterEditMode::None) {
+      if (event.key == Key::Escape || event.key == Key::Enter) {
+        SetHeaderFooterMode(HeaderFooterEditMode::None);
+        return TextInputKeyResult::Handled;
+      }
+      if (event.key == Key::Backspace || event.key == Key::Delete) {
+        EditHeaderFooterText({}, true);
+        return TextInputKeyResult::Handled;
+      }
+      return TextInputKeyResult::Handled;
+    }
+    // Delete/Backspace removes a selected visual object (Image / Chart / Video)
+    if ((event.key == Key::Delete || event.key == Key::Backspace) && shared_->options.editable) {
+      auto doc = ControllerAccess::SharedDoc(shared_->controller);
+      const std::size_t sb = shared_->controller.SelectedBlockIndex();
+      if (doc && doc->Word() && sb < doc->Word()->blocks.size()) {
+        const BlockKind bk = doc->Word()->blocks[sb].kind;
+        if (bk == BlockKind::Image || bk == BlockKind::Chart || bk == BlockKind::Video) {
+          shared_->controller.DeleteSelectedBlock();
+          has_doc_selection_ = false;
+          ++content_bump_;
+          return TextInputKeyResult::Handled;
+        }
+      }
     }
     const KeyModifiers mods = event.modifiers;
     const bool ctrl = (mods.control || mods.meta) && !mods.alt;
@@ -1363,7 +1545,7 @@ public:
         preferred_x_.reset();
         composition_.reset();
         const std::size_t si = layout_.SlotIndexForDocOffset(sel.active);
-        if (si < layout_.slots.size() && layout_.slots[si].is_table_cell) {
+        if (si < layout_.slots.size() && (layout_.slots[si].is_table_cell || layout_.slots[si].is_textbox)) {
           ReplaceDocRange(sel.Range(), "\n");
           return TextInputKeyResult::Handled;
         }
@@ -1643,6 +1825,22 @@ private:
     const auto& sl_s = layout_.slots[s_idx];
     const auto& sl_e = layout_.slots[e_idx];
 
+    if (s_idx == e_idx && sl_s.is_textbox) {
+      const std::size_t ls = static_cast<std::size_t>(std::clamp<TextOffset>(range.start - sl_s.doc_start, 0, sl_s.Length()));
+      const std::size_t le = static_cast<std::size_t>(std::clamp<TextOffset>(range.end - sl_s.doc_start, static_cast<TextOffset>(ls), sl_s.Length()));
+      shared_->controller.ReplaceTextBoxRange(sl_s.block_index, ls, le, text);
+      const TextOffset next_doc = sl_s.doc_start + static_cast<TextOffset>(ls + Utf8ToUtf16Len(text));
+      doc_selection_ = TextSelection{next_doc, next_doc, TextAffinity::Downstream};
+      has_doc_selection_ = true;
+      synced_doc_rev_ = ControllerAccess::DocRevision(shared_->controller);
+      synced_ui_rev_ = ControllerAccess::UiRevision(shared_->controller);
+      synced_ctrl_word_sel_ = shared_->controller.ActiveWordSelection();
+      synced_sel_block_ = shared_->controller.SelectedBlockIndex();
+      synced_table_cell_ = shared_->controller.SelectedTableCell();
+      ++content_bump_;
+      return true;
+    }
+
     if (s_idx == e_idx && sl_s.is_table_cell) {
       const std::size_t ls = static_cast<std::size_t>(std::clamp<TextOffset>(range.start - sl_s.doc_start, 0, sl_s.Length()));
       const std::size_t le = static_cast<std::size_t>(std::clamp<TextOffset>(range.end - sl_s.doc_start, static_cast<TextOffset>(ls), sl_s.Length()));
@@ -1754,6 +1952,11 @@ private:
       }
 
       case TextInputCommandKind::CommitText: {
+        if (hf_mode_ != HeaderFooterEditMode::None) {
+          composition_.reset();
+          EditHeaderFooterText(cmd.text, false);
+          return true;
+        }
         const TextRange target = composition_.value_or(cmd.target.value_or(cur.Range()));
         composition_.reset();
         ReplaceDocRange(target, cmd.text);
@@ -1915,6 +2118,7 @@ private:
   std::optional<TextRange> composition_;
   std::string composition_baseline_text_;
   std::optional<float> preferred_x_;
+  HeaderFooterEditMode hf_mode_ = HeaderFooterEditMode::None;
 };
 
 void PaintChartInCanvas(PaintContext& p, const OfficeChart& ch, Rect bounds, float zoom) {
@@ -2103,6 +2307,69 @@ public:
         last_click_time_ = now;
         last_click_pos_ = event.position;
 
+        const Point doc_pt = client_->NodeToDoc(event.position);
+
+        // Double-click in page Header or Footer zone toggles in-place Header/Footer edit mode
+        if (shared_->options.editable && client_->Layout().page_mode && click_count_ == 2) {
+          for (const auto& pg : client_->Layout().pages) {
+            if (!pg.paper_rect.Contains(doc_pt)) continue;
+            if (doc_pt.y < pg.content_rect.y) {
+              client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::Header);
+              InvalidatePaint();
+              return PointerResult::Handled;
+            }
+            if (doc_pt.y > pg.content_rect.y + pg.content_rect.height) {
+              client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::Footer);
+              InvalidatePaint();
+              return PointerResult::Handled;
+            }
+            if (client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None) {
+              client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::None);
+              InvalidatePaint();
+              return PointerResult::Handled;
+            }
+          }
+        }
+        if (client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None) {
+          return PointerResult::Handled;
+        }
+
+        // Hit-test 8 resize handles and body of visual blocks (Images / Charts / Videos)
+        if (shared_->options.editable) {
+          const std::size_t sel_blk = shared_->controller.SelectedBlockIndex();
+          for (const auto& vis : client_->Layout().visuals) {
+            if (vis.kind != BlockKind::Image && vis.kind != BlockKind::Chart && vis.kind != BlockKind::Video) continue;
+            if (vis.block_index == sel_blk) {
+              const Rect& b = vis.bounds;
+              const std::array<Point, 8> handles = {{
+                  {b.x, b.y}, {b.x + b.width * 0.5F, b.y}, {b.x + b.width, b.y},
+                  {b.x + b.width, b.y + b.height * 0.5F}, {b.x + b.width, b.y + b.height},
+                  {b.x + b.width * 0.5F, b.y + b.height}, {b.x, b.y + b.height}, {b.x, b.y + b.height * 0.5F},
+              }};
+              for (std::size_t hi = 0; hi < handles.size(); ++hi) {
+                if (std::fabs(doc_pt.x - handles[hi].x) <= 7.0F && std::fabs(doc_pt.y - handles[hi].y) <= 7.0F) {
+                  visual_resize_drag_ = VisualResizeDrag{
+                      .pointer_id = event.pointer_id,
+                      .block_index = vis.block_index,
+                      .kind = vis.kind,
+                      .handle_idx = hi,
+                      .start_doc_pt = doc_pt,
+                      .orig_bounds = b,
+                      .cur_bounds = b,
+                  };
+                  InvalidatePaint();
+                  return PointerResult::Capture;
+                }
+              }
+            }
+            if (vis.bounds.Contains(doc_pt)) {
+              shared_->controller.SelectBlock(vis.block_index);
+              InvalidatePaint();
+              return PointerResult::Handled;
+            }
+          }
+        }
+
         drag_pointer_id_ = event.pointer_id;
         drag_pos_ = event.position;
         client_->SelectAtPoint(event.position, event.modifiers.shift, click_count_);
@@ -2110,6 +2377,48 @@ public:
         caret_visible_ = true;
         InvalidatePaint();
         return PointerResult::Capture;
+      }
+    }
+    if (visual_resize_drag_ && visual_resize_drag_->pointer_id == event.pointer_id) {
+      const Point doc_pt = client_->NodeToDoc(event.position);
+      const float dx = doc_pt.x - visual_resize_drag_->start_doc_pt.x;
+      const float dy = doc_pt.y - visual_resize_drag_->start_doc_pt.y;
+      Rect nb = visual_resize_drag_->orig_bounds;
+      const std::size_t hi = visual_resize_drag_->handle_idx;
+      if (hi == 2 || hi == 3 || hi == 4) nb.width = std::max(100.0F, nb.width + dx);
+      if (hi == 0 || hi == 6 || hi == 7) {
+        const float nw = std::max(100.0F, nb.width - dx);
+        nb.x += (nb.width - nw);
+        nb.width = nw;
+      }
+      if (hi == 4 || hi == 5 || hi == 6) nb.height = std::max(80.0F, nb.height + dy);
+      if (hi == 0 || hi == 1 || hi == 2) {
+        const float nh = std::max(80.0F, nb.height - dy);
+        nb.y += (nb.height - nh);
+        nb.height = nh;
+      }
+      if (event.type == PointerEventType::Move) {
+        visual_resize_drag_->cur_bounds = nb;
+        InvalidatePaint();
+        return PointerResult::Handled;
+      }
+      if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
+        if (event.type == PointerEventType::Up) {
+          const float z = std::max(0.25F, client_->Layout().zoom);
+          const float content_w = !client_->Layout().pages.empty()
+                                      ? std::max(240.0F, client_->Layout().pages.front().content_rect.width)
+                                      : 600.0F;
+          if (visual_resize_drag_->kind == BlockKind::Image) {
+            const double pct = std::clamp(static_cast<double>(nb.width / content_w) * 100.0, 25.0, 100.0);
+            shared_->controller.ResizeImageBlock(visual_resize_drag_->block_index, pct);
+          } else if (visual_resize_drag_->kind == BlockKind::Chart) {
+            const double h_pt = std::clamp(static_cast<double>(nb.height) / static_cast<double>(z), 100.0, 480.0);
+            shared_->controller.ResizeChartBlock(visual_resize_drag_->block_index, h_pt);
+          }
+        }
+        visual_resize_drag_.reset();
+        InvalidatePaint();
+        return PointerResult::Handled;
       }
     }
     if (resize_drag_ && resize_drag_->pointer_id == event.pointer_id) {
@@ -2247,22 +2556,31 @@ public:
                        TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
       }
 
-      if (layout.page_mode && !word.header_text.empty()) {
+      const auto hf_mode = client_->HeaderFooterMode();
+      if (layout.page_mode && (!word.header_text.empty() || hf_mode == WordRichClient::HeaderFooterEditMode::Header)) {
         const float hy = pg.paper_rect.y + layout.margin_y * 0.55F;
-        paint.DrawText({pg.content_rect.x, hy, pg.content_rect.width, 18.0F * z}, word.header_text,
-                       TextStyle{Font::System(10.0F * z), Color::Rgb(116, 126, 140)},
+        const bool editing_hdr = (hf_mode == WordRichClient::HeaderFooterEditMode::Header);
+        const std::string hdr_disp = word.header_text.empty() ? "Header" : word.header_text;
+        paint.DrawText({pg.content_rect.x, hy, pg.content_rect.width, 18.0F * z},
+                       editing_hdr ? (word.header_text + (caret_visible_ ? "|" : "")) : hdr_disp,
+                       TextStyle{Font::System(10.0F * z), editing_hdr ? accent : Color::Rgb(116, 126, 140)},
                        TextLayoutOptions{.align = TextAlign::Trailing});
         paint.DrawLine({pg.content_rect.x, hy + 19.0F * z}, {pg.content_rect.x + pg.content_rect.width, hy + 19.0F * z},
-                       Color::Rgb(224, 229, 236), StrokeStyle{.width = 0.8F});
+                       editing_hdr ? accent : Color::Rgb(224, 229, 236),
+                       StrokeStyle{.width = editing_hdr ? 1.2F : 0.8F});
       }
 
-      if (layout.page_mode && (!word.footer_text.empty() || word.show_page_numbers)) {
+      if (layout.page_mode && (!word.footer_text.empty() || word.show_page_numbers ||
+                               hf_mode == WordRichClient::HeaderFooterEditMode::Footer)) {
         const float fy = pg.paper_rect.y + pg.paper_rect.height - layout.margin_y * 0.72F;
+        const bool editing_ftr = (hf_mode == WordRichClient::HeaderFooterEditMode::Footer);
         paint.DrawLine({pg.content_rect.x, fy - 5.0F * z}, {pg.content_rect.x + pg.content_rect.width, fy - 5.0F * z},
-                       Color::Rgb(224, 229, 236), StrokeStyle{.width = 0.8F});
-        if (!word.footer_text.empty()) {
-          paint.DrawText({pg.content_rect.x, fy, pg.content_rect.width * 0.7F, 16.0F * z}, word.footer_text,
-                         TextStyle{Font::System(10.0F * z), Color::Rgb(116, 126, 140)});
+                       editing_ftr ? accent : Color::Rgb(224, 229, 236),
+                       StrokeStyle{.width = editing_ftr ? 1.2F : 0.8F});
+        if (!word.footer_text.empty() || editing_ftr) {
+          paint.DrawText({pg.content_rect.x, fy, pg.content_rect.width * 0.7F, 16.0F * z},
+                         editing_ftr ? (word.footer_text + (caret_visible_ ? "|" : "")) : word.footer_text,
+                         TextStyle{Font::System(10.0F * z), editing_ftr ? accent : Color::Rgb(116, 126, 140)});
         }
         if (word.show_page_numbers) {
           paint.DrawText({pg.content_rect.x, fy, pg.content_rect.width, 16.0F * z},
@@ -2273,7 +2591,8 @@ public:
       }
     }
 
-    // 2. Paint non-text blocks (Images, Charts, Videos, TextBoxes, HorizontalRules, Web PageBreaks)
+    // 2. Paint non-text blocks (Images, Charts, Videos, HorizontalRules, Web PageBreaks) + 8-handle selection
+    const std::size_t cur_sel_blk = shared_->controller.SelectedBlockIndex();
     for (const auto& vis : layout.visuals) {
       if (!vis.bounds.Intersects(visible)) continue;
       if (vis.kind == BlockKind::Image) {
@@ -2299,17 +2618,31 @@ public:
         paint.DrawText({vis.bounds.x + 12.0F, vis.bounds.y + vis.bounds.height - 24.0F * z, vis.bounds.width - 24.0F, 18.0F * z},
                        vis.video->title + "  (" + vis.video->duration_text + ")",
                        TextStyle{Font::System(11.0F * z), Color::Rgb(226, 232, 242)});
-      } else if (vis.kind == BlockKind::TextBox) {
-        paint.DrawRect(vis.bounds, Color::Rgb(245, 249, 255), CornerRadii{5.0F});
-        paint.DrawBorder(vis.bounds, Color::Rgb(166, 195, 236), StrokeStyle{.width = 1.25F}, CornerRadii{5.0F});
-        paint.DrawText({vis.bounds.x + 12.0F, vis.bounds.y + 10.0F, vis.bounds.width - 24.0F, vis.bounds.height - 20.0F},
-                       vis.textbox_text, TextStyle{Font::System(12.0F * z), Color::Rgb(28, 33, 41)});
       } else if (vis.kind == BlockKind::HorizontalRule) {
         paint.DrawRect(vis.bounds, Color::Rgb(198, 206, 218));
       } else if (vis.kind == BlockKind::PageBreak) {
         const float cy = vis.bounds.y + vis.bounds.height * 0.5F;
         paint.DrawLine({vis.bounds.x, cy}, {vis.bounds.x + vis.bounds.width, cy}, Color::Rgb(198, 206, 218), StrokeStyle{.width = 1.0F});
       }
+      if (shared_->options.editable && vis.block_index == cur_sel_blk &&
+          (vis.kind == BlockKind::Image || vis.kind == BlockKind::Chart || vis.kind == BlockKind::Video)) {
+        const Rect& b = vis.bounds;
+        paint.DrawBorder(b, accent, StrokeStyle{.width = 1.6F});
+        const std::array<Point, 8> handles = {{
+            {b.x, b.y}, {b.x + b.width * 0.5F, b.y}, {b.x + b.width, b.y},
+            {b.x + b.width, b.y + b.height * 0.5F}, {b.x + b.width, b.y + b.height},
+            {b.x + b.width * 0.5F, b.y + b.height}, {b.x, b.y + b.height}, {b.x, b.y + b.height * 0.5F},
+        }};
+        for (Point hp : handles) {
+          const Rect hr{hp.x - 4.0F, hp.y - 4.0F, 8.0F, 8.0F};
+          paint.DrawRect(hr, Color::White(), CornerRadii{1.5F});
+          paint.DrawBorder(hr, accent, StrokeStyle{.width = 1.3F}, CornerRadii{1.5F});
+        }
+      }
+    }
+    if (visual_resize_drag_) {
+      paint.DrawRect(visual_resize_drag_->cur_bounds, Color::Rgb(43, 87, 154, 0.08F));
+      paint.DrawBorder(visual_resize_drag_->cur_bounds, accent, StrokeStyle{.width = 1.6F});
     }
 
     // 3. Paint Table Cell backgrounds + borders + active-table '+' edge buttons
@@ -2349,6 +2682,21 @@ public:
         paint.DrawBorder(sl.box_rect, accent, StrokeStyle{.width = 1.6F});
       }
     }
+    // Paint repeating table header rows on continuation pages
+    for (const auto& rh : layout.repeat_headers) {
+      if (!rh.box_rect.Intersects(visible)) continue;
+      paint.DrawRect(rh.box_rect, rh.fill);
+      if (rh.show_borders && rh.border_preset == TableBorderPreset::All) {
+        paint.DrawBorder(rh.box_rect, rh.border_color, StrokeStyle{.width = 0.75F});
+      }
+      paint.DrawText({rh.text_origin.x, rh.text_origin.y,
+                      std::max(16.0F, rh.box_rect.width - 2.0F * (rh.text_origin.x - rh.box_rect.x)),
+                      std::max(14.0F, rh.box_rect.height - 2.0F * (rh.text_origin.y - rh.box_rect.y))},
+                     rh.text,
+                     TextStyle{Font::System(12.0F * z).WithWeight(FontWeight::SemiBold), Color::Rgb(26, 56, 108)},
+                     TextLayoutOptions{.align = ToTextAlign(rh.align), .wrap = TextWrap::Word});
+    }
+
     // Paint OuterBox and ThreeLine (academic three-line table) borders at the table level
     for (const auto& tm : layout.tables) {
       if (!tm.bounds.Intersects(visible)) continue;
@@ -2412,7 +2760,12 @@ public:
 
     for (const auto& sl : layout.slots) {
       if (sl.is_table_cell || !sl.box_rect.Intersects(visible)) continue;
-      if (sl.shading.alpha > 0.01F) {
+      if (sl.is_textbox) {
+        const bool active_tb = (sl.block_index == sel_blk);
+        paint.DrawRect(sl.box_rect, Color::Rgb(245, 249, 255), CornerRadii{5.0F});
+        paint.DrawBorder(sl.box_rect, active_tb ? accent : Color::Rgb(166, 195, 236),
+                         StrokeStyle{.width = active_tb ? 1.6F : 1.25F}, CornerRadii{5.0F});
+      } else if (sl.shading.alpha > 0.01F) {
         paint.DrawRect(sl.box_rect, sl.shading, CornerRadii{2.0F});
       }
       if (sl.is_quote) {
@@ -2492,10 +2845,20 @@ public:
 
     // 7. Paint live blinking rich-text caret!
     if (shared_->options.editable && node.IsFocused() && sel.IsCollapsed() &&
+        client_->HeaderFooterMode() == WordRichClient::HeaderFooterEditMode::None &&
         (caret_visible_ || client_->CompositionRange().has_value())) {
       Rect caret = layout.CaretRect({sel.active, sel.affinity});
       caret.width = 1.8F;
       paint.DrawRect(caret, accent);
+    }
+
+    // Dim document body subtly when editing Header or Footer in-place
+    if (layout.page_mode && client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None) {
+      for (const auto& pg : layout.pages) {
+        if (pg.content_rect.Intersects(visible)) {
+          paint.DrawRect(pg.content_rect, Color::Rgb(255, 255, 255, 0.45F));
+        }
+      }
     }
 
     paint.PopTransform();
@@ -2520,6 +2883,16 @@ private:
     float initial_size_px = 80.0F;
     Rect table_bounds{};
   };
+  struct VisualResizeDrag {
+    std::int64_t pointer_id = 0;
+    std::size_t block_index = 0;
+    BlockKind kind = BlockKind::Image;
+    std::size_t handle_idx = 0;
+    Point start_doc_pt{};
+    Rect orig_bounds{};
+    Rect cur_bounds{};
+  };
+  std::optional<VisualResizeDrag> visual_resize_drag_;
   std::optional<TableResizeDrag> resize_drag_;
   std::optional<std::int64_t> drag_pointer_id_;
   Point drag_pos_{};

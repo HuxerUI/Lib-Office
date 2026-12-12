@@ -302,6 +302,15 @@ bool MutateSelectedWordBlocks(WordDocument& w, const WordSelection& sel, std::si
       if (w.blocks[bi].kind == BlockKind::Paragraph) {
         MutateWordRangeRuns(w.blocks[bi].paragraph, sel, bi, fn);
         touched = true;
+      } else if (w.blocks[bi].kind == BlockKind::TextBox) {
+        OfficeTableCell tmp;
+        tmp.paragraphs = std::move(w.blocks[bi].textbox_paragraphs);
+        const std::size_t clen = Utf8ToUtf16Len(tmp.PlainText());
+        const std::size_t ls = (bi == sb) ? std::min(so, clen) : 0;
+        const std::size_t le = (bi == eb) ? std::min(eo, clen) : clen;
+        MutateTableCellUtf16Range(tmp, ls, le, (bi == sb || bi == eb), fn);
+        w.blocks[bi].textbox_paragraphs = std::move(tmp.paragraphs);
+        touched = true;
       } else if (w.blocks[bi].kind == BlockKind::Table) {
         for (auto& row : w.blocks[bi].table.rows) {
           for (auto& cell : row.cells) {
@@ -318,6 +327,13 @@ bool MutateSelectedWordBlocks(WordDocument& w, const WordSelection& sel, std::si
   if (fallback_block >= w.blocks.size()) return false;
   if (w.blocks[fallback_block].kind == BlockKind::Paragraph) {
     MutateWordRangeRuns(w.blocks[fallback_block].paragraph, 0, 0, false, fn);
+    return true;
+  }
+  if (w.blocks[fallback_block].kind == BlockKind::TextBox) {
+    OfficeTableCell tmp;
+    tmp.paragraphs = std::move(w.blocks[fallback_block].textbox_paragraphs);
+    MutateTableCellUtf16Range(tmp, 0, 0, false, fn);
+    w.blocks[fallback_block].textbox_paragraphs = std::move(tmp.paragraphs);
     return true;
   }
   if (w.blocks[fallback_block].kind == BlockKind::Table) {
@@ -1720,6 +1736,11 @@ OfficeRun OfficeController::ActiveWordRunStyle() const {
   const auto& blk = blocks[state_->selected_block];
   if (blk.kind == BlockKind::Paragraph) {
     return SampleRunAtWordSelection(blk.paragraph, state_->word_selection, state_->selected_block);
+  }
+  if (blk.kind == BlockKind::TextBox) {
+    OfficeTableCell tmp;
+    tmp.paragraphs = blk.textbox_paragraphs;
+    return SampleRunInTableCell(tmp, state_->word_selection.OrderedStart().second);
   }
   if (blk.kind == BlockKind::Table) {
     const std::size_t r = state_->word_selection.in_table_cell ? state_->word_selection.focus_row : state_->selected_table_row;
@@ -4048,6 +4069,120 @@ bool OfficeController::SetWordChartKind(std::size_t block_index, ChartKind kind)
   state_->PushUndoAndDetach();
   state_->doc->Word()->blocks[block_index].chart.kind = kind;
   state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ResizeChartBlock(std::size_t block_index, double height_pt) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Chart) return false;
+  state_->PushUndoAndDetach();
+  state_->doc->Word()->blocks[block_index].chart.height_pt = std::clamp(height_pt, 100.0, 480.0);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ReplaceTextBoxRange(std::size_t block_index, std::size_t utf16_start, std::size_t utf16_end,
+                                           std::string_view replacement) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (block_index >= cur.size() || cur[block_index].kind != BlockKind::TextBox) return false;
+  const std::size_t u16_s = std::min(utf16_start, utf16_end);
+  const std::size_t u16_e = std::max(utf16_start, utf16_end);
+  if (u16_s == u16_e && replacement.empty()) return false;
+
+  std::vector<std::string_view> lines;
+  std::size_t lp = 0;
+  while (lp <= replacement.size()) {
+    const std::size_t nl = replacement.find('\n', lp);
+    std::string_view seg = (nl == std::string_view::npos) ? replacement.substr(lp) : replacement.substr(lp, nl - lp);
+    if (!seg.empty() && seg.back() == '\r') seg.remove_suffix(1);
+    lines.push_back(seg);
+    if (nl == std::string_view::npos) break;
+    lp = nl + 1;
+  }
+
+  state_->PushUndoAndDetach();
+  auto& paras = state_->doc->Word()->blocks[block_index].textbox_paragraphs;
+  if (paras.empty()) paras.emplace_back();
+
+  auto locate = [&](std::size_t off) -> std::pair<std::size_t, std::size_t> {
+    std::size_t cursor = 0;
+    for (std::size_t pi = 0; pi < paras.size(); ++pi) {
+      const std::size_t plen = Utf8ToUtf16Len(paras[pi].PlainText());
+      if (off <= cursor + plen || pi + 1 == paras.size()) {
+        return {pi, std::min(off > cursor ? off - cursor : 0, plen)};
+      }
+      cursor += plen + 1;
+    }
+    return {paras.size() - 1, 0};
+  };
+
+  const auto [ps, so] = locate(u16_s);
+  const auto [pe, eo] = locate(u16_e);
+  const std::string s_plain = paras[ps].PlainText();
+  const std::size_t b_start = Utf16OffsetToUtf8Byte(s_plain, so);
+
+  std::vector<OfficeRun> prefix_runs;
+  OfficeRun caret_style = paras[ps].runs.empty() ? OfficeRun{} : paras[ps].runs.front();
+  {
+    std::size_t pos = 0;
+    for (const auto& r : paras[ps].runs) {
+      if (r.is_deletion || r.hidden) { prefix_runs.push_back(r); continue; }
+      const std::size_t r_end = pos + r.text.size();
+      if (r_end <= b_start) { caret_style = r; prefix_runs.push_back(r); }
+      else if (pos < b_start) { caret_style = r; OfficeRun l = r; l.text = r.text.substr(0, b_start - pos); prefix_runs.push_back(std::move(l)); }
+      pos = r_end;
+    }
+  }
+  if (state_->pending_typing_style.has_value()) caret_style = *state_->pending_typing_style;
+  caret_style.text.clear();
+
+  std::vector<OfficeRun> suffix_runs;
+  {
+    const std::string e_plain = paras[pe].PlainText();
+    const std::size_t b_end = Utf16OffsetToUtf8Byte(e_plain, eo);
+    std::size_t pos = 0;
+    for (const auto& r : paras[pe].runs) {
+      if (r.is_deletion || r.hidden) continue;
+      const std::size_t r_end = pos + r.text.size();
+      if (pos >= b_end) suffix_runs.push_back(r);
+      else if (r_end > b_end) { OfficeRun rr = r; rr.text = r.text.substr(b_end - pos); suffix_runs.push_back(std::move(rr)); }
+      pos = r_end;
+    }
+  }
+
+  if (pe > ps) {
+    paras.erase(paras.begin() + static_cast<std::ptrdiff_t>(ps + 1),
+                paras.begin() + static_cast<std::ptrdiff_t>(pe + 1));
+  }
+  if (lines.size() <= 1) {
+    const std::string_view ins = lines.empty() ? std::string_view{} : lines.front();
+    std::vector<OfficeRun> merged = std::move(prefix_runs);
+    if (!ins.empty()) { OfficeRun nr = caret_style; nr.text = std::string(ins); merged.push_back(std::move(nr)); }
+    for (auto& sr : suffix_runs) merged.push_back(std::move(sr));
+    paras[ps].runs = std::move(merged);
+    CoalesceRuns(paras[ps].runs);
+  } else {
+    std::vector<OfficeRun> first_runs = std::move(prefix_runs);
+    if (!lines.front().empty()) { OfficeRun nr = caret_style; nr.text = std::string(lines.front()); first_runs.push_back(std::move(nr)); }
+    paras[ps].runs = std::move(first_runs);
+    CoalesceRuns(paras[ps].runs);
+    for (std::size_t li = 1; li < lines.size(); ++li) {
+      OfficeParagraph np;
+      if (!lines[li].empty()) { OfficeRun nr = caret_style; nr.text = std::string(lines[li]); np.runs.push_back(std::move(nr)); }
+      if (li + 1 == lines.size()) { for (auto& sr : suffix_runs) np.runs.push_back(std::move(sr)); }
+      CoalesceRuns(np.runs);
+      paras.insert(paras.begin() + static_cast<std::ptrdiff_t>(ps + li), std::move(np));
+    }
+  }
+  const std::size_t final_u16 = u16_s + Utf8ToUtf16Len(replacement);
+  state_->selected_block = block_index;
+  state_->word_selection = WordSelection{block_index, final_u16, final_u16, block_index, final_u16, block_index, final_u16};
+  state_->dirty = true;
+  state_->RefreshSearch();
   state_->NotifyDocChanged();
   return true;
 }
