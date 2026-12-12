@@ -2311,6 +2311,11 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                                           ? tbl.rows[cr].cells[cc].background_rgb : std::string{};
     const ParagraphAlign cur_cell_align = (cr < tbl.rows.size() && cc < tbl.rows[cr].cells.size())
                                               ? tbl.rows[cr].cells[cc].align : ParagraphAlign::Left;
+    const TableVerticalAlign cur_cell_valign = (cr < tbl.rows.size() && cc < tbl.rows[cr].cells.size())
+                                                   ? tbl.rows[cr].cells[cc].vertical_align : TableVerticalAlign::Top;
+    const bool can_merge_cells = (word_sel.in_table_cell && word_sel.anchor_block == sel_block &&
+                                  word_sel.focus_block == sel_block &&
+                                  (word_sel.anchor_row != word_sel.focus_row || word_sel.anchor_col != word_sel.focus_col));
 
     groups.Add(RibbonGroup(
         Row {
@@ -2322,6 +2327,11 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                       [controller, sel_block, cc] { controller.InsertTableColumn(sel_block, cc, false); }),
           FlatToolBtn(OfficeIcon(IconKind::ColPlus, pal.accent, 16.0F), Tr(strings::tbl_col_right), pal, false, true,
                       [controller, sel_block, cc] { controller.InsertTableColumn(sel_block, cc, true); }),
+          FlatToolBtn(OfficeIcon(IconKind::Table, can_merge_cells ? pal.accent : Color::Rgb(178, 185, 194), 15.0F),
+                      Tr(strings::tbl_merge), pal, false, can_merge_cells,
+                      [controller, sel_block] { controller.MergeSelectedTableCells(sel_block); }),
+          FlatToolBtn(OfficeIcon(IconKind::Grid, pal.accent, 15.0F), Tr(strings::tbl_split), pal, false, true,
+                      [controller, sel_block, cr, cc] { controller.SplitTableCell(sel_block, cr, cc); }),
           FlatToolBtn(OfficeIcon(IconKind::Trash, pal.danger, 15.0F), Tr(strings::tbl_del_row), pal, false, tbl.rows.size() > 1,
                       [controller, sel_block, cr] { controller.DeleteTableRow(sel_block, cr); }),
           FlatToolBtn(OfficeIcon(IconKind::Trash, pal.danger, 15.0F), Tr(strings::tbl_del_col), pal, false, tbl.ColCount() > 1,
@@ -2335,9 +2345,19 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                       [controller, sel_block] { controller.ToggleTableHeaderRow(sel_block); }),
           FlatToolBtn(OfficeIcon(IconKind::Grid, pal.accent, 16.0F), Tr(strings::tbl_banded), pal, tbl.banded_rows, true,
                       [controller, sel_block] { controller.ToggleTableBandedRows(sel_block); }),
-          FlatToolBtn(OfficeIcon(IconKind::Borders, pal.accent, 16.0F), Tr(strings::tbl_borders), pal, tbl.show_borders, true,
-                      [controller, sel_block] { controller.ToggleTableBorders(sel_block); }),
-        }.With(Spacing(3.0F)),
+          FlatToolBtn(OfficeIcon(IconKind::Borders, pal.accent, 16.0F), Tr(strings::tbl_borders), pal,
+                      tbl.border_preset == TableBorderPreset::All, true,
+                      [controller, sel_block] { controller.SetTableBorderPreset(sel_block, TableBorderPreset::All); }),
+          FlatToolBtn(OfficeIcon(IconKind::Borders, pal.ink_secondary, 15.0F), Tr(strings::tbl_border_threeline), pal,
+                      tbl.border_preset == TableBorderPreset::ThreeLine, true,
+                      [controller, sel_block] { controller.SetTableBorderPreset(sel_block, TableBorderPreset::ThreeLine); }),
+          FlatToolBtn(OfficeIcon(IconKind::Borders, pal.ink_muted, 15.0F), Tr(strings::tbl_border_outer), pal,
+                      tbl.border_preset == TableBorderPreset::OuterBox, true,
+                      [controller, sel_block] { controller.SetTableBorderPreset(sel_block, TableBorderPreset::OuterBox); }),
+          FlatToolBtn(OfficeIcon(IconKind::Close, pal.ink_muted, 14.0F), Tr(strings::tbl_border_none), pal,
+                      tbl.border_preset == TableBorderPreset::None, true,
+                      [controller, sel_block] { controller.SetTableBorderPreset(sel_block, TableBorderPreset::None); }),
+        }.With(Spacing(2.0F)),
         Tr(strings::grp_tbl_options), pal));
 
     groups.Add(RibbonGroup(
@@ -2361,7 +2381,24 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
             MiniIconToggle(IconKind::AlignRight, pal, cur_cell_align == ParagraphAlign::Right,
                            true, [controller, sel_block, cr, cc] { controller.SetTableCellAlign(sel_block, cr, cc, ParagraphAlign::Right); }),
           }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)),
-        },
+          Row {
+            MiniToggle(Tr(strings::tbl_valign_top), pal, cur_cell_valign == TableVerticalAlign::Top, true,
+                       FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                       [controller, sel_block, cr, cc] {
+                         controller.SetTableCellVerticalAlign(sel_block, cr, cc, TableVerticalAlign::Top);
+                       }, 44.0F),
+            MiniToggle(Tr(strings::tbl_valign_mid), pal, cur_cell_valign == TableVerticalAlign::Center, true,
+                       FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                       [controller, sel_block, cr, cc] {
+                         controller.SetTableCellVerticalAlign(sel_block, cr, cc, TableVerticalAlign::Center);
+                       }, 54.0F),
+            MiniToggle(Tr(strings::tbl_valign_bot), pal, cur_cell_valign == TableVerticalAlign::Bottom, true,
+                       FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                       [controller, sel_block, cr, cc] {
+                         controller.SetTableCellVerticalAlign(sel_block, cr, cc, TableVerticalAlign::Bottom);
+                       }, 44.0F),
+          }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)),
+        }.With(Spacing(4.0F)),
         Tr(strings::grp_tbl_cell), pal));
 
     groups.Add(RibbonGroup(
@@ -3378,6 +3415,7 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
                               l_ra = Tr(strings::ctx_insert_row_above), l_rb = Tr(strings::ctx_insert_row_below),
                               l_cl = Tr(strings::ctx_insert_col_left), l_cr = Tr(strings::ctx_insert_col_right),
                               l_dr = Tr(strings::ctx_delete_row), l_dc = Tr(strings::ctx_delete_col),
+                              l_mg = Tr(strings::ctx_merge_cells), l_sp = Tr(strings::ctx_split_cell),
                               l_bd = Tr(strings::ctx_toggle_borders), l_dt = Tr(strings::ctx_delete_table)](
                                  std::size_t blk_idx, std::size_t r, std::size_t c, Point pos) {
     const WordSelection cur_ws = controller.ActiveWordSelection();
@@ -3417,6 +3455,10 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
         {.label = l_rb, .icon = IconKind::RowPlus, .on_select = [controller, blk_idx, r] { controller.InsertTableRow(blk_idx, r, true); }},
         {.label = l_cl, .icon = IconKind::ColPlus, .on_select = [controller, blk_idx, c] { controller.InsertTableColumn(blk_idx, c, false); }},
         {.label = l_cr, .icon = IconKind::ColPlus, .on_select = [controller, blk_idx, c] { controller.InsertTableColumn(blk_idx, c, true); }},
+        {.is_divider = true},
+        {.label = l_mg, .icon = IconKind::Table,
+         .on_select = [controller, blk_idx] { controller.MergeSelectedTableCells(blk_idx); }},
+        {.label = l_sp, .icon = IconKind::Grid, .on_select = [controller, blk_idx, r, c] { controller.SplitTableCell(blk_idx, r, c); }},
         {.is_divider = true},
         {.label = l_dr, .icon = IconKind::Trash, .on_select = [controller, blk_idx, r] { controller.DeleteTableRow(blk_idx, r); }},
         {.label = l_dc, .icon = IconKind::Trash, .on_select = [controller, blk_idx, c] { controller.DeleteTableColumn(blk_idx, c); }},

@@ -136,6 +136,21 @@ struct OfficeParagraph {
   bool operator==(const OfficeParagraph&) const = default;
 };
 
+/// @brief Vertical text alignment inside a table cell.
+enum class TableVerticalAlign : std::uint8_t {
+  Top = 0,
+  Center,
+  Bottom,
+};
+
+/// @brief Visual border preset for a Word table.
+enum class TableBorderPreset : std::uint8_t {
+  All = 0,
+  OuterBox,
+  ThreeLine,
+  None,
+};
+
 /// @brief One cell inside an OfficeTableRow, including horizontal and vertical merge spans.
 struct OfficeTableCell {
   /// Paragraphs contained inside the cell.
@@ -152,6 +167,8 @@ struct OfficeTableCell {
   std::string background_rgb;
   /// Leading paragraph alignment inferred for the cell.
   ParagraphAlign align = ParagraphAlign::Default;
+  /// Vertical content alignment inside the cell.
+  TableVerticalAlign vertical_align = TableVerticalAlign::Top;
 
   /// @brief Joins all cell paragraphs with newline separators.
   /// @param include_deletions Include tracked deletions when true.
@@ -167,6 +184,8 @@ struct OfficeTableRow {
   std::vector<OfficeTableCell> cells;
   /// True when marked with <w:tblHeader/> or treated as a presentation table header row.
   bool is_header_row = false;
+  /// Optional explicit minimum row height in typographic points (0 means auto-fit).
+  double min_height_pt = 0.0;
 
   bool operator==(const OfficeTableRow&) const = default;
 };
@@ -183,6 +202,14 @@ struct OfficeTable {
   bool banded_rows = true;
   /// Show interior and exterior grid borders when true.
   bool show_borders = true;
+  /// Explicit per-column widths in typographic points (empty distributes columns evenly).
+  std::vector<double> col_widths_pt;
+  /// Border style preset (all gridlines, outer box, academic three-line, or none).
+  TableBorderPreset border_preset = TableBorderPreset::All;
+  /// Optional 6-digit RGB border hex color without '#'.
+  std::string border_color_rgb;
+  /// Horizontal table alignment on the page.
+  ParagraphAlign table_align = ParagraphAlign::Left;
 
   /// @brief Returns the number of rows in the table.
   std::size_t RowCount() const noexcept { return rows.size(); }

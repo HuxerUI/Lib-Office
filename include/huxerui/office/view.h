@@ -462,6 +462,23 @@ public:
   bool ToggleTableBandedRows(std::size_t block_index) const;
   /// @brief Toggles interior and exterior grid borders on a Word table block.
   bool ToggleTableBorders(std::size_t block_index) const;
+  /// @brief Merges a rectangular range of cells [r0..r1] x [c0..c1] in a Word table block.
+  bool MergeTableCells(std::size_t block_index, std::size_t r0, std::size_t c0,
+                       std::size_t r1, std::size_t c1) const;
+  /// @brief Merges the currently selected multi-cell range inside a Word table block.
+  bool MergeSelectedTableCells(std::size_t block_index) const;
+  /// @brief Unmerges a merged cell back to individual cells, or splits a 1x1 cell into two columns.
+  bool SplitTableCell(std::size_t block_index, std::size_t row, std::size_t col) const;
+  /// @brief Resizes a column width in typographic points inside a Word table block.
+  bool ResizeTableColumn(std::size_t block_index, std::size_t col, double width_pt) const;
+  /// @brief Resizes a row minimum height in typographic points inside a Word table block.
+  bool ResizeTableRow(std::size_t block_index, std::size_t row, double min_height_pt) const;
+  /// @brief Sets vertical content alignment on one or more selected Word table cells.
+  bool SetTableCellVerticalAlign(std::size_t block_index, std::size_t row, std::size_t col,
+                                 TableVerticalAlign valign) const;
+  /// @brief Sets the border style preset and optional border RGB hex on a Word table block.
+  bool SetTableBorderPreset(std::size_t block_index, TableBorderPreset preset,
+                            std::string border_color_rgb = {}) const;
   /// @brief Transforms ASCII letter casing ("upper", "lower", "title") on the selected Word paragraph.
   bool TransformSelectedParagraphCase(std::string_view mode) const;
   /// @brief Inserts an embedded PNG/JPEG image block after the selected Word block.

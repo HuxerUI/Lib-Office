@@ -644,6 +644,38 @@ void TestInteractiveEditingAndFormatting() {
     EXPECT(c10_after.paragraphs[1].PlainText() == "Second Table");
     EXPECT(c10_after.paragraphs[0].runs[1].bold);
     EXPECT(c10_after.paragraphs[0].runs[1].highlight == "FFF59D");
+
+    // Table merge, split, column/row resize, vertical align, and border presets
+    const std::size_t m_tbl = ctrl.InsertTable(3, 3);
+    ctrl.EditTableCellText(m_tbl, 1, 0, "A1");
+    ctrl.EditTableCellText(m_tbl, 1, 1, "B1");
+    ctrl.EditTableCellText(m_tbl, 2, 0, "A2");
+    ctrl.SetTableCellSelection(m_tbl, 1, 0, 0, 2, 1, 0);
+    EXPECT(ctrl.MergeSelectedTableCells(m_tbl));
+    const auto& mt = ctrl.Document()->Word()->blocks[m_tbl].table;
+    EXPECT(mt.rows[1].cells[0].row_span == 2);
+    EXPECT(mt.rows[1].cells[0].col_span == 2);
+    EXPECT(mt.rows[1].cells[1].is_merged_continuation);
+    EXPECT(mt.rows[2].cells[0].is_merged_continuation);
+    EXPECT(mt.rows[1].cells[0].PlainText().find("A1") != std::string::npos);
+    EXPECT(mt.rows[1].cells[0].PlainText().find("B1") != std::string::npos);
+    EXPECT(mt.rows[1].cells[0].PlainText().find("A2") != std::string::npos);
+
+    EXPECT(ctrl.SplitTableCell(m_tbl, 1, 0));
+    const auto& mt_split = ctrl.Document()->Word()->blocks[m_tbl].table;
+    EXPECT(mt_split.rows[1].cells[0].row_span == 1);
+    EXPECT(mt_split.rows[1].cells[0].col_span == 1);
+    EXPECT(!mt_split.rows[1].cells[1].is_merged_continuation);
+
+    EXPECT(ctrl.ResizeTableColumn(m_tbl, 0, 200.0));
+    EXPECT(ctrl.Document()->Word()->blocks[m_tbl].table.col_widths_pt.size() == 3);
+    EXPECT(std::fabs(ctrl.Document()->Word()->blocks[m_tbl].table.col_widths_pt[0] - 200.0) < 0.1);
+    EXPECT(ctrl.ResizeTableRow(m_tbl, 1, 64.0));
+    EXPECT(std::fabs(ctrl.Document()->Word()->blocks[m_tbl].table.rows[1].min_height_pt - 64.0) < 0.1);
+    EXPECT(ctrl.SetTableCellVerticalAlign(m_tbl, 1, 0, TableVerticalAlign::Center));
+    EXPECT(ctrl.Document()->Word()->blocks[m_tbl].table.rows[1].cells[0].vertical_align == TableVerticalAlign::Center);
+    EXPECT(ctrl.SetTableBorderPreset(m_tbl, TableBorderPreset::ThreeLine));
+    EXPECT(ctrl.Document()->Word()->blocks[m_tbl].table.border_preset == TableBorderPreset::ThreeLine);
   }
 }
 

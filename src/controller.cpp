@@ -3222,7 +3222,22 @@ bool OfficeController::SetTableCellFill(std::size_t block_index, std::size_t row
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
   if (row >= cur[block_index].table.rows.size() || col >= cur[block_index].table.rows[row].cells.size()) return false;
   state_->PushUndoAndDetach();
-  state_->doc->Word()->blocks[block_index].table.rows[row].cells[col].background_rgb = std::move(fill_rgb);
+  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  const auto& ws = state_->word_selection;
+  if (ws.in_table_cell && ws.anchor_block == block_index && ws.focus_block == block_index &&
+      (ws.anchor_row != ws.focus_row || ws.anchor_col != ws.focus_col)) {
+    const std::size_t r0 = std::min(ws.anchor_row, ws.focus_row);
+    const std::size_t r1 = std::max(ws.anchor_row, ws.focus_row);
+    const std::size_t c0 = std::min(ws.anchor_col, ws.focus_col);
+    const std::size_t c1 = std::max(ws.anchor_col, ws.focus_col);
+    for (std::size_t r = r0; r <= r1 && r < tbl.rows.size(); ++r) {
+      for (std::size_t c = c0; c <= c1 && c < tbl.rows[r].cells.size(); ++c) {
+        tbl.rows[r].cells[c].background_rgb = fill_rgb;
+      }
+    }
+  } else {
+    tbl.rows[row].cells[col].background_rgb = std::move(fill_rgb);
+  }
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;
@@ -3235,9 +3250,25 @@ bool OfficeController::SetTableCellAlign(std::size_t block_index, std::size_t ro
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
   if (row >= cur[block_index].table.rows.size() || col >= cur[block_index].table.rows[row].cells.size()) return false;
   state_->PushUndoAndDetach();
-  auto& cell = state_->doc->Word()->blocks[block_index].table.rows[row].cells[col];
-  cell.align = align;
-  for (auto& p : cell.paragraphs) p.align = align;
+  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  const auto& ws = state_->word_selection;
+  if (ws.in_table_cell && ws.anchor_block == block_index && ws.focus_block == block_index &&
+      (ws.anchor_row != ws.focus_row || ws.anchor_col != ws.focus_col)) {
+    const std::size_t r0 = std::min(ws.anchor_row, ws.focus_row);
+    const std::size_t r1 = std::max(ws.anchor_row, ws.focus_row);
+    const std::size_t c0 = std::min(ws.anchor_col, ws.focus_col);
+    const std::size_t c1 = std::max(ws.anchor_col, ws.focus_col);
+    for (std::size_t r = r0; r <= r1 && r < tbl.rows.size(); ++r) {
+      for (std::size_t c = c0; c <= c1 && c < tbl.rows[r].cells.size(); ++c) {
+        tbl.rows[r].cells[c].align = align;
+        for (auto& p : tbl.rows[r].cells[c].paragraphs) p.align = align;
+      }
+    }
+  } else {
+    auto& cell = tbl.rows[row].cells[col];
+    cell.align = align;
+    for (auto& p : cell.paragraphs) p.align = align;
+  }
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;
@@ -3277,6 +3308,223 @@ bool OfficeController::ToggleTableBorders(std::size_t block_index) const {
   state_->PushUndoAndDetach();
   auto& tbl = state_->doc->Word()->blocks[block_index].table;
   tbl.show_borders = !tbl.show_borders;
+  tbl.border_preset = tbl.show_borders ? TableBorderPreset::All : TableBorderPreset::None;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::MergeTableCells(std::size_t block_index, std::size_t r0, std::size_t c0,
+                                       std::size_t r1, std::size_t c1) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
+  const auto& cur_tbl = cur[block_index].table;
+  if (cur_tbl.rows.empty()) return false;
+  if (r0 > r1) std::swap(r0, r1);
+  if (c0 > c1) std::swap(c0, c1);
+  if (r1 >= cur_tbl.rows.size()) r1 = cur_tbl.rows.size() - 1;
+  if (r0 == r1 && c0 == c1) return false;
+
+  state_->PushUndoAndDetach();
+  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  // Normalize row lengths to rectangular grid
+  std::size_t max_c = 0;
+  for (const auto& row : tbl.rows) max_c = std::max(max_c, row.cells.size());
+  if (c1 >= max_c) c1 = (max_c > 0) ? max_c - 1 : 0;
+  if (r0 == r1 && c0 == c1) { state_->RollbackUndoDetach(); return false; }
+  for (auto& row : tbl.rows) {
+    while (row.cells.size() < max_c) row.cells.emplace_back();
+  }
+
+  // Expand rectangle if any touched cell already spans beyond [r0..r1] x [c0..c1]
+  for (std::size_t r = r0; r <= r1; ++r) {
+    for (std::size_t c = c0; c <= c1; ++c) {
+      const auto& cell = tbl.rows[r].cells[c];
+      if (!cell.is_merged_continuation) {
+        r1 = std::min(tbl.rows.size() - 1, std::max(r1, r + std::max<std::uint32_t>(1, cell.row_span) - 1));
+        c1 = std::min(max_c - 1, std::max(c1, c + std::max<std::uint32_t>(1, cell.col_span) - 1));
+      }
+    }
+  }
+
+  auto& anchor = tbl.rows[r0].cells[c0];
+  std::vector<OfficeParagraph> merged_paras;
+  for (std::size_t r = r0; r <= r1; ++r) {
+    for (std::size_t c = c0; c <= c1; ++c) {
+      auto& cell = tbl.rows[r].cells[c];
+      if (!cell.is_merged_continuation) {
+        for (auto& p : cell.paragraphs) {
+          if (!p.IsEmpty()) merged_paras.push_back(std::move(p));
+        }
+      }
+      if (r != r0 || c != c0) {
+        cell.paragraphs.clear();
+        cell.row_span = 1;
+        cell.col_span = 1;
+        cell.is_merged_continuation = true;
+      }
+    }
+  }
+  if (merged_paras.empty()) merged_paras.emplace_back();
+  anchor.paragraphs = std::move(merged_paras);
+  anchor.is_merged_continuation = false;
+  anchor.row_span = static_cast<std::uint32_t>(r1 - r0 + 1);
+  anchor.col_span = static_cast<std::uint32_t>(c1 - c0 + 1);
+
+  state_->selected_block = block_index;
+  state_->selected_table_row = r0;
+  state_->selected_table_col = c0;
+  state_->word_selection = WordSelection{
+      .block_index = block_index, .anchor_block = block_index, .focus_block = block_index,
+      .in_table_cell = true, .anchor_row = r0, .anchor_col = c0, .focus_row = r0, .focus_col = c0,
+  };
+  state_->dirty = true;
+  state_->RefreshSearch();
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::MergeSelectedTableCells(std::size_t block_index) const {
+  const auto& ws = state_->word_selection;
+  if (!ws.in_table_cell || ws.anchor_block != block_index || ws.focus_block != block_index) return false;
+  if (ws.anchor_row == ws.focus_row && ws.anchor_col == ws.focus_col) return false;
+  return MergeTableCells(block_index, ws.anchor_row, ws.anchor_col, ws.focus_row, ws.focus_col);
+}
+
+bool OfficeController::SplitTableCell(std::size_t block_index, std::size_t row, std::size_t col) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
+  const auto& cur_tbl = cur[block_index].table;
+  if (row >= cur_tbl.rows.size() || col >= cur_tbl.rows[row].cells.size()) return false;
+
+  state_->PushUndoAndDetach();
+  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  auto& anchor = tbl.rows[row].cells[col];
+  if (anchor.row_span > 1 || anchor.col_span > 1) {
+    const std::size_t r_end = std::min(tbl.rows.size() - 1, row + anchor.row_span - 1);
+    const std::size_t c_end = col + anchor.col_span - 1;
+    anchor.row_span = 1;
+    anchor.col_span = 1;
+    for (std::size_t r = row; r <= r_end; ++r) {
+      for (std::size_t c = col; c <= c_end && c < tbl.rows[r].cells.size(); ++c) {
+        if (r == row && c == col) continue;
+        auto& cell = tbl.rows[r].cells[c];
+        cell.is_merged_continuation = false;
+        cell.row_span = 1;
+        cell.col_span = 1;
+        if (cell.paragraphs.empty()) cell.paragraphs.emplace_back();
+      }
+    }
+  } else {
+    // Splitting a 1x1 cell inserts a sub-column after col and spans other rows seamlessly
+    for (std::size_t r = 0; r < tbl.rows.size(); ++r) {
+      auto& cells = tbl.rows[r].cells;
+      const std::size_t ins_c = std::min(col + 1, cells.size());
+      OfficeTableCell nc;
+      nc.is_header = tbl.rows[r].is_header_row;
+      if (r == row) {
+        nc.paragraphs.emplace_back();
+      } else {
+        nc.is_merged_continuation = true;
+        // Find the owning anchor cell covering (r, col) and widen its col_span
+        std::size_t owner_c = std::min(col, cells.size() - 1);
+        while (owner_c > 0 && cells[owner_c].is_merged_continuation) --owner_c;
+        if (owner_c < cells.size() && !cells[owner_c].is_merged_continuation) {
+          cells[owner_c].col_span += 1;
+        }
+      }
+      cells.insert(cells.begin() + static_cast<std::ptrdiff_t>(ins_c), std::move(nc));
+    }
+    if (!tbl.col_widths_pt.empty() && col < tbl.col_widths_pt.size()) {
+      const double half = std::max(36.0, tbl.col_widths_pt[col] * 0.5);
+      tbl.col_widths_pt[col] = half;
+      tbl.col_widths_pt.insert(tbl.col_widths_pt.begin() + static_cast<std::ptrdiff_t>(col + 1), half);
+    }
+  }
+  state_->dirty = true;
+  state_->RefreshSearch();
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ResizeTableColumn(std::size_t block_index, std::size_t col, double width_pt) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
+  const std::size_t col_count = std::max<std::size_t>(1, cur[block_index].table.ColCount());
+  if (col >= col_count) return false;
+
+  state_->PushUndoAndDetach();
+  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  const double default_total = 451.0;
+  if (tbl.col_widths_pt.size() != col_count) {
+    tbl.col_widths_pt.assign(col_count, default_total / static_cast<double>(col_count));
+  }
+  const double clamped = std::clamp(width_pt, 36.0, 620.0);
+  const double delta = clamped - tbl.col_widths_pt[col];
+  tbl.col_widths_pt[col] = clamped;
+  if (col + 1 < tbl.col_widths_pt.size()) {
+    tbl.col_widths_pt[col + 1] = std::max(36.0, tbl.col_widths_pt[col + 1] - delta);
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ResizeTableRow(std::size_t block_index, std::size_t row, double min_height_pt) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
+  if (row >= cur[block_index].table.rows.size()) return false;
+  state_->PushUndoAndDetach();
+  state_->doc->Word()->blocks[block_index].table.rows[row].min_height_pt = std::clamp(min_height_pt, 18.0, 420.0);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::SetTableCellVerticalAlign(std::size_t block_index, std::size_t row, std::size_t col,
+                                                 TableVerticalAlign valign) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
+  if (row >= cur[block_index].table.rows.size() || col >= cur[block_index].table.rows[row].cells.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  const auto& ws = state_->word_selection;
+  if (ws.in_table_cell && ws.anchor_block == block_index && ws.focus_block == block_index &&
+      (ws.anchor_row != ws.focus_row || ws.anchor_col != ws.focus_col)) {
+    const std::size_t r0 = std::min(ws.anchor_row, ws.focus_row);
+    const std::size_t r1 = std::max(ws.anchor_row, ws.focus_row);
+    const std::size_t c0 = std::min(ws.anchor_col, ws.focus_col);
+    const std::size_t c1 = std::max(ws.anchor_col, ws.focus_col);
+    for (std::size_t r = r0; r <= r1 && r < tbl.rows.size(); ++r) {
+      for (std::size_t c = c0; c <= c1 && c < tbl.rows[r].cells.size(); ++c) {
+        tbl.rows[r].cells[c].vertical_align = valign;
+      }
+    }
+  } else {
+    tbl.rows[row].cells[col].vertical_align = valign;
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::SetTableBorderPreset(std::size_t block_index, TableBorderPreset preset,
+                                            std::string border_color_rgb) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
+  state_->PushUndoAndDetach();
+  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  tbl.border_preset = preset;
+  tbl.show_borders = (preset != TableBorderPreset::None);
+  if (!border_color_rgb.empty()) {
+    tbl.border_color_rgb = std::move(border_color_rgb);
+  }
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;

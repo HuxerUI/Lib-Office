@@ -200,15 +200,39 @@ OfficeResult<huxerui::Bytes> SerializeDocx(const OfficeDocument& doc, const Writ
         tbl.append_child("w:tblPr").append_child("w:tblCaption").append_attribute("w:val") =
             blk.table.caption.c_str();
       }
+      if (!blk.table.col_widths_pt.empty()) {
+        auto grid = tbl.append_child("w:tblGrid");
+        for (double w_pt : blk.table.col_widths_pt) {
+          grid.append_child("w:gridCol").append_attribute("w:w") = static_cast<int>(std::round(w_pt * 20.0));
+        }
+      }
       for (const auto& row : blk.table.rows) {
         auto tr = tbl.append_child("w:tr");
-        if (row.is_header_row) tr.append_child("w:trPr").append_child("w:tblHeader");
+        if (row.is_header_row || row.min_height_pt > 0.0) {
+          auto trpr = tr.append_child("w:trPr");
+          if (row.is_header_row) trpr.append_child("w:tblHeader");
+          if (row.min_height_pt > 0.0) {
+            trpr.append_child("w:trHeight").append_attribute("w:val") =
+                static_cast<int>(std::round(row.min_height_pt * 20.0));
+          }
+        }
+        std::uint32_t skip_horiz = 0;
         for (const auto& cell : row.cells) {
+          if (skip_horiz > 0) {
+            --skip_horiz;
+            continue;
+          }
+          if (cell.col_span > 1) skip_horiz = cell.col_span - 1;
           auto tc = tr.append_child("w:tc");
           auto tcpr = tc.append_child("w:tcPr");
           if (cell.col_span > 1) tcpr.append_child("w:gridSpan").append_attribute("w:val") = cell.col_span;
           if (cell.row_span > 1) tcpr.append_child("w:vMerge").append_attribute("w:val") = "restart";
           else if (cell.is_merged_continuation) tcpr.append_child("w:vMerge");
+          if (cell.vertical_align == TableVerticalAlign::Center) {
+            tcpr.append_child("w:vAlign").append_attribute("w:val") = "center";
+          } else if (cell.vertical_align == TableVerticalAlign::Bottom) {
+            tcpr.append_child("w:vAlign").append_attribute("w:val") = "bottom";
+          }
           if (cell.paragraphs.empty()) tc.append_child("w:p");
           else for (const auto& p : cell.paragraphs) AppendDocxParagraph(tc, p, ext_links);
         }
