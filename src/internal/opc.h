@@ -1,0 +1,67 @@
+#pragma once
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include <huxerui/office/model.h>
+#include <huxerui/office/types.h>
+#include "internal/xml_util.h"
+#include "internal/zip.h"
+
+namespace huxerui::office::internal {
+
+struct OpcRelationship {
+  std::string id;
+  std::string type;
+  std::string raw_target;
+  std::string resolved_target;
+  bool is_external = false;
+};
+
+using RelationshipMap = std::unordered_map<std::string, OpcRelationship>;
+
+/// @brief Shared internal OPC package state powering OfficePackage and streaming readers.
+class PackageState final {
+public:
+  static OfficeResult<std::shared_ptr<PackageState>> Create(ZipStore store, OpenOptions options);
+
+  const ZipStore& Store() const noexcept { return store_; }
+  const OpenOptions& Options() const noexcept { return options_; }
+  DocumentFormat Format() const noexcept { return format_; }
+  const ProducerInfo& Producer() const noexcept { return producer_; }
+  const DocumentMetadata& Metadata() const noexcept { return metadata_; }
+
+  std::string MainPartPath() const;
+  std::string ContentTypeForPart(std::string_view part_path) const;
+  RelationshipMap LoadRelationships(std::string_view part_path) const;
+  OfficeResult<pugi::xml_document> ReadXmlPart(std::string_view part_path) const;
+
+  static std::string ResolveTarget(std::string_view source_part, std::string_view target);
+
+  std::string FindOrRegisterMedia(std::vector<MediaAsset>& media,
+                                  std::string_view part_path,
+                                  bool extract_bytes,
+                                  std::string_view alt_text = {},
+                                  std::optional<double> width_pt = std::nullopt,
+                                  std::optional<double> height_pt = std::nullopt) const;
+
+private:
+  PackageState(ZipStore store, OpenOptions options);
+  DocumentFormat DetectFormat() const noexcept;
+  void LoadProperties();
+
+  ZipStore store_;
+  OpenOptions options_;
+  DocumentFormat format_ = DocumentFormat::Unknown;
+  ProducerInfo producer_;
+  DocumentMetadata metadata_;
+  std::unordered_map<std::string, std::string> default_types_;
+  std::unordered_map<std::string, std::string> override_types_;
+  RelationshipMap root_rels_;
+};
+
+} // namespace huxerui::office::internal

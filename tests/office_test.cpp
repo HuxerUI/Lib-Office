@@ -1,0 +1,321 @@
+#include <huxerui/office.h>
+
+#include "internal/zip.h"
+
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <string>
+#include <vector>
+
+using namespace huxerui;
+using namespace huxerui::office;
+
+namespace {
+
+int g_failures = 0;
+
+void Check(bool cond, const char* expr, int line) {
+  if (!cond) {
+    std::cerr << "[FAIL] Line " << line << ": " << expr << "\n";
+    ++g_failures;
+  }
+}
+
+#define EXPECT(expr) Check(static_cast<bool>(expr), #expr, __LINE__)
+
+std::vector<std::byte> ToBytes(std::string_view s) {
+  std::vector<std::byte> out(s.size());
+  if (!s.empty()) std::memcpy(out.data(), s.data(), s.size());
+  return out;
+}
+
+void TestOle2AndEncryptedProbe() {
+  std::cout << "Running TestOle2AndEncryptedProbe...\n";
+  std::vector<std::byte> enc = {
+      std::byte{0xD0}, std::byte{0xCF}, std::byte{0x11}, std::byte{0xE0},
+      std::byte{0xA1}, std::byte{0xB1}, std::byte{0x1A}, std::byte{0xE1},
+  };
+  for (char c : std::string_view("EncryptionInfo")) {
+    enc.push_back(static_cast<std::byte>(c));
+    enc.push_back(std::byte{0x00});
+  }
+  enc.resize(64, std::byte{0});
+
+  const auto p = OfficePackage::Probe(enc);
+  EXPECT(p.is_ole2_compound && p.is_encrypted);
+  auto opened = OfficePackage::Open(enc);
+  EXPECT(!opened.Succeeded() && opened.Error().code == OfficeErrorCode::EncryptedDocument);
+
+  std::vector<std::byte> doc_bin = {
+      std::byte{0xD0}, std::byte{0xCF}, std::byte{0x11}, std::byte{0xE0},
+      std::byte{0xA1}, std::byte{0xB1}, std::byte{0x1A}, std::byte{0xE1},
+  };
+  for (char c : std::string_view("WordDocument")) {
+    doc_bin.push_back(static_cast<std::byte>(c));
+    doc_bin.push_back(std::byte{0x00});
+  }
+  doc_bin.resize(64, std::byte{0});
+  auto opened_doc = OfficePackage::Open(doc_bin);
+  EXPECT(!opened_doc.Succeeded() && opened_doc.Error().code == OfficeErrorCode::LegacyBinaryFormat);
+}
+
+void TestDocxRoundTripStreamingAndWpsQuirks() {
+  std::cout << "Running TestDocxRoundTripStreamingAndWpsQuirks...\n";
+  OfficeDocument doc = OfficeDocument::CreateWord("架构设计规范");
+  doc.Metadata().creator = "Alice";
+  doc.AppendParagraph("核心能力", 2);
+  doc.AppendParagraph("支持 DOCX / XLSX / PPTX 解析、流式读取与 WPS 视图复刻。", 0);
+
+  OfficeTable tbl;
+  OfficeTableRow r0{.is_header_row = true};
+  r0.cells.push_back(OfficeTableCell{.paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = "模块"}}}}, .is_header = true});
+  r0.cells.push_back(OfficeTableCell{.paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = "状态"}}}}, .is_header = true});
+  tbl.rows.push_back(r0);
+  OfficeTableRow r1;
+  r1.cells.push_back(OfficeTableCell{.paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = "Engine"}}}}, .row_span = 2});
+  r1.cells.push_back(OfficeTableCell{.paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = "OK"}}}}});
+  tbl.rows.push_back(r1);
+  OfficeTableRow r2;
+  r2.cells.push_back(OfficeTableCell{.is_merged_continuation = true});
+  r2.cells.push_back(OfficeTableCell{.paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = "Verified"}}}}});
+  tbl.rows.push_back(r2);
+  doc.Word()->blocks.push_back(DocumentBlock{.kind = BlockKind::Table, .table = tbl});
+
+  auto bytes = doc.SaveToBytes();
+  EXPECT(bytes.Succeeded());
+
+  auto pkg_res = OfficePackage::Open(bytes.Value());
+  EXPECT(pkg_res.Succeeded());
+  EXPECT(pkg_res.Value().Format() == DocumentFormat::Docx);
+
+  // Streaming WordReader
+  auto wr = pkg_res.Value().OpenWordReader();
+  EXPECT(wr.Succeeded());
+  std::size_t streamed_blocks = 0;
+  auto sres = wr.Value().StreamBlocks([&](const DocumentBlock&) {
+    ++streamed_blocks;
+    return true;
+  });
+  EXPECT(sres.Succeeded() && streamed_blocks == 4);
+
+  auto parsed = pkg_res.Value().ReadDocument();
+  EXPECT(parsed.Succeeded());
+  EXPECT(parsed.Value().Word()->blocks.size() == 4);
+  EXPECT(parsed.Value().Word()->blocks[3].table.rows[1].cells[0].row_span == 2);
+
+  // Exporter & Chunker
+  const std::string md = OfficeExporter::ToMarkdown(parsed.Value(), {.include_frontmatter = true});
+  EXPECT(md.find("# 架构设计规范") != std::string::npos);
+  EXPECT(md.find("| 模块 | 状态 |") != std::string::npos);
+  const std::string js = OfficeExporter::ToJson(parsed.Value());
+  EXPECT(js.find("\"format\": \"docx\"") != std::string::npos);
+
+  DocumentChunker chunker({.max_chars = 400});
+  const auto chunks = chunker.Chunk(parsed.Value());
+  EXPECT(!chunks.empty());
+  EXPECT(!DocumentChunker::ToJson(chunks).empty());
+
+  // WPS Quirks package: backslash ZIP entry + mc:AlternateContent deduplication + Chinese heading
+  std::vector<internal::ZipWriteEntry> entries;
+  entries.push_back({"[Content_Types].xml", ToBytes(
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+      "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+      "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+      "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>"
+      "</Types>"), true});
+  entries.push_back({"_rels/.rels", ToBytes(
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+      "<Relationship Id=\"r1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word\\document.xml\"/>"
+      "<Relationship Id=\"r2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties\" Target=\"docProps/app.xml\"/>"
+      "</Relationships>"), true});
+  entries.push_back({"docProps/app.xml", ToBytes(
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\">"
+      "<Application>WPS 文字</Application></Properties>"), true});
+  entries.push_back({"word/document.xml", ToBytes(
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" "
+      "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" "
+      "xmlns:wps=\"http://schemas.wps.cn/wordprocessingShape\" "
+      "xmlns:v=\"urn:schemas-microsoft-com:vml\">"
+      "<w:body>"
+      "<w:p><w:pPr><w:pStyle w:val=\"标题 1\"/></w:pPr><w:r><w:t>WPS 标题</w:t></w:r></w:p>"
+      "<w:p><w:r><mc:AlternateContent>"
+      "<mc:Choice Requires=\"wps\"><w:drawing><wps:txbx><w:txbxContent><w:p><w:r><w:t>去重文本框</w:t></w:r></w:p></w:txbxContent></wps:txbx></w:drawing></mc:Choice>"
+      "<mc:Fallback><w:pict><v:textbox><w:txbxContent><w:p><w:r><w:t>去重文本框</w:t></w:r></w:p></w:txbxContent></v:textbox></w:pict></mc:Fallback>"
+      "</mc:AlternateContent></w:r></w:p>"
+      "</w:body></w:document>"), true});
+  auto wps_zip = internal::BuildZipArchive(entries);
+  EXPECT(wps_zip.Succeeded());
+  // Simulate legacy WPS ZIP entry name using Windows backslash ("word\\document.xml") in headers
+  {
+    auto& z = wps_zip.Value();
+    const std::string_view needle = "word/document.xml";
+    for (std::size_t i = 0; i + needle.size() <= z.size(); ++i) {
+      if (std::memcmp(z.data() + i, needle.data(), needle.size()) == 0) {
+        z[i + 4] = std::byte{'\\'};
+      }
+    }
+  }
+  auto wps_doc = OfficeDocument::Open(wps_zip.Value());
+  EXPECT(wps_doc.Succeeded());
+  EXPECT(wps_doc.Value().Producer().producer == DocumentProducer::WpsOffice);
+  EXPECT(wps_doc.Value().Word()->blocks[0].paragraph.heading_level == 1);
+  const std::string plain = OfficeExporter::ToPlainText(wps_doc.Value());
+  const std::size_t p1 = plain.find("去重文本框");
+  EXPECT(p1 != std::string::npos && plain.find("去重文本框", p1 + 1) == std::string::npos);
+}
+
+void TestHugeXlsxStreamingAndFormulaEval() {
+  std::cout << "Running TestHugeXlsxStreamingAndFormulaEval...\n";
+  // Build a 5,000-row XLSX workbook and test streaming row reader, streaming CSV, and streaming LLM chunks!
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("HugeTest");
+  auto& ws = doc.WorkbookData()->sheets[0];
+  ws.name = "BigData";
+  ws.rows.reserve(5001);
+  ws.rows.push_back(SheetRow{
+      .row_index = 1,
+      .cells = {
+          OfficeCell{.row = 1, .col = 1, .ref = "A1", .type = CellValueType::String, .raw_value = "ID", .formatted_value = "ID"},
+          OfficeCell{.row = 1, .col = 2, .ref = "B1", .type = CellValueType::String, .raw_value = "Amount", .formatted_value = "Amount"},
+      }});
+  for (std::uint32_t r = 2; r <= 5001; ++r) {
+    ws.rows.push_back(SheetRow{
+        .row_index = r,
+        .cells = {
+            OfficeCell{.row = r, .col = 1, .ref = CellAddress::Format(r, 1), .type = CellValueType::String,
+                       .raw_value = "ROW-" + std::to_string(r), .formatted_value = "ROW-" + std::to_string(r)},
+            OfficeCell{.row = r, .col = 2, .ref = CellAddress::Format(r, 2), .type = CellValueType::Number,
+                       .raw_value = std::to_string(r), .formatted_value = std::to_string(r),
+                       .numeric_value = static_cast<double>(r)},
+        }});
+  }
+  ws.max_row = 5001;
+  ws.max_col = 2;
+
+  const auto tmp = std::filesystem::temp_directory_path() / "lib_office_huge_5000.xlsx";
+  const auto tmp_u8 = tmp.u8string();
+  const File file(std::string_view(reinterpret_cast<const char*>(tmp_u8.data()), tmp_u8.size()));
+  EXPECT(doc.Save(file).Succeeded());
+
+  // Open via file-backed OfficePackage (zero full-file RAM copy!)
+  auto pkg_res = OfficePackage::Open(file);
+  EXPECT(pkg_res.Succeeded());
+  auto wb_reader = pkg_res.Value().OpenWorkbookReader();
+  EXPECT(wb_reader.Succeeded());
+  EXPECT(wb_reader.Value().Sheets().size() == 1);
+
+  // Constant-memory streaming over all 5,001 rows
+  std::size_t count = 0;
+  double sum_col_b = 0.0;
+  auto sres = wb_reader.Value().StreamRows(0, [&](const SheetRow& row) {
+    ++count;
+    if (row.row_index >= 2 && row.cells.size() >= 2 && row.cells[1].numeric_value) {
+      sum_col_b += *row.cells[1].numeric_value;
+    }
+    return true;
+  });
+  EXPECT(sres.Succeeded());
+  EXPECT(count == 5001);
+  // Sum of integers 2..5001 = 5000 * (2 + 5001) / 2 = 12,507,500
+  EXPECT(std::fabs(sum_col_b - 12507500.0) < 1e-6);
+
+  // Bounded slice read (rows 100..119)
+  auto slice = wb_reader.Value().ReadSheet(0, SheetReadOptions{.start_row = 100, .max_rows = 20});
+  EXPECT(slice.Succeeded());
+  EXPECT(slice.Value().rows.size() == 20);
+  EXPECT(slice.Value().rows.front().row_index == 100);
+  EXPECT(slice.Value().rows.back().row_index == 119);
+
+  // Streaming LLM chunks from OfficePackage (with early stop!)
+  DocumentChunker chunker({.max_chars = 1500, .repeat_table_headers = true});
+  std::size_t streamed_chunks = 0;
+  auto cres = chunker.StreamChunks(pkg_res.Value(), [&](DocumentChunk ch) {
+    ++streamed_chunks;
+    EXPECT(ch.markdown.find("| ID | Amount |") != std::string::npos);
+    return streamed_chunks < 5; // Stop early after 5 chunks!
+  });
+  EXPECT(cres.Succeeded() && streamed_chunks == 5);
+
+  // Cleanup temp file
+  pkg_res = OfficeResult<OfficePackage>::Failure({OfficeErrorCode::InvalidArgument, "", {}, std::nullopt});
+  std::error_code ec;
+  std::filesystem::remove(tmp, ec);
+
+  // Interactive formula evaluator + Controller Undo/Redo
+  OfficeDocument calc = OfficeDocument::CreateWorkbook("Calc");
+  OfficeController ctrl(std::move(calc));
+  ctrl.EditCell(1, 1, "Item");
+  ctrl.EditCell(1, 2, "Price");
+  ctrl.EditCell(2, 1, "A");
+  ctrl.EditCell(2, 2, "100");
+  ctrl.EditCell(3, 1, "B");
+  ctrl.EditCell(3, 2, "250");
+  ctrl.EditCell(4, 1, "Total");
+  ctrl.SelectCell(4, 2);
+  ctrl.CommitFormulaBar("=SUM(B2:B3)*1.1");
+  EXPECT(ctrl.Document()->WorkbookData()->sheets[0].CellByRef("B4")->numeric_value.has_value());
+  EXPECT(std::fabs(*ctrl.Document()->WorkbookData()->sheets[0].CellByRef("B4")->numeric_value - 385.0) < 1e-6);
+
+  // Live edit B2 -> B4 auto-recalculates!
+  ctrl.EditCell(2, 2, "200");
+  EXPECT(std::fabs(*ctrl.Document()->WorkbookData()->sheets[0].CellByRef("B4")->numeric_value - 495.0) < 1e-6);
+
+  // Undo restores 385.0, Redo restores 495.0!
+  EXPECT(ctrl.CanUndo() && ctrl.Undo());
+  EXPECT(std::fabs(*ctrl.Document()->WorkbookData()->sheets[0].CellByRef("B4")->numeric_value - 385.0) < 1e-6);
+  EXPECT(ctrl.CanRedo() && ctrl.Redo());
+  EXPECT(std::fabs(*ctrl.Document()->WorkbookData()->sheets[0].CellByRef("B4")->numeric_value - 495.0) < 1e-6);
+}
+
+void TestPptxLazyReaderAndController() {
+  std::cout << "Running TestPptxLazyReaderAndController...\n";
+  OfficeDocument deck = OfficeDocument::CreatePresentation("Intro");
+  deck.SetSlideNotes(0, "Speaker note 1");
+  deck.AddSlide("Agenda", "Point A\nPoint B");
+  deck.AddSlide("Summary", "Thank you");
+
+  auto bytes = deck.SaveToBytes();
+  EXPECT(bytes.Succeeded());
+
+  auto pkg = OfficePackage::Open(bytes.Value());
+  EXPECT(pkg.Succeeded());
+  auto reader = pkg.Value().OpenPresentationReader();
+  EXPECT(reader.Succeeded());
+  EXPECT(reader.Value().SlideCount() == 3);
+
+  auto s2 = reader.Value().ReadSlide(1);
+  EXPECT(s2.Succeeded() && s2.Value().title == "Agenda");
+
+  // Controller slide operations + Search
+  OfficeController ctrl(pkg.Value().ReadDocument().Value());
+  ctrl.SetSearchQuery("Agenda");
+  EXPECT(ctrl.SearchMatches().size() == 1);
+  EXPECT(ctrl.ActiveSlideIndex() == 1);
+
+  ctrl.EditActiveSlideTitle("Updated Agenda");
+  EXPECT(ctrl.Document()->PresentationData()->slides[1].title == "Updated Agenda");
+  EXPECT(ctrl.MoveActiveSlide(-1));
+  EXPECT(ctrl.ActiveSlideIndex() == 0);
+  EXPECT(ctrl.Document()->PresentationData()->slides[0].title == "Updated Agenda");
+}
+
+} // namespace
+
+int main() {
+  TestOle2AndEncryptedProbe();
+  TestDocxRoundTripStreamingAndWpsQuirks();
+  TestHugeXlsxStreamingAndFormulaEval();
+  TestPptxLazyReaderAndController();
+
+  if (g_failures == 0) {
+    std::cout << "ALL LIB-OFFICE TESTS PASSED!\n";
+    return 0;
+  }
+  std::cerr << "LIB-OFFICE TESTS FAILED: " << g_failures << " failure(s).\n";
+  return 1;
+}

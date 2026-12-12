@@ -1,0 +1,791 @@
+#include "internal/format_parsers.h"
+
+#include <algorithm>
+#include <charconv>
+#include <unordered_map>
+
+namespace huxerui::office::internal {
+
+namespace {
+
+constexpr double kTwipsPerPoint = 20.0;
+constexpr double kEmuPerPoint = 12700.0;
+
+std::optional<int> ParseInt(std::string_view s) {
+  while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+  if (s.empty()) return std::nullopt;
+  int v = 0;
+  const auto res = std::from_chars(s.data(), s.data() + s.size(), v);
+  if (res.ec == std::errc{}) return v;
+  return std::nullopt;
+}
+
+std::optional<std::int64_t> ParseI64(std::string_view s) {
+  while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+  if (s.empty()) return std::nullopt;
+  std::int64_t v = 0;
+  const auto res = std::from_chars(s.data(), s.data() + s.size(), v);
+  if (res.ec == std::errc{}) return v;
+  return std::nullopt;
+}
+
+bool IsOnOffTrue(pugi::xml_node node) noexcept {
+  if (!node) return false;
+  auto val = AttrLocal(node, "val");
+  if (!val) return true;
+  return *val != "0" && *val != "false" && *val != "none";
+}
+
+void AddUnique(std::vector<std::string>& vec, std::string_view val) {
+  if (val.empty()) return;
+  if (std::find(vec.begin(), vec.end(), val) == vec.end()) {
+    vec.emplace_back(val);
+  }
+}
+
+bool IsMonospaceFont(std::string_view font) {
+  const std::string low = ZipStore::ToLowerAscii(font);
+  return low.find("mono") != std::string::npos || low.find("consolas") != std::string::npos ||
+         low.find("courier") != std::string::npos || low.find("menlo") != std::string::npos ||
+         low.find("fira code") != std::string::npos || low.find("jetbrains") != std::string::npos;
+}
+
+struct StyleDef {
+  std::string name;
+  std::uint32_t heading_level = 0;
+};
+
+struct NumLevelDef {
+  std::string fmt;
+  bool is_ordered = false;
+};
+
+struct DocxCtx {
+  const PackageState& pkg;
+  const ParseOptions& opts;
+  WordDocument* word = nullptr;
+  std::vector<MediaAsset>* media = nullptr;
+  RelationshipMap rels;
+  std::unordered_map<std::string, StyleDef> styles;
+  std::unordered_map<std::string, std::unordered_map<std::uint32_t, NumLevelDef>> numbering;
+  std::size_t cell_counter = 0;
+  std::size_t block_counter = 0;
+  std::vector<std::pair<std::string, std::pair<bool, std::string>>> hf_refs;
+};
+
+std::uint32_t DetectHeadingLevel(std::string_view style_id, std::string_view style_name) {
+  auto check = [](std::string_view s) -> std::uint32_t {
+    const std::string low = ZipStore::ToLowerAscii(s);
+    if (low.starts_with("heading")) {
+      std::string_view rest = std::string_view(low).substr(7);
+      while (!rest.empty() && (rest.front() == ' ' || rest.front() == '_' || rest.front() == '-')) {
+        rest.remove_prefix(1);
+      }
+      if (!rest.empty() && rest.front() >= '1' && rest.front() <= '6') {
+        return static_cast<std::uint32_t>(rest.front() - '0');
+      }
+    }
+    if (s.starts_with("标题")) {
+      std::string_view rest = s.substr(6);
+      while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
+      if (!rest.empty() && rest.front() >= '1' && rest.front() <= '6') {
+        return static_cast<std::uint32_t>(rest.front() - '0');
+      }
+    }
+    if (low == "title") return 1;
+    return 0;
+  };
+  if (auto lv = check(style_name); lv > 0) return lv;
+  return check(style_id);
+}
+
+void LoadStyles(DocxCtx& ctx, const std::string& path) {
+  if (!ctx.pkg.Store().FindEntry(path, ctx.pkg.Options().wps_compatibility_mode)) return;
+  auto xml = ctx.pkg.ReadXmlPart(path);
+  if (!xml.Succeeded()) return;
+  for (pugi::xml_node child : xml.Value().document_element().children()) {
+    if (child.type() != pugi::node_element || NodeLocalName(child) != "style") continue;
+    auto sid = AttrLocal(child, "styleId");
+    if (!sid) continue;
+    StyleDef def;
+    if (auto nm = FindChildLocal(child, "name")) {
+      if (auto v = AttrLocal(nm, "val")) def.name = std::string(*v);
+    }
+    if (auto ppr = FindChildLocal(child, "pPr")) {
+      if (auto ol = FindChildLocal(ppr, "outlineLvl")) {
+        if (auto v = AttrLocal(ol, "val")) {
+          if (auto n = ParseInt(*v); n && *n >= 0 && *n <= 5) {
+            def.heading_level = static_cast<std::uint32_t>(*n + 1);
+          }
+        }
+      }
+    }
+    if (def.heading_level == 0) def.heading_level = DetectHeadingLevel(*sid, def.name);
+    ctx.styles[std::string(*sid)] = std::move(def);
+  }
+}
+
+void LoadNumbering(DocxCtx& ctx, const std::string& path) {
+  if (!ctx.pkg.Store().FindEntry(path, ctx.pkg.Options().wps_compatibility_mode)) return;
+  auto xml = ctx.pkg.ReadXmlPart(path);
+  if (!xml.Succeeded()) return;
+
+  std::unordered_map<std::string, std::unordered_map<std::uint32_t, NumLevelDef>> abstracts;
+  for (pugi::xml_node child : xml.Value().document_element().children()) {
+    if (child.type() != pugi::node_element || NodeLocalName(child) != "abstractNum") continue;
+    auto aid = AttrLocal(child, "abstractNumId");
+    if (!aid) continue;
+    auto& lvls = abstracts[std::string(*aid)];
+    for (pugi::xml_node sub : child.children()) {
+      if (sub.type() != pugi::node_element || NodeLocalName(sub) != "lvl") continue;
+      std::uint32_t lv_idx = 0;
+      if (auto ilvl = AttrLocal(sub, "ilvl")) {
+        if (auto n = ParseInt(*ilvl); n && *n >= 0) lv_idx = static_cast<std::uint32_t>(*n);
+      }
+      NumLevelDef def;
+      if (auto nf = FindChildLocal(sub, "numFmt")) {
+        if (auto v = AttrLocal(nf, "val")) def.fmt = std::string(*v);
+      }
+      def.is_ordered = (!def.fmt.empty() && def.fmt != "bullet" && def.fmt != "none");
+      lvls[lv_idx] = std::move(def);
+    }
+  }
+  for (pugi::xml_node child : xml.Value().document_element().children()) {
+    if (child.type() != pugi::node_element || NodeLocalName(child) != "num") continue;
+    auto nid = AttrLocal(child, "numId");
+    if (!nid) continue;
+    if (auto aref = FindChildLocal(child, "abstractNumId")) {
+      if (auto aid = AttrLocal(aref, "val")) {
+        if (auto it = abstracts.find(std::string(*aid)); it != abstracts.end()) {
+          ctx.numbering[std::string(*nid)] = it->second;
+        }
+      }
+    }
+  }
+}
+
+std::string ExtractOmmlMath(pugi::xml_node node) {
+  const std::string_view ln = NodeLocalName(node);
+  if (ln == "t") return InnerText(node);
+  if (ln == "f") {
+    std::string num, den;
+    if (auto n = FindChildLocal(node, "num")) num = ExtractOmmlMath(n);
+    if (auto d = FindChildLocal(node, "den")) den = ExtractOmmlMath(d);
+    return "(" + num + ")/(" + den + ")";
+  }
+  if (ln == "sSup") {
+    std::string b, s;
+    if (auto e = FindChildLocal(node, "e")) b = ExtractOmmlMath(e);
+    if (auto sp = FindChildLocal(node, "sup")) s = ExtractOmmlMath(sp);
+    return b + "^(" + s + ")";
+  }
+  if (ln == "sSub") {
+    std::string b, s;
+    if (auto e = FindChildLocal(node, "e")) b = ExtractOmmlMath(e);
+    if (auto sb = FindChildLocal(node, "sub")) s = ExtractOmmlMath(sb);
+    return b + "_(" + s + ")";
+  }
+  if (ln == "rad") {
+    std::string e;
+    if (auto en = FindChildLocal(node, "e")) e = ExtractOmmlMath(en);
+    return "sqrt(" + e + ")";
+  }
+  std::string out;
+  for (pugi::xml_node c : node.children()) {
+    if (c.type() == pugi::node_element) out.append(ExtractOmmlMath(c));
+  }
+  return out;
+}
+
+OfficeParagraph ParseParagraph(DocxCtx& ctx, pugi::xml_node p_node, std::vector<DocumentBlock>* extras);
+OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node);
+
+void InspectDrawing(DocxCtx& ctx, pugi::xml_node node, OfficeParagraph& para,
+                    std::vector<DocumentBlock>* extras, std::string& alt,
+                    std::optional<double>& w_pt, std::optional<double>& h_pt) {
+  if (node.type() != pugi::node_element) return;
+  const std::string_view ln = NodeLocalName(node);
+  if (ln == "AlternateContent") {
+    if (auto ch = FindChildLocal(node, "Choice")) {
+      InspectDrawing(ctx, ch, para, extras, alt, w_pt, h_pt);
+      return;
+    }
+    if (auto fb = FindChildLocal(node, "Fallback")) {
+      InspectDrawing(ctx, fb, para, extras, alt, w_pt, h_pt);
+    }
+    return;
+  }
+  if (ln == "extent") {
+    if (auto cx = AttrLocal(node, "cx")) {
+      if (auto v = ParseI64(*cx)) w_pt = static_cast<double>(*v) / kEmuPerPoint;
+    }
+    if (auto cy = AttrLocal(node, "cy")) {
+      if (auto v = ParseI64(*cy)) h_pt = static_cast<double>(*v) / kEmuPerPoint;
+    }
+  } else if (ln == "docPr") {
+    if (auto d = AttrLocal(node, "descr"); d && !d->empty()) alt = std::string(*d);
+    else if (auto nm = AttrLocal(node, "name"); nm && alt.empty()) alt = std::string(*nm);
+  } else if (ln == "blip" || ln == "imagedata") {
+    auto rid = AttrLocal(node, "embed");
+    if (!rid) rid = AttrLocal(node, "link");
+    if (!rid) rid = AttrLocal(node, "id");
+    if (rid && ctx.media) {
+      if (auto it = ctx.rels.find(std::string(*rid)); it != ctx.rels.end() && !it->second.is_external) {
+        const std::string id = ctx.pkg.FindOrRegisterMedia(
+            *ctx.media, it->second.resolved_target, ctx.opts.extract_media_bytes, alt, w_pt, h_pt);
+        AddUnique(para.image_ids, id);
+      }
+    }
+  } else if (ln == "txbxContent") {
+    DocumentBlock tb;
+    tb.kind = BlockKind::TextBox;
+    for (pugi::xml_node sub : node.children()) {
+      if (sub.type() == pugi::node_element && NodeLocalName(sub) == "p") {
+        auto tp = ParseParagraph(ctx, sub, nullptr);
+        if (!tp.IsEmpty()) tb.textbox_paragraphs.push_back(std::move(tp));
+      }
+    }
+    if (!tb.textbox_paragraphs.empty() && extras) extras->push_back(std::move(tb));
+    return;
+  }
+  for (pugi::xml_node c : node.children()) {
+    InspectDrawing(ctx, c, para, extras, alt, w_pt, h_pt);
+  }
+}
+
+void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para,
+              std::vector<DocumentBlock>* extras, const std::string& hyperlink,
+              bool is_ins, bool is_del, const std::string& author, const std::string& date,
+              bool& saw_page_break) {
+  OfficeRun tmpl;
+  tmpl.hyperlink = hyperlink;
+  tmpl.is_insertion = is_ins;
+  tmpl.is_deletion = is_del;
+  tmpl.revision_author = author;
+  tmpl.revision_date = date;
+
+  if (auto rpr = FindChildLocal(r_node, "rPr")) {
+    tmpl.bold = IsOnOffTrue(FindChildLocal(rpr, "b")) || IsOnOffTrue(FindChildLocal(rpr, "bCs"));
+    tmpl.italic = IsOnOffTrue(FindChildLocal(rpr, "i")) || IsOnOffTrue(FindChildLocal(rpr, "iCs"));
+    if (auto u = FindChildLocal(rpr, "u")) {
+      auto v = AttrLocal(u, "val");
+      tmpl.underline = (!v || *v != "none");
+    }
+    tmpl.strikethrough =
+        IsOnOffTrue(FindChildLocal(rpr, "strike")) || IsOnOffTrue(FindChildLocal(rpr, "dstrike"));
+    if (auto va = FindChildLocal(rpr, "vertAlign")) {
+      if (auto v = AttrLocal(va, "val")) {
+        tmpl.superscript = (*v == "superscript");
+        tmpl.subscript = (*v == "subscript");
+      }
+    }
+    tmpl.hidden = IsOnOffTrue(FindChildLocal(rpr, "vanish"));
+    if (auto sz = FindChildLocal(rpr, "sz")) {
+      if (auto v = AttrLocal(sz, "val")) {
+        if (auto hp = ParseInt(*v); hp && *hp > 0) tmpl.font_size_pt = static_cast<double>(*hp) / 2.0;
+      }
+    }
+    if (auto col = FindChildLocal(rpr, "color")) {
+      if (auto v = AttrLocal(col, "val"); v && *v != "auto") tmpl.color_rgb = std::string(*v);
+    }
+    if (auto hl = FindChildLocal(rpr, "highlight")) {
+      if (auto v = AttrLocal(hl, "val"); v && *v != "none") tmpl.highlight = std::string(*v);
+    }
+    if (auto fonts = FindChildLocal(rpr, "rFonts")) {
+      if (auto ascii = AttrLocal(fonts, "ascii"); ascii && !ascii->empty()) {
+        tmpl.font_family = std::string(*ascii);
+        if (ctx.word) AddUnique(ctx.word->fonts_used, *ascii);
+      } else if (auto hansi = AttrLocal(fonts, "hAnsi"); hansi && !hansi->empty()) {
+        tmpl.font_family = std::string(*hansi);
+        if (ctx.word) AddUnique(ctx.word->fonts_used, *hansi);
+      }
+      if (auto ea = AttrLocal(fonts, "eastAsia"); ea && !ea->empty()) {
+        tmpl.east_asia_font = std::string(*ea);
+        if (ctx.word) AddUnique(ctx.word->fonts_used, *ea);
+      }
+      if (IsMonospaceFont(tmpl.font_family)) tmpl.monospace = true;
+    }
+  }
+
+  if (tmpl.hidden && !ctx.opts.include_hidden_content) return;
+
+  std::string text;
+  for (pugi::xml_node c : r_node.children()) {
+    if (c.type() != pugi::node_element) continue;
+    const std::string_view ln = NodeLocalName(c);
+    if (ln == "t" || ln == "delText") {
+      text.append(InnerText(c));
+    } else if (ln == "tab") {
+      text.push_back('\t');
+    } else if (ln == "br" || ln == "cr") {
+      auto t = AttrLocal(c, "type");
+      if (t && *t == "page") saw_page_break = true;
+      else text.push_back('\n');
+    } else if (ln == "noBreakHyphen") {
+      text.push_back('-');
+    } else if (ln == "drawing" || ln == "pict" || ln == "AlternateContent") {
+      std::string alt;
+      std::optional<double> w_pt, h_pt;
+      InspectDrawing(ctx, c, para, extras, alt, w_pt, h_pt);
+    }
+  }
+
+  if (!text.empty()) {
+    tmpl.text = std::move(text);
+    if (!para.runs.empty()) {
+      auto& prev = para.runs.back();
+      const bool same = prev.bold == tmpl.bold && prev.italic == tmpl.italic &&
+                        prev.underline == tmpl.underline && prev.strikethrough == tmpl.strikethrough &&
+                        prev.superscript == tmpl.superscript && prev.subscript == tmpl.subscript &&
+                        prev.monospace == tmpl.monospace && prev.hidden == tmpl.hidden &&
+                        prev.font_family == tmpl.font_family &&
+                        prev.east_asia_font == tmpl.east_asia_font &&
+                        prev.font_size_pt == tmpl.font_size_pt && prev.color_rgb == tmpl.color_rgb &&
+                        prev.highlight == tmpl.highlight && prev.hyperlink == tmpl.hyperlink &&
+                        prev.is_insertion == tmpl.is_insertion && prev.is_deletion == tmpl.is_deletion &&
+                        prev.revision_author == tmpl.revision_author;
+      if (same) {
+        prev.text.append(tmpl.text);
+        return;
+      }
+    }
+    para.runs.push_back(std::move(tmpl));
+  }
+}
+
+void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagraph& para,
+                            std::vector<DocumentBlock>* extras, const std::string& hyperlink,
+                            bool is_ins, bool is_del, const std::string& author,
+                            const std::string& date, bool& saw_page_break) {
+  for (pugi::xml_node c : container.children()) {
+    if (c.type() != pugi::node_element) continue;
+    const std::string_view ln = NodeLocalName(c);
+    if (ln == "r") {
+      ParseRun(ctx, c, para, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
+    } else if (ln == "hyperlink") {
+      std::string url = hyperlink;
+      if (auto rid = AttrLocal(c, "id")) {
+        if (auto it = ctx.rels.find(std::string(*rid)); it != ctx.rels.end()) {
+          url = it->second.resolved_target;
+        }
+      } else if (auto anchor = AttrLocal(c, "anchor")) {
+        url = "#" + std::string(*anchor);
+      }
+      ParseParagraphChildren(ctx, c, para, extras, url, is_ins, is_del, author, date, saw_page_break);
+    } else if (ln == "ins" || ln == "del") {
+      if (!ctx.opts.include_tracked_changes) continue;
+      const bool ci = (ln == "ins");
+      const bool cd = (ln == "del");
+      const std::string au = AttrLocal(c, "author") ? std::string(*AttrLocal(c, "author")) : std::string{};
+      const std::string dt = AttrLocal(c, "date") ? std::string(*AttrLocal(c, "date")) : std::string{};
+      const std::string id = AttrLocal(c, "id") ? std::string(*AttrLocal(c, "id")) : std::string{};
+      const std::size_t before = para.runs.size();
+      ParseParagraphChildren(ctx, c, para, extras, hyperlink, ci, cd, au, dt, saw_page_break);
+      if (ctx.word) {
+        std::string changed;
+        for (std::size_t i = before; i < para.runs.size(); ++i) changed.append(para.runs[i].text);
+        if (!changed.empty()) {
+          ctx.word->tracked_changes.push_back(TrackedChange{
+              ci ? TrackedChange::Kind::Insertion : TrackedChange::Kind::Deletion,
+              id, au, dt, std::move(changed), "docx:block=" + std::to_string(ctx.block_counter + 1)});
+        }
+      }
+    } else if (ln == "sdt") {
+      if (auto content = FindChildLocal(c, "sdtContent")) {
+        ParseParagraphChildren(ctx, content, para, extras, hyperlink, is_ins, is_del, author, date,
+                               saw_page_break);
+      }
+    } else if (ln == "smartTag") {
+      ParseParagraphChildren(ctx, c, para, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
+    } else if (ln == "bookmarkStart") {
+      if (auto nm = AttrLocal(c, "name"); nm && !nm->empty() && *nm != "_GoBack") {
+        para.bookmarks.emplace_back(*nm);
+      }
+    } else if (ln == "oMath" || ln == "oMathPara") {
+      const std::string expr = ExtractOmmlMath(c);
+      if (!expr.empty()) para.math_expressions.push_back(expr);
+    } else if (ln == "AlternateContent") {
+      if (auto ch = FindChildLocal(c, "Choice")) {
+        ParseParagraphChildren(ctx, ch, para, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
+      } else if (auto fb = FindChildLocal(c, "Fallback")) {
+        ParseParagraphChildren(ctx, fb, para, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
+      }
+    }
+  }
+}
+
+void ParseSectPr(DocxCtx& ctx, pugi::xml_node sect) {
+  if (!ctx.word) return;
+  PageSetup ps;
+  if (auto pg_sz = FindChildLocal(sect, "pgSz")) {
+    if (auto w = AttrLocal(pg_sz, "w")) {
+      if (auto v = ParseInt(*w); v && *v > 0) ps.width_pt = static_cast<double>(*v) / kTwipsPerPoint;
+    }
+    if (auto h = AttrLocal(pg_sz, "h")) {
+      if (auto v = ParseInt(*h); v && *v > 0) ps.height_pt = static_cast<double>(*v) / kTwipsPerPoint;
+    }
+    if (auto o = AttrLocal(pg_sz, "orient"); o && *o == "landscape") ps.landscape = true;
+  }
+  if (auto pg_mar = FindChildLocal(sect, "pgMar")) {
+    if (auto v = AttrLocal(pg_mar, "top")) if (auto n = ParseInt(*v)) ps.margin_top_pt = *n / kTwipsPerPoint;
+    if (auto v = AttrLocal(pg_mar, "bottom")) if (auto n = ParseInt(*v)) ps.margin_bottom_pt = *n / kTwipsPerPoint;
+    if (auto v = AttrLocal(pg_mar, "left")) if (auto n = ParseInt(*v)) ps.margin_left_pt = *n / kTwipsPerPoint;
+    if (auto v = AttrLocal(pg_mar, "right")) if (auto n = ParseInt(*v)) ps.margin_right_pt = *n / kTwipsPerPoint;
+  }
+  ctx.word->sections.push_back(ps);
+
+  if (ctx.opts.include_headers_footers) {
+    for (pugi::xml_node c : sect.children()) {
+      if (c.type() != pugi::node_element) continue;
+      const std::string_view ln = NodeLocalName(c);
+      if (ln == "headerReference" || ln == "footerReference") {
+        if (auto rid = AttrLocal(c, "id")) {
+          const std::string kind = AttrLocal(c, "type") ? std::string(*AttrLocal(c, "type")) : "default";
+          ctx.hf_refs.push_back({std::string(*rid), {ln == "footerReference", kind}});
+        }
+      }
+    }
+  }
+}
+
+OfficeParagraph ParseParagraph(DocxCtx& ctx, pugi::xml_node p_node, std::vector<DocumentBlock>* extras) {
+  OfficeParagraph para;
+  bool saw_page_break = false;
+
+  if (auto ppr = FindChildLocal(p_node, "pPr")) {
+    if (auto ps = FindChildLocal(ppr, "pStyle")) {
+      if (auto val = AttrLocal(ps, "val")) {
+        para.style_id = std::string(*val);
+        if (ctx.word) AddUnique(ctx.word->styles_used, para.style_id);
+        if (auto it = ctx.styles.find(para.style_id); it != ctx.styles.end()) {
+          para.style_name = it->second.name;
+          para.heading_level = it->second.heading_level;
+        } else {
+          para.heading_level = DetectHeadingLevel(para.style_id, {});
+        }
+      }
+    }
+    if (auto ol = FindChildLocal(ppr, "outlineLvl")) {
+      if (auto val = AttrLocal(ol, "val")) {
+        if (auto n = ParseInt(*val); n && *n >= 0 && *n <= 5) {
+          para.heading_level = static_cast<std::uint32_t>(*n + 1);
+        }
+      }
+    }
+    if (auto jc = FindChildLocal(ppr, "jc")) {
+      if (auto val = AttrLocal(jc, "val")) {
+        if (*val == "left" || *val == "start") para.align = ParagraphAlign::Left;
+        else if (*val == "center") para.align = ParagraphAlign::Center;
+        else if (*val == "right" || *val == "end") para.align = ParagraphAlign::Right;
+        else if (*val == "both" || *val == "distribute") para.align = ParagraphAlign::Justify;
+      }
+    }
+    if (auto np = FindChildLocal(ppr, "numPr")) {
+      std::uint32_t ilvl = 0;
+      std::string nid;
+      if (auto lv = FindChildLocal(np, "ilvl")) {
+        if (auto v = AttrLocal(lv, "val")) if (auto n = ParseInt(*v); n && *n >= 0) ilvl = static_cast<std::uint32_t>(*n);
+      }
+      if (auto ni = FindChildLocal(np, "numId")) {
+        if (auto v = AttrLocal(ni, "val")) nid = std::string(*v);
+      }
+      if (!nid.empty() && nid != "0") {
+        ListInfo info;
+        info.level = ilvl;
+        info.num_id = nid;
+        if (auto it = ctx.numbering.find(nid); it != ctx.numbering.end()) {
+          if (auto lit = it->second.find(ilvl); lit != it->second.end()) {
+            info.is_ordered = lit->second.is_ordered;
+            info.format = lit->second.fmt;
+          }
+        }
+        info.marker = info.is_ordered ? "1." : "-";
+        para.list = std::move(info);
+      }
+    }
+    if (auto sect = FindChildLocal(ppr, "sectPr")) ParseSectPr(ctx, sect);
+  }
+
+  ParseParagraphChildren(ctx, p_node, para, extras, {}, false, false, {}, {}, saw_page_break);
+  if (saw_page_break && extras) {
+    extras->push_back(DocumentBlock{.kind = BlockKind::PageBreak});
+  }
+  return para;
+}
+
+OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
+  OfficeTable table;
+  if (auto pr = FindChildLocal(tbl_node, "tblPr")) {
+    if (auto s = FindChildLocal(pr, "tblStyle")) if (auto v = AttrLocal(s, "val")) table.style_id = std::string(*v);
+    if (auto c = FindChildLocal(pr, "tblCaption")) if (auto v = AttrLocal(c, "val")) table.caption = std::string(*v);
+  }
+
+  std::unordered_map<std::uint32_t, std::pair<std::size_t, std::size_t>> active_vmerge;
+  for (pugi::xml_node tr_node : tbl_node.children()) {
+    if (tr_node.type() != pugi::node_element || NodeLocalName(tr_node) != "tr") continue;
+    OfficeTableRow row;
+    if (auto tr_pr = FindChildLocal(tr_node, "trPr")) {
+      row.is_header_row = static_cast<bool>(FindChildLocal(tr_pr, "tblHeader"));
+    }
+    std::uint32_t logical_col = 0;
+    const std::size_t row_idx = table.rows.size();
+
+    for (pugi::xml_node tc_node : tr_node.children()) {
+      if (tc_node.type() != pugi::node_element || NodeLocalName(tc_node) != "tc") continue;
+      if (++ctx.cell_counter > ctx.opts.max_cells) break;
+
+      OfficeTableCell cell;
+      cell.is_header = row.is_header_row;
+      bool vm_restart = false;
+      bool vm_continue = false;
+      if (auto tc_pr = FindChildLocal(tc_node, "tcPr")) {
+        if (auto gs = FindChildLocal(tc_pr, "gridSpan")) {
+          if (auto v = AttrLocal(gs, "val")) {
+            if (auto n = ParseInt(*v); n && *n >= 1) cell.col_span = static_cast<std::uint32_t>(*n);
+          }
+        }
+        if (auto vm = FindChildLocal(tc_pr, "vMerge")) {
+          auto v = AttrLocal(vm, "val");
+          if (v && *v == "restart") vm_restart = true;
+          else vm_continue = true;
+        }
+        if (auto shd = FindChildLocal(tc_pr, "shd")) {
+          if (auto fill = AttrLocal(shd, "fill"); fill && *fill != "auto") {
+            cell.background_rgb = std::string(*fill);
+          }
+        }
+      }
+
+      for (pugi::xml_node sub : tc_node.children()) {
+        if (sub.type() != pugi::node_element) continue;
+        const std::string_view sln = NodeLocalName(sub);
+        if (sln == "p") {
+          auto p = ParseParagraph(ctx, sub, nullptr);
+          if (cell.align == ParagraphAlign::Default && p.align != ParagraphAlign::Default) {
+            cell.align = p.align;
+          }
+          cell.paragraphs.push_back(std::move(p));
+        } else if (sln == "tbl") {
+          auto nested = ParseTable(ctx, sub);
+          OfficeParagraph np;
+          OfficeRun r;
+          for (std::size_t i = 0; i < nested.rows.size(); ++i) {
+            if (i > 0) r.text.push_back('\n');
+            for (std::size_t j = 0; j < nested.rows[i].cells.size(); ++j) {
+              if (j > 0) r.text.append(" | ");
+              r.text.append(nested.rows[i].cells[j].PlainText());
+            }
+          }
+          if (!r.text.empty()) {
+            np.runs.push_back(std::move(r));
+            cell.paragraphs.push_back(std::move(np));
+          }
+        }
+      }
+
+      if (vm_continue) {
+        cell.is_merged_continuation = true;
+        if (auto it = active_vmerge.find(logical_col); it != active_vmerge.end()) {
+          const auto [ar, ac] = it->second;
+          if (ar < table.rows.size() && ac < table.rows[ar].cells.size()) {
+            table.rows[ar].cells[ac].row_span += 1;
+          }
+        }
+      } else if (vm_restart) {
+        active_vmerge[logical_col] = {row_idx, row.cells.size()};
+      } else {
+        active_vmerge.erase(logical_col);
+      }
+      logical_col += std::max<std::uint32_t>(1, cell.col_span);
+      row.cells.push_back(std::move(cell));
+    }
+    table.rows.push_back(std::move(row));
+  }
+  return table;
+}
+
+bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
+                   const std::function<bool(DocumentBlock&&)>& emit) {
+  for (pugi::xml_node c : container.children()) {
+    if (c.type() != pugi::node_element) continue;
+    const std::string_view ln = NodeLocalName(c);
+    if (ln == "p") {
+      std::vector<DocumentBlock> extras;
+      auto para = ParseParagraph(ctx, c, &extras);
+      if (!para.IsEmpty()) {
+        ++ctx.block_counter;
+        if (!emit(DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(para)})) {
+          return false;
+        }
+      }
+      for (auto& ex : extras) {
+        ++ctx.block_counter;
+        if (!emit(std::move(ex))) return false;
+      }
+    } else if (ln == "tbl") {
+      ++ctx.block_counter;
+      if (!emit(DocumentBlock{.kind = BlockKind::Table, .table = ParseTable(ctx, c)})) {
+        return false;
+      }
+    } else if (ln == "sdt") {
+      if (auto content = FindChildLocal(c, "sdtContent")) {
+        if (!EmitBodyNodes(ctx, content, emit)) return false;
+      }
+    } else if (ln == "sectPr") {
+      ParseSectPr(ctx, c);
+    }
+  }
+  return true;
+}
+
+void LoadComments(DocxCtx& ctx, const std::string& path) {
+  if (!ctx.word || !ctx.opts.include_comments ||
+      !ctx.pkg.Store().FindEntry(path, ctx.pkg.Options().wps_compatibility_mode)) {
+    return;
+  }
+  auto xml = ctx.pkg.ReadXmlPart(path);
+  if (!xml.Succeeded()) return;
+  for (pugi::xml_node c : xml.Value().document_element().children()) {
+    if (c.type() != pugi::node_element || NodeLocalName(c) != "comment") continue;
+    OfficeComment cm;
+    if (auto v = AttrLocal(c, "id")) cm.id = std::string(*v);
+    if (auto v = AttrLocal(c, "author")) cm.author = std::string(*v);
+    if (auto v = AttrLocal(c, "initials")) cm.initials = std::string(*v);
+    if (auto v = AttrLocal(c, "date")) cm.date = std::string(*v);
+    for (pugi::xml_node sub : c.children()) {
+      if (sub.type() == pugi::node_element && NodeLocalName(sub) == "p") {
+        const std::string t = ParseParagraph(ctx, sub, nullptr).PlainText();
+        if (!t.empty()) {
+          if (!cm.text.empty()) cm.text.push_back('\n');
+          cm.text.append(t);
+        }
+      }
+    }
+    ctx.word->comments.push_back(std::move(cm));
+  }
+}
+
+void LoadNotes(DocxCtx& ctx, const std::string& path, bool is_endnote) {
+  if (!ctx.word || !ctx.opts.include_footnotes ||
+      !ctx.pkg.Store().FindEntry(path, ctx.pkg.Options().wps_compatibility_mode)) {
+    return;
+  }
+  auto xml = ctx.pkg.ReadXmlPart(path);
+  if (!xml.Succeeded()) return;
+  const std::string_view tag = is_endnote ? "endnote" : "footnote";
+  for (pugi::xml_node c : xml.Value().document_element().children()) {
+    if (c.type() != pugi::node_element || NodeLocalName(c) != tag) continue;
+    if (auto t = AttrLocal(c, "type"); t && (*t == "separator" || *t == "continuationSeparator" ||
+                                             *t == "continuationNotice")) {
+      continue;
+    }
+    Footnote fn;
+    fn.is_endnote = is_endnote;
+    if (auto id = AttrLocal(c, "id")) fn.id = std::string(*id);
+    for (pugi::xml_node sub : c.children()) {
+      if (sub.type() == pugi::node_element && NodeLocalName(sub) == "p") {
+        auto p = ParseParagraph(ctx, sub, nullptr);
+        if (!p.IsEmpty()) fn.paragraphs.push_back(std::move(p));
+      }
+    }
+    if (!fn.paragraphs.empty()) {
+      if (is_endnote) ctx.word->endnotes.push_back(std::move(fn));
+      else ctx.word->footnotes.push_back(std::move(fn));
+    }
+  }
+}
+
+void PrepareAuxiliaryPaths(const RelationshipMap& rels, std::string& styles, std::string& numbering,
+                           std::string& comments, std::string& footnotes, std::string& endnotes) {
+  for (const auto& [rid, rel] : rels) {
+    if (rel.is_external) continue;
+    const std::string lt = ZipStore::ToLowerAscii(rel.type);
+    if (lt.ends_with("/styles")) styles = rel.resolved_target;
+    else if (lt.ends_with("/numbering")) numbering = rel.resolved_target;
+    else if (lt.ends_with("/comments")) comments = rel.resolved_target;
+    else if (lt.ends_with("/footnotes")) footnotes = rel.resolved_target;
+    else if (lt.ends_with("/endnotes")) endnotes = rel.resolved_target;
+  }
+}
+
+} // namespace
+
+OfficeResult<void> ParseDocxPackage(const PackageState& pkg,
+                                    const ParseOptions& options,
+                                    OfficeDocument& doc) {
+  const std::string main_path = pkg.MainPartPath();
+  auto xml = pkg.ReadXmlPart(main_path);
+  if (!xml.Succeeded()) return OfficeResult<void>::Failure(std::move(xml.Error()));
+
+  WordDocument& word = doc.EnsureWord();
+  DocxCtx ctx{pkg, options, &word, &doc.Media(), pkg.LoadRelationships(main_path), {}, {}, 0, 0, {}};
+
+  std::string styles = "word/styles.xml", numbering = "word/numbering.xml",
+              comments = "word/comments.xml", footnotes = "word/footnotes.xml",
+              endnotes = "word/endnotes.xml";
+  PrepareAuxiliaryPaths(ctx.rels, styles, numbering, comments, footnotes, endnotes);
+  LoadStyles(ctx, styles);
+  LoadNumbering(ctx, numbering);
+
+  pugi::xml_node body = FindChildLocal(xml.Value().document_element(), "body");
+  if (!body) {
+    return OfficeResult<void>::Failure(
+        {OfficeErrorCode::InvalidXml, "DOCX document.xml missing <w:body>", main_path, std::nullopt});
+  }
+
+  EmitBodyNodes(ctx, body, [&](DocumentBlock&& blk) {
+    word.blocks.push_back(std::move(blk));
+    return true;
+  });
+
+  for (const auto& [rid, info] : ctx.hf_refs) {
+    auto it = ctx.rels.find(rid);
+    if (it == ctx.rels.end() || it->second.is_external) continue;
+    auto hf_xml = pkg.ReadXmlPart(it->second.resolved_target);
+    if (!hf_xml.Succeeded()) continue;
+    HeaderFooter hf;
+    hf.is_footer = info.first;
+    hf.kind = info.second;
+    for (pugi::xml_node c : hf_xml.Value().document_element().children()) {
+      if (c.type() != pugi::node_element) continue;
+      if (NodeLocalName(c) == "p") {
+        auto p = ParseParagraph(ctx, c, nullptr);
+        if (!p.IsEmpty()) hf.paragraphs.push_back(std::move(p));
+      } else if (NodeLocalName(c) == "tbl") {
+        hf.tables.push_back(ParseTable(ctx, c));
+      }
+    }
+    if (!hf.paragraphs.empty() || !hf.tables.empty()) word.headers_footers.push_back(std::move(hf));
+  }
+
+  LoadComments(ctx, comments);
+  LoadNotes(ctx, footnotes, false);
+  LoadNotes(ctx, endnotes, true);
+  return OfficeResult<void>::Success();
+}
+
+OfficeResult<void> StreamDocxBlocks(const PackageState& pkg,
+                                    std::function<bool(const DocumentBlock&)> on_block) {
+  const std::string main_path = pkg.MainPartPath();
+  auto xml = pkg.ReadXmlPart(main_path);
+  if (!xml.Succeeded()) return OfficeResult<void>::Failure(std::move(xml.Error()));
+
+  ParseOptions opts;
+  DocxCtx ctx{pkg, opts, nullptr, nullptr, pkg.LoadRelationships(main_path), {}, {}, 0, 0, {}};
+  std::string styles = "word/styles.xml", numbering = "word/numbering.xml",
+              comments = "word/comments.xml", footnotes = "word/footnotes.xml",
+              endnotes = "word/endnotes.xml";
+  PrepareAuxiliaryPaths(ctx.rels, styles, numbering, comments, footnotes, endnotes);
+  LoadStyles(ctx, styles);
+  LoadNumbering(ctx, numbering);
+
+  pugi::xml_node body = FindChildLocal(xml.Value().document_element(), "body");
+  if (!body) {
+    return OfficeResult<void>::Failure(
+        {OfficeErrorCode::InvalidXml, "DOCX document.xml missing <w:body>", main_path, std::nullopt});
+  }
+  EmitBodyNodes(ctx, body, [&](DocumentBlock&& blk) { return on_block(blk); });
+  return OfficeResult<void>::Success();
+}
+
+} // namespace huxerui::office::internal

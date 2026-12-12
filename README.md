@@ -1,0 +1,303 @@
+# Lib-Office
+
+Lib-Office provides C++20 OOXML (DOCX, XLSX, and PPTX) parsing, streaming access,
+structured export, package generation, and interactive document views for
+[HuxerUI](https://github.com/HuxerUI/HuxerUI) applications and Agent/LLM pipelines.
+
+## Formats
+
+| Format | Operations |
+| --- | --- |
+| Word (`.docx`) | Parse DOM, stream blocks, edit paragraphs and tracked changes, search, export Markdown/Text/JSON/chunks, generate `.docx`, render interactive page/flow and outline views |
+| Spreadsheet (`.xlsx`) | Parse DOM, stream rows with constant memory, read bounded row slices, edit cells and recalculate formulas, search, export Markdown/CSV/JSON/chunks, generate `.xlsx`, render virtualized grid, formula bar, and sheet tabs |
+| Presentation (`.pptx`) | Parse DOM, read slides on demand, add/delete/reorder slides, edit titles/body/speaker notes, search, export Markdown/Text/JSON/chunks, generate `.pptx`, render thumbnail list, stage, and notes views |
+
+Support covers unencrypted OpenXML (ECMA-376) packages, including documents authored
+by Microsoft Office, WPS Office, LibreOffice, and Google Docs. Password-protected
+OOXML containers (`OLE2 EncryptedPackage`) and legacy binary Office formats
+(`.doc`, `.xls`, `.ppt`) are identified during probing and opening and reported
+explicitly as `OfficeErrorCode::EncryptedDocument` or
+`OfficeErrorCode::LegacyBinaryFormat`.
+
+## Installation
+
+Use the HuxerUI SDK, CMake 3.20 or newer, and a toolchain with C and C++20 support.
+Add one of the following `huxerui_use_library()` calls after `huxerui_add_app()` in
+your application's `CMakeLists.txt`. Replace `my_app` with your application target.
+
+### Pin a commit
+
+Set `LIB_OFFICE_COMMIT` to the full 40-character Git SHA of the Lib-Office revision
+you want to build.
+
+```cmake
+huxerui_use_library(my_app
+    TARGET HuxerUI::Office
+    URL "https://github.com/HuxerUI/Lib-Office.git"
+    COMMIT "${LIB_OFFICE_COMMIT}"
+)
+```
+
+### Pin a tag
+
+Pass the plain tag name (such as `v0.2.0`) without the `refs/tags/` prefix.
+
+```cmake
+huxerui_use_library(my_app
+    TARGET HuxerUI::Office
+    URL "https://github.com/HuxerUI/Lib-Office.git"
+    TAG "${LIB_OFFICE_TAG}"
+)
+```
+
+### Use a local checkout
+
+```cmake
+huxerui_use_library(my_app
+    TARGET HuxerUI::Office
+    PATH "${CMAKE_CURRENT_SOURCE_DIR}/../Lib-Office"
+)
+```
+
+Include `<huxerui/office.h>` to use the `huxerui::office` namespace. All public
+types avoid naming collisions with `huxerui::*` so both namespaces may be imported
+together without ambiguity. The first CMake configure downloads the pinned private
+third-party dependencies via `FetchContent`.
+
+## Quick start
+
+Open and parse a local OOXML document synchronously or asynchronously from a
+HuxerUI `Task`. Check `Succeeded()` before accessing `Value()` or `Error()` on an
+`OfficeResult`.
+
+```cpp
+#include <huxerui/office.h>
+
+using namespace huxerui;
+using namespace huxerui::office;
+
+Task<OfficeResult<std::string>> LoadDocumentMarkdownAsync(File path) {
+  auto opened = co_await OfficeDocument::OpenAsync(std::move(path));
+  if (!opened.Succeeded()) {
+    co_return OfficeResult<std::string>::Failure(opened.Error());
+  }
+  co_return OfficeResult<std::string>::Success(
+      OfficeExporter::ToMarkdown(opened.Value(), {.include_frontmatter = true}));
+}
+```
+
+Create, edit, recalculate formulas, and write a standards-compliant `.xlsx` file:
+
+```cpp
+OfficeResult<void> BuildRevenueWorkbook(const File& destination) {
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("Q4 Revenue");
+  doc.SetCellInput(0, 1, 1, "Region");
+  doc.SetCellInput(0, 1, 2, "Amount");
+  doc.SetCellInput(0, 2, 1, "APAC");
+  doc.SetCellInput(0, 2, 2, "128000");
+  doc.SetCellInput(0, 3, 1, "EMEA");
+  doc.SetCellInput(0, 3, 2, "94500");
+  doc.SetCellInput(0, 4, 1, "Total");
+  doc.SetCellInput(0, 4, 2, "=SUM(B2:B3)");
+  return doc.Save(destination);
+}
+```
+
+Use `OfficePackage::Probe()` to inspect format, encryption, or legacy OLE2 status
+without loading document XML parts.
+
+## Streaming large documents
+
+Use `OfficePackage` when opening large workbooks, long Word documents, or multi-slide
+decks without materializing the entire DOM in memory. Opening a local `File` indexes
+the ZIP Central Directory directly from disk.
+
+```cpp
+OfficeResult<double> SumLargeWorksheetColumn(const File& path) {
+  auto pkg = OfficePackage::Open(path);
+  if (!pkg.Succeeded()) {
+    return OfficeResult<double>::Failure(pkg.Error());
+  }
+  auto wb = pkg.Value().OpenWorkbookReader();
+  if (!wb.Succeeded()) {
+    return OfficeResult<double>::Failure(wb.Error());
+  }
+
+  double total = 0.0;
+  auto streamed = wb.Value().StreamRows(0, [&](const SheetRow& row) {
+    if (row.row_index >= 2) {
+      for (const auto& cell : row.cells) {
+        if (cell.col == 2 && cell.numeric_value.has_value()) {
+          total += *cell.numeric_value;
+        }
+      }
+    }
+    return true; // Return false to stop early.
+  });
+  if (!streamed.Succeeded()) {
+    return OfficeResult<double>::Failure(streamed.Error());
+  }
+  return OfficeResult<double>::Success(total);
+}
+```
+
+- `WorkbookReader::Sheets()` lists worksheet names and visibility without parsing cell XML.
+- `WorkbookReader::ReadSheet(index, SheetReadOptions)` reads a bounded row slice (`start_row`, `max_rows`).
+- `WorkbookReader::StreamRows()` uses chunked ZIP inflation and incremental `<row>` parsing for constant-memory traversal.
+- `WordReader::StreamBlocks()` streams top-level paragraphs and tables in document order.
+- `PresentationReader::SlideSummaries()` and `ReadSlide(index)` load slides on demand.
+
+## Structured export and LLM chunking
+
+`OfficeExporter` converts documents into GitHub-Flavored Markdown, normalized UTF-8
+plain text, RFC 8259 JSON, and RFC 4180 CSV:
+
+```cpp
+const std::string md = OfficeExporter::ToMarkdown(doc, {.include_frontmatter = true});
+const std::string text = OfficeExporter::ToPlainText(doc);
+const std::string json = OfficeExporter::ToJson(doc, {.pretty = true});
+const std::string csv = OfficeExporter::SheetToCsv(doc.WorkbookData()->sheets[0]);
+```
+
+For large spreadsheets, `OfficeExporter::StreamCsv(reader, sheet_index, output_stream)`
+streams rows directly to a HuxerUI `OutputStream`.
+
+`DocumentChunker` produces structure-aware chunks for RAG, search indexing, and
+Agent/LLM tool responses. Chunks preserve heading breadcrumbs (`H1 > H2`), repeat
+table and worksheet column headers when splitting large tables, attach stable
+`source_locator` references (`docx:blocks=1..4`, `xlsx:sheet=Revenue,rows=2..40`,
+`pptx:slide=2`), and estimate mixed Latin/CJK token counts.
+
+```cpp
+DocumentChunker chunker({
+    .max_chars = 2000,
+    .overlap_chars = 160,
+    .include_context_header = true,
+    .repeat_table_headers = true,
+});
+
+// In-memory document chunking:
+const std::vector<DocumentChunk> chunks = chunker.Chunk(doc);
+const std::string payload = DocumentChunker::ToJson(chunks);
+
+// Constant-memory streaming chunking directly from disk:
+auto streamed = chunker.StreamChunks(package, [](DocumentChunk chunk) {
+  IndexChunk(chunk.source_locator, chunk.markdown);
+  return true;
+});
+```
+
+## Interactive controller and views
+
+Create a retained `OfficeController` inside composition with `UseOfficeController()`
+and bind it to `OfficeView()` or individual modular components. `OfficeController` is
+a copyable handle whose mutations automatically notify subscribed views and record
+Undo/Redo snapshots.
+
+```cpp
+#include <huxerui/huxerui.h>
+#include <huxerui/office.h>
+
+using namespace huxerui;
+using namespace huxerui::office;
+
+View DocumentWorkspace() {
+  auto ctrl = UseOfficeController();
+  return Column {
+    OfficeSearchBar(ctrl),
+    Row {
+      WordOutlineView(ctrl),
+      OfficeView(ctrl),
+      OfficeInspectorView(ctrl),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)),
+    OfficeStatusBar(ctrl),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+}
+```
+
+### Composable view catalog
+
+| Component | Purpose |
+| --- | --- |
+| `OfficeView(ctrl, options)` | Dispatches to Word, Spreadsheet, or Presentation workspace based on loaded format |
+| `WordCanvasView(ctrl, options)` | Virtualized Word surface supporting `PageLayout` (A4 cards) and `WebFlow` modes, inline paragraph editing, tables, tracked changes, and search highlighting |
+| `WordOutlineView(ctrl)` | Clickable heading outline sidebar synchronized with `WordCanvasView` |
+| `SpreadsheetFormulaBar(ctrl)` | Active cell coordinate box and editable `fx` formula bar with live recalculation (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `ABS`, `ROUND`, arithmetic, cell ranges) |
+| `SpreadsheetGridView(ctrl, options)` | Virtualized spreadsheet grid (`VirtualList`) with column letters, row numbers, selection highlight, and optional gridlines |
+| `SpreadsheetTabBar(ctrl)` | Worksheet switcher and add-sheet control |
+| `SlideThumbnailListView(ctrl)` | Slide navigator with add, delete, and reorder controls |
+| `SlideStageView(ctrl)` | Aspect-ratio slide stage with editable title, body, and table display |
+| `SlideNotesView(ctrl)` | Editable speaker notes pane |
+| `OfficeSearchBar(ctrl)` | Live document search with match counter and Previous/Next focus jump |
+| `OfficeStatusBar(ctrl)` | Format/dirty status, word/sheet/slide stats, spreadsheet selection `SUM`/`AVG`/`COUNT`, and zoom controls (`50%`–`300%`) |
+| `OfficeInspectorView(ctrl)` | Tabbed inspector showing metadata, comments, tracked-change accept/reject controls, Markdown, JSON, and LLM Chunks |
+
+See the public headers under [include/huxerui/office](include/huxerui/office) for
+complete type and option definitions.
+
+## Limits, compatibility, and error handling
+
+- `OpenOptions` defaults to `max_entries = 200,000` and `max_part_bytes = 128 MiB` for random-access part reads; `WorkbookReader::StreamRows()` bypasses `max_part_bytes` through chunked inflation.
+- `ParseOptions::max_cells` defaults to `1,000,000` cells when materializing an in-memory `Workbook`. Use `WorkbookReader` for larger sheets.
+- `OpenOptions::wps_compatibility_mode` (enabled by default) normalizes Windows backslash ZIP/relationship paths, enables case-insensitive OPC part fallback, deduplicates `<mc:AlternateContent>` (`Choice` vs. `Fallback`), supports Chinese heading styles (`标题 1..6`) and CJK date formats (`yyyy"年"m"月"d"日"`), filters `<rPh>` phonetic runs in shared strings, and tolerates omitted row/cell `r` coordinate attributes.
+- Operational failures return `OfficeResult<T>` carrying `OfficeErrorCode`, a diagnostic `message`, an optional `part_path`, and the underlying `huxerui::IoError` when an SDK I/O call fails.
+- Async methods (`OpenAsync`, `ReadDocumentAsync`, `SaveAsync`) execute parsing and serialization on HuxerUI worker threads and resume on the application thread. `OfficeController` mutations should be invoked on the application thread when attached to live views.
+
+## Platform support
+
+| Platform | Status | Notes |
+| --- | --- | --- |
+| Windows | Supported | Verified with MSVC C++20 and HuxerUI desktop preview |
+| macOS | Supported | Standard C/C++20, no platform-specific runtime dependencies |
+| Linux | Supported | Standard C/C++20, no platform-specific runtime dependencies |
+| Android | Supported | Use `OfficePackage::OpenAsync(FileReference)` for picker documents |
+| iOS | Supported | Use `OfficePackage::OpenAsync(FileReference)` for picker documents |
+| Web | Supported | Use `OpenAsync(FileReference)` or in-memory `Bytes`; local paths refer to the Emscripten VFS |
+
+## Build and test
+
+With a configured HuxerUI SDK and matching C/C++20 toolchain, build and run CTest:
+
+```sh
+cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The test suite in [tests/office_test.cpp](tests/office_test.cpp) verifies OLE2
+encryption/legacy format probing, DOCX round-trip and WPS quirks handling, 5,000-row
+streaming XLSX reading/slicing/chunking, live spreadsheet formula recalculation,
+Undo/Redo history, PPTX lazy slide loading, search, and structured exporters.
+
+### Preview
+
+The [preview application](examples/preview) builds a multi-tab WPS-style workstation
+combining a rich Word specification, a 5,000-row virtualized financial workbook, and
+a multi-slide presentation deck with Ribbon controls, outline/thumbnail sidebars,
+formula bar, search bar, inspector drawer, and status bar.
+
+```sh
+cd examples/preview
+huxerui build windows --config debug
+huxerui run windows --config debug
+```
+
+## Dependencies
+
+ZIP container reading, O(1) Central Directory random access, streaming entry
+decompression, and in-memory ZIP writing are provided by
+[HuxerUI::Archive](https://github.com/HuxerUI/Lib-Archive) (pinned remote commit
+`71cfbbb996e95df37d86aa796b2e27a365f5967f`, configured for ZIP support by default
+unless the consuming application already configured `Lib-Archive`).
+
+Private XML and JSON dependencies are downloaded automatically via CMake
+`FetchContent` with SHA256 verification and retain their upstream MIT notices.
+No GPL, AGPL, or LGPL code is used.
+
+- [HuxerUI::Archive](https://github.com/HuxerUI/Lib-Archive) (`libarchive` BSD + `zlib`)
+- [pugixml 1.15](https://github.com/zeux/pugixml/blob/v1.15/LICENSE.md) (MIT)
+- [nlohmann/json 3.12.0](https://github.com/nlohmann/json/blob/v3.12.0/LICENSE.MIT) (MIT)
+
+## License
+
+MIT License. See [LICENSE](LICENSE).

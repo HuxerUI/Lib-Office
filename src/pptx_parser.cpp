@@ -1,0 +1,472 @@
+#include "internal/format_parsers.h"
+
+#include <algorithm>
+#include <charconv>
+#include <unordered_map>
+
+namespace huxerui::office::internal {
+
+namespace {
+
+constexpr double kEmuPerPoint = 12700.0;
+
+std::optional<std::int64_t> ParseI64(std::string_view s) {
+  while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+  if (s.empty()) return std::nullopt;
+  std::int64_t v = 0;
+  const auto res = std::from_chars(s.data(), s.data() + s.size(), v);
+  if (res.ec == std::errc{}) return v;
+  return std::nullopt;
+}
+
+std::optional<int> ParseInt(std::string_view s) {
+  if (auto v = ParseI64(s)) return static_cast<int>(*v);
+  return std::nullopt;
+}
+
+void AddUnique(std::vector<std::string>& vec, std::string_view val) {
+  if (val.empty()) return;
+  if (std::find(vec.begin(), vec.end(), val) == vec.end()) vec.emplace_back(val);
+}
+
+OfficeParagraph ParseDrawingParagraph(pugi::xml_node p_node,
+                                      const RelationshipMap& rels,
+                                      std::vector<std::string>* fonts_used) {
+  OfficeParagraph para;
+  if (auto ppr = FindChildLocal(p_node, "pPr")) {
+    if (auto algn = AttrLocal(ppr, "algn")) {
+      if (*algn == "l") para.align = ParagraphAlign::Left;
+      else if (*algn == "ctr") para.align = ParagraphAlign::Center;
+      else if (*algn == "r") para.align = ParagraphAlign::Right;
+      else if (*algn == "just") para.align = ParagraphAlign::Justify;
+    }
+    std::uint32_t lvl = 0;
+    if (auto l = AttrLocal(ppr, "lvl")) {
+      if (auto n = ParseInt(*l); n && *n >= 0) lvl = static_cast<std::uint32_t>(*n);
+    }
+    const bool no_bu = static_cast<bool>(FindChildLocal(ppr, "buNone"));
+    const bool auto_bu = static_cast<bool>(FindChildLocal(ppr, "buAutoNum"));
+    const bool char_bu = static_cast<bool>(FindChildLocal(ppr, "buChar"));
+    if (!no_bu && (auto_bu || char_bu || lvl > 0)) {
+      para.list = ListInfo{.is_ordered = auto_bu, .level = lvl, .marker = auto_bu ? "1." : "-"};
+    }
+  }
+
+  for (pugi::xml_node c : p_node.children()) {
+    if (c.type() != pugi::node_element) continue;
+    const std::string_view ln = NodeLocalName(c);
+    if (ln == "r" || ln == "fld") {
+      OfficeRun run;
+      if (auto rpr = FindChildLocal(c, "rPr")) {
+        if (auto b = AttrLocal(rpr, "b")) run.bold = (*b == "1" || *b == "true");
+        if (auto i = AttrLocal(rpr, "i")) run.italic = (*i == "1" || *i == "true");
+        if (auto u = AttrLocal(rpr, "u")) run.underline = (*u != "none");
+        if (auto s = AttrLocal(rpr, "strike")) run.strikethrough = (*s != "noStrike");
+        if (auto sz = AttrLocal(rpr, "sz")) {
+          if (auto h = ParseInt(*sz); h && *h > 0) run.font_size_pt = static_cast<double>(*h) / 100.0;
+        }
+        if (auto latin = FindChildLocal(rpr, "latin")) {
+          if (auto tf = AttrLocal(latin, "typeface")) {
+            run.font_family = std::string(*tf);
+            if (fonts_used) AddUnique(*fonts_used, *tf);
+          }
+        }
+        if (auto ea = FindChildLocal(rpr, "ea")) {
+          if (auto tf = AttrLocal(ea, "typeface")) {
+            run.east_asia_font = std::string(*tf);
+            if (fonts_used) AddUnique(*fonts_used, *tf);
+          }
+        }
+        if (auto hl = FindChildLocal(rpr, "hlinkClick")) {
+          if (auto rid = AttrRelId(hl)) {
+            if (auto it = rels.find(std::string(*rid)); it != rels.end()) {
+              run.hyperlink = it->second.resolved_target;
+            }
+          }
+        }
+        if (auto sf = FindChildLocal(rpr, "solidFill")) {
+          if (auto srgb = FindChildLocal(sf, "srgbClr")) {
+            if (auto v = AttrLocal(srgb, "val")) run.color_rgb = std::string(*v);
+          }
+        }
+      }
+      if (auto t = FindChildLocal(c, "t")) run.text = InnerText(t);
+      if (!run.text.empty()) para.runs.push_back(std::move(run));
+    } else if (ln == "br") {
+      para.runs.push_back(OfficeRun{.text = "\n"});
+    }
+  }
+  return para;
+}
+
+std::vector<OfficeParagraph> ParseTextBody(pugi::xml_node tx_body,
+                                           const RelationshipMap& rels,
+                                           std::vector<std::string>* fonts_used) {
+  std::vector<OfficeParagraph> out;
+  for (pugi::xml_node c : tx_body.children()) {
+    if (c.type() == pugi::node_element && NodeLocalName(c) == "p") {
+      auto p = ParseDrawingParagraph(c, rels, fonts_used);
+      if (!p.IsEmpty()) out.push_back(std::move(p));
+    }
+  }
+  return out;
+}
+
+void ParseTransform(pugi::xml_node sp_pr, SlideElement& el) {
+  if (!sp_pr) return;
+  auto xfrm = FindChildLocal(sp_pr, "xfrm");
+  if (!xfrm) return;
+  if (auto off = FindChildLocal(xfrm, "off")) {
+    if (auto x = AttrLocal(off, "x")) if (auto v = ParseI64(*x)) el.x_pt = *v / kEmuPerPoint;
+    if (auto y = AttrLocal(off, "y")) if (auto v = ParseI64(*y)) el.y_pt = *v / kEmuPerPoint;
+  }
+  if (auto ext = FindChildLocal(xfrm, "ext")) {
+    if (auto cx = AttrLocal(ext, "cx")) if (auto v = ParseI64(*cx)) el.width_pt = *v / kEmuPerPoint;
+    if (auto cy = AttrLocal(ext, "cy")) if (auto v = ParseI64(*cy)) el.height_pt = *v / kEmuPerPoint;
+  }
+}
+
+OfficeTable ParseDrawingTable(pugi::xml_node tbl_node,
+                              const RelationshipMap& rels,
+                              std::vector<std::string>* fonts_used) {
+  OfficeTable table;
+  bool first = true;
+  for (pugi::xml_node tr : tbl_node.children()) {
+    if (tr.type() != pugi::node_element || NodeLocalName(tr) != "tr") continue;
+    OfficeTableRow row;
+    row.is_header_row = first;
+    for (pugi::xml_node tc : tr.children()) {
+      if (tc.type() != pugi::node_element || NodeLocalName(tc) != "tc") continue;
+      OfficeTableCell cell;
+      cell.is_header = first;
+      if (auto gs = AttrLocal(tc, "gridSpan")) if (auto n = ParseInt(*gs); n && *n >= 1) cell.col_span = static_cast<std::uint32_t>(*n);
+      if (auto rs = AttrLocal(tc, "rowSpan")) if (auto n = ParseInt(*rs); n && *n >= 1) cell.row_span = static_cast<std::uint32_t>(*n);
+      if (auto hm = AttrLocal(tc, "hMerge"); hm && (*hm == "1" || *hm == "true")) cell.is_merged_continuation = true;
+      if (auto vm = AttrLocal(tc, "vMerge"); vm && (*vm == "1" || *vm == "true")) cell.is_merged_continuation = true;
+      if (auto txb = FindChildLocal(tc, "txBody")) cell.paragraphs = ParseTextBody(txb, rels, fonts_used);
+      row.cells.push_back(std::move(cell));
+    }
+    table.rows.push_back(std::move(row));
+    first = false;
+  }
+  return table;
+}
+
+void ParseShapeTree(const PackageState& pkg,
+                    std::vector<MediaAsset>* media,
+                    bool extract_media_bytes,
+                    std::vector<std::string>* fonts_used,
+                    pugi::xml_node tree,
+                    const RelationshipMap& rels,
+                    std::vector<SlideElement>& out) {
+  for (pugi::xml_node c : tree.children()) {
+    if (c.type() != pugi::node_element) continue;
+    const std::string_view ln = NodeLocalName(c);
+    if (ln == "AlternateContent") {
+      if (auto ch = FindChildLocal(c, "Choice")) {
+        ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, ch, rels, out);
+      } else if (auto fb = FindChildLocal(c, "Fallback")) {
+        ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, fb, rels, out);
+      }
+      continue;
+    }
+    if (ln == "sp") {
+      SlideElement el;
+      el.kind = SlideElementKind::TextBox;
+      if (auto nv = FindChildLocal(c, "nvSpPr")) {
+        if (auto cnv = FindChildLocal(nv, "cNvPr")) {
+          if (auto id = AttrLocal(cnv, "id")) el.id = std::string(*id);
+          if (auto nm = AttrLocal(cnv, "name")) el.name = std::string(*nm);
+        }
+        if (auto nvpr = FindChildLocal(nv, "nvPr")) {
+          if (auto ph = FindChildLocal(nvpr, "ph")) {
+            auto t = AttrLocal(ph, "type").value_or("body");
+            if (t == "title" || t == "ctrTitle") el.kind = SlideElementKind::Title;
+            else if (t == "subTitle") el.kind = SlideElementKind::Subtitle;
+            else el.kind = SlideElementKind::Body;
+          }
+        }
+      }
+      ParseTransform(FindChildLocal(c, "spPr"), el);
+      if (auto txb = FindChildLocal(c, "txBody")) {
+        el.paragraphs = ParseTextBody(txb, rels, fonts_used);
+      }
+      if (!el.paragraphs.empty()) out.push_back(std::move(el));
+    } else if (ln == "pic") {
+      SlideElement el;
+      el.kind = SlideElementKind::Picture;
+      if (auto nv = FindChildLocal(c, "nvPicPr")) {
+        if (auto cnv = FindChildLocal(nv, "cNvPr")) {
+          if (auto id = AttrLocal(cnv, "id")) el.id = std::string(*id);
+          if (auto nm = AttrLocal(cnv, "name")) el.name = std::string(*nm);
+          if (auto d = AttrLocal(cnv, "descr"); d && !d->empty()) el.alt_text = std::string(*d);
+          else el.alt_text = el.name;
+        }
+      }
+      ParseTransform(FindChildLocal(c, "spPr"), el);
+      if (auto blip = FindDescendantLocal(c, "blip")) {
+        auto rid = AttrLocal(blip, "embed");
+        if (!rid) rid = AttrLocal(blip, "link");
+        if (rid && media) {
+          if (auto it = rels.find(std::string(*rid)); it != rels.end() && !it->second.is_external) {
+            el.image_id = pkg.FindOrRegisterMedia(
+                *media, it->second.resolved_target, extract_media_bytes, el.alt_text,
+                el.width_pt > 0 ? std::optional<double>(el.width_pt) : std::nullopt,
+                el.height_pt > 0 ? std::optional<double>(el.height_pt) : std::nullopt);
+          }
+        }
+      }
+      out.push_back(std::move(el));
+    } else if (ln == "graphicFrame") {
+      SlideElement el;
+      el.kind = SlideElementKind::Shape;
+      if (auto nv = FindChildLocal(c, "nvGraphicFramePr")) {
+        if (auto cnv = FindChildLocal(nv, "cNvPr")) {
+          if (auto id = AttrLocal(cnv, "id")) el.id = std::string(*id);
+          if (auto nm = AttrLocal(cnv, "name")) el.name = std::string(*nm);
+        }
+      }
+      ParseTransform(c, el);
+      if (auto tbl = FindDescendantLocal(c, "tbl")) {
+        el.kind = SlideElementKind::Table;
+        el.table = ParseDrawingTable(tbl, rels, fonts_used);
+        out.push_back(std::move(el));
+      } else if (FindDescendantLocal(c, "chart")) {
+        el.kind = SlideElementKind::Chart;
+        out.push_back(std::move(el));
+      } else if (FindDescendantLocal(c, "relIds")) {
+        el.kind = SlideElementKind::Diagram;
+        out.push_back(std::move(el));
+      }
+    } else if (ln == "grpSp") {
+      SlideElement grp;
+      grp.kind = SlideElementKind::Group;
+      if (auto nv = FindChildLocal(c, "nvGrpSpPr")) {
+        if (auto cnv = FindChildLocal(nv, "cNvPr")) {
+          if (auto id = AttrLocal(cnv, "id")) grp.id = std::string(*id);
+          if (auto nm = AttrLocal(cnv, "name")) grp.name = std::string(*nm);
+        }
+      }
+      ParseTransform(FindChildLocal(c, "grpSpPr"), grp);
+      ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, c, rels, grp.children);
+      if (!grp.children.empty()) out.push_back(std::move(grp));
+    }
+  }
+}
+
+struct PptxSharedContext {
+  std::shared_ptr<PackageState> pkg;
+  double width_pt = 960.0;
+  double height_pt = 540.0;
+  std::vector<SlideSummary> summaries;
+  std::unordered_map<std::string, std::string> comment_authors;
+};
+
+OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr<PackageState> pkg) {
+  const std::string main_path = pkg->MainPartPath();
+  auto xml = pkg->ReadXmlPart(main_path);
+  if (!xml.Succeeded()) {
+    return OfficeResult<std::shared_ptr<PptxSharedContext>>::Failure(std::move(xml.Error()));
+  }
+
+  auto ctx = std::make_shared<PptxSharedContext>();
+  ctx->pkg = std::move(pkg);
+  const RelationshipMap pres_rels = ctx->pkg->LoadRelationships(main_path);
+  pugi::xml_node root = xml.Value().document_element();
+
+  if (auto sz = FindChildLocal(root, "sldSz")) {
+    if (auto cx = AttrLocal(sz, "cx")) if (auto v = ParseI64(*cx); v && *v > 0) ctx->width_pt = *v / kEmuPerPoint;
+    if (auto cy = AttrLocal(sz, "cy")) if (auto v = ParseI64(*cy); v && *v > 0) ctx->height_pt = *v / kEmuPerPoint;
+  }
+
+  if (ctx->pkg->Store().FindEntry("ppt/commentAuthors.xml", ctx->pkg->Options().wps_compatibility_mode)) {
+    if (auto axml = ctx->pkg->ReadXmlPart("ppt/commentAuthors.xml"); axml.Succeeded()) {
+      for (pugi::xml_node a : axml.Value().document_element().children()) {
+        if (a.type() != pugi::node_element || NodeLocalName(a) != "cmAuthor") continue;
+        auto id = AttrLocal(a, "id");
+        auto nm = AttrLocal(a, "name");
+        if (id && nm) ctx->comment_authors[std::string(*id)] = std::string(*nm);
+      }
+    }
+  }
+
+  if (auto sld_list = FindChildLocal(root, "sldIdLst")) {
+    for (pugi::xml_node snode : sld_list.children()) {
+      if (snode.type() != pugi::node_element || NodeLocalName(snode) != "sldId") continue;
+      auto rid = AttrRelId(snode);
+      if (!rid) continue;
+      auto it = pres_rels.find(std::string(*rid));
+      if (it == pres_rels.end() || it->second.is_external) continue;
+
+      SlideSummary sum;
+      sum.index = ctx->summaries.size();
+      if (auto sid = AttrLocal(snode, "id")) sum.slide_id = std::string(*sid);
+      sum.part_path = it->second.resolved_target;
+      ctx->summaries.push_back(std::move(sum));
+    }
+  }
+  return OfficeResult<std::shared_ptr<PptxSharedContext>>::Success(std::move(ctx));
+}
+
+OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
+                                    std::size_t slide_index,
+                                    std::vector<MediaAsset>* media,
+                                    bool extract_media_bytes,
+                                    std::vector<std::string>* fonts_used,
+                                    bool include_comments) {
+  if (slide_index >= ctx.summaries.size()) {
+    return OfficeResult<Slide>::Failure(
+        {OfficeErrorCode::InvalidArgument, "Slide index out of range", {}, std::nullopt});
+  }
+  const auto& sum = ctx.summaries[slide_index];
+  auto xml = ctx.pkg->ReadXmlPart(sum.part_path);
+  if (!xml.Succeeded()) return OfficeResult<Slide>::Failure(std::move(xml.Error()));
+
+  Slide slide;
+  slide.index = static_cast<std::uint32_t>(slide_index + 1);
+  slide.slide_id = sum.slide_id;
+  pugi::xml_node root = xml.Value().document_element();
+  if (auto show = AttrLocal(root, "show"); show && (*show == "0" || *show == "false")) {
+    slide.hidden = true;
+  }
+
+  const RelationshipMap srels = ctx.pkg->LoadRelationships(sum.part_path);
+  if (auto csld = FindChildLocal(root, "cSld")) {
+    if (auto sp_tree = FindChildLocal(csld, "spTree")) {
+      ParseShapeTree(*ctx.pkg, media, extract_media_bytes, fonts_used, sp_tree, srels, slide.elements);
+    }
+  }
+  for (const auto& el : slide.elements) {
+    if (el.kind == SlideElementKind::Title) {
+      slide.title = el.PlainText();
+      break;
+    }
+  }
+
+  for (const auto& [rid, rel] : srels) {
+    if (rel.is_external) continue;
+    const std::string lt = ZipStore::ToLowerAscii(rel.type);
+    if (lt.ends_with("/notesslide")) {
+      if (auto nxml = ctx.pkg->ReadXmlPart(rel.resolved_target); nxml.Succeeded()) {
+        const RelationshipMap nrels = ctx.pkg->LoadRelationships(rel.resolved_target);
+        if (auto ncsld = FindChildLocal(nxml.Value().document_element(), "cSld")) {
+          if (auto ntree = FindChildLocal(ncsld, "spTree")) {
+            for (pugi::xml_node sp : ntree.children()) {
+              if (sp.type() != pugi::node_element || NodeLocalName(sp) != "sp") continue;
+              bool skip = false;
+              if (auto nv = FindChildLocal(sp, "nvSpPr")) {
+                if (auto nvpr = FindChildLocal(nv, "nvPr")) {
+                  if (auto ph = FindChildLocal(nvpr, "ph")) {
+                    if (auto t = AttrLocal(ph, "type");
+                        t && (*t == "sldNum" || *t == "sldImg" || *t == "hdr" || *t == "ftr")) {
+                      skip = true;
+                    }
+                  }
+                }
+              }
+              if (skip) continue;
+              if (auto txb = FindChildLocal(sp, "txBody")) {
+                auto paras = ParseTextBody(txb, nrels, fonts_used);
+                for (auto& p : paras) slide.notes.push_back(std::move(p));
+              }
+            }
+          }
+        }
+      }
+    } else if (include_comments && lt.ends_with("/comments")) {
+      if (auto cxml = ctx.pkg->ReadXmlPart(rel.resolved_target); cxml.Succeeded()) {
+        for (pugi::xml_node cm : cxml.Value().document_element().children()) {
+          if (cm.type() != pugi::node_element || NodeLocalName(cm) != "cm") continue;
+          OfficeComment c;
+          c.anchor = "slide:" + std::to_string(slide.index);
+          if (auto aid = AttrLocal(cm, "authorId")) {
+            if (auto it = ctx.comment_authors.find(std::string(*aid)); it != ctx.comment_authors.end()) {
+              c.author = it->second;
+            }
+          }
+          if (auto dt = AttrLocal(cm, "dt")) c.date = std::string(*dt);
+          if (auto t = FindChildLocal(cm, "text")) c.text = InnerText(t);
+          if (!c.text.empty()) slide.comments.push_back(std::move(c));
+        }
+      }
+    } else if (lt.ends_with("/slidelayout")) {
+      if (auto lxml = ctx.pkg->ReadXmlPart(rel.resolved_target); lxml.Succeeded()) {
+        if (auto lc = FindChildLocal(lxml.Value().document_element(), "cSld")) {
+          if (auto nm = AttrLocal(lc, "name")) slide.layout_name = std::string(*nm);
+        }
+      }
+    }
+  }
+  return OfficeResult<Slide>::Success(std::move(slide));
+}
+
+} // namespace
+
+OfficeResult<void> ParsePptxPackage(const PackageState& pkg,
+                                    const ParseOptions& options,
+                                    OfficeDocument& doc) {
+  auto shared_pkg = std::shared_ptr<PackageState>(const_cast<PackageState*>(&pkg), [](PackageState*) {});
+  auto ctx_res = LoadPptxContext(std::move(shared_pkg));
+  if (!ctx_res.Succeeded()) return OfficeResult<void>::Failure(std::move(ctx_res.Error()));
+
+  const auto& ctx = *ctx_res.Value();
+  Presentation& pres = doc.EnsurePresentation();
+  pres.slide_width_pt = ctx.width_pt;
+  pres.slide_height_pt = ctx.height_pt;
+
+  for (std::size_t i = 0; i < ctx.summaries.size(); ++i) {
+    auto s = ReadSingleSlide(ctx, i, &doc.Media(), options.extract_media_bytes, &pres.fonts_used,
+                             options.include_comments);
+    if (!s.Succeeded()) continue;
+    if (s.Value().hidden && !options.include_hidden_content) continue;
+    pres.slides.push_back(std::move(s.Value()));
+  }
+  return OfficeResult<void>::Success();
+}
+
+} // namespace huxerui::office::internal
+
+namespace huxerui::office {
+
+struct PresentationReader::Impl {
+  std::shared_ptr<internal::PptxSharedContext> ctx;
+};
+
+PresentationReader::PresentationReader(std::shared_ptr<Impl> impl) : impl_(std::move(impl)) {}
+PresentationReader::PresentationReader(PresentationReader&&) noexcept = default;
+PresentationReader& PresentationReader::operator=(PresentationReader&&) noexcept = default;
+PresentationReader::~PresentationReader() = default;
+
+std::size_t PresentationReader::SlideCount() const noexcept {
+  return impl_->ctx->summaries.size();
+}
+
+double PresentationReader::SlideWidthPt() const noexcept {
+  return impl_->ctx->width_pt;
+}
+
+double PresentationReader::SlideHeightPt() const noexcept {
+  return impl_->ctx->height_pt;
+}
+
+std::vector<SlideSummary> PresentationReader::SlideSummaries() const {
+  return impl_->ctx->summaries;
+}
+
+OfficeResult<Slide> PresentationReader::ReadSlide(std::size_t slide_index) const {
+  return internal::ReadSingleSlide(*impl_->ctx, slide_index, nullptr, false, nullptr, true);
+}
+
+OfficeResult<PresentationReader> OfficePackage::OpenPresentationReader() const {
+  if (state_->Format() != DocumentFormat::Pptx) {
+    return OfficeResult<PresentationReader>::Failure(
+        {OfficeErrorCode::UnsupportedFormat, "Package is not a PPTX presentation", {}, std::nullopt});
+  }
+  auto ctx = internal::LoadPptxContext(state_);
+  if (!ctx.Succeeded()) return OfficeResult<PresentationReader>::Failure(std::move(ctx.Error()));
+  auto impl = std::make_shared<PresentationReader::Impl>();
+  impl->ctx = std::move(ctx.Value());
+  return OfficeResult<PresentationReader>::Success(PresentationReader(std::move(impl)));
+}
+
+} // namespace huxerui::office

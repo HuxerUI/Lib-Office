@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Office Preview
+Exec=example_office
+Icon=example_office
+Categories=Utility;
+Terminal=false
