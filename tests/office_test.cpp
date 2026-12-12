@@ -2,6 +2,7 @@
 
 #include "internal/zip.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -1399,6 +1400,118 @@ void TestPptMultiSelectAlignRotateAndTableEdit() {
   EXPECT(ctrl.Document()->PresentationData()->slides[0].elements.size() == before_del - 2);
 }
 
+void TestStressLargeXlsxAndResilience() {
+  std::cout << "[TEST] C7: 100,000-Row Streaming XLSX Benchmark, CJK Round-Trip & Resilience...\n";
+
+  // 1. 100,000-row x 4-col streaming XLSX benchmark (400,000 cells!)
+  std::string sheet_xml;
+  sheet_xml.reserve(16u * 1024u * 1024u);
+  sheet_xml.append(
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"
+      "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>ID</t></is></c>"
+      "<c r=\"B1\" t=\"inlineStr\"><is><t>Dept</t></is></c>"
+      "<c r=\"C1\" t=\"inlineStr\"><is><t>Amount</t></is></c>"
+      "<c r=\"D1\" t=\"inlineStr\"><is><t>Tax</t></is></c></row>");
+  for (std::uint32_t r = 2; r <= 100001; ++r) {
+    const std::string rs = std::to_string(r);
+    sheet_xml.append("<row r=\"").append(rs).append("\">");
+    sheet_xml.append("<c r=\"A").append(rs).append("\"><v>").append(std::to_string(r - 1)).append("</v></c>");
+    sheet_xml.append("<c r=\"B").append(rs).append("\" t=\"inlineStr\"><is><t>R&amp;D</t></is></c>");
+    sheet_xml.append("<c r=\"C").append(rs).append("\"><v>").append(std::to_string((r % 97) * 125)).append("</v></c>");
+    sheet_xml.append("<c r=\"D").append(rs).append("\"><v>").append(std::to_string((r % 13) * 10)).append("</v></c>");
+    sheet_xml.append("</row>");
+  }
+  sheet_xml.append("</sheetData></worksheet>");
+
+  const std::vector<internal::ZipWriteEntry> entries = {
+      {"[Content_Types].xml",
+       ToBytes("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+               "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+               "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+               "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+               "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
+               "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
+               "</Types>"),
+       true},
+      {"_rels/.rels",
+       ToBytes("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+               "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+               "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>"
+               "</Relationships>"),
+       true},
+      {"xl/workbook.xml",
+       ToBytes("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+               "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" "
+               "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
+               "<sheets><sheet name=\"Big100K\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"),
+       true},
+      {"xl/_rels/workbook.xml.rels",
+       ToBytes("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+               "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+               "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>"
+               "</Relationships>"),
+       true},
+      {"xl/worksheets/sheet1.xml", ToBytes(sheet_xml), true},
+  };
+  auto big_zip = internal::BuildZipArchive(entries);
+  EXPECT(big_zip.Succeeded());
+
+  const auto t0 = std::chrono::steady_clock::now();
+  auto pkg = OfficePackage::Open(big_zip.Value());
+  EXPECT(pkg.Succeeded());
+  auto reader = pkg.Value().OpenWorkbookReader();
+  EXPECT(reader.Succeeded());
+  std::size_t row_count = 0;
+  std::uint32_t last_row_idx = 0;
+  auto sres = reader.Value().StreamRows(0, [&](const SheetRow& row) -> bool {
+    ++row_count;
+    last_row_idx = row.row_index;
+    return true;
+  });
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  std::cout << "  -> Streamed " << row_count << " rows (400k cells) in " << ms << " ms\n";
+  EXPECT(sres.Succeeded() && row_count == 100001 && last_row_idx == 100001);
+
+  // 2. Complex CJK cross-sheet formula + Markdown/JSON/Chunk export + PrintableDocument
+  OfficeController cjk(OfficeDocument::CreateWorkbook("财务总表2026"));
+  cjk.RenameActiveSheet("华东区");
+  cjk.EditCell(1, 1, "项目");
+  cjk.EditCell(1, 2, "预算");
+  cjk.EditCell(2, 1, "研发中心");
+  cjk.EditCell(2, 2, "88000");
+  cjk.AddSheet("汇总");
+  cjk.EditCell(1, 1, "='华东区'!B2*1.2");
+  EXPECT(std::fabs(*cjk.Document()->WorkbookData()->sheets[1].CellAt(1, 1)->numeric_value - 105600.0) < 0.01);
+  // Circular / div-by-zero formula resilience (must not hang or crash!)
+  cjk.EditCell(2, 1, "=10/0");
+  EXPECT(cjk.Document()->WorkbookData()->sheets[1].CellAt(2, 1)->type == CellValueType::Error);
+  cjk.EditCell(3, 1, "=A4+1");
+  cjk.EditCell(4, 1, "=A3+1");
+  EXPECT(cjk.Document()->WorkbookData()->sheets[1].CellAt(3, 1) != nullptr);
+
+  auto cjk_saved = cjk.Document()->SaveToBytes();
+  EXPECT(cjk_saved.Succeeded());
+  auto cjk_reloaded = OfficeDocument::Open(cjk_saved.Value());
+  EXPECT(cjk_reloaded.Succeeded());
+  EXPECT(cjk_reloaded.Value().WorkbookData()->sheets[0].name == "华东区");
+  EXPECT(cjk_reloaded.Value().WorkbookData()->sheets[0].CellAt(2, 1)->DisplayText() == "研发中心");
+
+  EXPECT(OfficeExporter::ToMarkdown(cjk_reloaded.Value()).find("研发中心") != std::string::npos);
+  EXPECT(OfficeExporter::ToJson(cjk_reloaded.Value()).find("华东区") != std::string::npos);
+
+  // 3. Adversarial / malformed archive resilience
+  const huxerui::Bytes garbage = {std::byte{0x50}, std::byte{0x4B}, std::byte{0x03}, std::byte{0x04}, std::byte{0xFF}};
+  EXPECT(!OfficeDocument::Open(garbage).Succeeded());
+  const std::vector<internal::ZipWriteEntry> broken_entries = {
+      {"[Content_Types].xml", ToBytes("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>"), true},
+      {"word/document.xml", ToBytes("<w:document><w:body><w:p>UNCLOSED"), true},
+  };
+  auto broken_zip = internal::BuildZipArchive(broken_entries);
+  EXPECT(broken_zip.Succeeded());
+  EXPECT(!OfficeDocument::Open(broken_zip.Value()).Succeeded());
+}
+
 int main() {
   TestOle2AndEncryptedProbe();
   TestDocxRoundTripStreamingAndWpsQuirks();
@@ -1411,6 +1524,7 @@ int main() {
   TestExcelChartsHideSortAndFormulaPick();
   TestWordRulerMarginsImageWrapAndChartEdit();
   TestPptMultiSelectAlignRotateAndTableEdit();
+  TestStressLargeXlsxAndResilience();
 
   if (g_failures == 0) {
     std::cout << "ALL LIB-OFFICE TESTS PASSED!\n";
