@@ -249,8 +249,15 @@ std::string OfficeExporter::ToMarkdown(const OfficeDocument& doc, MarkdownOption
           out.append("> ").append(RenderParagraphMd(p, &doc, options)).push_back('\n');
         }
         out.push_back('\n');
-      } else if (blk.kind == BlockKind::PageBreak) {
+      } else if (blk.kind == BlockKind::PageBreak || blk.kind == BlockKind::HorizontalRule) {
         out.append("---\n\n");
+      } else if (blk.kind == BlockKind::Image) {
+        out.append("![").append(blk.image_caption.empty() ? blk.image_id : blk.image_caption)
+           .append("](").append(blk.image_id).append(")\n\n");
+      } else if (blk.kind == BlockKind::Video) {
+        out.append("[Video: ").append(blk.video.title).append("](").append(blk.video.source_path).append(")\n\n");
+      } else if (blk.kind == BlockKind::Chart) {
+        out.append("**Chart: ").append(blk.chart.title).append("**\n\n");
       }
     }
     if (options.include_comments && !w->comments.empty()) {
@@ -387,6 +394,14 @@ std::string OfficeExporter::ToJson(const OfficeDocument& doc, JsonOptions option
         blocks.push_back({{"type", "table"}, {"table", TableToJson(blk.table)}});
       } else if (blk.kind == BlockKind::PageBreak) {
         blocks.push_back({{"type", "page_break"}});
+      } else if (blk.kind == BlockKind::HorizontalRule) {
+        blocks.push_back({{"type", "horizontal_rule"}});
+      } else if (blk.kind == BlockKind::Image) {
+        blocks.push_back({{"type", "image"}, {"image_id", blk.image_id}, {"caption", blk.image_caption}});
+      } else if (blk.kind == BlockKind::Video) {
+        blocks.push_back({{"type", "video"}, {"title", blk.video.title}, {"source", blk.video.source_path}});
+      } else if (blk.kind == BlockKind::Chart) {
+        blocks.push_back({{"type", "chart"}, {"title", blk.chart.title}});
       }
     }
     root["word"] = {{"blocks", std::move(blocks)}};

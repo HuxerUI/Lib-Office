@@ -109,6 +109,12 @@ struct OfficeParagraph {
   std::uint32_t heading_level = 0;
   /// Horizontal text alignment.
   ParagraphAlign align = ParagraphAlign::Default;
+  /// Line spacing multiplier (for example, 1.0, 1.15, 1.5, or 2.0).
+  double line_spacing = 1.15;
+  /// Left paragraph indentation in typographic points.
+  double indent_left_pt = 0.0;
+  /// Six-digit uppercase RGB hex paragraph shading color without '#', when shaded.
+  std::string shading_rgb;
   /// Present when the paragraph belongs to an ordered or unordered list.
   std::optional<ListInfo> list;
   /// Bookmark names anchored at this paragraph.
@@ -173,6 +179,10 @@ struct OfficeTable {
   std::string caption;
   /// Optional OOXML table style identifier.
   std::string style_id;
+  /// Alternating zebra-row shading toggle.
+  bool banded_rows = true;
+  /// Show interior and exterior grid borders when true.
+  bool show_borders = true;
 
   /// @brief Returns the number of rows in the table.
   std::size_t RowCount() const noexcept { return rows.size(); }
@@ -306,6 +316,51 @@ struct PageSetup {
   bool operator==(const PageSetup&) const = default;
 };
 
+/// @brief Chart visualization family for embedded OfficeChart objects.
+enum class ChartKind {
+  Bar,  ///< Vertical column / bar chart.
+  Line, ///< Connected data-point line chart.
+  Pie,  ///< Proportional pie chart.
+};
+
+/// @brief Embedded data chart rendered across Word, Spreadsheet, and Presentation views.
+struct OfficeChart {
+  /// Chart visualization kind.
+  ChartKind kind = ChartKind::Bar;
+  /// Chart heading label.
+  std::string title;
+  /// Category axis labels.
+  std::vector<std::string> categories;
+  /// Primary numeric series values matching categories.
+  std::vector<double> values;
+  /// Optional six-digit uppercase RGB accent color hex without '#'.
+  std::string accent_rgb;
+  /// Preferred rendered height in typographic points.
+  double height_pt = 210.0;
+
+  bool operator==(const OfficeChart&) const = default;
+};
+
+/// @brief Embedded or linked video media descriptor for Word and Presentation surfaces.
+struct OfficeVideo {
+  /// Optional document-local MediaAsset::id when backed by packaged media.
+  std::string media_id;
+  /// Display title or filename shown in the video card header.
+  std::string title;
+  /// Local file path or external media URL.
+  std::string source_path;
+  /// MIME content type (for example, "video/mp4").
+  std::string mime_type = "video/mp4";
+  /// Formatted duration label (for example, "01:45").
+  std::string duration_text = "01:30";
+  /// Preferred display width in typographic points.
+  double width_pt = 460.0;
+  /// Preferred display height in typographic points.
+  double height_pt = 258.0;
+
+  bool operator==(const OfficeVideo&) const = default;
+};
+
 /// @brief Kind of top-level flow block inside a WordDocument.
 enum class BlockKind {
   /// An OfficeParagraph block.
@@ -318,6 +373,14 @@ enum class BlockKind {
   PageBreak,
   /// A section break.
   SectionBreak,
+  /// An embedded picture referencing OfficeDocument::Media() by image_id.
+  Image,
+  /// An embedded or linked video media card.
+  Video,
+  /// An embedded visual data chart.
+  Chart,
+  /// A horizontal rule divider line.
+  HorizontalRule,
 };
 
 /// @brief One top-level content block in reading order within a WordDocument.
@@ -330,6 +393,16 @@ struct DocumentBlock {
   OfficeTable table;
   /// Populated when kind == BlockKind::TextBox.
   std::vector<OfficeParagraph> textbox_paragraphs;
+  /// Document-local MediaAsset::id when kind == BlockKind::Image.
+  std::string image_id;
+  /// Caption or alt text rendered beneath an embedded Image block.
+  std::string image_caption;
+  /// Image width percentage relative to printable page width (25..100).
+  double image_width_percent = 80.0;
+  /// Populated when kind == BlockKind::Video.
+  OfficeVideo video;
+  /// Populated when kind == BlockKind::Chart.
+  OfficeChart chart;
 
   bool operator==(const DocumentBlock&) const = default;
 };
@@ -366,6 +439,18 @@ struct WordDocument {
   std::vector<std::string> fonts_used;
   /// Unique paragraph style identifiers observed while parsing blocks.
   std::vector<std::string> styles_used;
+  /// Optional diagonal watermark text displayed on A4 pages (empty when disabled).
+  std::string watermark_text;
+  /// Optional six-digit uppercase RGB page background tint hex without '#'.
+  std::string page_color_rgb;
+  /// Simple running header text rendered at the top of A4 pages.
+  std::string header_text;
+  /// Simple running footer text rendered at the bottom of A4 pages.
+  std::string footer_text;
+  /// Show page number indicator in the page footer when true.
+  bool show_page_numbers = true;
+  /// Multi-column page layout hint (1 or 2).
+  std::uint32_t columns = 1;
 
   /// @brief Extracts all heading blocks (heading_level 1..6) in document order.
   /// @return Ordered outline items for navigation panels.
@@ -422,6 +507,24 @@ struct OfficeCell {
   std::string comment;
   /// True when a formula cell carried or evaluated a cached result value.
   bool has_cached_value = false;
+  /// Bold display override for spreadsheet cell text.
+  bool bold = false;
+  /// Italic display override for spreadsheet cell text.
+  bool italic = false;
+  /// Underline display override for spreadsheet cell text.
+  bool underline = false;
+  /// Explicit font family override for spreadsheet cell text.
+  std::string font_family;
+  /// Explicit font size in points for spreadsheet cell text.
+  std::optional<double> font_size_pt;
+  /// Six-digit uppercase RGB hex background fill color without '#', when shaded.
+  std::string fill_rgb;
+  /// Six-digit uppercase RGB hex text color without '#', when explicitly colored.
+  std::string text_rgb;
+  /// Explicit horizontal alignment override for the cell.
+  ParagraphAlign align = ParagraphAlign::Default;
+  /// Wrap long cell text across multiple lines when true.
+  bool wrap_text = false;
 
   /// @brief Returns formatted_value when nonempty, otherwise raw_value.
   /// @return Borrowed view of the display string.
@@ -528,6 +631,8 @@ struct Worksheet {
   std::size_t formula_count = 0;
   /// Count of error cells observed or evaluated in this sheet.
   std::size_t formula_error_count = 0;
+  /// Embedded data charts anchored on this worksheet.
+  std::vector<OfficeChart> charts;
 
   /// @brief Looks up a cell by 1-based coordinates.
   /// @param row 1-based row coordinate.
@@ -613,9 +718,10 @@ enum class SlideElementKind {
   Table,    ///< DrawingML table inside a graphicFrame.
   Picture,  ///< Embedded image shape.
   Group,    ///< Composite group of nested child elements (p:grpSp).
-  Chart,    ///< Embedded chart placeholder.
+  Chart,    ///< Embedded chart graphic.
   Diagram,  ///< SmartArt / diagram graphic placeholder.
   Shape,    ///< Unclassified graphic or geometric shape.
+  Video,    ///< Embedded or linked video player card.
 };
 
 /// @brief One positioned element on a PowerPoint slide.
@@ -642,6 +748,10 @@ struct SlideElement {
   std::string image_id;
   /// Alternative description text for images.
   std::string alt_text;
+  /// Populated when kind == SlideElementKind::Video.
+  std::optional<OfficeVideo> video;
+  /// Populated when kind == SlideElementKind::Chart.
+  std::optional<OfficeChart> chart;
   /// Nested elements when kind == SlideElementKind::Group.
   std::vector<SlideElement> children;
 
@@ -686,6 +796,10 @@ struct Slide {
   std::vector<OfficeParagraph> notes;
   /// Slide review comments.
   std::vector<OfficeComment> comments;
+  /// Slide transition effect name ("none", "fade", "push", "wipe", "zoom").
+  std::string transition = "none";
+  /// Optional six-digit uppercase RGB custom slide background override without '#'.
+  std::string background_rgb;
 
   /// @brief Concatenates speaker notes paragraphs with newline separators.
   /// @return Plain UTF-8 speaker notes text.
@@ -704,6 +818,8 @@ struct Presentation {
   std::vector<Slide> slides;
   /// Unique font family names observed while parsing slide runs.
   std::vector<std::string> fonts_used;
+  /// Visual presentation theme identifier ("wps_coral", "office_blue", "emerald", "midnight", "minimal").
+  std::string theme_id = "wps_coral";
 
   bool operator==(const Presentation&) const = default;
 };

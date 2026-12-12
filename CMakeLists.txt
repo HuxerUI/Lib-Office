@@ -48,6 +48,17 @@ else ()
     huxerui_use_library(huxerui_office TARGET HuxerUI::Archive)
 endif ()
 
+# Reuse HuxerUI::Print (pinned remote commit for cross-platform PrintableDocument system printing).
+if (NOT TARGET HuxerUI::Print)
+    huxerui_use_library(huxerui_office
+            TARGET HuxerUI::Print
+            URL "https://github.com/HuxerUI/Lib-Print.git"
+            COMMIT "7966e80503f5d7ebd433da1046d9e09e267a1dbc"
+    )
+else ()
+    huxerui_use_library(huxerui_office TARGET HuxerUI::Print)
+endif ()
+
 if (HUXERUI_LIBRARY_GRAPH_ONLY)
     return()
 endif ()
@@ -59,6 +70,7 @@ set_target_properties(huxerui_office PROPERTIES
         POSITION_INDEPENDENT_CODE ON
 )
 target_compile_features(huxerui_office PUBLIC cxx_std_20)
+target_link_libraries(huxerui_office PUBLIC HuxerUI::Print)
 target_include_directories(huxerui_office PUBLIC
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
         "$<INSTALL_INTERFACE:include>"

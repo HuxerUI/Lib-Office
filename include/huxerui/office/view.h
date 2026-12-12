@@ -18,6 +18,7 @@
 
 #include <huxerui/event.h>
 #include <huxerui/file.h>
+#include <huxerui/print.h>
 #include <huxerui/state.h>
 #include <huxerui/task.h>
 #include <huxerui/view.h>
@@ -57,6 +58,46 @@ struct SelectionMetrics {
 
   bool operator==(const SelectionMetrics&) const = default;
 };
+
+/// @brief Active UTF-16 selection range within a Word paragraph block.
+struct WordSelection {
+  /// 0-based Word block index.
+  std::size_t block_index = 0;
+  /// Inclusive start offset in UTF-16 code units.
+  std::size_t utf16_start = 0;
+  /// Exclusive end offset in UTF-16 code units.
+  std::size_t utf16_end = 0;
+
+  /// Returns true when at least one character is selected.
+  bool HasRange() const noexcept { return utf16_start < utf16_end; }
+
+  bool operator==(const WordSelection&) const = default;
+};
+
+/// @brief Host callbacks wired into OfficeRibbonView's File menu and shortcut actions.
+struct OfficeRibbonCallbacks {
+  /// Triggered when the user selects Open from the File menu.
+  std::function<void()> on_open;
+  /// Triggered when the user selects Save As from the File menu.
+  std::function<void()> on_save_as;
+  /// Triggered when the user creates a new blank Word, Spreadsheet, or Presentation document.
+  std::function<void(DocumentFormat)> on_new_document;
+  /// Triggered when the user selects Print (falls back to built-in PrintService when empty).
+  std::function<void()> on_print;
+};
+
+/// @brief Builds a paginated vector PrintableDocument for HuxerUI::Print from any OfficeDocument.
+/// @param doc Source Word, Spreadsheet, or Presentation document.
+/// @param active_sheet_index Active worksheet index when doc is a workbook.
+/// @return PrintableDocument ready for PrintService::ShowDialogAsync() or SubmitAsync().
+huxerui::print::PrintableDocument BuildPrintableDocument(const OfficeDocument& doc,
+                                                         std::size_t active_sheet_index = 0);
+
+/// @brief Builds recommended PrintOptions (title, paper size, orientation) for an OfficeDocument.
+/// @param doc Source Office document.
+/// @param display_name Optional fallback job title.
+/// @return Pre-populated PrintOptions.
+huxerui::print::PrintOptions DefaultPrintOptions(const OfficeDocument& doc, std::string display_name = {});
 
 /// @brief Typed HuxerUI events emitted by interactive Office views.
 struct OfficeEvents {
@@ -104,6 +145,10 @@ public:
   /// @param doc Owned document to load.
   /// @param display_name Optional tab or window title; falls back to doc.Metadata().title.
   void Load(OfficeDocument doc, std::string display_name = {}) const;
+
+  /// @brief Creates an independent OfficeController session wired to this controller's reactive UI scope.
+  /// @return New empty OfficeController suitable for dynamic multi-tab document hosts.
+  OfficeController CreateSession() const;
 
   /// @brief Attaches a streaming OfficePackage and loads a bounded working snapshot for interactive display.
   /// @param package Shared open package, or nullptr to clear the session.
@@ -165,6 +210,10 @@ public:
   std::string ExportJson(JsonOptions options = {}) const;
   /// @brief Chunks the active document for RAG/Agent ingestion, or empty when unloaded.
   std::vector<DocumentChunk> BuildLlmChunks(ChunkOptions options = {}) const;
+  /// @brief Builds a paginated PrintableDocument for HuxerUI::Print from the active session.
+  huxerui::print::PrintableDocument BuildPrintableDocument() const;
+  /// @brief Builds recommended PrintOptions for the active session document.
+  huxerui::print::PrintOptions DefaultPrintOptions() const;
 
   /// @brief Returns the current zoom factor clamped to [0.5, 3.0].
   float Zoom() const;
@@ -192,6 +241,20 @@ public:
   void NextSearchMatch() const;
   /// @brief Moves focus to the previous search match, wrapping around at the start.
   void PrevSearchMatch() const;
+  /// @brief Replaces all occurrences of find_text with replacement across the active document.
+  /// @param find_text Nonempty UTF-8 search substring.
+  /// @param replacement Replacement UTF-8 string.
+  /// @param options Matching options.
+  /// @return Number of occurrences replaced.
+  std::size_t ReplaceAll(std::string_view find_text, std::string_view replacement,
+                         SearchOptions options = {}) const;
+
+  /// @brief Returns plain text of the currently selected text range, paragraph, cell, or slide.
+  std::string CopySelectionText() const;
+  /// @brief Cuts the currently selected text range, paragraph, or active cell and returns its plain text.
+  std::string CutSelectionText() const;
+  /// @brief Pastes plain text into the currently selected range, paragraph, cell, or slide.
+  bool PasteTextAtSelection(std::string_view text) const;
 
   /// @brief Returns the active Word layout mode (PageLayout or WebFlow).
   WordLayoutMode WordMode() const;
@@ -205,10 +268,34 @@ public:
   bool ShowTrackedChanges() const;
   /// @brief Toggles inline tracked-change markup visibility.
   void SetShowTrackedChanges(bool show) const;
+  /// @brief Returns whether the Word horizontal centimeter ruler is visible.
+  bool ShowRuler() const;
+  /// @brief Toggles visibility of the Word horizontal centimeter ruler.
+  void SetShowRuler(bool show) const;
+  /// @brief Returns whether edits record tracked insertions/deletions.
+  bool TrackChangesRecording() const;
+  /// @brief Enables or disables recording Word edits as tracked changes.
+  void SetTrackChangesRecording(bool enabled) const;
   /// @brief Returns the 0-based index of the currently selected Word block.
   std::size_t SelectedBlockIndex() const;
   /// @brief Selects a Word block by 0-based index.
   void SelectBlock(std::size_t block_index) const;
+  /// @brief Returns the active UTF-16 selection range inside the selected Word paragraph.
+  WordSelection ActiveWordSelection() const;
+  /// @brief Updates the active UTF-16 selection range inside a Word paragraph without bumping Undo history.
+  void SetWordSelection(std::size_t block_index, std::size_t utf16_start, std::size_t utf16_end) const;
+  /// @brief Returns the effective character run formatting at the active Word caret or selection.
+  OfficeRun ActiveWordRunStyle() const;
+  /// @brief Splits a Word paragraph at a UTF-16 offset (Enter key), preserving run styling into a new paragraph.
+  /// @return 0-based index of the newly inserted paragraph, or block_index on failure.
+  std::size_t SplitParagraphAt(std::size_t block_index, std::size_t utf16_offset) const;
+  /// @brief Merges block_index into the preceding paragraph (Backspace at start of paragraph).
+  /// @return New UTF-16 caret offset in the merged paragraph, or std::nullopt when merge is not possible.
+  std::optional<std::size_t> MergeParagraphWithPrevious(std::size_t block_index) const;
+  /// @brief Returns the active (row, col) inside the currently selected Word table block.
+  std::pair<std::size_t, std::size_t> SelectedTableCell() const;
+  /// @brief Selects a Word table block and records the active (row, col) cell for contextual Table Tools.
+  void SelectTableCell(std::size_t block_index, std::size_t row, std::size_t col) const;
   /// @brief Builds the heading outline for the active Word document.
   std::vector<OutlineItem> WordOutline() const;
   /// @brief Edits the text of a Word paragraph block, recording an Undo snapshot.
@@ -216,6 +303,10 @@ public:
   /// @param new_text Replacement UTF-8 text.
   /// @return True when the paragraph was modified.
   bool EditParagraphText(std::size_t block_index, std::string new_text) const;
+  /// @brief Inserts a new empty paragraph directly after block_index and selects it.
+  std::size_t InsertParagraphAfter(std::size_t block_index, std::string text = {}) const;
+  /// @brief Edits the text of a specific Word table cell, recording an Undo snapshot.
+  bool EditTableCellText(std::size_t block_index, std::size_t row, std::size_t col, std::string new_text) const;
   /// @brief Appends a new paragraph or heading block, recording an Undo snapshot.
   /// @param text UTF-8 block text.
   /// @param heading_level Heading depth 1..6, or 0 for body text.
@@ -229,8 +320,38 @@ public:
   bool ToggleSelectedParagraphUnderline() const;
   /// @brief Toggles strikethrough styling on all runs in the currently selected Word paragraph.
   bool ToggleSelectedParagraphStrike() const;
+  /// @brief Toggles superscript styling on the currently selected Word paragraph.
+  bool ToggleSelectedParagraphSuperscript() const;
+  /// @brief Toggles subscript styling on the currently selected Word paragraph.
+  bool ToggleSelectedParagraphSubscript() const;
+  /// @brief Sets the font family name on all runs in the currently selected Word paragraph.
+  bool SetSelectedParagraphFontFamily(std::string family) const;
+  /// @brief Sets an explicit font size in points on all runs in the selected Word paragraph.
+  bool SetSelectedParagraphFontSize(double size_pt) const;
+  /// @brief Sets the highlight color hex (or empty to clear) on all runs in the selected paragraph.
+  bool SetSelectedParagraphHighlight(std::string highlight_rgb) const;
+  /// @brief Sets paragraph background shading hex (or empty to clear) on the selected paragraph.
+  bool SetSelectedParagraphShading(std::string shading_rgb) const;
+  /// @brief Applies a blockquote callout style to the selected Word paragraph.
+  bool SetSelectedParagraphQuoteStyle() const;
+  /// @brief Applies a monospace code block style to the selected Word paragraph.
+  bool SetSelectedParagraphCodeStyle() const;
+  /// @brief Toggles checklist formatting on the selected Word paragraph.
+  bool ToggleSelectedParagraphChecklist() const;
+  /// @brief Copies font and paragraph formatting from the currently selected block (Format Painter).
+  bool CopyFormatFromSelection() const;
+  /// @brief Applies previously copied Format Painter formatting onto the currently selected block.
+  bool ApplyCopiedFormatToSelection() const;
+  /// @brief Returns true when Format Painter currently holds a copied format style.
+  bool HasCopiedFormat() const;
+  /// @brief Clears direct font, highlight, color, shading, and list formatting on the selected paragraph.
+  bool ClearSelectedParagraphFormatting() const;
   /// @brief Sets horizontal alignment on the currently selected Word paragraph.
   bool SetSelectedParagraphAlign(ParagraphAlign align) const;
+  /// @brief Adjusts left indentation of the selected Word paragraph by delta_pt points.
+  bool AdjustSelectedParagraphIndent(double delta_pt) const;
+  /// @brief Sets the line spacing multiplier (for example, 1.0, 1.15, 1.5, 2.0) on the selected paragraph.
+  bool SetSelectedParagraphLineSpacing(double spacing) const;
   /// @brief Sets the heading level (0 for Normal, 1..6 for Heading 1..6) of the selected Word paragraph.
   bool SetSelectedParagraphHeading(std::uint32_t level) const;
   /// @brief Toggles bullet or numbered list formatting on the selected Word paragraph.
@@ -239,10 +360,66 @@ public:
   bool SetSelectedParagraphColor(std::string color_rgb) const;
   /// @brief Adjusts the font size of the selected Word paragraph by delta_pt.
   bool AdjustSelectedParagraphFontSize(double delta_pt) const;
+  /// @brief Sets page margins on the primary Word section in points.
+  bool SetWordPageMargins(double left_right_pt, double top_bottom_pt) const;
+  /// @brief Sets page dimensions in points (for example, A4 595.3x841.9, Letter 612x792, A3 841.9x1190.6).
+  bool SetWordPageSize(double width_pt, double height_pt) const;
+  /// @brief Toggles Portrait and Landscape orientation on the primary Word section.
+  bool ToggleWordPageOrientation() const;
+  /// @brief Sets diagonal watermark text across Word pages, or empty to remove watermark.
+  bool SetWordWatermark(std::string watermark_text) const;
+  /// @brief Sets page paper background RGB hex (or empty for default white).
+  bool SetWordPageColor(std::string page_color_rgb) const;
+  /// @brief Updates running header/footer text and page-number visibility on the Word document.
+  bool SetWordHeaderFooter(std::string header_text, std::string footer_text, bool show_page_numbers) const;
+  /// @brief Sets the Word page column count hint (1 or 2).
+  bool SetWordColumns(std::uint32_t columns) const;
   /// @brief Inserts a structured table after the selected Word block, recording an Undo snapshot.
   std::size_t InsertTable(std::size_t rows = 3, std::size_t cols = 3) const;
+  /// @brief Inserts a new row above or below row_index inside a Word table block.
+  bool InsertTableRow(std::size_t block_index, std::size_t row_index, bool below = true) const;
+  /// @brief Deletes a row inside a Word table block when more than one row exists.
+  bool DeleteTableRow(std::size_t block_index, std::size_t row_index) const;
+  /// @brief Inserts a new column left or right of col_index inside a Word table block.
+  bool InsertTableColumn(std::size_t block_index, std::size_t col_index, bool right = true) const;
+  /// @brief Deletes a column inside a Word table block when more than one column exists.
+  bool DeleteTableColumn(std::size_t block_index, std::size_t col_index) const;
+  /// @brief Sets the background RGB hex (or empty to clear) on one Word table cell.
+  bool SetTableCellFill(std::size_t block_index, std::size_t row, std::size_t col, std::string fill_rgb) const;
+  /// @brief Sets text alignment on one Word table cell.
+  bool SetTableCellAlign(std::size_t block_index, std::size_t row, std::size_t col, ParagraphAlign align) const;
+  /// @brief Toggles header-row emphasis on the first row of a Word table block.
+  bool ToggleTableHeaderRow(std::size_t block_index) const;
+  /// @brief Toggles alternating zebra-row shading on a Word table block.
+  bool ToggleTableBandedRows(std::size_t block_index) const;
+  /// @brief Toggles interior and exterior grid borders on a Word table block.
+  bool ToggleTableBorders(std::size_t block_index) const;
+  /// @brief Transforms ASCII letter casing ("upper", "lower", "title") on the selected Word paragraph.
+  bool TransformSelectedParagraphCase(std::string_view mode) const;
+  /// @brief Inserts an embedded PNG/JPEG image block after the selected Word block.
+  std::size_t InsertImage(huxerui::Bytes encoded_bytes, std::string filename,
+                          std::string caption = {}, std::string content_type = "image/png") const;
+  /// @brief Adjusts an image block's display width percentage (25..100).
+  bool ResizeImageBlock(std::size_t block_index, double width_percent) const;
+  /// @brief Updates the caption text beneath an image block.
+  bool SetImageBlockCaption(std::size_t block_index, std::string caption) const;
+  /// @brief Inserts an embedded/linked video player block after the selected Word block.
+  std::size_t InsertVideo(std::string title, std::string source_path, std::string duration = "01:30") const;
+  /// @brief Inserts an embedded visual data chart block after the selected Word block.
+  std::size_t InsertChart(ChartKind kind, std::string title,
+                          std::vector<std::string> categories, std::vector<double> values) const;
+  /// @brief Updates the chart visualization kind (Bar, Line, Pie) of an existing Word chart block.
+  bool SetWordChartKind(std::size_t block_index, ChartKind kind) const;
+  /// @brief Inserts a formatted hyperlink paragraph after the selected Word block.
+  std::size_t InsertHyperlink(std::string label, std::string url) const;
+  /// @brief Inserts a horizontal divider line after the selected Word block.
+  std::size_t InsertHorizontalRule() const;
+  /// @brief Inserts a callout/text box after the selected Word block, recording an Undo snapshot.
+  std::size_t InsertTextBox(std::string text = "Key callout text") const;
   /// @brief Inserts a hard page break after the selected Word block, recording an Undo snapshot.
   std::size_t InsertPageBreak() const;
+  /// @brief Appends a review comment to the active Word document.
+  bool AddWordComment(std::string author, std::string text) const;
   /// @brief Deletes the currently selected Word block when more than one block exists.
   bool DeleteSelectedBlock() const;
   /// @brief Accepts all tracked changes in the Word document, recording an Undo snapshot.
@@ -262,6 +439,8 @@ public:
   /// @brief Selects a rectangular range by 1-based inclusive coordinates.
   void SelectRange(std::uint32_t start_row, std::uint32_t start_col,
                    std::uint32_t end_row, std::uint32_t end_col) const;
+  /// @brief Moves the active cell selection by (d_row, d_col), clamped to >= 1.
+  void MoveCellSelection(int d_row, int d_col) const;
   /// @brief Returns formula-bar text ("=FORMULA" or display text) for the anchor cell.
   std::string ActiveFormulaBarText() const;
   /// @brief Computes SUM, AVERAGE, MIN, MAX, and COUNT across the active selection.
@@ -270,6 +449,18 @@ public:
   bool ShowGridLines() const;
   /// @brief Toggles cell gridline visibility.
   void SetShowGridLines(bool show) const;
+  /// @brief Returns whether the top formula bar is visible in Spreadsheet views.
+  bool ShowFormulaBar() const;
+  /// @brief Toggles top formula bar visibility.
+  void SetShowFormulaBar(bool show) const;
+  /// @brief Returns whether spreadsheet cells display raw formulas instead of evaluated values.
+  bool ShowFormulas() const;
+  /// @brief Toggles displaying raw formulas inside spreadsheet grid cells.
+  void SetShowFormulas(bool show) const;
+  /// @brief Returns whether the first row of the active worksheet is frozen.
+  bool IsTopRowFrozen() const;
+  /// @brief Toggles freezing the first row of the active worksheet.
+  bool ToggleFreezeTopRow() const;
   /// @brief Edits a cell on the active worksheet, recalculates formulas, and records an Undo snapshot.
   /// @param row 1-based row coordinate.
   /// @param col 1-based column coordinate.
@@ -278,16 +469,60 @@ public:
   bool EditCell(std::uint32_t row, std::uint32_t col, std::string_view input) const;
   /// @brief Commits formula-bar input into the currently selected anchor cell.
   bool CommitFormulaBar(std::string_view input) const;
+  /// @brief Toggles bold styling on all cells in the active spreadsheet selection.
+  bool ToggleActiveCellBold() const;
+  /// @brief Toggles italic styling on all cells in the active spreadsheet selection.
+  bool ToggleActiveCellItalic() const;
+  /// @brief Toggles underline styling on all cells in the active spreadsheet selection.
+  bool ToggleActiveCellUnderline() const;
+  /// @brief Sets font family override on all cells in the active spreadsheet selection.
+  bool SetActiveCellFontFamily(std::string family) const;
+  /// @brief Sets font size override in points on all cells in the active spreadsheet selection.
+  bool SetActiveCellFontSize(double size_pt) const;
+  /// @brief Sets the background fill RGB hex (or empty to clear) on the active spreadsheet selection.
+  bool SetActiveCellFillColor(std::string fill_rgb) const;
+  /// @brief Sets the text RGB hex (or empty to reset) on the active spreadsheet selection.
+  bool SetActiveCellTextColor(std::string text_rgb) const;
+  /// @brief Sets horizontal alignment on the active spreadsheet selection.
+  bool SetActiveCellAlign(ParagraphAlign align) const;
+  /// @brief Toggles text wrapping on the active spreadsheet selection.
+  bool ToggleActiveCellWrapText() const;
+  /// @brief Applies a named Office cell style ("normal", "good", "bad", "neutral", "accent", "total", "heading") to the selection.
+  bool ApplyActiveCellStylePreset(std::string_view preset) const;
+  /// @brief Applies a preset number format ("general", "currency", "cny", "percent", "comma", "fixed2") to the selection.
+  bool FormatActiveCellNumber(std::string_view preset) const;
   /// @brief Appends a new worksheet and activates it, recording an Undo snapshot.
   std::size_t AddSheet(std::string name) const;
+  /// @brief Duplicates the active worksheet and activates the copy.
+  std::size_t DuplicateActiveSheet() const;
+  /// @brief Deletes the active worksheet when more than one sheet exists.
+  bool DeleteActiveSheet() const;
   /// @brief Renames the active worksheet tab, recording an Undo snapshot.
   bool RenameActiveSheet(std::string new_name) const;
   /// @brief Inserts a blank row at the active anchor row, recording an Undo snapshot.
   bool InsertRowAtSelection() const;
+  /// @brief Deletes the active anchor row and shifts rows below up by one.
+  bool DeleteRowAtSelection() const;
+  /// @brief Inserts a blank column at the active anchor column and shifts cells right by one.
+  bool InsertColumnAtSelection() const;
+  /// @brief Deletes the active anchor column and shifts cells left by one.
+  bool DeleteColumnAtSelection() const;
+  /// @brief Removes duplicate data rows below row 1 in the active worksheet.
+  std::size_t RemoveDuplicateRows() const;
+  /// @brief Creates an embedded worksheet chart from the active selection or leading numeric columns.
+  bool InsertChartFromSelection(ChartKind kind) const;
+  /// @brief Removes an embedded chart from the active worksheet by 0-based index.
+  bool RemoveSheetChart(std::size_t chart_index) const;
+  /// @brief Changes the chart kind (Bar, Line, Pie) of an embedded worksheet chart.
+  bool SetSheetChartKind(std::size_t chart_index, ChartKind kind) const;
+  /// @brief Sorts rows below row 1 in the active worksheet by the active anchor column.
+  bool SortActiveSheetByColumn(bool ascending) const;
   /// @brief Clears the value and formula of the active anchor cell, recording an Undo snapshot.
   bool ClearActiveCell() const;
   /// @brief Inserts a "=SUM(...)" formula summing numeric cells directly above the active anchor cell.
   bool AutoSumActiveCell() const;
+  /// @brief Inserts "=FN(top:above)" ("SUM", "AVERAGE", "COUNT", "MIN", "MAX") at the active anchor cell.
+  bool InsertFunctionAtActiveCell(std::string_view fn_name) const;
 
   /// @brief Returns the 0-based active slide index.
   std::size_t ActiveSlideIndex() const;
@@ -303,16 +538,63 @@ public:
   void SetShowSpeakerNotes(bool show) const;
   /// @brief Appends a new slide and selects it, recording an Undo snapshot.
   std::size_t AddSlide(std::string title = "New Slide", std::string body = {}) const;
+  /// @brief Duplicates the active slide and inserts the copy directly after it.
+  std::size_t DuplicateActiveSlide() const;
   /// @brief Deletes the active slide when more than one slide exists, recording an Undo snapshot.
   bool DeleteActiveSlide() const;
   /// @brief Moves the active slide by delta (-1 for up, +1 for down), recording an Undo snapshot.
   bool MoveActiveSlide(int delta) const;
+  /// @brief Sets the layout name on the active slide ("Title Slide", "Title & Content", "Two Column", "Blank").
+  bool SetActiveSlideLayout(std::string layout_name) const;
+  /// @brief Adds a new text box element to the active slide.
+  bool AddTextBoxToActiveSlide(std::string text = "New callout box") const;
+  /// @brief Adds a structured table element to the active slide.
+  bool AddTableToActiveSlide(std::size_t rows = 3, std::size_t cols = 3) const;
+  /// @brief Inserts a row inside a table element on the active slide.
+  bool InsertSlideTableRow(std::size_t element_index, std::size_t row_index, bool below = true) const;
+  /// @brief Deletes a row inside a table element on the active slide.
+  bool DeleteSlideTableRow(std::size_t element_index, std::size_t row_index) const;
+  /// @brief Inserts a column inside a table element on the active slide.
+  bool InsertSlideTableColumn(std::size_t element_index, std::size_t col_index, bool right = true) const;
+  /// @brief Deletes a column inside a table element on the active slide.
+  bool DeleteSlideTableColumn(std::size_t element_index, std::size_t col_index) const;
+  /// @brief Edits a cell inside a table element on the active slide.
+  bool EditActiveSlideTableCell(std::size_t element_index, std::size_t row, std::size_t col, std::string text) const;
+  /// @brief Adds an embedded PNG/JPEG picture element to the active slide.
+  bool AddImageToActiveSlide(huxerui::Bytes encoded_bytes, std::string filename,
+                             std::string caption = {}, std::string content_type = "image/png") const;
+  /// @brief Adds a video media player element to the active slide.
+  bool AddVideoToActiveSlide(std::string title, std::string source_path, std::string duration = "02:15") const;
+  /// @brief Adds a visual data chart element to the active slide.
+  bool AddChartToActiveSlide(ChartKind kind, std::string title) const;
+  /// @brief Changes the chart kind of a chart element on the active slide.
+  bool SetSlideChartKind(std::size_t element_index, ChartKind kind) const;
+  /// @brief Removes an element by index from the active slide.
+  bool RemoveSlideElement(std::size_t element_index) const;
+  /// @brief Sets the transition effect name ("none", "fade", "push", "wipe", "zoom") on the active slide.
+  bool SetActiveSlideTransition(std::string transition) const;
+  /// @brief Sets a custom slide background RGB hex (or empty to follow theme) on the active slide.
+  bool SetActiveSlideBackground(std::string background_rgb) const;
+  /// @brief Switches presentation aspect ratio between 16:9 widescreen and 4:3 standard.
+  bool SetPresentationAspectRatio(bool widescreen_16_9) const;
+  /// @brief Returns whether PowerPoint Slide Sorter grid mode is active.
+  bool SlideSorterMode() const;
+  /// @brief Toggles PowerPoint Slide Sorter grid overview mode.
+  void SetSlideSorterMode(bool enabled) const;
   /// @brief Updates the active slide's title, recording an Undo snapshot.
   bool EditActiveSlideTitle(std::string title) const;
   /// @brief Updates the active slide's body text, recording an Undo snapshot.
   bool EditActiveSlideBody(std::string body_text) const;
   /// @brief Updates the active slide's speaker notes, recording an Undo snapshot.
   bool EditActiveSlideNotes(std::string notes_text) const;
+  /// @brief Returns the active presentation theme identifier ("wps_coral", "office_blue", "emerald", "midnight", "minimal").
+  std::string PresentationTheme() const;
+  /// @brief Sets the active presentation visual theme.
+  bool SetPresentationTheme(std::string theme_id) const;
+  /// @brief Returns whether presentation slideshow mode is active.
+  bool IsPresenting() const;
+  /// @brief Enters or exits distraction-free presentation slideshow mode.
+  void SetPresenting(bool presenting) const;
 
 private:
   friend OfficeController UseOfficeController(const std::source_location& location);
@@ -447,9 +729,10 @@ huxerui::View SlideNotesView(OfficeController controller, bool editable = true);
 
 /// @brief Renders a WPS/Office-style tabbed Ribbon command bar adapting to controller.Format().
 /// @param controller Active session controller.
-/// @return Composed Ribbon View with Home, Insert, Layout, Review, and View tabs.
+/// @param callbacks Optional File-menu callbacks for Open, Save As, New Document, and Print.
+/// @return Composed Ribbon View with Home, Insert, Layout, Review, View, and contextual tabs.
 [[huxerui::composable]]
-huxerui::View OfficeRibbonView(OfficeController controller);
+huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbacks = {});
 
 /// @brief Renders a live search bar displaying match counts and Previous/Next navigation controls.
 /// @param controller Active session controller.

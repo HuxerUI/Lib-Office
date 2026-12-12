@@ -1,0 +1,503 @@
+#include <huxerui/office/view.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace huxerui::office {
+
+namespace {
+
+Color ParseHexOr(std::string_view hex, Color fallback) {
+  if (hex.size() == 7 && hex[0] == '#') {
+    hex.remove_prefix(1);
+  }
+  if (hex.size() != 6) {
+    return fallback;
+  }
+  auto nib = [](char ch) -> int {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+    if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+    return -1;
+  };
+  const int r1 = nib(hex[0]), r2 = nib(hex[1]);
+  const int g1 = nib(hex[2]), g2 = nib(hex[3]);
+  const int b1 = nib(hex[4]), b2 = nib(hex[5]);
+  if (r1 < 0 || r2 < 0 || g1 < 0 || g2 < 0 || b1 < 0 || b2 < 0) {
+    return fallback;
+  }
+  return Color::Rgb(static_cast<std::uint8_t>((r1 << 4) | r2),
+                    static_cast<std::uint8_t>((g1 << 4) | g2),
+                    static_cast<std::uint8_t>((b1 << 4) | b2));
+}
+
+TextAlign ToPrintAlign(ParagraphAlign a) {
+  switch (a) {
+    case ParagraphAlign::Center: return TextAlign::Center;
+    case ParagraphAlign::Right: return TextAlign::Trailing;
+    case ParagraphAlign::Justify: return TextAlign::Leading;
+    case ParagraphAlign::Left:
+    default: return TextAlign::Leading;
+  }
+}
+
+Font MakePrintFont(const std::string& family, float size_pt, bool bold, bool italic) {
+  Font f = family.empty() ? Font::System(size_pt) : Font::Named(family, size_pt);
+  if (bold) {
+    f = f.WithWeight(FontWeight::Bold);
+  }
+  if (italic) {
+    f = f.WithSlant(FontSlant::Italic);
+  }
+  return f;
+}
+
+float EstimateWrappedHeight(std::string_view text, float max_width, float font_size, float line_spacing) {
+  if (text.empty()) {
+    return font_size * line_spacing;
+  }
+  const float safe_w = std::max(40.0F, max_width);
+  float line_w = 0.0F;
+  std::size_t lines = 1;
+  std::size_t i = 0;
+  while (i < text.size()) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    if (c == '\n') {
+      ++lines;
+      line_w = 0.0F;
+      ++i;
+      continue;
+    }
+    std::size_t len = 1;
+    float glyph_w = font_size * 0.56F;
+    if ((c & 0x80U) != 0U) {
+      if ((c & 0xE0U) == 0xC0U) len = 2;
+      else if ((c & 0xF0U) == 0xE0U) len = 3;
+      else if ((c & 0xF8U) == 0xF0U) len = 4;
+      glyph_w = font_size * 1.02F;
+    }
+    if (line_w + glyph_w > safe_w && line_w > 0.0F) {
+      ++lines;
+      line_w = glyph_w;
+    } else {
+      line_w += glyph_w;
+    }
+    i += std::min(len, text.size() - i);
+  }
+  return static_cast<float>(lines) * font_size * std::max(1.15F, line_spacing) + 4.0F;
+}
+
+struct WordPrintCommand {
+  std::size_t block_index = 0;
+  float y = 0.0F;
+  float height = 0.0F;
+};
+
+struct WordPrintPage {
+  std::vector<WordPrintCommand> items;
+};
+
+print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
+    std::shared_ptr<const OfficeDocument> doc, const print::PageGeometry& geom) {
+  const auto* word = doc->Word();
+  if (!word) {
+    return print::PrintResult<std::vector<print::PagePainter>>::Failure(
+        {print::PrintErrorCode::InvalidDocument, "Document has no Word payload."});
+  }
+
+  const Rect area = geom.printable_area;
+  const float header_h = word->header_text.empty() ? 0.0F : 22.0F;
+  const float footer_h = (word->footer_text.empty() && !word->show_page_numbers) ? 0.0F : 22.0F;
+  const float body_top = area.y + header_h;
+  const float body_bottom = area.y + area.height - footer_h;
+  const float body_w = std::max(80.0F, area.width);
+
+  std::vector<WordPrintPage> pages;
+  pages.emplace_back();
+  float cursor_y = body_top;
+
+  for (std::size_t bi = 0; bi < word->blocks.size(); ++bi) {
+    const auto& blk = word->blocks[bi];
+    if (blk.kind == BlockKind::PageBreak) {
+      if (!pages.back().items.empty()) {
+        pages.emplace_back();
+        cursor_y = body_top;
+      }
+      continue;
+    }
+
+    float item_h = 18.0F;
+    if (blk.kind == BlockKind::Paragraph) {
+      float fsz = 11.0F;
+      if (blk.paragraph.heading_level == 1) fsz = 20.0F;
+      else if (blk.paragraph.heading_level == 2) fsz = 15.0F;
+      else if (blk.paragraph.heading_level == 3) fsz = 12.5F;
+      else if (!blk.paragraph.runs.empty() && blk.paragraph.runs.front().font_size_pt.value_or(0.0) > 0.0) {
+        fsz = static_cast<float>(*blk.paragraph.runs.front().font_size_pt);
+      }
+      const float indent = static_cast<float>(std::max(0.0, blk.paragraph.indent_left_pt));
+      const float spacing = static_cast<float>(blk.paragraph.line_spacing > 0.5 ? blk.paragraph.line_spacing : 1.25);
+      item_h = EstimateWrappedHeight(blk.paragraph.PlainText(), body_w - indent, fsz, spacing) +
+               (blk.paragraph.heading_level > 0 ? 10.0F : 6.0F);
+    } else if (blk.kind == BlockKind::Table) {
+      const std::size_t cols = std::max<std::size_t>(1, blk.table.ColCount());
+      const float col_w = body_w / static_cast<float>(cols);
+      item_h = 6.0F;
+      for (const auto& row : blk.table.rows) {
+        float row_h = 22.0F;
+        for (const auto& cell : row.cells) {
+          row_h = std::max(row_h, EstimateWrappedHeight(cell.PlainText(), col_w - 10.0F, 9.5F, 1.2F) + 8.0F);
+        }
+        item_h += row_h;
+      }
+      item_h += 8.0F;
+    } else if (blk.kind == BlockKind::HorizontalRule) {
+      item_h = 14.0F;
+    } else if (blk.kind == BlockKind::Image || blk.kind == BlockKind::Chart || blk.kind == BlockKind::Video) {
+      item_h = 90.0F;
+    }
+
+    if (cursor_y + item_h > body_bottom && !pages.back().items.empty()) {
+      pages.emplace_back();
+      cursor_y = body_top;
+    }
+    pages.back().items.push_back(WordPrintCommand{bi, cursor_y, item_h});
+    cursor_y += item_h;
+  }
+
+  const std::size_t total_pages = pages.size();
+  std::vector<print::PagePainter> painters;
+  painters.reserve(total_pages);
+
+  for (std::size_t pi = 0; pi < total_pages; ++pi) {
+    const WordPrintPage page = pages[pi];
+    painters.push_back([doc, geom, page, pi, total_pages](PaintContext& p) {
+      const auto* w = doc->Word();
+      if (!w) return;
+      const Rect a = geom.printable_area;
+      const Color page_bg = w->page_color_rgb.empty() ? Color::White() : ParseHexOr(w->page_color_rgb, Color::White());
+      p.DrawRect({0.0F, 0.0F, geom.paper_size.width, geom.paper_size.height}, page_bg);
+
+      if (!w->watermark_text.empty()) {
+        p.DrawText({a.x, a.y + a.height * 0.42F, a.width, 54.0F}, w->watermark_text,
+                   TextStyle{Font::System(40.0F).WithWeight(FontWeight::Bold), Color::Rgb(160, 174, 192, 0.20F)},
+                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+      }
+
+      if (!w->header_text.empty()) {
+        p.DrawText({a.x, a.y, a.width, 16.0F}, w->header_text,
+                   TextStyle{Font::System(8.5F), Color::Rgb(110, 120, 134)},
+                   TextLayoutOptions{.align = TextAlign::Center});
+        p.DrawLine({a.x, a.y + 18.0F}, {a.x + a.width, a.y + 18.0F}, Color::Rgb(220, 226, 234),
+                   StrokeStyle{.width = 0.6F});
+      }
+
+      for (const auto& cmd : page.items) {
+        const auto& blk = w->blocks[cmd.block_index];
+        if (blk.kind == BlockKind::Paragraph) {
+          const auto& para = blk.paragraph;
+          const float indent = static_cast<float>(std::max(0.0, para.indent_left_pt));
+          float fsz = 11.0F;
+          bool bold = false;
+          bool italic = false;
+          std::string fam;
+          Color fg = Color::Rgb(28, 33, 41);
+          if (para.heading_level == 1) {
+            fsz = 20.0F;
+            bold = true;
+          } else if (para.heading_level == 2) {
+            fsz = 15.0F;
+            bold = true;
+          } else if (para.heading_level == 3) {
+            fsz = 12.5F;
+            bold = true;
+          }
+          if (!para.runs.empty()) {
+            const auto& r0 = para.runs.front();
+            if (r0.font_size_pt.value_or(0.0) > 0.0 && para.heading_level == 0) fsz = static_cast<float>(*r0.font_size_pt);
+            bold = bold || r0.bold;
+            italic = r0.italic;
+            fam = r0.font_family;
+            if (!r0.color_rgb.empty()) fg = ParseHexOr(r0.color_rgb, fg);
+          }
+
+          if (!para.shading_rgb.empty()) {
+            p.DrawRect({a.x + indent, cmd.y, a.width - indent, cmd.height - 4.0F},
+                       ParseHexOr(para.shading_rgb, Color::Rgb(244, 247, 252)), CornerRadii{2.0F});
+          }
+
+          std::string line = para.PlainText();
+          if (para.list) {
+            line = (para.list->is_ordered ? "1. " : "• ") + line;
+          }
+          p.DrawText({a.x + indent, cmd.y + 2.0F, std::max(40.0F, a.width - indent), cmd.height - 2.0F},
+                     line, TextStyle{MakePrintFont(fam, fsz, bold, italic), fg},
+                     TextLayoutOptions{.align = ToPrintAlign(para.align)});
+        } else if (blk.kind == BlockKind::Table) {
+          const auto& tbl = blk.table;
+          const std::size_t cols = std::max<std::size_t>(1, tbl.ColCount());
+          const float col_w = a.width / static_cast<float>(cols);
+          float ry = cmd.y + 3.0F;
+          for (std::size_t ri = 0; ri < tbl.rows.size(); ++ri) {
+            const auto& row = tbl.rows[ri];
+            float row_h = 22.0F;
+            for (const auto& cell : row.cells) {
+              row_h = std::max(row_h, EstimateWrappedHeight(cell.PlainText(), col_w - 10.0F, 9.5F, 1.2F) + 8.0F);
+            }
+            const bool is_hdr = row.is_header_row;
+            const bool banded = tbl.banded_rows && !is_hdr && (ri % 2 == 0);
+            for (std::size_t ci = 0; ci < cols; ++ci) {
+              const Rect cell_rect{a.x + static_cast<float>(ci) * col_w, ry, col_w, row_h};
+              Color fill = is_hdr ? Color::Rgb(236, 242, 250) : (banded ? Color::Rgb(248, 250, 252) : Color::White());
+              std::string cell_txt;
+              ParagraphAlign align = ParagraphAlign::Left;
+              if (ci < row.cells.size()) {
+                cell_txt = row.cells[ci].PlainText();
+                if (!row.cells[ci].background_rgb.empty()) fill = ParseHexOr(row.cells[ci].background_rgb, fill);
+                align = row.cells[ci].align;
+              }
+              p.DrawRect(cell_rect, fill);
+              if (tbl.show_borders) {
+                p.DrawBorder(cell_rect, Color::Rgb(200, 208, 220), StrokeStyle{.width = 0.6F});
+              }
+              p.DrawText({cell_rect.x + 5.0F, cell_rect.y + 4.0F, std::max(10.0F, col_w - 10.0F), row_h - 6.0F},
+                         cell_txt,
+                         TextStyle{Font::System(9.5F).WithWeight(is_hdr ? FontWeight::Bold : FontWeight::Regular),
+                                   is_hdr ? Color::Rgb(30, 62, 118) : Color::Rgb(30, 36, 46)},
+                         TextLayoutOptions{.align = ToPrintAlign(align)});
+            }
+            ry += row_h;
+          }
+        } else if (blk.kind == BlockKind::HorizontalRule) {
+          p.DrawLine({a.x, cmd.y + 7.0F}, {a.x + a.width, cmd.y + 7.0F}, Color::Rgb(196, 204, 216),
+                     StrokeStyle{.width = 0.8F});
+        } else if (blk.kind == BlockKind::Chart) {
+          p.DrawBorder({a.x, cmd.y + 4.0F, a.width, cmd.height - 10.0F}, Color::Rgb(200, 208, 220),
+                       StrokeStyle{.width = 0.8F}, CornerRadii{4.0F});
+          p.DrawText({a.x + 12.0F, cmd.y + 12.0F, a.width - 24.0F, 20.0F}, blk.chart.title,
+                     TextStyle{Font::System(11.0F).WithWeight(FontWeight::Bold), Color::Rgb(30, 36, 46)});
+        }
+      }
+
+      if (!w->footer_text.empty() || w->show_page_numbers) {
+        const float fy = a.y + a.height - 16.0F;
+        p.DrawLine({a.x, fy - 4.0F}, {a.x + a.width, fy - 4.0F}, Color::Rgb(220, 226, 234),
+                   StrokeStyle{.width = 0.6F});
+        if (!w->footer_text.empty()) {
+          p.DrawText({a.x, fy, a.width * 0.7F, 14.0F}, w->footer_text,
+                     TextStyle{Font::System(8.5F), Color::Rgb(110, 120, 134)});
+        }
+        if (w->show_page_numbers) {
+          p.DrawText({a.x, fy, a.width, 14.0F},
+                     std::to_string(pi + 1) + " / " + std::to_string(total_pages),
+                     TextStyle{Font::System(8.5F), Color::Rgb(110, 120, 134)},
+                     TextLayoutOptions{.align = TextAlign::Trailing});
+        }
+      }
+    });
+  }
+  return print::PrintResult<std::vector<print::PagePainter>>::Success(std::move(painters));
+}
+
+print::PrintResult<std::vector<print::PagePainter>> PaginateWorkbook(
+    std::shared_ptr<const OfficeDocument> doc, std::size_t sheet_idx, const print::PageGeometry& geom) {
+  const auto* wb = doc->WorkbookData();
+  if (!wb || wb->sheets.empty()) {
+    return print::PrintResult<std::vector<print::PagePainter>>::Failure(
+        {print::PrintErrorCode::InvalidDocument, "Workbook has no worksheets."});
+  }
+  const std::size_t idx = std::min(sheet_idx, wb->sheets.size() - 1);
+  const auto& sheet = wb->sheets[idx];
+  const std::uint32_t max_col = std::clamp<std::uint32_t>(sheet.max_col == 0 ? 6 : sheet.max_col, 1, 12);
+  const std::uint32_t max_row = std::clamp<std::uint32_t>(sheet.max_row == 0 ? 1 : sheet.max_row, 1, 200);
+
+  const Rect a = geom.printable_area;
+  const float header_h = 24.0F;
+  const float footer_h = 18.0F;
+  const float row_h = 19.0F;
+  const std::uint32_t rows_per_page = std::max<std::uint32_t>(
+      1, static_cast<std::uint32_t>((a.height - header_h - footer_h - row_h) / row_h));
+  const std::size_t total_pages =
+      static_cast<std::size_t>((max_row + rows_per_page - 1) / rows_per_page);
+
+  std::vector<print::PagePainter> painters;
+  painters.reserve(total_pages);
+  for (std::size_t pi = 0; pi < total_pages; ++pi) {
+    const std::uint32_t r_begin = static_cast<std::uint32_t>(pi) * rows_per_page + 1;
+    const std::uint32_t r_end = std::min(max_row, r_begin + rows_per_page - 1);
+    painters.push_back([doc, idx, geom, max_col, r_begin, r_end, pi, total_pages, row_h, header_h](PaintContext& p) {
+      const auto& sh = doc->WorkbookData()->sheets[idx];
+      const Rect area = geom.printable_area;
+      p.DrawRect({0.0F, 0.0F, geom.paper_size.width, geom.paper_size.height}, Color::White());
+      p.DrawText({area.x, area.y, area.width, 18.0F}, sh.name,
+                 TextStyle{Font::System(11.0F).WithWeight(FontWeight::Bold), Color::Rgb(33, 115, 70)});
+
+      const float row_hdr_w = 28.0F;
+      const float col_w = (area.width - row_hdr_w) / static_cast<float>(max_col);
+      float y = area.y + header_h;
+
+      // Column headers
+      p.DrawRect({area.x, y, area.width, row_h}, Color::Rgb(242, 245, 248));
+      p.DrawBorder({area.x, y, row_hdr_w, row_h}, Color::Rgb(204, 211, 220), StrokeStyle{.width = 0.5F});
+      for (std::uint32_t c = 1; c <= max_col; ++c) {
+        const Rect cr{area.x + row_hdr_w + static_cast<float>(c - 1) * col_w, y, col_w, row_h};
+        p.DrawBorder(cr, Color::Rgb(204, 211, 220), StrokeStyle{.width = 0.5F});
+        p.DrawText(cr, CellAddress::ColumnToLetters(c),
+                   TextStyle{Font::System(8.5F).WithWeight(FontWeight::Bold), Color::Rgb(74, 83, 94)},
+                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+      }
+      y += row_h;
+
+      for (std::uint32_t r = r_begin; r <= r_end; ++r) {
+        const Rect rh{area.x, y, row_hdr_w, row_h};
+        p.DrawRect(rh, Color::Rgb(247, 249, 251));
+        p.DrawBorder(rh, Color::Rgb(210, 216, 224), StrokeStyle{.width = 0.5F});
+        p.DrawText(rh, std::to_string(r), TextStyle{Font::System(8.0F), Color::Rgb(96, 106, 118)},
+                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+
+        for (std::uint32_t c = 1; c <= max_col; ++c) {
+          const Rect cr{area.x + row_hdr_w + static_cast<float>(c - 1) * col_w, y, col_w, row_h};
+          const OfficeCell* cell = sh.CellAt(r, c);
+          if (cell && !cell->fill_rgb.empty()) {
+            p.DrawRect(cr, ParseHexOr(cell->fill_rgb, Color::White()));
+          }
+          p.DrawBorder(cr, Color::Rgb(214, 220, 228), StrokeStyle{.width = 0.5F});
+          if (cell) {
+            const std::string txt(cell->DisplayText());
+            if (!txt.empty()) {
+              const Color fg = cell->text_rgb.empty() ? Color::Rgb(28, 33, 41)
+                                                      : ParseHexOr(cell->text_rgb, Color::Rgb(28, 33, 41));
+              const bool num_right = (cell->type == CellValueType::Number || cell->numeric_value.has_value());
+              const TextAlign al = (cell->align != ParagraphAlign::Left)
+                                       ? ToPrintAlign(cell->align)
+                                       : (num_right ? TextAlign::Trailing : TextAlign::Leading);
+              p.DrawText({cr.x + 3.0F, cr.y + 1.0F, std::max(4.0F, cr.width - 6.0F), cr.height - 2.0F},
+                         txt, TextStyle{MakePrintFont(cell->font_family, 8.5F, cell->bold, cell->italic), fg},
+                         TextLayoutOptions{.align = al, .vertical_align = TextVerticalAlign::Center});
+            }
+          }
+        }
+        y += row_h;
+      }
+
+      p.DrawText({area.x, area.y + area.height - 14.0F, area.width, 14.0F},
+                 std::to_string(pi + 1) + " / " + std::to_string(total_pages),
+                 TextStyle{Font::System(8.5F), Color::Rgb(110, 120, 134)},
+                 TextLayoutOptions{.align = TextAlign::Trailing});
+    });
+  }
+  return print::PrintResult<std::vector<print::PagePainter>>::Success(std::move(painters));
+}
+
+print::PrintResult<std::vector<print::PagePainter>> PaginatePresentation(
+    std::shared_ptr<const OfficeDocument> doc, const print::PageGeometry& geom) {
+  const auto* pres = doc->PresentationData();
+  if (!pres || pres->slides.empty()) {
+    return print::PrintResult<std::vector<print::PagePainter>>::Failure(
+        {print::PrintErrorCode::InvalidDocument, "Presentation has no slides."});
+  }
+  const std::size_t total = pres->slides.size();
+  std::vector<print::PagePainter> painters;
+  painters.reserve(total);
+  for (std::size_t si = 0; si < total; ++si) {
+    painters.push_back([doc, geom, si, total](PaintContext& p) {
+      const auto& slide = doc->PresentationData()->slides[si];
+      const Rect area = geom.printable_area;
+      p.DrawRect({0.0F, 0.0F, geom.paper_size.width, geom.paper_size.height}, Color::White());
+
+      const float ratio = static_cast<float>(doc->PresentationData()->slide_height_pt /
+                                             std::max(1.0, doc->PresentationData()->slide_width_pt));
+      float sw = area.width;
+      float sh = sw * ratio;
+      if (sh > area.height) {
+        sh = area.height;
+        sw = sh / std::max(0.1F, ratio);
+      }
+      const Rect card{area.x + (area.width - sw) * 0.5F, area.y + (area.height - sh) * 0.5F, sw, sh};
+      const Color bg = slide.background_rgb.empty() ? Color::White() : ParseHexOr(slide.background_rgb, Color::White());
+      p.DrawRect(card, bg);
+      p.DrawRect({card.x, card.y, card.width, 6.0F}, Color::Rgb(210, 71, 38));
+      p.DrawBorder(card, Color::Rgb(204, 211, 220), StrokeStyle{.width = 0.8F});
+
+      p.DrawText({card.x + 36.0F, card.y + 34.0F, card.width - 72.0F, 44.0F}, slide.title,
+                 TextStyle{Font::System(24.0F).WithWeight(FontWeight::Bold), Color::Rgb(28, 33, 41)});
+      p.DrawLine({card.x + 36.0F, card.y + 84.0F}, {card.x + card.width - 36.0F, card.y + 84.0F},
+                 Color::Rgb(242, 200, 190), StrokeStyle{.width = 1.5F});
+
+      std::string body;
+      for (const auto& el : slide.elements) {
+        if (el.kind == SlideElementKind::Body || el.kind == SlideElementKind::TextBox) {
+          const std::string t = el.PlainText();
+          if (!t.empty()) {
+            if (!body.empty()) body += '\n';
+            body += t;
+          }
+        }
+      }
+      p.DrawText({card.x + 36.0F, card.y + 98.0F, card.width - 72.0F, card.height - 140.0F}, body,
+                 TextStyle{Font::System(14.0F), Color::Rgb(56, 64, 76)});
+
+      p.DrawText({card.x + 36.0F, card.y + card.height - 28.0F, card.width - 72.0F, 16.0F},
+                 slide.layout_name.empty() ? "HuxerUI Office" : slide.layout_name,
+                 TextStyle{Font::System(9.5F), Color::Rgb(124, 134, 148)});
+      p.DrawText({card.x + 36.0F, card.y + card.height - 28.0F, card.width - 72.0F, 16.0F},
+                 std::to_string(si + 1) + " / " + std::to_string(total),
+                 TextStyle{Font::System(9.5F), Color::Rgb(124, 134, 148)},
+                 TextLayoutOptions{.align = TextAlign::Trailing});
+    });
+  }
+  return print::PrintResult<std::vector<print::PagePainter>>::Success(std::move(painters));
+}
+
+} // namespace
+
+huxerui::print::PrintableDocument BuildPrintableDocument(const OfficeDocument& doc,
+                                                         std::size_t active_sheet_index) {
+  auto snapshot = std::make_shared<OfficeDocument>(doc);
+  return huxerui::print::PrintableDocument{
+      .paginate = [snapshot, active_sheet_index](print::PageGeometry geom) {
+        switch (snapshot->Format()) {
+          case DocumentFormat::Docx: return PaginateWord(snapshot, geom);
+          case DocumentFormat::Xlsx: return PaginateWorkbook(snapshot, active_sheet_index, geom);
+          case DocumentFormat::Pptx: return PaginatePresentation(snapshot, geom);
+          default:
+            return print::PrintResult<std::vector<print::PagePainter>>::Failure(
+                {print::PrintErrorCode::InvalidDocument, "Unsupported or empty Office document."});
+        }
+      },
+  };
+}
+
+huxerui::print::PrintOptions DefaultPrintOptions(const OfficeDocument& doc, std::string display_name) {
+  huxerui::print::PrintOptions opts;
+  opts.title = !display_name.empty() ? std::move(display_name) : doc.Metadata().title;
+  opts.scaling = print::Scaling::Fit;
+  if (const auto* w = doc.Word(); w && !w->sections.empty()) {
+    const auto& sec = w->sections.front();
+    const float short_e = static_cast<float>(std::min(sec.width_pt, sec.height_pt));
+    const float long_e = static_cast<float>(std::max(sec.width_pt, sec.height_pt));
+    if (short_e > 100.0F && long_e > 100.0F) {
+      opts.settings.paper_size = Size{short_e, long_e};
+    }
+    opts.settings.orientation = sec.landscape ? print::Orientation::Landscape : print::Orientation::Portrait;
+    opts.settings.margins = print::Margins{
+        .top = static_cast<float>(std::max(18.0, sec.margin_top_pt)),
+        .right = static_cast<float>(std::max(18.0, sec.margin_right_pt)),
+        .bottom = static_cast<float>(std::max(18.0, sec.margin_bottom_pt)),
+        .left = static_cast<float>(std::max(18.0, sec.margin_left_pt)),
+    };
+  } else if (doc.Format() == DocumentFormat::Pptx) {
+    opts.settings.orientation = print::Orientation::Landscape;
+    opts.settings.margins = print::Margins{24.0F, 24.0F, 24.0F, 24.0F};
+  } else {
+    opts.settings.orientation = print::Orientation::Portrait;
+    opts.settings.margins = print::Margins{36.0F, 36.0F, 36.0F, 36.0F};
+  }
+  return opts;
+}
+
+} // namespace huxerui::office

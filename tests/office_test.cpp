@@ -306,11 +306,272 @@ void TestPptxLazyReaderAndController() {
 
 } // namespace
 
+void TestInteractiveEditingAndFormatting() {
+  std::cout << "Running TestInteractiveEditingAndFormatting...\n";
+  // Word editing, formatting, table editing, track changes recording, replace
+  {
+    OfficeController ctrl(OfficeDocument::CreateWord("Spec Title"));
+    ctrl.InsertParagraphAfter(0, "Alpha beta alpha");
+    EXPECT(ctrl.SelectedBlockIndex() == 1);
+    ctrl.SetSelectedParagraphFontFamily("Georgia");
+    ctrl.SetSelectedParagraphHighlight("FFF59D");
+    ctrl.ToggleSelectedParagraphSuperscript();
+    ctrl.AdjustSelectedParagraphIndent(24.0);
+    ctrl.SetSelectedParagraphLineSpacing(1.5);
+    const auto& p = ctrl.Document()->Word()->blocks[1].paragraph;
+    EXPECT(p.runs.front().font_family == "Georgia");
+    EXPECT(p.runs.front().highlight == "FFF59D");
+    EXPECT(p.runs.front().superscript);
+    EXPECT(p.indent_left_pt > 0.0);
+    EXPECT(p.line_spacing >= 1.49);
+
+    const std::size_t replaced = ctrl.ReplaceAll("alpha", "gamma");
+    EXPECT(replaced == 2);
+    EXPECT(ctrl.Document()->Word()->blocks[1].paragraph.PlainText() == "gamma beta gamma");
+
+    ctrl.SetTrackChangesRecording(true);
+    ctrl.EditParagraphText(1, "gamma updated");
+    EXPECT(!ctrl.Document()->Word()->tracked_changes.empty());
+    ctrl.SetTrackChangesRecording(false);
+
+    const std::size_t tbl_idx = ctrl.InsertTable(2, 2);
+    ctrl.EditTableCellText(tbl_idx, 1, 1, "Cell-2-2");
+    EXPECT(ctrl.Document()->Word()->blocks[tbl_idx].table.rows[1].cells[1].PlainText() == "Cell-2-2");
+
+    ctrl.SetWordPageMargins(36.0, 36.0);
+    ctrl.SetWordPageSize(612.0, 792.0);
+    ctrl.ToggleWordPageOrientation();
+    EXPECT(ctrl.Document()->Word()->sections.front().landscape);
+    ctrl.SetWordWatermark("CONFIDENTIAL");
+    ctrl.SetWordPageColor("FFFDF5");
+    ctrl.SetWordHeaderFooter("Spec Header", "Internal Footer", true);
+    EXPECT(ctrl.Document()->Word()->watermark_text == "CONFIDENTIAL");
+    EXPECT(ctrl.Document()->Word()->page_color_rgb == "FFFDF5");
+    EXPECT(ctrl.Document()->Word()->header_text == "Spec Header");
+
+    ctrl.SelectBlock(1);
+    ctrl.SetSelectedParagraphFontSize(18.0);
+    ctrl.SetSelectedParagraphShading("E0F0FF");
+    EXPECT(ctrl.CopyFormatFromSelection());
+    EXPECT(ctrl.HasCopiedFormat());
+    ctrl.SelectBlock(0);
+    EXPECT(ctrl.ApplyCopiedFormatToSelection());
+    EXPECT(ctrl.Document()->Word()->blocks[0].paragraph.shading_rgb == "E0F0FF");
+    ctrl.SetSelectedParagraphQuoteStyle();
+    EXPECT(ctrl.Document()->Word()->blocks[0].paragraph.style_id == "Quote");
+    ctrl.SetSelectedParagraphCodeStyle();
+    EXPECT(ctrl.Document()->Word()->blocks[0].paragraph.style_id == "Code");
+    ctrl.ToggleSelectedParagraphChecklist();
+    EXPECT(ctrl.Document()->Word()->blocks[0].paragraph.list.has_value());
+
+    ctrl.SelectBlock(1);
+    ctrl.EditParagraphText(1, "hello office world");
+    EXPECT(ctrl.TransformSelectedParagraphCase("upper"));
+    EXPECT(ctrl.Document()->Word()->blocks[1].paragraph.PlainText() == "HELLO OFFICE WORLD");
+    EXPECT(ctrl.TransformSelectedParagraphCase("lower"));
+    EXPECT(ctrl.Document()->Word()->blocks[1].paragraph.PlainText() == "hello office world");
+    EXPECT(ctrl.TransformSelectedParagraphCase("title"));
+    EXPECT(ctrl.Document()->Word()->blocks[1].paragraph.PlainText() == "Hello Office World");
+
+    // True run-level UTF-16 selection formatting, split, merge, and formatting-preserving delta edits
+    ctrl.SetWordSelection(1, 6, 12); // "Office"
+    EXPECT(ctrl.ToggleSelectedParagraphBold());
+    EXPECT(ctrl.SetSelectedParagraphColor("D32F2F"));
+    EXPECT(ctrl.ActiveWordRunStyle().bold);
+    EXPECT(ctrl.ActiveWordRunStyle().color_rgb == "D32F2F");
+    EXPECT(ctrl.Document()->Word()->blocks[1].paragraph.runs.size() >= 3);
+    EXPECT(ctrl.CopySelectionText() == "Office");
+    // Delta edit outside the bold run keeps the bold red run intact
+    EXPECT(ctrl.EditParagraphText(1, "Hello Office World!"));
+    EXPECT(ctrl.Document()->Word()->blocks[1].paragraph.runs.size() >= 3);
+    const std::size_t split_idx = ctrl.SplitParagraphAt(1, 6);
+    EXPECT(split_idx == 2);
+    EXPECT(ctrl.Document()->Word()->blocks[1].paragraph.PlainText() == "Hello ");
+    EXPECT(ctrl.Document()->Word()->blocks[2].paragraph.PlainText() == "Office World!");
+    auto merged = ctrl.MergeParagraphWithPrevious(2);
+    EXPECT(merged.has_value() && *merged == 6);
+    EXPECT(ctrl.Document()->Word()->blocks[1].paragraph.PlainText() == "Hello Office World!");
+
+    // Lib-Print PrintableDocument pagination smoke test
+    auto printable = ctrl.BuildPrintableDocument();
+    EXPECT(static_cast<bool>(printable.paginate));
+    auto pages = printable.paginate(huxerui::print::PageGeometry{
+        .paper_size = {595.3F, 841.9F},
+        .printable_area = {54.0F, 54.0F, 487.3F, 733.9F},
+        .orientation = huxerui::print::Orientation::Portrait,
+    });
+    EXPECT(pages.Succeeded() && !pages.Value().empty());
+    auto popts = ctrl.DefaultPrintOptions();
+    EXPECT(!popts.title.empty());
+
+    // Linked multi-tab session isolation
+    OfficeController sibling = ctrl.CreateSession();
+    sibling.Load(OfficeDocument::CreateWord("Tab 2"), "Tab2.docx");
+    EXPECT(sibling.DisplayName() == "Tab2.docx");
+    EXPECT(ctrl.DisplayName() != "Tab2.docx");
+
+    ctrl.SelectTableCell(tbl_idx, 1, 1);
+    EXPECT(ctrl.SelectedBlockIndex() == tbl_idx);
+    EXPECT(ctrl.SelectedTableCell().first == 1 && ctrl.SelectedTableCell().second == 1);
+    EXPECT(ctrl.ToggleTableBorders(tbl_idx));
+    EXPECT(!ctrl.Document()->Word()->blocks[tbl_idx].table.show_borders);
+    EXPECT(ctrl.ToggleTableBorders(tbl_idx));
+    EXPECT(ctrl.Document()->Word()->blocks[tbl_idx].table.show_borders);
+
+    EXPECT(ctrl.InsertTableRow(tbl_idx, 0, true));
+    EXPECT(ctrl.Document()->Word()->blocks[tbl_idx].table.RowCount() == 3);
+    EXPECT(ctrl.InsertTableColumn(tbl_idx, 0, true));
+    EXPECT(ctrl.Document()->Word()->blocks[tbl_idx].table.ColCount() == 3);
+    EXPECT(ctrl.SetTableCellFill(tbl_idx, 1, 1, "DCF4E5"));
+    EXPECT(ctrl.ToggleTableHeaderRow(tbl_idx));
+    EXPECT(ctrl.ToggleTableBandedRows(tbl_idx));
+    EXPECT(ctrl.DeleteTableColumn(tbl_idx, 2));
+    EXPECT(ctrl.DeleteTableRow(tbl_idx, 2));
+
+    const std::size_t img_blk = ctrl.InsertImage({std::byte{0x89}, std::byte{0x50}}, "chart.png", "Figure 1");
+    EXPECT(ctrl.Document()->Word()->blocks[img_blk].kind == BlockKind::Image);
+    EXPECT(ctrl.ResizeImageBlock(img_blk, 65.0));
+    const std::size_t vid_blk = ctrl.InsertVideo("Demo.mp4", "media/demo.mp4", "01:45");
+    EXPECT(ctrl.Document()->Word()->blocks[vid_blk].kind == BlockKind::Video);
+    const std::size_t ch_blk = ctrl.InsertChart(ChartKind::Bar, "Sales", {"Q1", "Q2"}, {10.0, 20.0});
+    EXPECT(ctrl.Document()->Word()->blocks[ch_blk].kind == BlockKind::Chart);
+    EXPECT(ctrl.SetWordChartKind(ch_blk, ChartKind::Pie));
+    EXPECT(ctrl.Document()->Word()->blocks[ch_blk].chart.kind == ChartKind::Pie);
+    const std::size_t lnk_blk = ctrl.InsertHyperlink("Docs", "https://huxerui.org");
+    EXPECT(ctrl.Document()->Word()->blocks[lnk_blk].kind == BlockKind::Paragraph);
+    const std::size_t hr_blk = ctrl.InsertHorizontalRule();
+    EXPECT(ctrl.Document()->Word()->blocks[hr_blk].kind == BlockKind::HorizontalRule);
+
+    ctrl.AddWordComment("Reviewer", "Looks good!");
+    EXPECT(ctrl.Document()->Word()->comments.size() == 1);
+  }
+
+  // Excel formatting, sorting, row/col editing, number format, freeze, charts, dedup
+  {
+    OfficeController ctrl(OfficeDocument::CreateWorkbook("Budget"));
+    ctrl.SelectCell(1, 1);
+    ctrl.CommitFormulaBar("Item");
+    ctrl.SelectCell(1, 2);
+    ctrl.CommitFormulaBar("Cost");
+    ctrl.SelectCell(2, 1);
+    ctrl.CommitFormulaBar("Zebra");
+    ctrl.SelectCell(2, 2);
+    ctrl.CommitFormulaBar("250");
+    ctrl.SelectCell(3, 1);
+    ctrl.CommitFormulaBar("Apple");
+    ctrl.SelectCell(3, 2);
+    ctrl.CommitFormulaBar("100");
+
+    ctrl.SelectCell(2, 2);
+    ctrl.ToggleActiveCellBold();
+    ctrl.ToggleActiveCellUnderline();
+    ctrl.SetActiveCellFontFamily("Consolas");
+    ctrl.SetActiveCellFontSize(14.0);
+    ctrl.SetActiveCellFillColor("DCF4E5");
+    ctrl.FormatActiveCellNumber("cny");
+    const auto* c22 = ctrl.Document()->WorkbookData()->sheets[0].CellAt(2, 2);
+    EXPECT(c22 != nullptr);
+    if (c22) {
+      EXPECT(c22->bold);
+      EXPECT(c22->underline);
+      EXPECT(c22->font_family == "Consolas");
+      EXPECT(c22->fill_rgb == "DCF4E5");
+      EXPECT(c22->formatted_value.find("250.00") != std::string::npos);
+    }
+
+    ctrl.SelectCell(2, 2);
+    ctrl.ToggleActiveCellWrapText();
+    ctrl.ApplyActiveCellStylePreset("good");
+    const auto* styled = ctrl.Document()->WorkbookData()->sheets[0].CellAt(2, 2);
+    EXPECT(styled != nullptr && styled->wrap_text && styled->fill_rgb == "C6EFCE");
+    ctrl.ApplyActiveCellStylePreset("normal");
+    const auto* reset_cell = ctrl.Document()->WorkbookData()->sheets[0].CellAt(2, 2);
+    EXPECT(reset_cell != nullptr && reset_cell->fill_rgb.empty());
+
+    ctrl.SetShowFormulas(true);
+    EXPECT(ctrl.ShowFormulas());
+    ctrl.SetShowFormulas(false);
+
+    EXPECT(ctrl.InsertChartFromSelection(ChartKind::Bar));
+    EXPECT(ctrl.Document()->WorkbookData()->sheets[0].charts.size() == 1);
+    EXPECT(ctrl.SetSheetChartKind(0, ChartKind::Line));
+    EXPECT(ctrl.RemoveSheetChart(0));
+
+    ctrl.SelectCell(2, 1);
+    ctrl.SortActiveSheetByColumn(true);
+    const auto* sorted_first = ctrl.Document()->WorkbookData()->sheets[0].CellAt(2, 1);
+    EXPECT(sorted_first != nullptr && sorted_first->DisplayText() == "Apple");
+
+    ctrl.SelectCell(4, 2);
+    ctrl.InsertFunctionAtActiveCell("SUM");
+    const auto* sum_cell = ctrl.Document()->WorkbookData()->sheets[0].CellAt(4, 2);
+    EXPECT(sum_cell != nullptr);
+    if (sum_cell) {
+      EXPECT(sum_cell->DisplayText() == "350");
+    }
+
+    ctrl.ToggleFreezeTopRow();
+    EXPECT(ctrl.IsTopRowFrozen());
+    ctrl.SelectCell(2, 1);
+    ctrl.InsertColumnAtSelection();
+    const auto* shifted = ctrl.Document()->WorkbookData()->sheets[0].CellAt(2, 2);
+    EXPECT(shifted != nullptr && shifted->DisplayText() == "Apple");
+    EXPECT(ctrl.DeleteColumnAtSelection());
+    ctrl.DeleteRowAtSelection();
+    const auto* after_del = ctrl.Document()->WorkbookData()->sheets[0].CellAt(2, 1);
+    EXPECT(after_del != nullptr && after_del->DisplayText() == "Zebra");
+
+    ctrl.DuplicateActiveSheet();
+    EXPECT(ctrl.Document()->WorkbookData()->sheets.size() == 2);
+    EXPECT(ctrl.DeleteActiveSheet());
+    EXPECT(ctrl.Document()->WorkbookData()->sheets.size() == 1);
+  }
+
+  // Presentation editing, duplicate, layout, objects, media, charts, transitions, sorter, slideshow
+  {
+    OfficeController ctrl(OfficeDocument::CreatePresentation("Launch"));
+    ctrl.DuplicateActiveSlide();
+    EXPECT(ctrl.Document()->PresentationData()->slides.size() == 2);
+    ctrl.SetActiveSlideLayout("Two Column");
+    EXPECT(ctrl.Document()->PresentationData()->slides[1].layout_name == "Two Column");
+    ctrl.AddTextBoxToActiveSlide("Callout note");
+    ctrl.AddTableToActiveSlide(2, 2);
+    const std::size_t tbl_el = ctrl.Document()->PresentationData()->slides[1].elements.size() - 1;
+    ctrl.EditActiveSlideTableCell(tbl_el, 0, 1, "Q4");
+    EXPECT(ctrl.Document()->PresentationData()->slides[1].elements[tbl_el].table->rows[0].cells[1].PlainText() ==
+           "Q4");
+    EXPECT(ctrl.InsertSlideTableRow(tbl_el, 0, true));
+    EXPECT(ctrl.InsertSlideTableColumn(tbl_el, 0, true));
+    EXPECT(ctrl.DeleteSlideTableRow(tbl_el, 2));
+    EXPECT(ctrl.DeleteSlideTableColumn(tbl_el, 2));
+    EXPECT(ctrl.AddImageToActiveSlide({std::byte{0x89}, std::byte{0x50}}, "slide.png", "Diagram"));
+    EXPECT(ctrl.AddVideoToActiveSlide("Promo.mp4", "promo.mp4", "02:00"));
+    EXPECT(ctrl.AddChartToActiveSlide(ChartKind::Bar, "Growth"));
+    const std::size_t ch_el = ctrl.Document()->PresentationData()->slides[1].elements.size() - 1;
+    EXPECT(ctrl.SetSlideChartKind(ch_el, ChartKind::Pie));
+    EXPECT(ctrl.RemoveSlideElement(ch_el));
+    EXPECT(ctrl.SetActiveSlideTransition("fade"));
+    EXPECT(ctrl.SetActiveSlideBackground("F8FAFC"));
+    EXPECT(ctrl.SetPresentationAspectRatio(false));
+    EXPECT(ctrl.Document()->PresentationData()->slide_width_pt < 800.0);
+    ctrl.SetSlideSorterMode(true);
+    EXPECT(ctrl.SlideSorterMode());
+    ctrl.SetSlideSorterMode(false);
+    ctrl.SetPresentationTheme("midnight");
+    EXPECT(ctrl.PresentationTheme() == "midnight");
+    ctrl.SetPresenting(true);
+    EXPECT(ctrl.IsPresenting());
+    ctrl.SetPresenting(false);
+    EXPECT(!ctrl.IsPresenting());
+  }
+}
+
 int main() {
   TestOle2AndEncryptedProbe();
   TestDocxRoundTripStreamingAndWpsQuirks();
   TestHugeXlsxStreamingAndFormulaEval();
   TestPptxLazyReaderAndController();
+  TestInteractiveEditingAndFormatting();
 
   if (g_failures == 0) {
     std::cout << "ALL LIB-OFFICE TESTS PASSED!\n";
