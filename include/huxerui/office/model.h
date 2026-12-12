@@ -431,6 +431,36 @@ enum class BlockKind {
   Chart,
   /// A horizontal rule divider line.
   HorizontalRule,
+  /// A structured, updatable Table of Contents block with dynamic page numbers.
+  Toc,
+};
+
+/// @brief One resolved heading entry inside a structured Word Table of Contents block.
+struct OfficeTocEntry {
+  /// 0-based target heading block index in WordDocument::blocks.
+  std::size_t target_block_index = 0;
+  /// Heading depth 1 through 6.
+  std::uint32_t level = 1;
+  /// Plain UTF-8 heading title.
+  std::string title;
+  /// 1-based physical page number resolved during pagination or parsed from OOXML.
+  std::size_t page_number = 1;
+
+  bool operator==(const OfficeTocEntry&) const = default;
+};
+
+/// @brief Structured Table of Contents block metadata and entries.
+struct OfficeToc {
+  /// Heading displayed at the top of the TOC block.
+  std::string title = "Table of Contents";
+  /// Maximum heading depth included when generating or updating entries (1..6).
+  std::uint32_t max_level = 3;
+  /// Display dotted leaders and right-aligned page numbers when true.
+  bool show_page_numbers = true;
+  /// Generated or parsed TOC entries in reading order.
+  std::vector<OfficeTocEntry> entries;
+
+  bool operator==(const OfficeToc&) const = default;
 };
 
 /// @brief Text wrapping layout mode for an embedded Word image block.
@@ -464,6 +494,8 @@ struct DocumentBlock {
   OfficeVideo video;
   /// Populated when kind == BlockKind::Chart.
   OfficeChart chart;
+  /// Populated when kind == BlockKind::Toc.
+  OfficeToc toc;
 
   bool operator==(const DocumentBlock&) const = default;
 };

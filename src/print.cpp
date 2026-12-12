@@ -159,6 +159,8 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
       item_h = 14.0F;
     } else if (blk.kind == BlockKind::Image || blk.kind == BlockKind::Chart || blk.kind == BlockKind::Video) {
       item_h = 90.0F;
+    } else if (blk.kind == BlockKind::Toc) {
+      item_h = 34.0F + static_cast<float>(blk.toc.entries.size()) * 16.0F;
     }
 
     if (cursor_y + item_h > body_bottom && !pages.back().items.empty()) {
@@ -280,6 +282,22 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
                        StrokeStyle{.width = 0.8F}, CornerRadii{4.0F});
           p.DrawText({a.x + 12.0F, cmd.y + 12.0F, a.width - 24.0F, 20.0F}, blk.chart.title,
                      TextStyle{Font::System(11.0F).WithWeight(FontWeight::Bold), Color::Rgb(30, 36, 46)});
+        } else if (blk.kind == BlockKind::Toc) {
+          p.DrawText({a.x, cmd.y + 2.0F, a.width, 18.0F},
+                     blk.toc.title.empty() ? "Table of Contents" : blk.toc.title,
+                     TextStyle{Font::System(12.0F).WithWeight(FontWeight::Bold), Color::Rgb(30, 56, 108)});
+          float ey = cmd.y + 24.0F;
+          for (const auto& e : blk.toc.entries) {
+            const float ind = static_cast<float>(e.level > 1 ? (e.level - 1) * 14 : 0);
+            p.DrawText({a.x + ind, ey, a.width - ind - 36.0F, 14.0F}, e.title,
+                       TextStyle{Font::System(9.5F), Color::Rgb(42, 52, 66)});
+            if (blk.toc.show_page_numbers) {
+              p.DrawText({a.x + a.width - 32.0F, ey, 32.0F, 14.0F}, std::to_string(e.page_number),
+                         TextStyle{Font::System(9.5F), Color::Rgb(82, 92, 108)},
+                         TextLayoutOptions{.align = TextAlign::Trailing});
+            }
+            ey += 16.0F;
+          }
         }
       }
 

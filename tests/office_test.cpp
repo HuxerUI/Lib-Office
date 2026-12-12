@@ -1395,6 +1395,30 @@ void TestWordRulerMarginsImageWrapAndChartEdit() {
     }
   }
   EXPECT(found_pbb);
+
+  // Structured Table of Contents: insert, no-duplicate update, configure depth, and DOCX <w:sdt> round-trip
+  ctrl.AddParagraph("Subtopic A", 2);
+  ctrl.AddParagraph("Deep Detail", 3);
+  const std::size_t toc_idx = ctrl.InsertTableOfContents("Contents", 2, true);
+  EXPECT(ctrl.Document()->Word()->blocks[toc_idx].kind == BlockKind::Toc);
+  EXPECT(ctrl.Document()->Word()->blocks[toc_idx].toc.title == "Contents");
+  EXPECT(ctrl.Document()->Word()->blocks[toc_idx].toc.max_level == 2);
+  const std::size_t cnt_lvl2 = ctrl.Document()->Word()->blocks[toc_idx].toc.entries.size();
+  EXPECT(ctrl.ConfigureTableOfContents(toc_idx, "Document TOC", 3, true));
+  EXPECT(ctrl.Document()->Word()->blocks[toc_idx].toc.entries.size() > cnt_lvl2);
+  // Calling InsertTableOfContents again updates in place instead of inserting a second TOC block
+  EXPECT(ctrl.InsertTableOfContents() == toc_idx);
+  auto toc_saved = ctrl.SaveToBytes();
+  EXPECT(toc_saved.Succeeded());
+  auto toc_reopened = OfficeDocument::Open(toc_saved.Value());
+  EXPECT(toc_reopened.Succeeded() && toc_reopened.Value().Word() != nullptr);
+  bool found_toc = false;
+  for (const auto& b : toc_reopened.Value().Word()->blocks) {
+    if (b.kind == BlockKind::Toc && b.toc.title == "Document TOC" && b.toc.max_level == 3 && !b.toc.entries.empty()) {
+      found_toc = true;
+    }
+  }
+  EXPECT(found_toc);
 }
 
 void TestPptMultiSelectAlignRotateAndTableEdit() {

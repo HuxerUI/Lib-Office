@@ -215,7 +215,9 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
                              l_w_fr = Tr(strings::ctx_wrap_front),
                              l_ch_edit = Tr(strings::ctx_edit_chart_data),
                              l_ch_bar = Tr(strings::ctx_chart_bar), l_ch_line = Tr(strings::ctx_chart_line),
-                             l_ch_pie = Tr(strings::ctx_chart_pie)](std::size_t blk_idx, Point pos) {
+                             l_ch_pie = Tr(strings::ctx_chart_pie),
+                             l_toc_upd = Tr(strings::ctx_update_toc),
+                             l_toc_cfg = Tr(strings::ctx_edit_toc)](std::size_t blk_idx, Point pos) {
     auto mini = [pal, controller](const PopupContext&) -> View {
       const OfficeRun run_st = controller.ActiveWordRunStyle();
       return Row {
@@ -290,6 +292,16 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
         opts.push_back({.label = l_ch_pie, .icon = IconKind::Palette,
                         .checked = (ab.chart.kind == ChartKind::Pie),
                         .on_select = [controller, active_blk] { controller.SetWordChartKind(active_blk, ChartKind::Pie); }});
+        opts.push_back({.is_divider = true});
+      } else if (ab.kind == BlockKind::Toc) {
+        opts.push_back({.label = l_toc_upd, .icon = IconKind::NumberList, .on_select = [controller] {
+          controller.UpdateTableOfContents();
+        }});
+        opts.push_back({.label = l_toc_cfg, .icon = IconKind::TextBox, .on_select = [ctx_popup, pal, controller, active_blk, pos] {
+          ctx_popup.ShowAt(pos, [controller, pal, active_blk](PopupContext ctx) -> View {
+            return OfficePopoverShell(TocSettingsPopoverBody(controller, pal, ctx, active_blk), 282.0F, pal);
+          }, PopupOptions{});
+        }});
         opts.push_back({.is_divider = true});
       }
     }

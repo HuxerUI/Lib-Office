@@ -479,6 +479,36 @@ OfficeResult<huxerui::Bytes> SerializeDocx(const OfficeDocument& doc, const Writ
       btm.append_attribute("w:color") = "CBD5E1";
     } else if (blk.kind == BlockKind::TextBox) {
       for (const auto& p : blk.textbox_paragraphs) AppendDocxParagraph(body, p, ext_links);
+    } else if (blk.kind == BlockKind::Toc) {
+      auto sdt = body.append_child("w:sdt");
+      auto spr = sdt.append_child("w:sdtPr");
+      auto dpo = spr.append_child("w:docPartObj");
+      dpo.append_child("w:docPartGallery").append_attribute("w:val") = "Table of Contents";
+      dpo.append_child("w:docPartUnique");
+      auto sc = sdt.append_child("w:sdtContent");
+      {
+        auto hp = sc.append_child("w:p");
+        hp.append_child("w:pPr").append_child("w:pStyle").append_attribute("w:val") = "TOCHeading";
+        auto hr = hp.append_child("w:r");
+        hr.append_child("w:rPr").append_child("w:b");
+        hr.append_child("w:t").text().set(blk.toc.title.empty() ? "Table of Contents" : blk.toc.title.c_str());
+      }
+      {
+        auto fp = sc.append_child("w:p");
+        const std::string instr = "TOC \\o \"1-" + std::to_string(std::clamp<std::uint32_t>(blk.toc.max_level, 1, 6)) +
+                                  "\" \\h \\z \\u" + (blk.toc.show_page_numbers ? "" : " \\n");
+        fp.append_child("w:fldSimple").append_attribute("w:instr") = instr.c_str();
+      }
+      for (const auto& entry : blk.toc.entries) {
+        auto ep = sc.append_child("w:p");
+        ep.append_child("w:pPr").append_child("w:pStyle").append_attribute("w:val") =
+            ("TOC" + std::to_string(std::clamp<std::uint32_t>(entry.level, 1, 6))).c_str();
+        ep.append_child("w:r").append_child("w:t").text().set(entry.title.c_str());
+        if (blk.toc.show_page_numbers) {
+          ep.append_child("w:r").append_child("w:tab");
+          ep.append_child("w:r").append_child("w:t").text().set(std::to_string(entry.page_number).c_str());
+        }
+      }
     }
   }
 

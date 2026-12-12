@@ -258,6 +258,15 @@ std::string OfficeExporter::ToMarkdown(const OfficeDocument& doc, MarkdownOption
         out.append("[Video: ").append(blk.video.title).append("](").append(blk.video.source_path).append(")\n\n");
       } else if (blk.kind == BlockKind::Chart) {
         out.append("**Chart: ").append(blk.chart.title).append("**\n\n");
+      } else if (blk.kind == BlockKind::Toc) {
+        out.append("## ").append(blk.toc.title.empty() ? "Table of Contents" : blk.toc.title).append("\n\n");
+        for (const auto& e : blk.toc.entries) {
+          for (std::uint32_t k = 1; k < e.level; ++k) out.append("  ");
+          out.append("- ").append(e.title);
+          if (blk.toc.show_page_numbers) out.append(" (p.").append(std::to_string(e.page_number)).push_back(')');
+          out.push_back('\n');
+        }
+        out.push_back('\n');
       }
     }
     if (options.include_comments && !w->comments.empty()) {
@@ -402,6 +411,13 @@ std::string OfficeExporter::ToJson(const OfficeDocument& doc, JsonOptions option
         blocks.push_back({{"type", "video"}, {"title", blk.video.title}, {"source", blk.video.source_path}});
       } else if (blk.kind == BlockKind::Chart) {
         blocks.push_back({{"type", "chart"}, {"title", blk.chart.title}});
+      } else if (blk.kind == BlockKind::Toc) {
+        json entries = json::array();
+        for (const auto& e : blk.toc.entries) {
+          entries.push_back({{"level", e.level}, {"title", e.title}, {"page", e.page_number}});
+        }
+        blocks.push_back({{"type", "toc"}, {"title", blk.toc.title}, {"max_level", blk.toc.max_level},
+                          {"show_page_numbers", blk.toc.show_page_numbers}, {"entries", std::move(entries)}});
       }
     }
     root["word"] = {{"blocks", std::move(blocks)}};

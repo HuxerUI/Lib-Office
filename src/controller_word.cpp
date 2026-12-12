@@ -1280,44 +1280,127 @@ bool OfficeController::RejectAllTrackedChanges() const {
 }
 
 
-std::size_t OfficeController::InsertTableOfContents() const {
+namespace {
+
+std::vector<OfficeTocEntry> BuildTocEntriesFromWord(const WordDocument& w, std::uint32_t max_level) {
+  std::vector<OfficeTocEntry> out;
+  const auto outline = w.BuildOutline();
+  std::size_t est_page = 1;
+  std::size_t blocks_since_page = 0;
+  std::unordered_map<std::size_t, std::size_t> approx_page;
+  for (std::size_t bi = 0; bi < w.blocks.size(); ++bi) {
+    if (w.blocks[bi].kind == BlockKind::PageBreak ||
+        (w.blocks[bi].kind == BlockKind::Paragraph && w.blocks[bi].paragraph.page_break_before && blocks_since_page > 0)) {
+      ++est_page;
+      blocks_since_page = 0;
+    }
+    approx_page[bi] = est_page;
+    ++blocks_since_page;
+    if (blocks_since_page >= 18) {
+      ++est_page;
+      blocks_since_page = 0;
+    }
+  }
+  const std::uint32_t cap = std::clamp<std::uint32_t>(max_level, 1, 6);
+  for (const auto& item : outline) {
+    if (item.level <= cap) {
+      out.push_back(OfficeTocEntry{
+          .target_block_index = item.block_index,
+          .level = item.level,
+          .title = item.title,
+          .page_number = approx_page.count(item.block_index) ? approx_page[item.block_index] : 1,
+      });
+    }
+  }
+  return out;
+}
+
+} // namespace
+
+std::size_t OfficeController::InsertTableOfContents(std::string title, std::uint32_t max_level,
+                                                    bool show_page_numbers) const {
   if (!state_->doc || !state_->doc->Word()) return 0;
+  const auto& cur_blocks = state_->doc->Word()->blocks;
+  // If a structured TOC block already exists, update it in place instead of duplicating.
+  for (std::size_t i = 0; i < cur_blocks.size(); ++i) {
+    if (cur_blocks[i].kind == BlockKind::Toc) {
+      state_->PushUndoAndDetach();
+      auto& w = *state_->doc->Word();
+      auto& toc = w.blocks[i].toc;
+      if (!title.empty()) toc.title = std::move(title);
+      toc.max_level = std::clamp<std::uint32_t>(max_level, 1, 6);
+      toc.show_page_numbers = show_page_numbers;
+      toc.entries = BuildTocEntriesFromWord(w, toc.max_level);
+      state_->selected_block = i;
+      state_->dirty = true;
+      state_->RefreshSearch();
+      state_->NotifyDocChanged();
+      return i;
+    }
+  }
   const auto outline = state_->doc->Word()->BuildOutline();
   if (outline.empty()) return 0;
   state_->PushUndoAndDetach();
-  auto& blocks = state_->doc->Word()->blocks;
-  // Insert TOC right after title heading (if block 0 is H1), otherwise at top
+  auto& w = *state_->doc->Word();
+  auto& blocks = w.blocks;
   std::size_t insert_at = (!blocks.empty() && blocks[0].kind == BlockKind::Paragraph &&
                            blocks[0].paragraph.heading_level == 1)
                               ? 1
                               : 0;
-  std::vector<DocumentBlock> toc_blocks;
-  {
-    OfficeParagraph hdr;
-    hdr.heading_level = 2;
-    hdr.style_id = "Heading2";
-    hdr.runs.push_back(OfficeRun{.text = "Table of Contents", .bold = true});
-    toc_blocks.push_back(DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(hdr)});
-  }
-  for (const auto& item : outline) {
-    OfficeParagraph entry;
-    entry.indent_left_pt = static_cast<double>(item.level > 1 ? (item.level - 1) * 18 : 0);
-    entry.runs.push_back(OfficeRun{
-        .text = item.title,
-        .bold = (item.level == 1),
-        .color_rgb = "2B579A",
-    });
-    toc_blocks.push_back(DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(entry)});
-  }
-  toc_blocks.push_back(DocumentBlock{.kind = BlockKind::HorizontalRule});
-  blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(insert_at),
-                std::make_move_iterator(toc_blocks.begin()),
-                std::make_move_iterator(toc_blocks.end()));
+  DocumentBlock toc_blk;
+  toc_blk.kind = BlockKind::Toc;
+  toc_blk.toc.title = title.empty() ? "Table of Contents" : std::move(title);
+  toc_blk.toc.max_level = std::clamp<std::uint32_t>(max_level, 1, 6);
+  toc_blk.toc.show_page_numbers = show_page_numbers;
+  blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(insert_at), std::move(toc_blk));
+  // Rebuild entries AFTER insertion so target_block_index reflects post-insert indices!
+  w.blocks[insert_at].toc.entries = BuildTocEntriesFromWord(w, w.blocks[insert_at].toc.max_level);
   state_->selected_block = insert_at;
   state_->dirty = true;
   state_->RefreshSearch();
   state_->NotifyDocChanged();
   return insert_at;
+}
+
+bool OfficeController::UpdateTableOfContents() const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  bool has_toc = false;
+  for (const auto& blk : state_->doc->Word()->blocks) {
+    if (blk.kind == BlockKind::Toc) {
+      has_toc = true;
+      break;
+    }
+  }
+  if (!has_toc) return false;
+  state_->PushUndoAndDetach();
+  auto& w = *state_->doc->Word();
+  for (auto& blk : w.blocks) {
+    if (blk.kind == BlockKind::Toc) {
+      blk.toc.entries = BuildTocEntriesFromWord(w, blk.toc.max_level);
+    }
+  }
+  state_->dirty = true;
+  state_->RefreshSearch();
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ConfigureTableOfContents(std::size_t block_index, std::string title,
+                                                std::uint32_t max_level, bool show_page_numbers) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Toc) return false;
+  state_->PushUndoAndDetach();
+  auto& w = *state_->doc->Word();
+  auto& toc = w.blocks[block_index].toc;
+  if (!title.empty()) toc.title = std::move(title);
+  toc.max_level = std::clamp<std::uint32_t>(max_level, 1, 6);
+  toc.show_page_numbers = show_page_numbers;
+  toc.entries = BuildTocEntriesFromWord(w, toc.max_level);
+  state_->dirty = true;
+  state_->RefreshSearch();
+  state_->NotifyDocChanged();
+  return true;
 }
 
 bool OfficeController::InsertTableRow(std::size_t block_index, std::size_t row_index, bool below) const {

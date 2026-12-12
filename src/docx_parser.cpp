@@ -730,8 +730,62 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
         return false;
       }
     } else if (ln == "sdt") {
+      bool is_toc = false;
+      std::uint32_t toc_max_lvl = 3;
+      bool toc_show_pn = true;
+      if (auto spr = FindChildLocal(c, "sdtPr")) {
+        if (auto dpo = FindChildLocal(spr, "docPartObj")) {
+          if (auto gal = FindChildLocal(dpo, "docPartGallery")) {
+            if (auto v = AttrLocal(gal, "val"); v && *v == "Table of Contents") is_toc = true;
+          }
+        }
+      }
       if (auto content = FindChildLocal(c, "sdtContent")) {
-        if (!EmitBodyNodes(ctx, content, emit)) return false;
+        if (is_toc) {
+          DocumentBlock toc_blk;
+          toc_blk.kind = BlockKind::Toc;
+          toc_blk.toc.title = "Table of Contents";
+          for (pugi::xml_node sub : content.children()) {
+            if (sub.type() != pugi::node_element || NodeLocalName(sub) != "p") continue;
+            if (auto fld = FindChildLocal(sub, "fldSimple")) {
+              if (auto instr = AttrLocal(fld, "instr"); instr && instr->find("TOC") != std::string_view::npos) {
+                if (auto pos = instr->find("1-"); pos != std::string_view::npos && pos + 2 < instr->size()) {
+                  const char d = (*instr)[pos + 2];
+                  if (d >= '1' && d <= '6') toc_max_lvl = static_cast<std::uint32_t>(d - '0');
+                }
+                if (instr->find("\\n") != std::string_view::npos) toc_show_pn = false;
+              }
+              continue;
+            }
+            const auto p = ParseParagraph(ctx, sub, nullptr);
+            const std::string plain = p.PlainText();
+            if (plain.empty()) continue;
+            if (p.style_id == "TOCHeading" || (toc_blk.toc.entries.empty() && p.style_id.rfind("TOC", 0) != 0)) {
+              toc_blk.toc.title = plain;
+              continue;
+            }
+            std::uint32_t lvl = 1;
+            if (p.style_id.rfind("TOC", 0) == 0 && p.style_id.size() >= 4 &&
+                p.style_id[3] >= '1' && p.style_id[3] <= '6') {
+              lvl = static_cast<std::uint32_t>(p.style_id[3] - '0');
+            }
+            std::string etitle = plain;
+            std::size_t pg = 1;
+            if (auto tab_pos = etitle.rfind('\t'); tab_pos != std::string::npos) {
+              if (auto n = ParseInt(std::string_view(etitle).substr(tab_pos + 1)); n && *n >= 1) {
+                pg = static_cast<std::size_t>(*n);
+              }
+              etitle = etitle.substr(0, tab_pos);
+            }
+            toc_blk.toc.entries.push_back(OfficeTocEntry{.level = lvl, .title = std::move(etitle), .page_number = pg});
+          }
+          toc_blk.toc.max_level = toc_max_lvl;
+          toc_blk.toc.show_page_numbers = toc_show_pn;
+          ++ctx.block_counter;
+          if (!emit(std::move(toc_blk))) return false;
+        } else {
+          if (!EmitBodyNodes(ctx, content, emit)) return false;
+        }
       }
     } else if (ln == "sectPr") {
       ParseSectPr(ctx, c);

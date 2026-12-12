@@ -470,8 +470,14 @@ public:
   bool SetWordColumns(std::uint32_t columns) const;
   /// @brief Inserts a numbered footnote anchored at the active Word caret/block.
   std::size_t InsertFootnote(std::string text) const;
-  /// @brief Generates and inserts a Table of Contents section from all document headings (H1..H6).
-  std::size_t InsertTableOfContents() const;
+  /// @brief Generates and inserts (or updates in-place) a structured Table of Contents block from document headings.
+  std::size_t InsertTableOfContents(std::string title = {}, std::uint32_t max_level = 3,
+                                    bool show_page_numbers = true) const;
+  /// @brief Rebuilds all structured Table of Contents blocks in the active Word document from current headings.
+  bool UpdateTableOfContents() const;
+  /// @brief Updates title, heading depth (1..6), and page-number visibility on a structured Table of Contents block.
+  bool ConfigureTableOfContents(std::size_t block_index, std::string title, std::uint32_t max_level,
+                                bool show_page_numbers) const;
   /// @brief Inserts a structured table after the selected Word block, recording an Undo snapshot.
   std::size_t InsertTable(std::size_t rows = 3, std::size_t cols = 3) const;
   /// @brief Inserts a new row above or below row_index inside a Word table block.

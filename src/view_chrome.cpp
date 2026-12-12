@@ -2308,6 +2308,84 @@ View CellCommentPopoverBody(OfficeController controller, OfficePalette pal, Popu
   }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
+[[huxerui::composable]]
+View TocSettingsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
+                            std::size_t block_index) {
+  std::string init_title = "Table of Contents";
+  std::uint32_t init_lvl = 3;
+  bool init_pn = true;
+  if (const OfficeDocument* d = controller.Document();
+      d && d->Word() && block_index < d->Word()->blocks.size() &&
+      d->Word()->blocks[block_index].kind == BlockKind::Toc) {
+    const auto& toc = d->Word()->blocks[block_index].toc;
+    init_title = toc.title;
+    init_lvl = toc.max_level;
+    init_pn = toc.show_page_numbers;
+  }
+  auto title_val = UseState(TextEditingValue::FromText(init_title));
+  auto lvl_st = UseState(init_lvl);
+  auto pn_st = UseState(init_pn);
+  const std::uint32_t cur_lvl = lvl_st;
+  const bool cur_pn = pn_st;
+  auto input_theme = CompactInputTheme(pal.accent, false, 12.0F, FontWeight::Regular, pal.ink, 26.0F);
+
+  return Column {
+    Text(Tr(strings::dlg_toc_title))
+        .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+    Text(Tr(strings::dlg_toc_heading)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
+    Theme(input_theme,
+          TextField(title_val)
+              .OnChanged([title_val](const TextEditingValue& v) { title_val = v; })
+              .With(CrossAlign(CrossAxisAlignment::Stretch))),
+    Row {
+      Text(Tr(strings::dlg_toc_levels)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
+      MiniToggle("H1", pal, cur_lvl == 1, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [lvl_st] { lvl_st = 1U; }, 32.0F),
+      MiniToggle("H1-2", pal, cur_lvl == 2, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [lvl_st] { lvl_st = 2U; }, 40.0F),
+      MiniToggle("H1-3", pal, cur_lvl == 3, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [lvl_st] { lvl_st = 3U; }, 40.0F),
+      MiniToggle("H1-4", pal, cur_lvl >= 4, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [lvl_st] { lvl_st = 4U; }, 40.0F),
+    }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      Row {
+        cur_pn ? OfficeIcon(IconKind::Check, Color::White(), 11.0F)
+               : View(Column {}.With(Frame{.width = 11.0F, .height = 11.0F})),
+      }.With(
+          Frame{.width = 16.0F, .height = 16.0F},
+          MainAlign(MainAxisAlignment::Center),
+          CrossAlign(CrossAxisAlignment::Center),
+          Background(cur_pn ? pal.accent : pal.surface),
+          Border(cur_pn ? pal.accent : pal.border_strong, 1.0F),
+          CornerRadius(3.0F)),
+      Text(Tr(strings::dlg_toc_pagenum)).Style(TextStyle{Font::System(11.5F), pal.ink}),
+    }.With(Spacing(7.0F), Padding(EdgeInsets::Symmetric(2.0F, 3.0F)),
+           CrossAlign(CrossAxisAlignment::Center), PointerCursor(PointerCursorKind::Hand))
+        .OnClick([pn_st, cur_pn] { pn_st = !cur_pn; }),
+    Row {
+      Spacer(),
+      MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
+                 TextDecoration::None, [ctx] { ctx.Dismiss(); }, 62.0F),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(14.0F, 5.0F)),
+          Background(pal.accent),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, block_index, title_val, lvl_st, pn_st, ctx] {
+            const std::uint32_t lv = lvl_st;
+            const bool pn = pn_st;
+            controller.ConfigureTableOfContents(block_index, title_val->text, lv, pn);
+            ctx.Dismiss();
+          }),
+    }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(7.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
 
 #undef Tr
 } // namespace huxerui::office::internal

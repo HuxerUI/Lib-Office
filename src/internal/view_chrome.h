@@ -180,4 +180,8 @@ huxerui::View RowColSizePopoverBody(OfficeController controller, OfficePalette p
 [[huxerui::composable]]
 huxerui::View CellCommentPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx);
 
+[[huxerui::composable]]
+huxerui::View TocSettingsPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx,
+                                     std::size_t block_index);
+
 } // namespace huxerui::office::internal

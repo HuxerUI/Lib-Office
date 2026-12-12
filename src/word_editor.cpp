@@ -227,6 +227,7 @@ struct LaidOutBlockVisual {
   std::optional<ImageAsset> image;
   std::optional<OfficeChart> chart;
   std::optional<OfficeVideo> video;
+  std::optional<OfficeToc> toc;
   std::string textbox_text;
 };
 
@@ -927,6 +928,32 @@ struct WordLayoutEngine {
         cursor_y += 22.0F * z;
         continue;
       }
+
+      if (blk.kind == BlockKind::Toc) {
+        const std::size_t rows_n = std::max<std::size_t>(1, blk.toc.entries.size());
+        const float toc_h = (42.0F + static_cast<float>(rows_n) * 22.0F + 10.0F) * z;
+        ensure_fits(toc_h + 14.0F * z);
+        LaidOutBlockVisual vis;
+        vis.kind = BlockKind::Toc;
+        vis.block_index = bi;
+        vis.page_index = pages.size() - 1;
+        vis.bounds = {pages.back().content_rect.x, cursor_y + 4.0F * z, content_w, toc_h};
+        vis.toc = blk.toc;
+        visuals.push_back(std::move(vis));
+        cursor_y += toc_h + 14.0F * z;
+        continue;
+      }
+    }
+
+    // Resolve exact live physical page numbers on all laid-out TOC blocks
+    for (auto& vis : visuals) {
+      if (vis.kind == BlockKind::Toc && vis.toc) {
+        for (auto& entry : vis.toc->entries) {
+          if (auto ps = FindParagraphSlot(entry.target_block_index)) {
+            entry.page_number = slots[*ps].page_index + 1;
+          }
+        }
+      }
     }
 
     if (page_mode) {
@@ -1449,7 +1476,7 @@ public:
       const std::size_t sb = shared_->controller.SelectedBlockIndex();
       if (doc && doc->Word() && sb < doc->Word()->blocks.size()) {
         const BlockKind bk = doc->Word()->blocks[sb].kind;
-        if (bk == BlockKind::Image || bk == BlockKind::Chart || bk == BlockKind::Video) {
+        if (bk == BlockKind::Image || bk == BlockKind::Chart || bk == BlockKind::Video || bk == BlockKind::Toc) {
           shared_->controller.DeleteSelectedBlock();
           has_doc_selection_ = false;
           ++content_bump_;
@@ -2420,6 +2447,30 @@ public:
               }
             }
             if (vis.bounds.Contains(doc_pt)) {
+              if (vis.kind == BlockKind::Toc && vis.toc) {
+                const auto& cur_lay = client_->Layout();
+                const float z = std::max(0.25F, cur_lay.zoom);
+                const Rect upd_btn{vis.bounds.x + vis.bounds.width - 78.0F * z, vis.bounds.y + 8.0F * z,
+                                   68.0F * z, 20.0F * z};
+                if (shared_->options.editable && upd_btn.Contains(doc_pt)) {
+                  shared_->controller.UpdateTableOfContents();
+                  InvalidatePaint();
+                  return PointerResult::Handled;
+                }
+                const float entries_top = vis.bounds.y + 38.0F * z;
+                if (doc_pt.y >= entries_top && !vis.toc->entries.empty()) {
+                  const std::size_t row_i = static_cast<std::size_t>((doc_pt.y - entries_top) / (22.0F * z));
+                  if (row_i < vis.toc->entries.size()) {
+                    const std::size_t target_blk = vis.toc->entries[row_i].target_block_index;
+                    shared_->controller.SelectBlock(target_blk);
+                    if (auto ps = cur_lay.FindParagraphSlot(target_blk)) {
+                      (void)shared_->scroll.ScrollTo(std::max(0.0F, cur_lay.slots[*ps].box_rect.y - 40.0F));
+                    }
+                    InvalidatePaint();
+                    return PointerResult::Handled;
+                  }
+                }
+              }
               shared_->controller.SelectBlock(vis.block_index);
               InvalidatePaint();
               return PointerResult::Handled;
@@ -2705,6 +2756,53 @@ public:
       } else if (vis.kind == BlockKind::PageBreak) {
         const float cy = vis.bounds.y + vis.bounds.height * 0.5F;
         paint.DrawLine({vis.bounds.x, cy}, {vis.bounds.x + vis.bounds.width, cy}, Color::Rgb(198, 206, 218), StrokeStyle{.width = 1.0F});
+      } else if (vis.kind == BlockKind::Toc && vis.toc) {
+        const bool sel_toc = (vis.block_index == cur_sel_blk);
+        paint.DrawRect(vis.bounds, Color::Rgb(249, 251, 254), CornerRadii{6.0F});
+        paint.DrawBorder(vis.bounds, sel_toc ? accent : Color::Rgb(210, 218, 230),
+                         StrokeStyle{.width = sel_toc ? 1.5F : 1.0F}, CornerRadii{6.0F});
+        paint.DrawText({vis.bounds.x + 14.0F * z, vis.bounds.y + 8.0F * z, vis.bounds.width - 96.0F * z, 22.0F * z},
+                       vis.toc->title.empty() ? "Table of Contents" : vis.toc->title,
+                       TextStyle{Font::System(13.0F * z).WithWeight(FontWeight::Bold), Color::Rgb(28, 56, 106)},
+                       TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+        if (shared_->options.editable) {
+          const Rect upd_btn{vis.bounds.x + vis.bounds.width - 78.0F * z, vis.bounds.y + 8.0F * z,
+                             68.0F * z, 20.0F * z};
+          paint.DrawRect(upd_btn, Color::Rgb(233, 241, 252), CornerRadii{4.0F});
+          paint.DrawBorder(upd_btn, Color::Rgb(168, 196, 236), StrokeStyle{.width = 0.8F}, CornerRadii{4.0F});
+          paint.DrawText(upd_btn, "Update",
+                         TextStyle{Font::System(9.5F * z).WithWeight(FontWeight::SemiBold), accent},
+                         TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+        }
+        paint.DrawLine({vis.bounds.x + 12.0F * z, vis.bounds.y + 34.0F * z},
+                       {vis.bounds.x + vis.bounds.width - 12.0F * z, vis.bounds.y + 34.0F * z},
+                       Color::Rgb(220, 228, 238), StrokeStyle{.width = 0.8F});
+        float ey = vis.bounds.y + 38.0F * z;
+        for (const auto& entry : vis.toc->entries) {
+          const float ind = static_cast<float>(entry.level > 1 ? (entry.level - 1) * 16 : 0) * z;
+          const float lx = vis.bounds.x + 14.0F * z + ind;
+          const float rx = vis.bounds.x + vis.bounds.width - 14.0F * z;
+          const float pn_w = vis.toc->show_page_numbers ? (32.0F * z) : 0.0F;
+          const float max_title_w = std::max(40.0F, (rx - pn_w - 8.0F * z) - lx);
+          const float est_title_w = std::min(max_title_w, static_cast<float>(entry.title.size()) * 6.8F * z + 8.0F * z);
+          paint.DrawText({lx, ey, max_title_w, 20.0F * z}, entry.title,
+                         TextStyle{Font::System((entry.level == 1 ? 11.5F : 11.0F) * z)
+                                       .WithWeight(entry.level == 1 ? FontWeight::SemiBold : FontWeight::Regular),
+                                   Color::Rgb(34, 66, 122)},
+                         TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+          if (vis.toc->show_page_numbers) {
+            const float dot_start = lx + est_title_w + 4.0F * z;
+            const float dot_end = rx - pn_w - 4.0F * z;
+            const float dot_y = ey + 13.0F * z;
+            for (float dx = dot_start; dx < dot_end; dx += 5.0F * z) {
+              paint.DrawRect({dx, dot_y, 1.4F * z, 1.4F * z}, Color::Rgb(160, 172, 188));
+            }
+            paint.DrawText({rx - pn_w, ey, pn_w, 20.0F * z}, std::to_string(entry.page_number),
+                           TextStyle{Font::System(11.0F * z).WithWeight(FontWeight::SemiBold), Color::Rgb(68, 78, 94)},
+                           TextLayoutOptions{.align = TextAlign::Trailing, .vertical_align = TextVerticalAlign::Center});
+          }
+          ey += 22.0F * z;
+        }
       }
       if (shared_->options.editable && vis.block_index == cur_sel_blk &&
           (vis.kind == BlockKind::Image || vis.kind == BlockKind::Chart || vis.kind == BlockKind::Video)) {
