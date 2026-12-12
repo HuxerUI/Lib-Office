@@ -1065,6 +1065,91 @@ void TestXlsxHighFidelityRoundTrip() {
   }
 }
 
+void TestPptxHighFidelityRoundTrip() {
+  std::cout << "[TEST] C2: PPTX High-Fidelity OOXML Round-Trip...\n";
+  OfficeController ctrl(OfficeDocument::CreatePresentation("Launch Deck"));
+  ctrl.AddSlide("Architecture", "Modular C++20 Engine");
+  ctrl.SetActiveSlideBackground("F8FAFC");
+  ctrl.SetActiveSlideTransition("wipe");
+  EXPECT(ctrl.AddShapeToActiveSlide(SlideShapeKind::ArrowRight, "Phase 1", "2B579A", "1E3A5F"));
+  auto sh_idx = ctrl.SelectedSlideElementIndex();
+  EXPECT(sh_idx.has_value());
+  EXPECT(ctrl.MoveResizeSlideElement(*sh_idx, 140.0, 250.0, 310.0, 92.0));
+  EXPECT(ctrl.StyleSlideElement(*sh_idx, std::string("217346"), std::string("14532D"), std::string("FFFFFF"),
+                                20.0, ParagraphAlign::Center));
+
+  // Add an embedded PNG image + rotation + comment to slide 2
+  OfficeDocument doc = *ctrl.Document();
+  doc.PresentationData()->slides[1].elements[*sh_idx].rotation_deg = 15.0;
+  doc.PresentationData()->slides[1].comments.push_back(OfficeComment{
+      .author = "Reviewer", .date = "2026-12-13T00:00:00Z", .text = "Great visual flow",
+  });
+  MediaAsset png;
+  png.id = "img_logo";
+  png.part_path = "ppt/media/logo.png";
+  png.content_type = "image/png";
+  // Minimal 1x1 valid PNG signature bytes
+  const unsigned char kTinyPng[] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D};
+  png.bytes.resize(sizeof(kTinyPng));
+  for (std::size_t i = 0; i < sizeof(kTinyPng); ++i) png.bytes[i] = static_cast<std::byte>(kTinyPng[i]);
+  doc.Media().push_back(std::move(png));
+
+  SlideElement pic;
+  pic.kind = SlideElementKind::Picture;
+  pic.name = "HeroLogo";
+  pic.alt_text = "HuxerUI Logo";
+  pic.image_id = "img_logo";
+  pic.x_pt = 520.0;
+  pic.y_pt = 210.0;
+  pic.width_pt = 240.0;
+  pic.height_pt = 160.0;
+  doc.PresentationData()->slides[1].elements.push_back(std::move(pic));
+
+  auto saved = doc.SaveToBytes();
+  EXPECT(saved.Succeeded());
+
+  // Verify valid slideMaster, slideLayout, theme, and embedded media exist in package
+  auto pkg = OfficePackage::Open(saved.Value());
+  EXPECT(pkg.Succeeded());
+  EXPECT(pkg.Value().ReadPart("ppt/slideMasters/slideMaster1.xml").Succeeded());
+  EXPECT(pkg.Value().ReadPart("ppt/slideLayouts/slideLayout1.xml").Succeeded());
+  EXPECT(pkg.Value().ReadPart("ppt/theme/theme1.xml").Succeeded());
+  EXPECT(pkg.Value().ReadPart("ppt/media/image1.png").Succeeded());
+
+  ParseOptions popts;
+  popts.extract_media_bytes = true;
+  auto loaded = OfficeDocument::Open(saved.Value(), popts);
+  EXPECT(loaded.Succeeded());
+  const auto* pres = loaded.Value().PresentationData();
+  EXPECT(pres != nullptr && pres->slides.size() == 2);
+  const auto& s2 = pres->slides[1];
+  EXPECT(s2.background_rgb == "F8FAFC");
+  EXPECT(s2.transition == "wipe");
+  EXPECT(s2.comments.size() == 1 && s2.comments[0].text == "Great visual flow");
+
+  bool found_arrow = false;
+  bool found_pic = false;
+  for (const auto& el : s2.elements) {
+    if (el.kind == SlideElementKind::Shape && el.shape_kind == SlideShapeKind::ArrowRight) {
+      found_arrow = true;
+      EXPECT(std::fabs(el.x_pt - 140.0) < 0.5 && std::fabs(el.y_pt - 250.0) < 0.5);
+      EXPECT(std::fabs(el.width_pt - 310.0) < 0.5 && std::fabs(el.height_pt - 92.0) < 0.5);
+      EXPECT(std::fabs(el.rotation_deg - 15.0) < 0.1);
+      EXPECT(el.fill_rgb == "217346" && el.stroke_rgb == "14532D" && el.text_rgb == "FFFFFF");
+      EXPECT(el.font_size_pt.has_value() && std::fabs(*el.font_size_pt - 20.0) < 0.1);
+      EXPECT(el.align == ParagraphAlign::Center);
+    }
+    if (el.kind == SlideElementKind::Picture) {
+      found_pic = true;
+      EXPECT(el.alt_text == "HuxerUI Logo");
+      EXPECT(std::fabs(el.x_pt - 520.0) < 0.5 && std::fabs(el.width_pt - 240.0) < 0.5);
+      const MediaAsset* loaded_media = loaded.Value().FindMedia(el.image_id);
+      EXPECT(loaded_media != nullptr && loaded_media->bytes.size() == sizeof(kTinyPng));
+    }
+  }
+  EXPECT(found_arrow && found_pic);
+}
+
 int main() {
   TestOle2AndEncryptedProbe();
   TestDocxRoundTripStreamingAndWpsQuirks();
@@ -1072,6 +1157,7 @@ int main() {
   TestPptxLazyReaderAndController();
   TestInteractiveEditingAndFormatting();
   TestXlsxHighFidelityRoundTrip();
+  TestPptxHighFidelityRoundTrip();
 
   if (g_failures == 0) {
     std::cout << "ALL LIB-OFFICE TESTS PASSED!\n";

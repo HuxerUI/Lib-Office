@@ -915,6 +915,106 @@ OfficeResult<huxerui::Bytes> SerializeXlsx(const OfficeDocument& doc, const Writ
   return internal::BuildZipArchive(entries);
 }
 
+std::string MediaExtFromMimeOrPath(const MediaAsset& asset) {
+  if (asset.content_type == "image/jpeg" || asset.content_type == "image/jpg") return "jpeg";
+  if (asset.content_type == "image/gif") return "gif";
+  if (asset.content_type == "image/webp") return "webp";
+  if (asset.content_type == "image/bmp") return "bmp";
+  if (const std::size_t dot = asset.part_path.find_last_of('.'); dot != std::string::npos) {
+    std::string ext = asset.part_path.substr(dot + 1);
+    for (char& ch : ext) {
+      if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    if (!ext.empty() && ext.size() <= 5) return ext;
+  }
+  return "png";
+}
+
+const char* MimeForImageExt(std::string_view ext) {
+  if (ext == "jpg" || ext == "jpeg") return "image/jpeg";
+  if (ext == "gif") return "image/gif";
+  if (ext == "webp") return "image/webp";
+  if (ext == "bmp") return "image/bmp";
+  return "image/png";
+}
+
+const char* PptPrstGeomForShape(SlideShapeKind kind) {
+  switch (kind) {
+    case SlideShapeKind::RoundedRect: return "roundRect";
+    case SlideShapeKind::Ellipse: return "ellipse";
+    case SlideShapeKind::ArrowRight: return "rightArrow";
+    case SlideShapeKind::Badge: return "snipRoundRect";
+    case SlideShapeKind::Rectangle:
+    case SlideShapeKind::None:
+    default: return "rect";
+  }
+}
+
+void EmitDrawingXfrm(pugi::xml_node parent, double x_pt, double y_pt, double w_pt, double h_pt,
+                     double rotation_deg, bool use_p_prefix = false) {
+  auto xfrm = parent.append_child(use_p_prefix ? "p:xfrm" : "a:xfrm");
+  if (std::fabs(rotation_deg) > 0.01) {
+    xfrm.append_attribute("rot") = static_cast<long long>(std::llround(rotation_deg * 60000.0));
+  }
+  auto off = xfrm.append_child("a:off");
+  off.append_attribute("x") = static_cast<long long>(std::llround(std::max(0.0, x_pt) * 12700.0));
+  off.append_attribute("y") = static_cast<long long>(std::llround(std::max(0.0, y_pt) * 12700.0));
+  auto ext = xfrm.append_child("a:ext");
+  ext.append_attribute("cx") = static_cast<long long>(std::llround(std::max(12.0, w_pt) * 12700.0));
+  ext.append_attribute("cy") = static_cast<long long>(std::llround(std::max(12.0, h_pt) * 12700.0));
+}
+
+void EmitDrawingParagraphs(pugi::xml_node tx_body, const SlideElement& el) {
+  tx_body.append_child("a:bodyPr");
+  tx_body.append_child("a:lstStyle");
+  const std::string el_text_rgb = NormalizeRgb6(el.text_rgb);
+  if (el.paragraphs.empty()) {
+    tx_body.append_child("a:p").append_child("a:endParaRPr").append_attribute("lang") = "en-US";
+    return;
+  }
+  for (const auto& p : el.paragraphs) {
+    auto ap = tx_body.append_child("a:p");
+    const ParagraphAlign eff_align = (p.align != ParagraphAlign::Default) ? p.align : el.align;
+    if (eff_align != ParagraphAlign::Default || p.list.has_value()) {
+      auto ppr = ap.append_child("a:pPr");
+      if (eff_align == ParagraphAlign::Left) ppr.append_attribute("algn") = "l";
+      else if (eff_align == ParagraphAlign::Center) ppr.append_attribute("algn") = "ctr";
+      else if (eff_align == ParagraphAlign::Right) ppr.append_attribute("algn") = "r";
+      else if (eff_align == ParagraphAlign::Justify) ppr.append_attribute("algn") = "just";
+      if (p.list.has_value()) {
+        ppr.append_attribute("lvl") = p.list->level;
+        if (p.list->is_ordered) ppr.append_child("a:buAutoNum").append_attribute("type") = "arabicPeriod";
+        else ppr.append_child("a:buChar").append_attribute("char") = "\xE2\x80\xA2";
+      }
+    }
+    if (p.runs.empty()) {
+      ap.append_child("a:endParaRPr").append_attribute("lang") = "en-US";
+      continue;
+    }
+    for (const auto& run : p.runs) {
+      auto ar = ap.append_child("a:r");
+      auto rpr = ar.append_child("a:rPr");
+      rpr.append_attribute("lang") = "en-US";
+      if (run.bold) rpr.append_attribute("b") = "1";
+      if (run.italic) rpr.append_attribute("i") = "1";
+      if (run.underline) rpr.append_attribute("u") = "sng";
+      if (run.strikethrough) rpr.append_attribute("strike") = "sngStrike";
+      const std::optional<double> sz = run.font_size_pt.has_value() ? run.font_size_pt : el.font_size_pt;
+      if (sz.has_value() && *sz > 0.0) {
+        rpr.append_attribute("sz") = static_cast<long long>(std::llround(*sz * 100.0));
+      }
+      const std::string rcol = !run.color_rgb.empty() ? NormalizeRgb6(run.color_rgb) : el_text_rgb;
+      if (!rcol.empty()) {
+        rpr.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = rcol.c_str();
+      }
+      if (!run.font_family.empty()) {
+        rpr.append_child("a:latin").append_attribute("typeface") = run.font_family.c_str();
+      }
+      ar.append_child("a:t").text().set(run.text.c_str());
+    }
+  }
+}
+
 OfficeResult<huxerui::Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions& opts) {
   const Presentation* pres = doc.PresentationData();
   if (!pres || pres->slides.empty()) {
@@ -927,9 +1027,12 @@ OfficeResult<huxerui::Bytes> SerializePptx(const OfficeDocument& doc, const Writ
   AddXmlDecl(ct);
   auto troot = ct.append_child("Types");
   troot.append_attribute("xmlns") = "http://schemas.openxmlformats.org/package/2006/content-types";
-  auto add_def = [&](const char* ext, const char* mime) {
+  std::unordered_map<std::string, bool> registered_exts;
+  auto add_def = [&](const std::string& ext, const char* mime) {
+    if (registered_exts.count(ext)) return;
+    registered_exts[ext] = true;
     auto d = troot.append_child("Default");
-    d.append_attribute("Extension") = ext;
+    d.append_attribute("Extension") = ext.c_str();
     d.append_attribute("ContentType") = mime;
   };
   auto add_ovr = [&](const std::string& part, const char* mime) {
@@ -940,20 +1043,144 @@ OfficeResult<huxerui::Bytes> SerializePptx(const OfficeDocument& doc, const Writ
   add_def("rels", "application/vnd.openxmlformats-package.relationships+xml");
   add_def("xml", "application/xml");
   add_ovr("/ppt/presentation.xml", "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml");
+  add_ovr("/ppt/slideMasters/slideMaster1.xml", "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml");
+  add_ovr("/ppt/slideLayouts/slideLayout1.xml", "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml");
+  add_ovr("/ppt/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml");
   add_ovr("/docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");
   add_ovr("/docProps/app.xml", "application/vnd.openxmlformats-officedocument.extended-properties+xml");
+
+  // Minimal valid theme1.xml, slideMaster1.xml, and slideLayout1.xml for clean WPS / PowerPoint opening
+  {
+    const char* kThemeXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"HuxerUI\">"
+        "<a:themeElements>"
+        "<a:clrScheme name=\"Office\">"
+        "<a:dk1><a:srgbClr val=\"1F2328\"/></a:dk1><a:lt1><a:srgbClr val=\"FFFFFF\"/></a:lt1>"
+        "<a:dk2><a:srgbClr val=\"2B579A\"/></a:dk2><a:lt2><a:srgbClr val=\"F3F4F6\"/></a:lt2>"
+        "<a:accent1><a:srgbClr val=\"D24726\"/></a:accent1><a:accent2><a:srgbClr val=\"2B579A\"/></a:accent2>"
+        "<a:accent3><a:srgbClr val=\"217346\"/></a:accent3><a:accent4><a:srgbClr val=\"F59E0B\"/></a:accent4>"
+        "<a:accent5><a:srgbClr val=\"6366F1\"/></a:accent5><a:accent6><a:srgbClr val=\"14B8A6\"/></a:accent6>"
+        "<a:hlink><a:srgbClr val=\"1A73E8\"/></a:hlink><a:folHlink><a:srgbClr val=\"7C3AED\"/></a:folHlink>"
+        "</a:clrScheme>"
+        "<a:fontScheme name=\"Office\">"
+        "<a:majorFont><a:latin typeface=\"Calibri\"/><a:ea typeface=\"Microsoft YaHei\"/><a:cs typeface=\"Calibri\"/></a:majorFont>"
+        "<a:minorFont><a:latin typeface=\"Calibri\"/><a:ea typeface=\"Microsoft YaHei\"/><a:cs typeface=\"Calibri\"/></a:minorFont>"
+        "</a:fontScheme>"
+        "<a:fmtScheme name=\"Office\">"
+        "<a:fillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:fillStyleLst>"
+        "<a:lnStyleLst><a:ln w=\"9525\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln></a:lnStyleLst>"
+        "<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>"
+        "<a:bgFillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:bgFillStyleLst>"
+        "</a:fmtScheme>"
+        "</a:themeElements>"
+        "</a:theme>";
+    entries.push_back(internal::ZipWriteEntry{
+        .path = "ppt/theme/theme1.xml",
+        .data = StrToBytes(kThemeXml),
+        .compress = opts.compress,
+    });
+
+    const char* kMasterXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        "<p:sldMaster xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" "
+        "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" "
+        "xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\">"
+        "<p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>"
+        "<p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>"
+        "<p:grpSpPr/></p:spTree></p:cSld>"
+        "<p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" "
+        "accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>"
+        "<p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst>"
+        "</p:sldMaster>";
+    entries.push_back(internal::ZipWriteEntry{
+        .path = "ppt/slideMasters/slideMaster1.xml",
+        .data = StrToBytes(kMasterXml),
+        .compress = opts.compress,
+    });
+
+    const char* kMasterRels =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>"
+        "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\" Target=\"../theme/theme1.xml\"/>"
+        "</Relationships>";
+    entries.push_back(internal::ZipWriteEntry{
+        .path = "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+        .data = StrToBytes(kMasterRels),
+        .compress = opts.compress,
+    });
+
+    const char* kLayoutXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        "<p:sldLayout xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" "
+        "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" "
+        "xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" type=\"blank\">"
+        "<p:cSld name=\"Blank\"><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>"
+        "<p:grpSpPr/></p:spTree></p:cSld>"
+        "</p:sldLayout>";
+    entries.push_back(internal::ZipWriteEntry{
+        .path = "ppt/slideLayouts/slideLayout1.xml",
+        .data = StrToBytes(kLayoutXml),
+        .compress = opts.compress,
+    });
+
+    const char* kLayoutRels =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster\" Target=\"../slideMasters/slideMaster1.xml\"/>"
+        "</Relationships>";
+    entries.push_back(internal::ZipWriteEntry{
+        .path = "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+        .data = StrToBytes(kLayoutRels),
+        .compress = opts.compress,
+    });
+  }
 
   pugi::xml_document pdoc;
   AddXmlDecl(pdoc);
   auto proot = pdoc.append_child("p:presentation");
   proot.append_attribute("xmlns:p") = "http://schemas.openxmlformats.org/presentationml/2006/main";
+  proot.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
   proot.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  auto sm_list = proot.append_child("p:sldMasterIdLst");
+  auto sm_id = sm_list.append_child("p:sldMasterId");
+  sm_id.append_attribute("id") = "2147483648";
+  sm_id.append_attribute("r:id") = "rMaster1";
   auto sld_list = proot.append_child("p:sldIdLst");
 
   pugi::xml_document prels;
   AddXmlDecl(prels);
   auto pr = prels.append_child("Relationships");
   pr.append_attribute("xmlns") = "http://schemas.openxmlformats.org/package/2006/relationships";
+  {
+    auto mr = pr.append_child("Relationship");
+    mr.append_attribute("Id") = "rMaster1";
+    mr.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster";
+    mr.append_attribute("Target") = "slideMasters/slideMaster1.xml";
+  }
+
+  // Track emitted media binaries to deduplicate across slides
+  std::unordered_map<std::string, std::string> media_part_map;
+  std::size_t next_media_idx = 1;
+  auto ensure_ppt_media = [&](const std::string& media_id) -> std::string {
+    if (media_id.empty()) return {};
+    if (auto it = media_part_map.find(media_id); it != media_part_map.end()) return it->second;
+    const MediaAsset* asset = doc.FindMedia(media_id);
+    if (!asset || asset->bytes.empty()) return {};
+    const std::string ext = MediaExtFromMimeOrPath(*asset);
+    add_def(ext, MimeForImageExt(ext));
+    const std::string part = "ppt/media/image" + std::to_string(next_media_idx++) + "." + ext;
+    entries.push_back(internal::ZipWriteEntry{
+        .path = part,
+        .data = asset->bytes,
+        .compress = false,
+    });
+    media_part_map.emplace(media_id, part);
+    return part;
+  };
+
+  bool any_comments = false;
 
   for (std::size_t i = 0; i < pres->slides.size(); ++i) {
     const auto& slide = pres->slides[i];
@@ -971,6 +1198,18 @@ OfficeResult<huxerui::Bytes> SerializePptx(const OfficeDocument& doc, const Writ
     r.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
     r.append_attribute("Target") = ("slides/slide" + num + ".xml").c_str();
 
+    pugi::xml_document srels;
+    AddXmlDecl(srels);
+    auto sr = srels.append_child("Relationships");
+    sr.append_attribute("xmlns") = "http://schemas.openxmlformats.org/package/2006/relationships";
+    {
+      auto lr = sr.append_child("Relationship");
+      lr.append_attribute("Id") = "rLayout";
+      lr.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout";
+      lr.append_attribute("Target") = "../slideLayouts/slideLayout1.xml";
+    }
+    std::uint32_t next_srel = 1;
+
     pugi::xml_document sdoc;
     AddXmlDecl(sdoc);
     auto sroot = sdoc.append_child("p:sld");
@@ -979,7 +1218,14 @@ OfficeResult<huxerui::Bytes> SerializePptx(const OfficeDocument& doc, const Writ
     sroot.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     if (slide.hidden) sroot.append_attribute("show") = "0";
 
-    auto tree = sroot.append_child("p:cSld").append_child("p:spTree");
+    auto csld = sroot.append_child("p:cSld");
+    if (const std::string bg_rgb = NormalizeRgb6(slide.background_rgb); !bg_rgb.empty()) {
+      auto bgpr = csld.append_child("p:bg").append_child("p:bgPr");
+      bgpr.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = bg_rgb.c_str();
+      bgpr.append_child("a:effectLst");
+    }
+
+    auto tree = csld.append_child("p:spTree");
     auto nvgrp = tree.append_child("p:nvGrpSpPr");
     auto gcnv = nvgrp.append_child("p:cNvPr");
     gcnv.append_attribute("id") = "1";
@@ -989,7 +1235,11 @@ OfficeResult<huxerui::Bytes> SerializePptx(const OfficeDocument& doc, const Writ
     tree.append_child("p:grpSpPr");
 
     std::size_t shape_id = 2;
-    if (!slide.title.empty()) {
+    bool has_title_el = false;
+    for (const auto& el : slide.elements) {
+      if (el.kind == SlideElementKind::Title) { has_title_el = true; break; }
+    }
+    if (!has_title_el && !slide.title.empty()) {
       auto sp = tree.append_child("p:sp");
       auto nv = sp.append_child("p:nvSpPr");
       auto cnv = nv.append_child("p:cNvPr");
@@ -997,7 +1247,9 @@ OfficeResult<huxerui::Bytes> SerializePptx(const OfficeDocument& doc, const Writ
       cnv.append_attribute("name") = "Title";
       nv.append_child("p:cNvSpPr");
       nv.append_child("p:nvPr").append_child("p:ph").append_attribute("type") = "title";
-      sp.append_child("p:spPr");
+      auto sp_pr = sp.append_child("p:spPr");
+      EmitDrawingXfrm(sp_pr, 56.0, 32.0, pres->slide_width_pt - 112.0, 64.0, 0.0);
+      sp_pr.append_child("a:prstGeom").append_attribute("prst") = "rect";
       auto txb = sp.append_child("p:txBody");
       txb.append_child("a:bodyPr");
       txb.append_child("a:lstStyle");
@@ -1005,62 +1257,126 @@ OfficeResult<huxerui::Bytes> SerializePptx(const OfficeDocument& doc, const Writ
     }
 
     for (const auto& el : slide.elements) {
-      if (el.kind == SlideElementKind::Title) continue;
+      const double ex = el.x_pt > 0.0 ? el.x_pt : 56.0;
+      const double ey = el.y_pt > 0.0 ? el.y_pt : 120.0;
+      const double ew = el.width_pt > 0.0 ? el.width_pt : 320.0;
+      const double eh = el.height_pt > 0.0 ? el.height_pt : 80.0;
+
       if (el.kind == SlideElementKind::Table && el.table.has_value()) {
         auto gf = tree.append_child("p:graphicFrame");
         auto nv = gf.append_child("p:nvGraphicFramePr");
         auto cnv = nv.append_child("p:cNvPr");
         cnv.append_attribute("id") = static_cast<unsigned long long>(shape_id++);
-        cnv.append_attribute("name") = "Table";
+        cnv.append_attribute("name") = el.name.empty() ? "Table" : el.name.c_str();
         nv.append_child("p:cNvGraphicFramePr");
         nv.append_child("p:nvPr");
-        auto tbl = gf.append_child("a:graphic").append_child("a:graphicData").append_child("a:tbl");
+        EmitDrawingXfrm(gf, ex, ey, ew, eh, el.rotation_deg, true);
+        auto gd = gf.append_child("a:graphic").append_child("a:graphicData");
+        gd.append_attribute("uri") = "http://schemas.openxmlformats.org/drawingml/2006/table";
+        auto tbl = gd.append_child("a:tbl");
+        const std::size_t col_cnt = std::max<std::size_t>(1, el.table->ColCount());
+        auto tgrid = tbl.append_child("a:tblGrid");
+        const long long col_emu = static_cast<long long>(std::llround((ew / static_cast<double>(col_cnt)) * 12700.0));
+        for (std::size_t c = 0; c < col_cnt; ++c) {
+          tgrid.append_child("a:gridCol").append_attribute("w") = col_emu;
+        }
         for (const auto& row : el.table->rows) {
           auto tr = tbl.append_child("a:tr");
           tr.append_attribute("h") = "370840";
           for (const auto& cell : row.cells) {
-            auto txb = tr.append_child("a:tc").append_child("a:txBody");
+            auto tc = tr.append_child("a:tc");
+            if (cell.col_span > 1) tc.append_attribute("gridSpan") = cell.col_span;
+            if (cell.row_span > 1) tc.append_attribute("rowSpan") = cell.row_span;
+            auto txb = tc.append_child("a:txBody");
             txb.append_child("a:bodyPr");
             txb.append_child("a:lstStyle");
             txb.append_child("a:p").append_child("a:r").append_child("a:t").text().set(
                 cell.PlainText().c_str());
+            tc.append_child("a:tcPr");
           }
         }
-      } else if (!el.paragraphs.empty()) {
+      } else if (el.kind == SlideElementKind::Picture && !el.image_id.empty()) {
+        const std::string mpart = ensure_ppt_media(el.image_id);
+        if (!mpart.empty()) {
+          const std::string img_rid = "rImg" + std::to_string(next_srel++);
+          const std::string fname = mpart.substr(mpart.find_last_of('/') + 1);
+          auto ir = sr.append_child("Relationship");
+          ir.append_attribute("Id") = img_rid.c_str();
+          ir.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+          ir.append_attribute("Target") = ("../media/" + fname).c_str();
+
+          auto pic = tree.append_child("p:pic");
+          auto nv = pic.append_child("p:nvPicPr");
+          auto cnv = nv.append_child("p:cNvPr");
+          cnv.append_attribute("id") = static_cast<unsigned long long>(shape_id++);
+          cnv.append_attribute("name") = el.name.empty() ? "Picture" : el.name.c_str();
+          if (!el.alt_text.empty()) cnv.append_attribute("descr") = el.alt_text.c_str();
+          nv.append_child("p:cNvPicPr").append_child("a:picLocks").append_attribute("noChangeAspect") = "1";
+          nv.append_child("p:nvPr");
+
+          auto bf = pic.append_child("p:blipFill");
+          bf.append_child("a:blip").append_attribute("r:embed") = img_rid.c_str();
+          bf.append_child("a:stretch").append_child("a:fillRect");
+
+          auto sp_pr = pic.append_child("p:spPr");
+          EmitDrawingXfrm(sp_pr, ex, ey, ew, eh, el.rotation_deg);
+          auto pg = sp_pr.append_child("a:prstGeom");
+          pg.append_attribute("prst") = "rect";
+          pg.append_child("a:avLst");
+        }
+      } else if (!el.paragraphs.empty() || el.kind == SlideElementKind::Shape) {
         auto sp = tree.append_child("p:sp");
         auto nv = sp.append_child("p:nvSpPr");
         auto cnv = nv.append_child("p:cNvPr");
         cnv.append_attribute("id") = static_cast<unsigned long long>(shape_id++);
-        cnv.append_attribute("name") = el.name.empty() ? "Body" : el.name.c_str();
-        nv.append_child("p:cNvSpPr");
-        nv.append_child("p:nvPr").append_child("p:ph").append_attribute("type") = "body";
-        sp.append_child("p:spPr");
-        auto txb = sp.append_child("p:txBody");
-        txb.append_child("a:bodyPr");
-        txb.append_child("a:lstStyle");
-        for (const auto& p : el.paragraphs) {
-          auto ap = txb.append_child("a:p");
-          for (const auto& run : p.runs) {
-            ap.append_child("a:r").append_child("a:t").text().set(run.text.c_str());
-          }
+        cnv.append_attribute("name") = el.name.empty() ? "Shape" : el.name.c_str();
+        auto cnv_sp = nv.append_child("p:cNvSpPr");
+        if (el.kind == SlideElementKind::TextBox) cnv_sp.append_attribute("txBox") = "1";
+        auto nvpr = nv.append_child("p:nvPr");
+        if (el.kind == SlideElementKind::Title) nvpr.append_child("p:ph").append_attribute("type") = "title";
+        else if (el.kind == SlideElementKind::Subtitle) nvpr.append_child("p:ph").append_attribute("type") = "subTitle";
+        else if (el.kind == SlideElementKind::Body) nvpr.append_child("p:ph").append_attribute("type") = "body";
+
+        auto sp_pr = sp.append_child("p:spPr");
+        EmitDrawingXfrm(sp_pr, ex, ey, ew, eh, el.rotation_deg);
+        auto pg = sp_pr.append_child("a:prstGeom");
+        pg.append_attribute("prst") = PptPrstGeomForShape(el.shape_kind);
+        pg.append_child("a:avLst");
+        if (const std::string frgb = NormalizeRgb6(el.fill_rgb); !frgb.empty()) {
+          sp_pr.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = frgb.c_str();
+        } else {
+          sp_pr.append_child("a:noFill");
         }
+        if (const std::string srgb = NormalizeRgb6(el.stroke_rgb); !srgb.empty()) {
+          auto ln = sp_pr.append_child("a:ln");
+          ln.append_attribute("w") = "12700";
+          ln.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = srgb.c_str();
+        }
+        auto txb = sp.append_child("p:txBody");
+        EmitDrawingParagraphs(txb, el);
       }
     }
+
+    // Slide transition
+    if (slide.transition == "fade" || slide.transition == "push" ||
+        slide.transition == "wipe" || slide.transition == "zoom") {
+      auto tr = sroot.append_child("p:transition");
+      tr.append_attribute("spd") = "med";
+      if (slide.transition == "fade") tr.append_child("p:fade");
+      else if (slide.transition == "push") tr.append_child("p:push").append_attribute("dir") = "l";
+      else if (slide.transition == "wipe") tr.append_child("p:wipe").append_attribute("dir") = "l";
+      else if (slide.transition == "zoom") tr.append_child("p:zoom").append_attribute("dir") = "in";
+    }
+
     entries.push_back(MakeXmlEntry(spath, sdoc, opts.compress));
 
     if (!slide.notes.empty()) {
       const std::string npath = "ppt/notesSlides/notesSlide" + num + ".xml";
       add_ovr("/" + npath, "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml");
-
-      pugi::xml_document srels;
-      AddXmlDecl(srels);
-      auto sr = srels.append_child("Relationships");
-      sr.append_attribute("xmlns") = "http://schemas.openxmlformats.org/package/2006/relationships";
       auto nr = sr.append_child("Relationship");
       nr.append_attribute("Id") = "rNotes";
       nr.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide";
       nr.append_attribute("Target") = ("../notesSlides/notesSlide" + num + ".xml").c_str();
-      entries.push_back(MakeXmlEntry("ppt/slides/_rels/slide" + num + ".xml.rels", srels, opts.compress));
 
       pugi::xml_document ndoc;
       AddXmlDecl(ndoc);
@@ -1082,11 +1398,53 @@ OfficeResult<huxerui::Bytes> SerializePptx(const OfficeDocument& doc, const Writ
       }
       entries.push_back(MakeXmlEntry(npath, ndoc, opts.compress));
     }
+
+    if (!slide.comments.empty()) {
+      any_comments = true;
+      const std::string cpath = "ppt/comments/comment" + num + ".xml";
+      add_ovr("/" + cpath, "application/vnd.openxmlformats-officedocument.presentationml.comments+xml");
+      auto cr = sr.append_child("Relationship");
+      cr.append_attribute("Id") = "rComments";
+      cr.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments";
+      cr.append_attribute("Target") = ("../comments/comment" + num + ".xml").c_str();
+
+      pugi::xml_document cdoc;
+      AddXmlDecl(cdoc);
+      auto croot = cdoc.append_child("p:cmLst");
+      croot.append_attribute("xmlns:p") = "http://schemas.openxmlformats.org/presentationml/2006/main";
+      for (std::size_t ci = 0; ci < slide.comments.size(); ++ci) {
+        auto cm = croot.append_child("p:cm");
+        cm.append_attribute("authorId") = "0";
+        cm.append_attribute("idx") = static_cast<unsigned long long>(ci + 1);
+        if (!slide.comments[ci].date.empty()) cm.append_attribute("dt") = slide.comments[ci].date.c_str();
+        cm.append_child("p:text").text().set(slide.comments[ci].text.c_str());
+      }
+      entries.push_back(MakeXmlEntry(cpath, cdoc, opts.compress));
+    }
+
+    entries.push_back(MakeXmlEntry("ppt/slides/_rels/slide" + num + ".xml.rels", srels, opts.compress));
+  }
+
+  if (any_comments) {
+    add_ovr("/ppt/commentAuthors.xml", "application/vnd.openxmlformats-officedocument.presentationml.commentAuthors+xml");
+    const char* kAuthorsXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        "<p:cmAuthorLst xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\">"
+        "<p:cmAuthor id=\"0\" name=\"Reviewer\" initials=\"RV\" lastIdx=\"1\" clrIdx=\"0\"/>"
+        "</p:cmAuthorLst>";
+    entries.push_back(internal::ZipWriteEntry{
+        .path = "ppt/commentAuthors.xml",
+        .data = StrToBytes(kAuthorsXml),
+        .compress = opts.compress,
+    });
   }
 
   auto sld_sz = proot.append_child("p:sldSz");
   sld_sz.append_attribute("cx") = static_cast<long long>(std::llround(pres->slide_width_pt * 12700.0));
   sld_sz.append_attribute("cy") = static_cast<long long>(std::llround(pres->slide_height_pt * 12700.0));
+  auto notes_sz = proot.append_child("p:notesSz");
+  notes_sz.append_attribute("cx") = "6858000";
+  notes_sz.append_attribute("cy") = "9144000";
 
   entries.push_back(MakeXmlEntry("[Content_Types].xml", ct, opts.compress));
   entries.push_back(MakeXmlEntry("_rels/.rels", BuildRootRels("ppt/presentation.xml"), opts.compress));

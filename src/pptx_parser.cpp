@@ -116,6 +116,9 @@ void ParseTransform(pugi::xml_node sp_pr, SlideElement& el) {
   if (!sp_pr) return;
   auto xfrm = FindChildLocal(sp_pr, "xfrm");
   if (!xfrm) return;
+  if (auto rot = AttrLocal(xfrm, "rot")) {
+    if (auto v = ParseI64(*rot)) el.rotation_deg = static_cast<double>(*v) / 60000.0;
+  }
   if (auto off = FindChildLocal(xfrm, "off")) {
     if (auto x = AttrLocal(off, "x")) if (auto v = ParseI64(*x)) el.x_pt = *v / kEmuPerPoint;
     if (auto y = AttrLocal(off, "y")) if (auto v = ParseI64(*y)) el.y_pt = *v / kEmuPerPoint;
@@ -123,6 +126,38 @@ void ParseTransform(pugi::xml_node sp_pr, SlideElement& el) {
   if (auto ext = FindChildLocal(xfrm, "ext")) {
     if (auto cx = AttrLocal(ext, "cx")) if (auto v = ParseI64(*cx)) el.width_pt = *v / kEmuPerPoint;
     if (auto cy = AttrLocal(ext, "cy")) if (auto v = ParseI64(*cy)) el.height_pt = *v / kEmuPerPoint;
+  }
+}
+
+void ParseShapeStyle(pugi::xml_node sp_pr, bool is_placeholder, bool is_txbox, SlideElement& el) {
+  if (!sp_pr) return;
+  if (auto sf = FindChildLocal(sp_pr, "solidFill")) {
+    if (auto srgb = FindChildLocal(sf, "srgbClr")) {
+      if (auto v = AttrLocal(srgb, "val")) el.fill_rgb = std::string(*v);
+    }
+  }
+  if (auto ln = FindChildLocal(sp_pr, "ln")) {
+    if (auto sf = FindChildLocal(ln, "solidFill")) {
+      if (auto srgb = FindChildLocal(sf, "srgbClr")) {
+        if (auto v = AttrLocal(srgb, "val")) el.stroke_rgb = std::string(*v);
+      }
+    }
+  }
+  if (!is_placeholder) {
+    if (auto pg = FindChildLocal(sp_pr, "prstGeom")) {
+      if (auto prst = AttrLocal(pg, "prst")) {
+        if (*prst == "roundRect") el.shape_kind = SlideShapeKind::RoundedRect;
+        else if (*prst == "ellipse") el.shape_kind = SlideShapeKind::Ellipse;
+        else if (*prst == "rightArrow") el.shape_kind = SlideShapeKind::ArrowRight;
+        else if (*prst == "snipRoundRect" || *prst == "round2SameRect") el.shape_kind = SlideShapeKind::Badge;
+        else if (*prst == "rect" && !is_txbox && (!el.fill_rgb.empty() || !el.stroke_rgb.empty())) {
+          el.shape_kind = SlideShapeKind::Rectangle;
+        }
+        if (el.shape_kind != SlideShapeKind::None) {
+          el.kind = SlideElementKind::Shape;
+        }
+      }
+    }
   }
 }
 
@@ -173,13 +208,19 @@ void ParseShapeTree(const PackageState& pkg,
     if (ln == "sp") {
       SlideElement el;
       el.kind = SlideElementKind::TextBox;
+      bool is_placeholder = false;
+      bool is_txbox = false;
       if (auto nv = FindChildLocal(c, "nvSpPr")) {
         if (auto cnv = FindChildLocal(nv, "cNvPr")) {
           if (auto id = AttrLocal(cnv, "id")) el.id = std::string(*id);
           if (auto nm = AttrLocal(cnv, "name")) el.name = std::string(*nm);
         }
+        if (auto cnv_sp = FindChildLocal(nv, "cNvSpPr")) {
+          if (auto tb = AttrLocal(cnv_sp, "txBox"); tb && (*tb == "1" || *tb == "true")) is_txbox = true;
+        }
         if (auto nvpr = FindChildLocal(nv, "nvPr")) {
           if (auto ph = FindChildLocal(nvpr, "ph")) {
+            is_placeholder = true;
             auto t = AttrLocal(ph, "type").value_or("body");
             if (t == "title" || t == "ctrTitle") el.kind = SlideElementKind::Title;
             else if (t == "subTitle") el.kind = SlideElementKind::Subtitle;
@@ -187,11 +228,24 @@ void ParseShapeTree(const PackageState& pkg,
           }
         }
       }
-      ParseTransform(FindChildLocal(c, "spPr"), el);
+      pugi::xml_node sp_pr = FindChildLocal(c, "spPr");
+      ParseTransform(sp_pr, el);
+      ParseShapeStyle(sp_pr, is_placeholder, is_txbox, el);
       if (auto txb = FindChildLocal(c, "txBody")) {
         el.paragraphs = ParseTextBody(txb, rels, fonts_used);
+        if (!el.paragraphs.empty()) {
+          if (el.paragraphs.front().align != ParagraphAlign::Default) {
+            el.align = el.paragraphs.front().align;
+          }
+          for (const auto& r : el.paragraphs.front().runs) {
+            if (!r.color_rgb.empty() && el.text_rgb.empty()) el.text_rgb = r.color_rgb;
+            if (r.font_size_pt.has_value() && !el.font_size_pt.has_value()) el.font_size_pt = r.font_size_pt;
+          }
+        }
       }
-      if (!el.paragraphs.empty()) out.push_back(std::move(el));
+      if (!el.paragraphs.empty() || el.kind == SlideElementKind::Shape || !el.fill_rgb.empty()) {
+        out.push_back(std::move(el));
+      }
     } else if (ln == "pic") {
       SlideElement el;
       el.kind = SlideElementKind::Picture;
@@ -332,8 +386,27 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
 
   const RelationshipMap srels = ctx.pkg->LoadRelationships(sum.part_path);
   if (auto csld = FindChildLocal(root, "cSld")) {
+    if (auto bg = FindChildLocal(csld, "bg")) {
+      if (auto bgpr = FindChildLocal(bg, "bgPr")) {
+        if (auto sf = FindChildLocal(bgpr, "solidFill")) {
+          if (auto srgb = FindChildLocal(sf, "srgbClr")) {
+            if (auto v = AttrLocal(srgb, "val")) slide.background_rgb = std::string(*v);
+          }
+        }
+      }
+    }
     if (auto sp_tree = FindChildLocal(csld, "spTree")) {
       ParseShapeTree(*ctx.pkg, media, extract_media_bytes, fonts_used, sp_tree, srels, slide.elements);
+    }
+  }
+  if (auto tr = FindChildLocal(root, "transition")) {
+    for (pugi::xml_node ch : tr.children()) {
+      if (ch.type() != pugi::node_element) continue;
+      const std::string_view tname = NodeLocalName(ch);
+      if (tname == "fade" || tname == "push" || tname == "wipe" || tname == "zoom") {
+        slide.transition = std::string(tname);
+        break;
+      }
     }
   }
   for (const auto& el : slide.elements) {

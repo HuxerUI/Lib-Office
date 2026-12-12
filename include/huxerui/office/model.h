@@ -854,6 +854,8 @@ struct SlideElement {
   double width_pt = 0.0;
   /// Element height in typographic points.
   double height_pt = 0.0;
+  /// Clockwise rotation angle in degrees.
+  double rotation_deg = 0.0;
   /// Optional six-digit uppercase RGB hex shape fill color without '#'.
   std::string fill_rgb;
   /// Optional six-digit uppercase RGB hex shape outline color without '#'.
