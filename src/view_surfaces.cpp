@@ -1,0 +1,1053 @@
+#include <huxerui/office/view.h>
+
+#include "internal/controller_access.h"
+#include "internal/slide_stage.h"
+#include "internal/spreadsheet_view.h"
+#include "internal/view_chrome.h"
+#include "internal/word_editor.h"
+
+#include <huxerui_office_resources.h>
+#include <huxerui/app.h>
+#include <huxerui/bitmap.h>
+#include <huxerui/clipboard.h>
+#include <huxerui/color.h>
+#include <huxerui/event.h>
+#include <huxerui/file.h>
+#include <huxerui/huxerui.h>
+#include <huxerui/paint.h>
+#include <huxerui/presentation.h>
+#include <huxerui/resource.h>
+#include <huxerui/scroll.h>
+#include <huxerui/text.h>
+#include <huxerui/text_input.h>
+#include <huxerui/theme.h>
+#include <huxerui/virtual_layout.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace huxerui::office {
+
+using namespace huxerui;
+using namespace huxerui::office::internal;
+namespace strings = huxerui_office::strings;
+#define Tr(k) huxerui::UseString(k)
+
+[[huxerui::composable]]
+huxerui::View WordOutlineView(OfficeController controller) {
+  const OfficePalette pal = PaletteFor(DocumentFormat::Docx);
+  const auto outline = controller.WordOutline();
+  const std::size_t selected = controller.SelectedBlockIndex();
+
+  Views items;
+  items.Add(
+      Row {
+        Text(Tr(strings::nav_title))
+            .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+        Spacer(),
+        Text(std::to_string(outline.size()))
+            .Style(TextStyle{Font::System(11.0F), pal.ink_muted}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(12.0F, 10.0F)),
+          CrossAlign(CrossAxisAlignment::Center)));
+  items.Add(Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)));
+
+  Views nav_rows;
+  if (outline.empty()) {
+    nav_rows.Add(
+        Text(Tr(strings::nav_empty))
+            .Style(TextStyle{Font::System(12.0F), pal.ink_muted})
+            .With(Padding(12.0F)));
+  } else {
+    for (const auto& item : outline) {
+      const bool active = (item.block_index == selected);
+      const float indent = static_cast<float>(item.level > 0 ? item.level - 1 : 0) * 14.0F;
+      nav_rows.Add(
+          Row {
+            Column {}.With(
+                Frame{.width = 3.0F, .height = 22.0F},
+                Background(active ? pal.accent : Color::Transparent()),
+                CornerRadius(1.5F)),
+            Text(item.title)
+                .LineLimit(1)
+                .Overflow(TextOverflow::Ellipsis)
+                .Style(TextStyle{
+                    Font::System(item.level == 1 ? 12.5F : 12.0F)
+                        .WithWeight(active || item.level == 1 ? FontWeight::SemiBold : FontWeight::Regular),
+                    active ? pal.accent_ink : pal.ink})
+                .With(Grow(), Padding(EdgeInsets{.top = 5.0F, .right = 8.0F, .bottom = 5.0F, .left = 8.0F + indent})),
+          }.With(
+              Background(active ? pal.accent_soft : Color::Transparent()),
+              CornerRadius(3.0F),
+              CrossAlign(CrossAxisAlignment::Center),
+              PointerCursor(PointerCursorKind::Hand))
+              .OnClick([controller, idx = item.block_index] { controller.SelectBlock(idx); }));
+    }
+  }
+
+  items.Add(
+      ScrollView(Column { std::move(nav_rows) }.With(
+          Spacing(2.0F), Padding(6.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+          .With(Grow(), ScrollBar()));
+
+  return Column { std::move(items) }.With(
+      Frame{.width = 216.0F},
+      Background(pal.chrome_bg),
+      Border(pal.hairline, 1.0F),
+      CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+huxerui::View WordCanvasView(OfficeController controller, WordViewOptions options) {
+  const OfficePalette pal = PaletteFor(DocumentFormat::Docx);
+  auto doc = internal::ControllerAccess::SharedDoc(controller);
+  if (!doc || !doc->Word()) {
+    return Column { Text("No Word document loaded.").Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
+        .With(Padding(32.0F), Grow(), Background(pal.desk_bg));
+  }
+
+  const WordDocument& word = *doc->Word();
+  const float zoom = controller.Zoom();
+  const bool page_mode = (controller.WordMode() == WordLayoutMode::PageLayout);
+  const bool show_ruler = options.show_ruler && controller.ShowRuler();
+
+  auto ctx_popup = UsePopup();
+  auto mini_popup = UsePopup();
+  auto mini_layer = UseState(std::make_shared<std::optional<LayerId>>());
+  auto dismiss_mini = [mini_popup, mini_layer] {
+    auto holder = static_cast<std::shared_ptr<std::optional<LayerId>>>(mini_layer);
+    if (holder && holder->has_value()) {
+      (void)mini_popup.Dismiss(**holder);
+      holder->reset();
+    }
+  };
+  auto app_handle = UseApplication();
+
+  auto copy_to_clip = [controller, app_handle](bool cut) {
+    const std::string t = cut ? controller.CutSelectionText() : controller.CopySelectionText();
+    if (!t.empty()) {
+      if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
+        (void)cb->WriteText(t);
+      }
+    }
+  };
+  auto paste_from_clip = [controller, app_handle](bool plain_only = false) {
+    if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
+      if (auto sys = cb->ReadText(); sys && !sys->empty()) {
+        controller.PasteRichAtSelection(*sys, plain_only);
+      }
+    }
+  };
+
+  auto open_selection_mini_bar = [mini_popup, mini_layer, dismiss_mini, pal, controller, copy_to_clip](Point pos) {
+    dismiss_mini();
+    const OfficeRun run_st = controller.ActiveWordRunStyle();
+    auto holder = static_cast<std::shared_ptr<std::optional<LayerId>>>(mini_layer);
+    const LayerId id = mini_popup.ShowAt(pos, [pal, controller, run_st, copy_to_clip](PopupContext ctx) -> View {
+      return OfficePopoverShell(
+          Row {
+            MiniToggle("B", pal, run_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                       [controller] { controller.ToggleSelectedParagraphBold(); }),
+            MiniToggle("I", pal, run_st.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
+                       [controller] { controller.ToggleSelectedParagraphItalic(); }),
+            MiniToggle("U", pal, run_st.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
+                       [controller] { controller.ToggleSelectedParagraphUnderline(); }),
+            MiniToggle("S", pal, run_st.strikethrough, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::StrikeThrough,
+                       [controller] { controller.ToggleSelectedParagraphStrike(); }),
+            Column {}.With(Frame{.width = 1.0F, .height = 16.0F}, Background(pal.hairline)),
+            MiniToggle("A+", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                       [controller] { controller.AdjustSelectedParagraphFontSize(2.0); }, 26.0F),
+            MiniToggle("A-", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                       [controller] { controller.AdjustSelectedParagraphFontSize(-2.0); }, 26.0F),
+            MiniIconToggle(IconKind::Highlighter, pal, !run_st.highlight.empty(), true,
+                           [controller, hl = run_st.highlight] {
+                             controller.SetSelectedParagraphHighlight(hl.empty() ? "FFF59D" : "");
+                           }, 24.0F),
+            MiniToggle("A", pal, !run_st.color_rgb.empty(), true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                       [controller, col = run_st.color_rgb] {
+                         controller.SetSelectedParagraphColor(col.empty() ? "C00000" : "");
+                       }, 24.0F),
+            Column {}.With(Frame{.width = 1.0F, .height = 16.0F}, Background(pal.hairline)),
+            MiniIconToggle(IconKind::Copy, pal, false, true,
+                           [copy_to_clip, ctx] {
+                             copy_to_clip(false);
+                             ctx.Dismiss();
+                           }, 24.0F),
+          }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center)),
+          286.0F, pal);
+    }, PopupOptions{});
+    if (holder) *holder = id;
+  };
+
+  auto open_word_para_ctx = [ctx_popup, pal, controller, copy_to_clip, paste_from_clip,
+                             l_cut = Tr(strings::ctx_cut), l_copy = Tr(strings::ctx_copy), l_paste = Tr(strings::ctx_paste),
+                             l_paste_plain = Tr(strings::ctx_paste_plain),
+                             l_norm = Tr(strings::ctx_style_normal), l_h1 = Tr(strings::ctx_style_h1),
+                             l_h2 = Tr(strings::ctx_style_h2), l_bul = Tr(strings::ctx_style_bullet),
+                             l_ins_p = Tr(strings::ctx_insert_para_below), l_ins_t = Tr(strings::ctx_insert_table),
+                             l_link = Tr(strings::ctx_edit_link),
+                             l_cmt = Tr(strings::ctx_add_comment), l_clr = Tr(strings::ctx_clear_format),
+                             l_del = Tr(strings::ctx_delete_para)](std::size_t blk_idx, Point pos) {
+    const OfficeRun run_st = controller.ActiveWordRunStyle();
+    auto mini = [pal, controller, run_st](const PopupContext&) -> View {
+      return Row {
+        MiniToggle("B", pal, run_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                   [controller] { controller.ToggleSelectedParagraphBold(); }),
+        MiniToggle("I", pal, run_st.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
+                   [controller] { controller.ToggleSelectedParagraphItalic(); }),
+        MiniToggle("U", pal, run_st.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
+                   [controller] { controller.ToggleSelectedParagraphUnderline(); }),
+        MiniToggle("S", pal, run_st.strikethrough, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::StrikeThrough,
+                   [controller] { controller.ToggleSelectedParagraphStrike(); }),
+        MiniToggle("A+", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                   [controller] { controller.AdjustSelectedParagraphFontSize(2.0); }, 26.0F),
+        MiniToggle("A-", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                   [controller] { controller.AdjustSelectedParagraphFontSize(-2.0); }, 26.0F),
+        MiniIconToggle(IconKind::Highlighter, pal, !run_st.highlight.empty(), true,
+                       [controller, hl = run_st.highlight] {
+                         controller.SetSelectedParagraphHighlight(hl.empty() ? "FFF59D" : "");
+                       }, 24.0F),
+      }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center));
+    };
+    std::vector<OfficeMenuOption> opts = {
+        {.label = l_cut, .shortcut = "Ctrl+X", .icon = IconKind::Cut, .on_select = [copy_to_clip] { copy_to_clip(true); }},
+        {.label = l_copy, .shortcut = "Ctrl+C", .icon = IconKind::Copy, .on_select = [copy_to_clip] { copy_to_clip(false); }},
+        {.label = l_paste, .shortcut = "Ctrl+V", .icon = IconKind::Paste, .on_select = [paste_from_clip] { paste_from_clip(false); }},
+        {.label = l_paste_plain, .icon = IconKind::Paste, .on_select = [paste_from_clip] { paste_from_clip(true); }},
+        {.is_divider = true},
+    };
+    const std::size_t active_blk = controller.SelectedBlockIndex();
+    if (const OfficeDocument* d = controller.Document(); d && d->Word() && active_blk < d->Word()->blocks.size()) {
+      const auto& ab = d->Word()->blocks[active_blk];
+      if (ab.kind == BlockKind::Image) {
+        opts.push_back({.label = "Wrap: Inline (Center)", .icon = IconKind::Picture,
+                        .checked = (ab.image_wrap == ImageWrapMode::Inline),
+                        .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::Inline); }});
+        opts.push_back({.label = "Wrap: Square Left", .icon = IconKind::AlignLeft,
+                        .checked = (ab.image_wrap == ImageWrapMode::SquareLeft),
+                        .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::SquareLeft); }});
+        opts.push_back({.label = "Wrap: Square Right", .icon = IconKind::AlignRight,
+                        .checked = (ab.image_wrap == ImageWrapMode::SquareRight),
+                        .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::SquareRight); }});
+        opts.push_back({.label = "Wrap: In Front of Text", .icon = IconKind::Picture,
+                        .checked = (ab.image_wrap == ImageWrapMode::InFrontOfText),
+                        .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::InFrontOfText); }});
+        opts.push_back({.is_divider = true});
+      } else if (ab.kind == BlockKind::Chart) {
+        opts.push_back({.label = "Chart Style: Column / Bar", .icon = IconKind::Chart,
+                        .checked = (ab.chart.kind == ChartKind::Bar),
+                        .on_select = [controller, active_blk] { controller.SetWordChartKind(active_blk, ChartKind::Bar); }});
+        opts.push_back({.label = "Chart Style: Line", .icon = IconKind::Chart,
+                        .checked = (ab.chart.kind == ChartKind::Line),
+                        .on_select = [controller, active_blk] { controller.SetWordChartKind(active_blk, ChartKind::Line); }});
+        opts.push_back({.label = "Chart Style: Pie", .icon = IconKind::Palette,
+                        .checked = (ab.chart.kind == ChartKind::Pie),
+                        .on_select = [controller, active_blk] { controller.SetWordChartKind(active_blk, ChartKind::Pie); }});
+        opts.push_back({.is_divider = true});
+      }
+    }
+    opts.push_back({.label = l_norm, .icon = IconKind::PageLayout, .on_select = [controller] { controller.SetSelectedParagraphHeading(0); }});
+    opts.push_back({.label = l_h1, .icon = IconKind::TextBox, .on_select = [controller] { controller.SetSelectedParagraphHeading(1); }});
+    opts.push_back({.label = l_h2, .icon = IconKind::TextBox, .on_select = [controller] { controller.SetSelectedParagraphHeading(2); }});
+    opts.push_back({.label = l_bul, .icon = IconKind::BulletList, .on_select = [controller] { controller.ToggleSelectedParagraphList(false); }});
+    opts.push_back({.is_divider = true});
+    opts.push_back({.label = l_ins_p, .icon = IconKind::ParaPlus, .on_select = [controller, blk_idx] {
+      controller.InsertParagraphAfter(blk_idx);
+    }});
+    opts.push_back({.label = l_ins_t, .icon = IconKind::Table, .on_select = [controller] { controller.InsertTable(3, 3); }});
+    opts.push_back({.label = l_link, .icon = IconKind::Link, .on_select = [ctx_popup, pal, controller, pos] {
+      const OfficeRun cur_r = controller.ActiveWordRunStyle();
+      const std::string sel_t = controller.ActiveWordSelection().HasRange() ? controller.CopySelectionText() : std::string{};
+      ctx_popup.ShowAt(pos, [controller, pal, u = cur_r.hyperlink, l = sel_t](PopupContext ctx) -> View {
+        return OfficePopoverShell(HyperlinkPopoverBody(controller, pal, ctx, u, l), 276.0F, pal);
+      }, PopupOptions{});
+    }});
+    opts.push_back({.label = l_cmt, .icon = IconKind::Comment, .on_select = [controller] { controller.AddWordComment("Reviewer", "Review note"); }});
+    opts.push_back({.label = l_clr, .icon = IconKind::Brush, .on_select = [controller] { controller.ClearSelectedParagraphFormatting(); }});
+    opts.push_back({.is_divider = true});
+    opts.push_back({.label = l_del, .icon = IconKind::Trash, .on_select = [controller] {
+      controller.DeleteSelectedBlock();
+    }});
+    ShowOfficeContextMenuAt(ctx_popup, pos, pal, std::move(mini), std::move(opts), 238.0F);
+  };
+
+  auto open_word_table_ctx = [ctx_popup, pal, controller, copy_to_clip, paste_from_clip,
+                              l_cut = Tr(strings::ctx_cut), l_copy = Tr(strings::ctx_copy), l_paste = Tr(strings::ctx_paste),
+                              l_ra = Tr(strings::ctx_insert_row_above), l_rb = Tr(strings::ctx_insert_row_below),
+                              l_cl = Tr(strings::ctx_insert_col_left), l_cr = Tr(strings::ctx_insert_col_right),
+                              l_dr = Tr(strings::ctx_delete_row), l_dc = Tr(strings::ctx_delete_col),
+                              l_mg = Tr(strings::ctx_merge_cells), l_sp = Tr(strings::ctx_split_cell),
+                              l_bd = Tr(strings::ctx_toggle_borders), l_dt = Tr(strings::ctx_delete_table)](
+                                 std::size_t blk_idx, std::size_t r, std::size_t c, Point pos) {
+    const WordSelection cur_ws = controller.ActiveWordSelection();
+    if (!cur_ws.in_table_cell || !cur_ws.HasRange() || cur_ws.focus_block != blk_idx) {
+      controller.SelectTableCell(blk_idx, r, c);
+    }
+    const OfficeRun run_st = controller.ActiveWordRunStyle();
+    auto mini = [pal, controller, blk_idx, r, c, run_st](const PopupContext&) -> View {
+      return Row {
+        MiniToggle("B", pal, run_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                   [controller] { controller.ToggleSelectedParagraphBold(); }),
+        MiniToggle("I", pal, run_st.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
+                   [controller] { controller.ToggleSelectedParagraphItalic(); }),
+        MiniToggle("U", pal, run_st.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
+                   [controller] { controller.ToggleSelectedParagraphUnderline(); }),
+        MiniIconToggle(IconKind::Highlighter, pal, !run_st.highlight.empty(), true,
+                       [controller, hl = run_st.highlight] {
+                         controller.SetSelectedParagraphHighlight(hl.empty() ? "FFF59D" : "");
+                       }, 24.0F),
+        Column {}.With(Frame{.width = 1.0F, .height = 16.0F}, Background(pal.hairline)),
+        MiniIconToggle(IconKind::AlignLeft, pal, false, true,
+                       [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Left); }, 24.0F),
+        MiniIconToggle(IconKind::AlignCenter, pal, false, true,
+                       [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Center); }, 24.0F),
+        MiniIconToggle(IconKind::AlignRight, pal, false, true,
+                       [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Right); }, 24.0F),
+        MiniIconToggle(IconKind::FillBucket, pal, false, true,
+                       [controller, blk_idx, r, c] { controller.SetTableCellFill(blk_idx, r, c, "E8F0FE"); }, 24.0F),
+      }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center));
+    };
+    ShowOfficeContextMenuAt(ctx_popup, pos, pal, std::move(mini), {
+        {.label = l_cut, .shortcut = "Ctrl+X", .icon = IconKind::Cut, .on_select = [copy_to_clip] { copy_to_clip(true); }},
+        {.label = l_copy, .shortcut = "Ctrl+C", .icon = IconKind::Copy, .on_select = [copy_to_clip] { copy_to_clip(false); }},
+        {.label = l_paste, .shortcut = "Ctrl+V", .icon = IconKind::Paste, .on_select = [paste_from_clip] { paste_from_clip(false); }},
+        {.is_divider = true},
+        {.label = l_ra, .icon = IconKind::RowPlus, .on_select = [controller, blk_idx, r] { controller.InsertTableRow(blk_idx, r, false); }},
+        {.label = l_rb, .icon = IconKind::RowPlus, .on_select = [controller, blk_idx, r] { controller.InsertTableRow(blk_idx, r, true); }},
+        {.label = l_cl, .icon = IconKind::ColPlus, .on_select = [controller, blk_idx, c] { controller.InsertTableColumn(blk_idx, c, false); }},
+        {.label = l_cr, .icon = IconKind::ColPlus, .on_select = [controller, blk_idx, c] { controller.InsertTableColumn(blk_idx, c, true); }},
+        {.is_divider = true},
+        {.label = l_mg, .icon = IconKind::Table,
+         .on_select = [controller, blk_idx] { controller.MergeSelectedTableCells(blk_idx); }},
+        {.label = l_sp, .icon = IconKind::Grid, .on_select = [controller, blk_idx, r, c] { controller.SplitTableCell(blk_idx, r, c); }},
+        {.is_divider = true},
+        {.label = l_dr, .icon = IconKind::Trash, .on_select = [controller, blk_idx, r] { controller.DeleteTableRow(blk_idx, r); }},
+        {.label = l_dc, .icon = IconKind::Trash, .on_select = [controller, blk_idx, c] { controller.DeleteTableColumn(blk_idx, c); }},
+        {.label = l_bd, .icon = IconKind::Borders, .on_select = [controller, blk_idx] { controller.ToggleTableBorders(blk_idx); }},
+        {.label = l_dt, .icon = IconKind::Trash, .on_select = [controller, blk_idx] {
+          controller.SelectBlock(blk_idx);
+          controller.DeleteSelectedBlock();
+        }},
+    }, 228.0F);
+  };
+
+  float base_page_w = options.page_width;
+  float margin_x = 72.0F;
+  if (!word.sections.empty()) {
+    const auto& sec = word.sections.front();
+    const float ratio = static_cast<float>(sec.width_pt / 595.3);
+    base_page_w = (sec.landscape ? 1040.0F : options.page_width) * std::clamp(ratio, 0.85F, 1.35F);
+    margin_x = static_cast<float>(std::clamp(sec.margin_left_pt, 24.0, 144.0));
+  }
+  if (!page_mode) {
+    margin_x = 32.0F;
+  }
+
+  internal::WordEditorCallbacks editor_cbs{
+      .on_paragraph_context_menu = [open_word_para_ctx, dismiss_mini](std::size_t idx, Point pos) {
+        dismiss_mini();
+        open_word_para_ctx(idx, pos);
+      },
+      .on_table_context_menu = [open_word_table_ctx, dismiss_mini](std::size_t idx, std::size_t r, std::size_t c, Point pos) {
+        dismiss_mini();
+        open_word_table_ctx(idx, r, c, pos);
+      },
+      .on_selection_toolbar = [open_selection_mini_bar](Point pos) {
+        open_selection_mini_bar(pos);
+      },
+      .on_dismiss_selection_toolbar = [dismiss_mini] {
+        dismiss_mini();
+      },
+      .on_link_activated = [app_handle](std::string_view url) {
+        (void)url;
+        (void)app_handle;
+      },
+  };
+  View document_surface = internal::WordRichDocumentSurface(controller, options, std::move(editor_cbs));
+
+  Views root;
+  if (page_mode && show_ruler) {
+    const float margin_r_pt = !word.sections.empty()
+                                  ? static_cast<float>(std::clamp(word.sections.front().margin_right_pt, 24.0, 180.0))
+                                  : margin_x;
+    root.Add(WordHorizontalRuler(controller, base_page_w, margin_x, margin_r_pt, zoom, pal, options.editable));
+  }
+  root.Add(std::move(document_surface));
+  return Column { std::move(root) }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+huxerui::View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
+  const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx);
+  const CellSelection sel = controller.ActiveCellSelection();
+  const std::string addr = sel.Address();
+  const std::string formula_text = controller.ActiveFormulaBarText();
+  const std::string active_draft = controller.ActiveFormulaDraft();
+  const std::uint64_t doc_rev = internal::ControllerAccess::DocRevision(controller);
+
+  auto input_val = UseState(TextEditingValue::FromText(formula_text));
+  auto synced_addr = UseState(std::string(addr));
+  auto synced_doc_rev = UseState(std::uint64_t{doc_rev});
+  auto synced_draft = UseState(std::string{});
+
+  const std::string& prev_addr = synced_addr;
+  const std::string& prev_draft = synced_draft;
+  if (!active_draft.empty() && active_draft != prev_draft) {
+    input_val = TextEditingValue::FromText(active_draft);
+    synced_draft = active_draft;
+  } else if (prev_addr != addr || synced_doc_rev != doc_rev) {
+    input_val = TextEditingValue::FromText(formula_text);
+    synced_addr = addr;
+    synced_doc_rev = doc_rev;
+    synced_draft = std::string{};
+  }
+
+  auto fx_theme = CompactInputTheme(pal.accent, true, 12.5F, FontWeight::Regular, pal.ink, 24.0F);
+
+  return Row {
+    Row {
+      Text(addr)
+          .Align(TextAlign::Center)
+          .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), pal.ink}),
+    }.With(
+        Frame{.width = 84.0F, .height = 26.0F},
+        MainAlign(MainAxisAlignment::Center),
+        CrossAlign(CrossAxisAlignment::Center)),
+    Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(pal.hairline)),
+    Row {
+      MiniIconToggle(IconKind::Close, pal, false, editable, [controller, input_val, formula_text] {
+        controller.SetFormulaEditingDraft(false, {});
+        input_val = TextEditingValue::FromText(formula_text);
+      }, 22.0F),
+      MiniIconToggle(IconKind::Check, pal, false, editable, [controller, input_val] {
+        controller.SetFormulaEditingDraft(false, {});
+        controller.CommitFormulaBar(input_val->text);
+      }, 22.0F),
+      Text("fx")
+          .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold).WithSlant(FontSlant::Italic),
+                           pal.ink_secondary})
+          .With(Padding(EdgeInsets::Symmetric(6.0F, 0.0F))),
+    }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 0.0F)), CrossAlign(CrossAxisAlignment::Center)),
+    Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(pal.hairline)),
+    Theme(fx_theme,
+          TextField(input_val)
+              .Placeholder("=SUM(B2:B4)")
+              .OnChanged([controller, input_val, synced_draft](const TextEditingValue& v) {
+                input_val = v;
+                synced_draft = v.text;
+                const bool is_formula = (!v.text.empty() && v.text.front() == '=');
+                controller.SetFormulaEditingDraft(is_formula, is_formula ? v.text : std::string{});
+              })
+              .OnSubmitted([controller, input_val, synced_draft] {
+                controller.SetFormulaEditingDraft(false, {});
+                synced_draft = std::string{};
+                controller.CommitFormulaBar(input_val->text);
+                controller.MoveCellSelection(1, 0);
+              })
+              .With(Grow(), Padding(EdgeInsets::Symmetric(6.0F, 0.0F)), Enabled{editable})),
+  }.With(
+      Frame{.height = 28.0F},
+      Background(pal.surface),
+      Border(pal.hairline, 1.0F),
+      CrossAlign(CrossAxisAlignment::Center));
+}
+
+[[huxerui::composable]]
+huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions options) {
+  const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx);
+  auto doc = internal::ControllerAccess::SharedDoc(controller);
+  if (!doc || !doc->WorkbookData() || doc->WorkbookData()->sheets.empty()) {
+    return Column { Text("No workbook loaded.").Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
+        .With(Padding(24.0F), Grow(), Background(pal.surface));
+  }
+
+  auto ctx_popup = UsePopup();
+  auto app_handle = UseApplication();
+
+  auto open_excel_ctx = [ctx_popup, pal, controller, app_handle,
+                         l_cut = Tr(strings::ctx_cut), l_copy = Tr(strings::ctx_copy),
+                         l_paste = Tr(strings::ctx_paste), l_clr = Tr(strings::ctx_clear_content),
+                         l_ir = Tr(strings::btn_ins_row), l_ic = Tr(strings::btn_ins_col),
+                         l_dr = Tr(strings::btn_del_row), l_dc = Tr(strings::btn_del_col),
+                         l_sum = Tr(strings::ctx_auto_sum), l_asc = Tr(strings::ctx_sort_asc),
+                         l_desc = Tr(strings::ctx_sort_desc), l_frz = Tr(strings::ctx_freeze_top),
+                         l_frz_col = Tr(strings::ctx_freeze_col), l_merge = Tr(strings::btn_merge_center)](Point pos) {
+    auto mini = [pal, controller](const PopupContext&) -> View {
+      return Row {
+        MiniToggle("B", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                   [controller] { controller.ToggleActiveCellBold(); }),
+        MiniToggle("I", pal, false, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
+                   [controller] { controller.ToggleActiveCellItalic(); }),
+        MiniToggle("U", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
+                   [controller] { controller.ToggleActiveCellUnderline(); }),
+        MiniIconToggle(IconKind::AlignLeft, pal, false, true,
+                       [controller] { controller.SetActiveCellAlign(ParagraphAlign::Left); }, 24.0F),
+        MiniIconToggle(IconKind::AlignCenter, pal, false, true,
+                       [controller] { controller.SetActiveCellAlign(ParagraphAlign::Center); }, 24.0F),
+        MiniIconToggle(IconKind::AlignRight, pal, false, true,
+                       [controller] { controller.SetActiveCellAlign(ParagraphAlign::Right); }, 24.0F),
+        MiniToggle("%", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [controller] { controller.FormatActiveCellNumber("percent"); }, 24.0F),
+      }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center));
+    };
+    ShowOfficeContextMenuAt(ctx_popup, pos, pal, std::move(mini), {
+        {.label = l_cut, .shortcut = "Ctrl+X", .icon = IconKind::Cut, .on_select = [controller, app_handle] {
+          const std::string t = controller.CutSelectionText();
+          if (!t.empty()) {
+            if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) (void)cb->WriteText(t);
+          }
+        }},
+        {.label = l_copy, .shortcut = "Ctrl+C", .icon = IconKind::Copy, .on_select = [controller, app_handle] {
+          const std::string t = controller.CopySelectionText();
+          if (!t.empty()) {
+            if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) (void)cb->WriteText(t);
+          }
+        }},
+        {.label = l_paste, .shortcut = "Ctrl+V", .icon = IconKind::Paste, .on_select = [controller, app_handle] {
+          if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
+            if (auto sys = cb->ReadText(); sys && !sys->empty()) controller.PasteTextAtSelection(*sys);
+          }
+        }},
+        {.label = l_clr, .shortcut = "Del", .icon = IconKind::Close, .on_select = [controller] {
+          controller.ClearActiveCell();
+        }},
+        {.is_divider = true},
+        {.label = l_ir, .icon = IconKind::RowPlus, .on_select = [controller] { controller.InsertRowAtSelection(); }},
+        {.label = l_ic, .icon = IconKind::ColPlus, .on_select = [controller] { controller.InsertColumnAtSelection(); }},
+        {.label = l_dr, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteRowAtSelection(); }},
+        {.label = l_dc, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteColumnAtSelection(); }},
+        {.is_divider = true},
+        {.label = l_sum, .icon = IconKind::AutoSum, .on_select = [controller] { controller.AutoSumActiveCell(); }},
+        {.label = l_merge, .icon = IconKind::Table, .checked = controller.IsActiveSelectionMerged(),
+         .on_select = [controller] { controller.ToggleMergeAndCenterSelection(); }},
+        {.label = l_asc, .icon = IconKind::SortAsc, .on_select = [controller] { controller.SortActiveSheetByColumn(true); }},
+        {.label = l_desc, .icon = IconKind::SortDesc, .on_select = [controller] { controller.SortActiveSheetByColumn(false); }},
+        {.label = l_frz, .icon = IconKind::Freeze, .checked = controller.IsTopRowFrozen(), .on_select = [controller] { controller.ToggleFreezeTopRow(); }},
+        {.label = l_frz_col, .icon = IconKind::Freeze, .checked = controller.IsFirstColumnFrozen(), .on_select = [controller] { controller.ToggleFreezeFirstColumn(); }},
+        {.is_divider = true},
+        {.label = "Hide Row", .icon = IconKind::Table, .on_select = [controller] { controller.HideActiveRow(); }},
+        {.label = "Hide Column", .icon = IconKind::Table, .on_select = [controller] { controller.HideActiveColumn(); }},
+        {.label = "Unhide All Rows & Columns", .icon = IconKind::Freeze, .on_select = [controller] {
+          controller.UnhideAllRows();
+          controller.UnhideAllColumns();
+        }},
+    }, 238.0F);
+  };
+
+  const auto& sheets = doc->WorkbookData()->sheets;
+  const std::size_t s_idx = std::min(controller.ActiveSheetIndex(), sheets.size() - 1);
+  const Worksheet& ws = sheets[s_idx];
+  const float zoom = controller.Zoom();
+
+  auto open_filter_popup = [ctx_popup, pal, controller,
+                            l_asc = Tr(strings::ctx_sort_asc), l_desc = Tr(strings::ctx_sort_desc),
+                            l_all = Tr(strings::menu_filter_all)](std::uint32_t col, Point pos) {
+    const auto vals = controller.DistinctColumnValues(col);
+    std::vector<OfficeMenuOption> items;
+    items.push_back({.label = l_asc, .icon = IconKind::SortAsc, .on_select = [controller, col] {
+      controller.SelectCell(1, col);
+      controller.SortActiveSheetByColumn(true);
+    }});
+    items.push_back({.label = l_desc, .icon = IconKind::SortDesc, .on_select = [controller, col] {
+      controller.SelectCell(1, col);
+      controller.SortActiveSheetByColumn(false);
+    }});
+    items.push_back({.is_divider = true});
+    items.push_back({.label = l_all, .icon = IconKind::Check, .on_select = [controller, col] {
+      controller.ApplyColumnFilter(col, {});
+    }});
+    const std::size_t limit = std::min<std::size_t>(vals.size(), 12);
+    for (std::size_t vi = 0; vi < limit; ++vi) {
+      const std::string& v = vals[vi];
+      items.push_back({.label = v, .on_select = [controller, col, v] {
+        controller.ApplyColumnFilter(col, {v});
+      }});
+    }
+    ShowOfficeContextMenuAt(ctx_popup, pos, pal, {}, std::move(items), 210.0F);
+  };
+
+  Views grid_col_views;
+  grid_col_views.Add(internal::SpreadsheetGridSurface(
+      controller, options,
+      internal::SpreadsheetSurfaceCallbacks{
+          .on_context_menu = open_excel_ctx,
+          .on_filter_column = open_filter_popup,
+      }));
+
+  if (!ws.charts.empty()) {
+    Views chart_strip;
+    for (std::size_t ci = 0; ci < ws.charts.size(); ++ci) {
+      chart_strip.Add(OfficeChartCard(
+          ws.charts[ci], pal, 380.0F, zoom,
+          [controller, ci](ChartKind k) { controller.SetSheetChartKind(ci, k); },
+          [controller, ci] { controller.RemoveSheetChart(ci); }));
+    }
+    grid_col_views.Add(
+        ScrollView(Row { std::move(chart_strip) }.With(Spacing(10.0F), Padding(10.0F)))
+            .ScrollAxis(Axis::Horizontal)
+            .With(Frame{.height = 250.0F}, Background(pal.chrome_bg), Border(pal.hairline, 1.0F)));
+  }
+
+  return Column { std::move(grid_col_views) }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View SheetRenamePopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
+                            std::string current_name) {
+  auto name_val = UseState(TextEditingValue::FromText(current_name));
+  auto input_theme = CompactInputTheme(pal.accent, false, 12.0F, FontWeight::Regular, pal.ink, 28.0F, {}, pal.surface);
+  return Column {
+    Text(Tr(strings::menu_rename_sheet))
+        .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Theme(input_theme,
+          TextField(name_val)
+              .Placeholder(Tr(strings::sheet_rename_placeholder))
+              .OnChanged([name_val](const TextEditingValue& v) { name_val = v; })
+              .OnSubmitted([controller, name_val, ctx] {
+                if (!name_val->text.empty()) controller.RenameActiveSheet(name_val->text);
+                ctx.Dismiss();
+              })),
+    Row {
+      Spacer(),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(12.0F, 5.0F)),
+          Background(pal.accent),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, name_val, ctx] {
+            if (!name_val->text.empty()) controller.RenameActiveSheet(name_val->text);
+            ctx.Dismiss();
+          }),
+    }.With(CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+huxerui::View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
+  const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx);
+  const OfficeDocument* doc = controller.Document();
+  if (!doc || !doc->WorkbookData()) return Row {}.With(Frame{.height = 30.0F});
+
+  const std::size_t active = controller.ActiveSheetIndex();
+  auto tab_popup = UsePopup();
+  Views tabs;
+  tabs.Add(
+      Row {
+        OfficeIcon(IconKind::ChevronLeft, pal.ink_muted, 13.0F),
+        OfficeIcon(IconKind::ChevronRight, pal.ink_muted, 13.0F),
+      }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(6.0F, 0.0F)), CrossAlign(CrossAxisAlignment::Center)));
+
+  const auto& sheets = doc->WorkbookData()->sheets;
+  const std::size_t sheet_count = sheets.size();
+  for (std::size_t i = 0; i < sheets.size(); ++i) {
+    const bool is_cur = (i == active);
+    const std::string tab_hex = sheets[i].tab_color_rgb;
+    const Color bar_color = !tab_hex.empty() ? ParseHexColor(tab_hex, pal.accent)
+                                             : (is_cur ? pal.accent : Color::Transparent());
+    const std::string sname = sheets[i].name;
+    tabs.Add(
+        Column {
+          Row {
+            Text(sname)
+                .Style(TextStyle{
+                    Font::System(12.0F).WithWeight(is_cur ? FontWeight::SemiBold : FontWeight::Regular),
+                    is_cur ? pal.accent_ink : pal.ink_secondary}),
+          }.With(
+              Frame{.height = 26.0F},
+              Padding(EdgeInsets::Symmetric(14.0F, 0.0F)),
+              CrossAlign(CrossAxisAlignment::Center)),
+          Column {}.With(
+              Frame{.height = !tab_hex.empty() ? 3.0F : 2.0F},
+              Background(bar_color)),
+        }.With(
+            Background(is_cur ? pal.surface : Color::Transparent()),
+            CornerRadius(CornerRadii{0.0F, 0.0F, 3.0F, 3.0F}),
+            CrossAlign(CrossAxisAlignment::Stretch),
+            PointerCursor(PointerCursorKind::Hand))
+            .OnClick([controller, i] { controller.SetActiveSheet(i); })
+            .On<ViewEvents::ContextMenuRequested>(
+                [tab_popup, pal, controller, i, sname, sheet_count,
+                 l_new = Tr(strings::btn_new_sheet), l_dup = Tr(strings::btn_dup_sheet),
+                 l_ren = Tr(strings::menu_rename_sheet), l_del = Tr(strings::btn_del_sheet),
+                 l_clr = Tr(strings::menu_tab_color)](Point pos) {
+                  controller.SetActiveSheet(i);
+                  auto color_row = [pal, controller](const PopupContext& ctx) -> View {
+                    Views dots;
+                    for (const char* hex : {"217346", "2B579A", "D24726", "D97706", "7C3AED", ""}) {
+                      const bool clear = (hex[0] == '\0');
+                      const Color c = clear ? Color::White() : ParseHexColor(hex, pal.accent);
+                      dots.Add(Column {}.With(
+                                   Frame{.width = 18.0F, .height = 18.0F},
+                                   Background(c),
+                                   Border(clear ? pal.danger : pal.border_strong, 1.0F),
+                                   CornerRadius(9.0F),
+                                   PointerCursor(PointerCursorKind::Hand))
+                                   .OnClick([controller, hex_s = std::string(hex), ctx] {
+                                     controller.SetActiveSheetTabColor(hex_s);
+                                     ctx.Dismiss();
+                                   }));
+                    }
+                    return Row { std::move(dots) }.With(Spacing(5.0F), Padding(EdgeInsets::Symmetric(6.0F, 4.0F)),
+                                                        CrossAlign(CrossAxisAlignment::Center));
+                  };
+                  ShowOfficeContextMenuAt(tab_popup, pos, pal, std::move(color_row), {
+                      {.label = l_new, .icon = IconKind::SheetPlus, .on_select = [controller, sheet_count] {
+                        controller.AddSheet("Sheet " + std::to_string(sheet_count + 1));
+                      }},
+                      {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] {
+                        controller.DuplicateActiveSheet();
+                      }},
+                      {.label = l_ren, .icon = IconKind::TrackEdit, .on_select = [tab_popup, pos, pal, controller, sname] {
+                        tab_popup.ShowAt(Point{pos.x, std::max(40.0F, pos.y - 96.0F)},
+                                         [controller, pal, sname](PopupContext ctx) -> View {
+                                           return OfficePopoverShell(SheetRenamePopoverBody(controller, pal, ctx, sname), 228.0F, pal);
+                                         }, PopupOptions{});
+                      }},
+                      {.is_divider = true},
+                      {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] {
+                        controller.DeleteActiveSheet();
+                      }},
+                  }, 192.0F);
+                  (void)l_clr;
+                }));
+  }
+
+  if (allow_add) {
+    tabs.Add(
+        Row {
+          OfficeIcon(IconKind::ZoomPlus, pal.ink_secondary, 13.0F),
+        }.With(
+            Frame{.width = 24.0F, .height = 24.0F},
+            MainAlign(MainAxisAlignment::Center),
+            CrossAlign(CrossAxisAlignment::Center),
+            Background(pal.surface),
+            Border(pal.hairline, 1.0F),
+            CornerRadius(12.0F),
+            PointerCursor(PointerCursorKind::Hand))
+            .OnClick([controller, count = sheets.size()] {
+              controller.AddSheet("Sheet " + std::to_string(count + 1));
+            }));
+  }
+  tabs.Add(Spacer());
+
+  return Row { std::move(tabs) }.With(
+      Frame{.height = 30.0F},
+      Spacing(2.0F),
+      Padding(EdgeInsets::Symmetric(4.0F, 0.0F)),
+      Background(pal.chrome_bg),
+      Border(pal.hairline, 1.0F),
+      CrossAlign(CrossAxisAlignment::Center));
+}
+
+[[huxerui::composable]]
+huxerui::View SlideThumbnailListView(OfficeController controller, bool editable) {
+  const OfficePalette pal = PaletteFor(DocumentFormat::Pptx);
+  const OfficeDocument* doc = controller.Document();
+  if (!doc || !doc->PresentationData()) return Column {}.With(Frame{.width = 192.0F});
+
+  const auto& pres = *doc->PresentationData();
+  const std::size_t active = controller.ActiveSlideIndex();
+  auto thumb_ctx = UsePopup();
+
+  auto open_thumb_ctx = [thumb_ctx, pal, controller,
+                         l_new = Tr(strings::ctx_new_slide), l_dup = Tr(strings::ctx_dup_slide),
+                         l_up = Tr(strings::ctx_move_up), l_dn = Tr(strings::ctx_move_down),
+                         l_del = Tr(strings::ctx_delete_slide), l_play = Tr(strings::ctx_present_from_here)](
+                            std::size_t slide_i, Point pos) {
+    controller.SetActiveSlide(slide_i);
+    ShowOfficeContextMenuAt(thumb_ctx, pos, pal, {}, {
+        {.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { controller.AddSlide(); }},
+        {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.DuplicateActiveSlide(); }},
+        {.is_divider = true},
+        {.label = l_up, .icon = IconKind::ArrowUp, .on_select = [controller] { controller.MoveActiveSlide(-1); }},
+        {.label = l_dn, .icon = IconKind::ArrowDown, .on_select = [controller] { controller.MoveActiveSlide(1); }},
+        {.is_divider = true},
+        {.label = l_play, .icon = IconKind::Play, .on_select = [controller] { controller.SetPresenting(true); }},
+        {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteActiveSlide(); }},
+    }, 212.0F);
+  };
+
+  Views header;
+  header.Add(Text(Tr(strings::slides_title))
+                 .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), pal.ink}));
+  header.Add(Spacer());
+  if (editable) {
+    header.Add(MiniIconToggle(IconKind::SlidePlus, pal, false, true, [controller] {
+      controller.AddSlide("New Slide", "Click to add slide content");
+    }, 22.0F));
+    header.Add(MiniIconToggle(IconKind::Duplicate, pal, false, true, [controller] {
+      controller.DuplicateActiveSlide();
+    }, 22.0F));
+    header.Add(MiniIconToggle(IconKind::ArrowUp, pal, false, active > 0, [controller] {
+      controller.MoveActiveSlide(-1);
+    }, 20.0F));
+    header.Add(MiniIconToggle(IconKind::ArrowDown, pal, false, active + 1 < pres.slides.size(), [controller] {
+      controller.MoveActiveSlide(1);
+    }, 20.0F));
+    header.Add(MiniIconToggle(IconKind::Trash, pal, false, pres.slides.size() > 1, [controller] {
+      controller.DeleteActiveSlide();
+    }, 20.0F));
+  }
+
+  auto doc_sp = internal::ControllerAccess::SharedDoc(controller);
+  auto drag_from = UseState<std::optional<std::size_t>>(std::nullopt);
+  const float thumb_w = 154.0F;
+  const float thumb_h = std::clamp(thumb_w * static_cast<float>(pres.slide_height_pt / std::max(1.0, pres.slide_width_pt)), 76.0F, 118.0F);
+
+  Views thumbs;
+  for (std::size_t i = 0; i < pres.slides.size(); ++i) {
+    const bool is_cur = (i == active);
+    const auto& slide = pres.slides[i];
+    const std::optional<std::size_t> cur_drag = drag_from;
+    const bool is_dragging_this = (cur_drag.has_value() && *cur_drag == i);
+
+    thumbs.Add(
+        Row {
+          Column {
+            Text(std::to_string(i + 1))
+                .Style(TextStyle{Font::System(11.0F).WithWeight(is_cur ? FontWeight::Bold : FontWeight::Regular),
+                                 is_cur ? pal.accent : pal.ink_muted}),
+            (slide.transition != "none" && !slide.transition.empty())
+                ? OfficeIcon(IconKind::Sparkle, pal.accent, 10.0F)
+                : View(Column {}.With(Frame{.height = 1.0F})),
+          }.With(Frame{.width = 18.0F}, Spacing(3.0F), Padding(EdgeInsets{.top = 4.0F}),
+                 CrossAlign(CrossAxisAlignment::Center)),
+          Canvas([doc_sp, i](PaintContext& p, Size s) {
+            if (!doc_sp || !doc_sp->PresentationData() || i >= doc_sp->PresentationData()->slides.size()) return;
+            const auto& pr = *doc_sp->PresentationData();
+            internal::PaintSlideContent(p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
+          }).With(
+              Frame{.width = thumb_w, .height = thumb_h},
+              Border(is_cur ? pal.accent : pal.border_strong, is_cur ? 2.0F : 1.0F),
+              CornerRadius(3.0F)),
+        }.Key(i).With(
+            Spacing(4.0F),
+            Padding(EdgeInsets::Symmetric(4.0F, 4.0F)),
+            Background(is_dragging_this ? Color{pal.accent.red, pal.accent.green, pal.accent.blue, 0.16F}
+                                        : (is_cur ? pal.accent_soft : Color::Transparent())),
+            CornerRadius(4.0F),
+            PointerCursor(PointerCursorKind::Hand))
+            .On<ViewEvents::Pointer>([controller, editable, i, drag_from](const PointerEvent& ev) {
+              if (ev.changed_button == PointerButton::Secondary) return;
+              if (ev.type == PointerEventType::Down) {
+                controller.SetActiveSlide(i);
+                if (editable) drag_from = i;
+              } else if (ev.type == PointerEventType::Up) {
+                const std::optional<std::size_t> from = drag_from;
+                drag_from = std::nullopt;
+                if (editable && from.has_value() && *from != i) {
+                  controller.MoveSlideTo(*from, i);
+                }
+              }
+            })
+            .On<ViewEvents::ContextMenuRequested>([open_thumb_ctx, i](Point pos) {
+              open_thumb_ctx(i, pos);
+            }));
+  }
+
+  return Column {
+    Row { std::move(header) }.With(
+        Padding(EdgeInsets::Symmetric(8.0F, 8.0F)),
+        CrossAlign(CrossAxisAlignment::Center)),
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+    ScrollView(Column { std::move(thumbs) }.With(
+        Spacing(4.0F), Padding(6.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+        .With(Grow(), ScrollBar()),
+  }.With(
+      Frame{.width = 198.0F},
+      Background(pal.chrome_bg),
+      Border(pal.hairline, 1.0F),
+      CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+huxerui::View SlideStageView(OfficeController controller, bool editable) {
+  const OfficePalette pal = PaletteFor(DocumentFormat::Pptx);
+  const OfficeDocument* doc = controller.Document();
+  if (!doc || !doc->PresentationData() || doc->PresentationData()->slides.empty()) {
+    return Column { Text("No presentation loaded.").Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
+        .With(Padding(32.0F), Grow(), Background(pal.desk_bg));
+  }
+
+  const auto& pres = *doc->PresentationData();
+
+  if (controller.SlideSorterMode()) {
+    auto doc_sp = internal::ControllerAccess::SharedDoc(controller);
+    Views grid_rows;
+    const std::size_t per_row = 3;
+    for (std::size_t r0 = 0; r0 < pres.slides.size(); r0 += per_row) {
+      Views row_cards;
+      for (std::size_t i = r0; i < std::min(pres.slides.size(), r0 + per_row); ++i) {
+        const bool is_cur = (i == controller.ActiveSlideIndex());
+        row_cards.Add(
+            Column {
+              Canvas([doc_sp, i](PaintContext& p, Size s) {
+                if (!doc_sp || !doc_sp->PresentationData() || i >= doc_sp->PresentationData()->slides.size()) return;
+                const auto& pr = *doc_sp->PresentationData();
+                internal::PaintSlideContent(p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
+              }).With(Frame{.width = 260.0F, .height = 148.0F}),
+            }.Key(i).With(
+                Frame{.width = 262.0F, .height = 150.0F},
+                Border(is_cur ? pal.accent : pal.border_strong, is_cur ? 2.5F : 1.0F),
+                CornerRadius(6.0F),
+                PointerCursor(PointerCursorKind::Hand))
+                .OnClick([controller, i] {
+                  controller.SetActiveSlide(i);
+                  controller.SetSlideSorterMode(false);
+                }));
+      }
+      grid_rows.Add(Row { std::move(row_cards) }.With(Spacing(16.0F)));
+    }
+    return ScrollView(Column { std::move(grid_rows) }.With(Spacing(16.0F), Padding(24.0F)))
+        .With(Grow(), Background(pal.desk_bg), ScrollBar());
+  }
+
+  auto stage_ctx = UsePopup();
+  auto app_handle = UseApplication();
+
+  auto open_slide_ctx = [stage_ctx, pal, controller, app_handle,
+                         l_front = Tr(strings::ctx_bring_front), l_back = Tr(strings::ctx_send_back),
+                         l_dup_el = Tr(strings::ctx_dup_element), l_del_el = Tr(strings::ctx_del_element),
+                         l_copy = Tr(strings::ctx_copy), l_paste = Tr(strings::ctx_paste),
+                         l_new = Tr(strings::ctx_new_slide), l_dup = Tr(strings::ctx_dup_slide),
+                         l_tb = Tr(strings::ctx_insert_textbox), l_tbl = Tr(strings::ctx_insert_table),
+                         l_ch = Tr(strings::ctx_insert_chart), l_play = Tr(strings::ctx_present_from_here),
+                         l_del = Tr(strings::ctx_delete_slide)](std::optional<std::size_t> el_idx, Point pos) {
+    std::vector<OfficeMenuOption> items;
+    if (el_idx.has_value()) {
+      const std::size_t ei = *el_idx;
+      items.push_back({.label = l_front, .icon = IconKind::ArrowUp, .on_select = [controller, ei] {
+        controller.ReorderSlideElementZ(ei, true);
+      }});
+      items.push_back({.label = l_back, .icon = IconKind::ArrowDown, .on_select = [controller, ei] {
+        controller.ReorderSlideElementZ(ei, false);
+      }});
+      items.push_back({.label = l_dup_el, .icon = IconKind::Duplicate, .on_select = [controller, ei] {
+        controller.DuplicateSlideElement(ei);
+      }});
+      items.push_back({.label = l_del_el, .shortcut = "Del", .icon = IconKind::Trash, .on_select = [controller] {
+        controller.RemoveSelectedSlideElements();
+      }});
+      items.push_back({.is_divider = true});
+      items.push_back({.label = "Align Left", .icon = IconKind::AlignLeft, .on_select = [controller] {
+        controller.AlignSelectedSlideElements("left");
+      }});
+      items.push_back({.label = "Align Center", .icon = IconKind::AlignCenter, .on_select = [controller] {
+        controller.AlignSelectedSlideElements("center");
+      }});
+      items.push_back({.label = "Align Right", .icon = IconKind::AlignRight, .on_select = [controller] {
+        controller.AlignSelectedSlideElements("right");
+      }});
+      if (controller.SelectedSlideElements().size() >= 3) {
+        items.push_back({.label = "Distribute Horizontally", .icon = IconKind::AlignCenter, .on_select = [controller] {
+          controller.AlignSelectedSlideElements("distribute_h");
+        }});
+        items.push_back({.label = "Distribute Vertically", .icon = IconKind::AlignCenter, .on_select = [controller] {
+          controller.AlignSelectedSlideElements("distribute_v");
+        }});
+      }
+      items.push_back({.is_divider = true});
+    }
+    items.push_back({.label = l_copy, .shortcut = "Ctrl+C", .icon = IconKind::Copy, .on_select = [controller, app_handle] {
+      const std::string t = controller.CopySelectionText();
+      if (!t.empty()) {
+        if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) (void)cb->WriteText(t);
+      }
+    }});
+    items.push_back({.label = l_paste, .shortcut = "Ctrl+V", .icon = IconKind::Paste, .on_select = [controller, app_handle] {
+      if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
+        if (auto sys = cb->ReadText(); sys && !sys->empty()) controller.PasteTextAtSelection(*sys);
+      }
+    }});
+    items.push_back({.is_divider = true});
+    items.push_back({.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { controller.AddSlide(); }});
+    items.push_back({.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.DuplicateActiveSlide(); }});
+    items.push_back({.is_divider = true});
+    items.push_back({.label = l_tb, .icon = IconKind::TextBox, .on_select = [controller] { controller.AddTextBoxToActiveSlide(); }});
+    items.push_back({.label = l_tbl, .icon = IconKind::Table, .on_select = [controller] { controller.AddTableToActiveSlide(3, 3); }});
+    items.push_back({.label = l_ch, .icon = IconKind::Chart, .on_select = [controller] { controller.AddChartToActiveSlide(ChartKind::Bar, "Metrics"); }});
+    items.push_back({.is_divider = true});
+    items.push_back({.label = l_play, .icon = IconKind::Play, .on_select = [controller] { controller.SetPresenting(true); }});
+    items.push_back({.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteActiveSlide(); }});
+    ShowOfficeContextMenuAt(stage_ctx, pos, pal, {}, std::move(items), 228.0F);
+  };
+
+  View stage_canvas = internal::SlideStageSurface(
+      controller, editable,
+      internal::SlideStageCallbacks{.on_context_menu = open_slide_ctx});
+
+  return ScrollView(
+      Column {
+        Row {
+          Spacer(),
+          std::move(stage_canvas),
+          Spacer(),
+        },
+      }.With(Padding(28.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+      .With(Grow(), Background(pal.desk_bg), ScrollBar())
+      .On<ViewEvents::ScrollInput>([controller](const ScrollInputEvent& ev) {
+        if (ev.modifiers.control) {
+          if (ev.delta_y > 0.0F) controller.ZoomIn();
+          else if (ev.delta_y < 0.0F) controller.ZoomOut();
+          return true;
+        }
+        return false;
+      });
+}
+
+[[huxerui::composable]]
+huxerui::View SlideNotesView(OfficeController controller, bool editable) {
+  const OfficePalette pal = PaletteFor(DocumentFormat::Pptx);
+  const OfficeDocument* doc = controller.Document();
+  if (!doc || !doc->PresentationData() || doc->PresentationData()->slides.empty()) {
+    return Column {}.With(Frame{.height = 0.0F});
+  }
+  const std::size_t idx = std::min(controller.ActiveSlideIndex(), doc->PresentationData()->slides.size() - 1);
+  const std::string cur_notes = doc->PresentationData()->slides[idx].NotesText();
+
+  auto notes_val = UseState(TextEditingValue::FromText(cur_notes));
+  auto synced_idx = UseState(std::size_t{idx});
+  if (synced_idx != idx) {
+    notes_val = TextEditingValue::FromText(cur_notes);
+    synced_idx = idx;
+  }
+
+  auto theme = CompactInputTheme(pal.accent, true, 12.0F, FontWeight::Regular, pal.ink_secondary, 26.0F);
+  return Row {
+    Text(Tr(strings::notes_label))
+        .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), pal.ink_secondary})
+        .With(Padding(EdgeInsets::Symmetric(10.0F, 0.0F))),
+    Column {}.With(Frame{.width = 1.0F, .height = 20.0F}, Background(pal.hairline)),
+    Theme(theme,
+          TextField(notes_val)
+              .Placeholder("Click to add speaker notes...")
+              .OnChanged([controller, notes_val](const TextEditingValue& v) {
+                notes_val = v;
+                controller.EditActiveSlideNotes(v.text);
+              })
+              .With(Grow(), Padding(EdgeInsets::Symmetric(8.0F, 0.0F)), Enabled{editable})),
+  }.With(
+      Frame{.height = 36.0F},
+      Background(pal.surface),
+      Border(pal.hairline, 1.0F),
+      CrossAlign(CrossAxisAlignment::Center));
+}
+
+
+#undef Tr
+} // namespace huxerui::office

@@ -1,0 +1,1636 @@
+#include <huxerui/office/view.h>
+
+#include "internal/controller_access.h"
+#include "internal/slide_stage.h"
+#include "internal/spreadsheet_view.h"
+#include "internal/view_chrome.h"
+#include "internal/word_editor.h"
+
+#include <huxerui_office_resources.h>
+#include <huxerui/app.h>
+#include <huxerui/bitmap.h>
+#include <huxerui/clipboard.h>
+#include <huxerui/color.h>
+#include <huxerui/event.h>
+#include <huxerui/file.h>
+#include <huxerui/huxerui.h>
+#include <huxerui/paint.h>
+#include <huxerui/presentation.h>
+#include <huxerui/resource.h>
+#include <huxerui/scroll.h>
+#include <huxerui/text.h>
+#include <huxerui/text_input.h>
+#include <huxerui/theme.h>
+#include <huxerui/virtual_layout.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace huxerui::office::internal {
+
+using namespace huxerui;
+namespace strings = huxerui_office::strings;
+#define Tr(k) huxerui::UseString(k)
+
+std::string FormatExtName(DocumentFormat fmt) {
+  switch (fmt) {
+    case DocumentFormat::Docx: return "docx";
+    case DocumentFormat::Xlsx: return "xlsx";
+    case DocumentFormat::Pptx: return "pptx";
+    default: return "office";
+  }
+}
+
+std::string SafeFirstUtf8CodePoint(std::string_view s, std::string_view fallback) {
+  if (s.empty()) return std::string(fallback);
+  const auto lead = static_cast<unsigned char>(s[0]);
+  std::size_t len = 1;
+  if ((lead & 0xE0U) == 0xC0U) len = 2;
+  else if ((lead & 0xF0U) == 0xE0U) len = 3;
+  else if ((lead & 0xF8U) == 0xF0U) len = 4;
+  len = std::min(len, s.size());
+  return std::string(s.substr(0, len));
+}
+
+void SafeTruncateUtf8(std::string& s, std::size_t max_bytes) {
+  if (s.size() <= max_bytes) return;
+  std::size_t cut = max_bytes;
+  while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0U) == 0x80U) {
+    --cut;
+  }
+  s.resize(cut);
+}
+
+
+OfficePalette PaletteFor(DocumentFormat fmt) {
+  OfficePalette p;
+  if (fmt == DocumentFormat::Xlsx) {
+    p.accent = Color::Rgb(33, 115, 70);
+    p.accent_soft = Color::Rgb(232, 244, 238);
+    p.accent_border = Color::Rgb(158, 206, 178);
+    p.accent_ink = Color::Rgb(22, 86, 50);
+    p.tab_strip = Color::Rgb(238, 244, 240);
+    p.ribbon_tray = Color::Rgb(238, 244, 240);
+  } else if (fmt == DocumentFormat::Pptx) {
+    p.accent = Color::Rgb(210, 71, 38);
+    p.accent_soft = Color::Rgb(253, 238, 234);
+    p.accent_border = Color::Rgb(242, 181, 165);
+    p.accent_ink = Color::Rgb(166, 51, 24);
+    p.tab_strip = Color::Rgb(247, 240, 238);
+    p.ribbon_tray = Color::Rgb(247, 240, 238);
+  } else {
+    p.accent = Color::Rgb(43, 87, 154);
+    p.accent_soft = Color::Rgb(233, 241, 252);
+    p.accent_border = Color::Rgb(168, 196, 236);
+    p.accent_ink = Color::Rgb(28, 63, 118);
+    p.tab_strip = Color::Rgb(239, 243, 249);
+    p.ribbon_tray = Color::Rgb(239, 243, 249);
+  }
+  return p;
+}
+
+Color ParseHexColor(std::string_view hex, Color fallback) {
+  if (hex.size() == 7 && hex[0] == '#') hex.remove_prefix(1);
+  if (hex.size() != 6) return fallback;
+  auto nyb = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    return -1;
+  };
+  const int r1 = nyb(hex[0]), r2 = nyb(hex[1]);
+  const int g1 = nyb(hex[2]), g2 = nyb(hex[3]);
+  const int b1 = nyb(hex[4]), b2 = nyb(hex[5]);
+  if (r1 < 0 || r2 < 0 || g1 < 0 || g2 < 0 || b1 < 0 || b2 < 0) return fallback;
+  return Color::Rgb(static_cast<std::uint8_t>((r1 << 4) | r2),
+                    static_cast<std::uint8_t>((g1 << 4) | g2),
+                    static_cast<std::uint8_t>((b1 << 4) | b2));
+}
+
+
+Font MakeRunFont(std::string_view family, float size_px, FontWeight weight, FontSlant slant) {
+  if (family == "Consolas" || family == "Courier New" || family == "Cascadia Mono" || family == "Monospace") {
+    return Font::Monospace(size_px).WithWeight(weight).WithSlant(slant);
+  }
+  if (!family.empty() && family != "System") {
+    return Font::Named(std::string(family), size_px).WithWeight(weight).WithSlant(slant);
+  }
+  return Font::System(size_px).WithWeight(weight).WithSlant(slant);
+}
+
+ThemeDefinition CompactInputTheme(Color accent, bool borderless, float font_size, FontWeight weight,
+                                  Color text_color, float min_height,
+                                  std::string_view family, Color bg) {
+  TextFieldStyle tf = TextFieldStyle::Default();
+  tf.variant = TextFieldVariant::Outlined;
+  tf.show_label = false;
+  tf.text_style = TextStyle{MakeRunFont(family, font_size, weight, FontSlant::Normal), text_color};
+  tf.placeholder_style = TextStyle{MakeRunFont(family, font_size, FontWeight::Regular, FontSlant::Normal),
+                                   Color::Rgb(150, 158, 168)};
+  tf.caret = accent;
+  tf.selection = Color{accent.red, accent.green, accent.blue, 0.22F};
+  tf.border_width = borderless ? 0.0F : 1.0F;
+  tf.focused_border_width = borderless ? 0.0F : 1.5F;
+  tf.padding = borderless ? EdgeInsets::Symmetric(2.0F, 1.0F) : EdgeInsets::Symmetric(7.0F, 3.0F);
+  tf.outlined.background = (bg == Color::Transparent()) ? (borderless ? Color::Transparent() : Color::White()) : bg;
+  tf.outlined.border = borderless ? Color::Transparent() : Color::Rgb(212, 218, 226);
+  tf.outlined.hovered_border = borderless ? Color::Transparent() : Color::Rgb(165, 173, 184);
+  tf.outlined.focused_border = borderless ? Color::Transparent() : accent;
+  tf.outlined.corner_radii = CornerRadii{borderless ? 2.0F : 4.0F};
+  tf.outlined.minimum_height = min_height;
+  ThemeDefinition def;
+  def.Set(std::move(tf));
+  return def;
+}
+
+std::string FormatMetricNum(double v) {
+  char buf[64];
+  if (std::fabs(v - std::round(v)) < 1e-6 && std::fabs(v) < 1e12) {
+    std::snprintf(buf, sizeof(buf), "%.0f", v);
+  } else {
+    std::snprintf(buf, sizeof(buf), "%.2f", v);
+  }
+  return buf;
+}
+
+struct FontCatalogEntry {
+  const char* family_id;
+  const char* display_en;
+  const char* display_zh;
+  int group; // 0=system, 1=cjk, 2=latin/mono
+};
+
+constexpr std::array<FontCatalogEntry, 20> kFontCatalog = {{
+    {"System", "System Default", "系统默认", 0},
+    {"Microsoft YaHei", "Microsoft YaHei", "微软雅黑", 1},
+    {"SimSun", "SimSun", "宋体", 1},
+    {"SimHei", "SimHei", "黑体", 1},
+    {"KaiTi", "KaiTi", "楷体", 1},
+    {"FangSong", "FangSong", "仿宋", 1},
+    {"DengXian", "DengXian", "等线", 1},
+    {"STXihei", "STXihei", "华文细黑", 1},
+    {"Noto Sans SC", "Noto Sans SC", "思源黑体", 1},
+    {"Calibri", "Calibri", "Calibri", 2},
+    {"Segoe UI", "Segoe UI", "Segoe UI", 2},
+    {"Arial", "Arial", "Arial", 2},
+    {"Times New Roman", "Times New Roman", "Times New Roman", 2},
+    {"Georgia", "Georgia", "Georgia", 2},
+    {"Cambria", "Cambria", "Cambria", 2},
+    {"Verdana", "Verdana", "Verdana", 2},
+    {"Tahoma", "Tahoma", "Tahoma", 2},
+    {"Consolas", "Consolas", "Consolas", 2},
+    {"Courier New", "Courier New", "Courier New", 2},
+    {"Cascadia Mono", "Cascadia Mono", "Cascadia Mono", 2},
+}};
+
+std::string FontDisplayName(std::string_view family, bool is_zh) {
+  if (family.empty() || family == "System") return is_zh ? "微软雅黑" : "System";
+  for (const auto& f : kFontCatalog) {
+    if (family == f.family_id) return is_zh ? f.display_zh : f.display_en;
+  }
+  return std::string(family);
+}
+
+struct ChineseFontSize {
+  const char* label;
+  double pt;
+};
+
+constexpr std::array<ChineseFontSize, 16> kChineseSizes = {{
+    {"初号", 42.0}, {"小初", 36.0}, {"一号", 26.0}, {"小一", 24.0},
+    {"二号", 22.0}, {"小二", 18.0}, {"三号", 16.0}, {"小三", 15.0},
+    {"四号", 14.0}, {"小四", 12.0}, {"五号", 10.5}, {"小五", 9.0},
+    {"六号", 7.5},  {"小六", 6.5},  {"七号", 5.5},  {"八号", 5.0},
+}};
+
+constexpr std::array<double, 16> kNumericSizes = {
+    8.0, 9.0, 10.0, 10.5, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 28.0, 36.0, 48.0, 72.0,
+};
+
+std::string FormatFontSizeLabel(double pt, bool is_zh) {
+  if (is_zh) {
+    for (const auto& cs : kChineseSizes) {
+      if (std::fabs(pt - cs.pt) < 0.08) return cs.label;
+    }
+  }
+  char buf[16];
+  if (std::fabs(pt - std::round(pt)) < 0.05) std::snprintf(buf, sizeof(buf), "%.0f", pt);
+  else std::snprintf(buf, sizeof(buf), "%.1f", pt);
+  return buf;
+}
+
+Bitmap BuildSampleInfographicBitmap() {
+  constexpr std::uint32_t kW = 640;
+  constexpr std::uint32_t kH = 360;
+  Bytes px(static_cast<std::size_t>(kW) * kH * 4);
+  auto put = [&](std::uint32_t x, std::uint32_t y, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a = 255) {
+    if (x >= kW || y >= kH) return;
+    const std::size_t idx = (static_cast<std::size_t>(y) * kW + x) * 4;
+    px[idx] = std::byte{r};
+    px[idx + 1] = std::byte{g};
+    px[idx + 2] = std::byte{b};
+    px[idx + 3] = std::byte{a};
+  };
+  for (std::uint32_t y = 0; y < kH; ++y) {
+    const float t = static_cast<float>(y) / static_cast<float>(kH);
+    const auto r = static_cast<std::uint8_t>(20 + t * 22);
+    const auto g = static_cast<std::uint8_t>(42 + t * 46);
+    const auto b = static_cast<std::uint8_t>(88 + t * 62);
+    for (std::uint32_t x = 0; x < kW; ++x) put(x, y, r, g, b);
+  }
+  for (std::uint32_t gy = 80; gy <= 300; gy += 55) {
+    for (std::uint32_t x = 60; x < 580; ++x) put(x, gy, 72, 108, 168);
+  }
+  struct Bar { std::uint32_t x0, x1, y0; std::uint8_t r, g, b; };
+  constexpr Bar bars[5] = {
+      {95, 165, 220, 74, 158, 255},
+      {190, 260, 175, 58, 190, 232},
+      {285, 355, 145, 52, 211, 153},
+      {380, 450, 110, 250, 190, 62},
+      {475, 545, 76, 249, 115, 82},
+  };
+  for (const auto& bar : bars) {
+    for (std::uint32_t y = bar.y0; y <= 300; ++y) {
+      for (std::uint32_t x = bar.x0; x <= bar.x1; ++x) put(x, y, bar.r, bar.g, bar.b);
+    }
+  }
+  for (std::uint32_t x = 60; x < 580; ++x) {
+    put(x, 301, 220, 232, 248);
+    put(x, 302, 220, 232, 248);
+  }
+  return Bitmap::FromRgba8(kW, kH, std::move(px), 1.0F);
+}
+
+
+View OfficeIcon(IconKind kind, Color color, float size) {
+  return Canvas([kind, color](PaintContext& p, Size s) {
+    const float w = s.width;
+    const float h = s.height;
+    const StrokeStyle st{.width = 1.45F, .cap = StrokeCap::Round, .join = StrokeJoin::Round};
+    const StrokeStyle thin{.width = 1.15F, .cap = StrokeCap::Round, .join = StrokeJoin::Round};
+    switch (kind) {
+      case IconKind::Undo:
+        p.DrawLine({w * 0.22F, h * 0.42F}, {w * 0.66F, h * 0.42F}, color, st);
+        p.DrawLine({w * 0.22F, h * 0.42F}, {w * 0.38F, h * 0.24F}, color, st);
+        p.DrawLine({w * 0.22F, h * 0.42F}, {w * 0.38F, h * 0.60F}, color, st);
+        p.DrawLine({w * 0.66F, h * 0.42F}, {w * 0.78F, h * 0.56F}, color, st);
+        p.DrawLine({w * 0.78F, h * 0.56F}, {w * 0.66F, h * 0.74F}, color, st);
+        p.DrawLine({w * 0.42F, h * 0.74F}, {w * 0.66F, h * 0.74F}, color, st);
+        break;
+      case IconKind::Redo:
+        p.DrawLine({w * 0.78F, h * 0.42F}, {w * 0.34F, h * 0.42F}, color, st);
+        p.DrawLine({w * 0.78F, h * 0.42F}, {w * 0.62F, h * 0.24F}, color, st);
+        p.DrawLine({w * 0.78F, h * 0.42F}, {w * 0.62F, h * 0.60F}, color, st);
+        p.DrawLine({w * 0.34F, h * 0.42F}, {w * 0.22F, h * 0.56F}, color, st);
+        p.DrawLine({w * 0.22F, h * 0.56F}, {w * 0.34F, h * 0.74F}, color, st);
+        p.DrawLine({w * 0.34F, h * 0.74F}, {w * 0.58F, h * 0.74F}, color, st);
+        break;
+      case IconKind::Cut:
+        p.DrawBorder({w * 0.16F, h * 0.60F, w * 0.24F, h * 0.24F}, color, st, CornerRadii{w * 0.12F});
+        p.DrawBorder({w * 0.60F, h * 0.60F, w * 0.24F, h * 0.24F}, color, st, CornerRadii{w * 0.12F});
+        p.DrawLine({w * 0.34F, h * 0.62F}, {w * 0.72F, h * 0.20F}, color, st);
+        p.DrawLine({w * 0.66F, h * 0.62F}, {w * 0.28F, h * 0.20F}, color, st);
+        break;
+      case IconKind::Copy:
+        p.DrawBorder({w * 0.34F, h * 0.30F, w * 0.48F, h * 0.54F}, color, st, CornerRadii{1.5F});
+        p.DrawLine({w * 0.20F, h * 0.16F}, {w * 0.62F, h * 0.16F}, color, thin);
+        p.DrawLine({w * 0.20F, h * 0.16F}, {w * 0.20F, h * 0.66F}, color, thin);
+        break;
+      case IconKind::Printer:
+        p.DrawBorder({w * 0.28F, h * 0.14F, w * 0.44F, h * 0.24F}, color, thin, CornerRadii{1.0F});
+        p.DrawBorder({w * 0.14F, h * 0.36F, w * 0.72F, h * 0.32F}, color, st, CornerRadii{2.0F});
+        p.DrawRect({w * 0.28F, h * 0.56F, w * 0.44F, h * 0.30F}, Color::White(), CornerRadii{1.0F});
+        p.DrawBorder({w * 0.28F, h * 0.56F, w * 0.44F, h * 0.30F}, color, st, CornerRadii{1.0F});
+        break;
+      case IconKind::Paste:
+        p.DrawBorder({w * 0.22F, h * 0.24F, w * 0.56F, h * 0.62F}, color, st, CornerRadii{1.5F});
+        p.DrawBorder({w * 0.36F, h * 0.14F, w * 0.28F, h * 0.16F}, color, thin, CornerRadii{1.0F});
+        break;
+      case IconKind::Brush:
+        p.DrawBorder({w * 0.24F, h * 0.16F, w * 0.52F, h * 0.32F}, color, st, CornerRadii{1.5F});
+        p.DrawLine({w * 0.50F, h * 0.48F}, {w * 0.50F, h * 0.86F}, color, st);
+        p.DrawLine({w * 0.36F, h * 0.48F}, {w * 0.64F, h * 0.48F}, color, st);
+        break;
+      case IconKind::Highlighter:
+        p.DrawLine({w * 0.26F, h * 0.74F}, {w * 0.64F, h * 0.22F}, color, st);
+        p.DrawLine({w * 0.42F, h * 0.78F}, {w * 0.80F, h * 0.26F}, color, st);
+        p.DrawLine({w * 0.64F, h * 0.22F}, {w * 0.80F, h * 0.26F}, color, st);
+        p.DrawLine({w * 0.20F, h * 0.82F}, {w * 0.42F, h * 0.78F}, color, st);
+        break;
+      case IconKind::FillBucket:
+        p.DrawLine({w * 0.20F, h * 0.50F}, {w * 0.50F, h * 0.20F}, color, st);
+        p.DrawLine({w * 0.50F, h * 0.20F}, {w * 0.78F, h * 0.48F}, color, st);
+        p.DrawLine({w * 0.78F, h * 0.48F}, {w * 0.48F, h * 0.78F}, color, st);
+        p.DrawLine({w * 0.48F, h * 0.78F}, {w * 0.20F, h * 0.50F}, color, st);
+        p.DrawCircle({w * 0.82F, h * 0.72F}, 1.8F, color);
+        break;
+      case IconKind::LineSpacing:
+        p.DrawLine({w * 0.22F, h * 0.22F}, {w * 0.22F, h * 0.78F}, color, thin);
+        p.DrawLine({w * 0.14F, h * 0.32F}, {w * 0.22F, h * 0.22F}, color, thin);
+        p.DrawLine({w * 0.30F, h * 0.32F}, {w * 0.22F, h * 0.22F}, color, thin);
+        p.DrawLine({w * 0.14F, h * 0.68F}, {w * 0.22F, h * 0.78F}, color, thin);
+        p.DrawLine({w * 0.30F, h * 0.68F}, {w * 0.22F, h * 0.78F}, color, thin);
+        p.DrawLine({w * 0.44F, h * 0.28F}, {w * 0.86F, h * 0.28F}, color, st);
+        p.DrawLine({w * 0.44F, h * 0.50F}, {w * 0.86F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.44F, h * 0.72F}, {w * 0.86F, h * 0.72F}, color, st);
+        break;
+      case IconKind::TextCase:
+        p.DrawLine({w * 0.14F, h * 0.76F}, {w * 0.32F, h * 0.24F}, color, st);
+        p.DrawLine({w * 0.32F, h * 0.24F}, {w * 0.50F, h * 0.76F}, color, st);
+        p.DrawLine({w * 0.20F, h * 0.58F}, {w * 0.44F, h * 0.58F}, color, thin);
+        p.DrawBorder({w * 0.58F, h * 0.46F, w * 0.26F, h * 0.30F}, color, st, CornerRadii{4.0F});
+        p.DrawLine({w * 0.84F, h * 0.46F}, {w * 0.84F, h * 0.76F}, color, st);
+        break;
+      case IconKind::WrapText:
+        p.DrawLine({w * 0.14F, h * 0.26F}, {w * 0.86F, h * 0.26F}, color, st);
+        p.DrawLine({w * 0.14F, h * 0.50F}, {w * 0.76F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.76F, h * 0.50F}, {w * 0.76F, h * 0.72F}, color, st);
+        p.DrawLine({w * 0.76F, h * 0.72F}, {w * 0.52F, h * 0.72F}, color, st);
+        p.DrawLine({w * 0.60F, h * 0.62F}, {w * 0.52F, h * 0.72F}, color, st);
+        p.DrawLine({w * 0.60F, h * 0.82F}, {w * 0.52F, h * 0.72F}, color, st);
+        p.DrawLine({w * 0.14F, h * 0.72F}, {w * 0.38F, h * 0.72F}, color, st);
+        break;
+      case IconKind::Borders:
+        p.DrawBorder({w * 0.16F, h * 0.16F, w * 0.68F, h * 0.68F}, color, st, CornerRadii{1.5F});
+        p.DrawLine({w * 0.50F, h * 0.16F}, {w * 0.50F, h * 0.84F}, color, thin);
+        p.DrawLine({w * 0.16F, h * 0.50F}, {w * 0.84F, h * 0.50F}, color, thin);
+        break;
+      case IconKind::CellStyles:
+        p.DrawRect({w * 0.14F, h * 0.16F, w * 0.72F, h * 0.19F}, Color::Rgb(198, 239, 206), CornerRadii{2.0F});
+        p.DrawBorder({w * 0.14F, h * 0.16F, w * 0.72F, h * 0.19F}, Color::Rgb(33, 115, 70), thin, CornerRadii{2.0F});
+        p.DrawRect({w * 0.14F, h * 0.41F, w * 0.72F, h * 0.19F}, Color::Rgb(255, 235, 156), CornerRadii{2.0F});
+        p.DrawBorder({w * 0.14F, h * 0.41F, w * 0.72F, h * 0.19F}, Color::Rgb(180, 128, 12), thin, CornerRadii{2.0F});
+        p.DrawRect({w * 0.14F, h * 0.66F, w * 0.72F, h * 0.19F}, Color::Rgb(217, 225, 242), CornerRadii{2.0F});
+        p.DrawBorder({w * 0.14F, h * 0.66F, w * 0.72F, h * 0.19F}, Color::Rgb(43, 87, 154), thin, CornerRadii{2.0F});
+        break;
+      case IconKind::AlignLeft:
+        p.DrawLine({w * 0.16F, h * 0.24F}, {w * 0.84F, h * 0.24F}, color, st);
+        p.DrawLine({w * 0.16F, h * 0.46F}, {w * 0.62F, h * 0.46F}, color, st);
+        p.DrawLine({w * 0.16F, h * 0.68F}, {w * 0.78F, h * 0.68F}, color, st);
+        break;
+      case IconKind::AlignCenter:
+        p.DrawLine({w * 0.16F, h * 0.24F}, {w * 0.84F, h * 0.24F}, color, st);
+        p.DrawLine({w * 0.26F, h * 0.46F}, {w * 0.74F, h * 0.46F}, color, st);
+        p.DrawLine({w * 0.20F, h * 0.68F}, {w * 0.80F, h * 0.68F}, color, st);
+        break;
+      case IconKind::AlignRight:
+        p.DrawLine({w * 0.16F, h * 0.24F}, {w * 0.84F, h * 0.24F}, color, st);
+        p.DrawLine({w * 0.38F, h * 0.46F}, {w * 0.84F, h * 0.46F}, color, st);
+        p.DrawLine({w * 0.22F, h * 0.68F}, {w * 0.84F, h * 0.68F}, color, st);
+        break;
+      case IconKind::BulletList:
+        p.DrawCircle({w * 0.20F, h * 0.26F}, 1.4F, color);
+        p.DrawCircle({w * 0.20F, h * 0.50F}, 1.4F, color);
+        p.DrawCircle({w * 0.20F, h * 0.74F}, 1.4F, color);
+        p.DrawLine({w * 0.36F, h * 0.26F}, {w * 0.84F, h * 0.26F}, color, st);
+        p.DrawLine({w * 0.36F, h * 0.50F}, {w * 0.84F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.36F, h * 0.74F}, {w * 0.84F, h * 0.74F}, color, st);
+        break;
+      case IconKind::NumberList:
+        p.DrawLine({w * 0.18F, h * 0.22F}, {w * 0.22F, h * 0.30F}, color, thin);
+        p.DrawLine({w * 0.18F, h * 0.50F}, {w * 0.24F, h * 0.50F}, color, thin);
+        p.DrawLine({w * 0.18F, h * 0.74F}, {w * 0.24F, h * 0.74F}, color, thin);
+        p.DrawLine({w * 0.38F, h * 0.26F}, {w * 0.84F, h * 0.26F}, color, st);
+        p.DrawLine({w * 0.38F, h * 0.50F}, {w * 0.84F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.38F, h * 0.74F}, {w * 0.84F, h * 0.74F}, color, st);
+        break;
+      case IconKind::CheckList:
+        p.DrawBorder({w * 0.14F, h * 0.20F, w * 0.22F, h * 0.22F}, color, thin, CornerRadii{1.0F});
+        p.DrawBorder({w * 0.14F, h * 0.56F, w * 0.22F, h * 0.22F}, color, thin, CornerRadii{1.0F});
+        p.DrawLine({w * 0.44F, h * 0.31F}, {w * 0.86F, h * 0.31F}, color, st);
+        p.DrawLine({w * 0.44F, h * 0.67F}, {w * 0.86F, h * 0.67F}, color, st);
+        break;
+      case IconKind::IndentInc:
+        p.DrawLine({w * 0.16F, h * 0.24F}, {w * 0.84F, h * 0.24F}, color, thin);
+        p.DrawLine({w * 0.42F, h * 0.50F}, {w * 0.84F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.16F, h * 0.76F}, {w * 0.84F, h * 0.76F}, color, thin);
+        p.DrawLine({w * 0.16F, h * 0.50F}, {w * 0.32F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.24F, h * 0.42F}, {w * 0.32F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.24F, h * 0.58F}, {w * 0.32F, h * 0.50F}, color, st);
+        break;
+      case IconKind::IndentDec:
+        p.DrawLine({w * 0.16F, h * 0.24F}, {w * 0.84F, h * 0.24F}, color, thin);
+        p.DrawLine({w * 0.42F, h * 0.50F}, {w * 0.84F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.16F, h * 0.76F}, {w * 0.84F, h * 0.76F}, color, thin);
+        p.DrawLine({w * 0.16F, h * 0.50F}, {w * 0.32F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.24F, h * 0.42F}, {w * 0.16F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.24F, h * 0.58F}, {w * 0.16F, h * 0.50F}, color, st);
+        break;
+      case IconKind::ParaPlus:
+        p.DrawLine({w * 0.16F, h * 0.26F}, {w * 0.64F, h * 0.26F}, color, st);
+        p.DrawLine({w * 0.16F, h * 0.50F}, {w * 0.52F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.74F, h * 0.46F}, {w * 0.74F, h * 0.82F}, color, st);
+        p.DrawLine({w * 0.56F, h * 0.64F}, {w * 0.92F, h * 0.64F}, color, st);
+        break;
+      case IconKind::Table:
+      case IconKind::Grid:
+        p.DrawBorder({w * 0.15F, h * 0.18F, w * 0.70F, h * 0.64F}, color, st, CornerRadii{1.5F});
+        p.DrawLine({w * 0.15F, h * 0.40F}, {w * 0.85F, h * 0.40F}, color, thin);
+        p.DrawLine({w * 0.15F, h * 0.61F}, {w * 0.85F, h * 0.61F}, color, thin);
+        p.DrawLine({w * 0.40F, h * 0.18F}, {w * 0.40F, h * 0.82F}, color, thin);
+        p.DrawLine({w * 0.64F, h * 0.18F}, {w * 0.64F, h * 0.82F}, color, thin);
+        break;
+      case IconKind::Picture:
+        p.DrawBorder({w * 0.14F, h * 0.18F, w * 0.72F, h * 0.64F}, color, st, CornerRadii{2.0F});
+        p.DrawCircle({w * 0.34F, h * 0.38F}, w * 0.08F, color);
+        p.DrawLine({w * 0.20F, h * 0.74F}, {w * 0.46F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.46F, h * 0.50F}, {w * 0.60F, h * 0.62F}, color, st);
+        p.DrawLine({w * 0.60F, h * 0.62F}, {w * 0.76F, h * 0.44F}, color, st);
+        p.DrawLine({w * 0.76F, h * 0.44F}, {w * 0.84F, h * 0.74F}, color, st);
+        break;
+      case IconKind::Video:
+        p.DrawBorder({w * 0.12F, h * 0.22F, w * 0.76F, h * 0.56F}, color, st, CornerRadii{2.5F});
+        p.DrawLine({w * 0.42F, h * 0.37F}, {w * 0.64F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.64F, h * 0.50F}, {w * 0.42F, h * 0.63F}, color, st);
+        p.DrawLine({w * 0.42F, h * 0.37F}, {w * 0.42F, h * 0.63F}, color, st);
+        break;
+      case IconKind::Chart:
+        p.DrawLine({w * 0.16F, h * 0.82F}, {w * 0.86F, h * 0.82F}, color, st);
+        p.DrawRect({w * 0.22F, h * 0.52F, w * 0.14F, h * 0.28F}, color, CornerRadii{1.0F});
+        p.DrawRect({w * 0.44F, h * 0.34F, w * 0.14F, h * 0.46F}, color, CornerRadii{1.0F});
+        p.DrawRect({w * 0.66F, h * 0.20F, w * 0.14F, h * 0.60F}, color, CornerRadii{1.0F});
+        break;
+      case IconKind::Link:
+        p.DrawBorder({w * 0.14F, h * 0.38F, w * 0.36F, h * 0.24F}, color, st, CornerRadii{4.0F});
+        p.DrawBorder({w * 0.50F, h * 0.38F, w * 0.36F, h * 0.24F}, color, st, CornerRadii{4.0F});
+        p.DrawLine({w * 0.38F, h * 0.50F}, {w * 0.62F, h * 0.50F}, color, st);
+        break;
+      case IconKind::Divider:
+        p.DrawLine({w * 0.14F, h * 0.50F}, {w * 0.86F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.26F, h * 0.28F}, {w * 0.74F, h * 0.28F}, color, thin);
+        p.DrawLine({w * 0.26F, h * 0.72F}, {w * 0.74F, h * 0.72F}, color, thin);
+        break;
+      case IconKind::HeaderFooter:
+        p.DrawBorder({w * 0.20F, h * 0.14F, w * 0.60F, h * 0.72F}, color, st, CornerRadii{1.5F});
+        p.DrawRect({w * 0.28F, h * 0.22F, w * 0.44F, h * 0.10F}, color, CornerRadii{1.0F});
+        p.DrawRect({w * 0.28F, h * 0.68F, w * 0.44F, h * 0.10F}, color, CornerRadii{1.0F});
+        break;
+      case IconKind::PageBreak:
+        p.DrawLine({w * 0.20F, h * 0.16F}, {w * 0.80F, h * 0.16F}, color, thin);
+        p.DrawLine({w * 0.20F, h * 0.16F}, {w * 0.20F, h * 0.38F}, color, thin);
+        p.DrawLine({w * 0.80F, h * 0.16F}, {w * 0.80F, h * 0.38F}, color, thin);
+        p.DrawLine({w * 0.14F, h * 0.50F}, {w * 0.34F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.44F, h * 0.50F}, {w * 0.58F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.68F, h * 0.50F}, {w * 0.86F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.20F, h * 0.62F}, {w * 0.20F, h * 0.84F}, color, thin);
+        p.DrawLine({w * 0.80F, h * 0.62F}, {w * 0.80F, h * 0.84F}, color, thin);
+        p.DrawLine({w * 0.20F, h * 0.84F}, {w * 0.80F, h * 0.84F}, color, thin);
+        break;
+      case IconKind::TextBox:
+        p.DrawBorder({w * 0.16F, h * 0.20F, w * 0.68F, h * 0.60F}, color, st, CornerRadii{2.0F});
+        p.DrawLine({w * 0.32F, h * 0.38F}, {w * 0.68F, h * 0.38F}, color, st);
+        p.DrawLine({w * 0.50F, h * 0.38F}, {w * 0.50F, h * 0.66F}, color, st);
+        break;
+      case IconKind::Trash:
+        p.DrawLine({w * 0.22F, h * 0.28F}, {w * 0.78F, h * 0.28F}, color, st);
+        p.DrawLine({w * 0.38F, h * 0.18F}, {w * 0.62F, h * 0.18F}, color, st);
+        p.DrawBorder({w * 0.28F, h * 0.28F, w * 0.44F, h * 0.54F}, color, st, CornerRadii{1.5F});
+        p.DrawLine({w * 0.44F, h * 0.42F}, {w * 0.44F, h * 0.68F}, color, thin);
+        p.DrawLine({w * 0.56F, h * 0.42F}, {w * 0.56F, h * 0.68F}, color, thin);
+        break;
+      case IconKind::Check:
+        p.DrawLine({w * 0.20F, h * 0.52F}, {w * 0.42F, h * 0.74F}, color, st);
+        p.DrawLine({w * 0.42F, h * 0.74F}, {w * 0.82F, h * 0.28F}, color, st);
+        break;
+      case IconKind::Close:
+        p.DrawLine({w * 0.26F, h * 0.26F}, {w * 0.74F, h * 0.74F}, color, st);
+        p.DrawLine({w * 0.74F, h * 0.26F}, {w * 0.26F, h * 0.74F}, color, st);
+        break;
+      case IconKind::Comment:
+        p.DrawBorder({w * 0.16F, h * 0.20F, w * 0.68F, h * 0.48F}, color, st, CornerRadii{2.5F});
+        p.DrawLine({w * 0.32F, h * 0.68F}, {w * 0.24F, h * 0.84F}, color, st);
+        p.DrawLine({w * 0.24F, h * 0.84F}, {w * 0.48F, h * 0.68F}, color, st);
+        break;
+      case IconKind::TrackEdit:
+        p.DrawLine({w * 0.22F, h * 0.76F}, {w * 0.74F, h * 0.24F}, color, st);
+        p.DrawLine({w * 0.62F, h * 0.20F}, {w * 0.78F, h * 0.36F}, color, st);
+        p.DrawLine({w * 0.18F, h * 0.84F}, {w * 0.82F, h * 0.84F}, color, thin);
+        break;
+      case IconKind::PageLayout:
+        p.DrawBorder({w * 0.22F, h * 0.14F, w * 0.56F, h * 0.72F}, color, st, CornerRadii{1.5F});
+        p.DrawLine({w * 0.34F, h * 0.34F}, {w * 0.66F, h * 0.34F}, color, thin);
+        p.DrawLine({w * 0.34F, h * 0.50F}, {w * 0.66F, h * 0.50F}, color, thin);
+        p.DrawLine({w * 0.34F, h * 0.66F}, {w * 0.54F, h * 0.66F}, color, thin);
+        break;
+      case IconKind::WebLayout:
+        p.DrawBorder({w * 0.14F, h * 0.20F, w * 0.72F, h * 0.60F}, color, st, CornerRadii{2.0F});
+        p.DrawLine({w * 0.14F, h * 0.38F}, {w * 0.86F, h * 0.38F}, color, thin);
+        p.DrawLine({w * 0.26F, h * 0.54F}, {w * 0.74F, h * 0.54F}, color, thin);
+        p.DrawLine({w * 0.26F, h * 0.68F}, {w * 0.62F, h * 0.68F}, color, thin);
+        break;
+      case IconKind::Ruler:
+        p.DrawBorder({w * 0.12F, h * 0.34F, w * 0.76F, h * 0.32F}, color, st, CornerRadii{1.5F});
+        p.DrawLine({w * 0.30F, h * 0.34F}, {w * 0.30F, h * 0.52F}, color, thin);
+        p.DrawLine({w * 0.50F, h * 0.34F}, {w * 0.50F, h * 0.56F}, color, thin);
+        p.DrawLine({w * 0.70F, h * 0.34F}, {w * 0.70F, h * 0.52F}, color, thin);
+        break;
+      case IconKind::Margins:
+        p.DrawBorder({w * 0.18F, h * 0.14F, w * 0.64F, h * 0.72F}, color, st, CornerRadii{1.5F});
+        p.DrawBorder({w * 0.32F, h * 0.28F, w * 0.36F, h * 0.44F}, color, thin, CornerRadii{0.5F});
+        break;
+      case IconKind::Orient:
+        p.DrawBorder({w * 0.14F, h * 0.26F, w * 0.72F, h * 0.48F}, color, st, CornerRadii{1.5F});
+        p.DrawLine({w * 0.30F, h * 0.46F}, {w * 0.70F, h * 0.46F}, color, thin);
+        p.DrawLine({w * 0.30F, h * 0.60F}, {w * 0.58F, h * 0.60F}, color, thin);
+        break;
+      case IconKind::Watermark:
+        p.DrawBorder({w * 0.20F, h * 0.14F, w * 0.60F, h * 0.72F}, color, st, CornerRadii{1.5F});
+        p.DrawLine({w * 0.30F, h * 0.68F}, {w * 0.70F, h * 0.32F}, color, st);
+        break;
+      case IconKind::Palette:
+        p.DrawBorder({w * 0.16F, h * 0.16F, w * 0.68F, h * 0.68F}, color, st, CornerRadii{w * 0.34F});
+        p.DrawCircle({w * 0.38F, h * 0.40F}, 1.5F, color);
+        p.DrawCircle({w * 0.58F, h * 0.36F}, 1.5F, color);
+        p.DrawCircle({w * 0.64F, h * 0.54F}, 1.5F, color);
+        break;
+      case IconKind::AutoSum:
+        p.DrawLine({w * 0.76F, h * 0.22F}, {w * 0.26F, h * 0.22F}, color, st);
+        p.DrawLine({w * 0.26F, h * 0.22F}, {w * 0.56F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.56F, h * 0.50F}, {w * 0.26F, h * 0.78F}, color, st);
+        p.DrawLine({w * 0.26F, h * 0.78F}, {w * 0.76F, h * 0.78F}, color, st);
+        break;
+      case IconKind::FormulaFx:
+        p.DrawLine({w * 0.22F, h * 0.76F}, {w * 0.34F, h * 0.24F}, color, st);
+        p.DrawLine({w * 0.34F, h * 0.24F}, {w * 0.48F, h * 0.24F}, color, st);
+        p.DrawLine({w * 0.20F, h * 0.48F}, {w * 0.42F, h * 0.48F}, color, st);
+        p.DrawLine({w * 0.56F, h * 0.44F}, {w * 0.80F, h * 0.76F}, color, st);
+        p.DrawLine({w * 0.80F, h * 0.44F}, {w * 0.56F, h * 0.76F}, color, st);
+        break;
+      case IconKind::RowPlus:
+        p.DrawBorder({w * 0.14F, h * 0.22F, w * 0.72F, h * 0.26F}, color, st, CornerRadii{1.0F});
+        p.DrawLine({w * 0.50F, h * 0.58F}, {w * 0.50F, h * 0.86F}, color, st);
+        p.DrawLine({w * 0.36F, h * 0.72F}, {w * 0.64F, h * 0.72F}, color, st);
+        break;
+      case IconKind::ColPlus:
+        p.DrawBorder({w * 0.18F, h * 0.16F, w * 0.28F, h * 0.68F}, color, st, CornerRadii{1.0F});
+        p.DrawLine({w * 0.70F, h * 0.36F}, {w * 0.70F, h * 0.64F}, color, st);
+        p.DrawLine({w * 0.56F, h * 0.50F}, {w * 0.84F, h * 0.50F}, color, st);
+        break;
+      case IconKind::Freeze:
+        p.DrawBorder({w * 0.14F, h * 0.18F, w * 0.72F, h * 0.64F}, color, st, CornerRadii{1.5F});
+        p.DrawRect({w * 0.16F, h * 0.20F, w * 0.68F, h * 0.20F}, Color{color.red, color.green, color.blue, 0.28F});
+        p.DrawLine({w * 0.14F, h * 0.40F}, {w * 0.86F, h * 0.40F}, color, st);
+        break;
+      case IconKind::SortAsc:
+        p.DrawLine({w * 0.32F, h * 0.76F}, {w * 0.32F, h * 0.24F}, color, st);
+        p.DrawLine({w * 0.18F, h * 0.38F}, {w * 0.32F, h * 0.24F}, color, st);
+        p.DrawLine({w * 0.46F, h * 0.38F}, {w * 0.32F, h * 0.24F}, color, st);
+        p.DrawLine({w * 0.58F, h * 0.34F}, {w * 0.84F, h * 0.34F}, color, thin);
+        p.DrawLine({w * 0.58F, h * 0.54F}, {w * 0.78F, h * 0.54F}, color, thin);
+        p.DrawLine({w * 0.58F, h * 0.74F}, {w * 0.70F, h * 0.74F}, color, thin);
+        break;
+      case IconKind::SortDesc:
+        p.DrawLine({w * 0.32F, h * 0.24F}, {w * 0.32F, h * 0.76F}, color, st);
+        p.DrawLine({w * 0.18F, h * 0.62F}, {w * 0.32F, h * 0.76F}, color, st);
+        p.DrawLine({w * 0.46F, h * 0.62F}, {w * 0.32F, h * 0.76F}, color, st);
+        p.DrawLine({w * 0.58F, h * 0.34F}, {w * 0.70F, h * 0.34F}, color, thin);
+        p.DrawLine({w * 0.58F, h * 0.54F}, {w * 0.78F, h * 0.54F}, color, thin);
+        p.DrawLine({w * 0.58F, h * 0.74F}, {w * 0.84F, h * 0.74F}, color, thin);
+        break;
+      case IconKind::Dedup:
+        p.DrawLine({w * 0.16F, h * 0.28F}, {w * 0.84F, h * 0.28F}, color, st);
+        p.DrawLine({w * 0.26F, h * 0.50F}, {w * 0.74F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.38F, h * 0.72F}, {w * 0.62F, h * 0.72F}, color, st);
+        break;
+      case IconKind::SheetPlus:
+      case IconKind::SlidePlus:
+        p.DrawBorder({w * 0.14F, h * 0.22F, w * 0.72F, h * 0.56F}, color, st, CornerRadii{2.0F});
+        p.DrawLine({w * 0.50F, h * 0.36F}, {w * 0.50F, h * 0.64F}, color, st);
+        p.DrawLine({w * 0.36F, h * 0.50F}, {w * 0.64F, h * 0.50F}, color, st);
+        break;
+      case IconKind::Duplicate:
+        p.DrawBorder({w * 0.32F, h * 0.30F, w * 0.52F, h * 0.48F}, color, st, CornerRadii{1.5F});
+        p.DrawLine({w * 0.18F, h * 0.20F}, {w * 0.68F, h * 0.20F}, color, thin);
+        p.DrawLine({w * 0.18F, h * 0.20F}, {w * 0.18F, h * 0.62F}, color, thin);
+        break;
+      case IconKind::ArrowUp:
+        p.DrawLine({w * 0.50F, h * 0.22F}, {w * 0.50F, h * 0.78F}, color, st);
+        p.DrawLine({w * 0.28F, h * 0.44F}, {w * 0.50F, h * 0.22F}, color, st);
+        p.DrawLine({w * 0.72F, h * 0.44F}, {w * 0.50F, h * 0.22F}, color, st);
+        break;
+      case IconKind::ArrowDown:
+        p.DrawLine({w * 0.50F, h * 0.22F}, {w * 0.50F, h * 0.78F}, color, st);
+        p.DrawLine({w * 0.28F, h * 0.56F}, {w * 0.50F, h * 0.78F}, color, st);
+        p.DrawLine({w * 0.72F, h * 0.56F}, {w * 0.50F, h * 0.78F}, color, st);
+        break;
+      case IconKind::Notes:
+        p.DrawBorder({w * 0.16F, h * 0.18F, w * 0.68F, h * 0.64F}, color, st, CornerRadii{1.5F});
+        p.DrawLine({w * 0.16F, h * 0.56F}, {w * 0.84F, h * 0.56F}, color, thin);
+        p.DrawLine({w * 0.28F, h * 0.70F}, {w * 0.72F, h * 0.70F}, color, thin);
+        break;
+      case IconKind::Play:
+        p.DrawLine({w * 0.28F, h * 0.22F}, {w * 0.78F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.78F, h * 0.50F}, {w * 0.28F, h * 0.78F}, color, st);
+        p.DrawLine({w * 0.28F, h * 0.22F}, {w * 0.28F, h * 0.78F}, color, st);
+        break;
+      case IconKind::Sorter:
+        p.DrawBorder({w * 0.14F, h * 0.18F, w * 0.30F, h * 0.24F}, color, thin, CornerRadii{1.0F});
+        p.DrawBorder({w * 0.56F, h * 0.18F, w * 0.30F, h * 0.24F}, color, thin, CornerRadii{1.0F});
+        p.DrawBorder({w * 0.14F, h * 0.56F, w * 0.30F, h * 0.24F}, color, thin, CornerRadii{1.0F});
+        p.DrawBorder({w * 0.56F, h * 0.56F, w * 0.30F, h * 0.24F}, color, thin, CornerRadii{1.0F});
+        break;
+      case IconKind::Sparkle:
+        p.DrawLine({w * 0.50F, h * 0.16F}, {w * 0.50F, h * 0.84F}, color, st);
+        p.DrawLine({w * 0.16F, h * 0.50F}, {w * 0.84F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.28F, h * 0.28F}, {w * 0.72F, h * 0.72F}, color, thin);
+        p.DrawLine({w * 0.72F, h * 0.28F}, {w * 0.28F, h * 0.72F}, color, thin);
+        break;
+      case IconKind::Search:
+        p.DrawBorder({w * 0.20F, h * 0.20F, w * 0.48F, h * 0.48F}, color, st, CornerRadii{w * 0.24F});
+        p.DrawLine({w * 0.62F, h * 0.62F}, {w * 0.84F, h * 0.84F}, color, st);
+        break;
+      case IconKind::ChevronLeft:
+        p.DrawLine({w * 0.62F, h * 0.22F}, {w * 0.34F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.34F, h * 0.50F}, {w * 0.62F, h * 0.78F}, color, st);
+        break;
+      case IconKind::ChevronRight:
+        p.DrawLine({w * 0.38F, h * 0.22F}, {w * 0.66F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.66F, h * 0.50F}, {w * 0.38F, h * 0.78F}, color, st);
+        break;
+      case IconKind::ChevronDown:
+        p.DrawLine({w * 0.24F, h * 0.38F}, {w * 0.50F, h * 0.64F}, color, st);
+        p.DrawLine({w * 0.50F, h * 0.64F}, {w * 0.76F, h * 0.38F}, color, st);
+        break;
+      case IconKind::ZoomMinus:
+        p.DrawLine({w * 0.22F, h * 0.50F}, {w * 0.78F, h * 0.50F}, color, st);
+        break;
+      case IconKind::ZoomPlus:
+        p.DrawLine({w * 0.22F, h * 0.50F}, {w * 0.78F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.50F, h * 0.22F}, {w * 0.50F, h * 0.78F}, color, st);
+        break;
+      case IconKind::FileMenu:
+        p.DrawLine({w * 0.18F, h * 0.28F}, {w * 0.82F, h * 0.28F}, color, st);
+        p.DrawLine({w * 0.18F, h * 0.50F}, {w * 0.82F, h * 0.50F}, color, st);
+        p.DrawLine({w * 0.18F, h * 0.72F}, {w * 0.82F, h * 0.72F}, color, st);
+        break;
+    }
+  }).With(Frame{.width = size, .height = size});
+}
+
+// Bespoke WPS/Office Fluent Popover Chrome (replaces generic Material menus)
+View OfficePopoverShell(View content, float width, const OfficePalette& pal) {
+  return Column { std::move(content) }.With(
+      Frame{.width = width},
+      Padding(5.0F),
+      Background(Color::White()),
+      Border(pal.border_strong, 1.0F),
+      CornerRadius(7.0F),
+      Shadow{Color::Rgb(15, 23, 42, 0.14F), {0.0F, 5.0F}, 14.0F, 0.0F},
+      CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+
+View BuildOfficeMenuRows(const PopupContext& ctx, const OfficePalette& pal,
+                         const std::vector<OfficeMenuOption>& options) {
+  Views rows;
+  for (std::size_t i = 0; i < options.size(); ++i) {
+    const auto& opt = options[i];
+    if (opt.is_divider) {
+      rows.Add(Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline))
+                   .With(Padding(EdgeInsets::Symmetric(6.0F, 3.0F))));
+      continue;
+    }
+    Views line;
+    if (opt.icon.has_value()) {
+      line.Add(OfficeIcon(*opt.icon, opt.checked ? pal.accent : pal.ink_secondary, 14.0F));
+    }
+    if (opt.subtitle.empty()) {
+      line.Add(Text(opt.label)
+                   .LineLimit(1)
+                   .Overflow(TextOverflow::Ellipsis)
+                   .Style(TextStyle{
+                       Font::System(12.0F).WithWeight(opt.checked ? FontWeight::SemiBold : FontWeight::Regular),
+                       opt.checked ? pal.accent_ink : pal.ink})
+                   .With(Grow()));
+    } else {
+      line.Add(Column {
+        Text(opt.label)
+            .LineLimit(1)
+            .Style(TextStyle{
+                Font::System(12.0F).WithWeight(opt.checked ? FontWeight::SemiBold : FontWeight::Medium),
+                opt.checked ? pal.accent_ink : pal.ink}),
+        Text(opt.subtitle)
+            .LineLimit(1)
+            .Style(TextStyle{Font::System(10.0F), pal.ink_muted}),
+      }.With(Grow(), Spacing(1.0F), CrossAlign(CrossAxisAlignment::Stretch)));
+    }
+    if (!opt.shortcut.empty()) {
+      line.Add(Text(opt.shortcut)
+                   .Style(TextStyle{Font::System(10.5F), pal.ink_muted}));
+    }
+    if (opt.checked) {
+      line.Add(OfficeIcon(IconKind::Check, pal.accent, 13.0F));
+    }
+    const float row_h = opt.subtitle.empty() ? 28.0F : 40.0F;
+    rows.Add(
+        Row { std::move(line) }.With(
+            Frame{.height = row_h},
+            Spacing(8.0F),
+            Padding(EdgeInsets::Symmetric(9.0F, 0.0F)),
+            CrossAlign(CrossAxisAlignment::Center),
+            Background(opt.checked ? pal.accent_soft : Color::Transparent()),
+            CornerRadius(4.0F),
+            PointerCursor(PointerCursorKind::Hand))
+            .OnClick([ctx, cb = opt.on_select] {
+              if (cb) cb();
+              ctx.Dismiss();
+            }));
+  }
+  return Column { std::move(rows) }.With(Spacing(1.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+void ShowOfficeMenuPopup(const PopupHandle& popup, const ViewHandle& anchor, const OfficePalette& pal,
+                         std::vector<OfficeMenuOption> options, float width,
+                         AnchorSide side) {
+  auto shared_opts = std::make_shared<std::vector<OfficeMenuOption>>(std::move(options));
+  popup.Show(anchor, [pal, shared_opts, width](PopupContext ctx) -> View {
+    return OfficePopoverShell(BuildOfficeMenuRows(ctx, pal, *shared_opts), width, pal);
+  }, PopupOptions{.placement = {side, AnchorAlignment::Start}, .gap = 4.0F});
+}
+
+void ShowOfficeContextMenuAt(const PopupHandle& popup, Point window_pos, const OfficePalette& pal,
+                             std::function<View(const PopupContext&)> mini_bar,
+                             std::vector<OfficeMenuOption> options, float width) {
+  auto shared_opts = std::make_shared<std::vector<OfficeMenuOption>>(std::move(options));
+  auto shared_mini = std::make_shared<std::function<View(const PopupContext&)>>(std::move(mini_bar));
+  popup.ShowAt(window_pos, [pal, shared_opts, shared_mini, width](PopupContext ctx) -> View {
+    Views body;
+    if (shared_mini && *shared_mini) {
+      body.Add((*shared_mini)(ctx));
+      body.Add(Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline))
+                   .With(Padding(EdgeInsets::Symmetric(4.0F, 3.0F))));
+    }
+    body.Add(BuildOfficeMenuRows(ctx, pal, *shared_opts));
+    return OfficePopoverShell(
+        Column { std::move(body) }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+        width, pal);
+  }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 2.0F});
+}
+
+void ShowFontFamilyPopup(const PopupHandle& popup, const ViewHandle& anchor, const OfficePalette& pal,
+                         std::string current_family, bool is_zh,
+                         std::string grp_sys, std::string grp_cjk, std::string grp_latin,
+                         std::function<void(std::string)> on_pick) {
+  popup.Show(anchor, [pal, current_family = std::move(current_family), is_zh,
+                      grp_sys = std::move(grp_sys), grp_cjk = std::move(grp_cjk), grp_latin = std::move(grp_latin),
+                      on_pick = std::move(on_pick)](PopupContext ctx) -> View {
+    Views list;
+    auto add_hdr = [&](const std::string& title) {
+      list.Add(Text(title)
+                   .Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::SemiBold), pal.ink_muted})
+                   .With(Padding(EdgeInsets{.top = 6.0F, .right = 8.0F, .bottom = 3.0F, .left = 8.0F})));
+    };
+    int last_group = -1;
+    for (const auto& f : kFontCatalog) {
+      if (f.group != last_group) {
+        if (f.group == 0) add_hdr(grp_sys);
+        else if (f.group == 1) add_hdr(grp_cjk);
+        else add_hdr(grp_latin);
+        last_group = f.group;
+      }
+      const bool active = (current_family == f.family_id) ||
+                          (current_family.empty() && std::string_view(f.family_id) == "System");
+      const std::string label = is_zh ? f.display_zh : f.display_en;
+      const std::string fid(f.family_id);
+      list.Add(
+          Row {
+            Text(label)
+                .LineLimit(1)
+                .Style(TextStyle{MakeRunFont(fid, 12.5F, active ? FontWeight::SemiBold : FontWeight::Regular, FontSlant::Normal),
+                                 active ? pal.accent_ink : pal.ink})
+                .With(Grow()),
+            active ? OfficeIcon(IconKind::Check, pal.accent, 13.0F)
+                   : View(Column {}.With(Frame{.width = 13.0F})),
+          }.With(
+              Frame{.height = 27.0F},
+              Padding(EdgeInsets::Symmetric(9.0F, 0.0F)),
+              CrossAlign(CrossAxisAlignment::Center),
+              Background(active ? pal.accent_soft : Color::Transparent()),
+              CornerRadius(4.0F),
+              PointerCursor(PointerCursorKind::Hand))
+              .OnClick([ctx, on_pick, fid] {
+                on_pick(fid == "System" ? "" : fid);
+                ctx.Dismiss();
+              }));
+    }
+    return OfficePopoverShell(
+        ScrollView(Column { std::move(list) }.With(Spacing(1.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+            .With(Frame{.height = 316.0F}, ScrollBar()),
+        214.0F, pal);
+  }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+}
+
+void ShowFontSizePopup(const PopupHandle& popup, const ViewHandle& anchor, const OfficePalette& pal,
+                       double current_pt, std::string hdr_cn, std::string hdr_pt,
+                       std::function<void(double)> on_pick) {
+  popup.Show(anchor, [pal, current_pt, hdr_cn = std::move(hdr_cn), hdr_pt = std::move(hdr_pt),
+                      on_pick = std::move(on_pick)](PopupContext ctx) -> View {
+    Views col_cn;
+    col_cn.Add(Text(hdr_cn)
+                   .Style(TextStyle{Font::System(10.0F).WithWeight(FontWeight::SemiBold), pal.ink_muted})
+                   .With(Padding(EdgeInsets{.top = 3.0F, .bottom = 4.0F, .left = 6.0F})));
+    for (const auto& cs : kChineseSizes) {
+      const bool active = std::fabs(current_pt - cs.pt) < 0.08;
+      char pt_s[16];
+      if (std::fabs(cs.pt - std::round(cs.pt)) < 0.05) std::snprintf(pt_s, sizeof(pt_s), "%.0f", cs.pt);
+      else std::snprintf(pt_s, sizeof(pt_s), "%.1f", cs.pt);
+      col_cn.Add(
+          Row {
+            Text(cs.label)
+                .Style(TextStyle{Font::System(12.0F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Regular),
+                                 active ? pal.accent_ink : pal.ink})
+                .With(Grow()),
+            Text(pt_s).Style(TextStyle{Font::System(10.0F), pal.ink_muted}),
+          }.With(
+              Frame{.height = 24.0F},
+              Padding(EdgeInsets::Symmetric(7.0F, 0.0F)),
+              CrossAlign(CrossAxisAlignment::Center),
+              Background(active ? pal.accent_soft : Color::Transparent()),
+              CornerRadius(4.0F),
+              PointerCursor(PointerCursorKind::Hand))
+              .OnClick([ctx, on_pick, pt = cs.pt] {
+                on_pick(pt);
+                ctx.Dismiss();
+              }));
+    }
+
+    Views col_num;
+    col_num.Add(Text(hdr_pt)
+                    .Style(TextStyle{Font::System(10.0F).WithWeight(FontWeight::SemiBold), pal.ink_muted})
+                    .With(Padding(EdgeInsets{.top = 3.0F, .bottom = 4.0F, .left = 6.0F})));
+    for (double sz : kNumericSizes) {
+      const bool active = std::fabs(current_pt - sz) < 0.08;
+      char pt_s[16];
+      if (std::fabs(sz - std::round(sz)) < 0.05) std::snprintf(pt_s, sizeof(pt_s), "%.0f", sz);
+      else std::snprintf(pt_s, sizeof(pt_s), "%.1f", sz);
+      col_num.Add(
+          Row {
+            Text(pt_s)
+                .Style(TextStyle{Font::System(12.0F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Regular),
+                                 active ? pal.accent_ink : pal.ink})
+                .With(Grow()),
+            active ? OfficeIcon(IconKind::Check, pal.accent, 11.0F)
+                   : View(Column {}.With(Frame{.width = 11.0F})),
+          }.With(
+              Frame{.height = 24.0F},
+              Padding(EdgeInsets::Symmetric(7.0F, 0.0F)),
+              CrossAlign(CrossAxisAlignment::Center),
+              Background(active ? pal.accent_soft : Color::Transparent()),
+              CornerRadius(4.0F),
+              PointerCursor(PointerCursorKind::Hand))
+              .OnClick([ctx, on_pick, sz] {
+                on_pick(sz);
+                ctx.Dismiss();
+              }));
+    }
+
+    return OfficePopoverShell(
+        ScrollView(
+            Row {
+              Column { std::move(col_cn) }.With(Frame{.width = 98.0F}, Spacing(1.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+              Column {}.With(Frame{.width = 1.0F}, Background(pal.hairline)),
+              Column { std::move(col_num) }.With(Frame{.width = 92.0F}, Spacing(1.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+            }.With(Spacing(5.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+            .With(Frame{.height = 296.0F}, ScrollBar()),
+        214.0F, pal);
+  }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+}
+
+void ShowOfficeColorPopup(const PopupHandle& popup, const ViewHandle& anchor, const OfficePalette& pal,
+                          std::string current_hex, std::string clear_label,
+                          std::string theme_hdr, std::string std_hdr,
+                          std::function<void(std::string)> on_pick) {
+  static constexpr std::array<std::array<const char*, 10>, 5> kThemeGrid = {{
+      {"FFFFFF", "000000", "E7E6E6", "44546A", "2B579A", "217346", "D24726", "D97706", "0284C7", "6D28D9"},
+      {"F2F2F2", "7F7F7F", "D0CECE", "D6DCE4", "D9E1F2", "E2EFDA", "FCE4D6", "FFF2CC", "DDEBF7", "EDE9FE"},
+      {"D9D9D9", "595959", "AEAAAA", "ACB9CA", "B4C6E7", "C6E0B4", "F8CBAD", "FFE699", "BDD7EE", "DDD6FE"},
+      {"BFBFBF", "3F3F3F", "757070", "8497B0", "8EA9DB", "A9D08E", "F4B084", "FFD966", "9BC2E6", "C4B5FD"},
+      {"808080", "262626", "3A3838", "333F4F", "1F4E78", "375623", "833C0C", "806000", "1E4E79", "4C1D95"},
+  }};
+  static constexpr std::array<const char*, 10> kStandardRow = {
+      "C00000", "FF0000", "FFC000", "FFFF00", "92D050", "00B050", "00B0F0", "0070C0", "002060", "7030A0",
+  };
+
+  popup.Show(anchor, [pal, current_hex = std::move(current_hex), clear_label = std::move(clear_label),
+                      theme_hdr = std::move(theme_hdr), std_hdr = std::move(std_hdr),
+                      on_pick = std::move(on_pick)](PopupContext ctx) -> View {
+    Views body;
+    body.Add(
+        Row {
+          Column {}.With(Frame{.width = 14.0F, .height = 14.0F}, Background(Color::White()),
+                         Border(pal.border_strong, 1.0F), CornerRadius(2.0F)),
+          Text(clear_label).Style(TextStyle{Font::System(11.5F), pal.ink}).With(Grow()),
+          current_hex.empty() ? OfficeIcon(IconKind::Check, pal.accent, 12.0F)
+                              : View(Column {}.With(Frame{.width = 12.0F})),
+        }.With(
+            Frame{.height = 26.0F},
+            Spacing(7.0F),
+            Padding(EdgeInsets::Symmetric(6.0F, 0.0F)),
+            CrossAlign(CrossAxisAlignment::Center),
+            Background(current_hex.empty() ? pal.accent_soft : pal.surface_alt),
+            Border(pal.hairline, 1.0F),
+            CornerRadius(4.0F),
+            PointerCursor(PointerCursorKind::Hand))
+            .OnClick([ctx, on_pick] {
+              on_pick("");
+              ctx.Dismiss();
+            }));
+
+    body.Add(Text(theme_hdr).Style(TextStyle{Font::System(10.0F).WithWeight(FontWeight::SemiBold), pal.ink_muted})
+                 .With(Padding(EdgeInsets{.top = 4.0F, .bottom = 2.0F})));
+    for (std::size_t r = 0; r < kThemeGrid.size(); ++r) {
+      Views row_cells;
+      for (const char* hex : kThemeGrid[r]) {
+        const std::string hs(hex);
+        const bool sel = (current_hex == hs);
+        row_cells.Add(
+            Column {}.With(
+                Frame{.width = 18.0F, .height = 18.0F},
+                Background(ParseHexColor(hs, Color::White())),
+                Border(sel ? pal.accent : Color::Rgb(198, 205, 214), sel ? 2.0F : 0.75F),
+                CornerRadius(2.5F),
+                PointerCursor(PointerCursorKind::Hand))
+                .OnClick([ctx, on_pick, hs] {
+                  on_pick(hs);
+                  ctx.Dismiss();
+                }));
+      }
+      body.Add(Row { std::move(row_cells) }.With(Spacing(3.0F)));
+    }
+
+    body.Add(Text(std_hdr).Style(TextStyle{Font::System(10.0F).WithWeight(FontWeight::SemiBold), pal.ink_muted})
+                 .With(Padding(EdgeInsets{.top = 5.0F, .bottom = 2.0F})));
+    Views std_cells;
+    for (const char* hex : kStandardRow) {
+      const std::string hs(hex);
+      const bool sel = (current_hex == hs);
+      std_cells.Add(
+          Column {}.With(
+              Frame{.width = 18.0F, .height = 18.0F},
+              Background(ParseHexColor(hs, Color::White())),
+              Border(sel ? pal.accent : Color::Rgb(198, 205, 214), sel ? 2.0F : 0.75F),
+              CornerRadius(2.5F),
+              PointerCursor(PointerCursorKind::Hand))
+              .OnClick([ctx, on_pick, hs] {
+                on_pick(hs);
+                ctx.Dismiss();
+              }));
+    }
+    body.Add(Row { std::move(std_cells) }.With(Spacing(3.0F)));
+
+    return OfficePopoverShell(
+        Column { std::move(body) }.With(Spacing(3.0F), Padding(4.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+        228.0F, pal);
+  }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+}
+
+void ShowSlideLayoutPopup(const PopupHandle& popup, const ViewHandle& anchor, const OfficePalette& pal,
+                          std::string current_layout,
+                          std::array<std::string, 6> labels,
+                          std::function<void(std::string)> on_pick) {
+  static constexpr std::array<const char*, 6> kIds = {
+      "Title Slide", "Title & Content", "Two Column", "Section Header", "Picture & Caption", "Blank",
+  };
+  popup.Show(anchor, [pal, current_layout = std::move(current_layout), labels = std::move(labels),
+                      on_pick = std::move(on_pick)](PopupContext ctx) -> View {
+    Views grid_rows;
+    for (std::size_t r = 0; r < 2; ++r) {
+      Views row;
+      for (std::size_t c = 0; c < 3; ++c) {
+        const std::size_t idx = r * 3 + c;
+        const std::string id(kIds[idx]);
+        const bool active = (current_layout == id);
+        row.Add(
+            Column {
+              Canvas([idx, pal](PaintContext& p, Size s) {
+                p.DrawRect({0.0F, 0.0F, s.width, s.height}, Color::White(), CornerRadii{2.0F});
+                const Color box = Color::Rgb(220, 227, 238);
+                const Color hdr = Color{pal.accent.red, pal.accent.green, pal.accent.blue, 0.30F};
+                if (idx == 0) {
+                  p.DrawRect({10.0F, 14.0F, s.width - 20.0F, 10.0F}, hdr, CornerRadii{1.5F});
+                  p.DrawRect({18.0F, 28.0F, s.width - 36.0F, 6.0F}, box, CornerRadii{1.0F});
+                } else if (idx == 1) {
+                  p.DrawRect({6.0F, 6.0F, s.width - 12.0F, 8.0F}, hdr, CornerRadii{1.0F});
+                  p.DrawRect({6.0F, 18.0F, s.width - 12.0F, 22.0F}, box, CornerRadii{1.5F});
+                } else if (idx == 2) {
+                  p.DrawRect({6.0F, 6.0F, s.width - 12.0F, 8.0F}, hdr, CornerRadii{1.0F});
+                  p.DrawRect({6.0F, 18.0F, (s.width - 16.0F) * 0.5F, 22.0F}, box, CornerRadii{1.5F});
+                  p.DrawRect({s.width * 0.5F + 2.0F, 18.0F, (s.width - 16.0F) * 0.5F, 22.0F}, box, CornerRadii{1.5F});
+                } else if (idx == 3) {
+                  p.DrawRect({6.0F, 20.0F, s.width * 0.65F, 9.0F}, hdr, CornerRadii{1.5F});
+                  p.DrawRect({6.0F, 32.0F, s.width * 0.45F, 5.0F}, box, CornerRadii{1.0F});
+                } else if (idx == 4) {
+                  p.DrawRect({6.0F, 6.0F, s.width * 0.44F, 34.0F}, hdr, CornerRadii{1.5F});
+                  p.DrawRect({s.width * 0.54F, 10.0F, s.width * 0.38F, 8.0F}, box, CornerRadii{1.0F});
+                  p.DrawRect({s.width * 0.54F, 22.0F, s.width * 0.38F, 16.0F}, box, CornerRadii{1.0F});
+                }
+              }).With(Frame{.width = 76.0F, .height = 46.0F},
+                      Border(active ? pal.accent : pal.border_strong, active ? 1.8F : 1.0F),
+                      CornerRadius(3.0F)),
+              Text(labels[idx])
+                  .LineLimit(1)
+                  .Style(TextStyle{Font::System(10.0F), active ? pal.accent_ink : pal.ink_secondary}),
+            }.With(
+                Spacing(3.0F),
+                Padding(4.0F),
+                Background(active ? pal.accent_soft : Color::Transparent()),
+                CornerRadius(4.0F),
+                CrossAlign(CrossAxisAlignment::Center),
+                PointerCursor(PointerCursorKind::Hand))
+                .OnClick([ctx, on_pick, id] {
+                  on_pick(id);
+                  ctx.Dismiss();
+                }));
+      }
+      grid_rows.Add(Row { std::move(row) }.With(Spacing(6.0F)));
+    }
+    return OfficePopoverShell(Column { std::move(grid_rows) }.With(Spacing(6.0F), Padding(4.0F)), 278.0F, pal);
+  }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+}
+
+void ShowCellStylePopup(const PopupHandle& popup, const ViewHandle& anchor, const OfficePalette& pal,
+                        std::array<std::string, 7> labels, std::function<void(std::string)> on_pick) {
+  struct Preset { const char* id; Color bg; Color fg; bool bold; };
+  static constexpr std::array<Preset, 7> kPresets = {{
+      {"normal", Color::White(), Color::Rgb(31, 35, 40), false},
+      {"good", Color::Rgb(198, 239, 206), Color::Rgb(0, 97, 0), false},
+      {"bad", Color::Rgb(255, 199, 206), Color::Rgb(156, 0, 6), false},
+      {"neutral", Color::Rgb(255, 235, 156), Color::Rgb(156, 101, 0), false},
+      {"accent", Color::Rgb(217, 225, 242), Color::Rgb(31, 78, 120), true},
+      {"total", Color::Rgb(232, 242, 236), Color::Rgb(27, 94, 32), true},
+      {"heading", Color::Rgb(33, 115, 70), Color::White(), true},
+  }};
+  popup.Show(anchor, [pal, labels = std::move(labels), on_pick = std::move(on_pick)](PopupContext ctx) -> View {
+    Views rows;
+    for (std::size_t i = 0; i < kPresets.size(); ++i) {
+      const auto& pr = kPresets[i];
+      rows.Add(
+          Row {
+            Text(labels[i]).Style(TextStyle{
+                Font::System(12.0F).WithWeight(pr.bold ? FontWeight::Bold : FontWeight::Regular), pr.fg}),
+          }.With(
+              Frame{.height = 28.0F},
+              Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+              CrossAlign(CrossAxisAlignment::Center),
+              Background(pr.bg),
+              Border(pal.hairline, 1.0F),
+              CornerRadius(4.0F),
+              PointerCursor(PointerCursorKind::Hand))
+              .OnClick([ctx, on_pick, id = std::string(pr.id)] {
+                on_pick(id);
+                ctx.Dismiss();
+              }));
+    }
+    return OfficePopoverShell(Column { std::move(rows) }.With(Spacing(4.0F), Padding(4.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+                              168.0F, pal);
+  }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+}
+
+View RibbonGroup(View content, std::string title, const OfficePalette& pal, bool divider) {
+  Views out;
+  out.Add(
+      Column {
+        Row { std::move(content) }.With(Grow(), CrossAlign(CrossAxisAlignment::Center)),
+        Text(std::move(title))
+            .Align(TextAlign::Center)
+            .Style(TextStyle{Font::System(10.0F), pal.ink_muted}),
+      }.With(
+          Padding(EdgeInsets{.top = 2.0F, .right = 8.0F, .bottom = 2.0F, .left = 8.0F}),
+          CrossAlign(CrossAxisAlignment::Center)));
+  if (divider) {
+    out.Add(Column {}.With(
+        Frame{.width = 1.0F, .height = 58.0F},
+        Background(pal.hairline)));
+  }
+  return Row { std::move(out) }.With(CrossAlign(CrossAxisAlignment::Center));
+}
+
+View FlatToolBtn(View icon, std::string label, const OfficePalette& pal, bool active, bool enabled,
+                 std::function<void()> on_click, bool show_caret) {
+  const Color fg = !enabled ? Color::Rgb(178, 185, 194) : (active ? pal.accent_ink : pal.ink);
+  Views lbl_row;
+  lbl_row.Add(Text(std::move(label))
+                  .LineLimit(1)
+                  .Style(TextStyle{Font::System(10.5F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Regular), fg}));
+  if (show_caret) {
+    lbl_row.Add(OfficeIcon(IconKind::ChevronDown, fg, 9.0F));
+  }
+  return Column {
+    std::move(icon),
+    Row { std::move(lbl_row) }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(
+      Frame{.height = 50.0F, .min_width = 42.0F},
+      Spacing(3.0F),
+      Padding(EdgeInsets::Symmetric(6.0F, 5.0F)),
+      MainAlign(MainAxisAlignment::Center),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background(active ? pal.accent_soft : Color::Transparent()),
+      Border(active ? pal.accent_border : Color::Transparent(), 1.0F),
+      CornerRadius(5.0F),
+      PointerCursor(enabled ? PointerCursorKind::Hand : PointerCursorKind::Default))
+      .OnClick([enabled, cb = std::move(on_click)] {
+        if (enabled && cb) cb();
+      });
+}
+
+View MiniToggle(std::string label, const OfficePalette& pal, bool active, bool enabled,
+                FontWeight weight, FontSlant slant, TextDecoration deco,
+                std::function<void()> on_click, float width) {
+  const Color fg = !enabled ? Color::Rgb(178, 185, 194) : (active ? pal.accent_ink : pal.ink);
+  return Row {
+    Text(std::move(label)).Style(TextStyle{Font::System(11.5F).WithWeight(weight).WithSlant(slant), fg, deco}),
+  }.With(
+      Frame{.width = width, .height = 24.0F},
+      MainAlign(MainAxisAlignment::Center),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background(active ? pal.accent_soft : Color::Transparent()),
+      Border(active ? pal.accent_border : Color::Transparent(), 1.0F),
+      CornerRadius(4.0F),
+      PointerCursor(enabled ? PointerCursorKind::Hand : PointerCursorKind::Default))
+      .OnClick([enabled, cb = std::move(on_click)] {
+        if (enabled && cb) cb();
+      });
+}
+
+View MiniIconToggle(IconKind icon, const OfficePalette& pal, bool active, bool enabled,
+                    std::function<void()> on_click, float width) {
+  const Color fg = !enabled ? Color::Rgb(178, 185, 194) : (active ? pal.accent_ink : pal.ink_secondary);
+  return Row {
+    OfficeIcon(icon, fg, 14.0F),
+  }.With(
+      Frame{.width = width, .height = 24.0F},
+      MainAlign(MainAxisAlignment::Center),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background(active ? pal.accent_soft : Color::Transparent()),
+      Border(active ? pal.accent_border : Color::Transparent(), 1.0F),
+      CornerRadius(4.0F),
+      PointerCursor(enabled ? PointerCursorKind::Hand : PointerCursorKind::Default))
+      .OnClick([enabled, cb = std::move(on_click)] {
+        if (enabled && cb) cb();
+      });
+}
+
+View ComboBoxTrigger(std::string value, float width, const OfficePalette& pal, ViewHandle anchor,
+                     std::function<void()> on_click) {
+  return Row {
+    Text(std::move(value))
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis)
+        .Style(TextStyle{Font::System(11.5F), pal.ink})
+        .With(Grow()),
+    OfficeIcon(IconKind::ChevronDown, pal.ink_secondary, 9.5F),
+  }.With(
+      anchor,
+      Frame{.width = width, .height = 24.0F},
+      Spacing(3.0F),
+      Padding(EdgeInsets::Symmetric(7.0F, 0.0F)),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background(pal.surface),
+      Border(pal.border_strong, 1.0F),
+      CornerRadius(4.0F),
+      PointerCursor(PointerCursorKind::Hand))
+      .OnClick(std::move(on_click));
+}
+
+View FontColorSplitBtn(Color bar_color, const OfficePalette& pal, ViewHandle anchor,
+                       std::function<void()> on_click) {
+  return Row {
+    Column {
+      Text("A").Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Bold), pal.ink}),
+      Column {}.With(Frame{.width = 14.0F, .height = 3.0F}, Background(bar_color), CornerRadius(1.0F)),
+    }.With(CrossAlign(CrossAxisAlignment::Center)),
+    OfficeIcon(IconKind::ChevronDown, pal.ink_secondary, 9.0F),
+  }.With(
+      anchor,
+      Frame{.width = 34.0F, .height = 24.0F},
+      Spacing(2.0F),
+      MainAlign(MainAxisAlignment::Center),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background(pal.surface),
+      Border(pal.hairline, 1.0F),
+      CornerRadius(4.0F),
+      PointerCursor(PointerCursorKind::Hand))
+      .OnClick(std::move(on_click));
+}
+
+View IconColorSplitBtn(IconKind icon, Color bar_color, const OfficePalette& pal, ViewHandle anchor,
+                       std::function<void()> on_click) {
+  return Row {
+    Column {
+      OfficeIcon(icon, pal.ink, 13.0F),
+      Column {}.With(Frame{.width = 14.0F, .height = 3.0F}, Background(bar_color), CornerRadius(1.0F)),
+    }.With(Spacing(1.0F), CrossAlign(CrossAxisAlignment::Center)),
+    OfficeIcon(IconKind::ChevronDown, pal.ink_secondary, 9.0F),
+  }.With(
+      anchor,
+      Frame{.width = 34.0F, .height = 24.0F},
+      Spacing(2.0F),
+      MainAlign(MainAxisAlignment::Center),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background(pal.surface),
+      Border(pal.hairline, 1.0F),
+      CornerRadius(4.0F),
+      PointerCursor(PointerCursorKind::Hand))
+      .OnClick(std::move(on_click));
+}
+
+View StyleCard(std::string sample, std::string caption, float sample_sz, FontWeight sample_w,
+               FontSlant slant, Color sample_col, bool active, const OfficePalette& pal,
+               std::function<void()> on_click) {
+  return Column {
+    Text(std::move(sample))
+        .LineLimit(1)
+        .Style(TextStyle{Font::System(sample_sz).WithWeight(sample_w).WithSlant(slant), sample_col}),
+    Text(std::move(caption))
+        .LineLimit(1)
+        .Style(TextStyle{Font::System(9.5F), active ? pal.accent_ink : pal.ink_secondary}),
+  }.With(
+      Frame{.width = 56.0F, .height = 44.0F},
+      Spacing(2.0F),
+      Padding(EdgeInsets::Symmetric(4.0F, 3.0F)),
+      MainAlign(MainAxisAlignment::Center),
+      CrossAlign(CrossAxisAlignment::Center),
+      Background(active ? pal.accent_soft : pal.surface),
+      Border(active ? pal.accent : pal.hairline, active ? 1.5F : 1.0F),
+      CornerRadius(4.0F),
+      PointerCursor(PointerCursorKind::Hand))
+      .OnClick(std::move(on_click));
+}
+
+[[huxerui::composable]]
+View TableGridPickerBody(PopupContext ctx, OfficePalette pal,
+                         std::function<void(std::size_t, std::size_t)> on_select) {
+  auto hover_r = UseState<std::size_t>(3);
+  auto hover_c = UseState<std::size_t>(3);
+  const std::size_t hr = hover_r;
+  const std::size_t hc = hover_c;
+
+  Views rows;
+  rows.Add(
+      Text(std::to_string(hr) + " x " + std::to_string(hc) + " " + Tr(strings::btn_table))
+          .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), pal.ink}));
+
+  for (std::size_t r = 1; r <= 6; ++r) {
+    Views cols;
+    for (std::size_t c = 1; c <= 6; ++c) {
+      const bool lit = (r <= hr && c <= hc);
+      cols.Add(
+          Column {}.With(
+              Frame{.width = 21.0F, .height = 21.0F},
+              Background(lit ? pal.accent_soft : pal.surface),
+              Border(lit ? pal.accent : pal.border_strong, lit ? 1.5F : 0.85F),
+              CornerRadius(2.0F),
+              PointerCursor(PointerCursorKind::Hand))
+              .On<ViewEvents::Hover>([hover_r, hover_c, r, c](const HoverEvent& ev) {
+                if (ev.type == HoverEventType::Enter || ev.type == HoverEventType::Move) {
+                  hover_r = r;
+                  hover_c = c;
+                }
+              })
+              .OnClick([ctx, on_select, r, c] {
+                on_select(r, c);
+                ctx.Dismiss();
+              }));
+    }
+    rows.Add(Row { std::move(cols) }.With(Spacing(3.0F)));
+  }
+
+  return OfficePopoverShell(
+      Column { std::move(rows) }.With(Spacing(4.0F), Padding(5.0F), CrossAlign(CrossAxisAlignment::Start)),
+      166.0F, pal);
+}
+
+[[huxerui::composable]]
+View OfficeChartCard(const OfficeChart& chart, const OfficePalette& pal, float width, float zoom,
+                     std::function<void(ChartKind)> on_switch_kind, std::function<void()> on_remove) {
+  const float ch_h = std::max(140.0F, static_cast<float>(chart.height_pt) * zoom);
+  const Color primary = chart.accent_rgb.empty() ? pal.accent : ParseHexColor(chart.accent_rgb, pal.accent);
+  static constexpr std::array<Color, 6> kSeriesColors = {{
+      Color::Rgb(43, 87, 154),
+      Color::Rgb(33, 115, 70),
+      Color::Rgb(210, 71, 38),
+      Color::Rgb(124, 58, 237),
+      Color::Rgb(217, 119, 6),
+      Color::Rgb(14, 165, 233),
+  }};
+
+  std::string display_title = chart.title;
+  if (display_title.size() > 6 && display_title.ends_with(" Chart")) {
+    display_title.resize(display_title.size() - 6);
+    display_title += " " + Tr(strings::chart_suffix);
+  }
+
+  Views header;
+  header.Add(Text(display_title.empty() ? Tr(strings::chart_suffix) : display_title)
+                 .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}));
+  header.Add(Spacer());
+  if (on_switch_kind) {
+    header.Add(MiniToggle(Tr(strings::btn_bar_chart), pal, chart.kind == ChartKind::Bar, true,
+                          FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                          [on_switch_kind] { on_switch_kind(ChartKind::Bar); }, 44.0F));
+    header.Add(MiniToggle(Tr(strings::btn_line_chart), pal, chart.kind == ChartKind::Line, true,
+                          FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                          [on_switch_kind] { on_switch_kind(ChartKind::Line); }, 44.0F));
+    header.Add(MiniToggle(Tr(strings::btn_pie_chart), pal, chart.kind == ChartKind::Pie, true,
+                          FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                          [on_switch_kind] { on_switch_kind(ChartKind::Pie); }, 40.0F));
+  }
+  if (on_remove) {
+    header.Add(MiniIconToggle(IconKind::Trash, pal, false, true, std::move(on_remove), 24.0F));
+  }
+
+  auto chart_copy = std::make_shared<OfficeChart>(chart);
+  View canvas = Canvas([chart_copy, primary, pal](PaintContext& p, Size s) {
+    const auto& vals = chart_copy->values;
+    const auto& cats = chart_copy->categories;
+    const std::size_t n = vals.size();
+    if (n == 0) return;
+
+    const float pad_l = 44.0F;
+    const float pad_r = 18.0F;
+    const float pad_t = 16.0F;
+    const float pad_b = 26.0F;
+    const float plot_w = std::max(40.0F, s.width - pad_l - pad_r);
+    const float plot_h = std::max(40.0F, s.height - pad_t - pad_b);
+
+    double max_v = 1.0;
+    double sum_v = 0.0;
+    for (double v : vals) {
+      max_v = std::max(max_v, std::fabs(v));
+      sum_v += std::max(0.0, v);
+    }
+
+    if (chart_copy->kind == ChartKind::Pie && sum_v > 0.0) {
+      const float cx = s.width * 0.36F;
+      const float cy = s.height * 0.50F;
+      const float radius = std::min(s.width * 0.27F, s.height * 0.40F);
+      float angle = -1.5707963F;
+      for (std::size_t i = 0; i < n; ++i) {
+        const float frac = static_cast<float>(std::max(0.0, vals[i]) / sum_v);
+        const float sweep = frac * 6.2831853F;
+        const Color col = kSeriesColors[i % kSeriesColors.size()];
+        const int steps = std::max(6, static_cast<int>(sweep * 20.0F));
+        const StrokeStyle spoke{.width = 2.6F, .cap = StrokeCap::Round};
+        for (int k = 0; k <= steps; ++k) {
+          const float a = angle + sweep * (static_cast<float>(k) / static_cast<float>(steps));
+          p.DrawLine({cx, cy}, {cx + std::cos(a) * radius, cy + std::sin(a) * radius}, col, spoke);
+        }
+        angle += sweep;
+        const float ly = 22.0F + static_cast<float>(i) * 22.0F;
+        const float lx = s.width * 0.65F;
+        p.DrawRect({lx, ly + 3.0F, 10.0F, 10.0F}, col, CornerRadii{2.0F});
+        const std::string lbl = (i < cats.size() ? cats[i] : ("S" + std::to_string(i + 1))) + " (" +
+                                std::to_string(static_cast<int>(std::round(frac * 100.0F))) + "%)";
+        p.DrawText({lx + 16.0F, ly, s.width - lx - 20.0F, 16.0F}, lbl,
+                   TextStyle{Font::System(11.0F), pal.ink},
+                   TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+      }
+      p.DrawCircle({cx, cy}, radius * 0.36F, Color::White());
+      return;
+    }
+
+    const StrokeStyle grid_st{.width = 1.0F};
+    for (int g = 0; g <= 4; ++g) {
+      const float gy = pad_t + plot_h * (static_cast<float>(g) / 4.0F);
+      p.DrawLine({pad_l, gy}, {pad_l + plot_w, gy}, pal.hairline, grid_st);
+      const double tick_v = max_v * (1.0 - static_cast<double>(g) / 4.0);
+      p.DrawText({2.0F, gy - 7.0F, pad_l - 6.0F, 14.0F}, FormatMetricNum(tick_v),
+                 TextStyle{Font::System(9.5F), pal.ink_muted},
+                 TextLayoutOptions{.align = TextAlign::Trailing, .vertical_align = TextVerticalAlign::Center});
+    }
+
+    const float slot = plot_w / static_cast<float>(n);
+    if (chart_copy->kind == ChartKind::Bar) {
+      const float bar_w = std::clamp(slot * 0.52F, 12.0F, 56.0F);
+      for (std::size_t i = 0; i < n; ++i) {
+        const float ratio = static_cast<float>(std::max(0.0, vals[i]) / max_v);
+        const float bh = std::max(2.0F, ratio * plot_h);
+        const float bx = pad_l + slot * (static_cast<float>(i) + 0.5F) - bar_w * 0.5F;
+        const float by = pad_t + plot_h - bh;
+        const Color bc = (n <= 6) ? kSeriesColors[i % kSeriesColors.size()] : primary;
+        p.DrawRect({bx, by, bar_w, bh}, bc, CornerRadii::Top(4.0F));
+        p.DrawText({bx - 12.0F, std::max(0.0F, by - 14.0F), bar_w + 24.0F, 13.0F}, FormatMetricNum(vals[i]),
+                   TextStyle{Font::System(9.5F).WithWeight(FontWeight::SemiBold), pal.ink_secondary},
+                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+        const std::string lbl = i < cats.size() ? cats[i] : std::to_string(i + 1);
+        p.DrawText({pad_l + slot * static_cast<float>(i), pad_t + plot_h + 5.0F, slot, 16.0F}, lbl,
+                   TextStyle{Font::System(10.5F), pal.ink},
+                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+      }
+    } else {
+      const StrokeStyle line_st{.width = 2.4F, .cap = StrokeCap::Round, .join = StrokeJoin::Round};
+      std::vector<Point> pts;
+      pts.reserve(n);
+      for (std::size_t i = 0; i < n; ++i) {
+        const float ratio = static_cast<float>(std::max(0.0, vals[i]) / max_v);
+        pts.push_back({pad_l + slot * (static_cast<float>(i) + 0.5F), pad_t + plot_h * (1.0F - ratio)});
+      }
+      for (std::size_t i = 1; i < pts.size(); ++i) {
+        p.DrawLine(pts[i - 1], pts[i], primary, line_st);
+      }
+      for (std::size_t i = 0; i < pts.size(); ++i) {
+        p.DrawCircle(pts[i], 4.5F, Color::White());
+        p.DrawBorder({pts[i].x - 4.5F, pts[i].y - 4.5F, 9.0F, 9.0F}, primary, StrokeStyle{.width = 2.0F}, CornerRadii{4.5F});
+        p.DrawText({pts[i].x - 24.0F, std::max(0.0F, pts[i].y - 16.0F), 48.0F, 14.0F}, FormatMetricNum(vals[i]),
+                   TextStyle{Font::System(9.5F).WithWeight(FontWeight::SemiBold), pal.ink_secondary},
+                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+        const std::string lbl = i < cats.size() ? cats[i] : std::to_string(i + 1);
+        p.DrawText({pad_l + slot * static_cast<float>(i), pad_t + plot_h + 5.0F, slot, 16.0F}, lbl,
+                   TextStyle{Font::System(10.5F), pal.ink},
+                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+      }
+    }
+  }).With(Frame{.height = ch_h});
+
+  return Column {
+    Row { std::move(header) }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    std::move(canvas),
+  }.With(
+      Frame{.max_width = width},
+      Spacing(6.0F),
+      Padding(12.0F),
+      Background(pal.surface),
+      Border(pal.border_strong, 1.0F),
+      CornerRadius(6.0F),
+      CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+
+[[huxerui::composable]]
+View HyperlinkPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
+                          std::string init_url, std::string init_label) {
+  auto url_val = UseState(TextEditingValue::FromText(init_url));
+  auto label_val = UseState(TextEditingValue::FromText(init_label));
+  auto theme = CompactInputTheme(pal.accent, false, 12.0F, FontWeight::Regular, pal.ink, 26.0F);
+  return Column {
+    Text(Tr(strings::link_title))
+        .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Theme(theme,
+          TextField(url_val)
+              .Placeholder(Tr(strings::link_url_placeholder))
+              .OnChanged([url_val](const TextEditingValue& v) { url_val = v; })
+              .With(CrossAlign(CrossAxisAlignment::Stretch))),
+    Theme(theme,
+          TextField(label_val)
+              .Placeholder(Tr(strings::link_label_placeholder))
+              .OnChanged([label_val](const TextEditingValue& v) { label_val = v; })
+              .With(CrossAlign(CrossAxisAlignment::Stretch))),
+    Row {
+      MiniToggle(Tr(strings::link_remove), pal, false, !init_url.empty(), FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None,
+                 [controller, ctx] {
+                   controller.SetSelectionHyperlink("");
+                   ctx.Dismiss();
+                 }, 82.0F),
+      Spacer(),
+      MiniToggle(Tr(strings::link_apply), pal, true, true, FontWeight::SemiBold,
+                 FontSlant::Normal, TextDecoration::None,
+                 [controller, url_val, label_val, ctx] {
+                   if (!url_val->text.empty()) {
+                     controller.SetSelectionHyperlink(url_val->text, label_val->text);
+                   }
+                   ctx.Dismiss();
+                 }, 74.0F),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(8.0F), Padding(8.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View WordHorizontalRuler(OfficeController controller, float base_page_w, float margin_l_pt, float margin_r_pt,
+                         float zoom, const OfficePalette& pal, bool editable) {
+  const float paper_w = base_page_w * zoom;
+  const float ml = margin_l_pt * zoom;
+  const float mr = margin_r_pt * zoom;
+  double left_pt = 0.0;
+  double first_pt = 0.0;
+  if (const OfficeDocument* doc = controller.Document(); doc && doc->Word()) {
+    const std::size_t sb = controller.SelectedBlockIndex();
+    if (sb < doc->Word()->blocks.size() && doc->Word()->blocks[sb].kind == BlockKind::Paragraph) {
+      left_pt = doc->Word()->blocks[sb].paragraph.indent_left_pt;
+      first_pt = doc->Word()->blocks[sb].paragraph.first_line_indent_pt;
+    }
+  }
+  auto dragging_mode = UseState<int>(0); // 0=none, 1=first-line, 2=left-indent, 3=left-margin, 4=right-margin
+
+  return Row {
+    Spacer(),
+    Canvas([ml, mr, zoom, left_pt, first_pt, pal](PaintContext& p, Size s) {
+      p.DrawRect({0.0F, 0.0F, s.width, s.height}, pal.surface);
+      p.DrawRect({0.0F, 0.0F, ml, s.height}, Color::Rgb(228, 233, 240));
+      p.DrawRect({s.width - mr, 0.0F, mr, s.height}, Color::Rgb(228, 233, 240));
+      const float printable_w = std::max(40.0F, s.width - ml - mr);
+      const float step = printable_w / 16.0F;
+      const StrokeStyle tick{.width = 1.0F};
+      for (int i = 0; i <= 16; ++i) {
+        const float x = ml + static_cast<float>(i) * step;
+        p.DrawLine({x, s.height - 6.0F}, {x, s.height}, pal.ink_muted, tick);
+        if (i > 0 && i <= 16) {
+          p.DrawText({x - 10.0F, 1.0F, 20.0F, 13.0F}, std::to_string(i),
+                     TextStyle{Font::System(9.0F), pal.ink_muted},
+                     TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+        }
+        if (i < 16) {
+          p.DrawLine({x + step * 0.5F, s.height - 4.0F}, {x + step * 0.5F, s.height}, pal.border_strong, tick);
+        }
+      }
+      const float left_x = std::clamp(ml + static_cast<float>(left_pt) * zoom, ml, s.width - mr - 40.0F);
+      const float first_x = std::clamp(ml + static_cast<float>(left_pt + first_pt) * zoom, ml, s.width - mr - 40.0F);
+      // Left margin edge, first-line indent, left indent, and right margin handle
+      p.DrawLine({ml, 0.0F}, {ml, s.height}, Color::Rgb(148, 163, 184), tick);
+      p.DrawLine({s.width - mr, 0.0F}, {s.width - mr, s.height}, Color::Rgb(148, 163, 184), tick);
+      p.DrawRect({first_x - 3.5F, 2.0F, 7.0F, 6.0F}, pal.accent, CornerRadii{1.5F});
+      p.DrawRect({left_x - 3.5F, s.height - 7.0F, 7.0F, 6.0F}, pal.accent, CornerRadii{1.5F});
+      p.DrawRect({s.width - mr - 3.5F, s.height - 7.0F, 7.0F, 6.0F}, pal.accent, CornerRadii{1.5F});
+      p.DrawLine({0.0F, s.height - 0.5F}, {s.width, s.height - 0.5F}, pal.hairline, tick);
+    })
+        .With(Frame{.width = paper_w, .height = 22.0F},
+              PointerCursor(editable ? PointerCursorKind::ResizeHorizontal : PointerCursorKind::Default))
+        .On<ViewEvents::Pointer>([editable, controller, paper_w, ml, mr, margin_l_pt, margin_r_pt, zoom, left_pt, first_pt, dragging_mode](const PointerEvent& ev) {
+          if (!editable) return;
+          if (ev.type == PointerEventType::Up || ev.type == PointerEventType::Cancel) {
+            dragging_mode = 0;
+            return;
+          }
+          if (ev.type == PointerEventType::Down &&
+              (ev.changed_button == PointerButton::Primary || ev.changed_button == PointerButton::None)) {
+            if (std::fabs(ev.position.x - (paper_w - mr)) <= 8.0F) {
+              dragging_mode = 4; // right page margin
+            } else if (std::fabs(ev.position.x - ml) <= 6.0F && left_pt > 8.0) {
+              dragging_mode = 3; // left page margin
+            } else if (ev.position.x < ml - 2.0F) {
+              dragging_mode = 3; // left margin area
+            } else if (ev.position.x > paper_w - mr + 2.0F) {
+              dragging_mode = 4; // right margin area
+            } else {
+              dragging_mode = (ev.position.y < 11.0F) ? 1 : 2;
+            }
+          }
+          const int mode = dragging_mode;
+          if (mode == 0) return;
+          const double inv_z = 1.0 / std::max(0.25, static_cast<double>(zoom));
+          if (mode == 3) {
+            const double next_ml = std::round(std::clamp(static_cast<double>(ev.position.x) * inv_z, 24.0, 180.0) / 4.0) * 4.0;
+            controller.SetWordPageMarginsLR(next_ml, static_cast<double>(margin_r_pt));
+            return;
+          }
+          if (mode == 4) {
+            const double next_mr = std::round(std::clamp(static_cast<double>(paper_w - ev.position.x) * inv_z, 24.0, 180.0) / 4.0) * 4.0;
+            controller.SetWordPageMarginsLR(static_cast<double>(margin_l_pt), next_mr);
+            return;
+          }
+          const double raw_pt = std::max(0.0, static_cast<double>(ev.position.x - ml) * inv_z);
+          const double snapped = std::round(raw_pt / 6.0) * 6.0;
+          if (mode == 1) {
+            controller.SetSelectedParagraphIndent(left_pt, std::clamp(snapped - left_pt, -48.0, 96.0));
+          } else {
+            controller.SetSelectedParagraphIndent(std::clamp(snapped, 0.0, 216.0), first_pt);
+          }
+        }),
+    Spacer(),
+  }.With(
+      Frame{.height = 22.0F},
+      Background(pal.chrome_bg),
+      Border(pal.hairline, 1.0F));
+}
+
+
+SlideVisualTheme ResolveSlideTheme(std::string_view id) {
+  if (id == "office_blue") {
+    return {"office_blue", "Office Blue", "商务蓝", Color::White(), Color::Rgb(43, 87, 154),
+            Color::Rgb(43, 87, 154, 0.25F), Color::Rgb(23, 52, 99), Color::Rgb(58, 69, 84), Color::Rgb(132, 141, 152)};
+  }
+  if (id == "emerald") {
+    return {"emerald", "Emerald", "翡翠绿", Color::Rgb(248, 252, 249), Color::Rgb(33, 115, 70),
+            Color::Rgb(33, 115, 70, 0.25F), Color::Rgb(20, 74, 45), Color::Rgb(54, 72, 62), Color::Rgb(116, 138, 126)};
+  }
+  if (id == "midnight") {
+    return {"midnight", "Midnight", "午夜深蓝", Color::Rgb(20, 29, 46), Color::Rgb(79, 142, 247),
+            Color::Rgb(255, 255, 255, 0.18F), Color::White(), Color::Rgb(203, 214, 232), Color::Rgb(142, 158, 184)};
+  }
+  if (id == "royal") {
+    return {"royal", "Royal Purple", "皇家紫", Color::Rgb(250, 248, 255), Color::Rgb(109, 40, 217),
+            Color::Rgb(109, 40, 217, 0.22F), Color::Rgb(59, 20, 128), Color::Rgb(74, 64, 96), Color::Rgb(136, 124, 160)};
+  }
+  if (id == "minimal") {
+    return {"minimal", "Minimal", "极简灰", Color::White(), Color::Rgb(55, 65, 81),
+            Color::Rgb(220, 224, 230), Color::Rgb(17, 24, 39), Color::Rgb(75, 85, 99), Color::Rgb(156, 163, 175)};
+  }
+  return {"wps_coral", "WPS Coral", "WPS 珊瑚红", Color::White(), Color::Rgb(210, 71, 38),
+          Color::Rgb(210, 71, 38, 0.25F), Color::Rgb(31, 35, 40), Color::Rgb(72, 82, 94), Color::Rgb(132, 141, 152)};
+}
+
+
+#undef Tr
+} // namespace huxerui::office::internal
