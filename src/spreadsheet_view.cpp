@@ -97,7 +97,7 @@ struct SpreadsheetSharedState {
 
 struct SpreadsheetGridModifier;
 
-enum class DragMode { None, SelectRange, FillHandle, ResizeCol, ResizeRow };
+enum class DragMode { None, SelectRange, FillHandle, ResizeCol, ResizeRow, ScrollV, ScrollH, MoveChart };
 
 class SpreadsheetGridExtension final : public NodeExtension {
 public:
@@ -186,6 +186,88 @@ public:
       }
 
       if (event.changed_button == PointerButton::Primary || event.changed_button == PointerButton::None) {
+        // 0a. Draggable Vertical & Horizontal Scrollbars (12px track)
+        const Rect vbar = VScrollTrackRect(cb, m);
+        if (m.max_scroll_y > 1.0F && vbar.Contains(event.position)) {
+          CancelInlineEdit();
+          const Rect vthumb = VScrollThumbRect(cb, m, sy);
+          if (vthumb.Contains(event.position)) {
+            scroll_drag_offset_ = event.position.y - vthumb.y;
+          } else {
+            scroll_drag_offset_ = vthumb.height * 0.5F;
+            const float avail = std::max(1.0F, vbar.height - vthumb.height);
+            const float ratio = std::clamp((event.position.y - vbar.y - scroll_drag_offset_) / avail, 0.0F, 1.0F);
+            shared_->scroll_y = ratio * m.max_scroll_y;
+          }
+          drag_mode_ = DragMode::ScrollV;
+          drag_pointer_id_ = event.pointer_id;
+          SetCursor(PointerCursorKind::Hand);
+          dirty_paint_ = true;
+          InvalidatePaint();
+          return PointerResult::Capture;
+        }
+        const Rect hbar = HScrollTrackRect(cb, m);
+        if (m.max_scroll_x > 1.0F && hbar.Contains(event.position)) {
+          CancelInlineEdit();
+          const Rect hthumb = HScrollThumbRect(cb, m, sx);
+          if (hthumb.Contains(event.position)) {
+            scroll_drag_offset_ = event.position.x - hthumb.x;
+          } else {
+            scroll_drag_offset_ = hthumb.width * 0.5F;
+            const float avail = std::max(1.0F, hbar.width - hthumb.width);
+            const float ratio = std::clamp((event.position.x - hbar.x - scroll_drag_offset_) / avail, 0.0F, 1.0F);
+            shared_->scroll_x = ratio * m.max_scroll_x;
+          }
+          drag_mode_ = DragMode::ScrollH;
+          drag_pointer_id_ = event.pointer_id;
+          SetCursor(PointerCursorKind::Hand);
+          dirty_paint_ = true;
+          InvalidatePaint();
+          return PointerResult::Capture;
+        }
+
+        // 0b. Floating embedded worksheet charts (top-most first: close button & header drag)
+        if (!ws.charts.empty()) {
+          for (std::size_t ci = ws.charts.size(); ci-- > 0;) {
+            const Rect cr = ChartCardRect(ws.charts[ci], m, sx, sy);
+            if (!cr.Contains(event.position)) continue;
+            const Rect close_btn{cr.x + cr.width - 26.0F, cr.y + 5.0F, 20.0F, 20.0F};
+            if (shared_->options.editable && close_btn.Contains(event.position)) {
+              shared_->controller.RemoveSheetChart(ci);
+              dirty_paint_ = true;
+              InvalidatePaint();
+              return PointerResult::Handled;
+            }
+            const Rect hdr_bar{cr.x, cr.y, cr.width, 30.0F};
+            if (shared_->options.editable && hdr_bar.Contains(event.position)) {
+              drag_mode_ = DragMode::MoveChart;
+              drag_pointer_id_ = event.pointer_id;
+              drag_chart_index_ = ci;
+              drag_chart_start_pt_ = event.position;
+              drag_chart_orig_x_ = ws.charts[ci].anchor_x_pt;
+              drag_chart_orig_y_ = ws.charts[ci].anchor_y_pt;
+              drag_chart_live_x_ = drag_chart_orig_x_;
+              drag_chart_live_y_ = drag_chart_orig_y_;
+              SetCursor(PointerCursorKind::Move);
+              dirty_paint_ = true;
+              InvalidatePaint();
+              return PointerResult::Capture;
+            }
+            return PointerResult::Handled;
+          }
+        }
+
+        // 0c. Formula Reference Pick mode: clicking a cell inserts its A1 ref into active "=" formula draft!
+        if (shared_->options.editable && shared_->controller.IsFormulaReferencePickActive()) {
+          if (auto cell = HitTestCell(event.position, m, sx, sy)) {
+            const std::string ref = CellAddress::Format(cell->first, cell->second);
+            shared_->controller.AppendFormulaReference(ref);
+            dirty_paint_ = true;
+            InvalidatePaint();
+            return PointerResult::Handled;
+          }
+        }
+
         (void)shared_->grid_handle.RequestFocus(false);
 
         // 1. Top-left select-all corner
@@ -350,6 +432,35 @@ public:
         (*drag_pointer_id_ == event.pointer_id || event.type == PointerEventType::Cancel)) {
       if (event.type == PointerEventType::Move) {
         drag_pos_ = event.position;
+        if (drag_mode_ == DragMode::ScrollV) {
+          const Rect vbar = VScrollTrackRect(cb, m);
+          const Rect vthumb = VScrollThumbRect(cb, m, sy);
+          const float avail = std::max(1.0F, vbar.height - vthumb.height);
+          const float ratio = std::clamp((event.position.y - vbar.y - scroll_drag_offset_) / avail, 0.0F, 1.0F);
+          shared_->scroll_y = ratio * m.max_scroll_y;
+          dirty_paint_ = true;
+          InvalidatePaint();
+          return PointerResult::Handled;
+        }
+        if (drag_mode_ == DragMode::ScrollH) {
+          const Rect hbar = HScrollTrackRect(cb, m);
+          const Rect hthumb = HScrollThumbRect(cb, m, sx);
+          const float avail = std::max(1.0F, hbar.width - hthumb.width);
+          const float ratio = std::clamp((event.position.x - hbar.x - scroll_drag_offset_) / avail, 0.0F, 1.0F);
+          shared_->scroll_x = ratio * m.max_scroll_x;
+          dirty_paint_ = true;
+          InvalidatePaint();
+          return PointerResult::Handled;
+        }
+        if (drag_mode_ == DragMode::MoveChart) {
+          const double dx = static_cast<double>(event.position.x - drag_chart_start_pt_.x) / std::max(0.25, static_cast<double>(m.zoom));
+          const double dy = static_cast<double>(event.position.y - drag_chart_start_pt_.y) / std::max(0.25, static_cast<double>(m.zoom));
+          drag_chart_live_x_ = std::max(56.0, drag_chart_orig_x_ + dx);
+          drag_chart_live_y_ = std::max(32.0, drag_chart_orig_y_ + dy);
+          dirty_paint_ = true;
+          InvalidatePaint();
+          return PointerResult::Handled;
+        }
         if (drag_mode_ == DragMode::ResizeCol) {
           live_resize_extent_ = std::clamp(resize_start_extent_ + (event.position.x - resize_start_coord_),
                                            36.0F * m.zoom, 480.0F * m.zoom);
@@ -398,6 +509,11 @@ public:
             shared_->controller.ResizeSheetColumn(resize_index_, static_cast<double>(live_resize_extent_ / m.zoom));
           } else if (finished == DragMode::ResizeRow && resize_index_ > 0) {
             shared_->controller.ResizeSheetRow(resize_index_, static_cast<double>(live_resize_extent_ / m.zoom));
+          } else if (finished == DragMode::MoveChart) {
+            if (std::fabs(drag_chart_live_x_ - drag_chart_orig_x_) > 1.0 ||
+                std::fabs(drag_chart_live_y_ - drag_chart_orig_y_) > 1.0) {
+              shared_->controller.MoveSheetChart(drag_chart_index_, drag_chart_live_x_, drag_chart_live_y_);
+            }
           } else if (finished == DragMode::FillHandle) {
             if (fill_dst_r0_ != fill_src_r0_ || fill_dst_r1_ != fill_src_r1_ ||
                 fill_dst_c0_ != fill_src_c0_ || fill_dst_c1_ != fill_src_c1_) {
@@ -812,18 +928,40 @@ public:
     paint.DrawLine({0.0F, m.col_hdr_h - 0.5F}, {m.row_hdr_w, m.col_hdr_h - 0.5F}, border_strong, line1);
     paint.DrawRect({m.row_hdr_w - 10.0F, m.col_hdr_h - 10.0F, 7.0F, 7.0F}, Color::Rgb(196, 204, 214), CornerRadii{1.0F});
 
-    // 9. Subtle scroll thumb indicators
-    if (m.max_scroll_y > 1.0F && bounds.height > m.col_hdr_h + 30.0F) {
-      const float track_h = bounds.height - m.col_hdr_h - 10.0F;
-      const float thumb_h = std::max(28.0F, track_h * (track_h / (track_h + m.max_scroll_y)));
-      const float thumb_y = m.col_hdr_h + 4.0F + (sy / m.max_scroll_y) * (track_h - thumb_h);
-      paint.DrawRect({bounds.width - 7.0F, thumb_y, 5.0F, thumb_h}, Color::Rgb(140, 150, 165, 0.45F), CornerRadii{2.5F});
+    // 8b. Floating Live Embedded Charts (Bar / Line / Pie)
+    if (!ws.charts.empty()) {
+      paint.PushClip({m.row_hdr_w, m.col_hdr_h,
+                      std::max(0.0F, bounds.width - m.row_hdr_w - 12.0F),
+                      std::max(0.0F, bounds.height - m.col_hdr_h - 12.0F)});
+      for (std::size_t ci = 0; ci < ws.charts.size(); ++ci) {
+        OfficeChart ch = ws.charts[ci];
+        if (drag_mode_ == DragMode::MoveChart && drag_chart_index_ == ci) {
+          ch.anchor_x_pt = drag_chart_live_x_;
+          ch.anchor_y_pt = drag_chart_live_y_;
+        }
+        PaintFloatingChart(paint, ch, ChartCardRect(ch, m, sx, sy), accent);
+      }
+      paint.PopClip();
     }
-    if (m.max_scroll_x > 1.0F && bounds.width > m.row_hdr_w + 30.0F) {
-      const float track_w = bounds.width - m.row_hdr_w - 14.0F;
-      const float thumb_w = std::max(32.0F, track_w * (track_w / (track_w + m.max_scroll_x)));
-      const float thumb_x = m.row_hdr_w + 4.0F + (sx / m.max_scroll_x) * (track_w - thumb_w);
-      paint.DrawRect({thumb_x, bounds.height - 7.0F, thumb_w, 5.0F}, Color::Rgb(140, 150, 165, 0.45F), CornerRadii{2.5F});
+
+    // 9. Interactive Vertical & Horizontal Scrollbars (12px track + draggable thumb)
+    if (m.max_scroll_y > 1.0F && bounds.height > m.col_hdr_h + 36.0F) {
+      const Rect vbar = VScrollTrackRect(bounds, m);
+      const Rect vthumb = VScrollThumbRect(bounds, m, sy);
+      paint.DrawRect(vbar, Color::Rgb(241, 245, 249, 0.92F));
+      paint.DrawLine({vbar.x, vbar.y}, {vbar.x, vbar.y + vbar.height}, Color::Rgb(226, 232, 240), line1);
+      const Color tcol = (drag_mode_ == DragMode::ScrollV) ? Color::Rgb(71, 85, 105, 0.85F)
+                                                           : Color::Rgb(148, 163, 184, 0.78F);
+      paint.DrawRect({vthumb.x + 2.0F, vthumb.y, vthumb.width - 4.0F, vthumb.height}, tcol, CornerRadii{4.0F});
+    }
+    if (m.max_scroll_x > 1.0F && bounds.width > m.row_hdr_w + 36.0F) {
+      const Rect hbar = HScrollTrackRect(bounds, m);
+      const Rect hthumb = HScrollThumbRect(bounds, m, sx);
+      paint.DrawRect(hbar, Color::Rgb(241, 245, 249, 0.92F));
+      paint.DrawLine({hbar.x, hbar.y}, {hbar.x + hbar.width, hbar.y}, Color::Rgb(226, 232, 240), line1);
+      const Color tcol = (drag_mode_ == DragMode::ScrollH) ? Color::Rgb(71, 85, 105, 0.85F)
+                                                           : Color::Rgb(148, 163, 184, 0.78F);
+      paint.DrawRect({hthumb.x, hthumb.y + 2.0F, hthumb.width, hthumb.height - 4.0F}, tcol, CornerRadii{4.0F});
     }
 
     paint.PopTransform();
@@ -891,12 +1029,15 @@ private:
 
     m.col_x.resize(m.total_cols + 1, 0.0F);
     for (std::uint32_t c = 1; c <= m.total_cols; ++c) {
-      float cw = m.default_col_w;
-      if (auto it = ws.col_widths_pt.find(c); it != ws.col_widths_pt.end()) {
-        cw = std::clamp(static_cast<float>(it->second) * m.zoom, 32.0F * m.zoom, 520.0F * m.zoom);
-      }
-      if (drag_mode_ == DragMode::ResizeCol && resize_index_ == c) {
-        cw = live_resize_extent_;
+      const bool is_hidden = std::find(ws.hidden_cols.begin(), ws.hidden_cols.end(), c) != ws.hidden_cols.end();
+      float cw = is_hidden ? 0.0F : m.default_col_w;
+      if (!is_hidden) {
+        if (auto it = ws.col_widths_pt.find(c); it != ws.col_widths_pt.end()) {
+          cw = std::clamp(static_cast<float>(it->second) * m.zoom, 32.0F * m.zoom, 520.0F * m.zoom);
+        }
+        if (drag_mode_ == DragMode::ResizeCol && resize_index_ == c) {
+          cw = live_resize_extent_;
+        }
       }
       m.col_x[c] = m.col_x[c - 1] + cw;
     }
@@ -1043,6 +1184,133 @@ private:
     }
   }
 
+  static Rect VScrollTrackRect(Rect bounds, const GridMetrics& m) {
+    return {bounds.width - 12.0F, m.col_hdr_h, 12.0F, std::max(0.0F, bounds.height - m.col_hdr_h - 12.0F)};
+  }
+
+  static Rect VScrollThumbRect(Rect bounds, const GridMetrics& m, float sy) {
+    const Rect track = VScrollTrackRect(bounds, m);
+    const float thumb_h = std::max(30.0F, track.height * (track.height / (track.height + m.max_scroll_y)));
+    const float thumb_y = track.y + (m.max_scroll_y > 0.0F ? (sy / m.max_scroll_y) : 0.0F) * std::max(0.0F, track.height - thumb_h);
+    return {track.x, thumb_y, track.width, thumb_h};
+  }
+
+  static Rect HScrollTrackRect(Rect bounds, const GridMetrics& m) {
+    return {m.row_hdr_w, bounds.height - 12.0F, std::max(0.0F, bounds.width - m.row_hdr_w - 12.0F), 12.0F};
+  }
+
+  static Rect HScrollThumbRect(Rect bounds, const GridMetrics& m, float sx) {
+    const Rect track = HScrollTrackRect(bounds, m);
+    const float thumb_w = std::max(34.0F, track.width * (track.width / (track.width + m.max_scroll_x)));
+    const float thumb_x = track.x + (m.max_scroll_x > 0.0F ? (sx / m.max_scroll_x) : 0.0F) * std::max(0.0F, track.width - thumb_w);
+    return {thumb_x, track.y, thumb_w, track.height};
+  }
+
+  static Rect ChartCardRect(const OfficeChart& ch, const GridMetrics& m, float sx, float sy) {
+    const float x = m.row_hdr_w + static_cast<float>(ch.anchor_x_pt) * m.zoom - sx;
+    const float y = m.col_hdr_h + static_cast<float>(ch.anchor_y_pt) * m.zoom - sy;
+    const float w = std::max(220.0F, static_cast<float>(ch.width_pt) * m.zoom);
+    const float h = std::max(150.0F, static_cast<float>(ch.height_pt) * m.zoom);
+    return {x, y, w, h};
+  }
+
+  static void PaintFloatingChart(PaintContext& paint, const OfficeChart& ch, Rect r, Color accent) {
+    // Card shadow + paper
+    paint.DrawRect({r.x + 2.0F, r.y + 4.0F, r.width, r.height}, Color::Rgb(15, 23, 42, 0.12F), CornerRadii{6.0F});
+    paint.DrawRect(r, Color::White(), CornerRadii{6.0F});
+    paint.DrawBorder(r, Color::Rgb(203, 213, 225), StrokeStyle{.width = 1.0F}, CornerRadii{6.0F});
+
+    // Header bar
+    paint.DrawRect({r.x + 1.0F, r.y + 1.0F, r.width - 2.0F, 28.0F}, Color::Rgb(248, 250, 252), CornerRadii{5.0F});
+    paint.DrawLine({r.x, r.y + 29.0F}, {r.x + r.width, r.y + 29.0F}, Color::Rgb(226, 232, 240), StrokeStyle{.width = 1.0F});
+    const std::string title = ch.title.empty() ? "Chart" : ch.title;
+    paint.DrawText({r.x + 10.0F, r.y + 4.0F, std::max(0.0F, r.width - 42.0F), 22.0F}, title,
+                   TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(30, 41, 59)},
+                   TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+    // Close "x" button
+    const Rect cb{r.x + r.width - 24.0F, r.y + 5.0F, 18.0F, 18.0F};
+    paint.DrawRect(cb, Color::Rgb(241, 245, 249), CornerRadii{4.0F});
+    paint.DrawText(cb, "x", TextStyle{Font::System(10.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(100, 116, 139)},
+                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+
+    if (ch.values.empty()) return;
+    const Rect plot{r.x + 16.0F, r.y + 40.0F, std::max(20.0F, r.width - 32.0F), std::max(20.0F, r.height - 68.0F)};
+    double max_v = 1.0;
+    for (double v : ch.values) max_v = std::max(max_v, std::fabs(v));
+    const Color palette[5] = {
+        accent, Color::Rgb(43, 87, 154), Color::Rgb(210, 71, 38),
+        Color::Rgb(245, 158, 11), Color::Rgb(99, 102, 241),
+    };
+
+    if (ch.kind == ChartKind::Pie) {
+      double total = 0.0;
+      for (double v : ch.values) total += std::max(0.0, v);
+      if (total <= 0.0) total = 1.0;
+      const float cx = plot.x + plot.width * 0.34F;
+      const float cy = plot.y + plot.height * 0.50F;
+      const float rad = std::max(18.0F, std::min(plot.width * 0.28F, plot.height * 0.44F));
+      // Draw proportional stacked legend bars + concentric ring representation
+      paint.DrawRect({cx - rad, cy - rad, rad * 2.0F, rad * 2.0F}, Color::Rgb(241, 245, 249), CornerRadii{rad});
+      float acc_y = plot.y + 4.0F;
+      const float leg_x = plot.x + plot.width * 0.62F;
+      const float leg_w = std::max(40.0F, plot.width * 0.36F);
+      for (std::size_t i = 0; i < ch.values.size() && i < 6; ++i) {
+        const float pct = static_cast<float>(std::max(0.0, ch.values[i]) / total);
+        const Color col = palette[i % 5];
+        const float ring_r = rad * (1.0F - 0.14F * static_cast<float>(i));
+        if (ring_r > 8.0F) {
+          paint.DrawBorder({cx - ring_r, cy - ring_r, ring_r * 2.0F, ring_r * 2.0F}, col,
+                           StrokeStyle{.width = std::max(4.0F, 10.0F * pct)}, CornerRadii{ring_r});
+        }
+        paint.DrawRect({leg_x, acc_y + 3.0F, 8.0F, 8.0F}, col, CornerRadii{2.0F});
+        char pbuf[32];
+        std::snprintf(pbuf, sizeof(pbuf), "%.0f%%", pct * 100.0F);
+        const std::string lbl = (i < ch.categories.size() ? ch.categories[i] : ("S" + std::to_string(i + 1))) + " " + pbuf;
+        paint.DrawText({leg_x + 12.0F, acc_y, leg_w - 12.0F, 16.0F}, lbl,
+                       TextStyle{Font::System(9.5F), Color::Rgb(51, 65, 85)},
+                       TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+        acc_y += 18.0F;
+      }
+      return;
+    }
+
+    // Horizontal guide lines for Bar / Line
+    for (int g = 0; g <= 3; ++g) {
+      const float gy = plot.y + plot.height * (static_cast<float>(g) / 3.0F);
+      paint.DrawLine({plot.x, gy}, {plot.x + plot.width, gy}, Color::Rgb(241, 245, 249), StrokeStyle{.width = 1.0F});
+    }
+    const std::size_t n = ch.values.size();
+    const float slot_w = plot.width / static_cast<float>(std::max<std::size_t>(1, n));
+    if (ch.kind == ChartKind::Bar) {
+      for (std::size_t i = 0; i < n; ++i) {
+        const float bh = std::max(3.0F, static_cast<float>(std::fabs(ch.values[i]) / max_v) * (plot.height - 8.0F));
+        const float bw = std::clamp(slot_w * 0.56F, 8.0F, 42.0F);
+        const float bx = plot.x + static_cast<float>(i) * slot_w + (slot_w - bw) * 0.5F;
+        const float by = plot.y + plot.height - bh;
+        paint.DrawRect({bx, by, bw, bh}, palette[i % 5], CornerRadii{3.0F, 3.0F, 0.0F, 0.0F});
+        if (i < ch.categories.size()) {
+          paint.DrawText({plot.x + static_cast<float>(i) * slot_w, plot.y + plot.height + 4.0F, slot_w, 16.0F},
+                         ch.categories[i], TextStyle{Font::System(9.0F), Color::Rgb(100, 116, 139)},
+                         TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+        }
+      }
+    } else {
+      Point prev{};
+      for (std::size_t i = 0; i < n; ++i) {
+        const float px = plot.x + (static_cast<float>(i) + 0.5F) * slot_w;
+        const float py = plot.y + plot.height - static_cast<float>(std::fabs(ch.values[i]) / max_v) * (plot.height - 10.0F);
+        if (i > 0) paint.DrawLine(prev, {px, py}, accent, StrokeStyle{.width = 2.0F});
+        paint.DrawRect({px - 3.5F, py - 3.5F, 7.0F, 7.0F}, accent, CornerRadii{3.5F});
+        prev = {px, py};
+        if (i < ch.categories.size()) {
+          paint.DrawText({plot.x + static_cast<float>(i) * slot_w, plot.y + plot.height + 4.0F, slot_w, 16.0F},
+                         ch.categories[i], TextStyle{Font::System(9.0F), Color::Rgb(100, 116, 139)},
+                         TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+        }
+      }
+    }
+  }
+
   void SetCursor(PointerCursorKind next) {
     const PointerCursorKind cur = shared_->cursor_kind;
     if (cur != next) {
@@ -1055,12 +1323,28 @@ private:
       case DragMode::ResizeCol: return PointerCursorKind::ResizeHorizontal;
       case DragMode::ResizeRow: return PointerCursorKind::ResizeVertical;
       case DragMode::FillHandle: return PointerCursorKind::Crosshair;
+      case DragMode::ScrollV:
+      case DragMode::ScrollH: return PointerCursorKind::Hand;
+      case DragMode::MoveChart: return PointerCursorKind::Move;
       default: return PointerCursorKind::Default;
     }
   }
 
   PointerCursorKind ResolveHoverCursor(Point pt, const Worksheet& ws, const GridMetrics& m,
                                        float sx, float sy) const {
+    const Rect vp{0.0F, 0.0F, viewport_size_.width, viewport_size_.height};
+    if ((m.max_scroll_y > 1.0F && VScrollTrackRect(vp, m).Contains(pt)) ||
+        (m.max_scroll_x > 1.0F && HScrollTrackRect(vp, m).Contains(pt))) {
+      return PointerCursorKind::Hand;
+    }
+    for (std::size_t ci = ws.charts.size(); ci-- > 0;) {
+      const Rect cr = ChartCardRect(ws.charts[ci], m, sx, sy);
+      if (!cr.Contains(pt)) continue;
+      const Rect close_btn{cr.x + cr.width - 26.0F, cr.y + 5.0F, 20.0F, 20.0F};
+      if (close_btn.Contains(pt)) return PointerCursorKind::Hand;
+      if (pt.y <= cr.y + 30.0F) return PointerCursorKind::Move;
+      return PointerCursorKind::Default;
+    }
     if (pt.x < m.row_hdr_w && pt.y < m.col_hdr_h) {
       return PointerCursorKind::Hand;
     }
@@ -1151,6 +1435,13 @@ private:
   std::uint32_t last_click_c_ = 0;
   std::chrono::steady_clock::time_point last_hdr_click_time_{};
   std::uint32_t last_hdr_click_col_ = 0;
+  float scroll_drag_offset_ = 0.0F;
+  std::size_t drag_chart_index_ = 0;
+  Point drag_chart_start_pt_{};
+  double drag_chart_orig_x_ = 0.0;
+  double drag_chart_orig_y_ = 0.0;
+  double drag_chart_live_x_ = 0.0;
+  double drag_chart_live_y_ = 0.0;
 };
 
 struct SpreadsheetGridModifier {

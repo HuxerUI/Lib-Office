@@ -677,10 +677,31 @@ public:
   bool InsertChartFromSelection(ChartKind kind) const;
   /// @brief Removes an embedded chart from the active worksheet by 0-based index.
   bool RemoveSheetChart(std::size_t chart_index) const;
+  /// @brief Repositions a floating embedded chart on the active worksheet canvas.
+  bool MoveSheetChart(std::size_t chart_index, double x_pt, double y_pt) const;
   /// @brief Changes the chart kind (Bar, Line, Pie) of an embedded worksheet chart.
   bool SetSheetChartKind(std::size_t chart_index, ChartKind kind) const;
   /// @brief Sorts rows below row 1 in the active worksheet by the active anchor column.
   bool SortActiveSheetByColumn(bool ascending) const;
+  /// @brief Sorts rows below row 1 by primary and secondary 1-based columns.
+  bool SortActiveSheetMultiColumn(std::uint32_t primary_col, bool primary_asc,
+                                  std::uint32_t secondary_col, bool secondary_asc) const;
+  /// @brief Hides the rows intersecting the active selection.
+  bool HideActiveRow() const;
+  /// @brief Unhides all hidden rows in the active worksheet.
+  bool UnhideAllRows() const;
+  /// @brief Hides the columns intersecting the active selection.
+  bool HideActiveColumn() const;
+  /// @brief Unhides all hidden columns in the active worksheet.
+  bool UnhideAllColumns() const;
+  /// @brief Updates active formula-bar draft state for click-to-insert cell reference picking.
+  void SetFormulaEditingDraft(bool active, std::string draft) const;
+  /// @brief Returns true when clicking a grid cell should append its A1 reference to the active formula draft.
+  bool IsFormulaReferencePickActive() const;
+  /// @brief Returns the active formula-bar draft string when editing a formula.
+  std::string ActiveFormulaDraft() const;
+  /// @brief Appends a cell or range reference (for example, "B2" or "B2:B4") into the active formula draft.
+  bool AppendFormulaReference(std::string_view ref) const;
   /// @brief Clears the value and formula of the active anchor cell, recording an Undo snapshot.
   bool ClearActiveCell() const;
   /// @brief Inserts a "=SUM(...)" formula summing numeric cells directly above the active anchor cell.

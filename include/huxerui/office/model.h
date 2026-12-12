@@ -375,6 +375,14 @@ struct OfficeChart {
   std::string accent_rgb;
   /// Preferred rendered height in typographic points.
   double height_pt = 210.0;
+  /// Optional A1 cell range bound to this chart for live worksheet refresh (for example, "A2:B5").
+  std::string source_range;
+  /// Floating horizontal anchor offset in points on a worksheet canvas.
+  double anchor_x_pt = 420.0;
+  /// Floating vertical anchor offset in points on a worksheet canvas.
+  double anchor_y_pt = 56.0;
+  /// Floating chart card width in points on a worksheet canvas.
+  double width_pt = 340.0;
 
   bool operator==(const OfficeChart&) const = default;
 };
@@ -725,6 +733,8 @@ struct Worksheet {
   std::vector<ConditionalRule> conditional_rules;
   /// Active AutoFilter allowed display values per 1-based column.
   std::unordered_map<std::uint32_t, std::vector<std::string>> active_column_filters;
+  /// Hidden 1-based column indices.
+  std::vector<std::uint32_t> hidden_cols;
 
   /// @brief Looks up a cell by 1-based coordinates.
   /// @param row 1-based row coordinate.

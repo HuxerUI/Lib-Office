@@ -1281,6 +1281,67 @@ void TestDocxHighFidelityRoundTrip() {
   EXPECT(found_para && found_tbl && found_img);
 }
 
+void TestExcelChartsHideSortAndFormulaPick() {
+  std::cout << "[TEST] C4: Excel Live Charts, Hide Rows/Cols, Multi-Sort, Wrap Height & Formula Pick...\n";
+  OfficeController ctrl(OfficeDocument::CreateWorkbook("ChartBook"));
+  ctrl.EditCell(1, 1, "Region");
+  ctrl.EditCell(1, 2, "Quarter");
+  ctrl.EditCell(1, 3, "Sales");
+  ctrl.EditCell(2, 1, "APAC");
+  ctrl.EditCell(2, 2, "Q2");
+  ctrl.EditCell(2, 3, "200");
+  ctrl.EditCell(3, 1, "APAC");
+  ctrl.EditCell(3, 2, "Q1");
+  ctrl.EditCell(3, 3, "150");
+  ctrl.EditCell(4, 1, "EMEA");
+  ctrl.EditCell(4, 2, "Q1");
+  ctrl.EditCell(4, 3, "300");
+
+  // Multi-column sort: Region asc, then Quarter asc
+  EXPECT(ctrl.SortActiveSheetMultiColumn(1, true, 2, true));
+  const auto& ws_sorted = ctrl.Document()->WorkbookData()->sheets[0];
+  EXPECT(ws_sorted.CellAt(2, 1)->DisplayText() == "APAC" && ws_sorted.CellAt(2, 2)->DisplayText() == "Q1");
+  EXPECT(ws_sorted.CellAt(3, 1)->DisplayText() == "APAC" && ws_sorted.CellAt(3, 2)->DisplayText() == "Q2");
+  EXPECT(ws_sorted.CellAt(4, 1)->DisplayText() == "EMEA");
+
+  // Range-bound live chart updates automatically when underlying cell changes
+  ctrl.SelectRange(2, 1, 4, 3);
+  EXPECT(ctrl.InsertChartFromSelection(ChartKind::Bar));
+  EXPECT(ctrl.Document()->WorkbookData()->sheets[0].charts.size() == 1);
+  EXPECT(std::fabs(ctrl.Document()->WorkbookData()->sheets[0].charts[0].values[0] - 150.0) < 0.01);
+  ctrl.EditCell(2, 3, "420");
+  EXPECT(std::fabs(ctrl.Document()->WorkbookData()->sheets[0].charts[0].values[0] - 420.0) < 0.01);
+  EXPECT(ctrl.MoveSheetChart(0, 500.0, 120.0));
+  EXPECT(std::fabs(ctrl.Document()->WorkbookData()->sheets[0].charts[0].anchor_x_pt - 500.0) < 0.1);
+
+  // Hide / Unhide rows & columns
+  ctrl.SelectCell(3, 2);
+  EXPECT(ctrl.HideActiveRow());
+  EXPECT(ctrl.HideActiveColumn());
+  EXPECT(ctrl.Document()->WorkbookData()->sheets[0].hidden_cols.size() == 1);
+  EXPECT(ctrl.UnhideAllRows());
+  EXPECT(ctrl.UnhideAllColumns());
+  EXPECT(ctrl.Document()->WorkbookData()->sheets[0].hidden_cols.empty());
+
+  // WrapText auto-expands row height for long text
+  ctrl.SelectCell(4, 1);
+  ctrl.EditCell(4, 1, "This is a deliberately long wrapped cell paragraph that spans multiple lines");
+  EXPECT(ctrl.ToggleActiveCellWrapText());
+  bool row4_tall = false;
+  for (const auto& sr : ctrl.Document()->WorkbookData()->sheets[0].rows) {
+    if (sr.row_index == 4 && sr.height_pt.has_value() && *sr.height_pt > 30.0) row4_tall = true;
+  }
+  EXPECT(row4_tall);
+
+  // Formula click-to-insert reference mode
+  ctrl.SetFormulaEditingDraft(true, "=SUM(");
+  EXPECT(ctrl.IsFormulaReferencePickActive());
+  EXPECT(ctrl.AppendFormulaReference("C2:C4"));
+  EXPECT(ctrl.ActiveFormulaDraft() == "=SUM(C2:C4");
+  EXPECT(!ctrl.IsFormulaReferencePickActive());
+  ctrl.SetFormulaEditingDraft(false, {});
+}
+
 int main() {
   TestOle2AndEncryptedProbe();
   TestDocxRoundTripStreamingAndWpsQuirks();
@@ -1290,6 +1351,7 @@ int main() {
   TestXlsxHighFidelityRoundTrip();
   TestPptxHighFidelityRoundTrip();
   TestDocxHighFidelityRoundTrip();
+  TestExcelChartsHideSortAndFormulaPick();
 
   if (g_failures == 0) {
     std::cout << "ALL LIB-OFFICE TESTS PASSED!\n";

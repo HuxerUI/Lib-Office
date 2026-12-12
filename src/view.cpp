@@ -3831,17 +3831,24 @@ huxerui::View SpreadsheetFormulaBar(OfficeController controller, bool editable) 
   const CellSelection sel = controller.ActiveCellSelection();
   const std::string addr = sel.Address();
   const std::string formula_text = controller.ActiveFormulaBarText();
+  const std::string active_draft = controller.ActiveFormulaDraft();
   const std::uint64_t doc_rev = internal::ControllerAccess::DocRevision(controller);
 
   auto input_val = UseState(TextEditingValue::FromText(formula_text));
   auto synced_addr = UseState(std::string(addr));
   auto synced_doc_rev = UseState(std::uint64_t{doc_rev});
+  auto synced_draft = UseState(std::string{});
 
   const std::string& prev_addr = synced_addr;
-  if (prev_addr != addr || synced_doc_rev != doc_rev) {
+  const std::string& prev_draft = synced_draft;
+  if (!active_draft.empty() && active_draft != prev_draft) {
+    input_val = TextEditingValue::FromText(active_draft);
+    synced_draft = active_draft;
+  } else if (prev_addr != addr || synced_doc_rev != doc_rev) {
     input_val = TextEditingValue::FromText(formula_text);
     synced_addr = addr;
     synced_doc_rev = doc_rev;
+    synced_draft = std::string{};
   }
 
   auto fx_theme = CompactInputTheme(pal.accent, true, 12.5F, FontWeight::Regular, pal.ink, 24.0F);
@@ -3857,10 +3864,12 @@ huxerui::View SpreadsheetFormulaBar(OfficeController controller, bool editable) 
         CrossAlign(CrossAxisAlignment::Center)),
     Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(pal.hairline)),
     Row {
-      MiniIconToggle(IconKind::Close, pal, false, editable, [input_val, formula_text] {
+      MiniIconToggle(IconKind::Close, pal, false, editable, [controller, input_val, formula_text] {
+        controller.SetFormulaEditingDraft(false, {});
         input_val = TextEditingValue::FromText(formula_text);
       }, 22.0F),
       MiniIconToggle(IconKind::Check, pal, false, editable, [controller, input_val] {
+        controller.SetFormulaEditingDraft(false, {});
         controller.CommitFormulaBar(input_val->text);
       }, 22.0F),
       Text("fx")
@@ -3872,8 +3881,15 @@ huxerui::View SpreadsheetFormulaBar(OfficeController controller, bool editable) 
     Theme(fx_theme,
           TextField(input_val)
               .Placeholder("=SUM(B2:B4)")
-              .OnChanged([input_val](const TextEditingValue& v) { input_val = v; })
-              .OnSubmitted([controller, input_val] {
+              .OnChanged([controller, input_val, synced_draft](const TextEditingValue& v) {
+                input_val = v;
+                synced_draft = v.text;
+                const bool is_formula = (!v.text.empty() && v.text.front() == '=');
+                controller.SetFormulaEditingDraft(is_formula, is_formula ? v.text : std::string{});
+              })
+              .OnSubmitted([controller, input_val, synced_draft] {
+                controller.SetFormulaEditingDraft(false, {});
+                synced_draft = std::string{};
                 controller.CommitFormulaBar(input_val->text);
                 controller.MoveCellSelection(1, 0);
               })
@@ -3957,6 +3973,13 @@ huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOp
         {.label = l_desc, .icon = IconKind::SortDesc, .on_select = [controller] { controller.SortActiveSheetByColumn(false); }},
         {.label = l_frz, .icon = IconKind::Freeze, .checked = controller.IsTopRowFrozen(), .on_select = [controller] { controller.ToggleFreezeTopRow(); }},
         {.label = l_frz_col, .icon = IconKind::Freeze, .checked = controller.IsFirstColumnFrozen(), .on_select = [controller] { controller.ToggleFreezeFirstColumn(); }},
+        {.is_divider = true},
+        {.label = "Hide Row", .icon = IconKind::Table, .on_select = [controller] { controller.HideActiveRow(); }},
+        {.label = "Hide Column", .icon = IconKind::Table, .on_select = [controller] { controller.HideActiveColumn(); }},
+        {.label = "Unhide All Rows & Columns", .icon = IconKind::Freeze, .on_select = [controller] {
+          controller.UnhideAllRows();
+          controller.UnhideAllColumns();
+        }},
     }, 238.0F);
   };
 

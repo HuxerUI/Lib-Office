@@ -524,6 +524,8 @@ struct OfficeController::StateData {
   bool show_grid_lines = true;
   bool show_formula_bar = true;
   bool show_formulas = false;
+  bool formula_pick_active = false;
+  std::string formula_draft;
 
   std::size_t active_slide = 0;
   std::optional<std::size_t> selected_slide_element;
@@ -3720,8 +3722,27 @@ bool OfficeController::ToggleActiveCellWrapText() const {
   const OfficeCell* anchor = ws.CellAt(r0, c0);
   const bool next = !(anchor && anchor->wrap_text);
   for (std::uint32_t r = r0; r <= r1; ++r) {
+    double needed_h = 0.0;
     for (std::uint32_t c = c0; c <= c1; ++c) {
-      if (OfficeCell* cell = ws.MutableCellAt(r, c)) cell->wrap_text = next;
+      if (OfficeCell* cell = ws.MutableCellAt(r, c)) {
+        cell->wrap_text = next;
+        if (next) {
+          const double col_w = ws.col_widths_pt.count(c) ? ws.col_widths_pt.at(c) : 112.0;
+          const double chars_per_line = std::max(6.0, (col_w - 12.0) / 7.2);
+          const double lines = std::ceil(static_cast<double>(std::max<std::size_t>(1, cell->DisplayText().size())) / chars_per_line);
+          if (lines > 1.0) {
+            needed_h = std::max(needed_h, std::min(160.0, 10.0 + lines * 18.0));
+          }
+        }
+      }
+    }
+    if (needed_h > 26.0) {
+      for (auto& sr : ws.rows) {
+        if (sr.row_index == r) {
+          sr.height_pt = std::max(sr.height_pt.value_or(26.0), needed_h);
+          break;
+        }
+      }
     }
   }
   state_->dirty = true;
@@ -3946,9 +3967,155 @@ bool OfficeController::SortActiveSheetByColumn(bool ascending) const {
     }
     ws.rows.push_back(std::move(dr));
   }
-  ws.RecalculateFormulas();
+  ws.RecalculateFormulas(state_->doc->WorkbookData());
   state_->dirty = true;
   state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::SortActiveSheetMultiColumn(std::uint32_t primary_col, bool primary_asc,
+                                                  std::uint32_t secondary_col, bool secondary_asc) const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  if (primary_col == 0) return false;
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  std::vector<SheetRow> header_rows;
+  std::vector<SheetRow> data_rows;
+  for (auto& r : ws.rows) {
+    if (r.row_index <= 1) header_rows.push_back(std::move(r));
+    else data_rows.push_back(std::move(r));
+  }
+  auto cmp_col = [](const SheetRow& a, const SheetRow& b, std::uint32_t col, bool asc) -> int {
+    const OfficeCell* ca = nullptr;
+    const OfficeCell* cb = nullptr;
+    for (const auto& c : a.cells) if (c.col == col) { ca = &c; break; }
+    for (const auto& c : b.cells) if (c.col == col) { cb = &c; break; }
+    if (!ca && !cb) return 0;
+    if (!ca) return 1;
+    if (!cb) return -1;
+    if (ca->numeric_value.has_value() && cb->numeric_value.has_value()) {
+      if (*ca->numeric_value < *cb->numeric_value) return asc ? -1 : 1;
+      if (*ca->numeric_value > *cb->numeric_value) return asc ? 1 : -1;
+      return 0;
+    }
+    const std::string_view sa = ca->DisplayText();
+    const std::string_view sb = cb->DisplayText();
+    if (sa < sb) return asc ? -1 : 1;
+    if (sa > sb) return asc ? 1 : -1;
+    return 0;
+  };
+  std::stable_sort(data_rows.begin(), data_rows.end(), [&](const SheetRow& a, const SheetRow& b) {
+    const int p = cmp_col(a, b, primary_col, primary_asc);
+    if (p != 0) return p < 0;
+    if (secondary_col > 0 && secondary_col != primary_col) {
+      return cmp_col(a, b, secondary_col, secondary_asc) < 0;
+    }
+    return false;
+  });
+  ws.rows.clear();
+  for (auto& hr : header_rows) ws.rows.push_back(std::move(hr));
+  std::uint32_t next_row = 2;
+  for (auto& dr : data_rows) {
+    dr.row_index = next_row++;
+    for (auto& c : dr.cells) {
+      c.row = dr.row_index;
+      c.ref = CellAddress::Format(c.row, c.col);
+    }
+    ws.rows.push_back(std::move(dr));
+  }
+  ws.RecalculateFormulas(state_->doc->WorkbookData());
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::HideActiveRow() const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  for (std::uint32_t r = r0; r <= r1; ++r) {
+    bool found = false;
+    for (auto& sr : ws.rows) {
+      if (sr.row_index == r) { sr.hidden = true; found = true; break; }
+    }
+    if (!found) {
+      ws.rows.push_back(SheetRow{.row_index = r, .hidden = true});
+    }
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::UnhideAllRows() const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  for (auto& sr : ws.rows) sr.hidden = false;
+  ws.active_column_filters.clear();
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::HideActiveColumn() const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  for (std::uint32_t c = c0; c <= c1; ++c) {
+    if (std::find(ws.hidden_cols.begin(), ws.hidden_cols.end(), c) == ws.hidden_cols.end()) {
+      ws.hidden_cols.push_back(c);
+    }
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::UnhideAllColumns() const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  if (state_->doc->WorkbookData()->sheets[state_->active_sheet].hidden_cols.empty()) return false;
+  state_->PushUndoAndDetach();
+  state_->doc->WorkbookData()->sheets[state_->active_sheet].hidden_cols.clear();
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+void OfficeController::SetFormulaEditingDraft(bool active, std::string draft) const {
+  const bool changed = (state_->formula_pick_active != active || state_->formula_draft != draft);
+  state_->formula_pick_active = active;
+  state_->formula_draft = std::move(draft);
+  if (changed) state_->NotifyUiChanged();
+}
+
+bool OfficeController::IsFormulaReferencePickActive() const {
+  if (!state_->formula_pick_active) return false;
+  const std::string& d = state_->formula_draft;
+  if (d.empty() || d.front() != '=') return false;
+  const char last = d.back();
+  return last == '=' || last == '(' || last == ',' || last == '+' || last == '-' ||
+         last == '*' || last == '/' || last == ':' || last == '^' || last == '&';
+}
+
+std::string OfficeController::ActiveFormulaDraft() const {
+  (void)state_->ObserveUi();
+  return state_->formula_draft;
+}
+
+bool OfficeController::AppendFormulaReference(std::string_view ref) const {
+  if (!IsFormulaReferencePickActive() || ref.empty()) return false;
+  state_->formula_draft.append(ref);
+  state_->NotifyUiChanged();
   return true;
 }
 
@@ -5323,6 +5490,12 @@ bool OfficeController::InsertChartFromSelection(ChartKind kind) const {
   const std::uint32_t scan_r1 = multi ? std::min(r1, r0 + 11) : std::min<std::uint32_t>(ws.max_row, 8);
   const std::uint32_t val_col = (multi && c1 > c0) ? c1 : (c0 == 1 ? 2 : c0);
   const std::uint32_t label_col = (val_col > 1) ? 1 : val_col;
+  chart.source_range = CellAddress::Format(scan_r0, label_col) + ":" + CellAddress::Format(scan_r1, val_col);
+  const std::size_t existing = ws.charts.size();
+  chart.anchor_x_pt = 420.0 + static_cast<double>(existing % 3) * 28.0;
+  chart.anchor_y_pt = 56.0 + static_cast<double>(existing % 4) * 28.0;
+  chart.width_pt = 340.0;
+  chart.height_pt = 210.0;
   for (std::uint32_t r = scan_r0; r <= scan_r1; ++r) {
     const OfficeCell* vc = ws.CellAt(r, val_col);
     if (!vc || !vc->numeric_value.has_value()) continue;
@@ -5348,6 +5521,20 @@ bool OfficeController::RemoveSheetChart(std::size_t chart_index) const {
   state_->PushUndoAndDetach();
   auto& charts = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts;
   charts.erase(charts.begin() + static_cast<std::ptrdiff_t>(chart_index));
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::MoveSheetChart(std::size_t chart_index, double x_pt, double y_pt) const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  auto& charts = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts;
+  if (chart_index >= charts.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& ch = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts[chart_index];
+  ch.anchor_x_pt = std::max(56.0, x_pt);
+  ch.anchor_y_pt = std::max(32.0, y_pt);
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;
