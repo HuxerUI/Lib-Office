@@ -204,12 +204,90 @@ void TestTsvPasteAutoFitRowValidationTextToColsNamesAndCf() {
   EXPECT(ActiveSheet(c).conditional_rules.empty());
 }
 
+void TestXlsxChartPersistenceAndMultiSeries() {
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("ChartRoundTrip");
+  OfficeController c(doc);
+  c.EditCell(1, 1, "Quarter");
+  c.EditCell(1, 2, "Revenue");
+  c.EditCell(1, 3, "Cost");
+  c.EditCell(2, 1, "Q1");
+  c.EditCell(2, 2, "120");
+  c.EditCell(2, 3, "80");
+  c.EditCell(3, 1, "Q2");
+  c.EditCell(3, 2, "185");
+  c.EditCell(3, 3, "110");
+  c.EditCell(4, 1, "Q3");
+  c.EditCell(4, 2, "240");
+  c.EditCell(4, 3, "140");
+
+  // Multi-column selection populates primary series + extra_series automatically
+  c.SelectRange(1, 1, 4, 3);
+  EXPECT(c.InsertChartFromSelection(ChartKind::Bar));
+  EXPECT(ActiveSheet(c).charts.size() == 1);
+  EXPECT(ActiveSheet(c).charts[0].series_name == "Revenue");
+  EXPECT(ActiveSheet(c).charts[0].values.size() == 3);
+  EXPECT(ActiveSheet(c).charts[0].extra_series.size() == 1);
+  EXPECT(ActiveSheet(c).charts[0].extra_series[0].name == "Cost");
+  EXPECT(std::fabs(ActiveSheet(c).charts[0].extra_series[0].values[2] - 140.0) < 1e-6);
+
+  EXPECT(c.MoveSheetChart(0, 312.5, 84.0));
+  EXPECT(c.ResizeSheetChart(0, 420.0, 260.0));
+  EXPECT(c.SetSheetChartDisplayOptions(0, true, true));
+  EXPECT(c.AddSheetChartSeries(0, ChartSeries{.name = "Profit", .values = {40.0, 75.0, 100.0}, .color_rgb = "217346"}));
+
+  // Add a second Pie chart + ColorScale / DuplicateValues rules to verify full XLSX round-trip
+  c.SelectRange(2, 1, 4, 2);
+  EXPECT(c.InsertChartFromSelection(ChartKind::Pie));
+  EXPECT(c.EditSheetChart(1, "Revenue Mix", ChartKind::Pie, "A2:B4", {"Q1", "Q2", "Q3"}, {120.0, 185.0, 240.0}));
+  EXPECT(c.SetSheetChartDisplayOptions(1, true, false));
+  c.SelectRange(2, 2, 4, 2);
+  EXPECT(c.AddConditionalFormatRule(ConditionalRuleKind::ColorScale, 0.0, ""));
+  EXPECT(c.AddConditionalFormatRule(ConditionalRuleKind::DuplicateValues, 0.0, "FFDDE0", "9C0006"));
+
+  auto saved = c.Document()->SaveToBytes();
+  EXPECT(saved.Succeeded());
+  auto opened = OfficeDocument::Open(saved.Value());
+  EXPECT(opened.Succeeded());
+  const Workbook* wb = opened.Value().WorkbookData();
+  EXPECT(wb != nullptr && !wb->sheets.empty());
+  const Worksheet& ws = wb->sheets[0];
+  EXPECT(ws.charts.size() == 2);
+
+  const OfficeChart& bar = ws.charts[0];
+  EXPECT(bar.kind == ChartKind::Bar);
+  EXPECT(bar.series_name == "Revenue");
+  EXPECT(bar.source_range == "A1:C4");
+  EXPECT(bar.categories.size() == 3 && bar.categories[0] == "Q1" && bar.categories[2] == "Q3");
+  EXPECT(bar.values.size() == 3 && std::fabs(bar.values[1] - 185.0) < 1e-6);
+  EXPECT(bar.extra_series.size() == 2);
+  EXPECT(bar.extra_series[0].name == "Cost");
+  EXPECT(bar.extra_series[1].name == "Profit");
+  EXPECT(bar.extra_series[1].color_rgb == "217346");
+  EXPECT(bar.show_data_labels);
+  EXPECT(bar.show_legend);
+  EXPECT(std::fabs(bar.anchor_x_pt - 312.5) < 0.5);
+  EXPECT(std::fabs(bar.anchor_y_pt - 84.0) < 0.5);
+  EXPECT(std::fabs(bar.width_pt - 420.0) < 0.5);
+  EXPECT(std::fabs(bar.height_pt - 260.0) < 0.5);
+
+  const OfficeChart& pie = ws.charts[1];
+  EXPECT(pie.kind == ChartKind::Pie);
+  EXPECT(pie.title == "Revenue Mix");
+  EXPECT(pie.show_data_labels);
+  EXPECT(!pie.show_legend);
+
+  EXPECT(ws.conditional_rules.size() == 2);
+  EXPECT(ws.conditional_rules[0].kind == ConditionalRuleKind::ColorScale);
+  EXPECT(ws.conditional_rules[1].kind == ConditionalRuleKind::DuplicateValues);
+}
+
 } // namespace
 
 void RunSpreadsheetFeatureTests() {
   TestSheetChartEditResizeMoveRefresh();
   TestExpandedFormulaEngineAndAbsoluteFill();
   TestTsvPasteAutoFitRowValidationTextToColsNamesAndCf();
+  TestXlsxChartPersistenceAndMultiSeries();
 }
 
 } // namespace office_test

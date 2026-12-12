@@ -20,6 +20,7 @@
 #include <huxerui/text_input.h>
 #include <huxerui/theme.h>
 
+#include "internal/chart_paint.h"
 #include "internal/controller_access.h"
 
 namespace huxerui::office::internal {
@@ -1505,81 +1506,9 @@ private:
                    grip_col, StrokeStyle{.width = 1.2F});
 
     if (ch.values.empty()) return;
-    const Rect plot{r.x + 16.0F, r.y + 40.0F, std::max(20.0F, r.width - 32.0F), std::max(20.0F, r.height - 68.0F)};
-    double max_v = 1.0;
-    for (double v : ch.values) max_v = std::max(max_v, std::fabs(v));
-    const Color palette[5] = {
-        accent, Color::Rgb(43, 87, 154), Color::Rgb(210, 71, 38),
-        Color::Rgb(245, 158, 11), Color::Rgb(99, 102, 241),
-    };
-
-    if (ch.kind == ChartKind::Pie) {
-      double total = 0.0;
-      for (double v : ch.values) total += std::max(0.0, v);
-      if (total <= 0.0) total = 1.0;
-      const float cx = plot.x + plot.width * 0.34F;
-      const float cy = plot.y + plot.height * 0.50F;
-      const float rad = std::max(18.0F, std::min(plot.width * 0.28F, plot.height * 0.44F));
-      // Draw proportional stacked legend bars + concentric ring representation
-      paint.DrawRect({cx - rad, cy - rad, rad * 2.0F, rad * 2.0F}, Color::Rgb(241, 245, 249), CornerRadii{rad});
-      float acc_y = plot.y + 4.0F;
-      const float leg_x = plot.x + plot.width * 0.62F;
-      const float leg_w = std::max(40.0F, plot.width * 0.36F);
-      for (std::size_t i = 0; i < ch.values.size() && i < 6; ++i) {
-        const float pct = static_cast<float>(std::max(0.0, ch.values[i]) / total);
-        const Color col = palette[i % 5];
-        const float ring_r = rad * (1.0F - 0.14F * static_cast<float>(i));
-        if (ring_r > 8.0F) {
-          paint.DrawBorder({cx - ring_r, cy - ring_r, ring_r * 2.0F, ring_r * 2.0F}, col,
-                           StrokeStyle{.width = std::max(4.0F, 10.0F * pct)}, CornerRadii{ring_r});
-        }
-        paint.DrawRect({leg_x, acc_y + 3.0F, 8.0F, 8.0F}, col, CornerRadii{2.0F});
-        char pbuf[32];
-        std::snprintf(pbuf, sizeof(pbuf), "%.0f%%", pct * 100.0F);
-        const std::string lbl = (i < ch.categories.size() ? ch.categories[i] : ("S" + std::to_string(i + 1))) + " " + pbuf;
-        paint.DrawText({leg_x + 12.0F, acc_y, leg_w - 12.0F, 16.0F}, lbl,
-                       TextStyle{Font::System(9.5F), Color::Rgb(51, 65, 85)},
-                       TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
-        acc_y += 18.0F;
-      }
-      return;
-    }
-
-    // Horizontal guide lines for Bar / Line
-    for (int g = 0; g <= 3; ++g) {
-      const float gy = plot.y + plot.height * (static_cast<float>(g) / 3.0F);
-      paint.DrawLine({plot.x, gy}, {plot.x + plot.width, gy}, Color::Rgb(241, 245, 249), StrokeStyle{.width = 1.0F});
-    }
-    const std::size_t n = ch.values.size();
-    const float slot_w = plot.width / static_cast<float>(std::max<std::size_t>(1, n));
-    if (ch.kind == ChartKind::Bar) {
-      for (std::size_t i = 0; i < n; ++i) {
-        const float bh = std::max(3.0F, static_cast<float>(std::fabs(ch.values[i]) / max_v) * (plot.height - 8.0F));
-        const float bw = std::clamp(slot_w * 0.56F, 8.0F, 42.0F);
-        const float bx = plot.x + static_cast<float>(i) * slot_w + (slot_w - bw) * 0.5F;
-        const float by = plot.y + plot.height - bh;
-        paint.DrawRect({bx, by, bw, bh}, palette[i % 5], CornerRadii{3.0F, 3.0F, 0.0F, 0.0F});
-        if (i < ch.categories.size()) {
-          paint.DrawText({plot.x + static_cast<float>(i) * slot_w, plot.y + plot.height + 4.0F, slot_w, 16.0F},
-                         ch.categories[i], TextStyle{Font::System(9.0F), Color::Rgb(100, 116, 139)},
-                         TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
-        }
-      }
-    } else {
-      Point prev{};
-      for (std::size_t i = 0; i < n; ++i) {
-        const float px = plot.x + (static_cast<float>(i) + 0.5F) * slot_w;
-        const float py = plot.y + plot.height - static_cast<float>(std::fabs(ch.values[i]) / max_v) * (plot.height - 10.0F);
-        if (i > 0) paint.DrawLine(prev, {px, py}, accent, StrokeStyle{.width = 2.0F});
-        paint.DrawRect({px - 3.5F, py - 3.5F, 7.0F, 7.0F}, accent, CornerRadii{3.5F});
-        prev = {px, py};
-        if (i < ch.categories.size()) {
-          paint.DrawText({plot.x + static_cast<float>(i) * slot_w, plot.y + plot.height + 4.0F, slot_w, 16.0F},
-                         ch.categories[i], TextStyle{Font::System(9.0F), Color::Rgb(100, 116, 139)},
-                         TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
-        }
-      }
-    }
+    const Rect plot{r.x + 10.0F, r.y + 34.0F, std::max(20.0F, r.width - 20.0F), std::max(20.0F, r.height - 42.0F)};
+    PaintOfficeChartPlot(paint, ch, plot, 1.0F, accent, Color::Rgb(30, 41, 59), Color::Rgb(100, 116, 139),
+                         Color::Rgb(241, 245, 249));
   }
 
   void SetCursor(PointerCursorKind next) {

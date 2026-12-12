@@ -1,5 +1,6 @@
 #include <huxerui/office/view.h>
 
+#include "internal/chart_paint.h"
 #include "internal/controller_access.h"
 #include "internal/para_layout.h"
 #include "internal/slide_stage.h"
@@ -1324,14 +1325,6 @@ View OfficeChartCard(const OfficeChart& chart, const OfficePalette& pal, float w
                      std::function<void(ChartKind)> on_switch_kind, std::function<void()> on_remove) {
   const float ch_h = std::max(140.0F, static_cast<float>(chart.height_pt) * zoom);
   const Color primary = chart.accent_rgb.empty() ? pal.accent : ParseHexColor(chart.accent_rgb, pal.accent);
-  static constexpr std::array<Color, 6> kSeriesColors = {{
-      Color::Rgb(43, 87, 154),
-      Color::Rgb(33, 115, 70),
-      Color::Rgb(210, 71, 38),
-      Color::Rgb(124, 58, 237),
-      Color::Rgb(217, 119, 6),
-      Color::Rgb(14, 165, 233),
-  }};
 
   std::string display_title = chart.title;
   if (display_title.size() > 6 && display_title.ends_with(" Chart")) {
@@ -1360,105 +1353,8 @@ View OfficeChartCard(const OfficeChart& chart, const OfficePalette& pal, float w
 
   auto chart_copy = std::make_shared<OfficeChart>(chart);
   View canvas = Canvas([chart_copy, primary, pal](PaintContext& p, Size s) {
-    const auto& vals = chart_copy->values;
-    const auto& cats = chart_copy->categories;
-    const std::size_t n = vals.size();
-    if (n == 0) return;
-
-    const float pad_l = 44.0F;
-    const float pad_r = 18.0F;
-    const float pad_t = 16.0F;
-    const float pad_b = 26.0F;
-    const float plot_w = std::max(40.0F, s.width - pad_l - pad_r);
-    const float plot_h = std::max(40.0F, s.height - pad_t - pad_b);
-
-    double max_v = 1.0;
-    double sum_v = 0.0;
-    for (double v : vals) {
-      max_v = std::max(max_v, std::fabs(v));
-      sum_v += std::max(0.0, v);
-    }
-
-    if (chart_copy->kind == ChartKind::Pie && sum_v > 0.0) {
-      const float cx = s.width * 0.36F;
-      const float cy = s.height * 0.50F;
-      const float radius = std::min(s.width * 0.27F, s.height * 0.40F);
-      float angle = -1.5707963F;
-      for (std::size_t i = 0; i < n; ++i) {
-        const float frac = static_cast<float>(std::max(0.0, vals[i]) / sum_v);
-        const float sweep = frac * 6.2831853F;
-        const Color col = kSeriesColors[i % kSeriesColors.size()];
-        const int steps = std::max(6, static_cast<int>(sweep * 20.0F));
-        const StrokeStyle spoke{.width = 2.6F, .cap = StrokeCap::Round};
-        for (int k = 0; k <= steps; ++k) {
-          const float a = angle + sweep * (static_cast<float>(k) / static_cast<float>(steps));
-          p.DrawLine({cx, cy}, {cx + std::cos(a) * radius, cy + std::sin(a) * radius}, col, spoke);
-        }
-        angle += sweep;
-        const float ly = 22.0F + static_cast<float>(i) * 22.0F;
-        const float lx = s.width * 0.65F;
-        p.DrawRect({lx, ly + 3.0F, 10.0F, 10.0F}, col, CornerRadii{2.0F});
-        const std::string lbl = (i < cats.size() ? cats[i] : ("S" + std::to_string(i + 1))) + " (" +
-                                std::to_string(static_cast<int>(std::round(frac * 100.0F))) + "%)";
-        p.DrawText({lx + 16.0F, ly, s.width - lx - 20.0F, 16.0F}, lbl,
-                   TextStyle{Font::System(11.0F), pal.ink},
-                   TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
-      }
-      p.DrawCircle({cx, cy}, radius * 0.36F, Color::White());
-      return;
-    }
-
-    const StrokeStyle grid_st{.width = 1.0F};
-    for (int g = 0; g <= 4; ++g) {
-      const float gy = pad_t + plot_h * (static_cast<float>(g) / 4.0F);
-      p.DrawLine({pad_l, gy}, {pad_l + plot_w, gy}, pal.hairline, grid_st);
-      const double tick_v = max_v * (1.0 - static_cast<double>(g) / 4.0);
-      p.DrawText({2.0F, gy - 7.0F, pad_l - 6.0F, 14.0F}, FormatMetricNum(tick_v),
-                 TextStyle{Font::System(9.5F), pal.ink_muted},
-                 TextLayoutOptions{.align = TextAlign::Trailing, .vertical_align = TextVerticalAlign::Center});
-    }
-
-    const float slot = plot_w / static_cast<float>(n);
-    if (chart_copy->kind == ChartKind::Bar) {
-      const float bar_w = std::clamp(slot * 0.52F, 12.0F, 56.0F);
-      for (std::size_t i = 0; i < n; ++i) {
-        const float ratio = static_cast<float>(std::max(0.0, vals[i]) / max_v);
-        const float bh = std::max(2.0F, ratio * plot_h);
-        const float bx = pad_l + slot * (static_cast<float>(i) + 0.5F) - bar_w * 0.5F;
-        const float by = pad_t + plot_h - bh;
-        const Color bc = (n <= 6) ? kSeriesColors[i % kSeriesColors.size()] : primary;
-        p.DrawRect({bx, by, bar_w, bh}, bc, CornerRadii::Top(4.0F));
-        p.DrawText({bx - 12.0F, std::max(0.0F, by - 14.0F), bar_w + 24.0F, 13.0F}, FormatMetricNum(vals[i]),
-                   TextStyle{Font::System(9.5F).WithWeight(FontWeight::SemiBold), pal.ink_secondary},
-                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
-        const std::string lbl = i < cats.size() ? cats[i] : std::to_string(i + 1);
-        p.DrawText({pad_l + slot * static_cast<float>(i), pad_t + plot_h + 5.0F, slot, 16.0F}, lbl,
-                   TextStyle{Font::System(10.5F), pal.ink},
-                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
-      }
-    } else {
-      const StrokeStyle line_st{.width = 2.4F, .cap = StrokeCap::Round, .join = StrokeJoin::Round};
-      std::vector<Point> pts;
-      pts.reserve(n);
-      for (std::size_t i = 0; i < n; ++i) {
-        const float ratio = static_cast<float>(std::max(0.0, vals[i]) / max_v);
-        pts.push_back({pad_l + slot * (static_cast<float>(i) + 0.5F), pad_t + plot_h * (1.0F - ratio)});
-      }
-      for (std::size_t i = 1; i < pts.size(); ++i) {
-        p.DrawLine(pts[i - 1], pts[i], primary, line_st);
-      }
-      for (std::size_t i = 0; i < pts.size(); ++i) {
-        p.DrawCircle(pts[i], 4.5F, Color::White());
-        p.DrawBorder({pts[i].x - 4.5F, pts[i].y - 4.5F, 9.0F, 9.0F}, primary, StrokeStyle{.width = 2.0F}, CornerRadii{4.5F});
-        p.DrawText({pts[i].x - 24.0F, std::max(0.0F, pts[i].y - 16.0F), 48.0F, 14.0F}, FormatMetricNum(vals[i]),
-                   TextStyle{Font::System(9.5F).WithWeight(FontWeight::SemiBold), pal.ink_secondary},
-                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
-        const std::string lbl = i < cats.size() ? cats[i] : std::to_string(i + 1);
-        p.DrawText({pad_l + slot * static_cast<float>(i), pad_t + plot_h + 5.0F, slot, 16.0F}, lbl,
-                   TextStyle{Font::System(10.5F), pal.ink},
-                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
-      }
-    }
+    PaintOfficeChartPlot(p, *chart_copy, {4.0F, 6.0F, std::max(16.0F, s.width - 8.0F), std::max(16.0F, s.height - 10.0F)},
+                         1.0F, primary, pal.ink, pal.ink_muted, pal.hairline);
   }).With(Frame{.height = ch_h});
 
   return Column {

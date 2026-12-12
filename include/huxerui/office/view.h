@@ -840,6 +840,10 @@ public:
   bool RefreshSheetChartFromRange(std::size_t chart_index, std::string_view range_ref) const;
   /// @brief Changes the chart kind (Bar, Line, Pie) of an embedded worksheet chart.
   bool SetSheetChartKind(std::size_t chart_index, ChartKind kind) const;
+  /// @brief Updates data-label and legend visibility on an embedded worksheet chart.
+  bool SetSheetChartDisplayOptions(std::size_t chart_index, bool show_data_labels, bool show_legend) const;
+  /// @brief Appends an additional numeric series to an embedded worksheet chart.
+  bool AddSheetChartSeries(std::size_t chart_index, ChartSeries series) const;
   /// @brief Sorts rows below row 1 in the active worksheet by the active anchor column.
   bool SortActiveSheetByColumn(bool ascending) const;
   /// @brief Sorts rows below row 1 by primary and secondary 1-based columns.

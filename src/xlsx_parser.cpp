@@ -817,6 +817,22 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
           }
         }
         sheet.conditional_rules.push_back(std::move(rule));
+      } else if (rtype == "colorScale") {
+        ConditionalRule rule;
+        rule.kind = ConditionalRuleKind::ColorScale;
+        rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
+        sheet.conditional_rules.push_back(std::move(rule));
+      } else if (rtype == "duplicateValues") {
+        ConditionalRule rule;
+        rule.kind = ConditionalRuleKind::DuplicateValues;
+        rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
+        if (auto did_s = AttrLocal(cfr, "dxfId")) {
+          if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
+            rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
+            rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
+          }
+        }
+        sheet.conditional_rules.push_back(std::move(rule));
       } else if (rtype == "cellIs") {
         const std::string_view op = AttrLocal(cfr, "operator").value_or("");
         if (op != "greaterThan" && op != "lessThan") continue;
@@ -855,6 +871,196 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
       }
       sheet.rows.push_back(std::move(row));
       if (cell_count >= max_cells) break;
+    }
+  }
+
+  // Parse embedded charts linked via <drawing r:id="..."/> -> xl/drawings/drawing*.xml -> xl/charts/chart*.xml
+  std::string drawing_path;
+  if (auto draw_node = FindChildLocal(root, "drawing")) {
+    if (auto rid = AttrRelId(draw_node)) {
+      if (auto it = sheet_rels.find(std::string(*rid)); it != sheet_rels.end() && !it->second.is_external) {
+        drawing_path = it->second.resolved_target;
+      }
+    }
+  }
+  if (drawing_path.empty()) {
+    for (const auto& [rid, rel] : sheet_rels) {
+      if (!rel.is_external && ZipStore::ToLowerAscii(rel.type).ends_with("/drawing")) {
+        drawing_path = rel.resolved_target;
+        break;
+      }
+    }
+  }
+  if (!drawing_path.empty()) {
+    if (auto dxml = ctx.pkg->ReadXmlPart(drawing_path); dxml.Succeeded()) {
+      const RelationshipMap drels = ctx.pkg->LoadRelationships(drawing_path);
+      auto find_chart_rid = [](auto&& self, pugi::xml_node node) -> std::optional<std::string> {
+        if (node.type() == pugi::node_element && NodeLocalName(node) == "chart") {
+          if (auto rid = AttrRelId(node)) return std::string(*rid);
+        }
+        for (pugi::xml_node child : node.children()) {
+          if (auto hit = self(self, child)) return hit;
+        }
+        return std::nullopt;
+      };
+      auto collect_text_local = [](auto&& self, pugi::xml_node node, std::string_view local, std::string& out) -> void {
+        if (node.type() == pugi::node_element && NodeLocalName(node) == local) {
+          out += node.text().as_string();
+        }
+        for (pugi::xml_node child : node.children()) self(self, child, local, out);
+      };
+      auto parse_u64 = [](std::string_view sv) -> double {
+        auto dv = ParseDouble(sv);
+        return dv.value_or(0.0);
+      };
+
+      for (pugi::xml_node anch : dxml.Value().document_element().children()) {
+        if (anch.type() != pugi::node_element) continue;
+        const std::string_view aname = NodeLocalName(anch);
+        if (aname != "oneCellAnchor" && aname != "twoCellAnchor") continue;
+        auto crid = find_chart_rid(find_chart_rid, anch);
+        if (!crid) continue;
+        auto rel_it = drels.find(*crid);
+        if (rel_it == drels.end() || rel_it->second.is_external) continue;
+        auto cxml = ctx.pkg->ReadXmlPart(rel_it->second.resolved_target);
+        if (!cxml.Succeeded()) continue;
+
+        OfficeChart ch;
+        if (auto from = FindChildLocal(anch, "from")) {
+          const double fc = parse_u64(InnerText(FindChildLocal(from, "col")));
+          const double fco = parse_u64(InnerText(FindChildLocal(from, "colOff")));
+          const double fr = parse_u64(InnerText(FindChildLocal(from, "row")));
+          const double fro = parse_u64(InnerText(FindChildLocal(from, "rowOff")));
+          ch.anchor_x_pt = std::max(0.0, fc * 64.0 + fco / 12700.0);
+          ch.anchor_y_pt = std::max(0.0, fr * 20.0 + fro / 12700.0);
+        }
+        if (auto ext = FindChildLocal(anch, "ext")) {
+          if (auto cx = AttrLocal(ext, "cx")) {
+            const double w = parse_u64(*cx) / 12700.0;
+            if (w >= 80.0) ch.width_pt = w;
+          }
+          if (auto cy = AttrLocal(ext, "cy")) {
+            const double h = parse_u64(*cy) / 12700.0;
+            if (h >= 60.0) ch.height_pt = h;
+          }
+        } else if (auto to = FindChildLocal(anch, "to")) {
+          const double tc = parse_u64(InnerText(FindChildLocal(to, "col")));
+          const double tco = parse_u64(InnerText(FindChildLocal(to, "colOff")));
+          const double tr = parse_u64(InnerText(FindChildLocal(to, "row")));
+          const double tro = parse_u64(InnerText(FindChildLocal(to, "rowOff")));
+          const double w = (tc * 64.0 + tco / 12700.0) - ch.anchor_x_pt;
+          const double h = (tr * 20.0 + tro / 12700.0) - ch.anchor_y_pt;
+          if (w >= 80.0) ch.width_pt = w;
+          if (h >= 60.0) ch.height_pt = h;
+        }
+
+        pugi::xml_node croot = FindChildLocal(cxml.Value().document_element(), "chart");
+        if (!croot) continue;
+        if (auto title_node = FindChildLocal(croot, "title")) {
+          std::string t;
+          collect_text_local(collect_text_local, title_node, "t", t);
+          if (t.empty()) collect_text_local(collect_text_local, title_node, "v", t);
+          ch.title = std::move(t);
+        }
+        ch.show_legend = static_cast<bool>(FindChildLocal(croot, "legend"));
+
+        pugi::xml_node plot = FindChildLocal(croot, "plotArea");
+        if (!plot) continue;
+        pugi::xml_node type_node;
+        for (pugi::xml_node child : plot.children()) {
+          if (child.type() != pugi::node_element) continue;
+          const std::string_view cn = NodeLocalName(child);
+          if (cn == "pieChart" || cn == "pie3DChart" || cn == "doughnutChart") {
+            ch.kind = ChartKind::Pie;
+            type_node = child;
+            break;
+          }
+          if (cn == "lineChart" || cn == "line3DChart" || cn == "areaChart") {
+            ch.kind = ChartKind::Line;
+            type_node = child;
+            break;
+          }
+          if (cn == "barChart" || cn == "bar3DChart") {
+            ch.kind = ChartKind::Bar;
+            type_node = child;
+            break;
+          }
+        }
+        if (!type_node) continue;
+
+        if (auto dlbls = FindChildLocal(type_node, "dLbls")) {
+          if (auto sv = FindChildLocal(dlbls, "showVal")) {
+            auto val = AttrLocal(sv, "val").value_or("1");
+            ch.show_data_labels = (val != "0" && val != "false");
+          }
+        }
+
+        std::size_t ser_i = 0;
+        for (pugi::xml_node ser : type_node.children()) {
+          if (ser.type() != pugi::node_element || NodeLocalName(ser) != "ser") continue;
+          std::string sname;
+          if (auto tx = FindChildLocal(ser, "tx")) {
+            collect_text_local(collect_text_local, tx, "v", sname);
+          }
+          std::string srgb;
+          if (auto sp = FindChildLocal(ser, "spPr")) {
+            if (auto sf = FindChildLocal(sp, "solidFill")) {
+              if (auto clr = FindChildLocal(sf, "srgbClr")) {
+                if (auto v = AttrLocal(clr, "val")) srgb = std::string(*v);
+              }
+            }
+          }
+          if (ser_i == 0) {
+            if (auto cat = FindChildLocal(ser, "cat")) {
+              pugi::xml_node str_ref = FindChildLocal(cat, "strRef");
+              if (str_ref) {
+                if (auto f = FindChildLocal(str_ref, "f")) ch.source_range = InnerText(f);
+              }
+              pugi::xml_node cache = str_ref ? FindChildLocal(str_ref, "strCache") : FindChildLocal(cat, "strLit");
+              if (!cache) {
+                if (auto nr = FindChildLocal(cat, "numRef")) cache = FindChildLocal(nr, "numCache");
+                else cache = FindChildLocal(cat, "numLit");
+              }
+              if (cache) {
+                for (pugi::xml_node pt : cache.children()) {
+                  if (pt.type() == pugi::node_element && NodeLocalName(pt) == "pt") {
+                    if (auto v = FindChildLocal(pt, "v")) ch.categories.push_back(InnerText(v));
+                  }
+                }
+              }
+            }
+          }
+          std::vector<double> vals;
+          if (auto val = FindChildLocal(ser, "val")) {
+            pugi::xml_node cache = FindChildLocal(val, "numLit");
+            if (!cache) {
+              if (auto nr = FindChildLocal(val, "numRef")) cache = FindChildLocal(nr, "numCache");
+            }
+            if (cache) {
+              for (pugi::xml_node pt : cache.children()) {
+                if (pt.type() == pugi::node_element && NodeLocalName(pt) == "pt") {
+                  if (auto v = FindChildLocal(pt, "v")) {
+                    vals.push_back(ParseDouble(InnerText(v)).value_or(0.0));
+                  }
+                }
+              }
+            }
+          }
+          if (ser_i == 0) {
+            ch.series_name = std::move(sname);
+            ch.accent_rgb = std::move(srgb);
+            ch.values = std::move(vals);
+          } else if (!vals.empty()) {
+            ch.extra_series.push_back(ChartSeries{
+                .name = std::move(sname),
+                .values = std::move(vals),
+                .color_rgb = std::move(srgb),
+            });
+          }
+          ++ser_i;
+        }
+        if (!ch.values.empty()) sheet.charts.push_back(std::move(ch));
+      }
     }
   }
   return OfficeResult<Worksheet>::Success(std::move(sheet));

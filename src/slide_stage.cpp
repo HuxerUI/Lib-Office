@@ -1,4 +1,5 @@
 #include "internal/slide_stage.h"
+#include "internal/chart_paint.h"
 
 #include <algorithm>
 #include <array>
@@ -134,66 +135,10 @@ void PaintChartInRect(PaintContext& paint, const OfficeChart& ch, Rect r, float 
                    TextStyle{Font::System(std::max(6.0F, 12.5F * scale)).WithWeight(FontWeight::SemiBold), ink},
                    TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
   }
-  const Rect plot{r.x + pad, r.y + pad + title_h, std::max(4.0F, r.width - pad * 2.0F),
-                  std::max(4.0F, r.height - pad * 2.4F - title_h - 14.0F * scale)};
+  const Rect plot{r.x + pad * 0.6F, r.y + pad + title_h, std::max(4.0F, r.width - pad * 1.2F),
+                  std::max(4.0F, r.height - pad * 1.6F - title_h)};
   if (ch.values.empty() || plot.width < 12.0F || plot.height < 12.0F) return;
-
-  const std::array<Color, 6> series = {
-      accent, Color::Rgb(43, 87, 154), Color::Rgb(33, 115, 70),
-      Color::Rgb(217, 119, 6), Color::Rgb(124, 58, 237), Color::Rgb(14, 165, 233),
-  };
-
-  if (ch.kind == ChartKind::Pie) {
-    double sum = 0.0;
-    for (double v : ch.values) sum += std::max(0.0, v);
-    if (sum <= 1e-9) return;
-    const float rad = std::min(plot.width, plot.height) * 0.42F;
-    const Point ctr{plot.x + plot.width * 0.42F, plot.y + plot.height * 0.5F};
-    float ang = -1.570796F;
-    for (std::size_t i = 0; i < ch.values.size(); ++i) {
-      const float sweep = static_cast<float>((std::max(0.0, ch.values[i]) / sum) * 6.2831853F);
-      paint.DrawArc(ctr, rad * 0.68F, ang, sweep, series[i % series.size()],
-                    StrokeStyle{.width = std::max(3.0F, rad * 0.56F)});
-      ang += sweep;
-    }
-    return;
-  }
-
-  double max_v = 1.0;
-  for (double v : ch.values) max_v = std::max(max_v, v);
-  const float baseline = plot.y + plot.height;
-  paint.DrawLine({plot.x, baseline}, {plot.x + plot.width, baseline}, Color::Rgb(203, 210, 220),
-                 StrokeStyle{.width = std::max(0.5F, 1.0F * scale)});
-
-  const std::size_t n = ch.values.size();
-  const float step = plot.width / static_cast<float>(n);
-  if (ch.kind == ChartKind::Line) {
-    Point prev{};
-    for (std::size_t i = 0; i < n; ++i) {
-      const float frac = static_cast<float>(std::clamp(ch.values[i] / max_v, 0.0, 1.0));
-      const Point pt{plot.x + (static_cast<float>(i) + 0.5F) * step, baseline - frac * plot.height * 0.9F};
-      if (i > 0) paint.DrawLine(prev, pt, accent, StrokeStyle{.width = std::max(1.2F, 2.2F * scale)});
-      paint.DrawCircle(pt, std::max(2.0F, 3.6F * scale), accent);
-      prev = pt;
-    }
-  } else {
-    const float bar_w = std::max(4.0F, step * 0.58F);
-    for (std::size_t i = 0; i < n; ++i) {
-      const float frac = static_cast<float>(std::clamp(ch.values[i] / max_v, 0.0, 1.0));
-      const float bh = std::max(2.0F, frac * plot.height * 0.9F);
-      const float bx = plot.x + (static_cast<float>(i) + 0.5F) * step - bar_w * 0.5F;
-      paint.DrawRect({bx, baseline - bh, bar_w, bh}, series[i % series.size()],
-                     CornerRadii{3.0F * scale, 3.0F * scale, 0.0F, 0.0F});
-    }
-  }
-  if (scale >= 0.45F) {
-    for (std::size_t i = 0; i < std::min(n, ch.categories.size()); ++i) {
-      const float lx = plot.x + static_cast<float>(i) * step;
-      paint.DrawText({lx, baseline + 2.0F * scale, step, 14.0F * scale}, ch.categories[i],
-                     TextStyle{Font::System(std::max(6.0F, 9.5F * scale)), Color::Rgb(100, 110, 124)},
-                     TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Top});
-    }
-  }
+  PaintOfficeChartPlot(paint, ch, plot, scale, accent, ink, Color::Rgb(100, 110, 124), Color::Rgb(226, 232, 240));
 }
 
 void PaintTableInRect(PaintContext& paint, const OfficeTable& tbl, Rect r, float scale, Color accent, Color ink) {

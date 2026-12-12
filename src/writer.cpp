@@ -952,6 +952,9 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
   add_wrel("rStyles", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles", "styles.xml");
   add_wrel("rSst", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings", "sharedStrings.xml");
 
+  std::size_t next_chart_id = 1;
+  std::size_t next_drawing_id = 1;
+
   for (std::size_t si = 0; si < wb->sheets.size(); ++si) {
     const auto& sheet = wb->sheets[si];
     const std::string num = std::to_string(si + 1);
@@ -1097,6 +1100,22 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         db.append_child("cfvo").append_attribute("type") = "max";
         const std::string bar_argb = ToArgb8(rule.fill_rgb.empty() ? "638EC6" : rule.fill_rgb);
         db.append_child("color").append_attribute("rgb") = bar_argb.c_str();
+      } else if (rule.kind == ConditionalRuleKind::ColorScale) {
+        cfr.append_attribute("type") = "colorScale";
+        auto cs = cfr.append_child("colorScale");
+        cs.append_child("cfvo").append_attribute("type") = "min";
+        auto mid = cs.append_child("cfvo");
+        mid.append_attribute("type") = "percentile";
+        mid.append_attribute("val") = "50";
+        cs.append_child("cfvo").append_attribute("type") = "max";
+        cs.append_child("color").append_attribute("rgb") = "FFF8696B";
+        cs.append_child("color").append_attribute("rgb") = "FFFFEB84";
+        cs.append_child("color").append_attribute("rgb") = "FF63BE7B";
+      } else if (rule.kind == ConditionalRuleKind::DuplicateValues) {
+        cfr.append_attribute("type") = "duplicateValues";
+        const std::uint32_t dxf_id = intern_dxf(rule.fill_rgb.empty() ? "FFDDE0" : rule.fill_rgb,
+                                                rule.text_rgb.empty() ? "9C0006" : rule.text_rgb);
+        cfr.append_attribute("dxfId") = dxf_id;
       } else {
         cfr.append_attribute("type") = "cellIs";
         cfr.append_attribute("operator") =
@@ -1161,6 +1180,186 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         tn.text().set(txt.c_str());
       }
       entries.push_back(MakeXmlEntry(cpath, cdoc, opts.compress));
+    }
+
+    if (!sheet.charts.empty()) {
+      const std::string dnum = std::to_string(next_drawing_id++);
+      const std::string dpath = "xl/drawings/drawing" + dnum + ".xml";
+      add_ovr("/" + dpath, "application/vnd.openxmlformats-officedocument.drawing+xml");
+      auto dr = sr.append_child("Relationship");
+      dr.append_attribute("Id") = "rDrawing";
+      dr.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing";
+      dr.append_attribute("Target") = ("../drawings/drawing" + dnum + ".xml").c_str();
+      has_sheet_rels = true;
+      sroot.append_child("drawing").append_attribute("r:id") = "rDrawing";
+
+      pugi::xml_document ddoc;
+      AddXmlDecl(ddoc);
+      auto droot = ddoc.append_child("xdr:wsDr");
+      droot.append_attribute("xmlns:xdr") = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+      droot.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
+      droot.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+      pugi::xml_document drels;
+      AddXmlDecl(drels);
+      auto dr_root = drels.append_child("Relationships");
+      dr_root.append_attribute("xmlns") = "http://schemas.openxmlformats.org/package/2006/relationships";
+
+      for (std::size_t ci = 0; ci < sheet.charts.size(); ++ci) {
+        const auto& ch = sheet.charts[ci];
+        const std::string cnum = std::to_string(next_chart_id++);
+        const std::string cpath = "xl/charts/chart" + cnum + ".xml";
+        const std::string crid = "rChart" + std::to_string(ci + 1);
+        add_ovr("/" + cpath, "application/vnd.openxmlformats-officedocument.drawingml.chart+xml");
+
+        auto rel = dr_root.append_child("Relationship");
+        rel.append_attribute("Id") = crid.c_str();
+        rel.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart";
+        rel.append_attribute("Target") = ("../charts/chart" + cnum + ".xml").c_str();
+
+        // Encode floating anchor using standard 64pt col / 20pt row + exact EMU remainder
+        const double ax = std::max(0.0, ch.anchor_x_pt);
+        const double ay = std::max(0.0, ch.anchor_y_pt);
+        const std::uint64_t from_col = static_cast<std::uint64_t>(ax / 64.0);
+        const std::uint64_t col_off = static_cast<std::uint64_t>(std::llround((ax - static_cast<double>(from_col) * 64.0) * 12700.0));
+        const std::uint64_t from_row = static_cast<std::uint64_t>(ay / 20.0);
+        const std::uint64_t row_off = static_cast<std::uint64_t>(std::llround((ay - static_cast<double>(from_row) * 20.0) * 12700.0));
+        const std::uint64_t cx = static_cast<std::uint64_t>(std::llround(std::max(120.0, ch.width_pt) * 12700.0));
+        const std::uint64_t cy = static_cast<std::uint64_t>(std::llround(std::max(100.0, ch.height_pt) * 12700.0));
+
+        auto anchor = droot.append_child("xdr:oneCellAnchor");
+        auto from = anchor.append_child("xdr:from");
+        from.append_child("xdr:col").text().set(static_cast<unsigned long long>(from_col));
+        from.append_child("xdr:colOff").text().set(static_cast<unsigned long long>(col_off));
+        from.append_child("xdr:row").text().set(static_cast<unsigned long long>(from_row));
+        from.append_child("xdr:rowOff").text().set(static_cast<unsigned long long>(row_off));
+        auto ext = anchor.append_child("xdr:ext");
+        ext.append_attribute("cx") = static_cast<unsigned long long>(cx);
+        ext.append_attribute("cy") = static_cast<unsigned long long>(cy);
+
+        auto gf = anchor.append_child("xdr:graphicFrame");
+        gf.append_attribute("macro") = "";
+        auto nv = gf.append_child("xdr:nvGraphicFramePr");
+        auto cnv = nv.append_child("xdr:cNvPr");
+        cnv.append_attribute("id") = static_cast<unsigned long long>(ci + 2);
+        cnv.append_attribute("name") = ("Chart " + std::to_string(ci + 1)).c_str();
+        nv.append_child("xdr:cNvGraphicFramePr");
+        auto xf = gf.append_child("xdr:xfrm");
+        auto xoff = xf.append_child("a:off");
+        xoff.append_attribute("x") = "0";
+        xoff.append_attribute("y") = "0";
+        auto xext = xf.append_child("a:ext");
+        xext.append_attribute("cx") = static_cast<unsigned long long>(cx);
+        xext.append_attribute("cy") = static_cast<unsigned long long>(cy);
+        auto gd = gf.append_child("a:graphic").append_child("a:graphicData");
+        gd.append_attribute("uri") = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+        auto cref = gd.append_child("c:chart");
+        cref.append_attribute("xmlns:c") = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+        cref.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        cref.append_attribute("r:id") = crid.c_str();
+        anchor.append_child("xdr:clientData");
+
+        pugi::xml_document chdoc;
+        AddXmlDecl(chdoc);
+        auto cs = chdoc.append_child("c:chartSpace");
+        cs.append_attribute("xmlns:c") = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+        cs.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        cs.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        auto cnode = cs.append_child("c:chart");
+        if (!ch.title.empty()) {
+          auto title_p = cnode.append_child("c:title").append_child("c:tx").append_child("c:rich");
+          title_p.append_child("a:bodyPr");
+          title_p.append_child("a:lstStyle");
+          title_p.append_child("a:p").append_child("a:r").append_child("a:t").text().set(ch.title.c_str());
+        }
+        auto plot = cnode.append_child("c:plotArea");
+        plot.append_child("c:layout");
+
+        pugi::xml_node chart_type_node;
+        if (ch.kind == ChartKind::Pie) {
+          chart_type_node = plot.append_child("c:pieChart");
+          chart_type_node.append_child("c:varyColors").append_attribute("val") = "1";
+        } else if (ch.kind == ChartKind::Line) {
+          chart_type_node = plot.append_child("c:lineChart");
+          chart_type_node.append_child("c:grouping").append_attribute("val") = "standard";
+        } else {
+          chart_type_node = plot.append_child("c:barChart");
+          chart_type_node.append_child("c:barDir").append_attribute("val") = "col";
+          chart_type_node.append_child("c:grouping").append_attribute("val") = "clustered";
+        }
+
+        auto write_series = [&](std::size_t idx, const std::string& sname, const std::vector<double>& vals,
+                                const std::string& rgb, bool write_source_ref) {
+          auto ser = chart_type_node.append_child("c:ser");
+          ser.append_child("c:idx").append_attribute("val") = static_cast<unsigned long long>(idx);
+          ser.append_child("c:order").append_attribute("val") = static_cast<unsigned long long>(idx);
+          if (!sname.empty()) {
+            ser.append_child("c:tx").append_child("c:v").text().set(sname.c_str());
+          }
+          if (rgb.size() == 6) {
+            ser.append_child("c:spPr").append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") =
+                rgb.c_str();
+          }
+          if (!ch.categories.empty()) {
+            auto cat = ser.append_child("c:cat");
+            pugi::xml_node cache;
+            if (write_source_ref && !ch.source_range.empty()) {
+              auto sr_node = cat.append_child("c:strRef");
+              sr_node.append_child("c:f").text().set(ch.source_range.c_str());
+              cache = sr_node.append_child("c:strCache");
+            } else {
+              cache = cat.append_child("c:strLit");
+            }
+            cache.append_child("c:ptCount").append_attribute("val") =
+                static_cast<unsigned long long>(ch.categories.size());
+            for (std::size_t k = 0; k < ch.categories.size(); ++k) {
+              auto pt = cache.append_child("c:pt");
+              pt.append_attribute("idx") = static_cast<unsigned long long>(k);
+              pt.append_child("c:v").text().set(ch.categories[k].c_str());
+            }
+          }
+          auto val_cache = ser.append_child("c:val").append_child("c:numLit");
+          val_cache.append_child("c:ptCount").append_attribute("val") = static_cast<unsigned long long>(vals.size());
+          for (std::size_t k = 0; k < vals.size(); ++k) {
+            auto pt = val_cache.append_child("c:pt");
+            pt.append_attribute("idx") = static_cast<unsigned long long>(k);
+            char vbuf[64];
+            std::snprintf(vbuf, sizeof(vbuf), "%.12g", vals[k]);
+            pt.append_child("c:v").text().set(vbuf);
+          }
+        };
+
+        write_series(0, ch.series_name, ch.values, ch.accent_rgb, true);
+        for (std::size_t es = 0; es < ch.extra_series.size(); ++es) {
+          write_series(es + 1, ch.extra_series[es].name, ch.extra_series[es].values,
+                       ch.extra_series[es].color_rgb, false);
+        }
+
+        auto dlbls = chart_type_node.append_child("c:dLbls");
+        dlbls.append_child("c:showVal").append_attribute("val") = ch.show_data_labels ? "1" : "0";
+
+        if (ch.kind != ChartKind::Pie) {
+          chart_type_node.append_child("c:axId").append_attribute("val") = "1";
+          chart_type_node.append_child("c:axId").append_attribute("val") = "2";
+          auto cax = plot.append_child("c:catAx");
+          cax.append_child("c:axId").append_attribute("val") = "1";
+          cax.append_child("c:scaling").append_child("c:orientation").append_attribute("val") = "minMax";
+          cax.append_child("c:axPos").append_attribute("val") = "b";
+          cax.append_child("c:crossAx").append_attribute("val") = "2";
+          auto vax = plot.append_child("c:valAx");
+          vax.append_child("c:axId").append_attribute("val") = "2";
+          vax.append_child("c:scaling").append_child("c:orientation").append_attribute("val") = "minMax";
+          vax.append_child("c:axPos").append_attribute("val") = "l";
+          vax.append_child("c:crossAx").append_attribute("val") = "1";
+        }
+        if (ch.show_legend) {
+          cnode.append_child("c:legend").append_child("c:legendPos").append_attribute("val") = "b";
+        }
+        entries.push_back(MakeXmlEntry(cpath, chdoc, opts.compress));
+      }
+
+      entries.push_back(MakeXmlEntry("xl/drawings/_rels/drawing" + dnum + ".xml.rels", drels, opts.compress));
+      entries.push_back(MakeXmlEntry(dpath, ddoc, opts.compress));
     }
 
     if (has_sheet_rels) {

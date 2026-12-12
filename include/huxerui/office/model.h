@@ -423,6 +423,18 @@ enum class ChartKind {
   Pie,  ///< Proportional pie chart.
 };
 
+/// @brief Additional numeric data series plotted alongside OfficeChart::values.
+struct ChartSeries {
+  /// Series display name shown in the chart legend.
+  std::string name;
+  /// Numeric data values aligned with OfficeChart::categories.
+  std::vector<double> values;
+  /// Optional six-digit uppercase RGB hex color without '#'.
+  std::string color_rgb;
+
+  bool operator==(const ChartSeries&) const = default;
+};
+
 /// @brief Embedded data chart rendered across Word, Spreadsheet, and Presentation views.
 struct OfficeChart {
   /// Chart visualization kind.
@@ -433,6 +445,10 @@ struct OfficeChart {
   std::vector<std::string> categories;
   /// Primary numeric series values matching categories.
   std::vector<double> values;
+  /// Optional primary series display name for multi-series legends.
+  std::string series_name;
+  /// Optional additional numeric series for clustered bar or multi-line charts.
+  std::vector<ChartSeries> extra_series;
   /// Optional six-digit uppercase RGB accent color hex without '#'.
   std::string accent_rgb;
   /// Preferred rendered height in typographic points.
@@ -445,6 +461,10 @@ struct OfficeChart {
   double anchor_y_pt = 56.0;
   /// Floating chart card width in points on a worksheet canvas.
   double width_pt = 340.0;
+  /// Whether numeric data value labels are drawn directly on bars, points, or pie slices.
+  bool show_data_labels = false;
+  /// Whether the series or category legend is visible.
+  bool show_legend = true;
 
   bool operator==(const OfficeChart&) const = default;
 };

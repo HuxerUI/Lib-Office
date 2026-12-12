@@ -1,4 +1,5 @@
 #include "internal/word_editor.h"
+#include "internal/chart_paint.h"
 #include "internal/controller_access.h"
 #include "internal/para_layout.h"
 #include "internal/search_util.h"
@@ -2309,35 +2310,14 @@ private:
 };
 
 void PaintChartInCanvas(PaintContext& p, const OfficeChart& ch, Rect bounds, float zoom) {
-  static constexpr std::array<Color, 6> kCols = {{
-      Color::Rgb(43, 87, 154), Color::Rgb(33, 115, 70), Color::Rgb(210, 71, 38),
-      Color::Rgb(124, 58, 237), Color::Rgb(217, 119, 6), Color::Rgb(14, 165, 233),
-  }};
   p.DrawRect(bounds, Color::White(), CornerRadii{6.0F});
   p.DrawBorder(bounds, Color::Rgb(204, 211, 222), StrokeStyle{.width = 1.0F}, CornerRadii{6.0F});
-  p.DrawText({bounds.x + 12.0F, bounds.y + 8.0F, bounds.width - 24.0F, 20.0F}, ch.title,
+  p.DrawText({bounds.x + 12.0F, bounds.y + 8.0F, std::max(0.0F, bounds.width - 24.0F), 20.0F * zoom}, ch.title,
              TextStyle{Font::System(12.0F * zoom).WithWeight(FontWeight::SemiBold), Color::Rgb(28, 33, 41)});
-  const std::size_t n = ch.values.size();
-  if (n == 0) return;
-  double max_v = 1.0;
-  for (double v : ch.values) max_v = std::max(max_v, std::fabs(v));
-  const Rect plot{bounds.x + 36.0F, bounds.y + 34.0F, std::max(40.0F, bounds.width - 54.0F),
-                  std::max(40.0F, bounds.height - 62.0F)};
-  const float slot = plot.width / static_cast<float>(n);
-  p.DrawLine({plot.x, plot.y + plot.height}, {plot.x + plot.width, plot.y + plot.height},
-             Color::Rgb(196, 204, 216), StrokeStyle{.width = 1.0F});
-  for (std::size_t i = 0; i < n; ++i) {
-    const float ratio = static_cast<float>(std::max(0.0, ch.values[i]) / max_v);
-    const float bh = std::max(3.0F, plot.height * ratio);
-    const float bw = std::clamp(slot * 0.52F, 12.0F, 48.0F);
-    const float bx = plot.x + slot * static_cast<float>(i) + (slot - bw) * 0.5F;
-    p.DrawRect({bx, plot.y + plot.height - bh, bw, bh}, kCols[i % kCols.size()], CornerRadii::Top(3.0F));
-    if (i < ch.categories.size()) {
-      p.DrawText({plot.x + slot * static_cast<float>(i), plot.y + plot.height + 4.0F, slot, 16.0F},
-                 ch.categories[i], TextStyle{Font::System(10.0F * zoom), Color::Rgb(74, 83, 94)},
-                 TextLayoutOptions{.align = TextAlign::Center});
-    }
-  }
+  const Rect plot{bounds.x + 10.0F, bounds.y + 30.0F * zoom, std::max(20.0F, bounds.width - 20.0F),
+                  std::max(20.0F, bounds.height - 38.0F * zoom)};
+  PaintOfficeChartPlot(p, ch, plot, zoom, Color::Rgb(43, 87, 154), Color::Rgb(28, 33, 41), Color::Rgb(74, 83, 94),
+                       Color::Rgb(236, 240, 246));
 }
 
 struct WordRichSurfaceModifier;
