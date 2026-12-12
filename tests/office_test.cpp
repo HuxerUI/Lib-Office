@@ -1,6 +1,7 @@
 #include <huxerui/office.h>
 
 #include "internal/zip.h"
+#include "test_support.h"
 
 #include <chrono>
 #include <cmath>
@@ -12,19 +13,9 @@
 
 using namespace huxerui;
 using namespace huxerui::office;
+using office_test::g_failures;
 
 namespace {
-
-int g_failures = 0;
-
-void Check(bool cond, const char* expr, int line) {
-  if (!cond) {
-    std::cerr << "[FAIL] Line " << line << ": " << expr << "\n";
-    ++g_failures;
-  }
-}
-
-#define EXPECT(expr) Check(static_cast<bool>(expr), #expr, __LINE__)
 
 std::vector<std::byte> ToBytes(std::string_view s) {
   std::vector<std::byte> out(s.size());
@@ -1634,6 +1625,10 @@ int main() {
   TestWordRulerMarginsImageWrapAndChartEdit();
   TestPptMultiSelectAlignRotateAndTableEdit();
   TestStressLargeXlsxAndResilience();
+  office_test::RunWordFeatureTests();
+  office_test::RunSpreadsheetFeatureTests();
+  office_test::RunPresentationFeatureTests();
+  office_test::RunShellFeatureTests();
 
   if (g_failures == 0) {
     std::cout << "ALL LIB-OFFICE TESTS PASSED!\n";

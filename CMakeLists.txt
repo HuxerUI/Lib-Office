@@ -87,7 +87,12 @@ target_compile_options(huxerui_office PRIVATE
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPILING)
     include(CTest)
     if (BUILD_TESTING)
-        add_executable(huxerui_office_tests tests/office_test.cpp)
+        add_executable(huxerui_office_tests
+                tests/office_test.cpp
+                tests/word_feature_test.cpp
+                tests/spreadsheet_feature_test.cpp
+                tests/presentation_feature_test.cpp
+                tests/shell_feature_test.cpp)
         target_compile_features(huxerui_office_tests PRIVATE cxx_std_20)
         target_include_directories(huxerui_office_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_link_libraries(huxerui_office_tests PRIVATE HuxerUI::Office HuxerUI::huxerui_static)
