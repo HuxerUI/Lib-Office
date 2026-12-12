@@ -2356,6 +2356,10 @@ public:
     return node.IsEnabled() && node.ContentBounds().Contains(point);
   }
 
+  bool HoverHitTest(ViewNode& node, Point point) const override {
+    return HitTest(node, point);
+  }
+
   void OnHover(ViewNode&, const HoverEvent& event) override {
     if (event.type == HoverEventType::Leave) {
       last_hover_pos_.reset();

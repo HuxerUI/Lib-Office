@@ -446,6 +446,10 @@ public:
     return node.IsEnabled() && node.ContentBounds().Contains(point);
   }
 
+  bool HoverHitTest(ViewNode& node, Point point) const override {
+    return HitTest(node, point);
+  }
+
   PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer&) override {
     shared_->window_origin = node.LocalToWindow(Point{0.0F, 0.0F});
     const std::uint64_t d_rev = ControllerAccess::DocRevision(shared_->controller);
@@ -1485,6 +1489,10 @@ public:
 
   bool HitTest(ViewNode& node, Point point) const override {
     return node.IsEnabled() && node.ContentBounds().Contains(point);
+  }
+
+  bool HoverHitTest(ViewNode& node, Point point) const override {
+    return HitTest(node, point);
   }
 
   void OnHover(ViewNode&, const HoverEvent& ev) override {

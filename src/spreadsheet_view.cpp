@@ -111,6 +111,10 @@ public:
     return node.IsEnabled() && node.ContentBounds().Contains(point);
   }
 
+  bool HoverHitTest(ViewNode& node, Point point) const override {
+    return HitTest(node, point);
+  }
+
   PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer&) override {
     const Rect cb = node.ContentBounds();
     viewport_size_ = Size{cb.width, cb.height};
