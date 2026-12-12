@@ -307,6 +307,10 @@ public:
   std::string CutSelectionText() const;
   /// @brief Pastes plain text into the currently selected range, paragraph, cell, or slide.
   bool PasteTextAtSelection(std::string_view text) const;
+  /// @brief Pastes styled runs from the internal rich clipboard when plain text matches, else plain text.
+  bool PasteRichAtSelection(std::string_view fallback_plain_text, bool plain_only = false) const;
+  /// @brief Returns true when the internal clipboard holds styled rich-text runs.
+  bool HasRichClipboard() const;
 
   /// @brief Returns the active Word layout mode (PageLayout or WebFlow).
   WordLayoutMode WordMode() const;
@@ -347,6 +351,12 @@ public:
   std::size_t WordPageCount() const;
   /// @brief Returns the effective character run formatting at the active Word caret or selection.
   OfficeRun ActiveWordRunStyle() const;
+  /// @brief Returns the pending typing style active at a collapsed Word caret, if any.
+  std::optional<OfficeRun> PendingTypingStyle() const;
+  /// @brief Sets or clears the pending typing style applied to newly typed text at a collapsed caret.
+  void SetPendingTypingStyle(std::optional<OfficeRun> style) const;
+  /// @brief Enables or disables live caret typing mode (empty-selection formatting updates pending style).
+  void SetTypingCaretMode(bool active) const;
   /// @brief Splits a Word paragraph at a UTF-16 offset (Enter key), preserving run styling into a new paragraph.
   /// @return 0-based index of the newly inserted paragraph, or block_index on failure.
   std::size_t SplitParagraphAt(std::size_t block_index, std::size_t utf16_offset) const;

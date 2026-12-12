@@ -1169,6 +1169,9 @@ public:
     if (event.type != KeyEventType::Down || !layout_.valid || layout_.slots.empty()) {
       return TextInputKeyResult::Unhandled;
     }
+    if (shared_->callbacks.on_dismiss_selection_toolbar) {
+      shared_->callbacks.on_dismiss_selection_toolbar();
+    }
     const KeyModifiers mods = event.modifiers;
     const bool ctrl = (mods.control || mods.meta) && !mods.alt;
 
@@ -1395,7 +1398,12 @@ public:
       case TextEditingAction::Paste:
         if (shared_->options.editable && cb.SupportsSynchronousText()) {
           if (auto txt = cb.ReadText(); txt && !txt->empty()) {
-            ReplaceDocRange(sel.Range(), *txt);
+            if (shared_->controller.PasteRichAtSelection(*txt, false)) {
+              has_doc_selection_ = false;
+              ++content_bump_;
+            } else {
+              ReplaceDocRange(sel.Range(), *txt);
+            }
           }
         }
         break;
@@ -1520,6 +1528,8 @@ private:
   void WriteSelectionToClipboard(const Clipboard& cb, bool cut) {
     const TextSelection sel = CurrentDocSelection();
     if (sel.IsCollapsed()) return;
+    // Populate internal rich-text clipboard via controller while syncing full slice to system clipboard
+    (void)shared_->controller.CopySelectionText();
     const std::string text = ExtractDocSlice(sel.Range());
     if (!text.empty() && cb.SupportsSynchronousText()) {
       (void)cb.WriteText(text);
@@ -1954,6 +1964,9 @@ public:
         return PointerResult::Ignored;
       }
       if (event.changed_button == PointerButton::Primary || event.changed_button == PointerButton::None) {
+        if (shared_->callbacks.on_dismiss_selection_toolbar) {
+          shared_->callbacks.on_dismiss_selection_toolbar();
+        }
         if (client_->HandleTableEdgeButtonClick(event.position)) {
           InvalidatePaint();
           return PointerResult::Handled;
@@ -2054,6 +2067,21 @@ public:
       }
       if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
         drag_pointer_id_.reset();
+        if (event.type == PointerEventType::Up && shared_->options.editable &&
+            shared_->callbacks.on_selection_toolbar) {
+          const TextSelection sel = client_->CurrentDocSelection();
+          if (!sel.IsCollapsed()) {
+            const auto rects = client_->Layout().RangeRects(sel.Range());
+            Point anchor_pt = event.position;
+            if (!rects.empty()) {
+              const Rect nr = client_->DocToNode(rects.front());
+              anchor_pt = {nr.x + std::min(nr.width * 0.5F, 120.0F), std::max(12.0F, nr.y - 44.0F)};
+            } else {
+              anchor_pt = {event.position.x, std::max(12.0F, event.position.y - 44.0F)};
+            }
+            shared_->callbacks.on_selection_toolbar(anchor_pt);
+          }
+        }
         return PointerResult::Handled;
       }
     }
@@ -2092,6 +2120,7 @@ public:
   void OnFocusChanged(ViewNode&, bool focused, bool) override {
     blink_start_.reset();
     caret_visible_ = focused;
+    shared_->controller.SetTypingCaretMode(focused && shared_->options.editable);
     InvalidatePaint();
   }
 

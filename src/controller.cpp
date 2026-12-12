@@ -445,6 +445,29 @@ void ApplyDeltaEditPreservingRuns(OfficeParagraph& p, std::string_view new_text)
   CoalesceRuns(p.runs);
 }
 
+std::vector<OfficeRun> ExtractRunsUtf16Slice(const OfficeParagraph& p, std::size_t u16_s, std::size_t u16_e) {
+  std::vector<OfficeRun> out;
+  const std::string plain = p.PlainText();
+  const std::size_t b0 = Utf16OffsetToUtf8Byte(plain, u16_s);
+  const std::size_t b1 = Utf16OffsetToUtf8Byte(plain, u16_e);
+  if (b1 <= b0) return out;
+  std::size_t pos = 0;
+  for (const auto& r : p.runs) {
+    if (r.is_deletion || r.hidden) continue;
+    const std::size_t r_end = pos + r.text.size();
+    const std::size_t cs = std::max(pos, b0);
+    const std::size_t ce = std::min(r_end, b1);
+    if (ce > cs) {
+      OfficeRun sub = r;
+      sub.text = r.text.substr(cs - pos, ce - cs);
+      out.push_back(std::move(sub));
+    }
+    pos = r_end;
+  }
+  CoalesceRuns(out);
+  return out;
+}
+
 } // namespace
 
 struct OfficeController::StateData {
@@ -475,6 +498,10 @@ struct OfficeController::StateData {
   WordSelection word_selection{};
   std::size_t word_active_page = 1;
   std::size_t word_page_count = 1;
+  bool typing_caret_mode = false;
+  std::optional<OfficeRun> pending_typing_style;
+  std::vector<std::vector<OfficeRun>> rich_clipboard_lines;
+  std::string rich_clipboard_plain;
 
   std::size_t active_sheet = 0;
   CellSelection active_cell{1, 1, 1, 1};
@@ -668,6 +695,29 @@ void ControllerAccess::SetWordPageMetrics(const OfficeController& ctrl, std::siz
     ctrl.state_->word_page_count = tp;
     ctrl.state_->NotifyUiChanged();
   }
+}
+
+std::vector<OfficeRun> ExtractRunsUtf16Slice(const OfficeParagraph& p, std::size_t u16_s, std::size_t u16_e) {
+  std::vector<OfficeRun> out;
+  const std::string plain = p.PlainText();
+  const std::size_t b0 = Utf16OffsetToUtf8Byte(plain, u16_s);
+  const std::size_t b1 = Utf16OffsetToUtf8Byte(plain, u16_e);
+  if (b1 <= b0) return out;
+  std::size_t pos = 0;
+  for (const auto& r : p.runs) {
+    if (r.is_deletion || r.hidden) continue;
+    const std::size_t r_end = pos + r.text.size();
+    const std::size_t cs = std::max(pos, b0);
+    const std::size_t ce = std::min(r_end, b1);
+    if (ce > cs) {
+      OfficeRun sub = r;
+      sub.text = r.text.substr(cs - pos, ce - cs);
+      out.push_back(std::move(sub));
+    }
+    pos = r_end;
+  }
+  CoalesceRuns(out);
+  return out;
 }
 
 } // namespace internal
@@ -969,6 +1019,8 @@ std::size_t OfficeController::ReplaceAll(std::string_view find_text, std::string
 std::string OfficeController::CopySelectionText() const {
   if (!state_->doc) return {};
   if (const WordDocument* w = state_->doc->Word()) {
+    state_->rich_clipboard_lines.clear();
+    state_->rich_clipboard_plain.clear();
     if (state_->word_selection.in_table_cell && state_->word_selection.HasRange() &&
         state_->word_selection.anchor_block == state_->word_selection.focus_block &&
         state_->word_selection.focus_block < w->blocks.size() &&
@@ -977,10 +1029,25 @@ std::string OfficeController::CopySelectionText() const {
       const auto [sr, sc, su] = state_->word_selection.OrderedTableStart();
       const auto [er, ec, eu] = state_->word_selection.OrderedTableEnd();
       if (sr == er && sc == ec && sr < tbl.rows.size() && sc < tbl.rows[sr].cells.size()) {
-        const std::string full = tbl.rows[sr].cells[sc].PlainText();
+        const auto& cell = tbl.rows[sr].cells[sc];
+        const std::string full = cell.PlainText();
         const std::size_t b0 = Utf16OffsetToUtf8Byte(full, su);
         const std::size_t b1 = Utf16OffsetToUtf8Byte(full, eu);
-        if (b1 > b0) return full.substr(b0, b1 - b0);
+        if (b1 > b0) {
+          std::size_t cur_u16 = 0;
+          for (const auto& cp : cell.paragraphs) {
+            const std::size_t plen = Utf8ToUtf16Len(cp.PlainText());
+            const std::size_t pend = cur_u16 + plen;
+            if (eu > cur_u16 && su < pend) {
+              const std::size_t ls = (su > cur_u16) ? (su - cur_u16) : 0;
+              const std::size_t le = std::min(eu, pend) - cur_u16;
+              state_->rich_clipboard_lines.push_back(ExtractRunsUtf16Slice(cp, ls, le));
+            }
+            cur_u16 = pend + 1;
+          }
+          state_->rich_clipboard_plain = full.substr(b0, b1 - b0);
+          return state_->rich_clipboard_plain;
+        }
       } else {
         std::string out;
         for (std::size_t r = sr; r <= er && r < tbl.rows.size(); ++r) {
@@ -1005,16 +1072,23 @@ std::string OfficeController::CopySelectionText() const {
         const std::string full = w->blocks[sb].paragraph.PlainText();
         const std::size_t b0 = Utf16OffsetToUtf8Byte(full, so);
         const std::size_t b1 = Utf16OffsetToUtf8Byte(full, eo);
-        if (b1 > b0) return full.substr(b0, b1 - b0);
+        if (b1 > b0) {
+          state_->rich_clipboard_lines.push_back(ExtractRunsUtf16Slice(w->blocks[sb].paragraph, so, eo));
+          state_->rich_clipboard_plain = full.substr(b0, b1 - b0);
+          return state_->rich_clipboard_plain;
+        }
       } else if (sb < eb && sb < w->blocks.size()) {
         std::string out;
         for (std::size_t bi = sb; bi <= eb && bi < w->blocks.size(); ++bi) {
           if (w->blocks[bi].kind == BlockKind::Paragraph) {
             if (!out.empty()) out += '\n';
             const std::string full = w->blocks[bi].paragraph.PlainText();
-            const std::size_t b0 = (bi == sb) ? Utf16OffsetToUtf8Byte(full, so) : 0;
-            const std::size_t b1 = (bi == eb) ? Utf16OffsetToUtf8Byte(full, eo) : full.size();
+            const std::size_t u0 = (bi == sb) ? so : 0;
+            const std::size_t u1 = (bi == eb) ? eo : Utf8ToUtf16Len(full);
+            const std::size_t b0 = Utf16OffsetToUtf8Byte(full, u0);
+            const std::size_t b1 = Utf16OffsetToUtf8Byte(full, u1);
             if (b1 > b0) out.append(full, b0, b1 - b0);
+            state_->rich_clipboard_lines.push_back(ExtractRunsUtf16Slice(w->blocks[bi].paragraph, u0, u1));
           } else if (w->blocks[bi].kind == BlockKind::Table) {
             for (const auto& row : w->blocks[bi].table.rows) {
               if (!out.empty()) out += '\n';
@@ -1025,7 +1099,10 @@ std::string OfficeController::CopySelectionText() const {
             }
           }
         }
-        if (!out.empty()) return out;
+        if (!out.empty()) {
+          state_->rich_clipboard_plain = out;
+          return out;
+        }
       }
     }
     if (state_->selected_block < w->blocks.size()) {
@@ -1128,6 +1205,15 @@ bool OfficeController::PasteTextAtSelection(std::string_view text) const {
         return ReplaceWordSelection(text);
       }
       if (blk.kind == BlockKind::Table) {
+        const auto [sr, sc, su] = state_->word_selection.in_table_cell
+                                      ? state_->word_selection.OrderedTableStart()
+                                      : std::make_tuple(state_->selected_table_row, state_->selected_table_col, std::size_t{0});
+        const auto [er, ec, eu] = state_->word_selection.in_table_cell
+                                      ? state_->word_selection.OrderedTableEnd()
+                                      : std::make_tuple(state_->selected_table_row, state_->selected_table_col, std::size_t{0});
+        if (sr == er && sc == ec) {
+          return ReplaceTableCellRange(state_->selected_block, sr, sc, su, eu, text);
+        }
         return EditTableCellText(state_->selected_block, state_->selected_table_row,
                                  state_->selected_table_col, std::string(text));
       }
@@ -1141,6 +1227,176 @@ bool OfficeController::PasteTextAtSelection(std::string_view text) const {
     return EditActiveSlideBody(std::string(text));
   }
   return false;
+}
+
+bool OfficeController::HasRichClipboard() const {
+  (void)state_->ObserveUi();
+  return !state_->rich_clipboard_lines.empty();
+}
+
+bool OfficeController::PasteRichAtSelection(std::string_view fallback_plain_text, bool plain_only) const {
+  if (!state_->doc) return false;
+  const bool use_rich = !plain_only && state_->doc->Word() != nullptr &&
+                        !state_->rich_clipboard_lines.empty() &&
+                        (fallback_plain_text.empty() || fallback_plain_text == state_->rich_clipboard_plain);
+  if (!use_rich) {
+    return PasteTextAtSelection(fallback_plain_text);
+  }
+  const auto& cur_blocks = state_->doc->Word()->blocks;
+  if (state_->selected_block >= cur_blocks.size()) return false;
+  const auto lines = state_->rich_clipboard_lines;
+
+  if (cur_blocks[state_->selected_block].kind == BlockKind::Paragraph) {
+    // Replace active range first so we have a clean insertion point
+    if (state_->word_selection.HasRange()) {
+      ReplaceWordSelection("");
+    }
+    const auto [sb, so] = state_->word_selection.OrderedStart();
+    if (sb >= state_->doc->Word()->blocks.size() || state_->doc->Word()->blocks[sb].kind != BlockKind::Paragraph) {
+      return false;
+    }
+    state_->PushUndoAndDetach();
+    auto& blocks = state_->doc->Word()->blocks;
+    auto& p0 = blocks[sb].paragraph;
+    const std::string plain = p0.PlainText();
+    const std::size_t b_split = Utf16OffsetToUtf8Byte(plain, so);
+    std::vector<OfficeRun> prefix, suffix;
+    std::size_t pos = 0;
+    for (const auto& r : p0.runs) {
+      if (r.is_deletion || r.hidden) { prefix.push_back(r); continue; }
+      const std::size_t r_end = pos + r.text.size();
+      if (r_end <= b_split) {
+        prefix.push_back(r);
+      } else if (pos >= b_split) {
+        suffix.push_back(r);
+      } else {
+        OfficeRun l = r; l.text = r.text.substr(0, b_split - pos); prefix.push_back(std::move(l));
+        OfficeRun rr = r; rr.text = r.text.substr(b_split - pos); suffix.push_back(std::move(rr));
+      }
+      pos = r_end;
+    }
+    std::size_t final_blk = sb;
+    std::size_t final_u16 = so;
+    if (lines.size() == 1) {
+      std::size_t added = 0;
+      for (const auto& rr : lines[0]) {
+        added += Utf8ToUtf16Len(rr.text);
+        prefix.push_back(rr);
+      }
+      for (auto& sr : suffix) prefix.push_back(std::move(sr));
+      p0.runs = std::move(prefix);
+      CoalesceRuns(p0.runs);
+      final_u16 = std::min(so, Utf8ToUtf16Len(plain)) + added;
+    } else {
+      for (const auto& rr : lines[0]) prefix.push_back(rr);
+      p0.runs = std::move(prefix);
+      CoalesceRuns(p0.runs);
+      const OfficeParagraph tmpl = p0;
+      for (std::size_t li = 1; li < lines.size(); ++li) {
+        OfficeParagraph np;
+        np.align = tmpl.align;
+        np.indent_left_pt = tmpl.indent_left_pt;
+        np.line_spacing = tmpl.line_spacing;
+        np.runs = lines[li];
+        std::size_t line_u16 = 0;
+        for (const auto& rr : np.runs) line_u16 += Utf8ToUtf16Len(rr.text);
+        if (li + 1 == lines.size()) {
+          for (auto& sr : suffix) np.runs.push_back(std::move(sr));
+          final_u16 = line_u16;
+        }
+        CoalesceRuns(np.runs);
+        blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(sb + li),
+                      DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(np)});
+      }
+      final_blk = sb + lines.size() - 1;
+    }
+    state_->selected_block = final_blk;
+    state_->word_selection = WordSelection{final_blk, final_u16, final_u16, final_blk, final_u16, final_blk, final_u16};
+    state_->dirty = true;
+    state_->RefreshSearch();
+    state_->NotifyDocChanged();
+    return true;
+  }
+
+  if (cur_blocks[state_->selected_block].kind == BlockKind::Table) {
+    const std::size_t r = state_->word_selection.in_table_cell ? state_->word_selection.focus_row : state_->selected_table_row;
+    const std::size_t c = state_->word_selection.in_table_cell ? state_->word_selection.focus_col : state_->selected_table_col;
+    const std::size_t su = state_->word_selection.in_table_cell ? std::get<2>(state_->word_selection.OrderedTableStart()) : 0;
+    const std::size_t eu = state_->word_selection.in_table_cell ? std::get<2>(state_->word_selection.OrderedTableEnd()) : 0;
+    if (eu > su) {
+      ReplaceTableCellRange(state_->selected_block, r, c, su, eu, "");
+    }
+    state_->PushUndoAndDetach();
+    auto& cell = state_->doc->Word()->blocks[state_->selected_block].table.rows[r].cells[c];
+    if (cell.paragraphs.empty()) cell.paragraphs.emplace_back();
+    std::size_t target_p = 0;
+    std::size_t local_u16 = su;
+    {
+      std::size_t cur_u16 = 0;
+      for (std::size_t pi = 0; pi < cell.paragraphs.size(); ++pi) {
+        const std::size_t plen = Utf8ToUtf16Len(cell.paragraphs[pi].PlainText());
+        if (su <= cur_u16 + plen || pi + 1 == cell.paragraphs.size()) {
+          target_p = pi;
+          local_u16 = std::min(su > cur_u16 ? su - cur_u16 : 0, plen);
+          break;
+        }
+        cur_u16 += plen + 1;
+      }
+    }
+    auto& p0 = cell.paragraphs[target_p];
+    const std::string plain = p0.PlainText();
+    const std::size_t b_split = Utf16OffsetToUtf8Byte(plain, local_u16);
+    std::vector<OfficeRun> prefix, suffix;
+    std::size_t pos = 0;
+    for (const auto& run : p0.runs) {
+      if (run.is_deletion || run.hidden) { prefix.push_back(run); continue; }
+      const std::size_t r_end = pos + run.text.size();
+      if (r_end <= b_split) prefix.push_back(run);
+      else if (pos >= b_split) suffix.push_back(run);
+      else {
+        OfficeRun l = run; l.text = run.text.substr(0, b_split - pos); prefix.push_back(std::move(l));
+        OfficeRun rr = run; rr.text = run.text.substr(b_split - pos); suffix.push_back(std::move(rr));
+      }
+      pos = r_end;
+    }
+    std::size_t added_total = 0;
+    for (std::size_t li = 0; li < lines.size(); ++li) {
+      if (li > 0) added_total += 1;
+      for (const auto& rr : lines[li]) added_total += Utf8ToUtf16Len(rr.text);
+    }
+    if (lines.size() == 1) {
+      for (const auto& rr : lines[0]) prefix.push_back(rr);
+      for (auto& sr : suffix) prefix.push_back(std::move(sr));
+      p0.runs = std::move(prefix);
+      CoalesceRuns(p0.runs);
+    } else {
+      for (const auto& rr : lines[0]) prefix.push_back(rr);
+      p0.runs = std::move(prefix);
+      CoalesceRuns(p0.runs);
+      for (std::size_t li = 1; li < lines.size(); ++li) {
+        OfficeParagraph np;
+        np.align = cell.align;
+        np.runs = lines[li];
+        if (li + 1 == lines.size()) {
+          for (auto& sr : suffix) np.runs.push_back(std::move(sr));
+        }
+        CoalesceRuns(np.runs);
+        cell.paragraphs.insert(cell.paragraphs.begin() + static_cast<std::ptrdiff_t>(target_p + li), std::move(np));
+      }
+    }
+    const std::size_t final_u16 = su + added_total;
+    state_->word_selection = WordSelection{
+        .block_index = state_->selected_block, .utf16_start = final_u16, .utf16_end = final_u16,
+        .anchor_block = state_->selected_block, .anchor_utf16 = final_u16,
+        .focus_block = state_->selected_block, .focus_utf16 = final_u16,
+        .in_table_cell = true, .anchor_row = r, .anchor_col = c, .focus_row = r, .focus_col = c,
+    };
+    state_->dirty = true;
+    state_->RefreshSearch();
+    state_->NotifyDocChanged();
+    return true;
+  }
+  return PasteTextAtSelection(fallback_plain_text);
 }
 
 WordLayoutMode OfficeController::WordMode() const { (void)state_->ObserveUi(); return state_->word_mode; }
@@ -1195,6 +1451,7 @@ void OfficeController::SetWordSelection(std::size_t block_index, std::size_t utf
   if (state_->word_selection != next || state_->selected_block != block_index) {
     state_->selected_block = block_index;
     state_->word_selection = next;
+    state_->pending_typing_style.reset();
     state_->NotifyUiChanged();
   }
 }
@@ -1207,6 +1464,7 @@ void OfficeController::SetWordRangeSelection(std::size_t anchor_block, std::size
   if (state_->word_selection != next || state_->selected_block != focus_block) {
     state_->selected_block = focus_block;
     state_->word_selection = next;
+    state_->pending_typing_style.reset();
     state_->NotifyUiChanged();
   }
 }
@@ -1263,6 +1521,9 @@ bool OfficeController::ReplaceWordSelection(std::string_view replacement) const 
       }
       pos = r_end;
     }
+  }
+  if (state_->pending_typing_style.has_value()) {
+    caret_style = *state_->pending_typing_style;
   }
   caret_style.text.clear();
 
@@ -1363,6 +1624,9 @@ std::size_t OfficeController::WordPageCount() const {
 OfficeRun OfficeController::ActiveWordRunStyle() const {
   (void)state_->ObserveDoc();
   (void)state_->ObserveUi();
+  if (state_->pending_typing_style.has_value()) {
+    return *state_->pending_typing_style;
+  }
   if (!state_->doc || !state_->doc->Word()) return {};
   const auto& blocks = state_->doc->Word()->blocks;
   if (state_->selected_block >= blocks.size()) return {};
@@ -1385,6 +1649,24 @@ OfficeRun OfficeController::ActiveWordRunStyle() const {
     }
   }
   return {};
+}
+
+std::optional<OfficeRun> OfficeController::PendingTypingStyle() const {
+  (void)state_->ObserveUi();
+  return state_->pending_typing_style;
+}
+
+void OfficeController::SetPendingTypingStyle(std::optional<OfficeRun> style) const {
+  if (style) style->text.clear();
+  if (state_->pending_typing_style != style) {
+    state_->pending_typing_style = std::move(style);
+    state_->NotifyUiChanged();
+  }
+}
+
+void OfficeController::SetTypingCaretMode(bool active) const {
+  state_->typing_caret_mode = active;
+  if (!active) state_->pending_typing_style.reset();
 }
 
 std::size_t OfficeController::SplitParagraphAt(std::size_t block_index, std::size_t utf16_offset) const {
@@ -1538,6 +1820,7 @@ void OfficeController::SetTableCellSelection(std::size_t block_index, std::size_
     state_->selected_table_row = focus_row;
     state_->selected_table_col = focus_col;
     state_->word_selection = next;
+    state_->pending_typing_style.reset();
     state_->NotifyUiChanged();
   }
 }
@@ -1612,6 +1895,9 @@ bool OfficeController::ReplaceTableCellRange(std::size_t block_index, std::size_
       }
       pos = r_end;
     }
+  }
+  if (state_->pending_typing_style.has_value()) {
+    caret_style = *state_->pending_typing_style;
   }
   caret_style.text.clear();
 
@@ -1805,114 +2091,72 @@ std::size_t OfficeController::AddParagraph(std::string text, std::uint32_t headi
   return idx;
 }
 
-bool OfficeController::ToggleSelectedParagraphBold() const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const bool next = !ActiveWordRunStyle().bold;
-  state_->PushUndoAndDetach();
-  if (!MutateSelectedWordBlocks(*state_->doc->Word(), state_->word_selection, state_->selected_block,
-                                [next](OfficeRun& r) { r.bold = next; })) {
-    state_->RollbackUndoDetach();
+namespace {
+template <class StateT, class Fn>
+bool ApplyWordCharStyle(StateT& st, const OfficeController& ctrl, Fn&& fn) {
+  if (!st.doc || !st.doc->Word()) return false;
+  if (st.typing_caret_mode && !st.word_selection.HasRange()) {
+    OfficeRun pending = st.pending_typing_style.value_or(ctrl.ActiveWordRunStyle());
+    fn(pending);
+    pending.text.clear();
+    st.pending_typing_style = std::move(pending);
+    st.NotifyUiChanged();
+    return true;
+  }
+  st.pending_typing_style.reset();
+  st.PushUndoAndDetach();
+  if (!MutateSelectedWordBlocks(*st.doc->Word(), st.word_selection, st.selected_block, std::forward<Fn>(fn))) {
+    st.RollbackUndoDetach();
     return false;
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  st.dirty = true;
+  st.NotifyDocChanged();
   return true;
+}
+} // namespace
+
+bool OfficeController::ToggleSelectedParagraphBold() const {
+  const bool next = !ActiveWordRunStyle().bold;
+  return ApplyWordCharStyle(*state_, *this, [next](OfficeRun& r) { r.bold = next; });
 }
 
 bool OfficeController::ToggleSelectedParagraphItalic() const {
-  if (!state_->doc || !state_->doc->Word()) return false;
   const bool next = !ActiveWordRunStyle().italic;
-  state_->PushUndoAndDetach();
-  if (!MutateSelectedWordBlocks(*state_->doc->Word(), state_->word_selection, state_->selected_block,
-                                [next](OfficeRun& r) { r.italic = next; })) {
-    state_->RollbackUndoDetach();
-    return false;
-  }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
-  return true;
+  return ApplyWordCharStyle(*state_, *this, [next](OfficeRun& r) { r.italic = next; });
 }
 
 bool OfficeController::ToggleSelectedParagraphUnderline() const {
-  if (!state_->doc || !state_->doc->Word()) return false;
   const bool next = !ActiveWordRunStyle().underline;
-  state_->PushUndoAndDetach();
-  if (!MutateSelectedWordBlocks(*state_->doc->Word(), state_->word_selection, state_->selected_block,
-                                [next](OfficeRun& r) { r.underline = next; })) {
-    state_->RollbackUndoDetach();
-    return false;
-  }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
-  return true;
+  return ApplyWordCharStyle(*state_, *this, [next](OfficeRun& r) { r.underline = next; });
 }
 
 bool OfficeController::ToggleSelectedParagraphStrike() const {
-  if (!state_->doc || !state_->doc->Word()) return false;
   const bool next = !ActiveWordRunStyle().strikethrough;
-  state_->PushUndoAndDetach();
-  if (!MutateSelectedWordBlocks(*state_->doc->Word(), state_->word_selection, state_->selected_block,
-                                [next](OfficeRun& r) { r.strikethrough = next; })) {
-    state_->RollbackUndoDetach();
-    return false;
-  }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
-  return true;
+  return ApplyWordCharStyle(*state_, *this, [next](OfficeRun& r) { r.strikethrough = next; });
 }
 
 bool OfficeController::ToggleSelectedParagraphSuperscript() const {
-  if (!state_->doc || !state_->doc->Word()) return false;
   const bool next = !ActiveWordRunStyle().superscript;
-  state_->PushUndoAndDetach();
-  if (!MutateSelectedWordBlocks(*state_->doc->Word(), state_->word_selection, state_->selected_block,
-                                [next](OfficeRun& r) { r.superscript = next; if (next) r.subscript = false; })) {
-    state_->RollbackUndoDetach();
-    return false;
-  }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
-  return true;
+  return ApplyWordCharStyle(*state_, *this, [next](OfficeRun& r) {
+    r.superscript = next;
+    if (next) r.subscript = false;
+  });
 }
 
 bool OfficeController::ToggleSelectedParagraphSubscript() const {
-  if (!state_->doc || !state_->doc->Word()) return false;
   const bool next = !ActiveWordRunStyle().subscript;
-  state_->PushUndoAndDetach();
-  if (!MutateSelectedWordBlocks(*state_->doc->Word(), state_->word_selection, state_->selected_block,
-                                [next](OfficeRun& r) { r.subscript = next; if (next) r.superscript = false; })) {
-    state_->RollbackUndoDetach();
-    return false;
-  }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
-  return true;
+  return ApplyWordCharStyle(*state_, *this, [next](OfficeRun& r) {
+    r.subscript = next;
+    if (next) r.superscript = false;
+  });
 }
 
 bool OfficeController::SetSelectedParagraphFontFamily(std::string family) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  state_->PushUndoAndDetach();
-  if (!MutateSelectedWordBlocks(*state_->doc->Word(), state_->word_selection, state_->selected_block,
-                                [&family](OfficeRun& r) { r.font_family = family; })) {
-    state_->RollbackUndoDetach();
-    return false;
-  }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
-  return true;
+  return ApplyWordCharStyle(*state_, *this, [&family](OfficeRun& r) { r.font_family = family; });
 }
 
 bool OfficeController::SetSelectedParagraphHighlight(std::string highlight_rgb) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  state_->PushUndoAndDetach();
-  if (!MutateSelectedWordBlocks(*state_->doc->Word(), state_->word_selection, state_->selected_block,
-                                [&highlight_rgb](OfficeRun& r) { r.highlight = highlight_rgb; })) {
-    state_->RollbackUndoDetach();
-    return false;
-  }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
-  return true;
+  return ApplyWordCharStyle(*state_, *this, [&highlight_rgb](OfficeRun& r) { r.highlight = highlight_rgb; });
 }
 
 bool OfficeController::ClearSelectedParagraphFormatting() const {
@@ -2100,16 +2344,7 @@ bool OfficeController::ToggleSelectedParagraphList(bool ordered) const {
 }
 
 bool OfficeController::SetSelectedParagraphColor(std::string color_rgb) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  state_->PushUndoAndDetach();
-  if (!MutateSelectedWordBlocks(*state_->doc->Word(), state_->word_selection, state_->selected_block,
-                                [&color_rgb](OfficeRun& r) { r.color_rgb = color_rgb; })) {
-    state_->RollbackUndoDetach();
-    return false;
-  }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
-  return true;
+  return ApplyWordCharStyle(*state_, *this, [&color_rgb](OfficeRun& r) { r.color_rgb = color_rgb; });
 }
 
 bool OfficeController::AdjustSelectedParagraphFontSize(double delta_pt) const {
@@ -2128,15 +2363,7 @@ bool OfficeController::AdjustSelectedParagraphFontSize(double delta_pt) const {
   }
   const double cur = ActiveWordRunStyle().font_size_pt.value_or(base);
   const double next = std::clamp(cur + delta_pt, 5.0, 72.0);
-  state_->PushUndoAndDetach();
-  if (!MutateSelectedWordBlocks(*state_->doc->Word(), state_->word_selection, state_->selected_block,
-                                [next](OfficeRun& r) { r.font_size_pt = next; })) {
-    state_->RollbackUndoDetach();
-    return false;
-  }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
-  return true;
+  return ApplyWordCharStyle(*state_, *this, [next](OfficeRun& r) { r.font_size_pt = next; });
 }
 
 std::size_t OfficeController::InsertTable(std::size_t rows, std::size_t cols) const {
@@ -2901,17 +3128,8 @@ void OfficeController::SetPresenting(bool presenting) const {
 }
 
 bool OfficeController::SetSelectedParagraphFontSize(double size_pt) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
   const double clamped = std::clamp(size_pt, 5.0, 96.0);
-  state_->PushUndoAndDetach();
-  if (!MutateSelectedWordBlocks(*state_->doc->Word(), state_->word_selection, state_->selected_block,
-                                [clamped](OfficeRun& r) { r.font_size_pt = clamped; })) {
-    state_->RollbackUndoDetach();
-    return false;
-  }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
-  return true;
+  return ApplyWordCharStyle(*state_, *this, [clamped](OfficeRun& r) { r.font_size_pt = clamped; });
 }
 
 bool OfficeController::SetSelectedParagraphShading(std::string shading_rgb) const {
@@ -4192,6 +4410,29 @@ OfficeController UseOfficeController(const std::source_location& location) {
     ctrl.state_->ui_rev_state = ui_rev;
   }
   return ctrl;
+}
+
+std::vector<OfficeRun> ExtractRunsUtf16Slice(const OfficeParagraph& p, std::size_t u16_s, std::size_t u16_e) {
+  std::vector<OfficeRun> out;
+  const std::string plain = p.PlainText();
+  const std::size_t b0 = Utf16OffsetToUtf8Byte(plain, u16_s);
+  const std::size_t b1 = Utf16OffsetToUtf8Byte(plain, u16_e);
+  if (b1 <= b0) return out;
+  std::size_t pos = 0;
+  for (const auto& r : p.runs) {
+    if (r.is_deletion || r.hidden) continue;
+    const std::size_t r_end = pos + r.text.size();
+    const std::size_t cs = std::max(pos, b0);
+    const std::size_t ce = std::min(r_end, b1);
+    if (ce > cs) {
+      OfficeRun sub = r;
+      sub.text = r.text.substr(cs - pos, ce - cs);
+      out.push_back(std::move(sub));
+    }
+    pos = r_end;
+  }
+  CoalesceRuns(out);
+  return out;
 }
 
 } // namespace huxerui::office

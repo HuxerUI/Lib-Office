@@ -3341,6 +3341,15 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
   const auto matches = controller.SearchMatches();
 
   auto ctx_popup = UsePopup();
+  auto mini_popup = UsePopup();
+  auto mini_layer = UseState(std::make_shared<std::optional<LayerId>>());
+  auto dismiss_mini = [mini_popup, mini_layer] {
+    auto holder = static_cast<std::shared_ptr<std::optional<LayerId>>>(mini_layer);
+    if (holder && holder->has_value()) {
+      (void)mini_popup.Dismiss(**holder);
+      holder->reset();
+    }
+  };
   auto app_handle = UseApplication();
 
   auto copy_to_clip = [controller, app_handle](bool cut) {
@@ -3351,16 +3360,57 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
       }
     }
   };
-  auto paste_from_clip = [controller, app_handle] {
+  auto paste_from_clip = [controller, app_handle](bool plain_only = false) {
     if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
       if (auto sys = cb->ReadText(); sys && !sys->empty()) {
-        controller.PasteTextAtSelection(*sys);
+        controller.PasteRichAtSelection(*sys, plain_only);
       }
     }
   };
 
+  auto open_selection_mini_bar = [mini_popup, mini_layer, dismiss_mini, pal, controller, copy_to_clip](Point pos) {
+    dismiss_mini();
+    const OfficeRun run_st = controller.ActiveWordRunStyle();
+    auto holder = static_cast<std::shared_ptr<std::optional<LayerId>>>(mini_layer);
+    const LayerId id = mini_popup.ShowAt(pos, [pal, controller, run_st, copy_to_clip](PopupContext ctx) -> View {
+      return OfficePopoverShell(
+          Row {
+            MiniToggle("B", pal, run_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                       [controller] { controller.ToggleSelectedParagraphBold(); }),
+            MiniToggle("I", pal, run_st.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
+                       [controller] { controller.ToggleSelectedParagraphItalic(); }),
+            MiniToggle("U", pal, run_st.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
+                       [controller] { controller.ToggleSelectedParagraphUnderline(); }),
+            MiniToggle("S", pal, run_st.strikethrough, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::StrikeThrough,
+                       [controller] { controller.ToggleSelectedParagraphStrike(); }),
+            Column {}.With(Frame{.width = 1.0F, .height = 16.0F}, Background(pal.hairline)),
+            MiniToggle("A+", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                       [controller] { controller.AdjustSelectedParagraphFontSize(2.0); }, 26.0F),
+            MiniToggle("A-", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                       [controller] { controller.AdjustSelectedParagraphFontSize(-2.0); }, 26.0F),
+            MiniIconToggle(IconKind::Highlighter, pal, !run_st.highlight.empty(), true,
+                           [controller, hl = run_st.highlight] {
+                             controller.SetSelectedParagraphHighlight(hl.empty() ? "FFF59D" : "");
+                           }, 24.0F),
+            MiniToggle("A", pal, !run_st.color_rgb.empty(), true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                       [controller, col = run_st.color_rgb] {
+                         controller.SetSelectedParagraphColor(col.empty() ? "C00000" : "");
+                       }, 24.0F),
+            Column {}.With(Frame{.width = 1.0F, .height = 16.0F}, Background(pal.hairline)),
+            MiniIconToggle(IconKind::Copy, pal, false, true,
+                           [copy_to_clip, ctx] {
+                             copy_to_clip(false);
+                             ctx.Dismiss();
+                           }, 24.0F),
+          }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center)),
+          286.0F, pal);
+    }, PopupOptions{});
+    if (holder) *holder = id;
+  };
+
   auto open_word_para_ctx = [ctx_popup, pal, controller, copy_to_clip, paste_from_clip,
                              l_cut = Tr(strings::ctx_cut), l_copy = Tr(strings::ctx_copy), l_paste = Tr(strings::ctx_paste),
+                             l_paste_plain = Tr(strings::ctx_paste_plain),
                              l_norm = Tr(strings::ctx_style_normal), l_h1 = Tr(strings::ctx_style_h1),
                              l_h2 = Tr(strings::ctx_style_h2), l_bul = Tr(strings::ctx_style_bullet),
                              l_ins_p = Tr(strings::ctx_insert_para_below), l_ins_t = Tr(strings::ctx_insert_table),
@@ -3390,7 +3440,8 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
     ShowOfficeContextMenuAt(ctx_popup, pos, pal, std::move(mini), {
         {.label = l_cut, .shortcut = "Ctrl+X", .icon = IconKind::Cut, .on_select = [copy_to_clip] { copy_to_clip(true); }},
         {.label = l_copy, .shortcut = "Ctrl+C", .icon = IconKind::Copy, .on_select = [copy_to_clip] { copy_to_clip(false); }},
-        {.label = l_paste, .shortcut = "Ctrl+V", .icon = IconKind::Paste, .on_select = paste_from_clip},
+        {.label = l_paste, .shortcut = "Ctrl+V", .icon = IconKind::Paste, .on_select = [paste_from_clip] { paste_from_clip(false); }},
+        {.label = l_paste_plain, .icon = IconKind::Paste, .on_select = [paste_from_clip] { paste_from_clip(true); }},
         {.is_divider = true},
         {.label = l_norm, .icon = IconKind::PageLayout, .on_select = [controller] { controller.SetSelectedParagraphHeading(0); }},
         {.label = l_h1, .icon = IconKind::TextBox, .on_select = [controller] { controller.SetSelectedParagraphHeading(1); }},
@@ -3449,7 +3500,7 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
     ShowOfficeContextMenuAt(ctx_popup, pos, pal, std::move(mini), {
         {.label = l_cut, .shortcut = "Ctrl+X", .icon = IconKind::Cut, .on_select = [copy_to_clip] { copy_to_clip(true); }},
         {.label = l_copy, .shortcut = "Ctrl+C", .icon = IconKind::Copy, .on_select = [copy_to_clip] { copy_to_clip(false); }},
-        {.label = l_paste, .shortcut = "Ctrl+V", .icon = IconKind::Paste, .on_select = paste_from_clip},
+        {.label = l_paste, .shortcut = "Ctrl+V", .icon = IconKind::Paste, .on_select = [paste_from_clip] { paste_from_clip(false); }},
         {.is_divider = true},
         {.label = l_ra, .icon = IconKind::RowPlus, .on_select = [controller, blk_idx, r] { controller.InsertTableRow(blk_idx, r, false); }},
         {.label = l_rb, .icon = IconKind::RowPlus, .on_select = [controller, blk_idx, r] { controller.InsertTableRow(blk_idx, r, true); }},
@@ -3495,11 +3546,19 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
   View document_surface;
   if (word.blocks.size() <= 400) {
     internal::WordEditorCallbacks editor_cbs{
-        .on_paragraph_context_menu = [open_word_para_ctx](std::size_t idx, Point pos) {
+        .on_paragraph_context_menu = [open_word_para_ctx, dismiss_mini](std::size_t idx, Point pos) {
+          dismiss_mini();
           open_word_para_ctx(idx, pos);
         },
-        .on_table_context_menu = [open_word_table_ctx](std::size_t idx, std::size_t r, std::size_t c, Point pos) {
+        .on_table_context_menu = [open_word_table_ctx, dismiss_mini](std::size_t idx, std::size_t r, std::size_t c, Point pos) {
+          dismiss_mini();
           open_word_table_ctx(idx, r, c, pos);
+        },
+        .on_selection_toolbar = [open_selection_mini_bar](Point pos) {
+          open_selection_mini_bar(pos);
+        },
+        .on_dismiss_selection_toolbar = [dismiss_mini] {
+          dismiss_mini();
         },
     };
     document_surface = internal::WordRichDocumentSurface(controller, options, std::move(editor_cbs));

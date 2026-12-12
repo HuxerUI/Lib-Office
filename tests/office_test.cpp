@@ -676,6 +676,38 @@ void TestInteractiveEditingAndFormatting() {
     EXPECT(ctrl.Document()->Word()->blocks[m_tbl].table.rows[1].cells[0].vertical_align == TableVerticalAlign::Center);
     EXPECT(ctrl.SetTableBorderPreset(m_tbl, TableBorderPreset::ThreeLine));
     EXPECT(ctrl.Document()->Word()->blocks[m_tbl].table.border_preset == TableBorderPreset::ThreeLine);
+
+    // Pending typing style at collapsed caret + rich-text clipboard copy/paste
+    const std::size_t p_pending = ctrl.AddParagraph("Hello ");
+    ctrl.SetTypingCaretMode(true);
+    ctrl.SetWordSelection(p_pending, 6, 6);
+    EXPECT(ctrl.ToggleSelectedParagraphBold());
+    EXPECT(ctrl.SetSelectedParagraphHighlight("FFF59D"));
+    EXPECT(ctrl.PendingTypingStyle().has_value());
+    EXPECT(ctrl.ActiveWordRunStyle().bold);
+    EXPECT(!ctrl.Document()->Word()->blocks[p_pending].paragraph.runs[0].bold); // Existing text untouched!
+    EXPECT(ctrl.ReplaceWordSelection("Bolded"));
+    const auto& pp = ctrl.Document()->Word()->blocks[p_pending].paragraph;
+    EXPECT(pp.PlainText() == "Hello Bolded");
+    EXPECT(pp.runs.size() == 2);
+    EXPECT(!pp.runs[0].bold);
+    EXPECT(pp.runs[1].bold);
+    EXPECT(pp.runs[1].highlight == "FFF59D");
+
+    // Rich copy & paste preserves bold + highlight into another paragraph
+    ctrl.SetWordSelection(p_pending, 6, 12);
+    const std::string rich_plain = ctrl.CopySelectionText();
+    EXPECT(rich_plain == "Bolded");
+    EXPECT(ctrl.HasRichClipboard());
+    const std::size_t p_dest = ctrl.AddParagraph("Target: ");
+    ctrl.SetWordSelection(p_dest, 8, 8);
+    EXPECT(ctrl.PasteRichAtSelection(rich_plain, false));
+    const auto& pd = ctrl.Document()->Word()->blocks[p_dest].paragraph;
+    EXPECT(pd.PlainText() == "Target: Bolded");
+    EXPECT(pd.runs.size() == 2);
+    EXPECT(pd.runs[1].bold);
+    EXPECT(pd.runs[1].highlight == "FFF59D");
+    ctrl.SetTypingCaretMode(false);
   }
 }
 
