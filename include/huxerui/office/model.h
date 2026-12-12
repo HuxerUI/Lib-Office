@@ -1029,12 +1029,22 @@ enum class SlideShapeKind {
   Connector,
 };
 
+/// @brief Click-step entrance animation effect played on a SlideElement during slideshow mode.
+enum class EntranceAnimation {
+  None,   ///< Always visible immediately when the slide enters.
+  Appear, ///< Appears instantaneously on click step.
+  Fade,   ///< Fades smoothly in on click step.
+  FlyIn,  ///< Slides upward into place while fading in on click step.
+};
+
 /// @brief One positioned element on a PowerPoint slide.
 struct SlideElement {
   /// Semantic element category.
   SlideElementKind kind = SlideElementKind::Shape;
   /// Vector shape geometry preset when kind == SlideElementKind::Shape.
   SlideShapeKind shape_kind = SlideShapeKind::None;
+  /// Click-step entrance animation played in slideshow mode.
+  EntranceAnimation entrance_animation = EntranceAnimation::None;
   /// Shape identifier (cNvPr/@id).
   std::string id;
   /// Shape display name (cNvPr/@name).
@@ -1139,6 +1149,26 @@ struct Slide {
   bool operator==(const Slide&) const = default;
 };
 
+/// @brief Slide Master branding, header/footer, and shared visual defaults applied across a Presentation.
+struct SlideMaster {
+  /// Optional header text displayed near the top of content slides.
+  std::string header_text;
+  /// Optional footer text displayed near the bottom of slides.
+  std::string footer_text;
+  /// Optional brand or logo text badge rendered in the slide header corner.
+  std::string logo_text;
+  /// Optional six-digit uppercase RGB accent override without '#'.
+  std::string accent_rgb;
+  /// Optional six-digit uppercase RGB default slide background without '#'.
+  std::string background_rgb;
+  /// Optional default font family applied across master text.
+  std::string font_family;
+  /// Whether slide numbers are displayed in the footer.
+  bool show_slide_number = true;
+
+  bool operator==(const SlideMaster&) const = default;
+};
+
 /// @brief Parsed and editable payload of a PresentationML (.pptx) deck.
 struct Presentation {
   /// Slide canvas width in typographic points (default 16:9 widescreen: 960 pt).
@@ -1151,6 +1181,8 @@ struct Presentation {
   std::vector<std::string> fonts_used;
   /// Visual presentation theme identifier ("wps_coral", "office_blue", "emerald", "midnight", "minimal").
   std::string theme_id = "wps_coral";
+  /// Presentation-wide Slide Master settings synced across all slides.
+  SlideMaster master;
 
   bool operator==(const Presentation&) const = default;
 };

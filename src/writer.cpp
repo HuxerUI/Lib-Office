@@ -1735,23 +1735,45 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         .compress = opts.compress,
     });
 
-    const char* kMasterXml =
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
-        "<p:sldMaster xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" "
-        "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" "
-        "xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\">"
-        "<p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>"
-        "<p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>"
-        "<p:grpSpPr/></p:spTree></p:cSld>"
-        "<p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" "
-        "accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>"
-        "<p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst>"
-        "</p:sldMaster>";
-    entries.push_back(internal::ZipWriteEntry{
-        .path = "ppt/slideMasters/slideMaster1.xml",
-        .data = StrToBytes(kMasterXml),
-        .compress = opts.compress,
-    });
+    pugi::xml_document mdoc;
+    AddXmlDecl(mdoc);
+    auto mroot = mdoc.append_child("p:sldMaster");
+    mroot.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    mroot.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    mroot.append_attribute("xmlns:p") = "http://schemas.openxmlformats.org/presentationml/2006/main";
+    auto mcsld = mroot.append_child("p:cSld");
+    const std::string mbg = NormalizeRgb6(pres->master.background_rgb);
+    auto mbgpr = mcsld.append_child("p:bg").append_child("p:bgPr");
+    mbgpr.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") =
+        mbg.empty() ? "FFFFFF" : mbg.c_str();
+    mbgpr.append_child("a:effectLst");
+    auto mtree = mcsld.append_child("p:spTree");
+    auto mnv = mtree.append_child("p:nvGrpSpPr");
+    auto mcnv = mnv.append_child("p:cNvPr");
+    mcnv.append_attribute("id") = "1";
+    mcnv.append_attribute("name") = "SlideMaster";
+    std::string mmeta = std::string("slideNum=") + (pres->master.show_slide_number ? "1" : "0") + ";";
+    if (const std::string macc = NormalizeRgb6(pres->master.accent_rgb); !macc.empty()) mmeta += "accent=" + macc + ";";
+    if (!pres->master.background_rgb.empty() && !mbg.empty()) mmeta += "bg=" + mbg + ";";
+    if (!pres->master.font_family.empty()) mmeta += "font=" + pres->master.font_family + ";";
+    if (!pres->master.logo_text.empty()) mmeta += "logo=" + pres->master.logo_text + ";";
+    if (!pres->master.header_text.empty()) mmeta += "header=" + pres->master.header_text + ";";
+    if (!pres->master.footer_text.empty()) mmeta += "footer=" + pres->master.footer_text + ";";
+    mcnv.append_attribute("descr") = mmeta.c_str();
+    mnv.append_child("p:cNvGrpSpPr");
+    mnv.append_child("p:nvPr");
+    mtree.append_child("p:grpSpPr");
+    auto cmap = mroot.append_child("p:clrMap");
+    cmap.append_attribute("bg1") = "lt1"; cmap.append_attribute("tx1") = "dk1";
+    cmap.append_attribute("bg2") = "lt2"; cmap.append_attribute("tx2") = "dk2";
+    cmap.append_attribute("accent1") = "accent1"; cmap.append_attribute("accent2") = "accent2";
+    cmap.append_attribute("accent3") = "accent3"; cmap.append_attribute("accent4") = "accent4";
+    cmap.append_attribute("accent5") = "accent5"; cmap.append_attribute("accent6") = "accent6";
+    cmap.append_attribute("hlink") = "hlink"; cmap.append_attribute("folHlink") = "folHlink";
+    auto lid = mroot.append_child("p:sldLayoutIdLst").append_child("p:sldLayoutId");
+    lid.append_attribute("id") = "2147483649";
+    lid.append_attribute("r:id") = "rId1";
+    entries.push_back(MakeXmlEntry("ppt/slideMasters/slideMaster1.xml", mdoc, opts.compress));
 
     const char* kMasterRels =
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
@@ -2018,6 +2040,9 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         std::string meta_descr;
         if (!el.group_id.empty()) meta_descr += "group=" + el.group_id + ";";
         if (el.borderless) meta_descr += "borderless=1;";
+        if (el.entrance_animation == EntranceAnimation::Appear) meta_descr += "anim=appear;";
+        else if (el.entrance_animation == EntranceAnimation::Fade) meta_descr += "anim=fade;";
+        else if (el.entrance_animation == EntranceAnimation::FlyIn) meta_descr += "anim=fly_in;";
         if (!meta_descr.empty()) cnv.append_attribute("descr") = meta_descr.c_str();
         auto cnv_sp = nv.append_child("p:cNvSpPr");
         if (el.kind == SlideElementKind::TextBox) cnv_sp.append_attribute("txBox") = "1";

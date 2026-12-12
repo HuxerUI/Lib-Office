@@ -3104,6 +3104,63 @@ View FontSettingsPopoverBody(OfficeController controller, OfficePalette pal, Pop
   }.With(Spacing(6.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
+[[huxerui::composable]]
+View SlideMasterPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
+  auto doc = ControllerAccess::SharedDoc(controller);
+  SlideMaster cur;
+  if (doc && doc->PresentationData()) cur = doc->PresentationData()->master;
+
+  auto logo_val = UseState(TextEditingValue::FromText(cur.logo_text));
+  auto hdr_val = UseState(TextEditingValue::FromText(cur.header_text));
+  auto ftr_val = UseState(TextEditingValue::FromText(cur.footer_text));
+  auto acc_val = UseState(TextEditingValue::FromText(cur.accent_rgb));
+  auto bg_val = UseState(TextEditingValue::FromText(cur.background_rgb));
+  auto num_st = UseState(bool{cur.show_slide_number});
+  const bool show_num = num_st;
+
+  auto input_theme = CompactInputTheme(pal.accent, false, 11.5F, FontWeight::Regular, pal.ink, 24.0F);
+  auto field_row = [&](std::string lbl, State<TextEditingValue> val) -> View {
+    return Row {
+      Text(std::move(lbl)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Frame{.width = 96.0F}),
+      Theme(input_theme, TextField(val).OnChanged([val](const TextEditingValue& v) { val = v; }).With(Grow())),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center));
+  };
+
+  return Column {
+    Text(Tr(strings::dlg_master_title))
+        .Style(TextStyle{Font::System(13.0F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    field_row(Tr(strings::dlg_master_logo), logo_val),
+    field_row(Tr(strings::dlg_master_header), hdr_val),
+    field_row(Tr(strings::dlg_master_footer), ftr_val),
+    field_row(Tr(strings::dlg_master_accent), acc_val),
+    field_row(Tr(strings::dlg_master_bg), bg_val),
+    Row {
+      MiniToggle(Tr(strings::dlg_master_slide_num), pal, show_num, true, FontWeight::Regular, FontSlant::Normal,
+                 TextDecoration::None, [num_st, show_num] { num_st = !show_num; }, 148.0F),
+    }.With(Spacing(6.0F)),
+    Row {
+      Spacer(),
+      MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
+                 TextDecoration::None, [ctx] { ctx.Dismiss(); }, 58.0F),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(Padding(EdgeInsets::Symmetric(14.0F, 5.0F)), Background(pal.accent), CornerRadius(4.0F),
+             PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, logo_val, hdr_val, ftr_val, acc_val, bg_val, num_st, ctx] {
+            SlideMaster m;
+            m.logo_text = logo_val->text;
+            m.header_text = hdr_val->text;
+            m.footer_text = ftr_val->text;
+            m.accent_rgb = acc_val->text;
+            m.background_rgb = bg_val->text;
+            m.show_slide_number = static_cast<bool>(num_st);
+            controller.UpdateSlideMaster(std::move(m));
+            ctx.Dismiss();
+          }),
+    }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(6.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
 
 #undef Tr
 } // namespace huxerui::office::internal

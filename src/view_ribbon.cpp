@@ -1563,6 +1563,12 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                           ShowOfficeColorPopup(popup, slide_bg_anchor, pal, cur_sbg, clr, th, st,
                                                [controller](std::string hex) { controller.SetActiveSlideBackground(std::move(hex)); });
                         }, true).With(slide_bg_anchor),
+            FlatToolBtn(OfficeIcon(IconKind::HeaderFooter, pal.accent, 16.0F), Tr(strings::btn_slide_master), pal, false, true,
+                        [popup, hf_anchor, pal, controller] {
+                          popup.Show(hf_anchor, [controller, pal](PopupContext ctx) -> View {
+                            return OfficePopoverShell(SlideMasterPopoverBody(controller, pal, ctx), 310.0F, pal);
+                          }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+                        }).With(hf_anchor),
           }.With(Spacing(2.0F)),
           Tr(strings::grp_slide_setup), pal, false));
     }
@@ -1707,7 +1713,30 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                                 Tr(o.label), pal, cur_tr == o.id, true,
                                 [controller, id = std::string(o.id)] { controller.SetActiveSlideTransition(id); }));
       }
-      groups.Add(RibbonGroup(Row { std::move(tr_btns) }.With(Spacing(4.0F)), Tr(strings::grp_transition), pal, false));
+      groups.Add(RibbonGroup(Row { std::move(tr_btns) }.With(Spacing(4.0F)), Tr(strings::grp_transition), pal));
+
+      EntranceAnimation cur_anim = EntranceAnimation::None;
+      const auto sel_el = controller.SelectedSlideElementIndex();
+      const bool has_el = sel_el.has_value() && doc && doc->PresentationData() &&
+                          controller.ActiveSlideIndex() < doc->PresentationData()->slides.size() &&
+                          *sel_el < doc->PresentationData()->slides[controller.ActiveSlideIndex()].elements.size();
+      if (has_el) cur_anim = doc->PresentationData()->slides[controller.ActiveSlideIndex()].elements[*sel_el].entrance_animation;
+      groups.Add(RibbonGroup(
+          Row {
+            FlatToolBtn(OfficeIcon(IconKind::Sparkle, cur_anim == EntranceAnimation::None ? pal.accent : pal.ink_secondary, 15.0F),
+                        Tr(strings::anim_none), pal, has_el && cur_anim == EntranceAnimation::None, has_el,
+                        [controller] { controller.SetSelectedSlideElementAnimation(EntranceAnimation::None); }),
+            FlatToolBtn(OfficeIcon(IconKind::Sparkle, cur_anim == EntranceAnimation::Appear ? pal.accent : pal.ink_secondary, 15.0F),
+                        Tr(strings::anim_appear), pal, has_el && cur_anim == EntranceAnimation::Appear, has_el,
+                        [controller] { controller.SetSelectedSlideElementAnimation(EntranceAnimation::Appear); }),
+            FlatToolBtn(OfficeIcon(IconKind::Sparkle, cur_anim == EntranceAnimation::Fade ? pal.accent : pal.ink_secondary, 15.0F),
+                        Tr(strings::anim_fade), pal, has_el && cur_anim == EntranceAnimation::Fade, has_el,
+                        [controller] { controller.SetSelectedSlideElementAnimation(EntranceAnimation::Fade); }),
+            FlatToolBtn(OfficeIcon(IconKind::ArrowUp, cur_anim == EntranceAnimation::FlyIn ? pal.accent : pal.ink_secondary, 15.0F),
+                        Tr(strings::anim_fly_in), pal, has_el && cur_anim == EntranceAnimation::FlyIn, has_el,
+                        [controller] { controller.SetSelectedSlideElementAnimation(EntranceAnimation::FlyIn); }),
+          }.With(Spacing(3.0F)),
+          Tr(strings::grp_animations), pal, false));
     }
   } else if (fmt == DocumentFormat::Pptx && cur_tab == 4) {
     groups.Add(RibbonGroup(
@@ -1721,6 +1750,12 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
           FlatToolBtn(OfficeIcon(IconKind::Play, pal.ink, 17.0F), Tr(strings::btn_from_current), pal,
                       controller.IsPresenting(), true,
                       [controller] { controller.SetPresenting(true); }),
+          FlatToolBtn(OfficeIcon(IconKind::Notes, pal.accent, 16.0F), Tr(strings::btn_presenter_view), pal,
+                      controller.PresenterViewMode(), true,
+                      [controller] {
+                        controller.SetPresenterViewMode(!controller.PresenterViewMode());
+                        controller.SetPresenting(true);
+                      }),
         }.With(Spacing(6.0F)),
         Tr(strings::grp_slide_show), pal, false));
   } else {

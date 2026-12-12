@@ -1013,6 +1013,14 @@ public:
   bool IsPresenting() const;
   /// @brief Enters or exits distraction-free presentation slideshow mode.
   void SetPresenting(bool presenting) const;
+  /// @brief Sets the click-step entrance animation on all currently selected slide elements.
+  bool SetSelectedSlideElementAnimation(EntranceAnimation anim) const;
+  /// @brief Updates presentation-wide Slide Master settings (logo, header, footer, colors, slide numbers).
+  bool UpdateSlideMaster(SlideMaster master) const;
+  /// @brief Returns whether slideshow Presenter View (next-slide preview, notes, timer) is enabled.
+  bool PresenterViewMode() const;
+  /// @brief Enables or disables slideshow Presenter View.
+  void SetPresenterViewMode(bool enabled) const;
 
 private:
   friend OfficeController UseOfficeController(const std::source_location& location);

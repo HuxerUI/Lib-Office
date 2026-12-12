@@ -133,11 +133,66 @@ void TestSlideRichTextShapesGroupTableChartsAndRoundTrip() {
   EXPECT(found_darr && found_line && found_conn && found_tbl && found_chart && found_tb);
 }
 
+void TestSlideAnimationsMasterPresenterAndRoundTrip() {
+  OfficeDocument doc = OfficeDocument::CreatePresentation("Master Deck");
+  OfficeController c(doc);
+  c.AddSlide("Roadmap", "Q1 -> Q4 execution");
+  c.SetActiveSlide(1);
+  EXPECT(c.SetActiveSlideTransition("wipe"));
+  EXPECT(c.AddShapeToActiveSlide(SlideShapeKind::RoundedRect, "Step 1"));
+  EXPECT(c.SetSelectedSlideElementAnimation(EntranceAnimation::FlyIn));
+  EXPECT(c.AddShapeToActiveSlide(SlideShapeKind::Badge, "Step 2"));
+  EXPECT(c.SetSelectedSlideElementAnimation(EntranceAnimation::Fade));
+
+  SlideMaster master;
+  master.logo_text = "HUXERUI";
+  master.header_text = "Confidential";
+  master.footer_text = "Copyright 2026";
+  master.accent_rgb = "2B579A";
+  master.background_rgb = "F8FAFC";
+  master.font_family = "Calibri";
+  master.show_slide_number = false;
+  EXPECT(c.UpdateSlideMaster(master));
+  EXPECT(c.Document()->PresentationData()->master == master);
+
+  EXPECT(!c.PresenterViewMode());
+  c.SetPresenterViewMode(true);
+  EXPECT(c.PresenterViewMode());
+  c.SetPresenting(true);
+  EXPECT(c.IsPresenting());
+  c.SetPresenting(false);
+  EXPECT(!c.IsPresenting());
+
+  auto bytes = c.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const Presentation* pres = reopened.Value().PresentationData();
+  EXPECT(pres != nullptr && pres->slides.size() == 2);
+  EXPECT(pres->master.logo_text == "HUXERUI");
+  EXPECT(pres->master.header_text == "Confidential");
+  EXPECT(pres->master.footer_text == "Copyright 2026");
+  EXPECT(pres->master.accent_rgb == "2B579A");
+  EXPECT(pres->master.background_rgb == "F8FAFC");
+  EXPECT(pres->master.font_family == "Calibri");
+  EXPECT(!pres->master.show_slide_number);
+  EXPECT(pres->slides[1].transition == "wipe");
+  bool saw_fly = false;
+  bool saw_fade = false;
+  for (const auto& el : pres->slides[1].elements) {
+    if (el.entrance_animation == EntranceAnimation::FlyIn) saw_fly = true;
+    if (el.entrance_animation == EntranceAnimation::Fade) saw_fade = true;
+  }
+  EXPECT(saw_fly && saw_fade);
+}
+
 } // namespace
 
 void RunPresentationFeatureTests() {
   std::printf("Running TestSlideRichTextShapesGroupTableChartsAndRoundTrip...\n");
   TestSlideRichTextShapesGroupTableChartsAndRoundTrip();
+  std::printf("Running TestSlideAnimationsMasterPresenterAndRoundTrip...\n");
+  TestSlideAnimationsMasterPresenterAndRoundTrip();
 }
 
 } // namespace office_test

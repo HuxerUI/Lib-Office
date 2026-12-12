@@ -538,6 +538,7 @@ struct OfficeController::StateData {
   std::vector<std::size_t> selected_slide_elements;
   bool show_speaker_notes = true;
   bool is_presenting = false;
+  bool presenter_view_mode = false;
   bool slide_sorter_mode = false;
 
   struct CopiedFormat {

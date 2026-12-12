@@ -173,6 +173,41 @@ void OfficeController::SetPresenting(bool presenting) const {
   if (state_->is_presenting != presenting) { state_->is_presenting = presenting; state_->NotifyMetaChanged(); }
 }
 
+bool OfficeController::SetSelectedSlideElementAnimation(EntranceAnimation anim) const {
+  const std::vector<std::size_t> sel = SelectedSlideElements();
+  if (sel.empty() || !state_->doc || !state_->doc->PresentationData()) return false;
+  if (state_->active_slide >= state_->doc->PresentationData()->slides.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  for (std::size_t idx : sel) {
+    if (idx < els.size()) els[idx].entrance_animation = anim;
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::UpdateSlideMaster(SlideMaster master) const {
+  if (!state_->doc || !state_->doc->PresentationData()) return false;
+  state_->PushUndoAndDetach();
+  state_->doc->PresentationData()->master = std::move(master);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::PresenterViewMode() const {
+  (void)state_->ObserveUi();
+  return state_->presenter_view_mode;
+}
+
+void OfficeController::SetPresenterViewMode(bool enabled) const {
+  if (state_->presenter_view_mode != enabled) {
+    state_->presenter_view_mode = enabled;
+    state_->NotifyUiChanged();
+  }
+}
+
 bool OfficeController::InsertSlideTableRow(std::size_t element_index, std::size_t row_index, bool below) const {
   if (!state_->doc || !state_->doc->PresentationData()) return false;
   const auto& slides = state_->doc->PresentationData()->slides;

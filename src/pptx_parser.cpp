@@ -145,6 +145,9 @@ void ParseDescrMeta(std::string_view descr, SlideElement& el) {
     const std::string_view tok = (semi == std::string_view::npos) ? descr.substr(pos) : descr.substr(pos, semi - pos);
     if (tok.rfind("group=", 0) == 0) el.group_id = std::string(tok.substr(6));
     else if (tok == "borderless=1") el.borderless = true;
+    else if (tok == "anim=appear") el.entrance_animation = EntranceAnimation::Appear;
+    else if (tok == "anim=fade") el.entrance_animation = EntranceAnimation::Fade;
+    else if (tok == "anim=fly_in") el.entrance_animation = EntranceAnimation::FlyIn;
     if (semi == std::string_view::npos) break;
     pos = semi + 1;
   }
@@ -462,6 +465,7 @@ struct PptxSharedContext {
   std::shared_ptr<PackageState> pkg;
   double width_pt = 960.0;
   double height_pt = 540.0;
+  SlideMaster master;
   std::vector<SlideSummary> summaries;
   std::unordered_map<std::string, std::string> comment_authors;
 };
@@ -481,6 +485,37 @@ OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr
   if (auto sz = FindChildLocal(root, "sldSz")) {
     if (auto cx = AttrLocal(sz, "cx")) if (auto v = ParseI64(*cx); v && *v > 0) ctx->width_pt = *v / kEmuPerPoint;
     if (auto cy = AttrLocal(sz, "cy")) if (auto v = ParseI64(*cy); v && *v > 0) ctx->height_pt = *v / kEmuPerPoint;
+  }
+
+  if (ctx->pkg->Store().FindEntry("ppt/slideMasters/slideMaster1.xml", ctx->pkg->Options().wps_compatibility_mode)) {
+    if (auto mxml = ctx->pkg->ReadXmlPart("ppt/slideMasters/slideMaster1.xml"); mxml.Succeeded()) {
+      if (auto csld = FindChildLocal(mxml.Value().document_element(), "cSld")) {
+        if (auto tree = FindChildLocal(csld, "spTree")) {
+          if (auto nv = FindChildLocal(tree, "nvGrpSpPr")) {
+            if (auto cnv = FindChildLocal(nv, "cNvPr")) {
+              if (auto ds = AttrLocal(cnv, "descr")) {
+                std::size_t pos = 0;
+                const std::string_view sv = *ds;
+                while (pos < sv.size()) {
+                  const std::size_t semi = sv.find(';', pos);
+                  const std::string_view tok = (semi == std::string_view::npos) ? sv.substr(pos) : sv.substr(pos, semi - pos);
+                  if (tok == "slideNum=0") ctx->master.show_slide_number = false;
+                  else if (tok == "slideNum=1") ctx->master.show_slide_number = true;
+                  else if (tok.rfind("accent=", 0) == 0) ctx->master.accent_rgb = std::string(tok.substr(7));
+                  else if (tok.rfind("bg=", 0) == 0) ctx->master.background_rgb = std::string(tok.substr(3));
+                  else if (tok.rfind("font=", 0) == 0) ctx->master.font_family = std::string(tok.substr(5));
+                  else if (tok.rfind("logo=", 0) == 0) ctx->master.logo_text = std::string(tok.substr(5));
+                  else if (tok.rfind("header=", 0) == 0) ctx->master.header_text = std::string(tok.substr(7));
+                  else if (tok.rfind("footer=", 0) == 0) ctx->master.footer_text = std::string(tok.substr(7));
+                  if (semi == std::string_view::npos) break;
+                  pos = semi + 1;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
   if (ctx->pkg->Store().FindEntry("ppt/commentAuthors.xml", ctx->pkg->Options().wps_compatibility_mode)) {
@@ -636,6 +671,7 @@ OfficeResult<void> ParsePptxPackage(const PackageState& pkg,
   Presentation& pres = doc.EnsurePresentation();
   pres.slide_width_pt = ctx.width_pt;
   pres.slide_height_pt = ctx.height_pt;
+  pres.master = ctx.master;
 
   for (std::size_t i = 0; i < ctx.summaries.size(); ++i) {
     auto s = ReadSingleSlide(ctx, i, &doc.Media(), options.extract_media_bytes, &pres.fonts_used,
