@@ -28,6 +28,10 @@
 
 namespace huxerui::office {
 
+namespace internal {
+struct ControllerAccess;
+} // namespace internal
+
 /// @brief Layout mode used by WordCanvasView.
 enum class WordLayoutMode {
   /// Renders document blocks inside centered A4-width paper cards.
@@ -217,6 +221,30 @@ public:
   /// @param heading_level Heading depth 1..6, or 0 for body text.
   /// @return 0-based index of the appended block.
   std::size_t AddParagraph(std::string text, std::uint32_t heading_level = 0) const;
+  /// @brief Toggles bold styling on all runs in the currently selected Word paragraph.
+  bool ToggleSelectedParagraphBold() const;
+  /// @brief Toggles italic styling on all runs in the currently selected Word paragraph.
+  bool ToggleSelectedParagraphItalic() const;
+  /// @brief Toggles underline styling on all runs in the currently selected Word paragraph.
+  bool ToggleSelectedParagraphUnderline() const;
+  /// @brief Toggles strikethrough styling on all runs in the currently selected Word paragraph.
+  bool ToggleSelectedParagraphStrike() const;
+  /// @brief Sets horizontal alignment on the currently selected Word paragraph.
+  bool SetSelectedParagraphAlign(ParagraphAlign align) const;
+  /// @brief Sets the heading level (0 for Normal, 1..6 for Heading 1..6) of the selected Word paragraph.
+  bool SetSelectedParagraphHeading(std::uint32_t level) const;
+  /// @brief Toggles bullet or numbered list formatting on the selected Word paragraph.
+  bool ToggleSelectedParagraphList(bool ordered) const;
+  /// @brief Sets the text color (6-digit RGB hex without '#', or empty to reset) on the selected paragraph.
+  bool SetSelectedParagraphColor(std::string color_rgb) const;
+  /// @brief Adjusts the font size of the selected Word paragraph by delta_pt.
+  bool AdjustSelectedParagraphFontSize(double delta_pt) const;
+  /// @brief Inserts a structured table after the selected Word block, recording an Undo snapshot.
+  std::size_t InsertTable(std::size_t rows = 3, std::size_t cols = 3) const;
+  /// @brief Inserts a hard page break after the selected Word block, recording an Undo snapshot.
+  std::size_t InsertPageBreak() const;
+  /// @brief Deletes the currently selected Word block when more than one block exists.
+  bool DeleteSelectedBlock() const;
   /// @brief Accepts all tracked changes in the Word document, recording an Undo snapshot.
   bool AcceptAllTrackedChanges() const;
   /// @brief Rejects all tracked changes in the Word document, recording an Undo snapshot.
@@ -256,6 +284,10 @@ public:
   bool RenameActiveSheet(std::string new_name) const;
   /// @brief Inserts a blank row at the active anchor row, recording an Undo snapshot.
   bool InsertRowAtSelection() const;
+  /// @brief Clears the value and formula of the active anchor cell, recording an Undo snapshot.
+  bool ClearActiveCell() const;
+  /// @brief Inserts a "=SUM(...)" formula summing numeric cells directly above the active anchor cell.
+  bool AutoSumActiveCell() const;
 
   /// @brief Returns the 0-based active slide index.
   std::size_t ActiveSlideIndex() const;
@@ -284,6 +316,7 @@ public:
 
 private:
   friend OfficeController UseOfficeController(const std::source_location& location);
+  friend struct internal::ControllerAccess;
   struct StateData;
   std::shared_ptr<StateData> state_;
 };
@@ -300,8 +333,10 @@ OfficeController UseOfficeController(const std::source_location& location = std:
 struct WordViewOptions {
   /// Show inline paragraph editing controls when true; read-only display when false.
   bool editable = true;
+  /// Show the horizontal centimeter ruler above the A4 paper canvas in PageLayout mode.
+  bool show_ruler = true;
   /// Base page card width in logical DIPs at 100% zoom in PageLayout mode.
-  float page_width = 760.0F;
+  float page_width = 794.0F;
 
   bool operator==(const WordViewOptions&) const = default;
 };
@@ -409,6 +444,12 @@ huxerui::View SlideStageView(OfficeController controller, bool editable = true);
 /// @return Composed speaker notes View.
 [[huxerui::composable]]
 huxerui::View SlideNotesView(OfficeController controller, bool editable = true);
+
+/// @brief Renders a WPS/Office-style tabbed Ribbon command bar adapting to controller.Format().
+/// @param controller Active session controller.
+/// @return Composed Ribbon View with Home, Insert, Layout, Review, and View tabs.
+[[huxerui::composable]]
+huxerui::View OfficeRibbonView(OfficeController controller);
 
 /// @brief Renders a live search bar displaying match counts and Previous/Next navigation controls.
 /// @param controller Active session controller.

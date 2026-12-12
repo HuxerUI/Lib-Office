@@ -45,6 +45,7 @@ export namespace huxerui::office {
   using huxerui::office::OfficePackage;
   using huxerui::office::OfficeParagraph;
   using huxerui::office::OfficeResult;
+  using huxerui::office::OfficeRibbonView;
   using huxerui::office::OfficeRun;
   using huxerui::office::OfficeSearchBar;
   using huxerui::office::OfficeStatusBar;
