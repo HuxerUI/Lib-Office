@@ -518,6 +518,7 @@ struct OfficeController::StateData {
   WordSelection word_selection{};
   std::size_t word_active_page = 1;
   std::size_t word_page_count = 1;
+  HeaderFooterEditTarget hf_edit_target = HeaderFooterEditTarget::None;
   bool typing_caret_mode = false;
   std::optional<OfficeRun> pending_typing_style;
   std::vector<std::vector<OfficeRun>> rich_clipboard_lines;

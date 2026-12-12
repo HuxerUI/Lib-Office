@@ -2362,6 +2362,55 @@ bool OfficeController::SetWordHeaderFooter(std::string header_text, std::string 
   return true;
 }
 
+HeaderFooterEditTarget OfficeController::WordHeaderFooterEditMode() const {
+  (void)state_->ObserveUi();
+  return state_->hf_edit_target;
+}
+
+void OfficeController::SetWordHeaderFooterEditMode(HeaderFooterEditTarget target) const {
+  if (state_->hf_edit_target != target) {
+    state_->hf_edit_target = target;
+    state_->NotifyUiChanged();
+  }
+}
+
+bool OfficeController::SetWordHeaderFooterOptions(bool different_first_page, bool different_odd_even,
+                                                  PageNumberFormat page_num_format, ParagraphAlign header_align,
+                                                  ParagraphAlign footer_align, ParagraphAlign page_num_align) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  state_->PushUndoAndDetach();
+  auto& w = *state_->doc->Word();
+  w.different_first_page = different_first_page;
+  w.different_odd_even = different_odd_even;
+  w.page_number_format = page_num_format;
+  w.header_align = header_align;
+  w.footer_align = footer_align;
+  w.page_number_align = page_num_align;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::SetWordVariantHeaderFooter(std::string_view variant, std::string header_text,
+                                                  std::string footer_text) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  state_->PushUndoAndDetach();
+  auto& w = *state_->doc->Word();
+  if (variant == "first") {
+    w.first_page_header_text = std::move(header_text);
+    w.first_page_footer_text = std::move(footer_text);
+  } else if (variant == "even") {
+    w.even_page_header_text = std::move(header_text);
+    w.even_page_footer_text = std::move(footer_text);
+  } else {
+    w.header_text = std::move(header_text);
+    w.footer_text = std::move(footer_text);
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
 bool OfficeController::SetWordColumns(std::uint32_t columns) const {
   if (!state_->doc || !state_->doc->Word()) return false;
   state_->PushUndoAndDetach();

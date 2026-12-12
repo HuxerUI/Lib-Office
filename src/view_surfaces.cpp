@@ -493,11 +493,79 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
   View document_surface = internal::WordRichDocumentSurface(controller, options, std::move(editor_cbs));
 
   Views root;
+  const HeaderFooterEditTarget hf_mode = controller.WordHeaderFooterEditMode();
+  auto hf_variant = UseState<std::string>("default");
+  auto hf_hdr_val = UseState(TextEditingValue::FromText(word.header_text));
+  auto hf_ftr_val = UseState(TextEditingValue::FromText(word.footer_text));
+  auto hf_synced_key = UseState<std::string>("");
+
   if (page_mode && show_ruler) {
     const float margin_r_pt = !word.sections.empty()
                                   ? static_cast<float>(std::clamp(word.sections.front().margin_right_pt, 24.0, 180.0))
                                   : margin_x;
     root.Add(WordHorizontalRuler(controller, base_page_w, margin_x, margin_r_pt, zoom, pal, options.editable));
+  }
+  if (page_mode && options.editable && hf_mode != HeaderFooterEditTarget::None) {
+    const std::string cur_var = hf_variant;
+    const std::string cur_h = (cur_var == "first") ? word.first_page_header_text
+                                                   : (cur_var == "even" ? word.even_page_header_text : word.header_text);
+    const std::string cur_f = (cur_var == "first") ? word.first_page_footer_text
+                                                   : (cur_var == "even" ? word.even_page_footer_text : word.footer_text);
+    const std::string sync_k = cur_var + "|" + cur_h + "|" + cur_f;
+    const std::string prev_sk = hf_synced_key;
+    if (prev_sk != sync_k) {
+      hf_hdr_val = TextEditingValue::FromText(cur_h);
+      hf_ftr_val = TextEditingValue::FromText(cur_f);
+      hf_synced_key = sync_k;
+    }
+    auto hf_in_theme = CompactInputTheme(pal.accent, false, 11.5F, FontWeight::Regular, pal.ink, 24.0F);
+    root.Add(
+        Row {
+          OfficeIcon(IconKind::HeaderFooter, pal.accent, 15.0F),
+          MiniToggle(Tr(strings::hf_header_label), pal, cur_var == "default", true, FontWeight::Medium,
+                     FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = std::string("default"); }, 54.0F),
+          word.different_first_page
+              ? MiniToggle(Tr(strings::hf_first_badge), pal, cur_var == "first", true, FontWeight::Medium,
+                           FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = std::string("first"); }, 58.0F)
+              : View(Column {}.With(Frame{.width = 1.0F})),
+          word.different_odd_even
+              ? MiniToggle(Tr(strings::hf_even_badge), pal, cur_var == "even", true, FontWeight::Medium,
+                           FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = std::string("even"); }, 58.0F)
+              : View(Column {}.With(Frame{.width = 1.0F})),
+          Theme(hf_in_theme,
+                TextField(hf_hdr_val)
+                    .Placeholder(Tr(strings::hf_header_placeholder))
+                    .OnChanged([controller, hf_hdr_val, hf_ftr_val, hf_synced_key, cur_var](const TextEditingValue& v) {
+                      hf_hdr_val = v;
+                      hf_synced_key = cur_var + "|" + v.text + "|" + hf_ftr_val->text;
+                      controller.SetWordVariantHeaderFooter(cur_var, v.text, hf_ftr_val->text);
+                    })
+                    .With(Grow())),
+          Theme(hf_in_theme,
+                TextField(hf_ftr_val)
+                    .Placeholder(Tr(strings::hf_footer_placeholder))
+                    .OnChanged([controller, hf_hdr_val, hf_ftr_val, hf_synced_key, cur_var](const TextEditingValue& v) {
+                      hf_ftr_val = v;
+                      hf_synced_key = cur_var + "|" + hf_hdr_val->text + "|" + v.text;
+                      controller.SetWordVariantHeaderFooter(cur_var, hf_hdr_val->text, v.text);
+                    })
+                    .With(Grow())),
+          Row {
+            Text(Tr(strings::btn_close_hf))
+                .Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
+          }.With(
+              Padding(EdgeInsets::Symmetric(10.0F, 4.0F)),
+              Background(pal.accent),
+              CornerRadius(4.0F),
+              PointerCursor(PointerCursorKind::Hand))
+              .OnClick([controller] { controller.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::None); }),
+        }.With(
+            Frame{.height = 34.0F},
+            Spacing(6.0F),
+            Padding(EdgeInsets::Symmetric(10.0F, 4.0F)),
+            Background(pal.accent_soft),
+            Border(pal.accent_border, 1.0F),
+            CrossAlign(CrossAxisAlignment::Center)));
   }
   root.Add(std::move(document_surface));
   return Column { std::move(root) }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));

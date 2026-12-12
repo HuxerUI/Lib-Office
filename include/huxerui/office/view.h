@@ -42,6 +42,16 @@ enum class WordLayoutMode {
   WebFlow,
 };
 
+/// @brief Active Word Header & Footer editing target.
+enum class HeaderFooterEditTarget : std::uint8_t {
+  /// Normal body editing mode.
+  None = 0,
+  /// Active Header editing mode (body dimmed, contextual Header & Footer tools active).
+  Header,
+  /// Active Footer editing mode (body dimmed, contextual Header & Footer tools active).
+  Footer,
+};
+
 /// @brief Aggregate numeric metrics computed over the active spreadsheet CellSelection.
 struct SelectionMetrics {
   /// Number of nonempty cells in the selection.
@@ -466,6 +476,16 @@ public:
   bool SetWordPageColor(std::string page_color_rgb) const;
   /// @brief Updates running header/footer text and page-number visibility on the Word document.
   bool SetWordHeaderFooter(std::string header_text, std::string footer_text, bool show_page_numbers) const;
+  /// @brief Returns the active Word Header/Footer edit target (None, Header, or Footer).
+  HeaderFooterEditTarget WordHeaderFooterEditMode() const;
+  /// @brief Enters or exits Word Header/Footer editing mode.
+  void SetWordHeaderFooterEditMode(HeaderFooterEditTarget target) const;
+  /// @brief Configures Word Header/Footer layout options (different first/even pages, page number format, alignments).
+  bool SetWordHeaderFooterOptions(bool different_first_page, bool different_odd_even,
+                                  PageNumberFormat page_num_format, ParagraphAlign header_align,
+                                  ParagraphAlign footer_align, ParagraphAlign page_num_align) const;
+  /// @brief Updates header/footer text for a specific variant ("default", "first", or "even").
+  bool SetWordVariantHeaderFooter(std::string_view variant, std::string header_text, std::string footer_text) const;
   /// @brief Sets the Word page column count hint (1, 2, or 3).
   bool SetWordColumns(std::uint32_t columns) const;
   /// @brief Inserts a numbered footnote anchored at the active Word caret/block.

@@ -114,6 +114,8 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
     if (active_tab == 5) active_tab = 0;
   }
 
+  const bool word_hf_active =
+      (fmt == DocumentFormat::Docx && controller.WordHeaderFooterEditMode() != HeaderFooterEditTarget::None);
   std::vector<std::string> tabs;
   if (fmt == DocumentFormat::Xlsx) {
     tabs = {Tr(strings::tab_home), Tr(strings::tab_insert), Tr(strings::tab_formulas),
@@ -124,11 +126,13 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
   } else {
     tabs = {Tr(strings::tab_home), Tr(strings::tab_insert), Tr(strings::tab_layout),
             Tr(strings::tab_review), Tr(strings::tab_view)};
-    if (word_table_selected) {
+    if (word_hf_active) {
+      tabs.push_back(Tr(strings::tab_header_footer));
+    } else if (word_table_selected) {
       tabs.push_back(Tr(strings::tab_table_tools));
     }
   }
-  const std::size_t cur_tab = std::min<std::size_t>(active_tab, tabs.size() - 1);
+  const std::size_t cur_tab = word_hf_active ? (tabs.size() - 1) : std::min<std::size_t>(active_tab, tabs.size() - 1);
 
   const bool can_undo = controller.CanUndo();
   const bool can_redo = controller.CanRedo();
@@ -317,7 +321,103 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
 
   // Elevated Floating Ribbon Card Content
   Views groups;
-  if (fmt == DocumentFormat::Docx && cur_tab == 5 && word_table_selected) {
+  if (fmt == DocumentFormat::Docx && cur_tab == 5 && word_hf_active && doc && doc->Word()) {
+    const auto& w = *doc->Word();
+    const bool dfp = w.different_first_page;
+    const bool doe = w.different_odd_even;
+    const PageNumberFormat pnf = w.page_number_format;
+    const ParagraphAlign ha = w.header_align;
+    const ParagraphAlign fa = w.footer_align;
+    const ParagraphAlign pna = w.page_number_align;
+
+    groups.Add(RibbonGroup(
+        Row {
+          FlatToolBtn(OfficeIcon(IconKind::HeaderFooter, pal.accent, 16.0F), Tr(strings::btn_edit_header), pal,
+                      controller.WordHeaderFooterEditMode() == HeaderFooterEditTarget::Header, true,
+                      [controller] { controller.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::Header); }),
+          FlatToolBtn(OfficeIcon(IconKind::HeaderFooter, pal.ink, 16.0F), Tr(strings::btn_edit_footer), pal,
+                      controller.WordHeaderFooterEditMode() == HeaderFooterEditTarget::Footer, true,
+                      [controller] { controller.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::Footer); }),
+        }.With(Spacing(3.0F)),
+        Tr(strings::tab_header_footer), pal));
+
+    groups.Add(RibbonGroup(
+        Column {
+          Row {
+            MiniToggle(Tr(strings::hf_diff_first), pal, dfp, true, FontWeight::Regular, FontSlant::Normal,
+                       TextDecoration::None,
+                       [controller, dfp, doe, pnf, ha, fa, pna] {
+                         controller.SetWordHeaderFooterOptions(!dfp, doe, pnf, ha, fa, pna);
+                       }, 126.0F),
+          },
+          Row {
+            MiniToggle(Tr(strings::hf_diff_odd_even), pal, doe, true, FontWeight::Regular, FontSlant::Normal,
+                       TextDecoration::None,
+                       [controller, dfp, doe, pnf, ha, fa, pna] {
+                         controller.SetWordHeaderFooterOptions(dfp, !doe, pnf, ha, fa, pna);
+                       }, 126.0F),
+          },
+        }.With(Spacing(4.0F)),
+        Tr(strings::grp_hf_options), pal));
+
+    groups.Add(RibbonGroup(
+        Column {
+          Row {
+            MiniToggle(Tr(strings::pn_fmt_slash), pal, pnf == PageNumberFormat::SlashTotal, true, FontWeight::Regular,
+                       FontSlant::Normal, TextDecoration::None,
+                       [controller, dfp, doe, ha, fa, pna] {
+                         controller.SetWordHeaderFooterOptions(dfp, doe, PageNumberFormat::SlashTotal, ha, fa, pna);
+                       }, 48.0F),
+            MiniToggle(Tr(strings::pn_fmt_simple), pal, pnf == PageNumberFormat::SimpleNumber, true, FontWeight::Regular,
+                       FontSlant::Normal, TextDecoration::None,
+                       [controller, dfp, doe, ha, fa, pna] {
+                         controller.SetWordHeaderFooterOptions(dfp, doe, PageNumberFormat::SimpleNumber, ha, fa, pna);
+                       }, 48.0F),
+            MiniToggle(Tr(strings::pn_fmt_roman), pal, pnf == PageNumberFormat::RomanLower, true, FontWeight::Regular,
+                       FontSlant::Normal, TextDecoration::None,
+                       [controller, dfp, doe, ha, fa, pna] {
+                         controller.SetWordHeaderFooterOptions(dfp, doe, PageNumberFormat::RomanLower, ha, fa, pna);
+                       }, 54.0F),
+          }.With(Spacing(3.0F)),
+          Row {
+            MiniToggle(Tr(strings::pn_fmt_page_of), pal, pnf == PageNumberFormat::PageOfTotal, true, FontWeight::Regular,
+                       FontSlant::Normal, TextDecoration::None,
+                       [controller, dfp, doe, ha, fa, pna] {
+                         controller.SetWordHeaderFooterOptions(dfp, doe, PageNumberFormat::PageOfTotal, ha, fa, pna);
+                       }, 76.0F),
+            MiniToggle(Tr(strings::pn_fmt_cn), pal, pnf == PageNumberFormat::ChinesePageOf, true, FontWeight::Regular,
+                       FontSlant::Normal, TextDecoration::None,
+                       [controller, dfp, doe, ha, fa, pna] {
+                         controller.SetWordHeaderFooterOptions(dfp, doe, PageNumberFormat::ChinesePageOf, ha, fa, pna);
+                       }, 96.0F),
+          }.With(Spacing(3.0F)),
+        }.With(Spacing(4.0F)),
+        Tr(strings::grp_hf_pagenum), pal));
+
+    groups.Add(RibbonGroup(
+        Row {
+          MiniIconToggle(IconKind::AlignLeft, pal, ha == ParagraphAlign::Left, true,
+                         [controller, dfp, doe, pnf, fa, pna] {
+                           controller.SetWordHeaderFooterOptions(dfp, doe, pnf, ParagraphAlign::Left, fa, pna);
+                         }, 26.0F),
+          MiniIconToggle(IconKind::AlignCenter, pal, ha == ParagraphAlign::Center, true,
+                         [controller, dfp, doe, pnf, fa, pna] {
+                           controller.SetWordHeaderFooterOptions(dfp, doe, pnf, ParagraphAlign::Center, fa, pna);
+                         }, 26.0F),
+          MiniIconToggle(IconKind::AlignRight, pal, ha == ParagraphAlign::Right, true,
+                         [controller, dfp, doe, pnf, fa, pna] {
+                           controller.SetWordHeaderFooterOptions(dfp, doe, pnf, ParagraphAlign::Right, fa, pna);
+                         }, 26.0F),
+        }.With(Spacing(2.0F)),
+        Tr(strings::grp_alignment), pal));
+
+    groups.Add(RibbonGroup(
+        Row {
+          FlatToolBtn(OfficeIcon(IconKind::Close, pal.danger, 16.0F), Tr(strings::btn_close_hf), pal, false, true,
+                      [controller] { controller.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::None); }),
+        },
+        Tr(strings::grp_hf_close), pal, false));
+  } else if (fmt == DocumentFormat::Docx && cur_tab == 5 && word_table_selected) {
     // Contextual Word Table Tools Ribbon Tab (replaces in-page ugly blue pill bar!)
     const auto& tbl = doc->Word()->blocks[sel_block].table;
     const auto [cr, cc] = controller.SelectedTableCell();
@@ -1046,12 +1146,20 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                         }, true).With(link_anchor),
             FlatToolBtn(OfficeIcon(IconKind::HeaderFooter, pal.ink, 16.0F), Tr(strings::btn_header_footer), pal, false, true,
                         [popup, hf_anchor, pal, controller, doc,
+                         l_eh = Tr(strings::btn_edit_header), l_ef = Tr(strings::btn_edit_footer),
                          l_hdr = Tr(strings::menu_toggle_header), l_ftr = Tr(strings::menu_toggle_footer),
                          l_pg = Tr(strings::menu_toggle_pagenum)] {
                           const std::string cur_h = (doc && doc->Word()) ? doc->Word()->header_text : "";
                           const std::string cur_f = (doc && doc->Word()) ? doc->Word()->footer_text : "";
                           const bool cur_p = (doc && doc->Word()) ? doc->Word()->show_page_numbers : true;
                           ShowOfficeMenuPopup(popup, hf_anchor, pal, {
+                              {.label = l_eh, .icon = IconKind::HeaderFooter, .on_select = [controller] {
+                                controller.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::Header);
+                              }},
+                              {.label = l_ef, .icon = IconKind::HeaderFooter, .on_select = [controller] {
+                                controller.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::Footer);
+                              }},
+                              {.is_divider = true},
                               {.label = l_hdr, .icon = IconKind::HeaderFooter, .checked = !cur_h.empty(), .on_select = [controller, cur_h, cur_f, cur_p] {
                                 controller.SetWordHeaderFooter(cur_h.empty() ? "HuxerUI WPS Document" : "", cur_f, cur_p);
                               }},
@@ -1061,7 +1169,7 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                               {.label = l_pg, .checked = cur_p, .on_select = [controller, cur_h, cur_f, cur_p] {
                                 controller.SetWordHeaderFooter(cur_h, cur_f, !cur_p);
                               }},
-                          }, 200.0F);
+                          }, 208.0F);
                         }, true).With(hf_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Comment, pal.accent, 16.0F), Tr(strings::btn_comment), pal, false, true,
                         [controller] { controller.AddWordComment("Reviewer", "Please review this section."); }),

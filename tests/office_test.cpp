@@ -1419,6 +1419,22 @@ void TestWordRulerMarginsImageWrapAndChartEdit() {
     }
   }
   EXPECT(found_toc);
+
+  // Header/Footer editing mode, different first page, variant headers, and DOCX <w:titlePg/> round-trip
+  ctrl.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::Header);
+  EXPECT(ctrl.WordHeaderFooterEditMode() == HeaderFooterEditTarget::Header);
+  EXPECT(ctrl.SetWordHeaderFooterOptions(true, true, PageNumberFormat::ChinesePageOf,
+                                         ParagraphAlign::Center, ParagraphAlign::Left, ParagraphAlign::Right));
+  EXPECT(ctrl.SetWordVariantHeaderFooter("first", "Cover Page Header", "Cover Footer"));
+  EXPECT(ctrl.SetWordVariantHeaderFooter("even", "Even Running Header", "Even Footer"));
+  ctrl.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::None);
+  EXPECT(ctrl.WordHeaderFooterEditMode() == HeaderFooterEditTarget::None);
+  auto hf_saved = ctrl.SaveToBytes();
+  EXPECT(hf_saved.Succeeded());
+  auto hf_reopened = OfficeDocument::Open(hf_saved.Value());
+  EXPECT(hf_reopened.Succeeded() && hf_reopened.Value().Word() != nullptr);
+  EXPECT(hf_reopened.Value().Word()->different_first_page);
+  EXPECT(hf_reopened.Value().Word()->first_page_header_text == "Cover Page Header");
 }
 
 void TestPptMultiSelectAlignRotateAndTableEdit() {

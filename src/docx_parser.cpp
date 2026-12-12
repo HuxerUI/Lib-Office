@@ -446,6 +446,9 @@ void ParseSectPr(DocxCtx& ctx, pugi::xml_node sect) {
       }
     }
   }
+  if (FindChildLocal(sect, "titlePg")) {
+    ctx.word->different_first_page = true;
+  }
   ctx.word->sections.push_back(ps);
 
   if (ctx.opts.include_headers_footers) {
@@ -918,8 +921,18 @@ OfficeResult<void> ParseDocxPackage(const PackageState& pkg,
       }
     }
     if (!hf.paragraphs.empty() || !hf.tables.empty()) {
-      if (!hf.is_footer && word.header_text.empty()) word.header_text = hf.PlainText();
-      if (hf.is_footer && word.footer_text.empty()) word.footer_text = hf.PlainText();
+      const std::string plain = hf.PlainText();
+      if (hf.kind == "first") {
+        if (!hf.is_footer && word.first_page_header_text.empty()) word.first_page_header_text = plain;
+        if (hf.is_footer && word.first_page_footer_text.empty()) word.first_page_footer_text = plain;
+      } else if (hf.kind == "even") {
+        word.different_odd_even = true;
+        if (!hf.is_footer && word.even_page_header_text.empty()) word.even_page_header_text = plain;
+        if (hf.is_footer && word.even_page_footer_text.empty()) word.even_page_footer_text = plain;
+      } else {
+        if (!hf.is_footer && word.header_text.empty()) word.header_text = plain;
+        if (hf.is_footer && word.footer_text.empty()) word.footer_text = plain;
+      }
       word.headers_footers.push_back(std::move(hf));
     }
   }

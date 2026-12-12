@@ -512,6 +512,15 @@ struct OutlineItem {
   bool operator==(const OutlineItem&) const = default;
 };
 
+/// @brief Page number formatting preset used in Word page footers.
+enum class PageNumberFormat : std::uint8_t {
+  SlashTotal = 0,  ///< "1 / 3"
+  SimpleNumber,    ///< "1"
+  PageOfTotal,     ///< "Page 1 of 3"
+  ChinesePageOf,   ///< "第 1 页 共 3 页"
+  RomanLower,      ///< "i", "ii", "iii"
+};
+
 /// @brief Parsed and editable payload of a WordprocessingML (.docx) document.
 struct WordDocument {
   /// Top-level document body blocks in reading order.
@@ -540,9 +549,29 @@ struct WordDocument {
   std::string header_text;
   /// Simple running footer text rendered at the bottom of A4 pages.
   std::string footer_text;
+  /// Use separate header/footer text on page 1 when true (<w:titlePg/>).
+  bool different_first_page = false;
+  /// Use separate header/footer text on even-numbered pages when true.
+  bool different_odd_even = false;
+  /// Optional header text shown on page 1 when different_first_page is true.
+  std::string first_page_header_text;
+  /// Optional footer text shown on page 1 when different_first_page is true.
+  std::string first_page_footer_text;
+  /// Optional header text shown on even pages when different_odd_even is true.
+  std::string even_page_header_text;
+  /// Optional footer text shown on even pages when different_odd_even is true.
+  std::string even_page_footer_text;
+  /// Horizontal alignment for running header text.
+  ParagraphAlign header_align = ParagraphAlign::Right;
+  /// Horizontal alignment for running footer text.
+  ParagraphAlign footer_align = ParagraphAlign::Left;
   /// Show page number indicator in the page footer when true.
   bool show_page_numbers = true;
-  /// Multi-column page layout hint (1 or 2).
+  /// Formatting preset applied to rendered page numbers.
+  PageNumberFormat page_number_format = PageNumberFormat::SlashTotal;
+  /// Horizontal alignment for rendered page numbers.
+  ParagraphAlign page_number_align = ParagraphAlign::Right;
+  /// Multi-column page layout hint (1..3).
   std::uint32_t columns = 1;
 
   /// @brief Extracts all heading blocks (heading_level 1..6) in document order.

@@ -2392,22 +2392,26 @@ public:
 
         const Point doc_pt = client_->NodeToDoc(event.position);
 
-        // Double-click in page Header or Footer zone toggles in-place Header/Footer edit mode
+        // Double-click in page Header or Footer zone toggles Header/Footer edit mode on controller
         if (shared_->options.editable && client_->Layout().page_mode && click_count_ == 2) {
           for (const auto& pg : client_->Layout().pages) {
             if (!pg.paper_rect.Contains(doc_pt)) continue;
             if (doc_pt.y < pg.content_rect.y) {
               client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::Header);
+              shared_->controller.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::Header);
               InvalidatePaint();
               return PointerResult::Handled;
             }
             if (doc_pt.y > pg.content_rect.y + pg.content_rect.height) {
               client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::Footer);
+              shared_->controller.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::Footer);
               InvalidatePaint();
               return PointerResult::Handled;
             }
-            if (client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None) {
+            if (shared_->controller.WordHeaderFooterEditMode() != HeaderFooterEditTarget::None ||
+                client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None) {
               client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::None);
+              shared_->controller.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::None);
               InvalidatePaint();
               return PointerResult::Handled;
             }
@@ -2666,15 +2670,58 @@ public:
                        TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
       }
 
-      const auto hf_mode = client_->HeaderFooterMode();
-      if (layout.page_mode && (!word.header_text.empty() || hf_mode == WordRichClient::HeaderFooterEditMode::Header)) {
-        const float hy = pg.paper_rect.y + layout.margin_y * 0.55F;
-        const bool editing_hdr = (hf_mode == WordRichClient::HeaderFooterEditMode::Header);
-        const std::string hdr_disp = word.header_text.empty() ? "Header" : word.header_text;
+      auto format_page_num = [&](std::size_t pg_no, std::size_t tot) -> std::string {
+        switch (word.page_number_format) {
+          case PageNumberFormat::SimpleNumber:
+            return std::to_string(pg_no);
+          case PageNumberFormat::PageOfTotal:
+            return "Page " + std::to_string(pg_no) + " of " + std::to_string(tot);
+          case PageNumberFormat::ChinesePageOf:
+            return "\xE7\xAC\xAC " + std::to_string(pg_no) + " \xE9\xA1\xB5 \xE5\x85\xB1 " + std::to_string(tot) + " \xE9\xA1\xB5";
+          case PageNumberFormat::RomanLower: {
+            static constexpr std::array<std::pair<std::size_t, const char*>, 13> kRom = {{
+                {1000, "m"}, {900, "cm"}, {500, "d"}, {400, "cd"}, {100, "c"}, {90, "xc"},
+                {50, "l"}, {40, "xl"}, {10, "x"}, {9, "ix"}, {5, "v"}, {4, "iv"}, {1, "i"},
+            }};
+            std::size_t rem = pg_no;
+            std::string out;
+            for (const auto& [val, sym] : kRom) {
+              while (rem >= val) { out += sym; rem -= val; }
+            }
+            return out.empty() ? "i" : out;
+          }
+          default:
+            return std::to_string(pg_no) + " / " + std::to_string(tot);
+        }
+      };
+
+      const HeaderFooterEditTarget hf_target = shared_->controller.WordHeaderFooterEditMode();
+      const bool editing_hdr = (hf_target == HeaderFooterEditTarget::Header);
+      const bool editing_ftr = (hf_target == HeaderFooterEditTarget::Footer);
+      const bool is_first_pg = (pg.page_number == 1 && word.different_first_page);
+      const bool is_even_pg = (!is_first_pg && (pg.page_number % 2 == 0) && word.different_odd_even);
+      const std::string& active_hdr_txt = is_first_pg ? word.first_page_header_text
+                                                      : (is_even_pg ? word.even_page_header_text : word.header_text);
+      const std::string& active_ftr_txt = is_first_pg ? word.first_page_footer_text
+                                                      : (is_even_pg ? word.even_page_footer_text : word.footer_text);
+      const bool show_pn_here = word.show_page_numbers && (!is_first_pg || !word.first_page_footer_text.empty());
+
+      if (layout.page_mode && (!active_hdr_txt.empty() || editing_hdr)) {
+        const float hy = pg.paper_rect.y + layout.margin_y * 0.50F;
+        if (editing_hdr) {
+          const Rect hbox{pg.content_rect.x - 4.0F, hy - 4.0F, pg.content_rect.width + 8.0F, 26.0F * z};
+          paint.DrawRect(hbox, Color::Rgb(235, 243, 255, 0.45F), CornerRadii{3.0F});
+          paint.DrawBorder(hbox, accent, StrokeStyle{.width = 1.1F}, CornerRadii{3.0F});
+          const std::string badge = is_first_pg ? "Header (First)" : (is_even_pg ? "Header (Even)" : "Header");
+          const Rect pill{pg.content_rect.x - 4.0F, hy + 22.0F * z, 94.0F * z, 15.0F * z};
+          paint.DrawRect(pill, accent, CornerRadii{3.0F});
+          paint.DrawText(pill, badge, TextStyle{Font::System(8.5F * z).WithWeight(FontWeight::SemiBold), Color::White()},
+                         TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+        }
         paint.DrawText({pg.content_rect.x, hy, pg.content_rect.width, 18.0F * z},
-                       editing_hdr ? (word.header_text + (caret_visible_ ? "|" : "")) : hdr_disp,
+                       active_hdr_txt,
                        TextStyle{Font::System(10.0F * z), editing_hdr ? accent : Color::Rgb(116, 126, 140)},
-                       TextLayoutOptions{.align = TextAlign::Trailing});
+                       TextLayoutOptions{.align = ToTextAlign(word.header_align)});
         paint.DrawLine({pg.content_rect.x, hy + 19.0F * z}, {pg.content_rect.x + pg.content_rect.width, hy + 19.0F * z},
                        editing_hdr ? accent : Color::Rgb(224, 229, 236),
                        StrokeStyle{.width = editing_hdr ? 1.2F : 0.8F});
@@ -2703,23 +2750,32 @@ public:
         }
       }
 
-      if (layout.page_mode && (!word.footer_text.empty() || word.show_page_numbers ||
-                               hf_mode == WordRichClient::HeaderFooterEditMode::Footer)) {
+      if (layout.page_mode && (!active_ftr_txt.empty() || show_pn_here || editing_ftr)) {
         const float fy = pg.paper_rect.y + pg.paper_rect.height - layout.margin_y * 0.72F;
-        const bool editing_ftr = (hf_mode == WordRichClient::HeaderFooterEditMode::Footer);
+        if (editing_ftr) {
+          const Rect fbox{pg.content_rect.x - 4.0F, fy - 6.0F, pg.content_rect.width + 8.0F, 26.0F * z};
+          paint.DrawRect(fbox, Color::Rgb(235, 243, 255, 0.45F), CornerRadii{3.0F});
+          paint.DrawBorder(fbox, accent, StrokeStyle{.width = 1.1F}, CornerRadii{3.0F});
+          const std::string badge = is_first_pg ? "Footer (First)" : (is_even_pg ? "Footer (Even)" : "Footer");
+          const Rect pill{pg.content_rect.x - 4.0F, fy - 21.0F * z, 94.0F * z, 15.0F * z};
+          paint.DrawRect(pill, accent, CornerRadii{3.0F});
+          paint.DrawText(pill, badge, TextStyle{Font::System(8.5F * z).WithWeight(FontWeight::SemiBold), Color::White()},
+                         TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+        }
         paint.DrawLine({pg.content_rect.x, fy - 5.0F * z}, {pg.content_rect.x + pg.content_rect.width, fy - 5.0F * z},
                        editing_ftr ? accent : Color::Rgb(224, 229, 236),
                        StrokeStyle{.width = editing_ftr ? 1.2F : 0.8F});
-        if (!word.footer_text.empty() || editing_ftr) {
-          paint.DrawText({pg.content_rect.x, fy, pg.content_rect.width * 0.7F, 16.0F * z},
-                         editing_ftr ? (word.footer_text + (caret_visible_ ? "|" : "")) : word.footer_text,
-                         TextStyle{Font::System(10.0F * z), editing_ftr ? accent : Color::Rgb(116, 126, 140)});
-        }
-        if (word.show_page_numbers) {
+        if (!active_ftr_txt.empty() || editing_ftr) {
           paint.DrawText({pg.content_rect.x, fy, pg.content_rect.width, 16.0F * z},
-                         std::to_string(pg.page_number) + " / " + std::to_string(total_pages),
-                         TextStyle{Font::System(10.0F * z), Color::Rgb(116, 126, 140)},
-                         TextLayoutOptions{.align = TextAlign::Trailing});
+                         active_ftr_txt,
+                         TextStyle{Font::System(10.0F * z), editing_ftr ? accent : Color::Rgb(116, 126, 140)},
+                         TextLayoutOptions{.align = ToTextAlign(word.footer_align)});
+        }
+        if (show_pn_here) {
+          paint.DrawText({pg.content_rect.x, fy, pg.content_rect.width, 16.0F * z},
+                         format_page_num(pg.page_number, total_pages),
+                         TextStyle{Font::System(10.0F * z), editing_ftr ? accent : Color::Rgb(116, 126, 140)},
+                         TextLayoutOptions{.align = ToTextAlign(word.page_number_align)});
         }
       }
     }
@@ -2823,6 +2879,13 @@ public:
     if (visual_resize_drag_) {
       paint.DrawRect(visual_resize_drag_->cur_bounds, Color::Rgb(43, 87, 154, 0.08F));
       paint.DrawBorder(visual_resize_drag_->cur_bounds, accent, StrokeStyle{.width = 1.6F});
+    }
+    // Dim page body softly when Header/Footer editing mode is active (WPS / Word visual parity)
+    if (layout.page_mode && shared_->controller.WordHeaderFooterEditMode() != HeaderFooterEditTarget::None) {
+      for (const auto& pg : layout.pages) {
+        if (!pg.paper_rect.Intersects(visible)) continue;
+        paint.DrawRect(pg.content_rect, Color::Rgb(255, 255, 255, 0.42F));
+      }
     }
 
     // 3. Paint Table Cell backgrounds + borders + active-table '+' edge buttons

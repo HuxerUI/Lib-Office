@@ -554,6 +554,31 @@ OfficeResult<huxerui::Bytes> SerializeDocx(const OfficeDocument& doc, const Writ
     entries.push_back(MakeXmlEntry("word/footer1.xml", fdoc, opts.compress));
   }
 
+  std::string hdr_first_rid;
+  std::string ftr_first_rid;
+  if (w->different_first_page && !w->first_page_header_text.empty()) {
+    hdr_first_rid = "rHdrFirst";
+    add_ovr("/word/header2.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml");
+    add_drel(hdr_first_rid, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header", "header2.xml");
+    pugi::xml_document hdoc;
+    AddXmlDecl(hdoc);
+    auto hroot = hdoc.append_child("w:hdr");
+    hroot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    hroot.append_child("w:p").append_child("w:r").append_child("w:t").text().set(w->first_page_header_text.c_str());
+    entries.push_back(MakeXmlEntry("word/header2.xml", hdoc, opts.compress));
+  }
+  if (w->different_first_page && !w->first_page_footer_text.empty()) {
+    ftr_first_rid = "rFtrFirst";
+    add_ovr("/word/footer2.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml");
+    add_drel(ftr_first_rid, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer", "footer2.xml");
+    pugi::xml_document fdoc;
+    AddXmlDecl(fdoc);
+    auto froot = fdoc.append_child("w:ftr");
+    froot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    froot.append_child("w:p").append_child("w:r").append_child("w:t").text().set(w->first_page_footer_text.c_str());
+    entries.push_back(MakeXmlEntry("word/footer2.xml", fdoc, opts.compress));
+  }
+
   // Real PageSetup in sectPr
   const PageSetup ps = !w->sections.empty() ? w->sections.front() : PageSetup{};
   auto sect = body.append_child("w:sectPr");
@@ -562,11 +587,22 @@ OfficeResult<huxerui::Bytes> SerializeDocx(const OfficeDocument& doc, const Writ
     hr.append_attribute("w:type") = "default";
     hr.append_attribute("r:id") = hdr_rid.c_str();
   }
+  if (!hdr_first_rid.empty()) {
+    auto hr = sect.append_child("w:headerReference");
+    hr.append_attribute("w:type") = "first";
+    hr.append_attribute("r:id") = hdr_first_rid.c_str();
+  }
   if (!ftr_rid.empty()) {
     auto fr = sect.append_child("w:footerReference");
     fr.append_attribute("w:type") = "default";
     fr.append_attribute("r:id") = ftr_rid.c_str();
   }
+  if (!ftr_first_rid.empty()) {
+    auto fr = sect.append_child("w:footerReference");
+    fr.append_attribute("w:type") = "first";
+    fr.append_attribute("r:id") = ftr_first_rid.c_str();
+  }
+  if (w->different_first_page) sect.append_child("w:titlePg");
   auto pgsz = sect.append_child("w:pgSz");
   pgsz.append_attribute("w:w") = static_cast<int>(std::llround(ps.width_pt * 20.0));
   pgsz.append_attribute("w:h") = static_cast<int>(std::llround(ps.height_pt * 20.0));
