@@ -184,4 +184,7 @@ View CustomWatermarkPopoverBody(OfficeController controller, OfficePalette pal, 
 View WordVerticalRuler(OfficeController controller, float margin_top_pt, float zoom,
                                 const OfficePalette& pal, bool editable);
 
+View TablePropertiesPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
+                                std::size_t block_index);
+
 } // namespace huxerui::office::internal

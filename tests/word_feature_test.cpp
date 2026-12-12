@@ -175,6 +175,59 @@ void TestTabStopsResolveParseAndRoundTrip() {
   EXPECT(Para(c, 1).tab_stops.size() == 2 && Near(Para(c, 1).tab_stops[0].position_pt, 100.0));
 }
 
+void TestSquareImageWrapLineBoxAndCustomTableProps() {
+  std::cout << "Running TestSquareImageWrapLineBoxAndCustomTableProps...\n";
+  using namespace huxerui::office::internal;
+  const ParagraphIndentGeometry ig = ComputeParagraphIndentGeometry(400.0F, 10.0F, 0.0F, 20.0F);
+  const ParagraphExclusion left_ex{.until_y = 100.0F, .left_cut = 150.0F, .right_cut = 0.0F};
+  const LineBox b0 = ResolveLineBox(ig, left_ex, true, 0.0F);
+  EXPECT(Near(b0.x, 150.0));
+  EXPECT(Near(b0.width, 240.0));
+  const LineBox b1 = ResolveLineBox(ig, left_ex, false, 120.0F);
+  EXPECT(Near(b1.x, 0.0) && Near(b1.width, 390.0));
+  const ParagraphExclusion right_ex{.until_y = 80.0F, .left_cut = 0.0F, .right_cut = 140.0F};
+  const LineBox br = ResolveLineBox(ig, right_ex, false, 20.0F);
+  EXPECT(Near(br.x, 0.0) && Near(br.width, 250.0));
+
+  OfficeController c = MakeWordController();
+  const std::size_t ti = c.InsertTable(3, 3);
+  EXPECT(c.SetTableCustomBorders(ti, {true, true, false, false, true, false}, 1.25, "2B579A"));
+  const auto& t1 = c.Document()->Word()->blocks[ti].table;
+  EXPECT(t1.border_preset == TableBorderPreset::Custom);
+  EXPECT(t1.EffectiveBorders() == (TableBorderSides{true, true, false, false, true, false}));
+  EXPECT(Near(t1.border_width_pt, 1.25) && t1.border_color_rgb == "2B579A");
+
+  TableProperties tp;
+  tp.align = ParagraphAlign::Center;
+  tp.width_percent = 75.0;
+  tp.cell_padding_pt = 9.0;
+  tp.border_preset = TableBorderPreset::Custom;
+  tp.custom_borders = {true, false, true, false, false, true};
+  tp.border_width_pt = 1.5;
+  tp.border_color_rgb = "217346";
+  tp.header_row = true;
+  tp.banded_rows = false;
+  tp.rows_cant_split = true;
+  EXPECT(c.ApplyTableProperties(ti, tp));
+  const auto& t2 = c.Document()->Word()->blocks[ti].table;
+  EXPECT(t2.table_align == ParagraphAlign::Center);
+  EXPECT(Near(t2.width_percent, 75.0) && Near(t2.cell_padding_pt, 9.0));
+  EXPECT(t2.rows[0].is_header_row && t2.rows[1].cant_split && !t2.banded_rows);
+
+  auto saved = c.Document()->SaveToBytes();
+  EXPECT(saved.Succeeded());
+  auto reopened = OfficeDocument::Open(saved.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& rt = reopened.Value().Word()->blocks[ti].table;
+  EXPECT(rt.border_preset == TableBorderPreset::Custom);
+  EXPECT(rt.EffectiveBorders() == tp.custom_borders);
+  EXPECT(rt.table_align == ParagraphAlign::Center);
+  EXPECT(Near(rt.width_percent, 75.0));
+  EXPECT(Near(rt.cell_padding_pt, 9.0));
+  EXPECT(Near(rt.border_width_pt, 1.5));
+  EXPECT(rt.rows[0].cant_split && rt.rows[0].is_header_row);
+}
+
 } // namespace
 
 void RunWordFeatureTests() {
@@ -182,6 +235,7 @@ void RunWordFeatureTests() {
   TestParagraphSettingsClampAndBodyLevel();
   TestParagraphIndentGeometryAndSpacing();
   TestTabStopsResolveParseAndRoundTrip();
+  TestSquareImageWrapLineBoxAndCustomTableProps();
 }
 
 } // namespace office_test

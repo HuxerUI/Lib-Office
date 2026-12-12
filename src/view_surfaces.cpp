@@ -359,6 +359,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
                               l_b3 = Tr(strings::tbl_border_threeline), l_bn = Tr(strings::tbl_border_none),
                               l_hr = Tr(strings::ctx_tbl_header_row), l_br = Tr(strings::ctx_tbl_banded_rows),
                               l_dist = Tr(strings::ctx_tbl_distribute_cols),
+                              l_tprops = Tr(strings::ctx_table_props),
                               l_dt = Tr(strings::ctx_delete_table)](
                                  std::size_t blk_idx, std::size_t r, std::size_t c, Point pos) {
     const WordSelection cur_ws = controller.ActiveWordSelection();
@@ -452,6 +453,11 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
          .on_select = [controller, blk_idx] { controller.SetTableBorderPreset(blk_idx, TableBorderPreset::None); }},
         {.label = l_hr, .checked = hdr_on, .on_select = [controller, blk_idx] { controller.ToggleTableHeaderRow(blk_idx); }},
         {.label = l_br, .checked = band_on, .on_select = [controller, blk_idx] { controller.ToggleTableBandedRows(blk_idx); }},
+        {.label = l_tprops, .icon = IconKind::Table, .on_select = [ctx_popup, pal, controller, blk_idx, pos] {
+          ctx_popup.ShowAt(pos, [controller, pal, blk_idx](PopupContext ctx) -> View {
+            return OfficePopoverShell(TablePropertiesPopoverBody(controller, pal, ctx, blk_idx), 320.0F, pal);
+          }, PopupOptions{});
+        }},
         {.is_divider = true},
         {.label = l_dr, .icon = IconKind::Trash, .on_select = [controller, blk_idx, r] { controller.DeleteTableRow(blk_idx, r); }},
         {.label = l_dc, .icon = IconKind::Trash, .on_select = [controller, blk_idx, c] { controller.DeleteTableColumn(blk_idx, c); }},

@@ -51,12 +51,37 @@ std::string FormatTabStopList(std::span<const TabStop> stops);
 /// Parses "72L, 216C, 432R" style lists (alignment suffix optional, defaults to left) into sorted tab stops.
 std::vector<TabStop> ParseTabStopList(std::string_view text);
 
+/// Horizontal band carved out of paragraph lines by a square-wrapped floating object.
+struct ParagraphExclusion {
+  /// Paragraph-local y below which lines are no longer narrowed (0 disables the exclusion).
+  float until_y = 0.0F;
+  /// Width removed from the left side of affected lines.
+  float left_cut = 0.0F;
+  /// Width removed from the right side of affected lines.
+  float right_cut = 0.0F;
+
+  bool Active() const noexcept { return until_y > 0.0F && (left_cut > 0.0F || right_cut > 0.0F); }
+  bool operator==(const ParagraphExclusion&) const = default;
+};
+
+struct LineBox {
+  float x = 0.0F;
+  float width = 0.0F;
+
+  bool operator==(const LineBox&) const = default;
+};
+
+/// Resolves the x offset and width of a line starting at paragraph-local y, honoring indents and exclusions.
+LineBox ResolveLineBox(const ParagraphIndentGeometry& indent, const ParagraphExclusion& exclusion, bool first_line,
+                       float line_top, float min_width = 40.0F);
+
 struct ParagraphLayoutParams {
   ParagraphIndentGeometry indent;
   double line_spacing = 1.15;
   ParagraphAlign align = ParagraphAlign::Left;
   std::vector<TabStop> tab_stops;
   float zoom = 1.0F;
+  ParagraphExclusion exclusion;
 };
 
 /// Multi-segment paragraph layout supporting first-line/hanging indent, true line spacing, justification,

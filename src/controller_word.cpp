@@ -1924,6 +1924,52 @@ bool OfficeController::SetTableBorderPreset(std::size_t block_index, TableBorder
   return true;
 }
 
+bool OfficeController::SetTableCustomBorders(std::size_t block_index, TableBorderSides sides, double border_width_pt,
+                                             std::string border_color_rgb) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
+  state_->PushUndoAndDetach();
+  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  const bool any = sides.top || sides.bottom || sides.left || sides.right || sides.inside_h || sides.inside_v;
+  tbl.custom_borders = sides;
+  tbl.border_preset = any ? TableBorderPreset::Custom : TableBorderPreset::None;
+  tbl.show_borders = any;
+  tbl.border_width_pt = std::clamp(border_width_pt, 0.25, 6.0);
+  if (!border_color_rgb.empty()) tbl.border_color_rgb = std::move(border_color_rgb);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ApplyTableProperties(std::size_t block_index, const TableProperties& props) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
+  state_->PushUndoAndDetach();
+  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  tbl.table_align = props.align;
+  tbl.width_percent = std::clamp(props.width_percent, 10.0, 100.0);
+  tbl.cell_padding_pt = std::clamp(props.cell_padding_pt, 0.0, 36.0);
+  tbl.border_preset = props.border_preset;
+  tbl.custom_borders = props.custom_borders;
+  const bool any_custom = props.custom_borders.top || props.custom_borders.bottom || props.custom_borders.left ||
+                          props.custom_borders.right || props.custom_borders.inside_h || props.custom_borders.inside_v;
+  tbl.show_borders = (props.border_preset == TableBorderPreset::Custom) ? any_custom
+                                                                        : (props.border_preset != TableBorderPreset::None);
+  tbl.border_width_pt = std::clamp(props.border_width_pt, 0.25, 6.0);
+  if (!props.border_color_rgb.empty()) tbl.border_color_rgb = props.border_color_rgb;
+  tbl.banded_rows = props.banded_rows;
+  if (!tbl.rows.empty()) {
+    tbl.rows.front().is_header_row = props.header_row;
+    for (auto& cell : tbl.rows.front().cells) cell.is_header = props.header_row;
+  }
+  for (auto& row : tbl.rows) row.cant_split = props.rows_cant_split;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
 bool OfficeController::TransformSelectedParagraphCase(std::string_view mode) const {
   if (!state_->doc || !state_->doc->Word()) return false;
   state_->PushUndoAndDetach();

@@ -186,6 +186,19 @@ enum class TableBorderPreset : std::uint8_t {
   OuterBox,
   ThreeLine,
   None,
+  Custom,
+};
+
+/// @brief Individually toggled table border edges used by TableBorderPreset::Custom.
+struct TableBorderSides {
+  bool top = true;
+  bool bottom = true;
+  bool left = true;
+  bool right = true;
+  bool inside_h = true;
+  bool inside_v = true;
+
+  bool operator==(const TableBorderSides&) const = default;
 };
 
 /// @brief One cell inside an OfficeTableRow, including horizontal and vertical merge spans.
@@ -223,6 +236,8 @@ struct OfficeTableRow {
   bool is_header_row = false;
   /// Optional explicit minimum row height in typographic points (0 means auto-fit).
   double min_height_pt = 0.0;
+  /// Prevent this row from breaking across pages when true.
+  bool cant_split = false;
 
   bool operator==(const OfficeTableRow&) const = default;
 };
@@ -247,6 +262,17 @@ struct OfficeTable {
   std::string border_color_rgb;
   /// Horizontal table alignment on the page.
   ParagraphAlign table_align = ParagraphAlign::Left;
+  /// Per-edge border toggles applied when border_preset is TableBorderPreset::Custom.
+  TableBorderSides custom_borders;
+  /// Border line width in typographic points.
+  double border_width_pt = 0.5;
+  /// Left/right cell padding in typographic points.
+  double cell_padding_pt = 5.4;
+  /// Preferred table width as a percentage of the printable width (10..100).
+  double width_percent = 100.0;
+
+  /// @brief Resolves the effective per-edge borders implied by border_preset and show_borders.
+  TableBorderSides EffectiveBorders() const noexcept;
 
   /// @brief Returns the number of rows in the table.
   std::size_t RowCount() const noexcept { return rows.size(); }

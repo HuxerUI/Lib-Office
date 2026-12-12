@@ -179,6 +179,22 @@ struct OfficeEvents {
   struct DocumentChanged : Event<void()> {};
 };
 
+/// @brief Aggregated Word table formatting properties applied by ApplyTableProperties().
+struct TableProperties {
+  ParagraphAlign align = ParagraphAlign::Left;
+  double width_percent = 100.0;
+  double cell_padding_pt = 5.4;
+  TableBorderPreset border_preset = TableBorderPreset::All;
+  TableBorderSides custom_borders;
+  double border_width_pt = 0.5;
+  std::string border_color_rgb;
+  bool banded_rows = true;
+  bool header_row = false;
+  bool rows_cant_split = false;
+
+  bool operator==(const TableProperties&) const = default;
+};
+
 /// @brief Aggregated Word paragraph formatting parameters applied atomically by ApplySelectedParagraphSettings().
 struct ParagraphSettings {
   /// Horizontal alignment.
@@ -589,6 +605,11 @@ public:
   /// @brief Sets the border style preset and optional border RGB hex on a Word table block.
   bool SetTableBorderPreset(std::size_t block_index, TableBorderPreset preset,
                             std::string border_color_rgb = {}) const;
+  /// @brief Sets individual border edges, line width, and optional RGB color on a Word table block.
+  bool SetTableCustomBorders(std::size_t block_index, TableBorderSides sides, double border_width_pt = 0.5,
+                             std::string border_color_rgb = {}) const;
+  /// @brief Applies complete table alignment, width, cell padding, borders, and row-split flags in one Undo step.
+  bool ApplyTableProperties(std::size_t block_index, const TableProperties& props) const;
   /// @brief Transforms ASCII letter casing ("upper", "lower", "title") on the selected Word paragraph.
   bool TransformSelectedParagraphCase(std::string_view mode) const;
   /// @brief Inserts an embedded PNG/JPEG image block after the selected Word block.

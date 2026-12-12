@@ -809,6 +809,18 @@ std::size_t OfficeTable::ColCount() const noexcept {
   return cols;
 }
 
+TableBorderSides OfficeTable::EffectiveBorders() const noexcept {
+  if (!show_borders) return TableBorderSides{false, false, false, false, false, false};
+  switch (border_preset) {
+    case TableBorderPreset::All: return TableBorderSides{};
+    case TableBorderPreset::OuterBox: return TableBorderSides{true, true, true, true, false, false};
+    case TableBorderPreset::ThreeLine: return TableBorderSides{true, true, false, false, true, false};
+    case TableBorderPreset::None: return TableBorderSides{false, false, false, false, false, false};
+    case TableBorderPreset::Custom: return custom_borders;
+  }
+  return TableBorderSides{};
+}
+
 std::string Footnote::PlainText() const {
   std::string out;
   for (std::size_t i = 0; i < paragraphs.size(); ++i) {

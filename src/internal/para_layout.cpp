@@ -111,6 +111,20 @@ TabAlign ResolveTabStopAlign(float current_x, std::span<const TabStop> stops, fl
   return TabAlign::Left;
 }
 
+LineBox ResolveLineBox(const ParagraphIndentGeometry& indent, const ParagraphExclusion& exclusion, bool first_line,
+                       float line_top, float min_width) {
+  LineBox b;
+  b.x = first_line ? indent.first_offset : indent.rest_offset;
+  b.width = first_line ? indent.first_width : indent.rest_width;
+  if (exclusion.Active() && line_top < exclusion.until_y) {
+    const float shift = std::max(0.0F, exclusion.left_cut - b.x);
+    b.x += shift;
+    b.width -= shift + std::max(0.0F, exclusion.right_cut);
+  }
+  b.width = std::max(min_width, b.width);
+  return b;
+}
+
 AttributedText SliceAttributedText(const AttributedText& text, TextRange range) {
   const TextOffset len = text.Length();
   range.start = std::clamp<TextOffset>(range.start, 0, len);
@@ -205,10 +219,12 @@ ParagraphLayout ParagraphLayout::Build(TextMeasurer& measurer, const AttributedT
   const bool justify = (params.align == ParagraphAlign::Justify);
   const bool spacing = std::fabs(params.line_spacing - 1.15) > 0.02;
   const bool split_indent = std::fabs(g.first_offset - g.rest_offset) > 0.1F;
+  const bool excluded = params.exclusion.Active();
   const TextLayoutOptions lo{.align = ToLayoutAlign(params.align), .wrap = TextWrap::Word};
   const TextOffset len = text.Length();
 
-  if ((!has_tabs && !justify && !spacing && !split_indent) || !text.InlineObjects().empty() || len == 0) {
+  if ((!has_tabs && !justify && !spacing && !split_indent && !excluded) || !text.InlineObjects().empty() ||
+      len == 0) {
     TextLayout tl = measurer.CreateTextLayout(text, style, g.rest_width, lo);
     ParagraphLayout pl(std::move(tl));
     pl.segments_.front().offset = {g.rest_offset, 0.0F};
@@ -226,18 +242,47 @@ ParagraphLayout ParagraphLayout::Build(TextMeasurer& measurer, const AttributedT
   };
   std::vector<LinePlan> plan;
 
-  TextLayout first_full = measurer.CreateTextLayout(text, style, g.first_width, lo);
-  TextOffset first_end = first_full.Lines().empty() ? len : first_full.Lines().front().range.end;
-  bool first_hard = HasCharAt(units, first_end, U'\n');
-  if (first_end == 0 && !first_hard && len > 0) first_end = first_full.NextCaretOffset(0);
-  plan.push_back({{0, first_end}, g.first_width, g.first_offset, first_hard});
-  const TextOffset rest_start = first_hard ? first_end + 1 : first_end;
-  if (rest_start < len || (first_hard && rest_start == len)) {
-    const AttributedText rest_text = SliceAttributedText(text, {rest_start, len});
-    TextLayout rest_full = measurer.CreateTextLayout(rest_text, style, g.rest_width, lo);
-    for (const auto& ln : rest_full.Lines()) {
-      const TextRange r{ln.range.start + rest_start, ln.range.end + rest_start};
-      plan.push_back({r, g.rest_width, g.rest_offset, HasCharAt(units, r.end, U'\n')});
+  {
+    TextOffset pos = 0;
+    float y_est = 0.0F;
+    bool first = true;
+    bool need_tail = false;
+    while (plan.size() < 100000) {
+      if (pos >= len && !need_tail && !first) break;
+      const LineBox box = ResolveLineBox(g, params.exclusion, first, y_est);
+      if (pos >= len) {
+        plan.push_back({{len, len}, box.width, box.x, false});
+        break;
+      }
+      const bool in_excl = params.exclusion.Active() && y_est < params.exclusion.until_y;
+      const AttributedText remainder = (pos == 0) ? text : SliceAttributedText(text, {pos, len});
+      TextLayout probe = measurer.CreateTextLayout(remainder, style, box.width, lo);
+      const auto pl = probe.Lines();
+      if (pl.empty()) {
+        plan.push_back({{pos, len}, box.width, box.x, false});
+        break;
+      }
+      bool done = false;
+      for (std::size_t k = 0; k < pl.size(); ++k) {
+        const TextRange r{pl[k].range.start + pos, pl[k].range.end + pos};
+        const bool hard = HasCharAt(units, r.end, U'\n');
+        plan.push_back({r, box.width, box.x, hard});
+        y_est += ResolveLineAdvance(std::max(1.0F, pl[k].bounds.height), params.line_spacing);
+        if (k + 1 == pl.size()) {
+          done = true;
+          break;
+        }
+        const bool stop = first || (in_excl && y_est >= params.exclusion.until_y);
+        if (stop) {
+          TextOffset next = hard ? r.end + 1 : r.end;
+          if (next <= pos) next = pos + 1;
+          pos = next;
+          need_tail = hard && next >= len;
+          break;
+        }
+      }
+      if (done) break;
+      first = false;
     }
   }
 

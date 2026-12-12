@@ -371,6 +371,15 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     } else if (blk.kind == BlockKind::Table) {
       auto tbl = body.append_child("w:tbl");
       auto tblpr = tbl.append_child("w:tblPr");
+      if (blk.table.width_percent < 99.5) {
+        auto tw = tblpr.append_child("w:tblW");
+        tw.append_attribute("w:w") = static_cast<int>(std::llround(std::clamp(blk.table.width_percent, 10.0, 100.0) * 50.0));
+        tw.append_attribute("w:type") = "pct";
+      }
+      if (blk.table.table_align == ParagraphAlign::Center || blk.table.table_align == ParagraphAlign::Right) {
+        tblpr.append_child("w:jc").append_attribute("w:val") =
+            (blk.table.table_align == ParagraphAlign::Center) ? "center" : "right";
+      }
       if (!blk.table.caption.empty()) {
         tblpr.append_child("w:tblCaption").append_attribute("w:val") = blk.table.caption.c_str();
       }
@@ -378,24 +387,32 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
       const std::string bcol = NormalizeRgb6(blk.table.border_color_rgb).empty()
                                    ? std::string("CBD5E1")
                                    : NormalizeRgb6(blk.table.border_color_rgb);
-      const bool outer_on = blk.table.show_borders && blk.table.border_preset != TableBorderPreset::None;
-      const bool inner_h = outer_on && blk.table.border_preset != TableBorderPreset::OuterBox;
-      const bool inner_v = outer_on && blk.table.border_preset == TableBorderPreset::All;
+      const TableBorderSides sides = blk.table.EffectiveBorders();
+      const int bsz = std::clamp(static_cast<int>(std::llround(blk.table.border_width_pt * 8.0)), 2, 96);
       auto emit_tb = [&](const char* side, bool on) {
         auto n = tborders.append_child(side);
         n.append_attribute("w:val") = on ? "single" : "none";
         if (on) {
-          n.append_attribute("w:sz") = "4";
+          n.append_attribute("w:sz") = bsz;
           n.append_attribute("w:space") = "0";
           n.append_attribute("w:color") = bcol.c_str();
         }
       };
-      emit_tb("w:top", outer_on);
-      emit_tb("w:left", outer_on && blk.table.border_preset != TableBorderPreset::ThreeLine);
-      emit_tb("w:bottom", outer_on);
-      emit_tb("w:right", outer_on && blk.table.border_preset != TableBorderPreset::ThreeLine);
-      emit_tb("w:insideH", inner_h);
-      emit_tb("w:insideV", inner_v);
+      emit_tb("w:top", sides.top);
+      emit_tb("w:left", sides.left);
+      emit_tb("w:bottom", sides.bottom);
+      emit_tb("w:right", sides.right);
+      emit_tb("w:insideH", sides.inside_h);
+      emit_tb("w:insideV", sides.inside_v);
+      if (std::fabs(blk.table.cell_padding_pt - 5.4) > 0.05) {
+        auto mar = tblpr.append_child("w:tblCellMar");
+        const int tw = static_cast<int>(std::llround(std::clamp(blk.table.cell_padding_pt, 0.0, 72.0) * 20.0));
+        for (const char* side : {"w:left", "w:right"}) {
+          auto m = mar.append_child(side);
+          m.append_attribute("w:w") = tw;
+          m.append_attribute("w:type") = "dxa";
+        }
+      }
 
       if (!blk.table.col_widths_pt.empty()) {
         auto grid = tbl.append_child("w:tblGrid");
@@ -405,8 +422,9 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
       }
       for (const auto& row : blk.table.rows) {
         auto tr = tbl.append_child("w:tr");
-        if (row.is_header_row || row.min_height_pt > 0.0) {
+        if (row.is_header_row || row.min_height_pt > 0.0 || row.cant_split) {
           auto trpr = tr.append_child("w:trPr");
+          if (row.cant_split) trpr.append_child("w:cantSplit");
           if (row.is_header_row) trpr.append_child("w:tblHeader");
           if (row.min_height_pt > 0.0) {
             trpr.append_child("w:trHeight").append_attribute("w:val") =

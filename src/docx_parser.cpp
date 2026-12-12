@@ -591,18 +591,24 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
     if (auto s = FindChildLocal(pr, "tblStyle")) if (auto v = AttrLocal(s, "val")) table.style_id = std::string(*v);
     if (auto c = FindChildLocal(pr, "tblCaption")) if (auto v = AttrLocal(c, "val")) table.caption = std::string(*v);
     if (auto tb = FindChildLocal(pr, "tblBorders")) {
+      TableBorderSides sides{false, false, false, false, false, false};
       bool any_on = false;
-      bool has_iv = false;
-      bool has_ih = false;
       for (pugi::xml_node side : tb.children()) {
         if (side.type() != pugi::node_element) continue;
         const std::string_view sn = NodeLocalName(side);
         const std::string_view val = AttrLocal(side, "val").value_or("single");
         const bool on = (val != "none" && val != "nil");
+        if (sn == "top") sides.top = on;
+        else if (sn == "bottom") sides.bottom = on;
+        else if (sn == "left" || sn == "start") sides.left = on;
+        else if (sn == "right" || sn == "end") sides.right = on;
+        else if (sn == "insideH") sides.inside_h = on;
+        else if (sn == "insideV") sides.inside_v = on;
         if (on) {
           any_on = true;
-          if (sn == "insideV") has_iv = true;
-          if (sn == "insideH") has_ih = true;
+          if (auto sz = AttrLocal(side, "sz")) {
+            if (auto n = ParseInt(*sz); n && *n > 0) table.border_width_pt = *n / 8.0;
+          }
           if (table.border_color_rgb.empty()) {
             if (auto col = AttrLocal(side, "color"); col && *col != "auto") {
               table.border_color_rgb = std::string(*col);
@@ -611,10 +617,45 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
         }
       }
       table.show_borders = any_on;
+      table.custom_borders = sides;
+      const bool outer = sides.top && sides.bottom && sides.left && sides.right;
       if (!any_on) table.border_preset = TableBorderPreset::None;
-      else if (has_iv && has_ih) table.border_preset = TableBorderPreset::All;
-      else if (has_ih) table.border_preset = TableBorderPreset::ThreeLine;
-      else table.border_preset = TableBorderPreset::OuterBox;
+      else if (outer && sides.inside_h && sides.inside_v) table.border_preset = TableBorderPreset::All;
+      else if (outer && !sides.inside_h && !sides.inside_v) table.border_preset = TableBorderPreset::OuterBox;
+      else if (sides.top && sides.bottom && sides.inside_h && !sides.left && !sides.right && !sides.inside_v) {
+        table.border_preset = TableBorderPreset::ThreeLine;
+      } else {
+        table.border_preset = TableBorderPreset::Custom;
+      }
+    }
+    if (auto tw = FindChildLocal(pr, "tblW")) {
+      const auto type = AttrLocal(tw, "type");
+      if (auto w = AttrLocal(tw, "w"); w && type && *type == "pct") {
+        std::string ws(*w);
+        double pct = 100.0;
+        if (!ws.empty() && ws.back() == '%') {
+          ws.pop_back();
+          if (auto n = ParseInt(ws)) pct = static_cast<double>(*n);
+        } else if (auto n = ParseInt(ws)) {
+          pct = static_cast<double>(*n) / 50.0;
+        }
+        table.width_percent = std::clamp(pct, 10.0, 100.0);
+      }
+    }
+    if (auto jc = FindChildLocal(pr, "jc")) {
+      if (auto v = AttrLocal(jc, "val")) {
+        if (*v == "center") table.table_align = ParagraphAlign::Center;
+        else if (*v == "right" || *v == "end") table.table_align = ParagraphAlign::Right;
+      }
+    }
+    if (auto mar = FindChildLocal(pr, "tblCellMar")) {
+      pugi::xml_node l = FindChildLocal(mar, "left");
+      if (!l) l = FindChildLocal(mar, "start");
+      if (l) {
+        if (auto w = AttrLocal(l, "w")) {
+          if (auto n = ParseInt(*w); n && *n >= 0) table.cell_padding_pt = *n / kTwipsPerPoint;
+        }
+      }
     }
   }
   if (auto grid = FindChildLocal(tbl_node, "tblGrid")) {
@@ -633,6 +674,7 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
     OfficeTableRow row;
     if (auto tr_pr = FindChildLocal(tr_node, "trPr")) {
       row.is_header_row = static_cast<bool>(FindChildLocal(tr_pr, "tblHeader"));
+      row.cant_split = static_cast<bool>(FindChildLocal(tr_pr, "cantSplit"));
       if (auto th = FindChildLocal(tr_pr, "trHeight")) {
         if (auto v = AttrLocal(th, "val")) {
           if (auto n = ParseInt(*v); n && *n > 0) row.min_height_pt = *n / kTwipsPerPoint;

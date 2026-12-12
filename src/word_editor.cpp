@@ -212,6 +212,8 @@ struct LaidOutTableMeta {
   bool show_borders = true;
   bool has_header_row = false;
   TableBorderPreset border_preset = TableBorderPreset::All;
+  TableBorderSides border_sides;
+  float border_width = 0.75F;
   Color border_color = Color::Rgb(208, 214, 224);
   std::vector<float> col_x;
   std::vector<float> col_widths;
@@ -231,6 +233,7 @@ struct LaidOutBlockVisual {
   std::optional<OfficeToc> toc;
   std::string textbox_text;
   bool section_continuous = false;
+  ImageWrapMode wrap = ImageWrapMode::Inline;
 };
 
 struct LaidOutPage {
@@ -400,8 +403,23 @@ struct WordLayoutEngine {
 
     std::array<std::size_t, 4> ordered_levels{0, 0, 0, 0};
 
+    struct FloatWrap {
+      bool active = false;
+      bool on_left = true;
+      std::size_t page = 0;
+      float bottom = 0.0F;
+      float left_edge = 0.0F;
+      float right_edge = 0.0F;
+    } float_wrap;
+    auto clear_float = [&]() {
+      if (!float_wrap.active) return;
+      if (float_wrap.page + 1 == pages.size()) cursor_y = std::max(cursor_y, float_wrap.bottom);
+      float_wrap.active = false;
+    };
+
     for (std::size_t bi = 0; bi < word.blocks.size(); ++bi) {
       const auto& blk = word.blocks[bi];
+      if (blk.kind != BlockKind::Paragraph) clear_float();
 
       if (blk.kind == BlockKind::PageBreak) {
         LaidOutBlockVisual vis;
@@ -510,6 +528,19 @@ struct WordLayoutEngine {
         plp.align = para.align;
         plp.tab_stops = para.tab_stops;
         plp.zoom = z;
+        if (float_wrap.active && (float_wrap.page + 1 != pages.size() || cursor_y >= float_wrap.bottom)) {
+          float_wrap.active = false;
+        }
+        if (float_wrap.active) {
+          const float x0 = active_col_x() + text_x_rel;
+          const float gap = 10.0F * z;
+          plp.exclusion.until_y = float_wrap.bottom - (cursor_y + top_gap);
+          if (float_wrap.on_left) {
+            plp.exclusion.left_cut = std::max(0.0F, float_wrap.right_edge + gap - x0);
+          } else {
+            plp.exclusion.right_cut = std::max(0.0F, (active_col_x() + content_w) - (float_wrap.left_edge - gap));
+          }
+        }
         ParagraphLayout tl = ParagraphLayout::Build(measurer, attr, base_style, plp);
         const float text_h = std::max(base_sz * 1.35F, tl.Metrics().size.height);
         const float block_h = top_gap + text_h + bot_gap;
@@ -553,15 +584,16 @@ struct WordLayoutEngine {
       if (blk.kind == BlockKind::Table) {
         const auto& tbl = blk.table;
         const std::size_t col_count = std::max<std::size_t>(1, tbl.ColCount());
-        const float cell_px = 9.0F * z;
-        const float cell_py = 6.0F * z;
+        const float cell_px = static_cast<float>(std::clamp(tbl.cell_padding_pt, 0.0, 36.0)) * 1.4F * z;
+        const float cell_py = std::max(3.0F * z, cell_px * 0.65F);
+        const float target_tbl_w = std::max(120.0F * z, content_w * static_cast<float>(std::clamp(tbl.width_percent, 10.0, 100.0) / 100.0));
 
-        // Compute per-column pixel widths respecting tbl.col_widths_pt
-        std::vector<float> col_widths(col_count, std::max(48.0F, content_w / static_cast<float>(col_count)));
+        // Compute per-column pixel widths respecting tbl.col_widths_pt and tbl.width_percent
+        std::vector<float> col_widths(col_count, std::max(36.0F, target_tbl_w / static_cast<float>(col_count)));
         if (tbl.col_widths_pt.size() == col_count) {
           double sum_pt = 0.0;
           for (double w_pt : tbl.col_widths_pt) sum_pt += std::max(36.0, w_pt);
-          const double scale = (sum_pt > 1.0) ? (static_cast<double>(content_w) / sum_pt) : 1.0;
+          const double scale = (sum_pt > 1.0) ? (static_cast<double>(target_tbl_w) / sum_pt) : 1.0;
           for (std::size_t c = 0; c < col_count; ++c) {
             col_widths[c] = std::max(36.0F * z, static_cast<float>(std::max(36.0, tbl.col_widths_pt[c]) * scale));
           }
@@ -736,6 +768,8 @@ struct WordLayoutEngine {
           meta.show_borders = tbl.show_borders;
           meta.has_header_row = has_hdr_row;
           meta.border_preset = tbl.border_preset;
+          meta.border_sides = tbl.EffectiveBorders();
+          meta.border_width = std::clamp(static_cast<float>(tbl.border_width_pt) * 1.3F * z, 0.6F, 6.0F);
           meta.border_color = border_col;
           meta.col_widths = col_widths;
           meta.row_heights = seg_row_heights;
@@ -892,7 +926,23 @@ struct WordLayoutEngine {
         vis.bounds = {img_x, cursor_y + 6.0F * z, img_w, card_h};
         vis.caption = blk.image_caption;
         vis.image = std::move(decoded);
+        vis.wrap = blk.image_wrap;
+        const bool square = (blk.image_wrap == ImageWrapMode::SquareLeft || blk.image_wrap == ImageWrapMode::SquareRight);
+        const bool overlay = (blk.image_wrap == ImageWrapMode::BehindText || blk.image_wrap == ImageWrapMode::InFrontOfText);
+        const Rect placed = vis.bounds;
         visuals.push_back(std::move(vis));
+        if (square && img_w < content_w - 120.0F * z) {
+          float_wrap.active = true;
+          float_wrap.on_left = (blk.image_wrap == ImageWrapMode::SquareLeft);
+          float_wrap.page = pages.size() - 1;
+          float_wrap.bottom = placed.y + placed.height + 8.0F * z;
+          float_wrap.left_edge = placed.x;
+          float_wrap.right_edge = placed.x + placed.width;
+          continue;
+        }
+        if (overlay) {
+          continue;
+        }
         cursor_y += card_h + 14.0F * z;
         continue;
       }
@@ -1013,6 +1063,7 @@ struct WordLayoutEngine {
         continue;
       }
     }
+    clear_float();
 
     // Resolve exact live physical page numbers on all laid-out TOC blocks
     for (auto& vis : visuals) {
@@ -2903,22 +2954,28 @@ public:
 
     // 2. Paint non-text blocks (Images, Charts, Videos, HorizontalRules, Web PageBreaks) + 8-handle selection
     const std::size_t cur_sel_blk = shared_->controller.SelectedBlockIndex();
+    auto paint_image_card = [&](const LaidOutBlockVisual& vis) {
+      paint.DrawRect(vis.bounds, Color::White(), CornerRadii{4.0F});
+      paint.DrawBorder(vis.bounds, Color::Rgb(224, 229, 236), StrokeStyle{.width = 1.0F}, CornerRadii{4.0F});
+      const Rect img_r{vis.bounds.x + 6.0F, vis.bounds.y + 6.0F, vis.bounds.width - 12.0F, vis.bounds.height - 26.0F * z};
+      if (vis.image && vis.image->HasValue()) {
+        paint.DrawImage(*vis.image, img_r);
+      } else {
+        paint.DrawRect(img_r, Color::Rgb(242, 245, 250), CornerRadii{3.0F});
+      }
+      if (!vis.caption.empty()) {
+        paint.DrawText({vis.bounds.x + 8.0F, vis.bounds.y + vis.bounds.height - 19.0F * z, vis.bounds.width - 16.0F, 16.0F * z},
+                       vis.caption, TextStyle{Font::System(10.5F * z).WithSlant(FontSlant::Italic), Color::Rgb(96, 106, 120)},
+                       TextLayoutOptions{.align = TextAlign::Center});
+      }
+      if (vis.wrap == ImageWrapMode::BehindText) {
+        paint.DrawRect(vis.bounds, Color::Rgb(255, 255, 255, 0.38F), CornerRadii{4.0F});
+      }
+    };
     for (const auto& vis : layout.visuals) {
       if (!vis.bounds.Intersects(visible)) continue;
       if (vis.kind == BlockKind::Image) {
-        paint.DrawRect(vis.bounds, Color::White(), CornerRadii{4.0F});
-        paint.DrawBorder(vis.bounds, Color::Rgb(224, 229, 236), StrokeStyle{.width = 1.0F}, CornerRadii{4.0F});
-        const Rect img_r{vis.bounds.x + 6.0F, vis.bounds.y + 6.0F, vis.bounds.width - 12.0F, vis.bounds.height - 26.0F * z};
-        if (vis.image && vis.image->HasValue()) {
-          paint.DrawImage(*vis.image, img_r);
-        } else {
-          paint.DrawRect(img_r, Color::Rgb(242, 245, 250), CornerRadii{3.0F});
-        }
-        if (!vis.caption.empty()) {
-          paint.DrawText({vis.bounds.x + 8.0F, vis.bounds.y + vis.bounds.height - 19.0F * z, vis.bounds.width - 16.0F, 16.0F * z},
-                         vis.caption, TextStyle{Font::System(10.5F * z).WithSlant(FontSlant::Italic), Color::Rgb(96, 106, 120)},
-                         TextLayoutOptions{.align = TextAlign::Center});
-        }
+        if (vis.wrap != ImageWrapMode::InFrontOfText) paint_image_card(vis);
       } else if (vis.kind == BlockKind::Chart && vis.chart) {
         PaintChartInCanvas(paint, *vis.chart, vis.bounds, z);
       } else if (vis.kind == BlockKind::Video && vis.video) {
@@ -3091,6 +3148,27 @@ public:
         paint.DrawLine({tm.bounds.x, tm.bounds.y + tm.bounds.height},
                        {tm.bounds.x + tm.bounds.width, tm.bounds.y + tm.bounds.height},
                        line_c, StrokeStyle{.width = 1.7F});
+      } else if (tm.border_preset == TableBorderPreset::Custom) {
+        const StrokeStyle st{.width = tm.border_width};
+        const auto& s = tm.border_sides;
+        const float x0 = tm.bounds.x;
+        const float x1 = tm.bounds.x + tm.bounds.width;
+        const float y0 = tm.bounds.y;
+        const float y1 = tm.bounds.y + tm.bounds.height;
+        if (s.top) paint.DrawLine({x0, y0}, {x1, y0}, tm.border_color, st);
+        if (s.bottom) paint.DrawLine({x0, y1}, {x1, y1}, tm.border_color, st);
+        if (s.left) paint.DrawLine({x0, y0}, {x0, y1}, tm.border_color, st);
+        if (s.right) paint.DrawLine({x1, y0}, {x1, y1}, tm.border_color, st);
+        if (s.inside_h) {
+          for (std::size_t ri = 1; ri + 1 < tm.row_y.size(); ++ri) {
+            paint.DrawLine({x0, tm.row_y[ri]}, {x1, tm.row_y[ri]}, tm.border_color, st);
+          }
+        }
+        if (s.inside_v) {
+          for (std::size_t ci = 1; ci + 1 < tm.col_x.size(); ++ci) {
+            paint.DrawLine({tm.col_x[ci], y0}, {tm.col_x[ci], y1}, tm.border_color, st);
+          }
+        }
       }
     }
     // Live accent guide line while dragging a table column/row divider
@@ -3212,6 +3290,14 @@ public:
         paint.PopClip();
       } else {
         sl.layout->Paint(paint, sl.text_origin);
+      }
+    }
+
+    for (const auto& vis : layout.visuals) {
+      if (vis.kind == BlockKind::Image && vis.wrap == ImageWrapMode::InFrontOfText && vis.bounds.Intersects(visible)) {
+        paint.DrawRect({vis.bounds.x + 2.0F, vis.bounds.y + 4.0F, vis.bounds.width, vis.bounds.height},
+                       Color::Rgb(15, 23, 42, 0.16F), CornerRadii{5.0F});
+        paint_image_card(vis);
       }
     }
 

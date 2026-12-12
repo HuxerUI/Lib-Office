@@ -2979,6 +2979,135 @@ View WordVerticalRuler(OfficeController controller, float margin_top_pt, float z
       });
 }
 
+[[huxerui::composable]]
+View TablePropertiesPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
+                                std::size_t block_index) {
+  TableProperties init;
+  if (const OfficeDocument* d = controller.Document();
+      d && d->Word() && block_index < d->Word()->blocks.size() &&
+      d->Word()->blocks[block_index].kind == BlockKind::Table) {
+    const auto& t = d->Word()->blocks[block_index].table;
+    init.align = (t.table_align == ParagraphAlign::Default) ? ParagraphAlign::Left : t.table_align;
+    init.width_percent = t.width_percent;
+    init.cell_padding_pt = t.cell_padding_pt;
+    init.border_preset = t.border_preset;
+    init.custom_borders = t.EffectiveBorders();
+    init.border_width_pt = t.border_width_pt;
+    init.border_color_rgb = t.border_color_rgb;
+    init.banded_rows = t.banded_rows;
+    init.header_row = !t.rows.empty() && t.rows.front().is_header_row;
+    init.rows_cant_split = !t.rows.empty() && t.rows.front().cant_split;
+  }
+
+  auto align_st = UseState<int>(static_cast<int>(init.align));
+  auto width_val = UseState(TextEditingValue::FromText(FormatPtInput(init.width_percent)));
+  auto pad_val = UseState(TextEditingValue::FromText(FormatPtInput(init.cell_padding_pt)));
+  auto bw_val = UseState(TextEditingValue::FromText(FormatPtInput(init.border_width_pt)));
+  auto e_top = UseState<bool>(bool{init.custom_borders.top});
+  auto e_bot = UseState<bool>(bool{init.custom_borders.bottom});
+  auto e_left = UseState<bool>(bool{init.custom_borders.left});
+  auto e_right = UseState<bool>(bool{init.custom_borders.right});
+  auto e_ih = UseState<bool>(bool{init.custom_borders.inside_h});
+  auto e_iv = UseState<bool>(bool{init.custom_borders.inside_v});
+  auto hdr_st = UseState<bool>(bool{init.header_row});
+  auto band_st = UseState<bool>(bool{init.banded_rows});
+  auto split_st = UseState<bool>(bool{init.rows_cant_split});
+  auto col_st = UseState(std::string{init.border_color_rgb});
+
+  const ParagraphAlign cur_align = static_cast<ParagraphAlign>(static_cast<int>(align_st));
+  const bool ct = e_top, cb = e_bot, cl = e_left, cr = e_right, cih = e_ih, civ = e_iv;
+  const bool chdr = hdr_st, cband = band_st, csplit = split_st;
+  const std::string ccol = col_st;
+  auto input_theme = CompactInputTheme(pal.accent, false, 11.5F, FontWeight::Regular, pal.ink, 24.0F);
+
+  auto num_row = [&](std::string lbl, State<TextEditingValue> st) {
+    return Row {
+      Text(std::move(lbl)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
+      Theme(input_theme, TextField(st).OnChanged([st](const TextEditingValue& v) { st = v; }).With(Frame{.width = 76.0F})),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center));
+  };
+  auto toggle_chip = [&](std::string lbl, bool on, State<bool> st, float w) {
+    return MiniToggle(std::move(lbl), pal, on, true, FontWeight::Regular, FontSlant::Normal,
+                      TextDecoration::None, [st, on] { st = !on; }, w);
+  };
+
+  Views swatches;
+  for (const char* hex : {"CBD5E1", "2B579A", "217346", "374151", "D97706", "DC2626"}) {
+    const bool sel = (ccol == hex);
+    swatches.Add(Column {}.With(
+                     Frame{.width = 16.0F, .height = 16.0F},
+                     Background(ParseHexColor(hex, pal.border_strong)),
+                     Border(sel ? pal.accent : pal.border_strong, sel ? 2.0F : 1.0F),
+                     CornerRadius(3.0F),
+                     PointerCursor(PointerCursorKind::Hand))
+                     .OnClick([col_st, h = std::string(hex)] { col_st = h; }));
+  }
+
+  return Column {
+    Text(Tr(strings::dlg_tbl_title)).Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+    Row {
+      Text(Tr(strings::dlg_tbl_align)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
+      MiniIconToggle(IconKind::AlignLeft, pal, cur_align == ParagraphAlign::Left, true,
+                     [align_st] { align_st = static_cast<int>(ParagraphAlign::Left); }, 28.0F),
+      MiniIconToggle(IconKind::AlignCenter, pal, cur_align == ParagraphAlign::Center, true,
+                     [align_st] { align_st = static_cast<int>(ParagraphAlign::Center); }, 28.0F),
+      MiniIconToggle(IconKind::AlignRight, pal, cur_align == ParagraphAlign::Right, true,
+                     [align_st] { align_st = static_cast<int>(ParagraphAlign::Right); }, 28.0F),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    num_row(Tr(strings::dlg_tbl_width), width_val),
+    num_row(Tr(strings::dlg_tbl_padding), pad_val),
+    num_row(Tr(strings::dlg_tbl_border_w), bw_val),
+    Text(Tr(strings::dlg_tbl_borders)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
+    Row {
+      toggle_chip(Tr(strings::dlg_tbl_edge_top), ct, e_top, 64.0F),
+      toggle_chip(Tr(strings::dlg_tbl_edge_bot), cb, e_bot, 64.0F),
+      toggle_chip(Tr(strings::dlg_tbl_edge_left), cl, e_left, 64.0F),
+      toggle_chip(Tr(strings::dlg_tbl_edge_right), cr, e_right, 64.0F),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      toggle_chip(Tr(strings::dlg_tbl_edge_ih), cih, e_ih, 84.0F),
+      toggle_chip(Tr(strings::dlg_tbl_edge_iv), civ, e_iv, 84.0F),
+      Spacer(),
+      Row { std::move(swatches) }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      toggle_chip(Tr(strings::ctx_tbl_header_row), chdr, hdr_st, 92.0F),
+      toggle_chip(Tr(strings::ctx_tbl_banded_rows), cband, band_st, 108.0F),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    toggle_chip(Tr(strings::dlg_tbl_cant_split), csplit, split_st, 204.0F),
+    Row {
+      Spacer(),
+      MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
+                 TextDecoration::None, [ctx] { ctx.Dismiss(); }, 58.0F),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(14.0F, 5.0F)),
+          Background(pal.accent),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, block_index, align_st, width_val, pad_val, bw_val,
+                    e_top, e_bot, e_left, e_right, e_ih, e_iv, hdr_st, band_st, split_st, col_st, ctx] {
+            TableProperties p;
+            p.align = static_cast<ParagraphAlign>(static_cast<int>(align_st));
+            p.width_percent = ParseDoubleSafe(width_val->text, 100.0);
+            p.cell_padding_pt = ParseDoubleSafe(pad_val->text, 5.4);
+            p.border_width_pt = ParseDoubleSafe(bw_val->text, 0.5);
+            p.border_preset = TableBorderPreset::Custom;
+            p.custom_borders = {e_top, e_bot, e_left, e_right, e_ih, e_iv};
+            p.border_color_rgb = static_cast<std::string>(col_st);
+            p.header_row = static_cast<bool>(hdr_st);
+            p.banded_rows = static_cast<bool>(band_st);
+            p.rows_cant_split = static_cast<bool>(split_st);
+            controller.ApplyTableProperties(block_index, p);
+            ctx.Dismiss();
+          }),
+    }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(6.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
 
 #undef Tr
 } // namespace huxerui::office::internal
