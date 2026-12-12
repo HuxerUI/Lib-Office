@@ -24,4 +24,9 @@ void PaintSlideContent(PaintContext& paint, const OfficeDocument& doc, const Sli
 huxerui::View SlideStageSurface(OfficeController controller, bool editable,
                                 SlideStageCallbacks callbacks = {});
 
+[[huxerui::composable]]
+huxerui::View SlideshowPlayerSurface(OfficeController controller, std::string prev_label,
+                                     std::string next_label, std::string laser_label,
+                                     std::string exit_label);
+
 } // namespace huxerui::office::internal

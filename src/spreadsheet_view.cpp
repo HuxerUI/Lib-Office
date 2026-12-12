@@ -613,12 +613,16 @@ public:
       if (sr.Intersects(clip_rect)) {
         const bool multi = (sel_r1 > sel_r0 || sel_c1 > sel_c0);
         if (multi) {
-          paint.DrawRect(sr, Color{accent.red, accent.green, accent.blue, 0.10F});
-          const float ax = CellLeftX(sel.anchor_col, m, sx, is_frozen_c);
-          const float ay = CellTopY(sel.anchor_row, m, sy, is_frozen_r);
-          paint.DrawRect({ax + 1.0F, ay + 1.0F, m.ColWidth(sel.anchor_col) - 2.0F,
-                          std::max(0.0F, m.RowHeight(sel.anchor_row) - 2.0F)},
-                         Color::Rgb(255, 255, 255, 0.45F));
+          const Color tint{accent.red, accent.green, accent.blue, 0.11F};
+          const float ax0 = CellLeftX(sel.anchor_col, m, sx, is_frozen_c);
+          const float ax1 = CellRightX(sel.anchor_col, m, sx, is_frozen_c);
+          const float ay0 = CellTopY(sel.anchor_row, m, sy, is_frozen_r);
+          const float ay1 = CellBottomY(sel.anchor_row, m, sy, is_frozen_r);
+          // Shade selected range around the anchor cell so anchor text stays 100% crisp
+          if (ay0 > sr.y) paint.DrawRect({sr.x, sr.y, sr.width, ay0 - sr.y}, tint);
+          if (ay1 < sr.y + sr.height) paint.DrawRect({sr.x, ay1, sr.width, sr.y + sr.height - ay1}, tint);
+          if (ax0 > sr.x) paint.DrawRect({sr.x, ay0, ax0 - sr.x, ay1 - ay0}, tint);
+          if (ax1 < sr.x + sr.width) paint.DrawRect({ax1, ay0, sr.x + sr.width - ax1, ay1 - ay0}, tint);
         }
         paint.DrawBorder({sr.x + 0.5F, sr.y + 0.5F, std::max(0.0F, sr.width - 1.0F), std::max(0.0F, sr.height - 1.0F)},
                          accent, line2);
@@ -1064,6 +1068,45 @@ void SpreadsheetGridExtension::Update(ViewNode&, const SpreadsheetGridModifier& 
   InvalidatePaint();
 }
 
+struct AutoFocusOnceModifier;
+
+class AutoFocusOnceExtension final : public NodeExtension {
+public:
+  AutoFocusOnceExtension(ViewNode&, const AutoFocusOnceModifier& mod);
+  void Update(ViewNode&, const AutoFocusOnceModifier& mod);
+
+  FrameResult OnFrame(ViewNode&, const FrameInfo&) override {
+    if (!done_) {
+      done_ = true;
+      (void)handle_.RequestFocus(false);
+    }
+    return {.needs_frame = false};
+  }
+
+private:
+  ViewHandle handle_;
+  std::uint64_t token_ = 0;
+  bool done_ = false;
+};
+
+struct AutoFocusOnceModifier {
+  using Extension = AutoFocusOnceExtension;
+  ViewHandle handle;
+  std::uint64_t token = 0;
+  bool operator==(const AutoFocusOnceModifier&) const = default;
+};
+
+AutoFocusOnceExtension::AutoFocusOnceExtension(ViewNode&, const AutoFocusOnceModifier& mod)
+    : handle_(mod.handle), token_(mod.token) {}
+
+void AutoFocusOnceExtension::Update(ViewNode&, const AutoFocusOnceModifier& mod) {
+  handle_ = mod.handle;
+  if (token_ != mod.token) {
+    token_ = mod.token;
+    done_ = false;
+  }
+}
+
 [[huxerui::composable]]
 View FloatingCellEditor(OfficeController controller, InlineCellEditInfo info,
                         State<InlineCellEditInfo> edit_state, ViewHandle grid_handle) {
@@ -1074,7 +1117,6 @@ View FloatingCellEditor(OfficeController controller, InlineCellEditInfo info,
   if (synced_key != cur_key) {
     val = TextEditingValue::FromText(info.initial_text);
     synced_key = cur_key;
-    UseApplicationTaskScope().Post([tf_handle] { (void)tf_handle.RequestFocus(false); });
   }
   TextFieldStyle tf = TextFieldStyle::Default();
   tf.variant = TextFieldVariant::Outlined;
@@ -1108,7 +1150,8 @@ View FloatingCellEditor(OfficeController controller, InlineCellEditInfo info,
                 })
                 .With(Frame{.width = std::max(80.0F, info.rect.width + 24.0F),
                             .height = std::max(22.0F, info.rect.height)},
-                      tf_handle)
+                      tf_handle,
+                      AutoFocusOnceModifier{tf_handle, cur_key})
                 .On<ViewEvents::KeyDown>([controller, info, val, edit_state, grid_handle](const KeyEvent& ev) {
                   if (ev.key == Key::Escape) {
                     edit_state = InlineCellEditInfo{};

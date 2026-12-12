@@ -4892,89 +4892,9 @@ huxerui::View OfficeView(OfficeController controller, OfficeViewOptions options)
   }
   if (fmt == DocumentFormat::Pptx) {
     if (controller.IsPresenting()) {
-      const OfficeDocument* doc = controller.Document();
-      if (doc && doc->PresentationData() && !doc->PresentationData()->slides.empty()) {
-        const auto& pres = *doc->PresentationData();
-        const std::size_t idx = std::min(controller.ActiveSlideIndex(), pres.slides.size() - 1);
-        const Slide& slide = pres.slides[idx];
-        const SlideVisualTheme theme = ResolveSlideTheme(pres.theme_id);
-        const Color sbg = slide.background_rgb.empty() ? theme.slide_bg : ParseHexColor(slide.background_rgb, theme.slide_bg);
-        std::string body_txt;
-        for (const auto& el : slide.elements) {
-          if (el.kind == SlideElementKind::Body || el.kind == SlideElementKind::TextBox) {
-            if (!body_txt.empty()) body_txt += "\n\n";
-            body_txt += el.PlainText();
-          }
-        }
-        return Column {
-          Row {
-            Spacer(),
-            Column {
-              Column {}.With(Frame{.height = 8.0F}, Background(theme.stripe)),
-              Column {
-                Text(slide.title).Style(TextStyle{Font::System(38.0F).WithWeight(FontWeight::Bold), theme.title_ink}),
-                Column {}.With(Frame{.height = 2.0F}, Background(theme.divider)),
-                Text(body_txt).Style(TextStyle{Font::System(20.0F), theme.body_ink}).With(Grow()),
-                Row {
-                  Text(std::to_string(idx + 1) + " / " + std::to_string(pres.slides.size()))
-                      .Style(TextStyle{Font::System(12.0F), theme.footer_ink}),
-                  Spacer(),
-                },
-              }.With(Grow(), Spacing(22.0F), Padding(54.0F), CrossAlign(CrossAxisAlignment::Stretch)),
-            }.With(
-                Frame{.width = 960.0F, .height = 540.0F},
-                Background(sbg),
-                CrossAlign(CrossAxisAlignment::Stretch),
-                PointerCursor(PointerCursorKind::Hand))
-                .OnClick([controller] { controller.NextSlide(); }),
-            Spacer(),
-          }.With(Grow(), CrossAlign(CrossAxisAlignment::Center)),
-          Row {
-            Spacer(),
-            Row {
-              Text(Tr(strings::btn_prev)).Style(TextStyle{
-                  Font::System(12.0F).WithWeight(FontWeight::Medium),
-                  idx > 0 ? Color::White() : Color::Rgb(110, 118, 130)}),
-            }.With(Frame{.width = 70.0F, .height = 28.0F},
-                   MainAlign(MainAxisAlignment::Center),
-                   CrossAlign(CrossAxisAlignment::Center),
-                   Background(idx > 0 ? Color::Rgb(42, 48, 60) : Color::Rgb(30, 34, 42)),
-                   Border(Color::Rgb(62, 70, 86), 1.0F),
-                   CornerRadius(4.0F),
-                   PointerCursor(idx > 0 ? PointerCursorKind::Hand : PointerCursorKind::Default))
-                .OnClick([controller, can = (idx > 0)] {
-                  if (can) controller.PrevSlide();
-                }),
-            Text(std::to_string(idx + 1) + " / " + std::to_string(pres.slides.size()))
-                .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::Medium), Color::Rgb(220, 226, 236)})
-                .With(Padding(EdgeInsets::Symmetric(8.0F, 0.0F))),
-            Row {
-              Text(Tr(strings::btn_next)).Style(TextStyle{
-                  Font::System(12.0F).WithWeight(FontWeight::Medium),
-                  idx + 1 < pres.slides.size() ? Color::White() : Color::Rgb(110, 118, 130)}),
-            }.With(Frame{.width = 70.0F, .height = 28.0F},
-                   MainAlign(MainAxisAlignment::Center),
-                   CrossAlign(CrossAxisAlignment::Center),
-                   Background(idx + 1 < pres.slides.size() ? Color::Rgb(42, 48, 60) : Color::Rgb(30, 34, 42)),
-                   Border(Color::Rgb(62, 70, 86), 1.0F),
-                   CornerRadius(4.0F),
-                   PointerCursor(idx + 1 < pres.slides.size() ? PointerCursorKind::Hand : PointerCursorKind::Default))
-                .OnClick([controller, can = (idx + 1 < pres.slides.size())] {
-                  if (can) controller.NextSlide();
-                }),
-            Row {
-              Text(Tr(strings::btn_exit_show)).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
-            }.With(Frame{.width = 92.0F, .height = 28.0F},
-                   MainAlign(MainAxisAlignment::Center),
-                   CrossAlign(CrossAxisAlignment::Center),
-                   Background(Color::Rgb(210, 71, 38)),
-                   CornerRadius(4.0F),
-                   PointerCursor(PointerCursorKind::Hand))
-                .OnClick([controller] { controller.SetPresenting(false); }),
-            Spacer(),
-          }.With(Spacing(10.0F), Padding(12.0F), Background(Color::Rgb(24, 28, 36)), CrossAlign(CrossAxisAlignment::Center)),
-        }.With(Grow(), Background(Color::Rgb(14, 17, 22)), CrossAlign(CrossAxisAlignment::Stretch));
-      }
+      return internal::SlideshowPlayerSurface(
+          controller, Tr(strings::btn_prev), Tr(strings::btn_next),
+          Tr(strings::btn_laser), Tr(strings::btn_exit_show));
     }
 
     Views stage_col;

@@ -841,6 +841,45 @@ void PaintSlideContent(PaintContext& paint, const OfficeDocument& doc, const Sli
   paint.PopClip();
 }
 
+struct SlideAutoFocusModifier;
+
+class SlideAutoFocusExtension final : public NodeExtension {
+public:
+  SlideAutoFocusExtension(ViewNode&, const SlideAutoFocusModifier& mod);
+  void Update(ViewNode&, const SlideAutoFocusModifier& mod);
+
+  FrameResult OnFrame(ViewNode&, const FrameInfo&) override {
+    if (!done_) {
+      done_ = true;
+      (void)handle_.RequestFocus(false);
+    }
+    return {.needs_frame = false};
+  }
+
+private:
+  ViewHandle handle_;
+  std::uint64_t token_ = 0;
+  bool done_ = false;
+};
+
+struct SlideAutoFocusModifier {
+  using Extension = SlideAutoFocusExtension;
+  ViewHandle handle;
+  std::uint64_t token = 0;
+  bool operator==(const SlideAutoFocusModifier&) const = default;
+};
+
+SlideAutoFocusExtension::SlideAutoFocusExtension(ViewNode&, const SlideAutoFocusModifier& mod)
+    : handle_(mod.handle), token_(mod.token) {}
+
+void SlideAutoFocusExtension::Update(ViewNode&, const SlideAutoFocusModifier& mod) {
+  handle_ = mod.handle;
+  if (token_ != mod.token) {
+    token_ = mod.token;
+    done_ = false;
+  }
+}
+
 [[huxerui::composable]]
 View FloatingSlideTextEditor(OfficeController controller, InlineSlideEditInfo info,
                              State<InlineSlideEditInfo> edit_state, ViewHandle stage_handle) {
@@ -852,7 +891,6 @@ View FloatingSlideTextEditor(OfficeController controller, InlineSlideEditInfo in
   if (synced_key != cur_key) {
     val = TextEditingValue::FromText(info.initial_text);
     synced_key = cur_key;
-    UseApplicationTaskScope().Post([tf_handle] { (void)tf_handle.RequestFocus(false); });
   }
   TextFieldStyle tf = TextFieldStyle::Default();
   tf.variant = TextFieldVariant::Outlined;
@@ -885,7 +923,8 @@ View FloatingSlideTextEditor(OfficeController controller, InlineSlideEditInfo in
                 })
                 .With(Frame{.width = std::max(96.0F, info.rect.width),
                             .height = std::max(32.0F, info.rect.height)},
-                      tf_handle)
+                      tf_handle,
+                      SlideAutoFocusModifier{tf_handle, cur_key})
                 .On<ViewEvents::KeyDown>([edit_state, stage_handle](const KeyEvent& ev) {
                   if (ev.key == Key::Escape) {
                     edit_state = InlineSlideEditInfo{};
@@ -908,7 +947,7 @@ huxerui::View SlideStageSurface(OfficeController controller, bool editable, Slid
   const std::size_t active_s = std::min(controller.ActiveSlideIndex(), pres.slides.size() - 1);
   const float zoom = controller.Zoom();
   const float aspect_h = static_cast<float>(pres.slide_height_pt / std::max(1.0, pres.slide_width_pt));
-  const float stage_w = std::clamp(static_cast<float>(pres.slide_width_pt) * 0.86F * zoom, 500.0F, 1280.0F);
+  const float stage_w = std::clamp(static_cast<float>(pres.slide_width_pt) * 0.62F * zoom, 420.0F, 1280.0F);
   const float stage_h = stage_w * aspect_h;
   const float scale = static_cast<float>(stage_w / std::max(100.0, pres.slide_width_pt));
 
@@ -999,6 +1038,329 @@ huxerui::View SlideStageSurface(OfficeController controller, bool editable, Slid
     }.With(Frame{.width = stage_w, .height = stage_h});
   }
   return stage;
+}
+
+namespace {
+
+struct SlideshowShared {
+  OfficeController controller;
+  ViewHandle player_handle;
+  State<bool> laser_enabled;
+  State<int> elapsed_seconds;
+};
+
+struct SlideshowCanvasModifier;
+
+class SlideshowCanvasExtension final : public NodeExtension {
+public:
+  SlideshowCanvasExtension(ViewNode&, const SlideshowCanvasModifier& mod);
+  void Update(ViewNode&, const SlideshowCanvasModifier& mod);
+
+  bool HitTest(ViewNode& node, Point point) const override {
+    return node.IsEnabled() && node.ContentBounds().Contains(point);
+  }
+
+  void OnHover(ViewNode&, const HoverEvent& ev) override {
+    if (ev.type == HoverEventType::Leave) {
+      hover_pos_.reset();
+    } else {
+      hover_pos_ = ev.position;
+    }
+    const bool laser = shared_->laser_enabled;
+    if (laser) InvalidatePaint();
+  }
+
+  PointerResult OnPointer(ViewNode&, const PointerEvent& ev) override {
+    if (ev.type == PointerEventType::Move) {
+      hover_pos_ = ev.position;
+      const bool laser = shared_->laser_enabled;
+      if (laser) InvalidatePaint();
+      return PointerResult::Ignored;
+    }
+    if (ev.type == PointerEventType::Down) {
+      (void)shared_->player_handle.RequestFocus(false);
+      if (ev.changed_button == PointerButton::Primary || ev.changed_button == PointerButton::None) {
+        shared_->controller.NextSlide();
+        return PointerResult::Handled;
+      }
+      if (ev.changed_button == PointerButton::Secondary) {
+        shared_->controller.PrevSlide();
+        return PointerResult::Handled;
+      }
+    }
+    return PointerResult::Ignored;
+  }
+
+  PaintInvalidation PrepareGeometry(ViewNode&, TextMeasurer&) override {
+    const std::size_t cur_s = shared_->controller.ActiveSlideIndex();
+    const std::uint64_t d_rev = ControllerAccess::DocRevision(shared_->controller);
+    if (initialized_ && cur_s != last_slide_) {
+      prev_slide_ = last_slide_;
+      trans_dir_ = (cur_s > last_slide_) ? 1.0F : -1.0F;
+      trans_progress_ = 0.0F;
+      last_slide_ = cur_s;
+      obs_doc_rev_ = d_rev;
+      return PaintInvalidation::Foreground;
+    }
+    if (!initialized_) {
+      initialized_ = true;
+      last_slide_ = cur_s;
+      prev_slide_ = cur_s;
+      trans_progress_ = 1.0F;
+      start_time_ = std::chrono::steady_clock::now();
+    }
+    if (d_rev != obs_doc_rev_) {
+      obs_doc_rev_ = d_rev;
+      return PaintInvalidation::Foreground;
+    }
+    return PaintInvalidation::None;
+  }
+
+  FrameResult OnFrame(ViewNode&, const FrameInfo& frame) override {
+    if (!focused_once_) {
+      focused_once_ = true;
+      (void)shared_->player_handle.RequestFocus(false);
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const int sec = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(now - start_time_).count());
+    const int cur_sec = shared_->elapsed_seconds;
+    if (sec != cur_sec) {
+      shared_->elapsed_seconds = sec;
+    }
+    if (trans_progress_ < 1.0F) {
+      trans_progress_ = std::min(1.0F, trans_progress_ + static_cast<float>(frame.delta_time) / 0.42F);
+      InvalidatePaint();
+    }
+    // Keep lightweight frame pulse so elapsed timer & transitions stay smooth
+    return {.needs_frame = true};
+  }
+
+  void PaintAboveContent(const ViewNode& node, PaintContext& paint) const override {
+    auto doc = ControllerAccess::SharedDoc(shared_->controller);
+    if (!doc || !doc->PresentationData() || doc->PresentationData()->slides.empty()) return;
+    const auto& pres = *doc->PresentationData();
+    const std::size_t idx = std::min(shared_->controller.ActiveSlideIndex(), pres.slides.size() - 1);
+    const std::size_t prev_idx = std::min(prev_slide_, pres.slides.size() - 1);
+    const Slide& cur_slide = pres.slides[idx];
+
+    const Rect bounds = node.ContentBounds();
+    paint.PushClip(bounds);
+    paint.PushTransform({.translate_x = bounds.x, .translate_y = bounds.y});
+    paint.DrawRect({0.0F, 0.0F, bounds.width, bounds.height}, Color::Rgb(12, 15, 20));
+
+    // Fit 16:9 or 4:3 slide centered inside theater viewport
+    const float avail_w = std::max(100.0F, bounds.width - 48.0F);
+    const float avail_h = std::max(80.0F, bounds.height - 48.0F);
+    const float slide_aspect = static_cast<float>(pres.slide_width_pt / std::max(1.0, pres.slide_height_pt));
+    float sw = avail_w;
+    float sh = sw / slide_aspect;
+    if (sh > avail_h) {
+      sh = avail_h;
+      sw = sh * slide_aspect;
+    }
+    const Rect stage{(bounds.width - sw) * 0.5F, (bounds.height - sh) * 0.5F, sw, sh};
+
+    // Ease-out cubic for buttery transitions
+    const float raw_t = std::clamp(trans_progress_, 0.0F, 1.0F);
+    const float inv = 1.0F - raw_t;
+    const float t = 1.0F - inv * inv * inv;
+    const std::string& tr = cur_slide.transition;
+    const bool animating = (raw_t < 0.999F && prev_idx != idx && !tr.empty() && tr != "none");
+
+    paint.DrawShadow(stage, Color::Rgb(0, 0, 0, 0.45F), {0.0F, 8.0F}, 28.0F, 0.0F);
+    paint.PushClip(stage);
+    if (!animating) {
+      PaintSlideContent(paint, *doc, cur_slide, pres, stage);
+    } else if (tr == "push") {
+      const float dx_out = -trans_dir_ * sw * t;
+      const float dx_in = trans_dir_ * sw * (1.0F - t);
+      PaintSlideContent(paint, *doc, pres.slides[prev_idx], pres, {stage.x + dx_out, stage.y, sw, sh});
+      PaintSlideContent(paint, *doc, cur_slide, pres, {stage.x + dx_in, stage.y, sw, sh});
+    } else if (tr == "wipe") {
+      PaintSlideContent(paint, *doc, pres.slides[prev_idx], pres, stage);
+      paint.PushClip({stage.x, stage.y, sw * t, sh});
+      PaintSlideContent(paint, *doc, cur_slide, pres, stage);
+      paint.PopClip();
+    } else if (tr == "zoom") {
+      PaintSlideContent(paint, *doc, pres.slides[prev_idx], pres, stage);
+      const float s = 0.84F + 0.16F * t;
+      const float zw = sw * s;
+      const float zh = sh * s;
+      const Rect zr{stage.x + (sw - zw) * 0.5F, stage.y + (sh - zh) * 0.5F, zw, zh};
+      PaintSlideContent(paint, *doc, cur_slide, pres, zr);
+    } else {
+      // "fade" cross-dissolve curtain
+      if (t < 0.5F) {
+        PaintSlideContent(paint, *doc, pres.slides[prev_idx], pres, stage);
+        paint.DrawRect(stage, Color::Rgb(12, 15, 20, t * 2.0F));
+      } else {
+        PaintSlideContent(paint, *doc, cur_slide, pres, stage);
+        paint.DrawRect(stage, Color::Rgb(12, 15, 20, (1.0F - t) * 2.0F));
+      }
+    }
+    paint.PopClip();
+
+    // Glowing red Laser Pointer overlay
+    const bool laser_on = shared_->laser_enabled;
+    if (laser_on && hover_pos_.has_value()) {
+      const Point lp = *hover_pos_;
+      paint.DrawCircle(lp, 18.0F, Color::Rgb(255, 42, 42, 0.16F));
+      paint.DrawCircle(lp, 10.0F, Color::Rgb(255, 42, 42, 0.42F));
+      paint.DrawCircle(lp, 4.5F, Color::Rgb(255, 36, 36, 0.96F));
+      paint.DrawCircle(lp, 1.8F, Color::Rgb(255, 224, 224, 0.98F));
+    }
+
+    paint.PopTransform();
+    paint.PopClip();
+  }
+
+private:
+  std::shared_ptr<SlideshowShared> shared_;
+  bool initialized_ = false;
+  bool focused_once_ = false;
+  std::size_t last_slide_ = 0;
+  std::size_t prev_slide_ = 0;
+  std::uint64_t obs_doc_rev_ = 0;
+  float trans_progress_ = 1.0F;
+  float trans_dir_ = 1.0F;
+  std::chrono::steady_clock::time_point start_time_{std::chrono::steady_clock::now()};
+  std::optional<Point> hover_pos_;
+};
+
+struct SlideshowCanvasModifier {
+  using Extension = SlideshowCanvasExtension;
+  std::shared_ptr<SlideshowShared> shared;
+  std::size_t slide_idx = 0;
+  bool laser = false;
+  bool operator==(const SlideshowCanvasModifier&) const = default;
+};
+
+SlideshowCanvasExtension::SlideshowCanvasExtension(ViewNode&, const SlideshowCanvasModifier& mod)
+    : shared_(mod.shared) {}
+
+void SlideshowCanvasExtension::Update(ViewNode&, const SlideshowCanvasModifier& mod) {
+  shared_ = mod.shared;
+  InvalidatePaint();
+}
+
+std::string FormatElapsedMMSS(int secs) {
+  const int m = std::max(0, secs) / 60;
+  const int s = std::max(0, secs) % 60;
+  char buf[16];
+  std::snprintf(buf, sizeof(buf), "%02d:%02d", m, s);
+  return buf;
+}
+
+} // namespace
+
+[[huxerui::composable]]
+huxerui::View SlideshowPlayerSurface(OfficeController controller, std::string prev_label,
+                                     std::string next_label, std::string laser_label,
+                                     std::string exit_label) {
+  auto doc = ControllerAccess::SharedDoc(controller);
+  if (!doc || !doc->PresentationData() || doc->PresentationData()->slides.empty()) {
+    return Column {}.With(Grow(), Background(Color::Rgb(12, 15, 20)));
+  }
+  const auto& pres = *doc->PresentationData();
+  const std::size_t idx = std::min(controller.ActiveSlideIndex(), pres.slides.size() - 1);
+  const std::size_t total = pres.slides.size();
+
+  auto laser_enabled = UseState(false);
+  auto elapsed_sec = UseState(0);
+  auto player_handle = UseViewHandle();
+
+  auto shared = std::make_shared<SlideshowShared>(SlideshowShared{
+      .controller = controller,
+      .player_handle = player_handle,
+      .laser_enabled = laser_enabled,
+      .elapsed_seconds = elapsed_sec,
+  });
+
+  const bool laser_on = laser_enabled;
+  const int secs = elapsed_sec;
+  const std::string& tr_name = pres.slides[idx].transition;
+
+  View theater = Column {}.With(
+      Grow(),
+      CrossAlign(CrossAxisAlignment::Stretch),
+      Focusable{},
+      player_handle,
+      PointerCursor(laser_on ? PointerCursorKind::Crosshair : PointerCursorKind::Hand),
+      SlideshowCanvasModifier{shared, idx, laser_on})
+      .On<ViewEvents::KeyDown>([controller, laser_enabled](const KeyEvent& ev) {
+        switch (ev.key) {
+          case Key::Escape: controller.SetPresenting(false); return true;
+          case Key::ArrowRight:
+          case Key::Space:
+          case Key::Enter:
+          case Key::PageDown: controller.NextSlide(); return true;
+          case Key::ArrowLeft:
+          case Key::Backspace:
+          case Key::PageUp: controller.PrevSlide(); return true;
+          case Key::L: {
+            const bool cur = laser_enabled;
+            laser_enabled = !cur;
+            return true;
+          }
+          default: return false;
+        }
+      });
+
+  auto hud_btn = [](std::string lbl, bool active, bool enabled, Color active_bg, std::function<void()> cb, float w) -> View {
+    return Row {
+      Text(std::move(lbl)).Style(TextStyle{
+          Font::System(12.0F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Medium),
+          enabled ? Color::White() : Color::Rgb(110, 118, 132)}),
+    }.With(
+        Frame{.width = w, .height = 28.0F},
+        MainAlign(MainAxisAlignment::Center),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background(active ? active_bg : (enabled ? Color::Rgb(42, 48, 60) : Color::Rgb(28, 32, 40))),
+        Border(active ? active_bg : Color::Rgb(64, 73, 88), 1.0F),
+        CornerRadius(6.0F),
+        PointerCursor(enabled ? PointerCursorKind::Hand : PointerCursorKind::Default))
+        .OnClick([enabled, cb = std::move(cb)] { if (enabled && cb) cb(); });
+  };
+
+  View hud_bar = Row {
+    Spacer(),
+    Row {
+      hud_btn(std::move(prev_label), false, idx > 0, Color::Rgb(42, 48, 60),
+              [controller] { controller.PrevSlide(); }, 68.0F),
+      Text(std::to_string(idx + 1) + " / " + std::to_string(total))
+          .Style(TextStyle{Font::Monospace(12.0F).WithWeight(FontWeight::SemiBold), Color::Rgb(236, 240, 248)})
+          .With(Padding(EdgeInsets::Symmetric(6.0F, 0.0F))),
+      hud_btn(std::move(next_label), false, idx + 1 < total, Color::Rgb(42, 48, 60),
+              [controller] { controller.NextSlide(); }, 68.0F),
+      Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(Color::Rgb(62, 70, 84))),
+      Text(FormatElapsedMMSS(secs))
+          .Style(TextStyle{Font::Monospace(12.0F), Color::Rgb(176, 188, 206)})
+          .With(Padding(EdgeInsets::Symmetric(6.0F, 0.0F))),
+      hud_btn(std::move(laser_label) + " (L)", laser_on, true, Color::Rgb(220, 38, 38),
+              [laser_enabled] { const bool c = laser_enabled; laser_enabled = !c; }, 86.0F),
+      (!tr_name.empty() && tr_name != "none")
+          ? View(Text(tr_name)
+                     .Style(TextStyle{Font::System(10.5F), Color::Rgb(165, 180, 200)})
+                     .With(Padding(EdgeInsets::Symmetric(6.0F, 2.0F)),
+                           Background(Color::Rgb(34, 40, 52)), CornerRadius(4.0F)))
+          : View(Column {}.With(Frame{.width = 1.0F})),
+      hud_btn(std::move(exit_label) + " (Esc)", true, true, Color::Rgb(210, 71, 38),
+              [controller] { controller.SetPresenting(false); }, 108.0F),
+    }.With(
+        Spacing(8.0F),
+        Padding(EdgeInsets::Symmetric(12.0F, 8.0F)),
+        Background(Color::Rgb(20, 24, 32, 0.92F)),
+        Border(Color::Rgb(58, 66, 82), 1.0F),
+        CornerRadius(10.0F),
+        Shadow{Color::Rgb(0, 0, 0, 0.36F), {0.0F, 4.0F}, 14.0F, 0.0F},
+        CrossAlign(CrossAxisAlignment::Center)),
+    Spacer(),
+  }.With(Padding(EdgeInsets::Symmetric(16.0F, 12.0F)), Background(Color::Rgb(12, 15, 20)));
+
+  return Column {
+    std::move(theater),
+    std::move(hud_bar),
+  }.With(Grow(), Background(Color::Rgb(12, 15, 20)), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 } // namespace huxerui::office::internal
