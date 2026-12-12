@@ -59,17 +59,41 @@ struct SelectionMetrics {
   bool operator==(const SelectionMetrics&) const = default;
 };
 
-/// @brief Active UTF-16 selection range within a Word paragraph block.
+/// @brief Directed UTF-16 selection range across one or more Word paragraph blocks.
 struct WordSelection {
-  /// 0-based Word block index.
+  /// 0-based active (focus) Word block index.
   std::size_t block_index = 0;
-  /// Inclusive start offset in UTF-16 code units.
+  /// Inclusive start offset in UTF-16 code units within block_index when single-block.
   std::size_t utf16_start = 0;
-  /// Exclusive end offset in UTF-16 code units.
+  /// Exclusive end offset in UTF-16 code units within block_index when single-block.
   std::size_t utf16_end = 0;
+  /// Directed selection anchor block index.
+  std::size_t anchor_block = 0;
+  /// Directed selection anchor offset in UTF-16 code units.
+  std::size_t anchor_utf16 = 0;
+  /// Directed selection active (focus) block index.
+  std::size_t focus_block = 0;
+  /// Directed selection active (focus) offset in UTF-16 code units.
+  std::size_t focus_utf16 = 0;
 
-  /// Returns true when at least one character is selected.
-  bool HasRange() const noexcept { return utf16_start < utf16_end; }
+  /// Returns true when at least one character or paragraph break is selected.
+  bool HasRange() const noexcept {
+    return anchor_block != focus_block || anchor_utf16 != focus_utf16 || utf16_start < utf16_end;
+  }
+
+  /// Returns the ordered (block, utf16_offset) start endpoint.
+  std::pair<std::size_t, std::size_t> OrderedStart() const noexcept {
+    if (anchor_block < focus_block) return {anchor_block, anchor_utf16};
+    if (focus_block < anchor_block) return {focus_block, focus_utf16};
+    return {anchor_block, std::min(anchor_utf16, focus_utf16)};
+  }
+
+  /// Returns the ordered (block, utf16_offset) end endpoint.
+  std::pair<std::size_t, std::size_t> OrderedEnd() const noexcept {
+    if (anchor_block > focus_block) return {anchor_block, anchor_utf16};
+    if (focus_block > anchor_block) return {focus_block, focus_utf16};
+    return {anchor_block, std::max(anchor_utf16, focus_utf16)};
+  }
 
   bool operator==(const WordSelection&) const = default;
 };
@@ -280,10 +304,19 @@ public:
   std::size_t SelectedBlockIndex() const;
   /// @brief Selects a Word block by 0-based index.
   void SelectBlock(std::size_t block_index) const;
-  /// @brief Returns the active UTF-16 selection range inside the selected Word paragraph.
+  /// @brief Returns the active UTF-16 selection range across one or more Word paragraph blocks.
   WordSelection ActiveWordSelection() const;
-  /// @brief Updates the active UTF-16 selection range inside a Word paragraph without bumping Undo history.
+  /// @brief Updates the active UTF-16 selection range inside a single Word paragraph without bumping Undo history.
   void SetWordSelection(std::size_t block_index, std::size_t utf16_start, std::size_t utf16_end) const;
+  /// @brief Updates a directed selection range potentially spanning multiple Word paragraph blocks.
+  void SetWordRangeSelection(std::size_t anchor_block, std::size_t anchor_utf16,
+                             std::size_t focus_block, std::size_t focus_utf16) const;
+  /// @brief Replaces the active Word selection (single- or cross-paragraph) with UTF-8 text, preserving run styles.
+  bool ReplaceWordSelection(std::string_view replacement) const;
+  /// @brief Returns the 1-based page number containing the active Word caret.
+  std::size_t ActiveWordPage() const;
+  /// @brief Returns the laid-out physical page count of the active Word document (>= 1).
+  std::size_t WordPageCount() const;
   /// @brief Returns the effective character run formatting at the active Word caret or selection.
   OfficeRun ActiveWordRunStyle() const;
   /// @brief Splits a Word paragraph at a UTF-16 offset (Enter key), preserving run styling into a new paragraph.

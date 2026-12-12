@@ -392,6 +392,17 @@ void TestInteractiveEditingAndFormatting() {
     EXPECT(merged.has_value() && *merged == 6);
     EXPECT(ctrl.Document()->Word()->blocks[1].paragraph.PlainText() == "Hello Office World!");
 
+    // Cross-paragraph range selection, formatting, copy, and replacement
+    const std::size_t p2 = ctrl.InsertParagraphAfter(1, "Second line text");
+    EXPECT(p2 == 2);
+    ctrl.SetWordRangeSelection(1, 6, 2, 6); // "Office World!\nSecond"
+    EXPECT(ctrl.ActiveWordSelection().HasRange());
+    EXPECT(ctrl.CopySelectionText() == "Office World!\nSecond");
+    EXPECT(ctrl.ToggleSelectedParagraphItalic());
+    EXPECT(ctrl.ReplaceWordSelection("Unified"));
+    EXPECT(ctrl.Document()->Word()->blocks[1].paragraph.PlainText() == "Hello Unified line text");
+    EXPECT(ctrl.WordPageCount() >= 1 && ctrl.ActiveWordPage() >= 1);
+
     // Lib-Print PrintableDocument pagination smoke test
     auto printable = ctrl.BuildPrintableDocument();
     EXPECT(static_cast<bool>(printable.paginate));
@@ -563,6 +574,31 @@ void TestInteractiveEditingAndFormatting() {
     EXPECT(ctrl.IsPresenting());
     ctrl.SetPresenting(false);
     EXPECT(!ctrl.IsPresenting());
+  }
+
+  // Word cross-table continuous range selection: copy + formatting across paragraph -> table -> paragraph
+  {
+    OfficeController ctrl(OfficeDocument::CreateWord("Cross Table"));
+    const std::size_t p_top = ctrl.AddParagraph("Top intro");
+    const std::size_t tbl_idx = ctrl.InsertTable(2, 2);
+    ctrl.EditTableCellText(tbl_idx, 0, 0, "ColA");
+    ctrl.EditTableCellText(tbl_idx, 0, 1, "ColB");
+    ctrl.EditTableCellText(tbl_idx, 1, 0, "Val1");
+    ctrl.EditTableCellText(tbl_idx, 1, 1, "Val2");
+    const std::size_t p_bot = ctrl.AddParagraph("Bottom outro");
+
+    ctrl.SetWordRangeSelection(p_top, 4, p_bot, 6);
+    const std::string copied = ctrl.CopySelectionText();
+    EXPECT(copied.find("intro") != std::string::npos);
+    EXPECT(copied.find("ColA\tColB") != std::string::npos);
+    EXPECT(copied.find("Val1\tVal2") != std::string::npos);
+    EXPECT(copied.find("Bottom") != std::string::npos);
+
+    EXPECT(ctrl.ToggleSelectedParagraphBold());
+    const auto& tbl = ctrl.Document()->Word()->blocks[tbl_idx].table;
+    EXPECT(!tbl.rows[1].cells[0].paragraphs.empty());
+    EXPECT(!tbl.rows[1].cells[0].paragraphs[0].runs.empty());
+    EXPECT(tbl.rows[1].cells[0].paragraphs[0].runs[0].bold);
   }
 }
 

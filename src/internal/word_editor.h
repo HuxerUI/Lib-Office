@@ -1,0 +1,21 @@
+#pragma once
+
+#include <cstddef>
+#include <functional>
+
+#include <huxerui/geometry.h>
+#include <huxerui/office/view.h>
+#include <huxerui/view.h>
+
+namespace huxerui::office::internal {
+
+struct WordEditorCallbacks {
+  std::function<void(std::size_t block_idx, Point window_pos)> on_paragraph_context_menu;
+  std::function<void(std::size_t block_idx, std::size_t row, std::size_t col, Point window_pos)> on_table_context_menu;
+};
+
+[[huxerui::composable]]
+huxerui::View WordRichDocumentSurface(OfficeController controller, WordViewOptions options,
+                                      WordEditorCallbacks callbacks = {});
+
+} // namespace huxerui::office::internal

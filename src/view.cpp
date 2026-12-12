@@ -1,6 +1,7 @@
 #include <huxerui/office/view.h>
 
 #include "internal/controller_access.h"
+#include "internal/word_editor.h"
 
 #include <huxerui_office_resources.h>
 #include <huxerui/app.h>
@@ -2082,7 +2083,10 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
 
   const OfficeDocument* doc = controller.Document();
   const std::size_t sel_block = controller.SelectedBlockIndex();
+  const WordSelection word_sel = controller.ActiveWordSelection();
+  const bool cross_block_sel = (word_sel.anchor_block != word_sel.focus_block);
   const bool word_table_selected = (fmt == DocumentFormat::Docx && doc && doc->Word() &&
+                                    !cross_block_sel &&
                                     sel_block < doc->Word()->blocks.size() &&
                                     doc->Word()->blocks[sel_block].kind == BlockKind::Table);
 
@@ -3300,16 +3304,8 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
   const std::size_t sel_block = controller.SelectedBlockIndex();
   const auto matches = controller.SearchMatches();
 
-  auto editing_block = UseState<std::size_t>(static_cast<std::size_t>(-1));
-  auto edit_tbl_block = UseState<std::size_t>(static_cast<std::size_t>(-1));
-  auto edit_tbl_row = UseState<std::size_t>(0);
-  auto edit_tbl_col = UseState<std::size_t>(0);
   auto ctx_popup = UsePopup();
   auto app_handle = UseApplication();
-  const std::size_t active_edit = editing_block;
-  const std::size_t active_tbl_block = edit_tbl_block;
-  const std::size_t active_tbl_r = edit_tbl_row;
-  const std::size_t active_tbl_c = edit_tbl_col;
 
   auto copy_to_clip = [controller, app_handle](bool cut) {
     const std::string t = cut ? controller.CutSelectionText() : controller.CopySelectionText();
@@ -3327,14 +3323,13 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
     }
   };
 
-  auto open_word_para_ctx = [ctx_popup, pal, controller, copy_to_clip, paste_from_clip, editing_block,
+  auto open_word_para_ctx = [ctx_popup, pal, controller, copy_to_clip, paste_from_clip,
                              l_cut = Tr(strings::ctx_cut), l_copy = Tr(strings::ctx_copy), l_paste = Tr(strings::ctx_paste),
                              l_norm = Tr(strings::ctx_style_normal), l_h1 = Tr(strings::ctx_style_h1),
                              l_h2 = Tr(strings::ctx_style_h2), l_bul = Tr(strings::ctx_style_bullet),
                              l_ins_p = Tr(strings::ctx_insert_para_below), l_ins_t = Tr(strings::ctx_insert_table),
                              l_cmt = Tr(strings::ctx_add_comment), l_clr = Tr(strings::ctx_clear_format),
                              l_del = Tr(strings::ctx_delete_para)](std::size_t blk_idx, Point pos) {
-    controller.SelectBlock(blk_idx);
     const OfficeRun run_st = controller.ActiveWordRunStyle();
     auto mini = [pal, controller, run_st](const PopupContext&) -> View {
       return Row {
@@ -3366,21 +3361,20 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
         {.label = l_h2, .icon = IconKind::TextBox, .on_select = [controller] { controller.SetSelectedParagraphHeading(2); }},
         {.label = l_bul, .icon = IconKind::BulletList, .on_select = [controller] { controller.ToggleSelectedParagraphList(false); }},
         {.is_divider = true},
-        {.label = l_ins_p, .icon = IconKind::ParaPlus, .on_select = [controller, blk_idx, editing_block] {
-          editing_block = controller.InsertParagraphAfter(blk_idx);
+        {.label = l_ins_p, .icon = IconKind::ParaPlus, .on_select = [controller, blk_idx] {
+          controller.InsertParagraphAfter(blk_idx);
         }},
         {.label = l_ins_t, .icon = IconKind::Table, .on_select = [controller] { controller.InsertTable(3, 3); }},
         {.label = l_cmt, .icon = IconKind::Comment, .on_select = [controller] { controller.AddWordComment("Reviewer", "Review note"); }},
         {.label = l_clr, .icon = IconKind::Brush, .on_select = [controller] { controller.ClearSelectedParagraphFormatting(); }},
         {.is_divider = true},
-        {.label = l_del, .icon = IconKind::Trash, .on_select = [controller, editing_block] {
-          editing_block = static_cast<std::size_t>(-1);
+        {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] {
           controller.DeleteSelectedBlock();
         }},
     }, 238.0F);
   };
 
-  auto open_word_table_ctx = [ctx_popup, pal, controller, copy_to_clip, paste_from_clip, edit_tbl_block,
+  auto open_word_table_ctx = [ctx_popup, pal, controller, copy_to_clip, paste_from_clip,
                               l_cut = Tr(strings::ctx_cut), l_copy = Tr(strings::ctx_copy), l_paste = Tr(strings::ctx_paste),
                               l_ra = Tr(strings::ctx_insert_row_above), l_rb = Tr(strings::ctx_insert_row_below),
                               l_cl = Tr(strings::ctx_insert_col_left), l_cr = Tr(strings::ctx_insert_col_right),
@@ -3415,8 +3409,7 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
         {.label = l_dr, .icon = IconKind::Trash, .on_select = [controller, blk_idx, r] { controller.DeleteTableRow(blk_idx, r); }},
         {.label = l_dc, .icon = IconKind::Trash, .on_select = [controller, blk_idx, c] { controller.DeleteTableColumn(blk_idx, c); }},
         {.label = l_bd, .icon = IconKind::Borders, .on_select = [controller, blk_idx] { controller.ToggleTableBorders(blk_idx); }},
-        {.label = l_dt, .icon = IconKind::Trash, .on_select = [controller, blk_idx, edit_tbl_block] {
-          edit_tbl_block = static_cast<std::size_t>(-1);
+        {.label = l_dt, .icon = IconKind::Trash, .on_select = [controller, blk_idx] {
           controller.SelectBlock(blk_idx);
           controller.DeleteSelectedBlock();
         }},
@@ -3445,250 +3438,17 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
   const float content_w = std::max(320.0F, (base_page_w - 2.0F * margin_x) * zoom);
   const Color paper_bg = word.page_color_rgb.empty() ? pal.surface : ParseHexColor(word.page_color_rgb, pal.surface);
 
-  auto render_block = [&](std::size_t idx, const DocumentBlock& blk) -> View {
-    const bool is_sel = (idx == sel_block);
-    const bool is_hit = hit_set.contains(idx);
-    const bool is_editing = (options.editable && idx == active_edit && blk.kind == BlockKind::Paragraph);
-
-    if (blk.kind == BlockKind::Paragraph) {
-      const float base_sz = ParagraphBaseFontSize(blk.paragraph) * zoom;
-      const FontWeight base_w = ParagraphBaseWeight(blk.paragraph);
-      const float ls_extra = static_cast<float>(std::max(0.0, blk.paragraph.line_spacing - 1.0)) * 8.0F * zoom;
-      const float top_gap = ((blk.paragraph.heading_level == 1) ? 4.0F
-                             : (blk.paragraph.heading_level >= 2 ? 12.0F : 3.0F)) * zoom + ls_extra * 0.5F;
-      const float bot_gap = ((blk.paragraph.heading_level == 1) ? 10.0F : 5.0F) * zoom + ls_extra * 0.5F;
-      const float left_indent = static_cast<float>(blk.paragraph.indent_left_pt) * zoom;
-      const std::string font_family =
-          blk.paragraph.runs.empty() ? std::string{} : blk.paragraph.runs.front().font_family;
-
-      if (is_editing) {
-        return InlineWordParagraphEditor(
-            controller, idx, blk.paragraph.PlainText(),
-            base_sz, base_w, blk.paragraph.align, font_family,
-            blk.paragraph.shading_rgb, blk.paragraph.style_id,
-            left_indent, top_gap, bot_gap, pal, editing_block,
-            [open_word_para_ctx, idx](Point pos) { open_word_para_ctx(idx, pos); });
-      }
-
-      const Color shade_bg = blk.paragraph.shading_rgb.empty()
-                                 ? Color::Transparent()
-                                 : ParseHexColor(blk.paragraph.shading_rgb, Color::Transparent());
-      const Color bg = is_hit ? Color::Rgb(255, 245, 198) : shade_bg;
-      const Color left_bar = (blk.paragraph.style_id == "Quote") ? pal.accent : Color::Transparent();
-
-      return Row {
-        Column {}.With(Frame{.width = (blk.paragraph.style_id == "Quote") ? 3.5F : 2.0F}, Background(left_bar)),
-        Text(BuildParagraphAttributedText(blk.paragraph, zoom, show_tracked, pal))
-            .Align(ToTextAlign(blk.paragraph.align))
-            .Style(TextStyle{MakeRunFont(font_family, base_sz, base_w, FontSlant::Normal), pal.ink})
-            .With(Grow(), Padding(EdgeInsets{.top = 3.0F, .right = 6.0F, .bottom = 3.0F, .left = 7.0F})),
-      }.With(
-          Padding(EdgeInsets{.top = top_gap, .bottom = bot_gap, .left = left_indent}),
-          Background(bg),
-          CornerRadius(3.0F),
-          CrossAlign(CrossAxisAlignment::Stretch),
-          PointerCursor(options.editable ? PointerCursorKind::Text : PointerCursorKind::Default))
-          .OnClick([controller, idx, options, editing_block, edit_tbl_block] {
-            edit_tbl_block = static_cast<std::size_t>(-1);
-            controller.SelectBlock(idx);
-            if (options.editable) editing_block = idx;
-          })
-          .On<ViewEvents::ContextMenuRequested>([open_word_para_ctx, idx](Point pos) {
-            open_word_para_ctx(idx, pos);
-          });
-    }
-
-    if (blk.kind == BlockKind::Table) {
-      // Pure document paper table: all tools live in the contextual Ribbon tab; subtle edge '+' buttons only!
-      const bool tbl_selected = (active_tbl_block == idx || is_sel);
-      const std::pair<std::size_t, std::size_t> cur_cell =
-          (active_tbl_block == idx) ? std::make_pair(active_tbl_r, active_tbl_c)
-                                    : std::make_pair(static_cast<std::size_t>(-1), static_cast<std::size_t>(-1));
-      const std::size_t last_r = blk.table.rows.empty() ? 0 : blk.table.rows.size() - 1;
-      const std::size_t last_c = blk.table.ColCount() > 0 ? blk.table.ColCount() - 1 : 0;
-
-      return RenderWordTable(
-          blk.table, pal, content_w, zoom, options.editable, tbl_selected, idx, cur_cell,
-          [controller, idx, editing_block, edit_tbl_block, edit_tbl_row, edit_tbl_col](std::size_t r, std::size_t c) {
-            editing_block = static_cast<std::size_t>(-1);
-            controller.SelectTableCell(idx, r, c);
-            edit_tbl_block = idx;
-            edit_tbl_row = r;
-            edit_tbl_col = c;
-          },
-          [controller, idx](std::size_t r, std::size_t c, std::string txt) {
-            controller.EditTableCellText(idx, r, c, std::move(txt));
-          },
-          [edit_tbl_block] { edit_tbl_block = static_cast<std::size_t>(-1); },
-          [controller, idx, last_r] { controller.InsertTableRow(idx, last_r, true); },
-          [controller, idx, last_c] { controller.InsertTableColumn(idx, last_c, true); },
-          [open_word_table_ctx, idx](std::size_t r, std::size_t c, Point pos) {
-            open_word_table_ctx(idx, r, c, pos);
-          });
-    }
-
-    if (blk.kind == BlockKind::Image) {
-      return Row {
-        Spacer(),
-        EmbeddedImageCard(
-            *doc, blk.image_id, blk.image_caption, blk.image_width_percent, content_w, pal, options.editable,
-            [controller, idx](double pct) { controller.ResizeImageBlock(idx, pct); },
-            [controller, idx] {
-              controller.SelectBlock(idx);
-              controller.DeleteSelectedBlock();
-            }),
-        Spacer(),
-      }.With(Padding(EdgeInsets::Symmetric(0.0F, 8.0F * zoom)))
-          .OnClick([controller, idx] { controller.SelectBlock(idx); });
-    }
-
-    if (blk.kind == BlockKind::Video) {
-      return Row {
-        Spacer(),
-        EmbeddedVideoCard(blk.video, pal, content_w, zoom,
-                          options.editable
-                              ? std::function<void()>([controller, idx] {
-                                  controller.SelectBlock(idx);
-                                  controller.DeleteSelectedBlock();
-                                })
-                              : std::function<void()>{}),
-        Spacer(),
-      }.With(Padding(EdgeInsets::Symmetric(0.0F, 8.0F * zoom)))
-          .OnClick([controller, idx] { controller.SelectBlock(idx); });
-    }
-
-    if (blk.kind == BlockKind::Chart) {
-      return Column {
-        OfficeChartCard(
-            blk.chart, pal, content_w, zoom,
-            [controller, idx](ChartKind k) { controller.SetWordChartKind(idx, k); },
-            options.editable
-                ? std::function<void()>([controller, idx] {
-                    controller.SelectBlock(idx);
-                    controller.DeleteSelectedBlock();
-                  })
-                : std::function<void()>{}),
-      }.With(Padding(EdgeInsets::Symmetric(0.0F, 8.0F * zoom)), CrossAlign(CrossAxisAlignment::Stretch))
-          .OnClick([controller, idx] { controller.SelectBlock(idx); });
-    }
-
-    if (blk.kind == BlockKind::TextBox) {
-      Views tb;
-      for (const auto& p : blk.textbox_paragraphs) {
-        tb.Add(Text(BuildParagraphAttributedText(p, zoom, show_tracked, pal))
-                   .Style(TextStyle{Font::System(12.5F * zoom), pal.ink}));
-      }
-      return Column { std::move(tb) }.With(
-          Spacing(4.0F),
-          Padding(12.0F * zoom),
-          Background(Color::Rgb(245, 249, 255)),
-          Border(pal.accent_border, 1.5F),
-          CornerRadius(5.0F))
-          .OnClick([controller, idx] { controller.SelectBlock(idx); });
-    }
-
-    if (blk.kind == BlockKind::HorizontalRule) {
-      return Column {
-        Column {}.With(Frame{.height = 1.5F}, Background(pal.border_strong)),
-      }.With(Padding(EdgeInsets::Symmetric(0.0F, 12.0F * zoom)), CrossAlign(CrossAxisAlignment::Stretch))
-          .OnClick([controller, idx] { controller.SelectBlock(idx); });
-    }
-
-    if (blk.kind == BlockKind::PageBreak) {
-      return Row {
-        Column {}.With(Grow(), Frame{.height = 1.0F}, Background(pal.border_strong)),
-        Text(Tr(strings::btn_page_break)).Style(TextStyle{Font::System(10.5F), pal.ink_muted}),
-        Column {}.With(Grow(), Frame{.height = 1.0F}, Background(pal.border_strong)),
-      }.With(Spacing(10.0F), Padding(EdgeInsets::Symmetric(0.0F, 14.0F * zoom)),
-             CrossAlign(CrossAxisAlignment::Center))
-          .OnClick([controller, idx] { controller.SelectBlock(idx); });
-    }
-
-    return Column {}.With(Frame{.height = 8.0F});
-  };
-
   View document_surface;
-  if (word.blocks.size() <= 200) {
-    Views page_blocks;
-    page_blocks.Reserve(word.blocks.size() + 3);
-
-    if (page_mode && !word.header_text.empty()) {
-      page_blocks.Add(
-          Column {
-            Text(word.header_text)
-                .Align(TextAlign::Trailing)
-                .Style(TextStyle{Font::System(10.5F * zoom), pal.ink_muted}),
-            Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
-          }.With(Spacing(4.0F), Padding(EdgeInsets{.bottom = 14.0F * zoom}), CrossAlign(CrossAxisAlignment::Stretch)));
-    }
-
-    if (page_mode && !word.watermark_text.empty()) {
-      page_blocks.Add(
-          Row {
-            Spacer(),
-            Text(word.watermark_text)
-                .Style(TextStyle{Font::System(28.0F * zoom).WithWeight(FontWeight::Bold),
-                                 Color{pal.accent.red, pal.accent.green, pal.accent.blue, 0.14F}}),
-            Spacer(),
-          }.With(Padding(EdgeInsets::Symmetric(0.0F, 4.0F))));
-    }
-
-    for (std::size_t i = 0; i < word.blocks.size(); ++i) {
-      page_blocks.Add(render_block(i, word.blocks[i]).Key(i));
-    }
-
-    if (options.editable) {
-      const std::size_t last_idx = word.blocks.empty() ? 0 : word.blocks.size() - 1;
-      page_blocks.Add(
-          Column {}.With(Grow(), Frame{.min_height = 120.0F}, PointerCursor(PointerCursorKind::Text))
-              .OnClick([controller, last_idx, editing_block, edit_tbl_block] {
-                edit_tbl_block = static_cast<std::size_t>(-1);
-                const auto* cur_doc = controller.Document();
-                if (cur_doc && cur_doc->Word() && !cur_doc->Word()->blocks.empty() &&
-                    cur_doc->Word()->blocks.back().kind == BlockKind::Paragraph) {
-                  controller.SelectBlock(last_idx);
-                  editing_block = last_idx;
-                } else {
-                  editing_block = controller.AddParagraph("");
-                }
-              }));
-    }
-
-    if (page_mode && (!word.footer_text.empty() || word.show_page_numbers)) {
-      page_blocks.Add(Spacer());
-      page_blocks.Add(
-          Column {
-            Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
-            Row {
-              Text(word.footer_text).Style(TextStyle{Font::System(10.5F * zoom), pal.ink_muted}),
-              Spacer(),
-              word.show_page_numbers
-                  ? View(Text("1 / 1").Style(TextStyle{Font::System(10.5F * zoom), pal.ink_muted}))
-                  : View(Column {}.With(Frame{.width = 1.0F})),
-            }.With(CrossAlign(CrossAxisAlignment::Center)),
-          }.With(Spacing(5.0F), Padding(EdgeInsets{.top = 24.0F * zoom}), CrossAlign(CrossAxisAlignment::Stretch)));
-    }
-
-    View paper = Column { std::move(page_blocks) }.With(
-        Frame{.width = page_mode ? std::optional<float>(paper_w) : std::nullopt,
-              .min_height = page_mode ? std::optional<float>(1040.0F * zoom) : std::nullopt},
-        Padding(EdgeInsets::Symmetric(margin_x * zoom, margin_y * zoom)),
-        Background(paper_bg),
-        Border(page_mode ? pal.border_strong : Color::Transparent(), page_mode ? 1.0F : 0.0F),
-        CrossAlign(CrossAxisAlignment::Stretch));
-
-    if (page_mode) {
-      document_surface = ScrollView(
-          Row {
-            Spacer(),
-            std::move(paper).With(Shadow{Color::Rgb(15, 23, 42, 0.08F), {0.0F, 2.0F}, 10.0F, 0.0F}),
-            Spacer(),
-          }.With(Padding(EdgeInsets::Symmetric(20.0F, 22.0F))))
-          .With(Grow(), Background(pal.desk_bg), ScrollBar());
-    } else {
-      document_surface = ScrollView(std::move(paper))
-          .With(Grow(), Background(paper_bg), ScrollBar());
-    }
+  if (word.blocks.size() <= 400) {
+    internal::WordEditorCallbacks editor_cbs{
+        .on_paragraph_context_menu = [open_word_para_ctx](std::size_t idx, Point pos) {
+          open_word_para_ctx(idx, pos);
+        },
+        .on_table_context_menu = [open_word_table_ctx](std::size_t idx, std::size_t r, std::size_t c, Point pos) {
+          open_word_table_ctx(idx, r, c, pos);
+        },
+    };
+    document_surface = internal::WordRichDocumentSurface(controller, options, std::move(editor_cbs));
   } else {
     auto hits_snap = std::make_shared<std::unordered_set<std::size_t>>(std::move(hit_set));
     document_surface = VirtualList(
@@ -3738,15 +3498,7 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
     root.Add(WordHorizontalRuler(base_page_w, margin_x, zoom, pal));
   }
   root.Add(std::move(document_surface));
-  return Column { std::move(root) }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch))
-      .On<ViewEvents::ScrollInput>([controller](const ScrollInputEvent& ev) {
-        if (ev.modifiers.control) {
-          if (ev.delta_y > 0.0F) controller.ZoomIn();
-          else if (ev.delta_y < 0.0F) controller.ZoomOut();
-          return true;
-        }
-        return false;
-      });
+  return Column { std::move(root) }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -4725,7 +4477,12 @@ huxerui::View OfficeStatusBar(OfficeController controller) {
 
   std::string left_summary;
   if (fmt == DocumentFormat::Docx) {
-    left_summary = UseString(StringVariant::Format(strings::status_word_fmt, st.word_count, st.paragraph_count));
+    left_summary = UseString(StringVariant::Format(
+        strings::status_word_fmt,
+        controller.ActiveWordPage(),
+        controller.WordPageCount(),
+        st.word_count,
+        st.paragraph_count));
   } else if (fmt == DocumentFormat::Xlsx) {
     left_summary = Tr(strings::status_ready) + "  |  " +
                    UseString(StringVariant::Format(strings::status_sheet_fmt, st.sheet_count, st.cell_count));
@@ -4781,6 +4538,7 @@ huxerui::View OfficeStatusBar(OfficeController controller) {
           .OnClick([controller] { controller.ResetZoom(); }));
 
   const OfficeDocument* doc = controller.Document();
+  const std::size_t n_pages = controller.WordPageCount();
   const std::size_t n_comments = (doc && doc->Word()) ? doc->Word()->comments.size() : 0;
   const std::size_t n_revs = (doc && doc->Word()) ? doc->Word()->tracked_changes.size() : 0;
 
@@ -4800,13 +4558,13 @@ huxerui::View OfficeStatusBar(OfficeController controller) {
            Padding(EdgeInsets::Symmetric(6.0F, 2.0F)),
            CornerRadius(3.0F),
            PointerCursor(fmt == DocumentFormat::Docx ? PointerCursorKind::Hand : PointerCursorKind::Default))
-        .OnClick([fmt, popup, wc_anchor, pal, st, n_comments, n_revs,
+        .OnClick([fmt, popup, wc_anchor, pal, st, n_pages, n_comments, n_revs,
                   t_wc = Tr(strings::word_count_title), l_pg = Tr(strings::word_count_pages),
                   l_wd = Tr(strings::word_count_words), l_pa = Tr(strings::word_count_paragraphs),
                   l_tb = Tr(strings::word_count_tables), l_cm = Tr(strings::word_count_comments),
                   l_rv = Tr(strings::word_count_revisions)] {
           if (fmt != DocumentFormat::Docx) return;
-          popup.Show(wc_anchor, [pal, st, n_comments, n_revs, t_wc, l_pg, l_wd, l_pa, l_tb, l_cm, l_rv](PopupContext) -> View {
+          popup.Show(wc_anchor, [pal, st, n_pages, n_comments, n_revs, t_wc, l_pg, l_wd, l_pa, l_tb, l_cm, l_rv](PopupContext) -> View {
             auto stat_row = [&](const std::string& k, std::size_t v) {
               return Row {
                 Text(k).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
@@ -4818,7 +4576,7 @@ huxerui::View OfficeStatusBar(OfficeController controller) {
                   Text(t_wc).Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.accent_ink})
                       .With(Padding(EdgeInsets::Symmetric(8.0F, 4.0F))),
                   Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
-                  stat_row(l_pg, 1),
+                  stat_row(l_pg, n_pages),
                   stat_row(l_wd, st.word_count),
                   stat_row(l_pa, st.paragraph_count),
                   stat_row(l_tb, st.table_count),
