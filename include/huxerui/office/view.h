@@ -901,9 +901,10 @@ struct OfficeViewOptions {
 [[huxerui::composable]]
 huxerui::View OfficeView(OfficeController controller, OfficeViewOptions options = {});
 
-/// @brief Renders a virtualized Word surface with A4 PageLayout or WebFlow mode and optional inline editing.
+/// @brief Renders a rich Word editor surface with A4 PageLayout or WebFlow mode, interactive ruler,
+/// cross-paragraph/table selection, embedded media/charts, tracked changes, and context menus.
 /// @param controller Active Word session controller.
-/// @param options Page width and editing flags.
+/// @param options Page width, ruler, and editing flags.
 /// @return Composed Word canvas View.
 [[huxerui::composable]]
 huxerui::View WordCanvasView(OfficeController controller, WordViewOptions options = {});
@@ -914,37 +915,39 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
 [[huxerui::composable]]
 huxerui::View WordOutlineView(OfficeController controller);
 
-/// @brief Renders the active cell address box and editable "fx" formula bar for a spreadsheet session.
+/// @brief Renders the active cell address box and editable "fx" formula bar with click-to-insert cell references.
 /// @param controller Active spreadsheet session controller.
 /// @param editable Enable formula editing and row insertion controls when true.
 /// @return Composed formula bar View.
 [[huxerui::composable]]
 huxerui::View SpreadsheetFormulaBar(OfficeController controller, bool editable = true);
 
-/// @brief Renders a virtualized spreadsheet grid supporting large row counts, column/row headers, and selection.
+/// @brief Renders a canvas-virtualized spreadsheet grid with draggable scrollbars, fill handle, frozen panes,
+/// merged cells, conditional formatting, AutoFilter, hide/unhide rows/cols, and floating charts.
 /// @param controller Active spreadsheet session controller.
 /// @param options Grid geometry and editing options.
 /// @return Composed spreadsheet grid View.
 [[huxerui::composable]]
 huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions options = {});
 
-/// @brief Renders the bottom worksheet tab bar with an optional add-sheet action.
+/// @brief Renders the bottom worksheet tab bar with rename, color, duplicate, delete, and add-sheet actions.
 /// @param controller Active spreadsheet session controller.
 /// @param allow_add Show the "+ Sheet" button when true.
 /// @return Composed tab bar View.
 [[huxerui::composable]]
 huxerui::View SpreadsheetTabBar(OfficeController controller, bool allow_add = true);
 
-/// @brief Renders the left numbered slide thumbnail navigator with optional add, delete, and reorder controls.
+/// @brief Renders the left numbered slide thumbnail navigator with drag-to-reorder, add, duplicate, and delete controls.
 /// @param controller Active presentation session controller.
 /// @param editable Show deck structure buttons when true.
 /// @return Composed slide thumbnail sidebar View.
 [[huxerui::composable]]
 huxerui::View SlideThumbnailListView(OfficeController controller, bool editable = true);
 
-/// @brief Renders the aspect-ratio slide stage canvas displaying and editing title, body shapes, and tables.
+/// @brief Renders the freeform slide stage canvas supporting shapes, tables, media, charts, marquee multi-select,
+/// alignment guides, rotation handles, in-place text/table editing, Slide Sorter, and presentation mode.
 /// @param controller Active presentation session controller.
-/// @param editable Enable inline title and body editors when true.
+/// @param editable Enable interactive stage editing when true.
 /// @return Composed slide stage View.
 [[huxerui::composable]]
 huxerui::View SlideStageView(OfficeController controller, bool editable = true);
@@ -963,7 +966,7 @@ huxerui::View SlideNotesView(OfficeController controller, bool editable = true);
 [[huxerui::composable]]
 huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbacks = {});
 
-/// @brief Renders a live search bar displaying match counts and Previous/Next navigation controls.
+/// @brief Renders a live Find & Replace bar with match counts, Previous/Next navigation, and Replace/Replace All actions.
 /// @param controller Active session controller.
 /// @return Composed search bar View.
 [[huxerui::composable]]

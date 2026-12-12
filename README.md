@@ -1,16 +1,17 @@
 # Lib-Office
 
-Lib-Office provides C++20 OOXML (DOCX, XLSX, and PPTX) parsing, streaming access,
-structured export, package generation, and interactive document views for
+Lib-Office provides C++20 OOXML (DOCX, XLSX, and PPTX) high-fidelity parsing,
+constant-memory streaming access, structured export, round-trip package generation,
+vector printing, and interactive WPS/Office-grade document views for
 [HuxerUI](https://github.com/HuxerUI/HuxerUI) applications and Agent/LLM pipelines.
 
 ## Formats
 
-| Format | Operations |
+| Format | Capabilities |
 | --- | --- |
-| Word (`.docx`) | Parse DOM, stream blocks, edit paragraphs and tracked changes, search, export Markdown/Text/JSON/chunks, generate `.docx`, render interactive page/flow and outline views |
-| Spreadsheet (`.xlsx`) | Parse DOM, stream rows with constant memory, read bounded row slices, edit cells and recalculate formulas, search, export Markdown/CSV/JSON/chunks, generate `.xlsx`, render virtualized grid, formula bar, and sheet tabs |
-| Presentation (`.pptx`) | Parse DOM, read slides on demand, add/delete/reorder slides, edit titles/body/speaker notes, search, export Markdown/Text/JSON/chunks, generate `.pptx`, render thumbnail list, stage, and notes views |
+| Word (`.docx`) | High-fidelity DOM & round-trip writer (character/paragraph styling, superscript/subscript, shading, borders, column widths, row heights, headers/footers, footnotes/endnotes, page setup, multi-column layout, embedded media, comments, tracked changes), streaming block reader, rich interactive page/web canvas with IME, ruler margin/indent drag, table cell editing/merge/resize, image wrap modes, embedded charts, and outline sync |
+| Spreadsheet (`.xlsx`) | High-fidelity DOM & round-trip writer (`styles.xml` fonts/fills/borders/numFmts/dxfs, column widths, row heights, tab colors, merged cells, AutoFilter, conditional formatting, comments, hyperlinks, defined names), constant-memory 100k+ row streaming reader, cross-sheet formula engine (`SUM`, `AVERAGE`, `IF`, `SUMIF`, `COUNTIF`, `VLOOKUP`, `XLOOKUP`, `INDEX/MATCH`, etc.), canvas-virtualized grid with draggable scrollbars, fill handle, frozen panes, hide/unhide rows/cols, multi-column sort, formula click-to-insert references, and live floating range charts |
+| Presentation (`.pptx`) | High-fidelity DOM & round-trip writer (`slideMaster1`, `slideLayout1`, `theme1`, `<a:xfrm>` rotation, `<a:prstGeom>` shapes, solid fills/strokes, slide backgrounds, transitions, embedded media pictures, tables, speaker notes, slide comments), lazy slide reader, freeform stage with marquee & Shift+Click multi-select, smart snap guides, align/distribute, top rotation handle, in-place text/table editing, drag-to-reorder thumbnails, Slide Sorter, and fullscreen slideshow |
 
 Support covers unencrypted OpenXML (ECMA-376) packages, including documents authored
 by Microsoft Office, WPS Office, LibreOffice, and Google Docs. Password-protected
@@ -108,9 +109,9 @@ without loading document XML parts.
 
 ## Streaming large documents
 
-Use `OfficePackage` when opening large workbooks, long Word documents, or multi-slide
-decks without materializing the entire DOM in memory. Opening a local `File` indexes
-the ZIP Central Directory directly from disk.
+Use `OfficePackage` when opening large workbooks (100,000+ rows), long Word documents,
+or multi-slide decks without materializing the entire DOM in memory. Opening a local
+`File` indexes the ZIP Central Directory directly from disk.
 
 ```cpp
 OfficeResult<double> SumLargeWorksheetColumn(const File& path) {
@@ -147,7 +148,7 @@ OfficeResult<double> SumLargeWorksheetColumn(const File& path) {
 - `WordReader::StreamBlocks()` streams top-level paragraphs and tables in document order.
 - `PresentationReader::SlideSummaries()` and `ReadSlide(index)` load slides on demand.
 
-## Structured export and LLM chunking
+## Structured export, LLM chunking, and printing
 
 `OfficeExporter` converts documents into GitHub-Flavored Markdown, normalized UTF-8
 plain text, RFC 8259 JSON, and RFC 4180 CSV:
@@ -187,6 +188,11 @@ auto streamed = chunker.StreamChunks(package, [](DocumentChunk chunk) {
 });
 ```
 
+Native vector printing integrates directly with [HuxerUI::Print](https://github.com/HuxerUI/Lib-Print):
+call `controller.BuildPrintableDocument()` / `BuildPrintableDocument(doc)` and
+`controller.DefaultPrintOptions()` to submit paginated Word pages, spreadsheet grids,
+or presentation slides to `huxerui::print::PrintService`.
+
 ## Interactive controller and views
 
 Create a retained `OfficeController` inside composition with `UseOfficeController()`
@@ -204,6 +210,7 @@ using namespace huxerui::office;
 View DocumentWorkspace() {
   auto ctrl = UseOfficeController();
   return Column {
+    OfficeRibbonView(ctrl),
     OfficeSearchBar(ctrl),
     Row {
       WordOutlineView(ctrl),
@@ -219,21 +226,31 @@ View DocumentWorkspace() {
 
 | Component | Purpose |
 | --- | --- |
+| `OfficeRibbonView(ctrl, callbacks)` | WPS/Office-style tabbed Ribbon adapting to Word, Spreadsheet, or Presentation (Home, Insert, Layout, Review, View, contextual Table/Shape tools, File menu, Print) |
 | `OfficeView(ctrl, options)` | Dispatches to Word, Spreadsheet, or Presentation workspace based on loaded format |
-| `WordCanvasView(ctrl, options)` | Virtualized Word surface supporting `PageLayout` (A4 cards) and `WebFlow` modes, inline paragraph editing, tables, tracked changes, and search highlighting |
+| `WordCanvasView(ctrl, options)` | Rich Word canvas supporting `PageLayout` (A4 cards) and `WebFlow` modes, IME & run-level editing, draggable left/right margin & indent ruler, table cell editing/merge/resize, image wrap modes, editable embedded charts, tracked changes, and context menus |
 | `WordOutlineView(ctrl)` | Clickable heading outline sidebar synchronized with `WordCanvasView` |
-| `SpreadsheetFormulaBar(ctrl)` | Active cell coordinate box and editable `fx` formula bar with live recalculation (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `ABS`, `ROUND`, arithmetic, cell ranges) |
-| `SpreadsheetGridView(ctrl, options)` | Virtualized spreadsheet grid (`VirtualList`) with column letters, row numbers, selection highlight, and optional gridlines |
-| `SpreadsheetTabBar(ctrl)` | Worksheet switcher and add-sheet control |
-| `SlideThumbnailListView(ctrl)` | Slide navigator with add, delete, and reorder controls |
-| `SlideStageView(ctrl)` | Aspect-ratio slide stage with editable title, body, and table display |
+| `SpreadsheetFormulaBar(ctrl)` | Active cell coordinate box and editable `fx` formula bar with live cross-sheet recalculation and click-to-insert cell reference picking |
+| `SpreadsheetGridView(ctrl, options)` | Canvas-virtualized spreadsheet grid with draggable V/H scrollbars, fill handle, frozen panes, merged cells, conditional formatting, AutoFilter, hide/unhide rows/cols, multi-column sort, wrap-text auto row height, and live floating range charts |
+| `SpreadsheetTabBar(ctrl)` | Worksheet switcher with tab color, rename, duplicate, delete, and add-sheet actions |
+| `SlideThumbnailListView(ctrl)` | Slide navigator with drag-to-reorder, add, duplicate, and delete controls |
+| `SlideStageView(ctrl)` | Freeform slide stage with marquee & Shift+Click multi-select, smart alignment guides, align/distribute, top rotation handle, vector shapes, media, charts, in-place text & table cell editing, Slide Sorter, and presentation slideshow mode |
 | `SlideNotesView(ctrl)` | Editable speaker notes pane |
-| `OfficeSearchBar(ctrl)` | Live document search with match counter and Previous/Next focus jump |
+| `OfficeSearchBar(ctrl)` | Live Find & Replace bar with match counter, Previous/Next jump, and Replace / Replace All |
 | `OfficeStatusBar(ctrl)` | Format/dirty status, word/sheet/slide stats, spreadsheet selection `SUM`/`AVG`/`COUNT`, and zoom controls (`50%`–`300%`) |
-| `OfficeInspectorView(ctrl)` | Tabbed inspector showing metadata, comments, tracked-change accept/reject controls, Markdown, JSON, and LLM Chunks |
+| `OfficeInspectorView(ctrl)` | Tabbed inspector showing metadata, comments/replies, tracked-change accept/reject controls, Markdown, JSON, and LLM Chunks |
 
 See the public headers under [include/huxerui/office](include/huxerui/office) for
 complete type and option definitions.
+
+## Architecture
+
+Source files under [src](src) are organized by domain:
+
+- **Core, Package & Parsers**: `types.cpp`, `model.cpp`, `package.cpp`, `office.cpp`, `docx_parser.cpp`, `xlsx_parser.cpp`, `pptx_parser.cpp`, `writer.cpp`
+- **Export, Chunking & Printing**: `export.cpp`, `print.cpp`
+- **Session Controllers**: `controller.cpp` (lifecycle/undo/search/clipboard), `controller_word.cpp`, `controller_spreadsheet.cpp`, `controller_presentation.cpp`
+- **Interactive Views & Surfaces**: `view.cpp`, `view_chrome.cpp`, `view_ribbon.cpp`, `view_surfaces.cpp`, `word_editor.cpp`, `spreadsheet_view.cpp`, `slide_stage.cpp`
 
 ## Limits, compatibility, and error handling
 
@@ -265,16 +282,18 @@ ctest --test-dir build --output-on-failure
 ```
 
 The test suite in [tests/office_test.cpp](tests/office_test.cpp) verifies OLE2
-encryption/legacy format probing, DOCX round-trip and WPS quirks handling, 5,000-row
-streaming XLSX reading/slicing/chunking, live spreadsheet formula recalculation,
-Undo/Redo history, PPTX lazy slide loading, search, and structured exporters.
+encryption/legacy format probing, high-fidelity DOCX/XLSX/PPTX OOXML round-trip
+preservation, WPS quirks handling, 100,000-row (400,000-cell) streaming XLSX
+reading/slicing/chunking, CJK cross-sheet formula recalculation, circular reference
+safety, Undo/Redo history, Word/Spreadsheet/Presentation controller workflows,
+malformed archive resilience, and structured exporters.
 
 ### Preview
 
 The [preview application](examples/preview) builds a multi-tab WPS-style workstation
 combining a rich Word specification, a 5,000-row virtualized financial workbook, and
 a multi-slide presentation deck with Ribbon controls, outline/thumbnail sidebars,
-formula bar, search bar, inspector drawer, and status bar.
+formula bar, search bar, inspector drawer, printing, and status bar.
 
 ```sh
 cd examples/preview
@@ -286,15 +305,16 @@ huxerui run windows --config debug
 
 ZIP container reading, O(1) Central Directory random access, streaming entry
 decompression, and in-memory ZIP writing are provided by
-[HuxerUI::Archive](https://github.com/HuxerUI/Lib-Archive) (pinned remote commit
-`71cfbbb996e95df37d86aa796b2e27a365f5967f`, configured for ZIP support by default
-unless the consuming application already configured `Lib-Archive`).
+[HuxerUI::Archive](https://github.com/HuxerUI/Lib-Archive) (configured for ZIP
+support by default unless the consuming application already configured `Lib-Archive`),
+and native vector printing is provided by [HuxerUI::Print](https://github.com/HuxerUI/Lib-Print).
 
 Private XML and JSON dependencies are downloaded automatically via CMake
 `FetchContent` with SHA256 verification and retain their upstream MIT notices.
 No GPL, AGPL, or LGPL code is used.
 
 - [HuxerUI::Archive](https://github.com/HuxerUI/Lib-Archive) (`libarchive` BSD + `zlib`)
+- [HuxerUI::Print](https://github.com/HuxerUI/Lib-Print) (MIT)
 - [pugixml 1.15](https://github.com/zeux/pugixml/blob/v1.15/LICENSE.md) (MIT)
 - [nlohmann/json 3.12.0](https://github.com/nlohmann/json/blob/v3.12.0/LICENSE.MIT) (MIT)
 
