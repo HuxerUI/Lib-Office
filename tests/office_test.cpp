@@ -1150,6 +1150,137 @@ void TestPptxHighFidelityRoundTrip() {
   EXPECT(found_arrow && found_pic);
 }
 
+void TestDocxHighFidelityRoundTrip() {
+  std::cout << "[TEST] C3: DOCX High-Fidelity OOXML Round-Trip...\n";
+  OfficeDocument doc = OfficeDocument::CreateWord("Spec v2");
+  auto* wd = doc.Word();
+  EXPECT(wd != nullptr);
+  wd->page_color_rgb = "F8FAFC";
+  wd->header_text = "Confidential Engineering Spec";
+  wd->footer_text = "HuxerUI Office Suite";
+  wd->columns = 2;
+  wd->sections = {PageSetup{
+      .width_pt = 612.0, .height_pt = 792.0, .landscape = true,
+      .margin_top_pt = 54.0, .margin_bottom_pt = 54.0, .margin_left_pt = 60.0, .margin_right_pt = 60.0,
+  }};
+
+  // Styled paragraph with spacing, indentation, shading, highlight, superscript, hyperlink
+  OfficeParagraph p;
+  p.align = ParagraphAlign::Justify;
+  p.space_before_pt = 12.0;
+  p.space_after_pt = 8.0;
+  p.line_spacing = 1.5;
+  p.indent_left_pt = 24.0;
+  p.first_line_indent_pt = 18.0;
+  p.shading_rgb = "EFF6FF";
+  p.runs.push_back(OfficeRun{.text = "E = mc", .bold = true, .highlight = "FEF08A"});
+  p.runs.push_back(OfficeRun{.text = "2", .superscript = true});
+  p.runs.push_back(OfficeRun{.text = " Docs", .hyperlink = "https://huxerui.dev/office"});
+  wd->blocks.push_back(DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(p)});
+
+  // Styled table with col_widths, row min_height, shading, vAlign, borders, col_span
+  OfficeTable tbl;
+  tbl.caption = "Metrics";
+  tbl.col_widths_pt = {160.0, 240.0};
+  tbl.border_preset = TableBorderPreset::All;
+  tbl.border_color_rgb = "2B579A";
+  OfficeTableRow r0;
+  r0.is_header_row = true;
+  r0.min_height_pt = 30.0;
+  OfficeTableCell c0;
+  c0.background_rgb = "DBEAFE";
+  c0.vertical_align = TableVerticalAlign::Center;
+  c0.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "Metric"}}});
+  OfficeTableCell c1;
+  c1.vertical_align = TableVerticalAlign::Bottom;
+  c1.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "Target"}}});
+  r0.cells = {std::move(c0), std::move(c1)};
+  tbl.rows.push_back(std::move(r0));
+  wd->blocks.push_back(DocumentBlock{.kind = BlockKind::Table, .table = std::move(tbl)});
+
+  // Embedded image
+  MediaAsset img;
+  img.id = "w_img1";
+  img.part_path = "word/media/diagram.png";
+  img.content_type = "image/png";
+  const unsigned char kTinyPng[] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D};
+  img.bytes.resize(sizeof(kTinyPng));
+  for (std::size_t i = 0; i < sizeof(kTinyPng); ++i) img.bytes[i] = static_cast<std::byte>(kTinyPng[i]);
+  img.width_pt = 300.0;
+  img.height_pt = 180.0;
+  doc.Media().push_back(std::move(img));
+  wd->blocks.push_back(DocumentBlock{
+      .kind = BlockKind::Image, .image_id = "w_img1", .image_caption = "Architecture Diagram",
+  });
+
+  // Footnote & Endnote
+  wd->footnotes.push_back(Footnote{
+      .id = "1", .is_endnote = false,
+      .paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = "Footnote detail"}}}},
+  });
+  wd->endnotes.push_back(Footnote{
+      .id = "1", .is_endnote = true,
+      .paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = "Endnote reference"}}}},
+  });
+
+  auto saved = doc.SaveToBytes();
+  EXPECT(saved.Succeeded());
+  auto pkg = OfficePackage::Open(saved.Value());
+  EXPECT(pkg.Succeeded());
+  EXPECT(pkg.Value().ReadPart("word/media/image1.png").Succeeded());
+  EXPECT(pkg.Value().ReadPart("word/header1.xml").Succeeded());
+  EXPECT(pkg.Value().ReadPart("word/footer1.xml").Succeeded());
+  EXPECT(pkg.Value().ReadPart("word/footnotes.xml").Succeeded());
+  EXPECT(pkg.Value().ReadPart("word/endnotes.xml").Succeeded());
+
+  ParseOptions popts;
+  popts.extract_media_bytes = true;
+  auto loaded = OfficeDocument::Open(saved.Value(), popts);
+  EXPECT(loaded.Succeeded());
+  const auto* lw = loaded.Value().Word();
+  EXPECT(lw != nullptr);
+  EXPECT(lw->page_color_rgb == "F8FAFC");
+  EXPECT(lw->header_text == "Confidential Engineering Spec");
+  EXPECT(lw->footer_text == "HuxerUI Office Suite");
+  EXPECT(lw->columns == 2);
+  EXPECT(!lw->sections.empty() && lw->sections[0].landscape &&
+         std::fabs(lw->sections[0].margin_left_pt - 60.0) < 0.5);
+  EXPECT(lw->footnotes.size() == 1 && lw->footnotes[0].PlainText() == "Footnote detail");
+  EXPECT(lw->endnotes.size() == 1 && lw->endnotes[0].PlainText() == "Endnote reference");
+
+  bool found_para = false, found_tbl = false, found_img = false;
+  for (const auto& blk : lw->blocks) {
+    if (blk.kind == BlockKind::Paragraph && blk.paragraph.shading_rgb == "EFF6FF") {
+      found_para = true;
+      EXPECT(blk.paragraph.align == ParagraphAlign::Justify);
+      EXPECT(std::fabs(blk.paragraph.space_before_pt - 12.0) < 0.5);
+      EXPECT(std::fabs(blk.paragraph.line_spacing - 1.5) < 0.05);
+      EXPECT(std::fabs(blk.paragraph.indent_left_pt - 24.0) < 0.5);
+      EXPECT(std::fabs(blk.paragraph.first_line_indent_pt - 18.0) < 0.5);
+      EXPECT(blk.paragraph.runs.size() == 3);
+      if (blk.paragraph.runs.size() == 3) {
+        EXPECT(blk.paragraph.runs[0].highlight == "FEF08A");
+        EXPECT(blk.paragraph.runs[1].superscript);
+        EXPECT(blk.paragraph.runs[2].hyperlink == "https://huxerui.dev/office");
+      }
+    } else if (blk.kind == BlockKind::Table) {
+      found_tbl = true;
+      EXPECT(blk.table.border_color_rgb == "2B579A");
+      EXPECT(blk.table.col_widths_pt.size() == 2 && std::fabs(blk.table.col_widths_pt[0] - 160.0) < 0.5);
+      EXPECT(!blk.table.rows.empty() && std::fabs(blk.table.rows[0].min_height_pt - 30.0) < 0.5);
+      EXPECT(blk.table.rows[0].cells[0].background_rgb == "DBEAFE");
+      EXPECT(blk.table.rows[0].cells[0].vertical_align == TableVerticalAlign::Center);
+      EXPECT(blk.table.rows[0].cells[1].vertical_align == TableVerticalAlign::Bottom);
+    } else if (blk.kind == BlockKind::Image) {
+      found_img = true;
+      EXPECT(blk.image_caption == "Architecture Diagram");
+      const MediaAsset* lm = loaded.Value().FindMedia(blk.image_id);
+      EXPECT(lm != nullptr && lm->bytes.size() == sizeof(kTinyPng));
+    }
+  }
+  EXPECT(found_para && found_tbl && found_img);
+}
+
 int main() {
   TestOle2AndEncryptedProbe();
   TestDocxRoundTripStreamingAndWpsQuirks();
@@ -1158,6 +1289,7 @@ int main() {
   TestInteractiveEditingAndFormatting();
   TestXlsxHighFidelityRoundTrip();
   TestPptxHighFidelityRoundTrip();
+  TestDocxHighFidelityRoundTrip();
 
   if (g_failures == 0) {
     std::cout << "ALL LIB-OFFICE TESTS PASSED!\n";

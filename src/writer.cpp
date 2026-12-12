@@ -93,11 +93,55 @@ pugi::xml_document BuildRootRels(const char* main_target) {
   return doc;
 }
 
+std::string NormalizeRgb6(std::string_view hex) {
+  if (!hex.empty() && hex.front() == '#') hex.remove_prefix(1);
+  if (hex.size() == 8) hex.remove_prefix(2);
+  if (hex.size() != 6) return {};
+  std::string out(hex);
+  for (char& ch : out) {
+    if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
+  }
+  return out;
+}
+
+std::string ToArgb8(std::string_view rgb6) {
+  const std::string n = NormalizeRgb6(rgb6);
+  return n.empty() ? std::string{} : ("FF" + n);
+}
+
+std::string MediaExtFromMimeOrPath(const MediaAsset& asset) {
+  if (asset.content_type == "image/jpeg" || asset.content_type == "image/jpg") return "jpeg";
+  if (asset.content_type == "image/gif") return "gif";
+  if (asset.content_type == "image/webp") return "webp";
+  if (asset.content_type == "image/bmp") return "bmp";
+  if (const std::size_t dot = asset.part_path.find_last_of('.'); dot != std::string::npos) {
+    std::string ext = asset.part_path.substr(dot + 1);
+    for (char& ch : ext) {
+      if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    if (!ext.empty() && ext.size() <= 5) return ext;
+  }
+  return "png";
+}
+
+const char* MimeForImageExt(std::string_view ext) {
+  if (ext == "jpg" || ext == "jpeg") return "image/jpeg";
+  if (ext == "gif") return "image/gif";
+  if (ext == "webp") return "image/webp";
+  if (ext == "bmp") return "image/bmp";
+  return "image/png";
+}
+
 void AppendDocxParagraph(pugi::xml_node parent,
                          const OfficeParagraph& p,
                          std::vector<std::pair<std::string, std::string>>& ext_links) {
   auto pnode = parent.append_child("w:p");
-  if (p.heading_level > 0 || !p.style_id.empty() || p.align != ParagraphAlign::Default || p.list.has_value()) {
+  const bool has_spacing = (p.space_before_pt > 0.01 || p.space_after_pt > 0.01 ||
+                            std::fabs(p.line_spacing - 1.15) > 0.02);
+  const bool has_ind = (p.indent_left_pt > 0.01 || std::fabs(p.first_line_indent_pt) > 0.01);
+  const std::string shd_rgb = NormalizeRgb6(p.shading_rgb);
+  if (p.heading_level > 0 || !p.style_id.empty() || p.align != ParagraphAlign::Default ||
+      p.list.has_value() || has_spacing || has_ind || !shd_rgb.empty()) {
     auto ppr = pnode.append_child("w:pPr");
     if (p.heading_level >= 1 && p.heading_level <= 6) {
       ppr.append_child("w:pStyle").append_attribute("w:val") =
@@ -107,17 +151,41 @@ void AppendDocxParagraph(pugi::xml_node parent,
     } else if (!p.style_id.empty()) {
       ppr.append_child("w:pStyle").append_attribute("w:val") = p.style_id.c_str();
     }
+    if (p.list.has_value()) {
+      auto np = ppr.append_child("w:numPr");
+      np.append_child("w:ilvl").append_attribute("w:val") = p.list->level;
+      np.append_child("w:numId").append_attribute("w:val") = p.list->is_ordered ? "2" : "1";
+    }
+    if (!shd_rgb.empty()) {
+      auto shd = ppr.append_child("w:shd");
+      shd.append_attribute("w:val") = "clear";
+      shd.append_attribute("w:color") = "auto";
+      shd.append_attribute("w:fill") = shd_rgb.c_str();
+    }
+    if (has_spacing) {
+      auto sp = ppr.append_child("w:spacing");
+      if (p.space_before_pt > 0.01) sp.append_attribute("w:before") = static_cast<int>(std::llround(p.space_before_pt * 20.0));
+      if (p.space_after_pt > 0.01) sp.append_attribute("w:after") = static_cast<int>(std::llround(p.space_after_pt * 20.0));
+      if (p.line_spacing > 0.1) {
+        sp.append_attribute("w:line") = static_cast<int>(std::llround(p.line_spacing * 240.0));
+        sp.append_attribute("w:lineRule") = "auto";
+      }
+    }
+    if (has_ind) {
+      auto ind = ppr.append_child("w:ind");
+      if (p.indent_left_pt > 0.01) ind.append_attribute("w:left") = static_cast<int>(std::llround(p.indent_left_pt * 20.0));
+      if (p.first_line_indent_pt > 0.01) {
+        ind.append_attribute("w:firstLine") = static_cast<int>(std::llround(p.first_line_indent_pt * 20.0));
+      } else if (p.first_line_indent_pt < -0.01) {
+        ind.append_attribute("w:hanging") = static_cast<int>(std::llround(-p.first_line_indent_pt * 20.0));
+      }
+    }
     if (p.align != ParagraphAlign::Default) {
       const char* jc = "left";
       if (p.align == ParagraphAlign::Center) jc = "center";
       else if (p.align == ParagraphAlign::Right) jc = "right";
       else if (p.align == ParagraphAlign::Justify) jc = "both";
       ppr.append_child("w:jc").append_attribute("w:val") = jc;
-    }
-    if (p.list.has_value()) {
-      auto np = ppr.append_child("w:numPr");
-      np.append_child("w:ilvl").append_attribute("w:val") = p.list->level;
-      np.append_child("w:numId").append_attribute("w:val") = p.list->is_ordered ? "2" : "1";
     }
   }
 
@@ -145,21 +213,10 @@ void AppendDocxParagraph(pugi::xml_node parent,
 
     auto rnode = container.append_child("w:r");
     if (run.bold || run.italic || run.underline || run.strikethrough || run.hidden ||
+        run.superscript || run.subscript || !run.highlight.empty() ||
         run.font_size_pt.has_value() || !run.color_rgb.empty() || !run.font_family.empty() ||
         !run.east_asia_font.empty()) {
       auto rpr = rnode.append_child("w:rPr");
-      if (run.bold) rpr.append_child("w:b");
-      if (run.italic) rpr.append_child("w:i");
-      if (run.underline) rpr.append_child("w:u").append_attribute("w:val") = "single";
-      if (run.strikethrough) rpr.append_child("w:strike");
-      if (run.hidden) rpr.append_child("w:vanish");
-      if (run.font_size_pt) {
-        rpr.append_child("w:sz").append_attribute("w:val") =
-            static_cast<int>(std::llround(*run.font_size_pt * 2.0));
-      }
-      if (!run.color_rgb.empty()) {
-        rpr.append_child("w:color").append_attribute("w:val") = run.color_rgb.c_str();
-      }
       if (!run.font_family.empty() || !run.east_asia_font.empty()) {
         auto rf = rpr.append_child("w:rFonts");
         if (!run.font_family.empty()) {
@@ -170,6 +227,32 @@ void AppendDocxParagraph(pugi::xml_node parent,
           rf.append_attribute("w:eastAsia") = run.east_asia_font.c_str();
         }
       }
+      if (run.bold) rpr.append_child("w:b");
+      if (run.italic) rpr.append_child("w:i");
+      if (run.strikethrough) rpr.append_child("w:strike");
+      if (run.hidden) rpr.append_child("w:vanish");
+      if (!run.color_rgb.empty()) {
+        const std::string cnorm = NormalizeRgb6(run.color_rgb);
+        if (!cnorm.empty()) rpr.append_child("w:color").append_attribute("w:val") = cnorm.c_str();
+      }
+      if (run.font_size_pt) {
+        rpr.append_child("w:sz").append_attribute("w:val") =
+            static_cast<int>(std::llround(*run.font_size_pt * 2.0));
+      }
+      if (!run.highlight.empty()) {
+        const std::string hnorm = NormalizeRgb6(run.highlight);
+        if (!hnorm.empty()) {
+          auto shd = rpr.append_child("w:shd");
+          shd.append_attribute("w:val") = "clear";
+          shd.append_attribute("w:color") = "auto";
+          shd.append_attribute("w:fill") = hnorm.c_str();
+        } else {
+          rpr.append_child("w:highlight").append_attribute("w:val") = run.highlight.c_str();
+        }
+      }
+      if (run.underline) rpr.append_child("w:u").append_attribute("w:val") = "single";
+      if (run.superscript) rpr.append_child("w:vertAlign").append_attribute("w:val") = "superscript";
+      else if (run.subscript) rpr.append_child("w:vertAlign").append_attribute("w:val") = "subscript";
     }
     auto tnode = rnode.append_child(run.is_deletion ? "w:delText" : "w:t");
     tnode.append_attribute("xml:space") = "preserve";
@@ -184,23 +267,117 @@ OfficeResult<huxerui::Bytes> SerializeDocx(const OfficeDocument& doc, const Writ
         {OfficeErrorCode::InvalidArgument, "Document does not contain Word content", {}, std::nullopt});
   }
 
+  std::vector<internal::ZipWriteEntry> entries;
+  pugi::xml_document ct;
+  AddXmlDecl(ct);
+  auto troot = ct.append_child("Types");
+  troot.append_attribute("xmlns") = "http://schemas.openxmlformats.org/package/2006/content-types";
+  std::unordered_map<std::string, bool> registered_exts;
+  auto add_def = [&](const std::string& ext, const char* mime) {
+    if (registered_exts.count(ext)) return;
+    registered_exts[ext] = true;
+    auto d = troot.append_child("Default");
+    d.append_attribute("Extension") = ext.c_str();
+    d.append_attribute("ContentType") = mime;
+  };
+  auto add_ovr = [&](const std::string& part, const char* mime) {
+    auto o = troot.append_child("Override");
+    o.append_attribute("PartName") = part.c_str();
+    o.append_attribute("ContentType") = mime;
+  };
+  add_def("rels", "application/vnd.openxmlformats-package.relationships+xml");
+  add_def("xml", "application/xml");
+  add_ovr("/word/document.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml");
+  add_ovr("/word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
+  add_ovr("/word/numbering.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml");
+  add_ovr("/docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");
+  add_ovr("/docProps/app.xml", "application/vnd.openxmlformats-officedocument.extended-properties+xml");
+
+  pugi::xml_document drels;
+  AddXmlDecl(drels);
+  auto dr = drels.append_child("Relationships");
+  dr.append_attribute("xmlns") = "http://schemas.openxmlformats.org/package/2006/relationships";
+  auto add_drel = [&](const std::string& id, const char* type, const std::string& target, bool ext = false) {
+    auto r = dr.append_child("Relationship");
+    r.append_attribute("Id") = id.c_str();
+    r.append_attribute("Type") = type;
+    r.append_attribute("Target") = target.c_str();
+    if (ext) r.append_attribute("TargetMode") = "External";
+  };
+  add_drel("rId1", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles", "styles.xml");
+  add_drel("rId2", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering", "numbering.xml");
+
+  std::unordered_map<std::string, std::string> img_rid_map;
+  std::size_t next_img_idx = 1;
+  auto ensure_word_image = [&](const std::string& media_id) -> std::string {
+    if (media_id.empty()) return {};
+    if (auto it = img_rid_map.find(media_id); it != img_rid_map.end()) return it->second;
+    const MediaAsset* asset = doc.FindMedia(media_id);
+    if (!asset || asset->bytes.empty()) return {};
+    const std::string ext = MediaExtFromMimeOrPath(*asset);
+    add_def(ext, MimeForImageExt(ext));
+    const std::string idx_s = std::to_string(next_img_idx++);
+    const std::string fname = "image" + idx_s + "." + ext;
+    const std::string rid = "rImg" + idx_s;
+    entries.push_back(internal::ZipWriteEntry{
+        .path = "word/media/" + fname,
+        .data = asset->bytes,
+        .compress = false,
+    });
+    add_drel(rid, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image", "media/" + fname);
+    img_rid_map.emplace(media_id, rid);
+    return rid;
+  };
+
   std::vector<std::pair<std::string, std::string>> ext_links;
   pugi::xml_document body_doc;
   AddXmlDecl(body_doc);
   auto root = body_doc.append_child("w:document");
   root.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
   root.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  root.append_attribute("xmlns:wp") = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+  root.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  root.append_attribute("xmlns:pic") = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+
+  if (const std::string bg_rgb = NormalizeRgb6(w->page_color_rgb); !bg_rgb.empty()) {
+    root.append_child("w:background").append_attribute("w:color") = bg_rgb.c_str();
+  }
+
   auto body = root.append_child("w:body");
+  std::uint32_t doc_pr_id = 1;
 
   for (const auto& blk : w->blocks) {
     if (blk.kind == BlockKind::Paragraph) {
       AppendDocxParagraph(body, blk.paragraph, ext_links);
     } else if (blk.kind == BlockKind::Table) {
       auto tbl = body.append_child("w:tbl");
+      auto tblpr = tbl.append_child("w:tblPr");
       if (!blk.table.caption.empty()) {
-        tbl.append_child("w:tblPr").append_child("w:tblCaption").append_attribute("w:val") =
-            blk.table.caption.c_str();
+        tblpr.append_child("w:tblCaption").append_attribute("w:val") = blk.table.caption.c_str();
       }
+      auto tborders = tblpr.append_child("w:tblBorders");
+      const std::string bcol = NormalizeRgb6(blk.table.border_color_rgb).empty()
+                                   ? std::string("CBD5E1")
+                                   : NormalizeRgb6(blk.table.border_color_rgb);
+      const bool outer_on = blk.table.show_borders && blk.table.border_preset != TableBorderPreset::None;
+      const bool inner_h = outer_on && blk.table.border_preset != TableBorderPreset::OuterBox;
+      const bool inner_v = outer_on && blk.table.border_preset == TableBorderPreset::All;
+      auto emit_tb = [&](const char* side, bool on) {
+        auto n = tborders.append_child(side);
+        n.append_attribute("w:val") = on ? "single" : "none";
+        if (on) {
+          n.append_attribute("w:sz") = "4";
+          n.append_attribute("w:space") = "0";
+          n.append_attribute("w:color") = bcol.c_str();
+        }
+      };
+      emit_tb("w:top", outer_on);
+      emit_tb("w:left", outer_on && blk.table.border_preset != TableBorderPreset::ThreeLine);
+      emit_tb("w:bottom", outer_on);
+      emit_tb("w:right", outer_on && blk.table.border_preset != TableBorderPreset::ThreeLine);
+      emit_tb("w:insideH", inner_h);
+      emit_tb("w:insideV", inner_v);
+
       if (!blk.table.col_widths_pt.empty()) {
         auto grid = tbl.append_child("w:tblGrid");
         for (double w_pt : blk.table.col_widths_pt) {
@@ -229,6 +406,12 @@ OfficeResult<huxerui::Bytes> SerializeDocx(const OfficeDocument& doc, const Writ
           if (cell.col_span > 1) tcpr.append_child("w:gridSpan").append_attribute("w:val") = cell.col_span;
           if (cell.row_span > 1) tcpr.append_child("w:vMerge").append_attribute("w:val") = "restart";
           else if (cell.is_merged_continuation) tcpr.append_child("w:vMerge");
+          if (const std::string cshd = NormalizeRgb6(cell.background_rgb); !cshd.empty()) {
+            auto shd = tcpr.append_child("w:shd");
+            shd.append_attribute("w:val") = "clear";
+            shd.append_attribute("w:color") = "auto";
+            shd.append_attribute("w:fill") = cshd.c_str();
+          }
           if (cell.vertical_align == TableVerticalAlign::Center) {
             tcpr.append_child("w:vAlign").append_attribute("w:val") = "center";
           } else if (cell.vertical_align == TableVerticalAlign::Bottom) {
@@ -238,27 +421,137 @@ OfficeResult<huxerui::Bytes> SerializeDocx(const OfficeDocument& doc, const Writ
           else for (const auto& p : cell.paragraphs) AppendDocxParagraph(tc, p, ext_links);
         }
       }
+    } else if (blk.kind == BlockKind::Image && !blk.image_id.empty()) {
+      const std::string img_rid = ensure_word_image(blk.image_id);
+      if (!img_rid.empty()) {
+        const MediaAsset* asset = doc.FindMedia(blk.image_id);
+        const double w_pt = (asset && asset->width_pt.has_value() && *asset->width_pt > 0.0)
+                                ? *asset->width_pt
+                                : (420.0 * std::clamp(blk.image_width_percent, 20.0, 100.0) / 100.0);
+        const double h_pt = (asset && asset->height_pt.has_value() && *asset->height_pt > 0.0)
+                                ? *asset->height_pt
+                                : (w_pt * 0.62);
+        const long long cx = static_cast<long long>(std::llround(w_pt * 12700.0));
+        const long long cy = static_cast<long long>(std::llround(h_pt * 12700.0));
+
+        auto p = body.append_child("w:p");
+        auto drw = p.append_child("w:r").append_child("w:drawing");
+        auto inl = drw.append_child("wp:inline");
+        auto ext = inl.append_child("wp:extent");
+        ext.append_attribute("cx") = cx;
+        ext.append_attribute("cy") = cy;
+        auto dpr = inl.append_child("wp:docPr");
+        dpr.append_attribute("id") = doc_pr_id++;
+        dpr.append_attribute("name") = "Picture";
+        if (!blk.image_caption.empty()) dpr.append_attribute("descr") = blk.image_caption.c_str();
+        auto gd = inl.append_child("a:graphic").append_child("a:graphicData");
+        gd.append_attribute("uri") = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+        auto pic = gd.append_child("pic:pic");
+        auto nv = pic.append_child("pic:nvPicPr");
+        auto cnv = nv.append_child("pic:cNvPr");
+        cnv.append_attribute("id") = doc_pr_id++;
+        cnv.append_attribute("name") = "Picture";
+        if (!blk.image_caption.empty()) cnv.append_attribute("descr") = blk.image_caption.c_str();
+        nv.append_child("pic:cNvPicPr");
+        auto bf = pic.append_child("pic:blipFill");
+        bf.append_child("a:blip").append_attribute("r:embed") = img_rid.c_str();
+        bf.append_child("a:stretch").append_child("a:fillRect");
+        auto sppr = pic.append_child("pic:spPr");
+        auto xfrm = sppr.append_child("a:xfrm");
+        auto off = xfrm.append_child("a:off");
+        off.append_attribute("x") = "0";
+        off.append_attribute("y") = "0";
+        auto xext = xfrm.append_child("a:ext");
+        xext.append_attribute("cx") = cx;
+        xext.append_attribute("cy") = cy;
+        sppr.append_child("a:prstGeom").append_attribute("prst") = "rect";
+      }
     } else if (blk.kind == BlockKind::PageBreak) {
       body.append_child("w:p").append_child("w:r").append_child("w:br").append_attribute("w:type") = "page";
+    } else if (blk.kind == BlockKind::HorizontalRule) {
+      auto ppr = body.append_child("w:p").append_child("w:pPr");
+      auto btm = ppr.append_child("w:pBdr").append_child("w:bottom");
+      btm.append_attribute("w:val") = "single";
+      btm.append_attribute("w:sz") = "6";
+      btm.append_attribute("w:color") = "CBD5E1";
     } else if (blk.kind == BlockKind::TextBox) {
       for (const auto& p : blk.textbox_paragraphs) AppendDocxParagraph(body, p, ext_links);
     }
   }
+
+  // Emit headers & footers parts when present
+  std::string hdr_rid;
+  std::string ftr_rid;
+  const HeaderFooter* def_hdr = nullptr;
+  const HeaderFooter* def_ftr = nullptr;
+  for (const auto& hf : w->headers_footers) {
+    if (!hf.is_footer && !def_hdr) def_hdr = &hf;
+    if (hf.is_footer && !def_ftr) def_ftr = &hf;
+  }
+  if (def_hdr || !w->header_text.empty()) {
+    hdr_rid = "rHdr1";
+    add_ovr("/word/header1.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml");
+    add_drel(hdr_rid, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header", "header1.xml");
+    pugi::xml_document hdoc;
+    AddXmlDecl(hdoc);
+    auto hroot = hdoc.append_child("w:hdr");
+    hroot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    hroot.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    if (def_hdr && !def_hdr->paragraphs.empty()) {
+      for (const auto& p : def_hdr->paragraphs) AppendDocxParagraph(hroot, p, ext_links);
+    } else {
+      hroot.append_child("w:p").append_child("w:r").append_child("w:t").text().set(w->header_text.c_str());
+    }
+    entries.push_back(MakeXmlEntry("word/header1.xml", hdoc, opts.compress));
+  }
+  if (def_ftr || !w->footer_text.empty()) {
+    ftr_rid = "rFtr1";
+    add_ovr("/word/footer1.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml");
+    add_drel(ftr_rid, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer", "footer1.xml");
+    pugi::xml_document fdoc;
+    AddXmlDecl(fdoc);
+    auto froot = fdoc.append_child("w:ftr");
+    froot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    froot.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    if (def_ftr && !def_ftr->paragraphs.empty()) {
+      for (const auto& p : def_ftr->paragraphs) AppendDocxParagraph(froot, p, ext_links);
+    } else {
+      froot.append_child("w:p").append_child("w:r").append_child("w:t").text().set(w->footer_text.c_str());
+    }
+    entries.push_back(MakeXmlEntry("word/footer1.xml", fdoc, opts.compress));
+  }
+
+  // Real PageSetup in sectPr
+  const PageSetup ps = !w->sections.empty() ? w->sections.front() : PageSetup{};
   auto sect = body.append_child("w:sectPr");
+  if (!hdr_rid.empty()) {
+    auto hr = sect.append_child("w:headerReference");
+    hr.append_attribute("w:type") = "default";
+    hr.append_attribute("r:id") = hdr_rid.c_str();
+  }
+  if (!ftr_rid.empty()) {
+    auto fr = sect.append_child("w:footerReference");
+    fr.append_attribute("w:type") = "default";
+    fr.append_attribute("r:id") = ftr_rid.c_str();
+  }
   auto pgsz = sect.append_child("w:pgSz");
-  pgsz.append_attribute("w:w") = 11906;
-  pgsz.append_attribute("w:h") = 16838;
+  pgsz.append_attribute("w:w") = static_cast<int>(std::llround(ps.width_pt * 20.0));
+  pgsz.append_attribute("w:h") = static_cast<int>(std::llround(ps.height_pt * 20.0));
+  if (ps.landscape) pgsz.append_attribute("w:orient") = "landscape";
   auto pgmar = sect.append_child("w:pgMar");
-  pgmar.append_attribute("w:top") = 1440;
-  pgmar.append_attribute("w:right") = 1800;
-  pgmar.append_attribute("w:bottom") = 1440;
-  pgmar.append_attribute("w:left") = 1800;
+  pgmar.append_attribute("w:top") = static_cast<int>(std::llround(ps.margin_top_pt * 20.0));
+  pgmar.append_attribute("w:right") = static_cast<int>(std::llround(ps.margin_right_pt * 20.0));
+  pgmar.append_attribute("w:bottom") = static_cast<int>(std::llround(ps.margin_bottom_pt * 20.0));
+  pgmar.append_attribute("w:left") = static_cast<int>(std::llround(ps.margin_left_pt * 20.0));
+  if (w->columns > 1) {
+    sect.append_child("w:cols").append_attribute("w:num") = w->columns;
+  }
 
   pugi::xml_document styles_doc;
   AddXmlDecl(styles_doc);
   auto sroot = styles_doc.append_child("w:styles");
   sroot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-  for (int h = 1; h <= 3; ++h) {
+  for (int h = 1; h <= 6; ++h) {
     auto st = sroot.append_child("w:style");
     st.append_attribute("w:type") = "paragraph";
     st.append_attribute("w:styleId") = ("Heading" + std::to_string(h)).c_str();
@@ -278,7 +571,7 @@ OfficeResult<huxerui::Bytes> SerializeDocx(const OfficeDocument& doc, const Writ
     lv.append_child("w:numFmt").append_attribute("w:val") = fmt;
     lv.append_child("w:lvlText").append_attribute("w:val") = txt;
   };
-  add_abs("1", "bullet", "•");
+  add_abs("1", "bullet", "\xE2\x80\xA2");
   add_abs("2", "decimal", "%1.");
   auto n1 = nroot.append_child("w:num");
   n1.append_attribute("w:numId") = "1";
@@ -287,51 +580,8 @@ OfficeResult<huxerui::Bytes> SerializeDocx(const OfficeDocument& doc, const Writ
   n2.append_attribute("w:numId") = "2";
   n2.append_child("w:abstractNumId").append_attribute("w:val") = "2";
 
-  pugi::xml_document drels;
-  AddXmlDecl(drels);
-  auto dr = drels.append_child("Relationships");
-  dr.append_attribute("xmlns") = "http://schemas.openxmlformats.org/package/2006/relationships";
-  auto add_drel = [&](const char* id, const char* type, const char* target, bool ext = false) {
-    auto r = dr.append_child("Relationship");
-    r.append_attribute("Id") = id;
-    r.append_attribute("Type") = type;
-    r.append_attribute("Target") = target;
-    if (ext) r.append_attribute("TargetMode") = "External";
-  };
-  add_drel("rId1", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles", "styles.xml");
-  add_drel("rId2", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering", "numbering.xml");
   if (!w->comments.empty()) {
     add_drel("rId3", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments", "comments.xml");
-  }
-  for (const auto& [rid, url] : ext_links) {
-    add_drel(rid.c_str(), "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
-             url.c_str(), true);
-  }
-
-  pugi::xml_document ct;
-  AddXmlDecl(ct);
-  auto troot = ct.append_child("Types");
-  troot.append_attribute("xmlns") = "http://schemas.openxmlformats.org/package/2006/content-types";
-  auto add_def = [&](const char* ext, const char* mime) {
-    auto d = troot.append_child("Default");
-    d.append_attribute("Extension") = ext;
-    d.append_attribute("ContentType") = mime;
-  };
-  auto add_ovr = [&](const char* part, const char* mime) {
-    auto o = troot.append_child("Override");
-    o.append_attribute("PartName") = part;
-    o.append_attribute("ContentType") = mime;
-  };
-  add_def("rels", "application/vnd.openxmlformats-package.relationships+xml");
-  add_def("xml", "application/xml");
-  add_ovr("/word/document.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml");
-  add_ovr("/word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
-  add_ovr("/word/numbering.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml");
-  add_ovr("/docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");
-  add_ovr("/docProps/app.xml", "application/vnd.openxmlformats-officedocument.extended-properties+xml");
-
-  std::vector<internal::ZipWriteEntry> entries;
-  if (!w->comments.empty()) {
     add_ovr("/word/comments.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml");
     pugi::xml_document cdoc;
     AddXmlDecl(cdoc);
@@ -348,6 +598,42 @@ OfficeResult<huxerui::Bytes> SerializeDocx(const OfficeDocument& doc, const Writ
     entries.push_back(MakeXmlEntry("word/comments.xml", cdoc, opts.compress));
   }
 
+  if (!w->footnotes.empty()) {
+    add_drel("rFootnotes", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes", "footnotes.xml");
+    add_ovr("/word/footnotes.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml");
+    pugi::xml_document fndoc;
+    AddXmlDecl(fndoc);
+    auto fnroot = fndoc.append_child("w:footnotes");
+    fnroot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    for (std::size_t i = 0; i < w->footnotes.size(); ++i) {
+      const auto& fn = w->footnotes[i];
+      auto node = fnroot.append_child("w:footnote");
+      node.append_attribute("w:id") = fn.id.empty() ? std::to_string(i + 1).c_str() : fn.id.c_str();
+      for (const auto& p : fn.paragraphs) AppendDocxParagraph(node, p, ext_links);
+    }
+    entries.push_back(MakeXmlEntry("word/footnotes.xml", fndoc, opts.compress));
+  }
+
+  if (!w->endnotes.empty()) {
+    add_drel("rEndnotes", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes", "endnotes.xml");
+    add_ovr("/word/endnotes.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml");
+    pugi::xml_document enddoc;
+    AddXmlDecl(enddoc);
+    auto enroot = enddoc.append_child("w:endnotes");
+    enroot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    for (std::size_t i = 0; i < w->endnotes.size(); ++i) {
+      const auto& en = w->endnotes[i];
+      auto node = enroot.append_child("w:endnote");
+      node.append_attribute("w:id") = en.id.empty() ? std::to_string(i + 1).c_str() : en.id.c_str();
+      for (const auto& p : en.paragraphs) AppendDocxParagraph(node, p, ext_links);
+    }
+    entries.push_back(MakeXmlEntry("word/endnotes.xml", enddoc, opts.compress));
+  }
+
+  for (const auto& [rid, url] : ext_links) {
+    add_drel(rid, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink", url, true);
+  }
+
   entries.push_back(MakeXmlEntry("[Content_Types].xml", ct, opts.compress));
   entries.push_back(MakeXmlEntry("_rels/.rels", BuildRootRels("word/document.xml"), opts.compress));
   entries.push_back(MakeXmlEntry("docProps/core.xml", BuildCoreXml(doc.Metadata()), opts.compress));
@@ -357,22 +643,6 @@ OfficeResult<huxerui::Bytes> SerializeDocx(const OfficeDocument& doc, const Writ
   entries.push_back(MakeXmlEntry("word/numbering.xml", num_doc, opts.compress));
   entries.push_back(MakeXmlEntry("word/_rels/document.xml.rels", drels, opts.compress));
   return internal::BuildZipArchive(entries);
-}
-
-std::string NormalizeRgb6(std::string_view hex) {
-  if (!hex.empty() && hex.front() == '#') hex.remove_prefix(1);
-  if (hex.size() == 8) hex.remove_prefix(2);
-  if (hex.size() != 6) return {};
-  std::string out(hex);
-  for (char& ch : out) {
-    if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
-  }
-  return out;
-}
-
-std::string ToArgb8(std::string_view rgb6) {
-  const std::string n = NormalizeRgb6(rgb6);
-  return n.empty() ? std::string{} : ("FF" + n);
 }
 
 OfficeResult<huxerui::Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions& opts) {
@@ -913,29 +1183,6 @@ OfficeResult<huxerui::Bytes> SerializeXlsx(const OfficeDocument& doc, const Writ
   entries.push_back(MakeXmlEntry("xl/sharedStrings.xml", sst_doc, opts.compress));
   entries.push_back(MakeXmlEntry("xl/styles.xml", styles_doc, opts.compress));
   return internal::BuildZipArchive(entries);
-}
-
-std::string MediaExtFromMimeOrPath(const MediaAsset& asset) {
-  if (asset.content_type == "image/jpeg" || asset.content_type == "image/jpg") return "jpeg";
-  if (asset.content_type == "image/gif") return "gif";
-  if (asset.content_type == "image/webp") return "webp";
-  if (asset.content_type == "image/bmp") return "bmp";
-  if (const std::size_t dot = asset.part_path.find_last_of('.'); dot != std::string::npos) {
-    std::string ext = asset.part_path.substr(dot + 1);
-    for (char& ch : ext) {
-      if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-    }
-    if (!ext.empty() && ext.size() <= 5) return ext;
-  }
-  return "png";
-}
-
-const char* MimeForImageExt(std::string_view ext) {
-  if (ext == "jpg" || ext == "jpeg") return "image/jpeg";
-  if (ext == "gif") return "image/gif";
-  if (ext == "webp") return "image/webp";
-  if (ext == "bmp") return "image/bmp";
-  return "image/png";
 }
 
 const char* PptPrstGeomForShape(SlideShapeKind kind) {

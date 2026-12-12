@@ -291,6 +291,13 @@ void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para,
     if (auto hl = FindChildLocal(rpr, "highlight")) {
       if (auto v = AttrLocal(hl, "val"); v && *v != "none") tmpl.highlight = std::string(*v);
     }
+    if (tmpl.highlight.empty()) {
+      if (auto shd = FindChildLocal(rpr, "shd")) {
+        if (auto fill = AttrLocal(shd, "fill"); fill && *fill != "auto" && *fill != "none") {
+          tmpl.highlight = std::string(*fill);
+        }
+      }
+    }
     if (auto fonts = FindChildLocal(rpr, "rFonts")) {
       if (auto ascii = AttrLocal(fonts, "ascii"); ascii && !ascii->empty()) {
         tmpl.font_family = std::string(*ascii);
@@ -432,6 +439,13 @@ void ParseSectPr(DocxCtx& ctx, pugi::xml_node sect) {
     if (auto v = AttrLocal(pg_mar, "left")) if (auto n = ParseInt(*v)) ps.margin_left_pt = *n / kTwipsPerPoint;
     if (auto v = AttrLocal(pg_mar, "right")) if (auto n = ParseInt(*v)) ps.margin_right_pt = *n / kTwipsPerPoint;
   }
+  if (auto cols = FindChildLocal(sect, "cols")) {
+    if (auto num = AttrLocal(cols, "num")) {
+      if (auto n = ParseInt(*num); n && *n >= 1 && *n <= 4) {
+        ctx.word->columns = static_cast<std::uint32_t>(*n);
+      }
+    }
+  }
   ctx.word->sections.push_back(ps);
 
   if (ctx.opts.include_headers_footers) {
@@ -471,6 +485,23 @@ OfficeParagraph ParseParagraph(DocxCtx& ctx, pugi::xml_node p_node, std::vector<
           para.heading_level = static_cast<std::uint32_t>(*n + 1);
         }
       }
+    }
+    if (auto shd = FindChildLocal(ppr, "shd")) {
+      if (auto fill = AttrLocal(shd, "fill"); fill && *fill != "auto" && *fill != "none") {
+        para.shading_rgb = std::string(*fill);
+      }
+    }
+    if (auto sp = FindChildLocal(ppr, "spacing")) {
+      if (auto b = AttrLocal(sp, "before")) if (auto n = ParseInt(*b); n && *n >= 0) para.space_before_pt = *n / kTwipsPerPoint;
+      if (auto a = AttrLocal(sp, "after")) if (auto n = ParseInt(*a); n && *n >= 0) para.space_after_pt = *n / kTwipsPerPoint;
+      if (auto l = AttrLocal(sp, "line")) {
+        if (auto n = ParseInt(*l); n && *n > 0) para.line_spacing = std::clamp(static_cast<double>(*n) / 240.0, 0.8, 3.0);
+      }
+    }
+    if (auto ind = FindChildLocal(ppr, "ind")) {
+      if (auto l = AttrLocal(ind, "left")) if (auto n = ParseInt(*l); n && *n >= 0) para.indent_left_pt = *n / kTwipsPerPoint;
+      if (auto fl = AttrLocal(ind, "firstLine")) if (auto n = ParseInt(*fl); n && *n >= 0) para.first_line_indent_pt = *n / kTwipsPerPoint;
+      if (auto hg = AttrLocal(ind, "hanging")) if (auto n = ParseInt(*hg); n && *n > 0) para.first_line_indent_pt = -(*n / kTwipsPerPoint);
     }
     if (auto jc = FindChildLocal(ppr, "jc")) {
       if (auto val = AttrLocal(jc, "val")) {
@@ -518,6 +549,41 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
   if (auto pr = FindChildLocal(tbl_node, "tblPr")) {
     if (auto s = FindChildLocal(pr, "tblStyle")) if (auto v = AttrLocal(s, "val")) table.style_id = std::string(*v);
     if (auto c = FindChildLocal(pr, "tblCaption")) if (auto v = AttrLocal(c, "val")) table.caption = std::string(*v);
+    if (auto tb = FindChildLocal(pr, "tblBorders")) {
+      bool any_on = false;
+      bool has_iv = false;
+      bool has_ih = false;
+      for (pugi::xml_node side : tb.children()) {
+        if (side.type() != pugi::node_element) continue;
+        const std::string_view sn = NodeLocalName(side);
+        const std::string_view val = AttrLocal(side, "val").value_or("single");
+        const bool on = (val != "none" && val != "nil");
+        if (on) {
+          any_on = true;
+          if (sn == "insideV") has_iv = true;
+          if (sn == "insideH") has_ih = true;
+          if (table.border_color_rgb.empty()) {
+            if (auto col = AttrLocal(side, "color"); col && *col != "auto") {
+              table.border_color_rgb = std::string(*col);
+            }
+          }
+        }
+      }
+      table.show_borders = any_on;
+      if (!any_on) table.border_preset = TableBorderPreset::None;
+      else if (has_iv && has_ih) table.border_preset = TableBorderPreset::All;
+      else if (has_ih) table.border_preset = TableBorderPreset::ThreeLine;
+      else table.border_preset = TableBorderPreset::OuterBox;
+    }
+  }
+  if (auto grid = FindChildLocal(tbl_node, "tblGrid")) {
+    for (pugi::xml_node gc : grid.children()) {
+      if (gc.type() == pugi::node_element && NodeLocalName(gc) == "gridCol") {
+        if (auto w = AttrLocal(gc, "w")) {
+          if (auto n = ParseInt(*w); n && *n > 0) table.col_widths_pt.push_back(*n / kTwipsPerPoint);
+        }
+      }
+    }
   }
 
   std::unordered_map<std::uint32_t, std::pair<std::size_t, std::size_t>> active_vmerge;
@@ -526,6 +592,11 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
     OfficeTableRow row;
     if (auto tr_pr = FindChildLocal(tr_node, "trPr")) {
       row.is_header_row = static_cast<bool>(FindChildLocal(tr_pr, "tblHeader"));
+      if (auto th = FindChildLocal(tr_pr, "trHeight")) {
+        if (auto v = AttrLocal(th, "val")) {
+          if (auto n = ParseInt(*v); n && *n > 0) row.min_height_pt = *n / kTwipsPerPoint;
+        }
+      }
     }
     std::uint32_t logical_col = 0;
     const std::size_t row_idx = table.rows.size();
@@ -552,6 +623,13 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
         if (auto shd = FindChildLocal(tc_pr, "shd")) {
           if (auto fill = AttrLocal(shd, "fill"); fill && *fill != "auto") {
             cell.background_rgb = std::string(*fill);
+          }
+        }
+        if (auto va = FindChildLocal(tc_pr, "vAlign")) {
+          if (auto v = AttrLocal(va, "val")) {
+            if (*v == "center") cell.vertical_align = TableVerticalAlign::Center;
+            else if (*v == "bottom") cell.vertical_align = TableVerticalAlign::Bottom;
+            else cell.vertical_align = TableVerticalAlign::Top;
           }
         }
       }
@@ -612,7 +690,23 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
     if (ln == "p") {
       std::vector<DocumentBlock> extras;
       auto para = ParseParagraph(ctx, c, &extras);
-      if (!para.IsEmpty()) {
+      if (para.runs.empty() && !para.image_ids.empty()) {
+        for (const auto& img_id : para.image_ids) {
+          DocumentBlock ib;
+          ib.kind = BlockKind::Image;
+          ib.image_id = img_id;
+          if (ctx.media) {
+            for (const auto& m : *ctx.media) {
+              if (m.id == img_id) {
+                ib.image_caption = m.alt_text;
+                break;
+              }
+            }
+          }
+          ++ctx.block_counter;
+          if (!emit(std::move(ib))) return false;
+        }
+      } else if (!para.IsEmpty()) {
         ++ctx.block_counter;
         if (!emit(DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(para)})) {
           return false;
@@ -727,7 +821,13 @@ OfficeResult<void> ParseDocxPackage(const PackageState& pkg,
   LoadStyles(ctx, styles);
   LoadNumbering(ctx, numbering);
 
-  pugi::xml_node body = FindChildLocal(xml.Value().document_element(), "body");
+  pugi::xml_node doc_root = xml.Value().document_element();
+  if (auto bg = FindChildLocal(doc_root, "background")) {
+    if (auto col = AttrLocal(bg, "color"); col && *col != "auto") {
+      word.page_color_rgb = std::string(*col);
+    }
+  }
+  pugi::xml_node body = FindChildLocal(doc_root, "body");
   if (!body) {
     return OfficeResult<void>::Failure(
         {OfficeErrorCode::InvalidXml, "DOCX document.xml missing <w:body>", main_path, std::nullopt});
@@ -755,7 +855,11 @@ OfficeResult<void> ParseDocxPackage(const PackageState& pkg,
         hf.tables.push_back(ParseTable(ctx, c));
       }
     }
-    if (!hf.paragraphs.empty() || !hf.tables.empty()) word.headers_footers.push_back(std::move(hf));
+    if (!hf.paragraphs.empty() || !hf.tables.empty()) {
+      if (!hf.is_footer && word.header_text.empty()) word.header_text = hf.PlainText();
+      if (hf.is_footer && word.footer_text.empty()) word.footer_text = hf.PlainText();
+      word.headers_footers.push_back(std::move(hf));
+    }
   }
 
   LoadComments(ctx, comments);
