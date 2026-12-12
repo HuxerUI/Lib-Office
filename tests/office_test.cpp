@@ -708,6 +708,32 @@ void TestInteractiveEditingAndFormatting() {
     EXPECT(pd.runs[1].bold);
     EXPECT(pd.runs[1].highlight == "FFF59D");
     ctrl.SetTypingCaretMode(false);
+
+    // Interactive ruler indent, spacing, multi-level lists, checklist toggle, selection hyperlink & replace-current
+    const std::size_t p_adv = ctrl.AddParagraph("alpha beta alpha");
+    ctrl.SelectBlock(p_adv);
+    EXPECT(ctrl.SetSelectedParagraphIndent(36.0, 24.0));
+    EXPECT(ctrl.SetSelectedParagraphSpacing(6.0, 12.0));
+    EXPECT(std::fabs(ctrl.Document()->Word()->blocks[p_adv].paragraph.indent_left_pt - 36.0) < 0.1);
+    EXPECT(std::fabs(ctrl.Document()->Word()->blocks[p_adv].paragraph.first_line_indent_pt - 24.0) < 0.1);
+    EXPECT(std::fabs(ctrl.Document()->Word()->blocks[p_adv].paragraph.space_after_pt - 12.0) < 0.1);
+
+    EXPECT(ctrl.ToggleSelectedParagraphList(true));
+    EXPECT(ctrl.AdjustSelectedParagraphListLevel(1));
+    EXPECT(ctrl.Document()->Word()->blocks[p_adv].paragraph.list->level == 1);
+    EXPECT(ctrl.ToggleSelectedParagraphChecklist());
+    EXPECT(ctrl.Document()->Word()->blocks[p_adv].paragraph.list->marker == "[ ]");
+    EXPECT(ctrl.ToggleParagraphChecklistChecked(p_adv));
+    EXPECT(ctrl.Document()->Word()->blocks[p_adv].paragraph.list->marker == "[x]");
+
+    ctrl.SetWordSelection(p_adv, 6, 10);
+    EXPECT(ctrl.SetSelectionHyperlink("https://huxerui.org"));
+    EXPECT(ctrl.Document()->Word()->blocks[p_adv].paragraph.runs[1].hyperlink == "https://huxerui.org");
+
+    ctrl.SetSearchQuery("alpha");
+    EXPECT(!ctrl.SearchMatches().empty());
+    EXPECT(ctrl.ReplaceCurrentSearchMatch("ALPHA"));
+    EXPECT(ctrl.Document()->Word()->blocks[p_adv].paragraph.PlainText() == "ALPHA beta alpha");
   }
 }
 

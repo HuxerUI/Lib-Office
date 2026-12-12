@@ -955,6 +955,93 @@ void OfficeController::PrevSearchMatch() const {
   state_->NotifyUiChanged();
 }
 
+bool OfficeController::ReplaceCurrentSearchMatch(std::string_view replacement) const {
+  if (!state_->doc || state_->search_query.empty() || state_->search_matches.empty()) return false;
+  const std::size_t idx = std::min(state_->active_match, state_->search_matches.size() - 1);
+  const SearchMatch match = state_->search_matches[idx];
+  const std::string query = state_->search_query;
+  const bool cs = state_->search_opts.case_sensitive;
+
+  auto replace_first_in_runs = [&](std::vector<OfficeRun>& runs) -> bool {
+    std::string plain;
+    for (const auto& r : runs) {
+      if (!r.is_deletion && !r.hidden) plain += r.text;
+    }
+    std::string hay = plain;
+    std::string needle = query;
+    if (!cs) {
+      for (char& c : hay) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      for (char& c : needle) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    const std::size_t found = hay.find(needle);
+    if (found == std::string::npos) return false;
+    std::string updated = plain.substr(0, found) + std::string(replacement) + plain.substr(found + query.size());
+    OfficeParagraph tmp;
+    tmp.runs = std::move(runs);
+    ApplyDeltaEditPreservingRuns(tmp, updated);
+    runs = std::move(tmp.runs);
+    return true;
+  };
+
+  state_->PushUndoAndDetach();
+  bool changed = false;
+  if (WordDocument* w = state_->doc->Word()) {
+    if (match.block_index < w->blocks.size()) {
+      auto& blk = w->blocks[match.block_index];
+      if (blk.kind == BlockKind::Paragraph) {
+        changed = replace_first_in_runs(blk.paragraph.runs);
+      } else if (blk.kind == BlockKind::Table) {
+        for (auto& row : blk.table.rows) {
+          for (auto& cell : row.cells) {
+            for (auto& p : cell.paragraphs) {
+              if (replace_first_in_runs(p.runs)) { changed = true; break; }
+            }
+            if (changed) break;
+          }
+          if (changed) break;
+        }
+      }
+    }
+  } else if (Workbook* wb = state_->doc->WorkbookData()) {
+    if (match.sheet_index < wb->sheets.size()) {
+      auto& sh = wb->sheets[match.sheet_index];
+      if (OfficeCell* cell = sh.MutableCellAt(match.row, match.col); cell && cell->formula.empty()) {
+        if (ReplaceSubstringInPlace(cell->raw_value, query, replacement, cs) > 0) {
+          cell->formatted_value = cell->raw_value;
+          sh.RecalculateFormulas();
+          changed = true;
+        }
+      }
+    }
+  } else if (Presentation* pr = state_->doc->PresentationData()) {
+    if (match.slide_index < pr->slides.size()) {
+      auto& sl = pr->slides[match.slide_index];
+      if (ReplaceSubstringInPlace(sl.title, query, replacement, cs) > 0) {
+        changed = true;
+      } else {
+        for (auto& el : sl.elements) {
+          for (auto& p : el.paragraphs) {
+            if (replace_first_in_runs(p.runs)) { changed = true; break; }
+          }
+          if (changed) break;
+        }
+      }
+    }
+  }
+  if (!changed) {
+    state_->RollbackUndoDetach();
+    return false;
+  }
+  state_->dirty = true;
+  state_->RefreshSearch();
+  if (!state_->search_matches.empty()) {
+    state_->active_match = std::min(idx, state_->search_matches.size() - 1);
+    state_->ApplySearchFocus();
+  }
+  state_->NotifyDocChanged();
+  return true;
+}
+
 std::size_t OfficeController::ReplaceAll(std::string_view find_text, std::string_view replacement,
                                          SearchOptions options) const {
   if (!state_->doc || find_text.empty()) return 0;
@@ -2220,6 +2307,88 @@ bool OfficeController::AdjustSelectedParagraphIndent(double delta_pt) const {
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;
+}
+
+bool OfficeController::SetSelectedParagraphIndent(double left_indent_pt, double first_line_indent_pt) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur_blocks = state_->doc->Word()->blocks;
+  if (state_->selected_block >= cur_blocks.size() || cur_blocks[state_->selected_block].kind != BlockKind::Paragraph) return false;
+  state_->PushUndoAndDetach();
+  auto& p = state_->doc->Word()->blocks[state_->selected_block].paragraph;
+  p.indent_left_pt = std::clamp(left_indent_pt, 0.0, 240.0);
+  p.first_line_indent_pt = std::clamp(first_line_indent_pt, -72.0, 120.0);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::SetSelectedParagraphSpacing(double space_before_pt, double space_after_pt) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur_blocks = state_->doc->Word()->blocks;
+  if (state_->selected_block >= cur_blocks.size() || cur_blocks[state_->selected_block].kind != BlockKind::Paragraph) return false;
+  state_->PushUndoAndDetach();
+  auto& p = state_->doc->Word()->blocks[state_->selected_block].paragraph;
+  p.space_before_pt = std::clamp(space_before_pt, 0.0, 72.0);
+  p.space_after_pt = std::clamp(space_after_pt, 0.0, 72.0);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ToggleParagraphChecklistChecked(std::size_t block_index) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur_blocks = state_->doc->Word()->blocks;
+  if (block_index >= cur_blocks.size() || cur_blocks[block_index].kind != BlockKind::Paragraph) return false;
+  if (!cur_blocks[block_index].paragraph.list.has_value()) return false;
+  const std::string& m = cur_blocks[block_index].paragraph.list->marker;
+  if (m != "[ ]" && m != "[x]") return false;
+  state_->PushUndoAndDetach();
+  auto& lst = *state_->doc->Word()->blocks[block_index].paragraph.list;
+  lst.marker = (lst.marker == "[ ]") ? "[x]" : "[ ]";
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::AdjustSelectedParagraphListLevel(int delta) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur_blocks = state_->doc->Word()->blocks;
+  if (state_->selected_block >= cur_blocks.size() || cur_blocks[state_->selected_block].kind != BlockKind::Paragraph) return false;
+  if (!cur_blocks[state_->selected_block].paragraph.list.has_value()) return false;
+  state_->PushUndoAndDetach();
+  auto& lst = *state_->doc->Word()->blocks[state_->selected_block].paragraph.list;
+  const int next_lvl = std::clamp(static_cast<int>(lst.level) + delta, 0, 3);
+  lst.level = static_cast<std::uint32_t>(next_lvl);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::SetSelectionHyperlink(std::string url, std::string display_label) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  if (state_->word_selection.HasRange()) {
+    return ApplyWordCharStyle(*state_, *this, [&url](OfficeRun& r) { r.hyperlink = url; });
+  }
+  if (url.empty()) {
+    return ApplyWordCharStyle(*state_, *this, [](OfficeRun& r) { r.hyperlink.clear(); });
+  }
+  const std::string label = display_label.empty() ? url : std::move(display_label);
+  const auto prev_pending = state_->pending_typing_style;
+  OfficeRun link_run = ActiveWordRunStyle();
+  link_run.hyperlink = std::move(url);
+  state_->pending_typing_style = link_run;
+  bool ok = false;
+  if (state_->selected_block < state_->doc->Word()->blocks.size() &&
+      state_->doc->Word()->blocks[state_->selected_block].kind == BlockKind::Table) {
+    const std::size_t r = state_->word_selection.in_table_cell ? state_->word_selection.focus_row : state_->selected_table_row;
+    const std::size_t c = state_->word_selection.in_table_cell ? state_->word_selection.focus_col : state_->selected_table_col;
+    const std::size_t u = state_->word_selection.in_table_cell ? state_->word_selection.focus_utf16 : 0;
+    ok = ReplaceTableCellRange(state_->selected_block, r, c, u, u, label);
+  } else {
+    ok = ReplaceWordSelection(label);
+  }
+  state_->pending_typing_style = prev_pending;
+  return ok;
 }
 
 bool OfficeController::SetSelectedParagraphLineSpacing(double spacing) const {

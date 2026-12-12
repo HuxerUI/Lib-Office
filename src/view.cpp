@@ -1749,12 +1749,64 @@ AttributedText BuildParagraphAttributedText(const OfficeParagraph& p, float zoom
   return AttributedText(std::span<const TextSpan>(spans));
 }
 
-View WordHorizontalRuler(float base_page_w, float margin_x, float zoom, const OfficePalette& pal) {
+[[huxerui::composable]]
+View HyperlinkPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
+                          std::string init_url, std::string init_label) {
+  auto url_val = UseState(TextEditingValue::FromText(init_url));
+  auto label_val = UseState(TextEditingValue::FromText(init_label));
+  auto theme = CompactInputTheme(pal.accent, false, 12.0F, FontWeight::Regular, pal.ink, 26.0F);
+  return Column {
+    Text(Tr(strings::link_title))
+        .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Theme(theme,
+          TextField(url_val)
+              .Placeholder(Tr(strings::link_url_placeholder))
+              .OnChanged([url_val](const TextEditingValue& v) { url_val = v; })
+              .With(CrossAlign(CrossAxisAlignment::Stretch))),
+    Theme(theme,
+          TextField(label_val)
+              .Placeholder(Tr(strings::link_label_placeholder))
+              .OnChanged([label_val](const TextEditingValue& v) { label_val = v; })
+              .With(CrossAlign(CrossAxisAlignment::Stretch))),
+    Row {
+      MiniToggle(Tr(strings::link_remove), pal, false, !init_url.empty(), FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None,
+                 [controller, ctx] {
+                   controller.SetSelectionHyperlink("");
+                   ctx.Dismiss();
+                 }, 82.0F),
+      Spacer(),
+      MiniToggle(Tr(strings::link_apply), pal, true, true, FontWeight::SemiBold,
+                 FontSlant::Normal, TextDecoration::None,
+                 [controller, url_val, label_val, ctx] {
+                   if (!url_val->text.empty()) {
+                     controller.SetSelectionHyperlink(url_val->text, label_val->text);
+                   }
+                   ctx.Dismiss();
+                 }, 74.0F),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(8.0F), Padding(8.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View WordHorizontalRuler(OfficeController controller, float base_page_w, float margin_x, float zoom,
+                         const OfficePalette& pal, bool editable) {
   const float paper_w = base_page_w * zoom;
   const float ml = margin_x * zoom;
+  double left_pt = 0.0;
+  double first_pt = 0.0;
+  if (const OfficeDocument* doc = controller.Document(); doc && doc->Word()) {
+    const std::size_t sb = controller.SelectedBlockIndex();
+    if (sb < doc->Word()->blocks.size() && doc->Word()->blocks[sb].kind == BlockKind::Paragraph) {
+      left_pt = doc->Word()->blocks[sb].paragraph.indent_left_pt;
+      first_pt = doc->Word()->blocks[sb].paragraph.first_line_indent_pt;
+    }
+  }
+  auto dragging_mode = UseState<int>(0); // 0=none, 1=first-line, 2=left-indent
+
   return Row {
     Spacer(),
-    Canvas([ml, pal](PaintContext& p, Size s) {
+    Canvas([ml, zoom, left_pt, first_pt, pal](PaintContext& p, Size s) {
       p.DrawRect({0.0F, 0.0F, s.width, s.height}, pal.surface);
       p.DrawRect({0.0F, 0.0F, ml, s.height}, Color::Rgb(228, 233, 240));
       p.DrawRect({s.width - ml, 0.0F, ml, s.height}, Color::Rgb(228, 233, 240));
@@ -1773,11 +1825,36 @@ View WordHorizontalRuler(float base_page_w, float margin_x, float zoom, const Of
           p.DrawLine({x + step * 0.5F, s.height - 4.0F}, {x + step * 0.5F, s.height}, pal.border_strong, tick);
         }
       }
-      p.DrawRect({ml - 3.0F, 2.0F, 6.0F, 5.0F}, pal.accent, CornerRadii{1.0F});
-      p.DrawRect({ml - 3.0F, s.height - 6.0F, 6.0F, 5.0F}, pal.accent, CornerRadii{1.0F});
+      const float left_x = std::clamp(ml + static_cast<float>(left_pt) * zoom, ml, s.width - ml - 40.0F);
+      const float first_x = std::clamp(ml + static_cast<float>(left_pt + first_pt) * zoom, ml, s.width - ml - 40.0F);
+      // Top marker = first-line indent, bottom marker = left indent, right marker = right margin
+      p.DrawRect({first_x - 3.5F, 2.0F, 7.0F, 6.0F}, pal.accent, CornerRadii{1.5F});
+      p.DrawRect({left_x - 3.5F, s.height - 7.0F, 7.0F, 6.0F}, pal.accent, CornerRadii{1.5F});
       p.DrawRect({s.width - ml - 3.0F, s.height - 6.0F, 6.0F, 5.0F}, pal.accent, CornerRadii{1.0F});
       p.DrawLine({0.0F, s.height - 0.5F}, {s.width, s.height - 0.5F}, pal.hairline, tick);
-    }).With(Frame{.width = paper_w, .height = 22.0F}),
+    })
+        .With(Frame{.width = paper_w, .height = 22.0F},
+              PointerCursor(editable ? PointerCursorKind::ResizeHorizontal : PointerCursorKind::Default))
+        .On<ViewEvents::Pointer>([editable, controller, ml, zoom, left_pt, first_pt, dragging_mode](const PointerEvent& ev) {
+          if (!editable) return;
+          if (ev.type == PointerEventType::Up || ev.type == PointerEventType::Cancel) {
+            dragging_mode = 0;
+            return;
+          }
+          if (ev.type == PointerEventType::Down &&
+              (ev.changed_button == PointerButton::Primary || ev.changed_button == PointerButton::None)) {
+            dragging_mode = (ev.position.y < 11.0F) ? 1 : 2;
+          }
+          const int mode = dragging_mode;
+          if (mode == 0) return;
+          const double raw_pt = std::max(0.0, static_cast<double>(ev.position.x - ml) / std::max(0.25, static_cast<double>(zoom)));
+          const double snapped = std::round(raw_pt / 6.0) * 6.0;
+          if (mode == 1) {
+            controller.SetSelectedParagraphIndent(left_pt, std::clamp(snapped - left_pt, -48.0, 96.0));
+          } else {
+            controller.SetSelectedParagraphIndent(std::clamp(snapped, 0.0, 216.0), first_pt);
+          }
+        }),
     Spacer(),
   }.With(
       Frame{.height = 22.0F},
@@ -2543,6 +2620,19 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
               MiniIconToggle(IconKind::CheckList, pal, is_chk, true, [controller] { controller.ToggleSelectedParagraphChecklist(); }),
               MiniIconToggle(IconKind::IndentDec, pal, false, true, [controller] { controller.AdjustSelectedParagraphIndent(-24.0); }),
               MiniIconToggle(IconKind::IndentInc, pal, false, true, [controller] { controller.AdjustSelectedParagraphIndent(24.0); }),
+              MiniToggle(Tr(strings::btn_first_indent), pal,
+                         (doc && doc->Word() && sel_block < doc->Word()->blocks.size() &&
+                          doc->Word()->blocks[sel_block].kind == BlockKind::Paragraph &&
+                          doc->Word()->blocks[sel_block].paragraph.first_line_indent_pt > 1.0),
+                         true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                         [controller, doc, sel_block] {
+                           if (doc && doc->Word() && sel_block < doc->Word()->blocks.size() &&
+                               doc->Word()->blocks[sel_block].kind == BlockKind::Paragraph) {
+                             const auto& p = doc->Word()->blocks[sel_block].paragraph;
+                             controller.SetSelectedParagraphIndent(
+                                 p.indent_left_pt, p.first_line_indent_pt > 1.0 ? 0.0 : 24.0);
+                           }
+                         }, 54.0F),
             }.With(Spacing(2.0F)),
             Row {
               MiniIconToggle(IconKind::AlignLeft, pal, p_align == ParagraphAlign::Left || p_align == ParagraphAlign::Default,
@@ -2872,16 +2962,13 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
       groups.Add(RibbonGroup(
           Row {
             FlatToolBtn(OfficeIcon(IconKind::Link, pal.accent, 16.0F), Tr(strings::btn_hyperlink), pal, false, true,
-                        [popup, link_anchor, pal, controller,
-                         l_docs = Tr(strings::menu_insert_link_docs), l_repo = Tr(strings::menu_insert_link_repo)] {
-                          ShowOfficeMenuPopup(popup, link_anchor, pal, {
-                              {.label = l_docs, .icon = IconKind::Link, .on_select = [controller] {
-                                controller.InsertHyperlink("HuxerUI Documentation", "https://huxerui.org/docs");
-                              }},
-                              {.label = l_repo, .icon = IconKind::Link, .on_select = [controller] {
-                                controller.InsertHyperlink("HuxerUI/Lib-Office on GitHub", "https://github.com/HuxerUI/Lib-Office");
-                              }},
-                          }, 224.0F);
+                        [popup, link_anchor, pal, controller] {
+                          const OfficeRun run_st = controller.ActiveWordRunStyle();
+                          const std::string cur_txt = controller.ActiveWordSelection().HasRange()
+                                                          ? controller.CopySelectionText() : std::string{};
+                          popup.Show(link_anchor, [controller, pal, u = run_st.hyperlink, l = cur_txt](PopupContext ctx) -> View {
+                            return OfficePopoverShell(HyperlinkPopoverBody(controller, pal, ctx, u, l), 276.0F, pal);
+                          }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
                         }, true).With(link_anchor),
             FlatToolBtn(OfficeIcon(IconKind::HeaderFooter, pal.ink, 16.0F), Tr(strings::btn_header_footer), pal, false, true,
                         [popup, hf_anchor, pal, controller, doc,
@@ -3414,6 +3501,7 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
                              l_norm = Tr(strings::ctx_style_normal), l_h1 = Tr(strings::ctx_style_h1),
                              l_h2 = Tr(strings::ctx_style_h2), l_bul = Tr(strings::ctx_style_bullet),
                              l_ins_p = Tr(strings::ctx_insert_para_below), l_ins_t = Tr(strings::ctx_insert_table),
+                             l_link = Tr(strings::ctx_edit_link),
                              l_cmt = Tr(strings::ctx_add_comment), l_clr = Tr(strings::ctx_clear_format),
                              l_del = Tr(strings::ctx_delete_para)](std::size_t blk_idx, Point pos) {
     const OfficeRun run_st = controller.ActiveWordRunStyle();
@@ -3452,6 +3540,13 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
           controller.InsertParagraphAfter(blk_idx);
         }},
         {.label = l_ins_t, .icon = IconKind::Table, .on_select = [controller] { controller.InsertTable(3, 3); }},
+        {.label = l_link, .icon = IconKind::Link, .on_select = [ctx_popup, pal, controller, pos] {
+          const OfficeRun cur_r = controller.ActiveWordRunStyle();
+          const std::string sel_t = controller.ActiveWordSelection().HasRange() ? controller.CopySelectionText() : std::string{};
+          ctx_popup.ShowAt(pos, [controller, pal, u = cur_r.hyperlink, l = sel_t](PopupContext ctx) -> View {
+            return OfficePopoverShell(HyperlinkPopoverBody(controller, pal, ctx, u, l), 276.0F, pal);
+          }, PopupOptions{});
+        }},
         {.label = l_cmt, .icon = IconKind::Comment, .on_select = [controller] { controller.AddWordComment("Reviewer", "Review note"); }},
         {.label = l_clr, .icon = IconKind::Brush, .on_select = [controller] { controller.ClearSelectedParagraphFormatting(); }},
         {.is_divider = true},
@@ -3560,6 +3655,10 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
         .on_dismiss_selection_toolbar = [dismiss_mini] {
           dismiss_mini();
         },
+        .on_link_activated = [app_handle](std::string_view url) {
+          (void)url;
+          (void)app_handle;
+        },
     };
     document_surface = internal::WordRichDocumentSurface(controller, options, std::move(editor_cbs));
   } else {
@@ -3608,7 +3707,7 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
 
   Views root;
   if (page_mode && show_ruler) {
-    root.Add(WordHorizontalRuler(base_page_w, margin_x, zoom, pal));
+    root.Add(WordHorizontalRuler(controller, base_page_w, margin_x, zoom, pal, options.editable));
   }
   root.Add(std::move(document_surface));
   return Column { std::move(root) }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
@@ -4555,6 +4654,15 @@ huxerui::View OfficeSearchBar(OfficeController controller) {
               .Placeholder(Tr(strings::replace_placeholder))
               .OnChanged([replace_val](const TextEditingValue& v) { replace_val = v; })
               .With(Frame{.width = 175.0F})),
+    MiniToggle(Tr(strings::replace_one), pal, false, !query_val->text.empty() && !matches.empty(), FontWeight::Medium,
+               FontSlant::Normal, TextDecoration::None,
+               [controller, query_val, replace_val, replaced_count] {
+                 if (!query_val->text.empty()) {
+                   if (controller.ReplaceCurrentSearchMatch(replace_val->text)) {
+                     replaced_count = std::size_t{1};
+                   }
+                 }
+               }, 54.0F),
     MiniToggle(Tr(strings::replace_all), pal, false, !query_val->text.empty(), FontWeight::Medium,
                FontSlant::Normal, TextDecoration::None,
                [controller, query_val, replace_val, replaced_count] {

@@ -293,6 +293,8 @@ public:
   void NextSearchMatch() const;
   /// @brief Moves focus to the previous search match, wrapping around at the start.
   void PrevSearchMatch() const;
+  /// @brief Replaces only the currently focused search match with replacement and advances to the next match.
+  bool ReplaceCurrentSearchMatch(std::string_view replacement) const;
   /// @brief Replaces all occurrences of find_text with replacement across the active document.
   /// @param find_text Nonempty UTF-8 search substring.
   /// @param replacement Replacement UTF-8 string.
@@ -428,6 +430,16 @@ public:
   bool SetSelectedParagraphAlign(ParagraphAlign align) const;
   /// @brief Adjusts left indentation of the selected Word paragraph by delta_pt points.
   bool AdjustSelectedParagraphIndent(double delta_pt) const;
+  /// @brief Sets explicit left and first-line indentation in points on the selected Word paragraph.
+  bool SetSelectedParagraphIndent(double left_indent_pt, double first_line_indent_pt) const;
+  /// @brief Sets explicit vertical spacing before and after the selected Word paragraph in points.
+  bool SetSelectedParagraphSpacing(double space_before_pt, double space_after_pt) const;
+  /// @brief Toggles the checked state ([ ] <-> [x]) of a Word checklist paragraph block.
+  bool ToggleParagraphChecklistChecked(std::size_t block_index) const;
+  /// @brief Promotes or demotes the nesting level (0..3) of a Word list paragraph.
+  bool AdjustSelectedParagraphListLevel(int delta) const;
+  /// @brief Applies or removes a hyperlink URL on the active Word text selection (or inserts one when collapsed).
+  bool SetSelectionHyperlink(std::string url, std::string display_label = {}) const;
   /// @brief Sets the line spacing multiplier (for example, 1.0, 1.15, 1.5, 2.0) on the selected paragraph.
   bool SetSelectedParagraphLineSpacing(double spacing) const;
   /// @brief Sets the heading level (0 for Normal, 1..6 for Heading 1..6) of the selected Word paragraph.

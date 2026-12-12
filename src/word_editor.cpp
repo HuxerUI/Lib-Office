@@ -184,6 +184,7 @@ struct WordSlot {
   Rect box_rect{};
   Rect marker_rect{};
   std::string marker_text;
+  bool is_checklist = false;
   bool is_quote = false;
   bool is_hit = false;
   Color shading = Color::Transparent();
@@ -326,7 +327,7 @@ struct WordLayoutEngine {
       }
     };
 
-    std::size_t ordered_counter = 0;
+    std::array<std::size_t, 4> ordered_levels{0, 0, 0, 0};
 
     for (std::size_t bi = 0; bi < word.blocks.size(); ++bi) {
       const auto& blk = word.blocks[bi];
@@ -344,7 +345,7 @@ struct WordLayoutEngine {
           visuals.push_back(std::move(vis));
           cursor_y += 28.0F * z;
         }
-        ordered_counter = 0;
+        ordered_levels.fill(0);
         continue;
       }
 
@@ -354,29 +355,42 @@ struct WordLayoutEngine {
         const FontWeight base_w = ParagraphBaseWeight(para);
         const float ls_extra = static_cast<float>(std::max(0.0, para.line_spacing - 1.0)) * 7.0F * z;
         const float top_gap = ((para.heading_level == 1) ? 4.0F
-                               : (para.heading_level >= 2 ? 13.0F : 3.0F)) * z + ls_extra * 0.45F;
-        const float bot_gap = ((para.heading_level == 1) ? 10.0F : 5.0F) * z + ls_extra * 0.45F;
-        const float left_indent = static_cast<float>(std::max(0.0, para.indent_left_pt)) * z;
+                               : (para.heading_level >= 2 ? 13.0F : 3.0F)) * z +
+                              ls_extra * 0.45F + static_cast<float>(std::max(0.0, para.space_before_pt)) * z;
+        const float bot_gap = ((para.heading_level == 1) ? 10.0F : 5.0F) * z +
+                              ls_extra * 0.45F + static_cast<float>(std::max(0.0, para.space_after_pt)) * z;
+        const float left_indent = static_cast<float>(std::max(0.0, para.indent_left_pt + std::max(0.0, para.first_line_indent_pt))) * z;
 
         std::string marker;
+        bool is_checklist = false;
         float marker_w = 0.0F;
         if (para.list.has_value()) {
           if (para.list->marker == "[ ]") {
             marker = "\xE2\x98\x90";
-            ordered_counter = 0;
+            is_checklist = true;
+            ordered_levels.fill(0);
           } else if (para.list->marker == "[x]") {
             marker = "\xE2\x98\x91";
-            ordered_counter = 0;
+            is_checklist = true;
+            ordered_levels.fill(0);
           } else if (para.list->is_ordered) {
-            ++ordered_counter;
-            marker = std::to_string(ordered_counter) + ".";
+            const std::size_t lvl = std::min<std::size_t>(para.list->level, 3);
+            ordered_levels[lvl] += 1;
+            for (std::size_t k = lvl + 1; k < 4; ++k) ordered_levels[k] = 0;
+            for (std::size_t k = 0; k <= lvl; ++k) {
+              if (k > 0) marker += '.';
+              marker += std::to_string(std::max<std::size_t>(1, ordered_levels[k]));
+            }
+            if (lvl == 0) marker += '.';
           } else {
-            marker = "\xE2\x80\xA2";
-            ordered_counter = 0;
+            static constexpr std::array<const char*, 4> kBullets = {
+                "\xE2\x80\xA2", "\xE2\x97\xA6", "\xE2\x96\xAA", "\xE2\x80\x93"};
+            marker = kBullets[std::min<std::size_t>(para.list->level, 3)];
+            ordered_levels.fill(0);
           }
-          marker_w = (20.0F + static_cast<float>(para.list->level) * 16.0F) * z;
+          marker_w = (22.0F + static_cast<float>(para.list->level) * 18.0F) * z;
         } else {
-          ordered_counter = 0;
+          ordered_levels.fill(0);
         }
 
         const bool is_quote = (para.style_id == "Quote");
@@ -413,6 +427,7 @@ struct WordLayoutEngine {
         slot.box_rect = {cx + left_indent, text_y - 2.0F, std::max(80.0F, content_w - left_indent), text_h + 4.0F};
         slot.marker_text = std::move(marker);
         slot.marker_rect = {cx + left_indent, text_y, std::max(0.0F, marker_w - 4.0F * z), base_sz * 1.4F};
+        slot.is_checklist = is_checklist;
         slot.is_quote = is_quote;
         slot.is_hit = hit_set.contains(bi);
         if (!para.shading_rgb.empty()) {
@@ -425,7 +440,7 @@ struct WordLayoutEngine {
         continue;
       }
 
-      ordered_counter = 0;
+      ordered_levels.fill(0);
 
       if (blk.kind == BlockKind::Table) {
         const auto& tbl = blk.table;
@@ -1013,6 +1028,62 @@ public:
     }
   }
 
+  bool HandleChecklistOrLinkClick(Point node_pt, bool ctrl_pressed) {
+    if (!layout_.valid) return false;
+    const Point doc_pt = NodeToDoc(node_pt);
+    // Clickable task list checkbox toggle
+    if (shared_->options.editable) {
+      for (const auto& sl : layout_.slots) {
+        if (!sl.is_table_cell && sl.is_checklist && sl.marker_rect.Contains(doc_pt)) {
+          return shared_->controller.ToggleParagraphChecklistChecked(sl.block_index);
+        }
+      }
+    }
+    // Ctrl+Click hyperlink activation
+    if (ctrl_pressed && shared_->callbacks.on_link_activated) {
+      std::size_t hit_slot = 0;
+      const TextPosition hit = layout_.HitTest(doc_pt, &hit_slot);
+      const auto& sl = layout_.slots[hit_slot];
+      auto doc = ControllerAccess::SharedDoc(shared_->controller);
+      if (doc && doc->Word() && sl.block_index < doc->Word()->blocks.size()) {
+        const auto& blk = doc->Word()->blocks[sl.block_index];
+        auto find_link_in_para = [&](const OfficeParagraph& p, TextOffset u16_off) -> std::string {
+          const std::string plain = p.PlainText();
+          const std::size_t byte_off = Utf16ToUtf8Byte(plain, static_cast<std::size_t>(std::max<TextOffset>(0, u16_off)));
+          std::size_t pos = 0;
+          for (const auto& r : p.runs) {
+            if (r.is_deletion || r.hidden) continue;
+            const std::size_t r_end = pos + r.text.size();
+            if (byte_off >= pos && byte_off < r_end && !r.hyperlink.empty()) return r.hyperlink;
+            pos = r_end;
+          }
+          return {};
+        };
+        std::string url;
+        if (blk.kind == BlockKind::Paragraph) {
+          url = find_link_in_para(blk.paragraph, hit.offset - sl.doc_start);
+        } else if (blk.kind == BlockKind::Table && sl.row < blk.table.rows.size() &&
+                   sl.col < blk.table.rows[sl.row].cells.size()) {
+          const auto& cell = blk.table.rows[sl.row].cells[sl.col];
+          TextOffset rem = hit.offset - sl.doc_start;
+          for (const auto& cp : cell.paragraphs) {
+            const TextOffset plen = static_cast<TextOffset>(Utf8ToUtf16Len(cp.PlainText()));
+            if (rem <= plen) {
+              url = find_link_in_para(cp, rem);
+              break;
+            }
+            rem -= (plen + 1);
+          }
+        }
+        if (!url.empty()) {
+          shared_->callbacks.on_link_activated(url);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   bool HandleTableEdgeButtonClick(Point node_pt) {
     if (!shared_->options.editable || !layout_.valid) return false;
     const Point doc_pt = NodeToDoc(node_pt);
@@ -1282,7 +1353,9 @@ public:
           }
           return TextInputKeyResult::Handled;
         }
-        shared_->controller.AdjustSelectedParagraphIndent(mods.shift ? -24.0 : 24.0);
+        if (!shared_->controller.AdjustSelectedParagraphListLevel(mods.shift ? -1 : 1)) {
+          shared_->controller.AdjustSelectedParagraphIndent(mods.shift ? -24.0 : 24.0);
+        }
         return TextInputKeyResult::Handled;
       }
       case Key::Enter: {
@@ -1967,6 +2040,10 @@ public:
         if (shared_->callbacks.on_dismiss_selection_toolbar) {
           shared_->callbacks.on_dismiss_selection_toolbar();
         }
+        if (client_->HandleChecklistOrLinkClick(event.position, event.modifiers.control || event.modifiers.meta)) {
+          InvalidatePaint();
+          return PointerResult::Handled;
+        }
         if (client_->HandleTableEdgeButtonClick(event.position)) {
           InvalidatePaint();
           return PointerResult::Handled;
@@ -2322,12 +2399,20 @@ public:
       }
     }
 
-    // 4. Paint Paragraph backgrounds, Quote accent bars, list markers, and selection rectangles BEHIND text
+    // 4. Paint Paragraph backgrounds, Quote accent bars, list markers, exact word-level search hits, and selection
+    const std::string search_q = shared_->controller.SearchQuery();
+    std::string search_q_lower = search_q;
+    for (char& ch : search_q_lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    const auto search_matches = shared_->controller.SearchMatches();
+    const std::size_t active_match_idx = shared_->controller.ActiveSearchMatchIndex();
+    const std::optional<std::size_t> active_match_blk =
+        (!search_matches.empty() && active_match_idx < search_matches.size())
+            ? std::optional<std::size_t>(search_matches[active_match_idx].block_index)
+            : std::nullopt;
+
     for (const auto& sl : layout.slots) {
       if (sl.is_table_cell || !sl.box_rect.Intersects(visible)) continue;
-      if (sl.is_hit) {
-        paint.DrawRect(sl.box_rect, Color::Rgb(255, 245, 198), CornerRadii{2.0F});
-      } else if (sl.shading.alpha > 0.01F) {
+      if (sl.shading.alpha > 0.01F) {
         paint.DrawRect(sl.box_rect, sl.shading, CornerRadii{2.0F});
       }
       if (sl.is_quote) {
@@ -2336,8 +2421,34 @@ public:
       }
       if (!sl.marker_text.empty()) {
         paint.DrawText(sl.marker_rect, sl.marker_text,
-                       TextStyle{Font::System(12.5F * z).WithWeight(FontWeight::SemiBold), Color::Rgb(56, 64, 76)},
+                       TextStyle{Font::System(12.5F * z).WithWeight(FontWeight::SemiBold),
+                                 sl.is_checklist ? accent : Color::Rgb(56, 64, 76)},
                        TextLayoutOptions{.align = TextAlign::Trailing});
+      }
+    }
+
+    // Exact word-level search match highlight (amber-orange for focused match, yellow for others)
+    if (!search_q_lower.empty()) {
+      for (const auto& sl : layout.slots) {
+        if (!sl.layout || !sl.box_rect.Intersects(visible) || sl.plain_text.empty()) continue;
+        std::string hay = sl.plain_text;
+        for (char& ch : hay) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        std::size_t pos = 0;
+        bool first_in_active = (active_match_blk && *active_match_blk == sl.block_index);
+        while ((pos = hay.find(search_q_lower, pos)) != std::string::npos) {
+          const TextOffset u0 = static_cast<TextOffset>(Utf8ToUtf16Len(std::string_view(sl.plain_text).substr(0, pos)));
+          const TextOffset u1 = static_cast<TextOffset>(Utf8ToUtf16Len(std::string_view(sl.plain_text).substr(0, pos + search_q.size())));
+          const Color hit_col = first_in_active ? Color::Rgb(255, 168, 38, 0.72F) : Color::Rgb(255, 240, 128, 0.75F);
+          first_in_active = false;
+          for (Rect hr : sl.layout->RangeRects(TextRange{u0, u1})) {
+            hr.x += sl.text_origin.x;
+            hr.y += sl.text_origin.y;
+            if (hr.Intersects(visible)) {
+              paint.DrawRect(hr, hit_col, CornerRadii{2.0F});
+            }
+          }
+          pos += std::max<std::size_t>(1, search_q_lower.size());
+        }
       }
     }
 

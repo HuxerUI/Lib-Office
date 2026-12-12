@@ -113,6 +113,12 @@ struct OfficeParagraph {
   double line_spacing = 1.15;
   /// Left paragraph indentation in typographic points.
   double indent_left_pt = 0.0;
+  /// First-line paragraph indentation in typographic points (positive = first-line, negative = hanging).
+  double first_line_indent_pt = 0.0;
+  /// Additional vertical space before the paragraph in typographic points.
+  double space_before_pt = 0.0;
+  /// Additional vertical space after the paragraph in typographic points.
+  double space_after_pt = 0.0;
   /// Six-digit uppercase RGB hex paragraph shading color without '#', when shaded.
   std::string shading_rgb;
   /// Present when the paragraph belongs to an ordered or unordered list.
