@@ -153,9 +153,9 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
 
   auto open_selection_mini_bar = [mini_popup, mini_layer, dismiss_mini, pal, controller, copy_to_clip](Point pos) {
     dismiss_mini();
-    const OfficeRun run_st = controller.ActiveWordRunStyle();
     auto holder = static_cast<std::shared_ptr<std::optional<LayerId>>>(mini_layer);
-    const LayerId id = mini_popup.ShowAt(pos, [pal, controller, run_st, copy_to_clip](PopupContext ctx) -> View {
+    const LayerId id = mini_popup.ShowAt(pos, [pal, controller, copy_to_clip](PopupContext ctx) -> View {
+      const OfficeRun run_st = controller.ActiveWordRunStyle();
       return OfficePopoverShell(
           Row {
             MiniToggle("B", pal, run_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
@@ -180,13 +180,19 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
                          controller.SetSelectedParagraphColor(col.empty() ? "C00000" : "");
                        }, 24.0F),
             Column {}.With(Frame{.width = 1.0F, .height = 16.0F}, Background(pal.hairline)),
+            MiniIconToggle(IconKind::AlignLeft, pal, false, true,
+                           [controller] { controller.SetSelectedParagraphAlign(ParagraphAlign::Left); }, 24.0F),
+            MiniIconToggle(IconKind::AlignCenter, pal, false, true,
+                           [controller] { controller.SetSelectedParagraphAlign(ParagraphAlign::Center); }, 24.0F),
+            MiniIconToggle(IconKind::AlignRight, pal, false, true,
+                           [controller] { controller.SetSelectedParagraphAlign(ParagraphAlign::Right); }, 24.0F),
             MiniIconToggle(IconKind::Copy, pal, false, true,
                            [copy_to_clip, ctx] {
                              copy_to_clip(false);
                              ctx.Dismiss();
                            }, 24.0F),
           }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center)),
-          286.0F, pal);
+          362.0F, pal);
     }, PopupOptions{});
     if (holder) *holder = id;
   };
@@ -194,14 +200,24 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
   auto open_word_para_ctx = [ctx_popup, pal, controller, copy_to_clip, paste_from_clip,
                              l_cut = Tr(strings::ctx_cut), l_copy = Tr(strings::ctx_copy), l_paste = Tr(strings::ctx_paste),
                              l_paste_plain = Tr(strings::ctx_paste_plain),
+                             l_para_dlg = Tr(strings::ctx_paragraph_settings),
+                             l_fmt_copy = Tr(strings::ctx_format_painter), l_fmt_apply = Tr(strings::ctx_apply_format),
                              l_norm = Tr(strings::ctx_style_normal), l_h1 = Tr(strings::ctx_style_h1),
                              l_h2 = Tr(strings::ctx_style_h2), l_bul = Tr(strings::ctx_style_bullet),
                              l_ins_p = Tr(strings::ctx_insert_para_below), l_ins_t = Tr(strings::ctx_insert_table),
+                             l_ins_pb = Tr(strings::ctx_insert_page_break), l_ins_fn = Tr(strings::ctx_insert_footnote),
                              l_link = Tr(strings::ctx_edit_link),
                              l_cmt = Tr(strings::ctx_add_comment), l_clr = Tr(strings::ctx_clear_format),
-                             l_del = Tr(strings::ctx_delete_para)](std::size_t blk_idx, Point pos) {
-    const OfficeRun run_st = controller.ActiveWordRunStyle();
-    auto mini = [pal, controller, run_st](const PopupContext&) -> View {
+                             l_del = Tr(strings::ctx_delete_para),
+                             l_img_props = Tr(strings::ctx_edit_image),
+                             l_w_in = Tr(strings::ctx_wrap_inline), l_w_l = Tr(strings::ctx_wrap_left),
+                             l_w_r = Tr(strings::ctx_wrap_right), l_w_bh = Tr(strings::ctx_wrap_behind),
+                             l_w_fr = Tr(strings::ctx_wrap_front),
+                             l_ch_edit = Tr(strings::ctx_edit_chart_data),
+                             l_ch_bar = Tr(strings::ctx_chart_bar), l_ch_line = Tr(strings::ctx_chart_line),
+                             l_ch_pie = Tr(strings::ctx_chart_pie)](std::size_t blk_idx, Point pos) {
+    auto mini = [pal, controller](const PopupContext&) -> View {
+      const OfficeRun run_st = controller.ActiveWordRunStyle();
       return Row {
         MiniToggle("B", pal, run_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
                    [controller] { controller.ToggleSelectedParagraphBold(); }),
@@ -212,13 +228,19 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
         MiniToggle("S", pal, run_st.strikethrough, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::StrikeThrough,
                    [controller] { controller.ToggleSelectedParagraphStrike(); }),
         MiniToggle("A+", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-                   [controller] { controller.AdjustSelectedParagraphFontSize(2.0); }, 26.0F),
+                   [controller] { controller.AdjustSelectedParagraphFontSize(2.0); }, 25.0F),
         MiniToggle("A-", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
-                   [controller] { controller.AdjustSelectedParagraphFontSize(-2.0); }, 26.0F),
+                   [controller] { controller.AdjustSelectedParagraphFontSize(-2.0); }, 25.0F),
         MiniIconToggle(IconKind::Highlighter, pal, !run_st.highlight.empty(), true,
                        [controller, hl = run_st.highlight] {
                          controller.SetSelectedParagraphHighlight(hl.empty() ? "FFF59D" : "");
-                       }, 24.0F),
+                       }, 23.0F),
+        MiniIconToggle(IconKind::AlignLeft, pal, false, true,
+                       [controller] { controller.SetSelectedParagraphAlign(ParagraphAlign::Left); }, 23.0F),
+        MiniIconToggle(IconKind::AlignCenter, pal, false, true,
+                       [controller] { controller.SetSelectedParagraphAlign(ParagraphAlign::Center); }, 23.0F),
+        MiniIconToggle(IconKind::AlignRight, pal, false, true,
+                       [controller] { controller.SetSelectedParagraphAlign(ParagraphAlign::Right); }, 23.0F),
       }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center));
     };
     std::vector<OfficeMenuOption> opts = {
@@ -232,32 +254,58 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
     if (const OfficeDocument* d = controller.Document(); d && d->Word() && active_blk < d->Word()->blocks.size()) {
       const auto& ab = d->Word()->blocks[active_blk];
       if (ab.kind == BlockKind::Image) {
-        opts.push_back({.label = "Wrap: Inline (Center)", .icon = IconKind::Picture,
+        opts.push_back({.label = l_img_props, .icon = IconKind::Picture, .on_select = [ctx_popup, pal, controller, active_blk, pos] {
+          ctx_popup.ShowAt(pos, [controller, pal, active_blk](PopupContext ctx) -> View {
+            return OfficePopoverShell(ImagePropsPopoverBody(controller, pal, ctx, active_blk), 278.0F, pal);
+          }, PopupOptions{});
+        }});
+        opts.push_back({.label = l_w_in, .icon = IconKind::Picture,
                         .checked = (ab.image_wrap == ImageWrapMode::Inline),
                         .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::Inline); }});
-        opts.push_back({.label = "Wrap: Square Left", .icon = IconKind::AlignLeft,
+        opts.push_back({.label = l_w_l, .icon = IconKind::AlignLeft,
                         .checked = (ab.image_wrap == ImageWrapMode::SquareLeft),
                         .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::SquareLeft); }});
-        opts.push_back({.label = "Wrap: Square Right", .icon = IconKind::AlignRight,
+        opts.push_back({.label = l_w_r, .icon = IconKind::AlignRight,
                         .checked = (ab.image_wrap == ImageWrapMode::SquareRight),
                         .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::SquareRight); }});
-        opts.push_back({.label = "Wrap: In Front of Text", .icon = IconKind::Picture,
+        opts.push_back({.label = l_w_bh, .icon = IconKind::Picture,
+                        .checked = (ab.image_wrap == ImageWrapMode::BehindText),
+                        .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::BehindText); }});
+        opts.push_back({.label = l_w_fr, .icon = IconKind::Picture,
                         .checked = (ab.image_wrap == ImageWrapMode::InFrontOfText),
                         .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::InFrontOfText); }});
         opts.push_back({.is_divider = true});
       } else if (ab.kind == BlockKind::Chart) {
-        opts.push_back({.label = "Chart Style: Column / Bar", .icon = IconKind::Chart,
+        opts.push_back({.label = l_ch_edit, .icon = IconKind::Chart, .on_select = [ctx_popup, pal, controller, active_blk, pos] {
+          ctx_popup.ShowAt(pos, [controller, pal, active_blk](PopupContext ctx) -> View {
+            return OfficePopoverShell(ChartDataPopoverBody(controller, pal, ctx, active_blk), 296.0F, pal);
+          }, PopupOptions{});
+        }});
+        opts.push_back({.label = l_ch_bar, .icon = IconKind::Chart,
                         .checked = (ab.chart.kind == ChartKind::Bar),
                         .on_select = [controller, active_blk] { controller.SetWordChartKind(active_blk, ChartKind::Bar); }});
-        opts.push_back({.label = "Chart Style: Line", .icon = IconKind::Chart,
+        opts.push_back({.label = l_ch_line, .icon = IconKind::Chart,
                         .checked = (ab.chart.kind == ChartKind::Line),
                         .on_select = [controller, active_blk] { controller.SetWordChartKind(active_blk, ChartKind::Line); }});
-        opts.push_back({.label = "Chart Style: Pie", .icon = IconKind::Palette,
+        opts.push_back({.label = l_ch_pie, .icon = IconKind::Palette,
                         .checked = (ab.chart.kind == ChartKind::Pie),
                         .on_select = [controller, active_blk] { controller.SetWordChartKind(active_blk, ChartKind::Pie); }});
         opts.push_back({.is_divider = true});
       }
     }
+    opts.push_back({.label = l_para_dlg, .icon = IconKind::LineSpacing, .on_select = [ctx_popup, pal, controller, pos] {
+      ctx_popup.ShowAt(pos, [controller, pal](PopupContext ctx) -> View {
+        return OfficePopoverShell(ParagraphSettingsPopoverBody(controller, pal, ctx), 286.0F, pal);
+      }, PopupOptions{});
+    }});
+    opts.push_back({.label = controller.HasCopiedFormat() ? l_fmt_apply : l_fmt_copy, .icon = IconKind::Brush,
+                    .checked = controller.HasCopiedFormat(),
+                    .on_select = [controller] {
+                      if (controller.HasCopiedFormat()) controller.ApplyCopiedFormatToSelection();
+                      else controller.CopyFormatFromSelection();
+                    }});
+    opts.push_back({.label = l_clr, .icon = IconKind::Close, .on_select = [controller] { controller.ClearSelectedParagraphFormatting(); }});
+    opts.push_back({.is_divider = true});
     opts.push_back({.label = l_norm, .icon = IconKind::PageLayout, .on_select = [controller] { controller.SetSelectedParagraphHeading(0); }});
     opts.push_back({.label = l_h1, .icon = IconKind::TextBox, .on_select = [controller] { controller.SetSelectedParagraphHeading(1); }});
     opts.push_back({.label = l_h2, .icon = IconKind::TextBox, .on_select = [controller] { controller.SetSelectedParagraphHeading(2); }});
@@ -267,6 +315,8 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
       controller.InsertParagraphAfter(blk_idx);
     }});
     opts.push_back({.label = l_ins_t, .icon = IconKind::Table, .on_select = [controller] { controller.InsertTable(3, 3); }});
+    opts.push_back({.label = l_ins_pb, .icon = IconKind::PageBreak, .on_select = [controller] { controller.InsertPageBreak(); }});
+    opts.push_back({.label = l_ins_fn, .icon = IconKind::Comment, .on_select = [controller] { controller.InsertFootnote("Footnote note"); }});
     opts.push_back({.label = l_link, .icon = IconKind::Link, .on_select = [ctx_popup, pal, controller, pos] {
       const OfficeRun cur_r = controller.ActiveWordRunStyle();
       const std::string sel_t = controller.ActiveWordSelection().HasRange() ? controller.CopySelectionText() : std::string{};
@@ -275,12 +325,11 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
       }, PopupOptions{});
     }});
     opts.push_back({.label = l_cmt, .icon = IconKind::Comment, .on_select = [controller] { controller.AddWordComment("Reviewer", "Review note"); }});
-    opts.push_back({.label = l_clr, .icon = IconKind::Brush, .on_select = [controller] { controller.ClearSelectedParagraphFormatting(); }});
     opts.push_back({.is_divider = true});
     opts.push_back({.label = l_del, .icon = IconKind::Trash, .on_select = [controller] {
       controller.DeleteSelectedBlock();
     }});
-    ShowOfficeContextMenuAt(ctx_popup, pos, pal, std::move(mini), std::move(opts), 238.0F);
+    ShowOfficeContextMenuAt(ctx_popup, pos, pal, std::move(mini), std::move(opts), 266.0F);
   };
 
   auto open_word_table_ctx = [ctx_popup, pal, controller, copy_to_clip, paste_from_clip,
@@ -289,35 +338,72 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
                               l_cl = Tr(strings::ctx_insert_col_left), l_cr = Tr(strings::ctx_insert_col_right),
                               l_dr = Tr(strings::ctx_delete_row), l_dc = Tr(strings::ctx_delete_col),
                               l_mg = Tr(strings::ctx_merge_cells), l_sp = Tr(strings::ctx_split_cell),
-                              l_bd = Tr(strings::ctx_toggle_borders), l_dt = Tr(strings::ctx_delete_table)](
+                              l_vt = Tr(strings::tbl_valign_top), l_vm = Tr(strings::tbl_valign_mid), l_vb = Tr(strings::tbl_valign_bot),
+                              l_ba = Tr(strings::tbl_border_all), l_bo = Tr(strings::tbl_border_outer),
+                              l_b3 = Tr(strings::tbl_border_threeline), l_bn = Tr(strings::tbl_border_none),
+                              l_hr = Tr(strings::ctx_tbl_header_row), l_br = Tr(strings::ctx_tbl_banded_rows),
+                              l_dist = Tr(strings::ctx_tbl_distribute_cols),
+                              l_dt = Tr(strings::ctx_delete_table)](
                                  std::size_t blk_idx, std::size_t r, std::size_t c, Point pos) {
     const WordSelection cur_ws = controller.ActiveWordSelection();
     if (!cur_ws.in_table_cell || !cur_ws.HasRange() || cur_ws.focus_block != blk_idx) {
       controller.SelectTableCell(blk_idx, r, c);
     }
-    const OfficeRun run_st = controller.ActiveWordRunStyle();
-    auto mini = [pal, controller, blk_idx, r, c, run_st](const PopupContext&) -> View {
-      return Row {
-        MiniToggle("B", pal, run_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                   [controller] { controller.ToggleSelectedParagraphBold(); }),
-        MiniToggle("I", pal, run_st.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
-                   [controller] { controller.ToggleSelectedParagraphItalic(); }),
-        MiniToggle("U", pal, run_st.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
-                   [controller] { controller.ToggleSelectedParagraphUnderline(); }),
-        MiniIconToggle(IconKind::Highlighter, pal, !run_st.highlight.empty(), true,
-                       [controller, hl = run_st.highlight] {
-                         controller.SetSelectedParagraphHighlight(hl.empty() ? "FFF59D" : "");
-                       }, 24.0F),
-        Column {}.With(Frame{.width = 1.0F, .height = 16.0F}, Background(pal.hairline)),
-        MiniIconToggle(IconKind::AlignLeft, pal, false, true,
-                       [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Left); }, 24.0F),
-        MiniIconToggle(IconKind::AlignCenter, pal, false, true,
-                       [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Center); }, 24.0F),
-        MiniIconToggle(IconKind::AlignRight, pal, false, true,
-                       [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Right); }, 24.0F),
-        MiniIconToggle(IconKind::FillBucket, pal, false, true,
-                       [controller, blk_idx, r, c] { controller.SetTableCellFill(blk_idx, r, c, "E8F0FE"); }, 24.0F),
-      }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center));
+    bool hdr_on = false;
+    bool band_on = false;
+    TableBorderPreset cur_bp = TableBorderPreset::All;
+    TableVerticalAlign cur_va = TableVerticalAlign::Center;
+    if (const OfficeDocument* d = controller.Document(); d && d->Word() && blk_idx < d->Word()->blocks.size() &&
+        d->Word()->blocks[blk_idx].kind == BlockKind::Table) {
+      const auto& tb = d->Word()->blocks[blk_idx].table;
+      hdr_on = !tb.rows.empty() && tb.rows.front().is_header_row;
+      band_on = tb.banded_rows;
+      cur_bp = tb.border_preset;
+      if (r < tb.rows.size() && c < tb.rows[r].cells.size()) {
+        cur_va = tb.rows[r].cells[c].vertical_align;
+      }
+    }
+    auto mini = [pal, controller, blk_idx, r, c](const PopupContext& ctx) -> View {
+      const OfficeRun run_st = controller.ActiveWordRunStyle();
+      Views swatches;
+      for (const char* hex : {"E8F0FE", "E6F4EA", "FEF7E0", "FCE8E6", "F1F3F4", ""}) {
+        const bool clear = (hex[0] == '\0');
+        swatches.Add(Column {}.With(
+                         Frame{.width = 14.0F, .height = 14.0F},
+                         Background(clear ? Color::White() : ParseHexColor(hex, pal.accent_soft)),
+                         Border(clear ? pal.danger : pal.border_strong, 1.0F),
+                         CornerRadius(3.0F),
+                         PointerCursor(PointerCursorKind::Hand))
+                         .OnClick([controller, blk_idx, r, c, h = std::string(hex), ctx] {
+                           controller.SetTableCellFill(blk_idx, r, c, h);
+                           ctx.Dismiss();
+                         }));
+      }
+      return Column {
+        Row {
+          MiniToggle("B", pal, run_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                     [controller] { controller.ToggleSelectedParagraphBold(); }),
+          MiniToggle("I", pal, run_st.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
+                     [controller] { controller.ToggleSelectedParagraphItalic(); }),
+          MiniToggle("U", pal, run_st.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
+                     [controller] { controller.ToggleSelectedParagraphUnderline(); }),
+          MiniIconToggle(IconKind::Highlighter, pal, !run_st.highlight.empty(), true,
+                         [controller, hl = run_st.highlight] {
+                           controller.SetSelectedParagraphHighlight(hl.empty() ? "FFF59D" : "");
+                         }, 24.0F),
+          Column {}.With(Frame{.width = 1.0F, .height = 16.0F}, Background(pal.hairline)),
+          MiniIconToggle(IconKind::AlignLeft, pal, false, true,
+                         [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Left); }, 24.0F),
+          MiniIconToggle(IconKind::AlignCenter, pal, false, true,
+                         [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Center); }, 24.0F),
+          MiniIconToggle(IconKind::AlignRight, pal, false, true,
+                         [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Right); }, 24.0F),
+        }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),
+        Row {
+          OfficeIcon(IconKind::FillBucket, pal.ink_secondary, 13.0F),
+          Row { std::move(swatches) }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+        }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 3.0F, .left = 2.0F}), CrossAlign(CrossAxisAlignment::Center)),
+      }.With(Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Stretch));
     };
     ShowOfficeContextMenuAt(ctx_popup, pos, pal, std::move(mini), {
         {.label = l_cut, .shortcut = "Ctrl+X", .icon = IconKind::Cut, .on_select = [copy_to_clip] { copy_to_clip(true); }},
@@ -329,18 +415,35 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
         {.label = l_cl, .icon = IconKind::ColPlus, .on_select = [controller, blk_idx, c] { controller.InsertTableColumn(blk_idx, c, false); }},
         {.label = l_cr, .icon = IconKind::ColPlus, .on_select = [controller, blk_idx, c] { controller.InsertTableColumn(blk_idx, c, true); }},
         {.is_divider = true},
-        {.label = l_mg, .icon = IconKind::Table,
-         .on_select = [controller, blk_idx] { controller.MergeSelectedTableCells(blk_idx); }},
+        {.label = l_mg, .icon = IconKind::Table, .on_select = [controller, blk_idx] { controller.MergeSelectedTableCells(blk_idx); }},
         {.label = l_sp, .icon = IconKind::Grid, .on_select = [controller, blk_idx, r, c] { controller.SplitTableCell(blk_idx, r, c); }},
+        {.label = l_dist, .icon = IconKind::Grid, .on_select = [controller, blk_idx] { controller.DistributeTableColumnsEvenly(blk_idx); }},
+        {.is_divider = true},
+        {.label = l_vt, .checked = (cur_va == TableVerticalAlign::Top),
+         .on_select = [controller, blk_idx, r, c] { controller.SetTableCellVerticalAlign(blk_idx, r, c, TableVerticalAlign::Top); }},
+        {.label = l_vm, .checked = (cur_va == TableVerticalAlign::Center),
+         .on_select = [controller, blk_idx, r, c] { controller.SetTableCellVerticalAlign(blk_idx, r, c, TableVerticalAlign::Center); }},
+        {.label = l_vb, .checked = (cur_va == TableVerticalAlign::Bottom),
+         .on_select = [controller, blk_idx, r, c] { controller.SetTableCellVerticalAlign(blk_idx, r, c, TableVerticalAlign::Bottom); }},
+        {.is_divider = true},
+        {.label = l_ba, .icon = IconKind::Borders, .checked = (cur_bp == TableBorderPreset::All),
+         .on_select = [controller, blk_idx] { controller.SetTableBorderPreset(blk_idx, TableBorderPreset::All); }},
+        {.label = l_bo, .icon = IconKind::Borders, .checked = (cur_bp == TableBorderPreset::OuterBox),
+         .on_select = [controller, blk_idx] { controller.SetTableBorderPreset(blk_idx, TableBorderPreset::OuterBox); }},
+        {.label = l_b3, .icon = IconKind::Borders, .checked = (cur_bp == TableBorderPreset::ThreeLine),
+         .on_select = [controller, blk_idx] { controller.SetTableBorderPreset(blk_idx, TableBorderPreset::ThreeLine); }},
+        {.label = l_bn, .icon = IconKind::Borders, .checked = (cur_bp == TableBorderPreset::None),
+         .on_select = [controller, blk_idx] { controller.SetTableBorderPreset(blk_idx, TableBorderPreset::None); }},
+        {.label = l_hr, .checked = hdr_on, .on_select = [controller, blk_idx] { controller.ToggleTableHeaderRow(blk_idx); }},
+        {.label = l_br, .checked = band_on, .on_select = [controller, blk_idx] { controller.ToggleTableBandedRows(blk_idx); }},
         {.is_divider = true},
         {.label = l_dr, .icon = IconKind::Trash, .on_select = [controller, blk_idx, r] { controller.DeleteTableRow(blk_idx, r); }},
         {.label = l_dc, .icon = IconKind::Trash, .on_select = [controller, blk_idx, c] { controller.DeleteTableColumn(blk_idx, c); }},
-        {.label = l_bd, .icon = IconKind::Borders, .on_select = [controller, blk_idx] { controller.ToggleTableBorders(blk_idx); }},
         {.label = l_dt, .icon = IconKind::Trash, .on_select = [controller, blk_idx] {
           controller.SelectBlock(blk_idx);
           controller.DeleteSelectedBlock();
         }},
-    }, 228.0F);
+    }, 244.0F);
   };
 
   float base_page_w = options.page_width;

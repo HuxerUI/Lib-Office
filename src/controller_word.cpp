@@ -1655,6 +1655,41 @@ bool OfficeController::ResizeTableRow(std::size_t block_index, std::size_t row, 
   return true;
 }
 
+bool OfficeController::DistributeTableColumnsEvenly(std::size_t block_index) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
+  const std::size_t cols = cur[block_index].table.ColCount();
+  if (cols == 0) return false;
+  state_->PushUndoAndDetach();
+  auto& w = *state_->doc->Word();
+  double printable_w = 450.0;
+  if (!w.sections.empty()) {
+    const auto& s = w.sections.front();
+    const double pw = s.landscape ? s.height_pt : s.width_pt;
+    printable_w = std::max(180.0, pw - s.margin_left_pt - s.margin_right_pt);
+  }
+  const double each = std::clamp(printable_w / static_cast<double>(cols), 36.0, 600.0);
+  auto& tbl = w.blocks[block_index].table;
+  tbl.col_widths_pt.assign(cols, each);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::SetSelectedParagraphPagination(bool page_break_before, bool keep_with_next) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (state_->selected_block >= cur.size() || cur[state_->selected_block].kind != BlockKind::Paragraph) return false;
+  state_->PushUndoAndDetach();
+  auto& p = state_->doc->Word()->blocks[state_->selected_block].paragraph;
+  p.page_break_before = page_break_before;
+  p.keep_with_next = keep_with_next;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
 bool OfficeController::SetTableCellVerticalAlign(std::size_t block_index, std::size_t row, std::size_t col,
                                                  TableVerticalAlign valign) const {
   if (!state_->doc || !state_->doc->Word()) return false;

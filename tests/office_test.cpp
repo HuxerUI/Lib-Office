@@ -1360,6 +1360,27 @@ void TestWordRulerMarginsImageWrapAndChartEdit() {
   const auto& ch = ctrl.Document()->Word()->blocks[ch_blk].chart;
   EXPECT(ch.title == "Revenue 2026" && ch.kind == ChartKind::Line && ch.values.size() == 3 &&
          std::fabs(ch.values[2] - 260.0) < 0.01);
+
+  // Paragraph pagination flags round-trip + evenly distributed table columns
+  const std::size_t p_blk = ctrl.AddParagraph("Chapter 2 Start", 1);
+  ctrl.SelectBlock(p_blk);
+  EXPECT(ctrl.SetSelectedParagraphPagination(true, true));
+  const std::size_t t_blk = ctrl.InsertTable(2, 3);
+  EXPECT(ctrl.DistributeTableColumnsEvenly(t_blk));
+  const auto& tbl = ctrl.Document()->Word()->blocks[t_blk].table;
+  EXPECT(tbl.col_widths_pt.size() == 3 && std::fabs(tbl.col_widths_pt[0] - tbl.col_widths_pt[2]) < 0.01);
+
+  auto saved = ctrl.SaveToBytes();
+  EXPECT(saved.Succeeded());
+  auto reopened = OfficeDocument::Open(saved.Value());
+  EXPECT(reopened.Succeeded() && reopened.Value().Word() != nullptr);
+  bool found_pbb = false;
+  for (const auto& b : reopened.Value().Word()->blocks) {
+    if (b.kind == BlockKind::Paragraph && b.paragraph.PlainText() == "Chapter 2 Start") {
+      found_pbb = (b.paragraph.page_break_before && b.paragraph.keep_with_next);
+    }
+  }
+  EXPECT(found_pbb);
 }
 
 void TestPptMultiSelectAlignRotateAndTableEdit() {

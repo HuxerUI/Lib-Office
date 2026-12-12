@@ -156,4 +156,15 @@ huxerui::View HyperlinkPopoverBody(OfficeController controller, OfficePalette pa
 huxerui::View WordHorizontalRuler(OfficeController controller, float base_page_w, float margin_l_pt, float margin_r_pt,
                                   float zoom, const OfficePalette& pal, bool editable);
 
+[[huxerui::composable]]
+huxerui::View ParagraphSettingsPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx);
+
+[[huxerui::composable]]
+huxerui::View ChartDataPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx,
+                                   std::size_t block_index);
+
+[[huxerui::composable]]
+huxerui::View ImagePropsPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx,
+                                    std::size_t block_index);
+
 } // namespace huxerui::office::internal

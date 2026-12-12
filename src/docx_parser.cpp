@@ -503,6 +503,14 @@ OfficeParagraph ParseParagraph(DocxCtx& ctx, pugi::xml_node p_node, std::vector<
       if (auto fl = AttrLocal(ind, "firstLine")) if (auto n = ParseInt(*fl); n && *n >= 0) para.first_line_indent_pt = *n / kTwipsPerPoint;
       if (auto hg = AttrLocal(ind, "hanging")) if (auto n = ParseInt(*hg); n && *n > 0) para.first_line_indent_pt = -(*n / kTwipsPerPoint);
     }
+    if (auto pbb = FindChildLocal(ppr, "pageBreakBefore")) {
+      auto val = AttrLocal(pbb, "val");
+      para.page_break_before = (!val || (*val != "0" && *val != "false"));
+    }
+    if (auto kn = FindChildLocal(ppr, "keepNext")) {
+      auto val = AttrLocal(kn, "val");
+      para.keep_with_next = (!val || (*val != "0" && *val != "false"));
+    }
     if (auto jc = FindChildLocal(ppr, "jc")) {
       if (auto val = AttrLocal(jc, "val")) {
         if (*val == "left" || *val == "start") para.align = ParagraphAlign::Left;

@@ -120,6 +120,10 @@ struct OfficeParagraph {
   double space_before_pt = 0.0;
   /// Additional vertical space after the paragraph in typographic points.
   double space_after_pt = 0.0;
+  /// Force a page break immediately before this paragraph when true.
+  bool page_break_before = false;
+  /// Keep this paragraph on the same page as the following paragraph when true.
+  bool keep_with_next = false;
   /// Six-digit uppercase RGB hex paragraph shading color without '#', when shaded.
   std::string shading_rgb;
   /// Present when the paragraph belongs to an ordered or unordered list.

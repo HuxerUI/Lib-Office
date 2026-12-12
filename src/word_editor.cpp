@@ -385,6 +385,11 @@ struct WordLayoutEngine {
 
       if (blk.kind == BlockKind::Paragraph) {
         const auto& para = blk.paragraph;
+        if (page_mode && para.page_break_before && cursor_y > pages.back().content_rect.y + 4.0F) {
+          start_new_page();
+          cur_col = 0;
+          cursor_y = pages.back().content_rect.y;
+        }
         const float base_sz = ParagraphBaseFontSize(para) * z;
         const FontWeight base_w = ParagraphBaseWeight(para);
         const float ls_extra = static_cast<float>(std::max(0.0, para.line_spacing - 1.0)) * 7.0F * z;

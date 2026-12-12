@@ -434,6 +434,8 @@ public:
   bool SetSelectedParagraphIndent(double left_indent_pt, double first_line_indent_pt) const;
   /// @brief Sets explicit vertical spacing before and after the selected Word paragraph in points.
   bool SetSelectedParagraphSpacing(double space_before_pt, double space_after_pt) const;
+  /// @brief Sets pagination flags (page break before, keep with next) on the selected Word paragraph.
+  bool SetSelectedParagraphPagination(bool page_break_before, bool keep_with_next) const;
   /// @brief Toggles the checked state ([ ] <-> [x]) of a Word checklist paragraph block.
   bool ToggleParagraphChecklistChecked(std::size_t block_index) const;
   /// @brief Promotes or demotes the nesting level (0..3) of a Word list paragraph.
@@ -501,6 +503,8 @@ public:
   bool ResizeTableColumn(std::size_t block_index, std::size_t col, double width_pt) const;
   /// @brief Resizes a row minimum height in typographic points inside a Word table block.
   bool ResizeTableRow(std::size_t block_index, std::size_t row, double min_height_pt) const;
+  /// @brief Equalizes all column widths across the printable width on a Word table block.
+  bool DistributeTableColumnsEvenly(std::size_t block_index) const;
   /// @brief Sets vertical content alignment on one or more selected Word table cells.
   bool SetTableCellVerticalAlign(std::size_t block_index, std::size_t row, std::size_t col,
                                  TableVerticalAlign valign) const;

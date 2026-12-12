@@ -1631,6 +1631,366 @@ SlideVisualTheme ResolveSlideTheme(std::string_view id) {
           Color::Rgb(210, 71, 38, 0.25F), Color::Rgb(31, 35, 40), Color::Rgb(72, 82, 94), Color::Rgb(132, 141, 152)};
 }
 
+namespace {
+
+double ParseDoubleSafe(std::string_view s, double fallback) {
+  std::string t(s);
+  try {
+    std::size_t idx = 0;
+    const double v = std::stod(t, &idx);
+    if (idx > 0 && std::isfinite(v)) return v;
+  } catch (...) {
+  }
+  return fallback;
+}
+
+std::string FormatPtInput(double v) {
+  char buf[32];
+  if (std::fabs(v - std::round(v)) < 0.05) {
+    std::snprintf(buf, sizeof(buf), "%.0f", v);
+  } else {
+    std::snprintf(buf, sizeof(buf), "%.2f", v);
+  }
+  return buf;
+}
+
+} // namespace
+
+[[huxerui::composable]]
+View ParagraphSettingsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
+  ParagraphAlign init_align = ParagraphAlign::Left;
+  double init_left = 0.0;
+  double init_first = 0.0;
+  double init_before = 0.0;
+  double init_after = 0.0;
+  double init_ls = 1.15;
+  bool init_pbb = false;
+  bool init_kn = false;
+  if (const OfficeDocument* d = controller.Document(); d && d->Word()) {
+    const std::size_t sb = controller.SelectedBlockIndex();
+    if (sb < d->Word()->blocks.size() && d->Word()->blocks[sb].kind == BlockKind::Paragraph) {
+      const auto& p = d->Word()->blocks[sb].paragraph;
+      init_align = (p.align == ParagraphAlign::Default) ? ParagraphAlign::Left : p.align;
+      init_left = p.indent_left_pt;
+      init_first = p.first_line_indent_pt;
+      init_before = p.space_before_pt;
+      init_after = p.space_after_pt;
+      init_ls = p.line_spacing;
+      init_pbb = p.page_break_before;
+      init_kn = p.keep_with_next;
+    }
+  }
+
+  auto align_st = UseState(init_align);
+  auto left_val = UseState(TextEditingValue::FromText(FormatPtInput(init_left)));
+  auto first_val = UseState(TextEditingValue::FromText(FormatPtInput(init_first)));
+  auto before_val = UseState(TextEditingValue::FromText(FormatPtInput(init_before)));
+  auto after_val = UseState(TextEditingValue::FromText(FormatPtInput(init_after)));
+  auto ls_val = UseState(TextEditingValue::FromText(FormatPtInput(init_ls)));
+  auto pbb_st = UseState(init_pbb);
+  auto kn_st = UseState(init_kn);
+
+  const ParagraphAlign cur_align = align_st;
+  const bool cur_pbb = pbb_st;
+  const bool cur_kn = kn_st;
+  auto input_theme = CompactInputTheme(pal.accent, false, 11.5F, FontWeight::Regular, pal.ink, 24.0F);
+
+  auto num_row = [&](std::string label, State<TextEditingValue> st) {
+    return Row {
+      Text(std::move(label))
+          .Style(TextStyle{Font::System(11.5F), pal.ink_secondary})
+          .With(Grow()),
+      Theme(input_theme,
+            TextField(st)
+                .OnChanged([st](const TextEditingValue& v) { st = v; })
+                .With(Frame{.width = 86.0F})),
+    }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center));
+  };
+
+  auto check_row = [&](std::string label, bool active, std::function<void()> on_toggle) {
+    return Row {
+      Row {
+        active ? OfficeIcon(IconKind::Check, Color::White(), 11.0F)
+               : View(Column {}.With(Frame{.width = 11.0F, .height = 11.0F})),
+      }.With(
+          Frame{.width = 16.0F, .height = 16.0F},
+          MainAlign(MainAxisAlignment::Center),
+          CrossAlign(CrossAxisAlignment::Center),
+          Background(active ? pal.accent : pal.surface),
+          Border(active ? pal.accent : pal.border_strong, 1.0F),
+          CornerRadius(3.0F)),
+      Text(std::move(label)).Style(TextStyle{Font::System(11.5F), pal.ink}),
+    }.With(
+        Spacing(7.0F),
+        Padding(EdgeInsets::Symmetric(2.0F, 3.0F)),
+        CrossAlign(CrossAxisAlignment::Center),
+        PointerCursor(PointerCursorKind::Hand))
+        .OnClick(std::move(on_toggle));
+  };
+
+  return Column {
+    Text(Tr(strings::dlg_para_title))
+        .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+    Row {
+      Text(Tr(strings::dlg_para_align))
+          .Style(TextStyle{Font::System(11.5F), pal.ink_secondary})
+          .With(Grow()),
+      MiniIconToggle(IconKind::AlignLeft, pal, cur_align == ParagraphAlign::Left, true,
+                     [align_st] { align_st = ParagraphAlign::Left; }, 28.0F),
+      MiniIconToggle(IconKind::AlignCenter, pal, cur_align == ParagraphAlign::Center, true,
+                     [align_st] { align_st = ParagraphAlign::Center; }, 28.0F),
+      MiniIconToggle(IconKind::AlignRight, pal, cur_align == ParagraphAlign::Right, true,
+                     [align_st] { align_st = ParagraphAlign::Right; }, 28.0F),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    num_row(Tr(strings::dlg_para_indent_left), left_val),
+    num_row(Tr(strings::dlg_para_indent_first), first_val),
+    num_row(Tr(strings::dlg_para_space_before), before_val),
+    num_row(Tr(strings::dlg_para_space_after), after_val),
+    num_row(Tr(strings::dlg_para_line_spacing), ls_val),
+    Row {
+      Spacer(),
+      MiniToggle("1.0", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                 [ls_val] { ls_val = TextEditingValue::FromText("1"); }, 34.0F),
+      MiniToggle("1.15", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                 [ls_val] { ls_val = TextEditingValue::FromText("1.15"); }, 38.0F),
+      MiniToggle("1.5", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                 [ls_val] { ls_val = TextEditingValue::FromText("1.5"); }, 34.0F),
+      MiniToggle("2.0", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                 [ls_val] { ls_val = TextEditingValue::FromText("2"); }, 34.0F),
+    }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+    check_row(Tr(strings::dlg_para_page_break_before), cur_pbb, [pbb_st, cur_pbb] { pbb_st = !cur_pbb; }),
+    check_row(Tr(strings::dlg_para_keep_next), cur_kn, [kn_st, cur_kn] { kn_st = !cur_kn; }),
+    Row {
+      Spacer(),
+      MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
+                 TextDecoration::None, [ctx] { ctx.Dismiss(); }, 62.0F),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(14.0F, 5.0F)),
+          Background(pal.accent),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, align_st, left_val, first_val, before_val, after_val, ls_val, pbb_st, kn_st, ctx] {
+            const ParagraphAlign a = align_st;
+            const double li = ParseDoubleSafe(left_val->text, 0.0);
+            const double fi = ParseDoubleSafe(first_val->text, 0.0);
+            const double sb = ParseDoubleSafe(before_val->text, 0.0);
+            const double sa = ParseDoubleSafe(after_val->text, 0.0);
+            const double ls = ParseDoubleSafe(ls_val->text, 1.15);
+            const bool pbb = pbb_st;
+            const bool kn = kn_st;
+            controller.SetSelectedParagraphAlign(a);
+            controller.SetSelectedParagraphIndent(li, fi);
+            controller.SetSelectedParagraphSpacing(sb, sa);
+            controller.SetSelectedParagraphLineSpacing(ls);
+            controller.SetSelectedParagraphPagination(pbb, kn);
+            ctx.Dismiss();
+          }),
+    }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(7.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View ChartDataPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
+                          std::size_t block_index) {
+  std::string init_title = "Quarterly Performance";
+  ChartKind init_kind = ChartKind::Bar;
+  std::string init_cats = "Q1, Q2, Q3, Q4";
+  std::string init_vals = "42, 68, 59, 94";
+  if (const OfficeDocument* d = controller.Document();
+      d && d->Word() && block_index < d->Word()->blocks.size() &&
+      d->Word()->blocks[block_index].kind == BlockKind::Chart) {
+    const auto& ch = d->Word()->blocks[block_index].chart;
+    init_title = ch.title;
+    init_kind = ch.kind;
+    init_cats.clear();
+    for (std::size_t i = 0; i < ch.categories.size(); ++i) {
+      if (i > 0) init_cats += ", ";
+      init_cats += ch.categories[i];
+    }
+    init_vals.clear();
+    for (std::size_t i = 0; i < ch.values.size(); ++i) {
+      if (i > 0) init_vals += ", ";
+      init_vals += FormatPtInput(ch.values[i]);
+    }
+  }
+
+  auto title_val = UseState(TextEditingValue::FromText(init_title));
+  auto kind_st = UseState(init_kind);
+  auto cats_val = UseState(TextEditingValue::FromText(init_cats));
+  auto vals_val = UseState(TextEditingValue::FromText(init_vals));
+  const ChartKind cur_kind = kind_st;
+  auto input_theme = CompactInputTheme(pal.accent, false, 11.5F, FontWeight::Regular, pal.ink, 26.0F);
+
+  return Column {
+    Text(Tr(strings::dlg_chart_title))
+        .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+    Row {
+      MiniToggle(Tr(strings::btn_bar_chart), pal, cur_kind == ChartKind::Bar, true, FontWeight::Medium,
+                 FontSlant::Normal, TextDecoration::None, [kind_st] { kind_st = ChartKind::Bar; }, 82.0F),
+      MiniToggle(Tr(strings::btn_line_chart), pal, cur_kind == ChartKind::Line, true, FontWeight::Medium,
+                 FontSlant::Normal, TextDecoration::None, [kind_st] { kind_st = ChartKind::Line; }, 82.0F),
+      MiniToggle(Tr(strings::btn_pie_chart), pal, cur_kind == ChartKind::Pie, true, FontWeight::Medium,
+                 FontSlant::Normal, TextDecoration::None, [kind_st] { kind_st = ChartKind::Pie; }, 82.0F),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Text(Tr(strings::dlg_chart_name)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
+    Theme(input_theme,
+          TextField(title_val)
+              .OnChanged([title_val](const TextEditingValue& v) { title_val = v; })
+              .With(CrossAlign(CrossAxisAlignment::Stretch))),
+    Text(Tr(strings::dlg_chart_cats)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
+    Theme(input_theme,
+          TextField(cats_val)
+              .OnChanged([cats_val](const TextEditingValue& v) { cats_val = v; })
+              .With(CrossAlign(CrossAxisAlignment::Stretch))),
+    Text(Tr(strings::dlg_chart_vals)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
+    Theme(input_theme,
+          TextField(vals_val)
+              .OnChanged([vals_val](const TextEditingValue& v) { vals_val = v; })
+              .With(CrossAlign(CrossAxisAlignment::Stretch))),
+    Row {
+      Spacer(),
+      MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
+                 TextDecoration::None, [ctx] { ctx.Dismiss(); }, 62.0F),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(14.0F, 5.0F)),
+          Background(pal.accent),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, block_index, title_val, kind_st, cats_val, vals_val, ctx] {
+            std::vector<std::string> cats;
+            {
+              std::stringstream ss(cats_val->text);
+              std::string tok;
+              while (std::getline(ss, tok, ',')) {
+                const std::size_t a = tok.find_first_not_of(" \t");
+                const std::size_t b = tok.find_last_not_of(" \t");
+                if (a != std::string::npos) cats.push_back(tok.substr(a, b - a + 1));
+              }
+            }
+            std::vector<double> vals;
+            {
+              std::stringstream ss(vals_val->text);
+              std::string tok;
+              while (std::getline(ss, tok, ',')) {
+                const std::size_t a = tok.find_first_not_of(" \t");
+                if (a != std::string::npos) vals.push_back(ParseDoubleSafe(tok.substr(a), 0.0));
+              }
+            }
+            if (!cats.empty() && !vals.empty()) {
+              const ChartKind k = kind_st;
+              controller.EditChartBlockData(block_index, title_val->text, k, std::move(cats), std::move(vals));
+            }
+            ctx.Dismiss();
+          }),
+    }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(6.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View ImagePropsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
+                           std::size_t block_index) {
+  std::string init_cap;
+  double init_w = 80.0;
+  ImageWrapMode init_wrap = ImageWrapMode::Inline;
+  if (const OfficeDocument* d = controller.Document();
+      d && d->Word() && block_index < d->Word()->blocks.size() &&
+      d->Word()->blocks[block_index].kind == BlockKind::Image) {
+    const auto& blk = d->Word()->blocks[block_index];
+    init_cap = blk.image_caption;
+    init_w = blk.image_width_percent;
+    init_wrap = blk.image_wrap;
+  }
+
+  auto cap_val = UseState(TextEditingValue::FromText(init_cap));
+  auto width_val = UseState(TextEditingValue::FromText(FormatPtInput(init_w)));
+  auto wrap_st = UseState(init_wrap);
+  const ImageWrapMode cur_wrap = wrap_st;
+  auto input_theme = CompactInputTheme(pal.accent, false, 11.5F, FontWeight::Regular, pal.ink, 26.0F);
+
+  auto wrap_btn = [&](std::string label, ImageWrapMode mode) {
+    return Row {
+      Text(std::move(label))
+          .Style(TextStyle{Font::System(11.5F).WithWeight(cur_wrap == mode ? FontWeight::SemiBold : FontWeight::Regular),
+                           cur_wrap == mode ? pal.accent_ink : pal.ink})
+          .With(Grow()),
+      cur_wrap == mode ? OfficeIcon(IconKind::Check, pal.accent, 13.0F)
+                       : View(Column {}.With(Frame{.width = 13.0F})),
+    }.With(
+        Padding(EdgeInsets::Symmetric(8.0F, 5.0F)),
+        Background(cur_wrap == mode ? pal.accent_soft : Color::Transparent()),
+        CornerRadius(4.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        PointerCursor(PointerCursorKind::Hand))
+        .OnClick([wrap_st, mode] { wrap_st = mode; });
+  };
+
+  return Column {
+    Text(Tr(strings::dlg_image_title))
+        .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+    Text(Tr(strings::dlg_image_caption)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
+    Theme(input_theme,
+          TextField(cap_val)
+              .OnChanged([cap_val](const TextEditingValue& v) { cap_val = v; })
+              .With(CrossAlign(CrossAxisAlignment::Stretch))),
+    Row {
+      Text(Tr(strings::dlg_image_width))
+          .Style(TextStyle{Font::System(11.5F), pal.ink_secondary})
+          .With(Grow()),
+      Theme(input_theme,
+            TextField(width_val)
+                .OnChanged([width_val](const TextEditingValue& v) { width_val = v; })
+                .With(Frame{.width = 70.0F})),
+    }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      Spacer(),
+      MiniToggle("40%", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                 [width_val] { width_val = TextEditingValue::FromText("40"); }, 40.0F),
+      MiniToggle("65%", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                 [width_val] { width_val = TextEditingValue::FromText("65"); }, 40.0F),
+      MiniToggle("85%", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                 [width_val] { width_val = TextEditingValue::FromText("85"); }, 40.0F),
+      MiniToggle("100%", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                 [width_val] { width_val = TextEditingValue::FromText("100"); }, 44.0F),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+    wrap_btn(Tr(strings::ctx_wrap_inline), ImageWrapMode::Inline),
+    wrap_btn(Tr(strings::ctx_wrap_left), ImageWrapMode::SquareLeft),
+    wrap_btn(Tr(strings::ctx_wrap_right), ImageWrapMode::SquareRight),
+    wrap_btn(Tr(strings::ctx_wrap_behind), ImageWrapMode::BehindText),
+    wrap_btn(Tr(strings::ctx_wrap_front), ImageWrapMode::InFrontOfText),
+    Row {
+      Spacer(),
+      MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
+                 TextDecoration::None, [ctx] { ctx.Dismiss(); }, 62.0F),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(14.0F, 5.0F)),
+          Background(pal.accent),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, block_index, cap_val, width_val, wrap_st, ctx] {
+            const ImageWrapMode m = wrap_st;
+            controller.SetImageBlockCaption(block_index, cap_val->text);
+            controller.ResizeImageBlock(block_index, ParseDoubleSafe(width_val->text, 80.0));
+            controller.SetImageBlockWrapMode(block_index, m);
+            ctx.Dismiss();
+          }),
+    }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(6.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
 
 #undef Tr
 } // namespace huxerui::office::internal

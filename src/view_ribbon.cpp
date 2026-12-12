@@ -598,6 +598,12 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                     ShowOfficeColorPopup(popup, shading_anchor, pal, cur_shade, clr, th, st,
                                          [controller](std::string hex) { controller.SetSelectedParagraphShading(std::move(hex)); });
                   }),
+              MiniToggle("\xC2\xB6", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                         [popup, spacing_anchor, pal, controller] {
+                           popup.Show(spacing_anchor, [controller, pal](PopupContext ctx) -> View {
+                             return OfficePopoverShell(ParagraphSettingsPopoverBody(controller, pal, ctx), 286.0F, pal);
+                           }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+                         }, 24.0F),
             }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),
           }.With(Spacing(4.0F)),
           Tr(strings::grp_paragraph), pal));

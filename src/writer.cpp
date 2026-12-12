@@ -141,7 +141,8 @@ void AppendDocxParagraph(pugi::xml_node parent,
   const bool has_ind = (p.indent_left_pt > 0.01 || std::fabs(p.first_line_indent_pt) > 0.01);
   const std::string shd_rgb = NormalizeRgb6(p.shading_rgb);
   if (p.heading_level > 0 || !p.style_id.empty() || p.align != ParagraphAlign::Default ||
-      p.list.has_value() || has_spacing || has_ind || !shd_rgb.empty()) {
+      p.list.has_value() || has_spacing || has_ind || !shd_rgb.empty() ||
+      p.page_break_before || p.keep_with_next) {
     auto ppr = pnode.append_child("w:pPr");
     if (p.heading_level >= 1 && p.heading_level <= 6) {
       ppr.append_child("w:pStyle").append_attribute("w:val") =
@@ -151,6 +152,8 @@ void AppendDocxParagraph(pugi::xml_node parent,
     } else if (!p.style_id.empty()) {
       ppr.append_child("w:pStyle").append_attribute("w:val") = p.style_id.c_str();
     }
+    if (p.keep_with_next) ppr.append_child("w:keepNext");
+    if (p.page_break_before) ppr.append_child("w:pageBreakBefore");
     if (p.list.has_value()) {
       auto np = ppr.append_child("w:numPr");
       np.append_child("w:ilvl").append_attribute("w:val") = p.list->level;
