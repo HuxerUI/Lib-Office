@@ -20,12 +20,10 @@ void PaintSlideContent(PaintContext& paint, const OfficeDocument& doc, const Sli
                        const Presentation& pres, Rect stage_rect,
                        std::optional<std::size_t> skip_element = std::nullopt);
 
-[[huxerui::composable]]
-huxerui::View SlideStageSurface(OfficeController controller, bool editable,
+View SlideStageSurface(OfficeController controller, bool editable,
                                 SlideStageCallbacks callbacks = {});
 
-[[huxerui::composable]]
-huxerui::View SlideshowPlayerSurface(OfficeController controller, std::string prev_label,
+View SlideshowPlayerSurface(OfficeController controller, std::string prev_label,
                                      std::string next_label, std::string laser_label,
                                      std::string exit_label);
 

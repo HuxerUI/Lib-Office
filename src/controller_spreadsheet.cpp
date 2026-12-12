@@ -1588,8 +1588,108 @@ bool OfficeController::MoveSheetChart(std::size_t chart_index, double x_pt, doub
   if (chart_index >= charts.size()) return false;
   state_->PushUndoAndDetach();
   auto& ch = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts[chart_index];
-  ch.anchor_x_pt = std::max(56.0, x_pt);
-  ch.anchor_y_pt = std::max(32.0, y_pt);
+  ch.anchor_x_pt = std::max(4.0, x_pt);
+  ch.anchor_y_pt = std::max(4.0, y_pt);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ResizeSheetChart(std::size_t chart_index, double width_pt, double height_pt) const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  auto& charts = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts;
+  if (chart_index >= charts.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& ch = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts[chart_index];
+  ch.width_pt = std::clamp(width_pt, 220.0, 960.0);
+  ch.height_pt = std::clamp(height_pt, 150.0, 640.0);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::EditSheetChart(std::size_t chart_index, std::string title, ChartKind kind,
+                                      std::string source_range, std::vector<std::string> categories,
+                                      std::vector<double> values) const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  auto& charts = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts;
+  if (chart_index >= charts.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& ch = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts[chart_index];
+  ch.title = std::move(title);
+  ch.kind = kind;
+  ch.source_range = std::move(source_range);
+  if (!categories.empty() && !values.empty()) {
+    ch.categories = std::move(categories);
+    ch.values = std::move(values);
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::RefreshSheetChartFromRange(std::size_t chart_index, std::string_view range_ref) const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  const auto& ws_ro = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  if (chart_index >= ws_ro.charts.size()) return false;
+
+  auto trim = [](std::string_view sv) {
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '$')) sv.remove_prefix(1);
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
+    return sv;
+  };
+  auto parse_addr = [&](std::string_view tok) -> std::optional<std::pair<std::uint32_t, std::uint32_t>> {
+    tok = trim(tok);
+    std::string clean;
+    for (char ch : tok) {
+      if (ch != '$') clean.push_back(ch);
+    }
+    return CellAddress::Parse(clean);
+  };
+
+  std::uint32_t r0 = 0;
+  std::uint32_t c0 = 0;
+  std::uint32_t r1 = 0;
+  std::uint32_t c1 = 0;
+  const std::string_view ref_use = range_ref.empty() ? std::string_view(ws_ro.charts[chart_index].source_range) : range_ref;
+  const std::size_t colon = ref_use.find(':');
+  if (colon != std::string_view::npos) {
+    auto a = parse_addr(ref_use.substr(0, colon));
+    auto b = parse_addr(ref_use.substr(colon + 1));
+    if (!a || !b) return false;
+    r0 = std::min(a->first, b->first);
+    c0 = std::min(a->second, b->second);
+    r1 = std::max(a->first, b->first);
+    c1 = std::max(a->second, b->second);
+  } else {
+    auto a = parse_addr(ref_use);
+    if (!a) return false;
+    r0 = r1 = a->first;
+    c0 = c1 = a->second;
+  }
+
+  const std::uint32_t val_col = c1;
+  const std::uint32_t label_col = c0;
+  std::vector<std::string> cats;
+  std::vector<double> vals;
+  const std::uint32_t r_end = std::min(r1, r0 + 64U);
+  for (std::uint32_t r = r0; r <= r_end; ++r) {
+    const OfficeCell* vc = ws_ro.CellAt(r, val_col);
+    if (!vc || !vc->numeric_value.has_value()) continue;
+    const OfficeCell* lc = (label_col != val_col) ? ws_ro.CellAt(r, label_col) : nullptr;
+    cats.push_back((lc && !lc->DisplayText().empty()) ? std::string(lc->DisplayText()) : ("R" + std::to_string(r)));
+    vals.push_back(*vc->numeric_value);
+  }
+  if (vals.empty()) return false;
+
+  state_->PushUndoAndDetach();
+  auto& ch = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts[chart_index];
+  ch.source_range = CellAddress::Format(r0, c0) + ":" + CellAddress::Format(r1, c1);
+  ch.categories = std::move(cats);
+  ch.values = std::move(vals);
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;

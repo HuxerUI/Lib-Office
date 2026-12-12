@@ -242,7 +242,7 @@ bool OfficeController::DeleteSlideTableColumn(std::size_t element_index, std::si
   return true;
 }
 
-bool OfficeController::AddImageToActiveSlide(huxerui::Bytes encoded_bytes, std::string filename,
+bool OfficeController::AddImageToActiveSlide(Bytes encoded_bytes, std::string filename,
                                              std::string caption, std::string content_type) const {
   if (!state_->doc || !state_->doc->PresentationData()) return false;
   if (state_->active_slide >= state_->doc->PresentationData()->slides.size()) return false;

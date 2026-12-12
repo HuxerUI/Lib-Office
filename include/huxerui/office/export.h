@@ -188,7 +188,7 @@ public:
   /// @return Success or OfficeError on archive or stream write failure.
   static OfficeResult<void> StreamCsv(const WorkbookReader& reader,
                                       std::size_t sheet_index,
-                                      huxerui::OutputStream& out,
+                                      OutputStream& out,
                                       CsvOptions options = {});
 };
 

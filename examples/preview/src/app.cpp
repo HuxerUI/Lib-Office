@@ -326,9 +326,9 @@ View App() {
   auto file_picker = UseService<FilePicker>();
   auto tasks = UseTaskScope();
   auto owner_win = UseWindow();
-  std::shared_ptr<huxerui::print::PrintService> print_service;
+  std::shared_ptr<print::PrintService> print_service;
   try {
-    print_service = UseService<huxerui::print::PrintService>();
+    print_service = UseService<print::PrintService>();
   } catch (...) {
   }
 
@@ -475,7 +475,7 @@ View App() {
         if (!result.Succeeded()) {
           status_toast = resources->GetString(
               StringVariant::Format(app::strings::toast_print_failed, result.Error().message));
-        } else if (result.Value().outcome == huxerui::print::SubmissionOutcome::Cancelled) {
+        } else if (result.Value().outcome == print::SubmissionOutcome::Cancelled) {
           status_toast = resources->GetString(app::strings::toast_print_cancelled);
         } else {
           status_toast = resources->GetString(app::strings::toast_printed);
@@ -627,6 +627,6 @@ const Application application{
             .title_bar_height = 40.0F,
         },
         .show_debug_overlay = false,
-        .application_hooks = {huxerui::print::Install},
+        .application_hooks = {print::Install},
     }
 };

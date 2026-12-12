@@ -1778,6 +1778,60 @@ bool OfficeController::SetSelectedParagraphPagination(bool page_break_before, bo
   return true;
 }
 
+bool OfficeController::ApplySelectedParagraphSettings(const ParagraphSettings& settings) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (cur.empty()) return false;
+
+  std::size_t b0 = state_->selected_block;
+  std::size_t b1 = state_->selected_block;
+  const auto& ws = state_->word_selection;
+  if (!ws.in_table_cell && ws.HasRange() && ws.anchor_block < cur.size() && ws.focus_block < cur.size()) {
+    b0 = std::min(ws.anchor_block, ws.focus_block);
+    b1 = std::max(ws.anchor_block, ws.focus_block);
+  }
+  if (b0 >= cur.size()) return false;
+  b1 = std::min(b1, cur.size() - 1);
+
+  bool has_para = false;
+  for (std::size_t bi = b0; bi <= b1; ++bi) {
+    if (cur[bi].kind == BlockKind::Paragraph) {
+      has_para = true;
+      break;
+    }
+  }
+  if (!has_para) return false;
+
+  state_->PushUndoAndDetach();
+  auto& blocks = state_->doc->Word()->blocks;
+  const std::uint32_t lvl = std::min<std::uint32_t>(settings.outline_level, 6U);
+  for (std::size_t bi = b0; bi <= b1; ++bi) {
+    if (blocks[bi].kind != BlockKind::Paragraph) continue;
+    auto& p = blocks[bi].paragraph;
+    p.align = settings.align;
+    p.heading_level = lvl;
+    if (lvl > 0) {
+      p.style_id = "Heading" + std::to_string(lvl);
+    } else if (p.style_id.rfind("Heading", 0) == 0) {
+      p.style_id.clear();
+    }
+    p.indent_left_pt = std::clamp(settings.indent_left_pt, 0.0, 240.0);
+    p.indent_right_pt = std::clamp(settings.indent_right_pt, 0.0, 240.0);
+    p.first_line_indent_pt = std::clamp(settings.first_line_indent_pt, -72.0, 120.0);
+    p.space_before_pt = std::clamp(settings.space_before_pt, 0.0, 144.0);
+    p.space_after_pt = std::clamp(settings.space_after_pt, 0.0, 144.0);
+    p.line_spacing = std::clamp(settings.line_spacing, 0.8, 4.0);
+    p.shading_rgb = settings.shading_rgb;
+    p.page_break_before = settings.page_break_before;
+    p.keep_with_next = settings.keep_with_next;
+    p.keep_lines_together = settings.keep_lines_together;
+    p.widow_control = settings.widow_control;
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
 bool OfficeController::SetTableCellVerticalAlign(std::size_t block_index, std::size_t row, std::size_t col,
                                                  TableVerticalAlign valign) const {
   if (!state_->doc || !state_->doc->Word()) return false;
@@ -1859,7 +1913,7 @@ bool OfficeController::TransformSelectedParagraphCase(std::string_view mode) con
   return true;
 }
 
-std::size_t OfficeController::InsertImage(huxerui::Bytes encoded_bytes, std::string filename,
+std::size_t OfficeController::InsertImage(Bytes encoded_bytes, std::string filename,
                                           std::string caption, std::string content_type) const {
   if (!state_->doc || !state_->doc->Word()) return 0;
   state_->PushUndoAndDetach();

@@ -565,9 +565,9 @@ struct OfficeController::StateData {
   std::uint64_t plain_meta_rev = 0;
   std::uint64_t plain_doc_rev = 0;
   std::uint64_t plain_ui_rev = 0;
-  std::optional<huxerui::State<MetaRev>> meta_rev_state;
-  std::optional<huxerui::State<DocRev>> doc_rev_state;
-  std::optional<huxerui::State<UiRev>> ui_rev_state;
+  std::optional<State<MetaRev>> meta_rev_state;
+  std::optional<State<DocRev>> doc_rev_state;
+  std::optional<State<UiRev>> ui_rev_state;
 
   void InvalidateDocCaches() {
     stats_valid = false;

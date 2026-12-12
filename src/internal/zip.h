@@ -42,7 +42,7 @@ public:
   ZipStore& operator=(ZipStore&&) noexcept;
   ~ZipStore();
 
-  static OfficeResult<ZipStore> OpenMemory(huxerui::Bytes owned_bytes, const OpenOptions& options = {});
+  static OfficeResult<ZipStore> OpenMemory(Bytes owned_bytes, const OpenOptions& options = {});
   static OfficeResult<ZipStore> OpenMemorySpan(std::span<const std::byte> bytes, const OpenOptions& options = {});
   static OfficeResult<ZipStore> OpenFilePath(std::string_view utf8_path, const OpenOptions& options = {});
 
@@ -50,7 +50,7 @@ public:
   const ZipEntryMeta* FindEntry(std::string_view path, bool case_insensitive_fallback = true) const noexcept;
 
   /// Random-access O(1) extraction into memory (bounded by max_bytes).
-  OfficeResult<huxerui::Bytes> ReadEntry(const ZipEntryMeta& entry, std::uint64_t max_bytes) const;
+  OfficeResult<Bytes> ReadEntry(const ZipEntryMeta& entry, std::uint64_t max_bytes) const;
   OfficeResult<std::string> ReadEntryAsString(std::string_view path,
                                               std::uint64_t max_bytes,
                                               bool case_insensitive_fallback = true) const;
@@ -75,6 +75,6 @@ struct ZipWriteEntry {
   bool compress = true;
 };
 
-OfficeResult<huxerui::Bytes> BuildZipArchive(std::span<const ZipWriteEntry> entries);
+OfficeResult<Bytes> BuildZipArchive(std::span<const ZipWriteEntry> entries);
 
 } // namespace huxerui::office::internal

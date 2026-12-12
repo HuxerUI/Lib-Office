@@ -152,7 +152,7 @@ public:
   /// @brief Probes a local file to identify DOCX/XLSX/PPTX, encrypted OOXML, or legacy OLE2 formats.
   /// @param file Local file to inspect.
   /// @return ProbeResult or an I/O / container OfficeError.
-  static OfficeResult<ProbeResult> Probe(const huxerui::File& file);
+  static OfficeResult<ProbeResult> Probe(const File& file);
 
   /// @brief Probes an in-memory buffer to identify its Office container format.
   /// @param bytes Borrowed container bytes for the duration of the call.
@@ -163,13 +163,13 @@ public:
   /// @param file Existing local file whose contents must remain unchanged while open.
   /// @param options Entry count, per-part byte limits, and WPS compatibility settings.
   /// @return Open OfficePackage or OfficeError.
-  static OfficeResult<OfficePackage> Open(const huxerui::File& file, OpenOptions options = {});
+  static OfficeResult<OfficePackage> Open(const File& file, OpenOptions options = {});
 
   /// @brief Opens an OOXML package from owned memory, transferring byte ownership into the package.
   /// @param bytes Owned ZIP archive bytes.
   /// @param options Entry count, per-part byte limits, and WPS compatibility settings.
   /// @return Open OfficePackage or OfficeError.
-  static OfficeResult<OfficePackage> Open(huxerui::Bytes bytes, OpenOptions options = {});
+  static OfficeResult<OfficePackage> Open(Bytes bytes, OpenOptions options = {});
 
   /// @brief Opens an OOXML package by copying a borrowed byte span into owned storage.
   /// @param bytes Borrowed ZIP archive bytes.
@@ -181,13 +181,13 @@ public:
   /// @param file Local file path retained by the task.
   /// @param options Container open options.
   /// @return Task yielding an open OfficePackage or OfficeError on the application thread.
-  static huxerui::Task<OfficeResult<OfficePackage>> OpenAsync(huxerui::File file, OpenOptions options = {});
+  static Task<OfficeResult<OfficePackage>> OpenAsync(File file, OpenOptions options = {});
 
   /// @brief Reads and opens a picker- or provider-owned FileReference asynchronously.
   /// @param file Retained FileReference with read permission.
   /// @param options Container open options.
   /// @return Task yielding an open OfficePackage or OfficeError on the application thread.
-  static huxerui::Task<OfficeResult<OfficePackage>> OpenAsync(huxerui::FileReference file,
+  static Task<OfficeResult<OfficePackage>> OpenAsync(FileReference file,
                                                               OpenOptions options = {});
 
   /// @brief Returns the detected OOXML document format.
@@ -206,7 +206,7 @@ public:
   /// @brief Reads raw decompressed bytes for a single OPC part in O(1) time.
   /// @param part_path Canonical or WPS-style relative part path.
   /// @return Owned part bytes or OfficeError (including LimitExceeded if larger than max_part_bytes).
-  OfficeResult<huxerui::Bytes> ReadPart(std::string_view part_path) const;
+  OfficeResult<Bytes> ReadPart(std::string_view part_path) const;
 
   /// @brief Materializes the entire package into an editable OfficeDocument DOM synchronously.
   /// @param options Parse limits and feature toggles.
@@ -216,7 +216,7 @@ public:
   /// @brief Materializes the entire package into an OfficeDocument asynchronously on a worker thread.
   /// @param options Parse limits and feature toggles.
   /// @return Task yielding the parsed OfficeDocument or OfficeError on the application thread.
-  huxerui::Task<OfficeResult<OfficeDocument>> ReadDocumentAsync(ParseOptions options = {}) const;
+  Task<OfficeResult<OfficeDocument>> ReadDocumentAsync(ParseOptions options = {}) const;
 
   /// @brief Opens a streaming block reader for a DOCX package.
   /// @return WordReader, or UnsupportedFormat when Format() != DocumentFormat::Docx.

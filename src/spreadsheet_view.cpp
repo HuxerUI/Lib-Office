@@ -100,7 +100,7 @@ struct SpreadsheetSharedState {
 
 struct SpreadsheetGridModifier;
 
-enum class DragMode { None, SelectRange, FillHandle, ResizeCol, ResizeRow, ScrollV, ScrollH, MoveChart };
+enum class DragMode { None, SelectRange, FillHandle, ResizeCol, ResizeRow, ScrollV, ScrollH, MoveChart, ResizeChartE, ResizeChartS, ResizeChartSE };
 
 class SpreadsheetGridExtension final : public NodeExtension {
 public:
@@ -201,6 +201,26 @@ public:
       drag_pointer_id_.reset();
       if (event.changed_button == PointerButton::Secondary) {
         CancelInlineEdit();
+        const Rect chart_clip{m.row_hdr_w, m.col_hdr_h,
+                              std::max(0.0F, cb.width - m.row_hdr_w - 12.0F),
+                              std::max(0.0F, cb.height - m.col_hdr_h - 12.0F)};
+        bool hit_chart = false;
+        if (!ws.charts.empty() && chart_clip.Contains(event.position)) {
+          for (std::size_t ci = ws.charts.size(); ci-- > 0;) {
+            if (ChartCardRect(ws.charts[ci], m, sx, sy).Contains(event.position)) {
+              selected_chart_index_ = ci;
+              shared_->last_ctx_target = SpreadsheetContextTarget::Chart;
+              shared_->last_ctx_row = static_cast<std::uint32_t>(ci);
+              shared_->last_ctx_col = 0;
+              hit_chart = true;
+              break;
+            }
+          }
+        }
+        if (hit_chart) {
+          InvalidatePaint();
+          return PointerResult::Ignored;
+        }
         if (event.position.y < m.col_hdr_h && event.position.x >= m.row_hdr_w) {
           const std::uint32_t col = ColAtX(event.position.x, m, sx);
           shared_->last_ctx_target = SpreadsheetContextTarget::ColHeader;
@@ -276,19 +296,25 @@ public:
           return PointerResult::Capture;
         }
 
-        // 0b. Floating embedded worksheet charts (top-most first: close button & header drag)
-        if (!ws.charts.empty()) {
+        // 0b. Floating embedded worksheet charts (top-most first: edit/kind/close, resize edges, double-click edit, drag anywhere)
+        const Rect chart_clip{m.row_hdr_w, m.col_hdr_h,
+                              std::max(0.0F, cb.width - m.row_hdr_w - 12.0F),
+                              std::max(0.0F, cb.height - m.col_hdr_h - 12.0F)};
+        if (!ws.charts.empty() && chart_clip.Contains(event.position)) {
           for (std::size_t ci = ws.charts.size(); ci-- > 0;) {
             const Rect cr = ChartCardRect(ws.charts[ci], m, sx, sy);
             if (!cr.Contains(event.position)) continue;
-            const Rect close_btn{cr.x + cr.width - 26.0F, cr.y + 5.0F, 20.0F, 20.0F};
+            CancelInlineEdit();
+            selected_chart_index_ = ci;
+            const Rect close_btn{cr.x + cr.width - 24.0F, cr.y + 5.0F, 18.0F, 18.0F};
             if (shared_->options.editable && close_btn.Contains(event.position)) {
+              selected_chart_index_.reset();
               shared_->controller.RemoveSheetChart(ci);
               dirty_paint_ = true;
               InvalidatePaint();
               return PointerResult::Handled;
             }
-            const Rect kind_btn{cr.x + cr.width - 68.0F, cr.y + 5.0F, 38.0F, 20.0F};
+            const Rect kind_btn{cr.x + cr.width - 66.0F, cr.y + 5.0F, 38.0F, 18.0F};
             if (shared_->options.editable && kind_btn.Contains(event.position)) {
               const ChartKind cur = ws.charts[ci].kind;
               const ChartKind next = (cur == ChartKind::Bar)
@@ -299,8 +325,44 @@ public:
               InvalidatePaint();
               return PointerResult::Handled;
             }
-            const Rect hdr_bar{cr.x, cr.y, cr.width, 30.0F};
-            if (shared_->options.editable && hdr_bar.Contains(event.position)) {
+            const Rect edit_btn{cr.x + cr.width - 108.0F, cr.y + 5.0F, 38.0F, 18.0F};
+            if (shared_->options.editable && edit_btn.Contains(event.position)) {
+              if (shared_->callbacks.on_edit_chart) {
+                shared_->callbacks.on_edit_chart(ci, node.LocalToWindow(Point{std::max(m.row_hdr_w, cr.x), std::max(m.col_hdr_h, cr.y + 30.0F)}));
+              }
+              dirty_paint_ = true;
+              InvalidatePaint();
+              return PointerResult::Handled;
+            }
+            if (shared_->options.editable) {
+              const bool near_r = (cr.x + cr.width - event.position.x) <= 9.0F;
+              const bool near_b = (cr.y + cr.height - event.position.y) <= 9.0F;
+              if (near_r || near_b) {
+                drag_mode_ = (near_r && near_b) ? DragMode::ResizeChartSE
+                                                : (near_r ? DragMode::ResizeChartE : DragMode::ResizeChartS);
+                drag_pointer_id_ = event.pointer_id;
+                drag_chart_index_ = ci;
+                drag_chart_start_pt_ = event.position;
+                drag_chart_orig_w_ = ws.charts[ci].width_pt;
+                drag_chart_orig_h_ = ws.charts[ci].height_pt;
+                drag_chart_live_w_ = drag_chart_orig_w_;
+                drag_chart_live_h_ = drag_chart_orig_h_;
+                SetCursor(CursorForDragMode(drag_mode_));
+                dirty_paint_ = true;
+                InvalidatePaint();
+                return PointerResult::Capture;
+              }
+              const auto now = std::chrono::steady_clock::now();
+              const double ms = std::chrono::duration<double, std::milli>(now - last_chart_click_time_).count();
+              const bool is_double = (ms < 420.0 && last_chart_click_idx_.has_value() && *last_chart_click_idx_ == ci);
+              last_chart_click_time_ = now;
+              last_chart_click_idx_ = ci;
+              if (is_double && shared_->callbacks.on_edit_chart) {
+                shared_->callbacks.on_edit_chart(ci, node.LocalToWindow(Point{std::max(m.row_hdr_w, cr.x), std::max(m.col_hdr_h, cr.y + 30.0F)}));
+                dirty_paint_ = true;
+                InvalidatePaint();
+                return PointerResult::Handled;
+              }
               drag_mode_ = DragMode::MoveChart;
               drag_pointer_id_ = event.pointer_id;
               drag_chart_index_ = ci;
@@ -314,8 +376,14 @@ public:
               InvalidatePaint();
               return PointerResult::Capture;
             }
+            dirty_paint_ = true;
+            InvalidatePaint();
             return PointerResult::Handled;
           }
+        }
+        if (selected_chart_index_.has_value()) {
+          selected_chart_index_.reset();
+          dirty_paint_ = true;
         }
 
         // 0c. Formula Reference Pick mode: clicking a cell inserts its A1 ref into active "=" formula draft!
@@ -516,8 +584,22 @@ public:
         if (drag_mode_ == DragMode::MoveChart) {
           const double dx = static_cast<double>(event.position.x - drag_chart_start_pt_.x) / std::max(0.25, static_cast<double>(m.zoom));
           const double dy = static_cast<double>(event.position.y - drag_chart_start_pt_.y) / std::max(0.25, static_cast<double>(m.zoom));
-          drag_chart_live_x_ = std::max(56.0, drag_chart_orig_x_ + dx);
-          drag_chart_live_y_ = std::max(32.0, drag_chart_orig_y_ + dy);
+          drag_chart_live_x_ = std::max(4.0, drag_chart_orig_x_ + dx);
+          drag_chart_live_y_ = std::max(4.0, drag_chart_orig_y_ + dy);
+          dirty_paint_ = true;
+          InvalidatePaint();
+          return PointerResult::Handled;
+        }
+        if (drag_mode_ == DragMode::ResizeChartE || drag_mode_ == DragMode::ResizeChartS ||
+            drag_mode_ == DragMode::ResizeChartSE) {
+          const double dx = static_cast<double>(event.position.x - drag_chart_start_pt_.x) / std::max(0.25, static_cast<double>(m.zoom));
+          const double dy = static_cast<double>(event.position.y - drag_chart_start_pt_.y) / std::max(0.25, static_cast<double>(m.zoom));
+          if (drag_mode_ == DragMode::ResizeChartE || drag_mode_ == DragMode::ResizeChartSE) {
+            drag_chart_live_w_ = std::clamp(drag_chart_orig_w_ + dx, 220.0, 960.0);
+          }
+          if (drag_mode_ == DragMode::ResizeChartS || drag_mode_ == DragMode::ResizeChartSE) {
+            drag_chart_live_h_ = std::clamp(drag_chart_orig_h_ + dy, 150.0, 640.0);
+          }
           dirty_paint_ = true;
           InvalidatePaint();
           return PointerResult::Handled;
@@ -574,6 +656,12 @@ public:
             if (std::fabs(drag_chart_live_x_ - drag_chart_orig_x_) > 1.0 ||
                 std::fabs(drag_chart_live_y_ - drag_chart_orig_y_) > 1.0) {
               shared_->controller.MoveSheetChart(drag_chart_index_, drag_chart_live_x_, drag_chart_live_y_);
+            }
+          } else if (finished == DragMode::ResizeChartE || finished == DragMode::ResizeChartS ||
+                     finished == DragMode::ResizeChartSE) {
+            if (std::fabs(drag_chart_live_w_ - drag_chart_orig_w_) > 1.0 ||
+                std::fabs(drag_chart_live_h_ - drag_chart_orig_h_) > 1.0) {
+              shared_->controller.ResizeSheetChart(drag_chart_index_, drag_chart_live_w_, drag_chart_live_h_);
             }
           } else if (finished == DragMode::FillHandle) {
             if (fill_dst_r0_ != fill_src_r0_ || fill_dst_r1_ != fill_src_r1_ ||
@@ -1004,8 +1092,14 @@ public:
         if (drag_mode_ == DragMode::MoveChart && drag_chart_index_ == ci) {
           ch.anchor_x_pt = drag_chart_live_x_;
           ch.anchor_y_pt = drag_chart_live_y_;
+        } else if ((drag_mode_ == DragMode::ResizeChartE || drag_mode_ == DragMode::ResizeChartS ||
+                    drag_mode_ == DragMode::ResizeChartSE) &&
+                   drag_chart_index_ == ci) {
+          ch.width_pt = drag_chart_live_w_;
+          ch.height_pt = drag_chart_live_h_;
         }
-        PaintFloatingChart(paint, ch, ChartCardRect(ch, m, sx, sy), accent);
+        const bool is_sel = selected_chart_index_.has_value() && *selected_chart_index_ == ci;
+        PaintFloatingChart(paint, ch, ChartCardRect(ch, m, sx, sy), accent, is_sel);
       }
       paint.PopClip();
     }
@@ -1280,21 +1374,27 @@ private:
     return {x, y, w, h};
   }
 
-  static void PaintFloatingChart(PaintContext& paint, const OfficeChart& ch, Rect r, Color accent) {
+  static void PaintFloatingChart(PaintContext& paint, const OfficeChart& ch, Rect r, Color accent, bool selected) {
     // Card shadow + paper
     paint.DrawRect({r.x + 2.0F, r.y + 4.0F, r.width, r.height}, Color::Rgb(15, 23, 42, 0.12F), CornerRadii{6.0F});
     paint.DrawRect(r, Color::White(), CornerRadii{6.0F});
-    paint.DrawBorder(r, Color::Rgb(203, 213, 225), StrokeStyle{.width = 1.0F}, CornerRadii{6.0F});
+    paint.DrawBorder(r, selected ? accent : Color::Rgb(203, 213, 225),
+                     StrokeStyle{.width = selected ? 1.6F : 1.0F}, CornerRadii{6.0F});
 
     // Header bar
     paint.DrawRect({r.x + 1.0F, r.y + 1.0F, r.width - 2.0F, 28.0F}, Color::Rgb(248, 250, 252), CornerRadii{5.0F});
     paint.DrawLine({r.x, r.y + 29.0F}, {r.x + r.width, r.y + 29.0F}, Color::Rgb(226, 232, 240), StrokeStyle{.width = 1.0F});
     const std::string title = ch.title.empty() ? "Chart" : ch.title;
-    paint.DrawText({r.x + 10.0F, r.y + 4.0F, std::max(0.0F, r.width - 82.0F), 22.0F}, title,
+    paint.DrawText({r.x + 10.0F, r.y + 4.0F, std::max(0.0F, r.width - 122.0F), 22.0F}, title,
                    TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(30, 41, 59)},
                    TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+    // Edit button
+    const Rect eb{r.x + r.width - 108.0F, r.y + 5.0F, 38.0F, 18.0F};
+    paint.DrawRect(eb, Color::Rgb(239, 246, 255), CornerRadii{4.0F});
+    paint.DrawText(eb, "Edit", TextStyle{Font::System(9.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(37, 99, 235)},
+                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
     // Chart kind switcher badge
-    const Rect kb{r.x + r.width - 68.0F, r.y + 5.0F, 38.0F, 18.0F};
+    const Rect kb{r.x + r.width - 66.0F, r.y + 5.0F, 38.0F, 18.0F};
     paint.DrawRect(kb, Color::Rgb(232, 244, 238), CornerRadii{4.0F});
     const char* klabel = (ch.kind == ChartKind::Line) ? "Line" : (ch.kind == ChartKind::Pie ? "Pie" : "Bar");
     paint.DrawText(kb, klabel, TextStyle{Font::System(9.5F).WithWeight(FontWeight::SemiBold), accent},
@@ -1304,6 +1404,12 @@ private:
     paint.DrawRect(cb, Color::Rgb(241, 245, 249), CornerRadii{4.0F});
     paint.DrawText(cb, "x", TextStyle{Font::System(10.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(100, 116, 139)},
                    TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+    // Bottom-right resize grip indicator
+    const Color grip_col = selected ? accent : Color::Rgb(186, 196, 210);
+    paint.DrawLine({r.x + r.width - 10.0F, r.y + r.height - 3.0F}, {r.x + r.width - 3.0F, r.y + r.height - 10.0F},
+                   grip_col, StrokeStyle{.width = 1.2F});
+    paint.DrawLine({r.x + r.width - 6.0F, r.y + r.height - 3.0F}, {r.x + r.width - 3.0F, r.y + r.height - 6.0F},
+                   grip_col, StrokeStyle{.width = 1.2F});
 
     if (ch.values.empty()) return;
     const Rect plot{r.x + 16.0F, r.y + 40.0F, std::max(20.0F, r.width - 32.0F), std::max(20.0F, r.height - 68.0F)};
@@ -1398,6 +1504,9 @@ private:
       case DragMode::ScrollV:
       case DragMode::ScrollH: return PointerCursorKind::Hand;
       case DragMode::MoveChart: return PointerCursorKind::Move;
+      case DragMode::ResizeChartE: return PointerCursorKind::ResizeHorizontal;
+      case DragMode::ResizeChartS: return PointerCursorKind::ResizeVertical;
+      case DragMode::ResizeChartSE: return PointerCursorKind::ResizeNorthWestSouthEast;
       default: return PointerCursorKind::Default;
     }
   }
@@ -1409,14 +1518,27 @@ private:
         (m.max_scroll_x > 1.0F && HScrollTrackRect(vp, m).Contains(pt))) {
       return PointerCursorKind::Hand;
     }
-    for (std::size_t ci = ws.charts.size(); ci-- > 0;) {
-      const Rect cr = ChartCardRect(ws.charts[ci], m, sx, sy);
-      if (!cr.Contains(pt)) continue;
-      const Rect close_btn{cr.x + cr.width - 26.0F, cr.y + 5.0F, 20.0F, 20.0F};
-      const Rect kind_btn{cr.x + cr.width - 68.0F, cr.y + 5.0F, 38.0F, 20.0F};
-      if (close_btn.Contains(pt) || kind_btn.Contains(pt)) return PointerCursorKind::Hand;
-      if (pt.y <= cr.y + 30.0F) return PointerCursorKind::Move;
-      return PointerCursorKind::Default;
+    const Rect chart_clip{m.row_hdr_w, m.col_hdr_h,
+                          std::max(0.0F, vp.width - m.row_hdr_w - 12.0F),
+                          std::max(0.0F, vp.height - m.col_hdr_h - 12.0F)};
+    if (chart_clip.Contains(pt)) {
+      for (std::size_t ci = ws.charts.size(); ci-- > 0;) {
+        const Rect cr = ChartCardRect(ws.charts[ci], m, sx, sy);
+        if (!cr.Contains(pt)) continue;
+        const Rect close_btn{cr.x + cr.width - 24.0F, cr.y + 5.0F, 18.0F, 18.0F};
+        const Rect kind_btn{cr.x + cr.width - 66.0F, cr.y + 5.0F, 38.0F, 18.0F};
+        const Rect edit_btn{cr.x + cr.width - 108.0F, cr.y + 5.0F, 38.0F, 18.0F};
+        if (close_btn.Contains(pt) || kind_btn.Contains(pt) || edit_btn.Contains(pt)) return PointerCursorKind::Hand;
+        if (shared_->options.editable) {
+          const bool near_r = (cr.x + cr.width - pt.x) <= 9.0F;
+          const bool near_b = (cr.y + cr.height - pt.y) <= 9.0F;
+          if (near_r && near_b) return PointerCursorKind::ResizeNorthWestSouthEast;
+          if (near_r) return PointerCursorKind::ResizeHorizontal;
+          if (near_b) return PointerCursorKind::ResizeVertical;
+          return PointerCursorKind::Move;
+        }
+        return PointerCursorKind::Default;
+      }
     }
     if (pt.x < m.row_hdr_w && pt.y < m.col_hdr_h) {
       return PointerCursorKind::Hand;
@@ -1511,11 +1633,18 @@ private:
   std::uint32_t last_hdr_click_col_ = 0;
   float scroll_drag_offset_ = 0.0F;
   std::size_t drag_chart_index_ = 0;
+  std::optional<std::size_t> selected_chart_index_;
   Point drag_chart_start_pt_{};
   double drag_chart_orig_x_ = 0.0;
   double drag_chart_orig_y_ = 0.0;
   double drag_chart_live_x_ = 0.0;
   double drag_chart_live_y_ = 0.0;
+  double drag_chart_orig_w_ = 340.0;
+  double drag_chart_orig_h_ = 210.0;
+  double drag_chart_live_w_ = 340.0;
+  double drag_chart_live_h_ = 210.0;
+  std::chrono::steady_clock::time_point last_chart_click_time_{};
+  std::optional<std::size_t> last_chart_click_idx_;
 };
 
 struct SpreadsheetGridModifier {
@@ -1642,8 +1771,8 @@ View PopupCellEditor(PopupContext ctx, std::shared_ptr<SpreadsheetSharedState> s
 } // namespace
 
 [[huxerui::composable]]
-huxerui::View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions options,
-                                     SpreadsheetSurfaceCallbacks callbacks) {
+View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions options,
+                            SpreadsheetSurfaceCallbacks callbacks) {
   const std::uint64_t d_rev = ControllerAccess::DocRevision(controller);
   const std::uint64_t u_rev = ControllerAccess::UiRevision(controller);
   const std::size_t active_sheet = controller.ActiveSheetIndex();

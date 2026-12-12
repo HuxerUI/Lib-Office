@@ -90,7 +90,7 @@ struct OfficeError {
   /// Canonical OPC part path associated with the failure, or empty for container-level errors.
   std::string part_path;
   /// Underlying HuxerUI SDK I/O error when the failure originated from a File or stream call.
-  std::optional<huxerui::IoError> io_error;
+  std::optional<IoError> io_error;
 
   bool operator==(const OfficeError&) const = default;
 };
@@ -100,7 +100,7 @@ struct OfficeError {
 /// Check Succeeded() before calling Value() or Error().
 /// @tparam T Owned success payload, or void when success carries no value.
 template <class T>
-using OfficeResult = huxerui::Result<T, OfficeError>;
+using OfficeResult = Result<T, OfficeError>;
 
 /// @brief Lightweight container classification returned by OfficePackage::Probe().
 ///

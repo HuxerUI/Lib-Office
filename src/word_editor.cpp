@@ -456,7 +456,10 @@ struct WordLayoutEngine {
                               ls_extra * 0.45F + static_cast<float>(std::max(0.0, para.space_before_pt)) * z;
         const float bot_gap = ((para.heading_level == 1) ? 10.0F : 5.0F) * z +
                               ls_extra * 0.45F + static_cast<float>(std::max(0.0, para.space_after_pt)) * z;
-        const float left_indent = static_cast<float>(std::max(0.0, para.indent_left_pt + std::max(0.0, para.first_line_indent_pt))) * z;
+        const float base_left = static_cast<float>(std::max(0.0, para.indent_left_pt)) * z;
+        const float first_delta = static_cast<float>(para.first_line_indent_pt) * z;
+        const float left_indent = std::max(0.0F, base_left + first_delta);
+        const float right_indent = static_cast<float>(std::max(0.0, para.indent_right_pt)) * z;
 
         std::string marker;
         bool is_checklist = false;
@@ -493,7 +496,7 @@ struct WordLayoutEngine {
         const bool is_quote = (para.style_id == "Quote");
         const float quote_pad = is_quote ? (12.0F * z) : 0.0F;
         const float text_x_rel = left_indent + marker_w + quote_pad;
-        const float text_w = std::max(80.0F, content_w - text_x_rel);
+        const float text_w = std::max(80.0F, content_w - text_x_rel - right_indent);
 
         const std::string font_family =
             para.runs.empty() ? std::string{} : para.runs.front().font_family;
@@ -503,8 +506,9 @@ struct WordLayoutEngine {
         TextLayout tl = measurer.CreateTextLayout(attr, base_style, text_w, lo);
         const float text_h = std::max(base_sz * 1.35F, tl.Metrics().size.height);
         const float block_h = top_gap + text_h + bot_gap;
+        const float keep_extra = (page_mode && para.keep_with_next && bi + 1 < word.blocks.size()) ? (36.0F * z) : 0.0F;
 
-        ensure_fits(block_h);
+        ensure_fits(block_h + keep_extra);
         const std::size_t p_idx = pages.size() - 1;
         const float cx = active_col_x();
         const float text_y = cursor_y + top_gap;
@@ -521,7 +525,7 @@ struct WordLayoutEngine {
         total_length = slot.doc_end;
 
         slot.text_origin = {cx + text_x_rel, text_y};
-        slot.box_rect = {cx + left_indent, text_y - 2.0F, std::max(80.0F, content_w - left_indent), text_h + 4.0F};
+        slot.box_rect = {cx + left_indent, text_y - 2.0F, std::max(80.0F, content_w - left_indent - right_indent), text_h + 4.0F};
         slot.marker_text = std::move(marker);
         slot.marker_rect = {cx + left_indent, text_y, std::max(0.0F, marker_w - 4.0F * z), base_sz * 1.4F};
         slot.is_checklist = is_checklist;
@@ -3449,7 +3453,7 @@ void WordRichExtension::Update(ViewNode& node, const WordRichSurfaceModifier& mo
 } // namespace
 
 [[huxerui::composable]]
-huxerui::View WordRichDocumentSurface(OfficeController controller, WordViewOptions options,
+View WordRichDocumentSurface(OfficeController controller, WordViewOptions options,
                                       WordEditorCallbacks callbacks) {
   const std::uint64_t d_rev = ControllerAccess::DocRevision(controller);
   const std::uint64_t u_rev = ControllerAccess::UiRevision(controller);

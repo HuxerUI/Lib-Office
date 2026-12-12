@@ -473,10 +473,10 @@ print::PrintResult<std::vector<print::PagePainter>> PaginatePresentation(
 
 } // namespace
 
-huxerui::print::PrintableDocument BuildPrintableDocument(const OfficeDocument& doc,
+print::PrintableDocument BuildPrintableDocument(const OfficeDocument& doc,
                                                          std::size_t active_sheet_index) {
   auto snapshot = std::make_shared<OfficeDocument>(doc);
-  return huxerui::print::PrintableDocument{
+  return print::PrintableDocument{
       .paginate = [snapshot, active_sheet_index](print::PageGeometry geom) {
         switch (snapshot->Format()) {
           case DocumentFormat::Docx: return PaginateWord(snapshot, geom);
@@ -490,8 +490,8 @@ huxerui::print::PrintableDocument BuildPrintableDocument(const OfficeDocument& d
   };
 }
 
-huxerui::print::PrintOptions DefaultPrintOptions(const OfficeDocument& doc, std::string display_name) {
-  huxerui::print::PrintOptions opts;
+print::PrintOptions DefaultPrintOptions(const OfficeDocument& doc, std::string display_name) {
+  print::PrintOptions opts;
   opts.title = !display_name.empty() ? std::move(display_name) : doc.Metadata().title;
   opts.scaling = print::Scaling::Fit;
   if (const auto* w = doc.Word(); w && !w->sections.empty()) {

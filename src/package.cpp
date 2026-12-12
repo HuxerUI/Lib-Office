@@ -8,10 +8,10 @@ namespace huxerui::office {
 
 namespace {
 
-OfficeError MapIoError(const huxerui::IoError& err) {
+OfficeError MapIoError(const IoError& err) {
   OfficeErrorCode code = OfficeErrorCode::IoError;
-  if (err.code == huxerui::IoErrorCode::NotFound) code = OfficeErrorCode::FileNotFound;
-  else if (err.code == huxerui::IoErrorCode::TooLarge) code = OfficeErrorCode::LimitExceeded;
+  if (err.code == IoErrorCode::NotFound) code = OfficeErrorCode::FileNotFound;
+  else if (err.code == IoErrorCode::TooLarge) code = OfficeErrorCode::LimitExceeded;
   return OfficeError{code, err.message, {}, err};
 }
 
@@ -54,7 +54,7 @@ ProbeResult OfficePackage::Probe(std::span<const std::byte> bytes) {
   return res;
 }
 
-OfficeResult<ProbeResult> OfficePackage::Probe(const huxerui::File& file) {
+OfficeResult<ProbeResult> OfficePackage::Probe(const File& file) {
   auto pkg = Open(file);
   if (pkg.Succeeded()) {
     ProbeResult res;
@@ -74,7 +74,7 @@ OfficeResult<ProbeResult> OfficePackage::Probe(const huxerui::File& file) {
   return OfficeResult<ProbeResult>::Failure(std::move(pkg.Error()));
 }
 
-OfficeResult<OfficePackage> OfficePackage::Open(const huxerui::File& file, OpenOptions options) {
+OfficeResult<OfficePackage> OfficePackage::Open(const File& file, OpenOptions options) {
   // Open via file path directly so huge 500MB+ files don't get copied into RAM!
   auto store = internal::ZipStore::OpenFilePath(file.Path(), options);
   if (!store.Succeeded()) {
@@ -87,7 +87,7 @@ OfficeResult<OfficePackage> OfficePackage::Open(const huxerui::File& file, OpenO
   return OfficeResult<OfficePackage>::Success(OfficePackage(std::move(state.Value())));
 }
 
-OfficeResult<OfficePackage> OfficePackage::Open(huxerui::Bytes bytes, OpenOptions options) {
+OfficeResult<OfficePackage> OfficePackage::Open(Bytes bytes, OpenOptions options) {
   auto store = internal::ZipStore::OpenMemory(std::move(bytes), options);
   if (!store.Succeeded()) {
     return OfficeResult<OfficePackage>::Failure(std::move(store.Error()));
@@ -100,24 +100,24 @@ OfficeResult<OfficePackage> OfficePackage::Open(huxerui::Bytes bytes, OpenOption
 }
 
 OfficeResult<OfficePackage> OfficePackage::Open(std::span<const std::byte> bytes, OpenOptions options) {
-  huxerui::Bytes owned(bytes.begin(), bytes.end());
+  Bytes owned(bytes.begin(), bytes.end());
   return Open(std::move(owned), options);
 }
 
-huxerui::Task<OfficeResult<OfficePackage>> OfficePackage::OpenAsync(huxerui::File file,
+Task<OfficeResult<OfficePackage>> OfficePackage::OpenAsync(File file,
                                                                     OpenOptions options) {
-  co_return co_await huxerui::RunWorker([f = std::move(file), opts = options]() {
+  co_return co_await RunWorker([f = std::move(file), opts = options]() {
     return OfficePackage::Open(f, opts);
   });
 }
 
-huxerui::Task<OfficeResult<OfficePackage>> OfficePackage::OpenAsync(huxerui::FileReference file,
+Task<OfficeResult<OfficePackage>> OfficePackage::OpenAsync(FileReference file,
                                                                     OpenOptions options) {
   auto bytes = co_await file.ReadBytesAsync();
   if (!bytes.Succeeded()) {
     co_return OfficeResult<OfficePackage>::Failure(MapIoError(bytes.Error()));
   }
-  co_return co_await huxerui::RunWorker([b = std::move(bytes.Value()), opts = options]() mutable {
+  co_return co_await RunWorker([b = std::move(bytes.Value()), opts = options]() mutable {
     return OfficePackage::Open(std::move(b), opts);
   });
 }
@@ -134,11 +134,11 @@ std::vector<std::string> OfficePackage::PartNames() const {
   return out;
 }
 
-OfficeResult<huxerui::Bytes> OfficePackage::ReadPart(std::string_view part_path) const {
+OfficeResult<Bytes> OfficePackage::ReadPart(std::string_view part_path) const {
   const auto* entry =
       state_->Store().FindEntry(part_path, state_->Options().wps_compatibility_mode);
   if (!entry) {
-    return OfficeResult<huxerui::Bytes>::Failure(
+    return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::MissingRequiredPart, "Part not found: " + std::string(part_path),
          std::string(part_path), std::nullopt});
   }
@@ -170,9 +170,9 @@ OfficeResult<OfficeDocument> OfficePackage::ReadDocument(ParseOptions options) c
   return OfficeResult<OfficeDocument>::Success(std::move(doc));
 }
 
-huxerui::Task<OfficeResult<OfficeDocument>> OfficePackage::ReadDocumentAsync(ParseOptions options) const {
+Task<OfficeResult<OfficeDocument>> OfficePackage::ReadDocumentAsync(ParseOptions options) const {
   auto st = state_;
-  co_return co_await huxerui::RunWorker([st = std::move(st), opts = options]() {
+  co_return co_await RunWorker([st = std::move(st), opts = options]() {
     OfficePackage tmp(st);
     return tmp.ReadDocument(opts);
   });

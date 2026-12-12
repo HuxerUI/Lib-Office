@@ -43,10 +43,10 @@ namespace huxerui::office {
 using namespace huxerui;
 using namespace huxerui::office::internal;
 namespace strings = huxerui_office::strings;
-#define Tr(k) huxerui::UseString(k)
+#define Tr(k) UseString(k)
 
 [[huxerui::composable]]
-huxerui::View WordOutlineView(OfficeController controller) {
+View WordOutlineView(OfficeController controller) {
   const OfficePalette pal = PaletteFor(DocumentFormat::Docx);
   const auto outline = controller.WordOutline();
   const std::size_t selected = controller.SelectedBlockIndex();
@@ -110,7 +110,7 @@ huxerui::View WordOutlineView(OfficeController controller) {
 }
 
 [[huxerui::composable]]
-huxerui::View WordCanvasView(OfficeController controller, WordViewOptions options) {
+View WordCanvasView(OfficeController controller, WordViewOptions options) {
   const OfficePalette pal = PaletteFor(DocumentFormat::Docx);
   auto doc = internal::ControllerAccess::SharedDoc(controller);
   if (!doc || !doc->Word()) {
@@ -307,7 +307,7 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
     }
     opts.push_back({.label = l_para_dlg, .icon = IconKind::LineSpacing, .on_select = [ctx_popup, pal, controller, pos] {
       ctx_popup.ShowAt(pos, [controller, pal](PopupContext ctx) -> View {
-        return OfficePopoverShell(ParagraphSettingsPopoverBody(controller, pal, ctx), 286.0F, pal);
+        return OfficePopoverShell(ParagraphSettingsPopoverBody(controller, pal, ctx), 352.0F, pal);
       }, PopupOptions{});
     }});
     opts.push_back({.label = controller.HasCopiedFormat() ? l_fmt_apply : l_fmt_copy, .icon = IconKind::Brush,
@@ -597,7 +597,7 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
 }
 
 [[huxerui::composable]]
-huxerui::View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
+View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
   const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx);
   const CellSelection sel = controller.ActiveCellSelection();
   const std::string addr = sel.Address();
@@ -678,7 +678,7 @@ huxerui::View SpreadsheetFormulaBar(OfficeController controller, bool editable) 
 }
 
 [[huxerui::composable]]
-huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions options) {
+View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions options) {
   const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx);
   auto doc = internal::ControllerAccess::SharedDoc(controller);
   if (!doc || !doc->WorkbookData() || doc->WorkbookData()->sheets.empty()) {
@@ -689,7 +689,13 @@ huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOp
   auto ctx_popup = UsePopup();
   auto app_handle = UseApplication();
 
-  auto open_excel_ctx = [ctx_popup, pal, controller, app_handle,
+  auto open_sheet_chart_editor = [ctx_popup, pal, controller](std::size_t ci, Point pos) {
+    ctx_popup.ShowAt(pos, [controller, pal, ci](PopupContext ctx) -> View {
+      return OfficePopoverShell(SheetChartPopoverBody(controller, pal, ctx, ci), 312.0F, pal);
+    }, PopupOptions{});
+  };
+
+  auto open_excel_ctx = [ctx_popup, pal, controller, app_handle, open_sheet_chart_editor,
                          l_cut = Tr(strings::ctx_cut), l_copy = Tr(strings::ctx_copy),
                          l_paste = Tr(strings::ctx_paste), l_paste_val = Tr(strings::ctx_paste_values),
                          l_paste_fmt = Tr(strings::ctx_paste_format), l_clr = Tr(strings::ctx_clear_content),
@@ -704,8 +710,41 @@ huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOp
                          l_merge = Tr(strings::btn_merge_center),
                          l_hr = Tr(strings::ctx_hide_row), l_hc = Tr(strings::ctx_hide_col),
                          l_unall = Tr(strings::ctx_unhide_all), l_unr = Tr(strings::ctx_unhide_rows),
-                         l_unc = Tr(strings::ctx_unhide_cols)](
+                         l_unc = Tr(strings::ctx_unhide_cols),
+                         l_cedit = Tr(strings::ctx_edit_chart_data), l_cbar = Tr(strings::ctx_chart_bar),
+                         l_cline = Tr(strings::ctx_chart_line), l_cpie = Tr(strings::ctx_chart_pie),
+                         l_cref = Tr(strings::ctx_refresh_chart), l_cdel = Tr(strings::ctx_delete_chart)](
                             internal::SpreadsheetContextTarget target, std::uint32_t row, std::uint32_t col, Point pos) {
+    if (target == internal::SpreadsheetContextTarget::Chart) {
+      const std::size_t ci = static_cast<std::size_t>(row);
+      ChartKind cur_k = ChartKind::Bar;
+      if (const OfficeDocument* d = controller.Document(); d && d->WorkbookData()) {
+        const std::size_t si = controller.ActiveSheetIndex();
+        if (si < d->WorkbookData()->sheets.size() && ci < d->WorkbookData()->sheets[si].charts.size()) {
+          cur_k = d->WorkbookData()->sheets[si].charts[ci].kind;
+        }
+      }
+      ShowOfficeContextMenuAt(ctx_popup, pos, pal, {}, {
+          {.label = l_cedit, .icon = IconKind::Chart, .on_select = [open_sheet_chart_editor, ci, pos] {
+            open_sheet_chart_editor(ci, pos);
+          }},
+          {.label = l_cref, .icon = IconKind::AutoSum, .on_select = [controller, ci] {
+            controller.RefreshSheetChartFromRange(ci, {});
+          }},
+          {.is_divider = true},
+          {.label = l_cbar, .icon = IconKind::Chart, .checked = (cur_k == ChartKind::Bar),
+           .on_select = [controller, ci] { controller.SetSheetChartKind(ci, ChartKind::Bar); }},
+          {.label = l_cline, .icon = IconKind::Chart, .checked = (cur_k == ChartKind::Line),
+           .on_select = [controller, ci] { controller.SetSheetChartKind(ci, ChartKind::Line); }},
+          {.label = l_cpie, .icon = IconKind::Chart, .checked = (cur_k == ChartKind::Pie),
+           .on_select = [controller, ci] { controller.SetSheetChartKind(ci, ChartKind::Pie); }},
+          {.is_divider = true},
+          {.label = l_cdel, .icon = IconKind::Trash, .on_select = [controller, ci] {
+            controller.RemoveSheetChart(ci);
+          }},
+      }, 228.0F);
+      return;
+    }
     if (target == internal::SpreadsheetContextTarget::RowHeader) {
       ShowOfficeContextMenuAt(ctx_popup, pos, pal, {}, {
           {.label = l_ir, .icon = IconKind::RowPlus, .on_select = [controller] { controller.InsertRowAtSelection(); }},
@@ -865,6 +904,7 @@ huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOp
       internal::SpreadsheetSurfaceCallbacks{
           .on_context_menu = open_excel_ctx,
           .on_filter_column = open_filter_popup,
+          .on_edit_chart = open_sheet_chart_editor,
       });
 }
 
@@ -903,7 +943,7 @@ View SheetRenamePopoverBody(OfficeController controller, OfficePalette pal, Popu
 }
 
 [[huxerui::composable]]
-huxerui::View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
+View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
   const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx);
   const OfficeDocument* doc = controller.Document();
   if (!doc || !doc->WorkbookData()) return Row {}.With(Frame{.height = 30.0F});
@@ -1020,7 +1060,7 @@ huxerui::View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
 }
 
 [[huxerui::composable]]
-huxerui::View SlideThumbnailListView(OfficeController controller, bool editable) {
+View SlideThumbnailListView(OfficeController controller, bool editable) {
   const OfficePalette pal = PaletteFor(DocumentFormat::Pptx);
   const OfficeDocument* doc = controller.Document();
   if (!doc || !doc->PresentationData()) return Column {}.With(Frame{.width = 192.0F});
@@ -1192,7 +1232,7 @@ huxerui::View SlideThumbnailListView(OfficeController controller, bool editable)
 }
 
 [[huxerui::composable]]
-huxerui::View SlideStageView(OfficeController controller, bool editable) {
+View SlideStageView(OfficeController controller, bool editable) {
   const OfficePalette pal = PaletteFor(DocumentFormat::Pptx);
   const OfficeDocument* doc = controller.Document();
   if (!doc || !doc->PresentationData() || doc->PresentationData()->slides.empty()) {
@@ -1436,7 +1476,7 @@ huxerui::View SlideStageView(OfficeController controller, bool editable) {
 }
 
 [[huxerui::composable]]
-huxerui::View SlideNotesView(OfficeController controller, bool editable) {
+View SlideNotesView(OfficeController controller, bool editable) {
   const OfficePalette pal = PaletteFor(DocumentFormat::Pptx);
   const OfficeDocument* doc = controller.Document();
   if (!doc || !doc->PresentationData() || doc->PresentationData()->slides.empty()) {

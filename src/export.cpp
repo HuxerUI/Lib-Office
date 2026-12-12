@@ -478,7 +478,7 @@ std::string OfficeExporter::SheetToCsv(const Worksheet& sheet, CsvOptions option
 
 OfficeResult<void> OfficeExporter::StreamCsv(const WorkbookReader& reader,
                                              std::size_t sheet_index,
-                                             huxerui::OutputStream& out,
+                                             OutputStream& out,
                                              CsvOptions options) {
   OfficeError io_failure;
   bool failed = false;

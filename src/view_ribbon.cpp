@@ -43,10 +43,10 @@ namespace huxerui::office {
 using namespace huxerui;
 using namespace huxerui::office::internal;
 namespace strings = huxerui_office::strings;
-#define Tr(k) huxerui::UseString(k)
+#define Tr(k) UseString(k)
 
 [[huxerui::composable]]
-huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbacks) {
+View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbacks) {
   const DocumentFormat fmt = controller.Format();
   const OfficePalette pal = PaletteFor(fmt);
   const bool is_zh = (Tr(strings::use_cn_sizes) == "1");
@@ -62,9 +62,9 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
   auto tasks = UseTaskScope();
   auto app_handle = UseApplication();
   auto owner_win = UseWindow();
-  std::shared_ptr<huxerui::print::PrintService> print_service;
+  std::shared_ptr<print::PrintService> print_service;
   try {
-    print_service = UseService<huxerui::print::PrintService>();
+    print_service = UseService<print::PrintService>();
   } catch (...) {
   }
 
@@ -766,16 +766,26 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                              [controller] { controller.SetSelectedParagraphAlign(ParagraphAlign::Center); }),
               MiniIconToggle(IconKind::AlignRight, pal, p_align == ParagraphAlign::Right, true,
                              [controller] { controller.SetSelectedParagraphAlign(ParagraphAlign::Right); }),
-              ComboBoxTrigger(ls_buf, 54.0F, pal, spacing_anchor, [popup, spacing_anchor, pal, cur_ls, controller] {
-                std::vector<OfficeMenuOption> items;
-                for (double sp : {1.0, 1.15, 1.5, 2.0, 2.5}) {
-                  char lb[16];
-                  std::snprintf(lb, sizeof(lb), "%.2f", sp);
-                  items.push_back({.label = lb, .icon = IconKind::LineSpacing, .checked = std::fabs(cur_ls - sp) < 0.03,
-                                   .on_select = [controller, sp] { controller.SetSelectedParagraphLineSpacing(sp); }});
-                }
-                ShowOfficeMenuPopup(popup, spacing_anchor, pal, std::move(items), 116.0F);
-              }),
+              MiniIconToggle(IconKind::AlignJustify, pal, p_align == ParagraphAlign::Justify, true,
+                             [controller] { controller.SetSelectedParagraphAlign(ParagraphAlign::Justify); }),
+              ComboBoxTrigger(ls_buf, 54.0F, pal, spacing_anchor,
+                              [popup, spacing_anchor, pal, cur_ls, controller,
+                               l_opts = Tr(strings::menu_line_spacing_opts)] {
+                                std::vector<OfficeMenuOption> items;
+                                for (double sp : {1.0, 1.15, 1.5, 2.0, 2.5}) {
+                                  char lb[16];
+                                  std::snprintf(lb, sizeof(lb), "%.2f", sp);
+                                  items.push_back({.label = lb, .icon = IconKind::LineSpacing, .checked = std::fabs(cur_ls - sp) < 0.03,
+                                                   .on_select = [controller, sp] { controller.SetSelectedParagraphLineSpacing(sp); }});
+                                }
+                                items.push_back({.is_divider = true});
+                                items.push_back({.label = l_opts, .icon = IconKind::LineSpacing, .on_select = [popup, spacing_anchor, pal, controller] {
+                                  popup.Show(spacing_anchor, [controller, pal](PopupContext ctx) -> View {
+                                    return OfficePopoverShell(ParagraphSettingsPopoverBody(controller, pal, ctx), 352.0F, pal);
+                                  }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+                                }});
+                                ShowOfficeMenuPopup(popup, spacing_anchor, pal, std::move(items), 184.0F);
+                              }),
               IconColorSplitBtn(
                   IconKind::FillBucket,
                   cur_shade.empty() ? Color::Rgb(224, 240, 255) : ParseHexColor(cur_shade, Color::Rgb(224, 240, 255)),
@@ -788,7 +798,7 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
               MiniToggle("\xC2\xB6", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
                          [popup, spacing_anchor, pal, controller] {
                            popup.Show(spacing_anchor, [controller, pal](PopupContext ctx) -> View {
-                             return OfficePopoverShell(ParagraphSettingsPopoverBody(controller, pal, ctx), 286.0F, pal);
+                             return OfficePopoverShell(ParagraphSettingsPopoverBody(controller, pal, ctx), 352.0F, pal);
                            }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
                          }, 24.0F),
             }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),

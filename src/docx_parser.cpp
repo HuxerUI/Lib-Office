@@ -504,6 +504,7 @@ OfficeParagraph ParseParagraph(DocxCtx& ctx, pugi::xml_node p_node, std::vector<
     }
     if (auto ind = FindChildLocal(ppr, "ind")) {
       if (auto l = AttrLocal(ind, "left")) if (auto n = ParseInt(*l); n && *n >= 0) para.indent_left_pt = *n / kTwipsPerPoint;
+      if (auto r = AttrLocal(ind, "right")) if (auto n = ParseInt(*r); n && *n >= 0) para.indent_right_pt = *n / kTwipsPerPoint;
       if (auto fl = AttrLocal(ind, "firstLine")) if (auto n = ParseInt(*fl); n && *n >= 0) para.first_line_indent_pt = *n / kTwipsPerPoint;
       if (auto hg = AttrLocal(ind, "hanging")) if (auto n = ParseInt(*hg); n && *n > 0) para.first_line_indent_pt = -(*n / kTwipsPerPoint);
     }
@@ -514,6 +515,14 @@ OfficeParagraph ParseParagraph(DocxCtx& ctx, pugi::xml_node p_node, std::vector<
     if (auto kn = FindChildLocal(ppr, "keepNext")) {
       auto val = AttrLocal(kn, "val");
       para.keep_with_next = (!val || (*val != "0" && *val != "false"));
+    }
+    if (auto kl = FindChildLocal(ppr, "keepLines")) {
+      auto val = AttrLocal(kl, "val");
+      para.keep_lines_together = (!val || (*val != "0" && *val != "false"));
+    }
+    if (auto wc = FindChildLocal(ppr, "widowControl")) {
+      auto val = AttrLocal(wc, "val");
+      para.widow_control = (!val || (*val != "0" && *val != "false"));
     }
     if (auto jc = FindChildLocal(ppr, "jc")) {
       if (auto val = AttrLocal(jc, "val")) {

@@ -152,31 +152,63 @@ struct OfficeRibbonCallbacks {
 /// @param doc Source Word, Spreadsheet, or Presentation document.
 /// @param active_sheet_index Active worksheet index when doc is a workbook.
 /// @return PrintableDocument ready for PrintService::ShowDialogAsync() or SubmitAsync().
-huxerui::print::PrintableDocument BuildPrintableDocument(const OfficeDocument& doc,
+print::PrintableDocument BuildPrintableDocument(const OfficeDocument& doc,
                                                          std::size_t active_sheet_index = 0);
 
 /// @brief Builds recommended PrintOptions (title, paper size, orientation) for an OfficeDocument.
 /// @param doc Source Office document.
 /// @param display_name Optional fallback job title.
 /// @return Pre-populated PrintOptions.
-huxerui::print::PrintOptions DefaultPrintOptions(const OfficeDocument& doc, std::string display_name = {});
+print::PrintOptions DefaultPrintOptions(const OfficeDocument& doc, std::string display_name = {});
 
 /// @brief Typed HuxerUI events emitted by interactive Office views.
 struct OfficeEvents {
   /// Emitted when a user activates an inline document hyperlink.
-  struct LinkActivated : huxerui::Event<void(std::string_view)> {};
+  struct LinkActivated : Event<void(std::string_view)> {};
   /// Emitted when the active spreadsheet cell or range selection changes.
-  struct CellSelected : huxerui::Event<void(const CellSelection&)> {};
+  struct CellSelected : Event<void(const CellSelection&)> {};
   /// Emitted after a spreadsheet cell value or formula is committed.
-  struct CellEdited : huxerui::Event<void(std::uint32_t, std::uint32_t, std::string_view)> {};
+  struct CellEdited : Event<void(std::uint32_t, std::uint32_t, std::string_view)> {};
   /// Emitted when the active worksheet index changes.
-  struct SheetChanged : huxerui::Event<void(std::size_t)> {};
+  struct SheetChanged : Event<void(std::size_t)> {};
   /// Emitted when the active presentation slide index changes.
-  struct SlideChanged : huxerui::Event<void(std::size_t)> {};
+  struct SlideChanged : Event<void(std::size_t)> {};
   /// Emitted when a heading is chosen in WordOutlineView.
-  struct OutlineSelected : huxerui::Event<void(std::size_t)> {};
+  struct OutlineSelected : Event<void(std::size_t)> {};
   /// Emitted after any mutation that modifies document contents.
-  struct DocumentChanged : huxerui::Event<void()> {};
+  struct DocumentChanged : Event<void()> {};
+};
+
+/// @brief Aggregated Word paragraph formatting parameters applied atomically by ApplySelectedParagraphSettings().
+struct ParagraphSettings {
+  /// Horizontal alignment.
+  ParagraphAlign align = ParagraphAlign::Left;
+  /// Outline / heading level (0 = Body Text, 1..6 = Heading 1..6).
+  std::uint32_t outline_level = 0;
+  /// Left indentation in typographic points.
+  double indent_left_pt = 0.0;
+  /// Right indentation in typographic points.
+  double indent_right_pt = 0.0;
+  /// First-line (>0) or hanging (<0) indentation in typographic points.
+  double first_line_indent_pt = 0.0;
+  /// Space before paragraph in typographic points.
+  double space_before_pt = 0.0;
+  /// Space after paragraph in typographic points.
+  double space_after_pt = 0.0;
+  /// Line spacing multiplier (for example, 1.0, 1.15, 1.5, 2.0).
+  double line_spacing = 1.15;
+  /// Optional 6-digit RGB shading hex without '#', or empty for transparent.
+  std::string shading_rgb;
+  /// Force a page break immediately before this paragraph.
+  bool page_break_before = false;
+  /// Keep this paragraph together with the following paragraph.
+  bool keep_with_next = false;
+  /// Keep all lines of this paragraph on the same page.
+  bool keep_lines_together = false;
+  /// Prevent orphan/widow single lines across page boundaries.
+  bool widow_control = true;
+
+  bool operator==(const ParagraphSettings&) const = default;
 };
 
 /// @brief Copyable handle to a shared interactive Office document session.
@@ -252,19 +284,19 @@ public:
   /// @brief Serializes the active document to an in-memory OOXML ZIP package.
   /// @param options Packaging options.
   /// @return Owned ZIP bytes or OfficeError.
-  OfficeResult<huxerui::Bytes> SaveToBytes(WriteOptions options = {}) const;
+  OfficeResult<Bytes> SaveToBytes(WriteOptions options = {}) const;
 
   /// @brief Saves the active document to a local file synchronously and clears IsDirty() on success.
   /// @param destination Target file path.
   /// @param options Packaging options.
   /// @return Success or OfficeError.
-  OfficeResult<void> Save(const huxerui::File& destination, WriteOptions options = {}) const;
+  OfficeResult<void> Save(const File& destination, WriteOptions options = {}) const;
 
   /// @brief Saves the active document asynchronously on a worker thread and clears IsDirty() on success.
   /// @param destination Target file path retained by the task.
   /// @param options Packaging options.
   /// @return Task yielding success or OfficeError on the application thread.
-  huxerui::Task<OfficeResult<void>> SaveAsync(huxerui::File destination, WriteOptions options = {}) const;
+  Task<OfficeResult<void>> SaveAsync(File destination, WriteOptions options = {}) const;
 
   /// @brief Exports the active document to GitHub-Flavored Markdown, or empty when unloaded.
   std::string ExportMarkdown(MarkdownOptions options = {}) const;
@@ -273,9 +305,9 @@ public:
   /// @brief Chunks the active document for RAG/Agent ingestion, or empty when unloaded.
   std::vector<DocumentChunk> BuildLlmChunks(ChunkOptions options = {}) const;
   /// @brief Builds a paginated PrintableDocument for HuxerUI::Print from the active session.
-  huxerui::print::PrintableDocument BuildPrintableDocument() const;
+  print::PrintableDocument BuildPrintableDocument() const;
   /// @brief Builds recommended PrintOptions for the active session document.
-  huxerui::print::PrintOptions DefaultPrintOptions() const;
+  print::PrintOptions DefaultPrintOptions() const;
 
   /// @brief Returns the current zoom factor clamped to [0.5, 3.0].
   float Zoom() const;
@@ -458,6 +490,8 @@ public:
   bool SetSelectionHyperlink(std::string url, std::string display_label = {}) const;
   /// @brief Sets the line spacing multiplier (for example, 1.0, 1.15, 1.5, 2.0) on the selected paragraph.
   bool SetSelectedParagraphLineSpacing(double spacing) const;
+  /// @brief Applies complete paragraph alignment, indentation, spacing, shading, outline level, and pagination in one Undo step.
+  bool ApplySelectedParagraphSettings(const ParagraphSettings& settings) const;
   /// @brief Sets the heading level (0 for Normal, 1..6 for Heading 1..6) of the selected Word paragraph.
   bool SetSelectedParagraphHeading(std::uint32_t level) const;
   /// @brief Toggles bullet or numbered list formatting on the selected Word paragraph.
@@ -550,7 +584,7 @@ public:
   /// @brief Transforms ASCII letter casing ("upper", "lower", "title") on the selected Word paragraph.
   bool TransformSelectedParagraphCase(std::string_view mode) const;
   /// @brief Inserts an embedded PNG/JPEG image block after the selected Word block.
-  std::size_t InsertImage(huxerui::Bytes encoded_bytes, std::string filename,
+  std::size_t InsertImage(Bytes encoded_bytes, std::string filename,
                           std::string caption = {}, std::string content_type = "image/png") const;
   /// @brief Adjusts an image block's display width percentage (25..100).
   bool ResizeImageBlock(std::size_t block_index, double width_percent) const;
@@ -732,6 +766,13 @@ public:
   bool RemoveSheetChart(std::size_t chart_index) const;
   /// @brief Repositions a floating embedded chart on the active worksheet canvas.
   bool MoveSheetChart(std::size_t chart_index, double x_pt, double y_pt) const;
+  /// @brief Resizes a floating embedded chart on the active worksheet canvas.
+  bool ResizeSheetChart(std::size_t chart_index, double width_pt, double height_pt) const;
+  /// @brief Updates title, kind, source range, categories, and values of an embedded worksheet chart.
+  bool EditSheetChart(std::size_t chart_index, std::string title, ChartKind kind, std::string source_range,
+                      std::vector<std::string> categories, std::vector<double> values) const;
+  /// @brief Re-reads categories and numeric values for an embedded worksheet chart from an A1 cell range.
+  bool RefreshSheetChartFromRange(std::size_t chart_index, std::string_view range_ref) const;
   /// @brief Changes the chart kind (Bar, Line, Pie) of an embedded worksheet chart.
   bool SetSheetChartKind(std::size_t chart_index, ChartKind kind) const;
   /// @brief Sorts rows below row 1 in the active worksheet by the active anchor column.
@@ -799,7 +840,7 @@ public:
   /// @brief Edits a cell inside a table element on the active slide.
   bool EditActiveSlideTableCell(std::size_t element_index, std::size_t row, std::size_t col, std::string text) const;
   /// @brief Adds an embedded PNG/JPEG picture element to the active slide.
-  bool AddImageToActiveSlide(huxerui::Bytes encoded_bytes, std::string filename,
+  bool AddImageToActiveSlide(Bytes encoded_bytes, std::string filename,
                              std::string caption = {}, std::string content_type = "image/png") const;
   /// @brief Adds a video media player element to the active slide.
   bool AddVideoToActiveSlide(std::string title, std::string source_path, std::string duration = "02:15") const;
@@ -950,90 +991,77 @@ struct OfficeViewOptions {
 /// @param controller Active session controller created with UseOfficeController().
 /// @param options Per-format layout and editing options.
 /// @return Composed HuxerUI View filling available space.
-[[huxerui::composable]]
-huxerui::View OfficeView(OfficeController controller, OfficeViewOptions options = {});
+View OfficeView(OfficeController controller, OfficeViewOptions options = {});
 
 /// @brief Renders a rich Word editor surface with A4 PageLayout or WebFlow mode, interactive ruler,
 /// cross-paragraph/table selection, embedded media/charts, tracked changes, and context menus.
 /// @param controller Active Word session controller.
 /// @param options Page width, ruler, and editing flags.
 /// @return Composed Word canvas View.
-[[huxerui::composable]]
-huxerui::View WordCanvasView(OfficeController controller, WordViewOptions options = {});
+View WordCanvasView(OfficeController controller, WordViewOptions options = {});
 
 /// @brief Renders a clickable document heading outline sidebar synchronized with WordCanvasView().
 /// @param controller Active Word session controller.
 /// @return Composed outline sidebar View.
-[[huxerui::composable]]
-huxerui::View WordOutlineView(OfficeController controller);
+View WordOutlineView(OfficeController controller);
 
 /// @brief Renders the active cell address box and editable "fx" formula bar with click-to-insert cell references.
 /// @param controller Active spreadsheet session controller.
 /// @param editable Enable formula editing and row insertion controls when true.
 /// @return Composed formula bar View.
-[[huxerui::composable]]
-huxerui::View SpreadsheetFormulaBar(OfficeController controller, bool editable = true);
+View SpreadsheetFormulaBar(OfficeController controller, bool editable = true);
 
 /// @brief Renders a canvas-virtualized spreadsheet grid with draggable scrollbars, fill handle, frozen panes,
 /// merged cells, conditional formatting, AutoFilter, hide/unhide rows/cols, and floating charts.
 /// @param controller Active spreadsheet session controller.
 /// @param options Grid geometry and editing options.
 /// @return Composed spreadsheet grid View.
-[[huxerui::composable]]
-huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions options = {});
+View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions options = {});
 
 /// @brief Renders the bottom worksheet tab bar with rename, color, duplicate, delete, and add-sheet actions.
 /// @param controller Active spreadsheet session controller.
 /// @param allow_add Show the "+ Sheet" button when true.
 /// @return Composed tab bar View.
-[[huxerui::composable]]
-huxerui::View SpreadsheetTabBar(OfficeController controller, bool allow_add = true);
+View SpreadsheetTabBar(OfficeController controller, bool allow_add = true);
 
 /// @brief Renders the left numbered slide thumbnail navigator with drag-to-reorder, add, duplicate, and delete controls.
 /// @param controller Active presentation session controller.
 /// @param editable Show deck structure buttons when true.
 /// @return Composed slide thumbnail sidebar View.
-[[huxerui::composable]]
-huxerui::View SlideThumbnailListView(OfficeController controller, bool editable = true);
+View SlideThumbnailListView(OfficeController controller, bool editable = true);
 
 /// @brief Renders the freeform slide stage canvas supporting shapes, tables, media, charts, marquee multi-select,
 /// alignment guides, rotation handles, in-place text/table editing, Slide Sorter, and presentation mode.
 /// @param controller Active presentation session controller.
 /// @param editable Enable interactive stage editing when true.
 /// @return Composed slide stage View.
-[[huxerui::composable]]
-huxerui::View SlideStageView(OfficeController controller, bool editable = true);
+View SlideStageView(OfficeController controller, bool editable = true);
 
 /// @brief Renders the bottom speaker notes panel for the active slide.
 /// @param controller Active presentation session controller.
 /// @param editable Allow editing and saving speaker notes when true.
 /// @return Composed speaker notes View.
-[[huxerui::composable]]
-huxerui::View SlideNotesView(OfficeController controller, bool editable = true);
+View SlideNotesView(OfficeController controller, bool editable = true);
 
 /// @brief Renders a WPS/Office-style tabbed Ribbon command bar adapting to controller.Format().
 /// @param controller Active session controller.
 /// @param callbacks Optional File-menu callbacks for Open, Save As, New Document, and Print.
 /// @return Composed Ribbon View with Home, Insert, Layout, Review, View, and contextual tabs.
-[[huxerui::composable]]
-huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbacks = {});
+View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbacks = {});
 
 /// @brief Renders a live Find & Replace bar with match counts, Previous/Next navigation, and Replace/Replace All actions.
 /// @param controller Active session controller.
 /// @return Composed search bar View.
-[[huxerui::composable]]
-huxerui::View OfficeSearchBar(OfficeController controller);
+View OfficeSearchBar(OfficeController controller);
 
 /// @brief Renders a bottom status bar with format/dirty state, document or selection metrics, and zoom controls.
 /// @param controller Active session controller.
 /// @return Composed status bar View.
-[[huxerui::composable]]
-huxerui::View OfficeStatusBar(OfficeController controller);
+View OfficeStatusBar(OfficeController controller);
 
 /// @brief Renders a tabbed right-hand inspector showing metadata, comments/revisions, Markdown, JSON, and LLM chunks.
 /// @param controller Active session controller.
 /// @return Composed inspector drawer View.
-[[huxerui::composable]]
-huxerui::View OfficeInspectorView(OfficeController controller);
+View OfficeInspectorView(OfficeController controller);
 
 } // namespace huxerui::office

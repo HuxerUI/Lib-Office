@@ -138,11 +138,11 @@ void AppendDocxParagraph(pugi::xml_node parent,
   auto pnode = parent.append_child("w:p");
   const bool has_spacing = (p.space_before_pt > 0.01 || p.space_after_pt > 0.01 ||
                             std::fabs(p.line_spacing - 1.15) > 0.02);
-  const bool has_ind = (p.indent_left_pt > 0.01 || std::fabs(p.first_line_indent_pt) > 0.01);
+  const bool has_ind = (p.indent_left_pt > 0.01 || p.indent_right_pt > 0.01 || std::fabs(p.first_line_indent_pt) > 0.01);
   const std::string shd_rgb = NormalizeRgb6(p.shading_rgb);
   if (p.heading_level > 0 || !p.style_id.empty() || p.align != ParagraphAlign::Default ||
       p.list.has_value() || has_spacing || has_ind || !shd_rgb.empty() ||
-      p.page_break_before || p.keep_with_next) {
+      p.page_break_before || p.keep_with_next || p.keep_lines_together || !p.widow_control) {
     auto ppr = pnode.append_child("w:pPr");
     if (p.heading_level >= 1 && p.heading_level <= 6) {
       ppr.append_child("w:pStyle").append_attribute("w:val") =
@@ -153,7 +153,9 @@ void AppendDocxParagraph(pugi::xml_node parent,
       ppr.append_child("w:pStyle").append_attribute("w:val") = p.style_id.c_str();
     }
     if (p.keep_with_next) ppr.append_child("w:keepNext");
+    if (p.keep_lines_together) ppr.append_child("w:keepLines");
     if (p.page_break_before) ppr.append_child("w:pageBreakBefore");
+    if (!p.widow_control) ppr.append_child("w:widowControl").append_attribute("w:val") = "0";
     if (p.list.has_value()) {
       auto np = ppr.append_child("w:numPr");
       np.append_child("w:ilvl").append_attribute("w:val") = p.list->level;
@@ -177,6 +179,7 @@ void AppendDocxParagraph(pugi::xml_node parent,
     if (has_ind) {
       auto ind = ppr.append_child("w:ind");
       if (p.indent_left_pt > 0.01) ind.append_attribute("w:left") = static_cast<int>(std::llround(p.indent_left_pt * 20.0));
+      if (p.indent_right_pt > 0.01) ind.append_attribute("w:right") = static_cast<int>(std::llround(p.indent_right_pt * 20.0));
       if (p.first_line_indent_pt > 0.01) {
         ind.append_attribute("w:firstLine") = static_cast<int>(std::llround(p.first_line_indent_pt * 20.0));
       } else if (p.first_line_indent_pt < -0.01) {
@@ -263,10 +266,10 @@ void AppendDocxParagraph(pugi::xml_node parent,
   }
 }
 
-OfficeResult<huxerui::Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions& opts) {
+OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions& opts) {
   const WordDocument* w = doc.Word();
   if (!w) {
-    return OfficeResult<huxerui::Bytes>::Failure(
+    return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::InvalidArgument, "Document does not contain Word content", {}, std::nullopt});
   }
 
@@ -726,10 +729,10 @@ OfficeResult<huxerui::Bytes> SerializeDocx(const OfficeDocument& doc, const Writ
   return internal::BuildZipArchive(entries);
 }
 
-OfficeResult<huxerui::Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions& opts) {
+OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions& opts) {
   const Workbook* wb = doc.WorkbookData();
   if (!wb || wb->sheets.empty()) {
-    return OfficeResult<huxerui::Bytes>::Failure(
+    return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::InvalidArgument, "Document must contain at least one Worksheet", {}, std::nullopt});
   }
 
@@ -1343,10 +1346,10 @@ void EmitDrawingParagraphs(pugi::xml_node tx_body, const SlideElement& el) {
   }
 }
 
-OfficeResult<huxerui::Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions& opts) {
+OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions& opts) {
   const Presentation* pres = doc.PresentationData();
   if (!pres || pres->slides.empty()) {
-    return OfficeResult<huxerui::Bytes>::Failure(
+    return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::InvalidArgument, "Document must contain at least one Slide", {}, std::nullopt});
   }
 
@@ -1785,16 +1788,16 @@ OfficeResult<huxerui::Bytes> SerializePptx(const OfficeDocument& doc, const Writ
 
 } // namespace
 
-OfficeResult<huxerui::Bytes> OfficeDocument::SaveToBytes(WriteOptions options) const {
+OfficeResult<Bytes> OfficeDocument::SaveToBytes(WriteOptions options) const {
   switch (format_) {
     case DocumentFormat::Docx: return SerializeDocx(*this, options);
     case DocumentFormat::Xlsx: return SerializeXlsx(*this, options);
     case DocumentFormat::Pptx: return SerializePptx(*this, options);
     case DocumentFormat::Unknown:
-      return OfficeResult<huxerui::Bytes>::Failure(
+      return OfficeResult<Bytes>::Failure(
           {OfficeErrorCode::UnsupportedFormat, "Cannot save document with Unknown format", {}, std::nullopt});
   }
-  return OfficeResult<huxerui::Bytes>::Failure(
+  return OfficeResult<Bytes>::Failure(
       {OfficeErrorCode::UnsupportedFormat, "Unsupported format", {}, std::nullopt});
 }
 

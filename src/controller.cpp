@@ -196,15 +196,15 @@ bool OfficeController::Redo() const {
   return true;
 }
 
-OfficeResult<huxerui::Bytes> OfficeController::SaveToBytes(WriteOptions options) const {
+OfficeResult<Bytes> OfficeController::SaveToBytes(WriteOptions options) const {
   if (!state_->doc) {
-    return OfficeResult<huxerui::Bytes>::Failure(
+    return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::InvalidArgument, "No document loaded", {}, std::nullopt});
   }
   return state_->doc->SaveToBytes(options);
 }
 
-OfficeResult<void> OfficeController::Save(const huxerui::File& destination, WriteOptions options) const {
+OfficeResult<void> OfficeController::Save(const File& destination, WriteOptions options) const {
   if (!state_->doc) {
     return OfficeResult<void>::Failure(
         {OfficeErrorCode::InvalidArgument, "No document loaded", {}, std::nullopt});
@@ -217,7 +217,7 @@ OfficeResult<void> OfficeController::Save(const huxerui::File& destination, Writ
   return res;
 }
 
-huxerui::Task<OfficeResult<void>> OfficeController::SaveAsync(huxerui::File destination,
+Task<OfficeResult<void>> OfficeController::SaveAsync(File destination,
                                                               WriteOptions options) const {
   if (!state_->doc) {
     co_return OfficeResult<void>::Failure(
@@ -249,20 +249,20 @@ std::vector<DocumentChunk> OfficeController::BuildLlmChunks(ChunkOptions options
   return chunker.Chunk(*state_->doc);
 }
 
-huxerui::print::PrintableDocument OfficeController::BuildPrintableDocument() const {
+print::PrintableDocument OfficeController::BuildPrintableDocument() const {
   if (!state_->doc) {
-    return huxerui::print::PrintableDocument{
+    return print::PrintableDocument{
         .paginate = [](print::PageGeometry) {
           return print::PrintResult<std::vector<print::PagePainter>>::Failure(
               {print::PrintErrorCode::InvalidDocument, "No document loaded."});
         }};
   }
-  return ::huxerui::office::BuildPrintableDocument(*state_->doc, state_->active_sheet);
+  return office::BuildPrintableDocument(*state_->doc, state_->active_sheet);
 }
 
-huxerui::print::PrintOptions OfficeController::DefaultPrintOptions() const {
+print::PrintOptions OfficeController::DefaultPrintOptions() const {
   if (!state_->doc) return {};
-  return ::huxerui::office::DefaultPrintOptions(*state_->doc, state_->display_name);
+  return office::DefaultPrintOptions(*state_->doc, state_->display_name);
 }
 
 float OfficeController::Zoom() const { (void)state_->ObserveUi(); return state_->zoom; }
@@ -880,10 +880,10 @@ bool OfficeController::PasteRichAtSelection(std::string_view fallback_plain_text
 
 
 OfficeController UseOfficeController(const std::source_location& location) {
-  auto meta_rev = huxerui::UseState<MetaRev>(MetaRev{0}, location);
-  auto doc_rev = huxerui::UseState<DocRev>(DocRev{0}, location);
-  auto ui_rev = huxerui::UseState<UiRev>(UiRev{0}, location);
-  auto holder = huxerui::UseState<OfficeController>(OfficeController{}, location);
+  auto meta_rev = UseState<MetaRev>(MetaRev{0}, location);
+  auto doc_rev = UseState<DocRev>(DocRev{0}, location);
+  auto ui_rev = UseState<UiRev>(UiRev{0}, location);
+  auto holder = UseState<OfficeController>(OfficeController{}, location);
   OfficeController ctrl = holder;
   if (!ctrl.state_->ui_rev_state.has_value()) {
     ctrl.state_->meta_rev_state = meta_rev;

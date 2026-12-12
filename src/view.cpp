@@ -43,10 +43,10 @@ namespace huxerui::office {
 using namespace huxerui;
 using namespace huxerui::office::internal;
 namespace strings = huxerui_office::strings;
-#define Tr(k) huxerui::UseString(k)
+#define Tr(k) UseString(k)
 
 [[huxerui::composable]]
-huxerui::View OfficeSearchBar(OfficeController controller) {
+View OfficeSearchBar(OfficeController controller) {
   const OfficePalette pal = PaletteFor(controller.Format());
   auto query_val = UseState(TextEditingValue::FromText(controller.SearchQuery()));
   auto replace_val = UseState(TextEditingValue::FromText(""));
@@ -118,7 +118,7 @@ huxerui::View OfficeSearchBar(OfficeController controller) {
 }
 
 [[huxerui::composable]]
-huxerui::View OfficeStatusBar(OfficeController controller) {
+View OfficeStatusBar(OfficeController controller) {
   const DocumentFormat fmt = controller.Format();
   const OfficePalette pal = PaletteFor(fmt);
   const bool is_zh = (Tr(strings::use_cn_sizes) == "1");
@@ -250,7 +250,7 @@ huxerui::View OfficeStatusBar(OfficeController controller) {
 }
 
 [[huxerui::composable]]
-huxerui::View OfficeInspectorView(OfficeController controller) {
+View OfficeInspectorView(OfficeController controller) {
   const OfficePalette pal = PaletteFor(controller.Format());
   auto tab = UseState<std::size_t>(0);
   auto cached_doc_ptr = UseState<std::uintptr_t>(0);
@@ -531,7 +531,7 @@ huxerui::View OfficeInspectorView(OfficeController controller) {
 }
 
 [[huxerui::composable]]
-huxerui::View OfficeView(OfficeController controller, OfficeViewOptions options) {
+View OfficeView(OfficeController controller, OfficeViewOptions options) {
   const DocumentFormat fmt = controller.Format();
   if (fmt == DocumentFormat::Docx) {
     return WordCanvasView(controller, options.word);

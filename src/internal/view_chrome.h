@@ -21,28 +21,28 @@
 namespace huxerui::office::internal {
 
 struct OfficePalette {
-  huxerui::Color accent;
-  huxerui::Color accent_soft;
-  huxerui::Color accent_border;
-  huxerui::Color accent_ink;
-  huxerui::Color ribbon_tray = huxerui::Color::Rgb(240, 243, 248);
-  huxerui::Color tab_strip = huxerui::Color::Rgb(240, 243, 248);
-  huxerui::Color desk_bg = huxerui::Color::Rgb(234, 237, 242);
-  huxerui::Color chrome_bg = huxerui::Color::Rgb(246, 248, 251);
-  huxerui::Color surface = huxerui::Color::White();
-  huxerui::Color surface_alt = huxerui::Color::Rgb(248, 250, 252);
-  huxerui::Color hairline = huxerui::Color::Rgb(224, 229, 236);
-  huxerui::Color border_strong = huxerui::Color::Rgb(203, 210, 220);
-  huxerui::Color ink = huxerui::Color::Rgb(31, 35, 40);
-  huxerui::Color ink_secondary = huxerui::Color::Rgb(82, 91, 102);
-  huxerui::Color ink_muted = huxerui::Color::Rgb(130, 140, 152);
-  huxerui::Color danger = huxerui::Color::Rgb(196, 43, 28);
+  Color accent;
+  Color accent_soft;
+  Color accent_border;
+  Color accent_ink;
+  Color ribbon_tray = Color::Rgb(240, 243, 248);
+  Color tab_strip = Color::Rgb(240, 243, 248);
+  Color desk_bg = Color::Rgb(234, 237, 242);
+  Color chrome_bg = Color::Rgb(246, 248, 251);
+  Color surface = Color::White();
+  Color surface_alt = Color::Rgb(248, 250, 252);
+  Color hairline = Color::Rgb(224, 229, 236);
+  Color border_strong = Color::Rgb(203, 210, 220);
+  Color ink = Color::Rgb(31, 35, 40);
+  Color ink_secondary = Color::Rgb(82, 91, 102);
+  Color ink_muted = Color::Rgb(130, 140, 152);
+  Color danger = Color::Rgb(196, 43, 28);
 };
 
 enum class IconKind {
   Undo, Redo, Cut, Copy, Paste, Brush, Printer,
   Highlighter, FillBucket, LineSpacing, TextCase, WrapText, Borders, CellStyles,
-  AlignLeft, AlignCenter, AlignRight,
+  AlignLeft, AlignCenter, AlignRight, AlignJustify,
   BulletList, NumberList, CheckList, IndentInc, IndentDec,
   ParaPlus, Table, Picture, Video, Chart, Link, PageBreak, TextBox, Divider, HeaderFooter,
   Trash, Check, Close, Comment, TrackEdit,
@@ -67,134 +67,121 @@ struct SlideVisualTheme {
   std::string id;
   std::string name_en;
   std::string name_zh;
-  huxerui::Color slide_bg;
-  huxerui::Color stripe;
-  huxerui::Color divider;
-  huxerui::Color title_ink;
-  huxerui::Color body_ink;
-  huxerui::Color footer_ink;
+  Color slide_bg;
+  Color stripe;
+  Color divider;
+  Color title_ink;
+  Color body_ink;
+  Color footer_ink;
 };
 
 std::string FormatExtName(DocumentFormat fmt);
 std::string SafeFirstUtf8CodePoint(std::string_view s, std::string_view fallback = "R");
 void SafeTruncateUtf8(std::string& s, std::size_t max_bytes);
 OfficePalette PaletteFor(DocumentFormat fmt);
-huxerui::Color ParseHexColor(std::string_view hex, huxerui::Color fallback);
-huxerui::Font MakeRunFont(std::string_view family, float size_px, huxerui::FontWeight weight,
-                          huxerui::FontSlant slant);
-huxerui::ThemeDefinition CompactInputTheme(huxerui::Color accent, bool borderless, float font_size,
-                                           huxerui::FontWeight weight, huxerui::Color text_color,
+Color ParseHexColor(std::string_view hex, Color fallback);
+Font MakeRunFont(std::string_view family, float size_px, FontWeight weight,
+                          FontSlant slant);
+ThemeDefinition CompactInputTheme(Color accent, bool borderless, float font_size,
+                                           FontWeight weight, Color text_color,
                                            float min_height = 24.0F, std::string_view family = {},
-                                           huxerui::Color bg = huxerui::Color::Transparent());
+                                           Color bg = Color::Transparent());
 std::string FormatMetricNum(double v);
 std::string FontDisplayName(std::string_view family, bool is_zh);
 std::string FormatFontSizeLabel(double pt, bool is_zh);
-huxerui::Bitmap BuildSampleInfographicBitmap();
+Bitmap BuildSampleInfographicBitmap();
 SlideVisualTheme ResolveSlideTheme(std::string_view id);
 
-huxerui::View OfficeIcon(IconKind kind, huxerui::Color color, float size = 16.0F);
-huxerui::View OfficePopoverShell(huxerui::View content, float width, const OfficePalette& pal);
-huxerui::View BuildOfficeMenuRows(const huxerui::PopupContext& ctx, const OfficePalette& pal,
+View OfficeIcon(IconKind kind, Color color, float size = 16.0F);
+View OfficePopoverShell(View content, float width, const OfficePalette& pal);
+View BuildOfficeMenuRows(const PopupContext& ctx, const OfficePalette& pal,
                                   const std::vector<OfficeMenuOption>& options);
 
-void ShowOfficeMenuPopup(const huxerui::PopupHandle& popup, const huxerui::ViewHandle& anchor,
+void ShowOfficeMenuPopup(const PopupHandle& popup, const ViewHandle& anchor,
                          const OfficePalette& pal, std::vector<OfficeMenuOption> options,
-                         float width = 200.0F, huxerui::AnchorSide side = huxerui::AnchorSide::Below);
-void ShowOfficeContextMenuAt(const huxerui::PopupHandle& popup, huxerui::Point window_pos,
+                         float width = 200.0F, AnchorSide side = AnchorSide::Below);
+void ShowOfficeContextMenuAt(const PopupHandle& popup, Point window_pos,
                              const OfficePalette& pal,
-                             std::function<huxerui::View(const huxerui::PopupContext&)> mini_bar,
+                             std::function<View(const PopupContext&)> mini_bar,
                              std::vector<OfficeMenuOption> options, float width = 224.0F);
-void ShowFontFamilyPopup(const huxerui::PopupHandle& popup, const huxerui::ViewHandle& anchor,
+void ShowFontFamilyPopup(const PopupHandle& popup, const ViewHandle& anchor,
                          const OfficePalette& pal, std::string current_family, bool is_zh,
                          std::string grp_sys, std::string grp_cjk, std::string grp_latin,
                          std::function<void(std::string)> on_pick);
-void ShowFontSizePopup(const huxerui::PopupHandle& popup, const huxerui::ViewHandle& anchor,
+void ShowFontSizePopup(const PopupHandle& popup, const ViewHandle& anchor,
                        const OfficePalette& pal, double current_pt, std::string hdr_cn, std::string hdr_pt,
                        std::function<void(double)> on_pick);
-void ShowOfficeColorPopup(const huxerui::PopupHandle& popup, const huxerui::ViewHandle& anchor,
+void ShowOfficeColorPopup(const PopupHandle& popup, const ViewHandle& anchor,
                           const OfficePalette& pal, std::string current_hex, std::string clear_label,
                           std::string theme_hdr, std::string std_hdr,
                           std::function<void(std::string)> on_pick);
-void ShowSlideLayoutPopup(const huxerui::PopupHandle& popup, const huxerui::ViewHandle& anchor,
+void ShowSlideLayoutPopup(const PopupHandle& popup, const ViewHandle& anchor,
                           const OfficePalette& pal, std::string current_layout,
                           std::array<std::string, 6> labels, std::function<void(std::string)> on_pick);
-void ShowCellStylePopup(const huxerui::PopupHandle& popup, const huxerui::ViewHandle& anchor,
+void ShowCellStylePopup(const PopupHandle& popup, const ViewHandle& anchor,
                         const OfficePalette& pal, std::array<std::string, 7> labels,
                         std::function<void(std::string)> on_pick);
 
-huxerui::View RibbonGroup(huxerui::View content, std::string title, const OfficePalette& pal, bool divider = true);
-huxerui::View FlatToolBtn(huxerui::View icon, std::string label, const OfficePalette& pal, bool active, bool enabled,
+View RibbonGroup(View content, std::string title, const OfficePalette& pal, bool divider = true);
+View FlatToolBtn(View icon, std::string label, const OfficePalette& pal, bool active, bool enabled,
                           std::function<void()> on_click, bool show_caret = false);
-huxerui::View MiniToggle(std::string label, const OfficePalette& pal, bool active, bool enabled,
-                         huxerui::FontWeight weight, huxerui::FontSlant slant, huxerui::TextDecoration deco,
+View MiniToggle(std::string label, const OfficePalette& pal, bool active, bool enabled,
+                         FontWeight weight, FontSlant slant, TextDecoration deco,
                          std::function<void()> on_click, float width = 26.0F);
-huxerui::View MiniIconToggle(IconKind icon, const OfficePalette& pal, bool active, bool enabled,
+View MiniIconToggle(IconKind icon, const OfficePalette& pal, bool active, bool enabled,
                              std::function<void()> on_click, float width = 26.0F);
-huxerui::View ComboBoxTrigger(std::string value, float width, const OfficePalette& pal, huxerui::ViewHandle anchor,
+View ComboBoxTrigger(std::string value, float width, const OfficePalette& pal, ViewHandle anchor,
                               std::function<void()> on_click);
-huxerui::View FontColorSplitBtn(huxerui::Color bar_color, const OfficePalette& pal, huxerui::ViewHandle anchor,
+View FontColorSplitBtn(Color bar_color, const OfficePalette& pal, ViewHandle anchor,
                                 std::function<void()> on_click);
-huxerui::View IconColorSplitBtn(IconKind icon, huxerui::Color bar_color, const OfficePalette& pal,
-                                huxerui::ViewHandle anchor, std::function<void()> on_click);
-huxerui::View StyleCard(std::string sample, std::string caption, float sample_sz, huxerui::FontWeight sample_w,
-                        huxerui::FontSlant slant, huxerui::Color sample_col, bool active, const OfficePalette& pal,
+View IconColorSplitBtn(IconKind icon, Color bar_color, const OfficePalette& pal,
+                                ViewHandle anchor, std::function<void()> on_click);
+View StyleCard(std::string sample, std::string caption, float sample_sz, FontWeight sample_w,
+                        FontSlant slant, Color sample_col, bool active, const OfficePalette& pal,
                         std::function<void()> on_click);
 
-[[huxerui::composable]]
-huxerui::View TableGridPickerBody(huxerui::PopupContext ctx, OfficePalette pal,
+View TableGridPickerBody(PopupContext ctx, OfficePalette pal,
                                   std::function<void(std::size_t, std::size_t)> on_select);
 
-[[huxerui::composable]]
-huxerui::View OfficeChartCard(const OfficeChart& chart, const OfficePalette& pal, float width, float zoom,
+View OfficeChartCard(const OfficeChart& chart, const OfficePalette& pal, float width, float zoom,
                               std::function<void(ChartKind)> on_switch_kind, std::function<void()> on_remove);
 
-[[huxerui::composable]]
-huxerui::View HyperlinkPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx,
+View HyperlinkPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
                                    std::string init_url, std::string init_label);
 
-[[huxerui::composable]]
-huxerui::View WordHorizontalRuler(OfficeController controller, float base_page_w, float margin_l_pt, float margin_r_pt,
+View WordHorizontalRuler(OfficeController controller, float base_page_w, float margin_l_pt, float margin_r_pt,
                                   float zoom, const OfficePalette& pal, bool editable);
 
-[[huxerui::composable]]
-huxerui::View ParagraphSettingsPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx);
+View ParagraphSettingsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);
 
-[[huxerui::composable]]
-huxerui::View ChartDataPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx,
+View ChartDataPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
                                    std::size_t block_index);
 
-[[huxerui::composable]]
-huxerui::View ImagePropsPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx,
+View SheetChartPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
+                                    std::size_t chart_index);
+
+View ImagePropsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
                                     std::size_t block_index);
 
-[[huxerui::composable]]
-huxerui::View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx);
+View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);
 
-[[huxerui::composable]]
-huxerui::View MultiSortPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx);
+View MultiSortPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);
 
-[[huxerui::composable]]
-huxerui::View RowColSizePopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx,
+View RowColSizePopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
                                     bool is_row, std::uint32_t index);
 
-[[huxerui::composable]]
-huxerui::View CellCommentPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx);
+View CellCommentPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);
 
-[[huxerui::composable]]
-huxerui::View TocSettingsPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx,
+View TocSettingsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
                                      std::size_t block_index);
 
-[[huxerui::composable]]
-huxerui::View FootnotePopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx);
+View FootnotePopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);
 
-[[huxerui::composable]]
-huxerui::View CustomMarginsPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx);
+View CustomMarginsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);
 
-[[huxerui::composable]]
-huxerui::View CustomWatermarkPopoverBody(OfficeController controller, OfficePalette pal, huxerui::PopupContext ctx);
+View CustomWatermarkPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);
 
-[[huxerui::composable]]
-huxerui::View WordVerticalRuler(OfficeController controller, float margin_top_pt, float zoom,
+View WordVerticalRuler(OfficeController controller, float margin_top_pt, float zoom,
                                 const OfficePalette& pal, bool editable);
 
 } // namespace huxerui::office::internal

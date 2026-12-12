@@ -1113,7 +1113,7 @@ std::string Slide::NotesText() const {
   return out;
 }
 
-OfficeResult<OfficeDocument> OfficeDocument::Open(const huxerui::File& file, ParseOptions options) {
+OfficeResult<OfficeDocument> OfficeDocument::Open(const File& file, ParseOptions options) {
   auto pkg = OfficePackage::Open(file, options.open);
   if (!pkg.Succeeded()) return OfficeResult<OfficeDocument>::Failure(std::move(pkg.Error()));
   return pkg.Value().ReadDocument(options);
@@ -1125,14 +1125,14 @@ OfficeResult<OfficeDocument> OfficeDocument::Open(std::span<const std::byte> byt
   return pkg.Value().ReadDocument(options);
 }
 
-huxerui::Task<OfficeResult<OfficeDocument>> OfficeDocument::OpenAsync(huxerui::File file,
+Task<OfficeResult<OfficeDocument>> OfficeDocument::OpenAsync(File file,
                                                                       ParseOptions options) {
-  co_return co_await huxerui::RunWorker([f = std::move(file), opts = std::move(options)]() {
+  co_return co_await RunWorker([f = std::move(file), opts = std::move(options)]() {
     return OfficeDocument::Open(f, opts);
   });
 }
 
-huxerui::Task<OfficeResult<OfficeDocument>> OfficeDocument::OpenAsync(huxerui::FileReference file,
+Task<OfficeResult<OfficeDocument>> OfficeDocument::OpenAsync(FileReference file,
                                                                       ParseOptions options) {
   auto pkg = co_await OfficePackage::OpenAsync(std::move(file), options.open);
   if (!pkg.Succeeded()) co_return OfficeResult<OfficeDocument>::Failure(std::move(pkg.Error()));
@@ -1490,7 +1490,7 @@ bool OfficeDocument::SetSlideNotes(std::size_t slide_index, std::string notes_te
   return true;
 }
 
-OfficeResult<void> OfficeDocument::Save(const huxerui::File& destination, WriteOptions options) const {
+OfficeResult<void> OfficeDocument::Save(const File& destination, WriteOptions options) const {
   auto bytes = SaveToBytes(options);
   if (!bytes.Succeeded()) return OfficeResult<void>::Failure(std::move(bytes.Error()));
   if (!destination.WriteBytes(bytes.Value())) {
@@ -1500,10 +1500,10 @@ OfficeResult<void> OfficeDocument::Save(const huxerui::File& destination, WriteO
   return OfficeResult<void>::Success();
 }
 
-huxerui::Task<OfficeResult<void>> OfficeDocument::SaveAsync(huxerui::File destination,
+Task<OfficeResult<void>> OfficeDocument::SaveAsync(File destination,
                                                             WriteOptions options) const {
   OfficeDocument snapshot = *this;
-  auto bytes = co_await huxerui::RunWorker([doc = std::move(snapshot), opts = options]() {
+  auto bytes = co_await RunWorker([doc = std::move(snapshot), opts = options]() {
     return doc.SaveToBytes(opts);
   });
   if (!bytes.Succeeded()) co_return OfficeResult<void>::Failure(std::move(bytes.Error()));

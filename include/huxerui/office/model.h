@@ -114,6 +114,8 @@ struct OfficeParagraph {
   double line_spacing = 1.15;
   /// Left paragraph indentation in typographic points.
   double indent_left_pt = 0.0;
+  /// Right paragraph indentation in typographic points.
+  double indent_right_pt = 0.0;
   /// First-line paragraph indentation in typographic points (positive = first-line, negative = hanging).
   double first_line_indent_pt = 0.0;
   /// Additional vertical space before the paragraph in typographic points.
@@ -124,6 +126,10 @@ struct OfficeParagraph {
   bool page_break_before = false;
   /// Keep this paragraph on the same page as the following paragraph when true.
   bool keep_with_next = false;
+  /// Keep all lines of this paragraph together on one page when true.
+  bool keep_lines_together = false;
+  /// Prevent orphan/widow single lines across page boundaries when true.
+  bool widow_control = true;
   /// Six-digit uppercase RGB hex paragraph shading color without '#', when shaded.
   std::string shading_rgb;
   /// Present when the paragraph belongs to an ordered or unordered list.
@@ -251,7 +257,7 @@ struct MediaAsset {
   /// Rendered height in typographic points, when available from drawing extents.
   std::optional<double> height_pt;
   /// Raw asset bytes; populated only when ParseOptions::extract_media_bytes is true.
-  huxerui::Bytes bytes;
+  Bytes bytes;
 
   bool operator==(const MediaAsset&) const = default;
 };
@@ -1061,7 +1067,7 @@ public:
   /// @param file Existing local .docx, .xlsx, or .pptx file.
   /// @param options Parse limits and feature toggles.
   /// @return Parsed OfficeDocument or OfficeError.
-  static OfficeResult<OfficeDocument> Open(const huxerui::File& file, ParseOptions options = {});
+  static OfficeResult<OfficeDocument> Open(const File& file, ParseOptions options = {});
 
   /// @brief Parses an in-memory OOXML package synchronously on the calling thread.
   /// @param bytes Borrowed ZIP bytes for the duration of the call.
@@ -1073,13 +1079,13 @@ public:
   /// @param file Local file path retained by the task.
   /// @param options Parse limits and feature toggles.
   /// @return Task yielding the parsed OfficeDocument or OfficeError on the application thread.
-  static huxerui::Task<OfficeResult<OfficeDocument>> OpenAsync(huxerui::File file, ParseOptions options = {});
+  static Task<OfficeResult<OfficeDocument>> OpenAsync(File file, ParseOptions options = {});
 
   /// @brief Reads and parses a picker- or provider-owned FileReference asynchronously.
   /// @param file Retained FileReference with read permission (desktop, Android, iOS, or Web).
   /// @param options Parse limits and feature toggles.
   /// @return Task yielding the parsed OfficeDocument or OfficeError on the application thread.
-  static huxerui::Task<OfficeResult<OfficeDocument>> OpenAsync(huxerui::FileReference file,
+  static Task<OfficeResult<OfficeDocument>> OpenAsync(FileReference file,
                                                                ParseOptions options = {});
 
   /// @brief Creates a new empty Word document seeded with a level-1 title heading.
@@ -1239,19 +1245,19 @@ public:
   /// @brief Serializes this document into an in-memory OOXML ZIP package (.docx, .xlsx, or .pptx).
   /// @param options Packaging options.
   /// @return Owned ZIP archive bytes or OfficeError.
-  OfficeResult<huxerui::Bytes> SaveToBytes(WriteOptions options = {}) const;
+  OfficeResult<Bytes> SaveToBytes(WriteOptions options = {}) const;
 
   /// @brief Serializes and writes this document to a local file synchronously.
   /// @param destination Target file path whose parent directory must exist.
   /// @param options Packaging options.
   /// @return Success or OfficeError.
-  OfficeResult<void> Save(const huxerui::File& destination, WriteOptions options = {}) const;
+  OfficeResult<void> Save(const File& destination, WriteOptions options = {}) const;
 
   /// @brief Serializes on a worker thread and writes this document asynchronously.
   /// @param destination Target file path retained by the task.
   /// @param options Packaging options.
   /// @return Task yielding success or OfficeError on the application thread.
-  huxerui::Task<OfficeResult<void>> SaveAsync(huxerui::File destination, WriteOptions options = {}) const;
+  Task<OfficeResult<void>> SaveAsync(File destination, WriteOptions options = {}) const;
 
   bool operator==(const OfficeDocument&) const = default;
 

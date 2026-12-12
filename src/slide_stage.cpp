@@ -1271,7 +1271,7 @@ View PopupSlideTableCellEditor(PopupContext ctx, std::shared_ptr<StageSharedStat
 }
 
 [[huxerui::composable]]
-huxerui::View SlideStageSurface(OfficeController controller, bool editable, SlideStageCallbacks callbacks) {
+View SlideStageSurface(OfficeController controller, bool editable, SlideStageCallbacks callbacks) {
   auto doc = ControllerAccess::SharedDoc(controller);
   if (!doc || !doc->PresentationData() || doc->PresentationData()->slides.empty()) {
     return Column {}.With(Frame{.width = 640.0F, .height = 360.0F});
@@ -1689,7 +1689,7 @@ std::string FormatElapsedMMSS(int secs) {
 } // namespace
 
 [[huxerui::composable]]
-huxerui::View SlideshowPlayerSurface(OfficeController controller, std::string prev_label,
+View SlideshowPlayerSurface(OfficeController controller, std::string prev_label,
                                      std::string next_label, std::string laser_label,
                                      std::string exit_label) {
   auto doc = ControllerAccess::SharedDoc(controller);

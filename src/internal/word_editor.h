@@ -17,8 +17,7 @@ struct WordEditorCallbacks {
   std::function<void(std::string_view url)> on_link_activated;
 };
 
-[[huxerui::composable]]
-huxerui::View WordRichDocumentSurface(OfficeController controller, WordViewOptions options,
+View WordRichDocumentSurface(OfficeController controller, WordViewOptions options,
                                       WordEditorCallbacks callbacks = {});
 
 } // namespace huxerui::office::internal
