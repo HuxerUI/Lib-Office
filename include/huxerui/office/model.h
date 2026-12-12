@@ -429,6 +429,15 @@ enum class BlockKind {
   HorizontalRule,
 };
 
+/// @brief Text wrapping layout mode for an embedded Word image block.
+enum class ImageWrapMode : std::uint8_t {
+  Inline = 0,     ///< Centered in-flow paragraph object.
+  SquareLeft,     ///< Anchored to the left edge of the printable page.
+  SquareRight,    ///< Anchored to the right edge of the printable page.
+  BehindText,     ///< Softened backdrop layer behind text.
+  InFrontOfText,  ///< Elevated floating layer above text.
+};
+
 /// @brief One top-level content block in reading order within a WordDocument.
 struct DocumentBlock {
   /// Active block variant discriminator.
@@ -445,6 +454,8 @@ struct DocumentBlock {
   std::string image_caption;
   /// Image width percentage relative to printable page width (25..100).
   double image_width_percent = 80.0;
+  /// Text wrapping / alignment mode for an Image block.
+  ImageWrapMode image_wrap = ImageWrapMode::Inline;
   /// Populated when kind == BlockKind::Video.
   OfficeVideo video;
   /// Populated when kind == BlockKind::Chart.

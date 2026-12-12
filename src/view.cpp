@@ -1791,10 +1791,11 @@ View HyperlinkPopoverBody(OfficeController controller, OfficePalette pal, PopupC
 }
 
 [[huxerui::composable]]
-View WordHorizontalRuler(OfficeController controller, float base_page_w, float margin_x, float zoom,
-                         const OfficePalette& pal, bool editable) {
+View WordHorizontalRuler(OfficeController controller, float base_page_w, float margin_l_pt, float margin_r_pt,
+                         float zoom, const OfficePalette& pal, bool editable) {
   const float paper_w = base_page_w * zoom;
-  const float ml = margin_x * zoom;
+  const float ml = margin_l_pt * zoom;
+  const float mr = margin_r_pt * zoom;
   double left_pt = 0.0;
   double first_pt = 0.0;
   if (const OfficeDocument* doc = controller.Document(); doc && doc->Word()) {
@@ -1804,15 +1805,15 @@ View WordHorizontalRuler(OfficeController controller, float base_page_w, float m
       first_pt = doc->Word()->blocks[sb].paragraph.first_line_indent_pt;
     }
   }
-  auto dragging_mode = UseState<int>(0); // 0=none, 1=first-line, 2=left-indent
+  auto dragging_mode = UseState<int>(0); // 0=none, 1=first-line, 2=left-indent, 3=left-margin, 4=right-margin
 
   return Row {
     Spacer(),
-    Canvas([ml, zoom, left_pt, first_pt, pal](PaintContext& p, Size s) {
+    Canvas([ml, mr, zoom, left_pt, first_pt, pal](PaintContext& p, Size s) {
       p.DrawRect({0.0F, 0.0F, s.width, s.height}, pal.surface);
       p.DrawRect({0.0F, 0.0F, ml, s.height}, Color::Rgb(228, 233, 240));
-      p.DrawRect({s.width - ml, 0.0F, ml, s.height}, Color::Rgb(228, 233, 240));
-      const float printable_w = std::max(40.0F, s.width - 2.0F * ml);
+      p.DrawRect({s.width - mr, 0.0F, mr, s.height}, Color::Rgb(228, 233, 240));
+      const float printable_w = std::max(40.0F, s.width - ml - mr);
       const float step = printable_w / 16.0F;
       const StrokeStyle tick{.width = 1.0F};
       for (int i = 0; i <= 16; ++i) {
@@ -1827,17 +1828,19 @@ View WordHorizontalRuler(OfficeController controller, float base_page_w, float m
           p.DrawLine({x + step * 0.5F, s.height - 4.0F}, {x + step * 0.5F, s.height}, pal.border_strong, tick);
         }
       }
-      const float left_x = std::clamp(ml + static_cast<float>(left_pt) * zoom, ml, s.width - ml - 40.0F);
-      const float first_x = std::clamp(ml + static_cast<float>(left_pt + first_pt) * zoom, ml, s.width - ml - 40.0F);
-      // Top marker = first-line indent, bottom marker = left indent, right marker = right margin
+      const float left_x = std::clamp(ml + static_cast<float>(left_pt) * zoom, ml, s.width - mr - 40.0F);
+      const float first_x = std::clamp(ml + static_cast<float>(left_pt + first_pt) * zoom, ml, s.width - mr - 40.0F);
+      // Left margin edge, first-line indent, left indent, and right margin handle
+      p.DrawLine({ml, 0.0F}, {ml, s.height}, Color::Rgb(148, 163, 184), tick);
+      p.DrawLine({s.width - mr, 0.0F}, {s.width - mr, s.height}, Color::Rgb(148, 163, 184), tick);
       p.DrawRect({first_x - 3.5F, 2.0F, 7.0F, 6.0F}, pal.accent, CornerRadii{1.5F});
       p.DrawRect({left_x - 3.5F, s.height - 7.0F, 7.0F, 6.0F}, pal.accent, CornerRadii{1.5F});
-      p.DrawRect({s.width - ml - 3.0F, s.height - 6.0F, 6.0F, 5.0F}, pal.accent, CornerRadii{1.0F});
+      p.DrawRect({s.width - mr - 3.5F, s.height - 7.0F, 7.0F, 6.0F}, pal.accent, CornerRadii{1.5F});
       p.DrawLine({0.0F, s.height - 0.5F}, {s.width, s.height - 0.5F}, pal.hairline, tick);
     })
         .With(Frame{.width = paper_w, .height = 22.0F},
               PointerCursor(editable ? PointerCursorKind::ResizeHorizontal : PointerCursorKind::Default))
-        .On<ViewEvents::Pointer>([editable, controller, ml, zoom, left_pt, first_pt, dragging_mode](const PointerEvent& ev) {
+        .On<ViewEvents::Pointer>([editable, controller, paper_w, ml, mr, margin_l_pt, margin_r_pt, zoom, left_pt, first_pt, dragging_mode](const PointerEvent& ev) {
           if (!editable) return;
           if (ev.type == PointerEventType::Up || ev.type == PointerEventType::Cancel) {
             dragging_mode = 0;
@@ -1845,11 +1848,32 @@ View WordHorizontalRuler(OfficeController controller, float base_page_w, float m
           }
           if (ev.type == PointerEventType::Down &&
               (ev.changed_button == PointerButton::Primary || ev.changed_button == PointerButton::None)) {
-            dragging_mode = (ev.position.y < 11.0F) ? 1 : 2;
+            if (std::fabs(ev.position.x - (paper_w - mr)) <= 8.0F) {
+              dragging_mode = 4; // right page margin
+            } else if (std::fabs(ev.position.x - ml) <= 6.0F && left_pt > 8.0) {
+              dragging_mode = 3; // left page margin
+            } else if (ev.position.x < ml - 2.0F) {
+              dragging_mode = 3; // left margin area
+            } else if (ev.position.x > paper_w - mr + 2.0F) {
+              dragging_mode = 4; // right margin area
+            } else {
+              dragging_mode = (ev.position.y < 11.0F) ? 1 : 2;
+            }
           }
           const int mode = dragging_mode;
           if (mode == 0) return;
-          const double raw_pt = std::max(0.0, static_cast<double>(ev.position.x - ml) / std::max(0.25, static_cast<double>(zoom)));
+          const double inv_z = 1.0 / std::max(0.25, static_cast<double>(zoom));
+          if (mode == 3) {
+            const double next_ml = std::round(std::clamp(static_cast<double>(ev.position.x) * inv_z, 24.0, 180.0) / 4.0) * 4.0;
+            controller.SetWordPageMarginsLR(next_ml, static_cast<double>(margin_r_pt));
+            return;
+          }
+          if (mode == 4) {
+            const double next_mr = std::round(std::clamp(static_cast<double>(paper_w - ev.position.x) * inv_z, 24.0, 180.0) / 4.0) * 4.0;
+            controller.SetWordPageMarginsLR(static_cast<double>(margin_l_pt), next_mr);
+            return;
+          }
+          const double raw_pt = std::max(0.0, static_cast<double>(ev.position.x - ml) * inv_z);
           const double snapped = std::round(raw_pt / 6.0) * 6.0;
           if (mode == 1) {
             controller.SetSelectedParagraphIndent(left_pt, std::clamp(snapped - left_pt, -48.0, 96.0));
@@ -3692,35 +3716,66 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
                        }, 24.0F),
       }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center));
     };
-    ShowOfficeContextMenuAt(ctx_popup, pos, pal, std::move(mini), {
+    std::vector<OfficeMenuOption> opts = {
         {.label = l_cut, .shortcut = "Ctrl+X", .icon = IconKind::Cut, .on_select = [copy_to_clip] { copy_to_clip(true); }},
         {.label = l_copy, .shortcut = "Ctrl+C", .icon = IconKind::Copy, .on_select = [copy_to_clip] { copy_to_clip(false); }},
         {.label = l_paste, .shortcut = "Ctrl+V", .icon = IconKind::Paste, .on_select = [paste_from_clip] { paste_from_clip(false); }},
         {.label = l_paste_plain, .icon = IconKind::Paste, .on_select = [paste_from_clip] { paste_from_clip(true); }},
         {.is_divider = true},
-        {.label = l_norm, .icon = IconKind::PageLayout, .on_select = [controller] { controller.SetSelectedParagraphHeading(0); }},
-        {.label = l_h1, .icon = IconKind::TextBox, .on_select = [controller] { controller.SetSelectedParagraphHeading(1); }},
-        {.label = l_h2, .icon = IconKind::TextBox, .on_select = [controller] { controller.SetSelectedParagraphHeading(2); }},
-        {.label = l_bul, .icon = IconKind::BulletList, .on_select = [controller] { controller.ToggleSelectedParagraphList(false); }},
-        {.is_divider = true},
-        {.label = l_ins_p, .icon = IconKind::ParaPlus, .on_select = [controller, blk_idx] {
-          controller.InsertParagraphAfter(blk_idx);
-        }},
-        {.label = l_ins_t, .icon = IconKind::Table, .on_select = [controller] { controller.InsertTable(3, 3); }},
-        {.label = l_link, .icon = IconKind::Link, .on_select = [ctx_popup, pal, controller, pos] {
-          const OfficeRun cur_r = controller.ActiveWordRunStyle();
-          const std::string sel_t = controller.ActiveWordSelection().HasRange() ? controller.CopySelectionText() : std::string{};
-          ctx_popup.ShowAt(pos, [controller, pal, u = cur_r.hyperlink, l = sel_t](PopupContext ctx) -> View {
-            return OfficePopoverShell(HyperlinkPopoverBody(controller, pal, ctx, u, l), 276.0F, pal);
-          }, PopupOptions{});
-        }},
-        {.label = l_cmt, .icon = IconKind::Comment, .on_select = [controller] { controller.AddWordComment("Reviewer", "Review note"); }},
-        {.label = l_clr, .icon = IconKind::Brush, .on_select = [controller] { controller.ClearSelectedParagraphFormatting(); }},
-        {.is_divider = true},
-        {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] {
-          controller.DeleteSelectedBlock();
-        }},
-    }, 238.0F);
+    };
+    const std::size_t active_blk = controller.SelectedBlockIndex();
+    if (const OfficeDocument* d = controller.Document(); d && d->Word() && active_blk < d->Word()->blocks.size()) {
+      const auto& ab = d->Word()->blocks[active_blk];
+      if (ab.kind == BlockKind::Image) {
+        opts.push_back({.label = "Wrap: Inline (Center)", .icon = IconKind::Picture,
+                        .checked = (ab.image_wrap == ImageWrapMode::Inline),
+                        .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::Inline); }});
+        opts.push_back({.label = "Wrap: Square Left", .icon = IconKind::AlignLeft,
+                        .checked = (ab.image_wrap == ImageWrapMode::SquareLeft),
+                        .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::SquareLeft); }});
+        opts.push_back({.label = "Wrap: Square Right", .icon = IconKind::AlignRight,
+                        .checked = (ab.image_wrap == ImageWrapMode::SquareRight),
+                        .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::SquareRight); }});
+        opts.push_back({.label = "Wrap: In Front of Text", .icon = IconKind::Picture,
+                        .checked = (ab.image_wrap == ImageWrapMode::InFrontOfText),
+                        .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::InFrontOfText); }});
+        opts.push_back({.is_divider = true});
+      } else if (ab.kind == BlockKind::Chart) {
+        opts.push_back({.label = "Chart Style: Column / Bar", .icon = IconKind::Chart,
+                        .checked = (ab.chart.kind == ChartKind::Bar),
+                        .on_select = [controller, active_blk] { controller.SetWordChartKind(active_blk, ChartKind::Bar); }});
+        opts.push_back({.label = "Chart Style: Line", .icon = IconKind::Chart,
+                        .checked = (ab.chart.kind == ChartKind::Line),
+                        .on_select = [controller, active_blk] { controller.SetWordChartKind(active_blk, ChartKind::Line); }});
+        opts.push_back({.label = "Chart Style: Pie", .icon = IconKind::Palette,
+                        .checked = (ab.chart.kind == ChartKind::Pie),
+                        .on_select = [controller, active_blk] { controller.SetWordChartKind(active_blk, ChartKind::Pie); }});
+        opts.push_back({.is_divider = true});
+      }
+    }
+    opts.push_back({.label = l_norm, .icon = IconKind::PageLayout, .on_select = [controller] { controller.SetSelectedParagraphHeading(0); }});
+    opts.push_back({.label = l_h1, .icon = IconKind::TextBox, .on_select = [controller] { controller.SetSelectedParagraphHeading(1); }});
+    opts.push_back({.label = l_h2, .icon = IconKind::TextBox, .on_select = [controller] { controller.SetSelectedParagraphHeading(2); }});
+    opts.push_back({.label = l_bul, .icon = IconKind::BulletList, .on_select = [controller] { controller.ToggleSelectedParagraphList(false); }});
+    opts.push_back({.is_divider = true});
+    opts.push_back({.label = l_ins_p, .icon = IconKind::ParaPlus, .on_select = [controller, blk_idx] {
+      controller.InsertParagraphAfter(blk_idx);
+    }});
+    opts.push_back({.label = l_ins_t, .icon = IconKind::Table, .on_select = [controller] { controller.InsertTable(3, 3); }});
+    opts.push_back({.label = l_link, .icon = IconKind::Link, .on_select = [ctx_popup, pal, controller, pos] {
+      const OfficeRun cur_r = controller.ActiveWordRunStyle();
+      const std::string sel_t = controller.ActiveWordSelection().HasRange() ? controller.CopySelectionText() : std::string{};
+      ctx_popup.ShowAt(pos, [controller, pal, u = cur_r.hyperlink, l = sel_t](PopupContext ctx) -> View {
+        return OfficePopoverShell(HyperlinkPopoverBody(controller, pal, ctx, u, l), 276.0F, pal);
+      }, PopupOptions{});
+    }});
+    opts.push_back({.label = l_cmt, .icon = IconKind::Comment, .on_select = [controller] { controller.AddWordComment("Reviewer", "Review note"); }});
+    opts.push_back({.label = l_clr, .icon = IconKind::Brush, .on_select = [controller] { controller.ClearSelectedParagraphFormatting(); }});
+    opts.push_back({.is_divider = true});
+    opts.push_back({.label = l_del, .icon = IconKind::Trash, .on_select = [controller] {
+      controller.DeleteSelectedBlock();
+    }});
+    ShowOfficeContextMenuAt(ctx_popup, pos, pal, std::move(mini), std::move(opts), 238.0F);
   };
 
   auto open_word_table_ctx = [ctx_popup, pal, controller, copy_to_clip, paste_from_clip,
@@ -3819,7 +3874,10 @@ huxerui::View WordCanvasView(OfficeController controller, WordViewOptions option
 
   Views root;
   if (page_mode && show_ruler) {
-    root.Add(WordHorizontalRuler(controller, base_page_w, margin_x, zoom, pal, options.editable));
+    const float margin_r_pt = !word.sections.empty()
+                                  ? static_cast<float>(std::clamp(word.sections.front().margin_right_pt, 24.0, 180.0))
+                                  : margin_x;
+    root.Add(WordHorizontalRuler(controller, base_page_w, margin_x, margin_r_pt, zoom, pal, options.editable));
   }
   root.Add(std::move(document_surface));
   return Column { std::move(root) }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));

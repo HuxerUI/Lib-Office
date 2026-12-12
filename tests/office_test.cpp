@@ -1342,6 +1342,25 @@ void TestExcelChartsHideSortAndFormulaPick() {
   ctrl.SetFormulaEditingDraft(false, {});
 }
 
+void TestWordRulerMarginsImageWrapAndChartEdit() {
+  std::cout << "[TEST] C5: Word Independent Margins, Image Wrap Modes & Chart Data Editing...\n";
+  OfficeController ctrl(OfficeDocument::CreateWord("LayoutSpec"));
+  EXPECT(ctrl.SetWordPageMarginsLR(52.0, 96.0));
+  const auto& sec = ctrl.Document()->Word()->sections[0];
+  EXPECT(std::fabs(sec.margin_left_pt - 52.0) < 0.1 && std::fabs(sec.margin_right_pt - 96.0) < 0.1);
+
+  huxerui::Bytes dummy_png = {std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47}};
+  const std::size_t img_blk = ctrl.InsertImage(dummy_png, "fig1.png", "Figure 1");
+  EXPECT(ctrl.SetImageBlockWrapMode(img_blk, ImageWrapMode::SquareRight));
+  EXPECT(ctrl.Document()->Word()->blocks[img_blk].image_wrap == ImageWrapMode::SquareRight);
+
+  const std::size_t ch_blk = ctrl.InsertChart(ChartKind::Bar, "Old Title", {"A", "B"}, {10.0, 20.0});
+  EXPECT(ctrl.EditChartBlockData(ch_blk, "Revenue 2026", ChartKind::Line, {"Q1", "Q2", "Q3"}, {100.0, 180.0, 260.0}));
+  const auto& ch = ctrl.Document()->Word()->blocks[ch_blk].chart;
+  EXPECT(ch.title == "Revenue 2026" && ch.kind == ChartKind::Line && ch.values.size() == 3 &&
+         std::fabs(ch.values[2] - 260.0) < 0.01);
+}
+
 int main() {
   TestOle2AndEncryptedProbe();
   TestDocxRoundTripStreamingAndWpsQuirks();
@@ -1352,6 +1371,7 @@ int main() {
   TestPptxHighFidelityRoundTrip();
   TestDocxHighFidelityRoundTrip();
   TestExcelChartsHideSortAndFormulaPick();
+  TestWordRulerMarginsImageWrapAndChartEdit();
 
   if (g_failures == 0) {
     std::cout << "ALL LIB-OFFICE TESTS PASSED!\n";

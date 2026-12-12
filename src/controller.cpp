@@ -2516,6 +2516,18 @@ bool OfficeController::SetWordPageMargins(double left_right_pt, double top_botto
   return true;
 }
 
+bool OfficeController::SetWordPageMarginsLR(double left_pt, double right_pt) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  state_->PushUndoAndDetach();
+  auto& secs = state_->doc->Word()->sections;
+  if (secs.empty()) secs.emplace_back();
+  secs[0].margin_left_pt = std::clamp(left_pt, 24.0, 180.0);
+  secs[0].margin_right_pt = std::clamp(right_pt, 24.0, 180.0);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
 bool OfficeController::ToggleWordPageOrientation() const {
   if (!state_->doc || !state_->doc->Word()) return false;
   state_->PushUndoAndDetach();
@@ -5113,6 +5125,17 @@ bool OfficeController::SetImageBlockCaption(std::size_t block_index, std::string
   return true;
 }
 
+bool OfficeController::SetImageBlockWrapMode(std::size_t block_index, ImageWrapMode mode) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Image) return false;
+  state_->PushUndoAndDetach();
+  state_->doc->Word()->blocks[block_index].image_wrap = mode;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
 std::size_t OfficeController::InsertVideo(std::string title, std::string source_path, std::string duration) const {
   if (!state_->doc || !state_->doc->Word()) return 0;
   state_->PushUndoAndDetach();
@@ -5166,6 +5189,25 @@ bool OfficeController::ResizeChartBlock(std::size_t block_index, double height_p
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Chart) return false;
   state_->PushUndoAndDetach();
   state_->doc->Word()->blocks[block_index].chart.height_pt = std::clamp(height_pt, 100.0, 480.0);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::EditChartBlockData(std::size_t block_index, std::string title, ChartKind kind,
+                                          std::vector<std::string> categories,
+                                          std::vector<double> values) const {
+  if (!state_->doc || !state_->doc->Word()) return false;
+  const auto& cur = state_->doc->Word()->blocks;
+  if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Chart) return false;
+  state_->PushUndoAndDetach();
+  auto& ch = state_->doc->Word()->blocks[block_index].chart;
+  if (!title.empty()) ch.title = std::move(title);
+  ch.kind = kind;
+  if (!values.empty()) {
+    ch.categories = std::move(categories);
+    ch.values = std::move(values);
+  }
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;

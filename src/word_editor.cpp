@@ -286,7 +286,8 @@ struct WordLayoutEngine {
 
     float base_page_w = opts.page_width;
     float base_page_h = opts.page_width * (841.9F / 595.3F);
-    float mx = 72.0F;
+    float mx_l = 72.0F;
+    float mx_r = 72.0F;
     float my = 54.0F;
     if (!word.sections.empty()) {
       const auto& sec = word.sections.front();
@@ -294,19 +295,22 @@ struct WordLayoutEngine {
       base_page_w = (sec.landscape ? 1040.0F : opts.page_width) * std::clamp(ratio, 0.85F, 1.35F);
       const float aspect = static_cast<float>(sec.height_pt / std::max(100.0, sec.width_pt));
       base_page_h = base_page_w * std::clamp(aspect, 0.65F, 1.65F);
-      mx = static_cast<float>(std::clamp(sec.margin_left_pt, 24.0, 144.0));
+      mx_l = static_cast<float>(std::clamp(sec.margin_left_pt, 24.0, 180.0));
+      mx_r = static_cast<float>(std::clamp(sec.margin_right_pt, 24.0, 180.0));
       my = static_cast<float>(std::clamp(sec.margin_top_pt, 24.0, 120.0));
     }
     if (!page_mode) {
       base_page_w = std::max(420.0F, canvas_width / std::max(0.5F, z));
       base_page_h = 1'000'000.0F;
-      mx = 36.0F;
+      mx_l = 36.0F;
+      mx_r = 36.0F;
       my = 28.0F;
     }
 
     paper_w = base_page_w * z;
     paper_h = base_page_h * z;
-    margin_x = mx * z;
+    margin_x = mx_l * z;
+    const float margin_r = mx_r * z;
     margin_y = my * z;
 
     const float page_x = page_mode ? std::max(20.0F, (canvas_width - paper_w) * 0.5F) : 0.0F;
@@ -315,7 +319,7 @@ struct WordLayoutEngine {
     const float header_h = (page_mode && !word.header_text.empty()) ? (28.0F * z) : 0.0F;
     const float footer_h = (page_mode && (!word.footer_text.empty() || word.show_page_numbers)) ? (30.0F * z) : 0.0F;
     const float footnote_reserve = (page_mode && !word.footnotes.empty()) ? (42.0F * z) : 0.0F;
-    const float full_content_w = std::max(240.0F, paper_w - 2.0F * margin_x);
+    const float full_content_w = std::max(240.0F, paper_w - margin_x - margin_r);
     const std::uint32_t col_n = page_mode ? std::clamp<std::uint32_t>(word.columns, 1, 3) : 1;
     const float col_gutter = (col_n > 1) ? (18.0F * z) : 0.0F;
     const float content_w = std::max(140.0F, (full_content_w - col_gutter * static_cast<float>(col_n - 1)) /
@@ -804,7 +808,13 @@ struct WordLayoutEngine {
         vis.kind = BlockKind::Image;
         vis.block_index = bi;
         vis.page_index = pages.size() - 1;
-        vis.bounds = {pages.back().content_rect.x + (content_w - img_w) * 0.5F, cursor_y + 6.0F * z, img_w, card_h};
+        float img_x = pages.back().content_rect.x + (content_w - img_w) * 0.5F;
+        if (blk.image_wrap == ImageWrapMode::SquareLeft) {
+          img_x = pages.back().content_rect.x;
+        } else if (blk.image_wrap == ImageWrapMode::SquareRight) {
+          img_x = pages.back().content_rect.x + std::max(0.0F, content_w - img_w);
+        }
+        vis.bounds = {img_x, cursor_y + 6.0F * z, img_w, card_h};
         vis.caption = blk.image_caption;
         vis.image = std::move(decoded);
         visuals.push_back(std::move(vis));

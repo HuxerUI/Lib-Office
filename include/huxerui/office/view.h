@@ -452,6 +452,8 @@ public:
   bool AdjustSelectedParagraphFontSize(double delta_pt) const;
   /// @brief Sets page margins on the primary Word section in points.
   bool SetWordPageMargins(double left_right_pt, double top_bottom_pt) const;
+  /// @brief Sets independent left and right page margins on the primary Word section in points.
+  bool SetWordPageMarginsLR(double left_pt, double right_pt) const;
   /// @brief Sets page dimensions in points (for example, A4 595.3x841.9, Letter 612x792, A3 841.9x1190.6).
   bool SetWordPageSize(double width_pt, double height_pt) const;
   /// @brief Toggles Portrait and Landscape orientation on the primary Word section.
@@ -514,6 +516,8 @@ public:
   bool ResizeImageBlock(std::size_t block_index, double width_percent) const;
   /// @brief Updates the caption text beneath an image block.
   bool SetImageBlockCaption(std::size_t block_index, std::string caption) const;
+  /// @brief Sets the text wrapping / placement mode of a Word image block.
+  bool SetImageBlockWrapMode(std::size_t block_index, ImageWrapMode mode) const;
   /// @brief Inserts an embedded/linked video player block after the selected Word block.
   std::size_t InsertVideo(std::string title, std::string source_path, std::string duration = "01:30") const;
   /// @brief Inserts an embedded visual data chart block after the selected Word block.
@@ -523,6 +527,9 @@ public:
   bool SetWordChartKind(std::size_t block_index, ChartKind kind) const;
   /// @brief Resizes the display height in typographic points (100..480) of a Word chart block.
   bool ResizeChartBlock(std::size_t block_index, double height_pt) const;
+  /// @brief Updates title, chart kind, categories, and values of an embedded Word chart block.
+  bool EditChartBlockData(std::size_t block_index, std::string title, ChartKind kind,
+                          std::vector<std::string> categories, std::vector<double> values) const;
   /// @brief Replaces a UTF-16 text range inside a Word TextBox block while preserving run styles.
   bool ReplaceTextBoxRange(std::size_t block_index, std::size_t utf16_start, std::size_t utf16_end,
                            std::string_view replacement) const;
