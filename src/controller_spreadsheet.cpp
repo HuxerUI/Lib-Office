@@ -427,6 +427,152 @@ bool OfficeController::AutoFitSheetColumn(std::uint32_t col) const {
   return ResizeSheetColumn(col, std::clamp(max_px, 56.0, 340.0));
 }
 
+bool OfficeController::AutoFitSheetRow(std::uint32_t row) const {
+  if (row == 0 || !state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  const auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  double max_h = 26.0;
+  for (const auto& sr : ws.rows) {
+    if (sr.row_index != row) continue;
+    for (const auto& cell : sr.cells) {
+      const std::string_view txt = cell.DisplayText();
+      if (txt.empty()) continue;
+      std::size_t lines = 1;
+      for (char ch : txt) if (ch == '\n') ++lines;
+      if (cell.wrap_text) {
+        double col_w = 112.0;
+        if (auto it = ws.col_widths_pt.find(cell.col); it != ws.col_widths_pt.end()) col_w = it->second;
+        const double chars_per_line = std::max(6.0, (col_w - 12.0) / 8.0);
+        const std::size_t wrapped = static_cast<std::size_t>(std::ceil(static_cast<double>(txt.size()) / chars_per_line));
+        lines = std::max(lines, wrapped);
+      }
+      max_h = std::max(max_h, 10.0 + static_cast<double>(lines) * 18.0);
+    }
+    break;
+  }
+  return ResizeSheetRow(row, std::clamp(max_h, 24.0, 260.0));
+}
+
+std::size_t OfficeController::SplitSelectionTextToColumns(std::string_view delimiter) const {
+  if (delimiter.empty() || !state_->doc || !state_->doc->WorkbookData()) return 0;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return 0;
+  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t col = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
+
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  std::size_t split_rows = 0;
+  for (std::uint32_t r = r0; r <= r1; ++r) {
+    const OfficeCell* c = ws.CellAt(r, col);
+    if (!c) continue;
+    const std::string src(c->DisplayText());
+    if (src.find(delimiter) == std::string::npos) continue;
+    std::vector<std::string> parts;
+    std::size_t pos = 0;
+    while (pos <= src.size()) {
+      const std::size_t hit = src.find(delimiter, pos);
+      std::string_view tok = (hit == std::string::npos) ? std::string_view(src).substr(pos)
+                                                        : std::string_view(src).substr(pos, hit - pos);
+      while (!tok.empty() && (tok.front() == ' ' || tok.front() == '\t')) tok.remove_prefix(1);
+      while (!tok.empty() && (tok.back() == ' ' || tok.back() == '\t')) tok.remove_suffix(1);
+      parts.emplace_back(tok);
+      if (hit == std::string::npos) break;
+      pos = hit + delimiter.size();
+    }
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+      ws.SetCellInput(r, col + static_cast<std::uint32_t>(i), parts[i]);
+    }
+    ++split_rows;
+  }
+  if (split_rows == 0) {
+    state_->RollbackUndoDetach();
+    return 0;
+  }
+  state_->doc->WorkbookData()->RecalculateFormulas();
+  state_->dirty = true;
+  state_->RefreshSearch();
+  state_->NotifyDocChanged();
+  return split_rows;
+}
+
+bool OfficeController::SetSelectionDataValidation(std::vector<std::string> allowed_values) const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+
+  state_->PushUndoAndDetach();
+  auto& vals = state_->doc->WorkbookData()->sheets[state_->active_sheet].validations;
+  vals.erase(std::remove_if(vals.begin(), vals.end(),
+                            [&](const DataValidationRule& r) {
+                              return r.start_row <= r1 && r.end_row >= r0 && r.start_col <= c1 && r.end_col >= c0;
+                            }),
+             vals.end());
+  if (!allowed_values.empty()) {
+    vals.push_back(DataValidationRule{r0, c0, r1, c1, std::move(allowed_values)});
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+std::vector<std::string> OfficeController::CellValidationOptions(std::uint32_t row, std::uint32_t col) const {
+  (void)state_->ObserveDoc();
+  if (!state_->doc || !state_->doc->WorkbookData()) return {};
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return {};
+  for (const auto& rule : state_->doc->WorkbookData()->sheets[state_->active_sheet].validations) {
+    if (row >= rule.start_row && row <= rule.end_row && col >= rule.start_col && col <= rule.end_col) {
+      return rule.allowed_values;
+    }
+  }
+  return {};
+}
+
+bool OfficeController::DefineNamedRange(std::string name, std::string reference) const {
+  if (name.empty() || reference.empty() || !state_->doc || !state_->doc->WorkbookData()) return false;
+  state_->PushUndoAndDetach();
+  auto& names = state_->doc->WorkbookData()->defined_names;
+  for (auto& dn : names) {
+    if (dn.name == name) {
+      dn.formula = std::move(reference);
+      state_->dirty = true;
+      state_->NotifyDocChanged();
+      return true;
+    }
+  }
+  names.push_back(DefinedName{.name = std::move(name), .formula = std::move(reference)});
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::RemoveNamedRange(std::string_view name) const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  auto& ro = state_->doc->WorkbookData()->defined_names;
+  const bool found = std::any_of(ro.begin(), ro.end(), [&](const DefinedName& dn) { return dn.name == name; });
+  if (!found) return false;
+  state_->PushUndoAndDetach();
+  auto& names = state_->doc->WorkbookData()->defined_names;
+  names.erase(std::remove_if(names.begin(), names.end(), [&](const DefinedName& dn) { return dn.name == name; }),
+              names.end());
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::SetActiveSheetPrintArea(std::string a1_range) const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  state_->PushUndoAndDetach();
+  state_->doc->WorkbookData()->sheets[state_->active_sheet].print_area_ref = std::move(a1_range);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
 bool OfficeController::IsActiveSelectionMerged() const {
   (void)state_->ObserveDoc();
   (void)state_->ObserveUi();
@@ -1714,6 +1860,27 @@ bool OfficeController::SelectCellByAddress(std::string_view a1_or_range) const {
     while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
     return sv;
   };
+  const std::string_view key = trim(a1_or_range);
+  for (const auto& dn : state_->doc->WorkbookData()->defined_names) {
+    if (dn.name == key && !dn.formula.empty()) {
+      a1_or_range = dn.formula;
+      if (const std::size_t bang = a1_or_range.find('!'); bang != std::string_view::npos) {
+        std::string sh_name(a1_or_range.substr(0, bang));
+        if (sh_name.size() >= 2 && sh_name.front() == '\'' && sh_name.back() == '\'') {
+          sh_name = sh_name.substr(1, sh_name.size() - 2);
+        }
+        const auto& sheets = state_->doc->WorkbookData()->sheets;
+        for (std::size_t si = 0; si < sheets.size(); ++si) {
+          if (sheets[si].name == sh_name) {
+            SetActiveSheet(si);
+            break;
+          }
+        }
+        a1_or_range = a1_or_range.substr(bang + 1);
+      }
+      break;
+    }
+  }
   auto parse_single = [&](std::string_view tok) -> std::optional<std::pair<std::uint32_t, std::uint32_t>> {
     tok = trim(tok);
     std::string clean;

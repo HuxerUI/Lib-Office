@@ -1639,14 +1639,26 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                               {.label = l_lt, .icon = IconKind::Sparkle, .on_select = [controller] {
                                 controller.AddConditionalFormatRule(ConditionalRuleKind::LessThan, 0.0, "FFC7CE", "9C0006");
                               }},
+                              {.label = Tr(strings::menu_cf_scale), .icon = IconKind::Palette, .on_select = [controller] {
+                                controller.AddConditionalFormatRule(ConditionalRuleKind::ColorScale, 0.0, "");
+                              }},
+                              {.label = Tr(strings::menu_cf_dups), .icon = IconKind::Sparkle, .on_select = [controller] {
+                                controller.AddConditionalFormatRule(ConditionalRuleKind::DuplicateValues, 0.0, "FFDDE0", "9C0006");
+                              }},
                               {.is_divider = true},
                               {.label = l_clr, .icon = IconKind::Close, .on_select = [controller] {
                                 controller.ClearConditionalFormatRules();
                               }},
-                          }, 200.0F);
+                          }, 220.0F);
                         }, true).With(cf_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Dedup, pal.ink, 16.0F), Tr(strings::btn_dedup), pal, false, true,
                         [controller] { controller.RemoveDuplicateRows(); }),
+            FlatToolBtn(OfficeIcon(IconKind::ColPlus, pal.ink, 16.0F), Tr(strings::btn_text_to_cols), pal, false, true,
+                        [controller] { controller.SplitSelectionTextToColumns(","); }),
+            FlatToolBtn(OfficeIcon(IconKind::CheckList, pal.accent, 16.0F), Tr(strings::btn_validation), pal, false, true,
+                        [controller] {
+                          controller.SetSelectionDataValidation({"Planned", "In Progress", "Completed", "Blocked"});
+                        }),
             FlatToolBtn(OfficeIcon(IconKind::Freeze, pal.accent, 16.0F), Tr(strings::btn_freeze), pal,
                         controller.IsTopRowFrozen(), true, [controller] { controller.ToggleFreezeTopRow(); }),
           }.With(Spacing(3.0F)),

@@ -738,6 +738,20 @@ public:
   bool ResizeSheetRow(std::uint32_t row, double height_pt) const;
   /// @brief Auto-fits a worksheet column width to its widest cell display text.
   bool AutoFitSheetColumn(std::uint32_t col) const;
+  /// @brief Auto-fits a worksheet row height to its wrapped or multiline cell content.
+  bool AutoFitSheetRow(std::uint32_t row) const;
+  /// @brief Splits delimited text in the active selection's column across adjacent columns to the right.
+  std::size_t SplitSelectionTextToColumns(std::string_view delimiter) const;
+  /// @brief Attaches a dropdown list validation rule to the active selection (empty list clears overlapping rules).
+  bool SetSelectionDataValidation(std::vector<std::string> allowed_values) const;
+  /// @brief Returns allowed dropdown values for (row, col), or empty when unconstrained.
+  std::vector<std::string> CellValidationOptions(std::uint32_t row, std::uint32_t col) const;
+  /// @brief Defines or updates a named range in Workbook::defined_names.
+  bool DefineNamedRange(std::string name, std::string reference) const;
+  /// @brief Removes a defined name from Workbook::defined_names.
+  bool RemoveNamedRange(std::string_view name) const;
+  /// @brief Sets the print area of the active worksheet (empty clears it).
+  bool SetActiveSheetPrintArea(std::string a1_range) const;
   /// @brief Returns whether the active selection overlaps a merged cell range.
   bool IsActiveSelectionMerged() const;
   /// @brief Merges & centers the active multi-cell selection, or unmerges overlapping merged ranges.

@@ -146,11 +146,70 @@ void TestExpandedFormulaEngineAndAbsoluteFill() {
   EXPECT(Near(*ActiveSheet(c).CellAt(4, 5)->numeric_value, 22.0));
 }
 
+void TestTsvPasteAutoFitRowValidationTextToColsNamesAndCf() {
+  std::cout << "Running TestTsvPasteAutoFitRowValidationTextToColsNamesAndCf...\n";
+  OfficeController c = MakeSalesWorkbook();
+
+  // Multi-row/col TSV paste from external Excel/WPS
+  c.SelectCell(6, 1);
+  EXPECT(c.PasteTextAtSelection("P1\t10\t20\r\nP2\t30\t40\n"));
+  EXPECT(ActiveSheet(c).CellAt(6, 1)->DisplayText() == "P1");
+  EXPECT(Near(*ActiveSheet(c).CellAt(7, 3)->numeric_value, 40.0));
+
+  // Multiline text + AutoFitSheetRow
+  c.EditCell(8, 1, "Line 1\nLine 2\nLine 3");
+  EXPECT(c.AutoFitSheetRow(8));
+  bool found_h = false;
+  for (const auto& sr : ActiveSheet(c).rows) {
+    if (sr.row_index == 8 && sr.height_pt) {
+      EXPECT(*sr.height_pt >= 60.0);
+      found_h = true;
+    }
+  }
+  EXPECT(found_h);
+
+  // Text to Columns
+  c.EditCell(9, 1, "Alice, Engineering, Lead");
+  c.EditCell(10, 1, "Bob, Design, Senior");
+  c.SelectRange(9, 1, 10, 1);
+  EXPECT(c.SplitSelectionTextToColumns(",") == 2);
+  EXPECT(ActiveSheet(c).CellAt(9, 2)->DisplayText() == "Engineering");
+  EXPECT(ActiveSheet(c).CellAt(10, 3)->DisplayText() == "Senior");
+
+  // Data validation dropdowns
+  c.SelectRange(2, 5, 4, 5);
+  EXPECT(c.SetSelectionDataValidation({"Open", "Closed"}));
+  EXPECT(c.CellValidationOptions(3, 5).size() == 2);
+  EXPECT(c.CellValidationOptions(3, 5)[0] == "Open");
+  EXPECT(c.CellValidationOptions(1, 5).empty());
+  EXPECT(c.SetSelectionDataValidation({}));
+  EXPECT(c.CellValidationOptions(3, 5).empty());
+
+  // Named range + Name Box jump
+  EXPECT(c.DefineNamedRange("SalesData", "A2:B4"));
+  EXPECT(c.SelectCellByAddress("SalesData"));
+  const CellSelection sel = c.ActiveCellSelection();
+  EXPECT(sel.anchor_row == 2 && sel.anchor_col == 1 && sel.end_row == 4 && sel.end_col == 2);
+  EXPECT(c.RemoveNamedRange("SalesData"));
+  EXPECT(!c.SelectCellByAddress("SalesData"));
+
+  // Print area & ColorScale / DuplicateValues conditional rules
+  EXPECT(c.SetActiveSheetPrintArea("A1:D10"));
+  EXPECT(ActiveSheet(c).print_area_ref == "A1:D10");
+  c.SelectRange(2, 2, 4, 2);
+  EXPECT(c.AddConditionalFormatRule(ConditionalRuleKind::ColorScale, 0.0, ""));
+  EXPECT(c.AddConditionalFormatRule(ConditionalRuleKind::DuplicateValues, 0.0, "FFDDE0", "9C0006"));
+  EXPECT(ActiveSheet(c).conditional_rules.size() == 2);
+  EXPECT(c.ClearConditionalFormatRules());
+  EXPECT(ActiveSheet(c).conditional_rules.empty());
+}
+
 } // namespace
 
 void RunSpreadsheetFeatureTests() {
   TestSheetChartEditResizeMoveRefresh();
   TestExpandedFormulaEngineAndAbsoluteFill();
+  TestTsvPasteAutoFitRowValidationTextToColsNamesAndCf();
 }
 
 } // namespace office_test

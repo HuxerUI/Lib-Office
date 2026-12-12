@@ -809,6 +809,21 @@ enum class ConditionalRuleKind {
   GreaterThan,
   /// Highlight cells whose numeric value is below the threshold.
   LessThan,
+  /// Three-point or two-point gradient color scale across the rule's numeric range.
+  ColorScale,
+  /// Highlight cells whose display value appears more than once in the rule's range.
+  DuplicateValues,
+};
+
+/// @brief List-based data validation rule attached to a rectangular cell range.
+struct DataValidationRule {
+  std::uint32_t start_row = 1;
+  std::uint32_t start_col = 1;
+  std::uint32_t end_row = 1;
+  std::uint32_t end_col = 1;
+  std::vector<std::string> allowed_values;
+
+  bool operator==(const DataValidationRule&) const = default;
 };
 
 /// @brief One conditional formatting rule applied to a rectangular cell region.
@@ -867,6 +882,10 @@ struct Worksheet {
   std::unordered_map<std::uint32_t, double> col_widths_pt;
   /// Optional six-digit uppercase RGB hex color for the sheet tab accent.
   std::string tab_color_rgb;
+  /// Dropdown list validation rules anchored to rectangular cell regions.
+  std::vector<DataValidationRule> validations;
+  /// Optional print area A1 range (for example, "A1:F20").
+  std::string print_area_ref;
   /// Conditional formatting rules evaluated when painting the grid.
   std::vector<ConditionalRule> conditional_rules;
   /// Active AutoFilter allowed display values per 1-based column.

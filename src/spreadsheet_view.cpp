@@ -442,11 +442,22 @@ public:
           return PointerResult::Handled;
         }
 
-        // 3. Row header border drag-resize / select row
+        // 3. Row header border drag-resize / double-click auto-fit / select row
         if (event.position.x < m.row_hdr_w && event.position.y >= m.col_hdr_h) {
           CancelInlineEdit();
           if (shared_->options.editable) {
             if (auto row_edge = HitTestRowDivider(event.position.y, m, sy)) {
+              const auto now = std::chrono::steady_clock::now();
+              const double ms = std::chrono::duration<double, std::milli>(now - last_row_hdr_click_time_).count();
+              const bool is_double = (ms < 420.0 && last_row_hdr_click_row_ == *row_edge);
+              last_row_hdr_click_time_ = now;
+              last_row_hdr_click_row_ = *row_edge;
+              if (is_double) {
+                shared_->controller.AutoFitSheetRow(*row_edge);
+                dirty_paint_ = true;
+                InvalidatePaint();
+                return PointerResult::Handled;
+              }
               drag_mode_ = DragMode::ResizeRow;
               drag_pointer_id_ = event.pointer_id;
               resize_index_ = *row_edge;
@@ -781,11 +792,23 @@ public:
       return nullptr;
     };
 
-    // Precompute DataBar numeric min/max bounds for conditional rules
+    // Precompute DataBar/ColorScale bounds and DuplicateValues frequency maps for conditional rules
     std::vector<std::pair<double, double>> rule_minmax(ws.conditional_rules.size(), {0.0, 1.0});
+    std::vector<std::unordered_map<std::string, std::size_t>> rule_dups(ws.conditional_rules.size());
     for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
       const auto& rule = ws.conditional_rules[ri];
-      if (rule.kind != ConditionalRuleKind::DataBar) continue;
+      if (rule.kind == ConditionalRuleKind::DuplicateValues) {
+        for (const auto& sr : ws.rows) {
+          if (sr.row_index < rule.start_row || sr.row_index > rule.end_row) continue;
+          for (const auto& cc : sr.cells) {
+            if (cc.col < rule.start_col || cc.col > rule.end_col) continue;
+            const std::string_view dt = cc.DisplayText();
+            if (!dt.empty()) ++rule_dups[ri][std::string(dt)];
+          }
+        }
+        continue;
+      }
+      if (rule.kind != ConditionalRuleKind::DataBar && rule.kind != ConditionalRuleKind::ColorScale) continue;
       double mn = 0.0;
       double mx = 0.0;
       bool any = false;
@@ -798,7 +821,8 @@ public:
           else { mn = std::min(mn, v); mx = std::max(mx, v); }
         }
       }
-      if (any) rule_minmax[ri] = {std::min(0.0, mn), std::max(mx, mn + 1e-6)};
+      if (any) rule_minmax[ri] = {(rule.kind == ConditionalRuleKind::ColorScale ? mn : std::min(0.0, mn)),
+                                  std::max(mx, mn + 1e-6)};
     }
     const bool has_autofilter = !ws.auto_filter_ref.empty();
     const std::uint32_t af_max_col = std::max<std::uint32_t>(ws.max_col, 1U);
@@ -820,12 +844,37 @@ public:
             const float frac = static_cast<float>(std::clamp((v - lo) / std::max(1e-6, hi - lo), 0.0, 1.0));
             const Color bar_c = ParseHexColor(rule.fill_rgb, Color::Rgb(99, 195, 132));
             cf_databar = std::make_pair(frac, Color{bar_c.red, bar_c.green, bar_c.blue, 0.34F});
+          } else if (rule.kind == ConditionalRuleKind::ColorScale) {
+            const double lo = rule_minmax[ri].first;
+            const double hi = rule_minmax[ri].second;
+            const float t = static_cast<float>(std::clamp((v - lo) / std::max(1e-6, hi - lo), 0.0, 1.0));
+            const auto lerp_u8 = [](int a, int b, float u) {
+              return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(a + (b - a) * u)), 0, 255));
+            };
+            if (t < 0.5F) {
+              const float u = t * 2.0F;
+              bg_col = Color::Rgb(lerp_u8(248, 255, u), lerp_u8(190, 235, u), lerp_u8(186, 156, u));
+            } else {
+              const float u = (t - 0.5F) * 2.0F;
+              bg_col = Color::Rgb(lerp_u8(255, 167, u), lerp_u8(235, 224, u), lerp_u8(156, 178, u));
+            }
           } else if (rule.kind == ConditionalRuleKind::GreaterThan && v > rule.threshold) {
             if (!rule.fill_rgb.empty()) bg_col = ParseHexColor(rule.fill_rgb, bg_col);
             if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
           } else if (rule.kind == ConditionalRuleKind::LessThan && v < rule.threshold) {
             if (!rule.fill_rgb.empty()) bg_col = ParseHexColor(rule.fill_rgb, bg_col);
             if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
+          }
+        }
+      }
+      if (cell && !cell->DisplayText().empty()) {
+        for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
+          const auto& rule = ws.conditional_rules[ri];
+          if (rule.kind != ConditionalRuleKind::DuplicateValues) continue;
+          if (r < rule.start_row || r > rule.end_row || c < rule.start_col || c > rule.end_col) continue;
+          if (auto it = rule_dups[ri].find(std::string(cell->DisplayText())); it != rule_dups[ri].end() && it->second > 1) {
+            bg_col = rule.fill_rgb.empty() ? Color::Rgb(255, 221, 224) : ParseHexColor(rule.fill_rgb, Color::Rgb(255, 221, 224));
+            cf_text_override = rule.text_rgb.empty() ? Color::Rgb(156, 0, 6) : ParseHexColor(rule.text_rgb, Color::Rgb(156, 0, 6));
           }
         }
       }
@@ -947,6 +996,50 @@ public:
         // Bottom-right Fill Handle square
         paint.DrawRect({sr.x + sr.width - 5.5F, sr.y + sr.height - 5.5F, 6.0F, 6.0F}, accent);
         paint.DrawBorder({sr.x + sr.width - 5.5F, sr.y + sr.height - 5.5F, 6.0F, 6.0F}, Color::White(), line1);
+      }
+      // Colored formula-reference highlights while editing a formula in the formula bar
+      if (shared_->controller.IsFormulaReferencePickActive()) {
+        const std::string draft = shared_->controller.ActiveFormulaDraft();
+        static constexpr std::array<Color, 5> kRefCols = {
+            Color::Rgb(37, 99, 235), Color::Rgb(220, 38, 38), Color::Rgb(147, 51, 234),
+            Color::Rgb(217, 119, 6), Color::Rgb(13, 148, 136)};
+        std::size_t color_idx = 0;
+        std::size_t p = 0;
+        while (p < draft.size()) {
+          if (draft[p] == '$' || std::isalpha(static_cast<unsigned char>(draft[p]))) {
+            const std::size_t start = p;
+            while (p < draft.size() && (std::isalnum(static_cast<unsigned char>(draft[p])) || draft[p] == '$' || draft[p] == ':')) ++p;
+            const std::string_view tok(draft.data() + start, p - start);
+            auto parse_part = [](std::string_view sv) -> std::optional<std::pair<std::uint32_t, std::uint32_t>> {
+              std::string clean;
+              for (char ch : sv) if (ch != '$') clean.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
+              return CellAddress::Parse(clean);
+            };
+            std::optional<std::pair<std::uint32_t, std::uint32_t>> a, b;
+            if (const std::size_t col_pos = tok.find(':'); col_pos != std::string_view::npos) {
+              a = parse_part(tok.substr(0, col_pos));
+              b = parse_part(tok.substr(col_pos + 1));
+            } else {
+              a = parse_part(tok);
+              b = a;
+            }
+            if (a && b && a->first > 0 && a->second > 0 && b->first > 0 && b->second > 0) {
+              const std::uint32_t rr0 = std::min(a->first, b->first), rr1 = std::max(a->first, b->first);
+              const std::uint32_t cc0 = std::min(a->second, b->second), cc1 = std::max(a->second, b->second);
+              const Rect rr{CellLeftX(cc0, m, sx, is_frozen_c), CellTopY(rr0, m, sy, is_frozen_r),
+                            CellRightX(cc1, m, sx, is_frozen_c) - CellLeftX(cc0, m, sx, is_frozen_c),
+                            CellBottomY(rr1, m, sy, is_frozen_r) - CellTopY(rr0, m, sy, is_frozen_r)};
+              if (rr.Intersects(clip_rect)) {
+                const Color rc = kRefCols[color_idx % kRefCols.size()];
+                paint.DrawRect(rr, Color{rc.red, rc.green, rc.blue, 0.12F});
+                paint.DrawBorder(rr, rc, line2);
+              }
+              ++color_idx;
+            }
+          } else {
+            ++p;
+          }
+        }
       }
       // Live Fill Handle target preview overlay
       if (drag_mode_ == DragMode::FillHandle) {
@@ -1631,6 +1724,8 @@ private:
   std::uint32_t last_click_c_ = 0;
   std::chrono::steady_clock::time_point last_hdr_click_time_{};
   std::uint32_t last_hdr_click_col_ = 0;
+  std::chrono::steady_clock::time_point last_row_hdr_click_time_{};
+  std::uint32_t last_row_hdr_click_row_ = 0;
   float scroll_drag_offset_ = 0.0F;
   std::size_t drag_chart_index_ = 0;
   std::optional<std::size_t> selected_chart_index_;
@@ -1734,8 +1829,12 @@ View PopupCellEditor(PopupContext ctx, std::shared_ptr<SpreadsheetSharedState> s
     *finalized = true;
     shared->inline_edit_active = false;
     shared->active_edit_layer.reset();
+    shared->controller.SetFormulaEditingDraft(false, {});
     if (commit && *draft != initial_text) {
       shared->controller.EditCell(row, col, *draft);
+      if (draft->find('\n') != std::string::npos) {
+        shared->controller.AutoFitSheetRow(row);
+      }
     }
     if (move_dr != 0 || move_dc != 0) {
       shared->controller.MoveCellSelection(move_dr, move_dc);
@@ -1744,28 +1843,61 @@ View PopupCellEditor(PopupContext ctx, std::shared_ptr<SpreadsheetSharedState> s
     (void)shared->grid_handle.RequestFocus(false);
   };
 
-  return Theme(def,
-               TextField(val)
-                   .OnChanged([val, draft](const TextEditingValue& v) {
-                     val = v;
-                     *draft = v.text;
-                   })
-                   .OnSubmitted([finish] { finish(true, 1, 0); })
-                   .With(Frame{.width = std::max(88.0F, rect.width + 20.0F),
-                               .height = std::max(24.0F, rect.height)},
-                         tf_handle,
-                         AutoFocusOnceModifier{tf_handle, cur_key})
-                   .On<ViewEvents::KeyDown>([finish](const KeyEvent& ev) {
-                     if (ev.key == Key::Escape) {
-                       finish(false, 0, 0);
-                       return true;
-                     }
-                     if (ev.key == Key::Tab) {
-                       finish(true, 0, ev.modifiers.shift ? -1 : 1);
-                       return true;
-                     }
-                     return false;
-                   }));
+  const std::vector<std::string> valid_opts = shared->controller.CellValidationOptions(row, col);
+  Views box;
+  box.Add(Theme(def,
+                TextField(val)
+                    .OnChanged([val, draft, shared](const TextEditingValue& v) {
+                      val = v;
+                      *draft = v.text;
+                      shared->controller.SetFormulaEditingDraft(!v.text.empty() && v.text.front() == '=', v.text);
+                    })
+                    .OnSubmitted([finish] { finish(true, 1, 0); })
+                    .With(Frame{.width = std::max(108.0F, rect.width + 24.0F),
+                                .height = std::max(24.0F, rect.height)},
+                          tf_handle,
+                          AutoFocusOnceModifier{tf_handle, cur_key})
+                    .On<ViewEvents::KeyDown>([finish, val, draft](const KeyEvent& ev) {
+                      if (ev.key == Key::Escape) {
+                        finish(false, 0, 0);
+                        return true;
+                      }
+                      if (ev.key == Key::Enter && ev.modifiers.alt) {
+                        TextEditingValue next = val;
+                        next.text.push_back('\n');
+                        next.selection = {static_cast<TextOffset>(next.text.size()),
+                                          static_cast<TextOffset>(next.text.size())};
+                        val = next;
+                        *draft = next.text;
+                        return true;
+                      }
+                      if (ev.key == Key::Tab) {
+                        finish(true, 0, ev.modifiers.shift ? -1 : 1);
+                        return true;
+                      }
+                      return false;
+                    })));
+  if (!valid_opts.empty()) {
+    Views items;
+    for (const std::string& opt : valid_opts) {
+      items.Add(Row {
+        Text(opt).Style(TextStyle{Font::System(11.5F), Color::Rgb(31, 35, 40)}),
+      }.With(Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
+             Background(Color::White()),
+             PointerCursor(PointerCursorKind::Hand))
+          .OnClick([draft, finish, opt] {
+            *draft = opt;
+            finish(true, 1, 0);
+          }));
+    }
+    box.Add(Column { std::move(items) }.With(
+        Frame{.width = std::max(108.0F, rect.width + 24.0F)},
+        Background(Color::White()),
+        Border(Color::Rgb(203, 210, 220), 1.0F),
+        CornerRadius(4.0F),
+        CrossAlign(CrossAxisAlignment::Stretch)));
+  }
+  return Column { std::move(box) }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 } // namespace
