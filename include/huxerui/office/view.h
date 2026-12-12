@@ -610,6 +610,21 @@ public:
   bool SetActiveCellVerticalAlign(TableVerticalAlign valign) const;
   /// @brief Increases (+1) or decreases (-1) displayed decimal places on numeric cells in the active selection.
   bool AdjustActiveCellDecimals(int delta) const;
+  /// @brief Returns whether header AutoFilter dropdowns are enabled on the active worksheet.
+  bool IsAutoFilterEnabled() const;
+  /// @brief Toggles AutoFilter on Row 1 of the active worksheet (clears active row filters when disabled).
+  bool ToggleAutoFilter() const;
+  /// @brief Filters rows >= 2 on the active worksheet by allowed display values for a column (empty clears filter).
+  bool ApplyColumnFilter(std::uint32_t col, std::vector<std::string> allowed_values) const;
+  /// @brief Collects sorted distinct display values in rows >= 2 for the given 1-based column.
+  std::vector<std::string> DistinctColumnValues(std::uint32_t col) const;
+  /// @brief Adds a conditional formatting rule covering the active selection.
+  bool AddConditionalFormatRule(ConditionalRuleKind kind, double threshold = 0.0,
+                                std::string fill_rgb = {}, std::string text_rgb = {}) const;
+  /// @brief Clears all conditional formatting rules on the active worksheet.
+  bool ClearConditionalFormatRules() const;
+  /// @brief Sets or clears the six-digit RGB hex tab color on the active worksheet.
+  bool SetActiveSheetTabColor(std::string rgb) const;
   /// @brief Edits a cell on the active worksheet, recalculates formulas, and records an Undo snapshot.
   /// @param row 1-based row coordinate.
   /// @param col 1-based column coordinate.

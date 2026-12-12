@@ -850,6 +850,72 @@ void TestInteractiveEditingAndFormatting() {
     EXPECT(ctrl.Document()->WorkbookData()->sheets[0].CellAt(2, 1)->DisplayText() == "10.000");
     EXPECT(ctrl.AdjustActiveCellDecimals(-2));
     EXPECT(ctrl.Document()->WorkbookData()->sheets[0].CellAt(2, 1)->DisplayText() == "10.0");
+
+    // B1-3: Extended formula engine (IF, SUMIF, COUNTIF, VLOOKUP, MEDIAN, CONCAT/LEFT/RIGHT/LEN, cross-sheet refs),
+    // AutoFilter row hiding, Conditional Formatting, and Sheet Tab Color
+    OfficeController fctrl(OfficeDocument::CreateWorkbook("FormulaLab"));
+    fctrl.RenameActiveSheet("Summary");
+    fctrl.EditCell(1, 1, "Region");
+    fctrl.EditCell(1, 2, "Revenue");
+    fctrl.EditCell(2, 1, "APAC");
+    fctrl.EditCell(2, 2, "120");
+    fctrl.EditCell(3, 1, "EMEA");
+    fctrl.EditCell(3, 2, "80");
+    fctrl.EditCell(4, 1, "APAC");
+    fctrl.EditCell(4, 2, "200");
+
+    fctrl.EditCell(2, 3, "=IF(B2>100,\"High\",\"Low\")");
+    fctrl.EditCell(3, 3, "=IF(B3>100,\"High\",\"Low\")");
+    fctrl.EditCell(5, 1, "=SUMIF(A2:A4,\"APAC\",B2:B4)");
+    fctrl.EditCell(5, 2, "=COUNTIF(B2:B4,\">100\")");
+    fctrl.EditCell(5, 3, "=VLOOKUP(\"EMEA\",A2:B4,2,FALSE)");
+    fctrl.EditCell(6, 1, "=MEDIAN(B2:B4)");
+    fctrl.EditCell(6, 2, "=CONCAT(LEFT(A2,2),\"-\",LEN(A2))");
+    fctrl.EditCell(6, 3, "=POWER(3,2)+SQRT(16)");
+
+    const auto& s0 = fctrl.Document()->WorkbookData()->sheets[0];
+    EXPECT(s0.CellAt(2, 3)->DisplayText() == "High");
+    EXPECT(s0.CellAt(3, 3)->DisplayText() == "Low");
+    EXPECT(std::fabs(*s0.CellAt(5, 1)->numeric_value - 320.0) < 0.01);
+    EXPECT(std::fabs(*s0.CellAt(5, 2)->numeric_value - 2.0) < 0.01);
+    EXPECT(std::fabs(*s0.CellAt(5, 3)->numeric_value - 80.0) < 0.01);
+    EXPECT(std::fabs(*s0.CellAt(6, 1)->numeric_value - 120.0) < 0.01);
+    EXPECT(s0.CellAt(6, 2)->DisplayText() == "AP-4");
+    EXPECT(std::fabs(*s0.CellAt(6, 3)->numeric_value - 13.0) < 0.01);
+
+    // Cross-sheet formula reference
+    fctrl.AddSheet("Q2 Data");
+    fctrl.EditCell(1, 1, "500");
+    fctrl.EditCell(1, 2, "=Summary!B4+'Q2 Data'!A1");
+    EXPECT(std::fabs(*fctrl.Document()->WorkbookData()->sheets[1].CellAt(1, 2)->numeric_value - 700.0) < 0.01);
+    fctrl.SetActiveSheet(0);
+    fctrl.EditCell(4, 2, "250");
+    EXPECT(std::fabs(*fctrl.Document()->WorkbookData()->sheets[1].CellAt(1, 2)->numeric_value - 750.0) < 0.01);
+
+    // AutoFilter + Conditional Formatting + Tab Color
+    EXPECT(!fctrl.IsAutoFilterEnabled());
+    EXPECT(fctrl.ToggleAutoFilter());
+    EXPECT(fctrl.IsAutoFilterEnabled());
+    const auto vals = fctrl.DistinctColumnValues(1);
+    EXPECT(vals.size() >= 2);
+    EXPECT(fctrl.ApplyColumnFilter(1, {"EMEA"}));
+    bool row2_hidden = false;
+    bool row3_hidden = false;
+    for (const auto& sr : fctrl.Document()->WorkbookData()->sheets[0].rows) {
+      if (sr.row_index == 2) row2_hidden = sr.hidden;
+      if (sr.row_index == 3) row3_hidden = sr.hidden;
+    }
+    EXPECT(row2_hidden && !row3_hidden);
+    EXPECT(fctrl.ApplyColumnFilter(1, {}));
+
+    fctrl.SelectRange(2, 2, 4, 2);
+    EXPECT(fctrl.AddConditionalFormatRule(ConditionalRuleKind::DataBar));
+    EXPECT(fctrl.Document()->WorkbookData()->sheets[0].conditional_rules.size() == 1);
+    EXPECT(fctrl.ClearConditionalFormatRules());
+    EXPECT(fctrl.Document()->WorkbookData()->sheets[0].conditional_rules.empty());
+
+    EXPECT(fctrl.SetActiveSheetTabColor("2B579A"));
+    EXPECT(fctrl.Document()->WorkbookData()->sheets[0].tab_color_rgb == "2B579A");
   }
 }
 

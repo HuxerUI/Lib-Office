@@ -3439,6 +3439,149 @@ bool OfficeController::AdjustActiveCellDecimals(int delta) const {
   return true;
 }
 
+bool OfficeController::IsAutoFilterEnabled() const {
+  (void)state_->ObserveDoc();
+  (void)state_->ObserveUi();
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  return !state_->doc->WorkbookData()->sheets[state_->active_sheet].auto_filter_ref.empty();
+}
+
+bool OfficeController::ToggleAutoFilter() const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  if (ws.auto_filter_ref.empty()) {
+    const std::uint32_t last_c = std::max<std::uint32_t>(ws.max_col, 1U);
+    const std::uint32_t last_r = std::max<std::uint32_t>(ws.max_row, 1U);
+    ws.auto_filter_ref = "A1:" + CellAddress::Format(last_r, last_c);
+  } else {
+    ws.auto_filter_ref.clear();
+    ws.active_column_filters.clear();
+    for (auto& sr : ws.rows) sr.hidden = false;
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ApplyColumnFilter(std::uint32_t col, std::vector<std::string> allowed_values) const {
+  if (col == 0 || !state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  if (ws.auto_filter_ref.empty()) {
+    ws.auto_filter_ref = "A1:" + CellAddress::Format(std::max<std::uint32_t>(ws.max_row, 1U),
+                                                     std::max<std::uint32_t>(ws.max_col, col));
+  }
+  if (allowed_values.empty()) {
+    ws.active_column_filters.erase(col);
+  } else {
+    ws.active_column_filters[col] = std::move(allowed_values);
+  }
+  // Re-evaluate row visibility across all active column filters (Row 1 header stays visible)
+  for (auto& sr : ws.rows) {
+    if (sr.row_index <= 1) {
+      sr.hidden = false;
+      continue;
+    }
+    bool visible = true;
+    for (const auto& [fcol, allowed] : ws.active_column_filters) {
+      std::string val;
+      for (const auto& cell : sr.cells) {
+        if (cell.col == fcol) {
+          val = std::string(cell.DisplayText());
+          break;
+        }
+      }
+      if (std::find(allowed.begin(), allowed.end(), val) == allowed.end()) {
+        visible = false;
+        break;
+      }
+    }
+    sr.hidden = !visible;
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+std::vector<std::string> OfficeController::DistinctColumnValues(std::uint32_t col) const {
+  (void)state_->ObserveDoc();
+  (void)state_->ObserveUi();
+  std::vector<std::string> vals;
+  if (col == 0 || !state_->doc || !state_->doc->WorkbookData()) return vals;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return vals;
+  const auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  std::unordered_set<std::string> seen;
+  for (const auto& sr : ws.rows) {
+    if (sr.row_index <= 1) continue;
+    std::string txt;
+    for (const auto& cell : sr.cells) {
+      if (cell.col == col) { txt = std::string(cell.DisplayText()); break; }
+    }
+    if (!txt.empty() && seen.insert(txt).second) vals.push_back(std::move(txt));
+  }
+  std::sort(vals.begin(), vals.end());
+  return vals;
+}
+
+bool OfficeController::AddConditionalFormatRule(ConditionalRuleKind kind, double threshold,
+                                                std::string fill_rgb, std::string text_rgb) const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  state_->PushUndoAndDetach();
+  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  if (fill_rgb.empty()) {
+    if (kind == ConditionalRuleKind::DataBar) fill_rgb = "63C384";
+    else if (kind == ConditionalRuleKind::GreaterThan) fill_rgb = "C6EFCE";
+    else fill_rgb = "FFC7CE";
+  }
+  if (text_rgb.empty()) {
+    if (kind == ConditionalRuleKind::GreaterThan) text_rgb = "006100";
+    else if (kind == ConditionalRuleKind::LessThan) text_rgb = "9C0006";
+  }
+  ws.conditional_rules.push_back(ConditionalRule{
+      .kind = kind,
+      .start_row = r0,
+      .start_col = c0,
+      .end_row = r1,
+      .end_col = c1,
+      .threshold = threshold,
+      .fill_rgb = std::move(fill_rgb),
+      .text_rgb = std::move(text_rgb),
+  });
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::ClearConditionalFormatRules() const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  if (state_->doc->WorkbookData()->sheets[state_->active_sheet].conditional_rules.empty()) return false;
+  state_->PushUndoAndDetach();
+  state_->doc->WorkbookData()->sheets[state_->active_sheet].conditional_rules.clear();
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::SetActiveSheetTabColor(std::string rgb) const {
+  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+  state_->PushUndoAndDetach();
+  state_->doc->WorkbookData()->sheets[state_->active_sheet].tab_color_rgb = std::move(rgb);
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
 bool OfficeController::EditCell(std::uint32_t row, std::uint32_t col, std::string_view input) const {
   if (!state_->doc || !state_->doc->WorkbookData()) return false;
   state_->PushUndoAndDetach();

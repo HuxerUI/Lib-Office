@@ -10,6 +10,7 @@ namespace huxerui::office::internal {
 
 struct SpreadsheetSurfaceCallbacks {
   std::function<void(Point window_pos)> on_context_menu;
+  std::function<void(std::uint32_t col, Point window_pos)> on_filter_column;
 };
 
 [[huxerui::composable]]

@@ -2156,6 +2156,7 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
   auto cell_fill_anchor = UseViewHandle();
   auto cell_text_anchor = UseViewHandle();
   auto cell_border_anchor = UseViewHandle();
+  auto cf_anchor = UseViewHandle();
   auto slide_layout_anchor = UseViewHandle();
   auto slide_bg_anchor = UseViewHandle();
   auto tbl_fill_anchor = UseViewHandle();
@@ -3193,6 +3194,14 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                         [controller] { controller.InsertFunctionAtActiveCell("MIN"); }),
             FlatToolBtn(OfficeIcon(IconKind::AutoSum, pal.ink, 16.0F), "MAX", pal, false, true,
                         [controller] { controller.InsertFunctionAtActiveCell("MAX"); }),
+            FlatToolBtn(OfficeIcon(IconKind::FormulaFx, pal.accent, 15.0F), "IF", pal, false, true,
+                        [controller] { controller.CommitFormulaBar("=IF(A1>0,\"Yes\",\"No\")"); }),
+            FlatToolBtn(OfficeIcon(IconKind::FormulaFx, pal.ink, 15.0F), "SUMIF", pal, false, true,
+                        [controller] { controller.CommitFormulaBar("=SUMIF(A2:A10,\">0\",B2:B10)"); }),
+            FlatToolBtn(OfficeIcon(IconKind::FormulaFx, pal.ink, 15.0F), "VLOOKUP", pal, false, true,
+                        [controller] { controller.CommitFormulaBar("=VLOOKUP(A2,A2:C10,2,FALSE)"); }),
+            FlatToolBtn(OfficeIcon(IconKind::FormulaFx, pal.ink, 15.0F), "CONCAT", pal, false, true,
+                        [controller] { controller.CommitFormulaBar("=CONCAT(A1,\" \",B1)"); }),
           }.With(Spacing(2.0F)),
           Tr(strings::grp_function_lib), pal));
       groups.Add(RibbonGroup(
@@ -3279,6 +3288,30 @@ huxerui::View OfficeRibbonView(OfficeController controller, OfficeRibbonCallback
                         [controller] { controller.SortActiveSheetByColumn(true); }),
             FlatToolBtn(OfficeIcon(IconKind::SortDesc, pal.accent, 16.0F), Tr(strings::btn_sort_za), pal, false, true,
                         [controller] { controller.SortActiveSheetByColumn(false); }),
+            FlatToolBtn(OfficeIcon(IconKind::Grid, pal.accent, 16.0F), Tr(strings::btn_autofilter), pal,
+                        controller.IsAutoFilterEnabled(), true,
+                        [controller] { controller.ToggleAutoFilter(); }),
+            FlatToolBtn(OfficeIcon(IconKind::Palette, pal.accent, 16.0F), Tr(strings::btn_cond_fmt), pal, false, true,
+                        [popup, cf_anchor, pal, controller,
+                         l_bar = Tr(strings::menu_cf_databars), l_gt = Tr(strings::menu_cf_gt_avg),
+                         l_lt = Tr(strings::menu_cf_lt_zero), l_clr = Tr(strings::menu_cf_clear)] {
+                          ShowOfficeMenuPopup(popup, cf_anchor, pal, {
+                              {.label = l_bar, .icon = IconKind::Chart, .on_select = [controller] {
+                                controller.AddConditionalFormatRule(ConditionalRuleKind::DataBar, 0.0, "63C384");
+                              }},
+                              {.label = l_gt, .icon = IconKind::Sparkle, .on_select = [controller] {
+                                const auto met = controller.ActiveSelectionMetrics();
+                                controller.AddConditionalFormatRule(ConditionalRuleKind::GreaterThan, met.average, "C6EFCE", "006100");
+                              }},
+                              {.label = l_lt, .icon = IconKind::Sparkle, .on_select = [controller] {
+                                controller.AddConditionalFormatRule(ConditionalRuleKind::LessThan, 0.0, "FFC7CE", "9C0006");
+                              }},
+                              {.is_divider = true},
+                              {.label = l_clr, .icon = IconKind::Close, .on_select = [controller] {
+                                controller.ClearConditionalFormatRules();
+                              }},
+                          }, 200.0F);
+                        }, true).With(cf_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Dedup, pal.ink, 16.0F), Tr(strings::btn_dedup), pal, false, true,
                         [controller] { controller.RemoveDuplicateRows(); }),
             FlatToolBtn(OfficeIcon(IconKind::Freeze, pal.accent, 16.0F), Tr(strings::btn_freeze), pal,
@@ -3849,10 +3882,40 @@ huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOp
   const Worksheet& ws = sheets[s_idx];
   const float zoom = controller.Zoom();
 
+  auto open_filter_popup = [ctx_popup, pal, controller,
+                            l_asc = Tr(strings::ctx_sort_asc), l_desc = Tr(strings::ctx_sort_desc),
+                            l_all = Tr(strings::menu_filter_all)](std::uint32_t col, Point pos) {
+    const auto vals = controller.DistinctColumnValues(col);
+    std::vector<OfficeMenuOption> items;
+    items.push_back({.label = l_asc, .icon = IconKind::SortAsc, .on_select = [controller, col] {
+      controller.SelectCell(1, col);
+      controller.SortActiveSheetByColumn(true);
+    }});
+    items.push_back({.label = l_desc, .icon = IconKind::SortDesc, .on_select = [controller, col] {
+      controller.SelectCell(1, col);
+      controller.SortActiveSheetByColumn(false);
+    }});
+    items.push_back({.is_divider = true});
+    items.push_back({.label = l_all, .icon = IconKind::Check, .on_select = [controller, col] {
+      controller.ApplyColumnFilter(col, {});
+    }});
+    const std::size_t limit = std::min<std::size_t>(vals.size(), 12);
+    for (std::size_t vi = 0; vi < limit; ++vi) {
+      const std::string& v = vals[vi];
+      items.push_back({.label = v, .on_select = [controller, col, v] {
+        controller.ApplyColumnFilter(col, {v});
+      }});
+    }
+    ShowOfficeContextMenuAt(ctx_popup, pos, pal, {}, std::move(items), 210.0F);
+  };
+
   Views grid_col_views;
   grid_col_views.Add(internal::SpreadsheetGridSurface(
       controller, options,
-      internal::SpreadsheetSurfaceCallbacks{.on_context_menu = open_excel_ctx}));
+      internal::SpreadsheetSurfaceCallbacks{
+          .on_context_menu = open_excel_ctx,
+          .on_filter_column = open_filter_popup,
+      }));
 
   if (!ws.charts.empty()) {
     Views chart_strip;
@@ -3872,12 +3935,47 @@ huxerui::View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOp
 }
 
 [[huxerui::composable]]
+View SheetRenamePopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
+                            std::string current_name) {
+  auto name_val = UseState(TextEditingValue::FromText(current_name));
+  auto input_theme = CompactInputTheme(pal.accent, false, 12.0F, FontWeight::Regular, pal.ink, 28.0F, {}, pal.surface);
+  return Column {
+    Text(Tr(strings::menu_rename_sheet))
+        .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Theme(input_theme,
+          TextField(name_val)
+              .Placeholder(Tr(strings::sheet_rename_placeholder))
+              .OnChanged([name_val](const TextEditingValue& v) { name_val = v; })
+              .OnSubmitted([controller, name_val, ctx] {
+                if (!name_val->text.empty()) controller.RenameActiveSheet(name_val->text);
+                ctx.Dismiss();
+              })),
+    Row {
+      Spacer(),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(12.0F, 5.0F)),
+          Background(pal.accent),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, name_val, ctx] {
+            if (!name_val->text.empty()) controller.RenameActiveSheet(name_val->text);
+            ctx.Dismiss();
+          }),
+    }.With(CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
 huxerui::View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
   const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx);
   const OfficeDocument* doc = controller.Document();
   if (!doc || !doc->WorkbookData()) return Row {}.With(Frame{.height = 30.0F});
 
   const std::size_t active = controller.ActiveSheetIndex();
+  auto tab_popup = UsePopup();
   Views tabs;
   tabs.Add(
       Row {
@@ -3886,12 +3984,17 @@ huxerui::View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
       }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(6.0F, 0.0F)), CrossAlign(CrossAxisAlignment::Center)));
 
   const auto& sheets = doc->WorkbookData()->sheets;
+  const std::size_t sheet_count = sheets.size();
   for (std::size_t i = 0; i < sheets.size(); ++i) {
     const bool is_cur = (i == active);
+    const std::string tab_hex = sheets[i].tab_color_rgb;
+    const Color bar_color = !tab_hex.empty() ? ParseHexColor(tab_hex, pal.accent)
+                                             : (is_cur ? pal.accent : Color::Transparent());
+    const std::string sname = sheets[i].name;
     tabs.Add(
         Column {
           Row {
-            Text(sheets[i].name)
+            Text(sname)
                 .Style(TextStyle{
                     Font::System(12.0F).WithWeight(is_cur ? FontWeight::SemiBold : FontWeight::Regular),
                     is_cur ? pal.accent_ink : pal.ink_secondary}),
@@ -3900,14 +4003,59 @@ huxerui::View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
               Padding(EdgeInsets::Symmetric(14.0F, 0.0F)),
               CrossAlign(CrossAxisAlignment::Center)),
           Column {}.With(
-              Frame{.height = 2.0F},
-              Background(is_cur ? pal.accent : Color::Transparent())),
+              Frame{.height = !tab_hex.empty() ? 3.0F : 2.0F},
+              Background(bar_color)),
         }.With(
             Background(is_cur ? pal.surface : Color::Transparent()),
             CornerRadius(CornerRadii{0.0F, 0.0F, 3.0F, 3.0F}),
             CrossAlign(CrossAxisAlignment::Stretch),
             PointerCursor(PointerCursorKind::Hand))
-            .OnClick([controller, i] { controller.SetActiveSheet(i); }));
+            .OnClick([controller, i] { controller.SetActiveSheet(i); })
+            .On<ViewEvents::ContextMenuRequested>(
+                [tab_popup, pal, controller, i, sname, sheet_count,
+                 l_new = Tr(strings::btn_new_sheet), l_dup = Tr(strings::btn_dup_sheet),
+                 l_ren = Tr(strings::menu_rename_sheet), l_del = Tr(strings::btn_del_sheet),
+                 l_clr = Tr(strings::menu_tab_color)](Point pos) {
+                  controller.SetActiveSheet(i);
+                  auto color_row = [pal, controller](const PopupContext& ctx) -> View {
+                    Views dots;
+                    for (const char* hex : {"217346", "2B579A", "D24726", "D97706", "7C3AED", ""}) {
+                      const bool clear = (hex[0] == '\0');
+                      const Color c = clear ? Color::White() : ParseHexColor(hex, pal.accent);
+                      dots.Add(Column {}.With(
+                                   Frame{.width = 18.0F, .height = 18.0F},
+                                   Background(c),
+                                   Border(clear ? pal.danger : pal.border_strong, 1.0F),
+                                   CornerRadius(9.0F),
+                                   PointerCursor(PointerCursorKind::Hand))
+                                   .OnClick([controller, hex_s = std::string(hex), ctx] {
+                                     controller.SetActiveSheetTabColor(hex_s);
+                                     ctx.Dismiss();
+                                   }));
+                    }
+                    return Row { std::move(dots) }.With(Spacing(5.0F), Padding(EdgeInsets::Symmetric(6.0F, 4.0F)),
+                                                        CrossAlign(CrossAxisAlignment::Center));
+                  };
+                  ShowOfficeContextMenuAt(tab_popup, pos, pal, std::move(color_row), {
+                      {.label = l_new, .icon = IconKind::SheetPlus, .on_select = [controller, sheet_count] {
+                        controller.AddSheet("Sheet " + std::to_string(sheet_count + 1));
+                      }},
+                      {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] {
+                        controller.DuplicateActiveSheet();
+                      }},
+                      {.label = l_ren, .icon = IconKind::TrackEdit, .on_select = [tab_popup, pos, pal, controller, sname] {
+                        tab_popup.ShowAt(Point{pos.x, std::max(40.0F, pos.y - 96.0F)},
+                                         [controller, pal, sname](PopupContext ctx) -> View {
+                                           return OfficePopoverShell(SheetRenamePopoverBody(controller, pal, ctx, sname), 228.0F, pal);
+                                         }, PopupOptions{});
+                      }},
+                      {.is_divider = true},
+                      {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] {
+                        controller.DeleteActiveSheet();
+                      }},
+                  }, 192.0F);
+                  (void)l_clr;
+                }));
   }
 
   if (allow_add) {

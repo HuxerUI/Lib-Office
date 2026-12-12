@@ -252,7 +252,21 @@ public:
           }
         }
 
-        // 5. Cell click / double-click / drag-select
+        // 5. Row 1 AutoFilter dropdown badge hit-test
+        if (!ws.auto_filter_ref.empty() && shared_->callbacks.on_filter_column) {
+          if (auto cell = HitTestCell(event.position, m, sx, sy); cell && cell->first == 1 && cell->second <= std::max<std::uint32_t>(ws.max_col, 1U)) {
+            const float cx_r = CellRightX(cell->second, m, sx, cell->second <= m.frozen_cols);
+            const float cy_b = CellBottomY(1, m, sy, m.frozen_rows >= 1);
+            if (event.position.x >= cx_r - 20.0F && event.position.x <= cx_r) {
+              CancelInlineEdit();
+              shared_->controller.SelectCell(1, cell->second);
+              shared_->callbacks.on_filter_column(cell->second, node.LocalToWindow(Point{cx_r - 18.0F, cy_b + 2.0F}));
+              return PointerResult::Handled;
+            }
+          }
+        }
+
+        // 6. Cell click / double-click / drag-select
         if (auto cell = HitTestCell(event.position, m, sx, sy)) {
           std::uint32_t target_r = cell->first;
           std::uint32_t target_c = cell->second;
@@ -449,10 +463,60 @@ public:
       return nullptr;
     };
 
+    // Precompute DataBar numeric min/max bounds for conditional rules
+    std::vector<std::pair<double, double>> rule_minmax(ws.conditional_rules.size(), {0.0, 1.0});
+    for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
+      const auto& rule = ws.conditional_rules[ri];
+      if (rule.kind != ConditionalRuleKind::DataBar) continue;
+      double mn = 0.0;
+      double mx = 0.0;
+      bool any = false;
+      for (const auto& sr : ws.rows) {
+        if (sr.row_index < rule.start_row || sr.row_index > rule.end_row) continue;
+        for (const auto& cc : sr.cells) {
+          if (cc.col < rule.start_col || cc.col > rule.end_col || !cc.numeric_value.has_value()) continue;
+          const double v = *cc.numeric_value;
+          if (!any) { mn = mx = v; any = true; }
+          else { mn = std::min(mn, v); mx = std::max(mx, v); }
+        }
+      }
+      if (any) rule_minmax[ri] = {std::min(0.0, mn), std::max(mx, mn + 1e-6)};
+    }
+    const bool has_autofilter = !ws.auto_filter_ref.empty();
+    const std::uint32_t af_max_col = std::max<std::uint32_t>(ws.max_col, 1U);
+
     auto draw_cell_rect = [&](std::uint32_t r, std::uint32_t c, float x, float y, float w, float h, bool is_merged) {
       const OfficeCell* cell = lookup_cell(r, c);
-      paint.DrawRect({x, y, w, h},
-                     (cell && !cell->fill_rgb.empty()) ? ParseHexColor(cell->fill_rgb, Color::White()) : Color::White());
+      Color bg_col = (cell && !cell->fill_rgb.empty()) ? ParseHexColor(cell->fill_rgb, Color::White()) : Color::White();
+      std::optional<Color> cf_text_override;
+      std::optional<std::pair<float, Color>> cf_databar;
+
+      if (cell && cell->numeric_value.has_value()) {
+        const double v = *cell->numeric_value;
+        for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
+          const auto& rule = ws.conditional_rules[ri];
+          if (r < rule.start_row || r > rule.end_row || c < rule.start_col || c > rule.end_col) continue;
+          if (rule.kind == ConditionalRuleKind::DataBar) {
+            const double lo = rule_minmax[ri].first;
+            const double hi = rule_minmax[ri].second;
+            const float frac = static_cast<float>(std::clamp((v - lo) / std::max(1e-6, hi - lo), 0.0, 1.0));
+            const Color bar_c = ParseHexColor(rule.fill_rgb, Color::Rgb(99, 195, 132));
+            cf_databar = std::make_pair(frac, Color{bar_c.red, bar_c.green, bar_c.blue, 0.34F});
+          } else if (rule.kind == ConditionalRuleKind::GreaterThan && v > rule.threshold) {
+            if (!rule.fill_rgb.empty()) bg_col = ParseHexColor(rule.fill_rgb, bg_col);
+            if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
+          } else if (rule.kind == ConditionalRuleKind::LessThan && v < rule.threshold) {
+            if (!rule.fill_rgb.empty()) bg_col = ParseHexColor(rule.fill_rgb, bg_col);
+            if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
+          }
+        }
+      }
+
+      paint.DrawRect({x, y, w, h}, bg_col);
+      if (cf_databar && cf_databar->first > 0.005F && w > 6.0F && h > 6.0F) {
+        const float bw = (w - 4.0F) * cf_databar->first;
+        paint.DrawRect({x + 2.0F, y + 3.0F, bw, h - 6.0F}, cf_databar->second, CornerRadii{2.0F});
+      }
       if (grid_col.alpha > 0.01F) {
         paint.DrawLine({x + w - 0.5F, y}, {x + w - 0.5F, y + h}, grid_col, line1);
         paint.DrawLine({x, y + h - 0.5F}, {x + w, y + h - 0.5F}, grid_col, line1);
@@ -461,6 +525,8 @@ public:
           paint.DrawLine({x, y}, {x, y + h}, grid_col, line1);
         }
       }
+      const bool show_af_btn = (has_autofilter && r == 1 && c <= af_max_col && w >= 28.0F);
+      const float right_pad = show_af_btn ? 22.0F : 6.0F;
       if (cell) {
         const std::string disp = (show_formulas && !cell->formula.empty())
                                      ? ("=" + cell->formula)
@@ -470,11 +536,12 @@ public:
           const bool is_err = (cell->type == CellValueType::Error);
           TextAlign ta = is_num ? TextAlign::Trailing : TextAlign::Leading;
           if (cell->align != ParagraphAlign::Default) ta = ToTextAlign(cell->align);
-          const Color txt_c = is_err ? danger
-                                     : (!cell->text_rgb.empty() ? ParseHexColor(cell->text_rgb, ink) : ink);
+          Color txt_c = is_err ? danger
+                               : (!cell->text_rgb.empty() ? ParseHexColor(cell->text_rgb, ink) : ink);
+          if (!is_err && cf_text_override.has_value()) txt_c = *cf_text_override;
           const float csz = (cell->font_size_pt.has_value() ? static_cast<float>(*cell->font_size_pt) : 12.0F) * m.zoom;
-          paint.PushClip({x + 2.0F, y + 1.0F, std::max(0.0F, w - 4.0F), std::max(0.0F, h - 2.0F)});
-          paint.DrawText({x + 6.0F, y + 2.0F, std::max(0.0F, w - 12.0F), std::max(0.0F, h - 4.0F)}, disp,
+          paint.PushClip({x + 2.0F, y + 1.0F, std::max(0.0F, w - right_pad + 2.0F), std::max(0.0F, h - 2.0F)});
+          paint.DrawText({x + 6.0F, y + 2.0F, std::max(0.0F, w - 6.0F - right_pad), std::max(0.0F, h - 4.0F)}, disp,
                          TextStyle{MakeCellFont(cell->font_family, csz,
                                                 cell->bold ? FontWeight::Bold : FontWeight::Regular,
                                                 cell->italic ? FontSlant::Italic : FontSlant::Normal),
@@ -494,6 +561,15 @@ public:
           if (cell->border_left) paint.DrawLine({x + 0.5F, y}, {x + 0.5F, y + h}, bc, line125);
           if (cell->border_right) paint.DrawLine({x + w - 0.5F, y}, {x + w - 0.5F, y + h}, bc, line125);
         }
+      }
+      if (show_af_btn) {
+        const bool is_filtered = (ws.active_column_filters.find(c) != ws.active_column_filters.end());
+        const Rect btn{x + w - 18.0F, y + (h - 16.0F) * 0.5F, 15.0F, 16.0F};
+        paint.DrawRect(btn, is_filtered ? accent_soft : Color::Rgb(242, 244, 247), CornerRadii{2.0F});
+        paint.DrawBorder(btn, is_filtered ? accent : Color::Rgb(203, 210, 220), line1);
+        paint.DrawText(btn, "\xE2\x96\xBE",
+                       TextStyle{Font::System(9.5F).WithWeight(FontWeight::Bold), is_filtered ? accent : ink_sec},
+                       TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
       }
     };
 

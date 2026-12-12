@@ -653,6 +653,40 @@ struct CellSelection {
   bool operator==(const CellSelection&) const = default;
 };
 
+struct Workbook;
+
+/// @brief Visual rule kind for worksheet conditional formatting.
+enum class ConditionalRuleKind {
+  /// Horizontal proportional bar scaled across the rule's numeric range.
+  DataBar,
+  /// Highlight cells whose numeric value exceeds the threshold.
+  GreaterThan,
+  /// Highlight cells whose numeric value is below the threshold.
+  LessThan,
+};
+
+/// @brief One conditional formatting rule applied to a rectangular cell region.
+struct ConditionalRule {
+  /// Visual rule type.
+  ConditionalRuleKind kind = ConditionalRuleKind::DataBar;
+  /// 1-based inclusive start row.
+  std::uint32_t start_row = 1;
+  /// 1-based inclusive start column.
+  std::uint32_t start_col = 1;
+  /// 1-based inclusive end row.
+  std::uint32_t end_row = 1;
+  /// 1-based inclusive end column.
+  std::uint32_t end_col = 1;
+  /// Numeric threshold for GreaterThan / LessThan rules.
+  double threshold = 0.0;
+  /// Six-digit uppercase RGB hex bar/fill tint color without '#'.
+  std::string fill_rgb;
+  /// Optional six-digit uppercase RGB hex text color without '#'.
+  std::string text_rgb;
+
+  bool operator==(const ConditionalRule&) const = default;
+};
+
 /// @brief One parsed and editable worksheet inside a Workbook.
 struct Worksheet {
   /// Worksheet tab display name.
@@ -685,6 +719,12 @@ struct Worksheet {
   std::vector<OfficeChart> charts;
   /// Explicit per-column widths in logical pixels (1-based column -> width).
   std::unordered_map<std::uint32_t, double> col_widths_pt;
+  /// Optional six-digit uppercase RGB hex color for the sheet tab accent.
+  std::string tab_color_rgb;
+  /// Conditional formatting rules evaluated when painting the grid.
+  std::vector<ConditionalRule> conditional_rules;
+  /// Active AutoFilter allowed display values per 1-based column.
+  std::unordered_map<std::uint32_t, std::vector<std::string>> active_column_filters;
 
   /// @brief Looks up a cell by 1-based coordinates.
   /// @param row 1-based row coordinate.
@@ -714,7 +754,8 @@ struct Worksheet {
   void SetCellInput(std::uint32_t row, std::uint32_t col, std::string_view input);
 
   /// @brief Re-evaluates all formula cells in this worksheet and updates formula_count and formula_error_count.
-  void RecalculateFormulas();
+  /// @param workbook Optional enclosing workbook enabling cross-sheet references (e.g. Sheet2!A1).
+  void RecalculateFormulas(const Workbook* workbook = nullptr);
 
   /// @brief Inserts a blank row at row_index and shifts existing rows at or below it down by one.
   /// @param row_index 1-based insertion row coordinate (0 is treated as 1).
@@ -757,6 +798,9 @@ struct Workbook {
   /// @param name UTF-8 worksheet name.
   /// @return Mutable pointer to the matching worksheet, or nullptr if absent.
   Worksheet* FindSheetMutable(std::string_view name) noexcept;
+
+  /// @brief Re-evaluates all formulas across all worksheets with cross-sheet reference support.
+  void RecalculateFormulas();
 
   bool operator==(const Workbook&) const = default;
 };
