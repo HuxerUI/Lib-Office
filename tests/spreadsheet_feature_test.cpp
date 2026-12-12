@@ -63,10 +63,94 @@ void TestSheetChartEditResizeMoveRefresh() {
   EXPECT(ActiveSheet(c).charts.empty());
 }
 
+void TestExpandedFormulaEngineAndAbsoluteFill() {
+  std::cout << "Running TestExpandedFormulaEngineAndAbsoluteFill...\n";
+  OfficeController c = MakeSalesWorkbook();
+  c.EditCell(1, 3, "Tier");
+  c.EditCell(2, 3, "A");
+  c.EditCell(3, 3, "B");
+  c.EditCell(4, 3, "A");
+  c.EditCell(1, 4, "Tax");
+  c.EditCell(2, 4, "0.1");
+
+  c.EditCell(6, 1, "=XLOOKUP(\"EMEA\", A2:A4, B2:B4, \"None\")");
+  EXPECT(Near(*ActiveSheet(c).CellAt(6, 1)->numeric_value, 80.0));
+  c.EditCell(6, 2, "=XLOOKUP(\"Missing\", A2:A4, B2:B4, \"Fallback\")");
+  EXPECT(ActiveSheet(c).CellAt(6, 2)->DisplayText() == "Fallback");
+
+  c.EditCell(6, 3, "=INDEX(B2:B4, MATCH(\"AMER\", A2:A4, 0))");
+  EXPECT(Near(*ActiveSheet(c).CellAt(6, 3)->numeric_value, 200.0));
+  c.EditCell(6, 4, "=HLOOKUP(\"Revenue\", A1:C4, 3, FALSE)");
+  EXPECT(Near(*ActiveSheet(c).CellAt(6, 4)->numeric_value, 80.0));
+
+  c.EditCell(7, 1, "=SUMIFS(B2:B4, C2:C4, \"A\", B2:B4, \">150\")");
+  EXPECT(Near(*ActiveSheet(c).CellAt(7, 1)->numeric_value, 200.0));
+  c.EditCell(7, 2, "=COUNTIFS(C2:C4, \"A\", B2:B4, \">=100\")");
+  EXPECT(Near(*ActiveSheet(c).CellAt(7, 2)->numeric_value, 2.0));
+  c.EditCell(7, 3, "=AVERAGEIF(C2:C4, \"A\", B2:B4)");
+  EXPECT(Near(*ActiveSheet(c).CellAt(7, 3)->numeric_value, 160.0));
+  c.EditCell(7, 4, "=SUMPRODUCT(B2:B4, B2:B4)");
+  EXPECT(Near(*ActiveSheet(c).CellAt(7, 4)->numeric_value, 120.0 * 120.0 + 80.0 * 80.0 + 200.0 * 200.0));
+
+  c.EditCell(8, 1, "=IFERROR(1/0, 99)");
+  EXPECT(Near(*ActiveSheet(c).CellAt(8, 1)->numeric_value, 99.0));
+  c.EditCell(8, 2, "=AND(B2>100, NOT(B3>100), OR(B4=200, FALSE))");
+  EXPECT(ActiveSheet(c).CellAt(8, 2)->bool_value.value_or(false));
+  c.EditCell(8, 3, "=ISERROR(1/0)");
+  EXPECT(ActiveSheet(c).CellAt(8, 3)->bool_value.value_or(false));
+  c.EditCell(8, 4, "=ISNUMBER(B2)");
+  EXPECT(ActiveSheet(c).CellAt(8, 4)->bool_value.value_or(false));
+  c.EditCell(8, 5, "=ISBLANK(Z99)");
+  EXPECT(ActiveSheet(c).CellAt(8, 5)->bool_value.value_or(false));
+
+  c.EditCell(9, 1, "=MID(\"HuxerUI-Office\", 9, 6)");
+  EXPECT(ActiveSheet(c).CellAt(9, 1)->DisplayText() == "Office");
+  c.EditCell(9, 2, "=TRIM(\"  hello   world  \")");
+  EXPECT(ActiveSheet(c).CellAt(9, 2)->DisplayText() == "hello world");
+  c.EditCell(9, 3, "=SUBSTITUTE(\"a-b-c\", \"-\", \":\")");
+  EXPECT(ActiveSheet(c).CellAt(9, 3)->DisplayText() == "a:b:c");
+  c.EditCell(9, 4, "=FIND(\"UI\", \"HuxerUI\")");
+  EXPECT(Near(*ActiveSheet(c).CellAt(9, 4)->numeric_value, 6.0));
+  c.EditCell(9, 5, "=SEARCH(\"ui\", \"HuxerUI\")");
+  EXPECT(Near(*ActiveSheet(c).CellAt(9, 5)->numeric_value, 6.0));
+  c.EditCell(9, 6, "=TEXTJOIN(\"|\", TRUE, A2:A4)");
+  EXPECT(ActiveSheet(c).CellAt(9, 6)->DisplayText() == "APAC|EMEA|AMER");
+
+  c.EditCell(10, 1, "=ROUNDUP(3.141, 2)");
+  EXPECT(Near(*ActiveSheet(c).CellAt(10, 1)->numeric_value, 3.15));
+  c.EditCell(10, 2, "=ROUNDDOWN(3.199, 2)");
+  EXPECT(Near(*ActiveSheet(c).CellAt(10, 2)->numeric_value, 3.19));
+  c.EditCell(10, 3, "=MOD(17, 5)");
+  EXPECT(Near(*ActiveSheet(c).CellAt(10, 3)->numeric_value, 2.0));
+  c.EditCell(10, 4, "=INT(4.9)");
+  EXPECT(Near(*ActiveSheet(c).CellAt(10, 4)->numeric_value, 4.0));
+  c.EditCell(10, 5, "=PMT(0.01, 12, 1200)");
+  EXPECT(Near(*ActiveSheet(c).CellAt(10, 5)->numeric_value, -106.6185, 0.05));
+  c.EditCell(10, 6, "=NPV(0.1, 110, 121)");
+  EXPECT(Near(*ActiveSheet(c).CellAt(10, 6)->numeric_value, 200.0));
+  c.EditCell(10, 7, "=STDEV(B2:B4)");
+  EXPECT(Near(*ActiveSheet(c).CellAt(10, 7)->numeric_value, 61.101, 0.05));
+  c.EditCell(10, 8, "=TODAY()");
+  EXPECT(*ActiveSheet(c).CellAt(10, 8)->numeric_value > 45000.0);
+  c.EditCell(10, 9, "=NOW()");
+  EXPECT(*ActiveSheet(c).CellAt(10, 9)->numeric_value >= *ActiveSheet(c).CellAt(10, 8)->numeric_value);
+
+  // Absolute & mixed references preserved during AutoFill, and sheet-name prefixes untouched
+  c.AddSheet("Rates");
+  c.EditCell(2, 1, "2");
+  c.SetActiveSheet(0);
+  c.EditCell(2, 5, "=B2*$D$2+Rates!$A$2");
+  EXPECT(c.AutoFillRange(2, 5, 2, 5, 2, 5, 4, 5));
+  EXPECT(ActiveSheet(c).CellAt(3, 5)->formula == "B3*$D$2+Rates!$A$2");
+  EXPECT(ActiveSheet(c).CellAt(4, 5)->formula == "B4*$D$2+Rates!$A$2");
+  EXPECT(Near(*ActiveSheet(c).CellAt(4, 5)->numeric_value, 22.0));
+}
+
 } // namespace
 
 void RunSpreadsheetFeatureTests() {
   TestSheetChartEditResizeMoveRefresh();
+  TestExpandedFormulaEngineAndAbsoluteFill();
 }
 
 } // namespace office_test

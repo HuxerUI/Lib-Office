@@ -202,7 +202,8 @@ std::string ShiftFormulaReferences(std::string_view formula, int dr, int dc) {
         while (p < formula.size() && std::isdigit(static_cast<unsigned char>(formula[p]))) ++p;
         const std::size_t row_len = p - row_start;
         const bool next_ident = (p < formula.size() &&
-                                 (std::isalnum(static_cast<unsigned char>(formula[p])) || formula[p] == '_' || formula[p] == '('));
+                                 (std::isalnum(static_cast<unsigned char>(formula[p])) || formula[p] == '_' ||
+                                  formula[p] == '(' || formula[p] == '!'));
         if (row_len >= 1 && !next_ident) {
           std::uint32_t col = 0;
           for (std::size_t k = col_start; k < col_start + col_len; ++k) {
@@ -360,7 +361,7 @@ bool OfficeController::AutoFillRange(std::uint32_t src_r0, std::uint32_t src_c0,
     }
   }
 
-  ws.RecalculateFormulas();
+  state_->doc->WorkbookData()->RecalculateFormulas();
   state_->active_cell = CellSelection{dst_r0, dst_c0, dst_r1, dst_c1};
   state_->dirty = true;
   state_->RefreshSearch();
@@ -499,7 +500,7 @@ bool OfficeController::ToggleMergeAndCenterSelection() const {
         .end_row = r1,
         .end_col = c1,
     });
-    ws.RecalculateFormulas();
+    state_->doc->WorkbookData()->RecalculateFormulas();
   }
   state_->dirty = true;
   state_->NotifyDocChanged();
@@ -1092,7 +1093,7 @@ bool OfficeController::DeleteRowAtSelection() const {
     }
   }
   if (ws.max_row > 0) --ws.max_row;
-  ws.RecalculateFormulas();
+  state_->doc->WorkbookData()->RecalculateFormulas();
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;
@@ -1113,7 +1114,7 @@ bool OfficeController::InsertColumnAtSelection() const {
     }
   }
   ++ws.max_col;
-  ws.RecalculateFormulas();
+  state_->doc->WorkbookData()->RecalculateFormulas();
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;
@@ -1331,7 +1332,7 @@ bool OfficeController::ClearActiveCell() const {
       }
     }
   }
-  ws.RecalculateFormulas();
+  state_->doc->WorkbookData()->RecalculateFormulas();
   state_->dirty = true;
   state_->RefreshSearch();
   state_->NotifyDocChanged();
@@ -1476,7 +1477,7 @@ bool OfficeController::DeleteColumnAtSelection() const {
     row.cells = std::move(kept);
   }
   if (ws.max_col > 1) --ws.max_col;
-  ws.RecalculateFormulas();
+  state_->doc->WorkbookData()->RecalculateFormulas();
   state_->dirty = true;
   state_->NotifyDocChanged();
   return true;
@@ -1522,7 +1523,7 @@ std::size_t OfficeController::RemoveDuplicateRows() const {
   }
   ws.rows = std::move(kept);
   ws.max_row = std::max<std::uint32_t>(1, next_row - 1);
-  ws.RecalculateFormulas();
+  state_->doc->WorkbookData()->RecalculateFormulas();
   state_->dirty = true;
   state_->NotifyDocChanged();
   return removed;
