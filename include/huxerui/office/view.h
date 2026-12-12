@@ -767,6 +767,18 @@ public:
   std::optional<std::size_t> SelectedSlideElementIndex() const;
   /// @brief Selects (or deselects when nullopt) an element on the active slide.
   void SelectSlideElement(std::optional<std::size_t> element_index) const;
+  /// @brief Returns all 0-based selected element indices on the active slide (supports multi-select).
+  std::vector<std::size_t> SelectedSlideElements() const;
+  /// @brief Sets the multi-selection list of element indices on the active slide.
+  void SetSelectedSlideElements(std::vector<std::size_t> indices) const;
+  /// @brief Translates a group of slide elements by (dx_pt, dy_pt) in a single Undo step.
+  bool MoveSlideElementsBy(const std::vector<std::size_t>& indices, double dx_pt, double dy_pt) const;
+  /// @brief Deletes all currently selected elements on the active slide in a single Undo step.
+  bool RemoveSelectedSlideElements() const;
+  /// @brief Aligns or distributes selected elements ("left", "center", "right", "top", "middle", "bottom", "distribute_h", "distribute_v").
+  bool AlignSelectedSlideElements(std::string_view mode) const;
+  /// @brief Sets the clockwise rotation angle in degrees on a slide element.
+  bool RotateSlideElement(std::size_t element_index, double rotation_deg) const;
   /// @brief Updates the freeform position and size (in slide points) of an element on the active slide.
   bool MoveResizeSlideElement(std::size_t element_index, double x_pt, double y_pt,
                               double width_pt, double height_pt) const;

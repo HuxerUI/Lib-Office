@@ -4435,9 +4435,27 @@ huxerui::View SlideStageView(OfficeController controller, bool editable) {
       items.push_back({.label = l_dup_el, .icon = IconKind::Duplicate, .on_select = [controller, ei] {
         controller.DuplicateSlideElement(ei);
       }});
-      items.push_back({.label = l_del_el, .shortcut = "Del", .icon = IconKind::Trash, .on_select = [controller, ei] {
-        controller.RemoveSlideElement(ei);
+      items.push_back({.label = l_del_el, .shortcut = "Del", .icon = IconKind::Trash, .on_select = [controller] {
+        controller.RemoveSelectedSlideElements();
       }});
+      items.push_back({.is_divider = true});
+      items.push_back({.label = "Align Left", .icon = IconKind::AlignLeft, .on_select = [controller] {
+        controller.AlignSelectedSlideElements("left");
+      }});
+      items.push_back({.label = "Align Center", .icon = IconKind::AlignCenter, .on_select = [controller] {
+        controller.AlignSelectedSlideElements("center");
+      }});
+      items.push_back({.label = "Align Right", .icon = IconKind::AlignRight, .on_select = [controller] {
+        controller.AlignSelectedSlideElements("right");
+      }});
+      if (controller.SelectedSlideElements().size() >= 3) {
+        items.push_back({.label = "Distribute Horizontally", .icon = IconKind::AlignCenter, .on_select = [controller] {
+          controller.AlignSelectedSlideElements("distribute_h");
+        }});
+        items.push_back({.label = "Distribute Vertically", .icon = IconKind::AlignCenter, .on_select = [controller] {
+          controller.AlignSelectedSlideElements("distribute_v");
+        }});
+      }
       items.push_back({.is_divider = true});
     }
     items.push_back({.label = l_copy, .shortcut = "Ctrl+C", .icon = IconKind::Copy, .on_select = [controller, app_handle] {

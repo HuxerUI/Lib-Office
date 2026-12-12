@@ -1361,6 +1361,44 @@ void TestWordRulerMarginsImageWrapAndChartEdit() {
          std::fabs(ch.values[2] - 260.0) < 0.01);
 }
 
+void TestPptMultiSelectAlignRotateAndTableEdit() {
+  std::cout << "[TEST] C6: PPT Multi-Select, Align/Distribute, Rotation & Table Cell Edit...\n";
+  OfficeController ctrl(OfficeDocument::CreatePresentation("Design Deck"));
+  ctrl.AddShapeToActiveSlide(SlideShapeKind::Rectangle, "Box A");
+  const auto a = *ctrl.SelectedSlideElementIndex();
+  ctrl.MoveResizeSlideElement(a, 60.0, 120.0, 120.0, 60.0);
+  ctrl.AddShapeToActiveSlide(SlideShapeKind::RoundedRect, "Box B");
+  const auto b = *ctrl.SelectedSlideElementIndex();
+  ctrl.MoveResizeSlideElement(b, 280.0, 200.0, 120.0, 60.0);
+  ctrl.AddShapeToActiveSlide(SlideShapeKind::Ellipse, "Box C");
+  const auto c = *ctrl.SelectedSlideElementIndex();
+  ctrl.MoveResizeSlideElement(c, 600.0, 310.0, 120.0, 60.0);
+
+  // Multi-select + Distribute Horizontally + Align Top + Batch Move + Rotation
+  ctrl.SetSelectedSlideElements({a, b, c});
+  EXPECT(ctrl.SelectedSlideElements().size() == 3);
+  EXPECT(ctrl.AlignSelectedSlideElements("distribute_h"));
+  const auto& els1 = ctrl.Document()->PresentationData()->slides[0].elements;
+  EXPECT(std::fabs(els1[b].x_pt - 330.0) < 0.5);
+  EXPECT(ctrl.AlignSelectedSlideElements("top"));
+  EXPECT(std::fabs(ctrl.Document()->PresentationData()->slides[0].elements[c].y_pt - 120.0) < 0.5);
+  EXPECT(ctrl.MoveSlideElementsBy({a, b}, 20.0, 10.0));
+  EXPECT(std::fabs(ctrl.Document()->PresentationData()->slides[0].elements[a].x_pt - 80.0) < 0.5);
+  EXPECT(ctrl.RotateSlideElement(a, 45.0));
+  EXPECT(std::fabs(ctrl.Document()->PresentationData()->slides[0].elements[a].rotation_deg - 45.0) < 0.1);
+
+  // In-place table cell editing + batch remove
+  EXPECT(ctrl.AddTableToActiveSlide(2, 2));
+  const auto tbl_idx = *ctrl.SelectedSlideElementIndex();
+  EXPECT(ctrl.EditActiveSlideTableCell(tbl_idx, 1, 1, "Q4 Target"));
+  EXPECT(ctrl.Document()->PresentationData()->slides[0].elements[tbl_idx].table->rows[1].cells[1].PlainText() == "Q4 Target");
+
+  const std::size_t before_del = ctrl.Document()->PresentationData()->slides[0].elements.size();
+  ctrl.SetSelectedSlideElements({a, b});
+  EXPECT(ctrl.RemoveSelectedSlideElements());
+  EXPECT(ctrl.Document()->PresentationData()->slides[0].elements.size() == before_del - 2);
+}
+
 int main() {
   TestOle2AndEncryptedProbe();
   TestDocxRoundTripStreamingAndWpsQuirks();
@@ -1372,6 +1410,7 @@ int main() {
   TestDocxHighFidelityRoundTrip();
   TestExcelChartsHideSortAndFormulaPick();
   TestWordRulerMarginsImageWrapAndChartEdit();
+  TestPptMultiSelectAlignRotateAndTableEdit();
 
   if (g_failures == 0) {
     std::cout << "ALL LIB-OFFICE TESTS PASSED!\n";

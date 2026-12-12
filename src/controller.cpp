@@ -529,6 +529,7 @@ struct OfficeController::StateData {
 
   std::size_t active_slide = 0;
   std::optional<std::size_t> selected_slide_element;
+  std::vector<std::size_t> selected_slide_elements;
   bool show_speaker_notes = true;
   bool is_presenting = false;
   bool slide_sorter_mode = false;
@@ -5790,10 +5791,182 @@ void OfficeController::SelectSlideElement(std::optional<std::size_t> element_ind
       element_index.reset();
     }
   }
-  if (state_->selected_slide_element != element_index) {
+  std::vector<std::size_t> next_multi;
+  if (element_index) next_multi.push_back(*element_index);
+  if (state_->selected_slide_element != element_index || state_->selected_slide_elements != next_multi) {
     state_->selected_slide_element = element_index;
+    state_->selected_slide_elements = std::move(next_multi);
     state_->NotifyUiChanged();
   }
+}
+
+std::vector<std::size_t> OfficeController::SelectedSlideElements() const {
+  (void)state_->ObserveUi();
+  if (!state_->doc || !state_->doc->PresentationData()) return {};
+  const auto& slides = state_->doc->PresentationData()->slides;
+  if (state_->active_slide >= slides.size()) return {};
+  const std::size_t cnt = slides[state_->active_slide].elements.size();
+  std::vector<std::size_t> out;
+  for (std::size_t idx : state_->selected_slide_elements) {
+    if (idx < cnt) out.push_back(idx);
+  }
+  if (out.empty() && state_->selected_slide_element && *state_->selected_slide_element < cnt) {
+    out.push_back(*state_->selected_slide_element);
+  }
+  return out;
+}
+
+void OfficeController::SetSelectedSlideElements(std::vector<std::size_t> indices) const {
+  std::vector<std::size_t> clean;
+  if (state_->doc && state_->doc->PresentationData()) {
+    const auto& slides = state_->doc->PresentationData()->slides;
+    if (state_->active_slide < slides.size()) {
+      const std::size_t cnt = slides[state_->active_slide].elements.size();
+      for (std::size_t idx : indices) {
+        if (idx < cnt && std::find(clean.begin(), clean.end(), idx) == clean.end()) {
+          clean.push_back(idx);
+        }
+      }
+    }
+  }
+  const std::optional<std::size_t> primary = clean.empty() ? std::nullopt : std::optional<std::size_t>(clean.back());
+  if (state_->selected_slide_elements != clean || state_->selected_slide_element != primary) {
+    state_->selected_slide_elements = std::move(clean);
+    state_->selected_slide_element = primary;
+    state_->NotifyUiChanged();
+  }
+}
+
+bool OfficeController::MoveSlideElementsBy(const std::vector<std::size_t>& indices,
+                                           double dx_pt, double dy_pt) const {
+  if (indices.empty() || !state_->doc || !state_->doc->PresentationData()) return false;
+  const auto& slides = state_->doc->PresentationData()->slides;
+  if (state_->active_slide >= slides.size()) return false;
+  state_->PushUndoAndDetach();
+  const auto& pres = *state_->doc->PresentationData();
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  bool any = false;
+  for (std::size_t idx : indices) {
+    if (idx >= els.size()) continue;
+    auto& el = els[idx];
+    if (el.width_pt <= 1.0) el.width_pt = 320.0;
+    if (el.height_pt <= 1.0) el.height_pt = 80.0;
+    el.x_pt = std::clamp(el.x_pt + dx_pt, -el.width_pt * 0.5, pres.slide_width_pt - 24.0);
+    el.y_pt = std::clamp(el.y_pt + dy_pt, -el.height_pt * 0.5, pres.slide_height_pt - 24.0);
+    any = true;
+  }
+  if (!any) return false;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::RemoveSelectedSlideElements() const {
+  std::vector<std::size_t> sel = SelectedSlideElements();
+  if (sel.empty() || !state_->doc || !state_->doc->PresentationData()) return false;
+  if (state_->active_slide >= state_->doc->PresentationData()->slides.size()) return false;
+  std::sort(sel.begin(), sel.end(), std::greater<std::size_t>());
+  state_->PushUndoAndDetach();
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  for (std::size_t idx : sel) {
+    if (idx < els.size()) {
+      els.erase(els.begin() + static_cast<std::ptrdiff_t>(idx));
+    }
+  }
+  state_->selected_slide_element.reset();
+  state_->selected_slide_elements.clear();
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::AlignSelectedSlideElements(std::string_view mode) const {
+  std::vector<std::size_t> sel = SelectedSlideElements();
+  if (sel.empty() || !state_->doc || !state_->doc->PresentationData()) return false;
+  if (state_->active_slide >= state_->doc->PresentationData()->slides.size()) return false;
+  state_->PushUndoAndDetach();
+  const auto& pres = *state_->doc->PresentationData();
+  auto& els = state_->doc->PresentationData()->slides[state_->active_slide].elements;
+  auto ensure_dims = [](SlideElement& el) {
+    if (el.width_pt <= 1.0) el.width_pt = 320.0;
+    if (el.height_pt <= 1.0) el.height_pt = 80.0;
+  };
+  for (std::size_t idx : sel) ensure_dims(els[idx]);
+
+  if (sel.size() == 1) {
+    auto& el = els[sel[0]];
+    if (mode == "left") el.x_pt = 48.0;
+    else if (mode == "center") el.x_pt = (pres.slide_width_pt - el.width_pt) * 0.5;
+    else if (mode == "right") el.x_pt = pres.slide_width_pt - el.width_pt - 48.0;
+    else if (mode == "top") el.y_pt = 36.0;
+    else if (mode == "middle") el.y_pt = (pres.slide_height_pt - el.height_pt) * 0.5;
+    else if (mode == "bottom") el.y_pt = pres.slide_height_pt - el.height_pt - 36.0;
+  } else {
+    double min_x = els[sel[0]].x_pt;
+    double max_r = els[sel[0]].x_pt + els[sel[0]].width_pt;
+    double min_y = els[sel[0]].y_pt;
+    double max_b = els[sel[0]].y_pt + els[sel[0]].height_pt;
+    for (std::size_t idx : sel) {
+      min_x = std::min(min_x, els[idx].x_pt);
+      max_r = std::max(max_r, els[idx].x_pt + els[idx].width_pt);
+      min_y = std::min(min_y, els[idx].y_pt);
+      max_b = std::max(max_b, els[idx].y_pt + els[idx].height_pt);
+    }
+    const double mid_x = (min_x + max_r) * 0.5;
+    const double mid_y = (min_y + max_b) * 0.5;
+
+    if (mode == "left") {
+      for (std::size_t idx : sel) els[idx].x_pt = min_x;
+    } else if (mode == "center") {
+      for (std::size_t idx : sel) els[idx].x_pt = mid_x - els[idx].width_pt * 0.5;
+    } else if (mode == "right") {
+      for (std::size_t idx : sel) els[idx].x_pt = max_r - els[idx].width_pt;
+    } else if (mode == "top") {
+      for (std::size_t idx : sel) els[idx].y_pt = min_y;
+    } else if (mode == "middle") {
+      for (std::size_t idx : sel) els[idx].y_pt = mid_y - els[idx].height_pt * 0.5;
+    } else if (mode == "bottom") {
+      for (std::size_t idx : sel) els[idx].y_pt = max_b - els[idx].height_pt;
+    } else if (mode == "distribute_h" && sel.size() >= 3) {
+      std::sort(sel.begin(), sel.end(), [&](std::size_t a, std::size_t b) { return els[a].x_pt < els[b].x_pt; });
+      double total_w = 0.0;
+      for (std::size_t idx : sel) total_w += els[idx].width_pt;
+      const double span = (els[sel.back()].x_pt + els[sel.back()].width_pt) - els[sel.front()].x_pt;
+      const double gap = (span - total_w) / static_cast<double>(sel.size() - 1);
+      double cur_x = els[sel.front()].x_pt;
+      for (std::size_t idx : sel) {
+        els[idx].x_pt = cur_x;
+        cur_x += els[idx].width_pt + gap;
+      }
+    } else if (mode == "distribute_v" && sel.size() >= 3) {
+      std::sort(sel.begin(), sel.end(), [&](std::size_t a, std::size_t b) { return els[a].y_pt < els[b].y_pt; });
+      double total_h = 0.0;
+      for (std::size_t idx : sel) total_h += els[idx].height_pt;
+      const double span = (els[sel.back()].y_pt + els[sel.back()].height_pt) - els[sel.front()].y_pt;
+      const double gap = (span - total_h) / static_cast<double>(sel.size() - 1);
+      double cur_y = els[sel.front()].y_pt;
+      for (std::size_t idx : sel) {
+        els[idx].y_pt = cur_y;
+        cur_y += els[idx].height_pt + gap;
+      }
+    }
+  }
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
+}
+
+bool OfficeController::RotateSlideElement(std::size_t element_index, double rotation_deg) const {
+  if (!state_->doc || !state_->doc->PresentationData()) return false;
+  const auto& slides = state_->doc->PresentationData()->slides;
+  if (state_->active_slide >= slides.size() || element_index >= slides[state_->active_slide].elements.size()) return false;
+  state_->PushUndoAndDetach();
+  double deg = std::fmod(rotation_deg, 360.0);
+  if (deg < 0.0) deg += 360.0;
+  state_->doc->PresentationData()->slides[state_->active_slide].elements[element_index].rotation_deg = deg;
+  state_->dirty = true;
+  state_->NotifyDocChanged();
+  return true;
 }
 
 bool OfficeController::MoveResizeSlideElement(std::size_t element_index, double x_pt, double y_pt,

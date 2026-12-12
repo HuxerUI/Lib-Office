@@ -392,7 +392,7 @@ bool IsTextEditableSlideElement(SlideElementKind k) {
          k == SlideElementKind::Shape;
 }
 
-enum class StageDragMode { None, Move, ResizeNW, ResizeN, ResizeNE, ResizeE, ResizeSE, ResizeS, ResizeSW, ResizeW };
+enum class StageDragMode { None, Move, ResizeNW, ResizeN, ResizeNE, ResizeE, ResizeSE, ResizeS, ResizeSW, ResizeW, Rotate, Marquee };
 
 struct SnapGuide {
   bool vertical = true;
@@ -410,8 +410,30 @@ struct StageSharedState {
   std::optional<LayerId> active_edit_layer;
   bool inline_edit_active = false;
   std::function<void(std::size_t, std::size_t, std::string, Rect, float, TextAlign)> open_inline_editor;
+  std::function<void(std::size_t, std::size_t, std::size_t, std::size_t, std::string, Rect)> open_table_cell_editor;
   std::function<void()> close_inline_editor;
 };
+
+void PaintSlideElementWithRotation(PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
+                                   const SlideElement& el, Rect r, float scale, const StageTheme& theme,
+                                   double rot_deg) {
+  if (std::fabs(rot_deg) > 0.05) {
+    const float rad = static_cast<float>(rot_deg * 3.14159265358979323846 / 180.0);
+    const float c = std::cos(rad);
+    const float s = std::sin(rad);
+    const float cx = r.x + r.width * 0.5F;
+    const float cy = r.y + r.height * 0.5F;
+    paint.PushTransform(Transform2D{
+        .m11 = c, .m12 = s, .m21 = -s, .m22 = c,
+        .translate_x = cx - c * cx + s * cy,
+        .translate_y = cy - s * cx - c * cy,
+    });
+    PaintSlideElement(paint, doc, slide, el, r, scale, theme);
+    paint.PopTransform();
+    return;
+  }
+  PaintSlideElement(paint, doc, slide, el, r, scale, theme);
+}
 
 struct SlideStageModifier;
 
@@ -502,10 +524,25 @@ public:
         (void)shared_->stage_handle.RequestFocus(false);
         if (!shared_->editable) return PointerResult::Handled;
 
-        // 1. Check 8 resize handles on currently selected element first
+        // 1. Check rotation handle & 8 resize handles on currently selected element first
         if (auto sel = shared_->controller.SelectedSlideElementIndex(); sel && *sel < slide.elements.size()) {
           const RectPt rp = ResolveElementRectPt(slide, *sel, slide_w, slide_h);
           const Rect r = to_px(rp);
+          const Point rot_hp{r.x + r.width * 0.5F, std::max(8.0F, r.y - 20.0F)};
+          if (std::fabs(event.position.x - rot_hp.x) <= 8.0F && std::fabs(event.position.y - rot_hp.y) <= 8.0F) {
+            drag_mode_ = StageDragMode::Rotate;
+            drag_pointer_id_ = event.pointer_id;
+            drag_el_ = *sel;
+            drag_start_pt_ = event.position;
+            orig_rect_pt_ = rp;
+            live_rect_pt_ = rp;
+            orig_rot_deg_ = slide.elements[*sel].rotation_deg;
+            live_rot_deg_ = orig_rot_deg_;
+            SetCursor(PointerCursorKind::Hand);
+            dirty_paint_ = true;
+            InvalidatePaint();
+            return PointerResult::Capture;
+          }
           const auto handles = HandlePoints(r);
           for (std::size_t hi = 0; hi < handles.size(); ++hi) {
             if (std::fabs(event.position.x - handles[hi].x) <= 7.0F &&
@@ -529,14 +566,49 @@ public:
         if (auto hit = hit_test_element(event.position)) {
           const auto now = std::chrono::steady_clock::now();
           const double ms = std::chrono::duration<double, std::milli>(now - last_click_time_).count();
-          const bool is_double = (ms < 420.0 && last_click_el_ == hit);
+          const bool is_double = (ms < 420.0 && last_click_el_ == hit && !event.modifiers.shift);
           last_click_time_ = now;
           last_click_el_ = hit;
 
-          shared_->controller.SelectSlideElement(hit);
+          std::vector<std::size_t> cur_sel = shared_->controller.SelectedSlideElements();
+          if (event.modifiers.shift) {
+            auto it = std::find(cur_sel.begin(), cur_sel.end(), *hit);
+            if (it != cur_sel.end()) cur_sel.erase(it);
+            else cur_sel.push_back(*hit);
+            shared_->controller.SetSelectedSlideElements(cur_sel);
+            dirty_paint_ = true;
+            InvalidatePaint();
+            return PointerResult::Handled;
+          }
+          const bool already_in_multi = (cur_sel.size() > 1 &&
+                                         std::find(cur_sel.begin(), cur_sel.end(), *hit) != cur_sel.end());
+          if (!already_in_multi) {
+            shared_->controller.SelectSlideElement(hit);
+            cur_sel = {*hit};
+          }
+
           const RectPt rp = ResolveElementRectPt(slide, *hit, slide_w, slide_h);
           if (is_double) {
             const auto& el = slide.elements[*hit];
+            if (el.kind == SlideElementKind::Table && el.table.has_value() && !el.table->rows.empty() &&
+                shared_->open_table_cell_editor) {
+              const Rect tr = to_px(rp);
+              const std::size_t nrows = el.table->rows.size();
+              const std::size_t ncols = std::max<std::size_t>(1, el.table->ColCount());
+              const float rh = tr.height / static_cast<float>(nrows);
+              const float cw = tr.width / static_cast<float>(ncols);
+              const std::size_t r_idx = static_cast<std::size_t>(
+                  std::clamp<int>(static_cast<int>((event.position.y - tr.y) / std::max(1.0F, rh)), 0, static_cast<int>(nrows - 1)));
+              const std::size_t c_idx = static_cast<std::size_t>(
+                  std::clamp<int>(static_cast<int>((event.position.x - tr.x) / std::max(1.0F, cw)), 0, static_cast<int>(ncols - 1)));
+              std::string cell_txt;
+              if (c_idx < el.table->rows[r_idx].cells.size()) {
+                cell_txt = el.table->rows[r_idx].cells[c_idx].PlainText();
+              }
+              const Rect cell_rect{tr.x + static_cast<float>(c_idx) * cw, tr.y + static_cast<float>(r_idx) * rh, cw, rh};
+              shared_->open_table_cell_editor(s_idx, *hit, r_idx, c_idx, std::move(cell_txt), cell_rect);
+              return PointerResult::Handled;
+            }
             if (IsTextEditableSlideElement(el.kind) && shared_->open_inline_editor) {
               const float fs = el.font_size_pt.has_value()
                                    ? static_cast<float>(*el.font_size_pt) * scale
@@ -559,9 +631,11 @@ public:
           drag_mode_ = StageDragMode::Move;
           drag_pointer_id_ = event.pointer_id;
           drag_el_ = *hit;
+          drag_group_ = cur_sel;
           drag_start_pt_ = event.position;
           orig_rect_pt_ = rp;
           live_rect_pt_ = rp;
+          drag_delta_pt_ = {0.0, 0.0};
           active_guides_.clear();
           SetCursor(PointerCursorKind::Move);
           dirty_paint_ = true;
@@ -569,20 +643,44 @@ public:
           return PointerResult::Capture;
         }
 
-        // 3. Clicked empty canvas -> deselect
+        // 3. Clicked empty canvas -> deselect & begin Marquee drag selection
         if (shared_->inline_edit_active && shared_->close_inline_editor) {
           shared_->close_inline_editor();
         }
         shared_->controller.SelectSlideElement(std::nullopt);
+        drag_mode_ = StageDragMode::Marquee;
+        drag_pointer_id_ = event.pointer_id;
+        drag_start_pt_ = event.position;
+        marquee_cur_pt_ = event.position;
+        SetCursor(PointerCursorKind::Crosshair);
         dirty_paint_ = true;
         InvalidatePaint();
-        return PointerResult::Handled;
+        return PointerResult::Capture;
       }
     }
 
     if (drag_pointer_id_ &&
         (*drag_pointer_id_ == event.pointer_id || event.type == PointerEventType::Cancel)) {
       if (event.type == PointerEventType::Move) {
+        if (drag_mode_ == StageDragMode::Marquee) {
+          marquee_cur_pt_ = event.position;
+          dirty_paint_ = true;
+          InvalidatePaint();
+          return PointerResult::Handled;
+        }
+        if (drag_mode_ == StageDragMode::Rotate) {
+          const Rect r = to_px(orig_rect_pt_);
+          const float cx = r.x + r.width * 0.5F;
+          const float cy = r.y + r.height * 0.5F;
+          double deg = std::atan2(static_cast<double>(event.position.y - cy),
+                                  static_cast<double>(event.position.x - cx)) * (180.0 / 3.14159265358979323846) + 90.0;
+          if (deg < 0.0) deg += 360.0;
+          if (event.modifiers.shift) deg = std::round(deg / 15.0) * 15.0;
+          live_rot_deg_ = deg;
+          dirty_paint_ = true;
+          InvalidatePaint();
+          return PointerResult::Handled;
+        }
         const double dx_pt = static_cast<double>(event.position.x - drag_start_pt_.x) / std::max(0.05, static_cast<double>(scale));
         const double dy_pt = static_cast<double>(event.position.y - drag_start_pt_.y) / std::max(0.05, static_cast<double>(scale));
         active_guides_.clear();
@@ -590,7 +688,10 @@ public:
           RectPt next = orig_rect_pt_;
           next.x += dx_pt;
           next.y += dy_pt;
-          ApplySmartSnap(slide, drag_el_, slide_w, slide_h, next, active_guides_);
+          if (drag_group_.size() <= 1) {
+            ApplySmartSnap(slide, drag_el_, slide_w, slide_h, next, active_guides_);
+          }
+          drag_delta_pt_ = {next.x - orig_rect_pt_.x, next.y - orig_rect_pt_.y};
           live_rect_pt_ = next;
         } else {
           live_rect_pt_ = ApplyResizeDrag(drag_mode_, orig_rect_pt_, dx_pt, dy_pt, slide_w, slide_h);
@@ -600,18 +701,51 @@ public:
         return PointerResult::Handled;
       }
       if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
-        const bool commit = (event.type == PointerEventType::Up && drag_mode_ != StageDragMode::None);
+        const StageDragMode finished = drag_mode_;
+        const bool commit = (event.type == PointerEventType::Up && finished != StageDragMode::None);
         const std::size_t el_idx = drag_el_;
         const RectPt final_r = live_rect_pt_;
-        const bool moved = (std::fabs(final_r.x - orig_rect_pt_.x) > 0.5 ||
-                            std::fabs(final_r.y - orig_rect_pt_.y) > 0.5 ||
-                            std::fabs(final_r.w - orig_rect_pt_.w) > 0.5 ||
-                            std::fabs(final_r.h - orig_rect_pt_.h) > 0.5);
+        const std::vector<std::size_t> group = drag_group_;
+        const std::pair<double, double> delta = drag_delta_pt_;
+        const double final_rot = live_rot_deg_;
+        const Rect mrect{
+            std::min(drag_start_pt_.x, marquee_cur_pt_.x),
+            std::min(drag_start_pt_.y, marquee_cur_pt_.y),
+            std::fabs(marquee_cur_pt_.x - drag_start_pt_.x),
+            std::fabs(marquee_cur_pt_.y - drag_start_pt_.y),
+        };
         drag_mode_ = StageDragMode::None;
         drag_pointer_id_.reset();
+        drag_group_.clear();
         active_guides_.clear();
-        if (commit && moved) {
-          shared_->controller.MoveResizeSlideElement(el_idx, final_r.x, final_r.y, final_r.w, final_r.h);
+        if (commit) {
+          if (finished == StageDragMode::Marquee) {
+            if (mrect.width > 4.0F || mrect.height > 4.0F) {
+              std::vector<std::size_t> hits;
+              for (std::size_t i = 0; i < slide.elements.size(); ++i) {
+                if (to_px(ResolveElementRectPt(slide, i, slide_w, slide_h)).Intersects(mrect)) {
+                  hits.push_back(i);
+                }
+              }
+              shared_->controller.SetSelectedSlideElements(std::move(hits));
+            }
+          } else if (finished == StageDragMode::Rotate) {
+            if (std::fabs(final_rot - orig_rot_deg_) > 0.2) {
+              shared_->controller.RotateSlideElement(el_idx, final_rot);
+            }
+          } else if (finished == StageDragMode::Move && group.size() > 1) {
+            if (std::fabs(delta.first) > 0.5 || std::fabs(delta.second) > 0.5) {
+              shared_->controller.MoveSlideElementsBy(group, delta.first, delta.second);
+            }
+          } else {
+            const bool moved = (std::fabs(final_r.x - orig_rect_pt_.x) > 0.5 ||
+                                std::fabs(final_r.y - orig_rect_pt_.y) > 0.5 ||
+                                std::fabs(final_r.w - orig_rect_pt_.w) > 0.5 ||
+                                std::fabs(final_r.h - orig_rect_pt_.h) > 0.5);
+            if (moved) {
+              shared_->controller.MoveResizeSlideElement(el_idx, final_r.x, final_r.y, final_r.w, final_r.h);
+            }
+          }
         }
         SetCursor(ResolveHoverCursor(event.position, slide, slide_w, slide_h, scale));
         dirty_paint_ = true;
@@ -634,19 +768,21 @@ public:
     const double slide_h = std::max(100.0, pres.slide_height_pt);
     const float scale = static_cast<float>(bounds.width / slide_w);
 
-    const std::optional<std::size_t> skip_live = (drag_mode_ != StageDragMode::None)
+    const bool active_el_drag = (drag_mode_ != StageDragMode::None && drag_mode_ != StageDragMode::Marquee);
+    const std::optional<std::size_t> skip_live = active_el_drag
                                                      ? std::optional<std::size_t>(drag_el_) : std::nullopt;
     PaintSlideContent(paint, *doc, slide, pres, bounds, skip_live);
 
     paint.PushClip(bounds);
     paint.PushTransform({.translate_x = bounds.x, .translate_y = bounds.y});
 
-    // Paint the actively dragged/resized element at its live coordinates
-    if (drag_mode_ != StageDragMode::None && drag_el_ < slide.elements.size()) {
+    // Paint the actively dragged/resized/rotated element at its live coordinates
+    if (active_el_drag && drag_el_ < slide.elements.size()) {
       const StageTheme theme = ResolveStageTheme(pres.theme_id);
       const Rect lr{static_cast<float>(live_rect_pt_.x) * scale, static_cast<float>(live_rect_pt_.y) * scale,
                     static_cast<float>(live_rect_pt_.w) * scale, static_cast<float>(live_rect_pt_.h) * scale};
-      PaintSlideElement(paint, *doc, slide, slide.elements[drag_el_], lr, scale, theme);
+      const double rot = (drag_mode_ == StageDragMode::Rotate) ? live_rot_deg_ : slide.elements[drag_el_].rotation_deg;
+      PaintSlideElementWithRotation(paint, *doc, slide, slide.elements[drag_el_], lr, scale, theme, rot);
     }
 
     // Smart alignment guide lines (magenta) during move
@@ -664,20 +800,46 @@ public:
       }
     }
 
-    // Selection frame + 8 resize handles on active element
+    // Marquee rubber-band selection box
+    if (drag_mode_ == StageDragMode::Marquee) {
+      const Rect mr{
+          std::min(drag_start_pt_.x, marquee_cur_pt_.x),
+          std::min(drag_start_pt_.y, marquee_cur_pt_.y),
+          std::fabs(marquee_cur_pt_.x - drag_start_pt_.x),
+          std::fabs(marquee_cur_pt_.y - drag_start_pt_.y),
+      };
+      paint.DrawRect(mr, Color::Rgb(26, 115, 232, 0.14F));
+      paint.DrawBorder(mr, Color::Rgb(26, 115, 232), StrokeStyle{.width = 1.2F});
+    }
+
+    // Selection frames + 8 resize handles + top rotation knob
     if (shared_->editable) {
-      if (auto sel = shared_->controller.SelectedSlideElementIndex(); sel && *sel < slide.elements.size()) {
-        const RectPt rp = (drag_mode_ != StageDragMode::None && drag_el_ == *sel)
-                              ? live_rect_pt_
-                              : ResolveElementRectPt(slide, *sel, slide_w, slide_h);
+      const Color sel_blue = Color::Rgb(26, 115, 232);
+      const auto multi_sel = shared_->controller.SelectedSlideElements();
+      const auto primary_sel = shared_->controller.SelectedSlideElementIndex();
+      for (std::size_t idx : multi_sel) {
+        if (idx >= slide.elements.size()) continue;
+        RectPt rp = (active_el_drag && drag_el_ == idx)
+                        ? live_rect_pt_
+                        : ResolveElementRectPt(slide, idx, slide_w, slide_h);
+        if (drag_mode_ == StageDragMode::Move && drag_group_.size() > 1 && idx != drag_el_) {
+          rp.x += drag_delta_pt_.first;
+          rp.y += drag_delta_pt_.second;
+        }
         const Rect sr{static_cast<float>(rp.x) * scale, static_cast<float>(rp.y) * scale,
                       static_cast<float>(rp.w) * scale, static_cast<float>(rp.h) * scale};
-        const Color sel_blue = Color::Rgb(26, 115, 232);
-        paint.DrawBorder(sr, sel_blue, StrokeStyle{.width = 1.6F});
-        for (const Point hp : HandlePoints(sr)) {
-          const Rect hr{hp.x - 4.0F, hp.y - 4.0F, 8.0F, 8.0F};
-          paint.DrawRect(hr, Color::White(), CornerRadii{1.5F});
-          paint.DrawBorder(hr, sel_blue, StrokeStyle{.width = 1.4F}, CornerRadii{1.5F});
+        paint.DrawBorder(sr, sel_blue, StrokeStyle{.width = (primary_sel && *primary_sel == idx) ? 1.6F : 1.2F});
+        if (primary_sel && *primary_sel == idx) {
+          for (const Point hp : HandlePoints(sr)) {
+            const Rect hr{hp.x - 4.0F, hp.y - 4.0F, 8.0F, 8.0F};
+            paint.DrawRect(hr, Color::White(), CornerRadii{1.5F});
+            paint.DrawBorder(hr, sel_blue, StrokeStyle{.width = 1.4F}, CornerRadii{1.5F});
+          }
+          // Top rotation handle knob + connector stem
+          const Point rot_hp{sr.x + sr.width * 0.5F, std::max(8.0F, sr.y - 20.0F)};
+          paint.DrawLine({sr.x + sr.width * 0.5F, sr.y}, rot_hp, sel_blue, StrokeStyle{.width = 1.2F});
+          paint.DrawRect({rot_hp.x - 5.0F, rot_hp.y - 5.0F, 10.0F, 10.0F}, Color::White(), CornerRadii{5.0F});
+          paint.DrawBorder({rot_hp.x - 5.0F, rot_hp.y - 5.0F, 10.0F, 10.0F}, sel_blue, StrokeStyle{.width = 1.5F}, CornerRadii{5.0F});
         }
       }
     }
@@ -794,6 +956,8 @@ private:
       case StageDragMode::ResizeS: return PointerCursorKind::ResizeVertical;
       case StageDragMode::ResizeE:
       case StageDragMode::ResizeW: return PointerCursorKind::ResizeHorizontal;
+      case StageDragMode::Rotate: return PointerCursorKind::Hand;
+      case StageDragMode::Marquee: return PointerCursorKind::Crosshair;
       default: return PointerCursorKind::Default;
     }
   }
@@ -806,6 +970,10 @@ private:
     };
     if (auto sel = shared_->controller.SelectedSlideElementIndex(); sel && *sel < slide.elements.size()) {
       const Rect r = to_px(ResolveElementRectPt(slide, *sel, slide_w, slide_h));
+      const Point rot_hp{r.x + r.width * 0.5F, std::max(8.0F, r.y - 20.0F)};
+      if (std::fabs(pt.x - rot_hp.x) <= 8.0F && std::fabs(pt.y - rot_hp.y) <= 8.0F) {
+        return PointerCursorKind::Hand;
+      }
       const auto handles = HandlePoints(r);
       for (std::size_t hi = 0; hi < handles.size(); ++hi) {
         if (std::fabs(pt.x - handles[hi].x) <= 7.0F && std::fabs(pt.y - handles[hi].y) <= 7.0F) {
@@ -833,6 +1001,11 @@ private:
   RectPt orig_rect_pt_{};
   RectPt live_rect_pt_{};
   std::vector<SnapGuide> active_guides_;
+  std::vector<std::size_t> drag_group_;
+  std::pair<double, double> drag_delta_pt_{0.0, 0.0};
+  Point marquee_cur_pt_{};
+  double orig_rot_deg_ = 0.0;
+  double live_rot_deg_ = 0.0;
   std::chrono::steady_clock::time_point last_click_time_{};
   std::optional<std::size_t> last_click_el_;
 };
@@ -897,7 +1070,7 @@ void PaintSlideContent(PaintContext& paint, const OfficeDocument& doc, const Sli
     const RectPt rp = ResolveElementRectPt(slide, i, slide_w, slide_h);
     const Rect r{static_cast<float>(rp.x) * scale, static_cast<float>(rp.y) * scale,
                  static_cast<float>(rp.w) * scale, static_cast<float>(rp.h) * scale};
-    PaintSlideElement(paint, doc, slide, slide.elements[i], r, scale, theme);
+    PaintSlideElementWithRotation(paint, doc, slide, slide.elements[i], r, scale, theme, slide.elements[i].rotation_deg);
   }
 
   // Subtle slide footer
@@ -1007,6 +1180,58 @@ View PopupSlideTextEditor(PopupContext ctx, std::shared_ptr<StageSharedState> sh
 }
 
 [[huxerui::composable]]
+View PopupSlideTableCellEditor(PopupContext ctx, std::shared_ptr<StageSharedState> shared,
+                               std::size_t slide_index, std::size_t element_index,
+                               std::size_t row, std::size_t col, std::string initial_text, Rect rect,
+                               std::shared_ptr<bool> finalized) {
+  auto val = UseState(TextEditingValue::FromText(initial_text));
+  auto tf_handle = UseViewHandle();
+  const std::uint64_t cur_key = (static_cast<std::uint64_t>(slide_index) << 40) |
+                                (static_cast<std::uint64_t>(element_index) << 20) |
+                                (static_cast<std::uint64_t>(row) << 10) | col;
+
+  TextFieldStyle tf = TextFieldStyle::Default();
+  tf.variant = TextFieldVariant::Outlined;
+  tf.show_label = false;
+  tf.text_style = TextStyle{Font::System(12.0F), Color::Rgb(24, 32, 46)};
+  tf.caret = Color::Rgb(210, 71, 38);
+  tf.border_width = 2.0F;
+  tf.focused_border_width = 2.0F;
+  tf.padding = EdgeInsets::Symmetric(4.0F, 2.0F);
+  tf.outlined.background = Color::White();
+  tf.outlined.border = Color::Rgb(26, 115, 232);
+  tf.outlined.focused_border = Color::Rgb(26, 115, 232);
+  tf.outlined.corner_radii = CornerRadii{2.0F};
+  tf.outlined.minimum_height = std::max(24.0F, rect.height);
+  ThemeDefinition def;
+  def.Set(std::move(tf));
+
+  auto done = [ctx, shared, finalized] {
+    if (!*finalized) {
+      *finalized = true;
+      shared->inline_edit_active = false;
+      shared->active_edit_layer.reset();
+    }
+    (void)ctx.Dismiss();
+    (void)shared->stage_handle.RequestFocus(false);
+  };
+
+  return Theme(def,
+               TextField(val)
+                   .OnChanged([shared, element_index, row, col, val](const TextEditingValue& v) {
+                     val = v;
+                     shared->controller.EditActiveSlideTableCell(element_index, row, col, v.text);
+                   })
+                   .OnSubmitted(done)
+                   .With(Frame{.width = std::max(72.0F, rect.width), .height = std::max(24.0F, rect.height)},
+                         tf_handle, SlideAutoFocusModifier{tf_handle, cur_key})
+                   .On<ViewEvents::KeyDown>([done](const KeyEvent& ev) {
+                     if (ev.key == Key::Escape) { done(); return true; }
+                     return false;
+                   }));
+}
+
+[[huxerui::composable]]
 huxerui::View SlideStageSurface(OfficeController controller, bool editable, SlideStageCallbacks callbacks) {
   auto doc = ControllerAccess::SharedDoc(controller);
   if (!doc || !doc->PresentationData() || doc->PresentationData()->slides.empty()) {
@@ -1095,6 +1320,43 @@ huxerui::View SlideStageSurface(OfficeController controller, bool editable, Slid
       shared->inline_edit_active = true;
     };
   }
+  if (!shared->open_table_cell_editor) {
+    shared->open_table_cell_editor = [shared](std::size_t si, std::size_t ei, std::size_t r, std::size_t c,
+                                              std::string init_txt, Rect rect) {
+      if (!shared->editable) return;
+      if (shared->close_inline_editor) shared->close_inline_editor();
+      auto finalized = std::make_shared<bool>(false);
+      auto layer_box = std::make_shared<std::optional<LayerId>>();
+      PopupOptions pop_opts;
+      pop_opts.placement = {AnchorSide::Below, AnchorAlignment::Start};
+      pop_opts.gap = 0.0F;
+      pop_opts.viewport_margin = 4.0F;
+      pop_opts.dismiss_on_outside_press = true;
+      pop_opts.dismiss_on_cancel = true;
+      pop_opts.on_dismiss_request = [shared, finalized, layer_box] {
+        if (!*finalized) {
+          *finalized = true;
+          shared->inline_edit_active = false;
+          shared->active_edit_layer.reset();
+        }
+        if (*layer_box) (void)shared->edit_popup.Dismiss(**layer_box);
+        (void)shared->stage_handle.RequestFocus(false);
+      };
+      const Point win_pt{
+          std::max(4.0F, shared->window_origin.x + rect.x),
+          std::max(4.0F, shared->window_origin.y + rect.y),
+      };
+      const LayerId lid = shared->edit_popup.ShowAt(
+          win_pt,
+          [shared, si, ei, r, c, init_txt = std::move(init_txt), rect, finalized](PopupContext ctx) -> View {
+            return PopupSlideTableCellEditor(ctx, shared, si, ei, r, c, init_txt, rect, finalized);
+          },
+          std::move(pop_opts));
+      *layer_box = lid;
+      shared->active_edit_layer = lid;
+      shared->inline_edit_active = true;
+    };
+  }
 
   const PointerCursorKind cur_cursor = cursor_kind;
 
@@ -1142,7 +1404,7 @@ huxerui::View SlideStageSurface(OfficeController controller, bool editable, Slid
           return true;
         }
         if (ev.key == Key::Delete || ev.key == Key::Backspace) {
-          controller.RemoveSlideElement(*sel);
+          controller.RemoveSelectedSlideElements();
           return true;
         }
         const double step = ev.modifiers.shift ? 1.0 : 4.0;
