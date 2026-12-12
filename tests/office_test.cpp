@@ -954,12 +954,124 @@ void TestInteractiveEditingAndFormatting() {
   }
 }
 
+void TestXlsxHighFidelityRoundTrip() {
+  std::cout << "[TEST] C1: XLSX High-Fidelity OOXML Round-Trip...\n";
+  OfficeController ctrl(OfficeDocument::CreateWorkbook("StyledBook"));
+  ctrl.RenameActiveSheet("Finance");
+  ctrl.EditCell(1, 1, "Region");
+  ctrl.EditCell(1, 2, "Revenue");
+  ctrl.EditCell(2, 1, "APAC");
+  ctrl.EditCell(2, 2, "12500.5");
+  ctrl.EditCell(3, 1, "EMEA");
+  ctrl.EditCell(3, 2, "=B2*2");
+
+  // Cell formatting: bold/italic/underline, font, size, text color, fill, borders, alignments, wrap, numFmt
+  ctrl.SelectCell(1, 1);
+  ctrl.ToggleActiveCellBold();
+  ctrl.ToggleActiveCellItalic();
+  ctrl.ToggleActiveCellUnderline();
+  ctrl.SetActiveCellFontFamily("Microsoft YaHei");
+  ctrl.SetActiveCellFontSize(13.0);
+  ctrl.SetActiveCellTextColor("FFFFFF");
+  ctrl.SetActiveCellFillColor("217346");
+  ctrl.SetActiveCellAlign(ParagraphAlign::Center);
+  ctrl.SetActiveCellVerticalAlign(TableVerticalAlign::Top);
+  ctrl.ToggleActiveCellWrapText();
+  ctrl.SetActiveCellBorders("all", "1F2937");
+
+  ctrl.SelectCell(2, 2);
+  ctrl.FormatActiveCellNumber("currency");
+
+  // Sheet properties: col width, row height, freeze panes, tab color, autoFilter, merge, conditional rules, comment, link
+  ctrl.ResizeSheetColumn(1, 180.0);
+  ctrl.ResizeSheetRow(1, 34.0);
+  ctrl.ToggleFreezeTopRow();
+  ctrl.ToggleFreezeFirstColumn();
+  ctrl.SetActiveSheetTabColor("2B579A");
+  ctrl.ToggleAutoFilter();
+
+  ctrl.SelectRange(5, 1, 5, 2);
+  ctrl.EditCell(5, 1, "Merged Footer");
+  ctrl.SelectRange(5, 1, 5, 2);
+  ctrl.ToggleMergeAndCenterSelection();
+
+  ctrl.SelectRange(2, 2, 3, 2);
+  ctrl.AddConditionalFormatRule(ConditionalRuleKind::DataBar, 0.0, "3B82F6");
+  ctrl.AddConditionalFormatRule(ConditionalRuleKind::GreaterThan, 15000.0, "DCFCE7", "166534");
+
+  // Attach comment & hyperlink directly onto model before saving
+  OfficeDocument doc = *ctrl.Document();
+  bool found_b2 = false;
+  for (auto& sr : doc.WorkbookData()->sheets[0].rows) {
+    if (sr.row_index != 2) continue;
+    for (auto& c : sr.cells) {
+      if (c.col == 2) {
+        c.comment = "Audited Q4 figure";
+        c.hyperlink = "https://example.com/q4";
+        found_b2 = true;
+      }
+    }
+  }
+  EXPECT(found_b2);
+
+  auto saved = doc.SaveToBytes();
+  EXPECT(saved.Succeeded());
+  auto loaded = OfficeDocument::Open(saved.Value());
+  EXPECT(loaded.Succeeded());
+  const auto* wb = loaded.Value().WorkbookData();
+  EXPECT(wb != nullptr && wb->sheets.size() == 1);
+  const auto& ws = wb->sheets[0];
+
+  EXPECT(ws.name == "Finance");
+  EXPECT(ws.frozen_rows == 1 && ws.frozen_cols == 1);
+  EXPECT(ws.tab_color_rgb == "2B579A");
+  EXPECT(!ws.auto_filter_ref.empty());
+  EXPECT(ws.col_widths_pt.count(1) == 1 && std::fabs(ws.col_widths_pt.at(1) - 180.0) < 2.0);
+  EXPECT(!ws.rows.empty() && ws.rows[0].height_pt.has_value() &&
+         std::fabs(*ws.rows[0].height_pt - 34.0) < 0.5);
+  EXPECT(ws.merged_ranges.size() == 1 && ws.merged_ranges[0].start_row == 5 &&
+         ws.merged_ranges[0].end_col == 2);
+  EXPECT(ws.conditional_rules.size() == 2);
+  if (ws.conditional_rules.size() == 2) {
+    EXPECT(ws.conditional_rules[0].kind == ConditionalRuleKind::DataBar);
+    EXPECT(ws.conditional_rules[0].fill_rgb == "3B82F6");
+    EXPECT(ws.conditional_rules[1].kind == ConditionalRuleKind::GreaterThan);
+    EXPECT(std::fabs(ws.conditional_rules[1].threshold - 15000.0) < 0.01);
+    EXPECT(ws.conditional_rules[1].fill_rgb == "DCFCE7");
+    EXPECT(ws.conditional_rules[1].text_rgb == "166534");
+  }
+
+  const auto* a1 = ws.CellAt(1, 1);
+  EXPECT(a1 != nullptr);
+  if (a1) {
+    EXPECT(a1->bold && a1->italic && a1->underline);
+    EXPECT(a1->font_family == "Microsoft YaHei");
+    EXPECT(a1->font_size_pt.has_value() && std::fabs(*a1->font_size_pt - 13.0) < 0.1);
+    EXPECT(a1->text_rgb == "FFFFFF");
+    EXPECT(a1->fill_rgb == "217346");
+    EXPECT(a1->align == ParagraphAlign::Center);
+    EXPECT(a1->vertical_align == TableVerticalAlign::Top);
+    EXPECT(a1->wrap_text);
+    EXPECT(a1->border_top && a1->border_bottom && a1->border_left && a1->border_right);
+    EXPECT(a1->border_rgb == "1F2937");
+  }
+
+  const auto* b2_rt = ws.CellAt(2, 2);
+  EXPECT(b2_rt != nullptr);
+  if (b2_rt) {
+    EXPECT(b2_rt->number_format.find('$') != std::string::npos);
+    EXPECT(b2_rt->comment == "Audited Q4 figure");
+    EXPECT(b2_rt->hyperlink == "https://example.com/q4");
+  }
+}
+
 int main() {
   TestOle2AndEncryptedProbe();
   TestDocxRoundTripStreamingAndWpsQuirks();
   TestHugeXlsxStreamingAndFormulaEval();
   TestPptxLazyReaderAndController();
   TestInteractiveEditingAndFormatting();
+  TestXlsxHighFidelityRoundTrip();
 
   if (g_failures == 0) {
     std::cout << "ALL LIB-OFFICE TESTS PASSED!\n";
