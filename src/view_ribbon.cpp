@@ -262,7 +262,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                     l_save = Tr(strings::menu_file_save_as), l_print = Tr(strings::menu_file_print),
                     l_para = Tr(strings::menu_file_new_para), l_clr = Tr(strings::menu_file_clear_fmt),
                     l_recalc = Tr(strings::menu_file_recalc), l_pres = Tr(strings::menu_file_present),
-                    l_zoom = Tr(strings::menu_file_reset_zoom)] {
+                    l_zoom = Tr(strings::menu_file_reset_zoom), l_bs_new = Tr(strings::bs_new)] {
             std::vector<OfficeMenuOption> items;
             if (callbacks.on_new_document) {
               items.push_back({.label = l_new_w, .icon = IconKind::PageLayout, .on_select = [cb = callbacks.on_new_document] {
@@ -279,7 +279,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             if (callbacks.on_open) {
               items.push_back({.label = l_open, .shortcut = "Ctrl+O", .icon = IconKind::FileMenu, .on_select = callbacks.on_open});
             }
-            items.push_back({.label = Tr(strings::bs_new), .icon = IconKind::FileMenu, .on_select = [controller] {
+            items.push_back({.label = l_bs_new, .icon = IconKind::FileMenu, .on_select = [controller] {
               controller.SetBackstageOpen(true);
             }});
             items.push_back({.is_divider = true});

@@ -14,6 +14,7 @@
 #include <huxerui/event.h>
 #include <huxerui/file.h>
 #include <huxerui/huxerui.h>
+#include <huxerui/markdown.h>
 #include <huxerui/paint.h>
 #include <huxerui/presentation.h>
 #include <huxerui/resource.h>
@@ -626,6 +627,34 @@ View OfficeInspectorView(OfficeController controller) {
                 CornerRadius(6.0F),
                 CrossAlign(CrossAxisAlignment::Stretch)));
       }
+    }
+  } else if (cur_tab == 1) {
+    const std::string& text = cached_text;
+    markdown::MarkdownStyle md_style;
+    md_style.body = TextStyle{Font::System(12.0F), pal.ink};
+    md_style.code = TextStyle{Font::Monospace(11.0F), pal.ink};
+    md_style.link = pal.accent;
+    md_style.muted = pal.ink_muted;
+    md_style.code_background = pal.surface_alt;
+    md_style.quote_background = pal.surface_alt;
+    md_style.table_header_background = pal.accent_soft;
+    md_style.border = pal.hairline;
+    md_style.heading_sizes = {18.0F, 15.5F, 14.0F, 13.0F, 12.0F, 11.5F};
+    md_style.block_spacing = 8.0F;
+    md_style.list_spacing = 3.0F;
+    md_style.indent = 16.0F;
+    md_style.code_padding = 8.0F;
+    md_style.table_cell_width = 110.0F;
+    try {
+      body.Add(Column {
+        markdown::Markdown(text, markdown::MarkdownOptions{.style = md_style, .selectable = true}),
+      }.With(Padding(10.0F), Background(pal.surface), Border(pal.hairline, 1.0F), CornerRadius(6.0F),
+             CrossAlign(CrossAxisAlignment::Stretch)));
+    } catch (...) {
+      body.Add(
+          Text(text)
+              .Style(TextStyle{Font::Monospace(11.0F), pal.ink})
+              .With(Padding(10.0F), Background(pal.surface), Border(pal.hairline, 1.0F), CornerRadius(6.0F)));
     }
   } else {
     const std::string& text = cached_text;

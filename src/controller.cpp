@@ -1,5 +1,7 @@
 #include "internal/controller_state.h"
 #include "internal/search_util.h"
+#include <huxerui/media_player.h>
+#include <huxerui/print.h>
 
 namespace huxerui::office {
 
@@ -75,6 +77,11 @@ std::vector<OfficeRun> ExtractRunsUtf16Slice(const OfficeParagraph& p, std::size
 }
 
 } // namespace internal
+
+void Install(ApplicationContext& context) {
+  print::Install(context);
+  media::Install(context);
+}
 
 OfficeController::OfficeController() : state_(std::make_shared<StateData>()) {}
 

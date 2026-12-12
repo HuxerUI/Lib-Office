@@ -218,7 +218,8 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
                              l_ch_bar = Tr(strings::ctx_chart_bar), l_ch_line = Tr(strings::ctx_chart_line),
                              l_ch_pie = Tr(strings::ctx_chart_pie),
                              l_toc_upd = Tr(strings::ctx_update_toc),
-                             l_toc_cfg = Tr(strings::ctx_edit_toc)](std::size_t blk_idx, Point pos) {
+                             l_toc_cfg = Tr(strings::ctx_edit_toc),
+                             l_play_vid = Tr(strings::ctx_play_video)](std::size_t blk_idx, Point pos) {
     auto mini = [pal, controller](const PopupContext&) -> View {
       const OfficeRun run_st = controller.ActiveWordRunStyle();
       return Row {
@@ -293,6 +294,14 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
         opts.push_back({.label = l_ch_pie, .icon = IconKind::Palette,
                         .checked = (ab.chart.kind == ChartKind::Pie),
                         .on_select = [controller, active_blk] { controller.SetWordChartKind(active_blk, ChartKind::Pie); }});
+        opts.push_back({.is_divider = true});
+      } else if (ab.kind == BlockKind::Video) {
+        opts.push_back({.label = l_play_vid, .icon = IconKind::Play,
+                        .on_select = [ctx_popup, pal, vid = ab.video, pos] {
+                          ctx_popup.ShowAt(pos, [vid, pal](PopupContext ctx) -> View {
+                            return OfficePopoverShell(OfficeVideoPlayerPopoverBody(vid, pal, ctx), 442.0F, pal);
+                          }, PopupOptions{});
+                        }});
         opts.push_back({.is_divider = true});
       } else if (ab.kind == BlockKind::Toc) {
         opts.push_back({.label = l_toc_upd, .icon = IconKind::NumberList, .on_select = [controller] {
@@ -504,6 +513,12 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
       .on_link_activated = [app_handle](std::string_view url) {
         (void)url;
         (void)app_handle;
+      },
+      .on_play_video = [ctx_popup, pal, dismiss_mini](const OfficeVideo& vid, Point pos) {
+        dismiss_mini();
+        ctx_popup.ShowAt(pos, [vid, pal](PopupContext ctx) -> View {
+          return OfficePopoverShell(OfficeVideoPlayerPopoverBody(vid, pal, ctx), 442.0F, pal);
+        }, PopupOptions{});
       },
   };
   View document_surface = internal::WordRichDocumentSurface(controller, options, std::move(editor_cbs));
@@ -1336,7 +1351,8 @@ View SlideStageView(OfficeController controller, bool editable) {
                          l_new = Tr(strings::ctx_new_slide), l_dup = Tr(strings::ctx_dup_slide),
                          l_tb = Tr(strings::ctx_insert_textbox), l_tbl = Tr(strings::ctx_insert_table),
                          l_ch = Tr(strings::ctx_insert_chart), l_play = Tr(strings::ctx_present_from_here),
-                         l_del = Tr(strings::ctx_delete_slide)](std::optional<std::size_t> el_idx, Point pos) {
+                         l_del = Tr(strings::ctx_delete_slide),
+                         l_play_vid = Tr(strings::ctx_play_video)](std::optional<std::size_t> el_idx, Point pos) {
     std::function<View(const PopupContext&)> mini_bar;
     std::vector<OfficeMenuOption> items;
     if (el_idx.has_value()) {
@@ -1362,10 +1378,20 @@ View SlideStageView(OfficeController controller, bool editable) {
         }.With(Spacing(6.0F), Padding(EdgeInsets::Symmetric(6.0F, 4.0F)), CrossAlign(CrossAxisAlignment::Center));
       };
 
-      // If the right-clicked element contains a table, expose table row/col mutations at top
+      // If the right-clicked element is a Video or Table, expose dedicated actions at top
       if (const OfficeDocument* d = controller.Document(); d && d->PresentationData()) {
         const auto& sls = d->PresentationData()->slides;
         const std::size_t si = controller.ActiveSlideIndex();
+        if (si < sls.size() && ei < sls[si].elements.size() &&
+            sls[si].elements[ei].kind == SlideElementKind::Video && sls[si].elements[ei].video.has_value()) {
+          items.push_back({.label = l_play_vid, .icon = IconKind::Play,
+                           .on_select = [stage_ctx, pal, vid = *sls[si].elements[ei].video, pos] {
+                             stage_ctx.ShowAt(pos, [vid, pal](PopupContext ctx) -> View {
+                               return OfficePopoverShell(OfficeVideoPlayerPopoverBody(vid, pal, ctx), 442.0F, pal);
+                             }, PopupOptions{});
+                           }});
+          items.push_back({.is_divider = true});
+        }
         if (si < sls.size() && ei < sls[si].elements.size() && sls[si].elements[ei].table.has_value()) {
           const auto& tbl = *sls[si].elements[ei].table;
           const std::size_t last_r = tbl.rows.empty() ? 0 : (tbl.rows.size() - 1);
@@ -1466,7 +1492,22 @@ View SlideStageView(OfficeController controller, bool editable) {
 
   View stage_canvas = internal::SlideStageSurface(
       controller, editable,
-      internal::SlideStageCallbacks{.on_context_menu = open_slide_ctx});
+      internal::SlideStageCallbacks{
+          .on_context_menu = open_slide_ctx,
+          .on_double_click_element = [controller, stage_ctx, pal](std::size_t ei, Rect rect) {
+            if (const OfficeDocument* d = controller.Document(); d && d->PresentationData()) {
+              const auto& sls = d->PresentationData()->slides;
+              const std::size_t si = controller.ActiveSlideIndex();
+              if (si < sls.size() && ei < sls[si].elements.size() &&
+                  sls[si].elements[ei].kind == SlideElementKind::Video && sls[si].elements[ei].video.has_value()) {
+                stage_ctx.ShowAt({rect.x + rect.width * 0.5F, rect.y + 40.0F},
+                                 [vid = *sls[si].elements[ei].video, pal](PopupContext ctx) -> View {
+                                   return OfficePopoverShell(OfficeVideoPlayerPopoverBody(vid, pal, ctx), 442.0F, pal);
+                                 }, PopupOptions{});
+              }
+            }
+          },
+      });
 
   return ScrollView(
       Column {

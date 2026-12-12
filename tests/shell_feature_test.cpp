@@ -83,6 +83,22 @@ void TestThemesPageModesRecentsBackstageAndTemplates() {
       EXPECT(w->header_text == "Quarterly Business Report");
     }
   }
+  // 5. Video insertion in Word & PPT + Markdown export for Lib-Markdown rendering
+  {
+    OfficeDocument wdoc = OfficeController::CreateDocumentFromTemplate("business_report");
+    OfficeController wc(wdoc);
+    EXPECT(wc.InsertVideo("Demo Clip", "https://example.com/demo.mp4", "01:20") > 0);
+    const std::string md = wc.ExportMarkdown({.include_frontmatter = true});
+    EXPECT(md.find("Quarterly Business Report") != std::string::npos);
+    EXPECT(md.find("Demo Clip") != std::string::npos);
+
+    OfficeDocument pdoc = OfficeController::CreateDocumentFromTemplate("pitch_deck");
+    OfficeController pc(pdoc);
+    EXPECT(pc.AddVideoToActiveSlide("Product Walkthrough", "https://example.com/walkthrough.mp4", "02:30"));
+    const auto& els = pc.Document()->PresentationData()->slides[pc.ActiveSlideIndex()].elements;
+    EXPECT(!els.empty() && els.back().kind == SlideElementKind::Video && els.back().video.has_value());
+    EXPECT(els.back().video->source_path == "https://example.com/walkthrough.mp4");
+  }
 }
 
 } // namespace

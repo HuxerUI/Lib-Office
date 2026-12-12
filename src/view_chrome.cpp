@@ -16,6 +16,7 @@
 #include <huxerui/event.h>
 #include <huxerui/file.h>
 #include <huxerui/huxerui.h>
+#include <huxerui/media_player.h>
 #include <huxerui/paint.h>
 #include <huxerui/presentation.h>
 #include <huxerui/resource.h>
@@ -3321,6 +3322,122 @@ View OfficeBackstageView(OfficeController controller, OfficePalette pal) {
     ScrollView(Column { std::move(content) }.With(Spacing(12.0F), Padding(24.0F), CrossAlign(CrossAxisAlignment::Stretch)))
         .With(Grow(), Background(pal.chrome_bg), ScrollBar()),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+namespace {
+
+std::string FormatMediaMMSS(double sec) {
+  const int total = std::max(0, static_cast<int>(std::floor(sec)));
+  char buf[24];
+  std::snprintf(buf, sizeof(buf), "%02d:%02d", total / 60, total % 60);
+  return buf;
+}
+
+bool LoadOfficeVideoIntoPlayer(const media::MediaPlayer& player, const std::string& src_path,
+                               const State<std::string>& notice, const std::string& no_src_msg,
+                               const std::string& unavail_msg) {
+  if (src_path.empty()) {
+    notice = no_src_msg;
+    return false;
+  }
+  try {
+    const bool is_http = (src_path.rfind("http://", 0) == 0 || src_path.rfind("https://", 0) == 0);
+    media::MediaSource src = is_http ? media::MediaSource(media::MediaHttpSource{.url = src_path})
+                                     : media::MediaSource(File(src_path));
+    if (!player.Load(std::move(src))) {
+      notice = unavail_msg;
+      return false;
+    }
+    notice = std::string{};
+    (void)player.Play();
+    return true;
+  } catch (const std::exception& ex) {
+    notice = std::string(ex.what());
+    return false;
+  }
+}
+
+} // namespace
+
+[[huxerui::composable]]
+View OfficeVideoPlayerPopoverBody(OfficeVideo video, OfficePalette pal, PopupContext ctx) {
+  auto player = media::UseMediaPlayer();
+  auto progress = UseState(media::MediaProgress{});
+  auto notice = UseState(std::string{});
+  const std::string no_src_msg = Tr(strings::video_no_source);
+  const std::string unavail_msg = Tr(strings::video_unavailable);
+
+  player.OnProgress([progress](const media::MediaProgress& p) { progress = p; });
+  player.OnError([notice](const media::MediaError& err) {
+    notice = err.message.empty() ? "Playback error" : err.message;
+  });
+
+  Lifecycle([player, src = video.source_path, notice, no_src_msg, unavail_msg]() -> std::function<void()> {
+    (void)LoadOfficeVideoIntoPlayer(player, src, notice, no_src_msg, unavail_msg);
+    return {};
+  }, player, video.source_path);
+
+  const media::MediaPlayerState st = player.Snapshot();
+  const media::MediaProgress cur_prog = progress;
+  const bool is_playing = (st.status == media::MediaPlayerStatus::Playing || st.play_when_ready);
+  const bool is_muted = st.muted;
+  const double pos_s = cur_prog.position.count();
+  const double dur_s = cur_prog.duration ? cur_prog.duration->count() : 0.0;
+  const float frac = (dur_s > 0.05) ? static_cast<float>(std::clamp(pos_s / dur_s, 0.0, 1.0)) : 0.0F;
+  const std::string time_lbl = FormatMediaMMSS(pos_s) + " / " +
+                               (dur_s > 0.05 ? FormatMediaMMSS(dur_s) : (video.duration_text.empty() ? "00:00" : video.duration_text));
+  const std::string err_txt = notice;
+
+  return Column {
+    Row {
+      OfficeIcon(IconKind::Video, pal.accent, 15.0F),
+      Text(video.title.empty() ? "Video" : video.title)
+          .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink})
+          .With(Grow()),
+      MiniIconToggle(IconKind::Close, pal, false, true, [ctx] { ctx.Dismiss(); }, 22.0F),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Column {
+      media::VideoSurface(player, media::VideoSurfaceProperties{.fit = ImageFit::Contain})
+          .With(Frame{.width = 420.0F, .height = 236.0F}),
+    }.With(Frame{.width = 420.0F, .height = 236.0F}, Background(Color::Rgb(14, 18, 26)),
+           Border(pal.hairline, 1.0F), CornerRadius(6.0F)),
+    Canvas([frac, pal](PaintContext& p, Size sz) {
+      const float cy = sz.height * 0.5F;
+      p.DrawRect({0.0F, cy - 2.0F, sz.width, 4.0F}, pal.hairline, CornerRadii{2.0F});
+      if (frac > 0.001F) {
+        p.DrawRect({0.0F, cy - 2.0F, sz.width * frac, 4.0F}, pal.accent, CornerRadii{2.0F});
+      }
+      p.DrawCircle({std::clamp(sz.width * frac, 4.0F, std::max(4.0F, sz.width - 4.0F)), cy}, 5.0F, pal.accent);
+    }).With(Frame{.height = 14.0F}, PointerCursor(PointerCursorKind::Hand))
+        .On<ViewEvents::Pointer>([player, dur_s](const PointerEvent& ev) {
+          if (ev.type == PointerEventType::Down && dur_s > 0.05) {
+            const float f = std::clamp(ev.position.x / 420.0F, 0.0F, 1.0F);
+            (void)player.SeekTo(media::MediaTime{dur_s * static_cast<double>(f)});
+          }
+        }),
+    Row {
+      MiniToggle(is_playing ? Tr(strings::video_pause) : Tr(strings::video_play), pal, is_playing, true,
+                 FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                 [player, is_playing, src = video.source_path, st_status = st.status, notice, no_src_msg, unavail_msg] {
+                   if (is_playing) {
+                     (void)player.Pause();
+                   } else if (st_status == media::MediaPlayerStatus::Empty || st_status == media::MediaPlayerStatus::Failed) {
+                     (void)LoadOfficeVideoIntoPlayer(player, src, notice, no_src_msg, unavail_msg);
+                   } else {
+                     (void)player.Play();
+                   }
+                 }, 62.0F),
+      MiniToggle(is_muted ? Tr(strings::video_unmute) : Tr(strings::video_mute), pal, is_muted, true,
+                 FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                 [player, is_muted] { (void)player.SetMuted(!is_muted); }, 68.0F),
+      Spacer(),
+      Text(time_lbl).Style(TextStyle{Font::Monospace(11.0F), pal.ink_secondary}),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+    !err_txt.empty()
+        ? View(Text(err_txt).Style(TextStyle{Font::System(11.0F), pal.danger}))
+        : View(Text(video.source_path.empty() ? no_src_msg : video.source_path)
+                   .Style(TextStyle{Font::System(10.5F), pal.ink_muted})),
+  }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 #undef Tr

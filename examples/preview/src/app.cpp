@@ -627,6 +627,6 @@ const Application application{
             .title_bar_height = 40.0F,
         },
         .show_debug_overlay = false,
-        .application_hooks = {print::Install},
+        .application_hooks = {office::Install},
     }
 };

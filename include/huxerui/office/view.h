@@ -1076,6 +1076,12 @@ private:
   std::shared_ptr<StateData> state_;
 };
 
+/// @brief Registers Lib-Office's underlying platform integrations (HuxerUI::Print and HuxerUI::Media).
+///
+/// Add this hook once to AppOptions::application_hooks in applications that use OfficeView().
+/// @param context Application context receiving platform service registrations.
+void Install(ApplicationContext& context);
+
 /// @brief Composition hook returning a retained OfficeController bound to the caller's composition scope.
 ///
 /// Must be called during HuxerUI composition. The returned handle shares state across recompositions

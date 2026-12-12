@@ -59,6 +59,31 @@ else ()
     huxerui_use_library(huxerui_office TARGET HuxerUI::Print)
 endif ()
 
+# Reuse HuxerUI::Markdown (pinned remote commit for native Markdown rendering in the Office Inspector).
+if (NOT TARGET HuxerUI::Markdown)
+    set(HUXERUI_MARKDOWN_BUILD_VIEW ON CACHE BOOL "Build the HuxerUI Markdown component")
+    set(HUXERUI_MARKDOWN_BUILD_TESTS OFF CACHE BOOL "Build Markdown tests")
+    set(HUXERUI_MARKDOWN_BUILD_EXAMPLES OFF CACHE BOOL "Build Markdown examples")
+    huxerui_use_library(huxerui_office
+            TARGET HuxerUI::Markdown
+            URL "https://github.com/HuxerUI/Lib-Markdown.git"
+            COMMIT "e38e21477b255442e576b7393f6992d8fbb6b980"
+    )
+else ()
+    huxerui_use_library(huxerui_office TARGET HuxerUI::Markdown)
+endif ()
+
+# Reuse HuxerUI::Media (pinned remote commit for cross-platform embedded video playback in Word and PPT).
+if (NOT TARGET HuxerUI::Media)
+    huxerui_use_library(huxerui_office
+            TARGET HuxerUI::Media
+            URL "https://github.com/HuxerUI/Lib-Media.git"
+            COMMIT "f92310ad291ca9afc906bcb4c9108a9af92c1d61"
+    )
+else ()
+    huxerui_use_library(huxerui_office TARGET HuxerUI::Media)
+endif ()
+
 if (HUXERUI_LIBRARY_GRAPH_ONLY)
     return()
 endif ()
@@ -70,7 +95,7 @@ set_target_properties(huxerui_office PROPERTIES
         POSITION_INDEPENDENT_CODE ON
 )
 target_compile_features(huxerui_office PUBLIC cxx_std_20)
-target_link_libraries(huxerui_office PUBLIC HuxerUI::Print)
+target_link_libraries(huxerui_office PUBLIC HuxerUI::Print HuxerUI::Media PRIVATE HuxerUI::Markdown)
 target_include_directories(huxerui_office PUBLIC
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
         "$<INSTALL_INTERFACE:include>"

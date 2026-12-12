@@ -2664,6 +2664,16 @@ public:
                 }
               }
               shared_->controller.SelectBlock(vis.block_index);
+              if (vis.kind == BlockKind::Video && vis.video && shared_->callbacks.on_play_video) {
+                const float z = std::max(0.25F, client_->Layout().zoom);
+                const Point ctr{vis.bounds.x + vis.bounds.width * 0.5F,
+                                vis.bounds.y + (vis.bounds.height - 28.0F * z) * 0.5F};
+                const float vdx = doc_pt.x - ctr.x;
+                const float vdy = doc_pt.y - ctr.y;
+                if (click_count_ >= 2 || (vdx * vdx + vdy * vdy <= (26.0F * z) * (26.0F * z))) {
+                  shared_->callbacks.on_play_video(*vis.video, node.LocalToWindow(event.position));
+                }
+              }
               InvalidatePaint();
               return PointerResult::Handled;
             }
@@ -3039,7 +3049,10 @@ public:
       } else if (vis.kind == BlockKind::Video && vis.video) {
         paint.DrawRect(vis.bounds, Color::Rgb(22, 28, 38), CornerRadii{6.0F});
         const Point center{vis.bounds.x + vis.bounds.width * 0.5F, vis.bounds.y + (vis.bounds.height - 28.0F * z) * 0.5F};
-        paint.DrawCircle(center, 22.0F * z, Color::Rgb(255, 255, 255, 0.16F));
+        paint.DrawCircle(center, 22.0F * z, Color::Rgb(43, 87, 154, 0.88F));
+        paint.DrawText({center.x - 10.0F * z, center.y - 10.0F * z, 22.0F * z, 20.0F * z}, "\xE2\x96\xB6",
+                       TextStyle{Font::System(13.0F * z), Color::White()},
+                       TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
         paint.DrawText({vis.bounds.x + 12.0F, vis.bounds.y + vis.bounds.height - 24.0F * z, vis.bounds.width - 24.0F, 18.0F * z},
                        vis.video->title + "  (" + vis.video->duration_text + ")",
                        TextStyle{Font::System(11.0F * z), Color::Rgb(226, 232, 242)});

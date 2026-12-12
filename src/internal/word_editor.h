@@ -15,6 +15,7 @@ struct WordEditorCallbacks {
   std::function<void(Point window_pos)> on_selection_toolbar;
   std::function<void()> on_dismiss_selection_toolbar;
   std::function<void(std::string_view url)> on_link_activated;
+  std::function<void(const OfficeVideo& video, Point window_pos)> on_play_video;
 };
 
 View WordRichDocumentSurface(OfficeController controller, WordViewOptions options,
