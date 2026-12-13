@@ -1,5 +1,6 @@
 #include <huxerui/office.h>
 
+#include "internal/number_format.h"
 #include "internal/word_fields.h"
 #include "internal/zip.h"
 #include "test_support.h"
@@ -162,6 +163,8 @@ void TestSlideLayoutInheritance() {
 }
 
 void TestSpreadsheetThemeAndStyles() {
+  EXPECT(internal::FormatExcelNumber(25569, 176, R"(yyyy"年"m"月"d"日";@)", false) == "1970年1月1日");
+  EXPECT(internal::FormatExcelNumber(25569, 176, R"(yyyy"年"mm"月"dd"日")", false) == "1970年01月01日");
   const internal::ZipWriteEntry entries[] = {
       {"xl/workbook.xml", ToBytes(R"(<workbook xmlns:r="rel"><sheets><sheet name="Data" sheetId="1" r:id="s"/></sheets></workbook>)")},
       {"xl/_rels/workbook.xml.rels", ToBytes(R"(<Relationships>

@@ -844,7 +844,15 @@ public:
     const bool has_autofilter = !ws.auto_filter_ref.empty();
     const std::uint32_t af_max_col = std::max<std::uint32_t>(ws.max_col, 1U);
 
+    struct CellText {
+      Rect rect;
+      std::string value;
+      TextStyle style;
+      TextLayoutOptions options;
+    };
+    std::vector<CellText> cell_text;
     auto draw_cell_rect = [&](std::uint32_t r, std::uint32_t c, float x, float y, float w, float h, bool is_merged) {
+      if (w <= 0 || h <= 0) return;
       const OfficeCell* cell = lookup_cell(r, c);
       Color bg_col = (cell && !cell->fill_rgb.empty()) ? ParseHexColor(cell->fill_rgb, Color::White()) : Color::White();
       bool styled_bold = false;
@@ -951,17 +959,31 @@ public:
                                : (!cell->text_rgb.empty() ? ParseHexColor(cell->text_rgb, ink) : ink);
           if (!is_err && cf_text_override.has_value()) txt_c = *cf_text_override;
           const float csz = static_cast<float>(cell->font_size_pt.value_or(ws.normal_font_size_pt) / 0.75) * m.zoom;
-          paint.PushClip({x + 2.0F, y + 1.0F, std::max(0.0F, w - right_pad + 2.0F), std::max(0.0F, h - 2.0F)});
-          paint.DrawText({x + 2.0F, y, std::max(0.0F, w - 2.0F - right_pad), h}, disp,
-                         TextStyle{MakeCellFont(cell->font_family.empty() ? ws.normal_font_family : cell->font_family, csz,
-                                                (cell->bold || styled_bold) ? FontWeight::Bold : FontWeight::Regular,
-                                                cell->italic ? FontSlant::Italic : FontSlant::Normal),
-                                   txt_c,
-                                   cell->underline ? TextDecoration::Underline : TextDecoration::None},
-                         TextLayoutOptions{.align = ta,
-                                           .vertical_align = ToTextVerticalAlign(cell->vertical_align),
-                                           .wrap = cell->wrap_text ? TextWrap::Word : TextWrap::NoWrap});
-          paint.PopClip();
+          Rect rect{x + 2.0F, y, std::max(0.0F, w - 2.0F - right_pad), h};
+          if (cell->type == CellValueType::String && !cell->wrap_text && !is_merged && !show_af_btn) {
+            auto available = [&](std::uint32_t col) {
+              auto next = lookup_cell(r, col);
+              return (!next || (next->DisplayText().empty() && next->formula.empty())) && !FindMergedRange(ws, r, col);
+            };
+            const float limit = csz * static_cast<float>(disp.size());
+            float left = 0, right = 0;
+            if (ta != TextAlign::Leading) {
+              for (auto col = c; col > 1 && left < limit && available(col - 1); --col) left += m.ColWidth(col - 1);
+            }
+            if (ta != TextAlign::Trailing) {
+              for (auto col = c; col < m.total_cols && right < limit && available(col + 1); ++col) right += m.ColWidth(col + 1);
+            }
+            if (ta == TextAlign::Center) left = right = std::min(left, right);
+            rect.x -= left;
+            rect.width += left + right;
+          }
+          TextStyle style{MakeCellFont(cell->font_family.empty() ? ws.normal_font_family : cell->font_family, csz,
+                                       (cell->bold || styled_bold) ? FontWeight::Bold : FontWeight::Regular,
+                                       cell->italic ? FontSlant::Italic : FontSlant::Normal),
+                          txt_c, cell->underline ? TextDecoration::Underline : TextDecoration::None};
+          cell_text.push_back({rect, disp, style, {.align = ta,
+                                                  .vertical_align = ToTextVerticalAlign(cell->vertical_align),
+                                                  .wrap = cell->wrap_text ? TextWrap::Word : TextWrap::NoWrap}});
         }
         // Explicit user cell borders drawn over gridlines
         if (cell->border_top || cell->border_bottom || cell->border_left || cell->border_right) {
@@ -1012,6 +1034,13 @@ public:
           draw_cell_rect(mr.start_row, mr.start_col, x0, y0, x1 - x0, y1 - y0, true);
         }
       }
+      // Paint after cell backgrounds so neighbouring blank cells can carry overflowing text.
+      for (auto& text : cell_text) {
+        paint.PushClip(text.rect);
+        paint.DrawText(text.rect, std::move(text.value), text.style, text.options);
+        paint.PopClip();
+      }
+      cell_text.clear();
     };
 
     auto draw_selection_overlay = [&](const Rect& clip_rect, bool is_frozen_r, bool is_frozen_c) {

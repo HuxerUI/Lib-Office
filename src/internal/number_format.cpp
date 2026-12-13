@@ -326,6 +326,17 @@ std::string FormatExcelNumber(double value,
       std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d", hour, minute, second);
       return buf;
     }
+    const auto date_format = effective_code.substr(0, effective_code.find(';'));
+    if (date_format.find("年") != std::string::npos && date_format.find("月") != std::string::npos) {
+      auto date = std::to_string(year) + "年";
+      if (month < 10 && date_format.find("mm") != std::string::npos) date += "0";
+      date += std::to_string(month) + "月";
+      if (date_format.find("日") != std::string::npos) {
+        if (day < 10 && date_format.find("dd") != std::string::npos) date += "0";
+        date += std::to_string(day) + "日";
+      }
+      return date;
+    }
     std::snprintf(buf, sizeof(buf), "%04d-%02u-%02u", year, month, day);
     return buf;
   }
