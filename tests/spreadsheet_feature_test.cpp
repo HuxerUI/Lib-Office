@@ -25,6 +25,30 @@ const Worksheet& ActiveSheet(const OfficeController& c) {
   return c.Document()->AsWorkbook()->sheets[c.Spreadsheet().ActiveSheetIndex()];
 }
 
+void TestReversedSparseSelection() {
+  OfficeController c(OfficeDocument::CreateWorkbook());
+  auto sheet = c.Spreadsheet();
+  EXPECT(sheet.EditCell(1, 1, "10"));
+  EXPECT(sheet.EditCell(3, 2, "20"));
+  EXPECT(sheet.EditCell(3, 3, "30"));
+  sheet.SelectCell(1, 1);
+  EXPECT(sheet.ToggleActiveCellBold());
+  sheet.SelectRange({{3, 2}, {1, 1}});
+  EXPECT(sheet.ToggleActiveCellBold());
+  EXPECT(!ActiveSheet(c).CellAt(1, 1)->bold && !ActiveSheet(c).CellAt(3, 2)->bold);
+  EXPECT(sheet.ToggleActiveCellItalic());
+  EXPECT(ActiveSheet(c).CellAt(1, 1)->italic && ActiveSheet(c).CellAt(3, 2)->italic);
+  EXPECT(!ActiveSheet(c).CellAt(3, 3)->italic);
+  EXPECT(sheet.FormatNumber(NumberFormatPreset::Fixed2));
+  EXPECT(ActiveSheet(c).CellAt(3, 2)->DisplayText() == "20.00");
+  EXPECT(ActiveSheet(c).CellAt(3, 3)->DisplayText() == "30");
+  EXPECT(ActiveSheet(c).CellAt(2, 1) == nullptr);
+  EXPECT(sheet.SetActiveCellFillColor("217346"));
+  EXPECT(ActiveSheet(c).CellAt(2, 1) && ActiveSheet(c).CellAt(2, 1)->fill_rgb == "217346");
+  EXPECT(c.Undo());
+  EXPECT(ActiveSheet(c).CellAt(2, 1) == nullptr);
+}
+
 void TestLiteralFormatting() {
   OfficeController c(OfficeDocument::CreateWorkbook());
   auto sheet = c.Spreadsheet();
@@ -367,6 +391,7 @@ void TestWorksheetPrintArea() {
 } // namespace
 
 void RunSpreadsheetFeatureTests() {
+  TestReversedSparseSelection();
   TestLiteralFormatting();
   TestWorksheetPrintArea();
   TestSheetChartEditResizeMoveRefresh();

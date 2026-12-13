@@ -10,6 +10,53 @@
 
 namespace huxerui::office {
 
+namespace {
+
+struct SelectionBounds {
+  std::uint32_t first_row;
+  std::uint32_t last_row;
+  std::uint32_t first_col;
+  std::uint32_t last_col;
+};
+
+SelectionBounds BoundsOf(const CellSelection& selection) {
+  return {std::min(selection.anchor_row, selection.end_row), std::max(selection.anchor_row, selection.end_row),
+          std::min(selection.anchor_col, selection.end_col), std::max(selection.anchor_col, selection.end_col)};
+}
+
+template <class Fn>
+void ForEachExistingCell(Worksheet& sheet, SelectionBounds bounds, Fn edit) {
+  for (auto& row : sheet.rows) {
+    if (row.row_index < bounds.first_row || row.row_index > bounds.last_row) continue;
+    for (auto& cell : row.cells) {
+      if (cell.col >= bounds.first_col && cell.col <= bounds.last_col) edit(cell);
+    }
+    if (bounds.first_row == bounds.last_row) break;
+  }
+}
+
+template <class Fn>
+bool EditExistingCells(internal::ControllerImpl& impl, Fn edit) {
+  if (!impl.doc || !impl.doc->AsWorkbook() || impl.active_sheet >= impl.doc->AsWorkbook()->sheets.size()) return false;
+  impl.PushUndoAndDetach();
+  auto& sheet = impl.doc->AsWorkbook()->sheets[impl.active_sheet];
+  ForEachExistingCell(sheet, BoundsOf(impl.active_cell), edit);
+  impl.dirty = true;
+  impl.NotifyDocChanged();
+  return true;
+}
+
+bool ToggleCellStyle(internal::ControllerImpl& impl, bool OfficeCell::*style) {
+  if (!impl.doc || !impl.doc->AsWorkbook() || impl.active_sheet >= impl.doc->AsWorkbook()->sheets.size()) return false;
+  const auto bounds = BoundsOf(impl.active_cell);
+  const auto& sheet = impl.doc->AsWorkbook()->sheets[impl.active_sheet];
+  const auto* anchor = sheet.CellAt(bounds.first_row, bounds.first_col);
+  const bool next = !(anchor && anchor->*style);
+  return EditExistingCells(impl, [=](OfficeCell& cell) { cell.*style = next; });
+}
+
+} // namespace
+
 std::size_t SpreadsheetController::ActiveSheetIndex() const { (void)impl_->ObserveUi(); return impl_->active_sheet; }
 
 void SpreadsheetController::SetActiveSheet(std::size_t sheet_index) const {
@@ -71,10 +118,7 @@ SelectionMetrics SpreadsheetController::ActiveSelectionMetrics() const {
   const auto& sheets = impl_->doc->AsWorkbook()->sheets;
   if (impl_->active_sheet >= sheets.size()) return m;
   const auto& ws = sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
 
   double min_v = std::numeric_limits<double>::infinity();
   double max_v = -std::numeric_limits<double>::infinity();
@@ -511,15 +555,13 @@ bool SpreadsheetController::AutoFitSheetRow(std::uint32_t row) const {
 std::size_t SpreadsheetController::SplitSelectionTextToColumns(std::string_view delimiter) const {
   if (delimiter.empty() || !impl_->doc || !impl_->doc->AsWorkbook()) return 0;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return 0;
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t col = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const auto bounds = BoundsOf(impl_->active_cell);
 
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   std::size_t split_rows = 0;
-  for (std::uint32_t r = r0; r <= r1; ++r) {
-    const OfficeCell* c = ws.CellAt(r, col);
+  for (std::uint32_t r = bounds.first_row; r <= bounds.last_row; ++r) {
+    const OfficeCell* c = ws.CellAt(r, bounds.first_col);
     if (!c) continue;
     const std::string src(c->DisplayText());
     if (src.find(delimiter) == std::string::npos) continue;
@@ -536,7 +578,7 @@ std::size_t SpreadsheetController::SplitSelectionTextToColumns(std::string_view 
       pos = hit + delimiter.size();
     }
     for (std::size_t i = 0; i < parts.size(); ++i) {
-      ws.SetCellInput(r, col + static_cast<std::uint32_t>(i), parts[i]);
+      ws.SetCellInput(r, bounds.first_col + static_cast<std::uint32_t>(i), parts[i]);
     }
     ++split_rows;
   }
@@ -553,10 +595,7 @@ std::size_t SpreadsheetController::SplitSelectionTextToColumns(std::string_view 
 bool SpreadsheetController::SetSelectionDataValidation(std::vector<std::string> allowed_values) const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
 
   impl_->PushUndoAndDetach();
   auto& vals = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].validations;
@@ -642,10 +681,7 @@ bool SpreadsheetController::IsActiveSelectionMerged() const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   const auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
   for (const auto& mr : ws.merged_ranges) {
     if (mr.start_row <= r1 && mr.end_row >= r0 && mr.start_col <= c1 && mr.end_col >= c0) return true;
   }
@@ -655,10 +691,7 @@ bool SpreadsheetController::IsActiveSelectionMerged() const {
 bool SpreadsheetController::ToggleMergeAndCenterSelection() const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
 
   const auto& cur_ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   bool overlaps = false;
@@ -721,10 +754,7 @@ bool SpreadsheetController::SetBorders(CellBorderPreset preset, std::string bord
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
 
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
@@ -758,10 +788,7 @@ bool SpreadsheetController::SetActiveCellVerticalAlign(TableVerticalAlign valign
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
       if (OfficeCell* cell = EnsureSheetCell(ws, r, c)) cell->vertical_align = valign;
@@ -777,65 +804,58 @@ bool SpreadsheetController::AdjustActiveCellDecimals(int delta) const {
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   bool any_changed = false;
-  for (std::uint32_t r = r0; r <= r1; ++r) {
-    for (std::uint32_t c = c0; c <= c1; ++c) {
-      OfficeCell* cell = ws.MutableCellAt(r, c);
-      if (!cell || !cell->numeric_value.has_value()) continue;
-      const double v = *cell->numeric_value;
-      const std::string& disp = cell->formatted_value.empty() ? cell->raw_value : cell->formatted_value;
-      const bool is_pct = (!cell->number_format.empty() && cell->number_format.find('%') != std::string::npos) ||
-                          (!disp.empty() && disp.back() == '%');
-      const bool is_usd = (!cell->number_format.empty() && cell->number_format.find('$') != std::string::npos) ||
-                          (!disp.empty() && disp.front() == '$');
-      const bool is_cny = (!cell->number_format.empty() && cell->number_format.find("\xC2\xA5") != std::string::npos) ||
-                          (disp.size() >= 2 && disp[0] == '\xC2' && disp[1] == '\xA5');
-      const bool use_comma = is_usd || is_cny || (cell->number_format.find(',') != std::string::npos) ||
-                             (disp.find(',') != std::string::npos);
+  ForEachExistingCell(ws, BoundsOf(impl_->active_cell), [&](OfficeCell& cell) {
+    if (!cell.numeric_value) return;
+    const double v = *cell.numeric_value;
+    const std::string& disp = cell.formatted_value.empty() ? cell.raw_value : cell.formatted_value;
+    const bool is_pct = (!cell.number_format.empty() && cell.number_format.find('%') != std::string::npos) ||
+                        (!disp.empty() && disp.back() == '%');
+    const bool is_usd = (!cell.number_format.empty() && cell.number_format.find('$') != std::string::npos) ||
+                        (!disp.empty() && disp.front() == '$');
+    const bool is_cny = (!cell.number_format.empty() && cell.number_format.find("\xC2\xA5") != std::string::npos) ||
+                        (disp.size() >= 2 && disp[0] == '\xC2' && disp[1] == '\xA5');
+    const bool use_comma = is_usd || is_cny || (cell.number_format.find(',') != std::string::npos) ||
+                           (disp.find(',') != std::string::npos);
 
-      int cur_dec = 0;
-      if (const std::size_t dot = disp.find('.'); dot != std::string::npos) {
-        std::size_t p = dot + 1;
-        while (p < disp.size() && std::isdigit(static_cast<unsigned char>(disp[p]))) { ++cur_dec; ++p; }
-      }
-      const int next_dec = std::clamp(cur_dec + delta, 0, 6);
-      if (is_pct) {
-        char buf[64];
-        const double pv = std::fabs(v) <= 1.5 ? (v * 100.0) : v;
-        std::snprintf(buf, sizeof(buf), "%.*f%%", next_dec, pv);
-        cell->formatted_value = buf;
-        cell->number_format = (next_dec == 0) ? "0%" : ("0." + std::string(static_cast<std::size_t>(next_dec), '0') + "%");
-      } else {
-        std::string num_str;
-        if (use_comma) {
-          num_str = internal::FormatWithCommas(v, next_dec);
-        } else {
-          char buf[64];
-          std::snprintf(buf, sizeof(buf), "%.*f", next_dec, v);
-          num_str = buf;
-        }
-        const std::string dec_pat = (next_dec == 0) ? "" : ("." + std::string(static_cast<std::size_t>(next_dec), '0'));
-        if (is_usd) {
-          cell->formatted_value = "$" + num_str;
-          cell->number_format = "$#,##0" + dec_pat;
-        } else if (is_cny) {
-          cell->formatted_value = "\xC2\xA5" + num_str;
-          cell->number_format = "\xC2\xA5#,##0" + dec_pat;
-        } else if (use_comma) {
-          cell->formatted_value = num_str;
-          cell->number_format = "#,##0" + dec_pat;
-        } else {
-          cell->formatted_value = num_str;
-          cell->number_format = "0" + dec_pat;
-        }
-      }
-      any_changed = true;
+    int cur_dec = 0;
+    if (const std::size_t dot = disp.find('.'); dot != std::string::npos) {
+      std::size_t p = dot + 1;
+      while (p < disp.size() && std::isdigit(static_cast<unsigned char>(disp[p]))) { ++cur_dec; ++p; }
     }
-  }
+    const int next_dec = std::clamp(cur_dec + delta, 0, 6);
+    if (is_pct) {
+      char buf[64];
+      const double pv = std::fabs(v) <= 1.5 ? (v * 100.0) : v;
+      std::snprintf(buf, sizeof(buf), "%.*f%%", next_dec, pv);
+      cell.formatted_value = buf;
+      cell.number_format = (next_dec == 0) ? "0%" : ("0." + std::string(static_cast<std::size_t>(next_dec), '0') + "%");
+    } else {
+      std::string num_str;
+      if (use_comma) {
+        num_str = internal::FormatWithCommas(v, next_dec);
+      } else {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%.*f", next_dec, v);
+        num_str = buf;
+      }
+      const std::string dec_pat = (next_dec == 0) ? "" : ("." + std::string(static_cast<std::size_t>(next_dec), '0'));
+      if (is_usd) {
+        cell.formatted_value = "$" + num_str;
+        cell.number_format = "$#,##0" + dec_pat;
+      } else if (is_cny) {
+        cell.formatted_value = "\xC2\xA5" + num_str;
+        cell.number_format = "\xC2\xA5#,##0" + dec_pat;
+      } else if (use_comma) {
+        cell.formatted_value = num_str;
+        cell.number_format = "#,##0" + dec_pat;
+      } else {
+        cell.formatted_value = num_str;
+        cell.number_format = "0" + dec_pat;
+      }
+    }
+    any_changed = true;
+  });
   if (!any_changed) {
     impl_->RollbackUndoDetach();
     return false;
@@ -939,10 +959,7 @@ bool SpreadsheetController::AddConditionalFormatRule(ConditionalRuleKind kind, d
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
   if (fill_rgb.empty()) {
     if (kind == ConditionalRuleKind::DataBar) fill_rgb = "63C384";
     else if (kind == ConditionalRuleKind::GreaterThan) fill_rgb = "C6EFCE";
@@ -1008,45 +1025,11 @@ bool SpreadsheetController::CommitFormulaBar(std::string_view input) const {
 }
 
 bool SpreadsheetController::ToggleActiveCellBold() const {
-  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
-  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-  impl_->PushUndoAndDetach();
-  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const OfficeCell* anchor = ws.CellAt(r0, c0);
-  const bool next = !(anchor && anchor->bold);
-  for (std::uint32_t r = r0; r <= r1; ++r) {
-    for (std::uint32_t c = c0; c <= c1; ++c) {
-      if (OfficeCell* cell = ws.MutableCellAt(r, c)) cell->bold = next;
-    }
-  }
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
-  return true;
+  return ToggleCellStyle(*impl_, &OfficeCell::bold);
 }
 
 bool SpreadsheetController::ToggleActiveCellItalic() const {
-  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
-  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-  impl_->PushUndoAndDetach();
-  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const OfficeCell* anchor = ws.CellAt(r0, c0);
-  const bool next = !(anchor && anchor->italic);
-  for (std::uint32_t r = r0; r <= r1; ++r) {
-    for (std::uint32_t c = c0; c <= c1; ++c) {
-      if (OfficeCell* cell = ws.MutableCellAt(r, c)) cell->italic = next;
-    }
-  }
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
-  return true;
+  return ToggleCellStyle(*impl_, &OfficeCell::italic);
 }
 
 bool SpreadsheetController::SetActiveCellFillColor(std::string fill_rgb) const {
@@ -1054,10 +1037,7 @@ bool SpreadsheetController::SetActiveCellFillColor(std::string fill_rgb) const {
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
       if (OfficeCell* cell = ws.MutableCellAt(r, c)) {
@@ -1078,41 +1058,11 @@ bool SpreadsheetController::SetActiveCellFillColor(std::string fill_rgb) const {
 }
 
 bool SpreadsheetController::SetActiveCellTextColor(std::string text_rgb) const {
-  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
-  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-  impl_->PushUndoAndDetach();
-  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  for (std::uint32_t r = r0; r <= r1; ++r) {
-    for (std::uint32_t c = c0; c <= c1; ++c) {
-      if (OfficeCell* cell = ws.MutableCellAt(r, c)) cell->text_rgb = text_rgb;
-    }
-  }
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
-  return true;
+  return EditExistingCells(*impl_, [&](OfficeCell& cell) { cell.text_rgb = text_rgb; });
 }
 
 bool SpreadsheetController::SetActiveCellAlign(ParagraphAlign align) const {
-  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
-  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-  impl_->PushUndoAndDetach();
-  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  for (std::uint32_t r = r0; r <= r1; ++r) {
-    for (std::uint32_t c = c0; c <= c1; ++c) {
-      if (OfficeCell* cell = ws.MutableCellAt(r, c)) cell->align = align;
-    }
-  }
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
-  return true;
+  return EditExistingCells(*impl_, [&](OfficeCell& cell) { cell.align = align; });
 }
 
 bool SpreadsheetController::ToggleActiveCellWrapText() const {
@@ -1120,10 +1070,7 @@ bool SpreadsheetController::ToggleActiveCellWrapText() const {
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
   const OfficeCell* anchor = ws.CellAt(r0, c0);
   const bool next = !(anchor && anchor->wrap_text);
   for (std::uint32_t r = r0; r <= r1; ++r) {
@@ -1156,100 +1103,71 @@ bool SpreadsheetController::ToggleActiveCellWrapText() const {
 }
 
 bool SpreadsheetController::ApplyStyle(CellStylePreset preset) const {
-  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
-  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-  impl_->PushUndoAndDetach();
-  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  for (std::uint32_t r = r0; r <= r1; ++r) {
-    for (std::uint32_t c = c0; c <= c1; ++c) {
-      OfficeCell* cell = ws.MutableCellAt(r, c);
-      if (!cell) continue;
-      if (preset == CellStylePreset::Good) {
-        cell->fill_rgb = "C6EFCE";
-        cell->text_rgb = "006100";
-        cell->bold = false;
-      } else if (preset == CellStylePreset::Bad) {
-        cell->fill_rgb = "FFC7CE";
-        cell->text_rgb = "9C0006";
-        cell->bold = false;
-      } else if (preset == CellStylePreset::Neutral) {
-        cell->fill_rgb = "FFEB9C";
-        cell->text_rgb = "9C6500";
-        cell->bold = false;
-      } else if (preset == CellStylePreset::Accent) {
-        cell->fill_rgb = "D9E1F2";
-        cell->text_rgb = "1F4E78";
-        cell->bold = true;
-      } else if (preset == CellStylePreset::Total) {
-        cell->fill_rgb = "E8F2EC";
-        cell->text_rgb = "1B5E20";
-        cell->bold = true;
-      } else if (preset == CellStylePreset::Heading) {
-        cell->fill_rgb = "217346";
-        cell->text_rgb = "FFFFFF";
-        cell->bold = true;
-      } else {
-        cell->fill_rgb.clear();
-        cell->text_rgb.clear();
-        cell->bold = false;
-        cell->italic = false;
-        cell->underline = false;
-      }
+  return EditExistingCells(*impl_, [preset](OfficeCell& cell) {
+    if (preset == CellStylePreset::Good) {
+      cell.fill_rgb = "C6EFCE";
+      cell.text_rgb = "006100";
+      cell.bold = false;
+    } else if (preset == CellStylePreset::Bad) {
+      cell.fill_rgb = "FFC7CE";
+      cell.text_rgb = "9C0006";
+      cell.bold = false;
+    } else if (preset == CellStylePreset::Neutral) {
+      cell.fill_rgb = "FFEB9C";
+      cell.text_rgb = "9C6500";
+      cell.bold = false;
+    } else if (preset == CellStylePreset::Accent) {
+      cell.fill_rgb = "D9E1F2";
+      cell.text_rgb = "1F4E78";
+      cell.bold = true;
+    } else if (preset == CellStylePreset::Total) {
+      cell.fill_rgb = "E8F2EC";
+      cell.text_rgb = "1B5E20";
+      cell.bold = true;
+    } else if (preset == CellStylePreset::Heading) {
+      cell.fill_rgb = "217346";
+      cell.text_rgb = "FFFFFF";
+      cell.bold = true;
+    } else {
+      cell.fill_rgb.clear();
+      cell.text_rgb.clear();
+      cell.bold = false;
+      cell.italic = false;
+      cell.underline = false;
     }
-  }
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
-  return true;
+  });
 }
 
 bool SpreadsheetController::FormatNumber(NumberFormatPreset preset) const {
-  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
-  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-  impl_->PushUndoAndDetach();
-  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  for (std::uint32_t r = r0; r <= r1; ++r) {
-    for (std::uint32_t c = c0; c <= c1; ++c) {
-      OfficeCell* cell = ws.MutableCellAt(r, c);
-      if (!cell || !cell->numeric_value.has_value()) continue;
-      const double v = *cell->numeric_value;
-      if (preset == NumberFormatPreset::Currency) {
-        cell->number_format = "$#,##0.00";
-        cell->formatted_value = "$" + internal::FormatWithCommas(v, 2);
-      } else if (preset == NumberFormatPreset::Cny) {
-        cell->number_format = "¥#,##0.00";
-        cell->formatted_value = "¥" + internal::FormatWithCommas(v, 2);
-      } else if (preset == NumberFormatPreset::Percent) {
-        cell->number_format = "0.0%";
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "%.1f%%", std::fabs(v) <= 1.5 ? (v * 100.0) : v);
-        cell->formatted_value = buf;
-      } else if (preset == NumberFormatPreset::Comma) {
-        cell->number_format = "#,##0";
-        cell->formatted_value = internal::FormatWithCommas(v, 0);
-      } else if (preset == NumberFormatPreset::Fixed2) {
-        cell->number_format = "0.00";
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "%.2f", v);
-        cell->formatted_value = buf;
-      } else {
-        cell->number_format = "General";
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "%.15g", v);
-        cell->formatted_value = buf;
-      }
+  return EditExistingCells(*impl_, [preset](OfficeCell& cell) {
+    if (!cell.numeric_value) return;
+    const double v = *cell.numeric_value;
+    if (preset == NumberFormatPreset::Currency) {
+      cell.number_format = "$#,##0.00";
+      cell.formatted_value = "$" + internal::FormatWithCommas(v, 2);
+    } else if (preset == NumberFormatPreset::Cny) {
+      cell.number_format = "¥#,##0.00";
+      cell.formatted_value = "¥" + internal::FormatWithCommas(v, 2);
+    } else if (preset == NumberFormatPreset::Percent) {
+      cell.number_format = "0.0%";
+      char buf[64];
+      std::snprintf(buf, sizeof(buf), "%.1f%%", std::fabs(v) <= 1.5 ? (v * 100.0) : v);
+      cell.formatted_value = buf;
+    } else if (preset == NumberFormatPreset::Comma) {
+      cell.number_format = "#,##0";
+      cell.formatted_value = internal::FormatWithCommas(v, 0);
+    } else if (preset == NumberFormatPreset::Fixed2) {
+      cell.number_format = "0.00";
+      char buf[64];
+      std::snprintf(buf, sizeof(buf), "%.2f", v);
+      cell.formatted_value = buf;
+    } else {
+      cell.number_format = "General";
+      char buf[64];
+      std::snprintf(buf, sizeof(buf), "%.15g", v);
+      cell.formatted_value = buf;
     }
-  }
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
-  return true;
+  });
 }
 
 std::optional<std::size_t> SpreadsheetController::AddSheet(std::string name) const {
@@ -1428,9 +1346,8 @@ bool SpreadsheetController::HideActiveRow() const {
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  for (std::uint32_t r = r0; r <= r1; ++r) {
+  const auto bounds = BoundsOf(impl_->active_cell);
+  for (std::uint32_t r = bounds.first_row; r <= bounds.last_row; ++r) {
     bool found = false;
     for (auto& sr : ws.rows) {
       if (sr.row_index == r) { sr.hidden = true; found = true; break; }
@@ -1461,9 +1378,8 @@ bool SpreadsheetController::HideActiveColumn() const {
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  for (std::uint32_t c = c0; c <= c1; ++c) {
+  const auto bounds = BoundsOf(impl_->active_cell);
+  for (std::uint32_t c = bounds.first_col; c <= bounds.last_col; ++c) {
     if (std::find(ws.hidden_cols.begin(), ws.hidden_cols.end(), c) == ws.hidden_cols.end()) {
       ws.hidden_cols.push_back(c);
     }
@@ -1515,10 +1431,7 @@ bool SpreadsheetController::AppendFormulaReference(std::string_view ref) const {
 bool SpreadsheetController::ClearActiveCell() const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
   if (r0 == r1 && c0 == c1) {
     return CommitFormulaBar({});
   }
@@ -1568,63 +1481,16 @@ void SpreadsheetController::SetShowFormulas(bool show) const {
 }
 
 bool SpreadsheetController::ToggleActiveCellUnderline() const {
-  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
-  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-  impl_->PushUndoAndDetach();
-  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const OfficeCell* anchor = ws.CellAt(r0, c0);
-  const bool next = !(anchor && anchor->underline);
-  for (std::uint32_t r = r0; r <= r1; ++r) {
-    for (std::uint32_t c = c0; c <= c1; ++c) {
-      if (OfficeCell* cell = ws.MutableCellAt(r, c)) cell->underline = next;
-    }
-  }
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
-  return true;
+  return ToggleCellStyle(*impl_, &OfficeCell::underline);
 }
 
 bool SpreadsheetController::SetActiveCellFontFamily(std::string family) const {
-  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
-  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-  impl_->PushUndoAndDetach();
-  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  for (std::uint32_t r = r0; r <= r1; ++r) {
-    for (std::uint32_t c = c0; c <= c1; ++c) {
-      if (OfficeCell* cell = ws.MutableCellAt(r, c)) cell->font_family = family;
-    }
-  }
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
-  return true;
+  return EditExistingCells(*impl_, [&](OfficeCell& cell) { cell.font_family = family; });
 }
 
 bool SpreadsheetController::SetActiveCellFontSize(double size_pt) const {
-  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
-  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   const double clamped = std::clamp(size_pt, 8.0, 36.0);
-  impl_->PushUndoAndDetach();
-  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  for (std::uint32_t r = r0; r <= r1; ++r) {
-    for (std::uint32_t c = c0; c <= c1; ++c) {
-      if (OfficeCell* cell = ws.MutableCellAt(r, c)) cell->font_size_pt = clamped;
-    }
-  }
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
-  return true;
+  return EditExistingCells(*impl_, [&](OfficeCell& cell) { cell.font_size_pt = clamped; });
 }
 
 std::optional<std::size_t> SpreadsheetController::DuplicateActiveSheet() const {
@@ -1732,10 +1598,7 @@ bool SpreadsheetController::InsertChartFromSelection(ChartKind kind) const {
   OfficeChart chart;
   chart.kind = kind;
   chart.title = ws.name + " Chart";
-  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
   const bool multi = (r1 > r0 || c1 > c0);
   const std::uint32_t scan_r0 = multi ? r0 : 2;
   const std::uint32_t scan_r1 = multi ? std::min(r1, r0 + 11) : std::min<std::uint32_t>(ws.max_row, 8);
