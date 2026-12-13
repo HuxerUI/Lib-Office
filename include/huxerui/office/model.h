@@ -42,6 +42,14 @@ enum class ParagraphAlign {
   Justify,
 };
 
+/// @brief Dynamic page values resolved after pagination in a Word header or footer.
+enum class PageField : std::uint8_t {
+  /// The current page number (PAGE).
+  Current,
+  /// The total number of document pages (NUMPAGES).
+  Total,
+};
+
 /// @brief An inline styled text span inside a Word paragraph or PowerPoint text body.
 struct OfficeRun {
   /// UTF-8 run text, preserving internal spaces and line breaks.
@@ -86,6 +94,8 @@ struct OfficeRun {
   std::string revision_author;
   /// Timestamp recorded on the enclosing revision element, when applicable.
   std::string revision_date;
+  /// Optional page value occupying this run in place of static text.
+  std::optional<PageField> page_field;
 
   bool operator==(const OfficeRun&) const = default;
 };

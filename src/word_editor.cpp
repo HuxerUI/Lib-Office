@@ -4,6 +4,7 @@
 #include "internal/paint.h"
 #include "internal/para_layout.h"
 #include "internal/opc.h"
+#include "internal/word_fields.h"
 #include "internal/text_util.h"
 
 #include <huxerui/huxerui.h>
@@ -235,12 +236,40 @@ struct LaidOutBlockVisual {
   ImageWrapMode wrap = ImageWrapMode::Inline;
 };
 
+ParagraphLayout LayoutInsetParagraph(TextMeasurer& measurer, const OfficeParagraph& p, float width, float point_scale,
+                                     Color ink, bool show_tracked, bool split, ParagraphAlign fallback) {
+  ParagraphLayoutParams params;
+  params.indent = ComputeParagraphIndentGeometry(width,
+      static_cast<float>(p.indent_left_pt) * point_scale, static_cast<float>(p.indent_right_pt) * point_scale,
+      static_cast<float>(p.first_line_indent_pt) * point_scale, 1.0F);
+  params.indent.first_offset += params.indent.origin_shift;
+  params.indent.rest_offset += params.indent.origin_shift;
+  params.indent.origin_shift = 0;
+  params.align = p.align == ParagraphAlign::Default ? fallback : p.align;
+  params.line_spacing = p.line_spacing;
+  params.height = p.line_height;
+  params.tab_stops = p.tab_stops;
+  params.zoom = point_scale;
+  params.split_lines = split;
+  const auto font = MakeRunFont(p.runs.empty() ? std::string{} : p.runs.front().font_family,
+      ParagraphBaseFontSize(p) * point_scale, ParagraphBaseWeight(p), FontSlant::Normal);
+  return ParagraphLayout::Build(measurer,
+      BuildEditableParagraphAttributedText(p, point_scale, show_tracked), TextStyle{font, ink}, params);
+}
+
+struct RunningText {
+  float y = 0;
+  std::optional<ParagraphLayout> layout;
+};
+
 struct LaidOutPage {
   std::size_t page_number = 1;
   Rect paper_rect{};
   EdgeInsets margins{};
   std::size_t section = 0;
   Rect content_rect{};
+  RunningText header;
+  RunningText footer;
 };
 
 struct LaidOutRepeatHeaderCell {
@@ -292,8 +321,6 @@ struct WordLayoutEngine {
 
     const float top_pad = page_mode ? 22.0F : 0.0F;
     const float page_gap = page_mode ? 22.0F * z : 0.0F;
-    const float header_h = (page_mode && !word.header_text.empty()) ? (28.0F * z) : 0.0F;
-    const float footer_h = (page_mode && (!word.footer_text.empty() || word.show_page_numbers)) ? (30.0F * z) : 0.0F;
     const float footnote_reserve =
         (page_mode && !word.footnotes.empty())
             ? (std::min<float>(140.0F, 18.0F + static_cast<float>(word.footnotes.size()) * 15.0F) * z)
@@ -341,8 +368,8 @@ struct WordLayoutEngine {
       pg.paper_rect = {cur_page_x, py, cur_paper_w, cur_paper_h};
       pg.margins = margins;
       pg.section = section;
-      const float body_h = cur_paper_h - (margins.top + margins.bottom) * point_scale - header_h - footer_h - footnote_reserve;
-      pg.content_rect = {cur_page_x + margins.left * point_scale, py + margins.top * point_scale + header_h,
+      const float body_h = cur_paper_h - (margins.top + margins.bottom) * point_scale - footnote_reserve;
+      pg.content_rect = {cur_page_x + margins.left * point_scale, py + margins.top * point_scale,
                          full_content_w, std::max(120.0F, body_h)};
       next_page_y = py + cur_paper_h + page_gap;
       pages.push_back(pg);
@@ -671,23 +698,8 @@ struct WordLayoutEngine {
             float after = 0;
             for (std::size_t pi = 0; pi < std::max<std::size_t>(1, count); ++pi) {
               const auto& p = count ? row.cells[c].paragraphs[pi] : empty;
-              ParagraphLayoutParams params;
-              params.indent = ComputeParagraphIndentGeometry(width,
-                  static_cast<float>(p.indent_left_pt) * point_scale, static_cast<float>(p.indent_right_pt) * point_scale,
-                  static_cast<float>(p.first_line_indent_pt) * point_scale, 1.0F);
-              params.indent.first_offset += params.indent.origin_shift;
-              params.indent.rest_offset += params.indent.origin_shift;
-              params.indent.origin_shift = 0;
-              params.align = p.align == ParagraphAlign::Default && has_cell ? row.cells[c].align : p.align;
-              params.line_spacing = p.line_spacing;
-              params.height = p.line_height;
-              params.tab_stops = p.tab_stops;
-              params.zoom = point_scale;
-              params.split_lines = count > 1;
-              const auto font = MakeRunFont(p.runs.empty() ? std::string{} : p.runs.front().font_family,
-                  ParagraphBaseFontSize(p) * point_scale, ParagraphBaseWeight(p), FontSlant::Normal);
-              auto layout = ParagraphLayout::Build(measurer,
-                  BuildEditableParagraphAttributedText(p, point_scale, show_tracked), TextStyle{font, ink}, params);
+              const auto fallback = has_cell ? row.cells[c].align : ParagraphAlign::Left;
+              auto layout = LayoutInsetParagraph(measurer, p, width, point_scale, ink, show_tracked, count > 1, fallback);
               const float before = static_cast<float>(p.space_before_pt) * point_scale;
               if (cp.layout) {
                 cp.layout->Append(std::move(layout), std::max(before, after));
@@ -1183,6 +1195,35 @@ struct WordLayoutEngine {
 
     if (page_mode) {
       total_height = next_page_y + 32.0F;
+      for (auto& page : pages) {
+        const auto& setup = page.section < word.sections.size() ? word.sections[page.section] : PageSetup{};
+        const auto kind = page.page_number == 1 && word.different_first_page ? HeaderFooterVariant::First :
+            page.page_number % 2 == 0 && word.different_odd_even ? HeaderFooterVariant::Even : HeaderFooterVariant::Default;
+        for (bool footer : {false, true}) {
+          auto& part = footer ? page.footer : page.header;
+          auto paragraphs = RunningParagraphs(word, footer, kind);
+          float after = 0;
+          for (auto& p : paragraphs) {
+            for (auto& run : p.runs) {
+              if (run.page_field) {
+                run.text = PageFieldText(*run.page_field, page.page_number, pages.size(), word.page_number_format);
+              }
+            }
+            auto layout = LayoutInsetParagraph(measurer, p, page.content_rect.width, point_scale, ink, show_tracked,
+                                               paragraphs.size() > 1, ParagraphAlign::Left);
+            if (part.layout) {
+              part.layout->Append(std::move(layout), std::max(after, static_cast<float>(p.space_before_pt) * point_scale));
+            } else {
+              part.layout = std::move(layout);
+            }
+            after = static_cast<float>(p.space_after_pt) * point_scale;
+          }
+          const float height = part.layout ? part.layout->Metrics().size.height : 14.0F * point_scale;
+          part.y = page.paper_rect.y + (footer
+              ? page.paper_rect.height - static_cast<float>(setup.footer_distance_pt) * point_scale - height
+              : static_cast<float>(setup.header_distance_pt) * point_scale);
+        }
+      }
     } else {
       pages.back().paper_rect.height = std::max(600.0F, cursor_y + 80.0F);
       total_height = pages.back().paper_rect.height;
@@ -2958,7 +2999,6 @@ public:
     paint.PushTransform({.translate_x = bounds.x, .translate_y = bounds.y - scroll_y});
 
     // 1. Paint physical A4 / Letter pages (shadow + crisp paper + watermark + header + footer + dynamic page num)
-    const std::size_t total_pages = layout.pages.size();
     for (const auto& pg : layout.pages) {
       if (!pg.paper_rect.Intersects(visible)) continue;
       if (layout.page_mode) {
@@ -2980,44 +3020,13 @@ public:
                        TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
       }
 
-      auto format_page_num = [&](std::size_t pg_no, std::size_t tot) -> std::string {
-        switch (word.page_number_format) {
-          case PageNumberFormat::SimpleNumber:
-            return std::to_string(pg_no);
-          case PageNumberFormat::PageOfTotal:
-            return "Page " + std::to_string(pg_no) + " of " + std::to_string(tot);
-          case PageNumberFormat::ChinesePageOf:
-            return "\xE7\xAC\xAC " + std::to_string(pg_no) + " \xE9\xA1\xB5 \xE5\x85\xB1 " + std::to_string(tot) + " \xE9\xA1\xB5";
-          case PageNumberFormat::RomanLower: {
-            static constexpr std::array<std::pair<std::size_t, const char*>, 13> kRom = {{
-                {1000, "m"}, {900, "cm"}, {500, "d"}, {400, "cd"}, {100, "c"}, {90, "xc"},
-                {50, "l"}, {40, "xl"}, {10, "x"}, {9, "ix"}, {5, "v"}, {4, "iv"}, {1, "i"},
-            }};
-            std::size_t rem = pg_no;
-            std::string out;
-            for (const auto& [val, sym] : kRom) {
-              while (rem >= val) { out += sym; rem -= val; }
-            }
-            return out.empty() ? "i" : out;
-          }
-          default:
-            return std::to_string(pg_no) + " / " + std::to_string(tot);
-        }
-      };
-
       const HeaderFooterEditTarget hf_target = shared_->controller.Word().HeaderFooterEditMode();
       const bool editing_hdr = (hf_target == HeaderFooterEditTarget::Header);
       const bool editing_ftr = (hf_target == HeaderFooterEditTarget::Footer);
       const bool is_first_pg = (pg.page_number == 1 && word.different_first_page);
       const bool is_even_pg = (!is_first_pg && (pg.page_number % 2 == 0) && word.different_odd_even);
-      const std::string& active_hdr_txt = is_first_pg ? word.first_page_header_text
-                                                      : (is_even_pg ? word.even_page_header_text : word.header_text);
-      const std::string& active_ftr_txt = is_first_pg ? word.first_page_footer_text
-                                                      : (is_even_pg ? word.even_page_footer_text : word.footer_text);
-      const bool show_pn_here = word.show_page_numbers && (!is_first_pg || !word.first_page_footer_text.empty());
-
-      if (layout.page_mode && (!active_hdr_txt.empty() || editing_hdr)) {
-        const float hy = pg.paper_rect.y + pg.margins.top * layout.point_scale * 0.50F;
+      if (layout.page_mode && (pg.header.layout || editing_hdr)) {
+        const float hy = pg.header.y;
         if (editing_hdr) {
           const Rect hbox{pg.content_rect.x - 4.0F, hy - 4.0F, pg.content_rect.width + 8.0F, 26.0F * z};
           paint.DrawRect(hbox, Color::Rgb(235, 243, 255, 0.45F), CornerRadii{3.0F});
@@ -3028,13 +3037,7 @@ public:
           paint.DrawText(pill, badge, TextStyle{Font::System(8.5F * z).WithWeight(FontWeight::SemiBold), Color::White()},
                          TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
         }
-        paint.DrawText({pg.content_rect.x, hy, pg.content_rect.width, 18.0F * z},
-                       active_hdr_txt,
-                       TextStyle{Font::System(10.0F * z), editing_hdr ? accent : Color::Rgb(116, 126, 140)},
-                       TextLayoutOptions{.align = ToTextAlign(word.header_align)});
-        paint.DrawLine({pg.content_rect.x, hy + 19.0F * z}, {pg.content_rect.x + pg.content_rect.width, hy + 19.0F * z},
-                       editing_hdr ? accent : Color::Rgb(224, 229, 236),
-                       StrokeStyle{.width = editing_hdr ? 1.2F : 0.8F});
+        if (pg.header.layout) pg.header.layout->Paint(paint, {pg.content_rect.x, hy});
       }
 
       if (layout.page_mode && !word.footnotes.empty()) {
@@ -3060,8 +3063,8 @@ public:
         }
       }
 
-      if (layout.page_mode && (!active_ftr_txt.empty() || show_pn_here || editing_ftr)) {
-        const float fy = pg.paper_rect.y + pg.paper_rect.height - pg.margins.bottom * layout.point_scale * 0.72F;
+      if (layout.page_mode && (pg.footer.layout || editing_ftr)) {
+        const float fy = pg.footer.y;
         if (editing_ftr) {
           const Rect fbox{pg.content_rect.x - 4.0F, fy - 6.0F, pg.content_rect.width + 8.0F, 26.0F * z};
           paint.DrawRect(fbox, Color::Rgb(235, 243, 255, 0.45F), CornerRadii{3.0F});
@@ -3072,21 +3075,7 @@ public:
           paint.DrawText(pill, badge, TextStyle{Font::System(8.5F * z).WithWeight(FontWeight::SemiBold), Color::White()},
                          TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
         }
-        paint.DrawLine({pg.content_rect.x, fy - 5.0F * z}, {pg.content_rect.x + pg.content_rect.width, fy - 5.0F * z},
-                       editing_ftr ? accent : Color::Rgb(224, 229, 236),
-                       StrokeStyle{.width = editing_ftr ? 1.2F : 0.8F});
-        if (!active_ftr_txt.empty() || editing_ftr) {
-          paint.DrawText({pg.content_rect.x, fy, pg.content_rect.width, 16.0F * z},
-                         active_ftr_txt,
-                         TextStyle{Font::System(10.0F * z), editing_ftr ? accent : Color::Rgb(116, 126, 140)},
-                         TextLayoutOptions{.align = ToTextAlign(word.footer_align)});
-        }
-        if (show_pn_here) {
-          paint.DrawText({pg.content_rect.x, fy, pg.content_rect.width, 16.0F * z},
-                         format_page_num(pg.page_number, total_pages),
-                         TextStyle{Font::System(10.0F * z), editing_ftr ? accent : Color::Rgb(116, 126, 140)},
-                         TextLayoutOptions{.align = ToTextAlign(word.page_number_align)});
-        }
+        if (pg.footer.layout) pg.footer.layout->Paint(paint, {pg.content_rect.x, fy});
       }
     }
 

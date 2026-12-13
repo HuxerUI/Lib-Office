@@ -2,6 +2,7 @@
 
 #include "internal/comments.h"
 #include "internal/opc.h"
+#include "internal/word_fields.h"
 #include "internal/print_area.h"
 #include "internal/zip.h"
 #include "internal/video.h"
@@ -191,7 +192,8 @@ const char* MimeForImageExt(std::string_view ext) {
 
 void AppendDocxParagraph(pugi::xml_node parent,
                          const OfficeParagraph& p,
-                         std::vector<std::pair<std::string, std::string>>& ext_links) {
+                         std::vector<std::pair<std::string, std::string>>& ext_links,
+                         PageNumberFormat format = PageNumberFormat::SimpleNumber) {
   const auto height = p.line_height;
   auto pnode = parent.append_child("w:p");
   const bool has_spacing = (p.space_before_pt > 0.01 || p.space_after_pt > 0.01 ||
@@ -291,6 +293,12 @@ void AppendDocxParagraph(pugi::xml_node parent,
       container = del;
     }
 
+    if (run.page_field) {
+      container = container.append_child("w:fldSimple");
+      container.append_attribute("w:instr") = *run.page_field == PageField::Total ? "NUMPAGES" :
+          format == PageNumberFormat::RomanLower ? "PAGE \\* roman" : "PAGE";
+      container.append_attribute("w:dirty") = "true";
+    }
     auto rnode = container.append_child("w:r");
     if (run.bold || run.italic || run.underline || run.strikethrough || run.hidden ||
         run.superscript || run.subscript || !run.highlight.empty() ||
@@ -341,9 +349,18 @@ void AppendDocxParagraph(pugi::xml_node parent,
       if (run.superscript) rpr.append_child("w:vertAlign").append_attribute("w:val") = "superscript";
       else if (run.subscript) rpr.append_child("w:vertAlign").append_attribute("w:val") = "subscript";
     }
-    auto tnode = rnode.append_child(run.is_deletion ? "w:delText" : "w:t");
-    tnode.append_attribute("xml:space") = "preserve";
-    tnode.text().set(run.text.c_str());
+    std::size_t start = 0;
+    while (start < run.text.size()) {
+      const auto end = run.text.find_first_of("\t\n", start);
+      if (end != start) {
+        auto tnode = rnode.append_child(run.is_deletion ? "w:delText" : "w:t");
+        tnode.append_attribute("xml:space") = "preserve";
+        tnode.text().set(run.text.substr(start, end - start).c_str());
+      }
+      if (end == std::string::npos) break;
+      rnode.append_child(run.text[end] == '\t' ? "w:tab" : "w:br");
+      start = end + 1;
+    }
   }
 }
 
@@ -748,95 +765,42 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     }
   }
 
-  // Emit headers & footers parts when present
-  std::string hdr_rid;
-  std::string ftr_rid;
-  const HeaderFooter* def_hdr = nullptr;
-  const HeaderFooter* def_ftr = nullptr;
-  for (const auto& hf : w->headers_footers) {
-    if (!hf.is_footer && !def_hdr) def_hdr = &hf;
-    if (hf.is_footer && !def_ftr) def_ftr = &hf;
-  }
-  if (def_hdr || !w->header_text.empty()) {
-    hdr_rid = "rHdr1";
-    add_ovr("/word/header1.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml");
-    add_drel(hdr_rid, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header", "header1.xml");
-    pugi::xml_document hdoc;
-    AddXmlDecl(hdoc);
-    auto hroot = hdoc.append_child("w:hdr");
-    hroot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-    hroot.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-    if (def_hdr && !def_hdr->paragraphs.empty()) {
-      for (const auto& p : def_hdr->paragraphs) AppendDocxParagraph(hroot, p, ext_links);
-    } else {
-      hroot.append_child("w:p").append_child("w:r").append_child("w:t").text().set(w->header_text.c_str());
-    }
-    entries.push_back(MakeXmlEntry("word/header1.xml", hdoc, opts.compress));
-  }
-  if (def_ftr || !w->footer_text.empty()) {
-    ftr_rid = "rFtr1";
-    add_ovr("/word/footer1.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml");
-    add_drel(ftr_rid, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer", "footer1.xml");
-    pugi::xml_document fdoc;
-    AddXmlDecl(fdoc);
-    auto froot = fdoc.append_child("w:ftr");
-    froot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-    froot.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-    if (def_ftr && !def_ftr->paragraphs.empty()) {
-      for (const auto& p : def_ftr->paragraphs) AppendDocxParagraph(froot, p, ext_links);
-    } else {
-      froot.append_child("w:p").append_child("w:r").append_child("w:t").text().set(w->footer_text.c_str());
-    }
-    entries.push_back(MakeXmlEntry("word/footer1.xml", fdoc, opts.compress));
-  }
-
-  std::string hdr_first_rid;
-  std::string ftr_first_rid;
-  if (w->different_first_page && !w->first_page_header_text.empty()) {
-    hdr_first_rid = "rHdrFirst";
-    add_ovr("/word/header2.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml");
-    add_drel(hdr_first_rid, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header", "header2.xml");
-    pugi::xml_document hdoc;
-    AddXmlDecl(hdoc);
-    auto hroot = hdoc.append_child("w:hdr");
-    hroot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-    hroot.append_child("w:p").append_child("w:r").append_child("w:t").text().set(w->first_page_header_text.c_str());
-    entries.push_back(MakeXmlEntry("word/header2.xml", hdoc, opts.compress));
-  }
-  if (w->different_first_page && !w->first_page_footer_text.empty()) {
-    ftr_first_rid = "rFtrFirst";
-    add_ovr("/word/footer2.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml");
-    add_drel(ftr_first_rid, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer", "footer2.xml");
-    pugi::xml_document fdoc;
-    AddXmlDecl(fdoc);
-    auto froot = fdoc.append_child("w:ftr");
-    froot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-    froot.append_child("w:p").append_child("w:r").append_child("w:t").text().set(w->first_page_footer_text.c_str());
-    entries.push_back(MakeXmlEntry("word/footer2.xml", fdoc, opts.compress));
-  }
-
-  // Real PageSetup in sectPr
   const PageSetup ps = !w->sections.empty() ? w->sections.front() : PageSetup{};
   auto sect = body.append_child("w:sectPr");
-  if (!hdr_rid.empty()) {
-    auto hr = sect.append_child("w:headerReference");
-    hr.append_attribute("w:type") = "default";
-    hr.append_attribute("r:id") = hdr_rid.c_str();
+  for (bool footer : {false, true}) {
+    for (auto kind : {HeaderFooterVariant::Default, HeaderFooterVariant::First, HeaderFooterVariant::Even}) {
+      if (kind == HeaderFooterVariant::First && !w->different_first_page) continue;
+      if (kind == HeaderFooterVariant::Even && !w->different_odd_even) continue;
+      const auto paragraphs = internal::RunningParagraphs(*w, footer, kind);
+      if (paragraphs.empty()) continue;
+      const std::string name = footer ? "footer" : "header";
+      const std::string suffix = std::to_string(static_cast<unsigned>(kind) + 1);
+      const std::string file = name + suffix + ".xml";
+      const std::string rid = (footer ? "rFtr" : "rHdr") + suffix;
+      add_ovr("/word/" + file, ("application/vnd.openxmlformats-officedocument.wordprocessingml." + name + "+xml").c_str());
+      add_drel(rid, ("http://schemas.openxmlformats.org/officeDocument/2006/relationships/" + name).c_str(), file);
+      pugi::xml_document part;
+      AddXmlDecl(part);
+      auto part_root = part.append_child(footer ? "w:ftr" : "w:hdr");
+      part_root.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+      part_root.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+      for (const auto& p : paragraphs) AppendDocxParagraph(part_root, p, ext_links, w->page_number_format);
+      entries.push_back(MakeXmlEntry("word/" + file, part, opts.compress));
+      auto ref = sect.append_child(footer ? "w:footerReference" : "w:headerReference");
+      ref.append_attribute("w:type") = kind == HeaderFooterVariant::First ? "first" :
+                                       kind == HeaderFooterVariant::Even ? "even" : "default";
+      ref.append_attribute("r:id") = rid.c_str();
+    }
   }
-  if (!hdr_first_rid.empty()) {
-    auto hr = sect.append_child("w:headerReference");
-    hr.append_attribute("w:type") = "first";
-    hr.append_attribute("r:id") = hdr_first_rid.c_str();
-  }
-  if (!ftr_rid.empty()) {
-    auto fr = sect.append_child("w:footerReference");
-    fr.append_attribute("w:type") = "default";
-    fr.append_attribute("r:id") = ftr_rid.c_str();
-  }
-  if (!ftr_first_rid.empty()) {
-    auto fr = sect.append_child("w:footerReference");
-    fr.append_attribute("w:type") = "first";
-    fr.append_attribute("r:id") = ftr_first_rid.c_str();
+  if (w->different_odd_even) {
+    add_ovr("/word/settings.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml");
+    add_drel("rSettings", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings", "settings.xml");
+    pugi::xml_document settings;
+    AddXmlDecl(settings);
+    auto part_root = settings.append_child("w:settings");
+    part_root.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    part_root.append_child("w:evenAndOddHeaders");
+    entries.push_back(MakeXmlEntry("word/settings.xml", settings, opts.compress));
   }
   if (w->different_first_page) sect.append_child("w:titlePg");
   auto pgsz = sect.append_child("w:pgSz");
@@ -844,6 +808,8 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
   pgsz.append_attribute("w:h") = static_cast<int>(std::llround(ps.height_pt * 20.0));
   if (ps.landscape) pgsz.append_attribute("w:orient") = "landscape";
   auto pgmar = sect.append_child("w:pgMar");
+  pgmar.append_attribute("w:header") = static_cast<int>(std::llround(ps.header_distance_pt * 20.0));
+  pgmar.append_attribute("w:footer") = static_cast<int>(std::llround(ps.footer_distance_pt * 20.0));
   pgmar.append_attribute("w:top") = static_cast<int>(std::llround(ps.margin_top_pt * 20.0));
   pgmar.append_attribute("w:right") = static_cast<int>(std::llround(ps.margin_right_pt * 20.0));
   pgmar.append_attribute("w:bottom") = static_cast<int>(std::llround(ps.margin_bottom_pt * 20.0));

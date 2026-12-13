@@ -1,6 +1,7 @@
 #include "internal/format_parsers.h"
 #include "internal/comment_threads.h"
 #include "internal/text_util.h"
+#include "internal/word_fields.h"
 
 #include <algorithm>
 #include <array>
@@ -83,6 +84,7 @@ struct DocxCtx {
   pugi::xml_node run_defaults;
   std::string default_paragraph_style;
   std::string default_character_style;
+  bool running_text = false;
 
   void RecordCommentAnchor(pugi::xml_node node) {
     if (!word || !opts.include_comments) return;
@@ -368,6 +370,15 @@ void ApplyRunProperties(pugi::xml_node rpr, OfficeRun& tmpl) {
   }
 }
 
+void ApplyRunStyle(const DocxCtx& ctx, pugi::xml_node rpr, OfficeRun& tmpl) {
+  const auto style = AttrLocal(FindChildLocal(rpr, "rStyle"), "val");
+  ApplyStyleChain(ctx, style ? std::string(*style) : ctx.default_character_style, [&](const StyleDef& def) {
+    ApplyRunProperties(FindChildLocal(def.node, "rPr"), tmpl);
+  });
+  ApplyRunProperties(rpr, tmpl);
+  tmpl.monospace = IsMonospaceFont(tmpl.font_family);
+}
+
 void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para, const OfficeRun& base,
               std::vector<DocumentBlock>* extras, const std::string& hyperlink,
               bool is_ins, bool is_del, const std::string& author, const std::string& date,
@@ -379,13 +390,7 @@ void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para, const 
   tmpl.revision_author = author;
   tmpl.revision_date = date;
 
-  const auto rpr = FindChildLocal(r_node, "rPr");
-  const auto style = AttrLocal(FindChildLocal(rpr, "rStyle"), "val");
-  ApplyStyleChain(ctx, style ? std::string(*style) : ctx.default_character_style, [&](const StyleDef& def) {
-    ApplyRunProperties(FindChildLocal(def.node, "rPr"), tmpl);
-  });
-  ApplyRunProperties(rpr, tmpl);
-  tmpl.monospace = IsMonospaceFont(tmpl.font_family);
+  ApplyRunStyle(ctx, FindChildLocal(r_node, "rPr"), tmpl);
   if (ctx.word) {
     AddUnique(ctx.word->fonts_used, tmpl.font_family);
     AddUnique(ctx.word->fonts_used, tmpl.east_asia_font);
@@ -419,7 +424,7 @@ void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para, const 
     tmpl.text = std::move(text);
     if (!para.runs.empty()) {
       auto& prev = para.runs.back();
-      const bool same = prev.bold == tmpl.bold && prev.italic == tmpl.italic &&
+      const bool same = !prev.page_field && prev.bold == tmpl.bold && prev.italic == tmpl.italic &&
                         prev.underline == tmpl.underline && prev.strikethrough == tmpl.strikethrough &&
                         prev.superscript == tmpl.superscript && prev.subscript == tmpl.subscript &&
                         std::fabs(prev.char_spacing_pt - tmpl.char_spacing_pt) < 0.01 &&
@@ -440,14 +445,58 @@ void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para, const 
   }
 }
 
+// Resolve a field as one styled run. The displayed value cached by Word can be stale.
+bool ReadPageField(DocxCtx& ctx, pugi::xml_node& node, const OfficeRun& base, OfficeParagraph& paragraph) {
+  pugi::xml_node end, result;
+  std::string instruction;
+  if (NodeLocalName(node) == "fldSimple") {
+    instruction = AttrLocal(node, "instr").value_or("");
+    result = FindChildLocal(node, "r");
+  } else {
+    const auto start = FindChildLocal(node, "fldChar");
+    if (!start || AttrLocal(start, "fldCharType") != "begin") return false;
+    bool separated = false;
+    for (auto part = node.next_sibling(); part; part = part.next_sibling()) {
+      const auto type = AttrLocal(FindChildLocal(part, "fldChar"), "fldCharType");
+      if (type == "begin") return false;
+      if (type == "end") {
+        end = part;
+        break;
+      }
+      if (type == "separate") separated = true;
+      else if (!separated) instruction += InnerText(FindChildLocal(part, "instrText"));
+      else if (!result && NodeLocalName(part) == "r") result = part;
+    }
+    if (!end) return false;
+  }
+  const auto first = instruction.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos) return false;
+  const auto last = instruction.find_first_of(" \t\r\n\\", first);
+  std::string name = instruction.substr(first, last - first);
+  for (char& ch : name) if (ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
+  if (name != "PAGE" && name != "NUMPAGES") return false;
+  OfficeRun run = base;
+  const auto props = FindChildLocal(result, "rPr");
+  ApplyRunStyle(ctx, props, run);
+  run.page_field = name == "PAGE" ? PageField::Current : PageField::Total;
+  paragraph.runs.push_back(std::move(run));
+  ctx.word->show_page_numbers = true;
+  if (instruction.find("roman") != std::string::npos) ctx.word->page_number_format = PageNumberFormat::RomanLower;
+  if (end) node = end;
+  return true;
+}
+
 void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagraph& para, const OfficeRun& base,
                             std::vector<DocumentBlock>* extras, const std::string& hyperlink,
                             bool is_ins, bool is_del, const std::string& author,
                             const std::string& date, bool& saw_page_break) {
-  for (pugi::xml_node c : container.children()) {
+  for (auto c = container.first_child(); c; c = c.next_sibling()) {
     if (c.type() != pugi::node_element) continue;
     const std::string_view ln = NodeLocalName(c);
-    if (ln == "r") {
+    if (ctx.running_text && (ln == "r" || ln == "fldSimple") && ReadPageField(ctx, c, base, para)) continue;
+    if (ln == "fldSimple") {
+      ParseParagraphChildren(ctx, c, para, base, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
+    } else if (ln == "r") {
       ParseRun(ctx, c, para, base, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
     } else if (ln == "commentRangeStart") {
       ctx.RecordCommentAnchor(c);
@@ -516,6 +565,8 @@ void ParseSectPr(DocxCtx& ctx, pugi::xml_node sect) {
     if (auto o = AttrLocal(pg_sz, "orient"); o && *o == "landscape") ps.landscape = true;
   }
   if (auto pg_mar = FindChildLocal(sect, "pgMar")) {
+    if (auto n = ParseInt(AttrLocal(pg_mar, "header").value_or("")); n && *n >= 0) ps.header_distance_pt = *n / kTwipsPerPoint;
+    if (auto n = ParseInt(AttrLocal(pg_mar, "footer").value_or("")); n && *n >= 0) ps.footer_distance_pt = *n / kTwipsPerPoint;
     if (auto v = AttrLocal(pg_mar, "top")) if (auto n = ParseInt(*v)) ps.margin_top_pt = *n / kTwipsPerPoint;
     if (auto v = AttrLocal(pg_mar, "bottom")) if (auto n = ParseInt(*v)) ps.margin_bottom_pt = *n / kTwipsPerPoint;
     if (auto v = AttrLocal(pg_mar, "left")) if (auto n = ParseInt(*v)) ps.margin_left_pt = *n / kTwipsPerPoint;
@@ -1147,6 +1198,9 @@ OfficeResult<void> ParseDocxPackage(const PackageImpl& pkg,
     block.image_width_percent = std::min(100.0, 100.0 * *asset->width_pt / printable);
   }
 
+  word.show_page_numbers = false;
+  word.page_number_format = PageNumberFormat::SimpleNumber;
+  ctx.running_text = true;
   for (const auto& [rid, info] : ctx.hf_refs) {
     auto it = ctx.rels.find(rid);
     if (it == ctx.rels.end() || it->second.is_external) continue;
@@ -1160,7 +1214,18 @@ OfficeResult<void> ParseDocxPackage(const PackageImpl& pkg,
       if (c.type() != pugi::node_element) continue;
       if (NodeLocalName(c) == "p") {
         auto p = ParseParagraph(ctx, c, nullptr);
-        if (!p.IsEmpty()) hf.paragraphs.push_back(std::move(p));
+        if (p.style_id == "PageNumber" && std::any_of(p.runs.begin(), p.runs.end(),
+            [](const auto& r) { return r.page_field.has_value(); })) {
+          const auto format = PageNumberPreset(p, word.page_number_format);
+          if (!format) {
+            hf.paragraphs.push_back(std::move(p));
+            continue;
+          }
+          word.page_number_format = *format;
+          if (p.align != ParagraphAlign::Default) word.page_number_align = p.align;
+        } else if (!p.IsEmpty()) {
+          hf.paragraphs.push_back(std::move(p));
+        }
       } else if (NodeLocalName(c) == "tbl") {
         hf.tables.push_back(ParseTable(ctx, c));
       }
@@ -1182,6 +1247,7 @@ OfficeResult<void> ParseDocxPackage(const PackageImpl& pkg,
     }
   }
 
+  ctx.running_text = false;
   LoadComments(ctx, comments);
   LoadNotes(ctx, footnotes, false);
   LoadNotes(ctx, endnotes, true);

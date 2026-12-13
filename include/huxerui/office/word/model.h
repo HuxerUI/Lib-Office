@@ -100,6 +100,10 @@ struct PageSetup {
   double margin_right_pt = 90.0;
   /// Column count for this section (1..3).
   std::uint32_t columns = 1;
+  /// Distance in points from the top of the paper to the top of the header.
+  double header_distance_pt = 36.0;
+  /// Distance in points from the bottom of the paper to the bottom of the footer.
+  double footer_distance_pt = 36.0;
 
   bool operator==(const PageSetup&) const = default;
 };

@@ -1,5 +1,6 @@
 #include <huxerui/office.h>
 
+#include "internal/word_fields.h"
 #include "internal/zip.h"
 #include "test_support.h"
 
@@ -121,6 +122,54 @@ void TestOle2AndEncryptedProbe() {
   EXPECT(!opened_doc.Succeeded() && opened_doc.Error().code == OfficeErrorCode::LegacyBinaryFormat);
 }
 
+void TestWordRunningFields() {
+  const internal::ZipWriteEntry entries[] = {
+      {"word/document.xml", ToBytes(R"(<w:document xmlns:w="urn:word" xmlns:r="urn:rel"><w:body>
+        <w:p/><w:sectPr><w:footerReference w:type="default" r:id="rf"/>
+        <w:pgMar w:header="520" w:footer="403"/></w:sectPr></w:body></w:document>)")},
+      {"word/_rels/document.xml.rels", ToBytes(R"(<Relationships>
+        <Relationship Id="rf" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>
+        </Relationships>)")},
+      {"word/footer1.xml", ToBytes(R"(<w:ftr xmlns:w="urn:word"><w:p>
+        <w:pPr><w:tabs><w:tab w:val="center" w:pos="4680"/></w:tabs></w:pPr>
+        <w:r><w:t>Report</w:t><w:tab/></w:r><w:fldSimple w:instr=" PAGE "/><w:r><w:t>/</w:t></w:r>
+        <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>NUM</w:instrText></w:r>
+        <w:r><w:instrText>PAGES</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>
+        <w:r><w:rPr><w:sz w:val="18"/></w:rPr><w:t>999</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>
+        </w:p></w:ftr>)")},
+  };
+  auto bytes = internal::BuildZipArchive(entries);
+  EXPECT(bytes.Succeeded());
+  if (!bytes.Succeeded()) return;
+  for (int pass = 0; pass < 2; ++pass) {
+    auto doc = OfficeDocument::Open(bytes.Value());
+    EXPECT(doc.Succeeded());
+    if (!doc.Succeeded()) return;
+    auto& word = *doc.Value().AsWord();
+    EXPECT(word.show_page_numbers && word.footer_text == "Report\t/");
+    EXPECT(!word.sections.empty() && word.sections[0].header_distance_pt == 26 &&
+           word.sections[0].footer_distance_pt == 20.15);
+    const auto paragraphs = internal::RunningParagraphs(word, true, HeaderFooterVariant::Default);
+    EXPECT(paragraphs.size() == 1 && paragraphs.front().runs.size() == 4);
+    if (paragraphs.size() != 1 || paragraphs.front().runs.size() != 4) return;
+    const auto& p = paragraphs.front();
+    EXPECT(p.tab_stops.size() == 1 && p.tab_stops[0].align == TabAlign::Center);
+    EXPECT(p.runs[1].page_field == PageField::Current && p.runs[3].page_field == PageField::Total);
+    EXPECT(p.runs[3].font_size_pt == 9 && p.runs[3].text.empty());
+    EXPECT(internal::PageFieldText(PageField::Total, 3, 14, word.page_number_format) == "14");
+    EXPECT(internal::PageFieldText(PageField::Current, 9, 14, PageNumberFormat::RomanLower) == "ix");
+    if (pass) {
+      EXPECT(word.different_odd_even && word.even_page_header_text == "Even");
+      break;
+    }
+    word.different_odd_even = true;
+    word.even_page_header_text = "Even";
+    bytes = doc.Value().SaveToBytes();
+    EXPECT(bytes.Succeeded());
+    if (!bytes.Succeeded()) return;
+  }
+}
+
 void TestWordParagraphAndTableGeometry() {
   const internal::ZipWriteEntry entries[] = {
       {"word/styles.xml", ToBytes(R"(<w:styles xmlns:w="urn:word"><w:docDefaults>
@@ -149,6 +198,7 @@ void TestWordParagraphAndTableGeometry() {
     EXPECT(doc.Succeeded());
     if (!doc.Succeeded()) return;
     const auto& blocks = doc.Value().AsWord()->blocks;
+    EXPECT(!doc.Value().AsWord()->show_page_numbers);
     EXPECT(blocks.size() == 4);
     if (blocks.size() != 4) return;
     const auto exact = blocks[0].paragraph.line_height;
@@ -1618,6 +1668,7 @@ void TestWordRulerMarginsImageWrapAndChartEdit() {
   auto hf_reopened = OfficeDocument::Open(hf_saved.Value());
   EXPECT(hf_reopened.Succeeded() && hf_reopened.Value().AsWord() != nullptr);
   EXPECT(hf_reopened.Value().AsWord()->different_first_page);
+  EXPECT(hf_reopened.Value().AsWord()->page_number_format == PageNumberFormat::ChinesePageOf);
   EXPECT(hf_reopened.Value().AsWord()->first_page_header_text == "Cover Page Header");
 
   // SectionBreak (landscape 2-col section) + Formatting Marks toggle + Footnote edit/delete + DOCX round-trip
@@ -1811,6 +1862,7 @@ int main() {
   TestOle2AndEncryptedProbe();
   TestWordStyleInheritance();
   TestWordParagraphAndTableGeometry();
+  TestWordRunningFields();
   TestDocxRoundTripStreamingAndWpsQuirks();
   TestDocumentPartFallbackWithProperties();
   TestHugeXlsxStreamingAndFormulaEval();

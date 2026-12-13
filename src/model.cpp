@@ -1242,7 +1242,7 @@ std::string OfficeParagraph::PlainText(bool include_deletions) const {
 bool OfficeParagraph::IsEmpty() const noexcept {
   if (!image_ids.empty() || !math_expressions.empty()) return false;
   for (const auto& r : runs) {
-    if (!r.text.empty()) return false;
+    if (r.page_field || !r.text.empty()) return false;
   }
   return true;
 }
