@@ -388,6 +388,10 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+Run [Desktop tests](https://github.com/HuxerUI/Lib-Office/actions/workflows/tests.yml)
+manually to check the library and UI events on Windows, both macOS architectures,
+and Linux. This workflow runs independently of packaging and releases.
+
 The test suite in [tests/office_test.cpp](tests/office_test.cpp) verifies OLE2
 encryption/legacy format probing, high-fidelity DOCX/XLSX/PPTX OOXML round-trip
 preservation, WPS quirks handling, 100,000-row (400,000-cell) streaming XLSX
@@ -410,12 +414,11 @@ huxerui run windows --config debug
 
 ### Desktop builds and releases
 
-The [Desktop workflow](https://github.com/HuxerUI/Lib-Office/actions/workflows/desktop.yml)
-runs only when started manually or when a `vMAJOR.MINOR.PATCH` tag is pushed.
-Both triggers run the library and UI event tests on all four targets and upload
-the five preview installers as workflow artifacts. A tag push also sets the preview
-version and publishes the packages and their SHA-256 checksums to GitHub Releases
-after every target passes.
+Run the [Desktop workflow](https://github.com/HuxerUI/Lib-Office/actions/workflows/desktop.yml)
+manually to build the five installers with `huxerui package` and download them
+as workflow artifacts. Pushing a `vMAJOR.MINOR.PATCH` tag sets the preview version
+and publishes all five installers and their SHA-256 checksums to GitHub Releases
+after every target finishes packaging successfully.
 
 ## Dependencies
 

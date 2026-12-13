@@ -8,91 +8,23 @@ on:
 permissions:
   contents: read
 
-env:
-  SDK_VERSION: 0.7.0
-  CMAKE_BUILD_PARALLEL_LEVEL: 3
-
 jobs:
   desktop:
-    name: ${{ matrix.platform }}-${{ matrix.arch }}
+    name: Package (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: windows-2025
-            platform: windows
-            arch: x86_64
-            sha256: 6c54a6ee8b15a2b5c7bd5a355599f1bb20470f0daf4e70859400d6b9b0148034
-          - runner: macos-15
-            platform: macos
-            arch: arm64
-            sha256: 6c2c32b3d54641861ad43d1d5e3d4ccd2fc4d57449e9e3be8412761751ed4796
-          - runner: macos-15-intel
-            platform: macos
-            arch: x86_64
-            sha256: b397538e8548395d780141ec0cd2fe212ef830242c132421e3778b2f5b9358aa
-          - runner: ubuntu-24.04
-            platform: linux
-            arch: x86_64
-            sha256: a3fe31b43048e68402d615be0e9e725f3cc4dc09cd50201e31f28e5939270ec3
+        runner: [windows-2025, macos-15, macos-15-intel, ubuntu-24.04]
     defaults:
       run:
         shell: bash
-    env:
-      OFFICE_PLATFORM: ${{ matrix.platform }}
-      OFFICE_TARGET: ${{ matrix.platform }}-${{ matrix.arch }}
-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up MSVC
-        if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-
-      - name: Select Xcode 26.2 for HuxerUI
-        if: runner.os == 'macOS'
-        run: echo "DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer" >> "$GITHUB_ENV"
-
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            g++-14 ninja-build pkg-config libgtk-4-dev libepoxy-dev libsoup-3.0-dev \
-            libcups2-dev libpoppler-glib-dev libpulse-dev libgstreamer1.0-dev \
-            libgstreamer-plugins-base1.0-dev fonts-noto-cjk
-          echo 'CC=gcc-14' >> "$GITHUB_ENV"
-          echo 'CXX=g++-14' >> "$GITHUB_ENV"
-
-      - name: Install HuxerUI SDK
-        working-directory: ${{ runner.temp }}
-        run: |
-          sdk="huxerui-sdk-$SDK_VERSION-$OFFICE_TARGET"
-          archive="$sdk.tar.gz"
-          if [[ "$OFFICE_PLATFORM" == windows ]]; then
-            archive="$sdk.zip"
-            git config --global core.longpaths true
-          fi
-          curl -fsSL --retry 3 -o "$archive" \
-            "https://github.com/HuxerUI/HuxerUI/releases/download/v$SDK_VERSION/$archive"
-          checksum=$(cmake -E sha256sum "$archive")
-          if [[ "${checksum%% *}" != "${{ matrix.sha256 }}" ]]; then
-            echo "Checksum mismatch for $archive" >&2
-            exit 1
-          fi
-          cmake -E tar xf "$archive"
-          echo "HUXERUI_HOME=$RUNNER_TEMP/$sdk" >> "$GITHUB_ENV"
-          echo "$RUNNER_TEMP/$sdk/bin" >> "$GITHUB_PATH"
-
-      - name: Build and test
-        run: |
-          huxerui --version
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          cmake --build build --target huxerui_office_tests huxerui_office_event_tests
-          ctest --test-dir build --output-on-failure --no-tests=error
+      - uses: ./.github/actions/setup-desktop
 
       - name: Install Linux packaging tools
         if: runner.os == 'Linux'
