@@ -1,7 +1,6 @@
 #pragma once
 
-#include <huxerui/office/document.h>
-
+#include <huxerui/office/model.h>
 #include <huxerui/geometry.h>
 #include <huxerui/paint.h>
 #include <huxerui/text.h>
@@ -31,7 +30,7 @@ ParagraphIndentGeometry ComputeParagraphIndentGeometry(float content_width, floa
                                                        float first_line_indent, float min_width = 40.0F);
 
 /// Returns the vertical advance for one line given its natural height and an OOXML line spacing multiplier.
-float ResolveLineAdvance(float natural_height, double line_spacing);
+float ResolveLineAdvance(float natural_height, double line_spacing, ParagraphLineHeight height = {}, float point_scale = 1);
 
 /// Distributes extra width evenly across gap_count inter-word gaps for justified text.
 std::vector<float> DistributeJustifyGaps(float extra_width, std::size_t gap_count);
@@ -91,6 +90,7 @@ LineBox ResolveLineBox(const ParagraphIndentGeometry& indent, const ParagraphExc
 struct ParagraphLayoutParams {
   ParagraphIndentGeometry indent;
   double line_spacing = 1.15;
+  ParagraphLineHeight height;
   ParagraphAlign align = ParagraphAlign::Left;
   std::vector<TabStop> tab_stops;
   float zoom = 1.0F;

@@ -128,6 +128,26 @@ struct TabStop {
   bool operator==(const TabStop&) const = default;
 };
 
+/// @brief Controls how a paragraph computes the distance between adjacent baselines.
+enum class LineHeightRule : std::uint8_t {
+  /// Scale the natural line height by OfficeParagraph::line_spacing.
+  Multiple,
+  /// Use a fixed height in points even when a glyph is taller.
+  Exact,
+  /// Expand the specified height to accommodate taller text.
+  AtLeast,
+};
+
+/// @brief Point-based line height for fixed and minimum spacing in Word.
+struct ParagraphLineHeight {
+  /// Selects the line height calculation.
+  LineHeightRule rule = LineHeightRule::Multiple;
+  /// Positive height in typographic points for Exact or AtLeast.
+  double points = 0.0;
+
+  bool operator==(const ParagraphLineHeight&) const = default;
+};
+
 /// @brief A paragraph containing styled inline runs and optional heading, list, image, or math attachments.
 struct OfficeParagraph {
   /// Ordered inline text runs.
@@ -172,6 +192,8 @@ struct OfficeParagraph {
   std::vector<std::string> image_ids;
   /// Linearized OMML math expressions extracted from <m:oMath> children.
   std::vector<std::string> math_expressions;
+  /// Overrides line_spacing when the rule is Exact or AtLeast.
+  ParagraphLineHeight line_height;
 
   /// @brief Concatenates the paragraph's text runs and math expressions into plain UTF-8 text.
   /// @param include_deletions Include runs marked as tracked deletions when true.

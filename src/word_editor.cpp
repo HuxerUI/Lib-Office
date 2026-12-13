@@ -443,11 +443,10 @@ struct WordLayoutEngine {
         }
         const float base_sz = ParagraphBaseFontSize(para) * point_scale;
         const FontWeight base_w = ParagraphBaseWeight(para);
-        const float top_gap = ((para.heading_level == 1) ? 4.0F
-                               : (para.heading_level >= 2 ? 13.0F : 3.0F)) * z +
-                              static_cast<float>(std::max(0.0, para.space_before_pt)) * point_scale;
-        const float bot_gap = ((para.heading_level == 1) ? 10.0F : 5.0F) * z +
-                              static_cast<float>(std::max(0.0, para.space_after_pt)) * point_scale;
+        const double previous_after = bi && word.blocks[bi - 1].kind == BlockKind::Paragraph
+            ? word.blocks[bi - 1].paragraph.space_after_pt : 0.0;
+        const float top_gap = static_cast<float>(std::max(0.0, para.space_before_pt - previous_after)) * point_scale;
+        const float bot_gap = static_cast<float>(std::max(0.0, para.space_after_pt)) * point_scale;
         const float base_left = static_cast<float>(std::max(0.0, para.indent_left_pt)) * point_scale;
         const float first_delta = static_cast<float>(para.first_line_indent_pt) * point_scale;
         const float right_indent = static_cast<float>(std::max(0.0, para.indent_right_pt)) * point_scale;
@@ -499,6 +498,7 @@ struct WordLayoutEngine {
         ParagraphLayoutParams plp;
         plp.indent = ig;
         plp.line_spacing = para.line_spacing;
+        plp.height = para.line_height;
         plp.align = para.align;
         plp.tab_stops = para.tab_stops;
         plp.zoom = point_scale;
@@ -516,7 +516,7 @@ struct WordLayoutEngine {
           }
         }
         ParagraphLayout tl = ParagraphLayout::Build(measurer, attr, base_style, plp);
-        const float text_h = std::max(base_sz * 1.35F, tl.Metrics().size.height);
+        const float text_h = tl.Metrics().size.height > 0 ? tl.Metrics().size.height : base_sz;
         const auto lines = tl.Lines();
         const auto count = std::max<std::size_t>(1, lines.size());
         auto line_y = [&](std::size_t index) {
@@ -532,13 +532,24 @@ struct WordLayoutEngine {
         slot.doc_end = total_length;
         slot.marker_text = std::move(marker);
 
+        float keep_extra = 0;
+        if (para.keep_with_next && bi + 1 < word.blocks.size()) {
+          const auto& next = word.blocks[bi + 1];
+          if (next.kind == BlockKind::Paragraph && !next.paragraph.page_break_before) {
+            const auto& p = next.paragraph;
+            keep_extra = std::max(bot_gap, static_cast<float>(p.space_before_pt) * point_scale) +
+                ResolveLineAdvance(ParagraphBaseFontSize(p) * point_scale * 1.25F, p.line_spacing,
+                                   p.line_height, point_scale);
+          } else if (next.kind == BlockKind::Table && !next.table.rows.empty()) {
+            keep_extra = bot_gap + std::max(base_sz, static_cast<float>(next.table.rows.front().min_height_pt) * point_scale);
+          }
+        }
         std::size_t first = 0;
         while (first < count) {
           const auto cr = pages.back().content_rect;
-          const float before = first ? 0.0F : top_gap;
-          const float keep_extra = para.keep_with_next && bi + 1 < word.blocks.size() ? 36.0F * z : 0.0F;
+          const float before = first || (page_mode && cursor_y <= cr.y + 0.01F) ? 0.0F : top_gap;
           auto height = [&](std::size_t n) {
-            return before + line_y(first + n) - line_y(first) + (first + n == count ? bot_gap + keep_extra : 0.0F);
+            return before + line_y(first + n) - line_y(first) + (first + n == count ? keep_extra : 0.0F);
           };
           const auto n = page_mode ? FitWordLines(count - first, cr.y + cr.height - cursor_y, cr.height,
               cursor_y <= cr.y + 0.01F, para.keep_lines_together || para.keep_with_next, para.widow_control, height)

@@ -74,10 +74,11 @@ ParagraphIndentGeometry ComputeParagraphIndentGeometry(float content_width, floa
   return g;
 }
 
-float ResolveLineAdvance(float natural_height, double line_spacing) {
-  const double ls = std::clamp(line_spacing, 0.5, 5.0);
-  const float factor = static_cast<float>(ls / 1.15);
-  return std::max(natural_height * 0.6F, natural_height * factor);
+float ResolveLineAdvance(float natural_height, double line_spacing, ParagraphLineHeight height, float point_scale) {
+  const float distance = std::max(0.1F, static_cast<float>(height.points) * point_scale);
+  if (height.rule == LineHeightRule::Exact) return distance;
+  if (height.rule == LineHeightRule::AtLeast) return std::max(natural_height, distance);
+  return natural_height * static_cast<float>(std::clamp(line_spacing, 0.1, 20.0));
 }
 
 std::vector<float> DistributeJustifyGaps(float extra_width, std::size_t gap_count) {
@@ -210,14 +211,13 @@ ParagraphLayout ParagraphLayout::Build(TextMeasurer& measurer, const AttributedT
   const std::string& plain = text.PlainText();
   const bool has_tabs = plain.find('\t') != std::string::npos;
   const bool justify = (params.align == ParagraphAlign::Justify);
-  const bool spacing = std::fabs(params.line_spacing - 1.15) > 0.02;
+  const bool spacing = params.height.rule != LineHeightRule::Multiple || std::fabs(params.line_spacing - 1.0) > 0.001;
   const bool split_indent = std::fabs(g.first_offset - g.rest_offset) > 0.1F;
   const bool excluded = params.exclusion.Active();
   const TextLayoutOptions lo{.align = ToTextAlign(params.align), .wrap = TextWrap::Word};
   const TextOffset len = text.Length();
 
-  if ((!has_tabs && !justify && !spacing && !split_indent && !excluded) || !text.InlineObjects().empty() ||
-      len == 0) {
+  if ((!has_tabs && !justify && !spacing && !split_indent && !excluded) || !text.InlineObjects().empty()) {
     TextLayout tl = measurer.CreateTextLayout(text, style, g.rest_width, lo);
     ParagraphLayout pl(std::move(tl));
     pl.segments_.front().offset = {g.rest_offset, 0.0F};
@@ -260,7 +260,7 @@ ParagraphLayout ParagraphLayout::Build(TextMeasurer& measurer, const AttributedT
         const TextRange r{pl[k].range.start + pos, pl[k].range.end + pos};
         const bool hard = HasCharAt(units, r.end, U'\n');
         plan.push_back({r, box.width, box.x, hard});
-        y_est += ResolveLineAdvance(std::max(1.0F, pl[k].bounds.height), params.line_spacing);
+        y_est += ResolveLineAdvance(std::max(1.0F, pl[k].bounds.height), params.line_spacing, params.height, params.zoom);
         if (k + 1 == pl.size()) {
           done = true;
           break;
@@ -291,7 +291,8 @@ ParagraphLayout ParagraphLayout::Build(TextMeasurer& measurer, const AttributedT
     TextLayout line_tl = measurer.CreateTextLayout(slice, style, lp.width, line_lo);
     const auto lm = line_tl.Metrics();
     const float natural_h = lm.size.height > 0.5F ? lm.size.height : style.font.Size() * 1.35F;
-    const float adv = ResolveLineAdvance(natural_h, params.line_spacing);
+    const float adv = ResolveLineAdvance(natural_h, params.line_spacing, params.height, params.zoom);
+    const float text_y = y + (adv - natural_h) * 0.5F;
     const bool last_line = (li + 1 == plan.size()) || lp.hard_end;
     const std::string_view line_text = slice.PlainText();
     const bool line_tabs = line_text.find('\t') != std::string_view::npos;
@@ -324,7 +325,7 @@ ParagraphLayout ParagraphLayout::Build(TextMeasurer& measurer, const AttributedT
           px = std::max(x_rel, target);
         }
         out.segments_.push_back({{lp.range.start + cr.start, lp.range.start + cr.end}, std::move(ptl),
-                                 {lp.x + px, y}, li});
+                                 {lp.x + px, text_y}, li});
         x_rel = px + advance;
       }
       max_right = std::max(max_right, lp.x + x_rel);
@@ -360,13 +361,13 @@ ParagraphLayout ParagraphLayout::Build(TextMeasurer& measurer, const AttributedT
       float x_rel = 0.0F;
       for (std::size_t k = 0; k < pieces.size(); ++k) {
         out.segments_.push_back({{lp.range.start + bounds[k], lp.range.start + bounds[k + 1]}, std::move(pieces[k]),
-                                 {lp.x + x_rel, y}, li});
+                                 {lp.x + x_rel, text_y}, li});
         x_rel += advances[k] + (k < gaps.size() ? gaps[k] : 0.0F);
       }
       max_right = std::max(max_right, lp.x + lp.width);
     } else {
       const float right = line_tl.Lines().empty() ? 0.0F : (line_tl.Lines().front().bounds.x + line_tl.Lines().front().bounds.width);
-      out.segments_.push_back({lp.range, line_tl, {lp.x, y}, li});
+      out.segments_.push_back({lp.range, line_tl, {lp.x, text_y}, li});
       max_right = std::max(max_right, lp.x + right);
     }
 
@@ -374,7 +375,7 @@ ParagraphLayout ParagraphLayout::Build(TextMeasurer& measurer, const AttributedT
     ln.range = lp.range;
     const Rect lb = line_tl.Lines().empty() ? Rect{0.0F, 0.0F, 0.0F, natural_h} : line_tl.Lines().front().bounds;
     ln.bounds = {lp.x + lb.x, y, std::max(lb.width, 1.0F), adv};
-    ln.baseline = y + lm.first_baseline;
+    ln.baseline = text_y + lm.first_baseline;
     out.lines_.push_back(ln);
     y += adv;
   }

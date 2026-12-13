@@ -192,9 +192,10 @@ const char* MimeForImageExt(std::string_view ext) {
 void AppendDocxParagraph(pugi::xml_node parent,
                          const OfficeParagraph& p,
                          std::vector<std::pair<std::string, std::string>>& ext_links) {
+  const auto height = p.line_height;
   auto pnode = parent.append_child("w:p");
   const bool has_spacing = (p.space_before_pt > 0.01 || p.space_after_pt > 0.01 ||
-                            std::fabs(p.line_spacing - 1.15) > 0.02);
+                            std::fabs(p.line_spacing - 1.15) > 0.001 || height.rule != LineHeightRule::Multiple);
   const bool has_ind = (p.indent_left_pt > 0.01 || p.indent_right_pt > 0.01 || std::fabs(p.first_line_indent_pt) > 0.01);
   const std::string shd_rgb = NormalizeRgb6(p.shading_rgb);
   if (p.heading_level > 0 || !p.style_id.empty() || p.align != ParagraphAlign::Default ||
@@ -241,7 +242,10 @@ void AppendDocxParagraph(pugi::xml_node parent,
       auto sp = ppr.append_child("w:spacing");
       if (p.space_before_pt > 0.01) sp.append_attribute("w:before") = static_cast<int>(std::llround(p.space_before_pt * 20.0));
       if (p.space_after_pt > 0.01) sp.append_attribute("w:after") = static_cast<int>(std::llround(p.space_after_pt * 20.0));
-      if (p.line_spacing > 0.1) {
+      if (height.rule != LineHeightRule::Multiple) {
+        sp.append_attribute("w:line") = static_cast<int>(std::llround(height.points * 20));
+        sp.append_attribute("w:lineRule") = height.rule == LineHeightRule::Exact ? "exact" : "atLeast";
+      } else if (p.line_spacing > 0.1) {
         sp.append_attribute("w:line") = static_cast<int>(std::llround(p.line_spacing * 240.0));
         sp.append_attribute("w:lineRule") = "auto";
       }

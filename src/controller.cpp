@@ -1040,6 +1040,7 @@ bool OfficeController::PasteRichAtSelection(std::string_view fallback_plain_text
         np.align = tmpl.align;
         np.indent_left_pt = tmpl.indent_left_pt;
         np.line_spacing = tmpl.line_spacing;
+        np.line_height = tmpl.line_height;
         np.runs = lines[li];
         std::size_t line_u16 = 0;
         for (const auto& rr : np.runs) line_u16 += Utf8ToUtf16Len(rr.text);

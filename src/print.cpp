@@ -152,12 +152,16 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
         fsz = static_cast<float>(*blk.paragraph.runs.front().font_size_pt);
       }
       const float indent = static_cast<float>(std::max(0.0, blk.paragraph.indent_left_pt));
-      const float spacing = static_cast<float>(blk.paragraph.line_spacing > 0.5 ? blk.paragraph.line_spacing : 1.25);
+      const auto height = blk.paragraph.line_height;
+      const float points = static_cast<float>(height.points);
+      const float advance = height.rule == LineHeightRule::Exact ? std::max(0.1F, points)
+          : height.rule == LineHeightRule::AtLeast ? std::max(fsz * 1.15F, points)
+          : fsz * std::max(1.15F, static_cast<float>(blk.paragraph.line_spacing));
       const auto& para = blk.paragraph;
       if (para.page_break_before) new_page();
       auto text = para.PlainText();
       if (para.list) text.insert(0, para.list->is_ordered ? "1. " : "• ");
-      flow(bi, 0, {PrintLines(text, body_w - indent, fsz)}, fsz * std::max(1.15F, spacing),
+      flow(bi, 0, {PrintLines(text, body_w - indent, fsz)}, advance,
            para.heading_level > 0 ? 14.0F : 10.0F, 0.0F, para.keep_lines_together, para.widow_control);
       continue;
     } else if (blk.kind == BlockKind::Table) {

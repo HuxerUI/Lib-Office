@@ -111,6 +111,7 @@ struct ControllerImpl {
     std::string shading_rgb;
     ParagraphAlign align = ParagraphAlign::Default;
     double line_spacing = 1.15;
+    ParagraphLineHeight line_height;
   } copied_format;
 
   // Derived caches invalidated only on document mutation

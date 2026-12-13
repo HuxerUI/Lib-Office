@@ -114,10 +114,12 @@ void TestParagraphIndentGeometryAndSpacing() {
   EXPECT(Near(narrow.first_width, 40.0));
   EXPECT(Near(narrow.rest_width, 40.0));
 
-  EXPECT(Near(ResolveLineAdvance(20.0F, 1.15), 20.0));
-  EXPECT(Near(ResolveLineAdvance(20.0F, 2.3), 40.0));
-  EXPECT(ResolveLineAdvance(20.0F, 1.0) < 20.0F);
-  EXPECT(Near(ResolveLineAdvance(20.0F, 0.1), 12.0));
+  EXPECT(Near(ResolveLineAdvance(20.0F, 1.0), 20.0));
+  EXPECT(Near(ResolveLineAdvance(20.0F, 1.15), 23.0));
+  EXPECT(Near(ResolveLineAdvance(20.0F, 2.0), 40.0));
+  EXPECT(Near(ResolveLineAdvance(20.0F, 1.0, {LineHeightRule::Exact, 12}, 1.5F), 18.0));
+  EXPECT(Near(ResolveLineAdvance(20.0F, 1.0, {LineHeightRule::AtLeast, 12}, 1.5F), 20.0));
+  EXPECT(Near(ResolveLineAdvance(20.0F, 1.0, {LineHeightRule::AtLeast, 18}, 1.5F), 27.0));
 
   const auto gaps = DistributeJustifyGaps(30.0F, 3);
   EXPECT(gaps.size() == 3 && Near(gaps[0], 10.0) && Near(gaps[2], 10.0));

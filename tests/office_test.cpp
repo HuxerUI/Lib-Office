@@ -121,6 +121,40 @@ void TestOle2AndEncryptedProbe() {
   EXPECT(!opened_doc.Succeeded() && opened_doc.Error().code == OfficeErrorCode::LegacyBinaryFormat);
 }
 
+void TestParagraphLineHeights() {
+  const internal::ZipWriteEntry entries[] = {
+      {"word/styles.xml", ToBytes(R"(<w:styles xmlns:w="urn:word"><w:docDefaults>
+        <w:pPrDefault><w:pPr><w:spacing w:line="340" w:lineRule="exact"/></w:pPr></w:pPrDefault>
+        </w:docDefaults></w:styles>)")},
+      {"word/document.xml", ToBytes(R"(<w:document xmlns:w="urn:word"><w:body>
+        <w:p><w:pPr><w:spacing w:after="80"/></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>
+        <w:p><w:pPr><w:spacing w:line="400" w:lineRule="atLeast"/></w:pPr></w:p>
+        <w:p><w:pPr><w:spacing w:line="360" w:lineRule="auto"/></w:pPr></w:p>
+        </w:body></w:document>)")},
+  };
+  auto bytes = internal::BuildZipArchive(entries);
+  EXPECT(bytes.Succeeded());
+  if (!bytes.Succeeded()) return;
+  for (int pass = 0; pass < 2; ++pass) {
+    auto doc = OfficeDocument::Open(bytes.Value());
+    EXPECT(doc.Succeeded());
+    if (!doc.Succeeded()) return;
+    const auto& blocks = doc.Value().AsWord()->blocks;
+    EXPECT(blocks.size() == 3);
+    if (blocks.size() != 3) return;
+    const auto exact = blocks[0].paragraph.line_height;
+    EXPECT(exact.rule == LineHeightRule::Exact && exact.points == 17);
+    const auto minimum = blocks[1].paragraph.line_height;
+    EXPECT(minimum.rule == LineHeightRule::AtLeast && minimum.points == 20);
+    EXPECT(blocks[2].paragraph.line_height.rule == LineHeightRule::Multiple);
+    EXPECT(blocks[2].paragraph.line_spacing == 1.5);
+    if (pass) break;
+    bytes = doc.Value().SaveToBytes();
+    EXPECT(bytes.Succeeded());
+    if (!bytes.Succeeded()) return;
+  }
+}
+
 void TestWordStyleInheritance() {
   const internal::ZipWriteEntry entries[] = {
       {"word/styles.xml", ToBytes(R"(<w:styles xmlns:w="urn:word">
@@ -1756,6 +1790,7 @@ int main() {
   TestStreamingLoadFailurePreservesSession();
   TestOle2AndEncryptedProbe();
   TestWordStyleInheritance();
+  TestParagraphLineHeights();
   TestDocxRoundTripStreamingAndWpsQuirks();
   TestDocumentPartFallbackWithProperties();
   TestHugeXlsxStreamingAndFormulaEval();

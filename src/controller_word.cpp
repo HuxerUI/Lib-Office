@@ -641,6 +641,7 @@ bool ReplaceParagraphRange(internal::ControllerImpl& impl, const WordSelection& 
       np.align = tmpl.align;
       np.indent_left_pt = tmpl.indent_left_pt;
       np.line_spacing = tmpl.line_spacing;
+      np.line_height = tmpl.line_height;
       np.list = tmpl.list;
       np.heading_level = 0;
       np.style_id = "Normal";
@@ -806,6 +807,7 @@ std::optional<std::size_t> WordController::SplitParagraphAt(std::size_t block_in
   next_p.align = para.align;
   next_p.indent_left_pt = para.indent_left_pt;
   next_p.line_spacing = para.line_spacing;
+  next_p.line_height = para.line_height;
   next_p.list = para.list;
   next_p.heading_level = 0;
   next_p.style_id = "Normal";
@@ -1171,6 +1173,7 @@ bool WordController::ClearFormatting() const {
   p.align = ParagraphAlign::Left;
   p.indent_left_pt = 0.0;
   p.line_spacing = 1.15;
+  p.line_height = {};
   p.shading_rgb.clear();
   p.list.reset();
   for (auto& r : p.runs) {
@@ -1289,7 +1292,9 @@ bool WordController::SetLineSpacing(double spacing) const {
   const auto& cur_blocks = impl_->doc->AsWord()->blocks;
   if (impl_->selected_block >= cur_blocks.size() || cur_blocks[impl_->selected_block].kind != BlockKind::Paragraph) return false;
   impl_->PushUndoAndDetach();
-  impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph.line_spacing = std::clamp(spacing, 1.0, 3.0);
+  auto& paragraph = impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph;
+  paragraph.line_spacing = std::clamp(spacing, 1.0, 3.0);
+  paragraph.line_height = {};
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
@@ -2177,6 +2182,7 @@ bool WordController::ApplyParagraphSettings(const ParagraphSettings& settings) c
     p.first_line_indent_pt = std::clamp(settings.first_line_indent_pt, -72.0, 120.0);
     p.space_before_pt = std::clamp(settings.space_before_pt, 0.0, 144.0);
     p.space_after_pt = std::clamp(settings.space_after_pt, 0.0, 144.0);
+    if (settings.line_spacing != p.line_spacing) p.line_height = {};
     p.line_spacing = std::clamp(settings.line_spacing, 0.8, 4.0);
     p.shading_rgb = settings.shading_rgb;
     p.page_break_before = settings.page_break_before;
@@ -2658,6 +2664,7 @@ bool OfficeController::CopyFormatFromSelection() const {
         .shading_rgb = is_para ? blk.paragraph.shading_rgb : std::string{},
         .align = is_para ? blk.paragraph.align : ParagraphAlign::Default,
         .line_spacing = is_para ? blk.paragraph.line_spacing : 1.15,
+        .line_height = is_para ? blk.paragraph.line_height : ParagraphLineHeight{},
     };
     impl_->NotifyUiChanged();
     return true;
@@ -2698,6 +2705,7 @@ bool OfficeController::ApplyCopiedFormatToSelection() const {
       p.shading_rgb = f.shading_rgb;
       p.align = f.align;
       p.line_spacing = f.line_spacing;
+      p.line_height = f.line_height;
     }
     const bool ok = MutateSelectedWordBlocks(*impl_->doc->AsWord(), impl_->word_selection, impl_->selected_block,
                                              [&f](OfficeRun& r) {

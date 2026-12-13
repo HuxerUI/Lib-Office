@@ -566,7 +566,15 @@ void ApplyParagraphProperties(DocxCtx& ctx, pugi::xml_node ppr, OfficeParagraph&
     if (auto b = AttrLocal(sp, "before")) if (auto n = ParseInt(*b); n && *n >= 0) para.space_before_pt = *n / kTwipsPerPoint;
     if (auto a = AttrLocal(sp, "after")) if (auto n = ParseInt(*a); n && *n >= 0) para.space_after_pt = *n / kTwipsPerPoint;
     if (auto l = AttrLocal(sp, "line")) {
-      if (auto n = ParseInt(*l); n && *n > 0) para.line_spacing = std::clamp(static_cast<double>(*n) / 240.0, 0.8, 3.0);
+      if (auto n = ParseInt(*l); n && *n > 0) {
+        const auto rule = AttrLocal(sp, "lineRule").value_or("auto");
+        if (rule == "exact" || rule == "atLeast") {
+          para.line_height = {rule == "exact" ? LineHeightRule::Exact : LineHeightRule::AtLeast, *n / kTwipsPerPoint};
+        } else {
+          para.line_height = {};
+          para.line_spacing = *n / 240.0;
+        }
+      }
     }
   }
   if (auto ind = FindChildLocal(ppr, "ind")) {
@@ -879,7 +887,8 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
       if (auto ppr = FindChildLocal(c, "pPr")) {
         inline_sect = FindChildLocal(ppr, "sectPr");
       }
-      if ((!para.IsEmpty() && (!para.runs.empty() || para.image_ids.empty())) ||
+      const bool empty_line = para.IsEmpty() && extras.empty() && !inline_sect;
+      if (empty_line || !para.runs.empty() || !para.math_expressions.empty() ||
           ctx.comment_blocks.size() != anchors_before) {
         ++ctx.block_counter;
         if (!emit(DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(para)})) return false;
