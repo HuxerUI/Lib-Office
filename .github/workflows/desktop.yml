@@ -1,0 +1,174 @@
+name: Desktop
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SDK_VERSION: 0.7.0
+  CMAKE_BUILD_PARALLEL_LEVEL: 3
+
+jobs:
+  desktop:
+    name: ${{ matrix.platform }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            platform: windows
+            arch: x86_64
+            sha256: 6c54a6ee8b15a2b5c7bd5a355599f1bb20470f0daf4e70859400d6b9b0148034
+          - runner: macos-15
+            platform: macos
+            arch: arm64
+            sha256: 6c2c32b3d54641861ad43d1d5e3d4ccd2fc4d57449e9e3be8412761751ed4796
+          - runner: macos-15-intel
+            platform: macos
+            arch: x86_64
+            sha256: b397538e8548395d780141ec0cd2fe212ef830242c132421e3778b2f5b9358aa
+          - runner: ubuntu-24.04
+            platform: linux
+            arch: x86_64
+            sha256: a3fe31b43048e68402d615be0e9e725f3cc4dc09cd50201e31f28e5939270ec3
+    defaults:
+      run:
+        shell: bash
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      TARGET: ${{ matrix.platform }}-${{ matrix.arch }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++-14 ninja-build pkg-config libgtk-4-dev libepoxy-dev libsoup-3.0-dev \
+            libcups2-dev libpoppler-glib-dev libpulse-dev libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev fonts-noto-cjk
+          echo 'CC=gcc-14' >> "$GITHUB_ENV"
+          echo 'CXX=g++-14' >> "$GITHUB_ENV"
+
+      - name: Install HuxerUI SDK
+        working-directory: ${{ runner.temp }}
+        run: |
+          sdk="huxerui-sdk-$SDK_VERSION-$TARGET"
+          archive="$sdk.tar.gz"
+          if [[ "$PLATFORM" == windows ]]; then
+            archive="$sdk.zip"
+            git config --global core.longpaths true
+          fi
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/HuxerUI/HuxerUI/releases/download/v$SDK_VERSION/$archive"
+          checksum=$(cmake -E sha256sum "$archive")
+          if [[ "${checksum%% *}" != "${{ matrix.sha256 }}" ]]; then
+            echo "Checksum mismatch for $archive" >&2
+            exit 1
+          fi
+          cmake -E tar xf "$archive"
+          echo "HUXERUI_HOME=$RUNNER_TEMP/$sdk" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/$sdk/bin" >> "$GITHUB_PATH"
+
+      - name: Build and test
+        run: |
+          huxerui --version
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target huxerui_office_tests huxerui_office_event_tests
+          ctest --test-dir build --output-on-failure --no-tests=error
+
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux' && github.event_name != 'pull_request'
+        working-directory: ${{ runner.temp }}
+        run: |
+          sudo apt-get install -y --no-install-recommends binutils dpkg-dev desktop-file-utils
+          curl -fsSL --retry 3 -o patchelf.tar.gz \
+            https://github.com/NixOS/patchelf/releases/download/0.19.2/patchelf-0.19.2-x86_64.tar.gz
+          echo '2abdc34fbe949c995a1baa4ec310896a085588a45a99cd0d726851bdfac2a4bb  patchelf.tar.gz' | sha256sum -c -
+          tar -xzf patchelf.tar.gz
+          curl -fsSL --retry 3 -o bin/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo 'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  bin/appimagetool' | sha256sum -c -
+          chmod +x bin/appimagetool
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo "CMAKE_PROGRAM_PATH=$RUNNER_TEMP/bin" >> "$GITHUB_ENV"
+
+      - name: Package HuxerUI Office
+        if: github.event_name != 'pull_request'
+        working-directory: examples/preview
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            export HUXERUI_OFFICE_PREVIEW_VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          mkdir -p ../../packages
+          output="../../packages/HuxerUI-Office-$TARGET"
+          package() {
+            huxerui package "$PLATFORM" --build-system cmake --config release "$@"
+          }
+          case "$PLATFORM" in
+            windows)
+              package
+              cp dist/windows/*-Setup-*.exe "$output.exe"
+              ;;
+            macos)
+              package
+              cp dist/macos/*.dmg "$output.dmg"
+              ;;
+            linux)
+              package --format appimage
+              cp dist/linux/*.AppImage "$output.AppImage"
+              package --format deb
+              cp dist/linux/*.deb "$output.deb"
+              ;;
+          esac
+
+      - name: Upload installers
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: office-${{ env.TARGET }}
+          path: packages/*
+          if-no-files-found: error
+
+  release:
+    name: Publish desktop release
+    needs: desktop
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: office-*
+          merge-multiple: true
+          path: packages
+
+      - name: Verify installers and publish
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(HuxerUI-Office-{windows-x86_64.exe,macos-arm64.dmg,macos-x86_64.dmg,linux-x86_64.AppImage,linux-x86_64.deb})
+          for file in "${files[@]}"; do test -s "$file"; done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --title "HuxerUI Office $GITHUB_REF_NAME"

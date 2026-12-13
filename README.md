@@ -5,6 +5,21 @@ streaming worksheet access, structured export, round-trip package generation,
 vector printing, and interactive WPS/Office-grade document views for
 [HuxerUI](https://github.com/HuxerUI/HuxerUI) applications and Agent/LLM pipelines.
 
+## Download HuxerUI Office
+
+[Download the desktop preview from GitHub Releases](https://github.com/HuxerUI/Lib-Office/releases)
+to try Word, Spreadsheet, and Presentation without building the library.
+
+| Platform | Package |
+| --- | --- |
+| Windows x64 | Setup `.exe` |
+| macOS | `.dmg` for Apple silicon (`arm64`) or Intel (`x86_64`) |
+| Linux x64 | `.AppImage` or `.deb` (GTK 4.14 or newer) |
+
+Each release includes `SHA256SUMS.txt`. For the AppImage, make the downloaded file
+executable before launching it. The Windows installer is unsigned. The macOS app
+uses an ad hoc signature and is not notarized.
+
 ## Formats
 
 | Format | Capabilities |
@@ -358,7 +373,7 @@ Source files under [src](src) are organized by domain:
 | --- | --- | --- |
 | Windows | Supported | Verified with MSVC C++20 and HuxerUI desktop preview |
 | macOS | Supported | Standard C/C++20, no platform-specific runtime dependencies |
-| Linux | Supported | Standard C/C++20, no platform-specific runtime dependencies |
+| Linux | Supported | Tested on Ubuntu 24.04 with GCC 14 and GTK 4.14 |
 | Android | Supported | Use `OfficePackage::OpenAsync(FileReference)` for picker documents |
 | iOS | Supported | Use `OfficePackage::OpenAsync(FileReference)` for picker documents |
 | Web | Supported | Use `OpenAsync(FileReference)` or in-memory `Bytes`; local paths refer to the Emscripten VFS |
@@ -392,6 +407,14 @@ cd examples/preview
 huxerui build windows --config debug
 huxerui run windows --config debug
 ```
+
+### Desktop builds and releases
+
+The [Desktop workflow](https://github.com/HuxerUI/Lib-Office/actions/workflows/desktop.yml)
+builds and runs the library and UI event tests on all four targets for pull requests.
+Pushes to `main` and manual runs also upload the preview installers as workflow artifacts.
+Pushing a `vMAJOR.MINOR.PATCH` tag sets the preview version and publishes all five
+packages and their SHA-256 checksums to GitHub Releases after every target passes.
 
 ## Dependencies
 
