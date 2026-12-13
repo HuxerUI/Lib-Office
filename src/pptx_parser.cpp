@@ -37,7 +37,19 @@ OfficeParagraph ParseDrawingParagraph(pugi::xml_node p_node,
                                       const RelationshipMap& rels,
                                       std::vector<std::string>* fonts_used) {
   OfficeParagraph para;
+  para.line_spacing = 1.0;
   if (auto ppr = FindChildLocal(p_node, "pPr")) {
+    para.indent_left_pt = ppr.attribute("marL").as_double() / kEmuPerPoint;
+    para.indent_right_pt = ppr.attribute("marR").as_double() / kEmuPerPoint;
+    para.first_line_indent_pt = ppr.attribute("indent").as_double() / kEmuPerPoint;
+    auto points = [&](const char* name) {
+      return FindChildLocal(FindChildLocal(ppr, name), "spcPts").attribute("val").as_double() / 100.0;
+    };
+    para.space_before_pt = points("spcBef");
+    para.space_after_pt = points("spcAft");
+    if (double line = points("lnSpc"); line > 0) para.line_height = {LineHeightRule::Exact, line};
+    auto spacing = FindChildLocal(FindChildLocal(ppr, "lnSpc"), "spcPct");
+    if (spacing) para.line_spacing = spacing.attribute("val").as_double(100000) / 100000;
     if (auto algn = AttrLocal(ppr, "algn")) {
       if (*algn == "l") para.align = ParagraphAlign::Left;
       else if (*algn == "ctr") para.align = ParagraphAlign::Center;
@@ -227,12 +239,16 @@ void ParseShapeStyle(pugi::xml_node sp_pr, bool is_placeholder, bool is_txbox, S
   }
 }
 
-std::optional<OfficeChart> ParsePptChartPart(const PackageImpl& pkg, const std::string& chart_path) {
+std::optional<OfficeChart> ParsePptChartPart(const PackageImpl& pkg, const std::string& chart_path,
+                                                    const DrawingTheme& theme) {
   auto cxml = pkg.ReadXmlPart(chart_path);
   if (!cxml.Succeeded()) return std::nullopt;
   pugi::xml_node croot = FindChildLocal(cxml.Value().document_element(), "chart");
   if (!croot) return std::nullopt;
   OfficeChart ch;
+  if (auto style = FindDescendantLocal(cxml.Value().document_element(), "style")) {
+    ch.style_index = style.attribute("val").as_uint();
+  }
   auto collect_local = [](auto&& self, pugi::xml_node node, std::string_view local, std::string& out) -> void {
     if (node.type() == pugi::node_element && NodeLocalName(node) == local) out += node.text().as_string();
     for (pugi::xml_node child : node.children()) self(self, child, local, out);
@@ -255,6 +271,10 @@ std::optional<OfficeChart> ParsePptChartPart(const PackageImpl& pkg, const std::
     if (cn == "barChart" || cn == "bar3DChart") { ch.kind = ChartKind::Bar; type_node = child; break; }
   }
   if (!type_node) return std::nullopt;
+  ch.horizontal_bars = AttrLocal(FindChildLocal(type_node, "barDir"), "val") == "bar";
+  auto grouping = AttrLocal(FindChildLocal(type_node, "grouping"), "val");
+  ch.percent_stacked = grouping == "percentStacked";
+  ch.stacked = grouping == "stacked" || ch.percent_stacked;
   if (auto dlbls = FindChildLocal(type_node, "dLbls")) {
     if (auto sv = FindChildLocal(dlbls, "showVal")) {
       const std::string_view val = AttrLocal(sv, "val").value_or("1");
@@ -266,18 +286,18 @@ std::optional<OfficeChart> ParsePptChartPart(const PackageImpl& pkg, const std::
     if (ser.type() != pugi::node_element || NodeLocalName(ser) != "ser") continue;
     std::string sname;
     if (auto tx = FindChildLocal(ser, "tx")) collect_local(collect_local, tx, "v", sname);
-    std::string srgb;
-    if (auto sp = FindChildLocal(ser, "spPr")) {
-      if (auto sf = FindChildLocal(sp, "solidFill")) {
-        if (auto clr = FindChildLocal(sf, "srgbClr")) {
-          if (auto v = AttrLocal(clr, "val")) srgb = std::string(*v);
-        }
-      }
-    }
+    auto sp = FindChildLocal(ser, "spPr");
+    auto fill = FindChildLocal(sp, "solidFill");
+    if (!fill) fill = FindChildLocal(FindChildLocal(sp, "ln"), "solidFill");
+    std::string srgb = theme.Resolve(fill);
+    if (srgb.empty() && ch.style_index) srgb = theme.colors[4 + si % 6];
     if (si == 0) {
       if (auto cat = FindChildLocal(ser, "cat")) {
         pugi::xml_node cache = FindChildLocal(cat, "strLit");
         if (!cache) { if (auto sr = FindChildLocal(cat, "strRef")) cache = FindChildLocal(sr, "strCache"); }
+        if (!cache) cache = FindChildLocal(cat, "numLit");
+        if (!cache) cache = FindChildLocal(FindChildLocal(cat, "numRef"), "numCache");
+        if (!cache) cache = FindDescendantLocal(cat, "lvl");
         if (cache) {
           for (pugi::xml_node pt : cache.children()) {
             if (pt.type() == pugi::node_element && NodeLocalName(pt) == "pt") {
@@ -310,11 +330,19 @@ OfficeTable ParseDrawingTable(pugi::xml_node tbl_node,
                               const RelationshipMap& rels,
                               std::vector<std::string>* fonts_used) {
   OfficeTable table;
-  bool first = true;
+  const auto props = FindChildLocal(tbl_node, "tblPr");
+  table.style_id = InnerText(FindChildLocal(props, "tableStyleId"));
+  table.banded_rows = props.attribute("bandRow").as_bool();
+  for (auto col : FindChildLocal(tbl_node, "tblGrid").children()) {
+    if (NodeLocalName(col) == "gridCol") table.col_widths_pt.push_back(col.attribute("w").as_double() / kEmuPerPoint);
+  }
+  bool first = props.attribute("firstRow").as_bool(!props);
   for (pugi::xml_node tr : tbl_node.children()) {
     if (tr.type() != pugi::node_element || NodeLocalName(tr) != "tr") continue;
     OfficeTableRow row;
     row.is_header_row = first;
+    row.min_height_pt = tr.attribute("h").as_double() / kEmuPerPoint;
+    row.exact_height = row.min_height_pt > 0;
     for (pugi::xml_node tc : tr.children()) {
       if (tc.type() != pugi::node_element || NodeLocalName(tc) != "tc") continue;
       OfficeTableCell cell;
@@ -325,6 +353,12 @@ OfficeTable ParseDrawingTable(pugi::xml_node tbl_node,
       if (auto vm = AttrLocal(tc, "vMerge"); vm && (*vm == "1" || *vm == "true")) cell.is_merged_continuation = true;
       if (auto txb = FindChildLocal(tc, "txBody")) cell.paragraphs = ParseTextBody(txb, rels, fonts_used);
       if (auto tc_pr = FindChildLocal(tc, "tcPr")) {
+        cell.margins = TableCellMargins{tc_pr.attribute("marL").as_double(91440) / kEmuPerPoint,
+                                        tc_pr.attribute("marR").as_double(91440) / kEmuPerPoint,
+                                        tc_pr.attribute("marT").as_double(45720) / kEmuPerPoint,
+                                        tc_pr.attribute("marB").as_double(45720) / kEmuPerPoint};
+        if (AttrLocal(tc_pr, "anchor") == "ctr") cell.vertical_align = TableVerticalAlign::Center;
+        if (AttrLocal(tc_pr, "anchor") == "b") cell.vertical_align = TableVerticalAlign::Bottom;
         if (auto sf = FindChildLocal(tc_pr, "solidFill")) {
           if (auto srgb = FindChildLocal(sf, "srgbClr")) {
             if (auto v = AttrLocal(srgb, "val")) cell.background_rgb = std::string(*v);
@@ -469,15 +503,15 @@ void ParseShapeTree(const PackageImpl& pkg,
                     std::vector<std::string>* fonts_used,
                     pugi::xml_node tree,
                     const RelationshipMap& rels,
-                    std::vector<SlideElement>& out) {
+                    std::vector<SlideElement>& out, const DrawingTheme& theme) {
   for (pugi::xml_node c : tree.children()) {
     if (c.type() != pugi::node_element) continue;
     const std::string_view ln = NodeLocalName(c);
     if (ln == "AlternateContent") {
       if (auto ch = FindChildLocal(c, "Choice")) {
-        ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, ch, rels, out);
+        ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, ch, rels, out, theme);
       } else if (auto fb = FindChildLocal(c, "Fallback")) {
-        ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, fb, rels, out);
+        ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, fb, rels, out, theme);
       }
       continue;
     }
@@ -510,6 +544,22 @@ void ParseShapeTree(const PackageImpl& pkg,
       ParseTransform(sp_pr, el);
       ParseShapeStyle(sp_pr, is_placeholder, is_txbox, el);
       if (auto txb = FindChildLocal(c, "txBody")) {
+        if (auto body = FindChildLocal(txb, "bodyPr")) {
+          auto& frame = el.text_frame.emplace();
+          frame.insets.left = body.attribute("lIns").as_double(91440) / kEmuPerPoint;
+          frame.insets.right = body.attribute("rIns").as_double(91440) / kEmuPerPoint;
+          frame.insets.top = body.attribute("tIns").as_double(45720) / kEmuPerPoint;
+          frame.insets.bottom = body.attribute("bIns").as_double(45720) / kEmuPerPoint;
+          auto anchor = AttrLocal(body, "anchor");
+          if (anchor == "ctr") frame.anchor = TableVerticalAlign::Center;
+          else if (anchor == "b") frame.anchor = TableVerticalAlign::Bottom;
+          auto vert = AttrLocal(body, "vert");
+          if (vert == "vert") frame.rotation_deg = 90;
+          else if (vert == "vert270") frame.rotation_deg = -90;
+          frame.wrap = AttrLocal(body, "wrap") != "none";
+          auto fit = FindChildLocal(body, "normAutofit");
+          frame.font_scale = std::clamp(fit.attribute("fontScale").as_double(100000) / 100000, 0.01, 1.0);
+        }
         el.paragraphs = ParseTextBody(txb, rels, fonts_used);
         if (!el.paragraphs.empty()) {
           if (el.paragraphs.front().align != ParagraphAlign::Default) {
@@ -558,6 +608,9 @@ void ParseShapeTree(const PackageImpl& pkg,
         if (source) pkg.ResolveVideo(video, *source, media, extract_media_bytes);
         el.video = std::move(video);
       } else if (auto blip = FindDescendantLocal(c, "blip")) {
+        auto crop = FindChildLocal(blip.parent(), "srcRect");
+        el.crop = {crop.attribute("l").as_double() / 100000.0, crop.attribute("r").as_double() / 100000.0,
+                   crop.attribute("t").as_double() / 100000.0, crop.attribute("b").as_double() / 100000.0};
         auto rid = AttrLocal(blip, "embed");
         if (!rid) rid = AttrLocal(blip, "link");
         if (rid && media) {
@@ -590,7 +643,7 @@ void ParseShapeTree(const PackageImpl& pkg,
         el.kind = SlideElementKind::Chart;
         if (auto crid = AttrRelId(ch_node)) {
           if (auto it = rels.find(std::string(*crid)); it != rels.end() && !it->second.is_external) {
-            el.chart = ParsePptChartPart(pkg, it->second.resolved_target);
+            el.chart = ParsePptChartPart(pkg, it->second.resolved_target, theme);
           }
         }
         out.push_back(std::move(el));
@@ -616,7 +669,7 @@ void ParseShapeTree(const PackageImpl& pkg,
       grp.child_y_pt = origin.attribute("y").as_double() / kEmuPerPoint;
       grp.child_width_pt = extent.attribute("cx").as_double() / kEmuPerPoint;
       grp.child_height_pt = extent.attribute("cy").as_double() / kEmuPerPoint;
-      ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, c, rels, grp.children);
+      ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, c, rels, grp.children, theme);
       if (!grp.children.empty()) out.push_back(std::move(grp));
     }
   }
@@ -685,10 +738,10 @@ void ReadSlideLayers(const PackageImpl& pkg, pugi::xml_node root, const Relation
         shape = next;
       }
       ApplySlideLayout(art, {}, {}, styles, theme);
-      ParseShapeTree(pkg, media, extract, fonts, art, layer->rels, slide.inherited_elements);
+      ParseShapeTree(pkg, media, extract, fonts, art, layer->rels, slide.inherited_elements, theme);
     }
   }
-  ParseShapeTree(pkg, media, extract, fonts, tree, rels, slide.elements);
+  ParseShapeTree(pkg, media, extract, fonts, tree, rels, slide.elements, theme);
 }
 
 struct PptxSharedContext {

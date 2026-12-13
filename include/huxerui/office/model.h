@@ -466,6 +466,14 @@ struct OfficeChart {
   bool show_legend = true;
   /// Worksheet value formulas for the primary and additional series in display order.
   std::vector<std::string> series_ranges;
+  /// Built-in OOXML chart style number, if supplied by the producer.
+  std::optional<std::uint32_t> style_index;
+  /// Horizontal value axis for a bar chart.
+  bool horizontal_bars = false;
+  /// Stack bar series on a shared category axis.
+  bool stacked = false;
+  /// Normalize the stack to percentages when stacking is enabled.
+  bool percent_stacked = false;
 
   bool operator==(const OfficeChart&) const = default;
 };

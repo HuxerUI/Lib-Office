@@ -15,6 +15,47 @@ const Slide& ActiveSlide(const OfficeController& c) {
   return c.Document()->AsPresentation()->slides[c.Presentation().ActiveSlideIndex()];
 }
 
+void TestSlideDrawingStyles() {
+  auto doc = OfficeDocument::CreatePresentation("Styles");
+  auto& elements = doc.AsPresentation()->slides.front().elements;
+  elements.clear();
+  auto& element = elements.emplace_back();
+  element.kind = SlideElementKind::Table;
+  auto& table = element.table.emplace();
+  table.style_id = "Example";
+  table.col_widths_pt = {123, 65};
+  auto& row = table.rows.emplace_back();
+  row.min_height_pt = 32;
+  row.cells.resize(2);
+  row.cells.front().paragraphs.emplace_back().runs.push_back({.text = "Bold", .bold = true});
+  auto& plot = elements.emplace_back();
+  plot.kind = SlideElementKind::Chart;
+  auto& chart = plot.chart.emplace();
+  chart.kind = ChartKind::Bar;
+  chart.values = {5, 3};
+  chart.style_index = 7;
+  chart.stacked = true;
+  chart.horizontal_bars = true;
+  auto& label = elements.emplace_back();
+  label.kind = SlideElementKind::TextBox;
+  label.text_frame = SlideTextFrame{.anchor = TableVerticalAlign::Bottom, .font_scale = 0.8, .rotation_deg = -90};
+  label.paragraphs.emplace_back().runs.push_back({.text = "Heading"});
+  auto bytes = doc.SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto opened = OfficeDocument::Open(bytes.Value());
+  EXPECT(opened.Succeeded());
+  if (!opened.Succeeded()) return;
+  const auto& out = opened.Value().AsPresentation()->slides.front().elements;
+  EXPECT(out.size() >= 3);
+  if (out.size() < 3) return;
+  auto i = out.size() - 3;
+  EXPECT(out[i].table && out[i].table->col_widths_pt == std::vector<double>({123, 65}));
+  EXPECT(out[i].table && out[i].table->style_id == "Example" && out[i].table->rows.front().min_height_pt == 32);
+  EXPECT(out[i].table && out[i].table->rows.front().cells.front().paragraphs.front().runs.front().bold);
+  EXPECT(out[i + 1].chart && out[i + 1].chart->style_index == 7 && out[i + 1].chart->stacked && out[i + 1].chart->horizontal_bars);
+  EXPECT(out.back().text_frame == label.text_frame);
+}
+
 void TestNestedSlideGroups() {
   auto doc = OfficeDocument::CreatePresentation("Groups");
   SlideElement group;
@@ -33,6 +74,7 @@ void TestNestedSlideGroups() {
   picture.width_pt = 6;
   picture.height_pt = 5;
   picture.image_id = "nested";
+  picture.crop = {0.2, 0.1, 0.05, -0.1};
   doc.Media().push_back({.id = "nested", .content_type = "image/png", .bytes = {std::byte{42}}});
   doc.AsPresentation()->slides.front().elements = {group};
   auto saved = doc.SaveToBytes();
@@ -44,6 +86,7 @@ void TestNestedSlideGroups() {
   EXPECT(outer.children.size() == 1 && outer.children.front().children.size() == 1);
   const auto& pic = outer.children.front().children.front();
   EXPECT(pic.x_pt == -5 && pic.y_pt == 0 && pic.width_pt == 6 && pic.height_pt == 5);
+  EXPECT(pic.crop == picture.crop);
   EXPECT(!pic.image_id.empty() && opened.Value().SaveToBytes().Succeeded());
 }
 
@@ -309,6 +352,7 @@ void TestSlideAnimationsMasterPresenterAndRoundTrip() {
 } // namespace
 
 void RunPresentationFeatureTests() {
+  TestSlideDrawingStyles();
   TestNestedSlideGroups();
   TestPrintedSlideCharts();
   TestMixedRunStyles();

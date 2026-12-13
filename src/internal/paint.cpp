@@ -153,8 +153,13 @@ void PaintOfficeChartPlot(PaintContext& paint,
 
   switch (chart.kind) {
     case ChartKind::Bar:
-      PaintSeries(paint, series_label, chart, area, primary, options, BarChartSpec{});
-      break;
+      {
+        BarChartSpec spec;
+        if (chart.horizontal_bars) spec.orientation = ChartOrientation::Horizontal;
+        if (chart.stacked) spec.mode = chart.percent_stacked ? BarMode::PercentStacked : BarMode::Stacked;
+        PaintSeries(paint, series_label, chart, area, primary, options, std::move(spec));
+        break;
+      }
     case ChartKind::Line: {
       LineChartSpec spec;
       spec.y_axis = ChartAxis::Linear().IncludeZero();

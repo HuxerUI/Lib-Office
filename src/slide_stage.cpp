@@ -128,9 +128,11 @@ RectPt ResolveElementRectPt(const Slide& slide, std::size_t idx, double slide_w,
 
 void PaintChartInRect(const SlidePaintLabels& labels, PaintContext& paint, const OfficeChart& ch, Rect r, float scale, Color accent) {
   constexpr Color ink = Color::Rgb(30, 41, 59);
-  paint.DrawRect(r, Color::Rgb(249, 250, 252), CornerRadii{6.0F * scale});
-  paint.DrawBorder(r, Color::Rgb(218, 224, 232), StrokeStyle{.width = std::max(0.75F, 1.0F * scale)},
-                   CornerRadii{6.0F * scale});
+  if (!ch.style_index) {
+    paint.DrawRect(r, Color::Rgb(249, 250, 252), CornerRadii{6.0F * scale});
+    paint.DrawBorder(r, Color::Rgb(218, 224, 232), StrokeStyle{.width = std::max(0.75F, 1.0F * scale)},
+                     CornerRadii{6.0F * scale});
+  }
   const float pad = 12.0F * scale;
   const float title_h = ch.title.empty() ? 0.0F : 22.0F * scale;
   if (!ch.title.empty() && r.height > title_h * 1.5F) {
@@ -142,26 +144,62 @@ void PaintChartInRect(const SlidePaintLabels& labels, PaintContext& paint, const
   PaintOfficeChartPlot(paint, labels.series, ch, plot, scale, accent, ink, Color::Rgb(100, 110, 124), Color::Rgb(226, 232, 240));
 }
 
+AttributedText StyledSlideText(const std::vector<OfficeParagraph>& paragraphs, const TextStyle& base, float scale) {
+  std::vector<TextSpan> spans;
+  std::size_t ordinal = 1;
+  for (std::size_t i = 0; i < paragraphs.size(); ++i) {
+    const auto& p = paragraphs[i];
+    if (i) spans.emplace_back("\n");
+    if (p.list) spans.emplace_back(p.list->is_ordered ? std::to_string(ordinal++) + ". " : "• ");
+    else ordinal = 1;
+    for (const auto& run : p.runs) {
+      if (run.text.empty() || run.is_deletion) continue;
+      TextSpanStyle st;
+      st.foreground = ParseHexColor(run.color_rgb, base.foreground);
+      const auto size = run.font_size_pt ? std::max(1.0F, static_cast<float>(*run.font_size_pt) * scale) : base.font.Size();
+      const bool east_asian = !run.east_asia_font.empty() && std::any_of(run.text.begin(), run.text.end(),
+          [](unsigned char ch) { return ch >= 0xE3 && ch <= 0xEF; });
+      const auto& family = east_asian ? run.east_asia_font : run.font_family;
+      const auto font = family.empty() ? Font::System(size) : Font::Named(family, size);
+      st.font = font.WithWeight(run.bold ? FontWeight::Bold : run.font_size_pt ? FontWeight::Regular : base.font.Weight())
+                    .WithSlant(run.italic ? FontSlant::Italic : FontSlant::Normal);
+      auto decoration = run.underline ? TextDecoration::Underline : TextDecoration::None;
+      if (run.strikethrough) decoration = decoration | TextDecoration::StrikeThrough;
+      st.decoration = decoration;
+      spans.push_back(TextSpan(run.text).Style(st));
+    }
+  }
+  return spans.empty() ? AttributedText("") : AttributedText(std::move(spans));
+}
+
 void PaintTableInRect(PaintContext& paint, const OfficeTable& tbl, Rect r, float scale, Color accent, Color ink) {
   if (tbl.rows.empty()) return;
   const std::size_t nr = tbl.rows.size();
   const std::size_t nc = std::max<std::size_t>(1, tbl.ColCount());
-  const float rh = r.height / static_cast<float>(nr);
-  const float cw = r.width / static_cast<float>(nc);
+  const auto edges = [](std::size_t count, float origin, float extent, auto size) {
+    std::vector<float> offsets(count + 1);
+    for (std::size_t i = 0; i < count; ++i) {
+      const auto length = size(i);
+      offsets[i + 1] = offsets[i] + (length > 0 ? static_cast<float>(length) : extent / count);
+    }
+    const float factor = extent / std::max(0.01F, offsets.back());
+    for (auto& pos : offsets) pos = origin + factor * pos;
+    return offsets;
+  };
+  auto xs = edges(nc, r.x, r.width, [&](auto i) { return i < tbl.col_widths_pt.size() ? tbl.col_widths_pt[i] : 0.0; });
+  auto ys = edges(nr, r.y, r.height, [&](auto i) { return tbl.rows[i].min_height_pt; });
   const StrokeStyle border{.width = std::max(0.5F, 1.0F * scale)};
 
   for (std::size_t ri = 0; ri < nr; ++ri) {
     const bool hdr = (ri == 0 && tbl.rows[ri].is_header_row);
-    const Color row_bg = hdr ? accent : ((ri % 2 == 1) ? Color::White() : Color::Rgb(246, 248, 250));
-    const float ry = r.y + static_cast<float>(ri) * rh;
+    const Color row_bg = hdr ? accent : ((!tbl.banded_rows || ri % 2 == 1) ? Color::White() : Color::Rgb(246, 248, 250));
     for (std::size_t ci = 0; ci < nc; ++ci) {
       const OfficeTableCell* cell = (ci < tbl.rows[ri].cells.size()) ? &tbl.rows[ri].cells[ci] : nullptr;
       if (cell && cell->is_merged_continuation) continue;
       const std::uint32_t cs = cell ? std::max<std::uint32_t>(1, cell->col_span) : 1U;
       const std::uint32_t rs = cell ? std::max<std::uint32_t>(1, cell->row_span) : 1U;
-      const float cx = r.x + static_cast<float>(ci) * cw;
-      const Rect cr{cx, ry, cw * static_cast<float>(std::min<std::size_t>(cs, nc - ci)),
-                    rh * static_cast<float>(std::min<std::size_t>(rs, nr - ri))};
+      const Rect cr{xs[ci], ys[ri], xs[ci + std::min<std::size_t>(cs, nc - ci)] - xs[ci],
+                    ys[ri + std::min<std::size_t>(rs, nr - ri)] - ys[ri]};
       const Color cell_bg = (cell && !cell->background_rgb.empty()) ? ParseHexColor(cell->background_rgb, row_bg) : row_bg;
       paint.DrawRect(cr, cell_bg);
       paint.DrawBorder(cr, Color::Rgb(203, 210, 220), border);
@@ -169,15 +207,21 @@ void PaintTableInRect(PaintContext& paint, const OfficeTable& tbl, Rect r, float
         const std::string txt = cell->PlainText();
         if (!txt.empty() && scale >= 0.25F) {
           const bool use_light_ink = hdr && cell->background_rgb.empty();
-          paint.PushClip({cr.x + 2.0F * scale, cr.y + 1.0F * scale,
-                          std::max(0.0F, cr.width - 4.0F * scale), std::max(0.0F, cr.height - 2.0F * scale)});
-          paint.DrawText({cr.x + 5.0F * scale, cr.y + 2.0F * scale,
-                          std::max(0.0F, cr.width - 10.0F * scale), std::max(0.0F, cr.height - 4.0F * scale)},
-                         txt,
-                         TextStyle{Font::System(std::max(5.5F, 11.0F * scale))
-                                       .WithWeight(hdr ? FontWeight::Bold : FontWeight::Regular),
-                                   use_light_ink ? Color::White() : ink},
-                         TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+          auto pad = cell->margins.value_or(TableCellMargins{5, 5, 2, 2});
+          const Rect content{cr.x + static_cast<float>(pad.left) * scale, cr.y + static_cast<float>(pad.top) * scale,
+                             std::max(0.0F, cr.width - static_cast<float>(pad.left + pad.right) * scale),
+                             std::max(0.0F, cr.height - static_cast<float>(pad.top + pad.bottom) * scale)};
+          auto align = cell->paragraphs.empty() ? cell->align : cell->paragraphs.front().align;
+          const auto va = cell->vertical_align;
+          const TextStyle base{Font::System(std::max(4.0F, 11.0F * scale)).WithWeight(hdr ? FontWeight::Bold : FontWeight::Regular),
+                               use_light_ink ? Color::White() : ink};
+          paint.PushClip(cr);
+          paint.DrawText(content, StyledSlideText(cell->paragraphs, base, scale), base,
+                         TextLayoutOptions{.align = align == ParagraphAlign::Center ? TextAlign::Center :
+                                                     align == ParagraphAlign::Right ? TextAlign::Trailing : TextAlign::Leading,
+                                           .vertical_align = va == TableVerticalAlign::Top ? TextVerticalAlign::Top :
+                                                             va == TableVerticalAlign::Bottom ? TextVerticalAlign::Bottom :
+                                                                                              TextVerticalAlign::Center});
           paint.PopClip();
         }
       }
@@ -191,7 +235,7 @@ struct SlideLinkRange {
 };
 
 struct SlideText {
-  std::string text;
+  AttributedText text;
   Rect bounds;
   TextStyle style;
   TextLayoutOptions options;
@@ -246,7 +290,7 @@ SlideText BuildSlideText(const Slide& slide, const SlideElement& el, Rect r, flo
   std::string text;
   std::vector<SlideLinkRange> links;
   std::size_t ord_num = 1;
-  for (std::size_t pi = 0; pi < el.paragraphs.size(); ++pi) {
+  for (std::size_t pi = 0; collect_links && pi < el.paragraphs.size(); ++pi) {
     if (pi > 0) text.push_back('\n');
     const auto& p = el.paragraphs[pi];
     if (p.list.has_value()) {
@@ -260,7 +304,6 @@ SlideText BuildSlideText(const Slide& slide, const SlideElement& el, Rect r, flo
     }
     std::size_t offset = text.size();
     text += p.PlainText();
-    if (!collect_links) continue;
     for (const auto& run : p.runs) {
       if (run.is_deletion) continue;
       if (!run.hyperlink.empty() && !run.text.empty()) {
@@ -271,12 +314,21 @@ SlideText BuildSlideText(const Slide& slide, const SlideElement& el, Rect r, flo
     }
   }
 
-  const float px = 8.0F * scale;
-  const float py = 6.0F * scale;
-  return {std::move(text),
-          {r.x + px, r.y + py, std::max(0.0F, r.width - px * 2.0F), std::max(0.0F, r.height - py * 2.0F)},
-          TextStyle{Font::System(std::max(5.0F, fsize * scale)).WithWeight(fw).WithSlant(fs), ink, dec},
-          TextLayoutOptions{.align = ta, .vertical_align = tva, .wrap = TextWrap::Word},
+  auto frame = el.text_frame.value_or(SlideTextFrame{});
+  if (!el.text_frame) frame.insets = {8, 8, 6, 6};
+  if (el.text_frame) {
+    tva = frame.anchor == TableVerticalAlign::Bottom ? TextVerticalAlign::Bottom :
+          frame.anchor == TableVerticalAlign::Center ? TextVerticalAlign::Center : TextVerticalAlign::Top;
+    if (!slide.layout_part.empty()) fw = FontWeight::Regular;
+  }
+  const auto& margin = frame.insets;
+  const auto font_scale = static_cast<float>(frame.font_scale) * scale;
+  TextStyle style{Font::System(std::max(1.0F, fsize * font_scale)).WithWeight(fw).WithSlant(fs), ink, dec};
+  return {StyledSlideText(el.paragraphs, style, font_scale),
+          {r.x + static_cast<float>(margin.left) * scale, r.y + static_cast<float>(margin.top) * scale,
+           std::max(0.0F, r.width - static_cast<float>(margin.left + margin.right) * scale),
+           std::max(0.0F, r.height - static_cast<float>(margin.top + margin.bottom) * scale)},
+          style, TextLayoutOptions{.align = ta, .vertical_align = tva, .wrap = frame.wrap ? TextWrap::Word : TextWrap::NoWrap},
           std::move(links)};
 }
 
@@ -311,9 +363,12 @@ public:
                      static_cast<float>(rp.w) * scale, static_cast<float>(rp.h) * scale};
       auto text = BuildSlideText(slide, element, box, scale, ResolveStageTheme(pres->theme), true);
       if (text.bounds.width <= 0 || text.links.empty()) continue;
-      auto layout = measurer.CreateTextLayout(AttributedText(std::move(text.text)), text.style, text.bounds.width, text.options);
+      auto layout = measurer.CreateTextLayout(text.text, text.style, text.bounds.width, text.options);
       if (text.options.vertical_align == TextVerticalAlign::Center) {
         text.bounds.y += std::max(0.0F, (text.bounds.height - layout.Metrics().size.height) * 0.5F);
+      }
+      if (text.options.vertical_align == TextVerticalAlign::Bottom) {
+        text.bounds.y += std::max(0.0F, text.bounds.height - layout.Metrics().size.height);
       }
       const float angle = static_cast<float>(element.rotation_deg * 3.14159265358979323846 / 180.0);
       for (const auto& link : text.links) {
@@ -400,7 +455,13 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
       if (auto bytes = PackageImpl::ReadMedia(doc, el.image_id); bytes.Succeeded()) {
         try {
           ImageAsset encoded = ImageAsset::CopyEncoded(bytes.Value());
-          paint.DrawImage(std::move(encoded), r);
+          const auto& crop = el.crop;
+          const float w = r.width / static_cast<float>(std::max(0.0001, 1 - crop.left - crop.right));
+          const float h = r.height / static_cast<float>(std::max(0.0001, 1 - crop.top - crop.bottom));
+          paint.PushClip(r);
+          paint.DrawImage(std::move(encoded),
+                          {r.x - w * static_cast<float>(crop.left), r.y - h * static_cast<float>(crop.top), w, h});
+          paint.PopClip();
           drew_img = true;
         } catch (...) {
           drew_img = false;
@@ -558,12 +619,25 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
     if (!el.stroke_rgb.empty() && !el.borderless) paint.DrawBorder(r, stroke_c, shape_stroke, cr);
   }
 
-  const auto text = BuildSlideText(slide, el, r, scale, theme);
-  if (!text.text.empty()) {
-    paint.PushClip(r);
-    paint.DrawText(text.bounds, text.text, text.style, text.options);
-    paint.PopClip();
+  if (el.paragraphs.empty()) return;
+  paint.PushClip(r);
+  const int angle = el.text_frame ? el.text_frame->rotation_deg : 0;
+  if (angle) {
+    const float cx = r.x + r.width * 0.5F;
+    const float cy = r.y + r.height * 0.5F;
+    const float sign = angle > 0 ? 1.0F : -1.0F;
+    paint.PushTransform({.m11 = 0, .m12 = sign, .m21 = -sign, .m22 = 0,
+                         .translate_x = cx + sign * cy, .translate_y = cy - sign * cx});
+    std::swap(r.width, r.height);
+    r.x = cx - r.width * 0.5F;
+    r.y = cy - r.height * 0.5F;
   }
+  auto text = BuildSlideText(slide, el, r, scale, theme);
+  if (text.text.Length() && text.bounds.width > 0 && text.bounds.height > 0) {
+    paint.DrawText(text.bounds, text.text, text.style, text.options);
+  }
+  if (angle) paint.PopTransform();
+  paint.PopClip();
 }
 
 bool IsTextEditableSlideElement(SlideElementKind k) {

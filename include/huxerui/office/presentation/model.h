@@ -126,6 +126,36 @@ enum class EntranceAnimation {
   FlyIn,
 };
 
+/// @brief Fraction of the source picture removed at each edge. Negative values add space.
+struct SlidePictureCrop {
+  /// Left edge relative to the original width.
+  double left = 0;
+  /// Right edge relative to the original width.
+  double right = 0;
+  /// Top edge relative to the original height.
+  double top = 0;
+  /// Bottom edge relative to the original height.
+  double bottom = 0;
+
+  bool operator==(const SlidePictureCrop&) const = default;
+};
+
+/// @brief DrawingML text frame insets, flow and fitting.
+struct SlideTextFrame {
+  /// Distances from the element edges in points.
+  TableCellMargins insets{7.2, 7.2, 3.6, 3.6};
+  /// Vertical alignment of the text block.
+  TableVerticalAlign anchor = TableVerticalAlign::Top;
+  /// Shrink-to-fit multiplier applied to run sizes.
+  double font_scale = 1;
+  /// Clockwise text orientation in degrees, independent of shape rotation.
+  int rotation_deg = 0;
+  /// Allow automatic line wrapping.
+  bool wrap = true;
+
+  bool operator==(const SlideTextFrame&) const = default;
+};
+
 /// @brief One positioned element on a PowerPoint slide.
 struct SlideElement {
   /// Semantic element category.
@@ -200,6 +230,10 @@ struct SlideElement {
   std::string placeholder_type;
   /// Placeholder index in the linked layout.
   std::optional<std::uint32_t> placeholder_index;
+  /// Source cropping for a picture, before scaling and rotation.
+  SlidePictureCrop crop;
+  /// Text layout from the resolved shape body properties.
+  std::optional<SlideTextFrame> text_frame;
 
   /// @brief Flattens paragraph, table, and child-group text into plain UTF-8 text.
   /// @return Plain UTF-8 element text.

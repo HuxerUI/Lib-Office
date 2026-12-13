@@ -1955,6 +1955,7 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch) {
   cs.append_attribute("xmlns:c") = "http://schemas.openxmlformats.org/drawingml/2006/chart";
   cs.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
   cs.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  if (ch.style_index) cs.append_child("c:style").append_attribute("val") = *ch.style_index;
   auto cnode = cs.append_child("c:chart");
   if (!ch.title.empty()) {
     auto title_p = cnode.append_child("c:title").append_child("c:tx").append_child("c:rich");
@@ -1973,8 +1974,9 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch) {
     chart_type_node.append_child("c:grouping").append_attribute("val") = "standard";
   } else {
     chart_type_node = plot.append_child("c:barChart");
-    chart_type_node.append_child("c:barDir").append_attribute("val") = "col";
-    chart_type_node.append_child("c:grouping").append_attribute("val") = "clustered";
+    chart_type_node.append_child("c:barDir").append_attribute("val") = ch.horizontal_bars ? "bar" : "col";
+    chart_type_node.append_child("c:grouping").append_attribute("val") =
+        ch.stacked ? (ch.percent_stacked ? "percentStacked" : "stacked") : "clustered";
   }
   auto write_series = [&](std::size_t idx, const std::string& sname, const std::vector<double>& vals,
                           const std::string& rgb) {
@@ -2048,7 +2050,21 @@ void EmitDrawingXfrm(pugi::xml_node parent, double x_pt, double y_pt, double w_p
 }
 
 void EmitDrawingParagraphs(pugi::xml_node tx_body, const SlideElement& el) {
-  tx_body.append_child("a:bodyPr");
+  auto body = tx_body.append_child("a:bodyPr");
+  if (el.text_frame) {
+    const auto& frame = *el.text_frame;
+    body.append_attribute("lIns") = std::llround(frame.insets.left * 12700);
+    body.append_attribute("rIns") = std::llround(frame.insets.right * 12700);
+    body.append_attribute("tIns") = std::llround(frame.insets.top * 12700);
+    body.append_attribute("bIns") = std::llround(frame.insets.bottom * 12700);
+    body.append_attribute("anchor") = frame.anchor == TableVerticalAlign::Center ? "ctr" :
+                                      frame.anchor == TableVerticalAlign::Bottom ? "b" : "t";
+    if (frame.rotation_deg) body.append_attribute("vert") = frame.rotation_deg > 0 ? "vert" : "vert270";
+    if (!frame.wrap) body.append_attribute("wrap") = "none";
+    if (frame.font_scale != 1) {
+      body.append_child("a:normAutofit").append_attribute("fontScale") = std::llround(frame.font_scale * 100000);
+    }
+  }
   tx_body.append_child("a:lstStyle");
   const std::string el_text_rgb = NormalizeRgb6(el.text_rgb);
   if (el.paragraphs.empty()) {
@@ -2058,12 +2074,24 @@ void EmitDrawingParagraphs(pugi::xml_node tx_body, const SlideElement& el) {
   for (const auto& p : el.paragraphs) {
     auto ap = tx_body.append_child("a:p");
     const ParagraphAlign eff_align = (p.align != ParagraphAlign::Default) ? p.align : el.align;
-    if (eff_align != ParagraphAlign::Default || p.list.has_value()) {
+    {
       auto ppr = ap.append_child("a:pPr");
       if (eff_align == ParagraphAlign::Left) ppr.append_attribute("algn") = "l";
       else if (eff_align == ParagraphAlign::Center) ppr.append_attribute("algn") = "ctr";
       else if (eff_align == ParagraphAlign::Right) ppr.append_attribute("algn") = "r";
       else if (eff_align == ParagraphAlign::Justify) ppr.append_attribute("algn") = "just";
+      if (p.indent_left_pt) ppr.append_attribute("marL") = std::llround(p.indent_left_pt * 12700);
+      if (p.indent_right_pt) ppr.append_attribute("marR") = std::llround(p.indent_right_pt * 12700);
+      if (p.first_line_indent_pt) ppr.append_attribute("indent") = std::llround(p.first_line_indent_pt * 12700);
+      auto emit_spacing = [&](const char* name, double points) {
+        ppr.append_child(name).append_child("a:spcPts").append_attribute("val") = std::llround(points * 100);
+      };
+      if (p.line_height.rule == LineHeightRule::Exact) emit_spacing("a:lnSpc", p.line_height.points);
+      else if (p.line_spacing != 1.0) {
+        ppr.append_child("a:lnSpc").append_child("a:spcPct").append_attribute("val") = std::llround(p.line_spacing * 100000);
+      }
+      if (p.space_before_pt) emit_spacing("a:spcBef", p.space_before_pt);
+      if (p.space_after_pt) emit_spacing("a:spcAft", p.space_after_pt);
       if (p.list.has_value()) {
         ppr.append_attribute("lvl") = p.list->level;
         if (p.list->is_ordered) ppr.append_child("a:buAutoNum").append_attribute("type") = "arabicPeriod";
@@ -2478,26 +2506,41 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         auto gd = gf.append_child("a:graphic").append_child("a:graphicData");
         gd.append_attribute("uri") = "http://schemas.openxmlformats.org/drawingml/2006/table";
         auto tbl = gd.append_child("a:tbl");
-        const std::size_t col_cnt = std::max<std::size_t>(1, el.table->ColCount());
+        const auto& table = *el.table;
+        auto props = tbl.append_child("a:tblPr");
+        if (!table.rows.empty() && table.rows.front().is_header_row) props.append_attribute("firstRow") = "1";
+        if (table.banded_rows) props.append_attribute("bandRow") = "1";
+        if (!table.style_id.empty()) props.append_child("a:tableStyleId").text().set(table.style_id.c_str());
+        const std::size_t col_cnt = std::max<std::size_t>(1, table.ColCount());
         auto tgrid = tbl.append_child("a:tblGrid");
-        const long long col_emu = static_cast<long long>(std::llround((ew / static_cast<double>(col_cnt)) * 12700.0));
         for (std::size_t c = 0; c < col_cnt; ++c) {
-          tgrid.append_child("a:gridCol").append_attribute("w") = col_emu;
+          double w = c < table.col_widths_pt.size() ? table.col_widths_pt[c] : 0;
+          if (w <= 0) w = ew / col_cnt;
+          tgrid.append_child("a:gridCol").append_attribute("w") = std::llround(w * 12700);
         }
-        for (const auto& row : el.table->rows) {
+        for (const auto& row : table.rows) {
           auto tr = tbl.append_child("a:tr");
-          tr.append_attribute("h") = "370840";
+          double h = row.min_height_pt > 0 ? row.min_height_pt : eh / table.rows.size();
+          tr.append_attribute("h") = std::llround(h * 12700);
           for (const auto& cell : row.cells) {
             auto tc = tr.append_child("a:tc");
             if (cell.col_span > 1) tc.append_attribute("gridSpan") = cell.col_span;
             if (cell.row_span > 1) tc.append_attribute("rowSpan") = cell.row_span;
             if (cell.is_merged_continuation) tc.append_attribute("hMerge") = "1";
             auto txb = tc.append_child("a:txBody");
-            txb.append_child("a:bodyPr");
-            txb.append_child("a:lstStyle");
-            txb.append_child("a:p").append_child("a:r").append_child("a:t").text().set(
-                cell.PlainText().c_str());
+            SlideElement contents;
+            contents.paragraphs = cell.paragraphs;
+            contents.align = cell.align;
+            EmitDrawingParagraphs(txb, contents);
             auto tc_pr = tc.append_child("a:tcPr");
+            tc_pr.append_attribute("anchor") = cell.vertical_align == TableVerticalAlign::Center ? "ctr" :
+                                               cell.vertical_align == TableVerticalAlign::Bottom ? "b" : "t";
+            if (cell.margins) {
+              tc_pr.append_attribute("marL") = std::llround(cell.margins->left * 12700);
+              tc_pr.append_attribute("marR") = std::llround(cell.margins->right * 12700);
+              tc_pr.append_attribute("marT") = std::llround(cell.margins->top * 12700);
+              tc_pr.append_attribute("marB") = std::llround(cell.margins->bottom * 12700);
+            }
             if (const std::string crgb = NormalizeRgb6(cell.background_rgb); !crgb.empty()) {
               tc_pr.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = crgb.c_str();
             }
@@ -2600,6 +2643,13 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
 
           auto bf = pic.append_child("p:blipFill");
           bf.append_child("a:blip").append_attribute("r:embed") = img_rid.c_str();
+          if (el.crop != SlidePictureCrop{}) {
+            auto crop = bf.append_child("a:srcRect");
+            crop.append_attribute("l") = std::llround(el.crop.left * 100000);
+            crop.append_attribute("r") = std::llround(el.crop.right * 100000);
+            crop.append_attribute("t") = std::llround(el.crop.top * 100000);
+            crop.append_attribute("b") = std::llround(el.crop.bottom * 100000);
+          }
           bf.append_child("a:stretch").append_child("a:fillRect");
 
           auto sp_pr = pic.append_child("p:spPr");
