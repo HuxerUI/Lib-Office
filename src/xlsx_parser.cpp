@@ -556,10 +556,25 @@ SheetRow ParseRowNode(const XlsxSharedContext& ctx, SharedFormulas& formulas,
 }
 
 // Constant-memory streaming <row ...>...</row> XML scanner over chunked miniz inflate!
+using ColumnStyles = std::unordered_map<unsigned, unsigned>;
+
+ColumnStyles ReadColumnStyles(pugi::xml_node root) {
+  ColumnStyles styles;
+  for (auto col : FindChildLocal(root, "cols").children()) {
+    auto style = col.attribute("style");
+    const auto first = col.attribute("min").as_uint();
+    const auto last = std::min(16384U, col.attribute("max").as_uint());
+    if (!style || !first || first > last) continue;
+    for (auto c = first; c <= last; ++c) styles[c] = style.as_uint();
+  }
+  return styles;
+}
+
 OfficeResult<void> StreamWorksheetRowsImpl(const XlsxSharedContext& ctx,
                                            std::size_t sheet_index,
                                            bool evaluate_number_formats,
-                                           const std::function<bool(const SheetRow&)>& on_row) {
+                                           const std::function<bool(const SheetRow&)>& on_row,
+                                           pugi::xml_document* metadata = nullptr) {
   if (sheet_index >= ctx.sheets.size()) {
     return OfficeResult<void>::Failure(
         {OfficeErrorCode::InvalidArgument, "Sheet index out of range", {}, std::nullopt});
@@ -578,6 +593,19 @@ OfficeResult<void> StreamWorksheetRowsImpl(const XlsxSharedContext& ctx,
   std::uint32_t implicit_row = 0;
   SharedFormulas formulas;
   bool keep_going = true;
+  ColumnStyles styles;
+  std::string markup;
+  bool saw_row = false;
+  bool overflow = false;
+  auto retain = [&](std::string_view bytes) {
+    if (saw_row && !metadata) return;
+    if (saw_row && bytes.find_first_not_of(" \t\r\n") == std::string_view::npos) return;
+    if (markup.size() + bytes.size() > ctx.pkg->Options().max_part_bytes) {
+      overflow = true;
+      return;
+    }
+    markup.append(bytes);
+  };
 
   auto find_row_open = [](std::string_view s, std::size_t from) -> std::size_t {
     std::size_t pos = from;
@@ -611,11 +639,22 @@ OfficeResult<void> StreamWorksheetRowsImpl(const XlsxSharedContext& ctx,
     while (keep_going) {
       const std::size_t start = find_row_open(buf, cursor);
       if (start == std::string_view::npos) {
-        // Retain only the last 32 bytes in case "<x:row" straddles chunk boundary
-        if (buf.size() > 32) {
-          buf.erase(0, buf.size() - 32);
-        }
-        return true;
+        // Keep a partial row tag for the next ZIP chunk without replaying completed rows.
+        const auto tail = buf.size() - std::min<std::size_t>(32, buf.size() - cursor);
+        retain(std::string_view(buf).substr(cursor, tail - cursor));
+        buf.erase(0, tail);
+        return !overflow;
+      }
+      retain(std::string_view(buf).substr(cursor, start - cursor));
+      if (overflow) return false;
+      if (!saw_row) {
+        // The XML is still open at sheetData. Pugixml exposes the already completed cols subtree.
+        pugi::xml_document prefix;
+        prefix.load_buffer(markup.data(), markup.size());
+        styles = ReadColumnStyles(prefix.document_element());
+        if (metadata) metadata->reset(prefix);
+        else markup.clear();
+        saw_row = true;
       }
 
       // Check self-closing <row .../> vs </row> or </x:row>
@@ -655,8 +694,8 @@ OfficeResult<void> StreamWorksheetRowsImpl(const XlsxSharedContext& ctx,
       if (row_doc.load_buffer(buf.data() + start, end_pos - start,
                               pugi::parse_default | pugi::parse_ws_pcdata_single)) {
         SheetRow row = ParseRowNode(ctx, formulas, row_doc.document_element(), implicit_row,
-                                    evaluate_number_formats, nullptr, nullptr);
-        if (!row.cells.empty()) {
+                                    evaluate_number_formats, nullptr, nullptr, &styles);
+        if (!row.cells.empty() || (metadata && (row.hidden || row.height_pt))) {
           keep_going = on_row(row);
         }
       }
@@ -665,6 +704,16 @@ OfficeResult<void> StreamWorksheetRowsImpl(const XlsxSharedContext& ctx,
     return keep_going;
   });
 
+  if (!stream_res.Succeeded()) return stream_res;
+  if (metadata && keep_going) retain(buf);
+  if (overflow) {
+    return OfficeResult<void>::Failure(
+        {OfficeErrorCode::LimitExceeded, "Sheet metadata exceeds the configured part limit", sum.part_path, std::nullopt});
+  }
+  if (metadata && keep_going && !metadata->load_buffer(markup.data(), markup.size())) {
+    return OfficeResult<void>::Failure(
+        {OfficeErrorCode::InvalidXml, "Invalid sheet metadata", sum.part_path, std::nullopt});
+  }
   return stream_res;
 }
 
@@ -777,8 +826,9 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
     sheet.comments = OrderedComments(comment_map);
   }
 
-  // Huge-sheet fast path: if uncompressed sheet XML > 16 MiB or bounded slice requested, use streaming!
-  if (entry->uncompressed_size > (16ull << 20) || opts.max_rows > 0 || opts.start_row > 1) {
+  pugi::xml_document markup;
+  const bool stream = entry->uncompressed_size > (16ull << 20) || opts.max_rows > 0 || opts.start_row > 1;
+  if (stream) {
     std::size_t cell_count = 0;
     auto sres = StreamWorksheetRowsImpl(ctx, sheet_index, opts.evaluate_number_formats,
                                         [&](const SheetRow& row) -> bool {
@@ -800,17 +850,14 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
         }
       }
       return true;
-    });
+    }, &markup);
     if (!sres.Succeeded()) return OfficeResult<Worksheet>::Failure(std::move(sres.Error()));
-    return OfficeResult<Worksheet>::Success(std::move(sheet));
+  } else {
+    auto sheet_xml = ctx.pkg->ReadXmlPart(sum.part_path);
+    if (!sheet_xml.Succeeded()) return OfficeResult<Worksheet>::Failure(std::move(sheet_xml.Error()));
+    markup = std::move(sheet_xml.Value());
   }
-
-  // Standard DOM path (also captures frozen panes, autoFilter, mergeCells, hyperlinks, comments)
-  auto sheet_xml = ctx.pkg->ReadXmlPart(sum.part_path);
-  if (!sheet_xml.Succeeded()) {
-    return OfficeResult<Worksheet>::Failure(std::move(sheet_xml.Error()));
-  }
-  pugi::xml_node root = sheet_xml.Value().document_element();
+  auto root = markup.document_element();
   sheet.chart_sheet = NodeLocalName(root) == "chartsheet";
   for (auto part : FindChildLocal(root, "tableParts").children()) {
     const auto id = AttrRelId(part);
@@ -863,6 +910,13 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
     }
   }
 
+  if (stream && !hyperlink_map.empty()) {
+    for (auto& row : sheet.rows) {
+      for (auto& cell : row.cells) {
+        if (auto link = hyperlink_map.find(cell.ref); link != hyperlink_map.end()) cell.hyperlink = link->second;
+      }
+    }
+  }
   if (auto spr = FindChildLocal(root, "sheetPr")) {
     if (auto tc = FindChildLocal(spr, "tabColor")) {
       sheet.tab_color_rgb = ctx.palette.Resolve(tc);
@@ -873,7 +927,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
     if (!font.family.empty()) sheet.normal_font_family = font.family;
     sheet.normal_font_size_pt = font.size_pt.value_or(11.0);
   }
-  std::unordered_map<unsigned, unsigned> column_styles;
+  auto column_styles = stream ? ColumnStyles{} : ReadColumnStyles(root);
   const double digit = DigitWidthPx(sheet);
   const auto format = FindChildLocal(root, "sheetFormatPr");
   sheet.default_row_height_pt = std::clamp(format.attribute("defaultRowHeight").as_double(15), 1.0, 409.5);
@@ -891,7 +945,6 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
       for (auto c = first; c <= last; ++c) {
         if (width > 0) sheet.col_widths_pt[c] = std::min(width, 255.0) * digit;
         if (hidden) sheet.hidden_cols.push_back(c);
-        if (auto style = cn.attribute("style")) column_styles[c] = style.as_uint();
       }
     }
     auto& hidden = sheet.hidden_cols;

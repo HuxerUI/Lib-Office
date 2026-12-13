@@ -205,6 +205,11 @@ void TestSpreadsheetThemeAndStyles() {
         <formula>90</formula></cfRule></conditionalFormatting></worksheet>)")},
   };
   auto bytes = internal::BuildZipArchive(entries);
+  auto package = OfficePackage::Open(bytes.Value());
+  auto reader = package.Value().OpenWorkbookReader();
+  auto slice = reader.Value().ReadSheet(0, {.max_rows = 2});
+  EXPECT(slice.Succeeded() && slice.Value().CellAt(1, 2) && slice.Value().CellAt(1, 2)->text_rgb == "2266AA");
+  EXPECT(slice.Succeeded() && slice.Value().conditional_rules.size() == 1);
   for (int i = 0; i < 3; ++i) {
     auto opened = OfficeDocument::Open(bytes.Value());
     EXPECT(opened.Succeeded());
@@ -223,9 +228,11 @@ void TestSharedFormulas() {
   const internal::ZipWriteEntry entries[] = {
       {"xl/workbook.xml", ToBytes(R"(<workbook xmlns:r="rel"><sheets><sheet name="Data" sheetId="1" r:id="s"/></sheets></workbook>)")},
       {"xl/_rels/workbook.xml.rels", ToBytes(R"(<Relationships><Relationship Id="s" Type="urn:rel/worksheet" Target="worksheets/sheet1.xml"/></Relationships>)")},
-      {"xl/worksheets/sheet1.xml", ToBytes(R"(<worksheet><sheetData>
+      {"xl/worksheets/sheet1.xml", ToBytes(R"(<worksheet><sheetViews><sheetView showGridLines="0"/></sheetViews>
+        <cols><col min="1" max="1" hidden="1"/></cols><sheetData>
         <row r="1"><c r="B1"><f t="shared" ref="B1:C2" si="1">SUM(A1:$A1,A$1,$A$1,'AB1'!A1,"A1",Table1[A1])</f><v>4</v></c></row>
         <row r="2"><c r="C2"><f t="shared" si="1"/><v>6</v></c></row>
+        <row r="3"><c r="A3"><v>3</v></c></row>
         </sheetData></worksheet>)")},
   };
   auto zip = internal::BuildZipArchive(entries);
@@ -239,6 +246,7 @@ void TestSharedFormulas() {
   EXPECT(reader.Succeeded());
   if (!reader.Succeeded()) return;
   auto slice = reader.Value().ReadSheet(0, {.start_row = 2, .max_rows = 1});
+  EXPECT(slice.Succeeded() && !slice.Value().show_grid_lines && slice.Value().hidden_cols.size() == 1);
   EXPECT(slice.Succeeded() && slice.Value().CellAt(2, 3) && slice.Value().CellAt(2, 3)->formula == expected);
   for (int pass = 0; pass < 2; ++pass) {
     auto doc = OfficeDocument::Open(zip.Value());
