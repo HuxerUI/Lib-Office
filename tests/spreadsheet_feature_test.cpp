@@ -29,6 +29,14 @@ void TestStructuredSheets() {
   auto doc = OfficeDocument::CreateWorkbook("Data");
   auto& sheets = doc.AsWorkbook()->sheets;
   auto& data = sheets.front();
+  data.show_grid_lines = false;
+  data.show_zeros = false;
+  data.zoom_percent = 125;
+  data.hidden_cols = {5};
+  data.default_row_height_pt = 13;
+  data.default_col_width_px = 48;
+  data.col_widths_pt[1] = 4;
+  data.rows.push_back({.row_index = 2, .height_pt = 6});
   data.tables.push_back({.name = "Sales", .display_name = "Sales", .range = {{1, 1}, {3, 2}},
                          .columns = {"Period", "Total"}, .style_name = "TableStyleMedium2"});
   data.drawings.push_back({.text = "Notes", .x_pt = 30, .y_pt = 12, .width_pt = 90, .height_pt = 40});
@@ -49,6 +57,13 @@ void TestStructuredSheets() {
   const auto& tabs = opened.Value().AsWorkbook()->sheets;
   EXPECT(tabs.size() == 2);
   if (tabs.size() != 2) return;
+  EXPECT(tabs[0].default_row_height_pt == 13 && tabs[0].rows.size() == 1 && tabs[0].rows.front().height_pt == 6);
+  EXPECT(tabs[0].hidden_cols == std::vector<std::uint32_t>{5} && !tabs[0].show_zeros);
+  EXPECT(Near(tabs[0].col_widths_pt.at(1), 4) && Near(*tabs[0].default_col_width_px, 48));
+  OfficeController view(opened.Value());
+  EXPECT(!view.Spreadsheet().ShowGridLines() && Near(view.Zoom(), 1.25));
+  view.Spreadsheet().SetActiveSheet(1);
+  EXPECT(view.Spreadsheet().ShowGridLines() && Near(view.Zoom(), 1.0));
   EXPECT(tabs[0].tables.size() == 1 && tabs[0].tables.front().columns == std::vector<std::string>({"Period", "Total"}));
   EXPECT(tabs[0].drawings.size() == 1 && tabs[0].drawings[0].text == "Notes" && tabs[0].drawings[0].x_pt == 30);
   EXPECT(tabs[1].chart_sheet && tabs[1].charts.size() == 1 && tabs[1].charts[0].series_ranges == chart.series_ranges);

@@ -72,6 +72,9 @@ void SpreadsheetController::SetActiveSheet(std::size_t sheet_index) const {
   if (sheet_index >= impl_->doc->AsWorkbook()->sheets.size()) return;
   if (impl_->active_sheet != sheet_index) {
     impl_->active_sheet = sheet_index;
+    const auto& sheet = impl_->doc->AsWorkbook()->sheets[sheet_index];
+    impl_->show_grid_lines = sheet.show_grid_lines;
+    impl_->zoom = sheet.zoom_percent / 100.0F;
     impl_->active_cell = CellSelection{1, 1, 1, 1};
     impl_->NotifyUiChanged();
   }
@@ -169,7 +172,12 @@ SelectionMetrics SpreadsheetController::ActiveSelectionMetrics() const {
 bool SpreadsheetController::ShowGridLines() const { (void)impl_->ObserveUi(); return impl_->show_grid_lines; }
 
 void SpreadsheetController::SetShowGridLines(bool show) const {
-  if (impl_->show_grid_lines != show) { impl_->show_grid_lines = show; impl_->NotifyUiChanged(); }
+  if (impl_->show_grid_lines == show) return;
+  impl_->show_grid_lines = show;
+  if (auto* wb = impl_->doc ? impl_->doc->AsWorkbook() : nullptr; wb && impl_->active_sheet < wb->sheets.size()) {
+    wb->sheets[impl_->active_sheet].show_grid_lines = show;
+  }
+  impl_->NotifyUiChanged();
 }
 
 bool SpreadsheetController::ShowFormulaBar() const { (void)impl_->ObserveUi(); return impl_->show_formula_bar; }

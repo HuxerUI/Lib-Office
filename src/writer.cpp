@@ -1,5 +1,8 @@
+#include <set>
+#include <map>
 #include <huxerui/office/document.h>
 
+#include "internal/worksheet_geometry.h"
 #include "internal/comments.h"
 #include "internal/opc.h"
 #include "internal/word_fields.h"
@@ -1024,7 +1027,7 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
   };
 
   std::vector<FontDef> fonts;
-  fonts.push_back(FontDef{});
+  fonts.push_back(FontDef{.family = wb->sheets.front().normal_font_family, .size_pt = wb->sheets.front().normal_font_size_pt});
   auto intern_font = [&](const FontDef& f) -> std::uint32_t {
     for (std::size_t i = 0; i < fonts.size(); ++i) {
       if (fonts[i] == f) return static_cast<std::uint32_t>(i);
@@ -1062,8 +1065,8 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     fd.bold = c.bold;
     fd.italic = c.italic;
     fd.underline = c.underline;
-    fd.family = c.font_family.empty() ? "Calibri" : c.font_family;
-    fd.size_pt = c.font_size_pt.value_or(11.0);
+    fd.family = c.font_family.empty() ? fonts.front().family : c.font_family;
+    fd.size_pt = c.font_size_pt.value_or(fonts.front().size_pt);
     fd.color_rgb = NormalizeRgb6(c.text_rgb);
 
     BorderDef bd;
@@ -1193,10 +1196,13 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
       sroot.append_child("sheetPr").append_child("tabColor").append_attribute("rgb") = tab_argb.c_str();
     }
 
-    // 2. sheetViews (freeze panes)
+    auto sv = sroot.append_child("sheetViews").append_child("sheetView");
+    sv.append_attribute("workbookViewId") = "0";
+    if (!sheet.show_grid_lines) sv.append_attribute("showGridLines") = "0";
+    if (!sheet.show_zeros) sv.append_attribute("showZeros") = "0";
+    if (!sheet.view_mode.empty()) sv.append_attribute("view") = sheet.view_mode.c_str();
+    if (sheet.zoom_percent != 100) sv.append_attribute("zoomScale") = sheet.zoom_percent;
     if (sheet.frozen_rows > 0 || sheet.frozen_cols > 0) {
-      auto sv = sroot.append_child("sheetViews").append_child("sheetView");
-      sv.append_attribute("workbookViewId") = "0";
       auto pane = sv.append_child("pane");
       if (sheet.frozen_cols > 0) pane.append_attribute("xSplit") = sheet.frozen_cols;
       if (sheet.frozen_rows > 0) pane.append_attribute("ySplit") = sheet.frozen_rows;
@@ -1208,21 +1214,27 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
       pane.append_attribute("state") = "frozen";
     }
 
-    // 3. cols (custom column widths)
-    if (!sheet.col_widths_pt.empty()) {
-      std::vector<std::pair<std::uint32_t, double>> sorted_cols(sheet.col_widths_pt.begin(), sheet.col_widths_pt.end());
-      std::sort(sorted_cols.begin(), sorted_cols.end(),
-                [](const auto& a, const auto& b) { return a.first < b.first; });
+    const double digit = internal::DigitWidthPx(wb->sheets.front());
+    if (sheet.default_row_height_pt || sheet.default_col_width_px) {
+      auto format = sroot.append_child("sheetFormatPr");
+      format.append_attribute("defaultRowHeight") = sheet.default_row_height_pt.value_or(15);
+      if (sheet.default_col_width_px) format.append_attribute("defaultColWidth") = *sheet.default_col_width_px / digit;
+    }
+    if (!sheet.col_widths_pt.empty() || !sheet.hidden_cols.empty()) {
+      std::map<std::uint32_t, double> widths(sheet.col_widths_pt.begin(), sheet.col_widths_pt.end());
+      const std::set<std::uint32_t> hidden(sheet.hidden_cols.begin(), sheet.hidden_cols.end());
+      for (const auto c : hidden) widths.try_emplace(c, 0.0);
       auto cols_node = sroot.append_child("cols");
-      for (const auto& [col_idx, w_px] : sorted_cols) {
-        if (col_idx == 0 || w_px <= 0.0) continue;
+      for (const auto& [col_idx, w_px] : widths) {
+        if (col_idx == 0) continue;
         auto cn = cols_node.append_child("col");
         cn.append_attribute("min") = col_idx;
         cn.append_attribute("max") = col_idx;
-        char wbuf[32];
-        std::snprintf(wbuf, sizeof(wbuf), "%.2f", w_px / 7.5);
-        cn.append_attribute("width") = wbuf;
-        cn.append_attribute("customWidth") = "1";
+        if (hidden.contains(col_idx)) cn.append_attribute("hidden") = "1";
+        if (w_px > 0) {
+          cn.append_attribute("width") = w_px / digit;
+          cn.append_attribute("customWidth") = "1";
+        }
       }
     }
 
@@ -1475,31 +1487,13 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         rel.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart";
         rel.append_attribute("Target") = ("../charts/chart" + cnum + ".xml").c_str();
 
-        // Encode floating anchor using standard 64pt col / 20pt row + exact EMU remainder
-        const double ax = std::max(0.0, ch.anchor_x_pt);
-        const double ay = std::max(0.0, ch.anchor_y_pt);
-        const std::uint64_t from_col = static_cast<std::uint64_t>(ax / 64.0);
-        const std::uint64_t col_off = static_cast<std::uint64_t>(std::llround((ax - static_cast<double>(from_col) * 64.0) * 12700.0));
-        const std::uint64_t from_row = static_cast<std::uint64_t>(ay / 20.0);
-        const std::uint64_t row_off = static_cast<std::uint64_t>(std::llround((ay - static_cast<double>(from_row) * 20.0) * 12700.0));
-        const std::uint64_t cx = static_cast<std::uint64_t>(std::llround(std::max(120.0, ch.width_pt) * 12700.0));
-        const std::uint64_t cy = static_cast<std::uint64_t>(std::llround(std::max(100.0, ch.height_pt) * 12700.0));
-
-        auto anchor = droot.append_child(sheet.chart_sheet ? "xdr:absoluteAnchor" : "xdr:oneCellAnchor");
-        if (sheet.chart_sheet) {
-          auto pos = anchor.append_child("xdr:pos");
-          pos.append_attribute("x") = "0";
-          pos.append_attribute("y") = "0";
-        } else {
-          auto from = anchor.append_child("xdr:from");
-          from.append_child("xdr:col").text().set(static_cast<unsigned long long>(from_col));
-          from.append_child("xdr:colOff").text().set(static_cast<unsigned long long>(col_off));
-          from.append_child("xdr:row").text().set(static_cast<unsigned long long>(from_row));
-          from.append_child("xdr:rowOff").text().set(static_cast<unsigned long long>(row_off));
-        }
+        auto anchor = droot.append_child("xdr:absoluteAnchor");
+        auto pos = anchor.append_child("xdr:pos");
+        pos.append_attribute("x") = std::llround(ch.anchor_x_pt * 12700);
+        pos.append_attribute("y") = std::llround(ch.anchor_y_pt * 12700);
         auto ext = anchor.append_child("xdr:ext");
-        ext.append_attribute("cx") = static_cast<unsigned long long>(cx);
-        ext.append_attribute("cy") = static_cast<unsigned long long>(cy);
+        ext.append_attribute("cx") = std::llround(ch.width_pt * 12700);
+        ext.append_attribute("cy") = std::llround(ch.height_pt * 12700);
 
         auto gf = anchor.append_child("xdr:graphicFrame");
         gf.append_attribute("macro") = "";
@@ -1513,8 +1507,8 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         xoff.append_attribute("x") = "0";
         xoff.append_attribute("y") = "0";
         auto xext = xf.append_child("a:ext");
-        xext.append_attribute("cx") = static_cast<unsigned long long>(cx);
-        xext.append_attribute("cy") = static_cast<unsigned long long>(cy);
+        xext.append_attribute("cx") = ext.attribute("cx").value();
+        xext.append_attribute("cy") = ext.attribute("cy").value();
         auto gd = gf.append_child("a:graphic").append_child("a:graphicData");
         gd.append_attribute("uri") = "http://schemas.openxmlformats.org/drawingml/2006/chart";
         auto cref = gd.append_child("c:chart");

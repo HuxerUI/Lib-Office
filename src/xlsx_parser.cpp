@@ -1,3 +1,4 @@
+#include "internal/worksheet_geometry.h"
 #include "internal/format_parsers.h"
 #include "internal/comment_threads.h"
 
@@ -412,13 +413,13 @@ SheetRow ParseRowNode(const XlsxSharedContext& ctx, SharedFormulas& formulas,
           } else {
             cell.number_format = BuiltInNumberFormat(num_fmt_id);
           }
-          if ((xi.apply_font || xi.font_id > 0) && xi.font_id < ctx.styles.fonts.size()) {
+          if (xi.font_id < ctx.styles.fonts.size()) {
             const XlsxFontInfo& fi = ctx.styles.fonts[xi.font_id];
             cell.bold = fi.bold;
             cell.italic = fi.italic;
             cell.underline = fi.underline;
-            if (!fi.family.empty() && fi.family != "Calibri") cell.font_family = fi.family;
-            if (fi.size_pt.has_value() && *fi.size_pt != 11.0) cell.font_size_pt = fi.size_pt;
+            if (!fi.family.empty()) cell.font_family = fi.family;
+            if (fi.size_pt.has_value()) cell.font_size_pt = fi.size_pt;
             if (!fi.color_rgb.empty()) cell.text_rgb = fi.color_rgb;
           }
           if ((xi.apply_fill || xi.fill_id >= 2) && xi.fill_id < ctx.styles.fills.size()) {
@@ -852,26 +853,40 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
       if (auto rgb = AttrLocal(tc, "rgb")) sheet.tab_color_rgb = StripArgbToRgb6(*rgb);
     }
   }
+  if (!ctx.styles.fonts.empty()) {
+    const auto& font = ctx.styles.fonts.front();
+    if (!font.family.empty()) sheet.normal_font_family = font.family;
+    sheet.normal_font_size_pt = font.size_pt.value_or(11.0);
+  }
+  const double digit = DigitWidthPx(sheet);
+  const auto format = FindChildLocal(root, "sheetFormatPr");
+  sheet.default_row_height_pt = std::clamp(format.attribute("defaultRowHeight").as_double(15), 1.0, 409.5);
+  sheet.default_col_width_px = format.attribute("defaultColWidth")
+      ? std::clamp(format.attribute("defaultColWidth").as_double() * digit, 1.0, 255 * digit)
+      : std::round(format.attribute("baseColWidth").as_double(8) * digit + 5);
   if (auto cols = FindChildLocal(root, "cols")) {
     for (pugi::xml_node cn : cols.children()) {
-      if (cn.type() != pugi::node_element || NodeLocalName(cn) != "col") continue;
-      auto min_s = AttrLocal(cn, "min");
-      auto max_s = AttrLocal(cn, "max");
-      auto w_s = AttrLocal(cn, "width");
-      if (!min_s || !max_s || !w_s) continue;
-      auto cmin = ParseU32(*min_s);
-      auto cmax = ParseU32(*max_s);
-      auto w = ParseDouble(*w_s);
-      if (!cmin || !cmax || !w || *w <= 0.0 || *cmin == 0) continue;
-      const std::uint32_t capped_max = std::min<std::uint32_t>(*cmax, *cmin + 64U);
-      const double px = std::clamp(*w * 7.5, 24.0, 640.0);
-      for (std::uint32_t c = *cmin; c <= capped_max; ++c) {
-        sheet.col_widths_pt[c] = px;
+      if (NodeLocalName(cn) != "col") continue;
+      const auto first = cn.attribute("min").as_uint();
+      const auto last = std::min(16384U, cn.attribute("max").as_uint());
+      if (first == 0 || first > last) continue;
+      const double width = cn.attribute("width").as_double(-1);
+      const bool hidden = cn.attribute("hidden").as_bool() || width == 0;
+      for (auto c = first; c <= last; ++c) {
+        if (width > 0) sheet.col_widths_pt[c] = std::min(width, 255.0) * digit;
+        if (hidden) sheet.hidden_cols.push_back(c);
       }
     }
+    auto& hidden = sheet.hidden_cols;
+    std::sort(hidden.begin(), hidden.end());
+    hidden.erase(std::unique(hidden.begin(), hidden.end()), hidden.end());
   }
   if (auto views = FindChildLocal(root, "sheetViews")) {
     if (auto sv = FindChildLocal(views, "sheetView")) {
+      sheet.show_grid_lines = sv.attribute("showGridLines").as_bool(true);
+      sheet.show_zeros = sv.attribute("showZeros").as_bool(true);
+      sheet.zoom_percent = std::clamp(sv.attribute("zoomScale").as_uint(100), 10U, 400U);
+      sheet.view_mode = sv.attribute("view").as_string();
       if (auto pane = FindChildLocal(sv, "pane")) {
         auto st = AttrLocal(pane, "state");
         if (st && (*st == "frozen" || *st == "frozenSplit")) {
@@ -981,7 +996,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
       SheetRow row = ParseRowNode(ctx, formulas, rnode, implicit_row, opts.evaluate_number_formats,
                                   &hyperlink_map, &comment_map);
       if (row.hidden && !opts.include_hidden_rows) continue;
-      if (row.cells.empty()) continue;
+      if (row.cells.empty() && !row.hidden && !row.height_pt) continue;
       for (const auto& c : row.cells) {
         if (!c.formula.empty()) ++sheet.formula_count;
         if (c.type == CellValueType::Error) ++sheet.formula_error_count;
@@ -1047,8 +1062,8 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
           const double fco = parse_u64(InnerText(FindChildLocal(from, "colOff")));
           const double fr = parse_u64(InnerText(FindChildLocal(from, "row")));
           const double fro = parse_u64(InnerText(FindChildLocal(from, "rowOff")));
-          ch.anchor_x_pt = std::max(0.0, fc * 64.0 + fco / 12700.0);
-          ch.anchor_y_pt = std::max(0.0, fr * 20.0 + fro / 12700.0);
+          ch.anchor_x_pt = std::max(0.0, ColumnOffsetPx(sheet, fc, 64) * 0.75 + fco / 12700.0);
+          ch.anchor_y_pt = std::max(0.0, RowOffsetPt(sheet, fr, 15) + fro / 12700.0);
         }
         if (auto ext = FindChildLocal(anch, "ext")) {
           if (auto cx = AttrLocal(ext, "cx")) {
@@ -1064,8 +1079,8 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
           const double tco = parse_u64(InnerText(FindChildLocal(to, "colOff")));
           const double tr = parse_u64(InnerText(FindChildLocal(to, "row")));
           const double tro = parse_u64(InnerText(FindChildLocal(to, "rowOff")));
-          const double w = (tc * 64.0 + tco / 12700.0) - ch.anchor_x_pt;
-          const double h = (tr * 20.0 + tro / 12700.0) - ch.anchor_y_pt;
+          const double w = (ColumnOffsetPx(sheet, tc, 64) * 0.75 + tco / 12700.0) - ch.anchor_x_pt;
+          const double h = (RowOffsetPt(sheet, tr, 15) + tro / 12700.0) - ch.anchor_y_pt;
           if (w > 0) ch.width_pt = w;
           if (h > 0) ch.height_pt = h;
         }

@@ -174,6 +174,10 @@ void OfficeController::Load(OfficeDocument doc, std::string display_name) const 
   impl_->word_selection = {};
   impl_->pending_typing_style.reset();
   impl_->active_sheet = 0;
+  if (auto* wb = impl_->doc->AsWorkbook(); wb && !wb->sheets.empty()) {
+    impl_->zoom = wb->sheets.front().zoom_percent / 100.0F;
+    impl_->show_grid_lines = wb->sheets.front().show_grid_lines;
+  }
   impl_->active_cell = CellSelection{1, 1, 1, 1};
   impl_->active_slide = 0;
   impl_->last_sheet = impl_->active_sheet;
@@ -326,6 +330,9 @@ void OfficeController::SetZoom(float scale) const {
   const float clamped = std::clamp(scale, 0.5F, 3.0F);
   if (std::fabs(clamped - impl_->zoom) > 0.001F) {
     impl_->zoom = clamped;
+    if (auto* wb = impl_->doc ? impl_->doc->AsWorkbook() : nullptr; wb && impl_->active_sheet < wb->sheets.size()) {
+      wb->sheets[impl_->active_sheet].zoom_percent = static_cast<std::uint32_t>(std::round(clamped * 100));
+    }
     impl_->NotifyUiChanged();
   }
 }

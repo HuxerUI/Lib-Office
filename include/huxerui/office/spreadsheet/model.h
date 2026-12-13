@@ -348,6 +348,22 @@ struct Worksheet {
   std::vector<SheetDrawing> drawings;
   /// A standalone chart tab with no editable cell grid.
   bool chart_sheet = false;
+  /// Default row height in points. Unset uses the view's configured height.
+  std::optional<double> default_row_height_pt;
+  /// Default column width in logical pixels at 96 DPI.
+  std::optional<double> default_col_width_px;
+  /// Normal style font family used to interpret Excel character widths.
+  std::string normal_font_family = "Calibri";
+  /// Normal style font size in points.
+  double normal_font_size_pt = 11.0;
+  /// Whether the sheet displays cell grid lines.
+  bool show_grid_lines = true;
+  /// Whether numeric zero values are visible.
+  bool show_zeros = true;
+  /// Initial zoom percentage from the workbook view.
+  std::uint32_t zoom_percent = 100;
+  /// Saved workbook view mode, e.g. pageLayout.
+  std::string view_mode;
 
   /// @brief Looks up a cell by 1-based coordinates.
   /// @param row 1-based row coordinate.

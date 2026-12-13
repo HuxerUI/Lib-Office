@@ -1,3 +1,4 @@
+#include "internal/worksheet_geometry.h"
 #include "internal/view_surfaces.h"
 #include "internal/controller_access.h"
 #include "internal/paint.h"
@@ -599,8 +600,8 @@ public:
           return PointerResult::Handled;
         }
         if (drag_mode_ == DragMode::MoveChart) {
-          const double dx = static_cast<double>(event.position.x - drag_chart_start_pt_.x) / std::max(0.25, static_cast<double>(m.zoom));
-          const double dy = static_cast<double>(event.position.y - drag_chart_start_pt_.y) / std::max(0.25, static_cast<double>(m.zoom));
+          const double dx = static_cast<double>(event.position.x - drag_chart_start_pt_.x) * 0.75 / m.zoom;
+          const double dy = static_cast<double>(event.position.y - drag_chart_start_pt_.y) * 0.75 / m.zoom;
           drag_chart_live_x_ = std::max(4.0, drag_chart_orig_x_ + dx);
           drag_chart_live_y_ = std::max(4.0, drag_chart_orig_y_ + dy);
           dirty_paint_ = true;
@@ -609,8 +610,8 @@ public:
         }
         if (drag_mode_ == DragMode::ResizeChartE || drag_mode_ == DragMode::ResizeChartS ||
             drag_mode_ == DragMode::ResizeChartSE) {
-          const double dx = static_cast<double>(event.position.x - drag_chart_start_pt_.x) / std::max(0.25, static_cast<double>(m.zoom));
-          const double dy = static_cast<double>(event.position.y - drag_chart_start_pt_.y) / std::max(0.25, static_cast<double>(m.zoom));
+          const double dx = static_cast<double>(event.position.x - drag_chart_start_pt_.x) * 0.75 / m.zoom;
+          const double dy = static_cast<double>(event.position.y - drag_chart_start_pt_.y) * 0.75 / m.zoom;
           if (drag_mode_ == DragMode::ResizeChartE || drag_mode_ == DragMode::ResizeChartSE) {
             drag_chart_live_w_ = std::clamp(drag_chart_orig_w_ + dx, 220.0, 960.0);
           }
@@ -630,7 +631,7 @@ public:
         }
         if (drag_mode_ == DragMode::ResizeRow) {
           live_resize_extent_ = std::clamp(resize_start_extent_ + (event.position.y - resize_start_coord_),
-                                           18.0F * m.zoom, 240.0F * m.zoom);
+                                           24.0F * m.zoom, 320.0F * m.zoom);
           dirty_paint_ = true;
           InvalidatePaint();
           return PointerResult::Handled;
@@ -668,7 +669,7 @@ public:
           if (finished == DragMode::ResizeCol && resize_index_ > 0) {
             shared_->controller.Spreadsheet().ResizeSheetColumn(resize_index_, static_cast<double>(live_resize_extent_ / m.zoom));
           } else if (finished == DragMode::ResizeRow && resize_index_ > 0) {
-            shared_->controller.Spreadsheet().ResizeSheetRow(resize_index_, static_cast<double>(live_resize_extent_ / m.zoom));
+            shared_->controller.Spreadsheet().ResizeSheetRow(resize_index_, live_resize_extent_ * 0.75 / m.zoom);
           } else if (finished == DragMode::MoveChart) {
             if (std::fabs(drag_chart_live_x_ - drag_chart_orig_x_) > 1.0 ||
                 std::fabs(drag_chart_live_y_ - drag_chart_orig_y_) > 1.0) {
@@ -909,12 +910,12 @@ public:
         }
       }
       const bool show_af_btn = (has_autofilter && r == 1 && c <= af_max_col && w >= 28.0F);
-      const float right_pad = show_af_btn ? 22.0F : 6.0F;
+      const float right_pad = show_af_btn ? 20.0F : 2.0F;
       if (cell) {
         const std::string disp = (show_formulas && !cell->formula.empty())
                                      ? ("=" + cell->formula)
                                      : std::string(cell->DisplayText());
-        if (!disp.empty()) {
+        if (!disp.empty() && (ws.show_zeros || show_formulas || cell->numeric_value != 0.0)) {
           const bool is_num = (cell->type == CellValueType::Number || cell->numeric_value.has_value()) && !show_formulas;
           const bool is_err = (cell->type == CellValueType::Error);
           TextAlign ta = is_num ? TextAlign::Trailing : TextAlign::Leading;
@@ -922,10 +923,10 @@ public:
           Color txt_c = is_err ? danger
                                : (!cell->text_rgb.empty() ? ParseHexColor(cell->text_rgb, ink) : ink);
           if (!is_err && cf_text_override.has_value()) txt_c = *cf_text_override;
-          const float csz = (cell->font_size_pt.has_value() ? static_cast<float>(*cell->font_size_pt) : 12.0F) * m.zoom;
+          const float csz = static_cast<float>(cell->font_size_pt.value_or(ws.normal_font_size_pt) / 0.75) * m.zoom;
           paint.PushClip({x + 2.0F, y + 1.0F, std::max(0.0F, w - right_pad + 2.0F), std::max(0.0F, h - 2.0F)});
-          paint.DrawText({x + 6.0F, y + 2.0F, std::max(0.0F, w - 6.0F - right_pad), std::max(0.0F, h - 4.0F)}, disp,
-                         TextStyle{MakeCellFont(cell->font_family, csz,
+          paint.DrawText({x + 2.0F, y, std::max(0.0F, w - 2.0F - right_pad), h}, disp,
+                         TextStyle{MakeCellFont(cell->font_family.empty() ? ws.normal_font_family : cell->font_family, csz,
                                                 cell->bold ? FontWeight::Bold : FontWeight::Regular,
                                                 cell->italic ? FontSlant::Italic : FontSlant::Normal),
                                    txt_c,
@@ -1290,10 +1291,10 @@ private:
     GridMetrics m;
     m.zoom = shared_->controller.Zoom();
     const auto base = BaseGridDimensions(shared_->options, m.zoom);
-    m.default_row_h = base.row_height;
-    m.default_col_w = base.column_width;
+    m.default_row_h = ws.default_row_height_pt ? static_cast<float>(*ws.default_row_height_pt / 0.75) * m.zoom : base.row_height;
+    m.default_col_w = ws.default_col_width_px ? static_cast<float>(*ws.default_col_width_px) * m.zoom : base.column_width;
     m.row_hdr_w = base.row_header_width;
-    m.col_hdr_h = m.default_row_h;
+    m.col_hdr_h = base.row_height;
     m.total_rows = std::max(shared_->options.min_display_rows, ws.max_row + 30);
     m.total_cols = std::max<std::uint32_t>({shared_->options.min_display_cols, ws.max_col + 12, 36U});
     m.frozen_rows = std::min<std::uint32_t>(ws.frozen_rows, 4U);
@@ -1305,7 +1306,7 @@ private:
       float cw = is_hidden ? 0.0F : m.default_col_w;
       if (!is_hidden) {
         if (auto it = ws.col_widths_pt.find(c); it != ws.col_widths_pt.end()) {
-          cw = std::clamp(static_cast<float>(it->second) * m.zoom, 32.0F * m.zoom, 520.0F * m.zoom);
+          cw = static_cast<float>(it->second) * m.zoom;
         }
         if (drag_mode_ == DragMode::ResizeCol && resize_index_ == c) {
           cw = live_resize_extent_;
@@ -1319,8 +1320,7 @@ private:
       if (sr.hidden) {
         m.custom_rows.push_back({sr.row_index, 0.0F});
       } else if (sr.height_pt.has_value()) {
-        m.custom_rows.push_back({sr.row_index, std::clamp(static_cast<float>(*sr.height_pt) * m.zoom,
-                                                          16.0F * m.zoom, 260.0F * m.zoom)});
+        m.custom_rows.push_back({sr.row_index, static_cast<float>(*sr.height_pt / 0.75) * m.zoom});
       }
     }
     if (m.custom_rows.size() > 1) {
@@ -1479,10 +1479,10 @@ private:
   }
 
   static Rect ChartCardRect(const OfficeChart& ch, const GridMetrics& m, float sx, float sy) {
-    const float x = m.row_hdr_w + static_cast<float>(ch.anchor_x_pt) * m.zoom - sx;
-    const float y = m.col_hdr_h + static_cast<float>(ch.anchor_y_pt) * m.zoom - sy;
-    const float w = std::max(220.0F, static_cast<float>(ch.width_pt) * m.zoom);
-    const float h = std::max(150.0F, static_cast<float>(ch.height_pt) * m.zoom);
+    const float x = m.row_hdr_w + static_cast<float>(ch.anchor_x_pt / 0.75) * m.zoom - sx;
+    const float y = m.col_hdr_h + static_cast<float>(ch.anchor_y_pt / 0.75) * m.zoom - sy;
+    const float w = static_cast<float>(ch.width_pt / 0.75) * m.zoom;
+    const float h = static_cast<float>(ch.height_pt / 0.75) * m.zoom;
     return {x, y, w, h};
   }
 
@@ -2105,21 +2105,20 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
           const float cur_sy = shared->scroll_y;
           const std::uint32_t fr = std::min<std::uint32_t>(ws.frozen_rows, 4U);
           const std::uint32_t fc = std::min<std::uint32_t>(ws.frozen_cols, 4U);
-          float x = hw;
-          for (std::uint32_t c = 1; c < sel.anchor_col; ++c) {
-            auto it = ws.col_widths_pt.find(c);
-            x += (it != ws.col_widths_pt.end()) ? (static_cast<float>(it->second) * z) : cw;
-          }
-          if (sel.anchor_col > fc) x -= cur_sx;
-          float cell_w = cw;
-          if (auto it = ws.col_widths_pt.find(sel.anchor_col); it != ws.col_widths_pt.end()) {
-            cell_w = static_cast<float>(it->second) * z;
-          }
-          const float y = (sel.anchor_row <= fr)
-                              ? (rh + static_cast<float>(sel.anchor_row - 1) * rh)
-                              : (rh + static_cast<float>(fr) * rh + static_cast<float>(sel.anchor_row - fr - 1) * rh - cur_sy);
+          const auto col_x = [&](std::uint32_t n) {
+            return static_cast<float>(ColumnOffsetPx(ws, n, cw / z)) * z;
+          };
+          const auto row_y = [&](std::uint32_t n) {
+            return static_cast<float>(RowOffsetPt(ws, n, rh * 0.75 / z) / 0.75) * z;
+          };
+          const float left = col_x(sel.anchor_col - 1);
+          const float top = row_y(sel.anchor_row - 1);
+          const float cell_w = col_x(sel.anchor_col) - left;
+          const float cell_h = row_y(sel.anchor_row) - top;
+          const float x = hw + left - (sel.anchor_col > fc ? cur_sx : 0);
+          const float y = rh + top - (sel.anchor_row > fr ? cur_sy : 0);
           if (shared->open_inline_editor) {
-            shared->open_inline_editor(sel.anchor_row, sel.anchor_col, std::move(init_txt), Rect{x, y, cell_w, rh});
+            shared->open_inline_editor(sel.anchor_row, sel.anchor_col, std::move(init_txt), Rect{x, y, cell_w, cell_h});
           }
         };
 
