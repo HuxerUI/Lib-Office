@@ -38,6 +38,8 @@ struct DrawingTheme {
                                      "9BBB59", "8064A2", "4BACC6", "F79646", "0000FF", "800080"};
   std::string major_font;
   std::string minor_font;
+  std::string major_east_asian;
+  std::string minor_east_asian;
   std::unordered_map<std::string, std::string> mapping{
       {"bg1", "lt1"}, {"bg2", "lt2"}, {"tx1", "dk1"}, {"tx2", "dk2"}};
 
@@ -49,6 +51,16 @@ struct DrawingTheme {
       if (value && value->size() == 6) colors[i] = *value;
     }
     auto fonts = FindDescendantLocal(root, "fontScheme");
+    auto asian = [](pugi::xml_node font) -> std::string {
+      auto name = AttrLocal(FindChildLocal(font, "ea"), "typeface");
+      if (name && !name->empty()) return std::string(*name);
+      for (auto child : font.children()) {
+        if (AttrLocal(child, "script") == "Hans") return child.attribute("typeface").value();
+      }
+      return {};
+    };
+    major_east_asian = asian(FindChildLocal(fonts, "majorFont"));
+    minor_east_asian = asian(FindChildLocal(fonts, "minorFont"));
     major_font = FindChildLocal(FindChildLocal(fonts, "majorFont"), "latin").attribute("typeface").value();
     minor_font = FindChildLocal(FindChildLocal(fonts, "minorFont"), "latin").attribute("typeface").value();
   }

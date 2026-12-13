@@ -247,7 +247,8 @@ std::optional<OfficeChart> ParsePptChartPart(const PackageImpl& pkg, const std::
   if (!croot) return std::nullopt;
   OfficeChart ch;
   if (auto style = FindDescendantLocal(cxml.Value().document_element(), "style")) {
-    ch.style_index = style.attribute("val").as_uint();
+    const auto index = style.attribute("val").as_uint();
+    if (index > 0) ch.style_index = index > 100 && index <= 148 ? index - 100 : index;
   }
   auto collect_local = [](auto&& self, pugi::xml_node node, std::string_view local, std::string& out) -> void {
     if (node.type() == pugi::node_element && NodeLocalName(node) == local) out += node.text().as_string();
@@ -290,7 +291,16 @@ std::optional<OfficeChart> ParsePptChartPart(const PackageImpl& pkg, const std::
     auto fill = FindChildLocal(sp, "solidFill");
     if (!fill) fill = FindChildLocal(FindChildLocal(sp, "ln"), "solidFill");
     std::string srgb = theme.Resolve(fill);
-    if (srgb.empty() && ch.style_index) srgb = theme.colors[4 + si % 6];
+    if (srgb.empty() && ch.style_index) {
+      const auto style = (*ch.style_index - 1) % 8;
+      if (style == 0) srgb = AdjustLuminance(theme.colors[1], 0.9, 0.1 + 0.12 * (si % 6));
+      else if (style == 1) srgb = theme.colors[4 + si % 6];
+      else {
+        const auto& accent = theme.colors[style + 2];
+        const double tint = 0.25 * (si % 5) - 0.2;
+        srgb = AdjustLuminance(accent, 1 - std::abs(tint), std::max(0.0, tint));
+      }
+    }
     if (si == 0) {
       if (auto cat = FindChildLocal(ser, "cat")) {
         pugi::xml_node cache = FindChildLocal(cat, "strLit");
@@ -327,6 +337,7 @@ std::optional<OfficeChart> ParsePptChartPart(const PackageImpl& pkg, const std::
 }
 
 OfficeTable ParseDrawingTable(pugi::xml_node tbl_node,
+                              const DrawingTheme& theme,
                               const RelationshipMap& rels,
                               std::vector<std::string>* fonts_used) {
   OfficeTable table;
@@ -359,6 +370,7 @@ OfficeTable ParseDrawingTable(pugi::xml_node tbl_node,
                                         tc_pr.attribute("marB").as_double(45720) / kEmuPerPoint};
         if (AttrLocal(tc_pr, "anchor") == "ctr") cell.vertical_align = TableVerticalAlign::Center;
         if (AttrLocal(tc_pr, "anchor") == "b") cell.vertical_align = TableVerticalAlign::Bottom;
+        if (FindChildLocal(tc_pr, "noFill")) cell.background_rgb = theme.colors[0];
         if (auto sf = FindChildLocal(tc_pr, "solidFill")) {
           if (auto srgb = FindChildLocal(sf, "srgbClr")) {
             if (auto v = AttrLocal(srgb, "val")) cell.background_rgb = std::string(*v);
@@ -421,7 +433,9 @@ void ResolveSlideTheme(pugi::xml_node node, const DrawingTheme& theme) {
     } else if (name == "latin" || name == "ea") {
       auto attr = child.attribute("typeface");
       const std::string_view face = attr.value();
-      if (face.starts_with("+mj-")) attr.set_value(theme.major_font.c_str());
+      if (face == "+mj-ea") attr.set_value(theme.major_east_asian.c_str());
+      else if (face == "+mn-ea") attr.set_value(theme.minor_east_asian.c_str());
+      else if (face.starts_with("+mj-")) attr.set_value(theme.major_font.c_str());
       else if (face.starts_with("+mn-")) attr.set_value(theme.minor_font.c_str());
     } else ResolveSlideTheme(child, theme);
   }
@@ -586,7 +600,9 @@ void ParseShapeTree(const PackageImpl& pkg,
           else el.alt_text = el.name;
         }
       }
-      ParseTransform(FindChildLocal(c, "spPr"), el);
+      auto picture_props = FindChildLocal(c, "spPr");
+      ParseTransform(picture_props, el);
+      ParseShapeStyle(picture_props, true, false, el);
       const auto props = FindChildLocal(FindChildLocal(c, "nvPicPr"), "nvPr");
       const auto file = FindChildLocal(props, "videoFile");
       const auto metadata = FindDescendantLocal(props, "video");
@@ -637,7 +653,7 @@ void ParseShapeTree(const PackageImpl& pkg,
       ParseTransform(c, el);
       if (auto tbl = FindDescendantLocal(c, "tbl")) {
         el.kind = SlideElementKind::Table;
-        el.table = ParseDrawingTable(tbl, rels, fonts_used);
+        el.table = ParseDrawingTable(tbl, theme, rels, fonts_used);
         out.push_back(std::move(el));
       } else if (auto ch_node = FindDescendantLocal(c, "chart")) {
         el.kind = SlideElementKind::Chart;
@@ -700,6 +716,45 @@ struct SlideLayer {
   }
 };
 
+void ApplyTableStyle(OfficeTable& table, pugi::xml_node styles, const DrawingTheme& theme) {
+  if (table.style_id.empty()) return;
+  pugi::xml_node style;
+  for (auto node : styles.children()) {
+    if (AttrLocal(node, "styleId") == table.style_id) { style = node; break; }
+  }
+  if (!style) return;
+  auto whole = FindChildLocal(style, "wholeTbl");
+  auto borders = FindChildLocal(FindChildLocal(whole, "tcStyle"), "tcBdr");
+  auto inside = FindChildLocal(FindChildLocal(borders, "insideH"), "ln");
+  if (FindChildLocal(inside, "noFill")) table.show_borders = false;
+  auto color = [&](pugi::xml_node region) {
+    auto fill = FindChildLocal(FindChildLocal(region, "tcStyle"), "fill");
+    auto solid = FindChildLocal(fill, "solidFill");
+    auto rgb = theme.Resolve(solid);
+    if (auto alpha = FindChildLocal(solid.first_child(), "alpha")) {
+      const double a = alpha.attribute("val").as_double(100000) / 100000;
+      rgb = AdjustLuminance(rgb, a, 1 - a);
+    }
+    return rgb;
+  };
+  const bool header = !table.rows.empty() && table.rows.front().is_header_row;
+  for (std::size_t i = 0; i < table.rows.size(); ++i) {
+    auto& row = table.rows[i];
+    auto region = row.is_header_row ? FindChildLocal(style, "firstRow") :
+        table.banded_rows ? FindChildLocal(style, (i - header) % 2 ? "band2H" : "band1H") : whole;
+    auto bg = color(region);
+    if (bg.empty()) bg = color(whole);
+    if (bg.empty()) bg = "FFFFFF";
+    auto tx = FindChildLocal(region, "tcTxStyle");
+    for (auto& cell : row.cells) {
+      if (cell.background_rgb.empty()) cell.background_rgb = bg;
+      if (tx.attribute("b").as_bool() || AttrLocal(tx, "b") == "on") {
+        for (auto& p : cell.paragraphs) for (auto& run : p.runs) run.bold = true;
+      }
+    }
+  }
+}
+
 void ReadSlideLayers(const PackageImpl& pkg, pugi::xml_node root, const RelationshipMap& rels,
                      std::vector<MediaAsset>* media, bool extract, std::vector<std::string>* fonts, Slide& slide) {
   SlideLayer layout, master, theme_part;
@@ -743,6 +798,16 @@ void ReadSlideLayers(const PackageImpl& pkg, pugi::xml_node root, const Relation
     }
   }
   ParseShapeTree(pkg, media, extract, fonts, tree, rels, slide.elements, theme);
+  if (FindDescendantLocal(tree, "tbl")) {
+    auto styles_xml = pkg.ReadXmlPart("ppt/tableStyles.xml");
+    if (styles_xml.Succeeded()) {
+      auto apply = [&](auto&& self, SlideElement& el) -> void {
+        if (el.table) ApplyTableStyle(*el.table, styles_xml.Value().document_element(), theme);
+        for (auto& child : el.children) self(self, child);
+      };
+      for (auto& el : slide.elements) apply(apply, el);
+    }
+  }
 }
 
 struct PptxSharedContext {

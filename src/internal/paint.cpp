@@ -51,7 +51,12 @@ void PaintPie(PaintContext& paint, const OfficeChart& chart, Rect area, Color pr
     const auto label = i < chart.categories.size() ? chart.categories[i] : "S" + key;
     const double value = chart.values[i];
     slices.push_back({key, label, std::isfinite(value) && value > 0 ? value : 0.0});
-    spec.slice_styles[key].fill = Brush(SeriesPaletteColor(i, primary));
+    Color color = SeriesPaletteColor(i, primary);
+    if (chart.style_index && *chart.style_index == 1) {
+      const float gray = 0.22F + 0.63F * static_cast<float>(i) / std::max(1.0F, static_cast<float>(chart.values.size() - 1));
+      color = {gray, gray, gray, 1.0F};
+    }
+    spec.slice_styles[key].fill = Brush(color);
   }
   spec.data = PieChartData(std::move(slices));
   ChartPainter(std::move(spec)).Paint(paint, area, options);

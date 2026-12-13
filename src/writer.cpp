@@ -2555,7 +2555,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         }
         for (const auto& row : table.rows) {
           auto tr = tbl.append_child("a:tr");
-          double h = row.min_height_pt > 0 ? row.min_height_pt : eh / table.rows.size();
+          double h = row.min_height_pt > 0 || native ? row.min_height_pt : eh / table.rows.size();
           tr.append_attribute("h") = std::llround(h * 12700);
           for (const auto& cell : row.cells) {
             auto tc = tr.append_child("a:tc");
@@ -2696,6 +2696,16 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
           auto pg = sp_pr.append_child("a:prstGeom");
           pg.append_attribute("prst") = "rect";
           pg.append_child("a:avLst");
+          if (!el.stroke_rgb.empty()) {
+            auto line = sp_pr.append_child("a:ln");
+            line.append_attribute("w") = "38100";
+            line.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = el.stroke_rgb.c_str();
+          }
+          if (el.has_shadow) {
+            auto shadow = sp_pr.append_child("a:effectLst").append_child("a:outerShdw");
+            shadow.append_attribute("blurRad") = "50800";
+            shadow.append_child("a:srgbClr").append_attribute("val") = "000000";
+          }
         }
       } else if (!el.paragraphs.empty() || el.kind == SlideElementKind::Shape) {
         auto sp = parent.append_child("p:sp");

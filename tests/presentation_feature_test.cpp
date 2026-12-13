@@ -74,6 +74,8 @@ void TestNestedSlideGroups() {
   picture.width_pt = 6;
   picture.height_pt = 5;
   picture.image_id = "nested";
+  picture.stroke_rgb = "EEDDCC";
+  picture.has_shadow = true;
   picture.crop = {0.2, 0.1, 0.05, -0.1};
   doc.Media().push_back({.id = "nested", .content_type = "image/png", .bytes = {std::byte{42}}});
   doc.AsPresentation()->slides.front().elements = {group};
@@ -86,7 +88,7 @@ void TestNestedSlideGroups() {
   EXPECT(outer.children.size() == 1 && outer.children.front().children.size() == 1);
   const auto& pic = outer.children.front().children.front();
   EXPECT(pic.x_pt == -5 && pic.y_pt == 0 && pic.width_pt == 6 && pic.height_pt == 5);
-  EXPECT(pic.crop == picture.crop);
+  EXPECT(pic.crop == picture.crop && pic.stroke_rgb == picture.stroke_rgb && pic.has_shadow);
   EXPECT(!pic.image_id.empty() && opened.Value().SaveToBytes().Succeeded());
 }
 

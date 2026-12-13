@@ -133,7 +133,7 @@ void TestSlideLayoutInheritance() {
         <spPr/><txBody><p><r><t>Hello</t></r></p></txBody></sp>
         <graphicFrame><graphic><graphicData><chart xmlns:r="r" r:id="chart"/></graphicData></graphic></graphicFrame>
         </spTree></cSld></sld>)")},
-      {"ppt/charts/chart9.xml", ToBytes(R"(<chartSpace><chart><plotArea><pie3DChart>
+      {"ppt/charts/chart9.xml", ToBytes(R"(<chartSpace><AlternateContent><Choice><style val="107"/></Choice></AlternateContent><chart><plotArea><pie3DChart>
         <ser><val><numLit><pt idx="0"><v>4</v></pt></numLit></val></ser></pie3DChart></plotArea></chart></chartSpace>)")},
       {"ppt/charts/_rels/chart9.xml.rels", ToBytes(R"(<Relationships><Relationship Id="data"
         Type="urn:rel/package" Target="../embeddings/data.xlsx"/></Relationships>)")},
@@ -165,6 +165,7 @@ void TestSlideLayoutInheritance() {
     EXPECT(slide.inherited_elements.size() == 1 && slide.inherited_elements.front().fill_rgb == "2266AA");
     EXPECT(slide.elements.size() == 2 && slide.elements.front().width_pt == 100);
     EXPECT(slide.elements.back().chart && slide.elements.back().chart->values == std::vector<double>{4});
+    EXPECT(slide.elements.back().chart && slide.elements.back().chart->style_index == 7);
     EXPECT(OfficePackage::Open(bytes.Value()).Value().ReadPart("ppt/embeddings/data.xlsx").Succeeded());
     if (i == 1 && slide.elements.back().chart) {
       opened.Value().AsPresentation()->slides.front().elements.back().chart->values = {7};

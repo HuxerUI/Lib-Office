@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -144,14 +145,19 @@ void PaintChartInRect(const SlidePaintLabels& labels, PaintContext& paint, const
   PaintOfficeChartPlot(paint, labels.series, ch, plot, scale, accent, ink, Color::Rgb(100, 110, 124), Color::Rgb(226, 232, 240));
 }
 
-AttributedText StyledSlideText(const std::vector<OfficeParagraph>& paragraphs, const TextStyle& base, float scale) {
+AttributedText StyledSlideText(std::span<const OfficeParagraph> paragraphs, const TextStyle& base, float scale,
+                               std::size_t ordinal = 1) {
   std::vector<TextSpan> spans;
-  std::size_t ordinal = 1;
   for (std::size_t i = 0; i < paragraphs.size(); ++i) {
     const auto& p = paragraphs[i];
     if (i) spans.emplace_back("\n");
-    if (p.list) spans.emplace_back(p.list->is_ordered ? std::to_string(ordinal++) + ". " : "• ");
-    else ordinal = 1;
+    if (p.list) {
+      TextSpanStyle marker;
+      if (!p.runs.empty() && p.runs.front().font_size_pt) {
+        marker.font = base.font.WithSize(std::max(1.0F, static_cast<float>(*p.runs.front().font_size_pt) * scale));
+      }
+      spans.push_back(TextSpan(p.list->is_ordered ? std::to_string(ordinal++) + ". " : "• ").Style(marker));
+    } else ordinal = 1;
     for (const auto& run : p.runs) {
       if (run.text.empty() || run.is_deletion) continue;
       TextSpanStyle st;
@@ -172,8 +178,19 @@ AttributedText StyledSlideText(const std::vector<OfficeParagraph>& paragraphs, c
   return spans.empty() ? AttributedText("") : AttributedText(std::move(spans));
 }
 
-void PaintTableInRect(PaintContext& paint, const OfficeTable& tbl, Rect r, float scale, Color accent, Color ink) {
-  if (tbl.rows.empty()) return;
+struct SlideTableGrid {
+  std::vector<float> xs;
+  std::vector<float> ys;
+
+  Rect Cell(std::size_t row, std::size_t col, const OfficeTableCell* cell) const {
+    const auto rows = cell ? std::max(1U, cell->row_span) : 1U;
+    const auto cols = cell ? std::max(1U, cell->col_span) : 1U;
+    return {xs[col], ys[row], xs[std::min(xs.size() - 1, col + cols)] - xs[col],
+            ys[std::min(ys.size() - 1, row + rows)] - ys[row]};
+  }
+};
+
+SlideTableGrid TableGrid(const OfficeTable& tbl, Rect r) {
   const std::size_t nr = tbl.rows.size();
   const std::size_t nc = std::max<std::size_t>(1, tbl.ColCount());
   const auto edges = [](std::size_t count, float origin, float extent, auto size) {
@@ -187,7 +204,30 @@ void PaintTableInRect(PaintContext& paint, const OfficeTable& tbl, Rect r, float
     return offsets;
   };
   auto xs = edges(nc, r.x, r.width, [&](auto i) { return i < tbl.col_widths_pt.size() ? tbl.col_widths_pt[i] : 0.0; });
-  auto ys = edges(nr, r.y, r.height, [&](auto i) { return tbl.rows[i].min_height_pt; });
+  auto ys = edges(nr, r.y, r.height, [&](auto i) {
+    const auto& row = tbl.rows[i];
+    if (row.min_height_pt > 0) return row.min_height_pt;
+    double height = 0;
+    for (const auto& cell : row.cells) {
+      if (cell.is_merged_continuation) continue;
+      double total = cell.margins ? cell.margins->top + cell.margins->bottom : 4;
+      for (const auto& p : cell.paragraphs) {
+        double size = 0;
+        for (const auto& run : p.runs) size = std::max(size, run.font_size_pt.value_or(11));
+        total += size * (cell.paragraphs.size() > 1 ? 1.65 : 1.25) + p.space_before_pt + p.space_after_pt;
+      }
+      height = std::max(height, total);
+    }
+    return height;
+  });
+  return {std::move(xs), std::move(ys)};
+}
+
+void PaintTableInRect(PaintContext& paint, const OfficeTable& tbl, Rect r, float scale, Color accent, Color ink) {
+  if (tbl.rows.empty()) return;
+  const auto grid = TableGrid(tbl, r);
+  const auto nr = grid.ys.size() - 1;
+  const auto nc = grid.xs.size() - 1;
   const StrokeStyle border{.width = std::max(0.5F, 1.0F * scale)};
 
   for (std::size_t ri = 0; ri < nr; ++ri) {
@@ -196,13 +236,10 @@ void PaintTableInRect(PaintContext& paint, const OfficeTable& tbl, Rect r, float
     for (std::size_t ci = 0; ci < nc; ++ci) {
       const OfficeTableCell* cell = (ci < tbl.rows[ri].cells.size()) ? &tbl.rows[ri].cells[ci] : nullptr;
       if (cell && cell->is_merged_continuation) continue;
-      const std::uint32_t cs = cell ? std::max<std::uint32_t>(1, cell->col_span) : 1U;
-      const std::uint32_t rs = cell ? std::max<std::uint32_t>(1, cell->row_span) : 1U;
-      const Rect cr{xs[ci], ys[ri], xs[ci + std::min<std::size_t>(cs, nc - ci)] - xs[ci],
-                    ys[ri + std::min<std::size_t>(rs, nr - ri)] - ys[ri]};
+      const Rect cr = grid.Cell(ri, ci, cell);
       const Color cell_bg = (cell && !cell->background_rgb.empty()) ? ParseHexColor(cell->background_rgb, row_bg) : row_bg;
       paint.DrawRect(cr, cell_bg);
-      paint.DrawBorder(cr, Color::Rgb(203, 210, 220), border);
+      if (tbl.show_borders) paint.DrawBorder(cr, Color::Rgb(203, 210, 220), border);
       if (cell) {
         const std::string txt = cell->PlainText();
         if (!txt.empty() && scale >= 0.25F) {
@@ -458,10 +495,14 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
           const auto& crop = el.crop;
           const float w = r.width / static_cast<float>(std::max(0.0001, 1 - crop.left - crop.right));
           const float h = r.height / static_cast<float>(std::max(0.0001, 1 - crop.top - crop.bottom));
+          if (el.has_shadow) paint.DrawShadow(r, Color::Rgb(0, 0, 0, 0.35F), {}, 5.0F * scale, 0.0F);
           paint.PushClip(r);
           paint.DrawImage(std::move(encoded),
                           {r.x - w * static_cast<float>(crop.left), r.y - h * static_cast<float>(crop.top), w, h});
           paint.PopClip();
+          if (!el.stroke_rgb.empty()) {
+            paint.DrawBorder(r, ParseHexColor(el.stroke_rgb, Color::White()), StrokeStyle{.width = 3 * scale});
+          }
           drew_img = true;
         } catch (...) {
           drew_img = false;
@@ -512,7 +553,7 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
 
   if (el.kind == SlideElementKind::Shape && el.shape_kind != SlideShapeKind::None) {
     if (el.shape_kind == SlideShapeKind::Rectangle) {
-      const CornerRadii cr{2.0F * scale};
+      const CornerRadii cr{slide.layout_part.empty() ? 2.0F * scale : 0.0F};
       if (el.has_shadow) paint.DrawShadow(r, shadow_col, {}, 6.0F * scale, 0.0F, cr);
       paint.FillPath(Path::RoundedRect(r, cr), shape_brush);
       paint.DrawBorder(r, stroke_c, shape_stroke, cr);
@@ -634,7 +675,47 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
   }
   auto text = BuildSlideText(slide, el, r, scale, theme);
   if (text.text.Length() && text.bounds.width > 0 && text.bounds.height > 0) {
-    paint.DrawText(text.bounds, text.text, text.style, text.options);
+    if (!slide.layout_part.empty() && el.paragraphs.size() > 1 && !std::any_of(el.paragraphs.begin(), el.paragraphs.end(), [](const auto& p) {
+          return std::any_of(p.runs.begin(), p.runs.end(), [](const auto& run) { return !run.hyperlink.empty(); });
+        })) {
+      auto measurer = TextMeasurer::Create();
+      struct ParagraphBox {
+        Rect rect;
+        AttributedText value;
+        TextLayoutOptions options;
+      };
+      std::vector<ParagraphBox> boxes;
+      float y = 0;
+      std::size_t ordinal = 1;
+      for (const auto& paragraph : el.paragraphs) {
+        auto options = text.options;
+        options.vertical_align = TextVerticalAlign::Top;
+        if (paragraph.align != ParagraphAlign::Default) options.align = ToTextAlign(paragraph.align);
+        auto value = StyledSlideText(std::span(&paragraph, 1), text.style,
+                                     scale * static_cast<float>(el.text_frame ? el.text_frame->font_scale : 1), ordinal);
+        ordinal = paragraph.list && paragraph.list->is_ordered ? ordinal + 1 : 1;
+        const float indent = static_cast<float>(paragraph.indent_left_pt + paragraph.first_line_indent_pt) * scale;
+        const float width = std::max(1.0F, text.bounds.width - indent - static_cast<float>(paragraph.indent_right_pt) * scale);
+        auto layout = measurer->CreateTextLayout(value, text.style, width, options);
+        const auto natural = layout.Metrics().size.height;
+        const float height = paragraph.line_height.rule == LineHeightRule::Exact
+                                 ? static_cast<float>(paragraph.line_height.points * layout.Lines().size()) * scale
+                                 : natural * static_cast<float>(paragraph.line_spacing);
+        y += static_cast<float>(paragraph.space_before_pt) * scale;
+        boxes.push_back({{text.bounds.x + indent, y, width, natural}, std::move(value), options});
+        y += height + static_cast<float>(paragraph.space_after_pt) * scale;
+      }
+      const float extra = std::max(0.0F, text.bounds.height - y);
+      float top = text.bounds.y;
+      if (text.options.vertical_align == TextVerticalAlign::Center) top += extra * 0.5F;
+      if (text.options.vertical_align == TextVerticalAlign::Bottom) top += extra;
+      for (auto& box : boxes) {
+        box.rect.y += top;
+        paint.DrawText(box.rect, std::move(box.value), text.style, box.options);
+      }
+    } else {
+      paint.DrawText(text.bounds, text.text, text.style, text.options);
+    }
   }
   if (angle) paint.PopTransform();
   paint.PopClip();
@@ -914,20 +995,17 @@ public:
             if (el.kind == SlideElementKind::Table && el.table.has_value() && !el.table->rows.empty() &&
                 shared_->open_table_cell_editor) {
               const Rect tr = to_px(rp);
-              const std::size_t nrows = el.table->rows.size();
-              const std::size_t ncols = std::max<std::size_t>(1, el.table->ColCount());
-              const float rh = tr.height / static_cast<float>(nrows);
-              const float cw = tr.width / static_cast<float>(ncols);
-              const std::size_t r_idx = static_cast<std::size_t>(
-                  std::clamp<int>(static_cast<int>((event.position.y - tr.y) / std::max(1.0F, rh)), 0, static_cast<int>(nrows - 1)));
-              const std::size_t c_idx = static_cast<std::size_t>(
-                  std::clamp<int>(static_cast<int>((event.position.x - tr.x) / std::max(1.0F, cw)), 0, static_cast<int>(ncols - 1)));
-              std::string cell_txt;
-              if (c_idx < el.table->rows[r_idx].cells.size()) {
-                cell_txt = el.table->rows[r_idx].cells[c_idx].PlainText();
+              const auto grid = TableGrid(*el.table, tr);
+              for (std::size_t row = 0; row < el.table->rows.size(); ++row) {
+                const auto& cells = el.table->rows[row].cells;
+                for (std::size_t col = 0; col < cells.size() && col + 1 < grid.xs.size(); ++col) {
+                  if (cells[col].is_merged_continuation) continue;
+                  const auto rect = grid.Cell(row, col, &cells[col]);
+                  if (!rect.Contains(event.position)) continue;
+                  shared_->open_table_cell_editor(s_idx, *hit, row, col, cells[col].PlainText(), rect);
+                  return PointerResult::Handled;
+                }
               }
-              const Rect cell_rect{tr.x + static_cast<float>(c_idx) * cw, tr.y + static_cast<float>(r_idx) * rh, cw, rh};
-              shared_->open_table_cell_editor(s_idx, *hit, r_idx, c_idx, std::move(cell_txt), cell_rect);
               return PointerResult::Handled;
             }
             if (IsTextEditableSlideElement(el.kind) && shared_->open_inline_editor) {
