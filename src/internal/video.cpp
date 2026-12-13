@@ -1,6 +1,7 @@
 #include "internal/video.h"
 
 #include "internal/opc.h"
+#include "internal/text_util.h"
 
 #include <random>
 
@@ -65,8 +66,8 @@ OfficeResult<Bytes> VideoAccess::Read(const OfficeDocument& doc, const OfficeVid
 
 std::string VideoAccess::Mime(const OfficeDocument& doc, const OfficeVideo& video) {
   const auto* asset = video.media_id.empty() ? nullptr : doc.FindMedia(video.media_id);
-  auto type = ZipStore::ToLowerAscii(asset ? asset->content_type : "");
-  if (type.empty() || type == "application/octet-stream") type = ZipStore::ToLowerAscii(video.mime_type);
+  auto type = ToLowerAscii(asset ? asset->content_type : "");
+  if (type.empty() || type == "application/octet-stream") type = ToLowerAscii(video.mime_type);
   if (auto pos = type.find(';'); pos != std::string::npos) type.resize(pos);
   return type;
 }
@@ -81,7 +82,7 @@ std::string_view VideoAccess::Extension(std::string_view mime) {
 std::string_view VideoAccess::MimeForFilename(std::string_view filename) {
   const auto dot = filename.rfind('.');
   if (dot == std::string_view::npos) return {};
-  const auto extension = ZipStore::ToLowerAscii(filename.substr(dot));
+  const auto extension = ToLowerAscii(filename.substr(dot));
   for (const auto& format : kVideoFormats) {
     if (format.extension == extension) return format.mime;
   }

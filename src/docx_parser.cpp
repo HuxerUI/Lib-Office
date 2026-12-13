@@ -1,5 +1,6 @@
 #include "internal/format_parsers.h"
 #include "internal/comment_threads.h"
+#include "internal/text_util.h"
 
 #include <algorithm>
 #include <charconv>
@@ -45,7 +46,7 @@ void AddUnique(std::vector<std::string>& vec, std::string_view val) {
 }
 
 bool IsMonospaceFont(std::string_view font) {
-  const std::string low = ZipStore::ToLowerAscii(font);
+  const std::string low = ToLowerAscii(font);
   return low.find("mono") != std::string::npos || low.find("consolas") != std::string::npos ||
          low.find("courier") != std::string::npos || low.find("menlo") != std::string::npos ||
          low.find("fira code") != std::string::npos || low.find("jetbrains") != std::string::npos;
@@ -82,7 +83,7 @@ struct DocxCtx {
 
 std::uint32_t DetectHeadingLevel(std::string_view style_id, std::string_view style_name) {
   auto check = [](std::string_view s) -> std::uint32_t {
-    const std::string low = ZipStore::ToLowerAscii(s);
+    const std::string low = ToLowerAscii(s);
     if (low.starts_with("heading")) {
       std::string_view rest = std::string_view(low).substr(7);
       while (!rest.empty() && (rest.front() == ' ' || rest.front() == '_' || rest.front() == '-')) {
@@ -943,7 +944,7 @@ void LoadComments(DocxCtx& ctx, const std::string& path) {
   };
   std::unordered_map<std::string, Extension> extensions;
   for (const auto& [id, rel] : ctx.rels) {
-    if (rel.is_external || !ZipStore::ToLowerAscii(rel.type).ends_with("/commentsextended")) continue;
+    if (rel.is_external || !ToLowerAscii(rel.type).ends_with("/commentsextended")) continue;
     auto extended = ctx.pkg.ReadXmlPart(rel.resolved_target);
     if (!extended.Succeeded()) continue;
     for (auto node : extended.Value().document_element().children()) {
@@ -1018,7 +1019,7 @@ void PrepareAuxiliaryPaths(const RelationshipMap& rels, std::string& styles, std
                            std::string& comments, std::string& footnotes, std::string& endnotes) {
   for (const auto& [rid, rel] : rels) {
     if (rel.is_external) continue;
-    const std::string lt = ZipStore::ToLowerAscii(rel.type);
+    const std::string lt = ToLowerAscii(rel.type);
     if (lt.ends_with("/styles")) styles = rel.resolved_target;
     else if (lt.ends_with("/numbering")) numbering = rel.resolved_target;
     else if (lt.ends_with("/comments")) comments = rel.resolved_target;

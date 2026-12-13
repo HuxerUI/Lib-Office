@@ -1,5 +1,6 @@
 #include "internal/format_parsers.h"
 #include "internal/comment_threads.h"
+#include "internal/text_util.h"
 
 #include <algorithm>
 #include <charconv>
@@ -544,7 +545,7 @@ OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr
     ReadCommentAuthors(*ctx->pkg, "ppt/commentAuthors.xml", "name", ctx->comment_authors);
   }
   for (const auto& [id, rel] : pres_rels) {
-    if (!rel.is_external && ZipStore::ToLowerAscii(rel.type).ends_with("/authors")) {
+    if (!rel.is_external && ToLowerAscii(rel.type).ends_with("/authors")) {
       ReadCommentAuthors(*ctx->pkg, rel.resolved_target, "name", ctx->comment_authors);
     }
   }
@@ -625,7 +626,7 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
 
   for (const auto& [rid, rel] : srels) {
     if (rel.is_external) continue;
-    const std::string lt = ZipStore::ToLowerAscii(rel.type);
+    const std::string lt = ToLowerAscii(rel.type);
     if (lt.ends_with("/notesslide")) {
       if (auto nxml = ctx.pkg->ReadXmlPart(rel.resolved_target); nxml.Succeeded()) {
         const RelationshipMap nrels = ctx.pkg->LoadRelationships(rel.resolved_target);

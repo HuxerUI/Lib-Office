@@ -1,4 +1,5 @@
 #include "internal/zip.h"
+#include "internal/text_util.h"
 
 #include <huxerui/archive.h>
 #include <huxerui/file.h>
@@ -126,7 +127,7 @@ struct ZipStore::Impl {
       meta.archive_index = static_cast<std::uint32_t>(i);
       meta.raw_name = ae.path;
       meta.normalized_name = ZipStore::NormalizePath(ae.path);
-      meta.lower_name = ZipStore::ToLowerAscii(meta.normalized_name);
+      meta.lower_name = ToLowerAscii(meta.normalized_name);
       meta.uncompressed_size = ae.size.value_or(0);
       meta.is_directory = (ae.kind == arch::EntryKind::Directory);
 
@@ -145,15 +146,6 @@ ZipStore::ZipStore(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 ZipStore::ZipStore(ZipStore&&) noexcept = default;
 ZipStore& ZipStore::operator=(ZipStore&&) noexcept = default;
 ZipStore::~ZipStore() = default;
-
-std::string ZipStore::ToLowerAscii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) {
-    out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
-  }
-  return out;
-}
 
 std::string ZipStore::NormalizePath(std::string_view raw) {
   std::string tmp;

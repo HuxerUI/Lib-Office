@@ -1,4 +1,5 @@
 #include "internal/opc.h"
+#include "internal/text_util.h"
 
 #include <charconv>
 
@@ -52,11 +53,11 @@ std::string ExtensionLower(std::string_view path) {
   const std::size_t dot = path.rfind('.');
   const std::size_t slash = path.rfind('/');
   if (dot == std::string_view::npos || (slash != std::string_view::npos && dot < slash)) return {};
-  return ZipStore::ToLowerAscii(path.substr(dot + 1));
+  return ToLowerAscii(path.substr(dot + 1));
 }
 
 bool ContainsCI(std::string_view haystack, std::string_view needle) {
-  return ZipStore::ToLowerAscii(haystack).find(ZipStore::ToLowerAscii(needle)) != std::string::npos;
+  return ToLowerAscii(haystack).find(ToLowerAscii(needle)) != std::string::npos;
 }
 
 std::optional<std::uint64_t> ParseU64(std::string_view s) {
@@ -110,12 +111,12 @@ OfficeResult<std::shared_ptr<PackageImpl>> PackageImpl::Create(ZipStore store, O
         if (name == "Default") {
           auto ext = AttrLocal(child, "Extension");
           auto ct = AttrLocal(child, "ContentType");
-          if (ext && ct) impl->default_types_[ZipStore::ToLowerAscii(*ext)] = std::string(*ct);
+          if (ext && ct) impl->default_types_[ToLowerAscii(*ext)] = std::string(*ct);
         } else if (name == "Override") {
           auto part = AttrLocal(child, "PartName");
           auto ct = AttrLocal(child, "ContentType");
           if (part && ct) {
-            impl->override_types_[ZipStore::ToLowerAscii(ZipStore::NormalizePath(*part))] =
+            impl->override_types_[ToLowerAscii(ZipStore::NormalizePath(*part))] =
                 std::string(*ct);
           }
         }
@@ -157,7 +158,7 @@ RelationshipMap PackageImpl::LoadRelationships(std::string_view part_path) const
     if (auto t = AttrLocal(child, "Type")) rel.type = std::string(*t);
     rel.raw_target = std::string(*target);
     auto mode = AttrLocal(child, "TargetMode");
-    rel.is_external = (mode && ZipStore::ToLowerAscii(*mode) == "external");
+    rel.is_external = (mode && ToLowerAscii(*mode) == "external");
     rel.resolved_target = rel.is_external ? rel.raw_target : ResolveTarget(part_path, rel.raw_target);
     map[rel.id] = std::move(rel);
   }
@@ -166,7 +167,7 @@ RelationshipMap PackageImpl::LoadRelationships(std::string_view part_path) const
 
 std::string PackageImpl::ContentTypeForPart(std::string_view part_path) const {
   const std::string norm = ZipStore::NormalizePath(part_path);
-  const std::string low = ZipStore::ToLowerAscii(norm);
+  const std::string low = ToLowerAscii(norm);
   if (auto it = override_types_.find(low); it != override_types_.end()) return it->second;
   const std::string ext = ExtensionLower(norm);
   if (auto it = default_types_.find(ext); it != default_types_.end()) return it->second;
@@ -182,18 +183,18 @@ DocumentFormat PackageImpl::DetectFormat() const noexcept {
   for (const auto& [id, rel] : root_rels_) {
     if (rel.is_external) continue;
     if (ContainsCI(rel.type, "officeDocument")) {
-      const std::string ct = ZipStore::ToLowerAscii(ContentTypeForPart(rel.resolved_target));
+      const std::string ct = ToLowerAscii(ContentTypeForPart(rel.resolved_target));
       if (ct.find("wordprocessingml") != std::string::npos) return DocumentFormat::Docx;
       if (ct.find("spreadsheetml") != std::string::npos) return DocumentFormat::Xlsx;
       if (ct.find("presentationml") != std::string::npos) return DocumentFormat::Pptx;
-      const std::string lt = ZipStore::ToLowerAscii(rel.resolved_target);
+      const std::string lt = ToLowerAscii(rel.resolved_target);
       if (lt.starts_with("word/")) return DocumentFormat::Docx;
       if (lt.starts_with("xl/")) return DocumentFormat::Xlsx;
       if (lt.starts_with("ppt/")) return DocumentFormat::Pptx;
     }
   }
   for (const auto& [part, ct] : override_types_) {
-    const std::string lct = ZipStore::ToLowerAscii(ct);
+    const std::string lct = ToLowerAscii(ct);
     if (lct.find("wordprocessingml.document.main") != std::string::npos) return DocumentFormat::Docx;
     if (lct.find("spreadsheetml.sheet.main") != std::string::npos) return DocumentFormat::Xlsx;
     if (lct.find("presentationml.presentation.main") != std::string::npos) return DocumentFormat::Pptx;
@@ -330,7 +331,7 @@ void PackageImpl::ResolveVideo(OfficeVideo& video, const OpcRelationship& rel, s
     video.source_path = rel.raw_target;
     return;
   }
-  const auto mime = ZipStore::ToLowerAscii(ContentTypeForPart(rel.resolved_target));
+  const auto mime = ToLowerAscii(ContentTypeForPart(rel.resolved_target));
   if (!mime.empty() && mime != "application/octet-stream") video.mime_type = mime;
   if (video.title.empty()) video.title = BasenameOf(rel.resolved_target);
   if (media) {
@@ -352,9 +353,9 @@ std::string PackageImpl::FindOrRegisterMedia(std::vector<MediaAsset>& media,
                                               std::optional<double> width_pt,
                                               std::optional<double> height_pt) const {
   const std::string norm = ZipStore::NormalizePath(part_path);
-  const std::string low = ZipStore::ToLowerAscii(norm);
+  const std::string low = ToLowerAscii(norm);
   for (auto& m : media) {
-    if (ZipStore::ToLowerAscii(m.part_path) == low) {
+    if (ToLowerAscii(m.part_path) == low) {
       if (m.alt_text.empty() && !alt_text.empty()) m.alt_text = std::string(alt_text);
       if (!m.width_pt && width_pt) m.width_pt = width_pt;
       if (!m.height_pt && height_pt) m.height_pt = height_pt;

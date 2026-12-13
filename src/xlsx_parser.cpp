@@ -3,6 +3,7 @@
 
 #include "internal/number_format.h"
 #include "internal/print_area.h"
+#include "internal/text_util.h"
 
 #include <algorithm>
 #include <charconv>
@@ -141,7 +142,7 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
   std::string styles_path = "xl/styles.xml";
   for (const auto& [rid, rel] : wb_rels) {
     if (rel.is_external) continue;
-    const std::string lt = ZipStore::ToLowerAscii(rel.type);
+    const std::string lt = ToLowerAscii(rel.type);
     if (lt.ends_with("/sharedstrings")) sst_path = rel.resolved_target;
     else if (lt.ends_with("/styles")) styles_path = rel.resolved_target;
     else if (lt.ends_with("/person")) ReadCommentAuthors(*ctx->pkg, rel.resolved_target, "displayName", ctx->people);
@@ -674,7 +675,7 @@ std::unordered_map<std::string, OfficeComment> SheetCommentMap(const XlsxSharedC
   std::vector<CommentMessage> messages;
   for (const auto& [rid, rel] : rels) {
     if (rel.is_external) continue;
-    const auto type = ZipStore::ToLowerAscii(rel.type);
+    const auto type = ToLowerAscii(rel.type);
     if (type.ends_with("/comments")) result = LoadSheetComments(*ctx.pkg, rel.resolved_target, name);
     if (!type.ends_with("/threadedcomment")) continue;
     auto xml = ctx.pkg->ReadXmlPart(rel.resolved_target);
@@ -953,7 +954,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
   }
   if (drawing_path.empty()) {
     for (const auto& [rid, rel] : sheet_rels) {
-      if (!rel.is_external && ZipStore::ToLowerAscii(rel.type).ends_with("/drawing")) {
+      if (!rel.is_external && ToLowerAscii(rel.type).ends_with("/drawing")) {
         drawing_path = rel.resolved_target;
         break;
       }

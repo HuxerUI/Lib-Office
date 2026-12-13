@@ -66,8 +66,6 @@ public:
 
   static std::string NormalizePath(std::string_view raw);
 
-  static std::string ToLowerAscii(std::string_view s);
-
 private:
   struct Impl;
   explicit ZipStore(std::unique_ptr<Impl> impl);
