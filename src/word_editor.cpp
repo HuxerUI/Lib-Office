@@ -35,6 +35,10 @@ Font MakeRunFont(const std::string& family, float size, FontWeight weight, FontS
   return f.WithWeight(weight).WithSlant(slant);
 }
 
+float WordPointScale(const WordViewOptions& options) {
+  return std::max(1.0F, options.page_width) / static_cast<float>(PageSetup{}.width_pt);
+}
+
 float ParagraphBaseFontSize(const OfficeParagraph& p) {
   if (p.heading_level == 1) return 24.0F;
   if (p.heading_level == 2) return 17.5F;
@@ -42,7 +46,7 @@ float ParagraphBaseFontSize(const OfficeParagraph& p) {
   if (p.heading_level >= 4) return 13.0F;
   for (const auto& r : p.runs) {
     if (!r.is_deletion && !r.hidden && r.font_size_pt.has_value()) {
-      return std::clamp(static_cast<float>(*r.font_size_pt) * 1.12F, 9.0F, 56.0F);
+      return std::clamp(static_cast<float>(*r.font_size_pt), 1.0F, 1638.0F);
     }
   }
   return 13.0F;
@@ -52,11 +56,11 @@ FontWeight ParagraphBaseWeight(const OfficeParagraph& p) {
   return (p.heading_level >= 1 && p.heading_level <= 3) ? FontWeight::Bold : FontWeight::Regular;
 }
 
-AttributedText BuildEditableParagraphAttributedText(const OfficeParagraph& p, float zoom, bool show_tracked) {
+AttributedText BuildEditableParagraphAttributedText(const OfficeParagraph& p, float scale, bool show_tracked) {
   // Build AttributedText whose PlainText() matches p.PlainText() 1:1 in UTF-16 offsets!
   // List markers are painted separately in the left gutter so offsets never shift!
   std::vector<TextSpan> spans;
-  const float base_sz = ParagraphBaseFontSize(p) * zoom;
+  const float base_sz = ParagraphBaseFontSize(p) * scale;
   const FontWeight base_w = ParagraphBaseWeight(p);
   const Color ink = Color::Rgb(28, 33, 41);
   const Color accent = Color::Rgb(43, 87, 154);
@@ -64,9 +68,9 @@ AttributedText BuildEditableParagraphAttributedText(const OfficeParagraph& p, fl
   for (const auto& r : p.runs) {
     if (r.is_deletion || r.hidden || r.text.empty()) continue;
     float sz = r.font_size_pt.has_value()
-                   ? std::clamp(static_cast<float>(*r.font_size_pt) * 1.12F * zoom, 8.0F, 64.0F)
+                   ? std::clamp(static_cast<float>(*r.font_size_pt), 1.0F, 1638.0F) * scale
                    : base_sz;
-    if (r.superscript || r.subscript) sz = std::max(8.0F, sz * 0.74F);
+    if (r.superscript || r.subscript) sz = sz * 0.74F;
 
     const FontWeight w = r.bold ? FontWeight::Bold : base_w;
     const FontSlant sl = r.italic ? FontSlant::Italic : FontSlant::Normal;
@@ -97,7 +101,7 @@ AttributedText BuildEditableParagraphAttributedText(const OfficeParagraph& p, fl
     }
 
     TextSpanStyle st;
-    st.font = r.monospace ? Font::Monospace(std::max(10.0F, sz * 0.92F)).WithWeight(w).WithSlant(sl)
+    st.font = r.monospace ? Font::Monospace(sz).WithWeight(w).WithSlant(sl)
                           : MakeRunFont(r.font_family, sz, w, sl);
     st.foreground = fg;
     st.background = bg;
@@ -238,6 +242,7 @@ struct WordLayoutEngine {
   float canvas_width = 800.0F;
   bool page_mode = true;
   float zoom = 1.0F;
+  float point_scale = 1.0F;
   std::uint64_t doc_rev = 0;
   std::uint64_t ui_rev = 0;
   bool valid = false;
@@ -255,6 +260,7 @@ struct WordLayoutEngine {
     visuals.clear();
     total_length = 0;
     zoom = z;
+    point_scale = WordPointScale(opts) * z;
     page_mode = is_page_mode;
     canvas_width = std::max(360.0F, viewport_width);
     doc_rev = d_rev;
@@ -274,7 +280,7 @@ struct WordLayoutEngine {
     float cur_page_x = 0.0F;
     EdgeInsets margins = EdgeInsets::Symmetric(36.0F, 28.0F);
     std::size_t section = 0;
-    float full_content_w = std::max(240.0F, cur_paper_w - (margins.left + margins.right) * z);
+    float full_content_w = std::max(240.0F, cur_paper_w - (margins.left + margins.right) * point_scale);
     std::uint32_t col_n = 1;
     float col_gutter = 0.0F;
     float content_w = full_content_w;
@@ -283,20 +289,18 @@ struct WordLayoutEngine {
       if (!page_mode) return;
       section = word.sections.empty() ? 0 : std::min(sec_idx, word.sections.size() - 1);
       const PageSetup& sec = word.sections.empty() ? PageSetup{} : word.sections[section];
-      const float ratio = static_cast<float>(sec.width_pt / 595.3);
-      const float bw = (sec.landscape ? 1040.0F : opts.page_width) * std::clamp(ratio, 0.85F, 1.35F);
-      const float aspect = static_cast<float>(sec.height_pt / std::max(100.0, sec.width_pt));
-      const float bh = bw * std::clamp(aspect, 0.65F, 1.65F);
-      cur_paper_w = bw * z;
-      cur_paper_h = bh * z;
+      const float width_pt = static_cast<float>(std::clamp(sec.width_pt, 36.0, 3168.0));
+      const float height_pt = static_cast<float>(std::clamp(sec.height_pt, 36.0, 3168.0));
+      cur_paper_w = width_pt * point_scale;
+      cur_paper_h = height_pt * point_scale;
       margins = {
-          .top = static_cast<float>(std::clamp(sec.margin_top_pt, 24.0, 144.0)),
-          .right = static_cast<float>(std::clamp(sec.margin_right_pt, 24.0, 180.0)),
-          .bottom = static_cast<float>(std::clamp(sec.margin_bottom_pt, 24.0, 144.0)),
-          .left = static_cast<float>(std::clamp(sec.margin_left_pt, 24.0, 180.0)),
+          .top = std::clamp(static_cast<float>(sec.margin_top_pt), 0.0F, height_pt),
+          .right = std::clamp(static_cast<float>(sec.margin_right_pt), 0.0F, width_pt),
+          .bottom = std::clamp(static_cast<float>(sec.margin_bottom_pt), 0.0F, height_pt),
+          .left = std::clamp(static_cast<float>(sec.margin_left_pt), 0.0F, width_pt),
       };
       cur_page_x = std::max(20.0F, (canvas_width - cur_paper_w) * 0.5F);
-      full_content_w = std::max(80.0F, cur_paper_w - (margins.left + margins.right) * z);
+      full_content_w = std::max(80.0F, cur_paper_w - (margins.left + margins.right) * point_scale);
       const std::uint32_t sc = (sec_idx == 0) ? std::max(sec.columns, word.columns) : sec.columns;
       col_n = std::clamp<std::uint32_t>(sc, 1, 3);
       col_gutter = (col_n > 1) ? (18.0F * z) : 0.0F;
@@ -313,8 +317,8 @@ struct WordLayoutEngine {
       pg.paper_rect = {cur_page_x, py, cur_paper_w, cur_paper_h};
       pg.margins = margins;
       pg.section = section;
-      const float body_h = cur_paper_h - (margins.top + margins.bottom) * z - header_h - footer_h - footnote_reserve;
-      pg.content_rect = {cur_page_x + margins.left * z, py + margins.top * z + header_h,
+      const float body_h = cur_paper_h - (margins.top + margins.bottom) * point_scale - header_h - footer_h - footnote_reserve;
+      pg.content_rect = {cur_page_x + margins.left * point_scale, py + margins.top * point_scale + header_h,
                          full_content_w, std::max(120.0F, body_h)};
       next_page_y = py + cur_paper_h + page_gap;
       pages.push_back(pg);
@@ -412,16 +416,16 @@ struct WordLayoutEngine {
           cur_col = 0;
           cursor_y = pages.back().content_rect.y;
         }
-        const float base_sz = ParagraphBaseFontSize(para) * z;
+        const float base_sz = ParagraphBaseFontSize(para) * point_scale;
         const FontWeight base_w = ParagraphBaseWeight(para);
         const float top_gap = ((para.heading_level == 1) ? 4.0F
                                : (para.heading_level >= 2 ? 13.0F : 3.0F)) * z +
-                              static_cast<float>(std::max(0.0, para.space_before_pt)) * z;
+                              static_cast<float>(std::max(0.0, para.space_before_pt)) * point_scale;
         const float bot_gap = ((para.heading_level == 1) ? 10.0F : 5.0F) * z +
-                              static_cast<float>(std::max(0.0, para.space_after_pt)) * z;
-        const float base_left = static_cast<float>(std::max(0.0, para.indent_left_pt)) * z;
-        const float first_delta = static_cast<float>(para.first_line_indent_pt) * z;
-        const float right_indent = static_cast<float>(std::max(0.0, para.indent_right_pt)) * z;
+                              static_cast<float>(std::max(0.0, para.space_after_pt)) * point_scale;
+        const float base_left = static_cast<float>(std::max(0.0, para.indent_left_pt)) * point_scale;
+        const float first_delta = static_cast<float>(para.first_line_indent_pt) * point_scale;
+        const float right_indent = static_cast<float>(std::max(0.0, para.indent_right_pt)) * point_scale;
 
         std::string marker;
         bool is_checklist = false;
@@ -466,13 +470,13 @@ struct WordLayoutEngine {
         const std::string font_family =
             para.runs.empty() ? std::string{} : para.runs.front().font_family;
         const TextStyle base_style{MakeRunFont(font_family, base_sz, base_w, FontSlant::Normal), ink};
-        const AttributedText attr = BuildEditableParagraphAttributedText(para, z, show_tracked);
+        const AttributedText attr = BuildEditableParagraphAttributedText(para, point_scale, show_tracked);
         ParagraphLayoutParams plp;
         plp.indent = ig;
         plp.line_spacing = para.line_spacing;
         plp.align = para.align;
         plp.tab_stops = para.tab_stops;
-        plp.zoom = z;
+        plp.zoom = point_scale;
         if (float_wrap.active && (float_wrap.page + 1 != pages.size() || cursor_y >= float_wrap.bottom)) {
           float_wrap.active = false;
         }
@@ -552,7 +556,7 @@ struct WordLayoutEngine {
       if (blk.kind == BlockKind::Table) {
         const auto& tbl = blk.table;
         const std::size_t col_count = std::max<std::size_t>(1, tbl.ColCount());
-        const float cell_px = static_cast<float>(std::clamp(tbl.cell_padding_pt, 0.0, 36.0)) * 1.4F * z;
+        const float cell_px = static_cast<float>(std::clamp(tbl.cell_padding_pt, 0.0, 36.0)) * point_scale;
         const float cell_py = std::max(3.0F * z, cell_px * 0.65F);
         const float target_tbl_w = std::max(120.0F * z, content_w * static_cast<float>(std::clamp(tbl.width_percent, 10.0, 100.0) / 100.0));
 
@@ -595,7 +599,7 @@ struct WordLayoutEngine {
         for (std::size_t r = 0; r < tbl.rows.size(); ++r) {
           const auto& row = tbl.rows[r];
           std::vector<CellPrep> row_prep;
-          float rh = std::max(28.0F * z, static_cast<float>(std::min(row.min_height_pt, 1584.0)) * z);
+          float rh = std::max(28.0F * z, static_cast<float>(std::min(row.min_height_pt, 1584.0)) * point_scale);
           for (std::size_t c = 0; c < col_count; ++c) {
             CellPrep cp;
             cp.r = r;
@@ -638,7 +642,7 @@ struct WordLayoutEngine {
                 for (const auto& run : row.cells[c].paragraphs[pi].runs) {
                   if (run.text.empty() || run.is_deletion || run.hidden) continue;
                   float rsz = run.font_size_pt.has_value()
-                                  ? std::clamp(static_cast<float>(*run.font_size_pt) * 1.12F * z, 9.0F, 48.0F * z)
+                                  ? std::clamp(static_cast<float>(*run.font_size_pt), 1.0F, 1638.0F) * point_scale
                                   : 12.0F * z;
                   if (run.superscript || run.subscript) rsz = std::max(8.5F, rsz * 0.78F);
                   const FontWeight rw = (run.bold || (hdr && !run.italic && run.color_rgb.empty() && run.highlight.empty() && !run.underline && !run.strikethrough))
@@ -737,7 +741,7 @@ struct WordLayoutEngine {
           meta.has_header_row = has_hdr_row;
           meta.border_preset = tbl.border_preset;
           meta.border_sides = tbl.EffectiveBorders();
-          meta.border_width = std::clamp(static_cast<float>(tbl.border_width_pt) * 1.3F * z, 0.6F, 6.0F);
+          meta.border_width = std::clamp(static_cast<float>(tbl.border_width_pt) * point_scale, 0.6F, 6.0F);
           meta.border_color = border_col;
           meta.col_widths = col_widths;
           meta.row_heights = seg_row_heights;
@@ -957,7 +961,7 @@ struct WordLayoutEngine {
       }
 
       if (blk.kind == BlockKind::Chart) {
-        const float ch_h = std::max(165.0F * z, static_cast<float>(blk.chart.height_pt) * z);
+        const float ch_h = std::max(165.0F * z, static_cast<float>(blk.chart.height_pt) * point_scale);
         ensure_fits(ch_h + 16.0F * z);
         LaidOutBlockVisual vis;
         vis.kind = BlockKind::Chart;
@@ -973,7 +977,7 @@ struct WordLayoutEngine {
       if (blk.kind == BlockKind::Video) {
         const float width = std::max(1.0F, static_cast<float>(blk.video.width_pt));
         const float height = std::max(1.0F, static_cast<float>(blk.video.height_pt));
-        const float scale = std::min(z, content_w / width);
+        const float scale = std::min(point_scale, content_w / width);
         const float vw = width * scale;
         const float vh = height * scale + 28.0F * z;
         ensure_fits(vh + 16.0F * z);
@@ -1004,7 +1008,7 @@ struct WordLayoutEngine {
           for (const auto& run : blk.textbox_paragraphs[pi].runs) {
             if (run.text.empty() || run.is_deletion || run.hidden) continue;
             const float rsz = run.font_size_pt.has_value()
-                                  ? std::clamp(static_cast<float>(*run.font_size_pt) * 1.12F * z, 9.0F, 48.0F * z)
+                                  ? std::clamp(static_cast<float>(*run.font_size_pt), 1.0F, 1638.0F) * point_scale
                                   : 12.0F * z;
             TextSpanStyle sst;
             sst.font = MakeRunFont(run.font_family, rsz, run.bold ? FontWeight::Bold : FontWeight::Regular,
@@ -2419,10 +2423,16 @@ public:
     const WordPageViewMode pvm = shared_->controller.Word().PageView();
     const bool dual_page = page_mode && (pvm == WordPageViewMode::DualPage);
     float zoom = raw_zoom;
+    const auto& sections = doc->AsWord()->sections;
+    float paper_width = shared_->options.page_width;
+    if (page_mode && pvm != WordPageViewMode::SinglePage && !sections.empty()) {
+      const auto widest = std::ranges::max_element(sections, {}, &PageSetup::width_pt);
+      paper_width = static_cast<float>(widest->width_pt) * WordPointScale(shared_->options);
+    }
     if (page_mode && pvm == WordPageViewMode::FitWidth) {
-      zoom = std::clamp((bounds.width - 52.0F) / std::max(300.0F, shared_->options.page_width), 0.5F, 2.5F);
+      zoom = std::clamp((bounds.width - 52.0F) / std::max(300.0F, paper_width), 0.5F, 2.5F);
     } else if (dual_page) {
-      zoom = std::min(raw_zoom, std::clamp((bounds.width - 68.0F) / std::max(600.0F, shared_->options.page_width * 2.0F), 0.45F, 1.5F));
+      zoom = std::min(raw_zoom, std::clamp((bounds.width - 68.0F) / std::max(600.0F, paper_width * 2.0F), 0.45F, 1.5F));
     }
     const bool show_tracked = shared_->controller.Word().ShowTrackedChanges();
 
@@ -2431,6 +2441,7 @@ public:
                               layout.doc_rev != d_rev ||
                               std::fabs(layout.canvas_width - bounds.width) > 0.5F ||
                               std::fabs(layout.zoom - zoom) > 0.001F ||
+                              std::fabs(layout.point_scale - WordPointScale(shared_->options) * zoom) > 0.001F ||
                               layout.page_mode != page_mode ||
                               layout.dual_page_ != dual_page ||
                               observed_tracked_ != show_tracked;
@@ -2479,7 +2490,7 @@ public:
           index = std::min<std::size_t>(visible - layout.pages.begin(), layout.pages.size() - 1);
         }
         const auto& pg = layout.pages[index];
-        WordRulerPage ruler{pg.paper_rect, pg.margins, layout.zoom, pg.section};
+        WordRulerPage ruler{pg.paper_rect, pg.margins, layout.point_scale, pg.section};
         ruler.paper.y -= cur_scroll;
         ruler.window_x = node.LocalToWindow({pg.paper_rect.x, 0.0F}).x;
         shared_->callbacks.on_ruler_page(ruler);
@@ -2754,7 +2765,6 @@ public:
       }
       if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
         if (event.type == PointerEventType::Up) {
-          const float z = std::max(0.25F, client_->Layout().zoom);
           const float content_w = !client_->Layout().pages.empty()
                                       ? std::max(240.0F, client_->Layout().pages.front().content_rect.width)
                                       : 600.0F;
@@ -2762,7 +2772,7 @@ public:
             const double pct = std::clamp(static_cast<double>(nb.width / content_w) * 100.0, 25.0, 100.0);
             shared_->controller.Word().ResizeImageBlock(visual_resize_drag_->block_index, pct);
           } else if (visual_resize_drag_->kind == BlockKind::Chart) {
-            const double h_pt = std::clamp(static_cast<double>(nb.height) / static_cast<double>(z), 100.0, 480.0);
+            const double h_pt = std::clamp(static_cast<double>(nb.height) / client_->Layout().point_scale, 100.0, 480.0);
             shared_->controller.Word().ResizeChartBlock(visual_resize_drag_->block_index, h_pt);
           }
         }
@@ -2787,9 +2797,8 @@ public:
       }
       if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
         if (event.type == PointerEventType::Up) {
-          const float z = std::max(0.25F, client_->Layout().zoom);
           const float delta = (resize_drag_->is_col ? doc_pt.x : doc_pt.y) - resize_drag_->start_doc_pos;
-          const double next_pt = static_cast<double>(resize_drag_->initial_size_px + delta) / static_cast<double>(z);
+          const double next_pt = static_cast<double>(resize_drag_->initial_size_px + delta) / client_->Layout().point_scale;
           if (resize_drag_->is_col) {
             shared_->controller.Word().ResizeTableColumn(resize_drag_->block_index, resize_drag_->index, next_pt);
           } else {
@@ -2986,7 +2995,7 @@ public:
       const bool show_pn_here = word.show_page_numbers && (!is_first_pg || !word.first_page_footer_text.empty());
 
       if (layout.page_mode && (!active_hdr_txt.empty() || editing_hdr)) {
-        const float hy = pg.paper_rect.y + pg.margins.top * z * 0.50F;
+        const float hy = pg.paper_rect.y + pg.margins.top * layout.point_scale * 0.50F;
         if (editing_hdr) {
           const Rect hbox{pg.content_rect.x - 4.0F, hy - 4.0F, pg.content_rect.width + 8.0F, 26.0F * z};
           paint.DrawRect(hbox, Color::Rgb(235, 243, 255, 0.45F), CornerRadii{3.0F});
@@ -3030,7 +3039,7 @@ public:
       }
 
       if (layout.page_mode && (!active_ftr_txt.empty() || show_pn_here || editing_ftr)) {
-        const float fy = pg.paper_rect.y + pg.paper_rect.height - pg.margins.bottom * z * 0.72F;
+        const float fy = pg.paper_rect.y + pg.paper_rect.height - pg.margins.bottom * layout.point_scale * 0.72F;
         if (editing_ftr) {
           const Rect fbox{pg.content_rect.x - 4.0F, fy - 6.0F, pg.content_rect.width + 8.0F, 26.0F * z};
           paint.DrawRect(fbox, Color::Rgb(235, 243, 255, 0.45F), CornerRadii{3.0F});

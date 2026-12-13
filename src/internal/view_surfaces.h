@@ -17,7 +17,7 @@ namespace huxerui::office::internal {
 struct WordRulerPage {
   Rect paper;
   EdgeInsets margins;
-  float zoom = 1.0F;
+  float point_scale = 1.0F;
   std::size_t section = 0;
   float window_x = 0.0F;
   bool operator==(const WordRulerPage&) const = default;

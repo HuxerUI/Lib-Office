@@ -1451,7 +1451,7 @@ public:
       drag_.reset();
     } else if (ev.type == PointerEventType::Move || ev.type == PointerEventType::Up) {
       const auto mark = drag_->mark;
-      const double delta = (position - drag_->origin) / config_.page->zoom;
+      const double delta = (position - drag_->origin) / config_.page->point_scale;
       const double next = mark.DragValue(delta);
       if (ev.type == PointerEventType::Up) {
         drag_.reset();
@@ -1485,7 +1485,7 @@ public:
     paint.PushClip(node.ContentBounds());
     paint.DrawRect(strip(origin, extent), Color::Rgb(228, 233, 240));
     paint.DrawRect(strip(start, std::max(0.0F, end - start)), pal.surface);
-    const float step = (72.0F / 2.54F) * config_.page->zoom;
+    const float step = (72.0F / 2.54F) * config_.page->point_scale;
     for (int i = 1; start + i * step < end; ++i) {
       const float at = start + i * step;
       line(at, 6.0F, pal.ink_muted);
@@ -1524,20 +1524,20 @@ private:
     const WordRulerPage& page = config_.page;
     const auto& paper = page.paper;
     const auto& margins = page.margins;
-    const float zoom = page.zoom;
+    const float point_scale = page.point_scale;
     const auto mark = [&](WordRulerHandle handle, double value, float origin, double step,
                           double minimum, double maximum) {
       if (drag_ && drag_->mark.handle == handle) value = drag_->preview;
-      const float scale = step < 0 ? -zoom : zoom;
+      const float scale = step < 0 ? -point_scale : point_scale;
       return RulerMark{handle, value, origin + static_cast<float>(value) * scale, minimum, maximum, step};
     };
     if (Vertical()) {
-      const double room = (paper.height - 120.0F) / zoom;
+      const double room = (paper.height - 120.0F) / point_scale;
       return {mark(WordRulerHandle::TopMargin, margins.top, paper.y, 4, 24, std::min(144.0, room - margins.bottom)),
               mark(WordRulerHandle::BottomMargin, margins.bottom, paper.y + paper.height, -4, 24, std::min(144.0, room - margins.top))};
     }
     const float x = paper.x + kRulerThickness;
-    const double room = (paper.width - 80.0F) / zoom;
+    const double room = (paper.width - 80.0F) / point_scale;
     RulerMarks result{
         mark(WordRulerHandle::LeftMargin, margins.left, x, 4, 24, std::min(180.0, room - margins.right)),
         mark(WordRulerHandle::RightMargin, margins.right, x + paper.width, -4, 24, std::min(180.0, room - margins.left)),
@@ -1577,7 +1577,7 @@ private:
 
   void PaintTabs(PaintContext& p, const std::vector<TabStop>& tabs, float start, float end) const {
     for (const auto& ts : tabs) {
-      const float tx = start + static_cast<float>(ts.position_pt) * config_.page->zoom;
+      const float tx = start + static_cast<float>(ts.position_pt) * config_.page->point_scale;
       if (tx < start || tx > end) continue;
       const Color tc = Color::Rgb(31, 41, 55);
       const StrokeStyle ts_st{.width = 1.6F};
@@ -1626,8 +1626,8 @@ View WordRuler(OfficeController controller, State<WordRulerPage> page, Axis axis
   return std::move(ruler).On<ViewEvents::Pointer>([controller, page](const PointerEvent& ev) {
     if (ev.type != PointerEventType::Down || ev.changed_button != PointerButton::Secondary ||
         ev.IsButtonPressed(PointerButton::Primary)) return;
-    const double x = (ev.position.x - page->window_x) / page->zoom;
-    if (x < page->margins.left || x > page->paper.width / page->zoom - page->margins.right) return;
+    const double x = (ev.position.x - page->window_x) / page->point_scale;
+    if (x < page->margins.left || x > page->paper.width / page->point_scale - page->margins.right) return;
     const double pt = x - page->margins.left;
     if (controller.Word().RemoveTabStop(pt, 6.0)) return;
     const auto align = ev.modifiers.shift ? TabAlign::Right : ev.modifiers.control ? TabAlign::Center : TabAlign::Left;

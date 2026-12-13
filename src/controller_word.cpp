@@ -2112,8 +2112,7 @@ bool WordController::DistributeTableColumnsEvenly(std::size_t block_index) const
   double printable_w = 450.0;
   if (!w.sections.empty()) {
     const auto& s = w.sections.front();
-    const double pw = s.landscape ? s.height_pt : s.width_pt;
-    printable_w = std::max(180.0, pw - s.margin_left_pt - s.margin_right_pt);
+    printable_w = std::max(180.0, s.width_pt - s.margin_left_pt - s.margin_right_pt);
   }
   const double each = std::clamp(printable_w / static_cast<double>(cols), 36.0, 600.0);
   auto& tbl = w.blocks[block_index].table;
