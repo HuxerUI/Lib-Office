@@ -311,6 +311,47 @@ void TestRichSelectionAcrossSurrogatePair() {
   EXPECT(p.runs.size() == 3 && p.runs[1].bold && p.runs[1].text == copied);
 }
 
+void TestNestedRangeReplacement() {
+  for (auto kind : {BlockKind::Table, BlockKind::TextBox}) {
+    auto doc = OfficeDocument::CreateWord();
+    auto& blocks = doc.AsWord()->blocks;
+    blocks.clear();
+    auto& block = blocks.emplace_back();
+    block.kind = kind;
+    OfficeParagraph initial;
+    initial.align = ParagraphAlign::Right;
+    initial.runs = {{.text = "AB", .bold = true}, {.text = "CD", .italic = true}};
+    if (kind == BlockKind::Table) {
+      block.table.rows.emplace_back().cells.emplace_back().paragraphs.push_back(initial);
+    } else {
+      block.textbox_paragraphs.push_back(initial);
+    }
+
+    OfficeController c(std::move(doc));
+    auto word = c.Word();
+    auto replace = [&](std::size_t start, std::size_t end, std::string_view text) {
+      return kind == BlockKind::Table ? word.ReplaceTableCellRange(0, 0, 0, start, end, text)
+                                      : word.ReplaceTextBoxRange(0, start, end, text);
+    };
+    auto paragraphs = [&]() -> const std::vector<OfficeParagraph>& {
+      const auto& current = c.Document()->AsWord()->blocks.front();
+      return kind == BlockKind::Table ? current.table.rows[0].cells[0].paragraphs : current.textbox_paragraphs;
+    };
+    EXPECT(replace(3, 1, "x\n\ny"));
+    EXPECT(paragraphs().size() == 3);
+    if (paragraphs().size() != 3) continue;
+    EXPECT(paragraphs()[0].PlainText() == "Ax" && paragraphs()[0].runs.front().bold);
+    EXPECT(paragraphs()[1].PlainText().empty());
+    EXPECT(paragraphs()[2].PlainText() == "yD" && paragraphs()[2].runs.back().italic);
+    EXPECT(paragraphs()[2].align == (kind == BlockKind::Table ? ParagraphAlign::Right : ParagraphAlign::Default));
+    EXPECT(word.Selection().utf16_end == 5);
+    EXPECT(replace(1, 5, ""));
+    EXPECT(paragraphs().size() == 1 && paragraphs()[0].PlainText() == "AD");
+    EXPECT(c.Undo());
+    EXPECT(paragraphs().size() == 3);
+  }
+}
+
 void TestWordPagination() {
   auto doc = OfficeDocument::CreateWord();
   auto& word = *doc.AsWord();
@@ -359,6 +400,7 @@ void TestWordPagination() {
 void RunWordFeatureTests() {
   TestUtf8Boundaries();
   TestRichSelectionAcrossSurrogatePair();
+  TestNestedRangeReplacement();
   TestWordPagination();
   TestParagraphSettingsApplyAndRoundTrip();
   TestParagraphSettingsClampAndBodyLevel();
