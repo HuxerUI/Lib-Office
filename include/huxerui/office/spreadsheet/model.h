@@ -252,6 +252,52 @@ struct ConditionalRule {
   bool operator==(const ConditionalRule&) const = default;
 };
 
+/// @brief A structured Excel table and its column definitions.
+struct SheetTable {
+  /// Workbook-unique table name used in structured references.
+  std::string name;
+  /// Display name, which can differ from the internal name.
+  std::string display_name;
+  /// Inclusive cell range including header and totals rows.
+  CellRange range;
+  /// Column names in worksheet order.
+  std::vector<std::string> columns;
+  /// Built-in or custom table style name.
+  std::string style_name;
+  /// Show a column header row.
+  bool header = true;
+  /// Show a totals row.
+  bool totals = false;
+  /// Alternate the background of data rows.
+  bool banded_rows = true;
+  /// Alternate the background of data columns.
+  bool banded_columns = false;
+  /// Package part containing additional column, filter and totals metadata.
+  std::string source_part;
+
+  bool operator==(const SheetTable&) const = default;
+};
+
+/// @brief Floating picture or text shape in worksheet coordinates.
+struct SheetDrawing {
+  /// Document media identifier for pictures, empty for a text shape.
+  std::string image_id;
+  /// Shape text or picture description.
+  std::string text;
+  /// Left edge relative to cell A1 in points.
+  double x_pt = 0;
+  /// Top edge relative to cell A1 in points.
+  double y_pt = 0;
+  /// Drawing width in points.
+  double width_pt = 0;
+  /// Drawing height in points.
+  double height_pt = 0;
+  /// Optional solid fill in six-digit RGB.
+  std::string fill_rgb;
+
+  bool operator==(const SheetDrawing&) const = default;
+};
+
 /// @brief One parsed and editable worksheet inside a Workbook.
 struct Worksheet {
   /// Worksheet tab display name.
@@ -296,6 +342,12 @@ struct Worksheet {
   std::unordered_map<std::uint32_t, std::vector<std::string>> active_column_filters;
   /// Hidden 1-based column indices.
   std::vector<std::uint32_t> hidden_cols;
+  /// Structured Excel tables on this sheet.
+  std::vector<SheetTable> tables;
+  /// Floating pictures and text shapes in drawing order.
+  std::vector<SheetDrawing> drawings;
+  /// A standalone chart tab with no editable cell grid.
+  bool chart_sheet = false;
 
   /// @brief Looks up a cell by 1-based coordinates.
   /// @param row 1-based row coordinate.

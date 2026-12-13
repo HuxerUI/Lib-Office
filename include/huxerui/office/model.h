@@ -464,6 +464,8 @@ struct OfficeChart {
   bool show_data_labels = false;
   /// Whether the series or category legend is visible.
   bool show_legend = true;
+  /// Worksheet value formulas for the primary and additional series in display order.
+  std::vector<std::string> series_ranges;
 
   bool operator==(const OfficeChart&) const = default;
 };

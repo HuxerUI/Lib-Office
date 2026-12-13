@@ -47,6 +47,8 @@ public:
 
   OfficeResult<pugi::xml_document> ReadXmlPart(std::string_view part_path) const;
 
+  static const PackageImpl* Source(const OfficeDocument& doc) noexcept { return doc.media_source_.get(); }
+
   static OfficeResult<Bytes> ReadMedia(const OfficeDocument& doc, std::string_view id);
 
   static std::string ResolveTarget(std::string_view source_part, std::string_view target);

@@ -25,6 +25,35 @@ const Worksheet& ActiveSheet(const OfficeController& c) {
   return c.Document()->AsWorkbook()->sheets[c.Spreadsheet().ActiveSheetIndex()];
 }
 
+void TestStructuredSheets() {
+  auto doc = OfficeDocument::CreateWorkbook("Data");
+  auto& sheets = doc.AsWorkbook()->sheets;
+  auto& data = sheets.front();
+  data.tables.push_back({.name = "Sales", .display_name = "Sales", .range = {{1, 1}, {3, 2}},
+                         .columns = {"Period", "Total"}, .style_name = "TableStyleMedium2"});
+  data.drawings.push_back({.text = "Notes", .x_pt = 30, .y_pt = 12, .width_pt = 90, .height_pt = 40});
+  auto& tab = sheets.emplace_back();
+  tab.name = "Trend";
+  tab.chart_sheet = true;
+  auto& chart = tab.charts.emplace_back();
+  chart.kind = ChartKind::Line;
+  chart.categories = {"A", "B"};
+  chart.values = {12, 34};
+  chart.series_ranges = {"Data!$B$2:$B$3"};
+  auto bytes = doc.SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  if (!bytes.Succeeded()) return;
+  auto opened = OfficeDocument::Open(bytes.Value());
+  EXPECT(opened.Succeeded());
+  if (!opened.Succeeded()) return;
+  const auto& tabs = opened.Value().AsWorkbook()->sheets;
+  EXPECT(tabs.size() == 2);
+  if (tabs.size() != 2) return;
+  EXPECT(tabs[0].tables.size() == 1 && tabs[0].tables.front().columns == std::vector<std::string>({"Period", "Total"}));
+  EXPECT(tabs[0].drawings.size() == 1 && tabs[0].drawings[0].text == "Notes" && tabs[0].drawings[0].x_pt == 30);
+  EXPECT(tabs[1].chart_sheet && tabs[1].charts.size() == 1 && tabs[1].charts[0].series_ranges == chart.series_ranges);
+}
+
 void TestReversedSparseSelection() {
   OfficeController c(OfficeDocument::CreateWorkbook());
   auto sheet = c.Spreadsheet();
@@ -391,6 +420,7 @@ void TestWorksheetPrintArea() {
 } // namespace
 
 void RunSpreadsheetFeatureTests() {
+  TestStructuredSheets();
   TestReversedSparseSelection();
   TestLiteralFormatting();
   TestWorksheetPrintArea();

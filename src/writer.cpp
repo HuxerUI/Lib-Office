@@ -1092,14 +1092,24 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     return static_cast<std::uint32_t>(xfs.size() - 1);
   };
 
+  const auto* source = internal::PackageImpl::Source(doc);
+  pugi::xml_document original_styles;
+  if (source) {
+    auto original = source->ReadXmlPart("xl/styles.xml");
+    if (original.Succeeded()) original_styles = std::move(original.Value());
+  }
+  auto original_root = original_styles.document_element();
+  auto original_dxfs = internal::FindChildLocal(original_root, "dxfs");
+  std::uint32_t dxf_offset = 0;
+  for (auto node : original_dxfs.children()) if (internal::NodeLocalName(node) == "dxf") ++dxf_offset;
   std::vector<DxfDef> dxfs;
   auto intern_dxf = [&](const std::string& fill_rgb, const std::string& text_rgb) -> std::uint32_t {
     DxfDef d{NormalizeRgb6(fill_rgb), NormalizeRgb6(text_rgb)};
     for (std::size_t i = 0; i < dxfs.size(); ++i) {
-      if (dxfs[i] == d) return static_cast<std::uint32_t>(i);
+      if (dxfs[i] == d) return dxf_offset + static_cast<std::uint32_t>(i);
     }
     dxfs.push_back(std::move(d));
-    return static_cast<std::uint32_t>(dxfs.size() - 1);
+    return dxf_offset + static_cast<std::uint32_t>(dxfs.size() - 1);
   };
 
   std::vector<internal::ZipWriteEntry> entries;
@@ -1150,15 +1160,20 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
   std::size_t next_chart_id = 1;
   CommentAuthors people(false);
   std::size_t next_drawing_id = 1;
+  std::size_t next_table_id = 1;
+  std::size_t next_picture_id = 1;
 
   for (std::size_t si = 0; si < wb->sheets.size(); ++si) {
     const auto& sheet = wb->sheets[si];
     const std::string num = std::to_string(si + 1);
     const std::string rid = "rId" + num;
-    const std::string spath = "xl/worksheets/sheet" + num + ".xml";
-    add_ovr("/" + spath, "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml");
-    add_wrel(rid, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet",
-             "worksheets/sheet" + num + ".xml");
+    const std::string folder = sheet.chart_sheet ? "chartsheets" : "worksheets";
+    const std::string spath = "xl/" + folder + "/sheet" + num + ".xml";
+    add_ovr("/" + spath, sheet.chart_sheet ? "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml"
+                                         : "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml");
+    add_wrel(rid, sheet.chart_sheet ? "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet"
+                                  : "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet",
+             folder + "/sheet" + num + ".xml");
 
     auto sn = sheets_node.append_child("sheet");
     sn.append_attribute("name") = sheet.name.empty() ? ("Sheet" + num).c_str() : sheet.name.c_str();
@@ -1169,7 +1184,7 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
 
     pugi::xml_document sdoc;
     AddXmlDecl(sdoc);
-    auto sroot = sdoc.append_child("worksheet");
+    auto sroot = sdoc.append_child(sheet.chart_sheet ? "chartsheet" : "worksheet");
     sroot.append_attribute("xmlns") = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     sroot.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
@@ -1421,7 +1436,11 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
       entries.push_back(MakeXmlEntry(cpath, cdoc, opts.compress));
     }
 
-    if (!sheet.charts.empty()) {
+    if (sheet.chart_sheet) {
+      while (sroot.first_child()) sroot.remove_child(sroot.first_child());
+      sroot.append_child("sheetViews").append_child("sheetView").append_attribute("workbookViewId") = "0";
+    }
+    if (!sheet.charts.empty() || !sheet.drawings.empty()) {
       const std::string dnum = std::to_string(next_drawing_id++);
       const std::string dpath = "xl/drawings/drawing" + dnum + ".xml";
       add_ovr("/" + dpath, "application/vnd.openxmlformats-officedocument.drawing+xml");
@@ -1466,12 +1485,18 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         const std::uint64_t cx = static_cast<std::uint64_t>(std::llround(std::max(120.0, ch.width_pt) * 12700.0));
         const std::uint64_t cy = static_cast<std::uint64_t>(std::llround(std::max(100.0, ch.height_pt) * 12700.0));
 
-        auto anchor = droot.append_child("xdr:oneCellAnchor");
-        auto from = anchor.append_child("xdr:from");
-        from.append_child("xdr:col").text().set(static_cast<unsigned long long>(from_col));
-        from.append_child("xdr:colOff").text().set(static_cast<unsigned long long>(col_off));
-        from.append_child("xdr:row").text().set(static_cast<unsigned long long>(from_row));
-        from.append_child("xdr:rowOff").text().set(static_cast<unsigned long long>(row_off));
+        auto anchor = droot.append_child(sheet.chart_sheet ? "xdr:absoluteAnchor" : "xdr:oneCellAnchor");
+        if (sheet.chart_sheet) {
+          auto pos = anchor.append_child("xdr:pos");
+          pos.append_attribute("x") = "0";
+          pos.append_attribute("y") = "0";
+        } else {
+          auto from = anchor.append_child("xdr:from");
+          from.append_child("xdr:col").text().set(static_cast<unsigned long long>(from_col));
+          from.append_child("xdr:colOff").text().set(static_cast<unsigned long long>(col_off));
+          from.append_child("xdr:row").text().set(static_cast<unsigned long long>(from_row));
+          from.append_child("xdr:rowOff").text().set(static_cast<unsigned long long>(row_off));
+        }
         auto ext = anchor.append_child("xdr:ext");
         ext.append_attribute("cx") = static_cast<unsigned long long>(cx);
         ext.append_attribute("cy") = static_cast<unsigned long long>(cy);
@@ -1557,7 +1582,15 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
               pt.append_child("c:v").text().set(ch.categories[k].c_str());
             }
           }
-          auto val_cache = ser.append_child("c:val").append_child("c:numLit");
+          auto val = ser.append_child("c:val");
+          pugi::xml_node val_cache;
+          if (idx < ch.series_ranges.size() && !ch.series_ranges[idx].empty()) {
+            auto ref = val.append_child("c:numRef");
+            ref.append_child("c:f").text().set(ch.series_ranges[idx].c_str());
+            val_cache = ref.append_child("c:numCache");
+          } else {
+            val_cache = val.append_child("c:numLit");
+          }
           val_cache.append_child("c:ptCount").append_attribute("val") = static_cast<unsigned long long>(vals.size());
           for (std::size_t k = 0; k < vals.size(); ++k) {
             auto pt = val_cache.append_child("c:pt");
@@ -1597,12 +1630,108 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         entries.push_back(MakeXmlEntry(cpath, chdoc, opts.compress));
       }
 
+      for (const auto& drawing : sheet.drawings) {
+        const auto id = std::to_string(next_picture_id++);
+        const bool picture = !drawing.image_id.empty();
+        auto anchor = droot.append_child("xdr:absoluteAnchor");
+        auto pos = anchor.append_child("xdr:pos");
+        pos.append_attribute("x") = std::llround(drawing.x_pt * 12700);
+        pos.append_attribute("y") = std::llround(drawing.y_pt * 12700);
+        auto ext = anchor.append_child("xdr:ext");
+        ext.append_attribute("cx") = std::llround(drawing.width_pt * 12700);
+        ext.append_attribute("cy") = std::llround(drawing.height_pt * 12700);
+        auto object = anchor.append_child(picture ? "xdr:pic" : "xdr:sp");
+        auto nv = object.append_child(picture ? "xdr:nvPicPr" : "xdr:nvSpPr");
+        auto prop = nv.append_child("xdr:cNvPr");
+        prop.append_attribute("id") = static_cast<unsigned long long>(sheet.charts.size() + next_picture_id);
+        prop.append_attribute("name") = ("Drawing " + id).c_str();
+        prop.append_attribute("descr") = drawing.text.c_str();
+        nv.append_child(picture ? "xdr:cNvPicPr" : "xdr:cNvSpPr");
+        if (picture) {
+          auto data = internal::PackageImpl::ReadMedia(doc, drawing.image_id);
+          if (!data.Succeeded()) return OfficeResult<Bytes>::Failure(data.Error());
+          const auto* asset = doc.FindMedia(drawing.image_id);
+          const auto file = "media/image" + id + "." + MediaExtFromMimeOrPath(*asset);
+          entries.push_back({"xl/" + file, std::move(data.Value()), opts.compress});
+          add_ovr("/xl/" + file, asset->content_type.c_str());
+          auto rel = dr_root.append_child("Relationship");
+          rel.append_attribute("Id") = ("rImg" + id).c_str();
+          rel.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+          rel.append_attribute("Target") = ("../" + file).c_str();
+          auto fill = object.append_child("xdr:blipFill");
+          fill.append_child("a:blip").append_attribute("r:embed") = ("rImg" + id).c_str();
+          fill.append_child("a:stretch").append_child("a:fillRect");
+        }
+        auto sp = object.append_child("xdr:spPr");
+        auto geom = sp.append_child("a:prstGeom");
+        geom.append_attribute("prst") = "rect";
+        geom.append_child("a:avLst");
+        if (!picture) {
+          if (!drawing.fill_rgb.empty()) sp.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = drawing.fill_rgb.c_str();
+          auto body = object.append_child("xdr:txBody");
+          body.append_child("a:bodyPr");
+          body.append_child("a:p").append_child("a:r").append_child("a:t").text().set(drawing.text.c_str());
+        }
+        anchor.append_child("xdr:clientData");
+      }
       entries.push_back(MakeXmlEntry("xl/drawings/_rels/drawing" + dnum + ".xml.rels", drels, opts.compress));
       entries.push_back(MakeXmlEntry(dpath, ddoc, opts.compress));
     }
 
+    if (!sheet.tables.empty()) {
+      auto parts = sroot.append_child("tableParts");
+      parts.append_attribute("count") = static_cast<unsigned>(sheet.tables.size());
+      for (const auto& table : sheet.tables) {
+        const auto id = std::to_string(next_table_id++);
+        const auto path = "tables/table" + id + ".xml";
+        auto rel = sr.append_child("Relationship");
+        rel.append_attribute("Id") = ("rTable" + id).c_str();
+        rel.append_attribute("Target") = ("../" + path).c_str();
+        rel.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table";
+        has_sheet_rels = true;
+        parts.append_child("tablePart").append_attribute("r:id") = ("rTable" + id).c_str();
+        pugi::xml_document xml;
+        if (source && !table.source_part.empty()) {
+          auto orig = source->ReadXmlPart(table.source_part);
+          if (orig.Succeeded() && internal::NodeLocalName(orig.Value().document_element()) == "table") xml = std::move(orig.Value());
+        }
+        auto t = xml.document_element();
+        if (!t) {
+          t = xml.append_child("table");
+          t.append_attribute("xmlns") = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        }
+        auto set = [](pugi::xml_node node, const char* key, const std::string& value) {
+          auto attr = node.attribute(key);
+          if (!attr) attr = node.append_attribute(key);
+          attr.set_value(value.c_str());
+        };
+        set(t, "id", id);
+        set(t, "name", table.name);
+        set(t, "displayName", table.display_name.empty() ? table.name : table.display_name);
+        set(t, "ref", internal::PrintAreaRef(table.range));
+        set(t, "headerRowCount", table.header ? "1" : "0");
+        set(t, "totalsRowCount", table.totals ? "1" : "0");
+        auto cols = internal::FindChildLocal(t, "tableColumns");
+        if (!cols) cols = t.append_child("tableColumns");
+        set(cols, "count", std::to_string(table.columns.size()));
+        auto col = cols.first_child();
+        for (std::size_t i = 0; i < table.columns.size(); ++i) {
+          if (!col) col = cols.append_child("tableColumn");
+          if (!col.attribute("id")) set(col, "id", std::to_string(i + 1));
+          set(col, "name", table.columns[i]);
+          col = col.next_sibling();
+        }
+        auto style = internal::FindChildLocal(t, "tableStyleInfo");
+        if (!style) style = t.append_child("tableStyleInfo");
+        set(style, "name", table.style_name);
+        set(style, "showRowStripes", table.banded_rows ? "1" : "0");
+        set(style, "showColumnStripes", table.banded_columns ? "1" : "0");
+        add_ovr("/xl/" + path, "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml");
+        entries.push_back(MakeXmlEntry("xl/" + path, xml, opts.compress));
+      }
+    }
     if (has_sheet_rels) {
-      entries.push_back(MakeXmlEntry("xl/worksheets/_rels/sheet" + num + ".xml.rels", srels, opts.compress));
+      entries.push_back(MakeXmlEntry("xl/" + folder + "/_rels/sheet" + num + ".xml.rels", srels, opts.compress));
     }
     entries.push_back(MakeXmlEntry(spath, sdoc, opts.compress));
   }
@@ -1739,9 +1868,12 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     }
   }
 
-  if (!dxfs.empty()) {
+  if (!dxfs.empty() || dxf_offset) {
     auto dxfs_node = stroot.append_child("dxfs");
-    dxfs_node.append_attribute("count") = static_cast<unsigned long long>(dxfs.size());
+    dxfs_node.append_attribute("count") = static_cast<unsigned long long>(dxf_offset + dxfs.size());
+    for (auto node : original_dxfs.children()) {
+      if (internal::NodeLocalName(node) == "dxf") dxfs_node.append_copy(node);
+    }
     for (const auto& d : dxfs) {
       auto dn = dxfs_node.append_child("dxf");
       if (!d.text_rgb.empty()) {
@@ -1755,6 +1887,10 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     }
   }
 
+  if (auto styles = internal::FindChildLocal(original_root, "tableStyles")) stroot.append_copy(styles);
+  for (auto attr : original_root.attributes()) {
+    if (std::string_view(attr.name()).starts_with("xmlns:") && !stroot.attribute(attr.name())) stroot.append_copy(attr);
+  }
   entries.push_back(MakeXmlEntry("[Content_Types].xml", ct, opts.compress));
   entries.push_back(MakeXmlEntry("_rels/.rels", BuildRootRels("xl/workbook.xml"), opts.compress));
   entries.push_back(MakeXmlEntry("docProps/core.xml", BuildCoreXml(doc.Metadata()), opts.compress));

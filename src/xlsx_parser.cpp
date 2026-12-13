@@ -739,7 +739,8 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
                                            std::size_t sheet_index,
                                            const SheetReadOptions& opts,
                                            std::size_t max_cells,
-                                           bool include_comments) {
+                                           bool include_comments, std::vector<MediaAsset>* media = nullptr,
+                                           bool extract_media = false) {
   if (sheet_index >= ctx.sheets.size()) {
     return OfficeResult<Worksheet>::Failure(
         {OfficeErrorCode::InvalidArgument, "Sheet index out of range", {}, std::nullopt});
@@ -800,6 +801,33 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
     return OfficeResult<Worksheet>::Failure(std::move(sheet_xml.Error()));
   }
   pugi::xml_node root = sheet_xml.Value().document_element();
+  sheet.chart_sheet = NodeLocalName(root) == "chartsheet";
+  for (auto part : FindChildLocal(root, "tableParts").children()) {
+    const auto id = AttrRelId(part);
+    if (!id) continue;
+    const auto rel = sheet_rels.find(std::string(*id));
+    if (rel == sheet_rels.end() || rel->second.is_external || !rel->second.type.ends_with("/table")) continue;
+    auto xml = ctx.pkg->ReadXmlPart(rel->second.resolved_target);
+    if (!xml.Succeeded()) continue;
+    const auto table = xml.Value().document_element();
+    auto range = PrintAreaRange(AttrLocal(table, "ref").value_or(""));
+    if (!range) continue;
+    SheetTable t;
+    t.source_part = rel->second.resolved_target;
+    t.range = *range;
+    t.name = AttrLocal(table, "name").value_or("");
+    t.display_name = AttrLocal(table, "displayName").value_or(t.name);
+    t.header = table.attribute("headerRowCount").as_bool(true);
+    t.totals = table.attribute("totalsRowCount").as_bool(false);
+    for (auto col : FindChildLocal(table, "tableColumns").children()) {
+      if (NodeLocalName(col) == "tableColumn") t.columns.emplace_back(AttrLocal(col, "name").value_or(""));
+    }
+    const auto style = FindChildLocal(table, "tableStyleInfo");
+    t.style_name = AttrLocal(style, "name").value_or("");
+    t.banded_rows = style.attribute("showRowStripes").as_bool(false);
+    t.banded_columns = style.attribute("showColumnStripes").as_bool(false);
+    sheet.tables.push_back(std::move(t));
+  }
   std::unordered_map<std::string, std::string> hyperlink_map;
   if (auto hls = FindChildLocal(root, "hyperlinks")) {
     for (pugi::xml_node hl : hls.children()) {
@@ -1009,16 +1037,12 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
       for (pugi::xml_node anch : dxml.Value().document_element().children()) {
         if (anch.type() != pugi::node_element) continue;
         const std::string_view aname = NodeLocalName(anch);
-        if (aname != "oneCellAnchor" && aname != "twoCellAnchor") continue;
-        auto crid = find_chart_rid(find_chart_rid, anch);
-        if (!crid) continue;
-        auto rel_it = drels.find(*crid);
-        if (rel_it == drels.end() || rel_it->second.is_external) continue;
-        auto cxml = ctx.pkg->ReadXmlPart(rel_it->second.resolved_target);
-        if (!cxml.Succeeded()) continue;
-
+        if (aname != "oneCellAnchor" && aname != "twoCellAnchor" && aname != "absoluteAnchor") continue;
         OfficeChart ch;
-        if (auto from = FindChildLocal(anch, "from")) {
+        if (auto pos = FindChildLocal(anch, "pos")) {
+          ch.anchor_x_pt = pos.attribute("x").as_double() / 12700.0;
+          ch.anchor_y_pt = pos.attribute("y").as_double() / 12700.0;
+        } else if (auto from = FindChildLocal(anch, "from")) {
           const double fc = parse_u64(InnerText(FindChildLocal(from, "col")));
           const double fco = parse_u64(InnerText(FindChildLocal(from, "colOff")));
           const double fr = parse_u64(InnerText(FindChildLocal(from, "row")));
@@ -1029,11 +1053,11 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
         if (auto ext = FindChildLocal(anch, "ext")) {
           if (auto cx = AttrLocal(ext, "cx")) {
             const double w = parse_u64(*cx) / 12700.0;
-            if (w >= 80.0) ch.width_pt = w;
+            if (w > 0) ch.width_pt = w;
           }
           if (auto cy = AttrLocal(ext, "cy")) {
             const double h = parse_u64(*cy) / 12700.0;
-            if (h >= 60.0) ch.height_pt = h;
+            if (h > 0) ch.height_pt = h;
           }
         } else if (auto to = FindChildLocal(anch, "to")) {
           const double tc = parse_u64(InnerText(FindChildLocal(to, "col")));
@@ -1042,9 +1066,38 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
           const double tro = parse_u64(InnerText(FindChildLocal(to, "rowOff")));
           const double w = (tc * 64.0 + tco / 12700.0) - ch.anchor_x_pt;
           const double h = (tr * 20.0 + tro / 12700.0) - ch.anchor_y_pt;
-          if (w >= 80.0) ch.width_pt = w;
-          if (h >= 60.0) ch.height_pt = h;
+          if (w > 0) ch.width_pt = w;
+          if (h > 0) ch.height_pt = h;
         }
+
+        const auto picture = FindChildLocal(anch, "pic");
+        const auto shape = FindChildLocal(anch, "sp");
+        if (picture || shape) {
+          SheetDrawing drawing{.x_pt = ch.anchor_x_pt, .y_pt = ch.anchor_y_pt,
+                               .width_pt = ch.width_pt, .height_pt = ch.height_pt};
+          if (picture) {
+            const auto blip = FindDescendantLocal(picture, "blip");
+            auto id = AttrLocal(blip, "embed");
+            if (!id) continue;
+            const auto rel = drels.find(std::string(*id));
+            if (rel == drels.end() || rel->second.is_external || !rel->second.type.ends_with("/image")) continue;
+            drawing.text = AttrLocal(FindDescendantLocal(picture, "cNvPr"), "descr").value_or("");
+            drawing.image_id = media ? ctx.pkg->FindOrRegisterMedia(*media, rel->second.resolved_target,
+                extract_media, drawing.text, ch.width_pt, ch.height_pt) : rel->second.resolved_target;
+          } else {
+            collect_text_local(collect_text_local, shape, "t", drawing.text);
+            auto fill = FindChildLocal(FindChildLocal(shape, "spPr"), "solidFill");
+            drawing.fill_rgb = AttrLocal(FindChildLocal(fill, "srgbClr"), "val").value_or("");
+          }
+          sheet.drawings.push_back(std::move(drawing));
+          continue;
+        }
+        auto crid = find_chart_rid(find_chart_rid, anch);
+        if (!crid) continue;
+        auto rel_it = drels.find(*crid);
+        if (rel_it == drels.end() || rel_it->second.is_external) continue;
+        auto cxml = ctx.pkg->ReadXmlPart(rel_it->second.resolved_target);
+        if (!cxml.Succeeded()) continue;
 
         pugi::xml_node croot = FindChildLocal(cxml.Value().document_element(), "chart");
         if (!croot) continue;
@@ -1109,6 +1162,10 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
                 if (auto f = FindChildLocal(str_ref, "f")) ch.source_range = InnerText(f);
               }
               pugi::xml_node cache = str_ref ? FindChildLocal(str_ref, "strCache") : FindChildLocal(cat, "strLit");
+              if (auto multi = FindChildLocal(cat, "multiLvlStrRef")) {
+                ch.source_range = InnerText(FindChildLocal(multi, "f"));
+                cache = FindDescendantLocal(multi, "lvl");
+              }
               if (!cache) {
                 if (auto nr = FindChildLocal(cat, "numRef")) cache = FindChildLocal(nr, "numCache");
                 else cache = FindChildLocal(cat, "numLit");
@@ -1124,6 +1181,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
           }
           std::vector<double> vals;
           if (auto val = FindChildLocal(ser, "val")) {
+            ch.series_ranges.push_back(InnerText(FindDescendantLocal(val, "f")));
             pugi::xml_node cache = FindChildLocal(val, "numLit");
             if (!cache) {
               if (auto nr = FindChildLocal(val, "numRef")) cache = FindChildLocal(nr, "numCache");
@@ -1151,7 +1209,10 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
           }
           ++ser_i;
         }
-        if (!ch.values.empty()) sheet.charts.push_back(std::move(ch));
+        if (std::all_of(ch.series_ranges.begin(), ch.series_ranges.end(), [](const auto& ref) { return ref.empty(); })) {
+          ch.series_ranges.clear();
+        }
+        if (!ch.values.empty() || !ch.series_ranges.empty()) sheet.charts.push_back(std::move(ch));
       }
     }
   }
@@ -1183,7 +1244,8 @@ OfficeResult<void> ParseXlsxPackage(const PackageImpl& pkg,
     if (ctx.sheets[i].visibility != SheetVisibility::Visible && !options.include_hidden_content) {
       continue;
     }
-    auto ws = ReadWorksheetSlice(ctx, i, sopt, options.max_cells, options.include_comments);
+    auto ws = ReadWorksheetSlice(ctx, i, sopt, options.max_cells, options.include_comments,
+                                 &doc.Media(), options.extract_media_bytes);
     if (!ws.Succeeded()) return OfficeResult<void>::Failure(std::move(ws.Error()));
     wb.sheets.push_back(std::move(ws.Value()));
   }

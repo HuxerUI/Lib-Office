@@ -1,6 +1,7 @@
 #include "internal/view_surfaces.h"
 #include "internal/controller_access.h"
 #include "internal/paint.h"
+#include "internal/opc.h"
 
 #include <huxerui_office_resources.h>
 
@@ -188,6 +189,7 @@ public:
     const auto& sheets = doc->AsWorkbook()->sheets;
     const std::size_t s_idx = std::min(shared_->controller.Spreadsheet().ActiveSheetIndex(), sheets.size() - 1);
     const Worksheet& ws = sheets[s_idx];
+    if (ws.chart_sheet) return PointerResult::Ignored;
 
     const Rect cb = node.ContentBounds();
     const GridMetrics m = ComputeMetrics(ws, Size{cb.width, cb.height});
@@ -783,6 +785,16 @@ public:
     paint.PushTransform({.translate_x = bounds.x, .translate_y = bounds.y});
     paint.DrawRect({0.0F, 0.0F, bounds.width, bounds.height}, Color::White());
 
+    if (ws.chart_sheet) {
+      if (!ws.charts.empty()) {
+        const auto& chart = ws.charts.front();
+        const Rect plot{24, 24, std::max(1.0F, bounds.width - 48), std::max(1.0F, bounds.height - 48)};
+        PaintOfficeChartPlot(paint, labels_.series, chart, plot, 1.0F, accent, ink, ink_sec, hdr_bg);
+      }
+      paint.PopTransform();
+      paint.PopClip();
+      return;
+    }
     const StrokeStyle line1{.width = 1.0F};
     const StrokeStyle line125{.width = 1.25F};
     const StrokeStyle line2{.width = 2.0F};
@@ -1168,11 +1180,24 @@ public:
     paint.DrawLine({0.0F, m.col_hdr_h - 0.5F}, {m.row_hdr_w, m.col_hdr_h - 0.5F}, border_strong, line1);
     paint.DrawRect({m.row_hdr_w - 10.0F, m.col_hdr_h - 10.0F, 7.0F, 7.0F}, Color::Rgb(196, 204, 214), CornerRadii{1.0F});
 
-    // 8b. Floating Live Embedded Charts (Bar / Line / Pie)
-    if (!ws.charts.empty()) {
+    if (!ws.charts.empty() || !ws.drawings.empty()) {
       paint.PushClip({m.row_hdr_w, m.col_hdr_h,
                       std::max(0.0F, bounds.width - m.row_hdr_w - 12.0F),
                       std::max(0.0F, bounds.height - m.col_hdr_h - 12.0F)});
+      for (const auto& drawing : ws.drawings) {
+        const auto scale = m.zoom * 96.0F / 72.0F;
+        const Rect rect{m.row_hdr_w + static_cast<float>(drawing.x_pt) * scale - sx,
+                        m.col_hdr_h + static_cast<float>(drawing.y_pt) * scale - sy,
+                        static_cast<float>(drawing.width_pt) * scale, static_cast<float>(drawing.height_pt) * scale};
+        if (!rect.Intersects({0, 0, bounds.width, bounds.height})) continue;
+        if (!drawing.image_id.empty()) {
+          auto bytes = PackageImpl::ReadMedia(*doc, drawing.image_id);
+          if (bytes.Succeeded()) paint.DrawImage(ImageAsset::CopyEncoded(bytes.Value()), rect);
+        } else {
+          if (!drawing.fill_rgb.empty()) paint.DrawRect(rect, ParseHexColor(drawing.fill_rgb, Color::White()));
+          paint.DrawText(rect, drawing.text, TextStyle{Font::System(11 * scale), ink});
+        }
+      }
       for (std::size_t ci = 0; ci < ws.charts.size(); ++ci) {
         OfficeChart ch = ws.charts[ci];
         if (drag_mode_ == DragMode::MoveChart && drag_chart_index_ == ci) {
