@@ -571,7 +571,7 @@ View App() {
     });
   };
 
-  // Document tab bar + WPS '+' file-open icon directly after the last tab
+  // Keep the open-file button directly after the last document tab.
   Views tab_strip_items;
   const bool closable = tabs_snap.size() > 1;
   for (std::size_t i = 0; i < tabs_snap.size(); ++i) {
@@ -607,9 +607,10 @@ View App() {
   Views title_items;
   title_items.Add(
       Row {
-        Image(app::images::wps_brand)
+        Image(app::images::office_brand)
             .Fit(ImageFit::Contain)
-            .With(Frame{.width = 22.0F, .height = 22.0F}),
+            .With(Frame{.width = 22.0F, .height = 22.0F},
+                  Semantics{.role = SemanticRole::Image, .label = app::strings::app_name}),
       }.With(Padding(EdgeInsets{.right = 6.0F, .left = 10.0F})));
 
   title_items.Add(
@@ -704,7 +705,7 @@ const Application application{
     App,
     {
         .window = {
-            .title = "WPS Office - HuxerUI",
+            .title = "HuxerUI Office",
             .initial_size = {1440.0F, 880.0F},
             .minimum_size = Size{960.0F, 620.0F},
             .chrome_mode = WindowChromeMode::Custom,
