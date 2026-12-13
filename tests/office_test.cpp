@@ -128,7 +128,11 @@ void TestSlideLayoutInheritance() {
       {"ppt/presentation.xml", ToBytes(R"(<presentation xmlns:r="r"><sldIdLst><sldId id="256" r:id="s"/></sldIdLst></presentation>)")},
       {"ppt/_rels/presentation.xml.rels", ToBytes(R"(<Relationships>
         <Relationship Id="s" Type="urn:rel/slide" Target="slides/slide1.xml"/>
+        <Relationship Id="n" Type="urn:rel/notesMaster" Target="notesMasters/notesMaster1.xml"/>
+        <Relationship Id="h" Type="urn:rel/handoutMaster" Target="handoutMasters/handoutMaster1.xml"/>
         <Relationship Id="m" Type="urn:rel/slideMaster" Target="slideMasters/slideMaster1.xml"/></Relationships>)")},
+      {"ppt/notesMasters/notesMaster1.xml", ToBytes("<notesMaster/>")},
+      {"ppt/handoutMasters/handoutMaster1.xml", ToBytes("<handoutMaster/>")},
       {"ppt/slides/slide1.xml", ToBytes(R"(<sld><cSld><spTree><sp><nvSpPr><nvPr><ph type="title"/></nvPr></nvSpPr>
         <spPr/><txBody><p><r><t>Hello</t></r></p></txBody></sp>
         <graphicFrame><graphic><graphicData><chart xmlns:r="r" r:id="chart"/></graphicData></graphic></graphicFrame>
@@ -166,7 +170,10 @@ void TestSlideLayoutInheritance() {
     EXPECT(slide.elements.size() == 2 && slide.elements.front().width_pt == 100);
     EXPECT(slide.elements.back().chart && slide.elements.back().chart->values == std::vector<double>{4});
     EXPECT(slide.elements.back().chart && slide.elements.back().chart->style_index == 7);
-    EXPECT(OfficePackage::Open(bytes.Value()).Value().ReadPart("ppt/embeddings/data.xlsx").Succeeded());
+    auto package = OfficePackage::Open(bytes.Value());
+    EXPECT(package.Value().ReadPart("ppt/embeddings/data.xlsx").Succeeded());
+    EXPECT(package.Value().ReadPart("ppt/notesMasters/notesMaster1.xml").Succeeded());
+    EXPECT(package.Value().ReadPart("ppt/handoutMasters/handoutMaster1.xml").Succeeded());
     if (i == 1 && slide.elements.back().chart) {
       opened.Value().AsPresentation()->slides.front().elements.back().chart->values = {7};
     }

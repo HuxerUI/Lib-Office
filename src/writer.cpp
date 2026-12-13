@@ -2160,15 +2160,21 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
 
   const auto* source = internal::PackageImpl::Source(doc);
   std::vector<std::string> masters;
+  std::string notes_master;
+  std::string handout_master;
+  std::string theme_part;
   std::set<std::string> parts;
   std::string default_layout = "ppt/slideLayouts/slideLayout1.xml";
   if (source && std::any_of(pres->slides.begin(), pres->slides.end(), [](const Slide& s) {
         return !s.layout_part.empty();
       })) {
     for (const auto& [id, rel] : source->LoadRelationships(source->MainPartPath())) {
-      if (!rel.is_external && rel.type.ends_with("/slideMaster") && rel.resolved_target.starts_with("ppt/slideMasters/")) {
-        masters.push_back(rel.resolved_target);
-      }
+      if (rel.is_external) continue;
+      const auto& part = rel.resolved_target;
+      if (rel.type.ends_with("/slideMaster") && part.starts_with("ppt/slideMasters/")) masters.push_back(part);
+      if (rel.type.ends_with("/notesMaster") && part.starts_with("ppt/notesMasters/")) notes_master = part;
+      if (rel.type.ends_with("/handoutMaster") && part.starts_with("ppt/handoutMasters/")) handout_master = part;
+      if (rel.type.ends_with("/theme") && part.starts_with("ppt/theme/")) theme_part = part;
     }
     std::sort(masters.begin(), masters.end());
   }
@@ -2176,6 +2182,9 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
   const bool native = !masters.empty();
   if (native) {
     std::vector<std::string> pending = masters;
+    for (const auto& part : {notes_master, handout_master, theme_part}) {
+      if (!part.empty()) pending.push_back(part);
+    }
     if (source->Store().FindEntry("ppt/tableStyles.xml")) pending.emplace_back("ppt/tableStyles.xml");
     for (const auto& slide : pres->slides) {
       auto collect = [&](auto&& self, const SlideElement& el) -> void {
@@ -2346,6 +2355,12 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
   proot.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
   proot.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
   auto sm_list = proot.append_child("p:sldMasterIdLst");
+  if (parts.contains(notes_master)) {
+    proot.append_child("p:notesMasterIdLst").append_child("p:notesMasterId").append_attribute("r:id") = "rNotesMaster";
+  }
+  if (parts.contains(handout_master)) {
+    proot.append_child("p:handoutMasterIdLst").append_child("p:handoutMasterId").append_attribute("r:id") = "rHandoutMaster";
+  }
   auto sld_list = proot.append_child("p:sldIdLst");
 
   pugi::xml_document prels;
@@ -2363,12 +2378,17 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     mr.append_attribute("Target") = masters[i].substr(4).c_str();
   }
 
-  if (parts.contains("ppt/tableStyles.xml")) {
+  auto link_part = [&](const char* id, const char* type, const std::string& target) {
+    if (!parts.contains(target)) return;
     auto rel = pr.append_child("Relationship");
-    rel.append_attribute("Id") = "rTableStyles";
-    rel.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles";
-    rel.append_attribute("Target") = "tableStyles.xml";
-  }
+    rel.append_attribute("Id") = id;
+    rel.append_attribute("Type") = (std::string("http://schemas.openxmlformats.org/officeDocument/2006/relationships/") + type).c_str();
+    rel.append_attribute("Target") = target.substr(4).c_str();
+  };
+  link_part("rTableStyles", "tableStyles", "ppt/tableStyles.xml");
+  link_part("rNotesMaster", "notesMaster", notes_master);
+  link_part("rHandoutMaster", "handoutMaster", handout_master);
+  link_part("rTheme", "theme", theme_part);
 
   // Track emitted media binaries to deduplicate across slides
   std::unordered_map<std::string, std::string> media_part_map;
@@ -2819,6 +2839,20 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         txb.append_child("a:p").append_child("a:r").append_child("a:t").text().set(p.PlainText().c_str());
       }
       entries.push_back(MakeXmlEntry(npath, ndoc, opts.compress));
+      pugi::xml_document notes_rels;
+      auto links = notes_rels.append_child("Relationships");
+      links.append_attribute("xmlns") = "http://schemas.openxmlformats.org/package/2006/relationships";
+      auto slide_link = links.append_child("Relationship");
+      slide_link.append_attribute("Id") = "rSlide";
+      slide_link.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
+      slide_link.append_attribute("Target") = ("../slides/slide" + num + ".xml").c_str();
+      if (parts.contains(notes_master)) {
+        auto master_link = links.append_child("Relationship");
+        master_link.append_attribute("Id") = "rNotesMaster";
+        master_link.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster";
+        master_link.append_attribute("Target") = ("../" + notes_master.substr(4)).c_str();
+      }
+      entries.push_back(MakeXmlEntry("ppt/notesSlides/_rels/notesSlide" + num + ".xml.rels", notes_rels, opts.compress));
     }
 
     if (threaded && !slide.comments.empty()) {
