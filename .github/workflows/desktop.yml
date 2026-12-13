@@ -42,8 +42,8 @@ jobs:
       run:
         shell: bash
     env:
-      PLATFORM: ${{ matrix.platform }}
-      TARGET: ${{ matrix.platform }}-${{ matrix.arch }}
+      OFFICE_PLATFORM: ${{ matrix.platform }}
+      OFFICE_TARGET: ${{ matrix.platform }}-${{ matrix.arch }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,9 +68,9 @@ jobs:
       - name: Install HuxerUI SDK
         working-directory: ${{ runner.temp }}
         run: |
-          sdk="huxerui-sdk-$SDK_VERSION-$TARGET"
+          sdk="huxerui-sdk-$SDK_VERSION-$OFFICE_TARGET"
           archive="$sdk.tar.gz"
-          if [[ "$PLATFORM" == windows ]]; then
+          if [[ "$OFFICE_PLATFORM" == windows ]]; then
             archive="$sdk.zip"
             git config --global core.longpaths true
           fi
@@ -118,11 +118,11 @@ jobs:
             export HUXERUI_OFFICE_PREVIEW_VERSION="${GITHUB_REF_NAME#v}"
           fi
           mkdir -p ../../packages
-          output="../../packages/HuxerUI-Office-$TARGET"
+          output="../../packages/HuxerUI-Office-$OFFICE_TARGET"
           package() {
-            huxerui package "$PLATFORM" --build-system cmake --config release "$@"
+            huxerui package "$OFFICE_PLATFORM" --build-system cmake --config release "$@"
           }
-          case "$PLATFORM" in
+          case "$OFFICE_PLATFORM" in
             windows)
               package
               cp dist/windows/*-Setup-*.exe "$output.exe"
@@ -143,7 +143,7 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: office-${{ env.TARGET }}
+          name: office-${{ env.OFFICE_TARGET }}
           path: packages/*
           if-no-files-found: error
 
