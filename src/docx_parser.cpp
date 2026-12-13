@@ -1,4 +1,5 @@
 #include "internal/format_parsers.h"
+#include "internal/comment_threads.h"
 
 #include <algorithm>
 #include <charconv>
@@ -918,9 +919,28 @@ void LoadComments(DocxCtx& ctx, const std::string& path) {
   }
   auto xml = ctx.pkg.ReadXmlPart(path);
   if (!xml.Succeeded()) return;
+  struct Extension {
+    std::string parent;
+    bool done;
+  };
+  std::unordered_map<std::string, Extension> extensions;
+  for (const auto& [id, rel] : ctx.rels) {
+    if (rel.is_external || !ZipStore::ToLowerAscii(rel.type).ends_with("/commentsextended")) continue;
+    auto extended = ctx.pkg.ReadXmlPart(rel.resolved_target);
+    if (!extended.Succeeded()) continue;
+    for (auto node : extended.Value().document_element().children()) {
+      const auto key = AttrLocal(node, "paraId");
+      if (!key) continue;
+      const auto done = AttrLocal(node, "done").value_or("0");
+      extensions[std::string(*key)] = {std::string(AttrLocal(node, "paraIdParent").value_or("")),
+                                      done == "1" || done == "true" || done == "on"};
+    }
+  }
+  std::vector<CommentMessage> messages;
   for (pugi::xml_node c : xml.Value().document_element().children()) {
     if (c.type() != pugi::node_element || NodeLocalName(c) != "comment") continue;
-    OfficeComment cm;
+    auto& message = messages.emplace_back();
+    auto& cm = message.comment;
     if (auto v = AttrLocal(c, "id")) cm.id = std::string(*v);
     if (auto it = ctx.comment_blocks.find(cm.id); it != ctx.comment_blocks.end() && it->second < ctx.word->blocks.size()) {
       cm.anchor = "docx:block=" + std::to_string(it->second + 1);
@@ -930,6 +950,7 @@ void LoadComments(DocxCtx& ctx, const std::string& path) {
     if (auto v = AttrLocal(c, "date")) cm.date = std::string(*v);
     for (pugi::xml_node sub : c.children()) {
       if (sub.type() == pugi::node_element && NodeLocalName(sub) == "p") {
+        message.key = AttrLocal(sub, "paraId").value_or("");
         const std::string t = ParseParagraph(ctx, sub, nullptr).PlainText();
         if (!t.empty()) {
           if (!cm.text.empty()) cm.text.push_back('\n');
@@ -937,8 +958,12 @@ void LoadComments(DocxCtx& ctx, const std::string& path) {
         }
       }
     }
-    ctx.word->comments.push_back(std::move(cm));
+    if (auto it = extensions.find(message.key); it != extensions.end()) {
+      message.parent = it->second.parent;
+      cm.resolved = it->second.done;
+    }
   }
+  ctx.word->comments = GroupCommentMessages(std::move(messages));
 }
 
 void LoadNotes(DocxCtx& ctx, const std::string& path, bool is_endnote) {

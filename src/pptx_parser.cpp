@@ -1,4 +1,5 @@
 #include "internal/format_parsers.h"
+#include "internal/comment_threads.h"
 
 #include <algorithm>
 #include <charconv>
@@ -520,13 +521,11 @@ OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr
   }
 
   if (ctx->pkg->Store().FindEntry("ppt/commentAuthors.xml", ctx->pkg->Options().wps_compatibility_mode)) {
-    if (auto axml = ctx->pkg->ReadXmlPart("ppt/commentAuthors.xml"); axml.Succeeded()) {
-      for (pugi::xml_node a : axml.Value().document_element().children()) {
-        if (a.type() != pugi::node_element || NodeLocalName(a) != "cmAuthor") continue;
-        auto id = AttrLocal(a, "id");
-        auto nm = AttrLocal(a, "name");
-        if (id && nm) ctx->comment_authors[std::string(*id)] = std::string(*nm);
-      }
+    ReadCommentAuthors(*ctx->pkg, "ppt/commentAuthors.xml", "name", ctx->comment_authors);
+  }
+  for (const auto& [id, rel] : pres_rels) {
+    if (!rel.is_external && ZipStore::ToLowerAscii(rel.type).ends_with("/authors")) {
+      ReadCommentAuthors(*ctx->pkg, rel.resolved_target, "name", ctx->comment_authors);
     }
   }
 
@@ -640,14 +639,34 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
           if (cm.type() != pugi::node_element || NodeLocalName(cm) != "cm") continue;
           OfficeComment c;
           c.anchor = "slide:" + std::to_string(slide.index);
-          if (auto aid = AttrLocal(cm, "authorId")) {
-            if (auto it = ctx.comment_authors.find(std::string(*aid)); it != ctx.comment_authors.end()) {
-              c.author = it->second;
+          auto author = [&](pugi::xml_node node) {
+            auto id = std::string(AttrLocal(node, "authorId").value_or(""));
+            auto it = ctx.comment_authors.find(id);
+            return it == ctx.comment_authors.end() ? std::string{} : it->second;
+          };
+          auto body = [&](pugi::xml_node node) {
+            std::string text;
+            if (auto t = FindChildLocal(node, "text")) return InnerText(t);
+            for (const auto& p : ParseTextBody(FindChildLocal(node, "txBody"), srels, nullptr)) {
+              if (!text.empty()) text.push_back('\n');
+              text += p.PlainText();
             }
+            return text;
+          };
+          c.author = author(cm);
+          c.id = AttrLocal(cm, "id").value_or(AttrLocal(cm, "idx").value_or(""));
+          c.date = AttrLocal(cm, "created").value_or(AttrLocal(cm, "dt").value_or(""));
+          const auto status = AttrLocal(cm, "status").value_or("");
+          c.resolved = status == "resolved" || status == "closed";
+          c.text = body(cm);
+          for (auto reply : FindChildLocal(cm, "replyLst").children()) {
+            if (NodeLocalName(reply) != "reply") continue;
+            auto name = author(reply);
+            auto text = body(reply);
+            if (!name.empty() && name != c.author) text.insert(0, name + ": ");
+            c.replies.push_back(std::move(text));
           }
-          if (auto dt = AttrLocal(cm, "dt")) c.date = std::string(*dt);
-          if (auto t = FindChildLocal(cm, "text")) c.text = InnerText(t);
-          if (!c.text.empty()) slide.comments.push_back(std::move(c));
+          if (!c.text.empty() || !c.replies.empty() || c.resolved) slide.comments.push_back(std::move(c));
         }
       }
     } else if (lt.ends_with("/slidelayout")) {

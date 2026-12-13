@@ -7,7 +7,9 @@
 #include <pugixml.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <random>
 #include <cstdio>
 #include <cstring>
 #include <sstream>
@@ -40,6 +42,56 @@ void AddXmlDecl(pugi::xml_document& doc) {
   decl.append_attribute("encoding") = "UTF-8";
   decl.append_attribute("standalone") = "yes";
 }
+
+std::string CommentGuid() {
+  static thread_local std::mt19937 generator(std::random_device{}());
+  std::string guid = "{00000000-0000-4000-8000-000000000000}";
+  for (char& c : guid) {
+    if (c == '0') c = "0123456789ABCDEF"[generator() & 15];
+  }
+  guid[20] = "89AB"[generator() & 3];
+  return guid;
+}
+
+std::string CommentTimestamp() {
+  using namespace std::chrono;
+  const auto now = floor<seconds>(system_clock::now());
+  const auto date = floor<days>(now);
+  const year_month_day ymd(date);
+  const hh_mm_ss time(now - date);
+  char buffer[32];
+  std::snprintf(buffer, sizeof(buffer), "%04d-%02u-%02uT%02d:%02d:%02dZ", int(ymd.year()), unsigned(ymd.month()),
+                unsigned(ymd.day()), int(time.hours().count()), int(time.minutes().count()), int(time.seconds().count()));
+  return buffer;
+}
+
+constexpr auto kThreadedCommentsNs = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
+constexpr auto kSlideCommentsNs = "http://schemas.microsoft.com/office/powerpoint/2018/8/main";
+
+struct CommentAuthors {
+  pugi::xml_document xml;
+  std::unordered_map<std::string, std::string> ids;
+  bool slides;
+
+  explicit CommentAuthors(bool presentation) : slides(presentation) {
+    AddXmlDecl(xml);
+    auto root = xml.append_child(slides ? "authorLst" : "personList");
+    root.append_attribute("xmlns") = slides ? kSlideCommentsNs : kThreadedCommentsNs;
+  }
+
+  const std::string& Id(const std::string& name) {
+    auto [it, added] = ids.try_emplace(name.empty() ? "Reviewer" : name);
+    if (added) {
+      it->second = CommentGuid();
+      auto person = xml.document_element().append_child(slides ? "author" : "person");
+      person.append_attribute("id") = it->second.c_str();
+      person.append_attribute(slides ? "name" : "displayName") = it->first.c_str();
+      person.append_attribute("userId") = it->first.c_str();
+      person.append_attribute("providerId") = "None";
+    }
+    return it->second;
+  }
+};
 
 pugi::xml_document BuildCoreXml(const DocumentMetadata& m) {
   pugi::xml_document doc;
@@ -739,14 +791,59 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     AddXmlDecl(cdoc);
     auto croot = cdoc.append_child("w:comments");
     croot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const bool threaded = std::any_of(w->comments.begin(), w->comments.end(), [](const OfficeComment& c) {
+      return c.resolved || !c.replies.empty();
+    });
+    pugi::xml_document extended;
+    pugi::xml_node extensions;
+    if (threaded) {
+      add_drel("rCommentsEx", "http://schemas.microsoft.com/office/2011/relationships/commentsExtended",
+               "commentsExtended.xml");
+      add_ovr("/word/commentsExtended.xml", "application/vnd.ms-word.commentsExtended+xml");
+      croot.append_attribute("xmlns:mc") = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+      croot.append_attribute("xmlns:w14") = "http://schemas.microsoft.com/office/word/2010/wordml";
+      croot.append_attribute("mc:Ignorable") = "w14";
+      AddXmlDecl(extended);
+      extensions = extended.append_child("w15:commentsEx");
+      extensions.append_attribute("xmlns:w15") = "http://schemas.microsoft.com/office/word/2012/wordml";
+    }
+    unsigned int paragraph_id = 0;
+    auto write_message = [&](const OfficeComment& c, const std::string& id, const std::string& parent) {
+      auto cn = croot.append_child("w:comment");
+      cn.append_attribute("w:id") = id.c_str();
+      cn.append_attribute("w:author") = c.author.c_str();
+      if (!c.date.empty()) cn.append_attribute("w:date") = c.date.c_str();
+      if (!c.initials.empty()) cn.append_attribute("w:initials") = c.initials.c_str();
+      auto p = cn.append_child("w:p");
+      auto text = p.append_child("w:r").append_child("w:t");
+      text.append_attribute("xml:space") = "preserve";
+      text.text().set(c.text.c_str());
+      if (!threaded) return std::string{};
+      char key[9];
+      std::snprintf(key, sizeof(key), "%08X", ++paragraph_id);
+      p.append_attribute("w14:paraId") = key;
+      auto ex = extensions.append_child("w15:commentEx");
+      ex.append_attribute("w15:paraId") = key;
+      if (!parent.empty()) ex.append_attribute("w15:paraIdParent") = parent.c_str();
+      ex.append_attribute("w15:done") = c.resolved ? "1" : "0";
+      return std::string(key);
+    };
     for (std::size_t i = 0; i < w->comments.size(); ++i) {
       const auto& c = w->comments[i];
-      auto cn = croot.append_child("w:comment");
-      cn.append_attribute("w:id") = comment_ids[i].c_str();
-      cn.append_attribute("w:author") = c.author.c_str();
-      cn.append_attribute("w:date") = c.date.c_str();
-      cn.append_child("w:p").append_child("w:r").append_child("w:t").text().set(c.text.c_str());
+      const auto parent = write_message(c, comment_ids[i], {});
+      for (const auto& reply : c.replies) {
+        std::string id;
+        do { id = std::to_string(next_id++); } while (!used_ids.insert(id).second);
+        OfficeComment message{.author = c.author, .text = reply};
+        const auto sep = reply.find(": ");
+        if (sep != std::string::npos && sep && reply.substr(0, sep) != c.author) {
+          message.author = reply.substr(0, sep);
+          message.text = reply.substr(sep + 2);
+        }
+        write_message(message, id, parent);
+      }
     }
+    if (threaded) entries.push_back(MakeXmlEntry("word/commentsExtended.xml", extended, opts.compress));
     entries.push_back(MakeXmlEntry("word/comments.xml", cdoc, opts.compress));
   }
 
@@ -983,6 +1080,7 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
   add_wrel("rSst", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings", "sharedStrings.xml");
 
   std::size_t next_chart_id = 1;
+  CommentAuthors people(false);
   std::size_t next_drawing_id = 1;
 
   for (std::size_t si = 0; si < wb->sheets.size(); ++si) {
@@ -1046,9 +1144,12 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     }
 
     std::vector<std::pair<std::string, std::string>> sheet_links;
-    std::vector<std::pair<std::string, std::string>> cell_comments;
-    internal::VisitSheetComments(sheet, [&](std::optional<std::size_t>, CellPosition pos, const std::string& text) {
-      if (pos.row && pos.col) cell_comments.emplace_back(CellAddress::Format(pos.row, pos.col), text);
+    std::vector<std::pair<std::string, OfficeComment>> cell_comments;
+    internal::VisitSheetComments(sheet, [&](std::optional<std::size_t> index, CellPosition pos, const std::string& text) {
+      if (pos.row && pos.col) {
+        cell_comments.emplace_back(CellAddress::Format(pos.row, pos.col),
+                                   index ? sheet.comments[*index] : OfficeComment{.text = text});
+      }
       return true;
     });
 
@@ -1202,15 +1303,49 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
       AddXmlDecl(cdoc);
       auto croot = cdoc.append_child("comments");
       croot.append_attribute("xmlns") = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-      croot.append_child("authors").append_child("author").text().set("Reviewer");
+      auto authors = croot.append_child("authors");
+      std::unordered_map<std::string, unsigned> author_index;
       auto clist = croot.append_child("commentList");
-      for (const auto& [ref, txt] : cell_comments) {
+      pugi::xml_document threaded;
+      AddXmlDecl(threaded);
+      auto threads = threaded.append_child("ThreadedComments");
+      threads.append_attribute("xmlns") = kThreadedCommentsNs;
+      for (const auto& [ref, comment] : cell_comments) {
+        const auto [author, added] = author_index.emplace(comment.author.empty() ? "Reviewer" : comment.author,
+                                                          static_cast<unsigned>(author_index.size()));
+        if (added) authors.append_child("author").text().set(author->first.c_str());
         auto cn = clist.append_child("comment");
         cn.append_attribute("ref") = ref.c_str();
-        cn.append_attribute("authorId") = "0";
+        cn.append_attribute("authorId") = author->second;
         auto tn = cn.append_child("text").append_child("t");
         tn.append_attribute("xml:space") = "preserve";
-        tn.text().set(txt.c_str());
+        tn.text().set(comment.text.c_str());
+        if (comment.replies.empty() && !comment.resolved) continue;
+        auto message = [&](const std::string& text, const std::string& parent) {
+          const auto id = CommentGuid();
+          auto node = threads.append_child("threadedComment");
+          node.append_attribute("ref") = ref.c_str();
+          node.append_attribute("id") = id.c_str();
+          node.append_attribute("personId") = people.Id(comment.author).c_str();
+          if (!parent.empty()) node.append_attribute("parentId") = parent.c_str();
+          else {
+            if (!comment.date.empty()) node.append_attribute("dT") = comment.date.c_str();
+            node.append_attribute("done") = comment.resolved;
+          }
+          node.append_child("text").text().set(text.c_str());
+          return id;
+        };
+        const auto parent = message(comment.text, {});
+        for (const auto& reply : comment.replies) message(reply, parent);
+      }
+      if (threads.first_child()) {
+        const auto part = "threadedComments/threadedComment" + num + ".xml";
+        add_ovr("/xl/" + part, "application/vnd.ms-excel.threadedcomments+xml");
+        auto rel = sr.append_child("Relationship");
+        rel.append_attribute("Id") = "rThreadedComments";
+        rel.append_attribute("Type") = "http://schemas.microsoft.com/office/2017/10/relationships/threadedComment";
+        rel.append_attribute("Target") = ("../" + part).c_str();
+        entries.push_back(MakeXmlEntry("xl/" + part, threaded, opts.compress));
       }
       entries.push_back(MakeXmlEntry(cpath, cdoc, opts.compress));
     }
@@ -1399,6 +1534,12 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
       entries.push_back(MakeXmlEntry("xl/worksheets/_rels/sheet" + num + ".xml.rels", srels, opts.compress));
     }
     entries.push_back(MakeXmlEntry(spath, sdoc, opts.compress));
+  }
+
+  if (!people.ids.empty()) {
+    add_wrel("rPersons", "http://schemas.microsoft.com/office/2017/10/relationships/person", "persons/person.xml");
+    add_ovr("/xl/persons/person.xml", "application/vnd.ms-excel.person+xml");
+    entries.push_back(MakeXmlEntry("xl/persons/person.xml", people.xml, opts.compress));
   }
 
   auto defined_names = wb->defined_names;
@@ -1904,6 +2045,12 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     return part;
   };
 
+  const bool threaded = std::any_of(pres->slides.begin(), pres->slides.end(), [](const Slide& slide) {
+    return std::any_of(slide.comments.begin(), slide.comments.end(), [](const OfficeComment& comment) {
+      return comment.resolved || !comment.replies.empty();
+    });
+  });
+  CommentAuthors authors(true);
   bool any_comments = false;
   std::size_t next_ppt_chart = 1;
 
@@ -2153,6 +2300,13 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       else if (slide.transition == SlideTransitionEffect::Zoom) tr.append_child("p:zoom").append_attribute("dir") = "in";
     }
 
+    if (threaded && !slide.comments.empty()) {
+      auto ext = sroot.append_child("p:extLst").append_child("p:ext");
+      ext.append_attribute("uri") = "{6950BFC3-D8DA-4A85-94F7-54DA5524770B}";
+      auto ref = ext.append_child("p188:commentRel");
+      ref.append_attribute("xmlns:p188") = kSlideCommentsNs;
+      ref.append_attribute("r:id") = "rComments";
+    }
     entries.push_back(MakeXmlEntry(spath, sdoc, opts.compress));
 
     if (!slide.notes.empty()) {
@@ -2184,7 +2338,40 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       entries.push_back(MakeXmlEntry(npath, ndoc, opts.compress));
     }
 
-    if (!slide.comments.empty()) {
+    if (threaded && !slide.comments.empty()) {
+      const auto part = "comments/modernComment" + num + ".xml";
+      add_ovr("/ppt/" + part, "application/vnd.ms-powerpoint.comments+xml");
+      auto rel = sr.append_child("Relationship");
+      rel.append_attribute("Id") = "rComments";
+      rel.append_attribute("Type") = "http://schemas.microsoft.com/office/2018/10/relationships/comments";
+      rel.append_attribute("Target") = ("../" + part).c_str();
+      pugi::xml_document cdoc;
+      AddXmlDecl(cdoc);
+      auto root = cdoc.append_child("cmLst");
+      root.append_attribute("xmlns") = kSlideCommentsNs;
+      root.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
+      for (const auto& comment : slide.comments) {
+        const auto& author = authors.Id(comment.author);
+        const auto date = comment.date.empty() ? CommentTimestamp() : comment.date;
+        auto write = [&](pugi::xml_node node, const std::string& text) {
+          node.append_attribute("id") = CommentGuid().c_str();
+          node.append_attribute("authorId") = author.c_str();
+          node.append_attribute("created") = date.c_str();
+          auto body = node.append_child("txBody");
+          body.append_child("a:bodyPr");
+          body.append_child("a:p").append_child("a:r").append_child("a:t").text().set(text.c_str());
+        };
+        auto cm = root.append_child("cm");
+        cm.append_attribute("status") = comment.resolved ? "resolved" : "active";
+        cm.append_child("unknownAnchor");
+        if (!comment.replies.empty()) {
+          auto replies = cm.append_child("replyLst");
+          for (const auto& reply : comment.replies) write(replies.append_child("reply"), reply);
+        }
+        write(cm, comment.text);
+      }
+      entries.push_back(MakeXmlEntry("ppt/" + part, cdoc, opts.compress));
+    } else if (!slide.comments.empty()) {
       any_comments = true;
       const std::string cpath = "ppt/comments/comment" + num + ".xml";
       add_ovr("/" + cpath, "application/vnd.openxmlformats-officedocument.presentationml.comments+xml");
@@ -2210,6 +2397,14 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     entries.push_back(MakeXmlEntry("ppt/slides/_rels/slide" + num + ".xml.rels", srels, opts.compress));
   }
 
+  if (!authors.ids.empty()) {
+    add_ovr("/ppt/authors.xml", "application/vnd.ms-powerpoint.authors+xml");
+    auto rel = pr.append_child("Relationship");
+    rel.append_attribute("Id") = "rAuthors";
+    rel.append_attribute("Type") = "http://schemas.microsoft.com/office/2018/10/relationships/authors";
+    rel.append_attribute("Target") = "authors.xml";
+    entries.push_back(MakeXmlEntry("ppt/authors.xml", authors.xml, opts.compress));
+  }
   if (any_comments) {
     add_ovr("/ppt/commentAuthors.xml", "application/vnd.openxmlformats-officedocument.presentationml.commentAuthors+xml");
     const char* kAuthorsXml =

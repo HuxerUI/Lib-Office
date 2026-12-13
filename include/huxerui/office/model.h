@@ -350,9 +350,9 @@ struct OfficeComment {
   std::string text;
   /// Target anchor (such as "docx:block=1", "Sheet1!B3" or "slide:2"), when applicable.
   std::string anchor;
-  /// True when the comment is marked resolved.
+  /// The thread resolution state, saved with Word, Excel and PowerPoint comments.
   bool resolved = false;
-  /// Ordered reply messages posted under this comment thread.
+  /// Ordered reply text. Replies from another reviewer can include an "author: " prefix.
   std::vector<std::string> replies;
 
   bool operator==(const OfficeComment&) const = default;

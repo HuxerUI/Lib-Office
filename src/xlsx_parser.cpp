@@ -1,4 +1,5 @@
 #include "internal/format_parsers.h"
+#include "internal/comment_threads.h"
 
 #include "internal/number_format.h"
 #include "internal/print_area.h"
@@ -115,6 +116,7 @@ struct XlsxSharedContext {
   std::vector<std::string> shared_strings;
   XlsxStyleTable styles;
   std::vector<SheetSummary> sheets;
+  std::unordered_map<std::string, std::string> people;
   std::vector<DefinedName> defined_names;
   std::unordered_map<std::size_t, std::string> print_areas;
 };
@@ -142,6 +144,7 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
     const std::string lt = ZipStore::ToLowerAscii(rel.type);
     if (lt.ends_with("/sharedstrings")) sst_path = rel.resolved_target;
     else if (lt.ends_with("/styles")) styles_path = rel.resolved_target;
+    else if (lt.ends_with("/person")) ReadCommentAuthors(*ctx->pkg, rel.resolved_target, "displayName", ctx->people);
   }
 
   // Load sharedStrings.xml (streaming chunked if huge, or pugixml DOM)
@@ -664,15 +667,41 @@ std::unordered_map<std::string, OfficeComment> LoadSheetComments(const PackageIm
   return map;
 }
 
-std::unordered_map<std::string, OfficeComment> SheetCommentMap(const PackageImpl& pkg,
+std::unordered_map<std::string, OfficeComment> SheetCommentMap(const XlsxSharedContext& ctx,
                                                              const RelationshipMap& rels,
                                                              const std::string& name) {
+  std::unordered_map<std::string, OfficeComment> result;
+  std::vector<CommentMessage> messages;
   for (const auto& [rid, rel] : rels) {
-    if (!rel.is_external && ZipStore::ToLowerAscii(rel.type).ends_with("/comments")) {
-      return LoadSheetComments(pkg, rel.resolved_target, name);
+    if (rel.is_external) continue;
+    const auto type = ZipStore::ToLowerAscii(rel.type);
+    if (type.ends_with("/comments")) result = LoadSheetComments(*ctx.pkg, rel.resolved_target, name);
+    if (!type.ends_with("/threadedcomment")) continue;
+    auto xml = ctx.pkg->ReadXmlPart(rel.resolved_target);
+    if (!xml.Succeeded()) continue;
+    for (auto node : xml.Value().document_element().children()) {
+      if (NodeLocalName(node) != "threadedComment") continue;
+      auto& message = messages.emplace_back();
+      auto& cm = message.comment;
+      cm.id = message.key = AttrLocal(node, "id").value_or("");
+      message.parent = AttrLocal(node, "parentId").value_or("");
+      cm.anchor = AttrLocal(node, "ref").value_or("");
+      cm.date = AttrLocal(node, "dT").value_or("");
+      cm.text = InnerText(FindChildLocal(node, "text"));
+      const auto done = AttrLocal(node, "done").value_or("");
+      cm.resolved = done == "true" || done == "1";
+      const auto person = std::string(AttrLocal(node, "personId").value_or(""));
+      if (auto it = ctx.people.find(person); it != ctx.people.end()) cm.author = it->second;
     }
   }
-  return {};
+  // A legacy note at the same cell is the fallback text for older Excel readers.
+  for (auto& cm : GroupCommentMessages(std::move(messages))) {
+    if (cm.anchor.empty()) continue;
+    const auto ref = cm.anchor;
+    cm.anchor = name + "!" + ref;
+    result[ref] = std::move(cm);
+  }
+  return result;
 }
 
 std::vector<OfficeComment> OrderedComments(const std::unordered_map<std::string, OfficeComment>& comments) {
@@ -710,7 +739,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
   const RelationshipMap sheet_rels = ctx.pkg->LoadRelationships(sum.part_path);
   std::unordered_map<std::string, OfficeComment> comment_map;
   if (include_comments) {
-    comment_map = SheetCommentMap(*ctx.pkg, sheet_rels, sheet.name);
+    comment_map = SheetCommentMap(ctx, sheet_rels, sheet.name);
     sheet.comments = OrderedComments(comment_map);
   }
 
@@ -1156,7 +1185,7 @@ std::vector<SheetSummary> WorkbookReader::Sheets() const {
 
 std::vector<OfficeComment> WorkbookReader::ReadComments(const SheetSummary& sheet) const {
   const auto& pkg = *impl_->ctx->pkg;
-  return internal::OrderedComments(internal::SheetCommentMap(pkg, pkg.LoadRelationships(sheet.part_path), sheet.name));
+  return internal::OrderedComments(internal::SheetCommentMap(*impl_->ctx, pkg.LoadRelationships(sheet.part_path), sheet.name));
 }
 
 OfficeResult<Worksheet> WorkbookReader::ReadSheet(std::size_t sheet_index,

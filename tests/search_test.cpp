@@ -24,6 +24,55 @@ void CheckSavedComment(const OfficeDocument& doc, std::string_view query, std::s
   EXPECT(skipped.Succeeded() && skipped.Value().Search(query, with_comments).empty());
 }
 
+void TestThreadRoundTrip() {
+  auto doc = OfficeDocument::CreateWord();
+  auto book = OfficeDocument::CreateWorkbook();
+  auto deck = OfficeDocument::CreatePresentation();
+  auto threads = [](OfficeDocument& d) -> std::vector<OfficeComment>& {
+    if (auto* word = d.AsWord()) return word->comments;
+    if (auto* wb = d.AsWorkbook()) return wb->sheets.front().comments;
+    return d.AsPresentation()->slides.front().comments;
+  };
+  for (auto* source : {&doc, &book, &deck}) {
+    const std::string anchor = source == &doc ? "docx:block=1" : source == &book ? "Sheet1!B2" : "slide:1";
+    const std::string second = source == &book ? "Sheet1!C3" : anchor;
+    auto& comments = threads(*source);
+    comments.push_back({.author = "Alice", .text = "Topic & details", .anchor = anchor, .resolved = true,
+                        .replies = {"Bob: <first>", "Second reply"}});
+    comments.push_back({.author = "Lee", .text = "Open", .anchor = second, .replies = {"One"}});
+    const auto expected = comments;
+    for (int pass = 0; pass < 2; ++pass) {
+      auto bytes = source->SaveToBytes();
+      EXPECT(bytes.Succeeded());
+      if (!bytes.Succeeded()) return;
+      auto skipped = OfficeDocument::Open(bytes.Value(), {.include_comments = false});
+      EXPECT(skipped.Succeeded() && threads(skipped.Value()).empty());
+      auto package = OfficePackage::Open(std::move(bytes.Value()));
+      EXPECT(package.Succeeded());
+      if (!package.Succeeded()) return;
+      auto parsed = package.Value().ReadDocument();
+      EXPECT(parsed.Succeeded());
+      if (!parsed.Succeeded()) return;
+      auto& imported = threads(parsed.Value());
+      EXPECT(imported.size() == 2);
+      if (imported.size() != 2) return;
+      EXPECT(imported[0].resolved && !imported[1].resolved);
+      EXPECT(imported[0].anchor == anchor && imported[1].anchor == second);
+      EXPECT(imported[0].author == "Alice" && imported[1].author == "Lee");
+      EXPECT(imported[0].text == "Topic & details" && imported[1].text == "Open");
+      EXPECT(imported[0].replies == expected[0].replies && imported[1].replies == expected[1].replies);
+      EXPECT(parsed.Value().Search("Second reply", with_comments).size() == 1);
+      std::size_t hits = 0;
+      auto streamed = DocumentChunker({.include_comments = true}).StreamChunks(package.Value(), [&](const auto& chunk) {
+        if (chunk.text.find("Second reply") != std::string::npos) ++hits;
+        return true;
+      });
+      EXPECT(streamed.Succeeded() && hits == 1);
+      *source = std::move(parsed.Value());
+    }
+  }
+}
+
 void TestWordComments() {
   auto doc = OfficeDocument::CreateWord("Title");
   doc.AppendParagraph("Target");
@@ -274,6 +323,7 @@ void TestSlideComments() {
 } // namespace
 
 void RunSearchTests() {
+  TestThreadRoundTrip();
   TestWordComments();
   TestSheetComments();
   TestSheetCommentCoordinates();
