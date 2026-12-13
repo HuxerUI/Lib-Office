@@ -1368,6 +1368,17 @@ void TestPptxHighFidelityRoundTrip() {
   EXPECT(pkg.Value().ReadPart("ppt/theme/theme1.xml").Succeeded());
   EXPECT(pkg.Value().ReadPart("ppt/media/image1.png").Succeeded());
 
+  auto lazy = OfficeDocument::Open(saved.Value());
+  EXPECT(lazy.Succeeded() && lazy.Value().Media().size() == 1);
+  EXPECT(lazy.Value().Media().front().bytes.empty());
+  auto resaved = lazy.Value().SaveToBytes();
+  EXPECT(resaved.Succeeded());
+  auto extracted = OfficeDocument::Open(resaved.Value(), {.extract_media_bytes = true});
+  EXPECT(extracted.Succeeded() && extracted.Value().Media().size() == 1);
+  EXPECT(extracted.Value().Media().front().bytes == doc.Media().back().bytes);
+  lazy.Value().Media().clear();
+  EXPECT(!lazy.Value().SaveToBytes().Succeeded());
+
   ParseOptions popts;
   popts.extract_media_bytes = true;
   auto loaded = OfficeDocument::Open(saved.Value(), popts);

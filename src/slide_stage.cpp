@@ -1,5 +1,6 @@
 #include "internal/view_surfaces.h"
 #include "internal/paint.h"
+#include "internal/opc.h"
 
 #include <huxerui_office_resources.h>
 
@@ -377,9 +378,9 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
   if (el.kind == SlideElementKind::Picture) {
     bool drew_img = false;
     if (!el.image_id.empty()) {
-      if (const MediaAsset* asset = doc.FindMedia(el.image_id); asset && !asset->bytes.empty()) {
+      if (auto bytes = PackageImpl::ReadMedia(doc, el.image_id); bytes.Succeeded()) {
         try {
-          ImageAsset encoded = ImageAsset::CopyEncoded(asset->bytes);
+          ImageAsset encoded = ImageAsset::CopyEncoded(bytes.Value());
           paint.DrawImage(std::move(encoded), r);
           drew_img = true;
         } catch (...) {

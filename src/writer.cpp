@@ -2235,21 +2235,21 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
   // Track emitted media binaries to deduplicate across slides
   std::unordered_map<std::string, std::string> media_part_map;
   std::size_t next_media_idx = 1;
-  auto ensure_ppt_media = [&](const std::string& media_id) -> std::string {
-    if (media_id.empty()) return {};
-    if (auto it = media_part_map.find(media_id); it != media_part_map.end()) return it->second;
+  auto ensure_ppt_media = [&](const std::string& media_id) -> OfficeResult<std::string> {
+    if (auto it = media_part_map.find(media_id); it != media_part_map.end()) return OfficeResult<std::string>::Success(it->second);
     const MediaAsset* asset = doc.FindMedia(media_id);
-    if (!asset || asset->bytes.empty()) return {};
+    auto bytes = internal::PackageImpl::ReadMedia(doc, media_id);
+    if (!bytes.Succeeded()) return OfficeResult<std::string>::Failure(std::move(bytes.Error()));
     const std::string ext = MediaExtFromMimeOrPath(*asset);
     add_def(ext, MimeForImageExt(ext));
     const std::string part = "ppt/media/image" + std::to_string(next_media_idx++) + "." + ext;
     entries.push_back(internal::ZipWriteEntry{
         .path = part,
-        .data = asset->bytes,
+        .data = std::move(bytes.Value()),
         .compress = false,
     });
     media_part_map.emplace(media_id, part);
-    return part;
+    return OfficeResult<std::string>::Success(part);
   };
 
   const bool threaded = std::any_of(pres->slides.begin(), pres->slides.end(), [](const Slide& slide) {
@@ -2454,7 +2454,9 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         EmitDrawingXfrm(sp, ex, ey, ew, eh, el.rotation_deg);
         sp.append_child("a:prstGeom").append_attribute("prst") = "rect";
       } else if (el.kind == SlideElementKind::Picture && !el.image_id.empty()) {
-        const std::string mpart = ensure_ppt_media(el.image_id);
+        auto media = ensure_ppt_media(el.image_id);
+        if (!media.Succeeded()) return OfficeResult<Bytes>::Failure(std::move(media.Error()));
+        const auto& mpart = media.Value();
         if (!mpart.empty()) {
           const std::string img_rid = "rImg" + std::to_string(next_srel++);
           const std::string fname = mpart.substr(mpart.find_last_of('/') + 1);
