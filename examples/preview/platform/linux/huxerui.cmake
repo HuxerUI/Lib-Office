@@ -57,6 +57,18 @@ set(CPACK_PRE_BUILD_SCRIPTS "@CMAKE_CURRENT_FUNCTION_LIST_DIR@/package/rpm_depen
 ]=] @ONLY)
         return()
     endif ()
+
+    # The SDK leaves GTK dependencies on the host, but bundled Poppler can
+    # require Ubuntu's JPEG 8 ABI even when the host's GTK uses another ABI.
+    find_library(OFFICE_APPIMAGE_JPEG8 NAMES libjpeg.so.8)
+    if (OFFICE_APPIMAGE_JPEG8)
+        file(REAL_PATH "${OFFICE_APPIMAGE_JPEG8}" jpeg_library)
+        install(FILES "${jpeg_library}" DESTINATION usr/lib/compat
+                RENAME libjpeg.so.8 COMPONENT "${install_component}")
+        install(FILES /usr/share/doc/libjpeg-turbo8/copyright
+                DESTINATION usr/share/doc/libjpeg-turbo8 COMPONENT "${install_component}" OPTIONAL)
+    endif ()
+
     install(PROGRAMS "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/package/AppRun"
             DESTINATION .
             COMPONENT "${install_component}"
