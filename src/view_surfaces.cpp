@@ -1517,14 +1517,9 @@ View SlideStageView(OfficeController controller, bool editable) {
           },
       });
 
-  return ScrollView(
-      Column {
-        Row {
-          Spacer(),
-          std::move(stage_canvas),
-          Spacer(),
-        },
-      }.With(Padding(28.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+  return ScrollView(std::move(stage_canvas))
+      .ScrollBothAxes()
+      .FillViewport()
       .With(Grow(), Background(pal.desk_bg), ScrollBar())
       .On<ViewEvents::ScrollInput>([controller](const ScrollInputEvent& ev) {
         if (ev.modifiers.control) {

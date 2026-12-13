@@ -413,17 +413,17 @@ void PaintSlideElement(PaintContext& paint, const OfficeDocument& doc, const Sli
   if (el.kind == SlideElementKind::Shape && el.shape_kind != SlideShapeKind::None) {
     if (el.shape_kind == SlideShapeKind::Rectangle) {
       const CornerRadii cr{2.0F * scale};
-      if (el.has_shadow) paint.DrawRect({r.x + 3.0F * scale, r.y + 4.0F * scale, r.width, r.height}, shadow_col, cr);
+      if (el.has_shadow) paint.DrawShadow(r, shadow_col, {}, 6.0F * scale, 0.0F, cr);
       paint.FillPath(Path::RoundedRect(r, cr), shape_brush);
       paint.DrawBorder(r, stroke_c, shape_stroke, cr);
     } else if (el.shape_kind == SlideShapeKind::RoundedRect) {
       const CornerRadii cr{14.0F * scale};
-      if (el.has_shadow) paint.DrawRect({r.x + 3.0F * scale, r.y + 4.0F * scale, r.width, r.height}, shadow_col, cr);
+      if (el.has_shadow) paint.DrawShadow(r, shadow_col, {}, 6.0F * scale, 0.0F, cr);
       paint.FillPath(Path::RoundedRect(r, cr), shape_brush);
       paint.DrawBorder(r, stroke_c, shape_stroke, cr);
     } else if (el.shape_kind == SlideShapeKind::Badge) {
       const CornerRadii cr{std::min(r.height, r.width) * 0.5F};
-      if (el.has_shadow) paint.DrawRect({r.x + 2.0F * scale, r.y + 3.0F * scale, r.width, r.height}, shadow_col, cr);
+      if (el.has_shadow) paint.DrawShadow(r, shadow_col, {}, 6.0F * scale, 0.0F, cr);
       paint.FillPath(Path::RoundedRect(r, cr), shape_brush);
       paint.DrawBorder(r, stroke_c, shape_stroke, cr);
     } else if (el.shape_kind == SlideShapeKind::Ellipse) {
@@ -440,7 +440,7 @@ void PaintSlideElement(PaintContext& paint, const OfficeDocument& doc, const Sli
         else ell.LineTo(pt);
       }
       ell.Close();
-      if (el.has_shadow) paint.DrawPathShadow(ell, shadow_col, {3.0F * scale, 4.0F * scale}, 6.0F * scale);
+      if (el.has_shadow) paint.DrawPathShadow(ell, shadow_col, {}, 6.0F * scale);
       paint.FillPath(ell, shape_brush);
       paint.StrokePath(ell, stroke_c, shape_stroke);
     } else if (el.shape_kind == SlideShapeKind::ArrowRight) {
@@ -456,7 +456,7 @@ void PaintSlideElement(PaintContext& paint, const OfficeDocument& doc, const Sli
           .LineTo({head_x, shaft_b})
           .LineTo({r.x, shaft_b})
           .Close();
-      if (el.has_shadow) paint.DrawPathShadow(arr, shadow_col, {3.0F * scale, 4.0F * scale}, 5.0F * scale);
+      if (el.has_shadow) paint.DrawPathShadow(arr, shadow_col, {}, 5.0F * scale);
       paint.FillPath(arr, shape_brush);
       paint.StrokePath(arr, stroke_c, shape_stroke);
     } else if (el.shape_kind == SlideShapeKind::DoubleArrow) {
@@ -478,7 +478,7 @@ void PaintSlideElement(PaintContext& paint, const OfficeDocument& doc, const Sli
           .LineTo({lx, shaft_b})
           .LineTo({lx, r.y + r.height})
           .Close();
-      if (el.has_shadow) paint.DrawPathShadow(arr, shadow_col, {3.0F * scale, 4.0F * scale}, 5.0F * scale);
+      if (el.has_shadow) paint.DrawPathShadow(arr, shadow_col, {}, 5.0F * scale);
       paint.FillPath(arr, shape_brush);
       paint.StrokePath(arr, stroke_c, shape_stroke);
     } else if (el.shape_kind == SlideShapeKind::Line) {
@@ -510,7 +510,7 @@ void PaintSlideElement(PaintContext& paint, const OfficeDocument& doc, const Sli
     }
   } else if ((el.kind == SlideElementKind::TextBox || el.kind == SlideElementKind::Shape) && !el.borderless) {
     const CornerRadii cr{6.0F * scale};
-    if (el.has_shadow) paint.DrawRect({r.x + 3.0F * scale, r.y + 4.0F * scale, r.width, r.height}, shadow_col, cr);
+    if (el.has_shadow) paint.DrawShadow(r, shadow_col, {}, 6.0F * scale, 0.0F, cr);
     paint.FillPath(Path::RoundedRect(r, cr), shape_brush);
     paint.DrawBorder(r, stroke_c, shape_stroke, cr);
   } else if (!el.fill_rgb.empty() || !el.stroke_rgb.empty()) {
@@ -548,6 +548,7 @@ struct StageSharedState {
   PopupHandle edit_popup;
   State<PointerCursorKind> cursor_kind;
   Point window_origin{};
+  float stage_width = 0.0F;
   std::optional<LayerId> active_edit_layer;
   bool inline_edit_active = false;
   std::function<void(std::size_t, std::size_t, std::string, Rect, float, TextAlign)> open_inline_editor;
@@ -576,6 +577,30 @@ void PaintSlideElementWithRotation(PaintContext& paint, const OfficeDocument& do
   PaintSlideElement(paint, doc, slide, el, r, scale, theme);
 }
 
+struct SlideSizing {
+  using Value = SlideSizing;
+  float aspect = 16.0F / 9.0F;
+  float zoom = 1.0F;
+  bool operator==(const SlideSizing&) const = default;
+};
+
+class SlideStageLayout final : public Layout<SlideStageLayout> {
+public:
+  using Layout::Layout;
+
+  static LayoutResult Measure(LayoutContext& context, ViewNode& node, Constraints constraints) {
+    // FillViewport supplies the usable viewport as minimum extents on both scroll axes.
+    const auto sizing = node.LayoutValueOr<SlideSizing>({});
+    const float fit = std::min(constraints.min_width, constraints.min_height * sizing.aspect);
+    const float width = std::max(1.0F, fit * sizing.zoom);
+    const float height = width / sizing.aspect;
+    auto& stage = node.ChildAt(0);
+    context.Measure(stage, {width, width, height, height});
+    const Size area = constraints.Constrain({width, height});
+    return LayoutResult{}.SetSize(area).Place(stage, {(area.width - width) * 0.5F, (area.height - height) * 0.5F});
+  }
+};
+
 struct SlideStageModifier;
 
 class SlideStageExtension final : public NodeExtension {
@@ -595,6 +620,7 @@ public:
   PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer& measurer) override {
     links_.Update(shared_->controller, measurer, node.ContentBounds());
     shared_->window_origin = node.LocalToWindow(Point{0.0F, 0.0F});
+    shared_->stage_width = node.ContentBounds().width;
     const std::uint64_t d_rev = ControllerAccess::DocRevision(shared_->controller);
     const std::uint64_t u_rev = ControllerAccess::UiRevision(shared_->controller);
     const bool changed = (d_rev != obs_doc_rev_ || u_rev != obs_ui_rev_ || dirty_paint_);
@@ -1485,11 +1511,7 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
     return Column {}.With(Frame{.width = 640.0F, .height = 360.0F});
   }
   const auto& pres = *doc->AsPresentation();
-  const float zoom = controller.Zoom();
-  const float aspect_h = static_cast<float>(pres.slide_height_pt / std::max(1.0, pres.slide_width_pt));
-  const float stage_w = std::clamp(static_cast<float>(pres.slide_width_pt) * 0.62F * zoom, 420.0F, 1280.0F);
-  const float stage_h = stage_w * aspect_h;
-  const float scale = static_cast<float>(stage_w / std::max(100.0, pres.slide_width_pt));
+  const float aspect = static_cast<float>(std::max(100.0, pres.slide_width_pt) / std::max(100.0, pres.slide_height_pt));
 
   const std::uint64_t d_rev = ControllerAccess::DocRevision(controller);
   const std::uint64_t u_rev = ControllerAccess::UiRevision(controller);
@@ -1619,10 +1641,9 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
 
   const PointerCursorKind cur_cursor = cursor_kind;
 
-  return Column {}.With(
-      Frame{.width = stage_w, .height = stage_h},
+  View stage = Column {}.Key("office.slide.stage").With(
       Border(Color::Rgb(203, 210, 220), 1.0F),
-      Shadow{Color::Rgb(15, 23, 42, 0.14F), {0.0F, 6.0F}, 20.0F, 0.0F},
+      Shadow{.color = Color::Rgb(15, 23, 42, 0.14F), .blur_radius = 20.0F},
       Focusable{},
       stage_handle,
       PointerCursor(cur_cursor),
@@ -1632,7 +1653,7 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
           shared->callbacks.on_context_menu(shared->controller.Presentation().SelectedElementIndex(), window_pos);
         }
       })
-      .On<ViewEvents::KeyDown>([shared, controller, scale](const KeyEvent& ev) {
+      .On<ViewEvents::KeyDown>([shared, controller](const KeyEvent& ev) {
         if (shared->inline_edit_active) return false;
         const bool ctrl = (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt;
         if (ev.key == Key::F5) {
@@ -1670,6 +1691,7 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
         }
         if (ev.key == Key::Enter && IsTextEditableSlideElement(sl.elements[*sel].kind)) {
           const auto& el = sl.elements[*sel];
+          const float scale = static_cast<float>(shared->stage_width / std::max(100.0, p.slide_width_pt));
           const RectPt rp = ResolveElementRectPt(sl, *sel, p.slide_width_pt, p.slide_height_pt);
           if (shared->open_inline_editor) {
             shared->open_inline_editor(
@@ -1697,6 +1719,9 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
         }
         return false;
       });
+  return SlideStageLayout{std::move(stage)}
+      .LayoutValue<SlideSizing>(SlideSizing{aspect, controller.Zoom()})
+      .With(Padding(28.0F));
 }
 
 namespace {
@@ -1937,7 +1962,7 @@ public:
     const auto tr = cur_slide.transition;
     const bool animating = (raw_t < 0.999F && prev_idx != idx && tr != SlideTransitionEffect::None);
 
-    paint.DrawShadow(stage, Color::Rgb(0, 0, 0, 0.45F), {0.0F, 8.0F}, 28.0F, 0.0F);
+    paint.DrawShadow(stage, Color::Rgb(0, 0, 0, 0.45F), {}, 28.0F, 0.0F);
     paint.PushClip(stage);
     if (!animating) {
       PaintSlideContentWithAnim(paint, *doc, cur_slide, pres, stage, std::nullopt, step_count, anim_progress_);

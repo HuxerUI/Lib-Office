@@ -56,6 +56,51 @@ View WordPages() {
   return WordCanvasView(session, {.page_width = 420.0F});
 }
 
+OfficeController editor;
+
+View SlideEditor() {
+  editor = UseOfficeController();
+  if (!editor.Document()) editor.Load(OfficeDocument::CreatePresentation());
+  return OfficeView(editor);
+}
+
+void TestSlideStageFit() {
+  Application app(SlideEditor);
+  constexpr float thumbnails = 198;
+  constexpr float notes = 36;
+  UiTest ui(app, {.viewport = {1600 + thumbnails, 800 + notes}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const auto stage = ui.Find(UiSelector::Key("office.slide.stage"));
+  auto bounds = stage.One().bounds;
+  EXPECT(office_test::Near(bounds.height, 744));
+  EXPECT(office_test::Near(bounds.width, 744 * 16.0 / 9.0));
+  EXPECT(office_test::Near(bounds.x + bounds.width * 0.5, thumbnails + 800));
+  EXPECT(office_test::Near(bounds.y, 28));
+  editor.Presentation().SetShowSpeakerNotes(false);
+  ui.Pump();
+  EXPECT(office_test::Near(stage.One().bounds.height, 744 + notes));
+  ui.SetWindowMetrics({.viewport = {560 + thumbnails, 640}});
+  ui.Pump();
+  bounds = stage.One().bounds;
+  EXPECT(office_test::Near(bounds.width, 504));
+  EXPECT(office_test::Near(bounds.height, 283.5));
+  EXPECT(office_test::Near(bounds.y + bounds.height * 0.5, 320));
+  editor.SetZoom(1.5F);
+  ui.Pump();
+  EXPECT(office_test::Near(stage.One().bounds.width, 756));
+  const Point consumed = ui.SendScroll({.position = {300, 320}, .delta_x = 120});
+  EXPECT(std::fabs(consumed.x) > 0.0F);
+  editor.ResetZoom();
+  ui.Pump();
+  EXPECT(office_test::Near(stage.One().bounds.x, thumbnails + 28));
+
+  auto deck = OfficeDocument::CreatePresentation();
+  deck.AsPresentation()->slide_height_pt = 720;
+  editor.Load(std::move(deck));
+  ui.Pump();
+  EXPECT(office_test::Near(stage.One().bounds.height, 378));
+}
+
 void TestWordUndoCaret() {
   auto doc = OfficeDocument::CreateWord();
   auto& paragraph = doc.AsWord()->blocks.front().paragraph;
@@ -316,6 +361,7 @@ int main() {
     TestGridDimensions();
     TestGridLink();
     TestSlideLink();
+    TestSlideStageFit();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;
