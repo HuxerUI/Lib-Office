@@ -12,6 +12,25 @@ const Slide& ActiveSlide(const OfficeController& c) {
   return c.Document()->AsPresentation()->slides[c.Presentation().ActiveSlideIndex()];
 }
 
+void TestMixedRunStyles() {
+  OfficeController c(OfficeDocument::CreatePresentation());
+  auto presentation = c.Presentation();
+  EXPECT(presentation.AddTextBox("Alpha"));
+  const auto a = presentation.SelectedElementIndex().value();
+  EXPECT(presentation.AddTextBox("Beta"));
+  const auto b = presentation.SelectedElementIndex().value();
+  const auto bold = [&](std::size_t index) { return ActiveSlide(c).elements[index].paragraphs[0].runs[0].bold; };
+  if (bold(a) == bold(b)) EXPECT(presentation.ToggleSelectedElementBold());
+  EXPECT(bold(a) != bold(b));
+  presentation.SetSelectedElements({a, b});
+  EXPECT(presentation.ToggleSelectedElementBold());
+  EXPECT(bold(a) && bold(b));
+  EXPECT(presentation.ToggleSelectedElementBold());
+  EXPECT(!bold(a) && !bold(b));
+  EXPECT(c.Undo());
+  EXPECT(bold(a) && bold(b));
+}
+
 void TestSlideRichTextShapesGroupTableChartsAndRoundTrip() {
   OfficeDocument doc = OfficeDocument::CreatePresentation("Q4 Launch");
   OfficeController c(doc);
@@ -189,6 +208,7 @@ void TestSlideAnimationsMasterPresenterAndRoundTrip() {
 } // namespace
 
 void RunPresentationFeatureTests() {
+  TestMixedRunStyles();
   std::printf("Running TestSlideRichTextShapesGroupTableChartsAndRoundTrip...\n");
   TestSlideRichTextShapesGroupTableChartsAndRoundTrip();
   std::printf("Running TestSlideAnimationsMasterPresenterAndRoundTrip...\n");

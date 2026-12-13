@@ -1089,79 +1089,48 @@ bool PresentationController::SetSelectedElementAppearance(const SlideElementAppe
   return true;
 }
 
-bool PresentationController::ToggleSelectedElementBold() const {
-  const std::vector<std::size_t> sel = SelectedElements();
-  if (sel.empty() || !impl_->doc || !impl_->doc->AsPresentation()) return false;
-  if (impl_->active_slide >= impl_->doc->AsPresentation()->slides.size()) return false;
-  const auto& els_ro = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
-  bool all_on = true;
+namespace {
+
+bool ToggleSelectedRunStyle(internal::ControllerImpl& impl, const std::vector<std::size_t>& selection,
+                            bool OfficeRun::*style) {
+  if (selection.empty()) return false;
+  const auto& elements = impl.doc->AsPresentation()->slides[impl.active_slide].elements;
   bool any_run = false;
-  for (std::size_t idx : sel) {
-    if (idx >= els_ro.size()) continue;
-    for (const auto& p : els_ro[idx].paragraphs) {
-      for (const auto& r : p.runs) { any_run = true; if (!r.bold) all_on = false; }
+  bool all_on = true;
+  for (auto index : selection) {
+    for (const auto& paragraph : elements[index].paragraphs) {
+      for (const auto& run : paragraph.runs) {
+        any_run = true;
+        if (!(run.*style)) all_on = false;
+      }
     }
   }
   if (!any_run) return false;
-  impl_->PushUndoAndDetach();
-  auto& els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
-  for (std::size_t idx : sel) {
-    if (idx >= els.size()) continue;
-    for (auto& p : els[idx].paragraphs) for (auto& r : p.runs) r.bold = !all_on;
+
+  impl.PushUndoAndDetach();
+  auto& editable = impl.doc->AsPresentation()->slides[impl.active_slide].elements;
+  for (auto index : selection) {
+    for (auto& paragraph : editable[index].paragraphs) {
+      for (auto& run : paragraph.runs) run.*style = !all_on;
+    }
   }
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
+  impl.dirty = true;
+  impl.NotifyDocChanged();
   return true;
+}
+
+} // namespace
+
+bool PresentationController::ToggleSelectedElementBold() const {
+  return ToggleSelectedRunStyle(*impl_, SelectedElements(), &OfficeRun::bold);
 }
 
 bool PresentationController::ToggleSelectedElementItalic() const {
-  const std::vector<std::size_t> sel = SelectedElements();
-  if (sel.empty() || !impl_->doc || !impl_->doc->AsPresentation()) return false;
-  if (impl_->active_slide >= impl_->doc->AsPresentation()->slides.size()) return false;
-  const auto& els_ro = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
-  bool all_on = true;
-  bool any_run = false;
-  for (std::size_t idx : sel) {
-    if (idx >= els_ro.size()) continue;
-    for (const auto& p : els_ro[idx].paragraphs) {
-      for (const auto& r : p.runs) { any_run = true; if (!r.italic) all_on = false; }
-    }
-  }
-  if (!any_run) return false;
-  impl_->PushUndoAndDetach();
-  auto& els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
-  for (std::size_t idx : sel) {
-    if (idx >= els.size()) continue;
-    for (auto& p : els[idx].paragraphs) for (auto& r : p.runs) r.italic = !all_on;
-  }
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
-  return true;
+  return ToggleSelectedRunStyle(*impl_, SelectedElements(), &OfficeRun::italic);
 }
 
 bool PresentationController::ToggleSelectedElementUnderline() const {
-  const std::vector<std::size_t> sel = SelectedElements();
-  if (sel.empty() || !impl_->doc || !impl_->doc->AsPresentation()) return false;
-  if (impl_->active_slide >= impl_->doc->AsPresentation()->slides.size()) return false;
-  const auto& els_ro = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
-  bool all_on = true;
-  bool any_run = false;
-  for (std::size_t idx : sel) {
-    if (idx >= els_ro.size()) continue;
-    for (const auto& p : els_ro[idx].paragraphs) {
-      for (const auto& r : p.runs) { any_run = true; if (!r.underline) all_on = false; }
-    }
-  }
-  if (!any_run) return false;
-  impl_->PushUndoAndDetach();
-  auto& els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
-  for (std::size_t idx : sel) {
-    if (idx >= els.size()) continue;
-    for (auto& p : els[idx].paragraphs) for (auto& r : p.runs) r.underline = !all_on;
-  }
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
-  return true;
+  return ToggleSelectedRunStyle(*impl_, SelectedElements(), &OfficeRun::underline);
 }
 
 bool PresentationController::ToggleSelectedElementBullets(bool ordered) const {
