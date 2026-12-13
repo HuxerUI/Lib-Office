@@ -1,3 +1,4 @@
+#include "internal/drawing_theme.h"
 #include "internal/worksheet_geometry.h"
 #include "internal/format_parsers.h"
 #include "internal/comment_threads.h"
@@ -56,17 +57,6 @@ bool IsExcelErrorLiteral(std::string_view v) noexcept {
           v == "#REF!" || v == "#VALUE!" || v == "#SPILL!" || v == "#CALC!");
 }
 
-std::string StripArgbToRgb6(std::string_view raw) {
-  if (!raw.empty() && raw.front() == '#') raw.remove_prefix(1);
-  if (raw.size() == 8) raw.remove_prefix(2);
-  if (raw.size() != 6) return {};
-  std::string out(raw);
-  for (char& ch : out) {
-    if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
-  }
-  return out;
-}
-
 struct XlsxFontInfo {
   bool bold = false;
   bool italic = false;
@@ -89,15 +79,13 @@ struct XlsxXfInfo {
   std::uint32_t font_id = 0;
   std::uint32_t fill_id = 0;
   std::uint32_t border_id = 0;
-  bool apply_font = false;
-  bool apply_fill = false;
-  bool apply_border = false;
   ParagraphAlign align = ParagraphAlign::Default;
   TableVerticalAlign valign = TableVerticalAlign::Center;
   bool wrap_text = false;
 };
 
 struct XlsxDxfInfo {
+  bool bold = false;
   std::string fill_rgb;
   std::string text_rgb;
 };
@@ -117,6 +105,7 @@ struct XlsxSharedContext {
   bool date_system_1904 = false;
   std::vector<std::string> shared_strings;
   XlsxStyleTable styles;
+  SpreadsheetPalette palette;
   std::vector<SheetSummary> sheets;
   std::unordered_map<std::string, std::string> people;
   std::vector<DefinedName> defined_names;
@@ -145,7 +134,10 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
     if (rel.is_external) continue;
     const std::string lt = ToLowerAscii(rel.type);
     if (lt.ends_with("/sharedstrings")) sst_path = rel.resolved_target;
-    else if (lt.ends_with("/styles")) styles_path = rel.resolved_target;
+    else if (lt.ends_with("/theme")) {
+      auto theme = ctx->pkg->ReadXmlPart(rel.resolved_target);
+      if (theme.Succeeded()) ctx->palette.theme.Load(theme.Value().document_element());
+    } else if (lt.ends_with("/styles")) styles_path = rel.resolved_target;
     else if (lt.ends_with("/person")) ReadCommentAuthors(*ctx->pkg, rel.resolved_target, "displayName", ctx->people);
   }
 
@@ -166,6 +158,7 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
   if (ctx->pkg->Store().FindEntry(styles_path, ctx->pkg->Options().wps_compatibility_mode)) {
     if (auto xml = ctx->pkg->ReadXmlPart(styles_path); xml.Succeeded()) {
       pugi::xml_node sroot = xml.Value().document_element();
+      ctx->palette.LoadIndexed(sroot);
       if (auto nfs = FindChildLocal(sroot, "numFmts")) {
         for (pugi::xml_node nf : nfs.children()) {
           if (nf.type() != pugi::node_element || NodeLocalName(nf) != "numFmt") continue;
@@ -196,7 +189,7 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
             if (auto v = AttrLocal(sz, "val")) fi.size_pt = ParseDouble(*v);
           }
           if (auto col = FindChildLocal(f, "color")) {
-            if (auto rgb = AttrLocal(col, "rgb")) fi.color_rgb = StripArgbToRgb6(*rgb);
+            fi.color_rgb = ctx->palette.Resolve(col);
           }
           if (auto nm = FindChildLocal(f, "name")) {
             if (auto v = AttrLocal(nm, "val")) {
@@ -214,11 +207,11 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
           if (auto pf = FindChildLocal(fl, "patternFill")) {
             if (auto pt = AttrLocal(pf, "patternType"); pt && *pt == "solid") {
               if (auto fg = FindChildLocal(pf, "fgColor")) {
-                if (auto r = AttrLocal(fg, "rgb")) rgb = StripArgbToRgb6(*r);
+                rgb = ctx->palette.Resolve(fg);
               }
               if (rgb.empty()) {
                 if (auto bg = FindChildLocal(pf, "bgColor")) {
-                  if (auto r = AttrLocal(bg, "rgb")) rgb = StripArgbToRgb6(*r);
+                  rgb = ctx->palette.Resolve(bg);
                 }
               }
             }
@@ -237,7 +230,7 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
             if (!st || st->empty() || *st == "none") return false;
             if (bi.color_rgb.empty()) {
               if (auto col = FindChildLocal(sn, "color")) {
-                if (auto r = AttrLocal(col, "rgb")) bi.color_rgb = StripArgbToRgb6(*r);
+                bi.color_rgb = ctx->palette.Resolve(col);
               }
             }
             return true;
@@ -249,18 +242,28 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
           ctx->styles.borders.push_back(std::move(bi));
         }
       }
+      std::vector<pugi::xml_node> bases;
+      for (auto xf : FindChildLocal(sroot, "cellStyleXfs").children()) {
+        if (NodeLocalName(xf) == "xf") bases.push_back(xf);
+      }
       if (auto xfs = FindChildLocal(sroot, "cellXfs")) {
         for (pugi::xml_node xf : xfs.children()) {
           if (xf.type() != pugi::node_element || NodeLocalName(xf) != "xf") continue;
           XlsxXfInfo xi;
-          if (auto id_s = AttrLocal(xf, "numFmtId")) if (auto id = ParseU32(*id_s)) xi.num_fmt_id = *id;
-          if (auto id_s = AttrLocal(xf, "fontId")) if (auto id = ParseU32(*id_s)) xi.font_id = *id;
-          if (auto id_s = AttrLocal(xf, "fillId")) if (auto id = ParseU32(*id_s)) xi.fill_id = *id;
-          if (auto id_s = AttrLocal(xf, "borderId")) if (auto id = ParseU32(*id_s)) xi.border_id = *id;
-          if (auto af = AttrLocal(xf, "applyFont")) xi.apply_font = (*af == "1" || *af == "true");
-          if (auto af = AttrLocal(xf, "applyFill")) xi.apply_fill = (*af == "1" || *af == "true");
-          if (auto ab = AttrLocal(xf, "applyBorder")) xi.apply_border = (*ab == "1" || *ab == "true");
-          if (auto al = FindChildLocal(xf, "alignment")) {
+          const auto id = xf.attribute("xfId").as_uint();
+          auto base = id < bases.size() ? bases[id] : pugi::xml_node{};
+          auto effective = [&](const char* key, const char* flag) {
+            auto value = xf.attribute(key);
+            if (!value || (base && !xf.attribute(flag).as_bool(true))) value = base.attribute(key);
+            return value.as_uint();
+          };
+          xi.num_fmt_id = effective("numFmtId", "applyNumberFormat");
+          xi.font_id = effective("fontId", "applyFont");
+          xi.fill_id = effective("fillId", "applyFill");
+          xi.border_id = effective("borderId", "applyBorder");
+          auto al = FindChildLocal(xf, "alignment");
+          if (!al || !xf.attribute("applyAlignment").as_bool(true)) al = FindChildLocal(base, "alignment");
+          if (al) {
             if (auto h = AttrLocal(al, "horizontal")) {
               if (*h == "left") xi.align = ParagraphAlign::Left;
               else if (*h == "center") xi.align = ParagraphAlign::Center;
@@ -281,19 +284,20 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
         for (pugi::xml_node dn : dxfs.children()) {
           if (dn.type() != pugi::node_element || NodeLocalName(dn) != "dxf") continue;
           XlsxDxfInfo di;
+          if (auto b = FindChildLocal(FindChildLocal(dn, "font"), "b")) di.bold = b.attribute("val").as_bool(true);
           if (auto f = FindChildLocal(dn, "font")) {
             if (auto col = FindChildLocal(f, "color")) {
-              if (auto r = AttrLocal(col, "rgb")) di.text_rgb = StripArgbToRgb6(*r);
+              di.text_rgb = ctx->palette.Resolve(col);
             }
           }
           if (auto fl = FindChildLocal(dn, "fill")) {
             if (auto pf = FindChildLocal(fl, "patternFill")) {
               if (auto bg = FindChildLocal(pf, "bgColor")) {
-                if (auto r = AttrLocal(bg, "rgb")) di.fill_rgb = StripArgbToRgb6(*r);
+                di.fill_rgb = ctx->palette.Resolve(bg);
               }
               if (di.fill_rgb.empty()) {
                 if (auto fg = FindChildLocal(pf, "fgColor")) {
-                  if (auto r = AttrLocal(fg, "rgb")) di.fill_rgb = StripArgbToRgb6(*r);
+                  di.fill_rgb = ctx->palette.Resolve(fg);
                 }
               }
             }
@@ -368,7 +372,8 @@ SheetRow ParseRowNode(const XlsxSharedContext& ctx, SharedFormulas& formulas,
                       std::uint32_t& implicit_row,
                       bool evaluate_number_formats,
                       const std::unordered_map<std::string, std::string>* hyperlinks,
-                      const std::unordered_map<std::string, OfficeComment>* comments) {
+                      const std::unordered_map<std::string, OfficeComment>* comments,
+                      const std::unordered_map<unsigned, unsigned>* column_styles = nullptr) {
   SheetRow row;
   if (auto r_attr = AttrLocal(rnode, "r")) {
     if (auto parsed = ParseU32(*r_attr)) {
@@ -401,8 +406,12 @@ SheetRow ParseRowNode(const XlsxSharedContext& ctx, SharedFormulas& formulas,
 
     std::uint32_t num_fmt_id = 0;
     bool has_visual_style = false;
-    if (auto s_attr = AttrLocal(cnode, "s")) {
-      if (auto s_idx = ParseU32(*s_attr)) {
+    {
+      auto s_idx = ParseU32(AttrLocal(cnode, "s").value_or(""));
+      if (!s_idx) s_idx = ParseU32(AttrLocal(rnode, "s").value_or(""));
+      if (!s_idx && column_styles && column_styles->contains(cell.col)) s_idx = column_styles->at(cell.col);
+      if (!s_idx && !ctx.styles.xfs.empty()) s_idx = 0;
+      if (s_idx) {
         cell.style_index = *s_idx;
         if (*s_idx < ctx.styles.xfs.size()) {
           const XlsxXfInfo& xi = ctx.styles.xfs[*s_idx];
@@ -422,13 +431,13 @@ SheetRow ParseRowNode(const XlsxSharedContext& ctx, SharedFormulas& formulas,
             if (fi.size_pt.has_value()) cell.font_size_pt = fi.size_pt;
             if (!fi.color_rgb.empty()) cell.text_rgb = fi.color_rgb;
           }
-          if ((xi.apply_fill || xi.fill_id >= 2) && xi.fill_id < ctx.styles.fills.size()) {
+          if (xi.fill_id >= 2 && xi.fill_id < ctx.styles.fills.size()) {
             if (!ctx.styles.fills[xi.fill_id].empty()) {
               cell.fill_rgb = ctx.styles.fills[xi.fill_id];
               has_visual_style = true;
             }
           }
-          if ((xi.apply_border || xi.border_id > 0) && xi.border_id < ctx.styles.borders.size()) {
+          if (xi.border_id > 0 && xi.border_id < ctx.styles.borders.size()) {
             const XlsxBorderInfo& bi = ctx.styles.borders[xi.border_id];
             cell.border_top = bi.top;
             cell.border_bottom = bi.bottom;
@@ -825,6 +834,12 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
     }
     const auto style = FindChildLocal(table, "tableStyleInfo");
     t.style_name = AttrLocal(style, "name").value_or("");
+    for (std::string_view prefix : {"TableStyleLight", "TableStyleMedium", "TableStyleDark"}) {
+      if (!t.style_name.starts_with(prefix)) continue;
+      const auto n = ParseU32(std::string_view(t.style_name).substr(prefix.size())).value_or(0);
+      if (n && (n - 1) % 7 != 0) t.accent_rgb = ctx.palette.theme.colors[3 + (n - 1) % 7];
+      else t.accent_rgb = ctx.palette.theme.colors[1];
+    }
     t.banded_rows = style.attribute("showRowStripes").as_bool(false);
     t.banded_columns = style.attribute("showColumnStripes").as_bool(false);
     sheet.tables.push_back(std::move(t));
@@ -850,7 +865,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
 
   if (auto spr = FindChildLocal(root, "sheetPr")) {
     if (auto tc = FindChildLocal(spr, "tabColor")) {
-      if (auto rgb = AttrLocal(tc, "rgb")) sheet.tab_color_rgb = StripArgbToRgb6(*rgb);
+      sheet.tab_color_rgb = ctx.palette.Resolve(tc);
     }
   }
   if (!ctx.styles.fonts.empty()) {
@@ -858,6 +873,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
     if (!font.family.empty()) sheet.normal_font_family = font.family;
     sheet.normal_font_size_pt = font.size_pt.value_or(11.0);
   }
+  std::unordered_map<unsigned, unsigned> column_styles;
   const double digit = DigitWidthPx(sheet);
   const auto format = FindChildLocal(root, "sheetFormatPr");
   sheet.default_row_height_pt = std::clamp(format.attribute("defaultRowHeight").as_double(15), 1.0, 409.5);
@@ -875,6 +891,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
       for (auto c = first; c <= last; ++c) {
         if (width > 0) sheet.col_widths_pt[c] = std::min(width, 255.0) * digit;
         if (hidden) sheet.hidden_cols.push_back(c);
+        if (auto style = cn.attribute("style")) column_styles[c] = style.as_uint();
       }
     }
     auto& hidden = sheet.hidden_cols;
@@ -947,7 +964,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
         rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
         if (auto db = FindChildLocal(cfr, "dataBar")) {
           if (auto col = FindChildLocal(db, "color")) {
-            if (auto rgb = AttrLocal(col, "rgb")) rule.fill_rgb = StripArgbToRgb6(*rgb);
+            rule.fill_rgb = ctx.palette.Resolve(col);
           }
         }
         sheet.conditional_rules.push_back(std::move(rule));
@@ -964,6 +981,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
           if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
             rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
             rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
+            rule.bold = ctx.styles.dxfs[*did].bold;
           }
         }
         sheet.conditional_rules.push_back(std::move(rule));
@@ -980,6 +998,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
           if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
             rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
             rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
+            rule.bold = ctx.styles.dxfs[*did].bold;
           }
         }
         sheet.conditional_rules.push_back(std::move(rule));
@@ -994,7 +1013,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
     for (pugi::xml_node rnode : data.children()) {
       if (rnode.type() != pugi::node_element || NodeLocalName(rnode) != "row") continue;
       SheetRow row = ParseRowNode(ctx, formulas, rnode, implicit_row, opts.evaluate_number_formats,
-                                  &hyperlink_map, &comment_map);
+                                  &hyperlink_map, &comment_map, &column_styles);
       if (row.hidden && !opts.include_hidden_rows) continue;
       if (row.cells.empty() && !row.hidden && !row.height_pt) continue;
       for (const auto& c : row.cells) {

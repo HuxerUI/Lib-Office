@@ -249,6 +249,9 @@ struct ConditionalRule {
   /// Optional six-digit uppercase RGB hex text color without '#'.
   std::string text_rgb;
 
+  /// Apply a bold font to cells matching this condition.
+  bool bold = false;
+
   bool operator==(const ConditionalRule&) const = default;
 };
 
@@ -274,6 +277,9 @@ struct SheetTable {
   bool banded_columns = false;
   /// Package part containing additional column, filter and totals metadata.
   std::string source_part;
+
+  /// Theme accent resolved from a built-in table style.
+  std::string accent_rgb;
 
   bool operator==(const SheetTable&) const = default;
 };

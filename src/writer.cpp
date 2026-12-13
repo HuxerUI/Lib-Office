@@ -1,3 +1,4 @@
+#include "internal/drawing_theme.h"
 #include <set>
 #include <map>
 #include <huxerui/office/document.h>
@@ -1012,6 +1013,7 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
   struct DxfDef {
     std::string fill_rgb;
     std::string text_rgb;
+    bool bold = false;
     bool operator==(const DxfDef&) const = default;
   };
 
@@ -1096,18 +1098,45 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
   };
 
   const auto* source = internal::PackageImpl::Source(doc);
+  internal::SpreadsheetPalette palette;
+  pugi::xml_document theme;
   pugi::xml_document original_styles;
   if (source) {
-    auto original = source->ReadXmlPart("xl/styles.xml");
+    std::string styles_part = "xl/styles.xml";
+    for (const auto& [id, rel] : source->LoadRelationships(source->MainPartPath())) {
+      if (rel.is_external) continue;
+      if (rel.type.ends_with("/styles")) styles_part = rel.resolved_target;
+      if (rel.type.ends_with("/theme")) {
+        auto xml = source->ReadXmlPart(rel.resolved_target);
+        if (xml.Succeeded()) {
+          theme = std::move(xml.Value());
+          palette.theme.Load(theme.document_element());
+        }
+      }
+    }
+    auto original = source->ReadXmlPart(styles_part);
     if (original.Succeeded()) original_styles = std::move(original.Value());
   }
   auto original_root = original_styles.document_element();
   auto original_dxfs = internal::FindChildLocal(original_root, "dxfs");
-  std::uint32_t dxf_offset = 0;
-  for (auto node : original_dxfs.children()) if (internal::NodeLocalName(node) == "dxf") ++dxf_offset;
+  palette.LoadIndexed(original_root);
+  std::vector<DxfDef> source_dxfs;
+  for (auto node : original_dxfs.children()) {
+    if (internal::NodeLocalName(node) != "dxf") continue;
+    auto font = internal::FindChildLocal(node, "font");
+    auto bold = internal::FindChildLocal(font, "b");
+    auto pattern = internal::FindChildLocal(internal::FindChildLocal(node, "fill"), "patternFill");
+    auto fill = palette.Resolve(internal::FindChildLocal(pattern, "bgColor"));
+    if (fill.empty()) fill = palette.Resolve(internal::FindChildLocal(pattern, "fgColor"));
+    source_dxfs.push_back({fill, palette.Resolve(internal::FindChildLocal(font, "color")),
+                           bold && bold.attribute("val").as_bool(true)});
+  }
+  const auto dxf_offset = static_cast<std::uint32_t>(source_dxfs.size());
   std::vector<DxfDef> dxfs;
-  auto intern_dxf = [&](const std::string& fill_rgb, const std::string& text_rgb) -> std::uint32_t {
-    DxfDef d{NormalizeRgb6(fill_rgb), NormalizeRgb6(text_rgb)};
+  auto intern_dxf = [&](const std::string& fill_rgb, const std::string& text_rgb, bool bold) -> std::uint32_t {
+    DxfDef d{NormalizeRgb6(fill_rgb), NormalizeRgb6(text_rgb), bold};
+    auto found = std::find(source_dxfs.begin(), source_dxfs.end(), d);
+    if (found != source_dxfs.end()) return static_cast<std::uint32_t>(found - source_dxfs.begin());
     for (std::size_t i = 0; i < dxfs.size(); ++i) {
       if (dxfs[i] == d) return dxf_offset + static_cast<std::uint32_t>(i);
     }
@@ -1157,6 +1186,11 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     r.append_attribute("Type") = type;
     r.append_attribute("Target") = target.c_str();
   };
+  if (theme.document_element()) {
+    add_ovr("/xl/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml");
+    add_wrel("rTheme", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme", "theme/theme1.xml");
+    entries.push_back(MakeXmlEntry("xl/theme/theme1.xml", theme, opts.compress));
+  }
   add_wrel("rStyles", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles", "styles.xml");
   add_wrel("rSst", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings", "sharedStrings.xml");
 
@@ -1346,13 +1380,13 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
       } else if (rule.kind == ConditionalRuleKind::DuplicateValues) {
         cfr.append_attribute("type") = "duplicateValues";
         const std::uint32_t dxf_id = intern_dxf(rule.fill_rgb.empty() ? "FFDDE0" : rule.fill_rgb,
-                                                rule.text_rgb.empty() ? "9C0006" : rule.text_rgb);
+                                                rule.text_rgb.empty() ? "9C0006" : rule.text_rgb, rule.bold);
         cfr.append_attribute("dxfId") = dxf_id;
       } else {
         cfr.append_attribute("type") = "cellIs";
         cfr.append_attribute("operator") =
             (rule.kind == ConditionalRuleKind::GreaterThan) ? "greaterThan" : "lessThan";
-        const std::uint32_t dxf_id = intern_dxf(rule.fill_rgb, rule.text_rgb);
+        const std::uint32_t dxf_id = intern_dxf(rule.fill_rgb, rule.text_rgb, rule.bold);
         cfr.append_attribute("dxfId") = dxf_id;
         char tbuf[64];
         std::snprintf(tbuf, sizeof(tbuf), "%.12g", rule.threshold);
@@ -1870,8 +1904,10 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     }
     for (const auto& d : dxfs) {
       auto dn = dxfs_node.append_child("dxf");
-      if (!d.text_rgb.empty()) {
-        dn.append_child("font").append_child("color").append_attribute("rgb") = ("FF" + d.text_rgb).c_str();
+      if (d.bold || !d.text_rgb.empty()) {
+        auto font = dn.append_child("font");
+        if (d.bold) font.append_child("b");
+        if (!d.text_rgb.empty()) font.append_child("color").append_attribute("rgb") = ("FF" + d.text_rgb).c_str();
       }
       if (!d.fill_rgb.empty()) {
         auto pf = dn.append_child("fill").append_child("patternFill");
@@ -1882,6 +1918,7 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
   }
 
   if (auto styles = internal::FindChildLocal(original_root, "tableStyles")) stroot.append_copy(styles);
+  if (auto colors = internal::FindChildLocal(original_root, "colors")) stroot.append_copy(colors);
   for (auto attr : original_root.attributes()) {
     if (std::string_view(attr.name()).starts_with("xmlns:") && !stroot.attribute(attr.name())) stroot.append_copy(attr);
   }

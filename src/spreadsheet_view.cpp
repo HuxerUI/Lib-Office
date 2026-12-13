@@ -847,7 +847,31 @@ public:
     auto draw_cell_rect = [&](std::uint32_t r, std::uint32_t c, float x, float y, float w, float h, bool is_merged) {
       const OfficeCell* cell = lookup_cell(r, c);
       Color bg_col = (cell && !cell->fill_rgb.empty()) ? ParseHexColor(cell->fill_rgb, Color::White()) : Color::White();
+      bool styled_bold = false;
+      bool table_header = false;
+      std::optional<Color> table_border;
       std::optional<Color> cf_text_override;
+      for (const auto& table : ws.tables) {
+        const auto& a = table.range.start;
+        const auto& b = table.range.end;
+        if (r < a.row || r > b.row || c < a.col || c > b.col) continue;
+        table_header = table.header && r == a.row;
+        styled_bold = table_header || (table.totals && r == b.row);
+        if (table.accent_rgb.empty()) break;
+        const Color tint = ParseHexColor(table.accent_rgb, accent);
+        const bool light = table.style_name.starts_with("TableStyleLight") ||
+                           table.style_name == "TableStyleMedium23";
+        const bool band = (table.banded_rows && (r - a.row - table.header) % 2 == 0) ||
+                          (table.banded_columns && (c - a.col) % 2 == 0);
+        if (styled_bold || light) table_border = tint;
+        if (!cell || cell->fill_rgb.empty()) {
+          const float strength = table_header ? (light ? 0.22F : 1.0F) : (band ? 0.15F : 0.0F);
+          bg_col = Color{1 - (1 - tint.red) * strength, 1 - (1 - tint.green) * strength,
+                         1 - (1 - tint.blue) * strength, 1.0F};
+          if (table_header && !light) cf_text_override = Color::White();
+        }
+        break;
+      }
       std::optional<std::pair<float, Color>> cf_databar;
 
       if (cell && cell->numeric_value.has_value()) {
@@ -877,9 +901,11 @@ public:
             }
           } else if (rule.kind == ConditionalRuleKind::GreaterThan && v > rule.threshold) {
             if (!rule.fill_rgb.empty()) bg_col = ParseHexColor(rule.fill_rgb, bg_col);
+            styled_bold |= rule.bold;
             if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
           } else if (rule.kind == ConditionalRuleKind::LessThan && v < rule.threshold) {
             if (!rule.fill_rgb.empty()) bg_col = ParseHexColor(rule.fill_rgb, bg_col);
+            styled_bold |= rule.bold;
             if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
           }
         }
@@ -909,7 +935,8 @@ public:
           paint.DrawLine({x, y}, {x, y + h}, grid_col, line1);
         }
       }
-      const bool show_af_btn = (has_autofilter && r == 1 && c <= af_max_col && w >= 28.0F);
+      if (table_border) paint.DrawBorder({x, y, w, h}, *table_border, line1);
+      const bool show_af_btn = (table_header || (has_autofilter && r == 1 && c <= af_max_col)) && w >= 28.0F;
       const float right_pad = show_af_btn ? 20.0F : 2.0F;
       if (cell) {
         const std::string disp = (show_formulas && !cell->formula.empty())
@@ -927,7 +954,7 @@ public:
           paint.PushClip({x + 2.0F, y + 1.0F, std::max(0.0F, w - right_pad + 2.0F), std::max(0.0F, h - 2.0F)});
           paint.DrawText({x + 2.0F, y, std::max(0.0F, w - 2.0F - right_pad), h}, disp,
                          TextStyle{MakeCellFont(cell->font_family.empty() ? ws.normal_font_family : cell->font_family, csz,
-                                                cell->bold ? FontWeight::Bold : FontWeight::Regular,
+                                                (cell->bold || styled_bold) ? FontWeight::Bold : FontWeight::Regular,
                                                 cell->italic ? FontSlant::Italic : FontSlant::Normal),
                                    txt_c,
                                    cell->underline ? TextDecoration::Underline : TextDecoration::None},

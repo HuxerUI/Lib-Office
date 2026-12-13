@@ -122,6 +122,38 @@ void TestOle2AndEncryptedProbe() {
   EXPECT(!opened_doc.Succeeded() && opened_doc.Error().code == OfficeErrorCode::LegacyBinaryFormat);
 }
 
+void TestSpreadsheetThemeAndStyles() {
+  const internal::ZipWriteEntry entries[] = {
+      {"xl/workbook.xml", ToBytes(R"(<workbook xmlns:r="rel"><sheets><sheet name="Data" sheetId="1" r:id="s"/></sheets></workbook>)")},
+      {"xl/_rels/workbook.xml.rels", ToBytes(R"(<Relationships>
+        <Relationship Id="s" Type="urn:rel/worksheet" Target="worksheets/sheet1.xml"/>
+        <Relationship Id="t" Type="urn:rel/theme" Target="theme/theme1.xml"/></Relationships>)")},
+      {"xl/theme/theme1.xml", ToBytes(R"(<theme><clrScheme><accent1><srgbClr val="2266AA"/></accent1></clrScheme></theme>)")},
+      {"xl/styles.xml", ToBytes(R"(<styleSheet>
+        <fonts><font/><font><b/><color theme="4"/></font></fonts>
+        <cellStyleXfs><xf/><xf fontId="1"/></cellStyleXfs>
+        <cellXfs><xf/><xf xfId="1" applyFont="0" fontId="0"/></cellXfs>
+        <dxfs><dxf><font><b/><color indexed="10"/></font></dxf></dxfs></styleSheet>)")},
+      {"xl/worksheets/sheet1.xml", ToBytes(R"(<worksheet><cols><col min="2" max="2" style="1"/></cols>
+        <sheetData><row r="1"><c r="B1"><v>123</v></c></row></sheetData>
+        <conditionalFormatting sqref="B1:B5"><cfRule type="cellIs" operator="greaterThan" dxfId="0">
+        <formula>90</formula></cfRule></conditionalFormatting></worksheet>)")},
+  };
+  auto bytes = internal::BuildZipArchive(entries);
+  for (int i = 0; i < 3; ++i) {
+    auto opened = OfficeDocument::Open(bytes.Value());
+    EXPECT(opened.Succeeded());
+    if (!opened.Succeeded()) return;
+    const auto& sheet = opened.Value().AsWorkbook()->sheets.front();
+    const auto* c = sheet.CellAt(1, 2);
+    EXPECT(c && c->bold && c->text_rgb == "2266AA");
+    EXPECT(sheet.conditional_rules.size() == 1 && sheet.conditional_rules.front().bold &&
+           sheet.conditional_rules.front().text_rgb == "FF0000");
+    bytes = opened.Value().SaveToBytes();
+    EXPECT(bytes.Succeeded());
+  }
+}
+
 void TestSharedFormulas() {
   const internal::ZipWriteEntry entries[] = {
       {"xl/workbook.xml", ToBytes(R"(<workbook xmlns:r="rel"><sheets><sheet name="Data" sheetId="1" r:id="s"/></sheets></workbook>)")},
@@ -1909,6 +1941,7 @@ int main() {
   TestOle2AndEncryptedProbe();
   TestWordStyleInheritance();
   TestWordParagraphAndTableGeometry();
+  TestSpreadsheetThemeAndStyles();
   TestSharedFormulas();
   TestWordRunningFields();
   TestDocxRoundTripStreamingAndWpsQuirks();
