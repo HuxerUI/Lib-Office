@@ -59,6 +59,17 @@ else ()
     huxerui_use_library(huxerui_office TARGET HuxerUI::Print)
 endif ()
 
+# ChartPainter shares the same offscreen rendering path across all document views.
+if (NOT TARGET HuxerUI::Charts)
+    huxerui_use_library(huxerui_office
+            TARGET HuxerUI::Charts
+            URL "https://github.com/HuxerUI/Lib-Charts.git"
+            COMMIT "d975e26fd35b06bca97497d3846d610604de3075"
+    )
+else ()
+    huxerui_use_library(huxerui_office TARGET HuxerUI::Charts)
+endif ()
+
 # Reuse HuxerUI::Markdown (pinned remote commit for native Markdown rendering in the Office Inspector).
 if (NOT TARGET HuxerUI::Markdown)
     set(HUXERUI_MARKDOWN_BUILD_VIEW ON CACHE BOOL "Build the HuxerUI Markdown component")
@@ -95,7 +106,7 @@ set_target_properties(huxerui_office PROPERTIES
         POSITION_INDEPENDENT_CODE ON
 )
 target_compile_features(huxerui_office PUBLIC cxx_std_20)
-target_link_libraries(huxerui_office PUBLIC HuxerUI::Print HuxerUI::Media PRIVATE HuxerUI::Markdown)
+target_link_libraries(huxerui_office PUBLIC HuxerUI::Print HuxerUI::Media PRIVATE HuxerUI::Charts HuxerUI::Markdown)
 target_include_directories(huxerui_office PUBLIC
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
         "$<INSTALL_INTERFACE:include>"

@@ -63,7 +63,8 @@ huxerui_use_library(my_app
 Include `<huxerui/office.h>` to use the `huxerui::office` namespace. All public
 types avoid naming collisions with `huxerui::*` so both namespaces may be imported
 together without ambiguity. The first CMake configure downloads the pinned private
-third-party dependencies via `FetchContent`.
+third-party dependencies via `FetchContent`. If your application already provides
+`HuxerUI::Charts`, use a revision with `ChartPainter` support such as `d975e26`.
 
 ## Quick start
 
@@ -206,6 +207,10 @@ Native vector printing integrates directly with [HuxerUI::Print](https://github.
 call `controller.BuildPrintableDocument()` / `BuildPrintableDocument(doc)` and
 `controller.DefaultPrintOptions()` to submit paginated Word pages, spreadsheet grids,
 or presentation slides to `huxerui::print::PrintService`.
+
+Word, Spreadsheet, and Presentation views render embedded bar, line, and pie charts
+with [HuxerUI::Charts](https://github.com/HuxerUI/Lib-Charts). The Office document
+model retains the chart data and editing state.
 
 ## Editing a document
 
@@ -400,6 +405,7 @@ Private XML and JSON dependencies are downloaded automatically via CMake
 No GPL, AGPL, or LGPL code is used.
 
 - [HuxerUI::Archive](https://github.com/HuxerUI/Lib-Archive) (`libarchive` BSD + `zlib`)
+- [HuxerUI::Charts](https://github.com/HuxerUI/Lib-Charts) (MIT)
 - [HuxerUI::Print](https://github.com/HuxerUI/Lib-Print) (MIT)
 - [pugixml 1.15](https://github.com/zeux/pugixml/blob/v1.15/LICENSE.md) (MIT)
 - [nlohmann/json 3.12.0](https://github.com/nlohmann/json/blob/v3.12.0/LICENSE.MIT) (MIT)

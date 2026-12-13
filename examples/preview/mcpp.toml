@@ -9,7 +9,8 @@ name = "Office Preview"
 id   = "org.huxerui.lib.office.preview"
 
 [dependencies]
-huxerui.huxerui = "0.6.0"
+# The pinned Charts revision still requests SDK 0.5.5.
+huxerui.huxerui = { version = "0.6.0", override = true }
 Office = { path = "../.." }
 
 # `app` is a program on the desktop and the Web and the application's shared library on Android.

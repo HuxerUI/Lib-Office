@@ -136,6 +136,40 @@ void TestWordOverflow() {
   }
 }
 
+void TestEmbeddedCharts() {
+  auto check = [](OfficeDocument doc, std::string_view label) {
+    session.Load(std::move(doc));
+    session.ResetZoom();
+    for (bool compact : {false, true}) {
+      Application app(compact ? +[]() -> View { return FlatDarkTheme(Workspace()); } : Workspace);
+      UiTest ui(app, {.viewport = compact ? Size{560, 640} : Size{1200, 800},
+                      .resource_provider = std::make_shared<OfficeResources>()});
+      ui.Pump();
+      EXPECT(ui.CaptureSnapshot().ToString().find(label) != std::string::npos);
+    }
+  };
+
+  OfficeChart chart{.kind = ChartKind::Bar, .categories = {"East", "West"}, .values = {10, -5},
+                    .anchor_x_pt = 20, .anchor_y_pt = 30, .show_data_labels = true};
+  auto word = OfficeDocument::CreateWord();
+  word.AsWord()->blocks.push_back(DocumentBlock{.kind = BlockKind::Chart, .chart = chart});
+  check(std::move(word), "East");
+
+  auto book = OfficeDocument::CreateWorkbook();
+  chart.kind = ChartKind::Line;
+  chart.series_name = "Actual";
+  chart.extra_series.push_back({"Forecast", {20, 12, 10}, "146C94"});
+  book.AsWorkbook()->sheets.front().charts.push_back(chart);
+  check(std::move(book), "Forecast");
+
+  auto slides = OfficeDocument::CreatePresentation();
+  chart.kind = ChartKind::Pie;
+  chart.values = {2, 3};
+  slides.AsPresentation()->slides.front().elements.push_back(
+      SlideElement{.kind = SlideElementKind::Chart, .width_pt = 400, .height_pt = 200, .chart = chart});
+  check(std::move(slides), "East 40%");
+}
+
 void TestGridDimensions() {
   session.Load(OfficeDocument::CreateWorkbook());
   session.ResetZoom();
@@ -278,6 +312,7 @@ int main() {
     TestOutline();
     TestWordUndoCaret();
     TestWordOverflow();
+    TestEmbeddedCharts();
     TestGridDimensions();
     TestGridLink();
     TestSlideLink();

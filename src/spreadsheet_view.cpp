@@ -1488,7 +1488,6 @@ private:
     paint.DrawLine({r.x + r.width - 6.0F, r.y + r.height - 3.0F}, {r.x + r.width - 3.0F, r.y + r.height - 6.0F},
                    grip_col, StrokeStyle{.width = 1.2F});
 
-    if (ch.values.empty()) return;
     const Rect plot{r.x + 10.0F, r.y + 34.0F, std::max(20.0F, r.width - 20.0F), std::max(20.0F, r.height - 42.0F)};
     PaintOfficeChartPlot(paint, ch, plot, 1.0F, accent, Color::Rgb(30, 41, 59), Color::Rgb(100, 116, 139),
                          Color::Rgb(241, 245, 249));

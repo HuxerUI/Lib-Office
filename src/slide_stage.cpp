@@ -106,20 +106,19 @@ RectPt ResolveElementRectPt(const Slide& slide, std::size_t idx, double slide_w,
   return {ex, std::min(ey, slide_h - 110.0), std::min(340.0, inner_w), 76.0};
 }
 
-void PaintChartInRect(PaintContext& paint, const OfficeChart& ch, Rect r, float scale, Color accent, Color ink) {
+void PaintChartInRect(PaintContext& paint, const OfficeChart& ch, Rect r, float scale, Color accent) {
+  constexpr Color ink = Color::Rgb(30, 41, 59);
   paint.DrawRect(r, Color::Rgb(249, 250, 252), CornerRadii{6.0F * scale});
   paint.DrawBorder(r, Color::Rgb(218, 224, 232), StrokeStyle{.width = std::max(0.75F, 1.0F * scale)},
                    CornerRadii{6.0F * scale});
   const float pad = 12.0F * scale;
-  const float title_h = 22.0F * scale;
+  const float title_h = ch.title.empty() ? 0.0F : 22.0F * scale;
   if (!ch.title.empty() && r.height > title_h * 1.5F) {
     paint.DrawText({r.x + pad, r.y + pad * 0.6F, std::max(0.0F, r.width - pad * 2.0F), title_h}, ch.title,
                    TextStyle{Font::System(std::max(6.0F, 12.5F * scale)).WithWeight(FontWeight::SemiBold), ink},
                    TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
   }
-  const Rect plot{r.x + pad * 0.6F, r.y + pad + title_h, std::max(4.0F, r.width - pad * 1.2F),
-                  std::max(4.0F, r.height - pad * 1.6F - title_h)};
-  if (ch.values.empty() || plot.width < 12.0F || plot.height < 12.0F) return;
+  const Rect plot{r.x + pad * 0.6F, r.y + pad + title_h, r.width - pad * 1.2F, r.height - pad * 1.6F - title_h};
   PaintOfficeChartPlot(paint, ch, plot, scale, accent, ink, Color::Rgb(100, 110, 124), Color::Rgb(226, 232, 240));
 }
 
@@ -353,7 +352,7 @@ void PaintSlideElement(PaintContext& paint, const OfficeDocument& doc, const Sli
     return;
   }
   if (el.kind == SlideElementKind::Chart && el.chart) {
-    PaintChartInRect(paint, *el.chart, r, scale, theme.stripe, theme.title_ink);
+    PaintChartInRect(paint, *el.chart, r, scale, theme.stripe);
     return;
   }
   if (el.kind == SlideElementKind::Picture) {
