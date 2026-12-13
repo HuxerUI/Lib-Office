@@ -79,6 +79,18 @@ const MergedRange* FindMergedRange(const Worksheet& ws, std::uint32_t r, std::ui
   return nullptr;
 }
 
+struct GridDimensions {
+  float row_height;
+  float column_width;
+  float row_header_width;
+};
+
+GridDimensions BaseGridDimensions(const SpreadsheetViewOptions& options, float zoom) {
+  return {std::max(1.0F, options.row_height * zoom),
+          std::max(1.0F, options.default_col_width * zoom),
+          std::max(1.0F, options.row_header_width * zoom)};
+}
+
 struct SpreadsheetSharedState {
   OfficeController controller;
   SpreadsheetViewOptions options;
@@ -90,6 +102,7 @@ struct SpreadsheetSharedState {
   State<float> scroll_y;
   State<PointerCursorKind> cursor_kind;
   Point window_origin{};
+  Size scroll_extent{};
   std::optional<LayerId> active_edit_layer;
   bool inline_edit_active = false;
   SpreadsheetContextTarget last_ctx_target = SpreadsheetContextTarget::Cell;
@@ -760,6 +773,7 @@ public:
 
     const Rect bounds = node.ContentBounds();
     const GridMetrics m = ComputeMetrics(ws, Size{bounds.width, bounds.height});
+    shared_->scroll_extent = {m.max_scroll_x, m.max_scroll_y};
     const float sx = std::clamp<float>(shared_->scroll_x, 0.0F, m.max_scroll_x);
     const float sy = std::clamp<float>(shared_->scroll_y, 0.0F, m.max_scroll_y);
     const auto row_lookup = ControllerAccess::SheetRowLookup(shared_->controller, s_idx);
@@ -1267,9 +1281,10 @@ private:
   GridMetrics ComputeMetrics(const Worksheet& ws, Size vp) const {
     GridMetrics m;
     m.zoom = shared_->controller.Zoom();
-    m.default_row_h = std::max(22.0F, 26.0F * m.zoom);
-    m.default_col_w = std::max(80.0F, 112.0F * m.zoom);
-    m.row_hdr_w = std::max(44.0F, 48.0F * m.zoom);
+    const auto base = BaseGridDimensions(shared_->options, m.zoom);
+    m.default_row_h = base.row_height;
+    m.default_col_w = base.column_width;
+    m.row_hdr_w = base.row_header_width;
     m.col_hdr_h = m.default_row_h;
     m.total_rows = std::max(shared_->options.min_display_rows, ws.max_row + 30);
     m.total_cols = std::max<std::uint32_t>({shared_->options.min_display_cols, ws.max_col + 12, 36U});
@@ -1673,6 +1688,8 @@ struct SpreadsheetGridModifier {
   std::uint64_t ui_rev = 0;
   float scroll_x = 0.0F;
   float scroll_y = 0.0F;
+  SpreadsheetViewOptions options;
+
   bool operator==(const SpreadsheetGridModifier&) const = default;
 };
 
@@ -1944,7 +1961,7 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
       Focusable{},
       grid_handle,
       PointerCursor(cur_cursor),
-      SpreadsheetGridModifier{shared, d_rev, u_rev, sx, sy})
+      SpreadsheetGridModifier{shared, d_rev, u_rev, sx, sy, options})
       .On<ViewEvents::ContextMenuRequested>([shared](Point window_pos) {
         if (shared->callbacks.on_context_menu) {
           shared->callbacks.on_context_menu(shared->last_ctx_target, shared->last_ctx_row,
@@ -1959,15 +1976,8 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
         }
         auto doc = ControllerAccess::SharedDoc(controller);
         if (!doc || !doc->AsWorkbook() || doc->AsWorkbook()->sheets.empty()) return false;
-        const auto& sheets = doc->AsWorkbook()->sheets;
-        const Worksheet& ws = sheets[std::min(controller.Spreadsheet().ActiveSheetIndex(), sheets.size() - 1)];
-        const float zoom = controller.Zoom();
-        const float row_h = std::max(22.0F, 26.0F * zoom);
-        const float col_w = std::max(80.0F, 112.0F * zoom);
-        const std::uint32_t total_rows = std::max(shared->options.min_display_rows, ws.max_row + 30);
-        const std::uint32_t total_cols = std::max<std::uint32_t>({shared->options.min_display_cols, ws.max_col + 12, 36U});
-        const float max_sy = std::max(0.0F, static_cast<float>(total_rows) * row_h - 320.0F);
-        const float max_sx = std::max(0.0F, static_cast<float>(total_cols) * col_w - 480.0F);
+        const float max_sx = shared->scroll_extent.width;
+        const float max_sy = shared->scroll_extent.height;
         if (ev.modifiers.shift || std::fabs(ev.delta_x) > std::fabs(ev.delta_y)) {
           const float dx = (std::fabs(ev.delta_x) > 0.01F) ? -ev.delta_x : -ev.delta_y;
           const float cur_x = shared->scroll_x;
@@ -2078,9 +2088,7 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
 
         auto open_editor_at_anchor = [&](std::string init_txt) {
           const float z = controller.Zoom();
-          const float rh = std::max(22.0F, 26.0F * z);
-          const float cw = std::max(80.0F, 112.0F * z);
-          const float hw = std::max(44.0F, 48.0F * z);
+          const auto [rh, cw, hw] = BaseGridDimensions(shared->options, z);
           const float cur_sx = shared->scroll_x;
           const float cur_sy = shared->scroll_y;
           const std::uint32_t fr = std::min<std::uint32_t>(ws.frozen_rows, 4U);

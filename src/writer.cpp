@@ -1,6 +1,7 @@
 #include <huxerui/office/document.h>
 
 #include "internal/comments.h"
+#include "internal/print_area.h"
 #include "internal/zip.h"
 
 #include <pugixml.hpp>
@@ -1400,9 +1401,24 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     entries.push_back(MakeXmlEntry(spath, sdoc, opts.compress));
   }
 
-  if (!wb->defined_names.empty()) {
+  auto defined_names = wb->defined_names;
+  for (std::size_t i = 0; i < wb->sheets.size(); ++i) {
+    const auto& sheet = wb->sheets[i];
+    if (sheet.print_area_ref.empty()) continue;
+    auto area = internal::PrintAreaRange(sheet.print_area_ref);
+    if (!area) {
+      return OfficeResult<Bytes>::Failure(
+          {OfficeErrorCode::InvalidArgument, "Invalid worksheet print area", sheet.name, std::nullopt});
+    }
+    std::erase_if(defined_names, [i](const DefinedName& item) {
+      return item.name == internal::kPrintAreaName && item.local_sheet_id == i;
+    });
+    defined_names.push_back(DefinedName{std::string(internal::kPrintAreaName),
+                                       internal::PrintAreaFormula(sheet.name, *area), static_cast<std::uint32_t>(i)});
+  }
+  if (!defined_names.empty()) {
     auto dns = wroot.append_child("definedNames");
-    for (const auto& dn : wb->defined_names) {
+    for (const auto& dn : defined_names) {
       auto n = dns.append_child("definedName");
       n.append_attribute("name") = dn.name.c_str();
       if (dn.local_sheet_id.has_value()) n.append_attribute("localSheetId") = *dn.local_sheet_id;

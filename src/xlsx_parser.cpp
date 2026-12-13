@@ -1,6 +1,7 @@
 #include "internal/format_parsers.h"
 
 #include "internal/number_format.h"
+#include "internal/print_area.h"
 
 #include <algorithm>
 #include <charconv>
@@ -115,6 +116,7 @@ struct XlsxSharedContext {
   XlsxStyleTable styles;
   std::vector<SheetSummary> sheets;
   std::vector<DefinedName> defined_names;
+  std::unordered_map<std::size_t, std::string> print_areas;
 };
 
 OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr<PackageImpl> pkg) {
@@ -305,6 +307,21 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
         item.name = std::string(*nm);
         item.formula = InnerText(dn);
         if (auto lid = AttrLocal(dn, "localSheetId")) item.local_sheet_id = ParseU32(*lid);
+        if (item.name == kPrintAreaName && item.local_sheet_id) {
+          std::string_view ref = item.formula;
+          bool quoted = false;
+          for (std::size_t i = 0; i < ref.size(); ++i) {
+            if (ref[i] == '\'') quoted = !quoted;
+            if (!quoted && ref[i] == '!') {
+              ref.remove_prefix(i + 1);
+              break;
+            }
+          }
+          if (auto area = PrintAreaRange(ref)) {
+            ctx->print_areas[*item.local_sheet_id] = PrintAreaRef(*area);
+            continue;
+          }
+        }
         ctx->defined_names.push_back(std::move(item));
       }
     }
@@ -680,6 +697,9 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
   sheet.name = sum.name;
   sheet.sheet_id = sum.sheet_id;
   sheet.visibility = sum.visibility;
+  if (auto it = ctx.print_areas.find(sheet_index); it != ctx.print_areas.end()) {
+    sheet.print_area_ref = it->second;
+  }
 
   const ZipEntryMeta* entry =
       ctx.pkg->Store().FindEntry(sum.part_path, ctx.pkg->Options().wps_compatibility_mode);

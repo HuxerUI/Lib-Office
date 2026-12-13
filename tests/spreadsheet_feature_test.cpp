@@ -281,9 +281,53 @@ void TestXlsxChartPersistenceAndMultiSeries() {
   EXPECT(ws.conditional_rules[1].kind == ConditionalRuleKind::DuplicateValues);
 }
 
+void TestWorksheetPrintArea() {
+  OfficeController ctrl(OfficeDocument::CreateWorkbook());
+  const auto grid = ctrl.Spreadsheet();
+  EXPECT(grid.AddSheet("O'Brien! Q2") == 1);
+  EXPECT(grid.EditCell(210, 13, "Last"));
+  const print::PageGeometry geometry{
+      .paper_size = {600, 300},
+      .printable_area = {30, 20, 540, 251},
+  };
+  auto pages = ctrl.BuildPrintableDocument().paginate(geometry);
+  EXPECT(pages.Succeeded() && pages.Value().size() == 42);
+  EXPECT(!grid.SetActiveSheetPrintArea("A0:B1"));
+  EXPECT(!grid.SetActiveSheetPrintArea("$$A$1:B1"));
+  EXPECT(!grid.SetActiveSheetPrintArea("A1:XFD1048577"));
+  EXPECT(!grid.SetActiveSheetPrintArea("A1:XFE2"));
+  EXPECT(!grid.SetActiveSheetPrintArea("A1:B2,D1:E2"));
+  EXPECT(grid.SetActiveSheetPrintArea("$M$210 : $L$201"));
+  EXPECT(ActiveSheet(ctrl).print_area_ref == "L201:M210");
+  auto snapshot = ctrl.BuildPrintableDocument();
+  EXPECT(ctrl.Undo() && ActiveSheet(ctrl).print_area_ref.empty());
+  EXPECT(ctrl.Redo());
+  pages = snapshot.paginate(geometry);
+  EXPECT(pages.Succeeded() && pages.Value().size() == 1);
+
+  auto bytes = ctrl.SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  if (!bytes.Succeeded()) return;
+  auto parsed = OfficeDocument::Open(bytes.Value());
+  EXPECT(parsed.Succeeded());
+  if (!parsed.Succeeded()) return;
+  const auto& sheets = parsed.Value().AsWorkbook()->sheets;
+  EXPECT(sheets.size() == 2 && sheets[0].print_area_ref.empty() && sheets[1].print_area_ref == "L201:M210");
+  ctrl.Load(std::move(parsed.Value()));
+  grid.SetActiveSheet(1);
+  EXPECT(grid.SetActiveSheetPrintArea(""));
+  pages = ctrl.BuildPrintableDocument().paginate(geometry);
+  EXPECT(pages.Succeeded() && pages.Value().size() == 42);
+  EXPECT(!snapshot.paginate({.paper_size = {40, 40}, .printable_area = {0, 0, 40, 40}}).Succeeded());
+  EXPECT(grid.SetActiveSheetPrintArea("A1:XFD1048576"));
+  pages = ctrl.BuildPrintableDocument().paginate(geometry);
+  EXPECT(!pages.Succeeded() && pages.Error().code == print::PrintErrorCode::InvalidPageRange);
+}
+
 } // namespace
 
 void RunSpreadsheetFeatureTests() {
+  TestWorksheetPrintArea();
   TestSheetChartEditResizeMoveRefresh();
   TestExpandedFormulaEngineAndAbsoluteFill();
   TestTsvPasteAutoFitRowValidationTextToColsNamesAndCf();

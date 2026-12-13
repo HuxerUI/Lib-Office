@@ -1,5 +1,7 @@
 #include <huxerui/office/print.h>
 
+#include "internal/print_area.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -330,39 +332,67 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWorkbook(
   }
   const std::size_t idx = std::min(sheet_idx, wb->sheets.size() - 1);
   const auto& sheet = wb->sheets[idx];
-  const std::uint32_t max_col = std::clamp<std::uint32_t>(sheet.max_col == 0 ? 6 : sheet.max_col, 1, 12);
-  const std::uint32_t max_row = std::clamp<std::uint32_t>(sheet.max_row == 0 ? 1 : sheet.max_row, 1, 200);
+  CellRange range{{1, 1}, {sheet.max_row ? sheet.max_row : 1U, sheet.max_col ? sheet.max_col : 6U}};
+  if (!sheet.print_area_ref.empty()) {
+    const auto area = internal::PrintAreaRange(sheet.print_area_ref);
+    if (!area) {
+      return print::PrintResult<std::vector<print::PagePainter>>::Failure(
+          {print::PrintErrorCode::InvalidDocument, "Invalid worksheet print area."});
+    }
+    range = *area;
+  } else {
+    for (const auto& item : wb->defined_names) {
+      if (item.name == internal::kPrintAreaName && item.local_sheet_id == idx) {
+        return print::PrintResult<std::vector<print::PagePainter>>::Failure(
+            {print::PrintErrorCode::Unsupported, "Set a single rectangular print area before printing this sheet."});
+      }
+    }
+  }
 
   const Rect a = geom.printable_area;
-  const float header_h = 24.0F;
-  const float footer_h = 18.0F;
-  const float row_h = 19.0F;
-  const std::uint32_t rows_per_page = std::max<std::uint32_t>(
-      1, static_cast<std::uint32_t>((a.height - header_h - footer_h - row_h) / row_h));
-  const std::size_t total_pages =
-      static_cast<std::size_t>((max_row + rows_per_page - 1) / rows_per_page);
-
+  constexpr float header_h = 24.0F;
+  constexpr float footer_h = 18.0F;
+  constexpr float row_h = 19.0F;
+  constexpr float row_hdr_w = 36.0F;
+  constexpr float min_col_w = 40.0F;
+  const float body_h = a.height - header_h - footer_h - row_h;
+  if (!std::isfinite(a.width) || !std::isfinite(body_h) || a.width <= row_hdr_w || body_h < row_h) {
+    return print::PrintResult<std::vector<print::PagePainter>>::Failure(
+        {print::PrintErrorCode::InvalidSettings, "Printable area is too small for the worksheet grid."});
+  }
+  const auto rows_per_page = static_cast<std::uint32_t>(std::min(body_h / row_h, 1'048'576.0F));
+  const auto cols_per_page = static_cast<std::uint32_t>(std::clamp((a.width - row_hdr_w) / min_col_w, 1.0F, 12.0F));
+  const auto pages_down = 1 + (range.end.row - range.start.row) / rows_per_page;
+  const auto pages_across = 1 + (range.end.col - range.start.col) / cols_per_page;
+  const std::uint64_t count = static_cast<std::uint64_t>(pages_down) * pages_across;
+  // Lib-Print materializes one painter per page. Reject oversized grids before allocating them.
+  if (count > 100'000) {
+    return print::PrintResult<std::vector<print::PagePainter>>::Failure(
+        {print::PrintErrorCode::InvalidPageRange, "Worksheet exceeds 100,000 pages. Select a smaller print area."});
+  }
+  const auto total_pages = static_cast<std::size_t>(count);
   std::vector<print::PagePainter> painters;
   painters.reserve(total_pages);
   for (std::size_t pi = 0; pi < total_pages; ++pi) {
-    const std::uint32_t r_begin = static_cast<std::uint32_t>(pi) * rows_per_page + 1;
-    const std::uint32_t r_end = std::min(max_row, r_begin + rows_per_page - 1);
-    painters.push_back([doc, idx, geom, max_col, r_begin, r_end, pi, total_pages, row_h, header_h](PaintContext& p) {
+    const auto r_begin = range.start.row + static_cast<std::uint32_t>(pi % pages_down) * rows_per_page;
+    const auto c_begin = range.start.col + static_cast<std::uint32_t>(pi / pages_down) * cols_per_page;
+    const auto r_end = std::min(range.end.row, r_begin + rows_per_page - 1);
+    const auto c_end = std::min(range.end.col, c_begin + cols_per_page - 1);
+    painters.push_back([doc, idx, geom, c_begin, c_end, r_begin, r_end, pi, total_pages](PaintContext& p) {
       const auto& sh = doc->AsWorkbook()->sheets[idx];
       const Rect area = geom.printable_area;
       p.DrawRect({0.0F, 0.0F, geom.paper_size.width, geom.paper_size.height}, Color::White());
       p.DrawText({area.x, area.y, area.width, 18.0F}, sh.name,
                  TextStyle{Font::System(11.0F).WithWeight(FontWeight::Bold), Color::Rgb(33, 115, 70)});
 
-      const float row_hdr_w = 28.0F;
-      const float col_w = (area.width - row_hdr_w) / static_cast<float>(max_col);
+      const float col_w = (area.width - row_hdr_w) / static_cast<float>(c_end - c_begin + 1);
       float y = area.y + header_h;
 
       // Column headers
       p.DrawRect({area.x, y, area.width, row_h}, Color::Rgb(242, 245, 248));
       p.DrawBorder({area.x, y, row_hdr_w, row_h}, Color::Rgb(204, 211, 220), StrokeStyle{.width = 0.5F});
-      for (std::uint32_t c = 1; c <= max_col; ++c) {
-        const Rect cr{area.x + row_hdr_w + static_cast<float>(c - 1) * col_w, y, col_w, row_h};
+      for (std::uint32_t c = c_begin; c <= c_end; ++c) {
+        const Rect cr{area.x + row_hdr_w + static_cast<float>(c - c_begin) * col_w, y, col_w, row_h};
         p.DrawBorder(cr, Color::Rgb(204, 211, 220), StrokeStyle{.width = 0.5F});
         p.DrawText(cr, CellAddress::ColumnToLetters(c),
                    TextStyle{Font::System(8.5F).WithWeight(FontWeight::Bold), Color::Rgb(74, 83, 94)},
@@ -377,8 +407,8 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWorkbook(
         p.DrawText(rh, std::to_string(r), TextStyle{Font::System(8.0F), Color::Rgb(96, 106, 118)},
                    TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
 
-        for (std::uint32_t c = 1; c <= max_col; ++c) {
-          const Rect cr{area.x + row_hdr_w + static_cast<float>(c - 1) * col_w, y, col_w, row_h};
+        for (std::uint32_t c = c_begin; c <= c_end; ++c) {
+          const Rect cr{area.x + row_hdr_w + static_cast<float>(c - c_begin) * col_w, y, col_w, row_h};
           const OfficeCell* cell = sh.CellAt(r, c);
           if (cell && !cell->fill_rgb.empty()) {
             p.DrawRect(cr, ParseHexOr(cell->fill_rgb, Color::White()));

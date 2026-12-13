@@ -1,5 +1,6 @@
 #include "internal/controller_impl.h"
 #include "internal/comments.h"
+#include "internal/print_area.h"
 
 namespace huxerui::office {
 
@@ -613,8 +614,17 @@ bool SpreadsheetController::RemoveNamedRange(std::string_view name) const {
 bool SpreadsheetController::SetActiveSheetPrintArea(std::string a1_range) const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (!a1_range.empty()) {
+    const auto range = internal::PrintAreaRange(a1_range);
+    if (!range) return false;
+    a1_range = internal::PrintAreaRef(*range);
+  }
   impl_->PushUndoAndDetach();
-  impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].print_area_ref = std::move(a1_range);
+  auto& book = *impl_->doc->AsWorkbook();
+  std::erase_if(book.defined_names, [&](const DefinedName& item) {
+    return item.name == internal::kPrintAreaName && item.local_sheet_id == impl_->active_sheet;
+  });
+  book.sheets[impl_->active_sheet].print_area_ref = std::move(a1_range);
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;

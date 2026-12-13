@@ -48,6 +48,22 @@ View Grid() {
   });
 }
 
+View CustomGrid() {
+  return SpreadsheetGridView(session, {.row_height = 44.0F, .default_col_width = 180.0F, .row_header_width = 90.0F});
+}
+
+void TestGridDimensions() {
+  session.Load(OfficeDocument::CreateWorkbook());
+  session.ResetZoom();
+  session.Spreadsheet().SelectCell(4, 4);
+  Application app(CustomGrid);
+  UiTest ui(app, {.viewport = {800, 480}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.TapAt({250, 78});
+  EXPECT(session.Spreadsheet().ActiveCellSelection().Address() == "A1");
+  ui.TapAt({355, 110});
+  EXPECT(session.Spreadsheet().ActiveCellSelection().Address() == "B2");
+}
+
 View SearchBar() {
   return OfficeSearchBar(session);
 }
@@ -176,6 +192,7 @@ int main() {
     TestCommentToggle();
     TestSessionEvents();
     TestOutline();
+    TestGridDimensions();
     TestGridLink();
     TestSlideLink();
   } catch (const std::exception& error) {

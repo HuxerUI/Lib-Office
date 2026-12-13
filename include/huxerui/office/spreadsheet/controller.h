@@ -259,8 +259,8 @@ public:
   bool RemoveNamedRange(std::string_view name) const;
 
   /// @brief Sets the print area of the active worksheet (empty clears it).
-  /// @param a1_range Printable region in A1 notation.
-  /// @return True if the active workbook accepted the change.
+  /// @param a1_range A single rectangular A1 range or cell. Absolute references are accepted.
+  /// @return False if the sheet is unavailable or the range is invalid or outside the Excel grid.
   bool SetActiveSheetPrintArea(std::string a1_range) const;
 
   /// @brief Returns whether the active selection overlaps a merged cell range.

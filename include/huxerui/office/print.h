@@ -12,6 +12,8 @@
 namespace huxerui::office {
 
 /// @brief Builds a paginated vector PrintableDocument for HuxerUI::Print from any OfficeDocument.
+/// Workbook pagination uses the worksheet's print area or its used extent, with additional
+/// pages for overflow on both axes. More than 100,000 pages returns InvalidPageRange.
 /// @param doc Source Word, Spreadsheet, or Presentation document.
 /// @param active_sheet_index Active worksheet index when doc is a workbook.
 /// @return PrintableDocument ready for PrintService::ShowDialogAsync() or SubmitAsync().
