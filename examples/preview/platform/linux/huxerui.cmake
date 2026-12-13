@@ -27,7 +27,7 @@ function(huxerui_configure_linux_project_package target_name install_component)
     endif ()
     if (HUXERUI_LINUX_SYSTEM_PACKAGE)
         file(READ "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/package/example_office.desktop" desktop_entry)
-        string(REGEX REPLACE "(^|\n)Exec=[^\n]*" "\\1Exec=/${package_directory}/bin/$<TARGET_FILE_NAME:${target_name}>"
+        string(REPLACE "Exec=example_office" "Exec=/${package_directory}/bin/$<TARGET_FILE_NAME:${target_name}>"
                 desktop_entry "${desktop_entry}")
         string(REGEX REPLACE "(^|\n)Icon=[^\n]*" "\\1Icon=org.huxerui.lib.office.preview" desktop_entry "${desktop_entry}")
         set(installed_desktop_entry "${CMAKE_CURRENT_BINARY_DIR}/huxerui-package/$<CONFIG>/org.huxerui.lib.office.preview.desktop")

@@ -1,7 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Office Preview
-Exec=example_office
+Exec=example_office %F
 Icon=example_office
-Categories=Utility;
+Categories=Office;
+MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.openxmlformats-officedocument.presentationml.presentation;
 Terminal=false

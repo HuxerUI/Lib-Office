@@ -4,7 +4,10 @@
 #include <huxerui/print.h>
 
 #include <algorithm>
+#include <cctype>
+#include <deque>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -250,6 +253,94 @@ OfficeDocument BuildDemoDeck(const Resources& res) {
   return doc;
 }
 
+const std::vector<std::string> kOfficeExtensions{"docx", "xlsx", "pptx"};
+
+struct DocumentTab {
+  OfficeController controller;
+  std::optional<File> source;
+
+  bool operator==(const DocumentTab&) const = default;
+};
+
+using DocumentTabs = std::vector<DocumentTab>;
+
+struct OpenQueue {
+  std::deque<FileReference> files;
+  State<bool> pending{false};
+  std::optional<WindowHandle> window;
+
+  void Add(FileReference file) {
+    files.push_back(std::move(file));
+    pending = true;
+  }
+};
+
+bool IsOfficeFile(const FileReference& file) {
+  if (file.Type() != FileType::File) return false;
+  const auto name = file.Name();
+  const auto dot = name.rfind('.');
+  if (dot == std::string::npos) return false;
+  std::string ext = name.substr(dot + 1);
+  std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return std::ranges::find(kOfficeExtensions, ext) != kOfficeExtensions.end();
+}
+
+void InstallFileActivation(ApplicationContext& context) {
+  auto queue = std::make_shared<OpenQueue>();
+  context.Provide(queue);
+  auto activate = [queue](const ApplicationActivation& activation) {
+    const auto* opened = std::get_if<FileActivation>(&activation);
+    if (!opened) return;
+    const auto previous_size = queue->files.size();
+    for (const auto& file : opened->files) {
+      if (IsOfficeFile(file)) queue->Add(file);
+    }
+    if (queue->files.size() != previous_size && queue->window) queue->window->Activate();
+  };
+  const auto& startup = UseApplication().StartupActivation();
+  if (startup) activate(*startup);
+  context.OnActivation(activate);
+}
+
+Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController session_anchor,
+                            std::shared_ptr<Resources> resources, State<DocumentTabs> tabs,
+                            State<std::size_t> active_tab, State<std::string> status) {
+  std::string first_error;
+  while (!queue->files.empty()) {
+    FileReference file = std::move(queue->files.front());
+    queue->files.pop_front();
+    const auto source = file.AsFile();
+    const std::string name = file.Name();
+    if (source) {
+      const DocumentTabs& list = tabs;
+      const auto existing = std::ranges::find(list, source, &DocumentTab::source);
+      if (existing != list.end()) {
+        active_tab = static_cast<std::size_t>(existing - list.begin());
+        status = resources->GetString(StringVariant::Format(app::strings::toast_opened, name));
+        continue;
+      }
+    }
+
+    status = resources->GetString(StringVariant::Format(app::strings::toast_opening, name));
+    auto loaded = co_await OfficeDocument::OpenAsync(std::move(file));
+    if (!loaded.Succeeded()) {
+      if (first_error.empty()) {
+        first_error = resources->GetString(
+            StringVariant::Format(app::strings::toast_open_failed, name, loaded.Error().message));
+      }
+      continue;
+    }
+
+    OfficeController controller = session_anchor.CreateSession();
+    controller.Load(std::move(loaded.Value()), name);
+    tabs.Update([&](DocumentTabs& list) { list.push_back({std::move(controller), source}); });
+    active_tab = tabs->size() - 1;
+    status = resources->GetString(StringVariant::Format(app::strings::toast_opened, name));
+  }
+  if (!first_error.empty()) status = std::move(first_error);
+  queue->pending = false;
+}
+
 ImageResource BadgeForFormat(DocumentFormat fmt) {
   if (fmt == DocumentFormat::Xlsx) return app::images::doc_sheet;
   if (fmt == DocumentFormat::Pptx) return app::images::doc_slide;
@@ -320,8 +411,8 @@ View DocTab(ImageResource badge_icon, const std::string& title, bool active, boo
 
 View App() {
   auto session_anchor = UseOfficeController();
-  auto doc_tabs = UseState<std::vector<OfficeController>>({});
-  auto initialized = UseState(false);
+  auto doc_tabs = UseState<DocumentTabs>({});
+  auto open_queue = UseService<OpenQueue>();
   auto resources = UseService<Resources>();
   auto file_picker = UseService<FilePicker>();
   auto tasks = UseTaskScope();
@@ -332,15 +423,14 @@ View App() {
   } catch (...) {
   }
 
-  if (!initialized) {
+  if (doc_tabs->empty() && !open_queue->pending) {
     OfficeController w_ctrl = session_anchor.CreateSession();
     w_ctrl.Load(BuildDemoWordDoc(*resources), resources->GetString(app::strings::tab_word_file));
     OfficeController x_ctrl = session_anchor.CreateSession();
     x_ctrl.Load(BuildDemoWorkbook(*resources), resources->GetString(app::strings::tab_sheet_file));
     OfficeController p_ctrl = session_anchor.CreateSession();
     p_ctrl.Load(BuildDemoDeck(*resources), resources->GetString(app::strings::tab_slide_file));
-    doc_tabs = std::vector<OfficeController>{std::move(w_ctrl), std::move(x_ctrl), std::move(p_ctrl)};
-    initialized = true;
+    doc_tabs = DocumentTabs{{std::move(w_ctrl)}, {std::move(x_ctrl)}, {std::move(p_ctrl)}};
   }
 
   auto active_tab = UseState<std::size_t>(0);
@@ -349,12 +439,25 @@ View App() {
   auto show_search = UseState(false);
   auto status_toast = UseState<std::string>("");
 
-  const std::vector<OfficeController> tabs_snap = doc_tabs;
+  Lifecycle([open_queue, owner_win] {
+    open_queue->window = owner_win;
+    return [open_queue] { open_queue->window.reset(); };
+  }, owner_win);
+
+  Lifecycle([open_queue, tasks, session_anchor, resources, doc_tabs, active_tab, status_toast] {
+    if (open_queue->pending) {
+      tasks.Launch(OpenPendingFiles(open_queue, session_anchor, resources, doc_tabs, active_tab, status_toast));
+    }
+  }, open_queue->pending);
+
+  const DocumentTabs& tabs_snap = doc_tabs;
   if (tabs_snap.empty()) {
-    return Column {}.With(Grow(), Background(Color::White()));
+    return Column {
+      WindowTitleBar { Text(status_toast) },
+    }.With(Grow(), Background(Color::White()));
   }
   const std::size_t safe_idx = std::min<std::size_t>(active_tab, tabs_snap.size() - 1);
-  OfficeController current = tabs_snap[safe_idx];
+  OfficeController current = tabs_snap[safe_idx].controller;
   const DocumentFormat fmt = current.Format();
   const bool presenting = current.Presentation().IsPresenting();
 
@@ -371,34 +474,18 @@ View App() {
                                     : (fmt == DocumentFormat::Pptx ? Color::Rgb(237, 226, 223)
                                                                    : Color::Rgb(225, 232, 241));
 
-  auto open_file_in_new_tab = [session_anchor, file_picker, tasks, resources, doc_tabs, active_tab, status_toast] {
+  auto open_file_in_new_tab = [file_picker, tasks, resources, open_queue, status_toast] {
     if (!file_picker || !file_picker->CanOpenFiles()) {
       status_toast = resources->GetString(app::strings::toast_picker_unavailable);
       return;
     }
-    tasks.Launch([session_anchor, file_picker, resources, doc_tabs, active_tab, status_toast]() -> Task<void> {
+    tasks.Launch([file_picker, resources, open_queue]() -> Task<void> {
       FilePickerFilter filter{
           .name = resources->GetString(app::strings::filter_office_documents),
-          .extensions = {"docx", "xlsx", "pptx"},
+          .extensions = kOfficeExtensions,
       };
       auto picked = co_await file_picker->OpenFileAsync(filter);
-      if (!picked) co_return;
-      const std::string name = picked->Name();
-      status_toast = resources->GetString(StringVariant::Format(app::strings::toast_opening, name));
-      auto loaded = co_await OfficeDocument::OpenAsync(*picked);
-      if (!loaded.Succeeded()) {
-        status_toast = resources->GetString(
-            StringVariant::Format(app::strings::toast_open_failed, loaded.Error().message));
-        co_return;
-      }
-      OfficeController next_ctrl = session_anchor.CreateSession();
-      next_ctrl.Load(std::move(loaded.Value()), name);
-      std::vector<OfficeController> list = doc_tabs;
-      list.push_back(std::move(next_ctrl));
-      const std::size_t new_i = list.size() - 1;
-      doc_tabs = std::move(list);
-      active_tab = new_i;
-      status_toast = resources->GetString(StringVariant::Format(app::strings::toast_opened, name));
+      if (picked) open_queue->Add(std::move(*picked));
     });
   };
 
@@ -414,11 +501,8 @@ View App() {
       next_ctrl.Load(OfficeDocument::CreateWord(resources->GetString(app::strings::untitled_word_title)),
                      resources->GetString(app::strings::untitled_word_file));
     }
-    std::vector<OfficeController> list = doc_tabs;
-    list.push_back(std::move(next_ctrl));
-    const std::size_t new_i = list.size() - 1;
-    doc_tabs = std::move(list);
-    active_tab = new_i;
+    doc_tabs.Update([&](DocumentTabs& list) { list.push_back({std::move(next_ctrl)}); });
+    active_tab = doc_tabs->size() - 1;
   };
 
   auto save_current = [file_picker, tasks, resources, current, status_toast] {
@@ -491,12 +575,12 @@ View App() {
   Views tab_strip_items;
   const bool closable = tabs_snap.size() > 1;
   for (std::size_t i = 0; i < tabs_snap.size(); ++i) {
-    const OfficeController& tab_ctrl = tabs_snap[i];
+    const OfficeController& tab_ctrl = tabs_snap[i].controller;
     tab_strip_items.Add(
         DocTab(BadgeForFormat(tab_ctrl.Format()), tab_ctrl.DisplayName(), i == safe_idx, closable, inactive_tab_bg,
                [active_tab, i] { active_tab = i; },
                [doc_tabs, active_tab, i] {
-                 std::vector<OfficeController> list = doc_tabs;
+                 DocumentTabs list = doc_tabs;
                  if (list.size() <= 1 || i >= list.size()) return;
                  list.erase(list.begin() + static_cast<std::ptrdiff_t>(i));
                  const std::size_t cur = active_tab;
@@ -627,6 +711,6 @@ const Application application{
             .title_bar_height = 40.0F,
         },
         .show_debug_overlay = false,
-        .application_hooks = {office::Install},
+        .application_hooks = {office::Install, InstallFileActivation},
     }
 };

@@ -17,6 +17,22 @@
     <ComponentGroup Id="ApplicationFiles" Directory="INSTALLFOLDER">
       <Files Include="!(bindpath.Application)\**" />
     </ComponentGroup>
+    <Component Id="OfficeFileAssociations" Directory="INSTALLFOLDER">
+      <RegistryKey Root="HKLM" Key="Software\Classes\Applications\example_office.exe">
+        <RegistryValue Name="FriendlyAppName" Type="string" Value="Office Preview" KeyPath="yes" />
+        <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]example_office.exe&quot; &quot;%1&quot;" />
+      </RegistryKey>
+      <?foreach ext in docx;xlsx;pptx ?>
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\example_office.exe\SupportedTypes"
+                       Name=".$(var.ext)" Type="string" Value="" />
+        <RegistryKey Root="HKLM" Key="Software\Classes\HuxerUI.OfficePreview.$(var.ext)">
+          <RegistryValue Type="string" Value="Office Preview ($(var.ext))" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]example_office.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryValue Root="HKLM" Key="Software\Classes\.$(var.ext)\OpenWithProgids"
+                       Name="HuxerUI.OfficePreview.$(var.ext)" Type="string" Value="" />
+      <?endforeach?>
+    </Component>
     <Component Id="ApplicationShortcut" Directory="APPLICATIONPROGRAMMENU">
       <Shortcut Id="ApplicationStartMenuShortcut" Name="Office Preview"
                 Target="[INSTALLFOLDER]example_office.exe" WorkingDirectory="INSTALLFOLDER"
@@ -35,6 +51,7 @@
 
     <Feature Id="Application" Title="Office Preview" Level="1">
       <ComponentGroupRef Id="ApplicationFiles" />
+      <ComponentRef Id="OfficeFileAssociations" />
       <ComponentRef Id="ApplicationShortcut" />
     </Feature>
     <Feature Id="DesktopShortcut" Title="Desktop shortcut" Level="2" AllowAbsent="yes">
