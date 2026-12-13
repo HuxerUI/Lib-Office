@@ -15,6 +15,8 @@ struct VideoAccess {
 
   static std::string_view Extension(std::string_view mime);
 
+  static std::string_view MimeForFilename(std::string_view filename);
+
   static OfficeResult<std::shared_ptr<File>> PlaybackFile(const OfficeDocument& doc, const OfficeVideo& video,
                                                           const File& directory);
 };

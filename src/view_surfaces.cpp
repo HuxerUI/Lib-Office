@@ -1,10 +1,9 @@
 #include <huxerui/office/view.h>
 
 #include "internal/controller_access.h"
-#include "internal/slide_stage.h"
-#include "internal/spreadsheet_view.h"
+#include "internal/paint.h"
 #include "internal/view_chrome.h"
-#include "internal/word_editor.h"
+#include "internal/view_surfaces.h"
 
 #include <huxerui_office_resources.h>
 #include <huxerui/app.h>

@@ -4,46 +4,22 @@
 
 #include "internal/comments.h"
 #include "internal/number_format.h"
-#include "internal/search_util.h"
-#include "internal/zip.h"
+#include "internal/text_util.h"
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
-#include <ctime>
 #include <cstdlib>
+#include <ctime>
 #include <limits>
 
 namespace huxerui::office {
 
 namespace {
 
-std::string ToLowerAscii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) {
-    out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
-  }
-  return out;
-}
-
-bool ContainsQuery(std::string_view text, std::string_view query, bool case_sensitive) {
-  if (query.empty()) return false;
-  if (case_sensitive) return text.find(query) != std::string_view::npos;
-  return ToLowerAscii(text).find(ToLowerAscii(query)) != std::string::npos;
-}
-
-std::string FormatCleanDouble(double v) {
-  if (!std::isfinite(v)) return "#NUM!";
-  if (std::fabs(v - std::round(v)) < 1e-12 && std::fabs(v) < 1e15) {
-    return std::to_string(static_cast<std::int64_t>(std::llround(v)));
-  }
-  char buf[64];
-  std::snprintf(buf, sizeof(buf), "%.12g", v);
-  return buf;
-}
+using internal::FormatCleanDouble;
+using internal::ToLowerAscii;
 
 struct FormulaVal {
   enum class Kind { Number, String, Bool, Error };
@@ -1339,33 +1315,6 @@ OfficeCell* Worksheet::MutableCellAt(std::uint32_t row, std::uint32_t col) noexc
 const OfficeCell* Worksheet::CellByRef(std::string_view a1_ref) const noexcept {
   if (auto rc = CellAddress::Parse(a1_ref)) return CellAt(rc->row, rc->col);
   return nullptr;
-}
-
-void internal::UpdateCellLiteral(OfficeCell& cell, std::string_view input) {
-  cell.numeric_value.reset();
-  cell.bool_value.reset();
-  cell.has_cached_value = false;
-  if (ToLowerAscii(input) == "true" || ToLowerAscii(input) == "false") {
-    const bool b = (ToLowerAscii(input) == "true");
-    cell.type = CellValueType::Boolean;
-    cell.bool_value = b;
-    cell.raw_value = b ? "TRUE" : "FALSE";
-    cell.formatted_value = cell.raw_value;
-  } else {
-    const std::string tmp(input);
-    char* end = nullptr;
-    const double v = std::strtod(tmp.c_str(), &end);
-    if (end != tmp.c_str() && *end == '\0' && std::isfinite(v)) {
-      cell.type = CellValueType::Number;
-      cell.numeric_value = v;
-      cell.raw_value = FormatCleanDouble(v);
-      cell.formatted_value = cell.raw_value;
-    } else {
-      cell.type = CellValueType::String;
-      cell.raw_value = tmp;
-      cell.formatted_value = tmp;
-    }
-  }
 }
 
 bool Worksheet::SetCellInput(std::uint32_t row, std::uint32_t col, std::string_view input) {

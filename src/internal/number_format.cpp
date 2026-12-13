@@ -1,7 +1,12 @@
 #include "internal/number_format.h"
 
+#include "internal/text_util.h"
+
+#include <huxerui/office/spreadsheet/model.h>
+
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 
 namespace huxerui::office::internal {
@@ -82,6 +87,52 @@ std::string AddThousandsSeparators(std::string_view num_str) {
 }
 
 } // namespace
+
+std::string FormatCleanDouble(double v) {
+  if (!std::isfinite(v)) return "#NUM!";
+  if (std::fabs(v - std::round(v)) < 1e-12 && std::fabs(v) < 1e15) {
+    return std::to_string(static_cast<std::int64_t>(std::llround(v)));
+  }
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "%.12g", v);
+  return buf;
+}
+
+std::string FormatWithCommas(double value, int decimals) {
+  char buf[96];
+  std::snprintf(buf, sizeof(buf), "%.*f", decimals, std::fabs(value));
+  auto formatted = AddThousandsSeparators(buf);
+  if (value < 0.0) formatted.insert(formatted.begin(), '-');
+  return formatted;
+}
+
+void UpdateCellLiteral(OfficeCell& cell, std::string_view input) {
+  cell.numeric_value.reset();
+  cell.bool_value.reset();
+  cell.has_cached_value = false;
+  const auto lower = ToLowerAscii(input);
+  if (lower == "true" || lower == "false") {
+    const bool b = lower == "true";
+    cell.type = CellValueType::Boolean;
+    cell.bool_value = b;
+    cell.raw_value = b ? "TRUE" : "FALSE";
+    cell.formatted_value = cell.raw_value;
+  } else {
+    const std::string tmp(input);
+    char* end = nullptr;
+    const double v = std::strtod(tmp.c_str(), &end);
+    if (end != tmp.c_str() && *end == '\0' && std::isfinite(v)) {
+      cell.type = CellValueType::Number;
+      cell.numeric_value = v;
+      cell.raw_value = FormatCleanDouble(v);
+      cell.formatted_value = cell.raw_value;
+    } else {
+      cell.type = CellValueType::String;
+      cell.raw_value = tmp;
+      cell.formatted_value = tmp;
+    }
+  }
+}
 
 std::string BuiltInNumberFormat(std::uint32_t id) {
   switch (id) {
@@ -263,13 +314,7 @@ std::string FormatExcelNumber(double value,
     return formatted;
   }
 
-  // Clean General numeric format
-  if (std::fabs(value - std::round(value)) < 1e-12 && std::fabs(value) < 1e15) {
-    return std::to_string(static_cast<std::int64_t>(std::llround(value)));
-  }
-  char buf[64];
-  std::snprintf(buf, sizeof(buf), "%.12g", value);
-  return buf;
+  return FormatCleanDouble(value);
 }
 
 } // namespace huxerui::office::internal

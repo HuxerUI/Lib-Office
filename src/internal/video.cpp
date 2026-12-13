@@ -6,6 +6,29 @@
 
 namespace huxerui::office::internal {
 
+namespace {
+
+struct VideoFormat {
+  std::string_view mime;
+  std::string_view extension;
+};
+
+constexpr VideoFormat kVideoFormats[] = {
+    {"video/mp4", ".mp4"},
+    {"video/quicktime", ".mov"},
+    {"video/webm", ".webm"},
+    {"video/x-matroska", ".mkv"},
+    {"video/x-msvideo", ".avi"},
+    {"video/avi", ".avi"},
+    {"video/x-ms-wmv", ".wmv"},
+    {"video/x-m4v", ".m4v"},
+    {"video/mpeg", ".mpeg"},
+    {"video/ogg", ".ogv"},
+    {"video/3gpp", ".3gp"},
+};
+
+} // namespace
+
 bool VideoAccess::CanInsert(const OfficeDocument& doc, const OfficeVideo& video, const Bytes& data) {
   if (!data.empty()) {
     return video.source_path.empty() && video.media_id.empty() && !Extension(Mime(doc, video)).empty();
@@ -49,16 +72,19 @@ std::string VideoAccess::Mime(const OfficeDocument& doc, const OfficeVideo& vide
 }
 
 std::string_view VideoAccess::Extension(std::string_view mime) {
-  if (mime == "video/mp4") return ".mp4";
-  if (mime == "video/quicktime") return ".mov";
-  if (mime == "video/webm") return ".webm";
-  if (mime == "video/x-matroska") return ".mkv";
-  if (mime == "video/x-msvideo" || mime == "video/avi") return ".avi";
-  if (mime == "video/x-ms-wmv") return ".wmv";
-  if (mime == "video/x-m4v") return ".m4v";
-  if (mime == "video/mpeg") return ".mpeg";
-  if (mime == "video/ogg") return ".ogv";
-  if (mime == "video/3gpp") return ".3gp";
+  for (const auto& format : kVideoFormats) {
+    if (format.mime == mime) return format.extension;
+  }
+  return {};
+}
+
+std::string_view VideoAccess::MimeForFilename(std::string_view filename) {
+  const auto dot = filename.rfind('.');
+  if (dot == std::string_view::npos) return {};
+  const auto extension = ZipStore::ToLowerAscii(filename.substr(dot));
+  for (const auto& format : kVideoFormats) {
+    if (format.extension == extension) return format.mime;
+  }
   return {};
 }
 

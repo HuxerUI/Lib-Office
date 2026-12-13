@@ -1,12 +1,17 @@
 #pragma once
 
-#include "huxerui/office/model.h"
+#include <string_view>
+
+#include <huxerui/office/model.h>
 #include <huxerui/paint.h>
+#include <huxerui/text.h>
 
 namespace huxerui::office::internal {
 
-/// @brief Formats a compact chart axis or data-label number (e.g. "12.5k", "1.2M", "42").
-std::string FormatChartValue(double value);
+/// Parses RRGGBB with an optional '#' prefix. Invalid colors use the caller's fallback.
+Color ParseHexColor(std::string_view hex, Color fallback);
+
+TextAlign ToTextAlign(ParagraphAlign align);
 
 /// @brief Paints the plot area of an OfficeChart (Pie wedges, clustered Bar, or multi-series Line) with axes, legend, and optional data labels.
 void PaintOfficeChartPlot(PaintContext& paint,

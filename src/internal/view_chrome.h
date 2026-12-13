@@ -77,13 +77,7 @@ struct SlideVisualTheme {
 
 std::string FormatExtName(DocumentFormat fmt);
 
-std::string SafeFirstUtf8CodePoint(std::string_view s, std::string_view fallback = "R");
-
-void SafeTruncateUtf8(std::string& s, std::size_t max_bytes);
-
 OfficePalette PaletteFor(DocumentFormat fmt, OfficeThemeMode mode = OfficeThemeMode::Light);
-
-Color ParseHexColor(std::string_view hex, Color fallback);
 
 Font MakeRunFont(std::string_view family, float size_px, FontWeight weight,
                           FontSlant slant);
@@ -106,9 +100,6 @@ SlideVisualTheme ResolveSlideTheme(SlideTheme id);
 View OfficeIcon(IconKind kind, Color color, float size = 16.0F);
 
 View OfficePopoverShell(View content, float width, const OfficePalette& pal);
-
-View BuildOfficeMenuRows(const PopupContext& ctx, const OfficePalette& pal,
-                                  const std::vector<OfficeMenuOption>& options);
 
 void ShowOfficeMenuPopup(const PopupHandle& popup, const ViewHandle& anchor,
                          const OfficePalette& pal, std::vector<OfficeMenuOption> options,
@@ -168,9 +159,6 @@ View StyleCard(std::string sample, std::string caption, float sample_sz, FontWei
 
 View TableGridPickerBody(PopupContext ctx, OfficePalette pal,
                                   std::function<void(std::size_t, std::size_t)> on_select);
-
-View OfficeChartCard(const OfficeChart& chart, const OfficePalette& pal, float width, float zoom,
-                              std::function<void(ChartKind)> on_switch_kind, std::function<void()> on_remove);
 
 View HyperlinkPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
                                    std::string init_url, std::string init_label);

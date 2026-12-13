@@ -333,7 +333,7 @@ provides its own `model.h` and `controller.h`.
 
 Source files under [src](src) are organized by domain:
 
-- **Core, Package & Parsers**: `types.cpp`, `model.cpp`, `package.cpp`, `office.cpp`, `docx_parser.cpp`, `xlsx_parser.cpp`, `pptx_parser.cpp`, `writer.cpp`
+- **Core, Package & Parsers**: `types.cpp`, `model.cpp`, `package.cpp`, `docx_parser.cpp`, `xlsx_parser.cpp`, `pptx_parser.cpp`, `writer.cpp`
 - **Export, Chunking & Printing**: `export.cpp`, `print.cpp`
 - **Session Controllers**: `controller.cpp` (lifecycle/undo/search/clipboard), `controller_word.cpp`, `controller_spreadsheet.cpp`, `controller_presentation.cpp`
 - **Interactive Views & Surfaces**: `view.cpp`, `view_chrome.cpp`, `view_ribbon.cpp`, `view_surfaces.cpp`, `word_editor.cpp`, `spreadsheet_view.cpp`, `slide_stage.cpp`

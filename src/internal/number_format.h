@@ -4,7 +4,18 @@
 #include <string>
 #include <string_view>
 
+namespace huxerui::office {
+struct OfficeCell;
+}
+
 namespace huxerui::office::internal {
+
+/// Keeps typed values consistent with edited literal text.
+void UpdateCellLiteral(OfficeCell& cell, std::string_view input);
+
+std::string FormatCleanDouble(double value);
+
+std::string FormatWithCommas(double value, int decimals);
 
 /// @brief Returns the built-in OOXML/WPS number format string for numFmtId (0..163), or empty.
 std::string BuiltInNumberFormat(std::uint32_t num_fmt_id);

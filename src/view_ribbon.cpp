@@ -1,10 +1,9 @@
 #include <huxerui/office/view.h>
 
 #include "internal/controller_access.h"
-#include "internal/slide_stage.h"
-#include "internal/spreadsheet_view.h"
+#include "internal/paint.h"
+#include "internal/video.h"
 #include "internal/view_chrome.h"
-#include "internal/word_editor.h"
 
 #include <huxerui_office_resources.h>
 #include <huxerui/app.h>
@@ -216,11 +215,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             auto bytes = co_await picked->ReadBytesAsync();
             if (!bytes.Succeeded() || bytes.Value().empty() || controller.Format() != fmt) co_return;
             OfficeVideo video{.title = picked->Name(), .duration_text = {}};
-            std::string name = video.title;
-            for (auto& ch : name) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-            if (name.ends_with(".mov")) video.mime_type = "video/quicktime";
-            else if (name.ends_with(".webm")) video.mime_type = "video/webm";
-            else if (name.ends_with(".mkv")) video.mime_type = "video/x-matroska";
+            if (auto mime = VideoAccess::MimeForFilename(video.title); !mime.empty()) video.mime_type = mime;
             if (fmt == DocumentFormat::Pptx) controller.Presentation().AddVideo(std::move(video), std::move(bytes.Value()));
             else controller.Word().InsertVideo(std::move(video), std::move(bytes.Value()));
           });

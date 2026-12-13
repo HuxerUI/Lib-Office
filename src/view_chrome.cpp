@@ -1,13 +1,10 @@
 #include <huxerui/office/view.h>
 
-#include "internal/chart_paint.h"
 #include "internal/controller_access.h"
+#include "internal/paint.h"
 #include "internal/para_layout.h"
-#include "internal/slide_stage.h"
-#include "internal/spreadsheet_view.h"
 #include "internal/view_chrome.h"
 #include "internal/video.h"
-#include "internal/word_editor.h"
 
 #include <huxerui_office_resources.h>
 #include <huxerui/app.h>
@@ -56,27 +53,6 @@ std::string FormatExtName(DocumentFormat fmt) {
     default: return "office";
   }
 }
-
-std::string SafeFirstUtf8CodePoint(std::string_view s, std::string_view fallback) {
-  if (s.empty()) return std::string(fallback);
-  const auto lead = static_cast<unsigned char>(s[0]);
-  std::size_t len = 1;
-  if ((lead & 0xE0U) == 0xC0U) len = 2;
-  else if ((lead & 0xF0U) == 0xE0U) len = 3;
-  else if ((lead & 0xF8U) == 0xF0U) len = 4;
-  len = std::min(len, s.size());
-  return std::string(s.substr(0, len));
-}
-
-void SafeTruncateUtf8(std::string& s, std::size_t max_bytes) {
-  if (s.size() <= max_bytes) return;
-  std::size_t cut = max_bytes;
-  while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0U) == 0x80U) {
-    --cut;
-  }
-  s.resize(cut);
-}
-
 
 OfficePalette PaletteFor(DocumentFormat fmt, OfficeThemeMode mode) {
   OfficePalette p;
@@ -134,25 +110,6 @@ OfficePalette PaletteFor(DocumentFormat fmt, OfficeThemeMode mode) {
   }
   return p;
 }
-
-Color ParseHexColor(std::string_view hex, Color fallback) {
-  if (hex.size() == 7 && hex[0] == '#') hex.remove_prefix(1);
-  if (hex.size() != 6) return fallback;
-  auto nyb = [](char c) -> int {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-    return -1;
-  };
-  const int r1 = nyb(hex[0]), r2 = nyb(hex[1]);
-  const int g1 = nyb(hex[2]), g2 = nyb(hex[3]);
-  const int b1 = nyb(hex[4]), b2 = nyb(hex[5]);
-  if (r1 < 0 || r2 < 0 || g1 < 0 || g2 < 0 || b1 < 0 || b2 < 0) return fallback;
-  return Color::Rgb(static_cast<std::uint8_t>((r1 << 4) | r2),
-                    static_cast<std::uint8_t>((g1 << 4) | g2),
-                    static_cast<std::uint8_t>((b1 << 4) | b2));
-}
-
 
 Font MakeRunFont(std::string_view family, float size_px, FontWeight weight, FontSlant slant) {
   if (family == "Consolas" || family == "Courier New" || family == "Cascadia Mono" || family == "Monospace") {
@@ -731,9 +688,8 @@ View OfficePopoverShell(View content, float width, const OfficePalette& pal) {
       CrossAlign(CrossAxisAlignment::Stretch));
 }
 
-
-View BuildOfficeMenuRows(const PopupContext& ctx, const OfficePalette& pal,
-                         const std::vector<OfficeMenuOption>& options) {
+static View BuildOfficeMenuRows(const PopupContext& ctx, const OfficePalette& pal,
+                                const std::vector<OfficeMenuOption>& options) {
   Views rows;
   for (std::size_t i = 0; i < options.size(); ++i) {
     const auto& opt = options[i];
@@ -1351,57 +1307,6 @@ View TableGridPickerBody(PopupContext ctx, OfficePalette pal,
       Column { std::move(rows) }.With(Spacing(4.0F), Padding(5.0F), CrossAlign(CrossAxisAlignment::Start)),
       166.0F, pal);
 }
-
-[[huxerui::composable]]
-View OfficeChartCard(const OfficeChart& chart, const OfficePalette& pal, float width, float zoom,
-                     std::function<void(ChartKind)> on_switch_kind, std::function<void()> on_remove) {
-  const float ch_h = std::max(140.0F, static_cast<float>(chart.height_pt) * zoom);
-  const Color primary = chart.accent_rgb.empty() ? pal.accent : ParseHexColor(chart.accent_rgb, pal.accent);
-
-  std::string display_title = chart.title;
-  if (display_title.size() > 6 && display_title.ends_with(" Chart")) {
-    display_title.resize(display_title.size() - 6);
-    display_title += " " + Tr(strings::chart_suffix);
-  }
-
-  Views header;
-  header.Add(Text(display_title.empty() ? Tr(strings::chart_suffix) : display_title)
-                 .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}));
-  header.Add(Spacer());
-  if (on_switch_kind) {
-    header.Add(MiniToggle(Tr(strings::btn_bar_chart), pal, chart.kind == ChartKind::Bar, true,
-                          FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                          [on_switch_kind] { on_switch_kind(ChartKind::Bar); }, 44.0F));
-    header.Add(MiniToggle(Tr(strings::btn_line_chart), pal, chart.kind == ChartKind::Line, true,
-                          FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                          [on_switch_kind] { on_switch_kind(ChartKind::Line); }, 44.0F));
-    header.Add(MiniToggle(Tr(strings::btn_pie_chart), pal, chart.kind == ChartKind::Pie, true,
-                          FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                          [on_switch_kind] { on_switch_kind(ChartKind::Pie); }, 40.0F));
-  }
-  if (on_remove) {
-    header.Add(MiniIconToggle(IconKind::Trash, pal, false, true, std::move(on_remove), 24.0F));
-  }
-
-  auto chart_copy = std::make_shared<OfficeChart>(chart);
-  View canvas = Canvas([chart_copy, primary, pal](PaintContext& p, Size s) {
-    PaintOfficeChartPlot(p, *chart_copy, {4.0F, 6.0F, std::max(16.0F, s.width - 8.0F), std::max(16.0F, s.height - 10.0F)},
-                         1.0F, primary, pal.ink, pal.ink_muted, pal.hairline);
-  }).With(Frame{.height = ch_h});
-
-  return Column {
-    Row { std::move(header) }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
-    std::move(canvas),
-  }.With(
-      Frame{.max_width = width},
-      Spacing(6.0F),
-      Padding(12.0F),
-      Background(pal.surface),
-      Border(pal.border_strong, 1.0F),
-      CornerRadius(6.0F),
-      CrossAlign(CrossAxisAlignment::Stretch));
-}
-
 
 [[huxerui::composable]]
 View HyperlinkPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,

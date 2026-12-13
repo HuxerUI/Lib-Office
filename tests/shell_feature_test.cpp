@@ -1,6 +1,7 @@
 #include "test_support.h"
-#include "internal/view_chrome.h"
+#include "internal/paint.h"
 #include "internal/video.h"
+#include "internal/view_chrome.h"
 
 #include <cmath>
 
@@ -10,7 +11,27 @@ using namespace huxerui::office;
 namespace office_test {
 namespace {
 
+void TestPaintConversions() {
+  const auto fallback = Color::White();
+  EXPECT(internal::ParseHexColor("#aB01fF", fallback) == Color::Rgb(171, 1, 255));
+  EXPECT(internal::ParseHexColor("ab01ff", fallback) == Color::Rgb(171, 1, 255));
+  EXPECT(internal::ParseHexColor("ab01fg", fallback) == fallback);
+  EXPECT(internal::ParseHexColor("#abc", fallback) == fallback);
+  EXPECT(internal::ToTextAlign(ParagraphAlign::Center) == TextAlign::Center);
+  EXPECT(internal::ToTextAlign(ParagraphAlign::Right) == TextAlign::Trailing);
+  EXPECT(internal::ToTextAlign(ParagraphAlign::Justify) == TextAlign::Leading);
+}
+
 void TestVideoRoundTrip() {
+  using internal::VideoAccess;
+  EXPECT(VideoAccess::MimeForFilename("clip.part.MoV") == "video/quicktime");
+  EXPECT(VideoAccess::MimeForFilename("clip").empty());
+  EXPECT(VideoAccess::MimeForFilename("clip.mp4.bak").empty());
+  EXPECT(VideoAccess::Extension("video/avi") == ".avi");
+  for (auto ext : {".mp4", ".mov", ".webm", ".mkv", ".avi", ".wmv", ".m4v", ".mpeg", ".ogv", ".3gp"}) {
+    EXPECT(VideoAccess::Extension(VideoAccess::MimeForFilename(ext)) == ext);
+  }
+
   const Bytes payload{std::byte{0x1A}, std::byte{0x45}, std::byte{0xDF}, std::byte{0xA3}};
   const OfficeVideo embedded{.media_id = "movie", .title = "Demo", .mime_type = "video/webm",
                              .duration_text = "00:08"};
@@ -187,6 +208,7 @@ void TestThemesPageModesRecentsBackstageAndTemplates() {
 } // namespace
 
 void RunShellFeatureTests() {
+  TestPaintConversions();
   TestVideoRoundTrip();
   std::printf("Running TestThemesPageModesRecentsBackstageAndTemplates...\n");
   TestThemesPageModesRecentsBackstageAndTemplates();

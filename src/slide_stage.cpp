@@ -1,5 +1,5 @@
-#include "internal/slide_stage.h"
-#include "internal/chart_paint.h"
+#include "internal/view_surfaces.h"
+#include "internal/paint.h"
 
 #include <algorithm>
 #include <array>
@@ -28,24 +28,6 @@
 
 namespace huxerui::office::internal {
 namespace {
-
-Color ParseHex(std::string_view hex, Color fallback) {
-  if (hex.size() == 7 && hex.front() == '#') hex.remove_prefix(1);
-  if (hex.size() != 6) return fallback;
-  auto nib = [](char c) -> int {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-    return -1;
-  };
-  const int r0 = nib(hex[0]), r1 = nib(hex[1]);
-  const int g0 = nib(hex[2]), g1 = nib(hex[3]);
-  const int b0 = nib(hex[4]), b1 = nib(hex[5]);
-  if (r0 < 0 || r1 < 0 || g0 < 0 || g1 < 0 || b0 < 0 || b1 < 0) return fallback;
-  return Color::Rgb(static_cast<std::uint8_t>((r0 << 4) | r1),
-                    static_cast<std::uint8_t>((g0 << 4) | g1),
-                    static_cast<std::uint8_t>((b0 << 4) | b1));
-}
 
 struct StageTheme {
   Color slide_bg;
@@ -161,7 +143,7 @@ void PaintTableInRect(PaintContext& paint, const OfficeTable& tbl, Rect r, float
       const float cx = r.x + static_cast<float>(ci) * cw;
       const Rect cr{cx, ry, cw * static_cast<float>(std::min<std::size_t>(cs, nc - ci)),
                     rh * static_cast<float>(std::min<std::size_t>(rs, nr - ri))};
-      const Color cell_bg = (cell && !cell->background_rgb.empty()) ? ParseHex(cell->background_rgb, row_bg) : row_bg;
+      const Color cell_bg = (cell && !cell->background_rgb.empty()) ? ParseHexColor(cell->background_rgb, row_bg) : row_bg;
       paint.DrawRect(cr, cell_bg);
       paint.DrawBorder(cr, Color::Rgb(203, 210, 220), border);
       if (cell) {
@@ -230,7 +212,7 @@ SlideText BuildSlideText(const Slide& slide, const SlideElement& el, Rect r, flo
   }
 
   if (el.font_size_pt.has_value()) fsize = static_cast<float>(*el.font_size_pt);
-  if (!el.text_rgb.empty()) ink = ParseHex(el.text_rgb, ink);
+  if (!el.text_rgb.empty()) ink = ParseHexColor(el.text_rgb, ink);
   if (el.align == ParagraphAlign::Left) ta = TextAlign::Leading;
   else if (el.align == ParagraphAlign::Center) ta = TextAlign::Center;
   else if (el.align == ParagraphAlign::Right) ta = TextAlign::Trailing;
@@ -417,14 +399,14 @@ void PaintSlideElement(PaintContext& paint, const OfficeDocument& doc, const Sli
     return Color{c.red, c.green, c.blue, std::clamp(c.alpha * eff_alpha, 0.0F, 1.0F)};
   };
   const Color fill_c = with_alpha(!el.fill_rgb.empty()
-                                      ? ParseHex(el.fill_rgb, Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.14F})
+                                      ? ParseHexColor(el.fill_rgb, Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.14F})
                                       : Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.12F});
   const bool has_grad = !el.fill_rgb.empty() && !el.gradient_end_rgb.empty();
-  const Color grad_end_c = has_grad ? with_alpha(ParseHex(el.gradient_end_rgb, fill_c)) : fill_c;
+  const Color grad_end_c = has_grad ? with_alpha(ParseHexColor(el.gradient_end_rgb, fill_c)) : fill_c;
   const Brush shape_brush = has_grad
                                 ? Brush(LinearGradient{.stops = {{0.0F, fill_c}, {1.0F, grad_end_c}}})
                                 : Brush(fill_c);
-  const Color stroke_c = with_alpha(!el.stroke_rgb.empty() ? ParseHex(el.stroke_rgb, theme.stripe) : theme.stripe);
+  const Color stroke_c = with_alpha(!el.stroke_rgb.empty() ? ParseHexColor(el.stroke_rgb, theme.stripe) : theme.stripe);
   StrokeStyle shape_stroke{.width = std::max(0.75F, 1.5F * scale)};
   if (el.dashed_stroke) shape_stroke.dash_pattern = {6.0F * scale, 4.0F * scale};
   const Color shadow_col = Color::Rgb(15, 23, 42, 0.18F);
@@ -1240,12 +1222,12 @@ void PaintSlideContentWithAnim(PaintContext& paint, const OfficeDocument& doc, c
                                float active_anim_t) {
   StageTheme theme = ResolveStageTheme(pres.theme);
   if (!pres.master.accent_rgb.empty()) {
-    theme.stripe = ParseHex(pres.master.accent_rgb, theme.stripe);
+    theme.stripe = ParseHexColor(pres.master.accent_rgb, theme.stripe);
   }
   const Color master_bg = pres.master.background_rgb.empty()
                               ? theme.slide_bg
-                              : ParseHex(pres.master.background_rgb, theme.slide_bg);
-  const Color bg = slide.background_rgb.empty() ? master_bg : ParseHex(slide.background_rgb, master_bg);
+                              : ParseHexColor(pres.master.background_rgb, theme.slide_bg);
+  const Color bg = slide.background_rgb.empty() ? master_bg : ParseHexColor(slide.background_rgb, master_bg);
   const double slide_w = std::max(100.0, pres.slide_width_pt);
   const double slide_h = std::max(100.0, pres.slide_height_pt);
   const float scale = static_cast<float>(stage_rect.width / slide_w);

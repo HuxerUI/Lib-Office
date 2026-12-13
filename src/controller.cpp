@@ -1,11 +1,22 @@
 #include "internal/controller_impl.h"
 #include "internal/comments.h"
-#include "internal/search_util.h"
+#include "internal/controller_access.h"
+#include "internal/number_format.h"
+#include "internal/text_util.h"
+
+#include <cmath>
+#include <utility>
+
 #include <huxerui/lifecycle.h>
 #include <huxerui/media_player.h>
 #include <huxerui/print.h>
 
 namespace huxerui::office {
+
+using internal::ApplyDeltaEditPreservingRuns;
+using internal::CoalesceRuns;
+using internal::Utf16OffsetToUtf8Byte;
+using internal::Utf8ToUtf16Len;
 
 namespace internal {
 
@@ -95,6 +106,10 @@ void ControllerAccess::SetWordPageMetrics(const OfficeController& ctrl, std::siz
   }
 }
 
+} // namespace internal
+
+namespace {
+
 std::vector<OfficeRun> ExtractRunsUtf16Slice(const OfficeParagraph& p, std::size_t u16_s, std::size_t u16_e) {
   std::vector<OfficeRun> out;
   const std::string plain = p.PlainText();
@@ -118,7 +133,7 @@ std::vector<OfficeRun> ExtractRunsUtf16Slice(const OfficeParagraph& p, std::size
   return out;
 }
 
-} // namespace internal
+} // namespace
 
 void Install(ApplicationContext& context) {
   print::Install(context);
@@ -1109,11 +1124,10 @@ bool OfficeController::PasteRichAtSelection(std::string_view fallback_plain_text
   return PasteTextAtSelection(fallback_plain_text);
 }
 
-
 OfficeController UseOfficeController(const std::source_location& location) {
-  auto meta_rev = UseState<MetaRev>(MetaRev{0}, location);
-  auto doc_rev = UseState<DocRev>(DocRev{0}, location);
-  auto ui_rev = UseState<UiRev>(UiRev{0}, location);
+  auto meta_rev = UseState<internal::MetaRev>(internal::MetaRev{0}, location);
+  auto doc_rev = UseState<internal::DocRev>(internal::DocRev{0}, location);
+  auto ui_rev = UseState<internal::UiRev>(internal::UiRev{0}, location);
   auto holder = UseState<OfficeController>(OfficeController{}, location);
   OfficeController ctrl = holder;
   if (!ctrl.impl_->ui_rev_state.has_value()) {

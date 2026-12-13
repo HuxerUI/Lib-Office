@@ -42,14 +42,26 @@ float ResolveTabStopX(float current_x, std::span<const TabStop> stops, float zoo
 /// Returns the alignment of the tab stop that resolves at current_x.
 TabAlign ResolveTabStopAlign(float current_x, std::span<const TabStop> stops, float zoom);
 
-/// Copies a UTF-16 range of an attributed paragraph, shifting style and link ranges to the slice origin.
-AttributedText SliceAttributedText(const AttributedText& text, TextRange range);
-
 /// Formats tab stops as "72L, 216C, 432R, 300D" for compact dialog editing.
 std::string FormatTabStopList(std::span<const TabStop> stops);
 
 /// Parses "72L, 216C, 432R" style lists (alignment suffix optional, defaults to left) into sorted tab stops.
 std::vector<TabStop> ParseTabStopList(std::string_view text);
+
+// A zero count requests a fresh column. A line taller than the full page must still advance.
+template <class Height>
+std::size_t FitWordLines(std::size_t remaining, float available, float capacity, bool at_top,
+                         bool keep_together, bool widow_control, Height height) {
+  if (!remaining || height(remaining) <= available) return remaining;
+  if (!at_top && keep_together && height(remaining) <= capacity) return 0;
+  std::size_t count = 0;
+  while (count < remaining && height(count + 1) <= available) ++count;
+  if (widow_control && count < remaining) {
+    if (remaining - count == 1 && count >= 3) --count;
+    if (!at_top && (count < 2 || remaining - count < 2)) return 0;
+  }
+  return count || !at_top ? count : 1;
+}
 
 /// Horizontal band carved out of paragraph lines by a square-wrapped floating object.
 struct ParagraphExclusion {

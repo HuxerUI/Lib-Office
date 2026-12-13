@@ -1,4 +1,6 @@
-#include "internal/spreadsheet_view.h"
+#include "internal/view_surfaces.h"
+#include "internal/controller_access.h"
+#include "internal/paint.h"
 
 #include <algorithm>
 #include <chrono>
@@ -20,37 +22,8 @@
 #include <huxerui/text_input.h>
 #include <huxerui/theme.h>
 
-#include "internal/chart_paint.h"
-#include "internal/controller_access.h"
-
 namespace huxerui::office::internal {
 namespace {
-
-Color ParseHexColor(std::string_view hex, Color fallback) {
-  if (hex.size() == 7 && hex.front() == '#') hex.remove_prefix(1);
-  if (hex.size() != 6) return fallback;
-  auto nib = [](char c) -> int {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-    return -1;
-  };
-  const int r0 = nib(hex[0]), r1 = nib(hex[1]);
-  const int g0 = nib(hex[2]), g1 = nib(hex[3]);
-  const int b0 = nib(hex[4]), b1 = nib(hex[5]);
-  if (r0 < 0 || r1 < 0 || g0 < 0 || g1 < 0 || b0 < 0 || b1 < 0) return fallback;
-  return Color::Rgb(static_cast<std::uint8_t>((r0 << 4) | r1),
-                    static_cast<std::uint8_t>((g0 << 4) | g1),
-                    static_cast<std::uint8_t>((b0 << 4) | b1));
-}
-
-TextAlign ToTextAlign(ParagraphAlign a) {
-  switch (a) {
-    case ParagraphAlign::Center: return TextAlign::Center;
-    case ParagraphAlign::Right: return TextAlign::Trailing;
-    default: return TextAlign::Leading;
-  }
-}
 
 TextVerticalAlign ToTextVerticalAlign(TableVerticalAlign va) {
   switch (va) {

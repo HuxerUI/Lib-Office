@@ -1,6 +1,7 @@
 #include "test_support.h"
 
 #include "internal/para_layout.h"
+#include "internal/text_util.h"
 
 #include <string>
 
@@ -283,6 +284,33 @@ void TestFontSettingsAndAdvancedSearchReplace() {
   EXPECT(sc.SearchMatches().empty());
 }
 
+void TestUtf8Boundaries() {
+  std::string text = "\U0001F600\u4E2D";
+  EXPECT(internal::SafeFirstUtf8CodePoint(text, "R") == "\U0001F600");
+  EXPECT(internal::SafeFirstUtf8CodePoint("", "R") == "R");
+  EXPECT(internal::Utf16OffsetToUtf8Byte(text, 1) == 0);
+  EXPECT(internal::Utf16OffsetToUtf8Byte(text, 2) == 4);
+  internal::SafeTruncateUtf8(text, 5);
+  EXPECT(text == "\U0001F600");
+}
+
+void TestRichSelectionAcrossSurrogatePair() {
+  OfficeController c(OfficeDocument::CreateWord());
+  auto word = c.Word();
+  const auto source = word.AddParagraph("A\U0001F600\u4E2DB").value();
+  word.SetSelection(source, 1, 4);
+  EXPECT(word.ToggleBold());
+  const auto copied = c.CopySelectionText();
+  EXPECT(copied == "\U0001F600\u4E2D");
+  const auto dest = word.AddParagraph("XY").value();
+  word.SetSelection(dest, 1, 1);
+  EXPECT(c.PasteRichAtSelection(copied, false));
+  EXPECT(word.Selection().utf16_end == 4);
+  const auto& p = Para(c, dest);
+  EXPECT(p.PlainText() == "X\U0001F600\u4E2DY");
+  EXPECT(p.runs.size() == 3 && p.runs[1].bold && p.runs[1].text == copied);
+}
+
 void TestWordPagination() {
   auto doc = OfficeDocument::CreateWord();
   auto& word = *doc.AsWord();
@@ -329,6 +357,8 @@ void TestWordPagination() {
 } // namespace
 
 void RunWordFeatureTests() {
+  TestUtf8Boundaries();
+  TestRichSelectionAcrossSurrogatePair();
   TestWordPagination();
   TestParagraphSettingsApplyAndRoundTrip();
   TestParagraphSettingsClampAndBodyLevel();

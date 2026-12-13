@@ -1,6 +1,12 @@
 #include "internal/controller_impl.h"
 #include "internal/comments.h"
+#include "internal/number_format.h"
 #include "internal/print_area.h"
+
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <limits>
 
 namespace huxerui::office {
 
@@ -806,7 +812,7 @@ bool SpreadsheetController::AdjustActiveCellDecimals(int delta) const {
       } else {
         std::string num_str;
         if (use_comma) {
-          num_str = FormatWithCommas(v, next_dec);
+          num_str = internal::FormatWithCommas(v, next_dec);
         } else {
           char buf[64];
           std::snprintf(buf, sizeof(buf), "%.*f", next_dec, v);
@@ -1216,10 +1222,10 @@ bool SpreadsheetController::FormatNumber(NumberFormatPreset preset) const {
       const double v = *cell->numeric_value;
       if (preset == NumberFormatPreset::Currency) {
         cell->number_format = "$#,##0.00";
-        cell->formatted_value = "$" + FormatWithCommas(v, 2);
+        cell->formatted_value = "$" + internal::FormatWithCommas(v, 2);
       } else if (preset == NumberFormatPreset::Cny) {
         cell->number_format = "¥#,##0.00";
-        cell->formatted_value = "¥" + FormatWithCommas(v, 2);
+        cell->formatted_value = "¥" + internal::FormatWithCommas(v, 2);
       } else if (preset == NumberFormatPreset::Percent) {
         cell->number_format = "0.0%";
         char buf[64];
@@ -1227,7 +1233,7 @@ bool SpreadsheetController::FormatNumber(NumberFormatPreset preset) const {
         cell->formatted_value = buf;
       } else if (preset == NumberFormatPreset::Comma) {
         cell->number_format = "#,##0";
-        cell->formatted_value = FormatWithCommas(v, 0);
+        cell->formatted_value = internal::FormatWithCommas(v, 0);
       } else if (preset == NumberFormatPreset::Fixed2) {
         cell->number_format = "0.00";
         char buf[64];

@@ -1,4 +1,4 @@
-#include "internal/search_util.h"
+#include "internal/text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -48,6 +48,61 @@ std::string WildcardToRegex(std::string_view pat) {
 }
 
 } // namespace
+
+std::string ToLowerAscii(std::string_view s) {
+  std::string out;
+  out.reserve(s.size());
+  for (unsigned char c : s) {
+    out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
+  }
+  return out;
+}
+
+std::size_t Utf8CharLen(unsigned char lead) noexcept {
+  if ((lead & 0x80U) == 0U) return 1;
+  if ((lead & 0xE0U) == 0xC0U) return 2;
+  if ((lead & 0xF0U) == 0xE0U) return 3;
+  if ((lead & 0xF8U) == 0xF0U) return 4;
+  return 1;
+}
+
+std::size_t Utf8ToUtf16Len(std::string_view utf8) noexcept {
+  std::size_t u16 = 0;
+  std::size_t i = 0;
+  while (i < utf8.size()) {
+    const std::size_t len = std::min(Utf8CharLen(static_cast<unsigned char>(utf8[i])), utf8.size() - i);
+    u16 += (len == 4) ? 2 : 1;
+    i += len;
+  }
+  return u16;
+}
+
+std::size_t Utf16OffsetToUtf8Byte(std::string_view utf8, std::size_t target_u16) noexcept {
+  std::size_t u16 = 0;
+  std::size_t i = 0;
+  while (i < utf8.size() && u16 < target_u16) {
+    const std::size_t len = std::min(Utf8CharLen(static_cast<unsigned char>(utf8[i])), utf8.size() - i);
+    const std::size_t step_u16 = (len == 4) ? 2 : 1;
+    if (u16 + step_u16 > target_u16) break;
+    u16 += step_u16;
+    i += len;
+  }
+  return i;
+}
+
+std::string SafeFirstUtf8CodePoint(std::string_view s, std::string_view fallback) {
+  if (s.empty()) return std::string(fallback);
+  return std::string(s.substr(0, Utf8CharLen(static_cast<unsigned char>(s.front()))));
+}
+
+void SafeTruncateUtf8(std::string& s, std::size_t max_bytes) {
+  if (s.size() <= max_bytes) return;
+  std::size_t cut = max_bytes;
+  while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0U) == 0x80U) {
+    --cut;
+  }
+  s.resize(cut);
+}
 
 std::vector<std::pair<std::size_t, std::size_t>> FindQuerySpans(std::string_view text, std::string_view query,
                                                                 const SearchOptions& options) {

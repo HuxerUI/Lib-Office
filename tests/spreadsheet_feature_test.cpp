@@ -25,6 +25,21 @@ const Worksheet& ActiveSheet(const OfficeController& c) {
   return c.Document()->AsWorkbook()->sheets[c.Spreadsheet().ActiveSheetIndex()];
 }
 
+void TestLiteralFormatting() {
+  OfficeController c(OfficeDocument::CreateWorkbook());
+  auto sheet = c.Spreadsheet();
+  sheet.SelectCell(1, 1);
+  EXPECT(sheet.EditCell(1, 1, "-1234567.25"));
+  EXPECT(sheet.FormatNumber(NumberFormatPreset::Currency));
+  EXPECT(ActiveSheet(c).CellAt(1, 1)->DisplayText() == "$-1,234,567.25");
+  EXPECT(sheet.EditCell(1, 1, "-0"));
+  EXPECT(sheet.FormatNumber(NumberFormatPreset::Comma));
+  EXPECT(ActiveSheet(c).CellAt(1, 1)->DisplayText() == "0");
+  EXPECT(sheet.EditCell(1, 1, "tRuE"));
+  const auto* cell = ActiveSheet(c).CellAt(1, 1);
+  EXPECT(cell && cell->bool_value == true && !cell->numeric_value && cell->DisplayText() == "TRUE");
+}
+
 void TestSheetChartEditResizeMoveRefresh() {
   std::cout << "Running TestSheetChartEditResizeMoveRefresh...\n";
   OfficeController c = MakeSalesWorkbook();
@@ -327,6 +342,7 @@ void TestWorksheetPrintArea() {
 } // namespace
 
 void RunSpreadsheetFeatureTests() {
+  TestLiteralFormatting();
   TestWorksheetPrintArea();
   TestSheetChartEditResizeMoveRefresh();
   TestExpandedFormulaEngineAndAbsoluteFill();

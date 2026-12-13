@@ -1,10 +1,9 @@
-#include "internal/word_editor.h"
-#include "internal/word_pagination.h"
-#include "internal/chart_paint.h"
+#include "internal/view_surfaces.h"
 #include "internal/comments.h"
 #include "internal/controller_access.h"
+#include "internal/paint.h"
 #include "internal/para_layout.h"
-#include "internal/search_util.h"
+#include "internal/text_util.h"
 
 #include <huxerui/huxerui.h>
 #include <huxerui_office_resources.h>
@@ -29,72 +28,11 @@ namespace {
 
 using huxerui_office::strings::btn_page_break;
 
-Color ParseHexColor(std::string_view hex, Color fallback) {
-  if (hex.size() == 7 && hex[0] == '#') hex.remove_prefix(1);
-  if (hex.size() != 6) return fallback;
-  auto nib = [](char c) -> int {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-    return -1;
-  };
-  const int r1 = nib(hex[0]), r2 = nib(hex[1]);
-  const int g1 = nib(hex[2]), g2 = nib(hex[3]);
-  const int b1 = nib(hex[4]), b2 = nib(hex[5]);
-  if (r1 < 0 || r2 < 0 || g1 < 0 || g2 < 0 || b1 < 0 || b2 < 0) return fallback;
-  return Color::Rgb(static_cast<std::uint8_t>((r1 << 4) | r2),
-                    static_cast<std::uint8_t>((g1 << 4) | g2),
-                    static_cast<std::uint8_t>((b1 << 4) | b2));
-}
-
-TextAlign ToTextAlign(ParagraphAlign a) {
-  switch (a) {
-    case ParagraphAlign::Center: return TextAlign::Center;
-    case ParagraphAlign::Right: return TextAlign::Trailing;
-    case ParagraphAlign::Justify:
-    case ParagraphAlign::Left:
-    case ParagraphAlign::Default:
-    default: return TextAlign::Leading;
-  }
-}
-
 Font MakeRunFont(const std::string& family, float size, FontWeight weight, FontSlant slant) {
   Font f = (family.empty() || family == "System")
                ? Font::System(size)
                : (family == "Monospace" ? Font::Monospace(size) : Font::Named(family, size));
   return f.WithWeight(weight).WithSlant(slant);
-}
-
-std::size_t Utf8SeqLen(unsigned char lead) noexcept {
-  if ((lead & 0x80U) == 0U) return 1;
-  if ((lead & 0xE0U) == 0xC0U) return 2;
-  if ((lead & 0xF0U) == 0xE0U) return 3;
-  if ((lead & 0xF8U) == 0xF0U) return 4;
-  return 1;
-}
-
-std::size_t Utf8ToUtf16Len(std::string_view utf8) noexcept {
-  std::size_t u16 = 0;
-  std::size_t i = 0;
-  while (i < utf8.size()) {
-    const std::size_t len = std::min(Utf8SeqLen(static_cast<unsigned char>(utf8[i])), utf8.size() - i);
-    u16 += (len == 4) ? 2 : 1;
-    i += len;
-  }
-  return u16;
-}
-
-std::size_t Utf16ToUtf8Byte(std::string_view utf8, std::size_t target_u16) noexcept {
-  std::size_t u16 = 0;
-  std::size_t i = 0;
-  while (i < utf8.size() && u16 < target_u16) {
-    const std::size_t len = std::min(Utf8SeqLen(static_cast<unsigned char>(utf8[i])), utf8.size() - i);
-    const std::size_t step = (len == 4) ? 2 : 1;
-    if (u16 + step > target_u16) break;
-    u16 += step;
-    i += len;
-  }
-  return i;
 }
 
 float ParagraphBaseFontSize(const OfficeParagraph& p) {
@@ -1523,7 +1461,7 @@ public:
         const auto& blk = doc->AsWord()->blocks[sl.block_index];
         auto find_link_in_para = [&](const OfficeParagraph& p, TextOffset u16_off) -> std::string {
           const std::string plain = p.PlainText();
-          const std::size_t byte_off = Utf16ToUtf8Byte(plain, static_cast<std::size_t>(std::max<TextOffset>(0, u16_off)));
+          const std::size_t byte_off = Utf16OffsetToUtf8Byte(plain, static_cast<std::size_t>(std::max<TextOffset>(0, u16_off)));
           std::size_t pos = 0;
           for (const auto& r : p.runs) {
             if (r.is_deletion || r.hidden) continue;
@@ -2162,8 +2100,8 @@ private:
       const TextOffset ls = std::max<TextOffset>(0, range.start - sl.doc_start);
       const TextOffset le = std::min<TextOffset>(sl.Length(), range.end - sl.doc_start);
       if (le > ls) {
-        const std::size_t b0 = Utf16ToUtf8Byte(sl.plain_text, static_cast<std::size_t>(ls));
-        const std::size_t b1 = Utf16ToUtf8Byte(sl.plain_text, static_cast<std::size_t>(le));
+        const std::size_t b0 = Utf16OffsetToUtf8Byte(sl.plain_text, static_cast<std::size_t>(ls));
+        const std::size_t b1 = Utf16OffsetToUtf8Byte(sl.plain_text, static_cast<std::size_t>(le));
         out.append(sl.plain_text, b0, b1 - b0);
       }
       if (i + 1 < layout_.slots.size() && range.end > sl.doc_end) {
@@ -2252,8 +2190,8 @@ private:
       const TextOffset ls = (i == s_idx) ? std::clamp<TextOffset>(range.start - sl.doc_start, 0, sl.Length()) : 0;
       const TextOffset le = (i == e_idx) ? std::clamp<TextOffset>(range.end - sl.doc_start, ls, sl.Length()) : sl.Length();
       if (sl.is_table_cell) {
-        const std::size_t b0 = Utf16ToUtf8Byte(sl.plain_text, static_cast<std::size_t>(ls));
-        const std::size_t b1 = Utf16ToUtf8Byte(sl.plain_text, static_cast<std::size_t>(le));
+        const std::size_t b0 = Utf16OffsetToUtf8Byte(sl.plain_text, static_cast<std::size_t>(ls));
+        const std::size_t b1 = Utf16OffsetToUtf8Byte(sl.plain_text, static_cast<std::size_t>(le));
         std::string next = sl.plain_text.substr(0, b0) + (i == s_idx ? std::string(text) : std::string{}) + sl.plain_text.substr(b1);
         shared_->controller.Word().EditTableCellText(sl.block_index, sl.row, sl.col, std::move(next));
       } else {
@@ -2382,16 +2320,16 @@ private:
     const TextOffset local = std::clamp<TextOffset>(offset - sl.doc_start, 0, sl.Length());
     TextOffset s = (local == sl.Length()) ? sl.layout->PreviousCaretOffset(local) : local;
     TextOffset e = sl.layout->NextCaretOffset(s);
-    const std::size_t b0 = Utf16ToUtf8Byte(sl.plain_text, static_cast<std::size_t>(s));
+    const std::size_t b0 = Utf16OffsetToUtf8Byte(sl.plain_text, static_cast<std::size_t>(s));
     if (b0 < sl.plain_text.size() && IsWordChar(static_cast<unsigned char>(sl.plain_text[b0]))) {
       while (s > 0) {
         const TextOffset p = sl.layout->PreviousCaretOffset(s);
-        const std::size_t bp = Utf16ToUtf8Byte(sl.plain_text, static_cast<std::size_t>(p));
+        const std::size_t bp = Utf16OffsetToUtf8Byte(sl.plain_text, static_cast<std::size_t>(p));
         if (bp >= sl.plain_text.size() || !IsWordChar(static_cast<unsigned char>(sl.plain_text[bp]))) break;
         s = p;
       }
       while (e < sl.Length()) {
-        const std::size_t be = Utf16ToUtf8Byte(sl.plain_text, static_cast<std::size_t>(e));
+        const std::size_t be = Utf16OffsetToUtf8Byte(sl.plain_text, static_cast<std::size_t>(e));
         if (be >= sl.plain_text.size() || !IsWordChar(static_cast<unsigned char>(sl.plain_text[be]))) break;
         e = sl.layout->NextCaretOffset(e);
       }
@@ -3401,8 +3339,6 @@ public:
 
     // 4. Paint Paragraph backgrounds, Quote accent bars, list markers, exact word-level search hits, and selection
     const std::string search_q = shared_->controller.SearchQuery();
-    std::string search_q_lower = search_q;
-    for (char& ch : search_q_lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     const auto search_matches = shared_->controller.SearchMatches();
     const std::size_t active_match_idx = shared_->controller.ActiveSearchMatchIndex();
     const auto* active = active_match_idx < search_matches.size() ? &search_matches[active_match_idx] : nullptr;

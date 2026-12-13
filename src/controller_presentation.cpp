@@ -1,6 +1,8 @@
 #include "internal/controller_impl.h"
 #include "internal/video.h"
 
+#include <cmath>
+
 namespace huxerui::office {
 
 std::size_t PresentationController::ActiveSlideIndex() const { (void)impl_->ObserveUi(); return impl_->active_slide; }

@@ -1,7 +1,8 @@
 #include <huxerui/office/print.h>
 
+#include "internal/paint.h"
+#include "internal/para_layout.h"
 #include "internal/print_area.h"
-#include "internal/word_pagination.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,40 +14,6 @@
 namespace huxerui::office {
 
 namespace {
-
-Color ParseHexOr(std::string_view hex, Color fallback) {
-  if (hex.size() == 7 && hex[0] == '#') {
-    hex.remove_prefix(1);
-  }
-  if (hex.size() != 6) {
-    return fallback;
-  }
-  auto nib = [](char ch) -> int {
-    if (ch >= '0' && ch <= '9') return ch - '0';
-    if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
-    if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
-    return -1;
-  };
-  const int r1 = nib(hex[0]), r2 = nib(hex[1]);
-  const int g1 = nib(hex[2]), g2 = nib(hex[3]);
-  const int b1 = nib(hex[4]), b2 = nib(hex[5]);
-  if (r1 < 0 || r2 < 0 || g1 < 0 || g2 < 0 || b1 < 0 || b2 < 0) {
-    return fallback;
-  }
-  return Color::Rgb(static_cast<std::uint8_t>((r1 << 4) | r2),
-                    static_cast<std::uint8_t>((g1 << 4) | g2),
-                    static_cast<std::uint8_t>((b1 << 4) | b2));
-}
-
-TextAlign ToPrintAlign(ParagraphAlign a) {
-  switch (a) {
-    case ParagraphAlign::Center: return TextAlign::Center;
-    case ParagraphAlign::Right: return TextAlign::Trailing;
-    case ParagraphAlign::Justify: return TextAlign::Leading;
-    case ParagraphAlign::Left:
-    default: return TextAlign::Leading;
-  }
-}
 
 Font MakePrintFont(const std::string& family, float size_pt, bool bold, bool italic) {
   Font f = family.empty() ? Font::System(size_pt) : Font::Named(family, size_pt);
@@ -226,7 +193,7 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
       const auto* w = doc->AsWord();
       if (!w) return;
       const Rect a = geom.printable_area;
-      const Color page_bg = w->page_color_rgb.empty() ? Color::White() : ParseHexOr(w->page_color_rgb, Color::White());
+      const Color page_bg = w->page_color_rgb.empty() ? Color::White() : internal::ParseHexColor(w->page_color_rgb, Color::White());
       p.DrawRect({0.0F, 0.0F, geom.paper_size.width, geom.paper_size.height}, page_bg);
 
       if (!w->watermark_text.empty()) {
@@ -269,19 +236,19 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
             bold = bold || r0.bold;
             italic = r0.italic;
             fam = r0.font_family;
-            if (!r0.color_rgb.empty()) fg = ParseHexOr(r0.color_rgb, fg);
+            if (!r0.color_rgb.empty()) fg = internal::ParseHexColor(r0.color_rgb, fg);
           }
 
           if (!para.shading_rgb.empty()) {
             p.DrawRect({a.x + indent, cmd.y, a.width - indent, cmd.height - 4.0F},
-                       ParseHexOr(para.shading_rgb, Color::Rgb(244, 247, 252)), CornerRadii{2.0F});
+                       internal::ParseHexColor(para.shading_rgb, Color::Rgb(244, 247, 252)), CornerRadii{2.0F});
           }
 
           for (std::size_t i = 0; i < cmd.columns.front().size(); ++i) {
             p.DrawText({a.x + indent, cmd.y + 2.0F + static_cast<float>(i) * cmd.advance,
                         std::max(40.0F, a.width - indent), cmd.advance + 2.0F},
                        cmd.columns.front()[i], TextStyle{MakePrintFont(fam, fsz, bold, italic), fg},
-                       TextLayoutOptions{.align = ToPrintAlign(para.align), .wrap = TextWrap::NoWrap});
+                       TextLayoutOptions{.align = internal::ToTextAlign(para.align), .wrap = TextWrap::NoWrap});
           }
         } else if (blk.kind == BlockKind::Table) {
           const auto& tbl = blk.table;
@@ -296,7 +263,7 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
             Color fill = is_hdr ? Color::Rgb(236, 242, 250) : (banded ? Color::Rgb(248, 250, 252) : Color::White());
             ParagraphAlign align = ParagraphAlign::Left;
             if (ci < row.cells.size()) {
-              if (!row.cells[ci].background_rgb.empty()) fill = ParseHexOr(row.cells[ci].background_rgb, fill);
+              if (!row.cells[ci].background_rgb.empty()) fill = internal::ParseHexColor(row.cells[ci].background_rgb, fill);
               align = row.cells[ci].align;
             }
             p.DrawRect(cell_rect, fill);
@@ -310,7 +277,7 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
                          cmd.columns[ci][i],
                          TextStyle{Font::System(9.5F).WithWeight(is_hdr ? FontWeight::Bold : FontWeight::Regular),
                                    is_hdr ? Color::Rgb(30, 62, 118) : Color::Rgb(30, 36, 46)},
-                         TextLayoutOptions{.align = ToPrintAlign(align), .wrap = TextWrap::NoWrap});
+                         TextLayoutOptions{.align = internal::ToTextAlign(align), .wrap = TextWrap::NoWrap});
             }
           }
         } else if (blk.kind == BlockKind::HorizontalRule) {
@@ -448,17 +415,17 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWorkbook(
           const Rect cr{area.x + row_hdr_w + static_cast<float>(c - c_begin) * col_w, y, col_w, row_h};
           const OfficeCell* cell = sh.CellAt(r, c);
           if (cell && !cell->fill_rgb.empty()) {
-            p.DrawRect(cr, ParseHexOr(cell->fill_rgb, Color::White()));
+            p.DrawRect(cr, internal::ParseHexColor(cell->fill_rgb, Color::White()));
           }
           p.DrawBorder(cr, Color::Rgb(214, 220, 228), StrokeStyle{.width = 0.5F});
           if (cell) {
             const std::string txt(cell->DisplayText());
             if (!txt.empty()) {
               const Color fg = cell->text_rgb.empty() ? Color::Rgb(28, 33, 41)
-                                                      : ParseHexOr(cell->text_rgb, Color::Rgb(28, 33, 41));
+                                                      : internal::ParseHexColor(cell->text_rgb, Color::Rgb(28, 33, 41));
               const bool num_right = (cell->type == CellValueType::Number || cell->numeric_value.has_value());
               const TextAlign al = (cell->align != ParagraphAlign::Left)
-                                       ? ToPrintAlign(cell->align)
+                                       ? internal::ToTextAlign(cell->align)
                                        : (num_right ? TextAlign::Trailing : TextAlign::Leading);
               p.DrawText({cr.x + 3.0F, cr.y + 1.0F, std::max(4.0F, cr.width - 6.0F), cr.height - 2.0F},
                          txt, TextStyle{MakePrintFont(cell->font_family, 8.5F, cell->bold, cell->italic), fg},
@@ -503,7 +470,7 @@ print::PrintResult<std::vector<print::PagePainter>> PaginatePresentation(
         sw = sh / std::max(0.1F, ratio);
       }
       const Rect card{area.x + (area.width - sw) * 0.5F, area.y + (area.height - sh) * 0.5F, sw, sh};
-      const Color bg = slide.background_rgb.empty() ? Color::White() : ParseHexOr(slide.background_rgb, Color::White());
+      const Color bg = slide.background_rgb.empty() ? Color::White() : internal::ParseHexColor(slide.background_rgb, Color::White());
       p.DrawRect(card, bg);
       p.DrawRect({card.x, card.y, card.width, 6.0F}, Color::Rgb(210, 71, 38));
       p.DrawBorder(card, Color::Rgb(204, 211, 220), StrokeStyle{.width = 0.8F});

@@ -1,4 +1,5 @@
 #include "internal/para_layout.h"
+#include "internal/paint.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,14 +11,6 @@
 
 namespace huxerui::office::internal {
 namespace {
-
-TextAlign ToLayoutAlign(ParagraphAlign a) {
-  switch (a) {
-    case ParagraphAlign::Center: return TextAlign::Center;
-    case ParagraphAlign::Right: return TextAlign::Trailing;
-    default: return TextAlign::Leading;
-  }
-}
 
 struct CodeUnit {
   TextOffset offset = 0;
@@ -125,7 +118,7 @@ LineBox ResolveLineBox(const ParagraphIndentGeometry& indent, const ParagraphExc
   return b;
 }
 
-AttributedText SliceAttributedText(const AttributedText& text, TextRange range) {
+static AttributedText SliceAttributedText(const AttributedText& text, TextRange range) {
   const TextOffset len = text.Length();
   range.start = std::clamp<TextOffset>(range.start, 0, len);
   range.end = std::clamp<TextOffset>(range.end, range.start, len);
@@ -220,7 +213,7 @@ ParagraphLayout ParagraphLayout::Build(TextMeasurer& measurer, const AttributedT
   const bool spacing = std::fabs(params.line_spacing - 1.15) > 0.02;
   const bool split_indent = std::fabs(g.first_offset - g.rest_offset) > 0.1F;
   const bool excluded = params.exclusion.Active();
-  const TextLayoutOptions lo{.align = ToLayoutAlign(params.align), .wrap = TextWrap::Word};
+  const TextLayoutOptions lo{.align = ToTextAlign(params.align), .wrap = TextWrap::Word};
   const TextOffset len = text.Length();
 
   if ((!has_tabs && !justify && !spacing && !split_indent && !excluded) || !text.InlineObjects().empty() ||
@@ -290,7 +283,7 @@ ParagraphLayout ParagraphLayout::Build(TextMeasurer& measurer, const AttributedT
   out.length_ = len;
   float y = 0.0F;
   float max_right = 0.0F;
-  const TextLayoutOptions line_lo{.align = (justify || has_tabs) ? TextAlign::Leading : ToLayoutAlign(params.align),
+  const TextLayoutOptions line_lo{.align = (justify || has_tabs) ? TextAlign::Leading : ToTextAlign(params.align),
                                   .wrap = TextWrap::NoWrap};
   for (std::size_t li = 0; li < plan.size(); ++li) {
     const LinePlan& lp = plan[li];

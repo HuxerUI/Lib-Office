@@ -3,20 +3,25 @@
 #include <huxerui/office/types.h>
 
 #include <cstddef>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-namespace huxerui::office {
-struct OfficeCell;
-}
-
 namespace huxerui::office::internal {
 
-/// Keeps typed values consistent with edited literal text.
-void UpdateCellLiteral(OfficeCell& cell, std::string_view input);
+std::string ToLowerAscii(std::string_view s);
+
+std::size_t Utf8CharLen(unsigned char lead) noexcept;
+
+std::size_t Utf8ToUtf16Len(std::string_view utf8) noexcept;
+
+/// An offset inside a surrogate pair maps to the start of that code point.
+std::size_t Utf16OffsetToUtf8Byte(std::string_view utf8, std::size_t target_u16) noexcept;
+
+std::string SafeFirstUtf8CodePoint(std::string_view s, std::string_view fallback);
+
+void SafeTruncateUtf8(std::string& s, std::size_t max_bytes);
 
 /// Finds all non-overlapping byte [start, end) matches of query in text according to options.
 /// Supports case sensitivity, whole-word boundaries, wildcard ('*'/'?'), and ECMAScript regex.

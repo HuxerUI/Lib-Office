@@ -1,7 +1,377 @@
 #include "internal/controller_impl.h"
+#include "internal/text_util.h"
 #include "internal/video.h"
 
+#include <cctype>
+#include <cmath>
+
 namespace huxerui::office {
+
+using internal::ApplyDeltaEditPreservingRuns;
+using internal::CoalesceRuns;
+using internal::Utf16OffsetToUtf8Byte;
+using internal::Utf8ToUtf16Len;
+
+namespace {
+
+bool SameRunStyle(const OfficeRun& a, const OfficeRun& b) noexcept {
+  return a.bold == b.bold && a.italic == b.italic && a.underline == b.underline &&
+         a.strikethrough == b.strikethrough && a.superscript == b.superscript &&
+         a.subscript == b.subscript && a.monospace == b.monospace && a.hidden == b.hidden &&
+         a.font_family == b.font_family && a.font_size_pt == b.font_size_pt &&
+         a.color_rgb == b.color_rgb && a.highlight == b.highlight &&
+         a.hyperlink == b.hyperlink && a.is_insertion == b.is_insertion &&
+         a.is_deletion == b.is_deletion && a.revision_author == b.revision_author;
+}
+
+template <class Fn>
+void MutateWordRangeRuns(OfficeParagraph& p, std::size_t u16_start, std::size_t u16_end, bool has_range, Fn&& fn) {
+  if (p.runs.empty()) p.runs.push_back(OfficeRun{});
+  const std::string plain = p.PlainText();
+  if (!has_range || plain.empty()) {
+    for (auto& r : p.runs) {
+      if (!r.is_deletion && !r.hidden) fn(r);
+    }
+    CoalesceRuns(p.runs);
+    return;
+  }
+  const std::size_t b_start = Utf16OffsetToUtf8Byte(plain, u16_start);
+  const std::size_t b_end = Utf16OffsetToUtf8Byte(plain, u16_end);
+  if (b_start >= b_end) {
+    return;
+  }
+  std::vector<OfficeRun> next_runs;
+  std::size_t pos = 0;
+  for (const auto& r : p.runs) {
+    if (r.is_deletion || r.hidden) {
+      next_runs.push_back(r);
+      continue;
+    }
+    const std::size_t r_start = pos;
+    const std::size_t r_end = pos + r.text.size();
+    pos = r_end;
+    if (r_end <= b_start || r_start >= b_end) {
+      next_runs.push_back(r);
+      continue;
+    }
+    const std::size_t cut_l = (b_start > r_start) ? (b_start - r_start) : 0;
+    const std::size_t cut_r = (b_end < r_end) ? (b_end - r_start) : r.text.size();
+    if (cut_l > 0) {
+      OfficeRun left = r;
+      left.text = r.text.substr(0, cut_l);
+      next_runs.push_back(std::move(left));
+    }
+    if (cut_r > cut_l) {
+      OfficeRun mid = r;
+      mid.text = r.text.substr(cut_l, cut_r - cut_l);
+      fn(mid);
+      next_runs.push_back(std::move(mid));
+    }
+    if (cut_r < r.text.size()) {
+      OfficeRun right = r;
+      right.text = r.text.substr(cut_r);
+      next_runs.push_back(std::move(right));
+    }
+  }
+  p.runs = std::move(next_runs);
+  CoalesceRuns(p.runs);
+}
+
+template <class Fn>
+void MutateWordRangeRuns(OfficeParagraph& p, const WordSelection& sel, std::size_t block_idx, Fn&& fn) {
+  if (!sel.HasRange()) {
+    MutateWordRangeRuns(p, 0, 0, false, std::forward<Fn>(fn));
+    return;
+  }
+  const auto [sb, so] = sel.OrderedStart();
+  const auto [eb, eo] = sel.OrderedEnd();
+  if (block_idx < sb || block_idx > eb) return;
+  const std::size_t u16_len = Utf8ToUtf16Len(p.PlainText());
+  const std::size_t local_s = (block_idx == sb) ? std::min(so, u16_len) : 0;
+  const std::size_t local_e = (block_idx == eb) ? std::min(eo, u16_len) : u16_len;
+  MutateWordRangeRuns(p, local_s, local_e, true, std::forward<Fn>(fn));
+}
+
+template <class Fn>
+void MutateTableCellUtf16Range(OfficeTableCell& cell, std::size_t u16_start, std::size_t u16_end,
+                               bool has_range, Fn&& fn) {
+  if (cell.paragraphs.empty()) cell.paragraphs.emplace_back();
+  if (!has_range || u16_start >= u16_end) {
+    for (auto& p : cell.paragraphs) {
+      MutateWordRangeRuns(p, 0, 0, false, fn);
+    }
+    return;
+  }
+  std::size_t cursor = 0;
+  for (auto& p : cell.paragraphs) {
+    const std::size_t plen = Utf8ToUtf16Len(p.PlainText());
+    const std::size_t pend = cursor + plen;
+    if (u16_end > cursor && u16_start < pend) {
+      const std::size_t ls = (u16_start > cursor) ? (u16_start - cursor) : 0;
+      const std::size_t le = std::min(u16_end, pend) - cursor;
+      if (le > ls) {
+        MutateWordRangeRuns(p, ls, le, true, fn);
+      }
+    }
+    cursor = pend + 1;
+  }
+}
+
+OfficeRun SampleRunAtParagraphOffset(const OfficeParagraph& p, std::size_t u16_probe) {
+  if (p.runs.empty()) return OfficeRun{};
+  const std::string plain = p.PlainText();
+  const std::size_t probe = Utf16OffsetToUtf8Byte(plain, u16_probe);
+  std::size_t pos = 0;
+  const OfficeRun* last_visible = nullptr;
+  for (const auto& r : p.runs) {
+    if (r.is_deletion || r.hidden) continue;
+    last_visible = &r;
+    const std::size_t r_end = pos + r.text.size();
+    if (probe < r_end) {
+      return r;
+    }
+    pos = r_end;
+  }
+  return last_visible ? *last_visible : p.runs.back();
+}
+
+OfficeRun SampleRunInTableCell(const OfficeTableCell& cell, std::size_t u16_offset) {
+  if (cell.paragraphs.empty()) return OfficeRun{};
+  std::size_t cursor = 0;
+  for (std::size_t pi = 0; pi < cell.paragraphs.size(); ++pi) {
+    const std::size_t plen = Utf8ToUtf16Len(cell.paragraphs[pi].PlainText());
+    if (u16_offset <= cursor + plen || pi + 1 == cell.paragraphs.size()) {
+      const std::size_t local = (u16_offset > cursor) ? std::min(u16_offset - cursor, plen) : 0;
+      return SampleRunAtParagraphOffset(cell.paragraphs[pi], local);
+    }
+    cursor += plen + 1;
+  }
+  return OfficeRun{};
+}
+
+template <class Fn>
+bool MutateSelectedWordBlocks(WordDocument& w, const WordSelection& sel, std::size_t fallback_block, Fn&& fn) {
+  if (sel.in_table_cell && sel.anchor_block == sel.focus_block &&
+      sel.focus_block < w.blocks.size() && w.blocks[sel.focus_block].kind == BlockKind::Table) {
+    auto& tbl = w.blocks[sel.focus_block].table;
+    const auto [sr, sc, su] = sel.OrderedTableStart();
+    const auto [er, ec, eu] = sel.OrderedTableEnd();
+    bool touched = false;
+    if (sr == er && sc == ec) {
+      if (sr < tbl.rows.size() && sc < tbl.rows[sr].cells.size()) {
+        MutateTableCellUtf16Range(tbl.rows[sr].cells[sc], su, eu, su < eu, fn);
+        touched = true;
+      }
+      return touched;
+    }
+    for (std::size_t r = sr; r <= er && r < tbl.rows.size(); ++r) {
+      const std::size_t c_start = (r == sr) ? sc : 0;
+      const std::size_t c_end = (r == er) ? ec : (tbl.rows[r].cells.empty() ? 0 : tbl.rows[r].cells.size() - 1);
+      for (std::size_t c = c_start; c <= c_end && c < tbl.rows[r].cells.size(); ++c) {
+        auto& cell = tbl.rows[r].cells[c];
+        const std::size_t clen = Utf8ToUtf16Len(cell.PlainText());
+        const std::size_t ls = (r == sr && c == sc) ? std::min(su, clen) : 0;
+        const std::size_t le = (r == er && c == ec) ? std::min(eu, clen) : clen;
+        MutateTableCellUtf16Range(cell, ls, le, (r == sr && c == sc) || (r == er && c == ec), fn);
+        touched = true;
+      }
+    }
+    return touched;
+  }
+  if (sel.HasRange()) {
+    const auto [sb, so] = sel.OrderedStart();
+    const auto [eb, eo] = sel.OrderedEnd();
+    bool touched = false;
+    for (std::size_t bi = sb; bi <= eb && bi < w.blocks.size(); ++bi) {
+      if (w.blocks[bi].kind == BlockKind::Paragraph) {
+        MutateWordRangeRuns(w.blocks[bi].paragraph, sel, bi, fn);
+        touched = true;
+      } else if (w.blocks[bi].kind == BlockKind::TextBox) {
+        OfficeTableCell tmp;
+        tmp.paragraphs = std::move(w.blocks[bi].textbox_paragraphs);
+        const std::size_t clen = Utf8ToUtf16Len(tmp.PlainText());
+        const std::size_t ls = (bi == sb) ? std::min(so, clen) : 0;
+        const std::size_t le = (bi == eb) ? std::min(eo, clen) : clen;
+        MutateTableCellUtf16Range(tmp, ls, le, (bi == sb || bi == eb), fn);
+        w.blocks[bi].textbox_paragraphs = std::move(tmp.paragraphs);
+        touched = true;
+      } else if (w.blocks[bi].kind == BlockKind::Table) {
+        for (auto& row : w.blocks[bi].table.rows) {
+          for (auto& cell : row.cells) {
+            for (auto& p : cell.paragraphs) {
+              MutateWordRangeRuns(p, 0, 0, false, fn);
+              touched = true;
+            }
+          }
+        }
+      }
+    }
+    return touched;
+  }
+  if (fallback_block >= w.blocks.size()) return false;
+  if (w.blocks[fallback_block].kind == BlockKind::Paragraph) {
+    MutateWordRangeRuns(w.blocks[fallback_block].paragraph, 0, 0, false, fn);
+    return true;
+  }
+  if (w.blocks[fallback_block].kind == BlockKind::TextBox) {
+    OfficeTableCell tmp;
+    tmp.paragraphs = std::move(w.blocks[fallback_block].textbox_paragraphs);
+    MutateTableCellUtf16Range(tmp, 0, 0, false, fn);
+    w.blocks[fallback_block].textbox_paragraphs = std::move(tmp.paragraphs);
+    return true;
+  }
+  if (w.blocks[fallback_block].kind == BlockKind::Table) {
+    auto& tbl = w.blocks[fallback_block].table;
+    if (sel.focus_row < tbl.rows.size() && sel.focus_col < tbl.rows[sel.focus_row].cells.size()) {
+      MutateTableCellUtf16Range(tbl.rows[sel.focus_row].cells[sel.focus_col], 0, 0, false, fn);
+      return true;
+    }
+  }
+  return false;
+}
+
+OfficeRun SampleRunAtWordSelection(const OfficeParagraph& p, const WordSelection& sel, std::size_t block_idx) {
+  if (p.runs.empty()) return OfficeRun{};
+  const auto [sb, so] = sel.OrderedStart();
+  std::size_t u16_probe = 0;
+  if (block_idx == sb) u16_probe = so;
+  else if (block_idx == sel.block_index) u16_probe = sel.utf16_start;
+  const std::string plain = p.PlainText();
+  const std::size_t probe = Utf16OffsetToUtf8Byte(plain, u16_probe);
+  std::size_t pos = 0;
+  const OfficeRun* last_visible = nullptr;
+  for (const auto& r : p.runs) {
+    if (r.is_deletion || r.hidden) continue;
+    last_visible = &r;
+    const std::size_t r_end = pos + r.text.size();
+    if (probe < r_end) {
+      return r;
+    }
+    pos = r_end;
+  }
+  return last_visible ? *last_visible : p.runs.back();
+}
+
+} // namespace
+
+namespace internal {
+
+void CoalesceRuns(std::vector<OfficeRun>& runs) {
+  std::vector<OfficeRun> out;
+  out.reserve(runs.size());
+  for (auto& r : runs) {
+    if (r.text.empty()) continue;
+    if (!out.empty() && SameRunStyle(out.back(), r)) {
+      out.back().text += r.text;
+    } else {
+      out.push_back(std::move(r));
+    }
+  }
+  if (out.empty()) {
+    OfficeRun empty_run;
+    if (!runs.empty()) {
+      empty_run = runs.front();
+      empty_run.text.clear();
+    }
+    out.push_back(std::move(empty_run));
+  }
+  runs = std::move(out);
+}
+
+void ApplyDeltaEditPreservingRuns(OfficeParagraph& p, std::string_view new_text) {
+  if (p.runs.empty()) {
+    p.runs.push_back(OfficeRun{.text = std::string(new_text)});
+    return;
+  }
+  if (p.runs.size() == 1) {
+    p.runs.front().text = std::string(new_text);
+    return;
+  }
+  const std::string old_text = p.PlainText();
+  if (old_text == new_text) return;
+
+  // Find longest valid UTF-8 common prefix.
+  std::size_t pref = 0;
+  while (pref < old_text.size() && pref < new_text.size()) {
+    const std::size_t len = Utf8CharLen(static_cast<unsigned char>(old_text[pref]));
+    if (pref + len > old_text.size() || pref + len > new_text.size()) break;
+    if (std::string_view(old_text).substr(pref, len) != new_text.substr(pref, len)) break;
+    pref += len;
+  }
+  // Find longest valid UTF-8 common suffix after prefix.
+  std::size_t old_suf = old_text.size();
+  std::size_t new_suf = new_text.size();
+  while (old_suf > pref && new_suf > pref) {
+    std::size_t ob = old_suf - 1;
+    while (ob > pref && (static_cast<unsigned char>(old_text[ob]) & 0xC0U) == 0x80U) --ob;
+    std::size_t nb = new_suf - 1;
+    while (nb > pref && (static_cast<unsigned char>(new_text[nb]) & 0xC0U) == 0x80U) --nb;
+    const std::size_t olen = old_suf - ob;
+    const std::size_t nlen = new_suf - nb;
+    if (olen != nlen || std::string_view(old_text).substr(ob, olen) != new_text.substr(nb, nlen)) break;
+    old_suf = ob;
+    new_suf = nb;
+  }
+
+  const std::string_view inserted = new_text.substr(pref, new_suf - pref);
+  std::vector<OfficeRun> next_runs;
+  bool inserted_done = false;
+  OfficeRun inherit_style = p.runs.front();
+  for (const auto& r : p.runs) {
+    if (!r.is_deletion && !r.hidden) { inherit_style = r; break; }
+  }
+  std::size_t pos = 0;
+  for (const auto& r : p.runs) {
+    if (r.is_deletion || r.hidden) {
+      next_runs.push_back(r);
+      continue;
+    }
+    const std::size_t r_start = pos;
+    const std::size_t r_end = pos + r.text.size();
+    pos = r_end;
+    if (r_end < pref || (r_end == pref && old_suf > pref)) {
+      inherit_style = r;
+      next_runs.push_back(r);
+      continue;
+    }
+    if (r_start >= old_suf) {
+      if (!inserted_done && !inserted.empty()) {
+        OfficeRun ins = inherit_style;
+        ins.text = std::string(inserted);
+        next_runs.push_back(std::move(ins));
+        inserted_done = true;
+      }
+      next_runs.push_back(r);
+      continue;
+    }
+    inherit_style = r;
+    if (r_start < pref) {
+      OfficeRun left = r;
+      left.text = r.text.substr(0, pref - r_start);
+      next_runs.push_back(std::move(left));
+    }
+    if (!inserted_done && !inserted.empty()) {
+      OfficeRun ins = r;
+      ins.text = std::string(inserted);
+      next_runs.push_back(std::move(ins));
+      inserted_done = true;
+    }
+    if (r_end > old_suf) {
+      OfficeRun right = r;
+      right.text = r.text.substr(old_suf - r_start);
+      next_runs.push_back(std::move(right));
+    }
+  }
+  if (!inserted_done && !inserted.empty()) {
+    OfficeRun ins = inherit_style;
+    ins.text = std::string(inserted);
+    next_runs.push_back(std::move(ins));
+  }
+  p.runs = std::move(next_runs);
+  CoalesceRuns(p.runs);
+}
+
+} // namespace internal
 
 WordLayoutMode WordController::LayoutMode() const { (void)impl_->ObserveUi(); return impl_->word_mode; }
 

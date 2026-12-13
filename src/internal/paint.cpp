@@ -1,10 +1,11 @@
-#include "internal/chart_paint.h"
+#include "internal/paint.h"
 
 #include <huxerui/vector.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -15,25 +16,6 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846F;
 constexpr float kTwoPi = 6.28318530717958647692F;
-
-Color ParseChartHexColor(std::string_view hex, Color fallback) {
-  if (!hex.empty() && hex.front() == '#') hex.remove_prefix(1);
-  if (hex.size() != 6) return fallback;
-  auto nib = [](char ch) -> int {
-    if (ch >= '0' && ch <= '9') return ch - '0';
-    if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
-    if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
-    return -1;
-  };
-  int v[6];
-  for (int i = 0; i < 6; ++i) {
-    v[i] = nib(hex[i]);
-    if (v[i] < 0) return fallback;
-  }
-  return Color::Rgb(static_cast<std::uint8_t>((v[0] << 4) | v[1]),
-                    static_cast<std::uint8_t>((v[2] << 4) | v[3]),
-                    static_cast<std::uint8_t>((v[4] << 4) | v[5]));
-}
 
 Color SeriesPaletteColor(std::size_t idx, Color accent) {
   const std::array<Color, 6> colors = {{
@@ -93,8 +75,6 @@ struct PlotSeriesView {
   Color color;
 };
 
-} // namespace
-
 std::string FormatChartValue(double value) {
   const double av = std::fabs(value);
   char buf[48];
@@ -112,6 +92,35 @@ std::string FormatChartValue(double value) {
   return buf;
 }
 
+} // namespace
+
+Color ParseHexColor(std::string_view hex, Color fallback) {
+  if (!hex.empty() && hex.front() == '#') hex.remove_prefix(1);
+  if (hex.size() != 6) return fallback;
+  auto nib = [](char ch) -> int {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+    if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+    return -1;
+  };
+  int v[6];
+  for (int i = 0; i < 6; ++i) {
+    v[i] = nib(hex[i]);
+    if (v[i] < 0) return fallback;
+  }
+  return Color::Rgb(static_cast<std::uint8_t>((v[0] << 4) | v[1]),
+                    static_cast<std::uint8_t>((v[2] << 4) | v[3]),
+                    static_cast<std::uint8_t>((v[4] << 4) | v[5]));
+}
+
+TextAlign ToTextAlign(ParagraphAlign align) {
+  switch (align) {
+    case ParagraphAlign::Center: return TextAlign::Center;
+    case ParagraphAlign::Right: return TextAlign::Trailing;
+    default: return TextAlign::Leading;
+  }
+}
+
 void PaintOfficeChartPlot(PaintContext& paint,
                           const OfficeChart& chart,
                           Rect area,
@@ -122,7 +131,7 @@ void PaintOfficeChartPlot(PaintContext& paint,
                           Color grid_line) {
   if (area.width < 16.0F || area.height < 16.0F || chart.values.empty()) return;
   const float s = std::clamp(scale, 0.45F, 2.5F);
-  const Color primary = chart.accent_rgb.empty() ? accent : ParseChartHexColor(chart.accent_rgb, accent);
+  const Color primary = chart.accent_rgb.empty() ? accent : ParseHexColor(chart.accent_rgb, accent);
 
   if (chart.kind == ChartKind::Pie) {
     double total = 0.0;
@@ -201,7 +210,7 @@ void PaintOfficeChartPlot(PaintContext& paint,
     series_list.push_back(PlotSeriesView{
         .name = es.name.empty() ? ("Series " + std::to_string(si + 2)) : es.name,
         .values = &es.values,
-        .color = es.color_rgb.empty() ? fallback : ParseChartHexColor(es.color_rgb, fallback),
+        .color = es.color_rgb.empty() ? fallback : ParseHexColor(es.color_rgb, fallback),
     });
   }
 
