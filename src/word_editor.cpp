@@ -1060,8 +1060,11 @@ struct WordLayoutEngine {
       }
 
       if (blk.kind == BlockKind::Video) {
-        const float vw = std::min(content_w, 460.0F * z);
-        const float vh = vw * 0.52F + 28.0F * z;
+        const float width = std::max(1.0F, static_cast<float>(blk.video.width_pt));
+        const float height = std::max(1.0F, static_cast<float>(blk.video.height_pt));
+        const float scale = std::min(z, content_w / width);
+        const float vw = width * scale;
+        const float vh = height * scale + 28.0F * z;
         ensure_fits(vh + 16.0F * z);
         LaidOutBlockVisual vis;
         vis.kind = BlockKind::Video;

@@ -3,6 +3,7 @@
 #include "internal/comments.h"
 #include "internal/print_area.h"
 #include "internal/zip.h"
+#include "internal/video.h"
 
 #include <pugixml.hpp>
 
@@ -341,6 +342,37 @@ void AppendDocxParagraph(pugi::xml_node parent,
   }
 }
 
+constexpr auto kVideoRelationship = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/video";
+constexpr auto kVideoMetadata = "urn:huxerui:office:video";
+
+struct VideoParts {
+  const OfficeDocument& doc;
+  std::vector<internal::ZipWriteEntry>& entries;
+  pugi::xml_node types;
+  std::unordered_map<std::string, std::string> names;
+
+  OfficeResult<std::string> Add(const OfficeVideo& video, const std::string& directory) {
+    using Result = OfficeResult<std::string>;
+    if (auto it = names.find(video.media_id); it != names.end()) return Result::Success(it->second);
+    auto data = internal::VideoAccess::Read(doc, video);
+    if (!data.Succeeded()) return Result::Failure(std::move(data.Error()));
+    const auto mime = internal::VideoAccess::Mime(doc, video);
+    if (!mime.starts_with("video/") || data.Value().empty()) {
+      return Result::Failure({OfficeErrorCode::InvalidArgument, "Invalid embedded video", video.media_id});
+    }
+    auto suffix = internal::VideoAccess::Extension(mime);
+    if (suffix.empty()) suffix = ".bin";
+    const auto name = "media/video" + std::to_string(names.size() + 1) + std::string(suffix);
+    const auto part = directory + "/" + name;
+    auto type = types.append_child("Override");
+    type.append_attribute("PartName") = ("/" + part).c_str();
+    type.append_attribute("ContentType") = mime.c_str();
+    entries.push_back({part, std::move(data.Value()), false});
+    names.emplace(video.media_id, name);
+    return Result::Success(name);
+  }
+};
+
 OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions& opts) {
   const WordDocument* w = doc.AsWord();
   if (!w) {
@@ -424,6 +456,7 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     root.append_child("w:background").append_attribute("w:color") = bg_rgb.c_str();
   }
 
+  VideoParts videos{doc, entries, troot};
   auto body = root.append_child("w:body");
   std::uint32_t doc_pr_id = 1;
 
@@ -534,6 +567,30 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
           if (cell.paragraphs.empty()) tc.append_child("w:p");
           else for (const auto& p : cell.paragraphs) AppendDocxParagraph(tc, p, ext_links);
         }
+      }
+    } else if (blk.kind == BlockKind::Video) {
+      const auto& video = blk.video;
+      // Word readers without the Lib-Office extension still display the title as ordinary text.
+      auto p = body.append_child("w:p");
+      p.append_attribute("xmlns:mc") = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+      p.append_attribute("xmlns:hvo") = kVideoMetadata;
+      p.append_attribute("mc:Ignorable") = "hvo";
+      p.append_attribute("hvo:videoTitle") = video.title.c_str();
+      p.append_attribute("hvo:duration") = video.duration_text.c_str();
+      p.append_attribute("hvo:width") = video.width_pt;
+      p.append_attribute("hvo:height") = video.height_pt;
+      p.append_attribute("hvo:mime") = video.mime_type.c_str();
+      p.append_child("w:r").append_child("w:t").text().set(video.title.empty() ? "Video" : video.title.c_str());
+      if (!video.media_id.empty() || !video.source_path.empty()) {
+        auto target = video.source_path;
+        if (!video.media_id.empty()) {
+          auto part = videos.Add(video, "word");
+          if (!part.Succeeded()) return OfficeResult<Bytes>::Failure(std::move(part.Error()));
+          target = std::move(part.Value());
+        }
+        const auto rid = "rVideo" + std::to_string(i + 1);
+        add_drel(rid, kVideoRelationship, target, video.media_id.empty());
+        p.append_attribute("hvo:videoRel") = rid.c_str();
       }
     } else if (blk.kind == BlockKind::Image && !blk.image_id.empty()) {
       const std::string img_rid = ensure_word_image(blk.image_id);
@@ -2050,6 +2107,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       return comment.resolved || !comment.replies.empty();
     });
   });
+  VideoParts videos{doc, entries, troot};
   CommentAuthors authors(true);
   bool any_comments = false;
   std::size_t next_ppt_chart = 1;
@@ -2197,6 +2255,54 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         chref.append_attribute("xmlns:c") = "http://schemas.openxmlformats.org/drawingml/2006/chart";
         chref.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
         chref.append_attribute("r:id") = crid.c_str();
+      } else if (el.kind == SlideElementKind::Video && el.video) {
+        const auto& video = *el.video;
+        auto pic = tree.append_child("p:pic");
+        auto nv = pic.append_child("p:nvPicPr");
+        auto cnv = nv.append_child("p:cNvPr");
+        cnv.append_attribute("id") = static_cast<unsigned long long>(shape_id++);
+        cnv.append_attribute("name") = video.title.empty() ? el.name.c_str() : video.title.c_str();
+        auto action = cnv.append_child("a:hlinkClick");
+        action.append_attribute("r:id") = "";
+        action.append_attribute("action") = "ppaction://media";
+        nv.append_child("p:cNvPicPr");
+        auto props = nv.append_child("p:nvPr");
+        auto target = video.source_path;
+        if (!video.media_id.empty()) {
+          auto part = videos.Add(video, "ppt");
+          if (!part.Succeeded()) return OfficeResult<Bytes>::Failure(std::move(part.Error()));
+          target = "../" + part.Value();
+        }
+        auto link = [&](const char* type) {
+          auto rel = sr.append_child("Relationship");
+          auto id = "rVideo" + std::to_string(next_srel++);
+          rel.append_attribute("Id") = id.c_str();
+          rel.append_attribute("Type") = type;
+          rel.append_attribute("Target") = target.c_str();
+          if (video.media_id.empty()) rel.append_attribute("TargetMode") = "External";
+          return id;
+        };
+        if (!target.empty()) props.append_child("a:videoFile").append_attribute("r:link") = link(kVideoRelationship).c_str();
+        auto extensions = props.append_child("p:extLst");
+        if (!video.media_id.empty()) {
+          auto ext = extensions.append_child("p:ext");
+          ext.append_attribute("uri") = "{DAA4B4D4-6D71-4841-9C94-3DE7FCFB9230}";
+          auto media = ext.append_child("p14:media");
+          media.append_attribute("xmlns:p14") = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+          media.append_attribute("r:embed") = link("http://schemas.microsoft.com/office/2007/relationships/media").c_str();
+        }
+        auto ext = extensions.append_child("p:ext");
+        ext.append_attribute("uri") = kVideoMetadata;
+        auto meta = ext.append_child("hvo:video");
+        meta.append_attribute("xmlns:hvo") = kVideoMetadata;
+        meta.append_attribute("duration") = video.duration_text.c_str();
+        meta.append_attribute("mime") = video.mime_type.c_str();
+        auto fill = pic.append_child("p:blipFill");
+        fill.append_child("a:blip");
+        fill.append_child("a:stretch").append_child("a:fillRect");
+        auto sp = pic.append_child("p:spPr");
+        EmitDrawingXfrm(sp, ex, ey, ew, eh, el.rotation_deg);
+        sp.append_child("a:prstGeom").append_attribute("prst") = "rect";
       } else if (el.kind == SlideElementKind::Picture && !el.image_id.empty()) {
         const std::string mpart = ensure_ppt_media(el.image_id);
         if (!mpart.empty()) {

@@ -1,4 +1,5 @@
 #include "internal/controller_impl.h"
+#include "internal/video.h"
 
 namespace huxerui::office {
 
@@ -2083,13 +2084,17 @@ bool WordController::SetImageBlockWrapMode(std::size_t block_index, ImageWrapMod
 }
 
 std::optional<std::size_t> WordController::InsertVideo(std::string title, std::string source_path, std::string duration) const {
-  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  return InsertVideo(OfficeVideo{.title = std::move(title), .source_path = std::move(source_path),
+                                 .duration_text = duration.empty() ? "01:30" : std::move(duration)});
+}
+
+std::optional<std::size_t> WordController::InsertVideo(OfficeVideo video, Bytes encoded_bytes) const {
+  if (!impl_->doc || !impl_->doc->AsWord() ||
+      !internal::VideoAccess::CanInsert(*impl_->doc, video, encoded_bytes)) return std::nullopt;
   impl_->PushUndoAndDetach();
-  DocumentBlock blk;
-  blk.kind = BlockKind::Video;
-  blk.video.title = title.empty() ? "Embedded Video" : std::move(title);
-  blk.video.source_path = std::move(source_path);
-  blk.video.duration_text = duration.empty() ? "01:30" : std::move(duration);
+  if (video.title.empty()) video.title = "Embedded Video";
+  if (!encoded_bytes.empty()) internal::VideoAccess::Embed(*impl_->doc, video, std::move(encoded_bytes));
+  DocumentBlock blk{.kind = BlockKind::Video, .video = std::move(video)};
   auto& blocks = impl_->doc->AsWord()->blocks;
   const std::size_t pos = std::min(impl_->selected_block + 1, blocks.size());
   blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(pos), std::move(blk));

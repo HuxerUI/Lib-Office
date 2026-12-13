@@ -873,12 +873,19 @@ public:
   /// @return True if the block contains an image and the edit was applied.
   bool SetImageBlockWrapMode(std::size_t block_index, ImageWrapMode mode) const;
 
-  /// @brief Inserts an embedded/linked video player block after the selected Word block.
+  /// @brief Inserts a linked video player block after the selected Word block.
   /// @param title UTF-8 title to display.
   /// @param source_path Local file path or URL used for playback.
   /// @param duration Playback duration label for display, such as "01:30".
   /// @return Zero-based video block index, or std::nullopt outside Word.
   std::optional<std::size_t> InsertVideo(std::string title, std::string source_path, std::string duration = "01:30") const;
+
+  /// @brief Inserts an embedded or linked video after the selected Word block.
+  /// @param video Title, dimensions and MIME type. Set media_id to reuse an existing asset or
+  ///              source_path to link a file or URL. Leave both empty when supplying encoded_bytes.
+  /// @param encoded_bytes Complete encoded video file to embed. The document owns the new asset.
+  /// @return Zero-based block index, or std::nullopt on invalid input or outside Word.
+  std::optional<std::size_t> InsertVideo(OfficeVideo video, Bytes encoded_bytes = {}) const;
 
   /// @brief Inserts an embedded visual data chart block after the selected Word block.
   /// @param kind Chart family to display.

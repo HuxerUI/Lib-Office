@@ -202,6 +202,7 @@ struct ParseOptions {
   /// Use WorkbookReader::StreamRows() for workbooks exceeding this budget.
   std::size_t max_cells = 1'000'000;
   /// Copy raw image/media bytes into MediaAsset::bytes. Metadata is populated regardless of this flag.
+  /// With extraction off, documents containing embedded videos retain their package for playback and saving.
   bool extract_media_bytes = false;
   /// Evaluate Excel/WPS number, date, currency, and percentage formats into OfficeCell::formatted_value.
   bool evaluate_number_formats = true;

@@ -49,6 +49,9 @@ public:
 
   static std::string ResolveTarget(std::string_view source_part, std::string_view target);
 
+  void ResolveVideo(OfficeVideo& video, const OpcRelationship& rel, std::vector<MediaAsset>* media,
+                    bool extract_bytes) const;
+
   std::string FindOrRegisterMedia(std::vector<MediaAsset>& media,
                                   std::string_view part_path,
                                   bool extract_bytes,

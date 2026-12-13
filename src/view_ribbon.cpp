@@ -213,10 +213,16 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             FilePickerFilter f{.name = "Video Files", .extensions = {"mp4", "mov", "webm", "mkv"}};
             auto picked = co_await file_picker->OpenFileAsync(f);
             if (!picked) co_return;
-            const std::string name = picked->Name();
-            const std::string src = picked->AsFile() ? picked->AsFile()->Path() : name;
-            if (fmt == DocumentFormat::Pptx) controller.Presentation().AddVideo(name, src, "02:30");
-            else controller.Word().InsertVideo(name, src, "02:30");
+            auto bytes = co_await picked->ReadBytesAsync();
+            if (!bytes.Succeeded() || bytes.Value().empty() || controller.Format() != fmt) co_return;
+            OfficeVideo video{.title = picked->Name(), .duration_text = {}};
+            std::string name = video.title;
+            for (auto& ch : name) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            if (name.ends_with(".mov")) video.mime_type = "video/quicktime";
+            else if (name.ends_with(".webm")) video.mime_type = "video/webm";
+            else if (name.ends_with(".mkv")) video.mime_type = "video/x-matroska";
+            if (fmt == DocumentFormat::Pptx) controller.Presentation().AddVideo(std::move(video), std::move(bytes.Value()));
+            else controller.Word().InsertVideo(std::move(video), std::move(bytes.Value()));
           });
         }},
         {.label = lbl_sample, .icon = IconKind::Play, .on_select = [controller, fmt] {

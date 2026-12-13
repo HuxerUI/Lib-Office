@@ -407,7 +407,27 @@ void ParseShapeTree(const PackageImpl& pkg,
         }
       }
       ParseTransform(FindChildLocal(c, "spPr"), el);
-      if (auto blip = FindDescendantLocal(c, "blip")) {
+      const auto props = FindChildLocal(FindChildLocal(c, "nvPicPr"), "nvPr");
+      const auto file = FindChildLocal(props, "videoFile");
+      const auto metadata = FindDescendantLocal(props, "video");
+      const auto embedded = FindDescendantLocal(props, "media");
+      const OpcRelationship* source = nullptr;
+      for (auto id : {AttrLocal(embedded, "embed"), AttrLocal(file, "link"), AttrLocal(embedded, "link")}) {
+        if (!id) continue;
+        auto it = rels.find(std::string(*id));
+        if (it == rels.end()) continue;
+        if (!it->second.type.ends_with("/media") && !it->second.type.ends_with("/video")) continue;
+        source = &it->second;
+        break;
+      }
+      if (file || metadata || (source && pkg.ContentTypeForPart(source->resolved_target).starts_with("video/"))) {
+        el.kind = SlideElementKind::Video;
+        OfficeVideo video{.title = el.name, .width_pt = el.width_pt, .height_pt = el.height_pt};
+        video.duration_text = AttrLocal(metadata, "duration").value_or("");
+        video.mime_type = AttrLocal(metadata, "mime").value_or("video/mp4");
+        if (source) pkg.ResolveVideo(video, *source, media, extract_media_bytes);
+        el.video = std::move(video);
+      } else if (auto blip = FindDescendantLocal(c, "blip")) {
         auto rid = AttrLocal(blip, "embed");
         if (!rid) rid = AttrLocal(blip, "link");
         if (rid && media) {

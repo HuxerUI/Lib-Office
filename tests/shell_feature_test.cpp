@@ -1,5 +1,6 @@
 #include "test_support.h"
 #include "internal/view_chrome.h"
+#include "internal/video.h"
 
 #include <cmath>
 
@@ -8,6 +9,88 @@ using namespace huxerui::office;
 
 namespace office_test {
 namespace {
+
+void TestVideoRoundTrip() {
+  const Bytes payload{std::byte{0x1A}, std::byte{0x45}, std::byte{0xDF}, std::byte{0xA3}};
+  const OfficeVideo embedded{.media_id = "movie", .title = "Demo", .mime_type = "video/webm",
+                             .duration_text = "00:08"};
+  const OfficeVideo linked{.title = "Link", .source_path = "https://example.com/demo.mp4", .duration_text = "00:09"};
+  auto image_doc = OfficeDocument::CreateWord();
+  image_doc.Media().push_back({.id = "movie", .content_type = "image/png", .bytes = payload});
+  EXPECT(!OfficeController(std::move(image_doc)).Word().InsertVideo(embedded));
+  for (bool is_word : {false, true}) {
+    OfficeController session(is_word ? OfficeDocument::CreateWord() : OfficeDocument::CreatePresentation());
+    auto insert = [&](OfficeVideo video, Bytes bytes) {
+      if (is_word) return session.Word().InsertVideo(std::move(video), std::move(bytes)).has_value();
+      return session.Presentation().AddVideo(std::move(video), std::move(bytes));
+    };
+    EXPECT(!insert(embedded, {}));
+    EXPECT(!insert(linked, payload));
+    EXPECT(!insert(OfficeVideo{.mime_type = "image/png"}, payload));
+    EXPECT(insert(OfficeVideo{.title = "Clip", .mime_type = "video/webm"}, payload));
+    EXPECT(session.Document()->Media().size() == 1);
+    if (session.Document()->Media().empty()) return;
+    const auto id = session.Document()->Media().front().id;
+    EXPECT(insert(OfficeVideo{.media_id = id, .title = "Clip again"}, {}));
+    EXPECT(session.Document()->Media().size() == 1);
+    EXPECT(session.Undo() && session.Undo() && session.Document()->Media().empty());
+    EXPECT(session.Redo() && session.Document()->Media().size() == 1);
+    EXPECT(session.SaveToBytes().Succeeded());
+  }
+  auto word = OfficeDocument::CreateWord();
+  auto deck = OfficeDocument::CreatePresentation();
+  for (const auto& video : {embedded, linked, embedded}) {
+    word.AsWord()->blocks.push_back({.kind = BlockKind::Video, .video = video});
+    deck.AsPresentation()->slides.front().elements.push_back({.kind = SlideElementKind::Video, .video = video});
+  }
+  for (auto* source : {&word, &deck}) {
+    EXPECT(!source->SaveToBytes().Succeeded());
+    source->Media().push_back({.id = "movie", .filename = "input.invalid", .bytes = payload});
+    auto saved = source->SaveToBytes();
+    EXPECT(saved.Succeeded());
+    if (!saved.Succeeded()) return;
+    for (bool extract : {false, true}) {
+      auto opened = OfficeDocument::Open(saved.Value(), {.extract_media_bytes = extract});
+      EXPECT(opened.Succeeded());
+      if (!opened.Succeeded()) return;
+      auto& doc = opened.Value();
+      EXPECT(doc.Media().size() == 1);
+      if (doc.Media().size() != 1) return;
+      const auto& asset = doc.Media().front();
+      EXPECT(asset.bytes.empty() != extract);
+      EXPECT(asset.content_type == "video/webm" && asset.filename.ends_with(".webm"));
+      if (extract) EXPECT(asset.bytes == payload);
+      std::vector<OfficeVideo> videos;
+      if (auto* w = doc.AsWord()) {
+        for (auto& block : w->blocks) {
+          if (block.kind == BlockKind::Video) videos.push_back(block.video);
+        }
+      } else {
+        for (auto& el : doc.AsPresentation()->slides.front().elements) {
+          if (el.kind == SlideElementKind::Video && el.video) videos.push_back(*el.video);
+        }
+      }
+      EXPECT(videos.size() == 3);
+      if (videos.size() != 3) return;
+      EXPECT(videos[0].media_id == asset.id && videos[2].media_id == asset.id);
+      EXPECT(videos[0].title == "Demo" && videos[0].duration_text == "00:08");
+      EXPECT(videos[0].mime_type == "video/webm" && videos[0].source_path.empty());
+      EXPECT(videos[1].source_path == linked.source_path && videos[1].media_id.empty());
+      auto prepared = internal::VideoAccess::PlaybackFile(doc, videos[0], File("."));
+      EXPECT(prepared.Succeeded());
+      if (!prepared.Succeeded()) return;
+      const File temp = *prepared.Value();
+      EXPECT(temp.Path().ends_with(".webm"));
+      auto data = temp.ReadBytes();
+      EXPECT(data.Succeeded() && data.Value() == payload);
+      prepared.Value().reset();
+      EXPECT(!temp.Exists());
+      saved = doc.SaveToBytes();
+      EXPECT(saved.Succeeded());
+      if (!saved.Succeeded()) return;
+    }
+  }
+}
 
 void TestThemesPageModesRecentsBackstageAndTemplates() {
   OfficeDocument doc = OfficeDocument::CreateWord("Shell Test");
@@ -104,6 +187,7 @@ void TestThemesPageModesRecentsBackstageAndTemplates() {
 } // namespace
 
 void RunShellFeatureTests() {
+  TestVideoRoundTrip();
   std::printf("Running TestThemesPageModesRecentsBackstageAndTemplates...\n");
   TestThemesPageModesRecentsBackstageAndTemplates();
 }

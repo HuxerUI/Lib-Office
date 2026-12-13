@@ -798,6 +798,24 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
       std::vector<DocumentBlock> extras;
       const auto anchors_before = ctx.comment_blocks.size();
       auto para = ParseParagraph(ctx, c, &extras);
+      if (auto title = AttrLocal(c, "videoTitle")) {
+        DocumentBlock block{.kind = BlockKind::Video};
+        auto& video = block.video;
+        video.title = *title;
+        video.duration_text = AttrLocal(c, "duration").value_or("");
+        video.mime_type = AttrLocal(c, "mime").value_or("video/mp4");
+        video.width_pt = c.attribute("hvo:width").as_double(video.width_pt);
+        video.height_pt = c.attribute("hvo:height").as_double(video.height_pt);
+        if (auto id = AttrLocal(c, "videoRel")) {
+          auto it = ctx.rels.find(std::string(*id));
+          if (it != ctx.rels.end() && it->second.type.ends_with("/video")) {
+            ctx.pkg.ResolveVideo(video, it->second, ctx.media, ctx.opts.extract_media_bytes);
+          }
+        }
+        ++ctx.block_counter;
+        if (!emit(std::move(block))) return false;
+        continue;
+      }
       pugi::xml_node inline_sect;
       if (auto ppr = FindChildLocal(c, "pPr")) {
         inline_sect = FindChildLocal(ppr, "sectPr");

@@ -6,6 +6,7 @@
 /// Include <huxerui/office/document.h> or <huxerui/office.h> and link HuxerUI::Office.
 /// A document has at most one payload. Use AsWord(), AsWorkbook() or AsPresentation() to inspect it.
 
+#include <memory>
 #include <span>
 #include <variant>
 
@@ -16,6 +17,11 @@
 #include <huxerui/office/word/model.h>
 
 namespace huxerui::office {
+
+namespace internal {
+class PackageImpl;
+struct VideoAccess;
+} // namespace internal
 
 /// @brief Owned, editable OOXML document container supporting DOCX, XLSX, and PPTX.
 ///
@@ -238,14 +244,19 @@ public:
   /// @return Task yielding success or OfficeError on the application thread.
   Task<OfficeResult<void>> SaveAsync(File destination, WriteOptions options = {}) const;
 
-  bool operator==(const OfficeDocument&) const = default;
+  bool operator==(const OfficeDocument& other) const {
+    return content_ == other.content_ && producer_ == other.producer_ && metadata_ == other.metadata_ &&
+           media_ == other.media_;
+  }
 
 private:
   friend class OfficePackage;
+  friend struct internal::VideoAccess;
   std::variant<std::monostate, WordDocument, Workbook, Presentation> content_;
   ProducerInfo producer_;
   DocumentMetadata metadata_;
   std::vector<MediaAsset> media_;
+  std::shared_ptr<internal::PackageImpl> video_source_;
 };
 
 } // namespace huxerui::office

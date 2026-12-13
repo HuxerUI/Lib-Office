@@ -330,7 +330,7 @@ struct MediaAsset {
   std::optional<double> width_pt;
   /// Rendered height in typographic points, when available from drawing extents.
   std::optional<double> height_pt;
-  /// Raw asset bytes; populated only when ParseOptions::extract_media_bytes is true.
+  /// Encoded file bytes supplied by the caller or loaded when ParseOptions::extract_media_bytes is true.
   Bytes bytes;
 
   bool operator==(const MediaAsset&) const = default;
@@ -416,13 +416,13 @@ struct OfficeChart {
 
 /// @brief Embedded or linked video media descriptor for Word and Presentation surfaces.
 struct OfficeVideo {
-  /// Optional document-local MediaAsset::id when backed by packaged media.
+  /// Document-local MediaAsset::id for an embedded video. Takes precedence over source_path.
   std::string media_id;
   /// Display title or filename shown in the video card header.
   std::string title;
   /// Local file path or external media URL.
   std::string source_path;
-  /// MIME content type (for example, "video/mp4").
+  /// Video MIME type used for packaging and playback when the asset has no specific video type.
   std::string mime_type = "video/mp4";
   /// Formatted duration label (for example, "01:45").
   std::string duration_text = "01:30";

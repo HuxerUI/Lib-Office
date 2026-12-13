@@ -219,6 +219,7 @@ View SlideMasterPopoverBody(OfficeController controller, OfficePalette pal, Popu
 
 View OfficeBackstageView(OfficeController controller, OfficePalette pal);
 
-View OfficeVideoPlayerPopoverBody(OfficeVideo video, OfficePalette pal, PopupContext ctx);
+View OfficeVideoPlayerPopoverBody(std::shared_ptr<const OfficeDocument> doc, OfficeVideo video,
+                                 OfficePalette pal, PopupContext ctx);
 
 } // namespace huxerui::office::internal

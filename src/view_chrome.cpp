@@ -6,6 +6,7 @@
 #include "internal/slide_stage.h"
 #include "internal/spreadsheet_view.h"
 #include "internal/view_chrome.h"
+#include "internal/video.h"
 #include "internal/word_editor.h"
 
 #include <huxerui_office_resources.h>
@@ -3360,7 +3361,11 @@ bool LoadOfficeVideoIntoPlayer(const media::MediaPlayer& player, const std::stri
 } // namespace
 
 [[huxerui::composable]]
-View OfficeVideoPlayerPopoverBody(OfficeVideo video, OfficePalette pal, PopupContext ctx) {
+View OfficeVideoPlayerPopoverBody(std::shared_ptr<const OfficeDocument> doc, OfficeVideo video,
+                                 OfficePalette pal, PopupContext ctx) {
+  auto app = UseApplication();
+  auto tasks = UseTaskScope();
+  auto retry = UseState(0u);
   auto player = media::UseMediaPlayer();
   auto progress = UseState(media::MediaProgress{});
   auto notice = UseState(std::string{});
@@ -3372,10 +3377,41 @@ View OfficeVideoPlayerPopoverBody(OfficeVideo video, OfficePalette pal, PopupCon
     notice = err.message.empty() ? "Playback error" : err.message;
   });
 
-  Lifecycle([player, src = video.source_path, notice, no_src_msg, unavail_msg]() -> std::function<void()> {
-    (void)LoadOfficeVideoIntoPlayer(player, src, notice, no_src_msg, unavail_msg);
-    return {};
-  }, player, video.source_path);
+  Lifecycle([=]() -> std::function<void()> {
+    if (video.media_id.empty()) {
+      (void)LoadOfficeVideoIntoPlayer(player, video.source_path, notice, no_src_msg, unavail_msg);
+      return [player] { (void)player.Clear(); };
+    }
+    if (!doc) {
+      notice = unavail_msg;
+      return {};
+    }
+    struct Playback {
+      std::shared_ptr<File> file;
+    };
+    auto playback = std::make_shared<Playback>();
+    auto request = tasks.Launch([=]() -> Task<void> {
+      try {
+        const auto directory = app.Directories().temporary_directory;
+        auto prepared = co_await RunWorker([doc, video, directory] {
+          return VideoAccess::PlaybackFile(*doc, video, directory);
+        });
+        if (!prepared.Succeeded()) {
+          notice = prepared.Error().message;
+          co_return;
+        }
+        playback->file = std::move(prepared.Value());
+        (void)LoadOfficeVideoIntoPlayer(player, playback->file->Path(), notice, no_src_msg, unavail_msg);
+      } catch (const std::exception& ex) {
+        notice = std::string(ex.what());
+      }
+    });
+    return [player, request, playback] {
+      request.Cancel();
+      (void)player.Clear();
+      playback->file.reset();
+    };
+  }, player, doc, video, retry);
 
   const media::MediaPlayerState st = player.Snapshot();
   const media::MediaProgress cur_prog = progress;
@@ -3418,11 +3454,11 @@ View OfficeVideoPlayerPopoverBody(OfficeVideo video, OfficePalette pal, PopupCon
     Row {
       MiniToggle(is_playing ? Tr(strings::video_pause) : Tr(strings::video_play), pal, is_playing, true,
                  FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-                 [player, is_playing, src = video.source_path, st_status = st.status, notice, no_src_msg, unavail_msg] {
+                 [player, is_playing, retry, st_status = st.status] {
                    if (is_playing) {
                      (void)player.Pause();
                    } else if (st_status == media::MediaPlayerStatus::Empty || st_status == media::MediaPlayerStatus::Failed) {
-                     (void)LoadOfficeVideoIntoPlayer(player, src, notice, no_src_msg, unavail_msg);
+                     retry = static_cast<unsigned>(retry) + 1;
                    } else {
                      (void)player.Play();
                    }
@@ -3435,7 +3471,7 @@ View OfficeVideoPlayerPopoverBody(OfficeVideo video, OfficePalette pal, PopupCon
     }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
     !err_txt.empty()
         ? View(Text(err_txt).Style(TextStyle{Font::System(11.0F), pal.danger}))
-        : View(Text(video.source_path.empty() ? no_src_msg : video.source_path)
+        : View(Text(!video.media_id.empty() ? video.title : video.source_path.empty() ? no_src_msg : video.source_path)
                    .Style(TextStyle{Font::System(10.5F), pal.ink_muted})),
   }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }

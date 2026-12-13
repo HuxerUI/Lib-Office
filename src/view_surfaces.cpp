@@ -301,9 +301,9 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
         opts.push_back({.is_divider = true});
       } else if (ab.kind == BlockKind::Video) {
         opts.push_back({.label = l_play_vid, .icon = IconKind::Play,
-                        .on_select = [ctx_popup, pal, vid = ab.video, pos] {
-                          ctx_popup.ShowAt(pos, [vid, pal](PopupContext ctx) -> View {
-                            return OfficePopoverShell(OfficeVideoPlayerPopoverBody(vid, pal, ctx), 442.0F, pal);
+                        .on_select = [ctx_popup, pal, doc = ControllerAccess::SharedDoc(controller), vid = ab.video, pos] {
+                          ctx_popup.ShowAt(pos, [doc, vid, pal](PopupContext ctx) -> View {
+                            return OfficePopoverShell(OfficeVideoPlayerPopoverBody(doc, vid, pal, ctx), 442.0F, pal);
                           }, PopupOptions{});
                         }});
         opts.push_back({.is_divider = true});
@@ -517,10 +517,11 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
       .on_link_activated = [controller](std::string_view url) {
         ControllerAccess::ActivateLink(controller, url);
       },
-      .on_play_video = [ctx_popup, pal, dismiss_mini](const OfficeVideo& vid, Point pos) {
+      .on_play_video = [controller, ctx_popup, pal, dismiss_mini](const OfficeVideo& vid, Point pos) {
         dismiss_mini();
-        ctx_popup.ShowAt(pos, [vid, pal](PopupContext ctx) -> View {
-          return OfficePopoverShell(OfficeVideoPlayerPopoverBody(vid, pal, ctx), 442.0F, pal);
+        auto doc = ControllerAccess::SharedDoc(controller);
+        ctx_popup.ShowAt(pos, [doc, vid, pal](PopupContext ctx) -> View {
+          return OfficePopoverShell(OfficeVideoPlayerPopoverBody(doc, vid, pal, ctx), 442.0F, pal);
         }, PopupOptions{});
       },
   };
@@ -1393,9 +1394,9 @@ View SlideStageView(OfficeController controller, bool editable) {
         if (si < sls.size() && ei < sls[si].elements.size() &&
             sls[si].elements[ei].kind == SlideElementKind::Video && sls[si].elements[ei].video.has_value()) {
           items.push_back({.label = l_play_vid, .icon = IconKind::Play,
-                           .on_select = [stage_ctx, pal, vid = *sls[si].elements[ei].video, pos] {
-                             stage_ctx.ShowAt(pos, [vid, pal](PopupContext ctx) -> View {
-                               return OfficePopoverShell(OfficeVideoPlayerPopoverBody(vid, pal, ctx), 442.0F, pal);
+                           .on_select = [stage_ctx, pal, doc = ControllerAccess::SharedDoc(controller), vid = *sls[si].elements[ei].video, pos] {
+                             stage_ctx.ShowAt(pos, [doc, vid, pal](PopupContext ctx) -> View {
+                               return OfficePopoverShell(OfficeVideoPlayerPopoverBody(doc, vid, pal, ctx), 442.0F, pal);
                              }, PopupOptions{});
                            }});
           items.push_back({.is_divider = true});
@@ -1509,8 +1510,8 @@ View SlideStageView(OfficeController controller, bool editable) {
               if (si < sls.size() && ei < sls[si].elements.size() &&
                   sls[si].elements[ei].kind == SlideElementKind::Video && sls[si].elements[ei].video.has_value()) {
                 stage_ctx.ShowAt({rect.x + rect.width * 0.5F, rect.y + 40.0F},
-                                 [vid = *sls[si].elements[ei].video, pal](PopupContext ctx) -> View {
-                                   return OfficePopoverShell(OfficeVideoPlayerPopoverBody(vid, pal, ctx), 442.0F, pal);
+                                 [doc = ControllerAccess::SharedDoc(controller), vid = *sls[si].elements[ei].video, pal](PopupContext ctx) -> View {
+                                   return OfficePopoverShell(OfficeVideoPlayerPopoverBody(doc, vid, pal, ctx), 442.0F, pal);
                                  }, PopupOptions{});
               }
             }

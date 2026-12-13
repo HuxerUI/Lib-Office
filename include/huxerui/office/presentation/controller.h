@@ -214,6 +214,13 @@ public:
   /// @return True if the element was added to the active slide.
   bool AddVideo(std::string title, std::string source_path, std::string duration = "02:15") const;
 
+  /// @brief Inserts an embedded or linked video on the active slide.
+  /// @param video Title, dimensions and MIME type. Set media_id to reuse an existing asset or
+  ///              source_path to link a file or URL. Leave both empty when supplying encoded_bytes.
+  /// @param encoded_bytes Complete encoded video file to embed. The document owns the new asset.
+  /// @return True if the video was added. Invalid sources leave the presentation unchanged.
+  bool AddVideo(OfficeVideo video, Bytes encoded_bytes = {}) const;
+
   /// @brief Adds a visual data chart element to the active slide.
   /// @param kind Chart family to display.
   /// @param title UTF-8 title to display.

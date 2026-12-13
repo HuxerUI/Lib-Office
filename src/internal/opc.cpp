@@ -324,6 +324,27 @@ void PackageImpl::LoadProperties() {
   }
 }
 
+void PackageImpl::ResolveVideo(OfficeVideo& video, const OpcRelationship& rel, std::vector<MediaAsset>* media,
+                               bool extract_bytes) const {
+  if (rel.is_external) {
+    video.source_path = rel.raw_target;
+    return;
+  }
+  const auto mime = ZipStore::ToLowerAscii(ContentTypeForPart(rel.resolved_target));
+  if (!mime.empty() && mime != "application/octet-stream") video.mime_type = mime;
+  if (video.title.empty()) video.title = BasenameOf(rel.resolved_target);
+  if (media) {
+    video.media_id = FindOrRegisterMedia(*media, rel.resolved_target, extract_bytes, video.title,
+                                         video.width_pt, video.height_pt);
+    for (auto& asset : *media) {
+      if (asset.id == video.media_id) {
+        asset.content_type = video.mime_type;
+        break;
+      }
+    }
+  }
+}
+
 std::string PackageImpl::FindOrRegisterMedia(std::vector<MediaAsset>& media,
                                               std::string_view part_path,
                                               bool extract_bytes,

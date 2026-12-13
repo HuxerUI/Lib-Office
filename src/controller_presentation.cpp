@@ -1,4 +1,5 @@
 #include "internal/controller_impl.h"
+#include "internal/video.h"
 
 namespace huxerui::office {
 
@@ -370,21 +371,26 @@ bool PresentationController::AddImage(Bytes encoded_bytes, std::string filename,
 }
 
 bool PresentationController::AddVideo(std::string title, std::string source_path, std::string duration) const {
+  return AddVideo(OfficeVideo{.title = std::move(title), .source_path = std::move(source_path),
+                              .duration_text = duration.empty() ? "02:15" : std::move(duration),
+                              .width_pt = 360.0, .height_pt = 210.0});
+}
+
+bool PresentationController::AddVideo(OfficeVideo video, Bytes encoded_bytes) const {
   if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
-  if (impl_->active_slide >= impl_->doc->AsPresentation()->slides.size()) return false;
+  if (impl_->active_slide >= impl_->doc->AsPresentation()->slides.size() ||
+      !internal::VideoAccess::CanInsert(*impl_->doc, video, encoded_bytes)) return false;
   impl_->PushUndoAndDetach();
+  if (video.title.empty()) video.title = "Slide Video";
+  if (!encoded_bytes.empty()) internal::VideoAccess::Embed(*impl_->doc, video, std::move(encoded_bytes));
   SlideElement el;
   el.kind = SlideElementKind::Video;
-  el.name = title.empty() ? "Slide Video" : title;
+  el.name = video.title;
   el.x_pt = 500.0;
   el.y_pt = 160.0;
-  el.width_pt = 360.0;
-  el.height_pt = 210.0;
-  el.video = OfficeVideo{
-      .title = title.empty() ? "Slide Video" : std::move(title),
-      .source_path = std::move(source_path),
-      .duration_text = duration.empty() ? "02:15" : std::move(duration),
-  };
+  el.width_pt = video.width_pt;
+  el.height_pt = video.height_pt;
+  el.video = std::move(video);
   auto& els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
   els.push_back(std::move(el));
   impl_->selected_slide_element = els.size() - 1;

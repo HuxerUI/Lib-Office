@@ -171,6 +171,14 @@ OfficeResult<OfficeDocument> OfficePackage::ReadDocument(ParseOptions options) c
           {OfficeErrorCode::UnsupportedFormat, "Unknown document format", {}, std::nullopt});
   }
   if (!res.Succeeded()) return OfficeResult<OfficeDocument>::Failure(std::move(res.Error()));
+  if (!options.extract_media_bytes) {
+    for (const auto& asset : doc.Media()) {
+      if (asset.content_type.starts_with("video/")) {
+        doc.video_source_ = impl_;
+        break;
+      }
+    }
+  }
   return OfficeResult<OfficeDocument>::Success(std::move(doc));
 }
 
