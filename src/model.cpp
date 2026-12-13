@@ -1341,6 +1341,33 @@ const OfficeCell* Worksheet::CellByRef(std::string_view a1_ref) const noexcept {
   return nullptr;
 }
 
+void internal::UpdateCellLiteral(OfficeCell& cell, std::string_view input) {
+  cell.numeric_value.reset();
+  cell.bool_value.reset();
+  cell.has_cached_value = false;
+  if (ToLowerAscii(input) == "true" || ToLowerAscii(input) == "false") {
+    const bool b = (ToLowerAscii(input) == "true");
+    cell.type = CellValueType::Boolean;
+    cell.bool_value = b;
+    cell.raw_value = b ? "TRUE" : "FALSE";
+    cell.formatted_value = cell.raw_value;
+  } else {
+    const std::string tmp(input);
+    char* end = nullptr;
+    const double v = std::strtod(tmp.c_str(), &end);
+    if (end != tmp.c_str() && *end == '\0' && std::isfinite(v)) {
+      cell.type = CellValueType::Number;
+      cell.numeric_value = v;
+      cell.raw_value = FormatCleanDouble(v);
+      cell.formatted_value = cell.raw_value;
+    } else {
+      cell.type = CellValueType::String;
+      cell.raw_value = tmp;
+      cell.formatted_value = tmp;
+    }
+  }
+}
+
 bool Worksheet::SetCellInput(std::uint32_t row, std::uint32_t col, std::string_view input) {
   if (row == 0 || col == 0) return false;
 
@@ -1412,26 +1439,8 @@ bool Worksheet::SetCellInput(std::uint32_t row, std::uint32_t col, std::string_v
       cell.formatted_value = res.str;
       cell.has_cached_value = true;
     }
-  } else if (ToLowerAscii(input) == "true" || ToLowerAscii(input) == "false") {
-    const bool b = (ToLowerAscii(input) == "true");
-    cell.type = CellValueType::Boolean;
-    cell.bool_value = b;
-    cell.raw_value = b ? "TRUE" : "FALSE";
-    cell.formatted_value = cell.raw_value;
   } else {
-    const std::string tmp(input);
-    char* end = nullptr;
-    const double v = std::strtod(tmp.c_str(), &end);
-    if (end != tmp.c_str() && *end == '\0' && std::isfinite(v)) {
-      cell.type = CellValueType::Number;
-      cell.numeric_value = v;
-      cell.raw_value = FormatCleanDouble(v);
-      cell.formatted_value = cell.raw_value;
-    } else {
-      cell.type = CellValueType::String;
-      cell.raw_value = tmp;
-      cell.formatted_value = tmp;
-    }
+    internal::UpdateCellLiteral(cell, input);
   }
 
   max_row = std::max(max_row, row);
@@ -1721,13 +1730,12 @@ std::vector<SearchMatch> OfficeDocument::Search(std::string_view query, SearchOp
       const auto& ws = workbook->sheets[s];
       for (const auto& row : ws.rows) {
         for (const auto& cell : row.cells) {
-          const bool hit = internal::MatchesQuery(cell.DisplayText(), query, options) ||
-                           (options.search_formulas &&
-                            internal::MatchesQuery(cell.formula, query, options));
-          if (hit) {
+          const bool formula_hit = options.search_formulas && !cell.formula.empty() &&
+                                   internal::MatchesQuery(cell.formula, query, options);
+          if (formula_hit || internal::MatchesQuery(cell.DisplayText(), query, options)) {
             matches.push_back(SearchMatch{
                 .locator = "xlsx:" + ws.name + "!" + cell.ref,
-                .snippet = std::string(cell.DisplayText()),
+                .snippet = formula_hit ? cell.FormulaBarText() : std::string(cell.DisplayText()),
                 .sheet_index = s,
                 .row = cell.row,
                 .col = cell.col});

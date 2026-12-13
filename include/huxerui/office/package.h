@@ -130,7 +130,7 @@ public:
   double SlideHeightPt() const noexcept;
 
   /// @brief Lists slide metadata descriptors without parsing individual slide XML parts.
-  /// @return Ordered slide summaries.
+  /// @return Ordered slide summaries with cached titles and visibility for slides already read by this reader.
   std::vector<SlideSummary> SlideSummaries() const;
 
   /// @brief Parses and returns one slide together with its speaker notes and comments.

@@ -9,7 +9,14 @@
 #include <utility>
 #include <vector>
 
+namespace huxerui::office {
+struct OfficeCell;
+}
+
 namespace huxerui::office::internal {
+
+/// Keeps typed values consistent with edited literal text.
+void UpdateCellLiteral(OfficeCell& cell, std::string_view input);
 
 /// Finds all non-overlapping byte [start, end) matches of query in text according to options.
 /// Supports case sensitivity, whole-word boundaries, wildcard ('*'/'?'), and ECMAScript regex.

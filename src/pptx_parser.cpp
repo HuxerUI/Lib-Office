@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <mutex>
 #include <unordered_map>
 
 namespace huxerui::office::internal {
@@ -691,6 +692,7 @@ namespace huxerui::office {
 
 struct PresentationReader::Impl {
   std::shared_ptr<internal::PptxSharedContext> ctx;
+  std::mutex summary_mutex;
 };
 
 PresentationReader::PresentationReader(std::shared_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -711,11 +713,19 @@ double PresentationReader::SlideHeightPt() const noexcept {
 }
 
 std::vector<SlideSummary> PresentationReader::SlideSummaries() const {
+  std::lock_guard lock(impl_->summary_mutex);
   return impl_->ctx->summaries;
 }
 
 OfficeResult<Slide> PresentationReader::ReadSlide(std::size_t slide_index) const {
-  return internal::ReadSingleSlide(*impl_->ctx, slide_index, nullptr, false, nullptr, true);
+  auto result = internal::ReadSingleSlide(*impl_->ctx, slide_index, nullptr, false, nullptr, true);
+  if (result.Succeeded()) {
+    std::lock_guard lock(impl_->summary_mutex);
+    auto& summary = impl_->ctx->summaries[slide_index];
+    summary.title_preview = result.Value().title;
+    summary.hidden = result.Value().hidden;
+  }
+  return result;
 }
 
 OfficeResult<PresentationReader> OfficePackage::OpenPresentationReader() const {

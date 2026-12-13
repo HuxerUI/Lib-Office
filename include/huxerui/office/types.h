@@ -253,9 +253,10 @@ struct SearchOptions {
   bool use_regex = false;
   /// Interpret '*' (any sequence) and '?' (any single character) wildcards when true and use_regex is false.
   bool use_wildcards = false;
-  /// Match against raw Excel formula text in addition to formatted cell display text.
+  /// Search and replace Excel formula expressions without the leading '='.
+  /// Displayed formula results remain searchable but cannot be edited directly.
   bool search_formulas = true;
-  /// Include PowerPoint speaker notes in search results.
+  /// Include PowerPoint speaker notes in search and replacement.
   bool search_notes = true;
   /// Include comment bodies and individual replies in search and replacement.
   /// Only comments loaded into the document model are available.

@@ -193,6 +193,67 @@ void TestSheetCommentsAfterSort() {
   EXPECT(ctrl.Document()->AsWorkbook()->sheets[1].comments[0].anchor == "New (2)!A3");
 }
 
+void TestReplacementScopes() {
+  OfficeController ctrl(OfficeDocument::CreateWord("Report"));
+  const auto block = ctrl.Word().InsertTextBox("Old label");
+  EXPECT(block.has_value());
+  if (!block) return;
+  ctrl.SetSearchQuery("Old");
+  EXPECT(ctrl.ReplaceCurrentSearchMatch("New"));
+  EXPECT(ctrl.Document()->AsWord()->blocks[*block].textbox_paragraphs.front().PlainText() == "New label");
+
+  auto book = OfficeDocument::CreateWorkbook();
+  book.SetCellInput(0, 1, 1, "10");
+  book.SetCellInput(0, 2, 1, "=A1+A1");
+  book.SetCellInput(0, 3, 1, "=A2*2");
+  ctrl.Load(std::move(book));
+  ctrl.SetSearchQuery("A1", {.search_formulas = false});
+  EXPECT(ctrl.SearchMatches().empty());
+  EXPECT(ctrl.ReplaceAll("A1", "2", {.search_formulas = false}) == 0);
+  ctrl.SetSearchQuery("A1");
+  const auto hits = ctrl.SearchMatches();
+  EXPECT(hits.size() == 1 && hits.front().snippet == "=A1+A1");
+  EXPECT(ctrl.ReplaceCurrentSearchMatch("2"));
+  EXPECT(ctrl.Document()->AsWorkbook()->sheets[0].CellAt(2, 1)->formula == "2+A1");
+  EXPECT(ctrl.Document()->AsWorkbook()->sheets[0].CellAt(3, 1)->numeric_value == 24);
+  EXPECT(ctrl.Undo());
+  EXPECT(ctrl.ReplaceAll("A1", "3") == 2);
+  EXPECT(ctrl.Document()->AsWorkbook()->sheets[0].CellAt(3, 1)->numeric_value == 12);
+  ctrl.SetSearchQuery("12");
+  EXPECT(!ctrl.ReplaceCurrentSearchMatch("99"));
+  EXPECT(ctrl.ReplaceAll("3+3", "") == 1);
+  EXPECT(ctrl.Document()->AsWorkbook()->sheets[0].CellAt(2, 1)->DisplayText().empty());
+
+  auto deck = OfficeDocument::CreatePresentation("Intro");
+  deck.AddSlide("Budget");
+  deck.SetSlideNotes(1, "Review costs");
+  deck.AsPresentation()->slides[1].hidden = true;
+  ctrl.Load(std::move(deck));
+  ctrl.SetSearchQuery("Review", {.search_notes = false});
+  EXPECT(ctrl.SearchMatches().empty());
+  EXPECT(ctrl.ReplaceAll("Review", "Skip", {.search_notes = false}) == 0);
+  ctrl.SetSearchQuery("Review");
+  EXPECT(ctrl.ReplaceCurrentSearchMatch("Verify"));
+  EXPECT(ctrl.Document()->AsPresentation()->slides[1].NotesText() == "Verify costs");
+  EXPECT(ctrl.ReplaceAll("Verify", "Approve") == 1);
+  EXPECT(ctrl.ReplaceAll("Budget", "Expenses") == 1);
+  const auto& slide = ctrl.Document()->AsPresentation()->slides[1];
+  EXPECT(slide.title == "Expenses" && slide.elements.front().PlainText() == slide.title);
+  auto saved = ctrl.SaveToBytes();
+  EXPECT(saved.Succeeded());
+  if (!saved.Succeeded()) return;
+  auto package = OfficePackage::Open(std::move(saved.Value()));
+  EXPECT(package.Succeeded());
+  if (!package.Succeeded()) return;
+  auto reader = package.Value().OpenPresentationReader();
+  EXPECT(reader.Succeeded());
+  if (!reader.Succeeded()) return;
+  auto parsed = reader.Value().ReadSlide(1);
+  EXPECT(parsed.Succeeded() && parsed.Value().NotesText() == "Approve costs");
+  auto summaries = reader.Value().SlideSummaries();
+  EXPECT(summaries.size() == 2 && summaries[1].hidden && summaries[1].title_preview == "Expenses");
+}
+
 void TestSlideComments() {
   auto doc = OfficeDocument::CreatePresentation("Intro");
   doc.AddSlide("Second");
@@ -218,6 +279,7 @@ void RunSearchTests() {
   TestSheetCommentCoordinates();
   TestSheetCommentsAfterSort();
   TestSlideComments();
+  TestReplacementScopes();
 }
 
 } // namespace office_test

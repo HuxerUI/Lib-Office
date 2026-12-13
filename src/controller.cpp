@@ -465,6 +465,110 @@ void OfficeController::PrevSearchMatch() const {
 
 namespace {
 
+struct SearchReplacement {
+  std::string_view query;
+  std::string_view replacement;
+  SearchOptions options;
+  bool first_only;
+
+  std::size_t Text(std::string& text) const {
+    if (first_only) return internal::ReplaceFirstMatch(text, query, replacement, options) ? 1 : 0;
+    return internal::ReplaceAllMatches(text, query, replacement, options);
+  }
+
+  std::size_t Paragraph(OfficeParagraph& paragraph) const {
+    std::string plain;
+    for (const auto& run : paragraph.runs) {
+      if (!run.is_deletion && !run.hidden) plain += run.text;
+    }
+    const auto count = Text(plain);
+    if (count) ApplyDeltaEditPreservingRuns(paragraph, plain);
+    return count;
+  }
+
+  std::size_t Paragraphs(std::vector<OfficeParagraph>& paragraphs) const {
+    std::size_t count = 0;
+    for (auto& p : paragraphs) {
+      count += Paragraph(p);
+      if (first_only && count) break;
+    }
+    return count;
+  }
+
+  std::size_t Table(OfficeTable& table) const {
+    std::size_t count = 0;
+    for (auto& row : table.rows) {
+      for (auto& cell : row.cells) {
+        count += Paragraphs(cell.paragraphs);
+        if (first_only && count) return count;
+      }
+    }
+    return count;
+  }
+
+  std::size_t Block(DocumentBlock& block) const {
+    if (block.kind == BlockKind::Paragraph) return Paragraph(block.paragraph);
+    if (block.kind == BlockKind::TextBox) return Paragraphs(block.textbox_paragraphs);
+    if (block.kind == BlockKind::Table) return Table(block.table);
+    return 0;
+  }
+
+  std::size_t Cell(OfficeCell& cell) const {
+    if (!cell.formula.empty()) {
+      if (!options.search_formulas) return 0;
+      const auto count = Text(cell.formula);
+      if (count && cell.formula.empty()) {
+        cell.type = CellValueType::Empty;
+        cell.numeric_value.reset();
+        cell.bool_value.reset();
+        cell.has_cached_value = false;
+        cell.raw_value.clear();
+        cell.formatted_value.clear();
+      }
+      return count;
+    }
+    const auto count = Text(cell.raw_value);
+    if (count) {
+      cell.formatted_value = cell.raw_value;
+      if (cell.numeric_value || cell.bool_value) {
+        internal::UpdateCellLiteral(cell, cell.raw_value);
+      }
+    }
+    return count;
+  }
+
+  std::size_t Element(SlideElement& element) const {
+    auto count = Paragraphs(element.paragraphs);
+    if (element.table && !(first_only && count)) count += Table(*element.table);
+    for (auto& child : element.children) {
+      if (first_only && count) break;
+      count += Element(child);
+    }
+    return count;
+  }
+
+  std::size_t SlideContent(Slide& slide) const {
+    // The title field mirrors the first title shape in a parsed slide.
+    auto title = std::find_if(slide.elements.begin(), slide.elements.end(), [](const SlideElement& element) {
+      return element.kind == SlideElementKind::Title;
+    });
+    std::size_t count = 0;
+    if (title != slide.elements.end() && title->PlainText() == slide.title) {
+      count = Element(*title);
+      if (count) slide.title = title->PlainText();
+    } else {
+      title = slide.elements.end();
+      count = Text(slide.title);
+    }
+    for (auto it = slide.elements.begin(); it != slide.elements.end(); ++it) {
+      if (first_only && count) return count;
+      if (it != title) count += Element(*it);
+    }
+    if (options.search_notes && !(first_only && count)) count += Paragraphs(slide.notes);
+    return count;
+  }
+};
+
 bool ReplaceCommentMatch(OfficeDocument& doc, const SearchMatch& match, std::string_view query,
                          std::string_view replacement, const SearchOptions& options) {
   Worksheet* sheet = nullptr;
@@ -502,65 +606,24 @@ bool OfficeController::ReplaceCurrentSearchMatch(std::string_view replacement) c
   const std::string query = impl_->search_query;
   const SearchOptions sopts = impl_->search_opts;
 
-  auto replace_first_in_runs = [&](std::vector<OfficeRun>& runs) -> bool {
-    std::string plain;
-    for (const auto& r : runs) {
-      if (!r.is_deletion && !r.hidden) plain += r.text;
-    }
-    std::string updated = plain;
-    if (!internal::ReplaceFirstMatch(updated, query, replacement, sopts)) return false;
-    OfficeParagraph tmp;
-    tmp.runs = std::move(runs);
-    ApplyDeltaEditPreservingRuns(tmp, updated);
-    runs = std::move(tmp.runs);
-    return true;
-  };
-
+  const SearchReplacement edit{query, replacement, sopts, true};
   impl_->PushUndoAndDetach();
   bool changed = false;
   if (match.kind != SearchMatchKind::Content) {
     changed = ReplaceCommentMatch(*impl_->doc, match, query, replacement, sopts);
-  } else if (WordDocument* w = impl_->doc->AsWord()) {
-    if (match.block_index && *match.block_index < w->blocks.size()) {
-      auto& blk = w->blocks[*match.block_index];
-      if (blk.kind == BlockKind::Paragraph) {
-        changed = replace_first_in_runs(blk.paragraph.runs);
-      } else if (blk.kind == BlockKind::Table) {
-        for (auto& row : blk.table.rows) {
-          for (auto& cell : row.cells) {
-            for (auto& p : cell.paragraphs) {
-              if (replace_first_in_runs(p.runs)) { changed = true; break; }
-            }
-            if (changed) break;
-          }
-          if (changed) break;
-        }
-      }
+  } else if (auto* word = impl_->doc->AsWord()) {
+    if (match.block_index && *match.block_index < word->blocks.size()) {
+      changed = edit.Block(word->blocks[*match.block_index]) != 0;
     }
-  } else if (Workbook* wb = impl_->doc->AsWorkbook()) {
-    if (match.sheet_index < wb->sheets.size()) {
-      auto& sh = wb->sheets[match.sheet_index];
-      if (OfficeCell* cell = sh.MutableCellAt(match.row, match.col); cell && cell->formula.empty()) {
-        if (internal::ReplaceFirstMatch(cell->raw_value, query, replacement, sopts)) {
-          cell->formatted_value = cell->raw_value;
-          sh.RecalculateFormulas();
-          changed = true;
-        }
-      }
+  } else if (auto* book = impl_->doc->AsWorkbook()) {
+    if (match.sheet_index < book->sheets.size()) {
+      auto* cell = book->sheets[match.sheet_index].MutableCellAt(match.row, match.col);
+      changed = cell && edit.Cell(*cell) != 0;
+      if (changed) book->RecalculateFormulas();
     }
-  } else if (auto* pr = impl_->doc->AsPresentation()) {
-    if (match.slide_index < pr->slides.size()) {
-      auto& sl = pr->slides[match.slide_index];
-      if (internal::ReplaceFirstMatch(sl.title, query, replacement, sopts)) {
-        changed = true;
-      } else {
-        for (auto& el : sl.elements) {
-          for (auto& p : el.paragraphs) {
-            if (replace_first_in_runs(p.runs)) { changed = true; break; }
-          }
-          if (changed) break;
-        }
-      }
+  } else if (auto* deck = impl_->doc->AsPresentation()) {
+    if (match.slide_index < deck->slides.size()) {
+      changed = edit.SlideContent(deck->slides[match.slide_index]) != 0;
     }
   }
   if (!changed) {
@@ -585,42 +648,14 @@ std::size_t OfficeController::ReplaceAll(std::string_view find_text, std::string
     }
     return n != 0;
   };
-  auto replace_all_in_runs = [&](std::vector<OfficeRun>& runs) -> std::size_t {
-    std::string plain;
-    for (const auto& r : runs) {
-      if (!r.is_deletion && !r.hidden) plain += r.text;
-    }
-    std::string updated = plain;
-    const std::size_t n = internal::ReplaceAllMatches(updated, find_text, replacement, options);
-    if (n == 0) return 0;
-    OfficeParagraph tmp;
-    tmp.runs = std::move(runs);
-    ApplyDeltaEditPreservingRuns(tmp, updated);
-    runs = std::move(tmp.runs);
-    return n;
-  };
-  if (WordDocument* w = impl_->doc->AsWord()) {
+  const SearchReplacement edit{find_text, replacement, options, false};
+  if (auto* word = impl_->doc->AsWord()) {
     if (options.search_comments) {
-      for (auto& comment : w->comments) replace_comment(comment);
+      for (auto& comment : word->comments) replace_comment(comment);
     }
-    for (auto& blk : w->blocks) {
-      if (blk.kind == BlockKind::Paragraph) {
-        replaced += replace_all_in_runs(blk.paragraph.runs);
-      } else if (blk.kind == BlockKind::Table) {
-        for (auto& row : blk.table.rows) {
-          for (auto& cell : row.cells) {
-            for (auto& p : cell.paragraphs) {
-              replaced += replace_all_in_runs(p.runs);
-            }
-          }
-        }
-      } else if (blk.kind == BlockKind::TextBox) {
-        for (auto& p : blk.textbox_paragraphs) {
-          replaced += replace_all_in_runs(p.runs);
-        }
-      }
-    }
-  } else if (Workbook* wb = impl_->doc->AsWorkbook()) {
+    for (auto& block : word->blocks) replaced += edit.Block(block);
+  } else if (auto* wb = impl_->doc->AsWorkbook()) {
+    std::size_t cell_edits = 0;
     for (auto& sh : wb->sheets) {
       if (options.search_comments) {
         internal::VisitSheetComments(sh, [&](std::optional<std::size_t> index, CellPosition pos, std::string& text) {
@@ -632,31 +667,18 @@ std::size_t OfficeController::ReplaceAll(std::string_view find_text, std::string
           return true;
         });
       }
-      bool sheet_changed = false;
       for (auto& row : sh.rows) {
-        for (auto& cell : row.cells) {
-          if (!cell.formula.empty()) continue;
-          const std::size_t n = internal::ReplaceAllMatches(cell.raw_value, find_text, replacement, options);
-          if (n > 0) {
-            cell.formatted_value = cell.raw_value;
-            replaced += n;
-            sheet_changed = true;
-          }
-        }
+        for (auto& cell : row.cells) cell_edits += edit.Cell(cell);
       }
-      if (sheet_changed) sh.RecalculateFormulas();
     }
-  } else if (auto* pr = impl_->doc->AsPresentation()) {
-    for (auto& sl : pr->slides) {
+    if (cell_edits) wb->RecalculateFormulas();
+    replaced += cell_edits;
+  } else if (auto* deck = impl_->doc->AsPresentation()) {
+    for (auto& slide : deck->slides) {
       if (options.search_comments) {
-        for (auto& comment : sl.comments) replace_comment(comment);
+        for (auto& comment : slide.comments) replace_comment(comment);
       }
-      replaced += internal::ReplaceAllMatches(sl.title, find_text, replacement, options);
-      for (auto& el : sl.elements) {
-        for (auto& p : el.paragraphs) {
-          replaced += replace_all_in_runs(p.runs);
-        }
-      }
+      replaced += edit.SlideContent(slide);
     }
   }
   if (replaced == 0) {

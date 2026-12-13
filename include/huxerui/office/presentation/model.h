@@ -202,7 +202,7 @@ struct SlideSummary {
   std::string part_path;
   /// Cached title preview when available, or empty before parsing.
   std::string title_preview;
-  /// True when the slide is marked hidden.
+  /// Cached hidden flag. False until the reader has successfully parsed this slide.
   bool hidden = false;
 
   bool operator==(const SlideSummary&) const = default;
