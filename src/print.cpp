@@ -3,6 +3,7 @@
 #include "internal/paint.h"
 #include "internal/para_layout.h"
 #include "internal/print_area.h"
+#include "internal/view_surfaces.h"
 
 #include <algorithm>
 #include <cmath>
@@ -452,54 +453,27 @@ print::PrintResult<std::vector<print::PagePainter>> PaginatePresentation(
     return print::PrintResult<std::vector<print::PagePainter>>::Failure(
         {print::PrintErrorCode::InvalidDocument, "Presentation has no slides."});
   }
-  const std::size_t total = pres->slides.size();
+  const Rect area = geom.printable_area;
+  // Lay out at slide size so a small print area does not trigger thumbnail detail limits.
+  const Rect stage{0, 0,
+                   static_cast<float>(std::max(100.0, pres->slide_width_pt)),
+                   static_cast<float>(std::max(100.0, pres->slide_height_pt))};
+  const float scale = std::min(area.width / stage.width, area.height / stage.height);
+  const Transform2D fit{
+      .m11 = scale, .m22 = scale,
+      .translate_x = area.x + (area.width - stage.width * scale) * 0.5F,
+      .translate_y = area.y + (area.height - stage.height * scale) * 0.5F,
+  };
+
   std::vector<print::PagePainter> painters;
-  painters.reserve(total);
-  for (std::size_t si = 0; si < total; ++si) {
-    painters.push_back([doc, geom, si, total](PaintContext& p) {
-      const auto& slide = doc->AsPresentation()->slides[si];
-      const Rect area = geom.printable_area;
-      p.DrawRect({0.0F, 0.0F, geom.paper_size.width, geom.paper_size.height}, Color::White());
-
-      const float ratio = static_cast<float>(doc->AsPresentation()->slide_height_pt /
-                                             std::max(1.0, doc->AsPresentation()->slide_width_pt));
-      float sw = area.width;
-      float sh = sw * ratio;
-      if (sh > area.height) {
-        sh = area.height;
-        sw = sh / std::max(0.1F, ratio);
-      }
-      const Rect card{area.x + (area.width - sw) * 0.5F, area.y + (area.height - sh) * 0.5F, sw, sh};
-      const Color bg = slide.background_rgb.empty() ? Color::White() : internal::ParseHexColor(slide.background_rgb, Color::White());
-      p.DrawRect(card, bg);
-      p.DrawRect({card.x, card.y, card.width, 6.0F}, Color::Rgb(210, 71, 38));
-      p.DrawBorder(card, Color::Rgb(204, 211, 220), StrokeStyle{.width = 0.8F});
-
-      p.DrawText({card.x + 36.0F, card.y + 34.0F, card.width - 72.0F, 44.0F}, slide.title,
-                 TextStyle{Font::System(24.0F).WithWeight(FontWeight::Bold), Color::Rgb(28, 33, 41)});
-      p.DrawLine({card.x + 36.0F, card.y + 84.0F}, {card.x + card.width - 36.0F, card.y + 84.0F},
-                 Color::Rgb(242, 200, 190), StrokeStyle{.width = 1.5F});
-
-      std::string body;
-      for (const auto& el : slide.elements) {
-        if (el.kind == SlideElementKind::Body || el.kind == SlideElementKind::TextBox) {
-          const std::string t = el.PlainText();
-          if (!t.empty()) {
-            if (!body.empty()) body += '\n';
-            body += t;
-          }
-        }
-      }
-      p.DrawText({card.x + 36.0F, card.y + 98.0F, card.width - 72.0F, card.height - 140.0F}, body,
-                 TextStyle{Font::System(14.0F), Color::Rgb(56, 64, 76)});
-
-      p.DrawText({card.x + 36.0F, card.y + card.height - 28.0F, card.width - 72.0F, 16.0F},
-                 slide.layout_name.empty() ? "HuxerUI Office" : slide.layout_name,
-                 TextStyle{Font::System(9.5F), Color::Rgb(124, 134, 148)});
-      p.DrawText({card.x + 36.0F, card.y + card.height - 28.0F, card.width - 72.0F, 16.0F},
-                 std::to_string(si + 1) + " / " + std::to_string(total),
-                 TextStyle{Font::System(9.5F), Color::Rgb(124, 134, 148)},
-                 TextLayoutOptions{.align = TextAlign::Trailing});
+  painters.reserve(pres->slides.size());
+  for (std::size_t i = 0; i < pres->slides.size(); ++i) {
+    painters.push_back([doc, paper = geom.paper_size, stage, fit, i](PaintContext& paint) {
+      const auto& presentation = *doc->AsPresentation();
+      paint.DrawRect({0.0F, 0.0F, paper.width, paper.height}, Color::White());
+      paint.PushTransform(fit);
+      internal::PaintSlideContent(paint, *doc, presentation.slides[i], presentation, stage);
+      paint.PopTransform();
     });
   }
   return print::PrintResult<std::vector<print::PagePainter>>::Success(std::move(painters));

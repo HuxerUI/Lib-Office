@@ -1,6 +1,9 @@
 #include "test_support.h"
 
+#include <huxerui/paint.h>
+
 #include <cmath>
+#include <limits>
 
 using namespace huxerui;
 using namespace huxerui::office;
@@ -10,6 +13,72 @@ namespace {
 
 const Slide& ActiveSlide(const OfficeController& c) {
   return c.Document()->AsPresentation()->slides[c.Presentation().ActiveSlideIndex()];
+}
+
+void TestPrintedSlideCharts() {
+  auto doc = OfficeDocument::CreatePresentation("Quarterly report");
+  doc.AddSlide("Breakdown");
+  auto& pres = *doc.AsPresentation();
+  pres.slide_width_pt = 800;
+  pres.slide_height_pt = 400;
+  pres.master.footer_text = "Internal review";
+  SlideElement element{
+      .kind = SlideElementKind::Chart,
+      .entrance_animation = EntranceAnimation::Appear,
+      .x_pt = 60, .y_pt = 100, .width_pt = 650, .height_pt = 240,
+      .chart = OfficeChart{.kind = ChartKind::Bar, .title = "Net change", .categories = {"Q1", "Q1"},
+                           .values = {13, -13}, .accent_rgb = "146C94", .show_data_labels = true},
+  };
+  pres.slides.front().elements.push_back(element);
+  element.chart = OfficeChart{.kind = ChartKind::Pie, .title = "Market share", .categories = {"Core", "Other"},
+                              .values = {3, 1, -1, std::numeric_limits<double>::quiet_NaN()},
+                              .show_data_labels = true};
+  pres.slides.back().elements.push_back(element);
+  auto& table = pres.slides.front().elements.emplace_back();
+  table.kind = SlideElementKind::Table;
+  table.x_pt = 60;
+  table.y_pt = 345;
+  table.width_pt = 650;
+  table.height_pt = 25;
+  auto& cell = table.table.emplace().rows.emplace_back().cells.emplace_back();
+  cell.paragraphs.emplace_back().runs.emplace_back().text = "Source data";
+
+  auto printable = BuildPrintableDocument(doc);
+  pres.slides.clear();
+  auto pages = printable.paginate({.paper_size = {260, 260}, .printable_area = {20, 40, 200, 180}});
+  EXPECT(pages.Succeeded() && pages.Value().size() == 2);
+  if (!pages.Succeeded() || pages.Value().size() != 2) return;
+
+  for (std::size_t i = 0; i < pages.Value().size(); ++i) {
+    Drawing drawing;
+    PaintContext paint(drawing, {0, 0, 260, 260});
+    pages.Value()[i](paint);
+    paint.Finish();
+
+    std::vector<Rect> bars;
+    std::string text;
+    bool fitted = false;
+    for (const auto& command : drawing.Commands()) {
+      if (auto* push = std::get_if<PushTransformCommand>(&command)) {
+        fitted |= push->transform == Transform2D{.m11 = 0.25F, .m22 = 0.25F, .translate_x = 20, .translate_y = 80};
+      } else if (auto* fill = std::get_if<FillPathCommand>(&command)) {
+        if (fill->brush == Brush(Color::Rgb(20, 108, 148))) bars.push_back(fill->path.Bounds());
+      } else if (auto* label = std::get_if<DrawTextCommand>(&command)) {
+        text += label->text.PlainText() + "\n";
+      }
+    }
+    EXPECT(fitted);
+    EXPECT(text.find("Internal review") != std::string::npos);
+    if (i == 0) {
+      EXPECT(text.find("Net change") != std::string::npos);
+      EXPECT(text.find("Source data") != std::string::npos);
+      EXPECT(bars.size() == 2);
+      if (bars.size() == 2) EXPECT(Near(bars[0].y + bars[0].height, bars[1].y));
+    } else {
+      EXPECT(text.find("Market share") != std::string::npos);
+      EXPECT(text.find("Core 75%") != std::string::npos);
+    }
+  }
 }
 
 void TestMixedRunStyles() {
@@ -208,6 +277,7 @@ void TestSlideAnimationsMasterPresenterAndRoundTrip() {
 } // namespace
 
 void RunPresentationFeatureTests() {
+  TestPrintedSlideCharts();
   TestMixedRunStyles();
   std::printf("Running TestSlideRichTextShapesGroupTableChartsAndRoundTrip...\n");
   TestSlideRichTextShapesGroupTableChartsAndRoundTrip();

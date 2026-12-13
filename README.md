@@ -206,7 +206,8 @@ auto streamed = chunker.StreamChunks(package, [&](DocumentChunk chunk) {
 Native vector printing integrates directly with [HuxerUI::Print](https://github.com/HuxerUI/Lib-Print):
 call `controller.BuildPrintableDocument()` / `BuildPrintableDocument(doc)` and
 `controller.DefaultPrintOptions()` to submit paginated Word pages, spreadsheet grids,
-or presentation slides to `huxerui::print::PrintService`.
+or presentation slides to `huxerui::print::PrintService`. Each printed slide uses the
+same drawing code as the slide canvas and fits within the printable area.
 
 Word, Spreadsheet, and Presentation views render embedded bar, line, and pie charts
 with [HuxerUI::Charts](https://github.com/HuxerUI/Lib-Charts). The Office document
