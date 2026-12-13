@@ -15,6 +15,38 @@ const Slide& ActiveSlide(const OfficeController& c) {
   return c.Document()->AsPresentation()->slides[c.Presentation().ActiveSlideIndex()];
 }
 
+void TestNestedSlideGroups() {
+  auto doc = OfficeDocument::CreatePresentation("Groups");
+  SlideElement group;
+  group.kind = SlideElementKind::Group;
+  group.width_pt = 180;
+  group.height_pt = 90;
+  group.child_x_pt = -10;
+  group.child_y_pt = 15;
+  group.child_width_pt = 360;
+  group.child_height_pt = 120;
+  group.flip_vertical = true;
+  group.children.push_back(group);
+  auto& picture = group.children.front().children.emplace_back();
+  picture.kind = SlideElementKind::Picture;
+  picture.x_pt = -5;
+  picture.width_pt = 6;
+  picture.height_pt = 5;
+  picture.image_id = "nested";
+  doc.Media().push_back({.id = "nested", .content_type = "image/png", .bytes = {std::byte{42}}});
+  doc.AsPresentation()->slides.front().elements = {group};
+  auto saved = doc.SaveToBytes();
+  EXPECT(saved.Succeeded());
+  auto opened = OfficeDocument::Open(saved.Value());
+  EXPECT(opened.Succeeded());
+  const auto& outer = opened.Value().AsPresentation()->slides.front().elements.back();
+  EXPECT(outer.child_x_pt == -10 && outer.child_height_pt == 120 && outer.flip_vertical);
+  EXPECT(outer.children.size() == 1 && outer.children.front().children.size() == 1);
+  const auto& pic = outer.children.front().children.front();
+  EXPECT(pic.x_pt == -5 && pic.y_pt == 0 && pic.width_pt == 6 && pic.height_pt == 5);
+  EXPECT(!pic.image_id.empty() && opened.Value().SaveToBytes().Succeeded());
+}
+
 void TestPrintedSlideCharts() {
   auto doc = OfficeDocument::CreatePresentation("Quarterly report");
   doc.AddSlide("Breakdown");
@@ -277,6 +309,7 @@ void TestSlideAnimationsMasterPresenterAndRoundTrip() {
 } // namespace
 
 void RunPresentationFeatureTests() {
+  TestNestedSlideGroups();
   TestPrintedSlideCharts();
   TestMixedRunStyles();
   std::printf("Running TestSlideRichTextShapesGroupTableChartsAndRoundTrip...\n");

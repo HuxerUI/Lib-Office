@@ -2001,17 +2001,19 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch) {
 }
 
 void EmitDrawingXfrm(pugi::xml_node parent, double x_pt, double y_pt, double w_pt, double h_pt,
-                     double rotation_deg, bool use_p_prefix = false) {
+                     double rotation_deg, bool use_p_prefix = false, const SlideElement* element = nullptr) {
   auto xfrm = parent.append_child(use_p_prefix ? "p:xfrm" : "a:xfrm");
+  if (element && element->flip_horizontal) xfrm.append_attribute("flipH") = "1";
+  if (element && element->flip_vertical) xfrm.append_attribute("flipV") = "1";
   if (std::fabs(rotation_deg) > 0.01) {
     xfrm.append_attribute("rot") = static_cast<long long>(std::llround(rotation_deg * 60000.0));
   }
   auto off = xfrm.append_child("a:off");
-  off.append_attribute("x") = static_cast<long long>(std::llround(std::max(0.0, x_pt) * 12700.0));
-  off.append_attribute("y") = static_cast<long long>(std::llround(std::max(0.0, y_pt) * 12700.0));
+  off.append_attribute("x") = static_cast<long long>(std::llround(x_pt * 12700.0));
+  off.append_attribute("y") = static_cast<long long>(std::llround(y_pt * 12700.0));
   auto ext = xfrm.append_child("a:ext");
-  ext.append_attribute("cx") = static_cast<long long>(std::llround(std::max(12.0, w_pt) * 12700.0));
-  ext.append_attribute("cy") = static_cast<long long>(std::llround(std::max(12.0, h_pt) * 12700.0));
+  ext.append_attribute("cx") = static_cast<long long>(std::llround(std::max(0.0, w_pt) * 12700.0));
+  ext.append_attribute("cy") = static_cast<long long>(std::llround(std::max(0.0, h_pt) * 12700.0));
 }
 
 void EmitDrawingParagraphs(pugi::xml_node tx_body, const SlideElement& el) {
@@ -2336,21 +2338,43 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       txb.append_child("a:p").append_child("a:r").append_child("a:t").text().set(slide.title.c_str());
     }
 
-    for (const auto& el : slide.elements) {
-      const double ex = el.x_pt > 0.0 ? el.x_pt : 56.0;
-      const double ey = el.y_pt > 0.0 ? el.y_pt : 120.0;
-      const double ew = el.width_pt > 0.0 ? el.width_pt : 320.0;
-      const double eh = el.height_pt > 0.0 ? el.height_pt : 80.0;
+    auto emit_element = [&](auto&& self, pugi::xml_node parent, const SlideElement& el) -> OfficeResult<void> {
+      const double ex = el.x_pt;
+      const double ey = el.y_pt;
+      const bool positioned = el.width_pt > 0 || el.height_pt > 0;
+      const double ew = positioned ? el.width_pt : 320.0;
+      const double eh = positioned ? el.height_pt : 80.0;
 
-      if (el.kind == SlideElementKind::Table && el.table.has_value()) {
-        auto gf = tree.append_child("p:graphicFrame");
+      if (el.kind == SlideElementKind::Group) {
+        auto group = parent.append_child("p:grpSp");
+        auto nv = group.append_child("p:nvGrpSpPr");
+        auto cnv = nv.append_child("p:cNvPr");
+        cnv.append_attribute("id") = static_cast<unsigned long long>(shape_id++);
+        cnv.append_attribute("name") = el.name.empty() ? "Group" : el.name.c_str();
+        nv.append_child("p:cNvGrpSpPr");
+        nv.append_child("p:nvPr");
+        auto props = group.append_child("p:grpSpPr");
+        EmitDrawingXfrm(props, ex, ey, ew, eh, el.rotation_deg, false, &el);
+        auto xfrm = props.child("a:xfrm");
+        auto origin = xfrm.append_child("a:chOff");
+        origin.append_attribute("x") = std::llround(el.child_x_pt * 12700);
+        origin.append_attribute("y") = std::llround(el.child_y_pt * 12700);
+        auto extent = xfrm.append_child("a:chExt");
+        extent.append_attribute("cx") = std::llround((el.child_width_pt > 0 ? el.child_width_pt : ew) * 12700);
+        extent.append_attribute("cy") = std::llround((el.child_height_pt > 0 ? el.child_height_pt : eh) * 12700);
+        for (const auto& child : el.children) {
+          auto result = self(self, group, child);
+          if (!result.Succeeded()) return result;
+        }
+      } else if (el.kind == SlideElementKind::Table && el.table.has_value()) {
+        auto gf = parent.append_child("p:graphicFrame");
         auto nv = gf.append_child("p:nvGraphicFramePr");
         auto cnv = nv.append_child("p:cNvPr");
         cnv.append_attribute("id") = static_cast<unsigned long long>(shape_id++);
         cnv.append_attribute("name") = el.name.empty() ? "Table" : el.name.c_str();
         nv.append_child("p:cNvGraphicFramePr");
         nv.append_child("p:nvPr");
-        EmitDrawingXfrm(gf, ex, ey, ew, eh, el.rotation_deg, true);
+        EmitDrawingXfrm(gf, ex, ey, ew, eh, el.rotation_deg, true, &el);
         auto gd = gf.append_child("a:graphic").append_child("a:graphicData");
         gd.append_attribute("uri") = "http://schemas.openxmlformats.org/drawingml/2006/table";
         auto tbl = gd.append_child("a:tbl");
@@ -2390,7 +2414,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         cr.append_attribute("Target") = ("../charts/chart" + cnum + ".xml").c_str();
         entries.push_back(MakeXmlEntry(cpath, BuildChartSpaceXml(*el.chart), opts.compress));
 
-        auto gf = tree.append_child("p:graphicFrame");
+        auto gf = parent.append_child("p:graphicFrame");
         auto nv = gf.append_child("p:nvGraphicFramePr");
         auto cnv = nv.append_child("p:cNvPr");
         cnv.append_attribute("id") = static_cast<unsigned long long>(shape_id++);
@@ -2398,7 +2422,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         if (!el.group_id.empty()) cnv.append_attribute("descr") = ("group=" + el.group_id).c_str();
         nv.append_child("p:cNvGraphicFramePr");
         nv.append_child("p:nvPr");
-        EmitDrawingXfrm(gf, ex, ey, ew, eh, el.rotation_deg, true);
+        EmitDrawingXfrm(gf, ex, ey, ew, eh, el.rotation_deg, true, &el);
         auto gd = gf.append_child("a:graphic").append_child("a:graphicData");
         gd.append_attribute("uri") = "http://schemas.openxmlformats.org/drawingml/2006/chart";
         auto chref = gd.append_child("c:chart");
@@ -2407,7 +2431,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         chref.append_attribute("r:id") = crid.c_str();
       } else if (el.kind == SlideElementKind::Video && el.video) {
         const auto& video = *el.video;
-        auto pic = tree.append_child("p:pic");
+        auto pic = parent.append_child("p:pic");
         auto nv = pic.append_child("p:nvPicPr");
         auto cnv = nv.append_child("p:cNvPr");
         cnv.append_attribute("id") = static_cast<unsigned long long>(shape_id++);
@@ -2420,7 +2444,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         auto target = video.source_path;
         if (!video.media_id.empty()) {
           auto part = videos.Add(video, "ppt");
-          if (!part.Succeeded()) return OfficeResult<Bytes>::Failure(std::move(part.Error()));
+          if (!part.Succeeded()) return OfficeResult<void>::Failure(std::move(part.Error()));
           target = "../" + part.Value();
         }
         auto link = [&](const char* type) {
@@ -2451,11 +2475,11 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         fill.append_child("a:blip");
         fill.append_child("a:stretch").append_child("a:fillRect");
         auto sp = pic.append_child("p:spPr");
-        EmitDrawingXfrm(sp, ex, ey, ew, eh, el.rotation_deg);
+        EmitDrawingXfrm(sp, ex, ey, ew, eh, el.rotation_deg, false, &el);
         sp.append_child("a:prstGeom").append_attribute("prst") = "rect";
       } else if (el.kind == SlideElementKind::Picture && !el.image_id.empty()) {
         auto media = ensure_ppt_media(el.image_id);
-        if (!media.Succeeded()) return OfficeResult<Bytes>::Failure(std::move(media.Error()));
+        if (!media.Succeeded()) return OfficeResult<void>::Failure(std::move(media.Error()));
         const auto& mpart = media.Value();
         if (!mpart.empty()) {
           const std::string img_rid = "rImg" + std::to_string(next_srel++);
@@ -2465,7 +2489,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
           ir.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
           ir.append_attribute("Target") = ("../media/" + fname).c_str();
 
-          auto pic = tree.append_child("p:pic");
+          auto pic = parent.append_child("p:pic");
           auto nv = pic.append_child("p:nvPicPr");
           auto cnv = nv.append_child("p:cNvPr");
           cnv.append_attribute("id") = static_cast<unsigned long long>(shape_id++);
@@ -2479,13 +2503,13 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
           bf.append_child("a:stretch").append_child("a:fillRect");
 
           auto sp_pr = pic.append_child("p:spPr");
-          EmitDrawingXfrm(sp_pr, ex, ey, ew, eh, el.rotation_deg);
+          EmitDrawingXfrm(sp_pr, ex, ey, ew, eh, el.rotation_deg, false, &el);
           auto pg = sp_pr.append_child("a:prstGeom");
           pg.append_attribute("prst") = "rect";
           pg.append_child("a:avLst");
         }
       } else if (!el.paragraphs.empty() || el.kind == SlideElementKind::Shape) {
-        auto sp = tree.append_child("p:sp");
+        auto sp = parent.append_child("p:sp");
         auto nv = sp.append_child("p:nvSpPr");
         auto cnv = nv.append_child("p:cNvPr");
         cnv.append_attribute("id") = static_cast<unsigned long long>(shape_id++);
@@ -2505,7 +2529,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         else if (el.kind == SlideElementKind::Body) nvpr.append_child("p:ph").append_attribute("type") = "body";
 
         auto sp_pr = sp.append_child("p:spPr");
-        EmitDrawingXfrm(sp_pr, ex, ey, ew, eh, el.rotation_deg);
+        EmitDrawingXfrm(sp_pr, ex, ey, ew, eh, el.rotation_deg, false, &el);
         auto pg = sp_pr.append_child("a:prstGeom");
         pg.append_attribute("prst") = PptPrstGeomForShape(el.shape_kind);
         pg.append_child("a:avLst");
@@ -2546,6 +2570,11 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         auto txb = sp.append_child("p:txBody");
         EmitDrawingParagraphs(txb, el);
       }
+      return OfficeResult<void>::Success();
+    };
+    for (const auto& element : slide.elements) {
+      auto result = emit_element(emit_element, tree, element);
+      if (!result.Succeeded()) return OfficeResult<Bytes>::Failure(std::move(result.Error()));
     }
 
     // Slide transition

@@ -365,8 +365,27 @@ private:
   std::vector<Link> links_;
 };
 
+void PaintSlideElementWithRotation(const SlidePaintLabels& labels, PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
+                                   const SlideElement& el, Rect r, float scale, const StageTheme& theme,
+                                   double rot_deg);
+
 void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
                        const SlideElement& el, Rect r, float scale, const StageTheme& theme) {
+  if (el.kind == SlideElementKind::Group) {
+    const double width = el.child_width_pt > 0 ? el.child_width_pt : el.width_pt;
+    const double height = el.child_height_pt > 0 ? el.child_height_pt : el.height_pt;
+    if (width <= 0 || height <= 0) return;
+    const float sx = static_cast<float>(r.width / width);
+    const float sy = static_cast<float>(r.height / height);
+    for (const auto& child : el.children) {
+      const Rect box{r.x + static_cast<float>(child.x_pt - el.child_x_pt) * sx,
+                     r.y + static_cast<float>(child.y_pt - el.child_y_pt) * sy,
+                     static_cast<float>(child.width_pt) * sx, static_cast<float>(child.height_pt) * sy};
+      PaintSlideElementWithRotation(labels, paint, doc, slide, child, box, std::min(sx, sy), theme,
+                                    child.rotation_deg);
+    }
+    return;
+  }
   if (el.kind == SlideElementKind::Table && el.table) {
     PaintTableInRect(paint, *el.table, r, scale, theme.stripe, theme.title_ink);
     return;
@@ -579,16 +598,18 @@ struct StageSharedState {
 void PaintSlideElementWithRotation(const SlidePaintLabels& labels, PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
                                    const SlideElement& el, Rect r, float scale, const StageTheme& theme,
                                    double rot_deg) {
-  if (std::fabs(rot_deg) > 0.05) {
+  if (std::fabs(rot_deg) > 0.05 || el.flip_horizontal || el.flip_vertical) {
     const float rad = static_cast<float>(rot_deg * 3.14159265358979323846 / 180.0);
     const float c = std::cos(rad);
     const float s = std::sin(rad);
     const float cx = r.x + r.width * 0.5F;
     const float cy = r.y + r.height * 0.5F;
+    const float fx = el.flip_horizontal ? -1.0F : 1.0F;
+    const float fy = el.flip_vertical ? -1.0F : 1.0F;
     paint.PushTransform(Transform2D{
-        .m11 = c, .m12 = s, .m21 = -s, .m22 = c,
-        .translate_x = cx - c * cx + s * cy,
-        .translate_y = cy - s * cx - c * cy,
+        .m11 = c * fx, .m12 = s * fx, .m21 = -s * fy, .m22 = c * fy,
+        .translate_x = cx - c * fx * cx + s * fy * cy,
+        .translate_y = cy - s * fx * cx - c * fy * cy,
     });
     PaintSlideElement(labels, paint, doc, slide, el, r, scale, theme);
     paint.PopTransform();

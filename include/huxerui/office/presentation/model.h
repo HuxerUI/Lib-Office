@@ -184,6 +184,18 @@ struct SlideElement {
   std::optional<OfficeChart> chart;
   /// Nested elements when kind == SlideElementKind::Group.
   std::vector<SlideElement> children;
+  /// Origin of the child coordinate system in points, before group scaling.
+  double child_x_pt = 0.0;
+  /// Vertical origin of the child coordinate system in points.
+  double child_y_pt = 0.0;
+  /// Child viewport width in points. Zero uses the group width.
+  double child_width_pt = 0.0;
+  /// Child viewport height in points. Zero uses the group height.
+  double child_height_pt = 0.0;
+  /// Mirror horizontally in local coordinates before applying rotation.
+  bool flip_horizontal = false;
+  /// Mirror vertically in local coordinates before applying rotation.
+  bool flip_vertical = false;
 
   /// @brief Flattens paragraph, table, and child-group text into plain UTF-8 text.
   /// @return Plain UTF-8 element text.

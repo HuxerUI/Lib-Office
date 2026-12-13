@@ -119,6 +119,8 @@ void ParseTransform(pugi::xml_node sp_pr, SlideElement& el) {
   if (!sp_pr) return;
   auto xfrm = FindChildLocal(sp_pr, "xfrm");
   if (!xfrm) return;
+  el.flip_horizontal = xfrm.attribute("flipH").as_bool();
+  el.flip_vertical = xfrm.attribute("flipV").as_bool();
   if (auto rot = AttrLocal(xfrm, "rot")) {
     if (auto v = ParseI64(*rot)) el.rotation_deg = static_cast<double>(*v) / 60000.0;
   }
@@ -477,7 +479,15 @@ void ParseShapeTree(const PackageImpl& pkg,
           if (auto nm = AttrLocal(cnv, "name")) grp.name = std::string(*nm);
         }
       }
-      ParseTransform(FindChildLocal(c, "grpSpPr"), grp);
+      const auto props = FindChildLocal(c, "grpSpPr");
+      ParseTransform(props, grp);
+      const auto xfrm = FindChildLocal(props, "xfrm");
+      const auto origin = FindChildLocal(xfrm, "chOff");
+      const auto extent = FindChildLocal(xfrm, "chExt");
+      grp.child_x_pt = origin.attribute("x").as_double() / kEmuPerPoint;
+      grp.child_y_pt = origin.attribute("y").as_double() / kEmuPerPoint;
+      grp.child_width_pt = extent.attribute("cx").as_double() / kEmuPerPoint;
+      grp.child_height_pt = extent.attribute("cy").as_double() / kEmuPerPoint;
       ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, c, rels, grp.children);
       if (!grp.children.empty()) out.push_back(std::move(grp));
     }
