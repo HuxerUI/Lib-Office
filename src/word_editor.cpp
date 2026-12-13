@@ -2162,8 +2162,8 @@ private:
     if (!sl_s.is_table_cell && !sl_e.is_table_cell) {
       const std::size_t ls = static_cast<std::size_t>(std::clamp<TextOffset>(range.start - sl_s.doc_start, 0, sl_s.Length()));
       const std::size_t le = static_cast<std::size_t>(std::clamp<TextOffset>(range.end - sl_e.doc_start, 0, sl_e.Length()));
-      shared_->controller.Word().SetRangeSelection({sl_s.block_index, ls}, {sl_e.block_index, le});
-      const bool ok = shared_->controller.Word().ReplaceSelection(text);
+      const bool ok = ControllerAccess::ReplaceWordRange(shared_->controller, {sl_s.block_index, ls},
+                                                          {sl_e.block_index, le}, text);
       has_doc_selection_ = false;
       ++content_bump_;
       return ok;
@@ -2180,8 +2180,9 @@ private:
         std::string next = sl.plain_text.substr(0, b0) + (i == s_idx ? std::string(text) : std::string{}) + sl.plain_text.substr(b1);
         shared_->controller.Word().EditTableCellText(sl.block_index, sl.row, sl.col, std::move(next));
       } else {
-        shared_->controller.Word().SetRangeSelection({sl.block_index, static_cast<std::size_t>(ls)}, {sl.block_index, static_cast<std::size_t>(le)});
-        shared_->controller.Word().ReplaceSelection(i == s_idx ? text : std::string_view{});
+        ControllerAccess::ReplaceWordRange(shared_->controller, {sl.block_index, static_cast<std::size_t>(ls)},
+                                           {sl.block_index, static_cast<std::size_t>(le)},
+                                           i == s_idx ? text : std::string_view{});
       }
     }
     // The mixed-range path writes the first cell as literal text, without splitting it into paragraphs.

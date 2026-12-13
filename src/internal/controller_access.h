@@ -26,6 +26,10 @@ struct ControllerAccess {
 
   static std::uint64_t UiRevision(const OfficeController& ctrl);
 
+  // The edit target may differ from the selection that undo should restore.
+  static bool ReplaceWordRange(const OfficeController& ctrl, WordPosition start, WordPosition end,
+                               std::string_view replacement);
+
   static void SetWordPageMetrics(const OfficeController& ctrl, std::size_t active_page, std::size_t total_pages);
 };
 

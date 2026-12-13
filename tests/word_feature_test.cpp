@@ -363,6 +363,47 @@ void TestNestedRangeReplacement() {
   }
 }
 
+void TestUndoRestoresWordSelection() {
+  OfficeController c(OfficeDocument::CreateWord());
+  auto word = c.Word();
+  const auto block = word.AddParagraph("abcd").value();
+  word.SetSelection(block, 3, 1);
+  const auto before = word.Selection();
+  EXPECT(word.ReplaceSelection("X\nY"));
+  const auto after = word.Selection();
+  EXPECT(after.focus_block == block + 1 && after.focus_utf16 == 1);
+  EXPECT(c.Undo());
+  EXPECT(word.Selection() == before && word.SelectedBlockIndex() == block);
+  EXPECT(Para(c, block).PlainText() == "abcd");
+  EXPECT(c.Redo());
+  EXPECT(word.Selection() == after && word.SelectedBlockIndex() == block + 1);
+  EXPECT(c.Undo());
+  EXPECT(word.ReplaceSelection("!"));
+  EXPECT(Para(c, block).PlainText() == "a!d");
+  EXPECT(!c.CanRedo());
+
+  const auto table = word.InsertTable(2, 2).value();
+  EXPECT(word.EditTableCellText(table, 1, 0, "AB"));
+  word.SetTableCellSelection(table, {1, 0, 1}, {1, 0, 1});
+  const auto in_cell = word.Selection();
+  EXPECT(c.PasteTextAtSelection("x\r\ny"));
+  const auto pasted = word.Selection();
+  word.SelectBlock(block);
+  EXPECT(c.Undo());
+  EXPECT(word.Selection() == in_cell && word.SelectedBlockIndex() == table);
+  EXPECT(word.SelectedTableCell().first == 1 && word.SelectedTableCell().second == 0);
+  EXPECT(c.Redo());
+  EXPECT(word.SelectedBlockIndex() == block);
+  EXPECT(c.Undo());
+  EXPECT(c.PasteTextAtSelection("!"));
+  EXPECT(c.Document()->AsWord()->blocks[table].table.rows[1].cells[0].PlainText() == "A!B");
+  EXPECT(pasted.focus_utf16 == 4);
+
+  c.Load(OfficeDocument::CreateWord());
+  EXPECT(!c.CanUndo() && !c.CanRedo());
+  EXPECT(word.Selection() == WordSelection{} && word.SelectedBlockIndex() == 0);
+}
+
 void TestWordPagination() {
   auto doc = OfficeDocument::CreateWord();
   auto& word = *doc.AsWord();
@@ -412,6 +453,7 @@ void RunWordFeatureTests() {
   TestUtf8Boundaries();
   TestRichSelectionAcrossSurrogatePair();
   TestNestedRangeReplacement();
+  TestUndoRestoresWordSelection();
   TestWordPagination();
   TestParagraphSettingsApplyAndRoundTrip();
   TestParagraphSettingsClampAndBodyLevel();

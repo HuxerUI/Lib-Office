@@ -56,6 +56,57 @@ View WordPages() {
   return WordCanvasView(session, {.page_width = 420.0F});
 }
 
+void TestWordUndoCaret() {
+  auto doc = OfficeDocument::CreateWord();
+  auto& paragraph = doc.AsWord()->blocks.front().paragraph;
+  paragraph.heading_level = 0;
+  paragraph.runs = {{.text = "abcd"}};
+  session.Load(std::move(doc));
+  session.ResetZoom();
+  session.Word().SetLayoutMode(WordLayoutMode::PageLayout);
+  Application app(WordPages);
+  UiTest ui(app, {.viewport = {660, 800}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  ui.TapAt({252, 150});
+  auto input = ui.ActiveTextInput();
+  EXPECT(input.has_value());
+  if (!input) return;
+  auto send = [&](TextInputCommand command) {
+    const auto result = ui.SendTextInput({input->session_id, {std::move(command)}});
+    EXPECT(result.result_code == TextInputResultCode::Ok);
+    ui.Pump();
+  };
+  auto check = [&](std::string_view text, TextOffset offset) {
+    EXPECT(session.Document()->AsWord()->blocks.front().paragraph.PlainText() == text);
+    auto state = ui.ActiveTextInput();
+    EXPECT(state && state->selection.anchor == offset && state->selection.active == offset);
+    EXPECT(session.Word().Selection().focus_utf16 == static_cast<std::size_t>(offset));
+  };
+  send({.kind = TextInputCommandKind::SetSelection, .selection_after = TextSelection{2, 2}});
+  send({.kind = TextInputCommandKind::CommitText, .text = "\U0001F600"});
+  check("ab\U0001F600cd", 4);
+  ui.PressKey(Key::Z, {.control = true});
+  check("abcd", 2);
+  ui.PressKey(Key::Y, {.control = true});
+  check("ab\U0001F600cd", 4);
+  ui.PressKey(Key::Z, {.control = true});
+  send({.kind = TextInputCommandKind::CommitText, .text = "!"});
+  check("ab!cd", 3);
+  EXPECT(!session.CanRedo());
+
+  ui.PressKey(Key::Backspace);
+  check("abcd", 2);
+  ui.PressKey(Key::Z, {.control = true});
+  check("ab!cd", 3);
+  send({.kind = TextInputCommandKind::SetSelection, .selection_after = TextSelection{4, 1}});
+  send({.kind = TextInputCommandKind::CommitText, .text = "x"});
+  check("axd", 2);
+  ui.PressKey(Key::Z, {.control = true});
+  const auto restored = ui.ActiveTextInput();
+  EXPECT(restored && restored->selection.anchor == 4 && restored->selection.active == 1);
+  EXPECT(session.Word().Selection().anchor_utf16 == 4 && session.Word().Selection().focus_utf16 == 1);
+}
+
 void TestWordOverflow() {
   for (bool table : {false, true}) {
     auto doc = OfficeDocument::CreateWord();
@@ -225,6 +276,7 @@ int main() {
     TestCommentToggle();
     TestSessionEvents();
     TestOutline();
+    TestWordUndoCaret();
     TestWordOverflow();
     TestGridDimensions();
     TestGridLink();

@@ -41,8 +41,16 @@ struct ControllerImpl {
   std::string display_name;
   bool dirty = false;
 
-  std::vector<std::shared_ptr<OfficeDocument>> undo_stack;
-  std::vector<std::shared_ptr<OfficeDocument>> redo_stack;
+  struct HistoryEntry {
+    std::shared_ptr<OfficeDocument> doc;
+    WordSelection selection;
+    std::size_t block;
+    std::size_t row;
+    std::size_t col;
+  };
+
+  std::vector<HistoryEntry> undo_stack;
+  std::vector<HistoryEntry> redo_stack;
   static constexpr std::size_t kMaxHistory = 50;
 
   float zoom = 1.0F;
@@ -208,10 +216,30 @@ struct ControllerImpl {
     return plain_ui_rev;
   }
 
-  // Saves current immutable snapshot on undo stack in O(1) and detaches a mutable copy.
+  HistoryEntry Snapshot() const {
+    return {doc, word_selection, selected_block, selected_table_row, selected_table_col};
+  }
+
+  bool RestoreHistory(std::vector<HistoryEntry>& source, std::vector<HistoryEntry>& destination) {
+    if (source.empty() || !doc) return false;
+    destination.push_back(Snapshot());
+    auto entry = std::move(source.back());
+    source.pop_back();
+    doc = std::move(entry.doc);
+    if (doc->AsWord()) {
+      word_selection = entry.selection;
+      selected_block = entry.block;
+      selected_table_row = entry.row;
+      selected_table_col = entry.col;
+    }
+    dirty = true;
+    NotifyDocChanged();
+    return true;
+  }
+
   void PushUndoAndDetach() {
     if (!doc) return;
-    undo_stack.push_back(doc);
+    undo_stack.push_back(Snapshot());
     if (undo_stack.size() > kMaxHistory) {
       undo_stack.erase(undo_stack.begin());
     }
@@ -221,7 +249,7 @@ struct ControllerImpl {
 
   void RollbackUndoDetach() {
     if (undo_stack.empty()) return;
-    doc = std::move(undo_stack.back());
+    doc = std::move(undo_stack.back().doc);
     undo_stack.pop_back();
   }
 

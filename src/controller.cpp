@@ -165,6 +165,10 @@ void OfficeController::Load(OfficeDocument doc, std::string display_name) const 
   impl_->undo_stack.clear();
   impl_->redo_stack.clear();
   impl_->selected_block = 0;
+  impl_->selected_table_row = 0;
+  impl_->selected_table_col = 0;
+  impl_->word_selection = {};
+  impl_->pending_typing_style.reset();
   impl_->active_sheet = 0;
   impl_->active_cell = CellSelection{1, 1, 1, 1};
   impl_->active_slide = 0;
@@ -236,23 +240,11 @@ bool OfficeController::CanUndo() const { (void)impl_->ObserveDoc(); return !impl
 bool OfficeController::CanRedo() const { (void)impl_->ObserveDoc(); return !impl_->redo_stack.empty(); }
 
 bool OfficeController::Undo() const {
-  if (impl_->undo_stack.empty() || !impl_->doc) return false;
-  impl_->redo_stack.push_back(std::move(impl_->doc));
-  impl_->doc = std::move(impl_->undo_stack.back());
-  impl_->undo_stack.pop_back();
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
-  return true;
+  return impl_->RestoreHistory(impl_->undo_stack, impl_->redo_stack);
 }
 
 bool OfficeController::Redo() const {
-  if (impl_->redo_stack.empty() || !impl_->doc) return false;
-  impl_->undo_stack.push_back(std::move(impl_->doc));
-  impl_->doc = std::move(impl_->redo_stack.back());
-  impl_->redo_stack.pop_back();
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
-  return true;
+  return impl_->RestoreHistory(impl_->redo_stack, impl_->undo_stack);
 }
 
 OfficeResult<Bytes> OfficeController::SaveToBytes(WriteOptions options) const {

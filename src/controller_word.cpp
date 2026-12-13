@@ -1,4 +1,5 @@
 #include "internal/controller_impl.h"
+#include "internal/controller_access.h"
 #include "internal/text_util.h"
 #include "internal/video.h"
 
@@ -527,52 +528,34 @@ WordSelection WordController::Selection() const {
   return impl_->word_selection;
 }
 
-void WordController::SetSelection(std::size_t block_index, std::size_t utf16_start,
-                                  std::size_t utf16_end) const {
-  const std::size_t s = std::min(utf16_start, utf16_end);
-  const std::size_t e = std::max(utf16_start, utf16_end);
-  const WordSelection next{block_index, s, e, block_index, utf16_start, block_index, utf16_end};
-  if (impl_->word_selection != next || impl_->selected_block != block_index) {
-    impl_->selected_block = block_index;
-    impl_->word_selection = next;
-    impl_->pending_typing_style.reset();
-    impl_->NotifyUiChanged();
-  }
+namespace {
+
+WordSelection ParagraphSelection(WordPosition anchor, WordPosition focus) {
+  const auto start = anchor.block == focus.block ? std::min(anchor.utf16, focus.utf16) : focus.utf16;
+  const auto end = anchor.block == focus.block ? std::max(anchor.utf16, focus.utf16) : focus.utf16;
+  return {focus.block, start, end, anchor.block, anchor.utf16, focus.block, focus.utf16};
 }
 
-void WordController::SetRangeSelection(WordPosition anchor, WordPosition focus) const {
-  const auto [anchor_block, anchor_utf16] = anchor;
-  const auto [focus_block, focus_utf16] = focus;
-  const std::size_t s = (anchor_block == focus_block) ? std::min(anchor_utf16, focus_utf16) : focus_utf16;
-  const std::size_t e = (anchor_block == focus_block) ? std::max(anchor_utf16, focus_utf16) : focus_utf16;
-  const WordSelection next{focus_block, s, e, anchor_block, anchor_utf16, focus_block, focus_utf16};
-  if (impl_->word_selection != next || impl_->selected_block != focus_block) {
-    impl_->selected_block = focus_block;
-    impl_->word_selection = next;
-    impl_->pending_typing_style.reset();
-    impl_->NotifyUiChanged();
-  }
-}
-
-bool WordController::ReplaceSelection(std::string_view replacement) const {
-  if (!impl_->doc || !impl_->doc->AsWord()) return false;
-  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
+bool ReplaceParagraphRange(internal::ControllerImpl& impl, const WordSelection& range, std::string_view replacement) {
+  if (!impl.doc || !impl.doc->AsWord()) return false;
+  const auto& cur_blocks = impl.doc->AsWord()->blocks;
   if (cur_blocks.empty()) return false;
-  const auto [sb_raw, so_raw] = impl_->word_selection.OrderedStart();
-  const auto [eb_raw, eo_raw] = impl_->word_selection.OrderedEnd();
+  const auto [sb_raw, so_raw] = range.OrderedStart();
+  const auto [eb_raw, eo_raw] = range.OrderedEnd();
   const std::size_t sb = std::min(sb_raw, cur_blocks.size() - 1);
   const std::size_t eb = std::min(eb_raw, cur_blocks.size() - 1);
   if (cur_blocks[sb].kind != BlockKind::Paragraph) return false;
 
   const auto lines = internal::SplitWordLines(replacement);
 
-  impl_->PushUndoAndDetach();
-  auto& blocks = impl_->doc->AsWord()->blocks;
+  impl.PushUndoAndDetach();
+  if (range != impl.word_selection) impl.pending_typing_style.reset();
+  auto& blocks = impl.doc->AsWord()->blocks;
   auto& p_start = blocks[sb].paragraph;
   const std::string s_plain = p_start.PlainText();
   const std::size_t b_start = Utf16OffsetToUtf8Byte(s_plain, so_raw);
 
-  auto [prefix_runs, caret_style] = BuildRunPrefix(p_start, b_start, BlockKind::Paragraph, impl_->pending_typing_style);
+  auto [prefix_runs, caret_style] = BuildRunPrefix(p_start, b_start, BlockKind::Paragraph, impl.pending_typing_style);
   std::vector<OfficeRun> suffix_runs;
   if (blocks[eb].kind == BlockKind::Paragraph) {
     suffix_runs = BuildRunSuffix(blocks[eb].paragraph, eo_raw);
@@ -585,14 +568,14 @@ bool WordController::ReplaceSelection(std::string_view replacement) const {
   }
 
   std::string deleted_for_track;
-  if (impl_->track_changes_recording && sb == eb && eb < blocks.size() && blocks[eb].kind == BlockKind::Paragraph) {
+  if (impl.track_changes_recording && sb == eb && eb < blocks.size() && blocks[eb].kind == BlockKind::Paragraph) {
     const std::size_t b_end = Utf16OffsetToUtf8Byte(s_plain, eo_raw);
     if (b_end > b_start && b_end <= s_plain.size()) {
       deleted_for_track = s_plain.substr(b_start, b_end - b_start);
     }
   }
   const std::string track_author =
-      impl_->doc->Metadata().creator.empty() ? "User" : impl_->doc->Metadata().creator;
+      impl.doc->Metadata().creator.empty() ? "User" : impl.doc->Metadata().creator;
   const std::string track_loc = "docx:block=" + std::to_string(sb + 1);
 
   std::size_t final_block = sb;
@@ -600,14 +583,14 @@ bool WordController::ReplaceSelection(std::string_view replacement) const {
   if (lines.size() == 1) {
     const std::string_view ins = lines.front();
     std::vector<OfficeRun> merged = std::move(prefix_runs);
-    if (impl_->track_changes_recording && !deleted_for_track.empty()) {
+    if (impl.track_changes_recording && !deleted_for_track.empty()) {
       OfficeRun del = caret_style;
       del.text = deleted_for_track;
       del.is_deletion = true;
       del.is_insertion = false;
       del.revision_author = track_author;
       merged.push_back(std::move(del));
-      auto& tcs = impl_->doc->AsWord()->tracked_changes;
+      auto& tcs = impl.doc->AsWord()->tracked_changes;
       tcs.push_back(TrackedChange{
           TrackedChange::Kind::Deletion, std::to_string(tcs.size() + 1),
           track_author, "", deleted_for_track, track_loc});
@@ -615,11 +598,11 @@ bool WordController::ReplaceSelection(std::string_view replacement) const {
     if (!ins.empty()) {
       OfficeRun nr = caret_style;
       nr.text = std::string(ins);
-      if (impl_->track_changes_recording) {
+      if (impl.track_changes_recording) {
         nr.is_insertion = true;
         nr.is_deletion = false;
         nr.revision_author = track_author;
-        auto& tcs = impl_->doc->AsWord()->tracked_changes;
+        auto& tcs = impl.doc->AsWord()->tracked_changes;
         if (!tcs.empty() && tcs.back().kind == TrackedChange::Kind::Insertion &&
             tcs.back().locator == track_loc && tcs.back().author == track_author) {
           tcs.back().text.append(ins);
@@ -671,11 +654,37 @@ bool WordController::ReplaceSelection(std::string_view replacement) const {
     final_u16 = Utf8ToUtf16Len(lines.back());
   }
 
-  impl_->selected_block = final_block;
-  impl_->word_selection = WordSelection{final_block, final_u16, final_u16, final_block, final_u16, final_block, final_u16};
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
+  impl.selected_block = final_block;
+  impl.word_selection = WordSelection{final_block, final_u16, final_u16, final_block, final_u16, final_block, final_u16};
+  impl.dirty = true;
+  impl.NotifyDocChanged();
   return true;
+}
+
+} // namespace
+
+bool internal::ControllerAccess::ReplaceWordRange(const OfficeController& ctrl, WordPosition start, WordPosition end,
+                                                  std::string_view replacement) {
+  return ReplaceParagraphRange(*ctrl.impl_, ParagraphSelection(start, end), replacement);
+}
+
+void WordController::SetSelection(std::size_t block_index, std::size_t utf16_start,
+                                  std::size_t utf16_end) const {
+  SetRangeSelection({block_index, utf16_start}, {block_index, utf16_end});
+}
+
+void WordController::SetRangeSelection(WordPosition anchor, WordPosition focus) const {
+  const auto next = ParagraphSelection(anchor, focus);
+  if (impl_->word_selection != next || impl_->selected_block != focus.block) {
+    impl_->selected_block = focus.block;
+    impl_->word_selection = next;
+    impl_->pending_typing_style.reset();
+    impl_->NotifyUiChanged();
+  }
+}
+
+bool WordController::ReplaceSelection(std::string_view replacement) const {
+  return ReplaceParagraphRange(*impl_, impl_->word_selection, replacement);
 }
 
 std::size_t WordController::ActivePage() const {
