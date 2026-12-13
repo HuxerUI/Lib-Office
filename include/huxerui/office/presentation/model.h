@@ -234,6 +234,8 @@ struct SlideElement {
   SlidePictureCrop crop;
   /// Text layout from the resolved shape body properties.
   std::optional<SlideTextFrame> text_frame;
+  /// Original chart part, used to preserve untouched charts and embedded data.
+  std::string source_chart_part;
 
   /// @brief Flattens paragraph, table, and child-group text into plain UTF-8 text.
   /// @return Plain UTF-8 element text.

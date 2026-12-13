@@ -130,8 +130,16 @@ void TestSlideLayoutInheritance() {
         <Relationship Id="s" Type="urn:rel/slide" Target="slides/slide1.xml"/>
         <Relationship Id="m" Type="urn:rel/slideMaster" Target="slideMasters/slideMaster1.xml"/></Relationships>)")},
       {"ppt/slides/slide1.xml", ToBytes(R"(<sld><cSld><spTree><sp><nvSpPr><nvPr><ph type="title"/></nvPr></nvSpPr>
-        <spPr/><txBody><p><r><t>Hello</t></r></p></txBody></sp></spTree></cSld></sld>)")},
+        <spPr/><txBody><p><r><t>Hello</t></r></p></txBody></sp>
+        <graphicFrame><graphic><graphicData><chart xmlns:r="r" r:id="chart"/></graphicData></graphic></graphicFrame>
+        </spTree></cSld></sld>)")},
+      {"ppt/charts/chart9.xml", ToBytes(R"(<chartSpace><chart><plotArea><pie3DChart>
+        <ser><val><numLit><pt idx="0"><v>4</v></pt></numLit></val></ser></pie3DChart></plotArea></chart></chartSpace>)")},
+      {"ppt/charts/_rels/chart9.xml.rels", ToBytes(R"(<Relationships><Relationship Id="data"
+        Type="urn:rel/package" Target="../embeddings/data.xlsx"/></Relationships>)")},
+      {"ppt/embeddings/data.xlsx", ToBytes("workbook")},
       {"ppt/slides/_rels/slide1.xml.rels", ToBytes(R"(<Relationships>
+        <Relationship Id="chart" Type="urn:rel/chart" Target="../charts/chart9.xml"/>
         <Relationship Id="l" Type="urn:rel/slideLayout" Target="../slideLayouts/slideLayout2.xml"/></Relationships>)")},
       {"ppt/slideLayouts/slideLayout2.xml", ToBytes(R"(<sldLayout><cSld name="Cover"><spTree>
         <sp><nvSpPr><nvPr><ph type="title"/></nvPr></nvSpPr><spPr><xfrm><off x="12700" y="25400"/>
@@ -155,11 +163,18 @@ void TestSlideLayoutInheritance() {
     const auto& slide = opened.Value().AsPresentation()->slides.front();
     EXPECT(slide.layout_name == "Cover" && slide.inherited_background_rgb == "000000");
     EXPECT(slide.inherited_elements.size() == 1 && slide.inherited_elements.front().fill_rgb == "2266AA");
-    EXPECT(slide.elements.size() == 1 && slide.elements.front().width_pt == 100);
+    EXPECT(slide.elements.size() == 2 && slide.elements.front().width_pt == 100);
+    EXPECT(slide.elements.back().chart && slide.elements.back().chart->values == std::vector<double>{4});
+    EXPECT(OfficePackage::Open(bytes.Value()).Value().ReadPart("ppt/embeddings/data.xlsx").Succeeded());
+    if (i == 1 && slide.elements.back().chart) {
+      opened.Value().AsPresentation()->slides.front().elements.back().chart->values = {7};
+    }
     EXPECT(slide.elements.front().text_rgb == "2266AA" && slide.elements.front().font_size_pt == 23);
     bytes = opened.Value().SaveToBytes();
     EXPECT(bytes.Succeeded());
   }
+  const auto edited = OfficeDocument::Open(bytes.Value());
+  EXPECT(edited.Succeeded() && edited.Value().AsPresentation()->slides.front().elements.back().chart->values.front() == 7);
 }
 
 void TestSpreadsheetThemeAndStyles() {

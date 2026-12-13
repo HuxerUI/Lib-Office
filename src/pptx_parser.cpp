@@ -643,7 +643,8 @@ void ParseShapeTree(const PackageImpl& pkg,
         el.kind = SlideElementKind::Chart;
         if (auto crid = AttrRelId(ch_node)) {
           if (auto it = rels.find(std::string(*crid)); it != rels.end() && !it->second.is_external) {
-            el.chart = ParsePptChartPart(pkg, it->second.resolved_target, theme);
+            el.source_chart_part = it->second.resolved_target;
+            el.chart = ParsePptChartPart(pkg, el.source_chart_part, theme);
           }
         }
         out.push_back(std::move(el));
@@ -943,6 +944,17 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
 }
 
 } // namespace
+
+bool MatchesSourceChart(const PackageImpl& pkg, const Slide& slide, const SlideElement& element) {
+  if (!element.chart || !element.source_chart_part.starts_with("ppt/charts/")) return false;
+  SlideLayer master, theme_part;
+  master.Load(pkg, pkg.LoadRelationships(slide.layout_part), "/slideMaster");
+  theme_part.Load(pkg, master.rels, "/theme");
+  DrawingTheme theme;
+  if (theme_part.Root()) theme.Load(theme_part.Root());
+  for (auto attr : FindChildLocal(master.Root(), "clrMap").attributes()) theme.mapping[attr.name()] = attr.value();
+  return ParsePptChartPart(pkg, element.source_chart_part, theme) == element.chart;
+}
 
 OfficeResult<void> ParsePptxPackage(const PackageImpl& pkg,
                                     const ParseOptions& options,

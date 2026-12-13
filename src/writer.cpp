@@ -1,8 +1,7 @@
-#include "internal/drawing_theme.h"
-#include <set>
-#include <map>
 #include <huxerui/office/document.h>
 
+#include "internal/drawing_theme.h"
+#include "internal/format_parsers.h"
 #include "internal/worksheet_geometry.h"
 #include "internal/comments.h"
 #include "internal/opc.h"
@@ -16,7 +15,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <map>
 #include <random>
+#include <set>
 #include <cstdio>
 #include <cstring>
 #include <sstream>
@@ -2171,9 +2172,21 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     }
     std::sort(masters.begin(), masters.end());
   }
+  std::unordered_set<const SlideElement*> retained_charts;
   const bool native = !masters.empty();
   if (native) {
     std::vector<std::string> pending = masters;
+    if (source->Store().FindEntry("ppt/tableStyles.xml")) pending.emplace_back("ppt/tableStyles.xml");
+    for (const auto& slide : pres->slides) {
+      auto collect = [&](auto&& self, const SlideElement& el) -> void {
+        if (internal::MatchesSourceChart(*source, slide, el)) {
+          retained_charts.insert(&el);
+          pending.push_back(el.source_chart_part);
+        }
+        for (const auto& child : el.children) self(self, child);
+      };
+      for (const auto& el : slide.elements) collect(collect, el);
+    }
     for (std::size_t i = 0; i < pending.size(); ++i) {
       const std::string part = pending[i];
       if (!parts.insert(part).second) continue;
@@ -2189,7 +2202,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       auto copied = copy_part(*entry);
       if (!copied.Succeeded()) return OfficeResult<Bytes>::Failure(std::move(copied.Error()));
       add_ovr("/" + part, source->ContentTypeForPart(part).c_str());
-      if (part.starts_with("ppt/media/")) continue;
+      if (part.starts_with("ppt/media/") || part.starts_with("ppt/embeddings/")) continue;
       auto slash = part.rfind('/') + 1;
       auto rels = part.substr(0, slash) + "_rels/" + part.substr(slash) + ".rels";
       if (auto links = store.FindEntry(rels)) {
@@ -2199,7 +2212,12 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
           if (rel.is_external) continue;
           const auto& target = rel.resolved_target;
           if (target.starts_with("ppt/slideLayouts/") || target.starts_with("ppt/theme/") ||
-              (target.starts_with("ppt/media/") && rel.type.ends_with("/image"))) pending.push_back(target);
+              (target.starts_with("ppt/media/") && rel.type.ends_with("/image")) ||
+              (part.starts_with("ppt/charts/") && target.starts_with("ppt/embeddings/") && rel.type.ends_with("/package")) ||
+              (target.starts_with("ppt/charts/") && (rel.type.ends_with("/chartStyle") ||
+                                                     rel.type.ends_with("/chartColorStyle")))) {
+            pending.push_back(target);
+          }
         }
       }
     }
@@ -2345,6 +2363,13 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     mr.append_attribute("Target") = masters[i].substr(4).c_str();
   }
 
+  if (parts.contains("ppt/tableStyles.xml")) {
+    auto rel = pr.append_child("Relationship");
+    rel.append_attribute("Id") = "rTableStyles";
+    rel.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles";
+    rel.append_attribute("Target") = "tableStyles.xml";
+  }
+
   // Track emitted media binaries to deduplicate across slides
   std::unordered_map<std::string, std::string> media_part_map;
   std::size_t next_media_idx = 1;
@@ -2353,6 +2378,16 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     const MediaAsset* asset = doc.FindMedia(media_id);
     auto bytes = internal::PackageImpl::ReadMedia(doc, media_id);
     if (!bytes.Succeeded()) return OfficeResult<std::string>::Failure(std::move(bytes.Error()));
+    if (parts.contains(asset->part_path) && source) {
+      const auto* entry = source->Store().FindEntry(asset->part_path);
+      if (entry) {
+        auto original = source->Store().ReadEntry(*entry, source->Options().max_part_bytes);
+        if (original.Succeeded() && original.Value() == bytes.Value()) {
+          media_part_map.emplace(media_id, asset->part_path);
+          return OfficeResult<std::string>::Success(asset->part_path);
+        }
+      }
+    }
     const std::string ext = MediaExtFromMimeOrPath(*asset);
     add_def(ext, MimeForImageExt(ext));
     std::string part;
@@ -2547,15 +2582,19 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
           }
         }
       } else if (el.kind == SlideElementKind::Chart && el.chart.has_value()) {
-        const std::string cnum = std::to_string(next_ppt_chart++);
-        const std::string cpath = "ppt/charts/chart" + cnum + ".xml";
+        std::string cpath = el.source_chart_part;
+        if (!retained_charts.contains(&el)) {
+          do {
+            cpath = "ppt/charts/chart" + std::to_string(next_ppt_chart++) + ".xml";
+          } while (parts.contains(cpath));
+          add_ovr("/" + cpath, "application/vnd.openxmlformats-officedocument.drawingml.chart+xml");
+          entries.push_back(MakeXmlEntry(cpath, BuildChartSpaceXml(*el.chart), opts.compress));
+        }
         const std::string crid = "rChart" + std::to_string(next_srel++);
-        add_ovr("/" + cpath, "application/vnd.openxmlformats-officedocument.drawingml.chart+xml");
         auto cr = sr.append_child("Relationship");
         cr.append_attribute("Id") = crid.c_str();
         cr.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart";
-        cr.append_attribute("Target") = ("../charts/chart" + cnum + ".xml").c_str();
-        entries.push_back(MakeXmlEntry(cpath, BuildChartSpaceXml(*el.chart), opts.compress));
+        cr.append_attribute("Target") = ("../" + cpath.substr(4)).c_str();
 
         auto gf = parent.append_child("p:graphicFrame");
         auto nv = gf.append_child("p:nvGraphicFramePr");
