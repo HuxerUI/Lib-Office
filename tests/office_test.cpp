@@ -1325,6 +1325,7 @@ void TestDocxHighFidelityRoundTrip() {
   doc.Media().push_back(std::move(img));
   wd->blocks.push_back(DocumentBlock{
       .kind = BlockKind::Image, .image_id = "w_img1", .image_caption = "Architecture Diagram",
+      .image_width_percent = 57, .image_wrap = ImageWrapMode::SquareRight,
   });
 
   // Footnote & Endnote
@@ -1342,6 +1343,21 @@ void TestDocxHighFidelityRoundTrip() {
   auto pkg = OfficePackage::Open(saved.Value());
   EXPECT(pkg.Succeeded());
   EXPECT(pkg.Value().ReadPart("word/media/image1.png").Succeeded());
+  auto lazy = OfficeDocument::Open(saved.Value());
+  EXPECT(lazy.Succeeded());
+  if (lazy.Succeeded()) {
+    EXPECT(!lazy.Value().Media().empty() && lazy.Value().Media().front().bytes.empty());
+    auto resaved = lazy.Value().SaveToBytes();
+    EXPECT(resaved.Succeeded());
+    if (resaved.Succeeded()) {
+      auto reopened = OfficeDocument::Open(resaved.Value(), {.extract_media_bytes = true});
+      EXPECT(reopened.Succeeded());
+      if (reopened.Succeeded()) {
+        const auto& media = reopened.Value().Media();
+        EXPECT(!media.empty() && media.front().bytes == doc.Media().front().bytes);
+      }
+    }
+  }
   EXPECT(pkg.Value().ReadPart("word/header1.xml").Succeeded());
   EXPECT(pkg.Value().ReadPart("word/footer1.xml").Succeeded());
   EXPECT(pkg.Value().ReadPart("word/footnotes.xml").Succeeded());
@@ -1388,6 +1404,8 @@ void TestDocxHighFidelityRoundTrip() {
     } else if (blk.kind == BlockKind::Image) {
       found_img = true;
       EXPECT(blk.image_caption == "Architecture Diagram");
+      EXPECT(blk.image_wrap == ImageWrapMode::SquareRight);
+      EXPECT(std::fabs(blk.image_width_percent - 57.0) < 0.01);
       const MediaAsset* lm = loaded.Value().FindMedia(blk.image_id);
       EXPECT(lm != nullptr && lm->bytes.size() == sizeof(kTinyPng));
     }

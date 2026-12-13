@@ -349,6 +349,19 @@ void PackageImpl::ResolveVideo(OfficeVideo& video, const OpcRelationship& rel, s
   }
 }
 
+OfficeResult<Bytes> PackageImpl::ReadMedia(const OfficeDocument& doc, std::string_view id) {
+  const auto* asset = doc.FindMedia(id);
+  if (asset && !asset->bytes.empty()) return OfficeResult<Bytes>::Success(asset->bytes);
+  if (asset && doc.media_source_) {
+    const auto& source = *doc.media_source_;
+    if (const auto* entry = source.Store().FindEntry(asset->part_path, source.Options().wps_compatibility_mode)) {
+      return source.Store().ReadEntry(*entry, source.Options().max_part_bytes);
+    }
+  }
+  return OfficeResult<Bytes>::Failure(
+      {OfficeErrorCode::MissingRequiredPart, "Embedded media is unavailable", std::string(id), std::nullopt});
+}
+
 std::string PackageImpl::FindOrRegisterMedia(std::vector<MediaAsset>& media,
                                               std::string_view part_path,
                                               bool extract_bytes,

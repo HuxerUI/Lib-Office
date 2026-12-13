@@ -251,12 +251,13 @@ public:
 
 private:
   friend class OfficePackage;
+  friend class internal::PackageImpl;
   friend struct internal::VideoAccess;
   std::variant<std::monostate, WordDocument, Workbook, Presentation> content_;
   ProducerInfo producer_;
   DocumentMetadata metadata_;
   std::vector<MediaAsset> media_;
-  std::shared_ptr<internal::PackageImpl> video_source_;
+  std::shared_ptr<internal::PackageImpl> media_source_;
 };
 
 } // namespace huxerui::office

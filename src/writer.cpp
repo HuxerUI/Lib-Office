@@ -1,6 +1,7 @@
 #include <huxerui/office/document.h>
 
 #include "internal/comments.h"
+#include "internal/opc.h"
 #include "internal/print_area.h"
 #include "internal/zip.h"
 #include "internal/video.h"
@@ -422,11 +423,11 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
 
   std::unordered_map<std::string, std::string> img_rid_map;
   std::size_t next_img_idx = 1;
-  auto ensure_word_image = [&](const std::string& media_id) -> std::string {
-    if (media_id.empty()) return {};
-    if (auto it = img_rid_map.find(media_id); it != img_rid_map.end()) return it->second;
+  auto ensure_word_image = [&](const std::string& media_id) -> OfficeResult<std::string> {
+    if (auto it = img_rid_map.find(media_id); it != img_rid_map.end()) return OfficeResult<std::string>::Success(it->second);
     const MediaAsset* asset = doc.FindMedia(media_id);
-    if (!asset || asset->bytes.empty()) return {};
+    auto data = internal::PackageImpl::ReadMedia(doc, media_id);
+    if (!data.Succeeded()) return OfficeResult<std::string>::Failure(std::move(data.Error()));
     const std::string ext = MediaExtFromMimeOrPath(*asset);
     add_def(ext, MimeForImageExt(ext));
     const std::string idx_s = std::to_string(next_img_idx++);
@@ -434,12 +435,12 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     const std::string rid = "rImg" + idx_s;
     entries.push_back(internal::ZipWriteEntry{
         .path = "word/media/" + fname,
-        .data = asset->bytes,
+        .data = std::move(data.Value()),
         .compress = false,
     });
     add_drel(rid, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image", "media/" + fname);
     img_rid_map.emplace(media_id, rid);
-    return rid;
+    return OfficeResult<std::string>::Success(rid);
   };
 
   std::vector<std::pair<std::string, std::string>> ext_links;
@@ -473,8 +474,10 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     comment_ids.push_back(std::move(id));
   }
 
+  std::size_t section_index = 0;
   for (std::size_t i = 0; i < w->blocks.size(); ++i) {
     const auto& blk = w->blocks[i];
+    if (blk.kind == BlockKind::SectionBreak) section_index = blk.section_index;
     const auto previous = body.last_child();
     if (blk.kind == BlockKind::Paragraph) {
       AppendDocxParagraph(body, blk.paragraph, ext_links);
@@ -593,50 +596,75 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
         p.append_attribute("hvo:videoRel") = rid.c_str();
       }
     } else if (blk.kind == BlockKind::Image && !blk.image_id.empty()) {
-      const std::string img_rid = ensure_word_image(blk.image_id);
-      if (!img_rid.empty()) {
-        const MediaAsset* asset = doc.FindMedia(blk.image_id);
-        const double w_pt = (asset && asset->width_pt.has_value() && *asset->width_pt > 0.0)
-                                ? *asset->width_pt
-                                : (420.0 * std::clamp(blk.image_width_percent, 20.0, 100.0) / 100.0);
-        const double h_pt = (asset && asset->height_pt.has_value() && *asset->height_pt > 0.0)
-                                ? *asset->height_pt
-                                : (w_pt * 0.62);
-        const long long cx = static_cast<long long>(std::llround(w_pt * 12700.0));
-        const long long cy = static_cast<long long>(std::llround(h_pt * 12700.0));
+      const auto relation = ensure_word_image(blk.image_id);
+      if (!relation.Succeeded()) return OfficeResult<Bytes>::Failure(relation.Error());
+      const auto& img_rid = relation.Value();
+      const auto* asset = doc.FindMedia(blk.image_id);
+      const PageSetup setup = section_index < w->sections.size() ? w->sections[section_index] : PageSetup{};
+      const double printable = std::max(1.0, setup.width_pt - setup.margin_left_pt - setup.margin_right_pt);
+      const double w_pt = printable * std::clamp(blk.image_width_percent, 0.01, 100.0) / 100.0;
+      const double h_pt = asset && asset->height_pt.value_or(0) > 0 && asset->width_pt.value_or(0) > 0
+                            ? w_pt * *asset->height_pt / *asset->width_pt : w_pt * 0.5625;
+      const long long cx = static_cast<long long>(std::llround(w_pt * 12700.0));
+      const long long cy = static_cast<long long>(std::llround(h_pt * 12700.0));
 
-        auto p = body.append_child("w:p");
-        auto drw = p.append_child("w:r").append_child("w:drawing");
-        auto inl = drw.append_child("wp:inline");
-        auto ext = inl.append_child("wp:extent");
-        ext.append_attribute("cx") = cx;
-        ext.append_attribute("cy") = cy;
-        auto dpr = inl.append_child("wp:docPr");
-        dpr.append_attribute("id") = doc_pr_id++;
-        dpr.append_attribute("name") = "Picture";
-        if (!blk.image_caption.empty()) dpr.append_attribute("descr") = blk.image_caption.c_str();
-        auto gd = inl.append_child("a:graphic").append_child("a:graphicData");
-        gd.append_attribute("uri") = "http://schemas.openxmlformats.org/drawingml/2006/picture";
-        auto pic = gd.append_child("pic:pic");
-        auto nv = pic.append_child("pic:nvPicPr");
-        auto cnv = nv.append_child("pic:cNvPr");
-        cnv.append_attribute("id") = doc_pr_id++;
-        cnv.append_attribute("name") = "Picture";
-        if (!blk.image_caption.empty()) cnv.append_attribute("descr") = blk.image_caption.c_str();
-        nv.append_child("pic:cNvPicPr");
-        auto bf = pic.append_child("pic:blipFill");
-        bf.append_child("a:blip").append_attribute("r:embed") = img_rid.c_str();
-        bf.append_child("a:stretch").append_child("a:fillRect");
-        auto sppr = pic.append_child("pic:spPr");
-        auto xfrm = sppr.append_child("a:xfrm");
-        auto off = xfrm.append_child("a:off");
-        off.append_attribute("x") = "0";
-        off.append_attribute("y") = "0";
-        auto xext = xfrm.append_child("a:ext");
-        xext.append_attribute("cx") = cx;
-        xext.append_attribute("cy") = cy;
-        sppr.append_child("a:prstGeom").append_attribute("prst") = "rect";
+      auto p = body.append_child("w:p");
+      auto drw = p.append_child("w:r").append_child("w:drawing");
+      const bool floating = blk.image_wrap != ImageWrapMode::Inline;
+      auto inl = drw.append_child(floating ? "wp:anchor" : "wp:inline");
+      if (floating) {
+        inl.append_attribute("simplePos") = "0";
+        inl.append_attribute("relativeHeight") = doc_pr_id;
+        inl.append_attribute("behindDoc") = blk.image_wrap == ImageWrapMode::BehindText ? "1" : "0";
+        inl.append_attribute("locked") = "0";
+        inl.append_attribute("layoutInCell") = "1";
+        inl.append_attribute("allowOverlap") = "1";
+        auto pos = inl.append_child("wp:simplePos");
+        pos.append_attribute("x") = "0";
+        pos.append_attribute("y") = "0";
+        auto ph = inl.append_child("wp:positionH");
+        ph.append_attribute("relativeFrom") = "column";
+        ph.append_child("wp:align").text().set(blk.image_wrap == ImageWrapMode::SquareLeft ? "left" :
+                                                blk.image_wrap == ImageWrapMode::SquareRight ? "right" : "center");
+        auto pv = inl.append_child("wp:positionV");
+        pv.append_attribute("relativeFrom") = "paragraph";
+        pv.append_child("wp:posOffset").text().set("0");
       }
+      auto ext = inl.append_child("wp:extent");
+      ext.append_attribute("cx") = cx;
+      ext.append_attribute("cy") = cy;
+      if (floating) {
+        if (blk.image_wrap == ImageWrapMode::SquareLeft || blk.image_wrap == ImageWrapMode::SquareRight) {
+          inl.append_child("wp:wrapSquare").append_attribute("wrapText") = "bothSides";
+        } else {
+          inl.append_child("wp:wrapNone");
+        }
+      }
+      auto dpr = inl.append_child("wp:docPr");
+      dpr.append_attribute("id") = doc_pr_id++;
+      dpr.append_attribute("name") = "Picture";
+      if (!blk.image_caption.empty()) dpr.append_attribute("descr") = blk.image_caption.c_str();
+      auto gd = inl.append_child("a:graphic").append_child("a:graphicData");
+      gd.append_attribute("uri") = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+      auto pic = gd.append_child("pic:pic");
+      auto nv = pic.append_child("pic:nvPicPr");
+      auto cnv = nv.append_child("pic:cNvPr");
+      cnv.append_attribute("id") = doc_pr_id++;
+      cnv.append_attribute("name") = "Picture";
+      if (!blk.image_caption.empty()) cnv.append_attribute("descr") = blk.image_caption.c_str();
+      nv.append_child("pic:cNvPicPr");
+      auto bf = pic.append_child("pic:blipFill");
+      bf.append_child("a:blip").append_attribute("r:embed") = img_rid.c_str();
+      bf.append_child("a:stretch").append_child("a:fillRect");
+      auto sppr = pic.append_child("pic:spPr");
+      auto xfrm = sppr.append_child("a:xfrm");
+      auto off = xfrm.append_child("a:off");
+      off.append_attribute("x") = "0";
+      off.append_attribute("y") = "0";
+      auto xext = xfrm.append_child("a:ext");
+      xext.append_attribute("cx") = cx;
+      xext.append_attribute("cy") = cy;
+      sppr.append_child("a:prstGeom").append_attribute("prst") = "rect";
     } else if (blk.kind == BlockKind::PageBreak) {
       body.append_child("w:p").append_child("w:r").append_child("w:br").append_attribute("w:type") = "page";
     } else if (blk.kind == BlockKind::SectionBreak) {

@@ -36,7 +36,7 @@ bool VideoAccess::CanInsert(const OfficeDocument& doc, const OfficeVideo& video,
   }
   if (video.media_id.empty()) return !video.source_path.empty();
   const auto* asset = doc.FindMedia(video.media_id);
-  return asset && (!asset->bytes.empty() || (doc.video_source_ && !asset->part_path.empty())) &&
+  return asset && (!asset->bytes.empty() || (doc.media_source_ && !asset->part_path.empty())) &&
          !Extension(Mime(doc, video)).empty();
 }
 
@@ -52,16 +52,7 @@ void VideoAccess::Embed(OfficeDocument& doc, OfficeVideo& video, Bytes data) {
 }
 
 OfficeResult<Bytes> VideoAccess::Read(const OfficeDocument& doc, const OfficeVideo& video) {
-  const auto* asset = doc.FindMedia(video.media_id);
-  if (asset && !asset->bytes.empty()) return OfficeResult<Bytes>::Success(asset->bytes);
-  if (asset && doc.video_source_) {
-    const auto& source = *doc.video_source_;
-    if (const auto* entry = source.Store().FindEntry(asset->part_path, source.Options().wps_compatibility_mode)) {
-      return source.Store().ReadEntry(*entry, source.Options().max_part_bytes);
-    }
-  }
-  return OfficeResult<Bytes>::Failure(
-      {OfficeErrorCode::MissingRequiredPart, "Embedded video is unavailable", video.media_id, std::nullopt});
+  return PackageImpl::ReadMedia(doc, video.media_id);
 }
 
 std::string VideoAccess::Mime(const OfficeDocument& doc, const OfficeVideo& video) {

@@ -3,6 +3,7 @@
 #include "internal/controller_access.h"
 #include "internal/paint.h"
 #include "internal/para_layout.h"
+#include "internal/opc.h"
 #include "internal/text_util.h"
 
 #include <huxerui/huxerui.h>
@@ -286,6 +287,7 @@ struct WordLayoutEngine {
     point_scale = WordPointScale(opts) * z;
     page_mode = is_page_mode;
     canvas_width = std::max(360.0F, viewport_width);
+    if (doc_rev != d_rev) image_cache.clear();
     doc_rev = d_rev;
     ui_rev = u_rev;
 
@@ -921,50 +923,48 @@ struct WordLayoutEngine {
 
       if (blk.kind == BlockKind::Image) {
         std::optional<ImageAsset> decoded;
-        auto it = image_cache.find(blk.image_id);
-        if (it != image_cache.end()) {
+        const auto* asset = doc.FindMedia(blk.image_id);
+        if (const auto it = image_cache.find(blk.image_id); it != image_cache.end()) {
           decoded = it->second;
-        } else {
-          for (const auto& m : doc.Media()) {
-            if (m.id == blk.image_id && !m.bytes.empty()) {
-              try {
-                ImageAsset asset = ImageAsset::CopyEncoded(m.bytes);
-                image_cache.insert_or_assign(blk.image_id, asset);
-                decoded = std::move(asset);
-              } catch (...) {
-              }
-              break;
+        } else if (asset) {
+          auto bytes = PackageImpl::ReadMedia(doc, blk.image_id);
+          if (bytes.Succeeded() && !bytes.Value().empty()) {
+            try {
+              decoded = ImageAsset::CopyEncoded(bytes.Value());
+              image_cache.emplace(blk.image_id, *decoded);
+            } catch (const std::exception&) {
+              // Leave a placeholder for unsupported or corrupt image formats.
             }
           }
         }
-        const float min_img_w = std::min(140.0F, content_w);
-        const float img_w = std::clamp(content_w * static_cast<float>(blk.image_width_percent / 100.0),
-                                       min_img_w, content_w);
-        float img_h = img_w * 0.5625F;
-        if (decoded) {
-          const Size intr = decoded->IntrinsicSize();
-          if (intr.width > 0.0F && intr.height > 0.0F) {
-            img_h = std::clamp(img_w * (intr.height / intr.width), 80.0F, 380.0F * z);
-          }
+        float img_w = content_w * static_cast<float>(std::clamp(blk.image_width_percent, 0.01, 100.0) / 100.0);
+        float aspect = 0.5625F;
+        if (asset && asset->width_pt.value_or(0) > 0 && asset->height_pt.value_or(0) > 0) {
+          aspect = static_cast<float>(*asset->height_pt / *asset->width_pt);
+        } else if (decoded) {
+          const Size size = decoded->IntrinsicSize();
+          if (size.width > 0 && size.height > 0) aspect = size.height / size.width;
         }
-        const float card_h = img_h + 26.0F * z;
-        ensure_fits(card_h + 14.0F * z);
+        const float caption_h = blk.image_caption.empty() ? 0.0F : 19.0F * z;
+        if (page_mode) img_w = std::min(img_w, std::max(1.0F, pages.back().content_rect.height - caption_h) / aspect);
+        const float card_h = img_w * aspect + caption_h;
+        const bool overlay = blk.image_wrap == ImageWrapMode::BehindText || blk.image_wrap == ImageWrapMode::InFrontOfText;
+        if (!overlay) ensure_fits(card_h);
         LaidOutBlockVisual vis;
         vis.kind = BlockKind::Image;
         vis.block_index = bi;
         vis.page_index = pages.size() - 1;
-        float img_x = pages.back().content_rect.x + (content_w - img_w) * 0.5F;
+        float img_x = active_col_x() + (content_w - img_w) * 0.5F;
         if (blk.image_wrap == ImageWrapMode::SquareLeft) {
-          img_x = pages.back().content_rect.x;
+          img_x = active_col_x();
         } else if (blk.image_wrap == ImageWrapMode::SquareRight) {
-          img_x = pages.back().content_rect.x + std::max(0.0F, content_w - img_w);
+          img_x = active_col_x() + std::max(0.0F, content_w - img_w);
         }
-        vis.bounds = {img_x, cursor_y + 6.0F * z, img_w, card_h};
+        vis.bounds = {img_x, cursor_y, img_w, card_h};
         vis.caption = blk.image_caption;
         vis.image = std::move(decoded);
         vis.wrap = blk.image_wrap;
         const bool square = (blk.image_wrap == ImageWrapMode::SquareLeft || blk.image_wrap == ImageWrapMode::SquareRight);
-        const bool overlay = (blk.image_wrap == ImageWrapMode::BehindText || blk.image_wrap == ImageWrapMode::InFrontOfText);
         const Rect placed = vis.bounds;
         visuals.push_back(std::move(vis));
         if (square && img_w < content_w - 120.0F * z) {
@@ -979,7 +979,7 @@ struct WordLayoutEngine {
         if (overlay) {
           continue;
         }
-        cursor_y += card_h + 14.0F * z;
+        cursor_y += card_h;
         continue;
       }
 
@@ -3093,10 +3093,9 @@ public:
 
     // 2. Paint non-text blocks (Images, Charts, Videos, HorizontalRules, Web PageBreaks) + 8-handle selection
     const std::size_t cur_sel_blk = shared_->controller.Word().SelectedBlockIndex();
-    auto paint_image_card = [&](const LaidOutBlockVisual& vis) {
-      paint.DrawRect(vis.bounds, Color::White(), CornerRadii{4.0F});
-      paint.DrawBorder(vis.bounds, Color::Rgb(224, 229, 236), StrokeStyle{.width = 1.0F}, CornerRadii{4.0F});
-      const Rect img_r{vis.bounds.x + 6.0F, vis.bounds.y + 6.0F, vis.bounds.width - 12.0F, vis.bounds.height - 26.0F * z};
+    auto paint_image = [&](const LaidOutBlockVisual& vis) {
+      Rect img_r = vis.bounds;
+      if (!vis.caption.empty()) img_r.height -= 19.0F * z;
       if (vis.image && vis.image->HasValue()) {
         paint.DrawImage(*vis.image, img_r);
       } else {
@@ -3114,7 +3113,7 @@ public:
     for (const auto& vis : layout.visuals) {
       if (!vis.bounds.Intersects(visible)) continue;
       if (vis.kind == BlockKind::Image) {
-        if (vis.wrap != ImageWrapMode::InFrontOfText) paint_image_card(vis);
+        if (vis.wrap != ImageWrapMode::InFrontOfText) paint_image(vis);
       } else if (vis.kind == BlockKind::Chart && vis.chart) {
         PaintChartInCanvas(paint, labels_.series, *vis.chart, vis.bounds, z);
       } else if (vis.kind == BlockKind::Video && vis.video) {
@@ -3436,7 +3435,7 @@ public:
       if (vis.kind == BlockKind::Image && vis.wrap == ImageWrapMode::InFrontOfText && vis.bounds.Intersects(visible)) {
         paint.DrawRect({vis.bounds.x + 2.0F, vis.bounds.y + 4.0F, vis.bounds.width, vis.bounds.height},
                        Color::Rgb(15, 23, 42, 0.16F), CornerRadii{5.0F});
-        paint_image_card(vis);
+        paint_image(vis);
       }
     }
 

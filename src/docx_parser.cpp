@@ -266,7 +266,28 @@ void InspectDrawing(DocxCtx& ctx, pugi::xml_node node, OfficeParagraph& para,
       if (auto it = ctx.rels.find(std::string(*rid)); it != ctx.rels.end() && !it->second.is_external) {
         const std::string id = ctx.pkg.FindOrRegisterMedia(
             *ctx.media, it->second.resolved_target, ctx.opts.extract_media_bytes, alt, w_pt, h_pt);
-        AddUnique(para.image_ids, id);
+        para.image_ids.push_back(id);
+        if (extras) {
+          DocumentBlock image{.kind = BlockKind::Image, .image_id = id};
+          for (auto parent = node.parent(); parent; parent = parent.parent()) {
+            const auto name = NodeLocalName(parent);
+            if (name == "p") break;
+            if (name != "anchor" && name != "inline") continue;
+            image.image_caption = AttrLocal(FindChildLocal(parent, "docPr"), "descr").value_or("");
+            if (name == "anchor") {
+              const auto behind = AttrLocal(parent, "behindDoc");
+              if (behind == "1" || behind == "true") image.image_wrap = ImageWrapMode::BehindText;
+              else if (FindChildLocal(parent, "wrapNone")) image.image_wrap = ImageWrapMode::InFrontOfText;
+              else if (FindChildLocal(parent, "wrapSquare") || FindChildLocal(parent, "wrapTight")) {
+                const auto pos = FindChildLocal(parent, "positionH");
+                const auto align = InnerText(FindChildLocal(pos, "align"));
+                image.image_wrap = align == "right" ? ImageWrapMode::SquareRight : ImageWrapMode::SquareLeft;
+              }
+            }
+            break;
+          }
+          extras->push_back(std::move(image));
+        }
       }
     }
   } else if (ln == "txbxContent") {
@@ -639,7 +660,6 @@ OfficeParagraph ParseParagraph(DocxCtx& ctx, pugi::xml_node p_node, std::vector<
   });
   if (!para.heading_level) para.heading_level = DetectHeadingLevel(style, para.style_name);
   ApplyParagraphProperties(ctx, ppr, para);
-  if (auto sect = FindChildLocal(ppr, "sectPr")) ParseSectPr(ctx, sect);
   bool saw_page_break = false;
   ParseParagraphChildren(ctx, p_node, para, base, extras, {}, false, false, {}, {}, saw_page_break);
   if (saw_page_break && extras) {
@@ -859,27 +879,10 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
       if (auto ppr = FindChildLocal(c, "pPr")) {
         inline_sect = FindChildLocal(ppr, "sectPr");
       }
-      if (para.runs.empty() && !para.image_ids.empty()) {
-        for (const auto& img_id : para.image_ids) {
-          DocumentBlock ib;
-          ib.kind = BlockKind::Image;
-          ib.image_id = img_id;
-          if (ctx.media) {
-            for (const auto& m : *ctx.media) {
-              if (m.id == img_id) {
-                ib.image_caption = m.alt_text;
-                break;
-              }
-            }
-          }
-          ++ctx.block_counter;
-          if (!emit(std::move(ib))) return false;
-        }
-      } else if (!para.IsEmpty() || ctx.comment_blocks.size() != anchors_before) {
+      if ((!para.IsEmpty() && (!para.runs.empty() || para.image_ids.empty())) ||
+          ctx.comment_blocks.size() != anchors_before) {
         ++ctx.block_counter;
-        if (!emit(DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(para)})) {
-          return false;
-        }
+        if (!emit(DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(para)})) return false;
       }
       for (auto& ex : extras) {
         ++ctx.block_counter;
@@ -1101,6 +1104,17 @@ OfficeResult<void> ParseDocxPackage(const PackageImpl& pkg,
     word.blocks.push_back(std::move(blk));
     return true;
   });
+
+  std::size_t section = 0;
+  for (auto& block : word.blocks) {
+    if (block.kind == BlockKind::SectionBreak) section = block.section_index;
+    if (block.kind != BlockKind::Image) continue;
+    const auto* asset = doc.FindMedia(block.image_id);
+    if (!asset || asset->width_pt.value_or(0) <= 0) continue;
+    const PageSetup setup = section < word.sections.size() ? word.sections[section] : PageSetup{};
+    const double printable = std::max(1.0, setup.width_pt - setup.margin_left_pt - setup.margin_right_pt);
+    block.image_width_percent = std::min(100.0, 100.0 * *asset->width_pt / printable);
+  }
 
   for (const auto& [rid, info] : ctx.hf_refs) {
     auto it = ctx.rels.find(rid);
