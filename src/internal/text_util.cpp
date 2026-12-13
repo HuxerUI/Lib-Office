@@ -7,6 +7,18 @@
 namespace huxerui::office::internal {
 namespace {
 
+template <class Fn>
+void ForEachWordLine(std::string_view text, Fn visit) {
+  for (;;) {
+    const auto newline = text.find('\n');
+    auto line = text.substr(0, newline);
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    visit(line, newline != std::string_view::npos);
+    if (newline == std::string_view::npos) return;
+    text.remove_prefix(newline + 1);
+  }
+}
+
 bool IsWordByte(unsigned char c) {
   return std::isalnum(c) != 0 || c == '_' || c >= 0x80;
 }
@@ -88,6 +100,22 @@ std::size_t Utf16OffsetToUtf8Byte(std::string_view utf8, std::size_t target_u16)
     i += len;
   }
   return i;
+}
+
+std::vector<std::string_view> SplitWordLines(std::string_view text) {
+  std::vector<std::string_view> lines;
+  ForEachWordLine(text, [&](std::string_view line, bool) { lines.push_back(line); });
+  return lines;
+}
+
+std::size_t WordReplacementUtf16Length(std::string_view text) {
+  if (text.find('\r') == std::string_view::npos) return Utf8ToUtf16Len(text);
+  std::size_t length = 0;
+  ForEachWordLine(text, [&](std::string_view line, bool has_break) {
+    length += Utf8ToUtf16Len(line);
+    if (has_break) ++length;
+  });
+  return length;
 }
 
 std::string SafeFirstUtf8CodePoint(std::string_view s, std::string_view fallback) {

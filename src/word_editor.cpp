@@ -2121,11 +2121,7 @@ private:
     const auto& sl_s = layout_.slots[s_idx];
     const auto& sl_e = layout_.slots[e_idx];
 
-    if (s_idx == e_idx && sl_s.is_textbox) {
-      const std::size_t ls = static_cast<std::size_t>(std::clamp<TextOffset>(range.start - sl_s.doc_start, 0, sl_s.Length()));
-      const std::size_t le = static_cast<std::size_t>(std::clamp<TextOffset>(range.end - sl_s.doc_start, static_cast<TextOffset>(ls), sl_s.Length()));
-      shared_->controller.Word().ReplaceTextBoxRange(sl_s.block_index, ls, le, text);
-      const TextOffset next_doc = sl_s.doc_start + static_cast<TextOffset>(ls + Utf8ToUtf16Len(text));
+    auto finish = [&](TextOffset next_doc) {
       doc_selection_ = TextSelection{next_doc, next_doc, TextAffinity::Downstream};
       has_doc_selection_ = true;
       synced_doc_rev_ = ControllerAccess::DocRevision(shared_->controller);
@@ -2135,22 +2131,20 @@ private:
       synced_table_cell_ = shared_->controller.Word().SelectedTableCell();
       ++content_bump_;
       return true;
-    }
+    };
 
-    if (s_idx == e_idx && sl_s.is_table_cell) {
-      const std::size_t ls = static_cast<std::size_t>(std::clamp<TextOffset>(range.start - sl_s.doc_start, 0, sl_s.Length()));
-      const std::size_t le = static_cast<std::size_t>(std::clamp<TextOffset>(range.end - sl_s.doc_start, static_cast<TextOffset>(ls), sl_s.Length()));
-      shared_->controller.Word().ReplaceTableCellRange(sl_s.block_index, sl_s.row, sl_s.col, ls, le, text);
-      const TextOffset next_doc = sl_s.doc_start + static_cast<TextOffset>(ls + Utf8ToUtf16Len(text));
-      doc_selection_ = TextSelection{next_doc, next_doc, TextAffinity::Downstream};
-      has_doc_selection_ = true;
-      synced_doc_rev_ = ControllerAccess::DocRevision(shared_->controller);
-      synced_ui_rev_ = ControllerAccess::UiRevision(shared_->controller);
-      synced_ctrl_word_sel_ = shared_->controller.Word().Selection();
-      synced_sel_block_ = shared_->controller.Word().SelectedBlockIndex();
-      synced_table_cell_ = shared_->controller.Word().SelectedTableCell();
-      ++content_bump_;
-      return true;
+    if (s_idx == e_idx && (sl_s.is_textbox || sl_s.is_table_cell)) {
+      const auto start = std::clamp<TextOffset>(range.start - sl_s.doc_start, 0, sl_s.Length());
+      const auto end = std::clamp<TextOffset>(range.end - sl_s.doc_start, start, sl_s.Length());
+      const auto ls = static_cast<std::size_t>(start);
+      const auto le = static_cast<std::size_t>(end);
+      auto word = shared_->controller.Word();
+      if (sl_s.is_textbox) {
+        word.ReplaceTextBoxRange(sl_s.block_index, ls, le, text);
+      } else {
+        word.ReplaceTableCellRange(sl_s.block_index, sl_s.row, sl_s.col, ls, le, text);
+      }
+      return finish(sl_s.doc_start + start + static_cast<TextOffset>(WordReplacementUtf16Length(text)));
     }
 
     if (sl_s.is_table_cell && sl_e.is_table_cell && sl_s.block_index == sl_e.block_index) {
@@ -2160,18 +2154,9 @@ private:
         const std::size_t ls = (i == s_idx) ? static_cast<std::size_t>(std::clamp<TextOffset>(range.start - sl.doc_start, 0, sl.Length())) : 0;
         const std::size_t le = (i == e_idx) ? static_cast<std::size_t>(std::clamp<TextOffset>(range.end - sl.doc_start, static_cast<TextOffset>(ls), sl.Length())) : static_cast<std::size_t>(sl.Length());
         shared_->controller.Word().ReplaceTableCellRange(sl.block_index, sl.row, sl.col, ls, le,
-                                                  i == s_idx ? text : std::string_view{});
+                                                         i == s_idx ? text : std::string_view{});
       }
-      const TextOffset next_doc = range.start + static_cast<TextOffset>(Utf8ToUtf16Len(text));
-      doc_selection_ = TextSelection{next_doc, next_doc, TextAffinity::Downstream};
-      has_doc_selection_ = true;
-      synced_doc_rev_ = ControllerAccess::DocRevision(shared_->controller);
-      synced_ui_rev_ = ControllerAccess::UiRevision(shared_->controller);
-      synced_ctrl_word_sel_ = shared_->controller.Word().Selection();
-      synced_sel_block_ = shared_->controller.Word().SelectedBlockIndex();
-      synced_table_cell_ = shared_->controller.Word().SelectedTableCell();
-      ++content_bump_;
-      return true;
+      return finish(range.start + static_cast<TextOffset>(WordReplacementUtf16Length(text)));
     }
 
     if (!sl_s.is_table_cell && !sl_e.is_table_cell) {
@@ -2199,16 +2184,9 @@ private:
         shared_->controller.Word().ReplaceSelection(i == s_idx ? text : std::string_view{});
       }
     }
-    const TextOffset next_doc = range.start + static_cast<TextOffset>(Utf8ToUtf16Len(text));
-    doc_selection_ = TextSelection{next_doc, next_doc, TextAffinity::Downstream};
-    has_doc_selection_ = true;
-    synced_doc_rev_ = ControllerAccess::DocRevision(shared_->controller);
-    synced_ui_rev_ = ControllerAccess::UiRevision(shared_->controller);
-    synced_ctrl_word_sel_ = shared_->controller.Word().Selection();
-    synced_sel_block_ = shared_->controller.Word().SelectedBlockIndex();
-    synced_table_cell_ = shared_->controller.Word().SelectedTableCell();
-    ++content_bump_;
-    return true;
+    // The mixed-range path writes the first cell as literal text, without splitting it into paragraphs.
+    const auto inserted = sl_s.is_table_cell ? Utf8ToUtf16Len(text) : WordReplacementUtf16Length(text);
+    return finish(range.start + static_cast<TextOffset>(inserted));
   }
 
   bool ApplyOneCommand(const TextInputCommand& cmd) {
@@ -2238,7 +2216,7 @@ private:
           }
         }
         ReplaceDocRange(target, cmd.text);
-        const TextOffset new_len = static_cast<TextOffset>(Utf8ToUtf16Len(cmd.text));
+        const TextOffset new_len = static_cast<TextOffset>(WordReplacementUtf16Length(cmd.text));
         composition_ = TextRange{target.start, target.start + new_len};
         if (cmd.selection_after) {
           SetDocSelection(*cmd.selection_after);

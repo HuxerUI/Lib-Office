@@ -252,20 +252,6 @@ OfficeRun SampleRunAtWordSelection(const OfficeParagraph& p, const WordSelection
   return last_visible ? *last_visible : p.runs.back();
 }
 
-std::vector<std::string_view> SplitWordLines(std::string_view replacement) {
-  std::vector<std::string_view> lines;
-  std::size_t lp = 0;
-  while (lp <= replacement.size()) {
-    const std::size_t nl = replacement.find('\n', lp);
-    std::string_view seg = (nl == std::string_view::npos) ? replacement.substr(lp) : replacement.substr(lp, nl - lp);
-    if (!seg.empty() && seg.back() == '\r') seg.remove_suffix(1);
-    lines.push_back(seg);
-    if (nl == std::string_view::npos) break;
-    lp = nl + 1;
-  }
-  return lines;
-}
-
 struct RunPrefix {
   std::vector<OfficeRun> runs;
   OfficeRun caret_style;
@@ -343,7 +329,7 @@ void ReplaceNestedRange(std::vector<OfficeParagraph>& paragraphs, BlockKind kind
   const auto byte_offset = Utf16OffsetToUtf8Byte(paragraphs[first].PlainText(), from);
   auto [prefix, caret_style] = BuildRunPrefix(paragraphs[first], byte_offset, kind, pending_style);
   auto suffix = BuildRunSuffix(paragraphs[last], to);
-  const auto lines = SplitWordLines(replacement);
+  const auto lines = internal::SplitWordLines(replacement);
 
   const auto align = paragraphs[first].align;
   paragraphs.erase(paragraphs.begin() + static_cast<std::ptrdiff_t>(first + 1),
@@ -578,7 +564,7 @@ bool WordController::ReplaceSelection(std::string_view replacement) const {
   const std::size_t eb = std::min(eb_raw, cur_blocks.size() - 1);
   if (cur_blocks[sb].kind != BlockKind::Paragraph) return false;
 
-  const auto lines = SplitWordLines(replacement);
+  const auto lines = internal::SplitWordLines(replacement);
 
   impl_->PushUndoAndDetach();
   auto& blocks = impl_->doc->AsWord()->blocks;
@@ -925,7 +911,7 @@ bool WordController::ReplaceTableCellRange(std::size_t block_index, std::size_t 
   impl_->PushUndoAndDetach();
   auto& paragraphs = impl_->doc->AsWord()->blocks[block_index].table.rows[row].cells[col].paragraphs;
   ReplaceNestedRange(paragraphs, BlockKind::Table, u16_s, u16_e, replacement, impl_->pending_typing_style);
-  const std::size_t final_u16 = u16_s + Utf8ToUtf16Len(replacement);
+  const std::size_t final_u16 = u16_s + internal::WordReplacementUtf16Length(replacement);
   impl_->selected_block = block_index;
   impl_->selected_table_row = row;
   impl_->selected_table_col = col;
@@ -2481,7 +2467,7 @@ bool WordController::ReplaceTextBoxRange(std::size_t block_index, std::size_t ut
   impl_->PushUndoAndDetach();
   auto& paragraphs = impl_->doc->AsWord()->blocks[block_index].textbox_paragraphs;
   ReplaceNestedRange(paragraphs, BlockKind::TextBox, u16_s, u16_e, replacement, impl_->pending_typing_style);
-  const std::size_t final_u16 = u16_s + Utf8ToUtf16Len(replacement);
+  const std::size_t final_u16 = u16_s + internal::WordReplacementUtf16Length(replacement);
   impl_->selected_block = block_index;
   impl_->word_selection = WordSelection{block_index, final_u16, final_u16, block_index, final_u16, block_index, final_u16};
   impl_->dirty = true;

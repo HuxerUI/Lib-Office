@@ -19,6 +19,12 @@ std::size_t Utf8ToUtf16Len(std::string_view utf8) noexcept;
 /// An offset inside a surrogate pair maps to the start of that code point.
 std::size_t Utf16OffsetToUtf8Byte(std::string_view utf8, std::size_t target_u16) noexcept;
 
+/// Splits Word edits at paragraph breaks, retaining empty and trailing paragraphs.
+std::vector<std::string_view> SplitWordLines(std::string_view text);
+
+/// Counts inserted UTF-16 units with one separator between adjacent Word paragraphs.
+std::size_t WordReplacementUtf16Length(std::string_view text);
+
 std::string SafeFirstUtf8CodePoint(std::string_view s, std::string_view fallback);
 
 void SafeTruncateUtf8(std::string& s, std::size_t max_bytes);

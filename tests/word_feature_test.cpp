@@ -286,6 +286,10 @@ void TestFontSettingsAndAdvancedSearchReplace() {
 
 void TestUtf8Boundaries() {
   std::string text = "\U0001F600\u4E2D";
+  EXPECT(internal::WordReplacementUtf16Length("") == 0);
+  EXPECT(internal::WordReplacementUtf16Length("\r\n\n\U0001F600\r\n") == 5);
+  EXPECT(internal::WordReplacementUtf16Length("A\rB") == 3);
+  EXPECT(internal::WordReplacementUtf16Length("A\r") == 1);
   EXPECT(internal::SafeFirstUtf8CodePoint(text, "R") == "\U0001F600");
   EXPECT(internal::SafeFirstUtf8CodePoint("", "R") == "R");
   EXPECT(internal::Utf16OffsetToUtf8Byte(text, 1) == 0);
@@ -349,6 +353,13 @@ void TestNestedRangeReplacement() {
     EXPECT(paragraphs().size() == 1 && paragraphs()[0].PlainText() == "AD");
     EXPECT(c.Undo());
     EXPECT(paragraphs().size() == 3);
+
+    EXPECT(replace(1, 5, "\U0001F600\r\nX\r\n"));
+    const auto caret = word.Selection();
+    EXPECT(caret.utf16_start == 6 && caret.utf16_end == 6);
+    EXPECT(caret.anchor_utf16 == 6 && caret.focus_utf16 == 6);
+    EXPECT(replace(caret.utf16_start, caret.utf16_end, "!"));
+    EXPECT(paragraphs().size() == 3 && paragraphs().back().PlainText() == "!D");
   }
 }
 
