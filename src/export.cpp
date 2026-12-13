@@ -86,38 +86,37 @@ std::string RenderParagraphMd(const OfficeParagraph& p,
   return body;
 }
 
-std::string RenderTableMd(const OfficeTable& table, bool include_tracked) {
-  if (table.rows.empty()) return {};
-  const std::size_t cols = table.ColCount();
-  if (cols == 0) return {};
-
-  std::vector<std::vector<std::string>> grid;
-  for (const auto& row : table.rows) {
-    std::vector<std::string> line;
-    for (const auto& cell : row.cells) {
-      line.push_back(cell.is_merged_continuation ? std::string{}
-                                                 : EscapeMdCell(Trim(cell.PlainText(include_tracked))));
-      for (std::uint32_t s = 1; s < cell.col_span; ++s) line.emplace_back();
+std::string TableRowMd(const OfficeTableRow& row, std::size_t cols, bool include_tracked) {
+  std::string out = "|";
+  std::size_t written = 0;
+  for (const auto& cell : row.cells) {
+    out.push_back(' ');
+    if (!cell.is_merged_continuation) out += EscapeMdCell(Trim(cell.PlainText(include_tracked)));
+    out += " |";
+    ++written;
+    for (std::uint32_t i = 1; i < cell.col_span; ++i) {
+      out += "  |";
+      ++written;
     }
-    while (line.size() < cols) line.emplace_back();
-    grid.push_back(std::move(line));
   }
-
-  std::string out;
-  auto emit = [&](const std::vector<std::string>& r) {
-    out.push_back('|');
-    for (const auto& cell : r) {
-      out.push_back(' ');
-      out.append(cell);
-      out.append(" |");
-    }
-    out.push_back('\n');
-  };
-  emit(grid[0]);
-  out.push_back('|');
-  for (std::size_t c = 0; c < cols; ++c) out.append(" --- |");
+  for (; written < cols; ++written) out += "  |";
   out.push_back('\n');
-  for (std::size_t r = 1; r < grid.size(); ++r) emit(grid[r]);
+  return out;
+}
+
+std::string TableHeaderMd(const OfficeTable& table, std::size_t cols, bool include_tracked) {
+  auto header = TableRowMd(table.rows.front(), cols, include_tracked);
+  header.push_back('|');
+  for (std::size_t c = 0; c < cols; ++c) header += " --- |";
+  header.push_back('\n');
+  return header;
+}
+
+std::string RenderTableMd(const OfficeTable& table, bool include_tracked) {
+  const auto cols = table.ColCount();
+  if (table.rows.empty() || !cols) return {};
+  auto out = TableHeaderMd(table, cols, include_tracked);
+  for (std::size_t i = 1; i < table.rows.size(); ++i) out += TableRowMd(table.rows[i], cols, include_tracked);
   return out;
 }
 
@@ -188,7 +187,13 @@ json ParagraphToJson(const OfficeParagraph& p, bool include_styles) {
   return j;
 }
 
-json TableToJson(const OfficeTable& t) {
+json StyledParagraphs(const std::vector<OfficeParagraph>& paragraphs) {
+  json result = json::array();
+  for (const auto& p : paragraphs) result.push_back(ParagraphToJson(p, true));
+  return result;
+}
+
+json TableToJson(const OfficeTable& t, bool include_styles) {
   json rows = json::array();
   for (const auto& r : t.rows) {
     json jr = json::array();
@@ -197,11 +202,22 @@ json TableToJson(const OfficeTable& t) {
       if (c.row_span > 1) jc["row_span"] = c.row_span;
       if (c.col_span > 1) jc["col_span"] = c.col_span;
       if (c.is_header) jc["header"] = true;
+      if (include_styles) jc["paragraphs"] = StyledParagraphs(c.paragraphs);
       jr.push_back(std::move(jc));
     }
     rows.push_back(std::move(jr));
   }
   return {{"row_count", t.RowCount()}, {"col_count", t.ColCount()}, {"rows", std::move(rows)}};
+}
+
+json ElementToJson(const SlideElement& element, bool include_styles) {
+  json result = {{"name", element.name}, {"text", element.PlainText()}};
+  if (element.table) result["table"] = TableToJson(*element.table, include_styles);
+  if (include_styles) {
+    if (!element.paragraphs.empty()) result["paragraphs"] = StyledParagraphs(element.paragraphs);
+    for (const auto& child : element.children) result["children"].push_back(ElementToJson(child, true));
+  }
+  return result;
 }
 
 std::string FormatBreadcrumb(const std::vector<std::string>& path) {
@@ -318,25 +334,218 @@ void AppendNotes(std::string& out, const WordDocument& word, bool markdown, Para
   append(word.endnotes, "Endnotes");
 }
 
+void FinalizeChunk(DocumentChunk& chunk, const ChunkOptions& options, std::size_t index) {
+  chunk.index = index;
+  chunk.chunk_id = chunk.source_locator.substr(0, chunk.source_locator.find(':')) +
+                   "_chunk_" + std::to_string(index + 1);
+  if (options.include_context_header && !chunk.heading_path.empty()) {
+    const auto path = FormatBreadcrumb(chunk.heading_path);
+    chunk.text = "[" + path + "]\n" + chunk.text;
+    chunk.markdown = "[Context: " + path + "]\n\n" + chunk.markdown;
+  }
+  chunk.char_count = chunk.markdown.size();
+  chunk.estimated_tokens = DocumentChunker::EstimateTokens(chunk.markdown);
+}
+
+class WordChunkBuilder {
+public:
+  WordChunkBuilder(const ChunkOptions& options, const OfficeDocument* doc,
+                   std::function<bool(DocumentChunk)> emit)
+      : options_(options), doc_(doc), emit_(std::move(emit)), limit_(std::max<std::size_t>(128, options.max_chars)) {}
+
+  bool Append(const DocumentBlock& block) {
+    ++index_;
+    if (block.kind == BlockKind::Table) return AppendTable(block.table);
+    if (block.kind != BlockKind::Paragraph) return true;
+    const auto& p = block.paragraph;
+    const auto md = RenderParagraphMd(p, doc_, {});
+    if (md.empty()) return true;
+    if (p.heading_level) {
+      if (!Flush()) return false;
+      while (!headings_.empty() && headings_.back().first >= p.heading_level) headings_.pop_back();
+      headings_.emplace_back(p.heading_level, Trim(p.PlainText()));
+    } else if (!chunk_.markdown.empty() && chunk_.markdown.size() + md.size() + 2 > limit_) {
+      if (!Flush(true)) return false;
+    }
+    AppendText(p.PlainText(), md);
+    chunk_.has_image |= !p.image_ids.empty();
+    return true;
+  }
+
+  bool Flush(bool overlap = false) {
+    if (chunk_.markdown.empty()) return true;
+    DocumentChunk carry;
+    if (overlap && !chunk_.has_table && options_.overlap_chars && chunk_.markdown.size() > options_.overlap_chars) {
+      carry.text = chunk_.text.substr(SafeUtf8SuffixStart(chunk_.text, options_.overlap_chars));
+      carry.markdown = chunk_.markdown.substr(SafeUtf8SuffixStart(chunk_.markdown, options_.overlap_chars));
+    }
+    chunk_.source_locator = "docx:blocks=" + std::to_string(first_) + ".." + std::to_string(last_);
+    for (const auto& item : headings_) chunk_.heading_path.push_back(item.second);
+    chunk_.text = Trim(chunk_.text);
+    chunk_.markdown = Trim(chunk_.markdown);
+    if (!emit_(std::move(chunk_))) return false;
+    chunk_ = std::move(carry);
+    first_ = index_;
+    return true;
+  }
+
+private:
+  void AppendText(std::string_view text, std::string_view markdown) {
+    if (chunk_.markdown.empty()) {
+      first_ = index_;
+    } else {
+      chunk_.markdown += "\n\n";
+      chunk_.text.push_back('\n');
+    }
+    last_ = index_;
+    chunk_.text.append(text);
+    chunk_.markdown.append(markdown);
+  }
+
+  bool AppendTable(const OfficeTable& table) {
+    const auto cols = table.ColCount();
+    if (table.rows.empty() || !cols) return true;
+    const auto header = TableHeaderMd(table, cols, true);
+    std::string batch = header;
+    bool has_data = false;
+    for (std::size_t i = 1; i < table.rows.size(); ++i) {
+      auto line = TableRowMd(table.rows[i], cols, true);
+      if (has_data && batch.size() + line.size() > limit_) {
+        if (!AppendBatch(batch) || !Flush()) return false;
+        batch = options_.repeat_table_headers ? header : std::string{};
+      }
+      batch += line;
+      has_data = true;
+    }
+    return AppendBatch(batch);
+  }
+
+  bool AppendBatch(const std::string& batch) {
+    if (!chunk_.markdown.empty() && chunk_.markdown.size() + batch.size() + 2 > limit_ && !Flush()) return false;
+    AppendText(batch, batch);
+    chunk_.has_table = true;
+    return true;
+  }
+
+  const ChunkOptions& options_;
+  const OfficeDocument* doc_;
+  std::function<bool(DocumentChunk)> emit_;
+  std::size_t limit_;
+  std::size_t index_ = 0;
+  std::size_t first_ = 0;
+  std::size_t last_ = 0;
+  std::vector<std::pair<std::uint32_t, std::string>> headings_;
+  DocumentChunk chunk_;
+};
+
+class SheetChunkBuilder {
+public:
+  SheetChunkBuilder(const ChunkOptions& options, std::string_view name, std::size_t cols,
+                    std::function<bool(DocumentChunk)> emit)
+      : options_(options), name_(name), cols_(cols), emit_(std::move(emit)) {}
+
+  bool Append(const SheetRow& row) {
+    std::size_t cols = cols_;
+    for (const auto& c : row.cells) cols = std::max<std::size_t>(cols, c.col);
+    cols = std::clamp<std::size_t>(cols, 1, 64);
+    std::vector<std::string> cells(cols);
+    bool formula = false;
+    for (const auto& c : row.cells) {
+      if (c.col == 0 || c.col > cols) continue;
+      formula |= !c.formula.empty();
+      cells[c.col - 1] = EscapeMdCell(c.DisplayText());
+    }
+    std::string line = "|";
+    for (const auto& value : cells) line.append(" ").append(value).append(" |");
+    line.push_back('\n');
+    if (header_.empty()) {
+      cols_ = cols;
+      header_ = std::move(line);
+      header_.push_back('|');
+      for (std::size_t c = 0; c < cols; ++c) header_ += " --- |";
+      header_.push_back('\n');
+      header_row_ = row.row_index;
+      header_formula_ = formula;
+      batch_ = header_;
+      formula_ = formula;
+      return true;
+    }
+    if (first_ && batch_.size() + line.size() > std::max<std::size_t>(128, options_.max_chars)) {
+      if (!Flush()) return false;
+      batch_ = options_.repeat_table_headers ? header_ : std::string{};
+      formula_ = options_.repeat_table_headers && header_formula_;
+      first_ = 0;
+    }
+    if (!first_) first_ = row.row_index;
+    last_ = row.row_index;
+    batch_ += line;
+    formula_ |= formula;
+    return true;
+  }
+
+  bool Flush() {
+    if (batch_.empty()) return true;
+    DocumentChunk chunk;
+    chunk.source_locator = "xlsx:sheet=" + name_ + ",rows=" + std::to_string(first_ ? first_ : header_row_) +
+                           ".." + std::to_string(last_ ? last_ : header_row_);
+    chunk.heading_path = {"Sheet: " + name_};
+    chunk.markdown = chunk.text = Trim(batch_);
+    chunk.has_table = true;
+    chunk.has_formula = formula_;
+    return emit_(std::move(chunk));
+  }
+
+private:
+  const ChunkOptions& options_;
+  std::string name_;
+  std::size_t cols_;
+  std::function<bool(DocumentChunk)> emit_;
+  std::string header_;
+  std::string batch_;
+  std::uint32_t header_row_ = 0;
+  std::uint32_t first_ = 0;
+  std::uint32_t last_ = 0;
+  bool header_formula_ = false;
+  bool formula_ = false;
+};
+
+DocumentChunk SlideChunk(const Slide& slide, const OfficeDocument* doc, const ChunkOptions& options) {
+  DocumentChunk chunk;
+  chunk.source_locator = "pptx:slide=" + std::to_string(slide.index);
+  chunk.heading_path = {"Slide " + std::to_string(slide.index) + (slide.title.empty() ? "" : ": " + slide.title)};
+  const bool has_title = std::any_of(slide.elements.begin(), slide.elements.end(), [](const SlideElement& el) {
+    return el.kind == SlideElementKind::Title && !el.paragraphs.empty();
+  });
+  if (!has_title && !slide.title.empty()) chunk.markdown = chunk.text = slide.title + "\n";
+  for (const auto& el : slide.elements) {
+    chunk.has_image |= el.kind == SlideElementKind::Picture;
+    if (el.table) {
+      chunk.has_table = true;
+      chunk.markdown += RenderTableMd(*el.table, false);
+    } else {
+      for (const auto& p : el.paragraphs) chunk.markdown.append(RenderParagraphMd(p, doc, {})).push_back('\n');
+    }
+    chunk.text.append(el.PlainText()).push_back('\n');
+  }
+  if (options.include_speaker_notes && !slide.notes.empty()) {
+    chunk.markdown.append("\n> Speaker Notes: ").append(slide.NotesText());
+    chunk.text.append("\nNotes: ").append(slide.NotesText());
+  }
+  chunk.markdown = Trim(chunk.markdown);
+  chunk.text = Trim(chunk.text);
+  return chunk;
+}
+
 template <class Emit>
 bool EmitComments(const std::vector<OfficeComment>& comments, std::string_view source,
-                  std::string_view context, const ChunkOptions& options, std::size_t index, Emit emit) {
+                  std::string_view context, Emit emit) {
   for (std::size_t i = 0; i < comments.size(); ++i) {
     DocumentChunk chunk;
-    chunk.index = index++;
-    chunk.chunk_id = std::string(source.substr(0, source.find(':'))) + "_chunk_" + std::to_string(chunk.index + 1);
     chunk.source_locator = std::string(source) + "comment=" + std::to_string(i + 1);
     if (!context.empty()) chunk.heading_path.emplace_back(context);
     chunk.heading_path.emplace_back("Comments");
-    if (options.include_context_header) {
-      const auto path = FormatBreadcrumb(chunk.heading_path);
-      chunk.text = "[" + path + "]\n";
-      chunk.markdown = "[Context: " + path + "]\n\n";
-    }
-    chunk.text += RenderComment(comments[i], false);
-    chunk.markdown += RenderComment(comments[i], true);
-    chunk.char_count = chunk.markdown.size();
-    chunk.estimated_tokens = DocumentChunker::EstimateTokens(chunk.markdown);
+    chunk.text = RenderComment(comments[i], false);
+    chunk.markdown = RenderComment(comments[i], true);
     if (!emit(std::move(chunk))) return false;
   }
   return true;
@@ -549,7 +758,11 @@ std::string OfficeExporter::ToJson(const OfficeDocument& doc, JsonOptions option
       if (blk.kind == BlockKind::Paragraph) {
         blocks.push_back({{"type", "paragraph"}, {"paragraph", ParagraphToJson(blk.paragraph, options.include_styles)}});
       } else if (blk.kind == BlockKind::Table) {
-        blocks.push_back({{"type", "table"}, {"table", TableToJson(blk.table)}});
+        blocks.push_back({{"type", "table"}, {"table", TableToJson(blk.table, options.include_styles)}});
+      } else if (blk.kind == BlockKind::TextBox) {
+        json paragraphs = json::array();
+        for (const auto& p : blk.textbox_paragraphs) paragraphs.push_back(ParagraphToJson(p, options.include_styles));
+        blocks.push_back({{"type", "text_box"}, {"paragraphs", std::move(paragraphs)}});
       } else if (blk.kind == BlockKind::PageBreak) {
         blocks.push_back({{"type", "page_break"}});
       } else if (blk.kind == BlockKind::HorizontalRule) {
@@ -598,17 +811,12 @@ std::string OfficeExporter::ToJson(const OfficeDocument& doc, JsonOptions option
     for (const auto& sl : pres->slides) {
       json elems = json::array();
       for (const auto& el : sl.elements) {
-        json je = {{"name", el.name}, {"text", el.PlainText()}};
-        if (el.table) je["table"] = TableToJson(*el.table);
-        elems.push_back(std::move(je));
+        elems.push_back(ElementToJson(el, options.include_styles));
       }
-      slides.push_back({
-          {"index", sl.index},
-          {"title", sl.title},
-          {"hidden", sl.hidden},
-          {"notes", sl.NotesText()},
-          {"elements", std::move(elems)},
-      });
+      json slide = {{"index", sl.index}, {"title", sl.title}, {"hidden", sl.hidden},
+                    {"notes", sl.NotesText()}, {"elements", std::move(elems)}};
+      if (options.include_styles && !sl.notes.empty()) slide["note_paragraphs"] = StyledParagraphs(sl.notes);
+      slides.push_back(std::move(slide));
     }
     root["presentation"] = {{"slides", std::move(slides)}};
   }
@@ -667,177 +875,34 @@ std::size_t DocumentChunker::EstimateTokens(std::string_view utf8_text) noexcept
 
 std::vector<DocumentChunk> DocumentChunker::Chunk(const OfficeDocument& doc) const {
   std::vector<DocumentChunk> chunks;
-  const std::size_t max_chars = std::max<std::size_t>(128, options_.max_chars);
-  MarkdownOptions md_opts;
-  md_opts.include_speaker_notes = options_.include_speaker_notes;
-
-  auto push = [&](std::string loc, std::vector<std::string> hp, std::string txt, std::string md,
-                  bool tbl, bool img, bool frm) {
-    txt = Trim(txt);
-    md = Trim(md);
-    if (txt.empty() && md.empty()) return;
-    if (options_.include_context_header && !hp.empty()) {
-      const std::string bc = FormatBreadcrumb(hp);
-      md = "[Context: " + bc + "]\n\n" + md;
-      txt = "[" + bc + "]\n" + txt;
-    }
-    DocumentChunk ch;
-    ch.index = chunks.size();
-    ch.chunk_id = std::string(FormatName(doc.Format())) + "_chunk_" + std::to_string(ch.index + 1);
-    ch.source_locator = std::move(loc);
-    ch.heading_path = std::move(hp);
-    ch.char_count = md.size();
-    ch.estimated_tokens = EstimateTokens(md);
-    ch.text = std::move(txt);
-    ch.markdown = std::move(md);
-    ch.has_table = tbl;
-    ch.has_image = img;
-    ch.has_formula = frm;
-    chunks.push_back(std::move(ch));
-  };
-
-  auto add_comments = [&](const auto& comments, std::string_view source, std::string_view context) {
-    EmitComments(comments, source, context, options_, chunks.size(), [&](DocumentChunk chunk) {
-      chunks.push_back(std::move(chunk));
-      return true;
-    });
+  auto emit = [&](DocumentChunk chunk) {
+    FinalizeChunk(chunk, options_, chunks.size());
+    chunks.push_back(std::move(chunk));
+    return true;
   };
 
   if (const WordDocument* w = doc.AsWord()) {
-    std::vector<std::pair<std::uint32_t, std::string>> hstack;
-    auto path = [&]() {
-      std::vector<std::string> p;
-      for (const auto& [l, t] : hstack) p.push_back(t);
-      return p;
-    };
-    std::string buf_txt, buf_md;
-    std::size_t s_blk = 0, e_blk = 0;
-    bool has_tbl = false, has_img = false;
-
-    auto flush = [&](bool carry) {
-      if (buf_md.empty()) return;
-      std::string ov_t, ov_m;
-      if (carry && options_.overlap_chars > 0 && buf_md.size() > options_.overlap_chars) {
-        ov_m = buf_md.substr(SafeUtf8SuffixStart(buf_md, options_.overlap_chars));
-        ov_t = buf_txt.substr(SafeUtf8SuffixStart(buf_txt, options_.overlap_chars));
-      }
-      push("docx:blocks=" + std::to_string(s_blk + 1) + ".." + std::to_string(e_blk + 1),
-           path(), buf_txt, buf_md, has_tbl, has_img, false);
-      buf_txt = std::move(ov_t);
-      buf_md = std::move(ov_m);
-      has_tbl = false;
-      has_img = false;
-    };
-
-    for (std::size_t i = 0; i < w->blocks.size(); ++i) {
-      const auto& blk = w->blocks[i];
-      if (blk.kind == BlockKind::Paragraph && blk.paragraph.heading_level > 0) {
-        flush(false);
-        while (!hstack.empty() && hstack.back().first >= blk.paragraph.heading_level) hstack.pop_back();
-        hstack.emplace_back(blk.paragraph.heading_level, Trim(blk.paragraph.PlainText()));
-        s_blk = e_blk = i;
-        buf_txt = blk.paragraph.PlainText();
-        buf_md = RenderParagraphMd(blk.paragraph, &doc, md_opts);
-      } else if (blk.kind == BlockKind::Table) {
-        const std::string tm = RenderTableMd(blk.table, true);
-        if (!buf_md.empty() && buf_md.size() + tm.size() > max_chars) { flush(false); s_blk = i; }
-        if (buf_md.empty()) s_blk = i;
-        e_blk = i;
-        if (!buf_md.empty()) { buf_md.append("\n\n"); buf_txt.push_back('\n'); }
-        buf_md.append(tm);
-        buf_txt.append(tm);
-        has_tbl = true;
-      } else if (blk.kind == BlockKind::Paragraph) {
-        const std::string pm = RenderParagraphMd(blk.paragraph, &doc, md_opts);
-        const std::string pt = blk.paragraph.PlainText();
-        if (pm.empty()) continue;
-        if (!buf_md.empty() && buf_md.size() + pm.size() + 2 > max_chars) { flush(true); s_blk = i; }
-        if (buf_md.empty()) s_blk = i;
-        e_blk = i;
-        if (!buf_md.empty()) { buf_md.append("\n\n"); buf_txt.push_back('\n'); }
-        buf_md.append(pm);
-        buf_txt.append(pt);
-        has_img = has_img || !blk.paragraph.image_ids.empty();
-      }
-    }
-    flush(false);
-    if (options_.include_comments) add_comments(w->comments, "docx:", {});
+    WordChunkBuilder builder(options_, &doc, emit);
+    for (const auto& block : w->blocks) builder.Append(block);
+    builder.Flush();
+    if (options_.include_comments) EmitComments(w->comments, "docx:", {}, emit);
   } else if (const Workbook* wb = doc.AsWorkbook()) {
     for (const auto& sheet : wb->sheets) {
       if (sheet.visibility != SheetVisibility::Visible && !options_.include_hidden_content) continue;
       if (options_.include_comments) {
-        add_comments(SheetComments(sheet), "xlsx:sheet=" + sheet.name + ",", "Sheet: " + sheet.name);
+        EmitComments(SheetComments(sheet), "xlsx:sheet=" + sheet.name + ",", "Sheet: " + sheet.name, emit);
       }
-      if (sheet.rows.empty()) continue;
-      const std::size_t cols = std::min<std::size_t>(std::max<std::uint32_t>(1, sheet.max_col), 64);
-      auto fmt_row = [&](const SheetRow& row, bool& rf) {
-        std::vector<std::string> cells(cols);
-        for (const auto& c : row.cells) {
-          if (!c.formula.empty()) rf = true;
-          if (c.col >= 1 && c.col <= cols) cells[c.col - 1] = EscapeMdCell(c.DisplayText());
-        }
-        std::string line = "|";
-        for (const auto& v : cells) line.append(" ").append(v).append(" |");
-        line.push_back('\n');
-        return line;
-      };
-      bool hf = false;
-      const std::string header = fmt_row(sheet.rows[0], hf);
-      std::string sep = "|";
-      for (std::size_t c = 0; c < cols; ++c) sep.append(" --- |");
-      sep.push_back('\n');
-
-      std::size_t r = 1;
-      if (sheet.rows.size() == 1) {
-        push("xlsx:sheet=" + sheet.name + ",rows=1..1", {"Sheet: " + sheet.name},
-             header + sep, header + sep, true, false, hf);
-        continue;
-      }
-      while (r < sheet.rows.size()) {
-        std::string batch = (r == 1 || options_.repeat_table_headers) ? (header + sep) : std::string{};
-        const std::uint32_t r0 = sheet.rows[r].row_index;
-        std::uint32_t r1 = r0;
-        bool bf = !batch.empty() && hf;
-        while (r < sheet.rows.size()) {
-          bool rf = false;
-          const std::string line = fmt_row(sheet.rows[r], rf);
-          if (batch.size() + line.size() > max_chars && r1 != r0) break;
-          batch.append(line);
-          bf = bf || rf;
-          r1 = sheet.rows[r].row_index;
-          ++r;
-        }
-        push("xlsx:sheet=" + sheet.name + ",rows=" + std::to_string(r0) + ".." + std::to_string(r1),
-             {"Sheet: " + sheet.name}, batch, batch, true, false, bf);
-      }
+      SheetChunkBuilder builder(options_, sheet.name, sheet.max_col, emit);
+      for (const auto& row : sheet.rows) builder.Append(row);
+      builder.Flush();
     }
   } else if (const Presentation* pres = doc.AsPresentation()) {
     for (const auto& sl : pres->slides) {
       if (sl.hidden && !options_.include_hidden_content) continue;
-      std::string md, txt;
-      bool has_tbl = false, has_img = false;
-      for (const auto& el : sl.elements) {
-        if (el.kind == SlideElementKind::Table && el.table) {
-          has_tbl = true;
-          md.append(RenderTableMd(*el.table, false)).push_back('\n');
-        } else if (el.kind == SlideElementKind::Picture) {
-          has_img = true;
-        } else {
-          for (const auto& p : el.paragraphs) {
-            md.append(RenderParagraphMd(p, &doc, md_opts)).push_back('\n');
-            txt.append(p.PlainText()).push_back('\n');
-          }
-        }
-      }
-      if (options_.include_speaker_notes && !sl.notes.empty()) {
-        md.append("\n> Speaker Notes: ").append(sl.NotesText()).push_back('\n');
-        txt.append("\nNotes: ").append(sl.NotesText()).push_back('\n');
-      }
-      push("pptx:slide=" + std::to_string(sl.index),
-           {"Slide " + std::to_string(sl.index) + (sl.title.empty() ? "" : (": " + sl.title))},
-           txt, md, has_tbl, has_img, false);
+      auto chunk = SlideChunk(sl, &doc, options_);
+      if (!chunk.markdown.empty() || !chunk.text.empty()) emit(std::move(chunk));
       if (options_.include_comments) {
-        add_comments(sl.comments, "pptx:slide=" + std::to_string(sl.index) + ",", "Slide " + std::to_string(sl.index));
+        EmitComments(sl.comments, "pptx:slide=" + std::to_string(sl.index) + ",", "Slide " + std::to_string(sl.index), emit);
       }
     }
   }
@@ -848,13 +913,10 @@ std::vector<DocumentChunk> DocumentChunker::Chunk(const OfficeDocument& doc) con
 
 OfficeResult<void> DocumentChunker::StreamChunks(const OfficePackage& package,
                                                  std::function<bool(DocumentChunk)> on_chunk) const {
-  const std::size_t max_chars = std::max<std::size_t>(128, options_.max_chars);
   std::size_t chunk_index = 0;
-  auto stream_comments = [&](const auto& comments, std::string_view source, std::string_view context) {
-    return EmitComments(comments, source, context, options_, chunk_index, [&](DocumentChunk chunk) {
-      ++chunk_index;
-      return on_chunk(std::move(chunk));
-    });
+  auto emit = [&](DocumentChunk chunk) {
+    FinalizeChunk(chunk, options_, chunk_index++);
+    return on_chunk(std::move(chunk));
   };
 
   if (package.Format() == DocumentFormat::Xlsx) {
@@ -866,84 +928,17 @@ OfficeResult<void> DocumentChunker::StreamChunks(const OfficePackage& package,
     for (const auto& sum : sheets) {
       if (sum.visibility != SheetVisibility::Visible && !options_.include_hidden_content) continue;
       if (options_.include_comments &&
-          !stream_comments(reader.ReadComments(sum), "xlsx:sheet=" + sum.name + ",", "Sheet: " + sum.name)) {
+          !EmitComments(reader.ReadComments(sum), "xlsx:sheet=" + sum.name + ",", "Sheet: " + sum.name, emit)) {
         break;
       }
-      std::string header_line;
-      std::string sep_line;
-      std::string batch;
-      std::uint32_t first_row = 0;
-      std::uint32_t last_row = 0;
-      std::size_t header_cols = 0;
-      std::uint32_t header_row = 0;
-      bool header_formula = false;
-      bool batch_formula = false;
-      bool stop = false;
-
-      auto emit_batch = [&]() {
-        if (batch.empty() || first_row == 0) return;
-        DocumentChunk ch;
-        ch.index = chunk_index++;
-        ch.chunk_id = "xlsx_chunk_" + std::to_string(ch.index + 1);
-        ch.source_locator = "xlsx:sheet=" + sum.name + ",rows=" + std::to_string(first_row) +
-                            ".." + std::to_string(last_row);
-        ch.heading_path = {"Sheet: " + sum.name};
-        ch.markdown = options_.include_context_header
-                          ? ("[Context: Sheet: " + sum.name + "]\n\n" + batch)
-                          : batch;
-        ch.text = ch.markdown;
-        ch.char_count = ch.markdown.size();
-        ch.estimated_tokens = EstimateTokens(ch.markdown);
-        ch.has_table = true;
-        ch.has_formula = batch_formula;
-        if (!on_chunk(std::move(ch))) stop = true;
-        batch = options_.repeat_table_headers ? (header_line + sep_line) : std::string{};
-        first_row = 0;
-        last_row = 0;
-        batch_formula = options_.repeat_table_headers && header_formula;
-      };
-
-      auto sres = reader.StreamRows(sum.index, [&](const SheetRow& row) -> bool {
-        if (stop) return false;
-        std::size_t cols = header_cols;
-        for (const auto& c : row.cells) cols = std::max<std::size_t>(cols, c.col);
-        cols = std::min<std::size_t>(std::max<std::size_t>(1, cols), 64);
-
-        std::vector<std::string> dense(cols);
-        bool row_f = false;
-        for (const auto& c : row.cells) {
-          if (!c.formula.empty()) row_f = true;
-          if (c.col >= 1 && c.col <= cols) dense[c.col - 1] = EscapeMdCell(c.DisplayText());
-        }
-        std::string line = "|";
-        for (const auto& v : dense) line.append(" ").append(v).append(" |");
-        line.push_back('\n');
-
-        if (header_line.empty()) {
-          header_cols = cols;
-          header_row = row.row_index;
-          batch_formula = header_formula = row_f;
-          header_line = line;
-          sep_line = "|";
-          for (std::size_t c = 0; c < cols; ++c) sep_line.append(" --- |");
-          sep_line.push_back('\n');
-          batch = header_line + sep_line;
-          return true;
-        }
-        if (first_row != 0 && batch.size() + line.size() > max_chars) {
-          emit_batch();
-          if (stop) return false;
-        }
-        if (first_row == 0) first_row = row.row_index;
-        last_row = row.row_index;
-        batch.append(line);
-        batch_formula = batch_formula || row_f;
-        return true;
+      SheetChunkBuilder builder(options_, sum.name, 0, emit);
+      bool stopped = false;
+      auto result = reader.StreamRows(sum.index, [&](const SheetRow& row) {
+        stopped = !builder.Append(row);
+        return !stopped;
       });
-      if (!sres.Succeeded()) return sres;
-      if (header_row && first_row == 0 && last_row == 0) first_row = last_row = header_row;
-      if (!stop) emit_batch();
-      if (stop) break;
+      if (!result.Succeeded()) return result;
+      if (stopped || !builder.Flush()) break;
     }
     return OfficeResult<void>::Success();
   }
@@ -957,25 +952,10 @@ OfficeResult<void> DocumentChunker::StreamChunks(const OfficePackage& package,
       if (!sres.Succeeded()) continue;
       const auto& sl = sres.Value();
       if (sl.hidden && !options_.include_hidden_content) continue;
-      std::string text = sl.title;
-      for (const auto& el : sl.elements) {
-        if (el.kind != SlideElementKind::Title) text.append("\n").append(el.PlainText());
-      }
-      if (options_.include_speaker_notes && !sl.notes.empty()) {
-        text.append("\nNotes: ").append(sl.NotesText());
-      }
-      DocumentChunk ch;
-      ch.index = chunk_index++;
-      ch.chunk_id = "pptx_chunk_" + std::to_string(ch.index + 1);
-      ch.source_locator = "pptx:slide=" + std::to_string(sl.index);
-      ch.heading_path = {"Slide " + std::to_string(sl.index) + (sl.title.empty() ? "" : (": " + sl.title))};
-      ch.text = Trim(text);
-      ch.markdown = ch.text;
-      ch.char_count = ch.markdown.size();
-      ch.estimated_tokens = EstimateTokens(ch.markdown);
-      if (!on_chunk(std::move(ch))) break;
+      auto chunk = SlideChunk(sl, nullptr, options_);
+      if ((!chunk.markdown.empty() || !chunk.text.empty()) && !emit(std::move(chunk))) break;
       if (options_.include_comments &&
-          !stream_comments(sl.comments, "pptx:slide=" + std::to_string(sl.index) + ",", "Slide " + std::to_string(sl.index))) {
+          !EmitComments(sl.comments, "pptx:slide=" + std::to_string(sl.index) + ",", "Slide " + std::to_string(sl.index), emit)) {
         break;
       }
     }
@@ -985,41 +965,16 @@ OfficeResult<void> DocumentChunker::StreamChunks(const OfficePackage& package,
   // DOCX streaming path via WordReader
   auto wr_res = package.OpenWordReader();
   if (!wr_res.Succeeded()) return OfficeResult<void>::Failure(std::move(wr_res.Error()));
-  std::string buf;
-  std::size_t blk_idx = 0;
-  std::size_t start_blk = 1;
-  bool stop = false;
-  auto flush = [&]() {
-    if (buf.empty()) return;
-    DocumentChunk ch;
-    ch.index = chunk_index++;
-    ch.chunk_id = "docx_chunk_" + std::to_string(ch.index + 1);
-    ch.source_locator = "docx:blocks=" + std::to_string(start_blk) + ".." + std::to_string(blk_idx);
-    ch.text = Trim(buf);
-    ch.markdown = ch.text;
-    ch.char_count = ch.markdown.size();
-    ch.estimated_tokens = EstimateTokens(ch.markdown);
-    if (!on_chunk(std::move(ch))) stop = true;
-    buf.clear();
-    start_blk = blk_idx + 1;
-  };
-
-  auto res = wr_res.Value().StreamBlocks([&](const DocumentBlock& blk) -> bool {
-    if (stop) return false;
-    ++blk_idx;
-    std::string piece;
-    if (blk.kind == BlockKind::Paragraph) piece = blk.paragraph.PlainText();
-    else if (blk.kind == BlockKind::Table) piece = RenderTableMd(blk.table, true);
-    if (piece.empty()) return true;
-    if (!buf.empty() && buf.size() + piece.size() > max_chars) flush();
-    if (stop) return false;
-    if (!buf.empty()) buf.append("\n\n");
-    buf.append(piece);
-    return true;
+  WordChunkBuilder builder(options_, nullptr, emit);
+  bool stopped = false;
+  auto result = wr_res.Value().StreamBlocks([&](const DocumentBlock& block) {
+    stopped = !builder.Append(block);
+    return !stopped;
   });
-  if (!res.Succeeded()) return res;
-  if (!stop) flush();
-  if (!stop && options_.include_comments) stream_comments(wr_res.Value().ReadComments(), "docx:", {});
+  if (!result.Succeeded()) return result;
+  if (!stopped && builder.Flush() && options_.include_comments) {
+    EmitComments(wr_res.Value().ReadComments(), "docx:", {}, emit);
+  }
   return OfficeResult<void>::Success();
 }
 

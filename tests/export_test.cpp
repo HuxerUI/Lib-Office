@@ -116,9 +116,108 @@ void TestMediaOptions() {
   EXPECT(!Has(OfficeExporter::ToJson(doc, {.include_media_manifest = false}), "\"media_manifest\""));
 }
 
+std::vector<DocumentChunk> CheckChunkPaths(const OfficeDocument& doc, bool include) {
+  auto saved = doc.SaveToBytes();
+  EXPECT(saved.Succeeded());
+  if (!saved.Succeeded()) return {};
+  auto opened = OfficePackage::Open(std::move(saved.Value()));
+  EXPECT(opened.Succeeded());
+  if (!opened.Succeeded()) return {};
+  auto parsed = opened.Value().ReadDocument();
+  EXPECT(parsed.Succeeded());
+  if (!parsed.Succeeded()) return {};
+  DocumentChunker chunker({.max_chars = 128, .overlap_chars = include ? 4u : 0u,
+      .include_context_header = include, .repeat_table_headers = include, .include_speaker_notes = include});
+  auto chunks = chunker.Chunk(parsed.Value());
+  std::size_t count = 0;
+  auto result = chunker.StreamChunks(opened.Value(), [&](const DocumentChunk& chunk) {
+    if (count >= chunks.size()) {
+      EXPECT(false);
+      return false;
+    }
+    auto expected = chunks[count++];
+    EXPECT(expected.total_chunks == chunks.size());
+    expected.total_chunks = 0;
+    EXPECT(chunk == expected);
+    EXPECT(Has(chunk.markdown, "[Context: ") == include);
+    return true;
+  });
+  EXPECT(result.Succeeded() && count == chunks.size());
+  count = 0;
+  result = chunker.StreamChunks(opened.Value(), [&](const DocumentChunk&) {
+    ++count;
+    return false;
+  });
+  EXPECT(result.Succeeded() && count == 1);
+  return chunks;
+}
+
+void TestNestedStyles() {
+  auto paragraph = Paragraph("Linked text");
+  paragraph.runs.front().hyperlink = "https://example.com/link";
+  auto doc = OfficeDocument::CreateWord();
+  doc.AsWord()->blocks.push_back(DocumentBlock{.kind = BlockKind::TextBox, .textbox_paragraphs = {paragraph}});
+  auto deck = OfficeDocument::CreatePresentation();
+  SlideElement group{.kind = SlideElementKind::Group};
+  group.children.push_back(SlideElement{.kind = SlideElementKind::TextBox, .paragraphs = {paragraph}});
+  deck.AsPresentation()->slides.front().elements.push_back(std::move(group));
+  for (const auto* source : {&doc, &deck}) {
+    EXPECT(!Has(OfficeExporter::ToJson(*source), "https://example.com/link"));
+    EXPECT(Has(OfficeExporter::ToJson(*source, {.include_styles = true}), "https://example.com/link"));
+  }
+}
+
+void TestChunkOptions() {
+  auto doc = OfficeDocument::CreateWord("Scope");
+  doc.AppendParagraph(std::string(82, 'a') + "TAIL");
+  doc.AppendParagraph(std::string(80, 'b'));
+  auto book = OfficeDocument::CreateWorkbook();
+  DocumentBlock table{.kind = BlockKind::Table};
+  for (std::uint32_t i = 0; i < 5; ++i) {
+    std::string value = i ? std::string(75, 'X') + std::to_string(i) : "Column";
+    book.SetCellInput(0, i + 3, 1, value);
+    OfficeTableRow row;
+    OfficeTableCell cell;
+    cell.paragraphs.push_back(Paragraph(value));
+    if (!i) cell.paragraphs.front().runs.front().hyperlink = "https://example.com/table";
+    row.cells.push_back(std::move(cell));
+    table.table.rows.push_back(std::move(row));
+  }
+  doc.AsWord()->blocks.push_back(std::move(table));
+  auto sparse = OfficeDocument::CreateWorkbook();
+  sparse.SetCellInput(0, 7, 1, "Header");
+  auto deck = OfficeDocument::CreatePresentation("Summary");
+  EXPECT(deck.SetSlideNotes(0, "Presenter"));
+
+  for (bool include : {false, true}) {
+    EXPECT(Has(OfficeExporter::ToJson(doc, {.include_styles = include}), "https://example.com/table") == include);
+    EXPECT(Has(OfficeExporter::ToJson(deck, {.include_styles = include}), "\"note_paragraphs\"") == include);
+    const auto word = CheckChunkPaths(doc, include);
+    const auto sheets = CheckChunkPaths(book, include);
+    EXPECT(word.size() == 6 && sheets.size() == 4);
+    if (word.size() == 6 && sheets.size() == 4) {
+      EXPECT(Has(word[1].text, "TAIL") == include);
+      EXPECT(Has(word[1].markdown, "[Context: Scope]") == include);
+      for (std::size_t i = 0; i < sheets.size(); ++i) {
+        for (const auto* chunk : {&word[i + 2], &sheets[i]}) {
+          EXPECT(chunk->has_table);
+          EXPECT(Has(chunk->markdown, "Column") == (!i || include));
+          EXPECT(Has(chunk->markdown, "XXX" + std::to_string(i + 1)));
+        }
+      }
+    }
+    const auto single = CheckChunkPaths(sparse, include);
+    EXPECT(single.size() == 1 && Has(single[0].source_locator, "rows=7..7"));
+    const auto slides = CheckChunkPaths(deck, include);
+    EXPECT(slides.size() == 1 && Has(slides[0].text, "Presenter") == include);
+  }
+}
+
 } // namespace
 
 void RunExportTests() {
+  TestChunkOptions();
+  TestNestedStyles();
   TestWordSections();
   TestMediaOptions();
   auto book = OfficeDocument::CreateWorkbook();

@@ -82,7 +82,8 @@ struct JsonOptions {
   /// Emit the media_manifest array with asset identifiers, paths, MIME types, sizes and available dimensions.
   /// Binary payloads are omitted even if ParseOptions::extract_media_bytes was enabled.
   bool include_media_manifest = true;
-  /// Include per-run inline style attributes (bold, italic, hyperlinks) inside paragraphs.
+  /// Include bold, italic and hyperlink attributes for Word and slide text runs, including
+  /// paragraphs in table cells, text boxes, grouped shapes and speaker notes.
   bool include_styles = false;
   /// Maximum populated rows serialized per worksheet.
   std::size_t max_rows_per_sheet = 50'000;
@@ -106,11 +107,11 @@ struct CsvOptions {
 struct ChunkOptions {
   /// Soft upper bound on UTF-8 byte length per emitted chunk (minimum effective value 128).
   std::size_t max_chars = 2000;
-  /// Trailing overlap carried between consecutive chunks within the same section.
+  /// UTF-8 bytes carried across paragraph splits within a Word section, without splitting code points.
   std::size_t overlap_chars = 160;
   /// Prepend the active structural breadcrumb ("[Context: Section > Subsection]") to each chunk.
   bool include_context_header = true;
-  /// Repeat table and worksheet column header rows on every split chunk for accurate LLM comprehension.
+  /// Repeat the first row of a Word table or worksheet when its rows span multiple chunks.
   bool repeat_table_headers = true;
   /// Include PowerPoint speaker notes in slide chunks.
   bool include_speaker_notes = true;
