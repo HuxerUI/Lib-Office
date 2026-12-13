@@ -40,16 +40,15 @@ float WordPointScale(const WordViewOptions& options) {
 }
 
 float ParagraphBaseFontSize(const OfficeParagraph& p) {
-  if (p.heading_level == 1) return 24.0F;
-  if (p.heading_level == 2) return 17.5F;
-  if (p.heading_level == 3) return 14.5F;
-  if (p.heading_level >= 4) return 13.0F;
   for (const auto& r : p.runs) {
     if (!r.is_deletion && !r.hidden && r.font_size_pt.has_value()) {
       return std::clamp(static_cast<float>(*r.font_size_pt), 1.0F, 1638.0F);
     }
   }
-  return 13.0F;
+  if (p.heading_level == 1) return 24.0F;
+  if (p.heading_level == 2) return 17.5F;
+  if (p.heading_level == 3) return 14.5F;
+  return 11.0F;
 }
 
 FontWeight ParagraphBaseWeight(const OfficeParagraph& p) {
@@ -72,19 +71,19 @@ AttributedText BuildEditableParagraphAttributedText(const OfficeParagraph& p, fl
                    : base_sz;
     if (r.superscript || r.subscript) sz = sz * 0.74F;
 
-    const FontWeight w = r.bold ? FontWeight::Bold : base_w;
+    const FontWeight w = r.bold ? FontWeight::Bold : r.font_size_pt ? FontWeight::Regular : base_w;
     const FontSlant sl = r.italic ? FontSlant::Italic : FontSlant::Normal;
     Color fg = ink;
     if (r.is_insertion && show_tracked) {
       fg = Color::Rgb(16, 102, 204);
-    } else if (!r.hyperlink.empty()) {
-      fg = accent;
     } else if (!r.color_rgb.empty()) {
       fg = ParseHexColor(r.color_rgb, ink);
+    } else if (!r.hyperlink.empty()) {
+      fg = accent;
     }
 
     TextDecoration deco = TextDecoration::None;
-    if (r.underline || !r.hyperlink.empty() || (r.is_insertion && show_tracked)) {
+    if (r.underline || (!r.hyperlink.empty() && r.color_rgb.empty()) || (r.is_insertion && show_tracked)) {
       deco = deco | TextDecoration::Underline;
     }
     if (r.strikethrough) {
@@ -101,12 +100,36 @@ AttributedText BuildEditableParagraphAttributedText(const OfficeParagraph& p, fl
     }
 
     TextSpanStyle st;
-    st.font = r.monospace ? Font::Monospace(sz).WithWeight(w).WithSlant(sl)
-                          : MakeRunFont(r.font_family, sz, w, sl);
     st.foreground = fg;
     st.background = bg;
     if (deco != TextDecoration::None) st.decoration = deco;
-    spans.push_back(TextSpan(r.text).Style(std::move(st)));
+    auto append = [&](std::string_view text, bool east_asian) {
+      const auto& family = east_asian ? r.east_asia_font : r.font_family;
+      st.font = MakeRunFont(r.monospace && family.empty() ? "Monospace" : family, sz, w, sl);
+      spans.push_back(TextSpan(std::string(text)).Style(st));
+    };
+    if (r.east_asia_font.empty() || r.east_asia_font == r.font_family) {
+      append(r.text, false);
+      continue;
+    }
+    // Keep adjacent characters in the same script together for native shaping.
+    std::size_t begin = 0;
+    bool east_asian = false;
+    for (std::size_t pos = 0; pos < r.text.size();) {
+      const auto lead = static_cast<unsigned char>(r.text[pos]);
+      const auto len = std::min(Utf8CharLen(lead), r.text.size() - pos);
+      const auto unit = std::string_view(r.text).substr(pos, len);
+      const bool ea = (unit >= "\u2e80" && unit <= "\u9fff") || (unit >= "\uac00" && unit <= "\ud7af") ||
+                      (unit >= "\uf900" && unit <= "\ufaff") || (unit >= "\uff01" && unit <= "\uffef") ||
+                      (unit >= "\U00020000" && unit <= "\U000323af");
+      if (ea != east_asian) {
+        if (pos > begin) append(std::string_view(r.text).substr(begin, pos - begin), east_asian);
+        begin = pos;
+        east_asian = ea;
+      }
+      pos += len;
+    }
+    append(std::string_view(r.text).substr(begin), east_asian);
   }
 
   if (spans.empty()) {

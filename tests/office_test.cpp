@@ -121,6 +121,45 @@ void TestOle2AndEncryptedProbe() {
   EXPECT(!opened_doc.Succeeded() && opened_doc.Error().code == OfficeErrorCode::LegacyBinaryFormat);
 }
 
+void TestWordStyleInheritance() {
+  const internal::ZipWriteEntry entries[] = {
+      {"word/styles.xml", ToBytes(R"(<w:styles xmlns:w="urn:word">
+        <w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/><w:rFonts w:eastAsia="Microsoft YaHei"/></w:rPr></w:rPrDefault>
+          <w:pPrDefault><w:pPr><w:spacing w:after="120"/></w:pPr></w:pPrDefault></w:docDefaults>
+        <w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Base"/>
+          <w:pPr><w:keepNext/><w:spacing w:before="180"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>
+        <w:style w:type="paragraph" w:default="1" w:styleId="Base"><w:pPr><w:jc w:val="center"/></w:pPr>
+          <w:rPr><w:rFonts w:ascii="Arial"/></w:rPr></w:style>
+        <w:style w:type="character" w:styleId="Highlight"><w:basedOn w:val="Highlight"/>
+          <w:rPr><w:color w:val="112233"/><w:i/></w:rPr></w:style>
+      </w:styles>)")},
+      {"word/document.xml", ToBytes(R"(<w:document xmlns:w="urn:word"><w:body>
+        <w:p><w:r><w:t>Body</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Child"/><w:spacing w:after="0"/></w:pPr>
+          <w:r><w:t>Heading</w:t></w:r>
+          <w:r><w:rPr><w:rStyle w:val="Highlight"/><w:b w:val="0"/><w:sz w:val="28"/></w:rPr><w:t>Text</w:t></w:r>
+        </w:p></w:body></w:document>)")},
+  };
+  auto bytes = internal::BuildZipArchive(entries);
+  EXPECT(bytes.Succeeded());
+  if (!bytes.Succeeded()) return;
+  auto doc = OfficeDocument::Open(bytes.Value());
+  EXPECT(doc.Succeeded());
+  if (!doc.Succeeded()) return;
+  const auto& blocks = doc.Value().AsWord()->blocks;
+  EXPECT(blocks.size() == 2);
+  if (blocks.size() != 2) return;
+  const auto& body = blocks.front().paragraph;
+  EXPECT(body.align == ParagraphAlign::Center && body.space_after_pt == 6);
+  EXPECT(body.runs.front().font_size_pt == 11 && body.runs.front().font_family == "Arial");
+  const auto& child = blocks.back().paragraph;
+  EXPECT(child.keep_with_next && child.space_before_pt == 9 && child.space_after_pt == 0);
+  EXPECT(child.align == ParagraphAlign::Center && child.runs.size() == 2);
+  EXPECT(child.runs.front().bold && !child.runs.back().bold && child.runs.back().italic);
+  EXPECT(child.runs.back().east_asia_font == "Microsoft YaHei" && child.runs.back().font_family == "Arial");
+  EXPECT(child.runs.back().font_size_pt == 14 && child.runs.back().color_rgb == "112233");
+}
+
 void TestDocxRoundTripStreamingAndWpsQuirks() {
   std::cout << "Running TestDocxRoundTripStreamingAndWpsQuirks...\n";
   OfficeDocument doc = OfficeDocument::CreateWord("架构设计规范");
@@ -1698,6 +1737,7 @@ int main() {
   TestDocumentAndSessionContracts();
   TestStreamingLoadFailurePreservesSession();
   TestOle2AndEncryptedProbe();
+  TestWordStyleInheritance();
   TestDocxRoundTripStreamingAndWpsQuirks();
   TestDocumentPartFallbackWithProperties();
   TestHugeXlsxStreamingAndFormulaEval();

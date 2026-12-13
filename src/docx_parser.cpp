@@ -3,6 +3,7 @@
 #include "internal/text_util.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <unordered_map>
@@ -36,7 +37,7 @@ bool IsOnOffTrue(pugi::xml_node node) noexcept {
   if (!node) return false;
   auto val = AttrLocal(node, "val");
   if (!val) return true;
-  return *val != "0" && *val != "false" && *val != "none";
+  return *val != "0" && *val != "false" && *val != "off" && *val != "none";
 }
 
 void AddUnique(std::vector<std::string>& vec, std::string_view val) {
@@ -55,7 +56,8 @@ bool IsMonospaceFont(std::string_view font) {
 
 struct StyleDef {
   std::string name;
-  std::uint32_t heading_level = 0;
+  std::string based_on;
+  pugi::xml_node node;
 };
 
 struct NumLevelDef {
@@ -75,6 +77,12 @@ struct DocxCtx {
   std::size_t block_counter = 0;
   std::vector<std::pair<std::string, std::pair<bool, std::string>>> hf_refs;
   std::unordered_map<std::string, std::size_t> comment_blocks;
+
+  pugi::xml_document style_sheet;
+  pugi::xml_node paragraph_defaults;
+  pugi::xml_node run_defaults;
+  std::string default_paragraph_style;
+  std::string default_character_style;
 
   void RecordCommentAnchor(pugi::xml_node node) {
     if (!word || !opts.include_comments) return;
@@ -112,26 +120,41 @@ void LoadStyles(DocxCtx& ctx, const std::string& path) {
   if (!ctx.pkg.Store().FindEntry(path, ctx.pkg.Options().wps_compatibility_mode)) return;
   auto xml = ctx.pkg.ReadXmlPart(path);
   if (!xml.Succeeded()) return;
-  for (pugi::xml_node child : xml.Value().document_element().children()) {
-    if (child.type() != pugi::node_element || NodeLocalName(child) != "style") continue;
-    auto sid = AttrLocal(child, "styleId");
-    if (!sid) continue;
-    StyleDef def;
-    if (auto nm = FindChildLocal(child, "name")) {
-      if (auto v = AttrLocal(nm, "val")) def.name = std::string(*v);
+  ctx.style_sheet = std::move(xml.Value());
+  const auto root = ctx.style_sheet.document_element();
+  const auto defaults = FindChildLocal(root, "docDefaults");
+  ctx.paragraph_defaults = FindChildLocal(FindChildLocal(defaults, "pPrDefault"), "pPr");
+  ctx.run_defaults = FindChildLocal(FindChildLocal(defaults, "rPrDefault"), "rPr");
+  for (const auto child : root.children()) {
+    if (NodeLocalName(child) != "style") continue;
+    const auto id = AttrLocal(child, "styleId");
+    if (!id || id->empty()) continue;
+    StyleDef& def = ctx.styles[std::string(*id)];
+    def.node = child;
+    def.name = AttrLocal(FindChildLocal(child, "name"), "val").value_or("");
+    def.based_on = AttrLocal(FindChildLocal(child, "basedOn"), "val").value_or("");
+    const auto flag = AttrLocal(child, "default").value_or("0");
+    if (flag == "1" || flag == "true" || flag == "on") {
+      const auto type = AttrLocal(child, "type");
+      if (type == "paragraph") ctx.default_paragraph_style = *id;
+      if (type == "character") ctx.default_character_style = *id;
     }
-    if (auto ppr = FindChildLocal(child, "pPr")) {
-      if (auto ol = FindChildLocal(ppr, "outlineLvl")) {
-        if (auto v = AttrLocal(ol, "val")) {
-          if (auto n = ParseInt(*v); n && *n >= 0 && *n <= 5) {
-            def.heading_level = static_cast<std::uint32_t>(*n + 1);
-          }
-        }
-      }
-    }
-    if (def.heading_level == 0) def.heading_level = DetectHeadingLevel(*sid, def.name);
-    ctx.styles[std::string(*sid)] = std::move(def);
   }
+}
+
+template <class Apply>
+void ApplyStyleChain(const DocxCtx& ctx, const std::string& style, Apply apply) {
+  // Bound malformed or cyclic basedOn chains without retaining copies of the XML.
+  std::array<const StyleDef*, 64> chain;
+  auto end = chain.begin();
+  const auto* id = &style;
+  while (!id->empty() && end != chain.end()) {
+    const auto it = ctx.styles.find(*id);
+    if (it == ctx.styles.end() || std::find(chain.begin(), end, &it->second) != end) break;
+    *end++ = &it->second;
+    id = &it->second.based_on;
+  }
+  while (end != chain.begin()) apply(**--end);
 }
 
 void LoadNumbering(DocxCtx& ctx, const std::string& path) {
@@ -263,77 +286,89 @@ void InspectDrawing(DocxCtx& ctx, pugi::xml_node node, OfficeParagraph& para,
   }
 }
 
-void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para,
+void ApplyRunProperties(pugi::xml_node rpr, OfficeRun& tmpl) {
+  if (!rpr) return;
+  auto flag = [rpr](std::string_view name, bool& value, std::string_view fallback = {}) {
+    auto node = FindChildLocal(rpr, name);
+    if (!node && !fallback.empty()) node = FindChildLocal(rpr, fallback);
+    if (node) value = IsOnOffTrue(node);
+  };
+  flag("b", tmpl.bold, "bCs");
+  flag("i", tmpl.italic, "iCs");
+  if (auto u = FindChildLocal(rpr, "u")) {
+    auto v = AttrLocal(u, "val");
+    tmpl.underline = (!v || *v != "none");
+  }
+  flag("strike", tmpl.strikethrough, "dstrike");
+  if (auto va = FindChildLocal(rpr, "vertAlign")) {
+    if (auto v = AttrLocal(va, "val")) {
+      tmpl.superscript = (*v == "superscript");
+      tmpl.subscript = (*v == "subscript");
+    }
+  }
+  flag("vanish", tmpl.hidden);
+  if (auto sp = FindChildLocal(rpr, "spacing")) {
+    if (auto v = AttrLocal(sp, "val")) {
+      if (auto n = ParseInt(*v)) tmpl.char_spacing_pt = static_cast<double>(*n) / kTwipsPerPoint;
+    }
+  }
+  if (auto sc = FindChildLocal(rpr, "w")) {
+    if (auto v = AttrLocal(sc, "val")) {
+      if (auto n = ParseInt(*v); n && *n >= 10 && *n <= 600) tmpl.char_scale_percent = static_cast<int>(*n);
+    }
+  }
+  if (auto sz = FindChildLocal(rpr, "sz")) {
+    if (auto v = AttrLocal(sz, "val")) {
+      if (auto hp = ParseInt(*v); hp && *hp > 0) tmpl.font_size_pt = static_cast<double>(*hp) / 2.0;
+    }
+  }
+  if (auto col = FindChildLocal(rpr, "color")) {
+    if (auto v = AttrLocal(col, "val")) tmpl.color_rgb = *v == "auto" ? "" : *v;
+  }
+  if (auto hl = FindChildLocal(rpr, "highlight")) {
+    if (auto v = AttrLocal(hl, "val")) tmpl.highlight = *v == "none" ? "" : *v;
+  }
+  if (tmpl.highlight.empty()) {
+    if (auto shd = FindChildLocal(rpr, "shd")) {
+      if (auto fill = AttrLocal(shd, "fill"); fill && *fill != "auto" && *fill != "none") {
+        tmpl.highlight = std::string(*fill);
+      }
+    }
+  }
+  if (auto fonts = FindChildLocal(rpr, "rFonts")) {
+    if (auto ascii = AttrLocal(fonts, "ascii"); ascii && !ascii->empty()) {
+      tmpl.font_family = std::string(*ascii);
+    } else if (auto hansi = AttrLocal(fonts, "hAnsi"); hansi && !hansi->empty()) {
+      tmpl.font_family = std::string(*hansi);
+    }
+    if (auto ea = AttrLocal(fonts, "eastAsia"); ea && !ea->empty()) {
+      tmpl.east_asia_font = std::string(*ea);
+    }
+  }
+}
+
+void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para, const OfficeRun& base,
               std::vector<DocumentBlock>* extras, const std::string& hyperlink,
               bool is_ins, bool is_del, const std::string& author, const std::string& date,
               bool& saw_page_break) {
-  OfficeRun tmpl;
+  OfficeRun tmpl = base;
   tmpl.hyperlink = hyperlink;
   tmpl.is_insertion = is_ins;
   tmpl.is_deletion = is_del;
   tmpl.revision_author = author;
   tmpl.revision_date = date;
 
-  if (auto rpr = FindChildLocal(r_node, "rPr")) {
-    tmpl.bold = IsOnOffTrue(FindChildLocal(rpr, "b")) || IsOnOffTrue(FindChildLocal(rpr, "bCs"));
-    tmpl.italic = IsOnOffTrue(FindChildLocal(rpr, "i")) || IsOnOffTrue(FindChildLocal(rpr, "iCs"));
-    if (auto u = FindChildLocal(rpr, "u")) {
-      auto v = AttrLocal(u, "val");
-      tmpl.underline = (!v || *v != "none");
-    }
-    tmpl.strikethrough =
-        IsOnOffTrue(FindChildLocal(rpr, "strike")) || IsOnOffTrue(FindChildLocal(rpr, "dstrike"));
-    if (auto va = FindChildLocal(rpr, "vertAlign")) {
-      if (auto v = AttrLocal(va, "val")) {
-        tmpl.superscript = (*v == "superscript");
-        tmpl.subscript = (*v == "subscript");
-      }
-    }
-    tmpl.hidden = IsOnOffTrue(FindChildLocal(rpr, "vanish"));
-    if (auto sp = FindChildLocal(rpr, "spacing")) {
-      if (auto v = AttrLocal(sp, "val")) {
-        if (auto n = ParseInt(*v)) tmpl.char_spacing_pt = static_cast<double>(*n) / kTwipsPerPoint;
-      }
-    }
-    if (auto sc = FindChildLocal(rpr, "w")) {
-      if (auto v = AttrLocal(sc, "val")) {
-        if (auto n = ParseInt(*v); n && *n >= 10 && *n <= 600) tmpl.char_scale_percent = static_cast<int>(*n);
-      }
-    }
-    if (auto sz = FindChildLocal(rpr, "sz")) {
-      if (auto v = AttrLocal(sz, "val")) {
-        if (auto hp = ParseInt(*v); hp && *hp > 0) tmpl.font_size_pt = static_cast<double>(*hp) / 2.0;
-      }
-    }
-    if (auto col = FindChildLocal(rpr, "color")) {
-      if (auto v = AttrLocal(col, "val"); v && *v != "auto") tmpl.color_rgb = std::string(*v);
-    }
-    if (auto hl = FindChildLocal(rpr, "highlight")) {
-      if (auto v = AttrLocal(hl, "val"); v && *v != "none") tmpl.highlight = std::string(*v);
-    }
-    if (tmpl.highlight.empty()) {
-      if (auto shd = FindChildLocal(rpr, "shd")) {
-        if (auto fill = AttrLocal(shd, "fill"); fill && *fill != "auto" && *fill != "none") {
-          tmpl.highlight = std::string(*fill);
-        }
-      }
-    }
-    if (auto fonts = FindChildLocal(rpr, "rFonts")) {
-      if (auto ascii = AttrLocal(fonts, "ascii"); ascii && !ascii->empty()) {
-        tmpl.font_family = std::string(*ascii);
-        if (ctx.word) AddUnique(ctx.word->fonts_used, *ascii);
-      } else if (auto hansi = AttrLocal(fonts, "hAnsi"); hansi && !hansi->empty()) {
-        tmpl.font_family = std::string(*hansi);
-        if (ctx.word) AddUnique(ctx.word->fonts_used, *hansi);
-      }
-      if (auto ea = AttrLocal(fonts, "eastAsia"); ea && !ea->empty()) {
-        tmpl.east_asia_font = std::string(*ea);
-        if (ctx.word) AddUnique(ctx.word->fonts_used, *ea);
-      }
-      if (IsMonospaceFont(tmpl.font_family)) tmpl.monospace = true;
-    }
+  const auto rpr = FindChildLocal(r_node, "rPr");
+  const auto style = AttrLocal(FindChildLocal(rpr, "rStyle"), "val");
+  ApplyStyleChain(ctx, style ? std::string(*style) : ctx.default_character_style, [&](const StyleDef& def) {
+    ApplyRunProperties(FindChildLocal(def.node, "rPr"), tmpl);
+  });
+  ApplyRunProperties(rpr, tmpl);
+  tmpl.monospace = IsMonospaceFont(tmpl.font_family);
+  if (ctx.word) {
+    AddUnique(ctx.word->fonts_used, tmpl.font_family);
+    AddUnique(ctx.word->fonts_used, tmpl.east_asia_font);
   }
-
   if (tmpl.hidden && !ctx.opts.include_hidden_content) return;
 
   std::string text;
@@ -384,7 +419,7 @@ void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para,
   }
 }
 
-void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagraph& para,
+void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagraph& para, const OfficeRun& base,
                             std::vector<DocumentBlock>* extras, const std::string& hyperlink,
                             bool is_ins, bool is_del, const std::string& author,
                             const std::string& date, bool& saw_page_break) {
@@ -392,7 +427,7 @@ void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagr
     if (c.type() != pugi::node_element) continue;
     const std::string_view ln = NodeLocalName(c);
     if (ln == "r") {
-      ParseRun(ctx, c, para, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
+      ParseRun(ctx, c, para, base, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
     } else if (ln == "commentRangeStart") {
       ctx.RecordCommentAnchor(c);
     } else if (ln == "hyperlink") {
@@ -404,7 +439,7 @@ void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagr
       } else if (auto anchor = AttrLocal(c, "anchor")) {
         url = "#" + std::string(*anchor);
       }
-      ParseParagraphChildren(ctx, c, para, extras, url, is_ins, is_del, author, date, saw_page_break);
+      ParseParagraphChildren(ctx, c, para, base, extras, url, is_ins, is_del, author, date, saw_page_break);
     } else if (ln == "ins" || ln == "del") {
       if (!ctx.opts.include_tracked_changes) continue;
       const bool ci = (ln == "ins");
@@ -413,7 +448,7 @@ void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagr
       const std::string dt = AttrLocal(c, "date") ? std::string(*AttrLocal(c, "date")) : std::string{};
       const std::string id = AttrLocal(c, "id") ? std::string(*AttrLocal(c, "id")) : std::string{};
       const std::size_t before = para.runs.size();
-      ParseParagraphChildren(ctx, c, para, extras, hyperlink, ci, cd, au, dt, saw_page_break);
+      ParseParagraphChildren(ctx, c, para, base, extras, hyperlink, ci, cd, au, dt, saw_page_break);
       if (ctx.word) {
         std::string changed;
         for (std::size_t i = before; i < para.runs.size(); ++i) changed.append(para.runs[i].text);
@@ -425,11 +460,11 @@ void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagr
       }
     } else if (ln == "sdt") {
       if (auto content = FindChildLocal(c, "sdtContent")) {
-        ParseParagraphChildren(ctx, content, para, extras, hyperlink, is_ins, is_del, author, date,
+        ParseParagraphChildren(ctx, content, para, base, extras, hyperlink, is_ins, is_del, author, date,
                                saw_page_break);
       }
     } else if (ln == "smartTag") {
-      ParseParagraphChildren(ctx, c, para, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
+      ParseParagraphChildren(ctx, c, para, base, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
     } else if (ln == "bookmarkStart") {
       if (auto nm = AttrLocal(c, "name"); nm && !nm->empty() && *nm != "_GoBack") {
         para.bookmarks.emplace_back(*nm);
@@ -439,9 +474,9 @@ void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagr
       if (!expr.empty()) para.math_expressions.push_back(expr);
     } else if (ln == "AlternateContent") {
       if (auto ch = FindChildLocal(c, "Choice")) {
-        ParseParagraphChildren(ctx, ch, para, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
+        ParseParagraphChildren(ctx, ch, para, base, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
       } else if (auto fb = FindChildLocal(c, "Fallback")) {
-        ParseParagraphChildren(ctx, fb, para, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
+        ParseParagraphChildren(ctx, fb, para, base, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
       }
     }
   }
@@ -492,119 +527,121 @@ void ParseSectPr(DocxCtx& ctx, pugi::xml_node sect) {
   }
 }
 
+void ApplyParagraphProperties(DocxCtx& ctx, pugi::xml_node ppr, OfficeParagraph& para) {
+  if (!ppr) return;
+  if (auto ol = FindChildLocal(ppr, "outlineLvl")) {
+    if (auto val = AttrLocal(ol, "val")) {
+      if (auto n = ParseInt(*val); n && *n >= 0) {
+        para.heading_level = *n < 6 ? static_cast<std::uint32_t>(*n + 1) : 0;
+      }
+    }
+  }
+  if (auto shd = FindChildLocal(ppr, "shd")) {
+    if (auto fill = AttrLocal(shd, "fill"); fill && *fill != "auto" && *fill != "none") {
+      para.shading_rgb = std::string(*fill);
+    }
+  }
+  if (auto sp = FindChildLocal(ppr, "spacing")) {
+    if (auto b = AttrLocal(sp, "before")) if (auto n = ParseInt(*b); n && *n >= 0) para.space_before_pt = *n / kTwipsPerPoint;
+    if (auto a = AttrLocal(sp, "after")) if (auto n = ParseInt(*a); n && *n >= 0) para.space_after_pt = *n / kTwipsPerPoint;
+    if (auto l = AttrLocal(sp, "line")) {
+      if (auto n = ParseInt(*l); n && *n > 0) para.line_spacing = std::clamp(static_cast<double>(*n) / 240.0, 0.8, 3.0);
+    }
+  }
+  if (auto ind = FindChildLocal(ppr, "ind")) {
+    if (auto l = AttrLocal(ind, "left")) if (auto n = ParseInt(*l); n && *n >= 0) para.indent_left_pt = *n / kTwipsPerPoint;
+    if (auto r = AttrLocal(ind, "right")) if (auto n = ParseInt(*r); n && *n >= 0) para.indent_right_pt = *n / kTwipsPerPoint;
+    if (auto fl = AttrLocal(ind, "firstLine")) if (auto n = ParseInt(*fl); n && *n >= 0) para.first_line_indent_pt = *n / kTwipsPerPoint;
+    if (auto hg = AttrLocal(ind, "hanging")) if (auto n = ParseInt(*hg); n && *n > 0) para.first_line_indent_pt = -(*n / kTwipsPerPoint);
+  }
+  if (auto pbb = FindChildLocal(ppr, "pageBreakBefore")) {
+    para.page_break_before = IsOnOffTrue(pbb);
+  }
+  if (auto kn = FindChildLocal(ppr, "keepNext")) {
+    para.keep_with_next = IsOnOffTrue(kn);
+  }
+  if (auto kl = FindChildLocal(ppr, "keepLines")) {
+    para.keep_lines_together = IsOnOffTrue(kl);
+  }
+  if (auto wc = FindChildLocal(ppr, "widowControl")) {
+    para.widow_control = IsOnOffTrue(wc);
+  }
+  if (auto tabs = FindChildLocal(ppr, "tabs")) {
+    for (auto t = tabs.first_child(); t; t = t.next_sibling()) {
+      const std::string_view tn = t.name();
+      if (tn.size() < 3 || tn.substr(tn.size() - 3) != "tab") continue;
+      auto val = AttrLocal(t, "val");
+      auto pos = AttrLocal(t, "pos");
+      if (!pos) continue;
+      const auto n = ParseInt(*pos);
+      if (!n || *n < 0) continue;
+      TabStop ts;
+      ts.position_pt = *n / kTwipsPerPoint;
+      std::erase_if(para.tab_stops, [&](const TabStop& stop) { return stop.position_pt == ts.position_pt; });
+      if (val && *val == "clear") continue;
+      if (val && *val == "center") ts.align = TabAlign::Center;
+      else if (val && (*val == "right" || *val == "end")) ts.align = TabAlign::Right;
+      else if (val && *val == "decimal") ts.align = TabAlign::Decimal;
+      para.tab_stops.push_back(ts);
+    }
+    std::sort(para.tab_stops.begin(), para.tab_stops.end(),
+              [](const TabStop& a, const TabStop& b) { return a.position_pt < b.position_pt; });
+  }
+  if (auto jc = FindChildLocal(ppr, "jc")) {
+    if (auto val = AttrLocal(jc, "val")) {
+      if (*val == "left" || *val == "start") para.align = ParagraphAlign::Left;
+      else if (*val == "center") para.align = ParagraphAlign::Center;
+      else if (*val == "right" || *val == "end") para.align = ParagraphAlign::Right;
+      else if (*val == "both" || *val == "distribute") para.align = ParagraphAlign::Justify;
+    }
+  }
+  if (auto np = FindChildLocal(ppr, "numPr")) {
+    std::uint32_t ilvl = 0;
+    std::string nid;
+    if (auto lv = FindChildLocal(np, "ilvl")) {
+      if (auto v = AttrLocal(lv, "val")) if (auto n = ParseInt(*v); n && *n >= 0) ilvl = static_cast<std::uint32_t>(*n);
+    }
+    if (auto ni = FindChildLocal(np, "numId")) {
+      if (auto v = AttrLocal(ni, "val")) nid = std::string(*v);
+    }
+    if (nid == "0") para.list.reset();
+    if (!nid.empty() && nid != "0") {
+      ListInfo info;
+      info.level = ilvl;
+      info.num_id = nid;
+      if (auto it = ctx.numbering.find(nid); it != ctx.numbering.end()) {
+        if (auto lit = it->second.find(ilvl); lit != it->second.end()) {
+          info.is_ordered = lit->second.is_ordered;
+          info.format = lit->second.fmt;
+        }
+      }
+      info.marker = info.is_ordered ? "1." : "-";
+      para.list = std::move(info);
+    }
+  }
+}
+
 OfficeParagraph ParseParagraph(DocxCtx& ctx, pugi::xml_node p_node, std::vector<DocumentBlock>* extras) {
   OfficeParagraph para;
-  bool saw_page_break = false;
-
-  if (auto ppr = FindChildLocal(p_node, "pPr")) {
-    if (auto ps = FindChildLocal(ppr, "pStyle")) {
-      if (auto val = AttrLocal(ps, "val")) {
-        para.style_id = std::string(*val);
-        if (ctx.word) AddUnique(ctx.word->styles_used, para.style_id);
-        if (auto it = ctx.styles.find(para.style_id); it != ctx.styles.end()) {
-          para.style_name = it->second.name;
-          para.heading_level = it->second.heading_level;
-        } else {
-          para.heading_level = DetectHeadingLevel(para.style_id, {});
-        }
-      }
-    }
-    if (auto ol = FindChildLocal(ppr, "outlineLvl")) {
-      if (auto val = AttrLocal(ol, "val")) {
-        if (auto n = ParseInt(*val); n && *n >= 0 && *n <= 5) {
-          para.heading_level = static_cast<std::uint32_t>(*n + 1);
-        }
-      }
-    }
-    if (auto shd = FindChildLocal(ppr, "shd")) {
-      if (auto fill = AttrLocal(shd, "fill"); fill && *fill != "auto" && *fill != "none") {
-        para.shading_rgb = std::string(*fill);
-      }
-    }
-    if (auto sp = FindChildLocal(ppr, "spacing")) {
-      if (auto b = AttrLocal(sp, "before")) if (auto n = ParseInt(*b); n && *n >= 0) para.space_before_pt = *n / kTwipsPerPoint;
-      if (auto a = AttrLocal(sp, "after")) if (auto n = ParseInt(*a); n && *n >= 0) para.space_after_pt = *n / kTwipsPerPoint;
-      if (auto l = AttrLocal(sp, "line")) {
-        if (auto n = ParseInt(*l); n && *n > 0) para.line_spacing = std::clamp(static_cast<double>(*n) / 240.0, 0.8, 3.0);
-      }
-    }
-    if (auto ind = FindChildLocal(ppr, "ind")) {
-      if (auto l = AttrLocal(ind, "left")) if (auto n = ParseInt(*l); n && *n >= 0) para.indent_left_pt = *n / kTwipsPerPoint;
-      if (auto r = AttrLocal(ind, "right")) if (auto n = ParseInt(*r); n && *n >= 0) para.indent_right_pt = *n / kTwipsPerPoint;
-      if (auto fl = AttrLocal(ind, "firstLine")) if (auto n = ParseInt(*fl); n && *n >= 0) para.first_line_indent_pt = *n / kTwipsPerPoint;
-      if (auto hg = AttrLocal(ind, "hanging")) if (auto n = ParseInt(*hg); n && *n > 0) para.first_line_indent_pt = -(*n / kTwipsPerPoint);
-    }
-    if (auto pbb = FindChildLocal(ppr, "pageBreakBefore")) {
-      auto val = AttrLocal(pbb, "val");
-      para.page_break_before = (!val || (*val != "0" && *val != "false"));
-    }
-    if (auto kn = FindChildLocal(ppr, "keepNext")) {
-      auto val = AttrLocal(kn, "val");
-      para.keep_with_next = (!val || (*val != "0" && *val != "false"));
-    }
-    if (auto kl = FindChildLocal(ppr, "keepLines")) {
-      auto val = AttrLocal(kl, "val");
-      para.keep_lines_together = (!val || (*val != "0" && *val != "false"));
-    }
-    if (auto wc = FindChildLocal(ppr, "widowControl")) {
-      auto val = AttrLocal(wc, "val");
-      para.widow_control = (!val || (*val != "0" && *val != "false"));
-    }
-    if (auto tabs = FindChildLocal(ppr, "tabs")) {
-      for (auto t = tabs.first_child(); t; t = t.next_sibling()) {
-        const std::string_view tn = t.name();
-        if (tn.size() < 3 || tn.substr(tn.size() - 3) != "tab") continue;
-        auto val = AttrLocal(t, "val");
-        auto pos = AttrLocal(t, "pos");
-        if (!pos) continue;
-        const auto n = ParseInt(*pos);
-        if (!n || *n < 0) continue;
-        TabStop ts;
-        ts.position_pt = *n / kTwipsPerPoint;
-        if (val && *val == "clear") continue;
-        if (val && *val == "center") ts.align = TabAlign::Center;
-        else if (val && (*val == "right" || *val == "end")) ts.align = TabAlign::Right;
-        else if (val && *val == "decimal") ts.align = TabAlign::Decimal;
-        para.tab_stops.push_back(ts);
-      }
-      std::sort(para.tab_stops.begin(), para.tab_stops.end(),
-                [](const TabStop& a, const TabStop& b) { return a.position_pt < b.position_pt; });
-    }
-    if (auto jc = FindChildLocal(ppr, "jc")) {
-      if (auto val = AttrLocal(jc, "val")) {
-        if (*val == "left" || *val == "start") para.align = ParagraphAlign::Left;
-        else if (*val == "center") para.align = ParagraphAlign::Center;
-        else if (*val == "right" || *val == "end") para.align = ParagraphAlign::Right;
-        else if (*val == "both" || *val == "distribute") para.align = ParagraphAlign::Justify;
-      }
-    }
-    if (auto np = FindChildLocal(ppr, "numPr")) {
-      std::uint32_t ilvl = 0;
-      std::string nid;
-      if (auto lv = FindChildLocal(np, "ilvl")) {
-        if (auto v = AttrLocal(lv, "val")) if (auto n = ParseInt(*v); n && *n >= 0) ilvl = static_cast<std::uint32_t>(*n);
-      }
-      if (auto ni = FindChildLocal(np, "numId")) {
-        if (auto v = AttrLocal(ni, "val")) nid = std::string(*v);
-      }
-      if (!nid.empty() && nid != "0") {
-        ListInfo info;
-        info.level = ilvl;
-        info.num_id = nid;
-        if (auto it = ctx.numbering.find(nid); it != ctx.numbering.end()) {
-          if (auto lit = it->second.find(ilvl); lit != it->second.end()) {
-            info.is_ordered = lit->second.is_ordered;
-            info.format = lit->second.fmt;
-          }
-        }
-        info.marker = info.is_ordered ? "1." : "-";
-        para.list = std::move(info);
-      }
-    }
-    if (auto sect = FindChildLocal(ppr, "sectPr")) ParseSectPr(ctx, sect);
+  OfficeRun base;
+  ApplyParagraphProperties(ctx, ctx.paragraph_defaults, para);
+  ApplyRunProperties(ctx.run_defaults, base);
+  const auto ppr = FindChildLocal(p_node, "pPr");
+  if (const auto id = AttrLocal(FindChildLocal(ppr, "pStyle"), "val")) {
+    para.style_id = *id;
+    if (ctx.word) AddUnique(ctx.word->styles_used, *id);
   }
-
-  ParseParagraphChildren(ctx, p_node, para, extras, {}, false, false, {}, {}, saw_page_break);
+  const auto& style = para.style_id.empty() ? ctx.default_paragraph_style : para.style_id;
+  ApplyStyleChain(ctx, style, [&](const StyleDef& def) {
+    para.style_name = def.name;
+    ApplyParagraphProperties(ctx, FindChildLocal(def.node, "pPr"), para);
+    ApplyRunProperties(FindChildLocal(def.node, "rPr"), base);
+  });
+  if (!para.heading_level) para.heading_level = DetectHeadingLevel(style, para.style_name);
+  ApplyParagraphProperties(ctx, ppr, para);
+  if (auto sect = FindChildLocal(ppr, "sectPr")) ParseSectPr(ctx, sect);
+  bool saw_page_break = false;
+  ParseParagraphChildren(ctx, p_node, para, base, extras, {}, false, false, {}, {}, saw_page_break);
   if (saw_page_break && extras) {
     extras->push_back(DocumentBlock{.kind = BlockKind::PageBreak});
   }
