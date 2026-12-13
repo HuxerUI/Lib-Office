@@ -17,17 +17,17 @@ OfficeError MapIoError(const IoError& err) {
 
 } // namespace
 
-WordReader::WordReader(std::shared_ptr<internal::PackageState> state) : state_(std::move(state)) {}
+WordReader::WordReader(std::shared_ptr<internal::PackageImpl> impl) : impl_(std::move(impl)) {}
 WordReader::WordReader(WordReader&&) noexcept = default;
 WordReader& WordReader::operator=(WordReader&&) noexcept = default;
 WordReader::~WordReader() = default;
 
 OfficeResult<void> WordReader::StreamBlocks(std::function<bool(const DocumentBlock&)> on_block) const {
-  return internal::StreamDocxBlocks(*state_, std::move(on_block));
+  return internal::StreamDocxBlocks(*impl_, std::move(on_block));
 }
 
-OfficePackage::OfficePackage(std::shared_ptr<internal::PackageState> state)
-    : state_(std::move(state)) {}
+OfficePackage::OfficePackage(std::shared_ptr<internal::PackageImpl> impl)
+    : impl_(std::move(impl)) {}
 OfficePackage::OfficePackage(OfficePackage&&) noexcept = default;
 OfficePackage& OfficePackage::operator=(OfficePackage&&) noexcept = default;
 OfficePackage::~OfficePackage() = default;
@@ -80,11 +80,11 @@ OfficeResult<OfficePackage> OfficePackage::Open(const File& file, OpenOptions op
   if (!store.Succeeded()) {
     return OfficeResult<OfficePackage>::Failure(std::move(store.Error()));
   }
-  auto state = internal::PackageState::Create(std::move(store.Value()), options);
-  if (!state.Succeeded()) {
-    return OfficeResult<OfficePackage>::Failure(std::move(state.Error()));
+  auto impl = internal::PackageImpl::Create(std::move(store.Value()), options);
+  if (!impl.Succeeded()) {
+    return OfficeResult<OfficePackage>::Failure(std::move(impl.Error()));
   }
-  return OfficeResult<OfficePackage>::Success(OfficePackage(std::move(state.Value())));
+  return OfficeResult<OfficePackage>::Success(OfficePackage(std::move(impl.Value())));
 }
 
 OfficeResult<OfficePackage> OfficePackage::Open(Bytes bytes, OpenOptions options) {
@@ -92,11 +92,11 @@ OfficeResult<OfficePackage> OfficePackage::Open(Bytes bytes, OpenOptions options
   if (!store.Succeeded()) {
     return OfficeResult<OfficePackage>::Failure(std::move(store.Error()));
   }
-  auto state = internal::PackageState::Create(std::move(store.Value()), options);
-  if (!state.Succeeded()) {
-    return OfficeResult<OfficePackage>::Failure(std::move(state.Error()));
+  auto impl = internal::PackageImpl::Create(std::move(store.Value()), options);
+  if (!impl.Succeeded()) {
+    return OfficeResult<OfficePackage>::Failure(std::move(impl.Error()));
   }
-  return OfficeResult<OfficePackage>::Success(OfficePackage(std::move(state.Value())));
+  return OfficeResult<OfficePackage>::Success(OfficePackage(std::move(impl.Value())));
 }
 
 OfficeResult<OfficePackage> OfficePackage::Open(std::span<const std::byte> bytes, OpenOptions options) {
@@ -122,13 +122,15 @@ Task<OfficeResult<OfficePackage>> OfficePackage::OpenAsync(FileReference file,
   });
 }
 
-DocumentFormat OfficePackage::Format() const noexcept { return state_->Format(); }
-const ProducerInfo& OfficePackage::Producer() const noexcept { return state_->Producer(); }
-const DocumentMetadata& OfficePackage::Metadata() const noexcept { return state_->Metadata(); }
+DocumentFormat OfficePackage::Format() const noexcept { return impl_->Format(); }
+
+const ProducerInfo& OfficePackage::Producer() const noexcept { return impl_->Producer(); }
+
+const DocumentMetadata& OfficePackage::Metadata() const noexcept { return impl_->Metadata(); }
 
 std::vector<std::string> OfficePackage::PartNames() const {
   std::vector<std::string> out;
-  for (const auto& e : state_->Store().Entries()) {
+  for (const auto& e : impl_->Store().Entries()) {
     if (!e.is_directory) out.push_back(e.normalized_name);
   }
   return out;
@@ -136,31 +138,33 @@ std::vector<std::string> OfficePackage::PartNames() const {
 
 OfficeResult<Bytes> OfficePackage::ReadPart(std::string_view part_path) const {
   const auto* entry =
-      state_->Store().FindEntry(part_path, state_->Options().wps_compatibility_mode);
+      impl_->Store().FindEntry(part_path, impl_->Options().wps_compatibility_mode);
   if (!entry) {
     return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::MissingRequiredPart, "Part not found: " + std::string(part_path),
          std::string(part_path), std::nullopt});
   }
-  return state_->Store().ReadEntry(*entry, state_->Options().max_part_bytes);
+  return impl_->Store().ReadEntry(*entry, impl_->Options().max_part_bytes);
 }
 
 OfficeResult<OfficeDocument> OfficePackage::ReadDocument(ParseOptions options) const {
   OfficeDocument doc;
-  doc.SetFormat(state_->Format());
-  doc.Producer() = state_->Producer();
-  doc.Metadata() = state_->Metadata();
+  doc.Producer() = impl_->Producer();
+  doc.Metadata() = impl_->Metadata();
 
   OfficeResult<void> res = OfficeResult<void>::Success();
-  switch (state_->Format()) {
+  switch (impl_->Format()) {
     case DocumentFormat::Docx:
-      res = internal::ParseDocxPackage(*state_, options, doc);
+      doc.content_.emplace<WordDocument>();
+      res = internal::ParseDocxPackage(*impl_, options, doc);
       break;
     case DocumentFormat::Xlsx:
-      res = internal::ParseXlsxPackage(*state_, options, doc);
+      doc.content_.emplace<Workbook>();
+      res = internal::ParseXlsxPackage(*impl_, options, doc);
       break;
     case DocumentFormat::Pptx:
-      res = internal::ParsePptxPackage(*state_, options, doc);
+      doc.content_.emplace<Presentation>();
+      res = internal::ParsePptxPackage(*impl_, options, doc);
       break;
     case DocumentFormat::Unknown:
       return OfficeResult<OfficeDocument>::Failure(
@@ -171,7 +175,7 @@ OfficeResult<OfficeDocument> OfficePackage::ReadDocument(ParseOptions options) c
 }
 
 Task<OfficeResult<OfficeDocument>> OfficePackage::ReadDocumentAsync(ParseOptions options) const {
-  auto st = state_;
+  auto st = impl_;
   co_return co_await RunWorker([st = std::move(st), opts = options]() {
     OfficePackage tmp(st);
     return tmp.ReadDocument(opts);
@@ -179,11 +183,11 @@ Task<OfficeResult<OfficeDocument>> OfficePackage::ReadDocumentAsync(ParseOptions
 }
 
 OfficeResult<WordReader> OfficePackage::OpenWordReader() const {
-  if (state_->Format() != DocumentFormat::Docx) {
+  if (impl_->Format() != DocumentFormat::Docx) {
     return OfficeResult<WordReader>::Failure(
         {OfficeErrorCode::UnsupportedFormat, "Package is not a DOCX document", {}, std::nullopt});
   }
-  return OfficeResult<WordReader>::Success(WordReader(state_));
+  return OfficeResult<WordReader>::Success(WordReader(impl_));
 }
 
 } // namespace huxerui::office

@@ -5,16 +5,27 @@
 #include <memory>
 #include <unordered_map>
 
-#include <huxerui/office/view.h>
+#include <huxerui/event.h>
+#include <huxerui/office/controller.h>
 
 namespace huxerui::office::internal {
 
 struct ControllerAccess {
+  static void BindEvents(const OfficeController& ctrl, EventEmitter events);
+
+  static void ActivateLink(const OfficeController& ctrl, std::string_view target);
+
+  static void SelectOutline(const OfficeController& ctrl, std::size_t block_index);
+
   static std::shared_ptr<const OfficeDocument> SharedDoc(const OfficeController& ctrl);
+
   static std::shared_ptr<const std::unordered_map<std::uint32_t, std::size_t>>
   SheetRowLookup(const OfficeController& ctrl, std::size_t sheet_index);
+
   static std::uint64_t DocRevision(const OfficeController& ctrl);
+
   static std::uint64_t UiRevision(const OfficeController& ctrl);
+
   static void SetWordPageMetrics(const OfficeController& ctrl, std::size_t active_page, std::size_t total_pages);
 };
 

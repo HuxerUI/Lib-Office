@@ -106,6 +106,7 @@ enum class DragMode { None, SelectRange, FillHandle, ResizeCol, ResizeRow, Scrol
 class SpreadsheetGridExtension final : public NodeExtension {
 public:
   SpreadsheetGridExtension(ViewNode&, const SpreadsheetGridModifier& mod);
+
   void Update(ViewNode&, const SpreadsheetGridModifier& mod);
 
   bool HitTest(ViewNode& node, Point point) const override {
@@ -134,9 +135,9 @@ public:
     dirty_paint_ = false;
     if (scroll_or_doc_changed && last_hover_pos_.has_value() && !drag_pointer_id_) {
       auto doc = ControllerAccess::SharedDoc(shared_->controller);
-      if (doc && doc->WorkbookData() && !doc->WorkbookData()->sheets.empty()) {
-        const auto& sheets = doc->WorkbookData()->sheets;
-        const Worksheet& ws = sheets[std::min(shared_->controller.ActiveSheetIndex(), sheets.size() - 1)];
+      if (doc && doc->AsWorkbook() && !doc->AsWorkbook()->sheets.empty()) {
+        const auto& sheets = doc->AsWorkbook()->sheets;
+        const Worksheet& ws = sheets[std::min(shared_->controller.Spreadsheet().ActiveSheetIndex(), sheets.size() - 1)];
         const GridMetrics m = ComputeMetrics(ws, viewport_size_);
         SetCursor(ResolveHoverCursor(*last_hover_pos_, ws, m,
                                      std::clamp<float>(sx, 0.0F, m.max_scroll_x),
@@ -170,12 +171,12 @@ public:
       return;
     }
     auto doc = ControllerAccess::SharedDoc(shared_->controller);
-    if (!doc || !doc->WorkbookData() || doc->WorkbookData()->sheets.empty()) {
+    if (!doc || !doc->AsWorkbook() || doc->AsWorkbook()->sheets.empty()) {
       SetCursor(PointerCursorKind::Default);
       return;
     }
-    const auto& sheets = doc->WorkbookData()->sheets;
-    const std::size_t s_idx = std::min(shared_->controller.ActiveSheetIndex(), sheets.size() - 1);
+    const auto& sheets = doc->AsWorkbook()->sheets;
+    const std::size_t s_idx = std::min(shared_->controller.Spreadsheet().ActiveSheetIndex(), sheets.size() - 1);
     const Worksheet& ws = sheets[s_idx];
     const Rect cb = node.ContentBounds();
     const GridMetrics m = ComputeMetrics(ws, Size{cb.width, cb.height});
@@ -187,9 +188,9 @@ public:
 
   PointerResult OnPointer(ViewNode& node, const PointerEvent& event) override {
     auto doc = ControllerAccess::SharedDoc(shared_->controller);
-    if (!doc || !doc->WorkbookData() || doc->WorkbookData()->sheets.empty()) return PointerResult::Ignored;
-    const auto& sheets = doc->WorkbookData()->sheets;
-    const std::size_t s_idx = std::min(shared_->controller.ActiveSheetIndex(), sheets.size() - 1);
+    if (!doc || !doc->AsWorkbook() || doc->AsWorkbook()->sheets.empty()) return PointerResult::Ignored;
+    const auto& sheets = doc->AsWorkbook()->sheets;
+    const std::size_t s_idx = std::min(shared_->controller.Spreadsheet().ActiveSheetIndex(), sheets.size() - 1);
     const Worksheet& ws = sheets[s_idx];
 
     const Rect cb = node.ContentBounds();
@@ -227,27 +228,27 @@ public:
           shared_->last_ctx_target = SpreadsheetContextTarget::ColHeader;
           shared_->last_ctx_row = 1;
           shared_->last_ctx_col = col;
-          shared_->controller.SelectRange(1, col, m.total_rows, col);
+          shared_->controller.Spreadsheet().SelectRange({{1, col}, {m.total_rows, col}});
         } else if (event.position.x < m.row_hdr_w && event.position.y >= m.col_hdr_h) {
           const std::uint32_t row = RowAtY(event.position.y, m, sy);
           shared_->last_ctx_target = SpreadsheetContextTarget::RowHeader;
           shared_->last_ctx_row = row;
           shared_->last_ctx_col = 1;
-          shared_->controller.SelectRange(row, 1, row, m.total_cols);
+          shared_->controller.Spreadsheet().SelectRange({{row, 1}, {row, m.total_cols}});
         } else if (auto cell = HitTestCell(event.position, m, sx, sy)) {
           shared_->last_ctx_target = SpreadsheetContextTarget::Cell;
           shared_->last_ctx_row = cell->first;
           shared_->last_ctx_col = cell->second;
-          const CellSelection sel = shared_->controller.ActiveCellSelection();
+          const CellSelection sel = shared_->controller.Spreadsheet().ActiveCellSelection();
           const std::uint32_t r0 = std::min(sel.anchor_row, sel.end_row);
           const std::uint32_t r1 = std::max(sel.anchor_row, sel.end_row);
           const std::uint32_t c0 = std::min(sel.anchor_col, sel.end_col);
           const std::uint32_t c1 = std::max(sel.anchor_col, sel.end_col);
           if (!(cell->first >= r0 && cell->first <= r1 && cell->second >= c0 && cell->second <= c1)) {
-            shared_->controller.SelectCell(cell->first, cell->second);
+            shared_->controller.Spreadsheet().SelectCell(cell->first, cell->second);
           }
         } else {
-          const CellSelection sel = shared_->controller.ActiveCellSelection();
+          const CellSelection sel = shared_->controller.Spreadsheet().ActiveCellSelection();
           shared_->last_ctx_target = SpreadsheetContextTarget::Cell;
           shared_->last_ctx_row = sel.anchor_row;
           shared_->last_ctx_col = sel.anchor_col;
@@ -310,7 +311,7 @@ public:
             const Rect close_btn{cr.x + cr.width - 24.0F, cr.y + 5.0F, 18.0F, 18.0F};
             if (shared_->options.editable && close_btn.Contains(event.position)) {
               selected_chart_index_.reset();
-              shared_->controller.RemoveSheetChart(ci);
+              shared_->controller.Spreadsheet().RemoveSheetChart(ci);
               dirty_paint_ = true;
               InvalidatePaint();
               return PointerResult::Handled;
@@ -321,7 +322,7 @@ public:
               const ChartKind next = (cur == ChartKind::Bar)
                                          ? ChartKind::Line
                                          : (cur == ChartKind::Line ? ChartKind::Pie : ChartKind::Bar);
-              shared_->controller.SetSheetChartKind(ci, next);
+              shared_->controller.Spreadsheet().SetSheetChartKind(ci, next);
               dirty_paint_ = true;
               InvalidatePaint();
               return PointerResult::Handled;
@@ -388,10 +389,10 @@ public:
         }
 
         // 0c. Formula Reference Pick mode: clicking a cell inserts its A1 ref into active "=" formula draft!
-        if (shared_->options.editable && shared_->controller.IsFormulaReferencePickActive()) {
+        if (shared_->options.editable && shared_->controller.Spreadsheet().IsFormulaReferencePickActive()) {
           if (auto cell = HitTestCell(event.position, m, sx, sy)) {
             const std::string ref = CellAddress::Format(cell->first, cell->second);
-            shared_->controller.AppendFormulaReference(ref);
+            shared_->controller.Spreadsheet().AppendFormulaReference(ref);
             dirty_paint_ = true;
             InvalidatePaint();
             return PointerResult::Handled;
@@ -403,8 +404,7 @@ public:
         // 1. Top-left select-all corner
         if (event.position.x < m.row_hdr_w && event.position.y < m.col_hdr_h) {
           CancelInlineEdit();
-          shared_->controller.SelectRange(1, 1, std::max<std::uint32_t>(1, ws.max_row),
-                                          std::max<std::uint32_t>(1, ws.max_col));
+          shared_->controller.Spreadsheet().SelectRange({{1, 1}, {std::max<std::uint32_t>(1, ws.max_row), std::max<std::uint32_t>(1, ws.max_col)}});
           InvalidatePaint();
           return PointerResult::Handled;
         }
@@ -420,7 +420,7 @@ public:
               last_hdr_click_time_ = now;
               last_hdr_click_col_ = *col_edge;
               if (is_double) {
-                shared_->controller.AutoFitSheetColumn(*col_edge);
+                shared_->controller.Spreadsheet().AutoFitSheetColumn(*col_edge);
                 dirty_paint_ = true;
                 InvalidatePaint();
                 return PointerResult::Handled;
@@ -438,7 +438,7 @@ public:
             }
           }
           const std::uint32_t c = ColAtX(event.position.x, m, sx);
-          shared_->controller.SelectRange(1, c, std::max<std::uint32_t>(ws.max_row, 50U), c);
+          shared_->controller.Spreadsheet().SelectRange({{1, c}, {std::max<std::uint32_t>(ws.max_row, 50U), c}});
           InvalidatePaint();
           return PointerResult::Handled;
         }
@@ -454,7 +454,7 @@ public:
               last_row_hdr_click_time_ = now;
               last_row_hdr_click_row_ = *row_edge;
               if (is_double) {
-                shared_->controller.AutoFitSheetRow(*row_edge);
+                shared_->controller.Spreadsheet().AutoFitSheetRow(*row_edge);
                 dirty_paint_ = true;
                 InvalidatePaint();
                 return PointerResult::Handled;
@@ -472,14 +472,14 @@ public:
             }
           }
           const std::uint32_t r = RowAtY(event.position.y, m, sy);
-          shared_->controller.SelectRange(r, 1, r, std::max<std::uint32_t>(ws.max_col, 16U));
+          shared_->controller.Spreadsheet().SelectRange({{r, 1}, {r, std::max<std::uint32_t>(ws.max_col, 16U)}});
           InvalidatePaint();
           return PointerResult::Handled;
         }
 
         // 4. Fill Handle hit-test on bottom-right corner of active selection
         if (shared_->options.editable) {
-          const CellSelection cur = shared_->controller.ActiveCellSelection();
+          const CellSelection cur = shared_->controller.Spreadsheet().ActiveCellSelection();
           const std::uint32_t r0 = std::min(cur.anchor_row, cur.end_row);
           const std::uint32_t r1 = std::max(cur.anchor_row, cur.end_row);
           const std::uint32_t c0 = std::min(cur.anchor_col, cur.end_col);
@@ -515,7 +515,7 @@ public:
             const float cy_b = CellBottomY(1, m, sy, m.frozen_rows >= 1);
             if (event.position.x >= cx_r - 20.0F && event.position.x <= cx_r) {
               CancelInlineEdit();
-              shared_->controller.SelectCell(1, cell->second);
+              shared_->controller.Spreadsheet().SelectCell(1, cell->second);
               shared_->callbacks.on_filter_column(cell->second, node.LocalToWindow(Point{cx_r - 18.0F, cy_b + 2.0F}));
               return PointerResult::Handled;
             }
@@ -532,6 +532,13 @@ public:
             target_c = mr->start_col;
           }
 
+          if (event.modifiers.control || event.modifiers.meta) {
+            if (const auto* link = ws.CellAt(target_r, target_c); link && !link->hyperlink.empty()) {
+              ControllerAccess::ActivateLink(shared_->controller, link->hyperlink);
+              return PointerResult::Handled;
+            }
+          }
+
           const auto now = std::chrono::steady_clock::now();
           const double ms = std::chrono::duration<double, std::milli>(now - last_click_time_).count();
           const bool same_cell = (target_r == last_click_r_ && target_c == last_click_c_);
@@ -541,19 +548,19 @@ public:
           last_click_c_ = target_c;
 
           if (is_double && shared_->options.editable) {
-            shared_->controller.SelectCell(target_r, target_c);
-            BeginInlineEdit(target_r, target_c, ws, shared_->controller.ActiveFormulaBarText(), m, sx, sy);
+            shared_->controller.Spreadsheet().SelectCell(target_r, target_c);
+            BeginInlineEdit(target_r, target_c, ws, shared_->controller.Spreadsheet().ActiveFormulaBarText(), m, sx, sy);
             return PointerResult::Handled;
           }
 
           CancelInlineEdit();
-          const CellSelection cur = shared_->controller.ActiveCellSelection();
+          const CellSelection cur = shared_->controller.Spreadsheet().ActiveCellSelection();
           if (event.modifiers.shift) {
-            shared_->controller.SelectRange(cur.anchor_row, cur.anchor_col, target_r, target_c);
+            shared_->controller.Spreadsheet().SelectRange({{cur.anchor_row, cur.anchor_col}, {target_r, target_c}});
           } else if (mr) {
-            shared_->controller.SelectRange(mr->start_row, mr->start_col, mr->end_row, mr->end_col);
+            shared_->controller.Spreadsheet().SelectRange({{mr->start_row, mr->start_col}, {mr->end_row, mr->end_col}});
           } else {
-            shared_->controller.SelectCell(target_r, target_c);
+            shared_->controller.Spreadsheet().SelectCell(target_r, target_c);
           }
           drag_mode_ = DragMode::SelectRange;
           drag_pointer_id_ = event.pointer_id;
@@ -648,7 +655,7 @@ public:
           if (r != last_drag_r_ || c != last_drag_c_) {
             last_drag_r_ = r;
             last_drag_c_ = c;
-            shared_->controller.SelectRange(drag_anchor_r_, drag_anchor_c_, r, c);
+            shared_->controller.Spreadsheet().SelectRange({{drag_anchor_r_, drag_anchor_c_}, {r, c}});
             dirty_paint_ = true;
             InvalidatePaint();
           }
@@ -661,25 +668,24 @@ public:
         drag_pointer_id_.reset();
         if (event.type == PointerEventType::Up) {
           if (finished == DragMode::ResizeCol && resize_index_ > 0) {
-            shared_->controller.ResizeSheetColumn(resize_index_, static_cast<double>(live_resize_extent_ / m.zoom));
+            shared_->controller.Spreadsheet().ResizeSheetColumn(resize_index_, static_cast<double>(live_resize_extent_ / m.zoom));
           } else if (finished == DragMode::ResizeRow && resize_index_ > 0) {
-            shared_->controller.ResizeSheetRow(resize_index_, static_cast<double>(live_resize_extent_ / m.zoom));
+            shared_->controller.Spreadsheet().ResizeSheetRow(resize_index_, static_cast<double>(live_resize_extent_ / m.zoom));
           } else if (finished == DragMode::MoveChart) {
             if (std::fabs(drag_chart_live_x_ - drag_chart_orig_x_) > 1.0 ||
                 std::fabs(drag_chart_live_y_ - drag_chart_orig_y_) > 1.0) {
-              shared_->controller.MoveSheetChart(drag_chart_index_, drag_chart_live_x_, drag_chart_live_y_);
+              shared_->controller.Spreadsheet().MoveSheetChart(drag_chart_index_, drag_chart_live_x_, drag_chart_live_y_);
             }
           } else if (finished == DragMode::ResizeChartE || finished == DragMode::ResizeChartS ||
                      finished == DragMode::ResizeChartSE) {
             if (std::fabs(drag_chart_live_w_ - drag_chart_orig_w_) > 1.0 ||
                 std::fabs(drag_chart_live_h_ - drag_chart_orig_h_) > 1.0) {
-              shared_->controller.ResizeSheetChart(drag_chart_index_, drag_chart_live_w_, drag_chart_live_h_);
+              shared_->controller.Spreadsheet().ResizeSheetChart(drag_chart_index_, drag_chart_live_w_, drag_chart_live_h_);
             }
           } else if (finished == DragMode::FillHandle) {
             if (fill_dst_r0_ != fill_src_r0_ || fill_dst_r1_ != fill_src_r1_ ||
                 fill_dst_c0_ != fill_src_c0_ || fill_dst_c1_ != fill_src_c1_) {
-              shared_->controller.AutoFillRange(fill_src_r0_, fill_src_c0_, fill_src_r1_, fill_src_c1_,
-                                                fill_dst_r0_, fill_dst_c0_, fill_dst_r1_, fill_dst_c1_);
+              shared_->controller.Spreadsheet().AutoFill({{fill_src_r0_, fill_src_c0_}, {fill_src_r1_, fill_src_c1_}}, {{fill_dst_r0_, fill_dst_c0_}, {fill_dst_r1_, fill_dst_c1_}});
             }
           }
         }
@@ -702,9 +708,9 @@ public:
       return {.needs_frame = false};
     }
     auto doc = ControllerAccess::SharedDoc(shared_->controller);
-    if (!doc || !doc->WorkbookData() || doc->WorkbookData()->sheets.empty()) return {.needs_frame = false};
-    const auto& sheets = doc->WorkbookData()->sheets;
-    const Worksheet& ws = sheets[std::min(shared_->controller.ActiveSheetIndex(), sheets.size() - 1)];
+    if (!doc || !doc->AsWorkbook() || doc->AsWorkbook()->sheets.empty()) return {.needs_frame = false};
+    const auto& sheets = doc->AsWorkbook()->sheets;
+    const Worksheet& ws = sheets[std::min(shared_->controller.Spreadsheet().ActiveSheetIndex(), sheets.size() - 1)];
     const Rect cb = node.ContentBounds();
     const Size sz{cb.width, cb.height};
     const GridMetrics m = ComputeMetrics(ws, sz);
@@ -737,7 +743,7 @@ public:
       if (drag_mode_ == DragMode::FillHandle) {
         UpdateFillTarget(r, c);
       } else {
-        shared_->controller.SelectRange(drag_anchor_r_, drag_anchor_c_, r, c);
+        shared_->controller.Spreadsheet().SelectRange({{drag_anchor_r_, drag_anchor_c_}, {r, c}});
       }
       InvalidatePaint();
       return {.needs_frame = true};
@@ -747,9 +753,9 @@ public:
 
   void PaintAboveContent(const ViewNode& node, PaintContext& paint) const override {
     auto doc = ControllerAccess::SharedDoc(shared_->controller);
-    if (!doc || !doc->WorkbookData() || doc->WorkbookData()->sheets.empty()) return;
-    const auto& sheets = doc->WorkbookData()->sheets;
-    const std::size_t s_idx = std::min(shared_->controller.ActiveSheetIndex(), sheets.size() - 1);
+    if (!doc || !doc->AsWorkbook() || doc->AsWorkbook()->sheets.empty()) return;
+    const auto& sheets = doc->AsWorkbook()->sheets;
+    const std::size_t s_idx = std::min(shared_->controller.Spreadsheet().ActiveSheetIndex(), sheets.size() - 1);
     const Worksheet& ws = sheets[s_idx];
 
     const Rect bounds = node.ContentBounds();
@@ -764,13 +770,13 @@ public:
     const Color hdr_bg = Color::Rgb(245, 247, 250);
     const Color border_strong = Color::Rgb(203, 210, 220);
     const Color cell_border_default = Color::Rgb(55, 65, 81);
-    const Color grid_col = shared_->controller.ShowGridLines() ? Color::Rgb(218, 223, 229) : Color::Transparent();
+    const Color grid_col = shared_->controller.Spreadsheet().ShowGridLines() ? Color::Rgb(218, 223, 229) : Color::Transparent();
     const Color ink = Color::Rgb(31, 35, 40);
     const Color ink_sec = Color::Rgb(82, 91, 102);
     const Color danger = Color::Rgb(196, 43, 28);
-    const bool show_formulas = shared_->controller.ShowFormulas();
+    const bool show_formulas = shared_->controller.Spreadsheet().ShowFormulas();
 
-    const CellSelection sel = shared_->controller.ActiveCellSelection();
+    const CellSelection sel = shared_->controller.Spreadsheet().ActiveCellSelection();
     const std::uint32_t sel_r0 = std::min(sel.anchor_row, sel.end_row);
     const std::uint32_t sel_r1 = std::max(sel.anchor_row, sel.end_row);
     const std::uint32_t sel_c0 = std::min(sel.anchor_col, sel.end_col);
@@ -999,8 +1005,8 @@ public:
         paint.DrawBorder({sr.x + sr.width - 5.5F, sr.y + sr.height - 5.5F, 6.0F, 6.0F}, Color::White(), line1);
       }
       // Colored formula-reference highlights while editing a formula in the formula bar
-      if (shared_->controller.IsFormulaReferencePickActive()) {
-        const std::string draft = shared_->controller.ActiveFormulaDraft();
+      if (shared_->controller.Spreadsheet().IsFormulaReferencePickActive()) {
+        const std::string draft = shared_->controller.Spreadsheet().ActiveFormulaDraft();
         static constexpr std::array<Color, 5> kRefCols = {
             Color::Rgb(37, 99, 235), Color::Rgb(220, 38, 38), Color::Rgb(147, 51, 234),
             Color::Rgb(217, 119, 6), Color::Rgb(13, 148, 136)};
@@ -1011,22 +1017,11 @@ public:
             const std::size_t start = p;
             while (p < draft.size() && (std::isalnum(static_cast<unsigned char>(draft[p])) || draft[p] == '$' || draft[p] == ':')) ++p;
             const std::string_view tok(draft.data() + start, p - start);
-            auto parse_part = [](std::string_view sv) -> std::optional<std::pair<std::uint32_t, std::uint32_t>> {
-              std::string clean;
-              for (char ch : sv) if (ch != '$') clean.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
-              return CellAddress::Parse(clean);
-            };
-            std::optional<std::pair<std::uint32_t, std::uint32_t>> a, b;
-            if (const std::size_t col_pos = tok.find(':'); col_pos != std::string_view::npos) {
-              a = parse_part(tok.substr(0, col_pos));
-              b = parse_part(tok.substr(col_pos + 1));
-            } else {
-              a = parse_part(tok);
-              b = a;
-            }
-            if (a && b && a->first > 0 && a->second > 0 && b->first > 0 && b->second > 0) {
-              const std::uint32_t rr0 = std::min(a->first, b->first), rr1 = std::max(a->first, b->first);
-              const std::uint32_t cc0 = std::min(a->second, b->second), cc1 = std::max(a->second, b->second);
+            if (const auto range = CellAddress::ParseRange(tok)) {
+              const auto rr0 = std::min(range->start.row, range->end.row);
+              const auto rr1 = std::max(range->start.row, range->end.row);
+              const auto cc0 = std::min(range->start.col, range->end.col);
+              const auto cc1 = std::max(range->start.col, range->end.col);
               const Rect rr{CellLeftX(cc0, m, sx, is_frozen_c), CellTopY(rr0, m, sy, is_frozen_r),
                             CellRightX(cc1, m, sx, is_frozen_c) - CellLeftX(cc0, m, sx, is_frozen_c),
                             CellBottomY(rr1, m, sy, is_frozen_r) - CellTopY(rr0, m, sy, is_frozen_r)};
@@ -1578,7 +1573,7 @@ private:
       return PointerCursorKind::Hand;
     }
     if (shared_->options.editable) {
-      const CellSelection cur = shared_->controller.ActiveCellSelection();
+      const CellSelection cur = shared_->controller.Spreadsheet().ActiveCellSelection();
       const std::uint32_t r1 = std::max(cur.anchor_row, cur.end_row);
       const std::uint32_t c1 = std::max(cur.anchor_col, cur.end_col);
       const float hx = CellRightX(c1, m, sx, c1 <= m.frozen_cols);
@@ -1694,6 +1689,7 @@ struct AutoFocusOnceModifier;
 class AutoFocusOnceExtension final : public NodeExtension {
 public:
   AutoFocusOnceExtension(ViewNode&, const AutoFocusOnceModifier& mod);
+
   void Update(ViewNode&, const AutoFocusOnceModifier& mod);
 
   FrameResult OnFrame(ViewNode&, const FrameInfo&) override {
@@ -1758,28 +1754,28 @@ View PopupCellEditor(PopupContext ctx, std::shared_ptr<SpreadsheetSharedState> s
     *finalized = true;
     shared->inline_edit_active = false;
     shared->active_edit_layer.reset();
-    shared->controller.SetFormulaEditingDraft(false, {});
+    shared->controller.Spreadsheet().SetFormulaEditingDraft(false, {});
     if (commit && *draft != initial_text) {
-      shared->controller.EditCell(row, col, *draft);
+      shared->controller.Spreadsheet().EditCell(row, col, *draft);
       if (draft->find('\n') != std::string::npos) {
-        shared->controller.AutoFitSheetRow(row);
+        shared->controller.Spreadsheet().AutoFitSheetRow(row);
       }
     }
     if (move_dr != 0 || move_dc != 0) {
-      shared->controller.MoveCellSelection(move_dr, move_dc);
+      shared->controller.Spreadsheet().MoveCellSelection(move_dr, move_dc);
     }
     (void)ctx.Dismiss();
     (void)shared->grid_handle.RequestFocus(false);
   };
 
-  const std::vector<std::string> valid_opts = shared->controller.CellValidationOptions(row, col);
+  const std::vector<std::string> valid_opts = shared->controller.Spreadsheet().CellValidationOptions(row, col);
   Views box;
   box.Add(Theme(def,
                 TextField(val)
                     .OnChanged([val, draft, shared](const TextEditingValue& v) {
                       val = v;
                       *draft = v.text;
-                      shared->controller.SetFormulaEditingDraft(!v.text.empty() && v.text.front() == '=', v.text);
+                      shared->controller.Spreadsheet().SetFormulaEditingDraft(!v.text.empty() && v.text.front() == '=', v.text);
                     })
                     .OnSubmitted([finish] { finish(true, 1, 0); })
                     .With(Frame{.width = std::max(108.0F, rect.width + 24.0F),
@@ -1836,7 +1832,7 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
                             SpreadsheetSurfaceCallbacks callbacks) {
   const std::uint64_t d_rev = ControllerAccess::DocRevision(controller);
   const std::uint64_t u_rev = ControllerAccess::UiRevision(controller);
-  const std::size_t active_sheet = controller.ActiveSheetIndex();
+  const std::size_t active_sheet = controller.Spreadsheet().ActiveSheetIndex();
 
   auto scroll_x = UseState<float>(0.0F);
   auto scroll_y = UseState<float>(0.0F);
@@ -1901,7 +1897,7 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
           shared->inline_edit_active = false;
           shared->active_edit_layer.reset();
           if (*draft != orig) {
-            shared->controller.EditCell(r, c, *draft);
+            shared->controller.Spreadsheet().EditCell(r, c, *draft);
           }
         }
         if (*layer_box) {
@@ -1962,9 +1958,9 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
           return true;
         }
         auto doc = ControllerAccess::SharedDoc(controller);
-        if (!doc || !doc->WorkbookData() || doc->WorkbookData()->sheets.empty()) return false;
-        const auto& sheets = doc->WorkbookData()->sheets;
-        const Worksheet& ws = sheets[std::min(controller.ActiveSheetIndex(), sheets.size() - 1)];
+        if (!doc || !doc->AsWorkbook() || doc->AsWorkbook()->sheets.empty()) return false;
+        const auto& sheets = doc->AsWorkbook()->sheets;
+        const Worksheet& ws = sheets[std::min(controller.Spreadsheet().ActiveSheetIndex(), sheets.size() - 1)];
         const float zoom = controller.Zoom();
         const float row_h = std::max(22.0F, 26.0F * zoom);
         const float col_w = std::max(80.0F, 112.0F * zoom);
@@ -1985,10 +1981,10 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
       .On<ViewEvents::KeyDown>([shared, controller](const KeyEvent& ev) {
         if (shared->inline_edit_active) return false;
         auto doc = ControllerAccess::SharedDoc(controller);
-        if (!doc || !doc->WorkbookData() || doc->WorkbookData()->sheets.empty()) return false;
-        const auto& sheets = doc->WorkbookData()->sheets;
-        const Worksheet& ws = sheets[std::min(controller.ActiveSheetIndex(), sheets.size() - 1)];
-        const CellSelection sel = controller.ActiveCellSelection();
+        if (!doc || !doc->AsWorkbook() || doc->AsWorkbook()->sheets.empty()) return false;
+        const auto& sheets = doc->AsWorkbook()->sheets;
+        const Worksheet& ws = sheets[std::min(controller.Spreadsheet().ActiveSheetIndex(), sheets.size() - 1)];
+        const CellSelection sel = controller.Spreadsheet().ActiveCellSelection();
         const std::uint32_t max_r = std::max(shared->options.min_display_rows, ws.max_row + 30);
         const std::uint32_t max_c = std::max<std::uint32_t>({shared->options.min_display_cols, ws.max_col + 12, 36U});
         const bool ctrl = (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt;
@@ -2022,11 +2018,11 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
             return true;
           }
           if (ev.key == Key::Y && shared->options.editable) { controller.Redo(); return true; }
-          if (ev.key == Key::B && shared->options.editable) { controller.ToggleActiveCellBold(); return true; }
-          if (ev.key == Key::I && shared->options.editable) { controller.ToggleActiveCellItalic(); return true; }
-          if (ev.key == Key::U && shared->options.editable) { controller.ToggleActiveCellUnderline(); return true; }
+          if (ev.key == Key::B && shared->options.editable) { controller.Spreadsheet().ToggleActiveCellBold(); return true; }
+          if (ev.key == Key::I && shared->options.editable) { controller.Spreadsheet().ToggleActiveCellItalic(); return true; }
+          if (ev.key == Key::U && shared->options.editable) { controller.Spreadsheet().ToggleActiveCellUnderline(); return true; }
           if (ev.key == Key::L && ev.modifiers.shift && shared->options.editable) {
-            controller.ToggleAutoFilter();
+            controller.Spreadsheet().ToggleAutoFilter();
             return true;
           }
           auto jump_edge = [&](int dr, int dc) {
@@ -2059,8 +2055,8 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
                 c = static_cast<std::uint32_t>(tc);
               }
             }
-            if (ev.modifiers.shift) controller.SelectRange(sel.anchor_row, sel.anchor_col, r, c);
-            else controller.SelectCell(r, c);
+            if (ev.modifiers.shift) controller.Spreadsheet().SelectRange({{sel.anchor_row, sel.anchor_col}, {r, c}});
+            else controller.Spreadsheet().SelectCell(r, c);
           };
           if (ev.key == Key::ArrowUp) { jump_edge(-1, 0); return true; }
           if (ev.key == Key::ArrowDown) { jump_edge(1, 0); return true; }
@@ -2072,11 +2068,11 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
           if (extend) {
             const std::uint32_t nr = static_cast<std::uint32_t>(std::clamp<int>(static_cast<int>(sel.end_row) + dr, 1, static_cast<int>(max_r)));
             const std::uint32_t nc = static_cast<std::uint32_t>(std::clamp<int>(static_cast<int>(sel.end_col) + dc, 1, static_cast<int>(max_c)));
-            controller.SelectRange(sel.anchor_row, sel.anchor_col, nr, nc);
+            controller.Spreadsheet().SelectRange({{sel.anchor_row, sel.anchor_col}, {nr, nc}});
           } else {
             const std::uint32_t nr = static_cast<std::uint32_t>(std::clamp<int>(static_cast<int>(sel.anchor_row) + dr, 1, static_cast<int>(max_r)));
             const std::uint32_t nc = static_cast<std::uint32_t>(std::clamp<int>(static_cast<int>(sel.anchor_col) + dc, 1, static_cast<int>(max_c)));
-            controller.SelectCell(nr, nc);
+            controller.Spreadsheet().SelectCell(nr, nc);
           }
         };
 
@@ -2119,13 +2115,13 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
           case Key::Delete:
           case Key::Backspace:
             if (shared->options.editable) {
-              controller.ClearActiveCell();
+              controller.Spreadsheet().ClearActiveCell();
               return true;
             }
             return false;
           case Key::F2:
             if (shared->options.editable) {
-              open_editor_at_anchor(controller.ActiveFormulaBarText());
+              open_editor_at_anchor(controller.Spreadsheet().ActiveFormulaBarText());
               return true;
             }
             return false;

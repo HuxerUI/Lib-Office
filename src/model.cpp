@@ -1,7 +1,8 @@
-#include <huxerui/office/model.h>
+#include <huxerui/office/document.h>
 #include <huxerui/office/export.h>
 #include <huxerui/office/package.h>
 
+#include "internal/comments.h"
 #include "internal/number_format.h"
 #include "internal/search_util.h"
 #include "internal/zip.h"
@@ -52,11 +53,15 @@ struct FormulaVal {
   bool boolean = false;
 
   static FormulaVal FromNum(double v) { return FormulaVal{.kind = Kind::Number, .num = v}; }
+
   static FormulaVal FromStr(std::string s) { return FormulaVal{.kind = Kind::String, .str = std::move(s)}; }
+
   static FormulaVal FromBool(bool b) { return FormulaVal{.kind = Kind::Bool, .num = b ? 1.0 : 0.0, .boolean = b}; }
+
   static FormulaVal FromErr(std::string code) { return FormulaVal{.kind = Kind::Error, .str = std::move(code)}; }
 
   bool IsError() const { return kind == Kind::Error; }
+
   double AsNumber(bool& ok) const {
     if (kind == Kind::Number) { ok = true; return num; }
     if (kind == Kind::Bool) { ok = true; return boolean ? 1.0 : 0.0; }
@@ -69,11 +74,13 @@ struct FormulaVal {
     ok = false;
     return 0.0;
   }
+
   std::string AsString() const {
     if (kind == Kind::String || kind == Kind::Error) return str;
     if (kind == Kind::Bool) return boolean ? "TRUE" : "FALSE";
     return FormatCleanDouble(num);
   }
+
   bool AsBool() const {
     if (kind == Kind::Bool) return boolean;
     if (kind == Kind::Number) return std::fabs(num) > 1e-15;
@@ -154,7 +161,7 @@ private:
     const std::size_t colon = tok.find(':');
     if (colon == std::string_view::npos) {
       if (auto rc = CellAddress::Parse(tok)) {
-        return CellRangeSpec{target, rc->first, rc->second, rc->first, rc->second, true};
+        return CellRangeSpec{target, rc->row, rc->col, rc->row, rc->col, true};
       }
       return {};
     }
@@ -164,8 +171,8 @@ private:
       error_ = "#REF!";
       return {};
     }
-    return CellRangeSpec{target, std::min(a->first, b->first), std::min(a->second, b->second),
-                         std::max(a->first, b->first), std::max(a->second, b->second), true};
+    return CellRangeSpec{target, std::min(a->row, b->row), std::min(a->col, b->col),
+                         std::max(a->row, b->row), std::max(a->col, b->col), true};
   }
 
   static FormulaVal CellToVal(const OfficeCell* c) {
@@ -1119,7 +1126,7 @@ private:
     if (lo == "true") return FormulaVal::FromBool(true);
     if (lo == "false") return FormulaVal::FromBool(false);
     if (auto rc = CellAddress::Parse(ident)) {
-      return CellToVal(sheet_.CellAt(rc->first, rc->second));
+      return CellToVal(sheet_.CellAt(rc->row, rc->col));
     }
     error_ = "#NAME?";
     return FormulaVal::FromErr("#NAME?");
@@ -1133,6 +1140,29 @@ private:
 };
 
 } // namespace
+
+std::string_view SlideLayoutName(SlideLayout layout) noexcept {
+  switch (layout) {
+    case SlideLayout::TitleSlide: return "Title Slide";
+    case SlideLayout::TitleAndContent: return "Title & Content";
+    case SlideLayout::TwoColumn: return "Two Column";
+    case SlideLayout::SectionHeader: return "Section Header";
+    case SlideLayout::PictureAndCaption: return "Picture & Caption";
+    case SlideLayout::Blank: return "Blank";
+  }
+  return {};
+}
+
+std::string_view SlideTransitionName(SlideTransitionEffect transition) noexcept {
+  switch (transition) {
+    case SlideTransitionEffect::None: return "none";
+    case SlideTransitionEffect::Fade: return "fade";
+    case SlideTransitionEffect::Push: return "push";
+    case SlideTransitionEffect::Wipe: return "wipe";
+    case SlideTransitionEffect::Zoom: return "zoom";
+  }
+  return {};
+}
 
 std::string CellAddress::ColumnToLetters(std::uint32_t col_1based) {
   if (col_1based == 0) return {};
@@ -1151,7 +1181,7 @@ std::string CellAddress::Format(std::uint32_t row_1based, std::uint32_t col_1bas
   return ColumnToLetters(col_1based) + std::to_string(row_1based);
 }
 
-std::optional<std::pair<std::uint32_t, std::uint32_t>> CellAddress::Parse(std::string_view ref) {
+std::optional<CellPosition> CellAddress::Parse(std::string_view ref) {
   std::uint32_t col = 0;
   std::uint32_t row = 0;
   std::size_t i = 0;
@@ -1172,7 +1202,21 @@ std::optional<std::pair<std::uint32_t, std::uint32_t>> CellAddress::Parse(std::s
     ++i;
   }
   if (i == row_start || i != ref.size() || row == 0 || col == 0) return std::nullopt;
-  return std::pair<std::uint32_t, std::uint32_t>{row, col};
+  return CellPosition{row, col};
+}
+
+std::optional<CellRange> CellAddress::ParseRange(std::string_view ref) {
+  const auto parse = [](std::string_view part) {
+    while (!part.empty() && (part.front() == ' ' || part.front() == '\t')) part.remove_prefix(1);
+    while (!part.empty() && (part.back() == ' ' || part.back() == '\t')) part.remove_suffix(1);
+    return Parse(part);
+  };
+  const auto colon = ref.find(':');
+  const auto start = parse(ref.substr(0, colon));
+  if (!start) return std::nullopt;
+  const auto end = colon == std::string_view::npos ? start : parse(ref.substr(colon + 1));
+  if (!end) return std::nullopt;
+  return CellRange{*start, *end};
 }
 
 std::string OfficeParagraph::PlainText(bool include_deletions) const {
@@ -1293,12 +1337,12 @@ OfficeCell* Worksheet::MutableCellAt(std::uint32_t row, std::uint32_t col) noexc
 }
 
 const OfficeCell* Worksheet::CellByRef(std::string_view a1_ref) const noexcept {
-  if (auto rc = CellAddress::Parse(a1_ref)) return CellAt(rc->first, rc->second);
+  if (auto rc = CellAddress::Parse(a1_ref)) return CellAt(rc->row, rc->col);
   return nullptr;
 }
 
-void Worksheet::SetCellInput(std::uint32_t row, std::uint32_t col, std::string_view input) {
-  if (row == 0 || col == 0) return;
+bool Worksheet::SetCellInput(std::uint32_t row, std::uint32_t col, std::string_view input) {
+  if (row == 0 || col == 0) return false;
 
   // Locate or insert SheetRow in sorted order
   auto row_it = std::lower_bound(rows.begin(), rows.end(), row,
@@ -1306,13 +1350,24 @@ void Worksheet::SetCellInput(std::uint32_t row, std::uint32_t col, std::string_v
   if (input.empty()) {
     if (row_it != rows.end() && row_it->row_index == row) {
       auto& cells = row_it->cells;
-      cells.erase(std::remove_if(cells.begin(), cells.end(),
-                                 [col](const OfficeCell& c) { return c.col == col; }),
-                  cells.end());
+      auto cell = std::find_if(cells.begin(), cells.end(), [col](const OfficeCell& c) { return c.col == col; });
+      if (cell != cells.end()) {
+        if (cell->comment.empty()) {
+          cells.erase(cell);
+        } else {
+          cell->raw_value.clear();
+          cell->formatted_value.clear();
+          cell->formula.clear();
+          cell->numeric_value.reset();
+          cell->bool_value.reset();
+          cell->has_cached_value = false;
+          cell->type = CellValueType::Empty;
+        }
+      }
       if (cells.empty()) rows.erase(row_it);
     }
     RecalculateFormulas();
-    return;
+    return true;
   }
 
   if (row_it == rows.end() || row_it->row_index != row) {
@@ -1382,6 +1437,7 @@ void Worksheet::SetCellInput(std::uint32_t row, std::uint32_t col, std::string_v
   max_row = std::max(max_row, row);
   max_col = std::max(max_col, col);
   RecalculateFormulas();
+  return true;
 }
 
 void Worksheet::RecalculateFormulas(const Workbook* workbook) {
@@ -1442,10 +1498,10 @@ void Worksheet::RecalculateFormulas(const Workbook* workbook) {
     auto a = CellAddress::Parse(std::string_view(ch.source_range).substr(0, colon));
     auto b = CellAddress::Parse(std::string_view(ch.source_range).substr(colon + 1));
     if (!a || !b) continue;
-    const std::uint32_t r0 = std::min(a->first, b->first);
-    const std::uint32_t r1 = std::max(a->first, b->first);
-    const std::uint32_t c0 = std::min(a->second, b->second);
-    const std::uint32_t c1 = std::max(a->second, b->second);
+    const std::uint32_t r0 = std::min(a->row, b->row);
+    const std::uint32_t r1 = std::max(a->row, b->row);
+    const std::uint32_t c0 = std::min(a->col, b->col);
+    const std::uint32_t c1 = std::max(a->col, b->col);
     const std::uint32_t val_col = (c1 > c0) ? c1 : c0;
     const std::uint32_t label_col = (c1 > c0) ? c0 : (val_col > 1 ? 1U : val_col);
     std::vector<std::string> cats;
@@ -1467,6 +1523,7 @@ void Worksheet::RecalculateFormulas(const Workbook* workbook) {
 
 void Worksheet::InsertRow(std::uint32_t row_index) {
   if (row_index == 0) row_index = 1;
+  internal::ShiftSheetComments(*this, &CellPosition::row, row_index, 1);
   for (auto& r : rows) {
     if (r.row_index >= row_index) {
       r.row_index += 1;
@@ -1544,14 +1601,14 @@ OfficeResult<OfficeDocument> OfficeDocument::Open(std::span<const std::byte> byt
 }
 
 Task<OfficeResult<OfficeDocument>> OfficeDocument::OpenAsync(File file,
-                                                                      ParseOptions options) {
+                                                             ParseOptions options) {
   co_return co_await RunWorker([f = std::move(file), opts = std::move(options)]() {
     return OfficeDocument::Open(f, opts);
   });
 }
 
 Task<OfficeResult<OfficeDocument>> OfficeDocument::OpenAsync(FileReference file,
-                                                                      ParseOptions options) {
+                                                             ParseOptions options) {
   auto pkg = co_await OfficePackage::OpenAsync(std::move(file), options.open);
   if (!pkg.Succeeded()) co_return OfficeResult<OfficeDocument>::Failure(std::move(pkg.Error()));
   co_return co_await pkg.Value().ReadDocumentAsync(std::move(options));
@@ -1559,10 +1616,9 @@ Task<OfficeResult<OfficeDocument>> OfficeDocument::OpenAsync(FileReference file,
 
 OfficeDocument OfficeDocument::CreateWord(std::string title) {
   OfficeDocument doc;
-  doc.format_ = DocumentFormat::Docx;
   doc.producer_.producer = DocumentProducer::LibOffice;
   doc.metadata_.title = std::move(title);
-  auto& w = doc.EnsureWord();
+  auto& w = doc.content_.emplace<WordDocument>();
   w.sections.push_back(PageSetup{});
   w.blocks.push_back(DocumentBlock{
       .kind = BlockKind::Paragraph,
@@ -1573,40 +1629,27 @@ OfficeDocument OfficeDocument::CreateWord(std::string title) {
 
 OfficeDocument OfficeDocument::CreateWorkbook(std::string title) {
   OfficeDocument doc;
-  doc.format_ = DocumentFormat::Xlsx;
   doc.producer_.producer = DocumentProducer::LibOffice;
   doc.metadata_.title = std::move(title);
-  auto& wb = doc.EnsureWorkbook();
+  auto& wb = doc.content_.emplace<Workbook>();
   wb.sheets.push_back(Worksheet{.name = "Sheet1", .sheet_id = "1"});
   return doc;
 }
 
 OfficeDocument OfficeDocument::CreatePresentation(std::string title) {
   OfficeDocument doc;
-  doc.format_ = DocumentFormat::Pptx;
   doc.producer_.producer = DocumentProducer::LibOffice;
   doc.metadata_.title = std::move(title);
-  auto& p = doc.EnsurePresentation();
+  auto& p = doc.content_.emplace<Presentation>();
   p.slides.push_back(Slide{.index = 1, .slide_id = "256", .title = doc.metadata_.title});
   return doc;
 }
 
-WordDocument& OfficeDocument::EnsureWord() {
-  format_ = DocumentFormat::Docx;
-  if (!word_) word_.emplace();
-  return *word_;
-}
-
-Workbook& OfficeDocument::EnsureWorkbook() {
-  format_ = DocumentFormat::Xlsx;
-  if (!workbook_) workbook_.emplace();
-  return *workbook_;
-}
-
-Presentation& OfficeDocument::EnsurePresentation() {
-  format_ = DocumentFormat::Pptx;
-  if (!presentation_) presentation_.emplace();
-  return *presentation_;
+DocumentFormat OfficeDocument::Format() const noexcept {
+  if (AsWord()) return DocumentFormat::Docx;
+  if (AsWorkbook()) return DocumentFormat::Xlsx;
+  if (AsPresentation()) return DocumentFormat::Pptx;
+  return DocumentFormat::Unknown;
 }
 
 const MediaAsset* OfficeDocument::FindMedia(std::string_view id) const noexcept {
@@ -1616,11 +1659,39 @@ const MediaAsset* OfficeDocument::FindMedia(std::string_view id) const noexcept 
 
 std::vector<SearchMatch> OfficeDocument::Search(std::string_view query, SearchOptions options) const {
   std::vector<SearchMatch> matches;
-  if (query.empty()) return matches;
+  if (query.empty() || options.max_matches == 0) return matches;
 
-  if (format_ == DocumentFormat::Docx && word_) {
-    for (std::size_t i = 0; i < word_->blocks.size() && matches.size() < options.max_matches; ++i) {
-      const auto& blk = word_->blocks[i];
+  auto add_comment = [&](SearchMatch match, const std::string& text, const OfficeComment* thread) {
+    auto add_message = [&](const std::string& message) {
+      const auto spans = internal::FindQuerySpans(message, query, options);
+      if (spans.empty()) return;
+      const auto [first, last] = spans.front();
+      std::size_t begin = first > 40 ? first - 40 : 0;
+      std::size_t end = std::min(message.size(), std::max(last, begin + 100));
+      while (begin && (message[begin] & 0xc0) == 0x80) --begin;
+      while (end < message.size() && (message[end] & 0xc0) == 0x80) ++end;
+      match.snippet = (begin ? "..." : "") + message.substr(begin, end - begin);
+      if (end < message.size()) match.snippet += "...";
+      matches.push_back(match);
+    };
+    match.kind = SearchMatchKind::Comment;
+    match.locator += match.locator.ends_with(':') ? "comment" : ",comment";
+    if (match.comment_index) match.locator += "=" + std::to_string(*match.comment_index + 1);
+    add_message(text);
+    if (!thread) return;
+    const auto base = match.locator.size();
+    for (std::size_t r = 0; r < thread->replies.size() && matches.size() < options.max_matches; ++r) {
+      match.kind = SearchMatchKind::CommentReply;
+      match.reply_index = r;
+      match.locator.resize(base);
+      match.locator += ",reply=" + std::to_string(r + 1);
+      add_message(thread->replies[r]);
+    }
+  };
+
+  if (const auto* word = AsWord()) {
+    for (std::size_t i = 0; i < word->blocks.size() && matches.size() < options.max_matches; ++i) {
+      const auto& blk = word->blocks[i];
       std::string text;
       if (blk.kind == BlockKind::Paragraph) text = blk.paragraph.PlainText();
       else if (blk.kind == BlockKind::Table) {
@@ -1636,9 +1707,18 @@ std::vector<SearchMatch> OfficeDocument::Search(std::string_view query, SearchOp
             .block_index = i});
       }
     }
-  } else if (format_ == DocumentFormat::Xlsx && workbook_) {
-    for (std::size_t s = 0; s < workbook_->sheets.size() && matches.size() < options.max_matches; ++s) {
-      const auto& ws = workbook_->sheets[s];
+    if (options.search_comments) {
+      for (std::size_t i = 0; i < word->comments.size() && matches.size() < options.max_matches; ++i) {
+        const auto& comment = word->comments[i];
+        auto block = internal::WordCommentBlock(comment.anchor);
+        if (block && *block >= word->blocks.size()) block.reset();
+        add_comment({.locator = block ? comment.anchor : "docx:", .block_index = block, .comment_index = i},
+                    comment.text, &comment);
+      }
+    }
+  } else if (const auto* workbook = AsWorkbook()) {
+    for (std::size_t s = 0; s < workbook->sheets.size() && matches.size() < options.max_matches; ++s) {
+      const auto& ws = workbook->sheets[s];
       for (const auto& row : ws.rows) {
         for (const auto& cell : row.cells) {
           const bool hit = internal::MatchesQuery(cell.DisplayText(), query, options) ||
@@ -1656,10 +1736,19 @@ std::vector<SearchMatch> OfficeDocument::Search(std::string_view query, SearchOp
         }
         if (matches.size() >= options.max_matches) break;
       }
+      if (options.search_comments && matches.size() < options.max_matches) {
+        internal::VisitSheetComments(ws, [&](std::optional<std::size_t> index, CellPosition pos, const std::string& text) {
+          std::string locator = "xlsx:" + ws.name;
+          if (pos.row && pos.col) locator += "!" + CellAddress::Format(pos.row, pos.col);
+          add_comment({.locator = std::move(locator), .sheet_index = s, .row = pos.row, .col = pos.col,
+                       .comment_index = index}, text, index ? &ws.comments[*index] : nullptr);
+          return matches.size() < options.max_matches;
+        });
+      }
     }
-  } else if (format_ == DocumentFormat::Pptx && presentation_) {
-    for (std::size_t i = 0; i < presentation_->slides.size() && matches.size() < options.max_matches; ++i) {
-      const auto& sl = presentation_->slides[i];
+  } else if (const auto* presentation = AsPresentation()) {
+    for (std::size_t i = 0; i < presentation->slides.size() && matches.size() < options.max_matches; ++i) {
+      const auto& sl = presentation->slides[i];
       std::string text = sl.title;
       for (const auto& el : sl.elements) text.append(" ").append(el.PlainText());
       if (options.search_notes) text.append(" ").append(sl.NotesText());
@@ -1668,6 +1757,12 @@ std::vector<SearchMatch> OfficeDocument::Search(std::string_view query, SearchOp
             .locator = "pptx:slide=" + std::to_string(sl.index),
             .snippet = !sl.title.empty() ? sl.title : (text.size() > 80 ? text.substr(0, 80) : text),
             .slide_index = i});
+      }
+      if (options.search_comments) {
+        for (std::size_t j = 0; j < sl.comments.size() && matches.size() < options.max_matches; ++j) {
+          add_comment({.locator = "pptx:slide=" + std::to_string(sl.index), .slide_index = i, .comment_index = j},
+                      sl.comments[j].text, &sl.comments[j]);
+        }
       }
     }
   }
@@ -1700,36 +1795,39 @@ DocumentStats OfficeDocument::Stats() const {
     }
   }
 
-  if (word_) {
-    for (const auto& b : word_->blocks) {
+  if (const auto* word = AsWord()) {
+    for (const auto& b : word->blocks) {
       if (b.kind == BlockKind::Paragraph) ++st.paragraph_count;
       else if (b.kind == BlockKind::Table) ++st.table_count;
     }
-    st.comment_count = word_->comments.size();
-    st.tracked_change_count = word_->tracked_changes.size();
+    st.comment_count = word->comments.size();
+    st.tracked_change_count = word->tracked_changes.size();
   }
-  if (workbook_) {
-    st.sheet_count = workbook_->sheets.size();
-    for (const auto& s : workbook_->sheets) {
+  if (const auto* workbook = AsWorkbook()) {
+    st.sheet_count = workbook->sheets.size();
+    for (const auto& s : workbook->sheets) {
       for (const auto& r : s.rows) st.cell_count += r.cells.size();
-      st.comment_count += s.comments.size();
+      internal::VisitSheetComments(s, [&](std::optional<std::size_t>, CellPosition, const std::string&) {
+        ++st.comment_count;
+        return true;
+      });
     }
   }
-  if (presentation_) {
-    st.slide_count = presentation_->slides.size();
-    for (const auto& s : presentation_->slides) st.comment_count += s.comments.size();
+  if (const auto* presentation = AsPresentation()) {
+    st.slide_count = presentation->slides.size();
+    for (const auto& s : presentation->slides) st.comment_count += s.comments.size();
   }
   return st;
 }
 
 std::string OfficeDocument::Summary() const {
   const auto st = Stats();
-  std::string out = std::string(FormatName(format_)) + " (" + std::string(ProducerName(producer_.producer)) + "): ";
-  if (format_ == DocumentFormat::Docx) {
+  std::string out = std::string(FormatName(Format())) + " (" + std::string(ProducerName(producer_.producer)) + "): ";
+  if (Format() == DocumentFormat::Docx) {
     out += std::to_string(st.paragraph_count) + " paragraphs, " + std::to_string(st.table_count) + " tables";
-  } else if (format_ == DocumentFormat::Xlsx) {
+  } else if (Format() == DocumentFormat::Xlsx) {
     out += std::to_string(st.sheet_count) + " sheets, " + std::to_string(st.cell_count) + " cells";
-  } else if (format_ == DocumentFormat::Pptx) {
+  } else if (Format() == DocumentFormat::Pptx) {
     out += std::to_string(st.slide_count) + " slides";
   } else {
     out += "empty";
@@ -1738,8 +1836,9 @@ std::string OfficeDocument::Summary() const {
 }
 
 bool OfficeDocument::SetParagraphText(std::size_t block_index, std::string text) {
-  if (!word_ || block_index >= word_->blocks.size()) return false;
-  auto& blk = word_->blocks[block_index];
+  auto* word = AsWord();
+  if (!word || block_index >= word->blocks.size()) return false;
+  auto& blk = word->blocks[block_index];
   if (blk.kind != BlockKind::Paragraph) return false;
   OfficeRun base_style = blk.paragraph.runs.empty() ? OfficeRun{} : blk.paragraph.runs.front();
   base_style.text = std::move(text);
@@ -1750,8 +1849,9 @@ bool OfficeDocument::SetParagraphText(std::size_t block_index, std::string text)
   return true;
 }
 
-std::size_t OfficeDocument::AppendParagraph(std::string text, std::uint32_t heading_level) {
-  auto& w = EnsureWord();
+std::optional<std::size_t> OfficeDocument::AppendParagraph(std::string text, std::uint32_t heading_level) {
+  if (!AsWord()) return std::nullopt;
+  auto& w = *AsWord();
   OfficeParagraph p;
   p.heading_level = heading_level;
   p.runs.push_back(OfficeRun{.text = std::move(text), .bold = (heading_level > 0)});
@@ -1760,54 +1860,62 @@ std::size_t OfficeDocument::AppendParagraph(std::string text, std::uint32_t head
 }
 
 bool OfficeDocument::AcceptAllTrackedChanges() {
-  if (!word_ || word_->tracked_changes.empty()) return false;
-  for (auto& blk : word_->blocks) {
+  auto* word = AsWord();
+  if (!word || word->tracked_changes.empty()) return false;
+  for (auto& blk : word->blocks) {
     if (blk.kind != BlockKind::Paragraph) continue;
     auto& runs = blk.paragraph.runs;
     runs.erase(std::remove_if(runs.begin(), runs.end(), [](const OfficeRun& r) { return r.is_deletion; }),
                runs.end());
     for (auto& r : runs) r.is_insertion = false;
   }
-  word_->tracked_changes.clear();
+  word->tracked_changes.clear();
   return true;
 }
 
 bool OfficeDocument::RejectAllTrackedChanges() {
-  if (!word_ || word_->tracked_changes.empty()) return false;
-  for (auto& blk : word_->blocks) {
+  auto* word = AsWord();
+  if (!word || word->tracked_changes.empty()) return false;
+  for (auto& blk : word->blocks) {
     if (blk.kind != BlockKind::Paragraph) continue;
     auto& runs = blk.paragraph.runs;
     runs.erase(std::remove_if(runs.begin(), runs.end(), [](const OfficeRun& r) { return r.is_insertion; }),
                runs.end());
     for (auto& r : runs) r.is_deletion = false;
   }
-  word_->tracked_changes.clear();
+  word->tracked_changes.clear();
   return true;
 }
 
 bool OfficeDocument::SetCellInput(std::size_t sheet_index, std::uint32_t row, std::uint32_t col,
                                   std::string_view input) {
-  if (!workbook_ || sheet_index >= workbook_->sheets.size()) return false;
-  workbook_->sheets[sheet_index].SetCellInput(row, col, input);
-  workbook_->RecalculateFormulas();
+  auto* workbook = AsWorkbook();
+  if (!workbook || sheet_index >= workbook->sheets.size()) return false;
+  if (!workbook->sheets[sheet_index].SetCellInput(row, col, input)) return false;
+  workbook->RecalculateFormulas();
   return true;
 }
 
-std::size_t OfficeDocument::AddWorksheet(std::string name) {
-  auto& wb = EnsureWorkbook();
+std::optional<std::size_t> OfficeDocument::AddWorksheet(std::string name) {
+  if (!AsWorkbook()) return std::nullopt;
+  auto& wb = *AsWorkbook();
   if (name.empty()) name = "Sheet" + std::to_string(wb.sheets.size() + 1);
   wb.sheets.push_back(Worksheet{.name = std::move(name), .sheet_id = std::to_string(wb.sheets.size() + 1)});
   return wb.sheets.size() - 1;
 }
 
 bool OfficeDocument::RenameWorksheet(std::size_t sheet_index, std::string new_name) {
-  if (!workbook_ || sheet_index >= workbook_->sheets.size() || new_name.empty()) return false;
-  workbook_->sheets[sheet_index].name = std::move(new_name);
+  auto* workbook = AsWorkbook();
+  if (!workbook || sheet_index >= workbook->sheets.size() || new_name.empty()) return false;
+  auto& sheet = workbook->sheets[sheet_index];
+  sheet.name = std::move(new_name);
+  internal::RemapSheetComments(sheet, [](CellPosition pos) { return pos; });
   return true;
 }
 
-std::size_t OfficeDocument::AddSlide(std::string title, std::string body) {
-  auto& pres = EnsurePresentation();
+std::optional<std::size_t> OfficeDocument::AddSlide(std::string title, std::string body) {
+  if (!AsPresentation()) return std::nullopt;
+  auto& pres = *AsPresentation();
   Slide s;
   s.index = static_cast<std::uint32_t>(pres.slides.size() + 1);
   s.slide_id = std::to_string(256 + pres.slides.size());
@@ -1837,35 +1945,38 @@ std::size_t OfficeDocument::AddSlide(std::string title, std::string body) {
 }
 
 bool OfficeDocument::DeleteSlide(std::size_t slide_index) {
-  if (!presentation_ || slide_index >= presentation_->slides.size() ||
-      presentation_->slides.size() <= 1) {
+  auto* presentation = AsPresentation();
+  if (!presentation || slide_index >= presentation->slides.size() ||
+      presentation->slides.size() <= 1) {
     return false;
   }
-  presentation_->slides.erase(presentation_->slides.begin() + static_cast<std::ptrdiff_t>(slide_index));
-  for (std::size_t i = 0; i < presentation_->slides.size(); ++i) {
-    presentation_->slides[i].index = static_cast<std::uint32_t>(i + 1);
+  presentation->slides.erase(presentation->slides.begin() + static_cast<std::ptrdiff_t>(slide_index));
+  for (std::size_t i = 0; i < presentation->slides.size(); ++i) {
+    presentation->slides[i].index = static_cast<std::uint32_t>(i + 1);
   }
   return true;
 }
 
 bool OfficeDocument::MoveSlide(std::size_t from_index, std::size_t to_index) {
-  if (!presentation_ || from_index >= presentation_->slides.size() ||
-      to_index >= presentation_->slides.size() || from_index == to_index) {
+  auto* presentation = AsPresentation();
+  if (!presentation || from_index >= presentation->slides.size() ||
+      to_index >= presentation->slides.size() || from_index == to_index) {
     return false;
   }
-  Slide moved = std::move(presentation_->slides[from_index]);
-  presentation_->slides.erase(presentation_->slides.begin() + static_cast<std::ptrdiff_t>(from_index));
-  presentation_->slides.insert(presentation_->slides.begin() + static_cast<std::ptrdiff_t>(to_index),
+  Slide moved = std::move(presentation->slides[from_index]);
+  presentation->slides.erase(presentation->slides.begin() + static_cast<std::ptrdiff_t>(from_index));
+  presentation->slides.insert(presentation->slides.begin() + static_cast<std::ptrdiff_t>(to_index),
                                std::move(moved));
-  for (std::size_t i = 0; i < presentation_->slides.size(); ++i) {
-    presentation_->slides[i].index = static_cast<std::uint32_t>(i + 1);
+  for (std::size_t i = 0; i < presentation->slides.size(); ++i) {
+    presentation->slides[i].index = static_cast<std::uint32_t>(i + 1);
   }
   return true;
 }
 
 bool OfficeDocument::SetSlideTitle(std::size_t slide_index, std::string title) {
-  if (!presentation_ || slide_index >= presentation_->slides.size()) return false;
-  auto& sl = presentation_->slides[slide_index];
+  auto* presentation = AsPresentation();
+  if (!presentation || slide_index >= presentation->slides.size()) return false;
+  auto& sl = presentation->slides[slide_index];
   sl.title = title;
   for (auto& el : sl.elements) {
     if (el.kind == SlideElementKind::Title) {
@@ -1877,8 +1988,9 @@ bool OfficeDocument::SetSlideTitle(std::size_t slide_index, std::string title) {
 }
 
 bool OfficeDocument::SetSlideBodyText(std::size_t slide_index, std::string body_text) {
-  if (!presentation_ || slide_index >= presentation_->slides.size()) return false;
-  auto& sl = presentation_->slides[slide_index];
+  auto* presentation = AsPresentation();
+  if (!presentation || slide_index >= presentation->slides.size()) return false;
+  auto& sl = presentation->slides[slide_index];
   std::vector<OfficeParagraph> paras;
   std::size_t pos = 0;
   while (pos <= body_text.size()) {
@@ -1899,8 +2011,9 @@ bool OfficeDocument::SetSlideBodyText(std::size_t slide_index, std::string body_
 }
 
 bool OfficeDocument::SetSlideNotes(std::size_t slide_index, std::string notes_text) {
-  if (!presentation_ || slide_index >= presentation_->slides.size()) return false;
-  auto& sl = presentation_->slides[slide_index];
+  auto* presentation = AsPresentation();
+  if (!presentation || slide_index >= presentation->slides.size()) return false;
+  auto& sl = presentation->slides[slide_index];
   sl.notes.clear();
   if (!notes_text.empty()) {
     sl.notes.push_back(OfficeParagraph{.runs = {OfficeRun{.text = std::move(notes_text)}}});
@@ -1919,7 +2032,7 @@ OfficeResult<void> OfficeDocument::Save(const File& destination, WriteOptions op
 }
 
 Task<OfficeResult<void>> OfficeDocument::SaveAsync(File destination,
-                                                            WriteOptions options) const {
+                                                   WriteOptions options) const {
   OfficeDocument snapshot = *this;
   auto bytes = co_await RunWorker([doc = std::move(snapshot), opts = options]() {
     return doc.SaveToBytes(opts);

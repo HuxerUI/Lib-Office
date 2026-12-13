@@ -221,7 +221,7 @@ void ParseShapeStyle(pugi::xml_node sp_pr, bool is_placeholder, bool is_txbox, S
   }
 }
 
-std::optional<OfficeChart> ParsePptChartPart(const PackageState& pkg, const std::string& chart_path) {
+std::optional<OfficeChart> ParsePptChartPart(const PackageImpl& pkg, const std::string& chart_path) {
   auto cxml = pkg.ReadXmlPart(chart_path);
   if (!cxml.Succeeded()) return std::nullopt;
   pugi::xml_node croot = FindChildLocal(cxml.Value().document_element(), "chart");
@@ -333,7 +333,7 @@ OfficeTable ParseDrawingTable(pugi::xml_node tbl_node,
   return table;
 }
 
-void ParseShapeTree(const PackageState& pkg,
+void ParseShapeTree(const PackageImpl& pkg,
                     std::vector<MediaAsset>* media,
                     bool extract_media_bytes,
                     std::vector<std::string>* fonts_used,
@@ -462,7 +462,7 @@ void ParseShapeTree(const PackageState& pkg,
 }
 
 struct PptxSharedContext {
-  std::shared_ptr<PackageState> pkg;
+  std::shared_ptr<PackageImpl> pkg;
   double width_pt = 960.0;
   double height_pt = 540.0;
   SlideMaster master;
@@ -470,7 +470,7 @@ struct PptxSharedContext {
   std::unordered_map<std::string, std::string> comment_authors;
 };
 
-OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr<PackageState> pkg) {
+OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr<PackageImpl> pkg) {
   const std::string main_path = pkg->MainPartPath();
   auto xml = pkg->ReadXmlPart(main_path);
   if (!xml.Succeeded()) {
@@ -588,10 +588,12 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
     for (pugi::xml_node ch : tr.children()) {
       if (ch.type() != pugi::node_element) continue;
       const std::string_view tname = NodeLocalName(ch);
-      if (tname == "fade" || tname == "push" || tname == "wipe" || tname == "zoom") {
-        slide.transition = std::string(tname);
-        break;
-      }
+      if (tname == "fade") slide.transition = SlideTransitionEffect::Fade;
+      else if (tname == "push") slide.transition = SlideTransitionEffect::Push;
+      else if (tname == "wipe") slide.transition = SlideTransitionEffect::Wipe;
+      else if (tname == "zoom") slide.transition = SlideTransitionEffect::Zoom;
+      else continue;
+      break;
     }
   }
   for (const auto& el : slide.elements) {
@@ -660,15 +662,15 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
 
 } // namespace
 
-OfficeResult<void> ParsePptxPackage(const PackageState& pkg,
+OfficeResult<void> ParsePptxPackage(const PackageImpl& pkg,
                                     const ParseOptions& options,
                                     OfficeDocument& doc) {
-  auto shared_pkg = std::shared_ptr<PackageState>(const_cast<PackageState*>(&pkg), [](PackageState*) {});
+  auto shared_pkg = std::shared_ptr<PackageImpl>(const_cast<PackageImpl*>(&pkg), [](PackageImpl*) {});
   auto ctx_res = LoadPptxContext(std::move(shared_pkg));
   if (!ctx_res.Succeeded()) return OfficeResult<void>::Failure(std::move(ctx_res.Error()));
 
   const auto& ctx = *ctx_res.Value();
-  Presentation& pres = doc.EnsurePresentation();
+  Presentation& pres = *doc.AsPresentation();
   pres.slide_width_pt = ctx.width_pt;
   pres.slide_height_pt = ctx.height_pt;
   pres.master = ctx.master;
@@ -717,11 +719,11 @@ OfficeResult<Slide> PresentationReader::ReadSlide(std::size_t slide_index) const
 }
 
 OfficeResult<PresentationReader> OfficePackage::OpenPresentationReader() const {
-  if (state_->Format() != DocumentFormat::Pptx) {
+  if (impl_->Format() != DocumentFormat::Pptx) {
     return OfficeResult<PresentationReader>::Failure(
         {OfficeErrorCode::UnsupportedFormat, "Package is not a PPTX presentation", {}, std::nullopt});
   }
-  auto ctx = internal::LoadPptxContext(state_);
+  auto ctx = internal::LoadPptxContext(impl_);
   if (!ctx.Succeeded()) return OfficeResult<PresentationReader>::Failure(std::move(ctx.Error()));
   auto impl = std::make_shared<PresentationReader::Impl>();
   impl->ctx = std::move(ctx.Value());

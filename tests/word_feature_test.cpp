@@ -19,13 +19,13 @@ OfficeController MakeWordController() {
 }
 
 const OfficeParagraph& Para(const OfficeController& c, std::size_t i) {
-  return c.Document()->Word()->blocks[i].paragraph;
+  return c.Document()->AsWord()->blocks[i].paragraph;
 }
 
 void TestParagraphSettingsApplyAndRoundTrip() {
   std::cout << "Running TestParagraphSettingsApplyAndRoundTrip...\n";
   OfficeController c = MakeWordController();
-  c.SelectBlock(1);
+  c.Word().SelectBlock(1);
   ParagraphSettings s;
   s.align = ParagraphAlign::Justify;
   s.outline_level = 2;
@@ -40,7 +40,7 @@ void TestParagraphSettingsApplyAndRoundTrip() {
   s.keep_with_next = true;
   s.keep_lines_together = true;
   s.widow_control = false;
-  EXPECT(c.ApplySelectedParagraphSettings(s));
+  EXPECT(c.Word().ApplyParagraphSettings(s));
   const auto& p = Para(c, 1);
   EXPECT(p.align == ParagraphAlign::Justify);
   EXPECT(p.heading_level == 2);
@@ -59,7 +59,7 @@ void TestParagraphSettingsApplyAndRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rp = reopened.Value().Word()->blocks[1].paragraph;
+  const auto& rp = reopened.Value().AsWord()->blocks[1].paragraph;
   EXPECT(Near(rp.indent_right_pt, 12.0));
   EXPECT(Near(rp.first_line_indent_pt, -24.0));
   EXPECT(rp.keep_lines_together);
@@ -71,14 +71,14 @@ void TestParagraphSettingsApplyAndRoundTrip() {
 void TestParagraphSettingsClampAndBodyLevel() {
   std::cout << "Running TestParagraphSettingsClampAndBodyLevel...\n";
   OfficeController c = MakeWordController();
-  c.SelectBlock(0);
+  c.Word().SelectBlock(0);
   ParagraphSettings s;
   s.outline_level = 0;
   s.indent_left_pt = 9999.0;
   s.first_line_indent_pt = -9999.0;
   s.line_spacing = 99.0;
   s.space_before_pt = -10.0;
-  EXPECT(c.ApplySelectedParagraphSettings(s));
+  EXPECT(c.Word().ApplyParagraphSettings(s));
   const auto& p = Para(c, 0);
   EXPECT(p.heading_level == 0);
   EXPECT(p.style_id.rfind("Heading", 0) != 0);
@@ -146,32 +146,32 @@ void TestTabStopsResolveParseAndRoundTrip() {
   EXPECT(ParseTabStopList("").empty());
 
   OfficeController c = MakeWordController();
-  c.SelectBlock(2);
-  EXPECT(c.AddSelectedParagraphTabStop(144.0, TabAlign::Right));
-  EXPECT(c.AddSelectedParagraphTabStop(72.0));
-  EXPECT(c.AddSelectedParagraphTabStop(143.0, TabAlign::Center));
+  c.Word().SelectBlock(2);
+  EXPECT(c.Word().AddTabStop(144.0, TabAlign::Right));
+  EXPECT(c.Word().AddTabStop(72.0));
+  EXPECT(c.Word().AddTabStop(143.0, TabAlign::Center));
   const auto& ts = Para(c, 2).tab_stops;
   EXPECT(ts.size() == 2);
   EXPECT(Near(ts[0].position_pt, 72.0));
   EXPECT(ts[1].align == TabAlign::Center);
-  EXPECT(!c.RemoveSelectedParagraphTabStop(300.0));
-  EXPECT(c.RemoveSelectedParagraphTabStop(75.0));
+  EXPECT(!c.Word().RemoveTabStop(300.0));
+  EXPECT(c.Word().RemoveTabStop(75.0));
   EXPECT(Para(c, 2).tab_stops.size() == 1);
-  EXPECT(c.SetSelectedParagraphTabStops({{432.0, TabAlign::Decimal}, {36.0, TabAlign::Left}}));
+  EXPECT(c.Word().SetTabStops({{432.0, TabAlign::Decimal}, {36.0, TabAlign::Left}}));
   EXPECT(Near(Para(c, 2).tab_stops[0].position_pt, 36.0));
 
   auto bytes = c.Document()->SaveToBytes();
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rts = reopened.Value().Word()->blocks[2].paragraph.tab_stops;
+  const auto& rts = reopened.Value().AsWord()->blocks[2].paragraph.tab_stops;
   EXPECT(rts.size() == 2);
   EXPECT(Near(rts[1].position_pt, 432.0) && rts[1].align == TabAlign::Decimal);
 
   ParagraphSettings s;
   s.tab_stops = ParseTabStopList("200R, 100");
-  c.SelectBlock(1);
-  EXPECT(c.ApplySelectedParagraphSettings(s));
+  c.Word().SelectBlock(1);
+  EXPECT(c.Word().ApplyParagraphSettings(s));
   EXPECT(Para(c, 1).tab_stops.size() == 2 && Near(Para(c, 1).tab_stops[0].position_pt, 100.0));
 }
 
@@ -190,9 +190,9 @@ void TestSquareImageWrapLineBoxAndCustomTableProps() {
   EXPECT(Near(br.x, 0.0) && Near(br.width, 250.0));
 
   OfficeController c = MakeWordController();
-  const std::size_t ti = c.InsertTable(3, 3);
-  EXPECT(c.SetTableCustomBorders(ti, {true, true, false, false, true, false}, 1.25, "2B579A"));
-  const auto& t1 = c.Document()->Word()->blocks[ti].table;
+  const std::size_t ti = c.Word().InsertTable(3, 3).value();
+  EXPECT(c.Word().SetTableCustomBorders(ti, {true, true, false, false, true, false}, 1.25, "2B579A"));
+  const auto& t1 = c.Document()->AsWord()->blocks[ti].table;
   EXPECT(t1.border_preset == TableBorderPreset::Custom);
   EXPECT(t1.EffectiveBorders() == (TableBorderSides{true, true, false, false, true, false}));
   EXPECT(Near(t1.border_width_pt, 1.25) && t1.border_color_rgb == "2B579A");
@@ -208,8 +208,8 @@ void TestSquareImageWrapLineBoxAndCustomTableProps() {
   tp.header_row = true;
   tp.banded_rows = false;
   tp.rows_cant_split = true;
-  EXPECT(c.ApplyTableProperties(ti, tp));
-  const auto& t2 = c.Document()->Word()->blocks[ti].table;
+  EXPECT(c.Word().ApplyTableProperties(ti, tp));
+  const auto& t2 = c.Document()->AsWord()->blocks[ti].table;
   EXPECT(t2.table_align == ParagraphAlign::Center);
   EXPECT(Near(t2.width_percent, 75.0) && Near(t2.cell_padding_pt, 9.0));
   EXPECT(t2.rows[0].is_header_row && t2.rows[1].cant_split && !t2.banded_rows);
@@ -218,7 +218,7 @@ void TestSquareImageWrapLineBoxAndCustomTableProps() {
   EXPECT(saved.Succeeded());
   auto reopened = OfficeDocument::Open(saved.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rt = reopened.Value().Word()->blocks[ti].table;
+  const auto& rt = reopened.Value().AsWord()->blocks[ti].table;
   EXPECT(rt.border_preset == TableBorderPreset::Custom);
   EXPECT(rt.EffectiveBorders() == tp.custom_borders);
   EXPECT(rt.table_align == ParagraphAlign::Center);
@@ -231,7 +231,7 @@ void TestSquareImageWrapLineBoxAndCustomTableProps() {
 void TestFontSettingsAndAdvancedSearchReplace() {
   std::cout << "Running TestFontSettingsAndAdvancedSearchReplace...\n";
   OfficeController c = MakeWordController();
-  c.SelectBlock(1);
+  c.Word().SelectBlock(1);
   FontSettings fs;
   fs.font_family = "Georgia";
   fs.font_size_pt = 14.5;
@@ -244,7 +244,7 @@ void TestFontSettingsAndAdvancedSearchReplace() {
   fs.highlight = "FFF59D";
   fs.char_spacing_pt = 2.5;
   fs.char_scale_percent = 120;
-  EXPECT(c.ApplySelectedFontSettings(fs));
+  EXPECT(c.Word().ApplyFontSettings(fs));
   const OfficeRun& r = Para(c, 1).runs.front();
   EXPECT(r.font_family == "Georgia" && r.font_size_pt && Near(*r.font_size_pt, 14.5));
   EXPECT(r.bold && r.italic && r.underline && r.strikethrough && r.superscript && !r.subscript);
@@ -255,7 +255,7 @@ void TestFontSettingsAndAdvancedSearchReplace() {
   EXPECT(saved.Succeeded());
   auto reopened = OfficeDocument::Open(saved.Value());
   EXPECT(reopened.Succeeded());
-  const OfficeRun& rr = reopened.Value().Word()->blocks[1].paragraph.runs.front();
+  const OfficeRun& rr = reopened.Value().AsWord()->blocks[1].paragraph.runs.front();
   EXPECT(Near(rr.char_spacing_pt, 2.5));
   EXPECT(rr.char_scale_percent == 120);
 

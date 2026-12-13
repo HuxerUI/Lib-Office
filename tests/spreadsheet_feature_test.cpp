@@ -10,137 +10,137 @@ namespace {
 
 OfficeController MakeSalesWorkbook() {
   OfficeController c(OfficeDocument::CreateWorkbook("Sales"));
-  c.EditCell(1, 1, "Region");
-  c.EditCell(1, 2, "Revenue");
-  c.EditCell(2, 1, "APAC");
-  c.EditCell(2, 2, "120");
-  c.EditCell(3, 1, "EMEA");
-  c.EditCell(3, 2, "80");
-  c.EditCell(4, 1, "AMER");
-  c.EditCell(4, 2, "200");
+  c.Spreadsheet().EditCell(1, 1, "Region");
+  c.Spreadsheet().EditCell(1, 2, "Revenue");
+  c.Spreadsheet().EditCell(2, 1, "APAC");
+  c.Spreadsheet().EditCell(2, 2, "120");
+  c.Spreadsheet().EditCell(3, 1, "EMEA");
+  c.Spreadsheet().EditCell(3, 2, "80");
+  c.Spreadsheet().EditCell(4, 1, "AMER");
+  c.Spreadsheet().EditCell(4, 2, "200");
   return c;
 }
 
 const Worksheet& ActiveSheet(const OfficeController& c) {
-  return c.Document()->WorkbookData()->sheets[c.ActiveSheetIndex()];
+  return c.Document()->AsWorkbook()->sheets[c.Spreadsheet().ActiveSheetIndex()];
 }
 
 void TestSheetChartEditResizeMoveRefresh() {
   std::cout << "Running TestSheetChartEditResizeMoveRefresh...\n";
   OfficeController c = MakeSalesWorkbook();
-  c.SelectRange(2, 1, 4, 2);
-  EXPECT(c.InsertChartFromSelection(ChartKind::Bar));
+  c.Spreadsheet().SelectRange({{2, 1}, {4, 2}});
+  EXPECT(c.Spreadsheet().InsertChartFromSelection(ChartKind::Bar));
   EXPECT(ActiveSheet(c).charts.size() == 1);
   EXPECT(ActiveSheet(c).charts[0].values.size() == 3);
 
-  EXPECT(c.MoveSheetChart(0, 0.0, 0.0));
+  EXPECT(c.Spreadsheet().MoveSheetChart(0, 0.0, 0.0));
   EXPECT(Near(ActiveSheet(c).charts[0].anchor_x_pt, 4.0));
   EXPECT(Near(ActiveSheet(c).charts[0].anchor_y_pt, 4.0));
 
-  EXPECT(c.ResizeSheetChart(0, 10.0, 5000.0));
+  EXPECT(c.Spreadsheet().ResizeSheetChart(0, 10.0, 5000.0));
   EXPECT(Near(ActiveSheet(c).charts[0].width_pt, 220.0));
   EXPECT(Near(ActiveSheet(c).charts[0].height_pt, 640.0));
 
-  EXPECT(c.EditSheetChart(0, "Revenue by Region", ChartKind::Pie, "A2:B4", {"X", "Y"}, {1.0, 2.0}));
+  EXPECT(c.Spreadsheet().EditSheetChart(0, "Revenue by Region", ChartKind::Pie, "A2:B4", {"X", "Y"}, {1.0, 2.0}));
   EXPECT(ActiveSheet(c).charts[0].title == "Revenue by Region");
   EXPECT(ActiveSheet(c).charts[0].kind == ChartKind::Pie);
   EXPECT(ActiveSheet(c).charts[0].values.size() == 2);
 
-  c.EditCell(3, 2, "95");
-  EXPECT(c.RefreshSheetChartFromRange(0, "$A$2:$B$4"));
+  c.Spreadsheet().EditCell(3, 2, "95");
+  EXPECT(c.Spreadsheet().RefreshSheetChartFromRange(0, "$A$2:$B$4"));
   EXPECT(ActiveSheet(c).charts[0].values.size() == 3);
   EXPECT(Near(ActiveSheet(c).charts[0].values[1], 95.0));
   EXPECT(ActiveSheet(c).charts[0].categories[2] == "AMER");
   EXPECT(ActiveSheet(c).charts[0].source_range == "A2:B4");
 
-  EXPECT(!c.RefreshSheetChartFromRange(0, "not-a-range"));
-  EXPECT(!c.ResizeSheetChart(5, 300.0, 200.0));
-  EXPECT(c.SetSheetChartKind(0, ChartKind::Line));
+  EXPECT(!c.Spreadsheet().RefreshSheetChartFromRange(0, "not-a-range"));
+  EXPECT(!c.Spreadsheet().ResizeSheetChart(5, 300.0, 200.0));
+  EXPECT(c.Spreadsheet().SetSheetChartKind(0, ChartKind::Line));
   EXPECT(ActiveSheet(c).charts[0].kind == ChartKind::Line);
   EXPECT(c.Undo());
   EXPECT(ActiveSheet(c).charts[0].kind == ChartKind::Pie);
-  EXPECT(c.RemoveSheetChart(0));
+  EXPECT(c.Spreadsheet().RemoveSheetChart(0));
   EXPECT(ActiveSheet(c).charts.empty());
 }
 
 void TestExpandedFormulaEngineAndAbsoluteFill() {
   std::cout << "Running TestExpandedFormulaEngineAndAbsoluteFill...\n";
   OfficeController c = MakeSalesWorkbook();
-  c.EditCell(1, 3, "Tier");
-  c.EditCell(2, 3, "A");
-  c.EditCell(3, 3, "B");
-  c.EditCell(4, 3, "A");
-  c.EditCell(1, 4, "Tax");
-  c.EditCell(2, 4, "0.1");
+  c.Spreadsheet().EditCell(1, 3, "Tier");
+  c.Spreadsheet().EditCell(2, 3, "A");
+  c.Spreadsheet().EditCell(3, 3, "B");
+  c.Spreadsheet().EditCell(4, 3, "A");
+  c.Spreadsheet().EditCell(1, 4, "Tax");
+  c.Spreadsheet().EditCell(2, 4, "0.1");
 
-  c.EditCell(6, 1, "=XLOOKUP(\"EMEA\", A2:A4, B2:B4, \"None\")");
+  c.Spreadsheet().EditCell(6, 1, "=XLOOKUP(\"EMEA\", A2:A4, B2:B4, \"None\")");
   EXPECT(Near(*ActiveSheet(c).CellAt(6, 1)->numeric_value, 80.0));
-  c.EditCell(6, 2, "=XLOOKUP(\"Missing\", A2:A4, B2:B4, \"Fallback\")");
+  c.Spreadsheet().EditCell(6, 2, "=XLOOKUP(\"Missing\", A2:A4, B2:B4, \"Fallback\")");
   EXPECT(ActiveSheet(c).CellAt(6, 2)->DisplayText() == "Fallback");
 
-  c.EditCell(6, 3, "=INDEX(B2:B4, MATCH(\"AMER\", A2:A4, 0))");
+  c.Spreadsheet().EditCell(6, 3, "=INDEX(B2:B4, MATCH(\"AMER\", A2:A4, 0))");
   EXPECT(Near(*ActiveSheet(c).CellAt(6, 3)->numeric_value, 200.0));
-  c.EditCell(6, 4, "=HLOOKUP(\"Revenue\", A1:C4, 3, FALSE)");
+  c.Spreadsheet().EditCell(6, 4, "=HLOOKUP(\"Revenue\", A1:C4, 3, FALSE)");
   EXPECT(Near(*ActiveSheet(c).CellAt(6, 4)->numeric_value, 80.0));
 
-  c.EditCell(7, 1, "=SUMIFS(B2:B4, C2:C4, \"A\", B2:B4, \">150\")");
+  c.Spreadsheet().EditCell(7, 1, "=SUMIFS(B2:B4, C2:C4, \"A\", B2:B4, \">150\")");
   EXPECT(Near(*ActiveSheet(c).CellAt(7, 1)->numeric_value, 200.0));
-  c.EditCell(7, 2, "=COUNTIFS(C2:C4, \"A\", B2:B4, \">=100\")");
+  c.Spreadsheet().EditCell(7, 2, "=COUNTIFS(C2:C4, \"A\", B2:B4, \">=100\")");
   EXPECT(Near(*ActiveSheet(c).CellAt(7, 2)->numeric_value, 2.0));
-  c.EditCell(7, 3, "=AVERAGEIF(C2:C4, \"A\", B2:B4)");
+  c.Spreadsheet().EditCell(7, 3, "=AVERAGEIF(C2:C4, \"A\", B2:B4)");
   EXPECT(Near(*ActiveSheet(c).CellAt(7, 3)->numeric_value, 160.0));
-  c.EditCell(7, 4, "=SUMPRODUCT(B2:B4, B2:B4)");
+  c.Spreadsheet().EditCell(7, 4, "=SUMPRODUCT(B2:B4, B2:B4)");
   EXPECT(Near(*ActiveSheet(c).CellAt(7, 4)->numeric_value, 120.0 * 120.0 + 80.0 * 80.0 + 200.0 * 200.0));
 
-  c.EditCell(8, 1, "=IFERROR(1/0, 99)");
+  c.Spreadsheet().EditCell(8, 1, "=IFERROR(1/0, 99)");
   EXPECT(Near(*ActiveSheet(c).CellAt(8, 1)->numeric_value, 99.0));
-  c.EditCell(8, 2, "=AND(B2>100, NOT(B3>100), OR(B4=200, FALSE))");
+  c.Spreadsheet().EditCell(8, 2, "=AND(B2>100, NOT(B3>100), OR(B4=200, FALSE))");
   EXPECT(ActiveSheet(c).CellAt(8, 2)->bool_value.value_or(false));
-  c.EditCell(8, 3, "=ISERROR(1/0)");
+  c.Spreadsheet().EditCell(8, 3, "=ISERROR(1/0)");
   EXPECT(ActiveSheet(c).CellAt(8, 3)->bool_value.value_or(false));
-  c.EditCell(8, 4, "=ISNUMBER(B2)");
+  c.Spreadsheet().EditCell(8, 4, "=ISNUMBER(B2)");
   EXPECT(ActiveSheet(c).CellAt(8, 4)->bool_value.value_or(false));
-  c.EditCell(8, 5, "=ISBLANK(Z99)");
+  c.Spreadsheet().EditCell(8, 5, "=ISBLANK(Z99)");
   EXPECT(ActiveSheet(c).CellAt(8, 5)->bool_value.value_or(false));
 
-  c.EditCell(9, 1, "=MID(\"HuxerUI-Office\", 9, 6)");
+  c.Spreadsheet().EditCell(9, 1, "=MID(\"HuxerUI-Office\", 9, 6)");
   EXPECT(ActiveSheet(c).CellAt(9, 1)->DisplayText() == "Office");
-  c.EditCell(9, 2, "=TRIM(\"  hello   world  \")");
+  c.Spreadsheet().EditCell(9, 2, "=TRIM(\"  hello   world  \")");
   EXPECT(ActiveSheet(c).CellAt(9, 2)->DisplayText() == "hello world");
-  c.EditCell(9, 3, "=SUBSTITUTE(\"a-b-c\", \"-\", \":\")");
+  c.Spreadsheet().EditCell(9, 3, "=SUBSTITUTE(\"a-b-c\", \"-\", \":\")");
   EXPECT(ActiveSheet(c).CellAt(9, 3)->DisplayText() == "a:b:c");
-  c.EditCell(9, 4, "=FIND(\"UI\", \"HuxerUI\")");
+  c.Spreadsheet().EditCell(9, 4, "=FIND(\"UI\", \"HuxerUI\")");
   EXPECT(Near(*ActiveSheet(c).CellAt(9, 4)->numeric_value, 6.0));
-  c.EditCell(9, 5, "=SEARCH(\"ui\", \"HuxerUI\")");
+  c.Spreadsheet().EditCell(9, 5, "=SEARCH(\"ui\", \"HuxerUI\")");
   EXPECT(Near(*ActiveSheet(c).CellAt(9, 5)->numeric_value, 6.0));
-  c.EditCell(9, 6, "=TEXTJOIN(\"|\", TRUE, A2:A4)");
+  c.Spreadsheet().EditCell(9, 6, "=TEXTJOIN(\"|\", TRUE, A2:A4)");
   EXPECT(ActiveSheet(c).CellAt(9, 6)->DisplayText() == "APAC|EMEA|AMER");
 
-  c.EditCell(10, 1, "=ROUNDUP(3.141, 2)");
+  c.Spreadsheet().EditCell(10, 1, "=ROUNDUP(3.141, 2)");
   EXPECT(Near(*ActiveSheet(c).CellAt(10, 1)->numeric_value, 3.15));
-  c.EditCell(10, 2, "=ROUNDDOWN(3.199, 2)");
+  c.Spreadsheet().EditCell(10, 2, "=ROUNDDOWN(3.199, 2)");
   EXPECT(Near(*ActiveSheet(c).CellAt(10, 2)->numeric_value, 3.19));
-  c.EditCell(10, 3, "=MOD(17, 5)");
+  c.Spreadsheet().EditCell(10, 3, "=MOD(17, 5)");
   EXPECT(Near(*ActiveSheet(c).CellAt(10, 3)->numeric_value, 2.0));
-  c.EditCell(10, 4, "=INT(4.9)");
+  c.Spreadsheet().EditCell(10, 4, "=INT(4.9)");
   EXPECT(Near(*ActiveSheet(c).CellAt(10, 4)->numeric_value, 4.0));
-  c.EditCell(10, 5, "=PMT(0.01, 12, 1200)");
+  c.Spreadsheet().EditCell(10, 5, "=PMT(0.01, 12, 1200)");
   EXPECT(Near(*ActiveSheet(c).CellAt(10, 5)->numeric_value, -106.6185, 0.05));
-  c.EditCell(10, 6, "=NPV(0.1, 110, 121)");
+  c.Spreadsheet().EditCell(10, 6, "=NPV(0.1, 110, 121)");
   EXPECT(Near(*ActiveSheet(c).CellAt(10, 6)->numeric_value, 200.0));
-  c.EditCell(10, 7, "=STDEV(B2:B4)");
+  c.Spreadsheet().EditCell(10, 7, "=STDEV(B2:B4)");
   EXPECT(Near(*ActiveSheet(c).CellAt(10, 7)->numeric_value, 61.101, 0.05));
-  c.EditCell(10, 8, "=TODAY()");
+  c.Spreadsheet().EditCell(10, 8, "=TODAY()");
   EXPECT(*ActiveSheet(c).CellAt(10, 8)->numeric_value > 45000.0);
-  c.EditCell(10, 9, "=NOW()");
+  c.Spreadsheet().EditCell(10, 9, "=NOW()");
   EXPECT(*ActiveSheet(c).CellAt(10, 9)->numeric_value >= *ActiveSheet(c).CellAt(10, 8)->numeric_value);
 
   // Absolute & mixed references preserved during AutoFill, and sheet-name prefixes untouched
-  c.AddSheet("Rates");
-  c.EditCell(2, 1, "2");
-  c.SetActiveSheet(0);
-  c.EditCell(2, 5, "=B2*$D$2+Rates!$A$2");
-  EXPECT(c.AutoFillRange(2, 5, 2, 5, 2, 5, 4, 5));
+  c.Spreadsheet().AddSheet("Rates");
+  c.Spreadsheet().EditCell(2, 1, "2");
+  c.Spreadsheet().SetActiveSheet(0);
+  c.Spreadsheet().EditCell(2, 5, "=B2*$D$2+Rates!$A$2");
+  EXPECT(c.Spreadsheet().AutoFill({{2, 5}, {2, 5}}, {{2, 5}, {4, 5}}));
   EXPECT(ActiveSheet(c).CellAt(3, 5)->formula == "B3*$D$2+Rates!$A$2");
   EXPECT(ActiveSheet(c).CellAt(4, 5)->formula == "B4*$D$2+Rates!$A$2");
   EXPECT(Near(*ActiveSheet(c).CellAt(4, 5)->numeric_value, 22.0));
@@ -151,14 +151,14 @@ void TestTsvPasteAutoFitRowValidationTextToColsNamesAndCf() {
   OfficeController c = MakeSalesWorkbook();
 
   // Multi-row/col TSV paste from external Excel/WPS
-  c.SelectCell(6, 1);
+  c.Spreadsheet().SelectCell(6, 1);
   EXPECT(c.PasteTextAtSelection("P1\t10\t20\r\nP2\t30\t40\n"));
   EXPECT(ActiveSheet(c).CellAt(6, 1)->DisplayText() == "P1");
   EXPECT(Near(*ActiveSheet(c).CellAt(7, 3)->numeric_value, 40.0));
 
   // Multiline text + AutoFitSheetRow
-  c.EditCell(8, 1, "Line 1\nLine 2\nLine 3");
-  EXPECT(c.AutoFitSheetRow(8));
+  c.Spreadsheet().EditCell(8, 1, "Line 1\nLine 2\nLine 3");
+  EXPECT(c.Spreadsheet().AutoFitSheetRow(8));
   bool found_h = false;
   for (const auto& sr : ActiveSheet(c).rows) {
     if (sr.row_index == 8 && sr.height_pt) {
@@ -169,60 +169,60 @@ void TestTsvPasteAutoFitRowValidationTextToColsNamesAndCf() {
   EXPECT(found_h);
 
   // Text to Columns
-  c.EditCell(9, 1, "Alice, Engineering, Lead");
-  c.EditCell(10, 1, "Bob, Design, Senior");
-  c.SelectRange(9, 1, 10, 1);
-  EXPECT(c.SplitSelectionTextToColumns(",") == 2);
+  c.Spreadsheet().EditCell(9, 1, "Alice, Engineering, Lead");
+  c.Spreadsheet().EditCell(10, 1, "Bob, Design, Senior");
+  c.Spreadsheet().SelectRange({{9, 1}, {10, 1}});
+  EXPECT(c.Spreadsheet().SplitSelectionTextToColumns(",") == 2);
   EXPECT(ActiveSheet(c).CellAt(9, 2)->DisplayText() == "Engineering");
   EXPECT(ActiveSheet(c).CellAt(10, 3)->DisplayText() == "Senior");
 
   // Data validation dropdowns
-  c.SelectRange(2, 5, 4, 5);
-  EXPECT(c.SetSelectionDataValidation({"Open", "Closed"}));
-  EXPECT(c.CellValidationOptions(3, 5).size() == 2);
-  EXPECT(c.CellValidationOptions(3, 5)[0] == "Open");
-  EXPECT(c.CellValidationOptions(1, 5).empty());
-  EXPECT(c.SetSelectionDataValidation({}));
-  EXPECT(c.CellValidationOptions(3, 5).empty());
+  c.Spreadsheet().SelectRange({{2, 5}, {4, 5}});
+  EXPECT(c.Spreadsheet().SetSelectionDataValidation({"Open", "Closed"}));
+  EXPECT(c.Spreadsheet().CellValidationOptions(3, 5).size() == 2);
+  EXPECT(c.Spreadsheet().CellValidationOptions(3, 5)[0] == "Open");
+  EXPECT(c.Spreadsheet().CellValidationOptions(1, 5).empty());
+  EXPECT(c.Spreadsheet().SetSelectionDataValidation({}));
+  EXPECT(c.Spreadsheet().CellValidationOptions(3, 5).empty());
 
   // Named range + Name Box jump
-  EXPECT(c.DefineNamedRange("SalesData", "A2:B4"));
-  EXPECT(c.SelectCellByAddress("SalesData"));
-  const CellSelection sel = c.ActiveCellSelection();
+  EXPECT(c.Spreadsheet().DefineNamedRange("SalesData", "A2:B4"));
+  EXPECT(c.Spreadsheet().SelectCellByAddress("SalesData"));
+  const CellSelection sel = c.Spreadsheet().ActiveCellSelection();
   EXPECT(sel.anchor_row == 2 && sel.anchor_col == 1 && sel.end_row == 4 && sel.end_col == 2);
-  EXPECT(c.RemoveNamedRange("SalesData"));
-  EXPECT(!c.SelectCellByAddress("SalesData"));
+  EXPECT(c.Spreadsheet().RemoveNamedRange("SalesData"));
+  EXPECT(!c.Spreadsheet().SelectCellByAddress("SalesData"));
 
   // Print area & ColorScale / DuplicateValues conditional rules
-  EXPECT(c.SetActiveSheetPrintArea("A1:D10"));
+  EXPECT(c.Spreadsheet().SetActiveSheetPrintArea("A1:D10"));
   EXPECT(ActiveSheet(c).print_area_ref == "A1:D10");
-  c.SelectRange(2, 2, 4, 2);
-  EXPECT(c.AddConditionalFormatRule(ConditionalRuleKind::ColorScale, 0.0, ""));
-  EXPECT(c.AddConditionalFormatRule(ConditionalRuleKind::DuplicateValues, 0.0, "FFDDE0", "9C0006"));
+  c.Spreadsheet().SelectRange({{2, 2}, {4, 2}});
+  EXPECT(c.Spreadsheet().AddConditionalFormatRule(ConditionalRuleKind::ColorScale, 0.0, ""));
+  EXPECT(c.Spreadsheet().AddConditionalFormatRule(ConditionalRuleKind::DuplicateValues, 0.0, "FFDDE0", "9C0006"));
   EXPECT(ActiveSheet(c).conditional_rules.size() == 2);
-  EXPECT(c.ClearConditionalFormatRules());
+  EXPECT(c.Spreadsheet().ClearConditionalFormatRules());
   EXPECT(ActiveSheet(c).conditional_rules.empty());
 }
 
 void TestXlsxChartPersistenceAndMultiSeries() {
   OfficeDocument doc = OfficeDocument::CreateWorkbook("ChartRoundTrip");
   OfficeController c(doc);
-  c.EditCell(1, 1, "Quarter");
-  c.EditCell(1, 2, "Revenue");
-  c.EditCell(1, 3, "Cost");
-  c.EditCell(2, 1, "Q1");
-  c.EditCell(2, 2, "120");
-  c.EditCell(2, 3, "80");
-  c.EditCell(3, 1, "Q2");
-  c.EditCell(3, 2, "185");
-  c.EditCell(3, 3, "110");
-  c.EditCell(4, 1, "Q3");
-  c.EditCell(4, 2, "240");
-  c.EditCell(4, 3, "140");
+  c.Spreadsheet().EditCell(1, 1, "Quarter");
+  c.Spreadsheet().EditCell(1, 2, "Revenue");
+  c.Spreadsheet().EditCell(1, 3, "Cost");
+  c.Spreadsheet().EditCell(2, 1, "Q1");
+  c.Spreadsheet().EditCell(2, 2, "120");
+  c.Spreadsheet().EditCell(2, 3, "80");
+  c.Spreadsheet().EditCell(3, 1, "Q2");
+  c.Spreadsheet().EditCell(3, 2, "185");
+  c.Spreadsheet().EditCell(3, 3, "110");
+  c.Spreadsheet().EditCell(4, 1, "Q3");
+  c.Spreadsheet().EditCell(4, 2, "240");
+  c.Spreadsheet().EditCell(4, 3, "140");
 
   // Multi-column selection populates primary series + extra_series automatically
-  c.SelectRange(1, 1, 4, 3);
-  EXPECT(c.InsertChartFromSelection(ChartKind::Bar));
+  c.Spreadsheet().SelectRange({{1, 1}, {4, 3}});
+  EXPECT(c.Spreadsheet().InsertChartFromSelection(ChartKind::Bar));
   EXPECT(ActiveSheet(c).charts.size() == 1);
   EXPECT(ActiveSheet(c).charts[0].series_name == "Revenue");
   EXPECT(ActiveSheet(c).charts[0].values.size() == 3);
@@ -230,25 +230,25 @@ void TestXlsxChartPersistenceAndMultiSeries() {
   EXPECT(ActiveSheet(c).charts[0].extra_series[0].name == "Cost");
   EXPECT(std::fabs(ActiveSheet(c).charts[0].extra_series[0].values[2] - 140.0) < 1e-6);
 
-  EXPECT(c.MoveSheetChart(0, 312.5, 84.0));
-  EXPECT(c.ResizeSheetChart(0, 420.0, 260.0));
-  EXPECT(c.SetSheetChartDisplayOptions(0, true, true));
-  EXPECT(c.AddSheetChartSeries(0, ChartSeries{.name = "Profit", .values = {40.0, 75.0, 100.0}, .color_rgb = "217346"}));
+  EXPECT(c.Spreadsheet().MoveSheetChart(0, 312.5, 84.0));
+  EXPECT(c.Spreadsheet().ResizeSheetChart(0, 420.0, 260.0));
+  EXPECT(c.Spreadsheet().SetSheetChartDisplayOptions(0, true, true));
+  EXPECT(c.Spreadsheet().AddSheetChartSeries(0, ChartSeries{.name = "Profit", .values = {40.0, 75.0, 100.0}, .color_rgb = "217346"}));
 
   // Add a second Pie chart + ColorScale / DuplicateValues rules to verify full XLSX round-trip
-  c.SelectRange(2, 1, 4, 2);
-  EXPECT(c.InsertChartFromSelection(ChartKind::Pie));
-  EXPECT(c.EditSheetChart(1, "Revenue Mix", ChartKind::Pie, "A2:B4", {"Q1", "Q2", "Q3"}, {120.0, 185.0, 240.0}));
-  EXPECT(c.SetSheetChartDisplayOptions(1, true, false));
-  c.SelectRange(2, 2, 4, 2);
-  EXPECT(c.AddConditionalFormatRule(ConditionalRuleKind::ColorScale, 0.0, ""));
-  EXPECT(c.AddConditionalFormatRule(ConditionalRuleKind::DuplicateValues, 0.0, "FFDDE0", "9C0006"));
+  c.Spreadsheet().SelectRange({{2, 1}, {4, 2}});
+  EXPECT(c.Spreadsheet().InsertChartFromSelection(ChartKind::Pie));
+  EXPECT(c.Spreadsheet().EditSheetChart(1, "Revenue Mix", ChartKind::Pie, "A2:B4", {"Q1", "Q2", "Q3"}, {120.0, 185.0, 240.0}));
+  EXPECT(c.Spreadsheet().SetSheetChartDisplayOptions(1, true, false));
+  c.Spreadsheet().SelectRange({{2, 2}, {4, 2}});
+  EXPECT(c.Spreadsheet().AddConditionalFormatRule(ConditionalRuleKind::ColorScale, 0.0, ""));
+  EXPECT(c.Spreadsheet().AddConditionalFormatRule(ConditionalRuleKind::DuplicateValues, 0.0, "FFDDE0", "9C0006"));
 
   auto saved = c.Document()->SaveToBytes();
   EXPECT(saved.Succeeded());
   auto opened = OfficeDocument::Open(saved.Value());
   EXPECT(opened.Succeeded());
-  const Workbook* wb = opened.Value().WorkbookData();
+  const Workbook* wb = opened.Value().AsWorkbook();
   EXPECT(wb != nullptr && !wb->sheets.empty());
   const Worksheet& ws = wb->sheets[0];
   EXPECT(ws.charts.size() == 2);

@@ -64,7 +64,7 @@ struct OfficeMenuOption {
 };
 
 struct SlideVisualTheme {
-  std::string id;
+  SlideTheme id;
   std::string name_en;
   std::string name_zh;
   Color slide_bg;
@@ -76,66 +76,92 @@ struct SlideVisualTheme {
 };
 
 std::string FormatExtName(DocumentFormat fmt);
+
 std::string SafeFirstUtf8CodePoint(std::string_view s, std::string_view fallback = "R");
+
 void SafeTruncateUtf8(std::string& s, std::size_t max_bytes);
+
 OfficePalette PaletteFor(DocumentFormat fmt, OfficeThemeMode mode = OfficeThemeMode::Light);
+
 Color ParseHexColor(std::string_view hex, Color fallback);
+
 Font MakeRunFont(std::string_view family, float size_px, FontWeight weight,
                           FontSlant slant);
+
 ThemeDefinition CompactInputTheme(Color accent, bool borderless, float font_size,
                                            FontWeight weight, Color text_color,
                                            float min_height = 24.0F, std::string_view family = {},
                                            Color bg = Color::Transparent());
+
 std::string FormatMetricNum(double v);
+
 std::string FontDisplayName(std::string_view family, bool is_zh);
+
 std::string FormatFontSizeLabel(double pt, bool is_zh);
+
 Bitmap BuildSampleInfographicBitmap();
-SlideVisualTheme ResolveSlideTheme(std::string_view id);
+
+SlideVisualTheme ResolveSlideTheme(SlideTheme id);
 
 View OfficeIcon(IconKind kind, Color color, float size = 16.0F);
+
 View OfficePopoverShell(View content, float width, const OfficePalette& pal);
+
 View BuildOfficeMenuRows(const PopupContext& ctx, const OfficePalette& pal,
                                   const std::vector<OfficeMenuOption>& options);
 
 void ShowOfficeMenuPopup(const PopupHandle& popup, const ViewHandle& anchor,
                          const OfficePalette& pal, std::vector<OfficeMenuOption> options,
                          float width = 200.0F, AnchorSide side = AnchorSide::Below);
+
 void ShowOfficeContextMenuAt(const PopupHandle& popup, Point window_pos,
                              const OfficePalette& pal,
                              std::function<View(const PopupContext&)> mini_bar,
                              std::vector<OfficeMenuOption> options, float width = 224.0F);
+
 void ShowFontFamilyPopup(const PopupHandle& popup, const ViewHandle& anchor,
                          const OfficePalette& pal, std::string current_family, bool is_zh,
                          std::string grp_sys, std::string grp_cjk, std::string grp_latin,
                          std::function<void(std::string)> on_pick);
+
 void ShowFontSizePopup(const PopupHandle& popup, const ViewHandle& anchor,
                        const OfficePalette& pal, double current_pt, std::string hdr_cn, std::string hdr_pt,
                        std::function<void(double)> on_pick);
+
 void ShowOfficeColorPopup(const PopupHandle& popup, const ViewHandle& anchor,
                           const OfficePalette& pal, std::string current_hex, std::string clear_label,
                           std::string theme_hdr, std::string std_hdr,
                           std::function<void(std::string)> on_pick);
+
 void ShowSlideLayoutPopup(const PopupHandle& popup, const ViewHandle& anchor,
                           const OfficePalette& pal, std::string current_layout,
-                          std::array<std::string, 6> labels, std::function<void(std::string)> on_pick);
+                          std::array<std::string, 6> labels, std::function<void(SlideLayout)> on_pick);
+
 void ShowCellStylePopup(const PopupHandle& popup, const ViewHandle& anchor,
                         const OfficePalette& pal, std::array<std::string, 7> labels,
-                        std::function<void(std::string)> on_pick);
+                        std::function<void(CellStylePreset)> on_pick);
 
 View RibbonGroup(View content, std::string title, const OfficePalette& pal, bool divider = true);
+
 View FlatToolBtn(View icon, std::string label, const OfficePalette& pal, bool active, bool enabled,
                           std::function<void()> on_click, bool show_caret = false);
+
 View MiniToggle(std::string label, const OfficePalette& pal, bool active, bool enabled,
                          FontWeight weight, FontSlant slant, TextDecoration deco,
                          std::function<void()> on_click, float width = 26.0F);
+
 View MiniIconToggle(IconKind icon, const OfficePalette& pal, bool active, bool enabled,
                              std::function<void()> on_click, float width = 26.0F);
+
 View ComboBoxTrigger(std::string value, float width, const OfficePalette& pal, ViewHandle anchor,
                               std::function<void()> on_click);
+
 View FontColorSplitBtn(Color bar_color, const OfficePalette& pal, ViewHandle anchor,
                                 std::function<void()> on_click);
+
 View IconColorSplitBtn(IconKind icon, Color bar_color, const OfficePalette& pal,
                                 ViewHandle anchor, std::function<void()> on_click);
+
 View StyleCard(std::string sample, std::string caption, float sample_sz, FontWeight sample_w,
                         FontSlant slant, Color sample_col, bool active, const OfficePalette& pal,
                         std::function<void()> on_click);

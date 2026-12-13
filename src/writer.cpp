@@ -1,5 +1,6 @@
-#include <huxerui/office/model.h>
+#include <huxerui/office/document.h>
 
+#include "internal/comments.h"
 #include "internal/zip.h"
 
 #include <pugixml.hpp>
@@ -10,6 +11,7 @@
 #include <cstring>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace huxerui::office {
 
@@ -287,7 +289,7 @@ void AppendDocxParagraph(pugi::xml_node parent,
 }
 
 OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions& opts) {
-  const WordDocument* w = doc.Word();
+  const WordDocument* w = doc.AsWord();
   if (!w) {
     return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::InvalidArgument, "Document does not contain Word content", {}, std::nullopt});
@@ -372,7 +374,22 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
   auto body = root.append_child("w:body");
   std::uint32_t doc_pr_id = 1;
 
-  for (const auto& blk : w->blocks) {
+  std::vector<std::string> comment_ids;
+  std::unordered_set<std::string> used_ids;
+  std::unordered_map<std::size_t, std::vector<std::size_t>> block_comments;
+  std::size_t next_id = 1;
+  for (const auto& comment : w->comments) {
+    auto id = comment.id;
+    while (id.empty() || !used_ids.insert(id).second) id = std::to_string(next_id++);
+    if (auto block = internal::WordCommentBlock(comment.anchor)) {
+      block_comments[*block].push_back(comment_ids.size());
+    }
+    comment_ids.push_back(std::move(id));
+  }
+
+  for (std::size_t i = 0; i < w->blocks.size(); ++i) {
+    const auto& blk = w->blocks[i];
+    const auto previous = body.last_child();
     if (blk.kind == BlockKind::Paragraph) {
       AppendDocxParagraph(body, blk.paragraph, ext_links);
     } else if (blk.kind == BlockKind::Table) {
@@ -563,6 +580,18 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
         }
       }
     }
+    if (auto it = block_comments.find(i); it != block_comments.end()) {
+      auto p = previous ? previous.next_sibling() : body.first_child();
+      if (p && std::string_view(p.name()) != "w:p") {
+        p = p.find_node([](pugi::xml_node node) { return std::string_view(node.name()) == "w:p"; });
+      }
+      if (p) {
+        for (auto index : it->second) {
+          auto ref = p.append_child("w:r").append_child("w:commentReference");
+          ref.append_attribute("w:id") = comment_ids[index].c_str();
+        }
+      }
+    }
   }
 
   // Emit headers & footers parts when present
@@ -712,7 +741,7 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     for (std::size_t i = 0; i < w->comments.size(); ++i) {
       const auto& c = w->comments[i];
       auto cn = croot.append_child("w:comment");
-      cn.append_attribute("w:id") = c.id.empty() ? std::to_string(i + 1).c_str() : c.id.c_str();
+      cn.append_attribute("w:id") = comment_ids[i].c_str();
       cn.append_attribute("w:author") = c.author.c_str();
       cn.append_attribute("w:date") = c.date.c_str();
       cn.append_child("w:p").append_child("w:r").append_child("w:t").text().set(c.text.c_str());
@@ -768,7 +797,7 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
 }
 
 OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions& opts) {
-  const Workbook* wb = doc.WorkbookData();
+  const Workbook* wb = doc.AsWorkbook();
   if (!wb || wb->sheets.empty()) {
     return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::InvalidArgument, "Document must contain at least one Worksheet", {}, std::nullopt});
@@ -1017,6 +1046,10 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
 
     std::vector<std::pair<std::string, std::string>> sheet_links;
     std::vector<std::pair<std::string, std::string>> cell_comments;
+    internal::VisitSheetComments(sheet, [&](std::optional<std::size_t>, CellPosition pos, const std::string& text) {
+      if (pos.row && pos.col) cell_comments.emplace_back(CellAddress::Format(pos.row, pos.col), text);
+      return true;
+    });
 
     // 4. sheetData
     auto sdata = sroot.append_child("sheetData");
@@ -1062,7 +1095,6 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
           cn.append_child("v").text().set(static_cast<unsigned long long>(intern(std::string(c.DisplayText()))));
         }
         if (!c.hyperlink.empty()) sheet_links.emplace_back(ref, c.hyperlink);
-        if (!c.comment.empty()) cell_comments.emplace_back(ref, c.comment);
       }
     }
 
@@ -1670,7 +1702,7 @@ void EmitDrawingParagraphs(pugi::xml_node tx_body, const SlideElement& el) {
 }
 
 OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions& opts) {
-  const Presentation* pres = doc.PresentationData();
+  const Presentation* pres = doc.AsPresentation();
   if (!pres || pres->slides.empty()) {
     return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::InvalidArgument, "Document must contain at least one Slide", {}, std::nullopt});
@@ -2096,14 +2128,13 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     }
 
     // Slide transition
-    if (slide.transition == "fade" || slide.transition == "push" ||
-        slide.transition == "wipe" || slide.transition == "zoom") {
+    if (slide.transition != SlideTransitionEffect::None) {
       auto tr = sroot.append_child("p:transition");
       tr.append_attribute("spd") = "med";
-      if (slide.transition == "fade") tr.append_child("p:fade");
-      else if (slide.transition == "push") tr.append_child("p:push").append_attribute("dir") = "l";
-      else if (slide.transition == "wipe") tr.append_child("p:wipe").append_attribute("dir") = "l";
-      else if (slide.transition == "zoom") tr.append_child("p:zoom").append_attribute("dir") = "in";
+      if (slide.transition == SlideTransitionEffect::Fade) tr.append_child("p:fade");
+      else if (slide.transition == SlideTransitionEffect::Push) tr.append_child("p:push").append_attribute("dir") = "l";
+      else if (slide.transition == SlideTransitionEffect::Wipe) tr.append_child("p:wipe").append_attribute("dir") = "l";
+      else if (slide.transition == SlideTransitionEffect::Zoom) tr.append_child("p:zoom").append_attribute("dir") = "in";
     }
 
     entries.push_back(MakeXmlEntry(spath, sdoc, opts.compress));
@@ -2196,7 +2227,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
 } // namespace
 
 OfficeResult<Bytes> OfficeDocument::SaveToBytes(WriteOptions options) const {
-  switch (format_) {
+  switch (Format()) {
     case DocumentFormat::Docx: return SerializeDocx(*this, options);
     case DocumentFormat::Xlsx: return SerializeXlsx(*this, options);
     case DocumentFormat::Pptx: return SerializePptx(*this, options);

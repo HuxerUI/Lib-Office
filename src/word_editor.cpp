@@ -1,5 +1,6 @@
 #include "internal/word_editor.h"
 #include "internal/chart_paint.h"
+#include "internal/comments.h"
 #include "internal/controller_access.h"
 #include "internal/para_layout.h"
 #include "internal/search_util.h"
@@ -1252,10 +1253,13 @@ public:
   explicit WordRichClient(std::shared_ptr<WordEditorState> shared) : shared_(std::move(shared)) {}
 
   void UpdateShared(std::shared_ptr<WordEditorState> shared) { shared_ = std::move(shared); }
+
   void Detach() { node_ = nullptr; }
+
   void AttachNode(ViewNode& node) { node_ = &node; }
 
   WordLayoutEngine& Layout() { return layout_; }
+
   const WordLayoutEngine& Layout() const { return layout_; }
 
   void SetViewportOrigin(Point origin) {
@@ -1264,14 +1268,17 @@ public:
       ++geometry_rev_;
     }
   }
+
   void BumpGeometry() { ++geometry_rev_; }
 
   Point DocToNode(Point p) const {
     return {p.x + viewport_origin_.x, p.y + viewport_origin_.y - shared_->scroll.Metrics().offset};
   }
+
   Point NodeToDoc(Point p) const {
     return {p.x - viewport_origin_.x, p.y - viewport_origin_.y + shared_->scroll.Metrics().offset};
   }
+
   Rect DocToNode(Rect r) const {
     const Point o = DocToNode(Point{r.x, r.y});
     return {o.x, o.y, r.width, r.height};
@@ -1279,9 +1286,9 @@ public:
 
   void SyncFromControllerIfExternal(std::uint64_t d_rev, std::uint64_t u_rev) {
     if (!layout_.valid || layout_.slots.empty()) return;
-    const WordSelection ws = shared_->controller.ActiveWordSelection();
-    const std::size_t sb = shared_->controller.SelectedBlockIndex();
-    const auto tc = shared_->controller.SelectedTableCell();
+    const WordSelection ws = shared_->controller.Word().Selection();
+    const std::size_t sb = shared_->controller.Word().SelectedBlockIndex();
+    const auto tc = shared_->controller.Word().SelectedTableCell();
 
     const bool need_init = !has_doc_selection_;
     const bool ext_sel_changed = (ws != synced_ctrl_word_sel_ || sb != synced_sel_block_ || tc != synced_table_cell_);
@@ -1315,9 +1322,9 @@ public:
           doc_selection_.affinity,
       };
     }
-    return ComputeSelectionFromController(shared_->controller.ActiveWordSelection(),
-                                          shared_->controller.SelectedBlockIndex(),
-                                          shared_->controller.SelectedTableCell());
+    return ComputeSelectionFromController(shared_->controller.Word().Selection(),
+                                          shared_->controller.Word().SelectedBlockIndex(),
+                                          shared_->controller.Word().SelectedTableCell());
   }
 
   void SetDocSelection(TextSelection sel, bool notify = true) {
@@ -1338,7 +1345,7 @@ public:
       table_slot_active_ = true;
       const std::size_t la = static_cast<std::size_t>(std::clamp<TextOffset>(sel.anchor - as.doc_start, 0, as.Length()));
       const std::size_t lf = static_cast<std::size_t>(std::clamp<TextOffset>(sel.active - fs.doc_start, 0, fs.Length()));
-      shared_->controller.SetTableCellSelection(fs.block_index, as.row, as.col, la, fs.row, fs.col, lf);
+      shared_->controller.Word().SetTableCellSelection(fs.block_index, {as.row, as.col, la}, {fs.row, fs.col, lf});
     } else {
       table_slot_active_ = false;
       const std::size_t ab = as.block_index;
@@ -1349,14 +1356,14 @@ public:
       const std::size_t fo = fs.is_table_cell
                                  ? (sel.active >= sel.anchor ? 1 : 0)
                                  : static_cast<std::size_t>(std::clamp<TextOffset>(sel.active - fs.doc_start, 0, fs.Length()));
-      shared_->controller.SetWordRangeSelection(ab, ao, fb, fo);
+      shared_->controller.Word().SetRangeSelection({ab, ao}, {fb, fo});
     }
 
     synced_doc_rev_ = ControllerAccess::DocRevision(shared_->controller);
     synced_ui_rev_ = ControllerAccess::UiRevision(shared_->controller);
-    synced_ctrl_word_sel_ = shared_->controller.ActiveWordSelection();
-    synced_sel_block_ = shared_->controller.SelectedBlockIndex();
-    synced_table_cell_ = shared_->controller.SelectedTableCell();
+    synced_ctrl_word_sel_ = shared_->controller.Word().Selection();
+    synced_sel_block_ = shared_->controller.Word().SelectedBlockIndex();
+    synced_table_cell_ = shared_->controller.Word().SelectedTableCell();
     ++local_rev_;
     if (notify) {
       RevealCaretInViewport();
@@ -1396,18 +1403,19 @@ public:
     if (shared_->options.editable) {
       for (const auto& sl : layout_.slots) {
         if (!sl.is_table_cell && sl.is_checklist && sl.marker_rect.Contains(doc_pt)) {
-          return shared_->controller.ToggleParagraphChecklistChecked(sl.block_index);
+          return shared_->controller.Word().ToggleParagraphChecklistChecked(sl.block_index);
         }
       }
     }
     // Ctrl+Click hyperlink activation
-    if (ctrl_pressed && shared_->callbacks.on_link_activated) {
+    if (ctrl_pressed && shared_->callbacks.on_link_activated && !layout_.slots.empty()) {
       std::size_t hit_slot = 0;
       const TextPosition hit = layout_.HitTest(doc_pt, &hit_slot);
       const auto& sl = layout_.slots[hit_slot];
+      if (!sl.box_rect.Contains(doc_pt)) return false;
       auto doc = ControllerAccess::SharedDoc(shared_->controller);
-      if (doc && doc->Word() && sl.block_index < doc->Word()->blocks.size()) {
-        const auto& blk = doc->Word()->blocks[sl.block_index];
+      if (doc && doc->AsWord() && sl.block_index < doc->AsWord()->blocks.size()) {
+        const auto& blk = doc->AsWord()->blocks[sl.block_index];
         auto find_link_in_para = [&](const OfficeParagraph& p, TextOffset u16_off) -> std::string {
           const std::string plain = p.PlainText();
           const std::size_t byte_off = Utf16ToUtf8Byte(plain, static_cast<std::size_t>(std::max<TextOffset>(0, u16_off)));
@@ -1448,15 +1456,15 @@ public:
   bool HandleTableEdgeButtonClick(Point node_pt) {
     if (!shared_->options.editable || !layout_.valid) return false;
     const Point doc_pt = NodeToDoc(node_pt);
-    const std::size_t sel_blk = shared_->controller.SelectedBlockIndex();
+    const std::size_t sel_blk = shared_->controller.Word().SelectedBlockIndex();
     for (const auto& t : layout_.tables) {
       if (t.block_index != sel_blk) continue;
       if (t.add_row_btn.Contains(doc_pt)) {
-        shared_->controller.InsertTableRow(t.block_index, t.row_count > 0 ? t.row_count - 1 : 0, true);
+        shared_->controller.Word().InsertTableRow(t.block_index, t.row_count > 0 ? t.row_count - 1 : 0, true);
         return true;
       }
       if (t.add_col_btn.Contains(doc_pt)) {
-        shared_->controller.InsertTableColumn(t.block_index, t.col_count > 0 ? t.col_count - 1 : 0, true);
+        shared_->controller.Word().InsertTableColumn(t.block_index, t.col_count > 0 ? t.col_count - 1 : 0, true);
         return true;
       }
     }
@@ -1502,6 +1510,7 @@ public:
   }
 
   std::optional<TextRange> CompositionRange() const noexcept { return composition_; }
+
   std::uint64_t LocalRevision() const noexcept { return local_rev_; }
 
   // TextInputClient overrides
@@ -1599,19 +1608,21 @@ public:
 
   enum class HeaderFooterEditMode : std::uint8_t { None = 0, Header, Footer };
   HeaderFooterEditMode HeaderFooterMode() const noexcept { return hf_mode_; }
+
   void SetHeaderFooterMode(HeaderFooterEditMode mode) {
     if (hf_mode_ != mode) {
       hf_mode_ = mode;
       ++local_rev_;
     }
   }
+
   bool EditHeaderFooterText(std::string_view insert, bool backspace) {
     if (hf_mode_ == HeaderFooterEditMode::None || !shared_->options.editable) return false;
     auto doc = ControllerAccess::SharedDoc(shared_->controller);
-    if (!doc || !doc->Word()) return false;
-    std::string h = doc->Word()->header_text;
-    std::string f = doc->Word()->footer_text;
-    const bool show_pn = doc->Word()->show_page_numbers;
+    if (!doc || !doc->AsWord()) return false;
+    std::string h = doc->AsWord()->header_text;
+    std::string f = doc->AsWord()->footer_text;
+    const bool show_pn = doc->AsWord()->show_page_numbers;
     std::string& target = (hf_mode_ == HeaderFooterEditMode::Header) ? h : f;
     if (backspace) {
       if (!target.empty()) {
@@ -1622,7 +1633,7 @@ public:
     } else if (!insert.empty()) {
       target.append(insert);
     }
-    shared_->controller.SetWordHeaderFooter(std::move(h), std::move(f), show_pn);
+    shared_->controller.Word().SetHeaderFooter(std::move(h), std::move(f), show_pn);
     ++local_rev_;
     return true;
   }
@@ -1648,12 +1659,12 @@ public:
     // Delete/Backspace removes a selected visual object (Image / Chart / Video)
     if ((event.key == Key::Delete || event.key == Key::Backspace) && shared_->options.editable) {
       auto doc = ControllerAccess::SharedDoc(shared_->controller);
-      const std::size_t sb = shared_->controller.SelectedBlockIndex();
-      if (doc && doc->Word() && sb < doc->Word()->blocks.size()) {
-        const BlockKind bk = doc->Word()->blocks[sb].kind;
+      const std::size_t sb = shared_->controller.Word().SelectedBlockIndex();
+      if (doc && doc->AsWord() && sb < doc->AsWord()->blocks.size()) {
+        const BlockKind bk = doc->AsWord()->blocks[sb].kind;
         if (bk == BlockKind::Image || bk == BlockKind::Chart || bk == BlockKind::Video ||
             bk == BlockKind::Toc || bk == BlockKind::PageBreak || bk == BlockKind::SectionBreak) {
-          shared_->controller.DeleteSelectedBlock();
+          shared_->controller.Word().DeleteSelectedBlock();
           has_doc_selection_ = false;
           ++content_bump_;
           return TextInputKeyResult::Handled;
@@ -1669,15 +1680,15 @@ public:
         return TextInputKeyResult::Handled;
       }
       if (event.key == Key::B && shared_->options.editable) {
-        shared_->controller.ToggleSelectedParagraphBold();
+        shared_->controller.Word().ToggleBold();
         return TextInputKeyResult::Handled;
       }
       if (event.key == Key::I && shared_->options.editable) {
-        shared_->controller.ToggleSelectedParagraphItalic();
+        shared_->controller.Word().ToggleItalic();
         return TextInputKeyResult::Handled;
       }
       if (event.key == Key::U && shared_->options.editable) {
-        shared_->controller.ToggleSelectedParagraphUnderline();
+        shared_->controller.Word().ToggleUnderline();
         return TextInputKeyResult::Handled;
       }
       if (event.key == Key::Z && shared_->options.editable) {
@@ -1762,8 +1773,8 @@ public:
               const auto& nsl = layout_.slots[si + 1];
               SetDocSelection(TextSelection{nsl.doc_start, nsl.doc_end, TextAffinity::Downstream});
             } else {
-              shared_->controller.InsertTableRow(cur_sl.block_index, cur_sl.row, true);
-              shared_->controller.SelectTableCell(cur_sl.block_index, cur_sl.row + 1, 0);
+              shared_->controller.Word().InsertTableRow(cur_sl.block_index, cur_sl.row, true);
+              shared_->controller.Word().SelectTableCell(cur_sl.block_index, cur_sl.row + 1, 0);
               has_doc_selection_ = false;
               ++content_bump_;
             }
@@ -1772,11 +1783,11 @@ public:
         }
         const bool at_para_start = (si < layout_.slots.size() && sel.IsCollapsed() &&
                                     sel.active == layout_.slots[si].doc_start);
-        if (at_para_start && shared_->controller.AdjustSelectedParagraphListLevel(mods.shift ? -1 : 1)) {
+        if (at_para_start && shared_->controller.Word().AdjustListLevel(mods.shift ? -1 : 1)) {
           return TextInputKeyResult::Handled;
         }
         if (mods.shift) {
-          shared_->controller.AdjustSelectedParagraphIndent(-24.0);
+          shared_->controller.Word().AdjustIndent(-24.0);
           return TextInputKeyResult::Handled;
         }
         ReplaceDocRange(sel.Range(), "\t");
@@ -1795,8 +1806,8 @@ public:
           ReplaceDocRange(sel.Range(), "");
           return TextInputKeyResult::Handled;
         }
-        const WordSelection ws = shared_->controller.ActiveWordSelection();
-        shared_->controller.SplitParagraphAt(ws.focus_block, ws.focus_utf16);
+        const WordSelection ws = shared_->controller.Word().Selection();
+        shared_->controller.Word().SplitParagraphAt(ws.focus_block, ws.focus_utf16);
         has_doc_selection_ = false;
         ++content_bump_;
         return TextInputKeyResult::Handled;
@@ -1813,7 +1824,7 @@ public:
         const auto& sl = layout_.slots[si];
         if (!sl.is_table_cell && sel.active == sl.doc_start) {
           if (sl.block_index > 0) {
-            if (shared_->controller.MergeParagraphWithPrevious(sl.block_index).has_value()) {
+            if (shared_->controller.Word().MergeParagraphWithPrevious(sl.block_index).has_value()) {
               has_doc_selection_ = false;
               ++content_bump_;
             }
@@ -1839,7 +1850,7 @@ public:
         if (!sl.is_table_cell && sel.active == sl.doc_end) {
           if (si + 1 < layout_.slots.size() && !layout_.slots[si + 1].is_table_cell &&
               layout_.slots[si + 1].block_index == sl.block_index + 1) {
-            if (shared_->controller.MergeParagraphWithPrevious(sl.block_index + 1).has_value()) {
+            if (shared_->controller.Word().MergeParagraphWithPrevious(sl.block_index + 1).has_value()) {
               has_doc_selection_ = false;
               ++content_bump_;
             }
@@ -2070,15 +2081,15 @@ private:
     if (s_idx == e_idx && sl_s.is_textbox) {
       const std::size_t ls = static_cast<std::size_t>(std::clamp<TextOffset>(range.start - sl_s.doc_start, 0, sl_s.Length()));
       const std::size_t le = static_cast<std::size_t>(std::clamp<TextOffset>(range.end - sl_s.doc_start, static_cast<TextOffset>(ls), sl_s.Length()));
-      shared_->controller.ReplaceTextBoxRange(sl_s.block_index, ls, le, text);
+      shared_->controller.Word().ReplaceTextBoxRange(sl_s.block_index, ls, le, text);
       const TextOffset next_doc = sl_s.doc_start + static_cast<TextOffset>(ls + Utf8ToUtf16Len(text));
       doc_selection_ = TextSelection{next_doc, next_doc, TextAffinity::Downstream};
       has_doc_selection_ = true;
       synced_doc_rev_ = ControllerAccess::DocRevision(shared_->controller);
       synced_ui_rev_ = ControllerAccess::UiRevision(shared_->controller);
-      synced_ctrl_word_sel_ = shared_->controller.ActiveWordSelection();
-      synced_sel_block_ = shared_->controller.SelectedBlockIndex();
-      synced_table_cell_ = shared_->controller.SelectedTableCell();
+      synced_ctrl_word_sel_ = shared_->controller.Word().Selection();
+      synced_sel_block_ = shared_->controller.Word().SelectedBlockIndex();
+      synced_table_cell_ = shared_->controller.Word().SelectedTableCell();
       ++content_bump_;
       return true;
     }
@@ -2086,15 +2097,15 @@ private:
     if (s_idx == e_idx && sl_s.is_table_cell) {
       const std::size_t ls = static_cast<std::size_t>(std::clamp<TextOffset>(range.start - sl_s.doc_start, 0, sl_s.Length()));
       const std::size_t le = static_cast<std::size_t>(std::clamp<TextOffset>(range.end - sl_s.doc_start, static_cast<TextOffset>(ls), sl_s.Length()));
-      shared_->controller.ReplaceTableCellRange(sl_s.block_index, sl_s.row, sl_s.col, ls, le, text);
+      shared_->controller.Word().ReplaceTableCellRange(sl_s.block_index, sl_s.row, sl_s.col, ls, le, text);
       const TextOffset next_doc = sl_s.doc_start + static_cast<TextOffset>(ls + Utf8ToUtf16Len(text));
       doc_selection_ = TextSelection{next_doc, next_doc, TextAffinity::Downstream};
       has_doc_selection_ = true;
       synced_doc_rev_ = ControllerAccess::DocRevision(shared_->controller);
       synced_ui_rev_ = ControllerAccess::UiRevision(shared_->controller);
-      synced_ctrl_word_sel_ = shared_->controller.ActiveWordSelection();
-      synced_sel_block_ = shared_->controller.SelectedBlockIndex();
-      synced_table_cell_ = shared_->controller.SelectedTableCell();
+      synced_ctrl_word_sel_ = shared_->controller.Word().Selection();
+      synced_sel_block_ = shared_->controller.Word().SelectedBlockIndex();
+      synced_table_cell_ = shared_->controller.Word().SelectedTableCell();
       ++content_bump_;
       return true;
     }
@@ -2105,7 +2116,7 @@ private:
         if (!sl.is_table_cell) continue;
         const std::size_t ls = (i == s_idx) ? static_cast<std::size_t>(std::clamp<TextOffset>(range.start - sl.doc_start, 0, sl.Length())) : 0;
         const std::size_t le = (i == e_idx) ? static_cast<std::size_t>(std::clamp<TextOffset>(range.end - sl.doc_start, static_cast<TextOffset>(ls), sl.Length())) : static_cast<std::size_t>(sl.Length());
-        shared_->controller.ReplaceTableCellRange(sl.block_index, sl.row, sl.col, ls, le,
+        shared_->controller.Word().ReplaceTableCellRange(sl.block_index, sl.row, sl.col, ls, le,
                                                   i == s_idx ? text : std::string_view{});
       }
       const TextOffset next_doc = range.start + static_cast<TextOffset>(Utf8ToUtf16Len(text));
@@ -2113,9 +2124,9 @@ private:
       has_doc_selection_ = true;
       synced_doc_rev_ = ControllerAccess::DocRevision(shared_->controller);
       synced_ui_rev_ = ControllerAccess::UiRevision(shared_->controller);
-      synced_ctrl_word_sel_ = shared_->controller.ActiveWordSelection();
-      synced_sel_block_ = shared_->controller.SelectedBlockIndex();
-      synced_table_cell_ = shared_->controller.SelectedTableCell();
+      synced_ctrl_word_sel_ = shared_->controller.Word().Selection();
+      synced_sel_block_ = shared_->controller.Word().SelectedBlockIndex();
+      synced_table_cell_ = shared_->controller.Word().SelectedTableCell();
       ++content_bump_;
       return true;
     }
@@ -2123,8 +2134,8 @@ private:
     if (!sl_s.is_table_cell && !sl_e.is_table_cell) {
       const std::size_t ls = static_cast<std::size_t>(std::clamp<TextOffset>(range.start - sl_s.doc_start, 0, sl_s.Length()));
       const std::size_t le = static_cast<std::size_t>(std::clamp<TextOffset>(range.end - sl_e.doc_start, 0, sl_e.Length()));
-      shared_->controller.SetWordRangeSelection(sl_s.block_index, ls, sl_e.block_index, le);
-      const bool ok = shared_->controller.ReplaceWordSelection(text);
+      shared_->controller.Word().SetRangeSelection({sl_s.block_index, ls}, {sl_e.block_index, le});
+      const bool ok = shared_->controller.Word().ReplaceSelection(text);
       has_doc_selection_ = false;
       ++content_bump_;
       return ok;
@@ -2139,11 +2150,10 @@ private:
         const std::size_t b0 = Utf16ToUtf8Byte(sl.plain_text, static_cast<std::size_t>(ls));
         const std::size_t b1 = Utf16ToUtf8Byte(sl.plain_text, static_cast<std::size_t>(le));
         std::string next = sl.plain_text.substr(0, b0) + (i == s_idx ? std::string(text) : std::string{}) + sl.plain_text.substr(b1);
-        shared_->controller.EditTableCellText(sl.block_index, sl.row, sl.col, std::move(next));
+        shared_->controller.Word().EditTableCellText(sl.block_index, sl.row, sl.col, std::move(next));
       } else {
-        shared_->controller.SetWordRangeSelection(sl.block_index, static_cast<std::size_t>(ls),
-                                                  sl.block_index, static_cast<std::size_t>(le));
-        shared_->controller.ReplaceWordSelection(i == s_idx ? text : std::string_view{});
+        shared_->controller.Word().SetRangeSelection({sl.block_index, static_cast<std::size_t>(ls)}, {sl.block_index, static_cast<std::size_t>(le)});
+        shared_->controller.Word().ReplaceSelection(i == s_idx ? text : std::string_view{});
       }
     }
     const TextOffset next_doc = range.start + static_cast<TextOffset>(Utf8ToUtf16Len(text));
@@ -2151,9 +2161,9 @@ private:
     has_doc_selection_ = true;
     synced_doc_rev_ = ControllerAccess::DocRevision(shared_->controller);
     synced_ui_rev_ = ControllerAccess::UiRevision(shared_->controller);
-    synced_ctrl_word_sel_ = shared_->controller.ActiveWordSelection();
-    synced_sel_block_ = shared_->controller.SelectedBlockIndex();
-    synced_table_cell_ = shared_->controller.SelectedTableCell();
+    synced_ctrl_word_sel_ = shared_->controller.Word().Selection();
+    synced_sel_block_ = shared_->controller.Word().SelectedBlockIndex();
+    synced_table_cell_ = shared_->controller.Word().SelectedTableCell();
     ++content_bump_;
     return true;
   }
@@ -2386,6 +2396,7 @@ public:
   void Update(ViewNode& node, const WordRichSurfaceModifier& mod);
 
   std::shared_ptr<TextInputClient> GetTextInputClient() noexcept override { return client_; }
+
   TextSelectionClient* GetTextSelectionClient() noexcept override { return client_.get(); }
 
   PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer& measurer) override {
@@ -2395,14 +2406,14 @@ public:
     client_->SetViewportOrigin({bounds.x, bounds.y});
 
     auto doc = ControllerAccess::SharedDoc(shared_->controller);
-    if (!doc || !doc->Word()) return PaintInvalidation::None;
+    if (!doc || !doc->AsWord()) return PaintInvalidation::None;
 
     const std::uint64_t d_rev = ControllerAccess::DocRevision(shared_->controller);
     const std::uint64_t u_rev = ControllerAccess::UiRevision(shared_->controller);
     const std::uint64_t l_rev = client_->LocalRevision();
     const float raw_zoom = shared_->controller.Zoom();
-    const bool page_mode = (shared_->controller.WordMode() == WordLayoutMode::PageLayout);
-    const WordPageViewMode pvm = shared_->controller.WordPageView();
+    const bool page_mode = (shared_->controller.Word().LayoutMode() == WordLayoutMode::PageLayout);
+    const WordPageViewMode pvm = shared_->controller.Word().PageView();
     const bool dual_page = page_mode && (pvm == WordPageViewMode::DualPage);
     float zoom = raw_zoom;
     if (page_mode && pvm == WordPageViewMode::FitWidth) {
@@ -2410,7 +2421,7 @@ public:
     } else if (dual_page) {
       zoom = std::min(raw_zoom, std::clamp((bounds.width - 68.0F) / std::max(600.0F, shared_->options.page_width * 2.0F), 0.45F, 1.5F));
     }
-    const bool show_tracked = shared_->controller.ShowTrackedChanges();
+    const bool show_tracked = shared_->controller.Word().ShowTrackedChanges();
 
     auto& layout = client_->Layout();
     const bool needs_layout = !layout.valid ||
@@ -2425,8 +2436,10 @@ public:
       observed_tracked_ = show_tracked;
       layout.dual_page_ = dual_page;
       std::unordered_set<std::size_t> hit_set;
-      for (const auto& m : shared_->controller.SearchMatches()) hit_set.insert(m.block_index);
-      layout.Rebuild(measurer, *doc, *doc->Word(), bounds.width, zoom, page_mode, show_tracked,
+      for (const auto& m : shared_->controller.SearchMatches()) {
+        if (m.kind == SearchMatchKind::Content && m.block_index) hit_set.insert(*m.block_index);
+      }
+      layout.Rebuild(measurer, *doc, *doc->AsWord(), bounds.width, zoom, page_mode, show_tracked,
                      shared_->options, hit_set, d_rev, u_rev);
       const float cur_h = shared_->content_height;
       if (std::fabs(cur_h - layout.total_height) > 1.0F) {
@@ -2586,20 +2599,20 @@ public:
             if (!pg.paper_rect.Contains(doc_pt)) continue;
             if (doc_pt.y < pg.content_rect.y) {
               client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::Header);
-              shared_->controller.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::Header);
+              shared_->controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::Header);
               InvalidatePaint();
               return PointerResult::Handled;
             }
             if (doc_pt.y > pg.content_rect.y + pg.content_rect.height) {
               client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::Footer);
-              shared_->controller.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::Footer);
+              shared_->controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::Footer);
               InvalidatePaint();
               return PointerResult::Handled;
             }
-            if (shared_->controller.WordHeaderFooterEditMode() != HeaderFooterEditTarget::None ||
+            if (shared_->controller.Word().HeaderFooterEditMode() != HeaderFooterEditTarget::None ||
                 client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None) {
               client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::None);
-              shared_->controller.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::None);
+              shared_->controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::None);
               InvalidatePaint();
               return PointerResult::Handled;
             }
@@ -2611,7 +2624,7 @@ public:
 
         // Hit-test 8 resize handles and body of visual blocks (Images / Charts / Videos)
         if (shared_->options.editable) {
-          const std::size_t sel_blk = shared_->controller.SelectedBlockIndex();
+          const std::size_t sel_blk = shared_->controller.Word().SelectedBlockIndex();
           for (const auto& vis : client_->Layout().visuals) {
             if (vis.kind != BlockKind::Image && vis.kind != BlockKind::Chart && vis.kind != BlockKind::Video) continue;
             if (vis.block_index == sel_blk) {
@@ -2645,7 +2658,7 @@ public:
                 const Rect upd_btn{vis.bounds.x + vis.bounds.width - 78.0F * z, vis.bounds.y + 8.0F * z,
                                    68.0F * z, 20.0F * z};
                 if (shared_->options.editable && upd_btn.Contains(doc_pt)) {
-                  shared_->controller.UpdateTableOfContents();
+                  shared_->controller.Word().UpdateTableOfContents();
                   InvalidatePaint();
                   return PointerResult::Handled;
                 }
@@ -2654,7 +2667,7 @@ public:
                   const std::size_t row_i = static_cast<std::size_t>((doc_pt.y - entries_top) / (22.0F * z));
                   if (row_i < vis.toc->entries.size()) {
                     const std::size_t target_blk = vis.toc->entries[row_i].target_block_index;
-                    shared_->controller.SelectBlock(target_blk);
+                    shared_->controller.Word().SelectBlock(target_blk);
                     if (auto ps = cur_lay.FindParagraphSlot(target_blk)) {
                       (void)shared_->scroll.ScrollTo(std::max(0.0F, cur_lay.slots[*ps].box_rect.y - 40.0F));
                     }
@@ -2663,7 +2676,7 @@ public:
                   }
                 }
               }
-              shared_->controller.SelectBlock(vis.block_index);
+              shared_->controller.Word().SelectBlock(vis.block_index);
               if (vis.kind == BlockKind::Video && vis.video && shared_->callbacks.on_play_video) {
                 const float z = std::max(0.25F, client_->Layout().zoom);
                 const Point ctr{vis.bounds.x + vis.bounds.width * 0.5F,
@@ -2721,10 +2734,10 @@ public:
                                       : 600.0F;
           if (visual_resize_drag_->kind == BlockKind::Image) {
             const double pct = std::clamp(static_cast<double>(nb.width / content_w) * 100.0, 25.0, 100.0);
-            shared_->controller.ResizeImageBlock(visual_resize_drag_->block_index, pct);
+            shared_->controller.Word().ResizeImageBlock(visual_resize_drag_->block_index, pct);
           } else if (visual_resize_drag_->kind == BlockKind::Chart) {
             const double h_pt = std::clamp(static_cast<double>(nb.height) / static_cast<double>(z), 100.0, 480.0);
-            shared_->controller.ResizeChartBlock(visual_resize_drag_->block_index, h_pt);
+            shared_->controller.Word().ResizeChartBlock(visual_resize_drag_->block_index, h_pt);
           }
         }
         visual_resize_drag_.reset();
@@ -2752,9 +2765,9 @@ public:
           const float delta = (resize_drag_->is_col ? doc_pt.x : doc_pt.y) - resize_drag_->start_doc_pos;
           const double next_pt = static_cast<double>(resize_drag_->initial_size_px + delta) / static_cast<double>(z);
           if (resize_drag_->is_col) {
-            shared_->controller.ResizeTableColumn(resize_drag_->block_index, resize_drag_->index, next_pt);
+            shared_->controller.Word().ResizeTableColumn(resize_drag_->block_index, resize_drag_->index, next_pt);
           } else {
-            shared_->controller.ResizeTableRow(resize_drag_->block_index, resize_drag_->index, next_pt);
+            shared_->controller.Word().ResizeTableRow(resize_drag_->block_index, resize_drag_->index, next_pt);
           }
         }
         resize_drag_.reset();
@@ -2837,7 +2850,7 @@ public:
   void OnFocusChanged(ViewNode&, bool focused, bool) override {
     blink_start_.reset();
     caret_visible_ = focused;
-    shared_->controller.SetTypingCaretMode(focused && shared_->options.editable);
+    shared_->controller.Word().SetTypingCaretMode(focused && shared_->options.editable);
     if (!focused) {
       resize_drag_.reset();
       visual_resize_drag_.reset();
@@ -2871,8 +2884,8 @@ public:
     const auto& layout = client_->Layout();
     if (!layout.valid) return;
     auto doc = ControllerAccess::SharedDoc(shared_->controller);
-    if (!doc || !doc->Word()) return;
-    const WordDocument& word = *doc->Word();
+    if (!doc || !doc->AsWord()) return;
+    const WordDocument& word = *doc->AsWord();
 
     const Rect bounds = node.ContentBounds();
     const float scroll_y = shared_->scroll.Metrics().offset;
@@ -2935,7 +2948,7 @@ public:
         }
       };
 
-      const HeaderFooterEditTarget hf_target = shared_->controller.WordHeaderFooterEditMode();
+      const HeaderFooterEditTarget hf_target = shared_->controller.Word().HeaderFooterEditMode();
       const bool editing_hdr = (hf_target == HeaderFooterEditTarget::Header);
       const bool editing_ftr = (hf_target == HeaderFooterEditTarget::Footer);
       const bool is_first_pg = (pg.page_number == 1 && word.different_first_page);
@@ -3021,7 +3034,7 @@ public:
     }
 
     // 2. Paint non-text blocks (Images, Charts, Videos, HorizontalRules, Web PageBreaks) + 8-handle selection
-    const std::size_t cur_sel_blk = shared_->controller.SelectedBlockIndex();
+    const std::size_t cur_sel_blk = shared_->controller.Word().SelectedBlockIndex();
     auto paint_image_card = [&](const LaidOutBlockVisual& vis) {
       paint.DrawRect(vis.bounds, Color::White(), CornerRadii{4.0F});
       paint.DrawBorder(vis.bounds, Color::Rgb(224, 229, 236), StrokeStyle{.width = 1.0F}, CornerRadii{4.0F});
@@ -3059,7 +3072,7 @@ public:
       } else if (vis.kind == BlockKind::HorizontalRule) {
         paint.DrawRect(vis.bounds, Color::Rgb(198, 206, 218));
       } else if (vis.kind == BlockKind::PageBreak || vis.kind == BlockKind::SectionBreak) {
-        const bool show_marks = shared_->controller.ShowFormattingMarks();
+        const bool show_marks = shared_->controller.Word().ShowFormattingMarks();
         const bool is_sel = (vis.block_index == cur_sel_blk);
         if (!layout.page_mode || show_marks || is_sel) {
           const float cy = vis.bounds.y + vis.bounds.height * 0.5F;
@@ -3164,8 +3177,8 @@ public:
       return false;
     };
 
-    const std::size_t sel_blk = shared_->controller.SelectedBlockIndex();
-    const auto [sel_tr, sel_tc] = shared_->controller.SelectedTableCell();
+    const std::size_t sel_blk = shared_->controller.Word().SelectedBlockIndex();
+    const auto [sel_tr, sel_tc] = shared_->controller.Word().SelectedTableCell();
     for (std::size_t si = 0; si < layout.slots.size(); ++si) {
       const auto& sl = layout.slots[si];
       if (!sl.is_table_cell || !sl.box_rect.Intersects(visible)) continue;
@@ -3276,10 +3289,8 @@ public:
     for (char& ch : search_q_lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     const auto search_matches = shared_->controller.SearchMatches();
     const std::size_t active_match_idx = shared_->controller.ActiveSearchMatchIndex();
-    const std::optional<std::size_t> active_match_blk =
-        (!search_matches.empty() && active_match_idx < search_matches.size())
-            ? std::optional<std::size_t>(search_matches[active_match_idx].block_index)
-            : std::nullopt;
+    const auto* active = active_match_idx < search_matches.size() ? &search_matches[active_match_idx] : nullptr;
+    const auto active_match_blk = active && active->kind == SearchMatchKind::Content ? active->block_index : std::nullopt;
 
     for (const auto& sl : layout.slots) {
       if (sl.is_table_cell || !sl.box_rect.Intersects(visible)) continue;
@@ -3301,7 +3312,7 @@ public:
                                  sl.is_checklist ? accent : Color::Rgb(56, 64, 76)},
                        TextLayoutOptions{.align = TextAlign::Trailing});
       }
-      if (shared_->controller.ShowFormattingMarks() && sl.layout) {
+      if (shared_->controller.Word().ShowFormattingMarks() && sl.layout) {
         const Rect cr = sl.layout->CaretRect(TextPosition{sl.Length(), TextAffinity::Downstream});
         paint.DrawText({sl.text_origin.x + cr.x + 2.0F, sl.text_origin.y + cr.y, 14.0F * z, std::max(14.0F * z, cr.height)},
                        "\xC2\xB6", TextStyle{Font::System(10.5F * z), Color::Rgb(118, 152, 206)});
@@ -3388,7 +3399,7 @@ public:
 
     // Dim document body subtly when editing Header or Footer in-place
     if (layout.page_mode &&
-        (shared_->controller.WordHeaderFooterEditMode() != HeaderFooterEditTarget::None ||
+        (shared_->controller.Word().HeaderFooterEditMode() != HeaderFooterEditTarget::None ||
          client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None)) {
       for (const auto& pg : layout.pages) {
         if (pg.content_rect.Intersects(visible)) {
@@ -3398,22 +3409,19 @@ public:
     }
 
     // 8. Paint anchored Margin Comment Bubbles beside A4 pages when Comments view is enabled
-    if (layout.page_mode && shared_->controller.ShowComments() && !word.comments.empty() && !layout.pages.empty()) {
+    if (layout.page_mode && shared_->controller.Word().ShowComments() && !word.comments.empty() && !layout.pages.empty()) {
       const float right_edge = layout.pages.front().paper_rect.x + layout.pages.front().paper_rect.width;
       const float avail_w = bounds.width - right_edge - 18.0F;
       if (avail_w >= 130.0F) {
         const float card_w = std::min(196.0F, avail_w);
         const float card_x = right_edge + 12.0F;
         float last_bottom = 0.0F;
-        for (const auto& c : word.comments) {
-          std::size_t blk_idx = 0;
-          const std::size_t eq = c.anchor.find("block=");
-          if (eq != std::string::npos) {
-            blk_idx = static_cast<std::size_t>(std::max(0, std::atoi(c.anchor.c_str() + eq + 6) - 1));
-          }
+        for (std::size_t i = 0; i < word.comments.size(); ++i) {
+          const auto& c = word.comments[i];
+          const bool selected = active && active->comment_index == i;
           float anchor_y = layout.pages.front().content_rect.y;
-          if (auto ps = layout.FindParagraphSlot(blk_idx)) {
-            anchor_y = layout.slots[*ps].box_rect.y;
+          if (auto block = internal::WordCommentBlock(c.anchor)) {
+            if (auto ps = layout.FindParagraphSlot(*block)) anchor_y = layout.slots[*ps].box_rect.y;
           }
           const float cy = std::max(anchor_y, last_bottom + 8.0F);
           const float ch = c.replies.empty() ? 74.0F : 92.0F;
@@ -3424,7 +3432,7 @@ public:
           const Color br = c.resolved ? Color::Rgb(205, 214, 224) : Color::Rgb(234, 206, 134);
           paint.DrawLine({right_edge - 4.0F, anchor_y + 10.0F}, {card_x, cy + 12.0F}, br, StrokeStyle{.width = 1.0F});
           paint.DrawRect(card, bg, CornerRadii{6.0F});
-          paint.DrawBorder(card, br, StrokeStyle{.width = 1.0F}, CornerRadii{6.0F});
+          paint.DrawBorder(card, selected ? accent : br, StrokeStyle{.width = selected ? 2.0F : 1.0F}, CornerRadii{6.0F});
           const std::string hdr = (c.author.empty() ? "Reviewer" : c.author) + (c.resolved ? " [Resolved]" : "");
           paint.DrawText({card.x + 8.0F, card.y + 6.0F, card.width - 16.0F, 15.0F}, hdr,
                          TextStyle{Font::System(10.5F).WithWeight(FontWeight::SemiBold),
@@ -3434,7 +3442,8 @@ public:
                          TextLayoutOptions{.wrap = TextWrap::Word});
           if (!c.replies.empty()) {
             paint.DrawText({card.x + 8.0F, card.y + 70.0F, card.width - 16.0F, 16.0F},
-                           c.replies.back(),
+                           selected && active->kind == SearchMatchKind::CommentReply && active->reply_index < c.replies.size()
+                               ? c.replies[active->reply_index] : c.replies.back(),
                            TextStyle{Font::System(9.5F), Color::Rgb(92, 102, 116)});
           }
         }
@@ -3475,7 +3484,7 @@ private:
     const Point doc_pt = client_->NodeToDoc(node_pt);
 
     if (shared_->options.editable) {
-      const std::size_t sel_blk = shared_->controller.SelectedBlockIndex();
+      const std::size_t sel_blk = shared_->controller.Word().SelectedBlockIndex();
 
       // 1. Table edge "+" add-row / add-col buttons
       for (const auto& tm : layout.tables) {
@@ -3511,7 +3520,7 @@ private:
           continue;
         }
         if (vis.kind == BlockKind::PageBreak || vis.kind == BlockKind::SectionBreak) {
-          if ((!layout.page_mode || shared_->controller.ShowFormattingMarks() || vis.block_index == sel_blk) &&
+          if ((!layout.page_mode || shared_->controller.Word().ShowFormattingMarks() || vis.block_index == sel_blk) &&
               vis.bounds.Contains(doc_pt)) {
             return PointerCursorKind::Hand;
           }
@@ -3626,7 +3635,7 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
                                       WordEditorCallbacks callbacks) {
   const std::uint64_t d_rev = ControllerAccess::DocRevision(controller);
   const std::uint64_t u_rev = ControllerAccess::UiRevision(controller);
-  const bool page_mode = (controller.WordMode() == WordLayoutMode::PageLayout);
+  const bool page_mode = (controller.Word().LayoutMode() == WordLayoutMode::PageLayout);
 
   auto scroll = UseScrollController();
   auto content_h = UseState<float>(1180.0F);

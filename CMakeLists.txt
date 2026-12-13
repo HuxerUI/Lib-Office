@@ -53,7 +53,7 @@ if (NOT TARGET HuxerUI::Print)
     huxerui_use_library(huxerui_office
             TARGET HuxerUI::Print
             URL "https://github.com/HuxerUI/Lib-Print.git"
-            COMMIT "7966e80503f5d7ebd433da1046d9e09e267a1dbc"
+            COMMIT "a0af407ca64a440c8bde09a1cb08eb357af28dcb"
     )
 else ()
     huxerui_use_library(huxerui_office TARGET HuxerUI::Print)
@@ -114,6 +114,8 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPIL
     if (BUILD_TESTING)
         add_executable(huxerui_office_tests
                 tests/office_test.cpp
+                tests/export_test.cpp
+                tests/search_test.cpp
                 tests/word_feature_test.cpp
                 tests/spreadsheet_feature_test.cpp
                 tests/presentation_feature_test.cpp
@@ -126,5 +128,17 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPIL
                 "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>"
         )
         add_test(NAME huxerui_office_tests COMMAND huxerui_office_tests)
+
+        if (NOT TARGET HuxerUI::testing AND HuxerUI_DIR)
+            find_package(HuxerUI CONFIG QUIET COMPONENTS static testing)
+        endif ()
+        if (TARGET HuxerUI::testing)
+            add_executable(huxerui_office_event_tests tests/events_test.cpp)
+            target_link_libraries(huxerui_office_event_tests PRIVATE HuxerUI::Office HuxerUI::huxerui_static HuxerUI::testing)
+            target_compile_definitions(huxerui_office_event_tests PRIVATE
+                    OFFICE_TEST_RESOURCES="$<TARGET_PROPERTY:huxerui_office,HUXERUI_RESOURCE_PACKAGE>")
+            target_compile_options(huxerui_office_event_tests PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
+            add_test(NAME huxerui_office_event_tests COMMAND huxerui_office_event_tests)
+        endif ()
     endif ()
 endif ()

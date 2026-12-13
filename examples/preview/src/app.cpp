@@ -18,7 +18,7 @@ OfficeDocument BuildDemoWordDoc(const Resources& res) {
   doc.Metadata().creator = res.GetString(app::strings::demo_word_creator);
   doc.Metadata().company = res.GetString(app::strings::demo_word_company);
 
-  auto& w = *doc.Word();
+  auto& w = *doc.AsWord();
   w.blocks.push_back(DocumentBlock{
       .kind = BlockKind::Paragraph,
       .paragraph = OfficeParagraph{
@@ -123,7 +123,7 @@ OfficeDocument BuildDemoWordDoc(const Resources& res) {
 OfficeDocument BuildDemoWorkbook(const Resources& res) {
   OfficeDocument doc = OfficeDocument::CreateWorkbook(res.GetString(app::strings::demo_sheet_title));
   doc.Metadata().creator = res.GetString(app::strings::demo_sheet_creator);
-  auto& wb = *doc.WorkbookData();
+  auto& wb = *doc.AsWorkbook();
   auto& s1 = wb.sheets[0];
   s1.name = res.GetString(app::strings::demo_sheet_tab_revenue);
   s1.frozen_rows = 1;
@@ -184,7 +184,7 @@ OfficeDocument BuildDemoWorkbook(const Resources& res) {
     }
   }
 
-  const std::size_t big_idx = doc.AddWorksheet(res.GetString(app::strings::demo_sheet_tab_ledger));
+  const std::size_t big_idx = doc.AddWorksheet(res.GetString(app::strings::demo_sheet_tab_ledger)).value();
   auto& big = wb.sheets[big_idx];
   big.max_row = 5001;
   big.max_col = 6;
@@ -356,7 +356,7 @@ View App() {
   const std::size_t safe_idx = std::min<std::size_t>(active_tab, tabs_snap.size() - 1);
   OfficeController current = tabs_snap[safe_idx];
   const DocumentFormat fmt = current.Format();
-  const bool presenting = current.IsPresenting();
+  const bool presenting = current.Presentation().IsPresenting();
 
   const Color accent = (fmt == DocumentFormat::Xlsx)
                            ? Color::Rgb(33, 115, 70)

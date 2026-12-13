@@ -9,7 +9,7 @@ namespace office_test {
 namespace {
 
 const Slide& ActiveSlide(const OfficeController& c) {
-  return c.Document()->PresentationData()->slides[c.ActiveSlideIndex()];
+  return c.Document()->AsPresentation()->slides[c.Presentation().ActiveSlideIndex()];
 }
 
 void TestSlideRichTextShapesGroupTableChartsAndRoundTrip() {
@@ -17,14 +17,14 @@ void TestSlideRichTextShapesGroupTableChartsAndRoundTrip() {
   OfficeController c(doc);
 
   // 1. Rich text & bullets on TextBox + borderless appearance
-  EXPECT(c.AddTextBoxToActiveSlide("First milestone\nSecond milestone"));
-  const std::size_t tb_idx = *c.SelectedSlideElementIndex();
-  EXPECT(c.EditSlideElementText(tb_idx, "Alpha point\nBeta point"));
-  EXPECT(c.ToggleSelectedSlideElementBold());
-  EXPECT(c.ToggleSelectedSlideElementItalic());
-  EXPECT(c.ToggleSelectedSlideElementUnderline());
-  EXPECT(c.ToggleSelectedSlideElementBullets(false));
-  EXPECT(c.SetSelectedSlideElementAppearance(0.85, true, true, std::nullopt, true));
+  EXPECT(c.Presentation().AddTextBox("First milestone\nSecond milestone"));
+  const std::size_t tb_idx = *c.Presentation().SelectedElementIndex();
+  EXPECT(c.Presentation().EditElementText(tb_idx, "Alpha point\nBeta point"));
+  EXPECT(c.Presentation().ToggleSelectedElementBold());
+  EXPECT(c.Presentation().ToggleSelectedElementItalic());
+  EXPECT(c.Presentation().ToggleSelectedElementUnderline());
+  EXPECT(c.Presentation().ToggleSelectedElementBullets(false));
+  EXPECT(c.Presentation().SetSelectedElementAppearance({.opacity = 0.85, .has_shadow = true, .dashed_stroke = true, .borderless = true}));
   {
     const auto& el = ActiveSlide(c).elements[tb_idx];
     EXPECT(el.paragraphs.size() == 2);
@@ -35,13 +35,13 @@ void TestSlideRichTextShapesGroupTableChartsAndRoundTrip() {
   }
 
   // 2. New vector shapes (Line, DoubleArrow, Connector) + gradient fill
-  EXPECT(c.AddShapeToActiveSlide(SlideShapeKind::Line));
-  const std::size_t line_idx = *c.SelectedSlideElementIndex();
-  EXPECT(c.AddShapeToActiveSlide(SlideShapeKind::DoubleArrow, "Sync"));
-  const std::size_t darr_idx = *c.SelectedSlideElementIndex();
-  EXPECT(c.SetSelectedSlideElementAppearance(0.9, true, true, std::string("2B579A")));
-  EXPECT(c.AddShapeToActiveSlide(SlideShapeKind::Connector));
-  const std::size_t conn_idx = *c.SelectedSlideElementIndex();
+  EXPECT(c.Presentation().AddShape(SlideShapeKind::Line));
+  const std::size_t line_idx = *c.Presentation().SelectedElementIndex();
+  EXPECT(c.Presentation().AddShape(SlideShapeKind::DoubleArrow, "Sync"));
+  const std::size_t darr_idx = *c.Presentation().SelectedElementIndex();
+  EXPECT(c.Presentation().SetSelectedElementAppearance({.opacity = 0.9, .has_shadow = true, .dashed_stroke = true, .gradient_end_rgb = std::string("2B579A")}));
+  EXPECT(c.Presentation().AddShape(SlideShapeKind::Connector));
+  const std::size_t conn_idx = *c.Presentation().SelectedElementIndex();
   EXPECT(ActiveSlide(c).elements[line_idx].shape_kind == SlideShapeKind::Line);
   EXPECT(ActiveSlide(c).elements[darr_idx].shape_kind == SlideShapeKind::DoubleArrow);
   EXPECT(ActiveSlide(c).elements[conn_idx].shape_kind == SlideShapeKind::Connector);
@@ -49,51 +49,51 @@ void TestSlideRichTextShapesGroupTableChartsAndRoundTrip() {
   // 3. Group / Ungroup & synchronized group move
   const double darr_x0 = ActiveSlide(c).elements[darr_idx].x_pt;
   const double conn_x0 = ActiveSlide(c).elements[conn_idx].x_pt;
-  c.SetSelectedSlideElements({darr_idx, conn_idx});
-  EXPECT(c.GroupSelectedSlideElements());
+  c.Presentation().SetSelectedElements({darr_idx, conn_idx});
+  EXPECT(c.Presentation().GroupSelectedElements());
   EXPECT(!ActiveSlide(c).elements[darr_idx].group_id.empty());
   EXPECT(ActiveSlide(c).elements[darr_idx].group_id == ActiveSlide(c).elements[conn_idx].group_id);
   // Moving only darr_idx automatically translates conn_idx too because they share group_id
-  EXPECT(c.MoveSlideElementsBy({darr_idx}, 40.0, 15.0));
+  EXPECT(c.Presentation().MoveElementsBy({darr_idx}, 40.0, 15.0));
   EXPECT(std::fabs(ActiveSlide(c).elements[darr_idx].x_pt - (darr_x0 + 40.0)) < 0.1);
   EXPECT(std::fabs(ActiveSlide(c).elements[conn_idx].x_pt - (conn_x0 + 40.0)) < 0.1);
 
   // Ungroup restores independent movement
-  c.SelectSlideElement(darr_idx);
-  EXPECT(c.UngroupSelectedSlideElements());
+  c.Presentation().SelectElement(darr_idx);
+  EXPECT(c.Presentation().UngroupSelectedElements());
   EXPECT(ActiveSlide(c).elements[darr_idx].group_id.empty());
   EXPECT(ActiveSlide(c).elements[conn_idx].group_id.empty());
   // Re-group for PPTX round-trip persistence check
-  c.SetSelectedSlideElements({darr_idx, conn_idx});
-  EXPECT(c.GroupSelectedSlideElements());
+  c.Presentation().SetSelectedElements({darr_idx, conn_idx});
+  EXPECT(c.Presentation().GroupSelectedElements());
   const std::string saved_gid = ActiveSlide(c).elements[darr_idx].group_id;
 
   // 4. PPT Table add/delete row/col, cell fill, and merge
-  EXPECT(c.AddTableToActiveSlide(2, 3));
-  const std::size_t tbl_idx = *c.SelectedSlideElementIndex();
-  EXPECT(c.InsertSlideTableRow(tbl_idx, 1, true));
-  EXPECT(c.InsertSlideTableColumn(tbl_idx, 2, true));
+  EXPECT(c.Presentation().AddTable(2, 3));
+  const std::size_t tbl_idx = *c.Presentation().SelectedElementIndex();
+  EXPECT(c.Presentation().InsertTableRow(tbl_idx, 1, true));
+  EXPECT(c.Presentation().InsertTableColumn(tbl_idx, 2, true));
   EXPECT(ActiveSlide(c).elements[tbl_idx].table->rows.size() == 3);
   EXPECT(ActiveSlide(c).elements[tbl_idx].table->ColCount() == 4);
-  EXPECT(c.DeleteSlideTableColumn(tbl_idx, 3));
-  EXPECT(c.SetSlideTableCellFill(tbl_idx, 1, 0, "E8F5EE"));
-  EXPECT(c.EditActiveSlideTableCell(tbl_idx, 1, 0, "Total"));
-  EXPECT(c.EditActiveSlideTableCell(tbl_idx, 1, 1, "98%"));
-  EXPECT(c.MergeSlideTableCells(tbl_idx, 1, 0, 1, 1));
+  EXPECT(c.Presentation().DeleteTableColumn(tbl_idx, 3));
+  EXPECT(c.Presentation().SetTableCellFill(tbl_idx, 1, 0, "E8F5EE"));
+  EXPECT(c.Presentation().EditActiveTableCell(tbl_idx, 1, 0, "Total"));
+  EXPECT(c.Presentation().EditActiveTableCell(tbl_idx, 1, 1, "98%"));
+  EXPECT(c.Presentation().MergeTableCells(tbl_idx, {1, 0, 1, 1}));
   EXPECT(ActiveSlide(c).elements[tbl_idx].table->rows[1].cells[0].col_span == 2);
   EXPECT(ActiveSlide(c).elements[tbl_idx].table->rows[1].cells[1].is_merged_continuation);
 
   // 5. PPT Embedded Chart insert & edit
-  EXPECT(c.AddChartToActiveSlide(ChartKind::Bar, "Adoption"));
-  const std::size_t chart_idx = *c.SelectedSlideElementIndex();
-  EXPECT(c.EditSlideChart(chart_idx, "ARR Trajectory", ChartKind::Pie, {"Core", "Enterprise", "OEM"}, {45.0, 35.0, 20.0}, true));
+  EXPECT(c.Presentation().AddChart(ChartKind::Bar, "Adoption"));
+  const std::size_t chart_idx = *c.Presentation().SelectedElementIndex();
+  EXPECT(c.Presentation().EditChart(chart_idx, "ARR Trajectory", ChartKind::Pie, {"Core", "Enterprise", "OEM"}, {45.0, 35.0, 20.0}, true));
 
   // 6. Full PPTX round-trip verification
   auto bytes = c.Document()->SaveToBytes();
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const Presentation* pres = reopened.Value().PresentationData();
+  const Presentation* pres = reopened.Value().AsPresentation();
   EXPECT(pres != nullptr && !pres->slides.empty());
   const auto& els = pres->slides[0].elements;
 
@@ -136,13 +136,13 @@ void TestSlideRichTextShapesGroupTableChartsAndRoundTrip() {
 void TestSlideAnimationsMasterPresenterAndRoundTrip() {
   OfficeDocument doc = OfficeDocument::CreatePresentation("Master Deck");
   OfficeController c(doc);
-  c.AddSlide("Roadmap", "Q1 -> Q4 execution");
-  c.SetActiveSlide(1);
-  EXPECT(c.SetActiveSlideTransition("wipe"));
-  EXPECT(c.AddShapeToActiveSlide(SlideShapeKind::RoundedRect, "Step 1"));
-  EXPECT(c.SetSelectedSlideElementAnimation(EntranceAnimation::FlyIn));
-  EXPECT(c.AddShapeToActiveSlide(SlideShapeKind::Badge, "Step 2"));
-  EXPECT(c.SetSelectedSlideElementAnimation(EntranceAnimation::Fade));
+  c.Presentation().AddSlide("Roadmap", "Q1 -> Q4 execution");
+  c.Presentation().SetActiveSlide(1);
+  EXPECT(c.Presentation().SetTransition(SlideTransitionEffect::Wipe));
+  EXPECT(c.Presentation().AddShape(SlideShapeKind::RoundedRect, "Step 1"));
+  EXPECT(c.Presentation().SetSelectedElementAnimation(EntranceAnimation::FlyIn));
+  EXPECT(c.Presentation().AddShape(SlideShapeKind::Badge, "Step 2"));
+  EXPECT(c.Presentation().SetSelectedElementAnimation(EntranceAnimation::Fade));
 
   SlideMaster master;
   master.logo_text = "HUXERUI";
@@ -152,22 +152,22 @@ void TestSlideAnimationsMasterPresenterAndRoundTrip() {
   master.background_rgb = "F8FAFC";
   master.font_family = "Calibri";
   master.show_slide_number = false;
-  EXPECT(c.UpdateSlideMaster(master));
-  EXPECT(c.Document()->PresentationData()->master == master);
+  EXPECT(c.Presentation().UpdateSlideMaster(master));
+  EXPECT(c.Document()->AsPresentation()->master == master);
 
-  EXPECT(!c.PresenterViewMode());
-  c.SetPresenterViewMode(true);
-  EXPECT(c.PresenterViewMode());
-  c.SetPresenting(true);
-  EXPECT(c.IsPresenting());
-  c.SetPresenting(false);
-  EXPECT(!c.IsPresenting());
+  EXPECT(!c.Presentation().PresenterViewMode());
+  c.Presentation().SetPresenterViewMode(true);
+  EXPECT(c.Presentation().PresenterViewMode());
+  c.Presentation().SetPresenting(true);
+  EXPECT(c.Presentation().IsPresenting());
+  c.Presentation().SetPresenting(false);
+  EXPECT(!c.Presentation().IsPresenting());
 
   auto bytes = c.Document()->SaveToBytes();
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const Presentation* pres = reopened.Value().PresentationData();
+  const Presentation* pres = reopened.Value().AsPresentation();
   EXPECT(pres != nullptr && pres->slides.size() == 2);
   EXPECT(pres->master.logo_text == "HUXERUI");
   EXPECT(pres->master.header_text == "Confidential");
@@ -176,7 +176,7 @@ void TestSlideAnimationsMasterPresenterAndRoundTrip() {
   EXPECT(pres->master.background_rgb == "F8FAFC");
   EXPECT(pres->master.font_family == "Calibri");
   EXPECT(!pres->master.show_slide_number);
-  EXPECT(pres->slides[1].transition == "wipe");
+  EXPECT(pres->slides[1].transition == SlideTransitionEffect::Wipe);
   bool saw_fly = false;
   bool saw_fade = false;
   for (const auto& el : pres->slides[1].elements) {

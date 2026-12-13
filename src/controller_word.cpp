@@ -1,88 +1,96 @@
-#include "internal/controller_state.h"
+#include "internal/controller_impl.h"
 
 namespace huxerui::office {
 
-WordLayoutMode OfficeController::WordMode() const { (void)state_->ObserveUi(); return state_->word_mode; }
-void OfficeController::SetWordMode(WordLayoutMode mode) const {
-  if (state_->word_mode != mode) { state_->word_mode = mode; state_->NotifyUiChanged(); }
+WordLayoutMode WordController::LayoutMode() const { (void)impl_->ObserveUi(); return impl_->word_mode; }
+
+void WordController::SetLayoutMode(WordLayoutMode mode) const {
+  if (impl_->word_mode != mode) { impl_->word_mode = mode; impl_->NotifyUiChanged(); }
 }
 
-bool OfficeController::ShowComments() const { (void)state_->ObserveUi(); return state_->show_comments; }
-void OfficeController::SetShowComments(bool show) const {
-  if (state_->show_comments != show) { state_->show_comments = show; state_->NotifyUiChanged(); }
+bool WordController::ShowComments() const { (void)impl_->ObserveUi(); return impl_->show_comments; }
+
+void WordController::SetShowComments(bool show) const {
+  if (impl_->show_comments != show) { impl_->show_comments = show; impl_->NotifyUiChanged(); }
 }
 
-bool OfficeController::ShowTrackedChanges() const { (void)state_->ObserveUi(); return state_->show_tracked_changes; }
-void OfficeController::SetShowTrackedChanges(bool show) const {
-  if (state_->show_tracked_changes != show) { state_->show_tracked_changes = show; state_->NotifyUiChanged(); }
+bool WordController::ShowTrackedChanges() const { (void)impl_->ObserveUi(); return impl_->show_tracked_changes; }
+
+void WordController::SetShowTrackedChanges(bool show) const {
+  if (impl_->show_tracked_changes != show) { impl_->show_tracked_changes = show; impl_->NotifyUiChanged(); }
 }
 
-bool OfficeController::ShowRuler() const { (void)state_->ObserveUi(); return state_->show_ruler; }
-void OfficeController::SetShowRuler(bool show) const {
-  if (state_->show_ruler != show) { state_->show_ruler = show; state_->NotifyUiChanged(); }
+bool WordController::ShowRuler() const { (void)impl_->ObserveUi(); return impl_->show_ruler; }
+
+void WordController::SetShowRuler(bool show) const {
+  if (impl_->show_ruler != show) { impl_->show_ruler = show; impl_->NotifyUiChanged(); }
 }
 
-bool OfficeController::ShowFormattingMarks() const { (void)state_->ObserveUi(); return state_->show_formatting_marks; }
-void OfficeController::SetShowFormattingMarks(bool show) const {
-  if (state_->show_formatting_marks != show) { state_->show_formatting_marks = show; state_->NotifyUiChanged(); }
+bool WordController::ShowFormattingMarks() const { (void)impl_->ObserveUi(); return impl_->show_formatting_marks; }
+
+void WordController::SetShowFormattingMarks(bool show) const {
+  if (impl_->show_formatting_marks != show) { impl_->show_formatting_marks = show; impl_->NotifyUiChanged(); }
 }
 
-bool OfficeController::TrackChangesRecording() const { (void)state_->ObserveUi(); return state_->track_changes_recording; }
-void OfficeController::SetTrackChangesRecording(bool enabled) const {
-  if (state_->track_changes_recording != enabled) {
-    state_->track_changes_recording = enabled;
-    state_->NotifyUiChanged();
+bool WordController::TrackChangesRecording() const { (void)impl_->ObserveUi(); return impl_->track_changes_recording; }
+
+void WordController::SetTrackChangesRecording(bool enabled) const {
+  if (impl_->track_changes_recording != enabled) {
+    impl_->track_changes_recording = enabled;
+    impl_->NotifyUiChanged();
   }
 }
 
-std::size_t OfficeController::SelectedBlockIndex() const { (void)state_->ObserveUi(); return state_->selected_block; }
-void OfficeController::SelectBlock(std::size_t block_index) const {
-  if (state_->selected_block != block_index || state_->word_selection.HasRange()) {
-    state_->selected_block = block_index;
-    state_->selected_table_row = 0;
-    state_->selected_table_col = 0;
-    state_->word_selection = WordSelection{block_index, 0, 0, block_index, 0, block_index, 0};
-    state_->NotifyUiChanged();
+std::size_t WordController::SelectedBlockIndex() const { (void)impl_->ObserveUi(); return impl_->selected_block; }
+
+void WordController::SelectBlock(std::size_t block_index) const {
+  if (impl_->selected_block != block_index || impl_->word_selection.HasRange()) {
+    impl_->selected_block = block_index;
+    impl_->selected_table_row = 0;
+    impl_->selected_table_col = 0;
+    impl_->word_selection = WordSelection{block_index, 0, 0, block_index, 0, block_index, 0};
+    impl_->NotifyUiChanged();
   }
 }
 
-WordSelection OfficeController::ActiveWordSelection() const {
-  (void)state_->ObserveUi();
-  return state_->word_selection;
+WordSelection WordController::Selection() const {
+  (void)impl_->ObserveUi();
+  return impl_->word_selection;
 }
 
-void OfficeController::SetWordSelection(std::size_t block_index, std::size_t utf16_start,
-                                        std::size_t utf16_end) const {
+void WordController::SetSelection(std::size_t block_index, std::size_t utf16_start,
+                                  std::size_t utf16_end) const {
   const std::size_t s = std::min(utf16_start, utf16_end);
   const std::size_t e = std::max(utf16_start, utf16_end);
   const WordSelection next{block_index, s, e, block_index, utf16_start, block_index, utf16_end};
-  if (state_->word_selection != next || state_->selected_block != block_index) {
-    state_->selected_block = block_index;
-    state_->word_selection = next;
-    state_->pending_typing_style.reset();
-    state_->NotifyUiChanged();
+  if (impl_->word_selection != next || impl_->selected_block != block_index) {
+    impl_->selected_block = block_index;
+    impl_->word_selection = next;
+    impl_->pending_typing_style.reset();
+    impl_->NotifyUiChanged();
   }
 }
 
-void OfficeController::SetWordRangeSelection(std::size_t anchor_block, std::size_t anchor_utf16,
-                                             std::size_t focus_block, std::size_t focus_utf16) const {
+void WordController::SetRangeSelection(WordPosition anchor, WordPosition focus) const {
+  const auto [anchor_block, anchor_utf16] = anchor;
+  const auto [focus_block, focus_utf16] = focus;
   const std::size_t s = (anchor_block == focus_block) ? std::min(anchor_utf16, focus_utf16) : focus_utf16;
   const std::size_t e = (anchor_block == focus_block) ? std::max(anchor_utf16, focus_utf16) : focus_utf16;
   const WordSelection next{focus_block, s, e, anchor_block, anchor_utf16, focus_block, focus_utf16};
-  if (state_->word_selection != next || state_->selected_block != focus_block) {
-    state_->selected_block = focus_block;
-    state_->word_selection = next;
-    state_->pending_typing_style.reset();
-    state_->NotifyUiChanged();
+  if (impl_->word_selection != next || impl_->selected_block != focus_block) {
+    impl_->selected_block = focus_block;
+    impl_->word_selection = next;
+    impl_->pending_typing_style.reset();
+    impl_->NotifyUiChanged();
   }
 }
 
-bool OfficeController::ReplaceWordSelection(std::string_view replacement) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur_blocks = state_->doc->Word()->blocks;
+bool WordController::ReplaceSelection(std::string_view replacement) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
   if (cur_blocks.empty()) return false;
-  const auto [sb_raw, so_raw] = state_->word_selection.OrderedStart();
-  const auto [eb_raw, eo_raw] = state_->word_selection.OrderedEnd();
+  const auto [sb_raw, so_raw] = impl_->word_selection.OrderedStart();
+  const auto [eb_raw, eo_raw] = impl_->word_selection.OrderedEnd();
   const std::size_t sb = std::min(sb_raw, cur_blocks.size() - 1);
   const std::size_t eb = std::min(eb_raw, cur_blocks.size() - 1);
   if (cur_blocks[sb].kind != BlockKind::Paragraph) return false;
@@ -99,8 +107,8 @@ bool OfficeController::ReplaceWordSelection(std::string_view replacement) const 
     lp = nl + 1;
   }
 
-  state_->PushUndoAndDetach();
-  auto& blocks = state_->doc->Word()->blocks;
+  impl_->PushUndoAndDetach();
+  auto& blocks = impl_->doc->AsWord()->blocks;
   auto& p_start = blocks[sb].paragraph;
   const std::string s_plain = p_start.PlainText();
   const std::size_t b_start = Utf16OffsetToUtf8Byte(s_plain, so_raw);
@@ -130,8 +138,8 @@ bool OfficeController::ReplaceWordSelection(std::string_view replacement) const 
       pos = r_end;
     }
   }
-  if (state_->pending_typing_style.has_value()) {
-    caret_style = *state_->pending_typing_style;
+  if (impl_->pending_typing_style.has_value()) {
+    caret_style = *impl_->pending_typing_style;
   }
   caret_style.text.clear();
 
@@ -162,14 +170,14 @@ bool OfficeController::ReplaceWordSelection(std::string_view replacement) const 
   }
 
   std::string deleted_for_track;
-  if (state_->track_changes_recording && sb == eb && eb < blocks.size() && blocks[eb].kind == BlockKind::Paragraph) {
+  if (impl_->track_changes_recording && sb == eb && eb < blocks.size() && blocks[eb].kind == BlockKind::Paragraph) {
     const std::size_t b_end = Utf16OffsetToUtf8Byte(s_plain, eo_raw);
     if (b_end > b_start && b_end <= s_plain.size()) {
       deleted_for_track = s_plain.substr(b_start, b_end - b_start);
     }
   }
   const std::string track_author =
-      state_->doc->Metadata().creator.empty() ? "User" : state_->doc->Metadata().creator;
+      impl_->doc->Metadata().creator.empty() ? "User" : impl_->doc->Metadata().creator;
   const std::string track_loc = "docx:block=" + std::to_string(sb + 1);
 
   std::size_t final_block = sb;
@@ -177,14 +185,14 @@ bool OfficeController::ReplaceWordSelection(std::string_view replacement) const 
   if (lines.size() <= 1) {
     const std::string_view ins = lines.empty() ? std::string_view{} : lines.front();
     std::vector<OfficeRun> merged = std::move(prefix_runs);
-    if (state_->track_changes_recording && !deleted_for_track.empty()) {
+    if (impl_->track_changes_recording && !deleted_for_track.empty()) {
       OfficeRun del = caret_style;
       del.text = deleted_for_track;
       del.is_deletion = true;
       del.is_insertion = false;
       del.revision_author = track_author;
       merged.push_back(std::move(del));
-      auto& tcs = state_->doc->Word()->tracked_changes;
+      auto& tcs = impl_->doc->AsWord()->tracked_changes;
       tcs.push_back(TrackedChange{
           TrackedChange::Kind::Deletion, std::to_string(tcs.size() + 1),
           track_author, "", deleted_for_track, track_loc});
@@ -192,11 +200,11 @@ bool OfficeController::ReplaceWordSelection(std::string_view replacement) const 
     if (!ins.empty()) {
       OfficeRun nr = caret_style;
       nr.text = std::string(ins);
-      if (state_->track_changes_recording) {
+      if (impl_->track_changes_recording) {
         nr.is_insertion = true;
         nr.is_deletion = false;
         nr.revision_author = track_author;
-        auto& tcs = state_->doc->Word()->tracked_changes;
+        auto& tcs = impl_->doc->AsWord()->tracked_changes;
         if (!tcs.empty() && tcs.back().kind == TrackedChange::Kind::Insertion &&
             tcs.back().locator == track_loc && tcs.back().author == track_author) {
           tcs.back().text.append(ins);
@@ -248,48 +256,47 @@ bool OfficeController::ReplaceWordSelection(std::string_view replacement) const 
     final_u16 = Utf8ToUtf16Len(lines.back());
   }
 
-  state_->selected_block = final_block;
-  state_->word_selection = WordSelection{final_block, final_u16, final_u16, final_block, final_u16, final_block, final_u16};
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->selected_block = final_block;
+  impl_->word_selection = WordSelection{final_block, final_u16, final_u16, final_block, final_u16, final_block, final_u16};
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-std::size_t OfficeController::ActiveWordPage() const {
-  (void)state_->ObserveUi();
-  return std::max<std::size_t>(1, state_->word_active_page);
+std::size_t WordController::ActivePage() const {
+  (void)impl_->ObserveUi();
+  return std::max<std::size_t>(1, impl_->word_active_page);
 }
 
-std::size_t OfficeController::WordPageCount() const {
-  (void)state_->ObserveUi();
-  return std::max<std::size_t>(1, state_->word_page_count);
+std::size_t WordController::PageCount() const {
+  (void)impl_->ObserveUi();
+  return std::max<std::size_t>(1, impl_->word_page_count);
 }
 
-OfficeRun OfficeController::ActiveWordRunStyle() const {
-  (void)state_->ObserveDoc();
-  (void)state_->ObserveUi();
-  if (state_->pending_typing_style.has_value()) {
-    return *state_->pending_typing_style;
+OfficeRun WordController::ActiveRunStyle() const {
+  (void)impl_->ObserveDoc();
+  (void)impl_->ObserveUi();
+  if (impl_->pending_typing_style.has_value()) {
+    return *impl_->pending_typing_style;
   }
-  if (!state_->doc || !state_->doc->Word()) return {};
-  const auto& blocks = state_->doc->Word()->blocks;
-  if (state_->selected_block >= blocks.size()) return {};
-  const auto& blk = blocks[state_->selected_block];
+  if (!impl_->doc || !impl_->doc->AsWord()) return {};
+  const auto& blocks = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= blocks.size()) return {};
+  const auto& blk = blocks[impl_->selected_block];
   if (blk.kind == BlockKind::Paragraph) {
-    return SampleRunAtWordSelection(blk.paragraph, state_->word_selection, state_->selected_block);
+    return SampleRunAtWordSelection(blk.paragraph, impl_->word_selection, impl_->selected_block);
   }
   if (blk.kind == BlockKind::TextBox) {
     OfficeTableCell tmp;
     tmp.paragraphs = blk.textbox_paragraphs;
-    return SampleRunInTableCell(tmp, state_->word_selection.OrderedStart().second);
+    return SampleRunInTableCell(tmp, impl_->word_selection.OrderedStart().second);
   }
   if (blk.kind == BlockKind::Table) {
-    const std::size_t r = state_->word_selection.in_table_cell ? state_->word_selection.focus_row : state_->selected_table_row;
-    const std::size_t c = state_->word_selection.in_table_cell ? state_->word_selection.focus_col : state_->selected_table_col;
+    const std::size_t r = impl_->word_selection.in_table_cell ? impl_->word_selection.focus_row : impl_->selected_table_row;
+    const std::size_t c = impl_->word_selection.in_table_cell ? impl_->word_selection.focus_col : impl_->selected_table_col;
     if (r < blk.table.rows.size() && c < blk.table.rows[r].cells.size()) {
-      const std::size_t probe = state_->word_selection.in_table_cell
-                                    ? std::get<2>(state_->word_selection.OrderedTableStart())
+      const std::size_t probe = impl_->word_selection.in_table_cell
+                                    ? std::get<2>(impl_->word_selection.OrderedTableStart())
                                     : 0;
       OfficeRun sampled = SampleRunInTableCell(blk.table.rows[r].cells[c], probe);
       if (blk.table.rows[r].is_header_row || blk.table.rows[r].cells[c].is_header) {
@@ -301,30 +308,30 @@ OfficeRun OfficeController::ActiveWordRunStyle() const {
   return {};
 }
 
-std::optional<OfficeRun> OfficeController::PendingTypingStyle() const {
-  (void)state_->ObserveUi();
-  return state_->pending_typing_style;
+std::optional<OfficeRun> WordController::PendingTypingStyle() const {
+  (void)impl_->ObserveUi();
+  return impl_->pending_typing_style;
 }
 
-void OfficeController::SetPendingTypingStyle(std::optional<OfficeRun> style) const {
+void WordController::SetPendingTypingStyle(std::optional<OfficeRun> style) const {
   if (style) style->text.clear();
-  if (state_->pending_typing_style != style) {
-    state_->pending_typing_style = std::move(style);
-    state_->NotifyUiChanged();
+  if (impl_->pending_typing_style != style) {
+    impl_->pending_typing_style = std::move(style);
+    impl_->NotifyUiChanged();
   }
 }
 
-void OfficeController::SetTypingCaretMode(bool active) const {
-  state_->typing_caret_mode = active;
-  if (!active) state_->pending_typing_style.reset();
+void WordController::SetTypingCaretMode(bool active) const {
+  impl_->typing_caret_mode = active;
+  if (!active) impl_->pending_typing_style.reset();
 }
 
-std::size_t OfficeController::SplitParagraphAt(std::size_t block_index, std::size_t utf16_offset) const {
-  if (!state_->doc || !state_->doc->Word()) return block_index;
-  const auto& cur = state_->doc->Word()->blocks;
-  if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Paragraph) return block_index;
-  state_->PushUndoAndDetach();
-  auto& blocks = state_->doc->Word()->blocks;
+std::optional<std::size_t> WordController::SplitParagraphAt(std::size_t block_index, std::size_t utf16_offset) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  const auto& cur = impl_->doc->AsWord()->blocks;
+  if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Paragraph) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& blocks = impl_->doc->AsWord()->blocks;
   auto& para = blocks[block_index].paragraph;
   const std::string plain = para.PlainText();
   const std::size_t cut_byte = Utf16OffsetToUtf8Byte(plain, utf16_offset);
@@ -381,23 +388,22 @@ std::size_t OfficeController::SplitParagraphAt(std::size_t block_index, std::siz
   const std::size_t new_idx = block_index + 1;
   blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(new_idx),
                 DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(next_p)});
-  state_->selected_block = new_idx;
-  state_->word_selection = WordSelection{new_idx, 0, 0, new_idx, 0, new_idx, 0};
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->selected_block = new_idx;
+  impl_->word_selection = WordSelection{new_idx, 0, 0, new_idx, 0, new_idx, 0};
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return new_idx;
 }
 
-std::optional<std::size_t> OfficeController::MergeParagraphWithPrevious(std::size_t block_index) const {
-  if (!state_->doc || !state_->doc->Word() || block_index == 0) return std::nullopt;
-  const auto& cur = state_->doc->Word()->blocks;
+std::optional<std::size_t> WordController::MergeParagraphWithPrevious(std::size_t block_index) const {
+  if (!impl_->doc || !impl_->doc->AsWord() || block_index == 0) return std::nullopt;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Paragraph ||
       cur[block_index - 1].kind != BlockKind::Paragraph) {
     return std::nullopt;
   }
-  state_->PushUndoAndDetach();
-  auto& blocks = state_->doc->Word()->blocks;
+  impl_->PushUndoAndDetach();
+  auto& blocks = impl_->doc->AsWord()->blocks;
   auto& prev = blocks[block_index - 1].paragraph;
   auto& curr = blocks[block_index].paragraph;
   const std::size_t join_u16 = Utf8ToUtf16Len(prev.PlainText());
@@ -406,20 +412,19 @@ std::optional<std::size_t> OfficeController::MergeParagraphWithPrevious(std::siz
   }
   CoalesceRuns(prev.runs);
   blocks.erase(blocks.begin() + static_cast<std::ptrdiff_t>(block_index));
-  state_->selected_block = block_index - 1;
-  state_->word_selection = WordSelection{block_index - 1, join_u16, join_u16, block_index - 1, join_u16, block_index - 1, join_u16};
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->selected_block = block_index - 1;
+  impl_->word_selection = WordSelection{block_index - 1, join_u16, join_u16, block_index - 1, join_u16, block_index - 1, join_u16};
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return join_u16;
 }
 
-std::pair<std::size_t, std::size_t> OfficeController::SelectedTableCell() const {
-  (void)state_->ObserveUi();
-  return {state_->selected_table_row, state_->selected_table_col};
+std::pair<std::size_t, std::size_t> WordController::SelectedTableCell() const {
+  (void)impl_->ObserveUi();
+  return {impl_->selected_table_row, impl_->selected_table_col};
 }
 
-void OfficeController::SelectTableCell(std::size_t block_index, std::size_t row, std::size_t col) const {
+void WordController::SelectTableCell(std::size_t block_index, std::size_t row, std::size_t col) const {
   const WordSelection next{
       .block_index = block_index,
       .utf16_start = 0,
@@ -434,19 +439,19 @@ void OfficeController::SelectTableCell(std::size_t block_index, std::size_t row,
       .focus_row = row,
       .focus_col = col,
   };
-  if (state_->selected_block != block_index || state_->selected_table_row != row ||
-      state_->selected_table_col != col || state_->word_selection != next) {
-    state_->selected_block = block_index;
-    state_->selected_table_row = row;
-    state_->selected_table_col = col;
-    state_->word_selection = next;
-    state_->NotifyUiChanged();
+  if (impl_->selected_block != block_index || impl_->selected_table_row != row ||
+      impl_->selected_table_col != col || impl_->word_selection != next) {
+    impl_->selected_block = block_index;
+    impl_->selected_table_row = row;
+    impl_->selected_table_col = col;
+    impl_->word_selection = next;
+    impl_->NotifyUiChanged();
   }
 }
 
-void OfficeController::SetTableCellSelection(std::size_t block_index, std::size_t anchor_row, std::size_t anchor_col,
-                                             std::size_t anchor_utf16, std::size_t focus_row, std::size_t focus_col,
-                                             std::size_t focus_utf16) const {
+void WordController::SetTableCellSelection(std::size_t block_index, TableTextPosition anchor, TableTextPosition focus) const {
+  const auto [anchor_row, anchor_col, anchor_utf16] = anchor;
+  const auto [focus_row, focus_col, focus_utf16] = focus;
   const bool same_cell = (anchor_row == focus_row && anchor_col == focus_col);
   const std::size_t s = same_cell ? std::min(anchor_utf16, focus_utf16) : focus_utf16;
   const std::size_t e = same_cell ? std::max(anchor_utf16, focus_utf16) : focus_utf16;
@@ -464,22 +469,22 @@ void OfficeController::SetTableCellSelection(std::size_t block_index, std::size_
       .focus_row = focus_row,
       .focus_col = focus_col,
   };
-  if (state_->selected_block != block_index || state_->selected_table_row != focus_row ||
-      state_->selected_table_col != focus_col || state_->word_selection != next) {
-    state_->selected_block = block_index;
-    state_->selected_table_row = focus_row;
-    state_->selected_table_col = focus_col;
-    state_->word_selection = next;
-    state_->pending_typing_style.reset();
-    state_->NotifyUiChanged();
+  if (impl_->selected_block != block_index || impl_->selected_table_row != focus_row ||
+      impl_->selected_table_col != focus_col || impl_->word_selection != next) {
+    impl_->selected_block = block_index;
+    impl_->selected_table_row = focus_row;
+    impl_->selected_table_col = focus_col;
+    impl_->word_selection = next;
+    impl_->pending_typing_style.reset();
+    impl_->NotifyUiChanged();
   }
 }
 
-bool OfficeController::ReplaceTableCellRange(std::size_t block_index, std::size_t row, std::size_t col,
-                                             std::size_t utf16_start, std::size_t utf16_end,
-                                             std::string_view replacement) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur_blocks = state_->doc->Word()->blocks;
+bool WordController::ReplaceTableCellRange(std::size_t block_index, std::size_t row, std::size_t col,
+                                           std::size_t utf16_start, std::size_t utf16_end,
+                                           std::string_view replacement) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
   if (block_index >= cur_blocks.size() || cur_blocks[block_index].kind != BlockKind::Table) return false;
   const auto& cur_tbl = cur_blocks[block_index].table;
   if (row >= cur_tbl.rows.size() || col >= cur_tbl.rows[row].cells.size()) return false;
@@ -499,8 +504,8 @@ bool OfficeController::ReplaceTableCellRange(std::size_t block_index, std::size_
     lp = nl + 1;
   }
 
-  state_->PushUndoAndDetach();
-  auto& cell = state_->doc->Word()->blocks[block_index].table.rows[row].cells[col];
+  impl_->PushUndoAndDetach();
+  auto& cell = impl_->doc->AsWord()->blocks[block_index].table.rows[row].cells[col];
   if (cell.paragraphs.empty()) cell.paragraphs.emplace_back();
 
   auto locate = [&](std::size_t off) -> std::pair<std::size_t, std::size_t> {
@@ -546,8 +551,8 @@ bool OfficeController::ReplaceTableCellRange(std::size_t block_index, std::size_
       pos = r_end;
     }
   }
-  if (state_->pending_typing_style.has_value()) {
-    caret_style = *state_->pending_typing_style;
+  if (impl_->pending_typing_style.has_value()) {
+    caret_style = *impl_->pending_typing_style;
   }
   caret_style.text.clear();
 
@@ -615,10 +620,10 @@ bool OfficeController::ReplaceTableCellRange(std::size_t block_index, std::size_
   }
 
   const std::size_t final_u16 = u16_s + Utf8ToUtf16Len(replacement);
-  state_->selected_block = block_index;
-  state_->selected_table_row = row;
-  state_->selected_table_col = col;
-  state_->word_selection = WordSelection{
+  impl_->selected_block = block_index;
+  impl_->selected_table_row = row;
+  impl_->selected_table_col = col;
+  impl_->word_selection = WordSelection{
       .block_index = block_index,
       .utf16_start = final_u16,
       .utf16_end = final_u16,
@@ -632,33 +637,32 @@ bool OfficeController::ReplaceTableCellRange(std::size_t block_index, std::size_
       .focus_row = row,
       .focus_col = col,
   };
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-std::vector<OutlineItem> OfficeController::WordOutline() const {
-  (void)state_->ObserveDoc();
-  if (!state_->doc || !state_->doc->Word()) return {};
-  if (!state_->outline_valid) {
-    state_->cached_outline = state_->doc->Word()->BuildOutline();
-    state_->outline_valid = true;
+std::vector<OutlineItem> WordController::Outline() const {
+  (void)impl_->ObserveDoc();
+  if (!impl_->doc || !impl_->doc->AsWord()) return {};
+  if (!impl_->outline_valid) {
+    impl_->cached_outline = impl_->doc->AsWord()->BuildOutline();
+    impl_->outline_valid = true;
   }
-  return state_->cached_outline;
+  return impl_->cached_outline;
 }
 
-bool OfficeController::EditParagraphText(std::size_t block_index, std::string new_text) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  if (block_index >= state_->doc->Word()->blocks.size() ||
-      state_->doc->Word()->blocks[block_index].kind != BlockKind::Paragraph) {
+bool WordController::EditParagraphText(std::size_t block_index, std::string new_text) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  if (block_index >= impl_->doc->AsWord()->blocks.size() ||
+      impl_->doc->AsWord()->blocks[block_index].kind != BlockKind::Paragraph) {
     return false;
   }
-  const std::string old_text = state_->doc->Word()->blocks[block_index].paragraph.PlainText();
+  const std::string old_text = impl_->doc->AsWord()->blocks[block_index].paragraph.PlainText();
   if (old_text == new_text) return false;
-  state_->PushUndoAndDetach();
-  if (state_->track_changes_recording) {
-    auto& w = *state_->doc->Word();
+  impl_->PushUndoAndDetach();
+  if (impl_->track_changes_recording) {
+    auto& w = *impl_->doc->AsWord();
     auto& p = w.blocks[block_index].paragraph;
     OfficeRun base = p.runs.empty() ? OfficeRun{} : p.runs.front();
     p.runs.clear();
@@ -667,11 +671,11 @@ bool OfficeController::EditParagraphText(std::size_t block_index, std::string ne
       del.text = old_text;
       del.is_deletion = true;
       del.is_insertion = false;
-      del.revision_author = state_->doc->Metadata().creator.empty() ? "User" : state_->doc->Metadata().creator;
+      del.revision_author = impl_->doc->Metadata().creator.empty() ? "User" : impl_->doc->Metadata().creator;
       p.runs.push_back(std::move(del));
       w.tracked_changes.push_back(TrackedChange{
           TrackedChange::Kind::Deletion, std::to_string(w.tracked_changes.size() + 1),
-          state_->doc->Metadata().creator.empty() ? "User" : state_->doc->Metadata().creator,
+          impl_->doc->Metadata().creator.empty() ? "User" : impl_->doc->Metadata().creator,
           "", old_text, "docx:block=" + std::to_string(block_index + 1)});
     }
     if (!new_text.empty()) {
@@ -679,74 +683,72 @@ bool OfficeController::EditParagraphText(std::size_t block_index, std::string ne
       ins.text = new_text;
       ins.is_insertion = true;
       ins.is_deletion = false;
-      ins.revision_author = state_->doc->Metadata().creator.empty() ? "User" : state_->doc->Metadata().creator;
+      ins.revision_author = impl_->doc->Metadata().creator.empty() ? "User" : impl_->doc->Metadata().creator;
       p.runs.push_back(std::move(ins));
       w.tracked_changes.push_back(TrackedChange{
           TrackedChange::Kind::Insertion, std::to_string(w.tracked_changes.size() + 1),
-          state_->doc->Metadata().creator.empty() ? "User" : state_->doc->Metadata().creator,
+          impl_->doc->Metadata().creator.empty() ? "User" : impl_->doc->Metadata().creator,
           "", new_text, "docx:block=" + std::to_string(block_index + 1)});
     }
   } else {
-    ApplyDeltaEditPreservingRuns(state_->doc->Word()->blocks[block_index].paragraph, new_text);
+    ApplyDeltaEditPreservingRuns(impl_->doc->AsWord()->blocks[block_index].paragraph, new_text);
   }
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-std::size_t OfficeController::InsertParagraphAfter(std::size_t block_index, std::string text) const {
-  if (!state_->doc || !state_->doc->Word()) return 0;
-  state_->PushUndoAndDetach();
-  auto& blocks = state_->doc->Word()->blocks;
+std::optional<std::size_t> WordController::InsertParagraphAfter(std::size_t block_index, std::string text) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& blocks = impl_->doc->AsWord()->blocks;
   const std::size_t pos = std::min(block_index + 1, blocks.size());
   OfficeParagraph p;
   if (!text.empty()) p.runs.push_back(OfficeRun{.text = std::move(text)});
   blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(pos),
                 DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(p)});
-  state_->selected_block = pos;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->selected_block = pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return pos;
 }
 
-bool OfficeController::EditTableCellText(std::size_t block_index, std::size_t row, std::size_t col,
-                                         std::string new_text) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur_blocks = state_->doc->Word()->blocks;
+bool WordController::EditTableCellText(std::size_t block_index, std::size_t row, std::size_t col,
+                                       std::string new_text) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
   if (block_index >= cur_blocks.size() || cur_blocks[block_index].kind != BlockKind::Table) return false;
   const auto& cur_tbl = cur_blocks[block_index].table;
   if (row >= cur_tbl.rows.size() || col >= cur_tbl.rows[row].cells.size()) return false;
   if (cur_tbl.rows[row].cells[col].PlainText() == new_text) return false;
-  state_->PushUndoAndDetach();
-  auto& cell = state_->doc->Word()->blocks[block_index].table.rows[row].cells[col];
+  impl_->PushUndoAndDetach();
+  auto& cell = impl_->doc->AsWord()->blocks[block_index].table.rows[row].cells[col];
   if (cell.paragraphs.empty()) cell.paragraphs.emplace_back();
   cell.paragraphs.resize(1);
   OfficeRun base = cell.paragraphs[0].runs.empty() ? OfficeRun{} : cell.paragraphs[0].runs.front();
   base.text = std::move(new_text);
   cell.paragraphs[0].runs = {std::move(base)};
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-std::size_t OfficeController::AddParagraph(std::string text, std::uint32_t heading_level) const {
-  if (!state_->doc) return 0;
-  state_->PushUndoAndDetach();
-  const std::size_t idx = state_->doc->AppendParagraph(std::move(text), heading_level);
-  state_->selected_block = idx;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+std::optional<std::size_t> WordController::AddParagraph(std::string text, std::uint32_t heading_level) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  const std::size_t idx = impl_->doc->AppendParagraph(std::move(text), heading_level).value();
+  impl_->selected_block = idx;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return idx;
 }
 
 namespace {
-template <class StateT, class Fn>
-bool ApplyWordCharStyle(StateT& st, const OfficeController& ctrl, Fn&& fn) {
-  if (!st.doc || !st.doc->Word()) return false;
+template <class Fn>
+bool ApplyWordCharStyle(internal::ControllerImpl& st, const WordController& ctrl, Fn&& fn) {
+  if (!st.doc || !st.doc->AsWord()) return false;
   if (st.typing_caret_mode && !st.word_selection.HasRange()) {
-    OfficeRun pending = st.pending_typing_style.value_or(ctrl.ActiveWordRunStyle());
+    OfficeRun pending = st.pending_typing_style.value_or(ctrl.ActiveRunStyle());
     fn(pending);
     pending.text.clear();
     st.pending_typing_style = std::move(pending);
@@ -755,7 +757,7 @@ bool ApplyWordCharStyle(StateT& st, const OfficeController& ctrl, Fn&& fn) {
   }
   st.pending_typing_style.reset();
   st.PushUndoAndDetach();
-  if (!MutateSelectedWordBlocks(*st.doc->Word(), st.word_selection, st.selected_block, std::forward<Fn>(fn))) {
+  if (!MutateSelectedWordBlocks(*st.doc->AsWord(), st.word_selection, st.selected_block, std::forward<Fn>(fn))) {
     st.RollbackUndoDetach();
     return false;
   }
@@ -765,55 +767,55 @@ bool ApplyWordCharStyle(StateT& st, const OfficeController& ctrl, Fn&& fn) {
 }
 } // namespace
 
-bool OfficeController::ToggleSelectedParagraphBold() const {
-  const bool next = !ActiveWordRunStyle().bold;
-  return ApplyWordCharStyle(*state_, *this, [next](OfficeRun& r) { r.bold = next; });
+bool WordController::ToggleBold() const {
+  const bool next = !ActiveRunStyle().bold;
+  return ApplyWordCharStyle(*impl_, *this, [next](OfficeRun& r) { r.bold = next; });
 }
 
-bool OfficeController::ToggleSelectedParagraphItalic() const {
-  const bool next = !ActiveWordRunStyle().italic;
-  return ApplyWordCharStyle(*state_, *this, [next](OfficeRun& r) { r.italic = next; });
+bool WordController::ToggleItalic() const {
+  const bool next = !ActiveRunStyle().italic;
+  return ApplyWordCharStyle(*impl_, *this, [next](OfficeRun& r) { r.italic = next; });
 }
 
-bool OfficeController::ToggleSelectedParagraphUnderline() const {
-  const bool next = !ActiveWordRunStyle().underline;
-  return ApplyWordCharStyle(*state_, *this, [next](OfficeRun& r) { r.underline = next; });
+bool WordController::ToggleUnderline() const {
+  const bool next = !ActiveRunStyle().underline;
+  return ApplyWordCharStyle(*impl_, *this, [next](OfficeRun& r) { r.underline = next; });
 }
 
-bool OfficeController::ToggleSelectedParagraphStrike() const {
-  const bool next = !ActiveWordRunStyle().strikethrough;
-  return ApplyWordCharStyle(*state_, *this, [next](OfficeRun& r) { r.strikethrough = next; });
+bool WordController::ToggleStrike() const {
+  const bool next = !ActiveRunStyle().strikethrough;
+  return ApplyWordCharStyle(*impl_, *this, [next](OfficeRun& r) { r.strikethrough = next; });
 }
 
-bool OfficeController::ToggleSelectedParagraphSuperscript() const {
-  const bool next = !ActiveWordRunStyle().superscript;
-  return ApplyWordCharStyle(*state_, *this, [next](OfficeRun& r) {
+bool WordController::ToggleSuperscript() const {
+  const bool next = !ActiveRunStyle().superscript;
+  return ApplyWordCharStyle(*impl_, *this, [next](OfficeRun& r) {
     r.superscript = next;
     if (next) r.subscript = false;
   });
 }
 
-bool OfficeController::ToggleSelectedParagraphSubscript() const {
-  const bool next = !ActiveWordRunStyle().subscript;
-  return ApplyWordCharStyle(*state_, *this, [next](OfficeRun& r) {
+bool WordController::ToggleSubscript() const {
+  const bool next = !ActiveRunStyle().subscript;
+  return ApplyWordCharStyle(*impl_, *this, [next](OfficeRun& r) {
     r.subscript = next;
     if (next) r.superscript = false;
   });
 }
 
-bool OfficeController::SetSelectedParagraphFontFamily(std::string family) const {
-  return ApplyWordCharStyle(*state_, *this, [&family](OfficeRun& r) { r.font_family = family; });
+bool WordController::SetFontFamily(std::string family) const {
+  return ApplyWordCharStyle(*impl_, *this, [&family](OfficeRun& r) { r.font_family = family; });
 }
 
-bool OfficeController::SetSelectedParagraphHighlight(std::string highlight_rgb) const {
-  return ApplyWordCharStyle(*state_, *this, [&highlight_rgb](OfficeRun& r) { r.highlight = highlight_rgb; });
+bool WordController::SetHighlight(std::string highlight_rgb) const {
+  return ApplyWordCharStyle(*impl_, *this, [&highlight_rgb](OfficeRun& r) { r.highlight = highlight_rgb; });
 }
 
-bool OfficeController::ApplySelectedFontSettings(const FontSettings& settings) const {
+bool WordController::ApplyFontSettings(const FontSettings& settings) const {
   const double sz = std::clamp(settings.font_size_pt, 6.0, 144.0);
   const double sp = std::clamp(settings.char_spacing_pt, -10.0, 60.0);
   const int sc = std::clamp(settings.char_scale_percent, 50, 200);
-  return ApplyWordCharStyle(*state_, *this, [&](OfficeRun& r) {
+  return ApplyWordCharStyle(*impl_, *this, [&](OfficeRun& r) {
     r.font_family = settings.font_family;
     r.font_size_pt = sz;
     r.bold = settings.bold;
@@ -829,13 +831,13 @@ bool OfficeController::ApplySelectedFontSettings(const FontSettings& settings) c
   });
 }
 
-bool OfficeController::ClearSelectedParagraphFormatting() const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur_blocks = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur_blocks.size()) return false;
-  if (cur_blocks[state_->selected_block].kind == BlockKind::Table) {
-    state_->PushUndoAndDetach();
-    const bool ok = MutateSelectedWordBlocks(*state_->doc->Word(), state_->word_selection, state_->selected_block,
+bool WordController::ClearFormatting() const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur_blocks.size()) return false;
+  if (cur_blocks[impl_->selected_block].kind == BlockKind::Table) {
+    impl_->PushUndoAndDetach();
+    const bool ok = MutateSelectedWordBlocks(*impl_->doc->AsWord(), impl_->word_selection, impl_->selected_block,
                                              [](OfficeRun& r) {
                                                r.bold = false;
                                                r.italic = false;
@@ -848,14 +850,14 @@ bool OfficeController::ClearSelectedParagraphFormatting() const {
                                                r.color_rgb.clear();
                                                r.highlight.clear();
                                              });
-    if (!ok) { state_->RollbackUndoDetach(); return false; }
-    state_->dirty = true;
-    state_->NotifyDocChanged();
+    if (!ok) { impl_->RollbackUndoDetach(); return false; }
+    impl_->dirty = true;
+    impl_->NotifyDocChanged();
     return true;
   }
-  if (cur_blocks[state_->selected_block].kind != BlockKind::Paragraph) return false;
-  state_->PushUndoAndDetach();
-  auto& p = state_->doc->Word()->blocks[state_->selected_block].paragraph;
+  if (cur_blocks[impl_->selected_block].kind != BlockKind::Paragraph) return false;
+  impl_->PushUndoAndDetach();
+  auto& p = impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph;
   p.heading_level = 0;
   p.style_id = "Normal";
   p.align = ParagraphAlign::Left;
@@ -875,256 +877,256 @@ bool OfficeController::ClearSelectedParagraphFormatting() const {
     r.color_rgb.clear();
     r.highlight.clear();
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::AdjustSelectedParagraphIndent(double delta_pt) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur_blocks = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur_blocks.size() || cur_blocks[state_->selected_block].kind != BlockKind::Paragraph) return false;
-  state_->PushUndoAndDetach();
-  auto& p = state_->doc->Word()->blocks[state_->selected_block].paragraph;
+bool WordController::AdjustIndent(double delta_pt) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur_blocks.size() || cur_blocks[impl_->selected_block].kind != BlockKind::Paragraph) return false;
+  impl_->PushUndoAndDetach();
+  auto& p = impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph;
   p.indent_left_pt = std::clamp(p.indent_left_pt + delta_pt, 0.0, 216.0);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetSelectedParagraphIndent(double left_indent_pt, double first_line_indent_pt) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur_blocks = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur_blocks.size() || cur_blocks[state_->selected_block].kind != BlockKind::Paragraph) return false;
-  state_->PushUndoAndDetach();
-  auto& p = state_->doc->Word()->blocks[state_->selected_block].paragraph;
+bool WordController::SetIndent(double left_indent_pt, double first_line_indent_pt) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur_blocks.size() || cur_blocks[impl_->selected_block].kind != BlockKind::Paragraph) return false;
+  impl_->PushUndoAndDetach();
+  auto& p = impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph;
   p.indent_left_pt = std::clamp(left_indent_pt, 0.0, 240.0);
   p.first_line_indent_pt = std::clamp(first_line_indent_pt, -72.0, 120.0);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetSelectedParagraphSpacing(double space_before_pt, double space_after_pt) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur_blocks = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur_blocks.size() || cur_blocks[state_->selected_block].kind != BlockKind::Paragraph) return false;
-  state_->PushUndoAndDetach();
-  auto& p = state_->doc->Word()->blocks[state_->selected_block].paragraph;
+bool WordController::SetSpacing(double space_before_pt, double space_after_pt) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur_blocks.size() || cur_blocks[impl_->selected_block].kind != BlockKind::Paragraph) return false;
+  impl_->PushUndoAndDetach();
+  auto& p = impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph;
   p.space_before_pt = std::clamp(space_before_pt, 0.0, 72.0);
   p.space_after_pt = std::clamp(space_after_pt, 0.0, 72.0);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ToggleParagraphChecklistChecked(std::size_t block_index) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur_blocks = state_->doc->Word()->blocks;
+bool WordController::ToggleParagraphChecklistChecked(std::size_t block_index) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
   if (block_index >= cur_blocks.size() || cur_blocks[block_index].kind != BlockKind::Paragraph) return false;
   if (!cur_blocks[block_index].paragraph.list.has_value()) return false;
   const std::string& m = cur_blocks[block_index].paragraph.list->marker;
   if (m != "[ ]" && m != "[x]") return false;
-  state_->PushUndoAndDetach();
-  auto& lst = *state_->doc->Word()->blocks[block_index].paragraph.list;
+  impl_->PushUndoAndDetach();
+  auto& lst = *impl_->doc->AsWord()->blocks[block_index].paragraph.list;
   lst.marker = (lst.marker == "[ ]") ? "[x]" : "[ ]";
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::AdjustSelectedParagraphListLevel(int delta) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur_blocks = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur_blocks.size() || cur_blocks[state_->selected_block].kind != BlockKind::Paragraph) return false;
-  if (!cur_blocks[state_->selected_block].paragraph.list.has_value()) return false;
-  state_->PushUndoAndDetach();
-  auto& lst = *state_->doc->Word()->blocks[state_->selected_block].paragraph.list;
+bool WordController::AdjustListLevel(int delta) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur_blocks.size() || cur_blocks[impl_->selected_block].kind != BlockKind::Paragraph) return false;
+  if (!cur_blocks[impl_->selected_block].paragraph.list.has_value()) return false;
+  impl_->PushUndoAndDetach();
+  auto& lst = *impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph.list;
   const int next_lvl = std::clamp(static_cast<int>(lst.level) + delta, 0, 3);
   lst.level = static_cast<std::uint32_t>(next_lvl);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetSelectionHyperlink(std::string url, std::string display_label) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  if (state_->word_selection.HasRange()) {
-    return ApplyWordCharStyle(*state_, *this, [&url](OfficeRun& r) { r.hyperlink = url; });
+bool WordController::SetSelectionHyperlink(std::string url, std::string display_label) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  if (impl_->word_selection.HasRange()) {
+    return ApplyWordCharStyle(*impl_, *this, [&url](OfficeRun& r) { r.hyperlink = url; });
   }
   if (url.empty()) {
-    return ApplyWordCharStyle(*state_, *this, [](OfficeRun& r) { r.hyperlink.clear(); });
+    return ApplyWordCharStyle(*impl_, *this, [](OfficeRun& r) { r.hyperlink.clear(); });
   }
   const std::string label = display_label.empty() ? url : std::move(display_label);
-  const auto prev_pending = state_->pending_typing_style;
-  OfficeRun link_run = ActiveWordRunStyle();
+  const auto prev_pending = impl_->pending_typing_style;
+  OfficeRun link_run = ActiveRunStyle();
   link_run.hyperlink = std::move(url);
-  state_->pending_typing_style = link_run;
+  impl_->pending_typing_style = link_run;
   bool ok = false;
-  if (state_->selected_block < state_->doc->Word()->blocks.size() &&
-      state_->doc->Word()->blocks[state_->selected_block].kind == BlockKind::Table) {
-    const std::size_t r = state_->word_selection.in_table_cell ? state_->word_selection.focus_row : state_->selected_table_row;
-    const std::size_t c = state_->word_selection.in_table_cell ? state_->word_selection.focus_col : state_->selected_table_col;
-    const std::size_t u = state_->word_selection.in_table_cell ? state_->word_selection.focus_utf16 : 0;
-    ok = ReplaceTableCellRange(state_->selected_block, r, c, u, u, label);
+  if (impl_->selected_block < impl_->doc->AsWord()->blocks.size() &&
+      impl_->doc->AsWord()->blocks[impl_->selected_block].kind == BlockKind::Table) {
+    const std::size_t r = impl_->word_selection.in_table_cell ? impl_->word_selection.focus_row : impl_->selected_table_row;
+    const std::size_t c = impl_->word_selection.in_table_cell ? impl_->word_selection.focus_col : impl_->selected_table_col;
+    const std::size_t u = impl_->word_selection.in_table_cell ? impl_->word_selection.focus_utf16 : 0;
+    ok = ReplaceTableCellRange(impl_->selected_block, r, c, u, u, label);
   } else {
-    ok = ReplaceWordSelection(label);
+    ok = ReplaceSelection(label);
   }
-  state_->pending_typing_style = prev_pending;
+  impl_->pending_typing_style = prev_pending;
   return ok;
 }
 
-bool OfficeController::SetSelectedParagraphLineSpacing(double spacing) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur_blocks = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur_blocks.size() || cur_blocks[state_->selected_block].kind != BlockKind::Paragraph) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->Word()->blocks[state_->selected_block].paragraph.line_spacing = std::clamp(spacing, 1.0, 3.0);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+bool WordController::SetLineSpacing(double spacing) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur_blocks.size() || cur_blocks[impl_->selected_block].kind != BlockKind::Paragraph) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph.line_spacing = std::clamp(spacing, 1.0, 3.0);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetWordPageMargins(double left_right_pt, double top_bottom_pt) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  state_->PushUndoAndDetach();
-  auto& secs = state_->doc->Word()->sections;
+bool WordController::SetPageMargins(double left_right_pt, double top_bottom_pt) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  impl_->PushUndoAndDetach();
+  auto& secs = impl_->doc->AsWord()->sections;
   if (secs.empty()) secs.emplace_back();
   secs[0].margin_left_pt = std::clamp(left_right_pt, 24.0, 144.0);
   secs[0].margin_right_pt = std::clamp(left_right_pt, 24.0, 144.0);
   secs[0].margin_top_pt = std::clamp(top_bottom_pt, 24.0, 144.0);
   secs[0].margin_bottom_pt = std::clamp(top_bottom_pt, 24.0, 144.0);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetWordPageMarginsLR(double left_pt, double right_pt) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  state_->PushUndoAndDetach();
-  auto& secs = state_->doc->Word()->sections;
+bool WordController::SetHorizontalMargins(double left_pt, double right_pt) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  impl_->PushUndoAndDetach();
+  auto& secs = impl_->doc->AsWord()->sections;
   if (secs.empty()) secs.emplace_back();
   secs[0].margin_left_pt = std::clamp(left_pt, 24.0, 180.0);
   secs[0].margin_right_pt = std::clamp(right_pt, 24.0, 180.0);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ToggleWordPageOrientation() const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  state_->PushUndoAndDetach();
-  auto& secs = state_->doc->Word()->sections;
+bool WordController::TogglePageOrientation() const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  impl_->PushUndoAndDetach();
+  auto& secs = impl_->doc->AsWord()->sections;
   if (secs.empty()) secs.emplace_back();
   secs[0].landscape = !secs[0].landscape;
   std::swap(secs[0].width_pt, secs[0].height_pt);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-std::size_t OfficeController::InsertTextBox(std::string text) const {
-  if (!state_->doc || !state_->doc->Word()) return 0;
-  state_->PushUndoAndDetach();
+std::optional<std::size_t> WordController::InsertTextBox(std::string text) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  impl_->PushUndoAndDetach();
   OfficeParagraph p;
   p.runs.push_back(OfficeRun{.text = std::move(text)});
-  auto& blocks = state_->doc->Word()->blocks;
-  const std::size_t pos = std::min(state_->selected_block + 1, blocks.size());
+  auto& blocks = impl_->doc->AsWord()->blocks;
+  const std::size_t pos = std::min(impl_->selected_block + 1, blocks.size());
   blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(pos),
                 DocumentBlock{.kind = BlockKind::TextBox, .textbox_paragraphs = {std::move(p)}});
-  state_->selected_block = pos;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->selected_block = pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return pos;
 }
 
-bool OfficeController::AddWordComment(std::string author, std::string text) const {
-  if (!state_->doc || !state_->doc->Word() || text.empty()) return false;
-  state_->PushUndoAndDetach();
-  auto& comments = state_->doc->Word()->comments;
+bool WordController::AddComment(std::string author, std::string text) const {
+  if (!impl_->doc || !impl_->doc->AsWord() || text.empty()) return false;
+  impl_->PushUndoAndDetach();
+  auto& comments = impl_->doc->AsWord()->comments;
   comments.push_back(OfficeComment{
       .id = std::to_string(comments.size() + 1),
       .author = author.empty() ? "Reviewer" : std::move(author),
       .text = std::move(text),
-      .anchor = "docx:block=" + std::to_string(state_->selected_block + 1),
+      .anchor = "docx:block=" + std::to_string(impl_->selected_block + 1),
   });
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ReplyToWordComment(std::size_t comment_index, std::string author,
-                                          std::string reply_text) const {
-  if (!state_->doc || !state_->doc->Word() || reply_text.empty()) return false;
-  if (comment_index >= state_->doc->Word()->comments.size()) return false;
-  state_->PushUndoAndDetach();
+bool WordController::ReplyToComment(std::size_t comment_index, std::string author,
+                                    std::string reply_text) const {
+  if (!impl_->doc || !impl_->doc->AsWord() || reply_text.empty()) return false;
+  if (comment_index >= impl_->doc->AsWord()->comments.size()) return false;
+  impl_->PushUndoAndDetach();
   const std::string who = author.empty() ? "You" : std::move(author);
-  state_->doc->Word()->comments[comment_index].replies.push_back(who + ": " + std::move(reply_text));
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->doc->AsWord()->comments[comment_index].replies.push_back(who + ": " + std::move(reply_text));
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ToggleWordCommentResolved(std::size_t comment_index) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  if (comment_index >= state_->doc->Word()->comments.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& c = state_->doc->Word()->comments[comment_index];
+bool WordController::ToggleCommentResolved(std::size_t comment_index) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  if (comment_index >= impl_->doc->AsWord()->comments.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& c = impl_->doc->AsWord()->comments[comment_index];
   c.resolved = !c.resolved;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::DeleteWordComment(std::size_t comment_index) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  if (comment_index >= state_->doc->Word()->comments.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& cs = state_->doc->Word()->comments;
+bool WordController::DeleteComment(std::size_t comment_index) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  if (comment_index >= impl_->doc->AsWord()->comments.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& cs = impl_->doc->AsWord()->comments;
   cs.erase(cs.begin() + static_cast<std::ptrdiff_t>(comment_index));
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetSelectedParagraphAlign(ParagraphAlign align) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur_blocks = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur_blocks.size()) return false;
-  if (cur_blocks[state_->selected_block].kind == BlockKind::Table) {
-    return SetTableCellAlign(state_->selected_block, state_->selected_table_row, state_->selected_table_col, align);
+bool WordController::SetAlign(ParagraphAlign align) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur_blocks.size()) return false;
+  if (cur_blocks[impl_->selected_block].kind == BlockKind::Table) {
+    return SetTableCellAlign(impl_->selected_block, impl_->selected_table_row, impl_->selected_table_col, align);
   }
-  if (cur_blocks[state_->selected_block].kind != BlockKind::Paragraph) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->Word()->blocks[state_->selected_block].paragraph.align = align;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  if (cur_blocks[impl_->selected_block].kind != BlockKind::Paragraph) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph.align = align;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetSelectedParagraphHeading(std::uint32_t level) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur_blocks = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur_blocks.size() || cur_blocks[state_->selected_block].kind != BlockKind::Paragraph) return false;
-  state_->PushUndoAndDetach();
-  auto& p = state_->doc->Word()->blocks[state_->selected_block].paragraph;
+bool WordController::SetHeading(std::uint32_t level) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur_blocks.size() || cur_blocks[impl_->selected_block].kind != BlockKind::Paragraph) return false;
+  impl_->PushUndoAndDetach();
+  auto& p = impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph;
   p.heading_level = std::min<std::uint32_t>(level, 6);
   p.style_id = p.heading_level > 0 ? ("Heading" + std::to_string(p.heading_level)) : "Normal";
   for (auto& r : p.runs) {
     r.bold = (p.heading_level > 0);
     r.font_size_pt.reset();
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ToggleSelectedParagraphList(bool ordered) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur_blocks = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur_blocks.size() || cur_blocks[state_->selected_block].kind != BlockKind::Paragraph) return false;
-  state_->PushUndoAndDetach();
-  auto& p = state_->doc->Word()->blocks[state_->selected_block].paragraph;
+bool WordController::ToggleList(bool ordered) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur_blocks.size() || cur_blocks[impl_->selected_block].kind != BlockKind::Paragraph) return false;
+  impl_->PushUndoAndDetach();
+  auto& p = impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph;
   if (p.list.has_value() && p.list->is_ordered == ordered) {
     p.list.reset();
   } else {
@@ -1136,19 +1138,19 @@ bool OfficeController::ToggleSelectedParagraphList(bool ordered) const {
         .marker = ordered ? "1." : "-",
     };
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetSelectedParagraphColor(std::string color_rgb) const {
-  return ApplyWordCharStyle(*state_, *this, [&color_rgb](OfficeRun& r) { r.color_rgb = color_rgb; });
+bool WordController::SetColor(std::string color_rgb) const {
+  return ApplyWordCharStyle(*impl_, *this, [&color_rgb](OfficeRun& r) { r.color_rgb = color_rgb; });
 }
 
-bool OfficeController::AdjustSelectedParagraphFontSize(double delta_pt) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur_blocks = state_->doc->Word()->blocks;
-  const std::size_t sb = state_->word_selection.HasRange() ? state_->word_selection.OrderedStart().first : state_->selected_block;
+bool WordController::AdjustFontSize(double delta_pt) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
+  const std::size_t sb = impl_->word_selection.HasRange() ? impl_->word_selection.OrderedStart().first : impl_->selected_block;
   if (sb >= cur_blocks.size()) return false;
   double base = 11.0;
   if (cur_blocks[sb].kind == BlockKind::Paragraph) {
@@ -1159,16 +1161,16 @@ bool OfficeController::AdjustSelectedParagraphFontSize(double delta_pt) const {
   } else if (cur_blocks[sb].kind != BlockKind::Table) {
     return false;
   }
-  const double cur = ActiveWordRunStyle().font_size_pt.value_or(base);
+  const double cur = ActiveRunStyle().font_size_pt.value_or(base);
   const double next = std::clamp(cur + delta_pt, 5.0, 72.0);
-  return ApplyWordCharStyle(*state_, *this, [next](OfficeRun& r) { r.font_size_pt = next; });
+  return ApplyWordCharStyle(*impl_, *this, [next](OfficeRun& r) { r.font_size_pt = next; });
 }
 
-std::size_t OfficeController::InsertTable(std::size_t rows, std::size_t cols) const {
-  if (!state_->doc || !state_->doc->Word()) return 0;
+std::optional<std::size_t> WordController::InsertTable(std::size_t rows, std::size_t cols) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
   rows = std::clamp<std::size_t>(rows, 1, 20);
   cols = std::clamp<std::size_t>(cols, 1, 12);
-  state_->PushUndoAndDetach();
+  impl_->PushUndoAndDetach();
   OfficeTable tbl;
   for (std::size_t r = 0; r < rows; ++r) {
     OfficeTableRow row;
@@ -1186,48 +1188,47 @@ std::size_t OfficeController::InsertTable(std::size_t rows, std::size_t cols) co
     }
     tbl.rows.push_back(std::move(row));
   }
-  auto& blocks = state_->doc->Word()->blocks;
-  const std::size_t insert_pos = std::min(state_->selected_block + 1, blocks.size());
+  auto& blocks = impl_->doc->AsWord()->blocks;
+  const std::size_t insert_pos = std::min(impl_->selected_block + 1, blocks.size());
   blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(insert_pos),
                 DocumentBlock{.kind = BlockKind::Table, .table = std::move(tbl)});
-  state_->selected_block = insert_pos;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->selected_block = insert_pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return insert_pos;
 }
 
-std::size_t OfficeController::InsertPageBreak() const {
-  if (!state_->doc || !state_->doc->Word()) return 0;
-  state_->PushUndoAndDetach();
-  auto& blocks = state_->doc->Word()->blocks;
-  const std::size_t insert_pos = std::min(state_->selected_block + 1, blocks.size());
+std::optional<std::size_t> WordController::InsertPageBreak() const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& blocks = impl_->doc->AsWord()->blocks;
+  const std::size_t insert_pos = std::min(impl_->selected_block + 1, blocks.size());
   blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(insert_pos),
                 DocumentBlock{.kind = BlockKind::PageBreak});
-  state_->selected_block = insert_pos;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->selected_block = insert_pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return insert_pos;
 }
 
-bool OfficeController::DeleteSelectedBlock() const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  if (state_->doc->Word()->blocks.size() <= 1 || state_->selected_block >= state_->doc->Word()->blocks.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& blocks = state_->doc->Word()->blocks;
-  blocks.erase(blocks.begin() + static_cast<std::ptrdiff_t>(state_->selected_block));
-  if (state_->selected_block >= blocks.size()) state_->selected_block = blocks.size() - 1;
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+bool WordController::DeleteSelectedBlock() const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  if (impl_->doc->AsWord()->blocks.size() <= 1 || impl_->selected_block >= impl_->doc->AsWord()->blocks.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& blocks = impl_->doc->AsWord()->blocks;
+  blocks.erase(blocks.begin() + static_cast<std::ptrdiff_t>(impl_->selected_block));
+  if (impl_->selected_block >= blocks.size()) impl_->selected_block = blocks.size() - 1;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::AcceptTrackedChange(std::size_t change_index) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur_tcs = state_->doc->Word()->tracked_changes;
+bool WordController::AcceptTrackedChange(std::size_t change_index) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_tcs = impl_->doc->AsWord()->tracked_changes;
   if (change_index >= cur_tcs.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& w = *state_->doc->Word();
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
   const TrackedChange tc = w.tracked_changes[change_index];
   bool matched = false;
   for (auto& blk : w.blocks) {
@@ -1248,18 +1249,17 @@ bool OfficeController::AcceptTrackedChange(std::size_t change_index) const {
     if (matched) { CoalesceRuns(runs); break; }
   }
   w.tracked_changes.erase(w.tracked_changes.begin() + static_cast<std::ptrdiff_t>(change_index));
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::RejectTrackedChange(std::size_t change_index) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur_tcs = state_->doc->Word()->tracked_changes;
+bool WordController::RejectTrackedChange(std::size_t change_index) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_tcs = impl_->doc->AsWord()->tracked_changes;
   if (change_index >= cur_tcs.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& w = *state_->doc->Word();
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
   const TrackedChange tc = w.tracked_changes[change_index];
   bool matched = false;
   for (auto& blk : w.blocks) {
@@ -1280,27 +1280,26 @@ bool OfficeController::RejectTrackedChange(std::size_t change_index) const {
     if (matched) { CoalesceRuns(runs); break; }
   }
   w.tracked_changes.erase(w.tracked_changes.begin() + static_cast<std::ptrdiff_t>(change_index));
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::AcceptAllTrackedChanges() const {
-  if (!state_->doc) return false;
-  state_->PushUndoAndDetach();
-  if (!state_->doc->AcceptAllTrackedChanges()) { state_->RollbackUndoDetach(); return false; }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+bool WordController::AcceptAllTrackedChanges() const {
+  if (!impl_->doc) return false;
+  impl_->PushUndoAndDetach();
+  if (!impl_->doc->AcceptAllTrackedChanges()) { impl_->RollbackUndoDetach(); return false; }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::RejectAllTrackedChanges() const {
-  if (!state_->doc) return false;
-  state_->PushUndoAndDetach();
-  if (!state_->doc->RejectAllTrackedChanges()) { state_->RollbackUndoDetach(); return false; }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+bool WordController::RejectAllTrackedChanges() const {
+  if (!impl_->doc) return false;
+  impl_->PushUndoAndDetach();
+  if (!impl_->doc->RejectAllTrackedChanges()) { impl_->RollbackUndoDetach(); return false; }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
@@ -1342,31 +1341,30 @@ std::vector<OfficeTocEntry> BuildTocEntriesFromWord(const WordDocument& w, std::
 
 } // namespace
 
-std::size_t OfficeController::InsertTableOfContents(std::string title, std::uint32_t max_level,
-                                                    bool show_page_numbers) const {
-  if (!state_->doc || !state_->doc->Word()) return 0;
-  const auto& cur_blocks = state_->doc->Word()->blocks;
+std::optional<std::size_t> WordController::InsertTableOfContents(std::string title, std::uint32_t max_level,
+                                                                 bool show_page_numbers) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
   // If a structured TOC block already exists, update it in place instead of duplicating.
   for (std::size_t i = 0; i < cur_blocks.size(); ++i) {
     if (cur_blocks[i].kind == BlockKind::Toc) {
-      state_->PushUndoAndDetach();
-      auto& w = *state_->doc->Word();
+      impl_->PushUndoAndDetach();
+      auto& w = *impl_->doc->AsWord();
       auto& toc = w.blocks[i].toc;
       if (!title.empty()) toc.title = std::move(title);
       toc.max_level = std::clamp<std::uint32_t>(max_level, 1, 6);
       toc.show_page_numbers = show_page_numbers;
       toc.entries = BuildTocEntriesFromWord(w, toc.max_level);
-      state_->selected_block = i;
-      state_->dirty = true;
-      state_->RefreshSearch();
-      state_->NotifyDocChanged();
+      impl_->selected_block = i;
+      impl_->dirty = true;
+      impl_->NotifyDocChanged();
       return i;
     }
   }
-  const auto outline = state_->doc->Word()->BuildOutline();
-  if (outline.empty()) return 0;
-  state_->PushUndoAndDetach();
-  auto& w = *state_->doc->Word();
+  const auto outline = impl_->doc->AsWord()->BuildOutline();
+  if (outline.empty()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
   auto& blocks = w.blocks;
   std::size_t insert_at = (!blocks.empty() && blocks[0].kind == BlockKind::Paragraph &&
                            blocks[0].paragraph.heading_level == 1)
@@ -1380,60 +1378,57 @@ std::size_t OfficeController::InsertTableOfContents(std::string title, std::uint
   blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(insert_at), std::move(toc_blk));
   // Rebuild entries AFTER insertion so target_block_index reflects post-insert indices!
   w.blocks[insert_at].toc.entries = BuildTocEntriesFromWord(w, w.blocks[insert_at].toc.max_level);
-  state_->selected_block = insert_at;
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->selected_block = insert_at;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return insert_at;
 }
 
-bool OfficeController::UpdateTableOfContents() const {
-  if (!state_->doc || !state_->doc->Word()) return false;
+bool WordController::UpdateTableOfContents() const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
   bool has_toc = false;
-  for (const auto& blk : state_->doc->Word()->blocks) {
+  for (const auto& blk : impl_->doc->AsWord()->blocks) {
     if (blk.kind == BlockKind::Toc) {
       has_toc = true;
       break;
     }
   }
   if (!has_toc) return false;
-  state_->PushUndoAndDetach();
-  auto& w = *state_->doc->Word();
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
   for (auto& blk : w.blocks) {
     if (blk.kind == BlockKind::Toc) {
       blk.toc.entries = BuildTocEntriesFromWord(w, blk.toc.max_level);
     }
   }
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ConfigureTableOfContents(std::size_t block_index, std::string title,
-                                                std::uint32_t max_level, bool show_page_numbers) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::ConfigureTableOfContents(std::size_t block_index, std::string title,
+                                              std::uint32_t max_level, bool show_page_numbers) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Toc) return false;
-  state_->PushUndoAndDetach();
-  auto& w = *state_->doc->Word();
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
   auto& toc = w.blocks[block_index].toc;
   if (!title.empty()) toc.title = std::move(title);
   toc.max_level = std::clamp<std::uint32_t>(max_level, 1, 6);
   toc.show_page_numbers = show_page_numbers;
   toc.entries = BuildTocEntriesFromWord(w, toc.max_level);
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::InsertTableRow(std::size_t block_index, std::size_t row_index, bool below) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::InsertTableRow(std::size_t block_index, std::size_t row_index, bool below) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
-  state_->PushUndoAndDetach();
-  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  impl_->PushUndoAndDetach();
+  auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
   const std::size_t cols = std::max<std::size_t>(1, tbl.ColCount());
   OfficeTableRow nr;
   for (std::size_t c = 0; c < cols; ++c) {
@@ -1441,67 +1436,67 @@ bool OfficeController::InsertTableRow(std::size_t block_index, std::size_t row_i
   }
   const std::size_t pos = std::min(tbl.rows.size(), below ? (row_index + 1) : row_index);
   tbl.rows.insert(tbl.rows.begin() + static_cast<std::ptrdiff_t>(pos), std::move(nr));
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::DeleteTableRow(std::size_t block_index, std::size_t row_index) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::DeleteTableRow(std::size_t block_index, std::size_t row_index) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
   if (cur[block_index].table.rows.size() <= 1 || row_index >= cur[block_index].table.rows.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& rows = state_->doc->Word()->blocks[block_index].table.rows;
+  impl_->PushUndoAndDetach();
+  auto& rows = impl_->doc->AsWord()->blocks[block_index].table.rows;
   rows.erase(rows.begin() + static_cast<std::ptrdiff_t>(row_index));
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::InsertTableColumn(std::size_t block_index, std::size_t col_index, bool right) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::InsertTableColumn(std::size_t block_index, std::size_t col_index, bool right) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
-  state_->PushUndoAndDetach();
-  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  impl_->PushUndoAndDetach();
+  auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
   for (auto& r : tbl.rows) {
     const std::size_t pos = std::min(r.cells.size(), right ? (col_index + 1) : col_index);
     OfficeTableCell nc{.paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = r.is_header_row ? "Column" : ""}}}},
                        .is_header = r.is_header_row};
     r.cells.insert(r.cells.begin() + static_cast<std::ptrdiff_t>(pos), std::move(nc));
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::DeleteTableColumn(std::size_t block_index, std::size_t col_index) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::DeleteTableColumn(std::size_t block_index, std::size_t col_index) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
   if (cur[block_index].table.ColCount() <= 1) return false;
-  state_->PushUndoAndDetach();
-  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  impl_->PushUndoAndDetach();
+  auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
   for (auto& r : tbl.rows) {
     if (r.cells.size() > 1 && col_index < r.cells.size()) {
       r.cells.erase(r.cells.begin() + static_cast<std::ptrdiff_t>(col_index));
     }
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetTableCellFill(std::size_t block_index, std::size_t row, std::size_t col,
-                                        std::string fill_rgb) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::SetTableCellFill(std::size_t block_index, std::size_t row, std::size_t col,
+                                      std::string fill_rgb) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
   if (row >= cur[block_index].table.rows.size() || col >= cur[block_index].table.rows[row].cells.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& tbl = state_->doc->Word()->blocks[block_index].table;
-  const auto& ws = state_->word_selection;
+  impl_->PushUndoAndDetach();
+  auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
+  const auto& ws = impl_->word_selection;
   if (ws.in_table_cell && ws.anchor_block == block_index && ws.focus_block == block_index &&
       (ws.anchor_row != ws.focus_row || ws.anchor_col != ws.focus_col)) {
     const std::size_t r0 = std::min(ws.anchor_row, ws.focus_row);
@@ -1516,20 +1511,20 @@ bool OfficeController::SetTableCellFill(std::size_t block_index, std::size_t row
   } else {
     tbl.rows[row].cells[col].background_rgb = std::move(fill_rgb);
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetTableCellAlign(std::size_t block_index, std::size_t row, std::size_t col,
-                                         ParagraphAlign align) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::SetTableCellAlign(std::size_t block_index, std::size_t row, std::size_t col,
+                                       ParagraphAlign align) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
   if (row >= cur[block_index].table.rows.size() || col >= cur[block_index].table.rows[row].cells.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& tbl = state_->doc->Word()->blocks[block_index].table;
-  const auto& ws = state_->word_selection;
+  impl_->PushUndoAndDetach();
+  auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
+  const auto& ws = impl_->word_selection;
   if (ws.in_table_cell && ws.anchor_block == block_index && ws.focus_block == block_index &&
       (ws.anchor_row != ws.focus_row || ws.anchor_col != ws.focus_col)) {
     const std::size_t r0 = std::min(ws.anchor_row, ws.focus_row);
@@ -1547,55 +1542,55 @@ bool OfficeController::SetTableCellAlign(std::size_t block_index, std::size_t ro
     cell.align = align;
     for (auto& p : cell.paragraphs) p.align = align;
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ToggleTableHeaderRow(std::size_t block_index) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::ToggleTableHeaderRow(std::size_t block_index) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table || cur[block_index].table.rows.empty()) {
     return false;
   }
-  state_->PushUndoAndDetach();
-  auto& r0 = state_->doc->Word()->blocks[block_index].table.rows[0];
+  impl_->PushUndoAndDetach();
+  auto& r0 = impl_->doc->AsWord()->blocks[block_index].table.rows[0];
   r0.is_header_row = !r0.is_header_row;
   for (auto& c : r0.cells) c.is_header = r0.is_header_row;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ToggleTableBandedRows(std::size_t block_index) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::ToggleTableBandedRows(std::size_t block_index) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
-  state_->PushUndoAndDetach();
-  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  impl_->PushUndoAndDetach();
+  auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
   tbl.banded_rows = !tbl.banded_rows;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ToggleTableBorders(std::size_t block_index) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::ToggleTableBorders(std::size_t block_index) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
-  state_->PushUndoAndDetach();
-  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  impl_->PushUndoAndDetach();
+  auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
   tbl.show_borders = !tbl.show_borders;
   tbl.border_preset = tbl.show_borders ? TableBorderPreset::All : TableBorderPreset::None;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::MergeTableCells(std::size_t block_index, std::size_t r0, std::size_t c0,
-                                       std::size_t r1, std::size_t c1) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::MergeTableCells(std::size_t block_index, TableCellRange range) const {
+  auto [r0, c0, r1, c1] = range;
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
   const auto& cur_tbl = cur[block_index].table;
   if (cur_tbl.rows.empty()) return false;
@@ -1604,13 +1599,13 @@ bool OfficeController::MergeTableCells(std::size_t block_index, std::size_t r0, 
   if (r1 >= cur_tbl.rows.size()) r1 = cur_tbl.rows.size() - 1;
   if (r0 == r1 && c0 == c1) return false;
 
-  state_->PushUndoAndDetach();
-  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  impl_->PushUndoAndDetach();
+  auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
   // Normalize row lengths to rectangular grid
   std::size_t max_c = 0;
   for (const auto& row : tbl.rows) max_c = std::max(max_c, row.cells.size());
   if (c1 >= max_c) c1 = (max_c > 0) ? max_c - 1 : 0;
-  if (r0 == r1 && c0 == c1) { state_->RollbackUndoDetach(); return false; }
+  if (r0 == r1 && c0 == c1) { impl_->RollbackUndoDetach(); return false; }
   for (auto& row : tbl.rows) {
     while (row.cells.size() < max_c) row.cells.emplace_back();
   }
@@ -1650,35 +1645,34 @@ bool OfficeController::MergeTableCells(std::size_t block_index, std::size_t r0, 
   anchor.row_span = static_cast<std::uint32_t>(r1 - r0 + 1);
   anchor.col_span = static_cast<std::uint32_t>(c1 - c0 + 1);
 
-  state_->selected_block = block_index;
-  state_->selected_table_row = r0;
-  state_->selected_table_col = c0;
-  state_->word_selection = WordSelection{
+  impl_->selected_block = block_index;
+  impl_->selected_table_row = r0;
+  impl_->selected_table_col = c0;
+  impl_->word_selection = WordSelection{
       .block_index = block_index, .anchor_block = block_index, .focus_block = block_index,
       .in_table_cell = true, .anchor_row = r0, .anchor_col = c0, .focus_row = r0, .focus_col = c0,
   };
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::MergeSelectedTableCells(std::size_t block_index) const {
-  const auto& ws = state_->word_selection;
+bool WordController::MergeSelectedTableCells(std::size_t block_index) const {
+  const auto& ws = impl_->word_selection;
   if (!ws.in_table_cell || ws.anchor_block != block_index || ws.focus_block != block_index) return false;
   if (ws.anchor_row == ws.focus_row && ws.anchor_col == ws.focus_col) return false;
-  return MergeTableCells(block_index, ws.anchor_row, ws.anchor_col, ws.focus_row, ws.focus_col);
+  return MergeTableCells(block_index, {ws.anchor_row, ws.anchor_col, ws.focus_row, ws.focus_col});
 }
 
-bool OfficeController::SplitTableCell(std::size_t block_index, std::size_t row, std::size_t col) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::SplitTableCell(std::size_t block_index, std::size_t row, std::size_t col) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
   const auto& cur_tbl = cur[block_index].table;
   if (row >= cur_tbl.rows.size() || col >= cur_tbl.rows[row].cells.size()) return false;
 
-  state_->PushUndoAndDetach();
-  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  impl_->PushUndoAndDetach();
+  auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
   auto& anchor = tbl.rows[row].cells[col];
   if (anchor.row_span > 1 || anchor.col_span > 1) {
     const std::size_t r_end = std::min(tbl.rows.size() - 1, row + anchor.row_span - 1);
@@ -1721,21 +1715,20 @@ bool OfficeController::SplitTableCell(std::size_t block_index, std::size_t row, 
       tbl.col_widths_pt.insert(tbl.col_widths_pt.begin() + static_cast<std::ptrdiff_t>(col + 1), half);
     }
   }
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ResizeTableColumn(std::size_t block_index, std::size_t col, double width_pt) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::ResizeTableColumn(std::size_t block_index, std::size_t col, double width_pt) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
   const std::size_t col_count = std::max<std::size_t>(1, cur[block_index].table.ColCount());
   if (col >= col_count) return false;
 
-  state_->PushUndoAndDetach();
-  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  impl_->PushUndoAndDetach();
+  auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
   const double default_total = 451.0;
   if (tbl.col_widths_pt.size() != col_count) {
     tbl.col_widths_pt.assign(col_count, default_total / static_cast<double>(col_count));
@@ -1746,31 +1739,31 @@ bool OfficeController::ResizeTableColumn(std::size_t block_index, std::size_t co
   if (col + 1 < tbl.col_widths_pt.size()) {
     tbl.col_widths_pt[col + 1] = std::max(36.0, tbl.col_widths_pt[col + 1] - delta);
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ResizeTableRow(std::size_t block_index, std::size_t row, double min_height_pt) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::ResizeTableRow(std::size_t block_index, std::size_t row, double min_height_pt) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
   if (row >= cur[block_index].table.rows.size()) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->Word()->blocks[block_index].table.rows[row].min_height_pt = std::clamp(min_height_pt, 18.0, 420.0);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWord()->blocks[block_index].table.rows[row].min_height_pt = std::clamp(min_height_pt, 18.0, 420.0);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::DistributeTableColumnsEvenly(std::size_t block_index) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::DistributeTableColumnsEvenly(std::size_t block_index) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
   const std::size_t cols = cur[block_index].table.ColCount();
   if (cols == 0) return false;
-  state_->PushUndoAndDetach();
-  auto& w = *state_->doc->Word();
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
   double printable_w = 450.0;
   if (!w.sections.empty()) {
     const auto& s = w.sections.front();
@@ -1780,32 +1773,32 @@ bool OfficeController::DistributeTableColumnsEvenly(std::size_t block_index) con
   const double each = std::clamp(printable_w / static_cast<double>(cols), 36.0, 600.0);
   auto& tbl = w.blocks[block_index].table;
   tbl.col_widths_pt.assign(cols, each);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetSelectedParagraphPagination(bool page_break_before, bool keep_with_next) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur.size() || cur[state_->selected_block].kind != BlockKind::Paragraph) return false;
-  state_->PushUndoAndDetach();
-  auto& p = state_->doc->Word()->blocks[state_->selected_block].paragraph;
+bool WordController::SetPagination(bool page_break_before, bool keep_with_next) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur.size() || cur[impl_->selected_block].kind != BlockKind::Paragraph) return false;
+  impl_->PushUndoAndDetach();
+  auto& p = impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph;
   p.page_break_before = page_break_before;
   p.keep_with_next = keep_with_next;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ApplySelectedParagraphSettings(const ParagraphSettings& settings) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::ApplyParagraphSettings(const ParagraphSettings& settings) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (cur.empty()) return false;
 
-  std::size_t b0 = state_->selected_block;
-  std::size_t b1 = state_->selected_block;
-  const auto& ws = state_->word_selection;
+  std::size_t b0 = impl_->selected_block;
+  std::size_t b1 = impl_->selected_block;
+  const auto& ws = impl_->word_selection;
   if (!ws.in_table_cell && ws.HasRange() && ws.anchor_block < cur.size() && ws.focus_block < cur.size()) {
     b0 = std::min(ws.anchor_block, ws.focus_block);
     b1 = std::max(ws.anchor_block, ws.focus_block);
@@ -1822,8 +1815,8 @@ bool OfficeController::ApplySelectedParagraphSettings(const ParagraphSettings& s
   }
   if (!has_para) return false;
 
-  state_->PushUndoAndDetach();
-  auto& blocks = state_->doc->Word()->blocks;
+  impl_->PushUndoAndDetach();
+  auto& blocks = impl_->doc->AsWord()->blocks;
   const std::uint32_t lvl = std::min<std::uint32_t>(settings.outline_level, 6U);
   for (std::size_t bi = b0; bi <= b1; ++bi) {
     if (blocks[bi].kind != BlockKind::Paragraph) continue;
@@ -1850,41 +1843,41 @@ bool OfficeController::ApplySelectedParagraphSettings(const ParagraphSettings& s
     std::sort(p.tab_stops.begin(), p.tab_stops.end(),
               [](const TabStop& a, const TabStop& b) { return a.position_pt < b.position_pt; });
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetSelectedParagraphTabStops(std::vector<TabStop> stops) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur.size() || cur[state_->selected_block].kind != BlockKind::Paragraph) return false;
+bool WordController::SetTabStops(std::vector<TabStop> stops) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur.size() || cur[impl_->selected_block].kind != BlockKind::Paragraph) return false;
   for (auto& s : stops) s.position_pt = std::clamp(s.position_pt, 0.0, 1584.0);
   std::sort(stops.begin(), stops.end(), [](const TabStop& a, const TabStop& b) { return a.position_pt < b.position_pt; });
-  state_->PushUndoAndDetach();
-  state_->doc->Word()->blocks[state_->selected_block].paragraph.tab_stops = std::move(stops);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph.tab_stops = std::move(stops);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::AddSelectedParagraphTabStop(double position_pt, TabAlign align) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur.size() || cur[state_->selected_block].kind != BlockKind::Paragraph) return false;
-  std::vector<TabStop> stops = cur[state_->selected_block].paragraph.tab_stops;
+bool WordController::AddTabStop(double position_pt, TabAlign align) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur.size() || cur[impl_->selected_block].kind != BlockKind::Paragraph) return false;
+  std::vector<TabStop> stops = cur[impl_->selected_block].paragraph.tab_stops;
   stops.erase(std::remove_if(stops.begin(), stops.end(),
                              [&](const TabStop& t) { return std::fabs(t.position_pt - position_pt) < 2.0; }),
               stops.end());
   stops.push_back(TabStop{.position_pt = position_pt, .align = align});
-  return SetSelectedParagraphTabStops(std::move(stops));
+  return SetTabStops(std::move(stops));
 }
 
-bool OfficeController::RemoveSelectedParagraphTabStop(double position_pt, double tolerance_pt) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur.size() || cur[state_->selected_block].kind != BlockKind::Paragraph) return false;
-  std::vector<TabStop> stops = cur[state_->selected_block].paragraph.tab_stops;
+bool WordController::RemoveTabStop(double position_pt, double tolerance_pt) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur.size() || cur[impl_->selected_block].kind != BlockKind::Paragraph) return false;
+  std::vector<TabStop> stops = cur[impl_->selected_block].paragraph.tab_stops;
   auto best = stops.end();
   double best_d = tolerance_pt;
   for (auto it = stops.begin(); it != stops.end(); ++it) {
@@ -1896,18 +1889,18 @@ bool OfficeController::RemoveSelectedParagraphTabStop(double position_pt, double
   }
   if (best == stops.end()) return false;
   stops.erase(best);
-  return SetSelectedParagraphTabStops(std::move(stops));
+  return SetTabStops(std::move(stops));
 }
 
-bool OfficeController::SetTableCellVerticalAlign(std::size_t block_index, std::size_t row, std::size_t col,
-                                                 TableVerticalAlign valign) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::SetTableCellVerticalAlign(std::size_t block_index, std::size_t row, std::size_t col,
+                                               TableVerticalAlign valign) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
   if (row >= cur[block_index].table.rows.size() || col >= cur[block_index].table.rows[row].cells.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& tbl = state_->doc->Word()->blocks[block_index].table;
-  const auto& ws = state_->word_selection;
+  impl_->PushUndoAndDetach();
+  auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
+  const auto& ws = impl_->word_selection;
   if (ws.in_table_cell && ws.anchor_block == block_index && ws.focus_block == block_index &&
       (ws.anchor_row != ws.focus_row || ws.anchor_col != ws.focus_col)) {
     const std::size_t r0 = std::min(ws.anchor_row, ws.focus_row);
@@ -1922,52 +1915,52 @@ bool OfficeController::SetTableCellVerticalAlign(std::size_t block_index, std::s
   } else {
     tbl.rows[row].cells[col].vertical_align = valign;
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetTableBorderPreset(std::size_t block_index, TableBorderPreset preset,
-                                            std::string border_color_rgb) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::SetTableBorderPreset(std::size_t block_index, TableBorderPreset preset,
+                                          std::string border_color_rgb) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
-  state_->PushUndoAndDetach();
-  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  impl_->PushUndoAndDetach();
+  auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
   tbl.border_preset = preset;
   tbl.show_borders = (preset != TableBorderPreset::None);
   if (!border_color_rgb.empty()) {
     tbl.border_color_rgb = std::move(border_color_rgb);
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetTableCustomBorders(std::size_t block_index, TableBorderSides sides, double border_width_pt,
-                                             std::string border_color_rgb) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::SetTableCustomBorders(std::size_t block_index, TableBorderSides sides, double border_width_pt,
+                                           std::string border_color_rgb) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
-  state_->PushUndoAndDetach();
-  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  impl_->PushUndoAndDetach();
+  auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
   const bool any = sides.top || sides.bottom || sides.left || sides.right || sides.inside_h || sides.inside_v;
   tbl.custom_borders = sides;
   tbl.border_preset = any ? TableBorderPreset::Custom : TableBorderPreset::None;
   tbl.show_borders = any;
   tbl.border_width_pt = std::clamp(border_width_pt, 0.25, 6.0);
   if (!border_color_rgb.empty()) tbl.border_color_rgb = std::move(border_color_rgb);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ApplyTableProperties(std::size_t block_index, const TableProperties& props) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::ApplyTableProperties(std::size_t block_index, const TableProperties& props) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Table) return false;
-  state_->PushUndoAndDetach();
-  auto& tbl = state_->doc->Word()->blocks[block_index].table;
+  impl_->PushUndoAndDetach();
+  auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
   tbl.table_align = props.align;
   tbl.width_percent = std::clamp(props.width_percent, 10.0, 100.0);
   tbl.cell_padding_pt = std::clamp(props.cell_padding_pt, 0.0, 36.0);
@@ -1985,26 +1978,26 @@ bool OfficeController::ApplyTableProperties(std::size_t block_index, const Table
     for (auto& cell : tbl.rows.front().cells) cell.is_header = props.header_row;
   }
   for (auto& row : tbl.rows) row.cant_split = props.rows_cant_split;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::TransformSelectedParagraphCase(std::string_view mode) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  state_->PushUndoAndDetach();
-  const bool ok = MutateSelectedWordBlocks(*state_->doc->Word(), state_->word_selection, state_->selected_block,
+bool WordController::TransformCase(TextCase mode) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  impl_->PushUndoAndDetach();
+  const bool ok = MutateSelectedWordBlocks(*impl_->doc->AsWord(), impl_->word_selection, impl_->selected_block,
                                            [mode](OfficeRun& r) {
                                              if (r.is_deletion || r.hidden) return;
                                              bool word_start = true;
                                              for (char& ch : r.text) {
                                                const auto u = static_cast<unsigned char>(ch);
                                                if (u < 128U) {
-                                                 if (mode == "upper") {
+                                                 if (mode == TextCase::Upper) {
                                                    ch = static_cast<char>(std::toupper(u));
-                                                 } else if (mode == "lower") {
+                                                 } else if (mode == TextCase::Lower) {
                                                    ch = static_cast<char>(std::tolower(u));
-                                                 } else if (mode == "title") {
+                                                 } else if (mode == TextCase::Title) {
                                                    if (std::isalpha(u)) {
                                                      ch = static_cast<char>(word_start ? std::toupper(u) : std::tolower(u));
                                                      word_start = false;
@@ -2018,19 +2011,19 @@ bool OfficeController::TransformSelectedParagraphCase(std::string_view mode) con
                                              }
                                            });
   if (!ok) {
-    state_->RollbackUndoDetach();
+    impl_->RollbackUndoDetach();
     return false;
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-std::size_t OfficeController::InsertImage(Bytes encoded_bytes, std::string filename,
-                                          std::string caption, std::string content_type) const {
-  if (!state_->doc || !state_->doc->Word()) return 0;
-  state_->PushUndoAndDetach();
-  auto& media = state_->doc->Media();
+std::optional<std::size_t> WordController::InsertImage(Bytes encoded_bytes, std::string filename,
+                                                       std::string caption, std::string content_type) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& media = impl_->doc->Media();
   const std::string id = "img_" + std::to_string(media.size() + 1);
   MediaAsset asset;
   asset.id = id;
@@ -2047,129 +2040,129 @@ std::size_t OfficeController::InsertImage(Bytes encoded_bytes, std::string filen
   blk.image_id = id;
   blk.image_caption = std::move(caption);
   blk.image_width_percent = 80.0;
-  auto& blocks = state_->doc->Word()->blocks;
-  const std::size_t pos = std::min(state_->selected_block + 1, blocks.size());
+  auto& blocks = impl_->doc->AsWord()->blocks;
+  const std::size_t pos = std::min(impl_->selected_block + 1, blocks.size());
   blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(pos), std::move(blk));
-  state_->selected_block = pos;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->selected_block = pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return pos;
 }
 
-bool OfficeController::ResizeImageBlock(std::size_t block_index, double width_percent) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::ResizeImageBlock(std::size_t block_index, double width_percent) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Image) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->Word()->blocks[block_index].image_width_percent = std::clamp(width_percent, 25.0, 100.0);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWord()->blocks[block_index].image_width_percent = std::clamp(width_percent, 25.0, 100.0);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetImageBlockCaption(std::size_t block_index, std::string caption) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::SetImageBlockCaption(std::size_t block_index, std::string caption) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Image) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->Word()->blocks[block_index].image_caption = std::move(caption);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWord()->blocks[block_index].image_caption = std::move(caption);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetImageBlockWrapMode(std::size_t block_index, ImageWrapMode mode) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::SetImageBlockWrapMode(std::size_t block_index, ImageWrapMode mode) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Image) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->Word()->blocks[block_index].image_wrap = mode;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWord()->blocks[block_index].image_wrap = mode;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-std::size_t OfficeController::InsertVideo(std::string title, std::string source_path, std::string duration) const {
-  if (!state_->doc || !state_->doc->Word()) return 0;
-  state_->PushUndoAndDetach();
+std::optional<std::size_t> WordController::InsertVideo(std::string title, std::string source_path, std::string duration) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  impl_->PushUndoAndDetach();
   DocumentBlock blk;
   blk.kind = BlockKind::Video;
   blk.video.title = title.empty() ? "Embedded Video" : std::move(title);
   blk.video.source_path = std::move(source_path);
   blk.video.duration_text = duration.empty() ? "01:30" : std::move(duration);
-  auto& blocks = state_->doc->Word()->blocks;
-  const std::size_t pos = std::min(state_->selected_block + 1, blocks.size());
+  auto& blocks = impl_->doc->AsWord()->blocks;
+  const std::size_t pos = std::min(impl_->selected_block + 1, blocks.size());
   blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(pos), std::move(blk));
-  state_->selected_block = pos;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->selected_block = pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return pos;
 }
 
-std::size_t OfficeController::InsertChart(ChartKind kind, std::string title,
-                                          std::vector<std::string> categories, std::vector<double> values) const {
-  if (!state_->doc || !state_->doc->Word()) return 0;
-  state_->PushUndoAndDetach();
+std::optional<std::size_t> WordController::InsertChart(ChartKind kind, std::string title,
+                                                       std::vector<std::string> categories, std::vector<double> values) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  impl_->PushUndoAndDetach();
   DocumentBlock blk;
   blk.kind = BlockKind::Chart;
   blk.chart.kind = kind;
   blk.chart.title = title.empty() ? "Quarterly Performance" : std::move(title);
   blk.chart.categories = categories.empty() ? std::vector<std::string>{"Q1", "Q2", "Q3", "Q4"} : std::move(categories);
   blk.chart.values = values.empty() ? std::vector<double>{42.0, 68.0, 59.0, 94.0} : std::move(values);
-  auto& blocks = state_->doc->Word()->blocks;
-  const std::size_t pos = std::min(state_->selected_block + 1, blocks.size());
+  auto& blocks = impl_->doc->AsWord()->blocks;
+  const std::size_t pos = std::min(impl_->selected_block + 1, blocks.size());
   blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(pos), std::move(blk));
-  state_->selected_block = pos;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->selected_block = pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return pos;
 }
 
-bool OfficeController::SetWordChartKind(std::size_t block_index, ChartKind kind) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::SetChartKind(std::size_t block_index, ChartKind kind) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Chart) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->Word()->blocks[block_index].chart.kind = kind;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWord()->blocks[block_index].chart.kind = kind;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ResizeChartBlock(std::size_t block_index, double height_pt) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::ResizeChartBlock(std::size_t block_index, double height_pt) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Chart) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->Word()->blocks[block_index].chart.height_pt = std::clamp(height_pt, 100.0, 480.0);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWord()->blocks[block_index].chart.height_pt = std::clamp(height_pt, 100.0, 480.0);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::EditChartBlockData(std::size_t block_index, std::string title, ChartKind kind,
-                                          std::vector<std::string> categories,
-                                          std::vector<double> values) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::EditChartBlockData(std::size_t block_index, std::string title, ChartKind kind,
+                                        std::vector<std::string> categories,
+                                        std::vector<double> values) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Chart) return false;
-  state_->PushUndoAndDetach();
-  auto& ch = state_->doc->Word()->blocks[block_index].chart;
+  impl_->PushUndoAndDetach();
+  auto& ch = impl_->doc->AsWord()->blocks[block_index].chart;
   if (!title.empty()) ch.title = std::move(title);
   ch.kind = kind;
   if (!values.empty()) {
     ch.categories = std::move(categories);
     ch.values = std::move(values);
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ReplaceTextBoxRange(std::size_t block_index, std::size_t utf16_start, std::size_t utf16_end,
-                                           std::string_view replacement) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  const auto& cur = state_->doc->Word()->blocks;
+bool WordController::ReplaceTextBoxRange(std::size_t block_index, std::size_t utf16_start, std::size_t utf16_end,
+                                         std::string_view replacement) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::TextBox) return false;
   const std::size_t u16_s = std::min(utf16_start, utf16_end);
   const std::size_t u16_e = std::max(utf16_start, utf16_end);
@@ -2186,8 +2179,8 @@ bool OfficeController::ReplaceTextBoxRange(std::size_t block_index, std::size_t 
     lp = nl + 1;
   }
 
-  state_->PushUndoAndDetach();
-  auto& paras = state_->doc->Word()->blocks[block_index].textbox_paragraphs;
+  impl_->PushUndoAndDetach();
+  auto& paras = impl_->doc->AsWord()->blocks[block_index].textbox_paragraphs;
   if (paras.empty()) paras.emplace_back();
 
   auto locate = [&](std::size_t off) -> std::pair<std::size_t, std::size_t> {
@@ -2219,7 +2212,7 @@ bool OfficeController::ReplaceTextBoxRange(std::size_t block_index, std::size_t 
       pos = r_end;
     }
   }
-  if (state_->pending_typing_style.has_value()) caret_style = *state_->pending_typing_style;
+  if (impl_->pending_typing_style.has_value()) caret_style = *impl_->pending_typing_style;
   caret_style.text.clear();
 
   std::vector<OfficeRun> suffix_runs;
@@ -2261,17 +2254,16 @@ bool OfficeController::ReplaceTextBoxRange(std::size_t block_index, std::size_t 
     }
   }
   const std::size_t final_u16 = u16_s + Utf8ToUtf16Len(replacement);
-  state_->selected_block = block_index;
-  state_->word_selection = WordSelection{block_index, final_u16, final_u16, block_index, final_u16, block_index, final_u16};
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->selected_block = block_index;
+  impl_->word_selection = WordSelection{block_index, final_u16, final_u16, block_index, final_u16, block_index, final_u16};
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-std::size_t OfficeController::InsertHyperlink(std::string label, std::string url) const {
-  if (!state_->doc || !state_->doc->Word()) return 0;
-  state_->PushUndoAndDetach();
+std::optional<std::size_t> WordController::InsertHyperlink(std::string label, std::string url) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  impl_->PushUndoAndDetach();
   DocumentBlock blk;
   blk.kind = BlockKind::Paragraph;
   blk.paragraph.runs.push_back(OfficeRun{
@@ -2280,50 +2272,50 @@ std::size_t OfficeController::InsertHyperlink(std::string label, std::string url
       .color_rgb = "0969DA",
       .hyperlink = std::move(url),
   });
-  auto& blocks = state_->doc->Word()->blocks;
-  const std::size_t pos = std::min(state_->selected_block + 1, blocks.size());
+  auto& blocks = impl_->doc->AsWord()->blocks;
+  const std::size_t pos = std::min(impl_->selected_block + 1, blocks.size());
   blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(pos), std::move(blk));
-  state_->selected_block = pos;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->selected_block = pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return pos;
 }
 
-std::size_t OfficeController::InsertHorizontalRule() const {
-  if (!state_->doc || !state_->doc->Word()) return 0;
-  state_->PushUndoAndDetach();
+std::optional<std::size_t> WordController::InsertHorizontalRule() const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  impl_->PushUndoAndDetach();
   DocumentBlock blk{.kind = BlockKind::HorizontalRule};
-  auto& blocks = state_->doc->Word()->blocks;
-  const std::size_t pos = std::min(state_->selected_block + 1, blocks.size());
+  auto& blocks = impl_->doc->AsWord()->blocks;
+  const std::size_t pos = std::min(impl_->selected_block + 1, blocks.size());
   blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(pos), std::move(blk));
-  state_->selected_block = pos;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->selected_block = pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return pos;
 }
 
-bool OfficeController::SetSelectedParagraphFontSize(double size_pt) const {
+bool WordController::SetFontSize(double size_pt) const {
   const double clamped = std::clamp(size_pt, 5.0, 96.0);
-  return ApplyWordCharStyle(*state_, *this, [clamped](OfficeRun& r) { r.font_size_pt = clamped; });
+  return ApplyWordCharStyle(*impl_, *this, [clamped](OfficeRun& r) { r.font_size_pt = clamped; });
 }
 
-bool OfficeController::SetSelectedParagraphShading(std::string shading_rgb) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  auto& cur = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur.size() || cur[state_->selected_block].kind != BlockKind::Paragraph) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->Word()->blocks[state_->selected_block].paragraph.shading_rgb = std::move(shading_rgb);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+bool WordController::SetShading(std::string shading_rgb) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  auto& cur = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur.size() || cur[impl_->selected_block].kind != BlockKind::Paragraph) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph.shading_rgb = std::move(shading_rgb);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetSelectedParagraphQuoteStyle() const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  auto& cur = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur.size() || cur[state_->selected_block].kind != BlockKind::Paragraph) return false;
-  state_->PushUndoAndDetach();
-  auto& p = state_->doc->Word()->blocks[state_->selected_block].paragraph;
+bool WordController::SetQuoteStyle() const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  auto& cur = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur.size() || cur[impl_->selected_block].kind != BlockKind::Paragraph) return false;
+  impl_->PushUndoAndDetach();
+  auto& p = impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph;
   p.heading_level = 0;
   p.style_id = "Quote";
   p.indent_left_pt = 24.0;
@@ -2334,17 +2326,17 @@ bool OfficeController::SetSelectedParagraphQuoteStyle() const {
     r.italic = true;
     r.color_rgb = "4A5568";
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetSelectedParagraphCodeStyle() const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  auto& cur = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur.size() || cur[state_->selected_block].kind != BlockKind::Paragraph) return false;
-  state_->PushUndoAndDetach();
-  auto& p = state_->doc->Word()->blocks[state_->selected_block].paragraph;
+bool WordController::SetCodeStyle() const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  auto& cur = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur.size() || cur[impl_->selected_block].kind != BlockKind::Paragraph) return false;
+  impl_->PushUndoAndDetach();
+  auto& p = impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph;
   p.heading_level = 0;
   p.style_id = "Code";
   p.indent_left_pt = 14.0;
@@ -2356,17 +2348,17 @@ bool OfficeController::SetSelectedParagraphCodeStyle() const {
     r.italic = false;
     r.color_rgb = "1F2328";
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ToggleSelectedParagraphChecklist() const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  auto& cur = state_->doc->Word()->blocks;
-  if (state_->selected_block >= cur.size() || cur[state_->selected_block].kind != BlockKind::Paragraph) return false;
-  state_->PushUndoAndDetach();
-  auto& p = state_->doc->Word()->blocks[state_->selected_block].paragraph;
+bool WordController::ToggleChecklist() const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  auto& cur = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur.size() || cur[impl_->selected_block].kind != BlockKind::Paragraph) return false;
+  impl_->PushUndoAndDetach();
+  auto& p = impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph;
   if (p.list && p.list->marker == "[ ]") {
     p.list->marker = "[x]";
   } else if (p.list && p.list->marker == "[x]") {
@@ -2374,20 +2366,20 @@ bool OfficeController::ToggleSelectedParagraphChecklist() const {
   } else {
     p.list = ListInfo{.is_ordered = false, .level = 0, .marker = "[ ]"};
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
 bool OfficeController::CopyFormatFromSelection() const {
-  if (!state_->doc) return false;
-  if (const WordDocument* w = state_->doc->Word()) {
-    if (state_->selected_block >= w->blocks.size()) return false;
-    const auto& blk = w->blocks[state_->selected_block];
+  if (!impl_->doc) return false;
+  if (const WordDocument* w = impl_->doc->AsWord()) {
+    if (impl_->selected_block >= w->blocks.size()) return false;
+    const auto& blk = w->blocks[impl_->selected_block];
     if (blk.kind != BlockKind::Paragraph && blk.kind != BlockKind::Table) return false;
-    const OfficeRun r = ActiveWordRunStyle();
+    const OfficeRun r = Word().ActiveRunStyle();
     const bool is_para = (blk.kind == BlockKind::Paragraph);
-    state_->copied_format = {
+    impl_->copied_format = {
         .valid = true,
         .bold = r.bold,
         .italic = r.italic,
@@ -2401,14 +2393,14 @@ bool OfficeController::CopyFormatFromSelection() const {
         .align = is_para ? blk.paragraph.align : ParagraphAlign::Default,
         .line_spacing = is_para ? blk.paragraph.line_spacing : 1.15,
     };
-    state_->NotifyUiChanged();
+    impl_->NotifyUiChanged();
     return true;
   }
-  if (const Workbook* wb = state_->doc->WorkbookData()) {
-    if (state_->active_sheet >= wb->sheets.size()) return false;
-    const OfficeCell* c = wb->sheets[state_->active_sheet].CellAt(
-        state_->active_cell.anchor_row, state_->active_cell.anchor_col);
-    state_->copied_format = {
+  if (const Workbook* wb = impl_->doc->AsWorkbook()) {
+    if (impl_->active_sheet >= wb->sheets.size()) return false;
+    const OfficeCell* c = wb->sheets[impl_->active_sheet].CellAt(
+        impl_->active_cell.anchor_row, impl_->active_cell.anchor_col);
+    impl_->copied_format = {
         .valid = true,
         .bold = c ? c->bold : false,
         .italic = c ? c->italic : false,
@@ -2419,29 +2411,29 @@ bool OfficeController::CopyFormatFromSelection() const {
         .shading_rgb = c ? c->fill_rgb : std::string{},
         .align = c ? c->align : ParagraphAlign::Default,
     };
-    state_->NotifyUiChanged();
+    impl_->NotifyUiChanged();
     return true;
   }
   return false;
 }
 
 bool OfficeController::ApplyCopiedFormatToSelection() const {
-  if (!state_->doc || !state_->copied_format.valid) return false;
-  const auto& f = state_->copied_format;
-  if (state_->doc->Word()) {
-    auto& cur = state_->doc->Word()->blocks;
-    if (state_->selected_block >= cur.size()) return false;
-    if (cur[state_->selected_block].kind != BlockKind::Paragraph && cur[state_->selected_block].kind != BlockKind::Table) {
+  if (!impl_->doc || !impl_->copied_format.valid) return false;
+  const auto& f = impl_->copied_format;
+  if (impl_->doc->AsWord()) {
+    auto& cur = impl_->doc->AsWord()->blocks;
+    if (impl_->selected_block >= cur.size()) return false;
+    if (cur[impl_->selected_block].kind != BlockKind::Paragraph && cur[impl_->selected_block].kind != BlockKind::Table) {
       return false;
     }
-    state_->PushUndoAndDetach();
-    if (cur[state_->selected_block].kind == BlockKind::Paragraph && !state_->word_selection.HasRange()) {
-      auto& p = state_->doc->Word()->blocks[state_->selected_block].paragraph;
+    impl_->PushUndoAndDetach();
+    if (cur[impl_->selected_block].kind == BlockKind::Paragraph && !impl_->word_selection.HasRange()) {
+      auto& p = impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph;
       p.shading_rgb = f.shading_rgb;
       p.align = f.align;
       p.line_spacing = f.line_spacing;
     }
-    const bool ok = MutateSelectedWordBlocks(*state_->doc->Word(), state_->word_selection, state_->selected_block,
+    const bool ok = MutateSelectedWordBlocks(*impl_->doc->AsWord(), impl_->word_selection, impl_->selected_block,
                                              [&f](OfficeRun& r) {
                                                r.bold = f.bold;
                                                r.italic = f.italic;
@@ -2452,19 +2444,19 @@ bool OfficeController::ApplyCopiedFormatToSelection() const {
                                                r.color_rgb = f.color_rgb;
                                                r.highlight = f.highlight;
                                              });
-    if (!ok) { state_->RollbackUndoDetach(); return false; }
-    state_->dirty = true;
-    state_->NotifyDocChanged();
+    if (!ok) { impl_->RollbackUndoDetach(); return false; }
+    impl_->dirty = true;
+    impl_->NotifyDocChanged();
     return true;
   }
-  if (state_->doc->WorkbookData()) {
-    if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-    state_->PushUndoAndDetach();
-    auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-    const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-    const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-    const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-    const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  if (impl_->doc->AsWorkbook()) {
+    if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+    impl_->PushUndoAndDetach();
+    auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+    const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+    const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+    const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+    const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
     for (std::uint32_t r = r0; r <= r1; ++r) {
       for (std::uint32_t c = c0; c <= c1; ++c) {
         if (OfficeCell* cell = ws.MutableCellAt(r, c)) {
@@ -2479,174 +2471,189 @@ bool OfficeController::ApplyCopiedFormatToSelection() const {
         }
       }
     }
-    state_->dirty = true;
-    state_->NotifyDocChanged();
+    impl_->dirty = true;
+    impl_->NotifyDocChanged();
     return true;
   }
   return false;
 }
 
 bool OfficeController::HasCopiedFormat() const {
-  (void)state_->ObserveUi();
-  return state_->copied_format.valid;
+  (void)impl_->ObserveUi();
+  return impl_->copied_format.valid;
 }
 
-bool OfficeController::SetWordPageSize(double width_pt, double height_pt) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  state_->PushUndoAndDetach();
-  auto& w = *state_->doc->Word();
+bool WordController::SetPageSize(double width_pt, double height_pt) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
   if (w.sections.empty()) w.sections.emplace_back();
   w.sections.front().width_pt = std::clamp(width_pt, 360.0, 1400.0);
   w.sections.front().height_pt = std::clamp(height_pt, 480.0, 2000.0);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetWordWatermark(std::string watermark_text) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->Word()->watermark_text = std::move(watermark_text);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+bool WordController::SetWatermark(std::string watermark_text) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWord()->watermark_text = std::move(watermark_text);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetWordPageColor(std::string page_color_rgb) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->Word()->page_color_rgb = std::move(page_color_rgb);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+bool WordController::SetPageColor(std::string page_color_rgb) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWord()->page_color_rgb = std::move(page_color_rgb);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetWordHeaderFooter(std::string header_text, std::string footer_text,
-                                           bool show_page_numbers) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  state_->PushUndoAndDetach();
-  auto& w = *state_->doc->Word();
-  w.header_text = std::move(header_text);
-  w.footer_text = std::move(footer_text);
-  w.show_page_numbers = show_page_numbers;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
-  return true;
-}
+namespace {
 
-HeaderFooterEditTarget OfficeController::WordHeaderFooterEditMode() const {
-  (void)state_->ObserveUi();
-  return state_->hf_edit_target;
-}
-
-void OfficeController::SetWordHeaderFooterEditMode(HeaderFooterEditTarget target) const {
-  if (state_->hf_edit_target != target) {
-    state_->hf_edit_target = target;
-    state_->NotifyUiChanged();
-  }
-}
-
-bool OfficeController::SetWordHeaderFooterOptions(bool different_first_page, bool different_odd_even,
-                                                  PageNumberFormat page_num_format, ParagraphAlign header_align,
-                                                  ParagraphAlign footer_align, ParagraphAlign page_num_align) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  state_->PushUndoAndDetach();
-  auto& w = *state_->doc->Word();
-  w.different_first_page = different_first_page;
-  w.different_odd_even = different_odd_even;
-  w.page_number_format = page_num_format;
-  w.header_align = header_align;
-  w.footer_align = footer_align;
-  w.page_number_align = page_num_align;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
-  return true;
-}
-
-bool OfficeController::SetWordVariantHeaderFooter(std::string_view variant, std::string header_text,
-                                                  std::string footer_text) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  state_->PushUndoAndDetach();
-  auto& w = *state_->doc->Word();
-  if (variant == "first") {
-    w.first_page_header_text = std::move(header_text);
-    w.first_page_footer_text = std::move(footer_text);
-  } else if (variant == "even") {
-    w.even_page_header_text = std::move(header_text);
-    w.even_page_footer_text = std::move(footer_text);
+void SetRunningText(WordDocument& word, HeaderFooterVariant variant, std::string header, std::string footer) {
+  auto update = [&](bool is_footer, std::string& field, std::string text) {
+    if (field == text) return;
+    field = std::move(text);
+    for (auto& part : word.headers_footers) {
+      if (part.is_footer != is_footer || part.kind != variant) continue;
+      part.paragraphs.clear();
+      if (!field.empty()) part.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = field}}});
+      break;
+    }
+  };
+  if (variant == HeaderFooterVariant::First) {
+    update(false, word.first_page_header_text, std::move(header));
+    update(true, word.first_page_footer_text, std::move(footer));
+  } else if (variant == HeaderFooterVariant::Even) {
+    update(false, word.even_page_header_text, std::move(header));
+    update(true, word.even_page_footer_text, std::move(footer));
   } else {
-    w.header_text = std::move(header_text);
-    w.footer_text = std::move(footer_text);
+    update(false, word.header_text, std::move(header));
+    update(true, word.footer_text, std::move(footer));
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+}
+
+} // namespace
+
+bool WordController::SetHeaderFooter(std::string header_text, std::string footer_text,
+                                     bool show_page_numbers) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
+  SetRunningText(w, HeaderFooterVariant::Default, std::move(header_text), std::move(footer_text));
+  w.show_page_numbers = show_page_numbers;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetWordColumns(std::uint32_t columns) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->Word()->columns = std::clamp<std::uint32_t>(columns, 1, 3);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+HeaderFooterEditTarget WordController::HeaderFooterEditMode() const {
+  (void)impl_->ObserveUi();
+  return impl_->hf_edit_target;
+}
+
+void WordController::SetHeaderFooterEditMode(HeaderFooterEditTarget target) const {
+  if (impl_->hf_edit_target != target) {
+    impl_->hf_edit_target = target;
+    impl_->NotifyUiChanged();
+  }
+}
+
+bool WordController::SetHeaderFooterOptions(HeaderFooterOptions options) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
+  w.different_first_page = options.different_first_page;
+  w.different_odd_even = options.different_odd_even;
+  w.page_number_format = options.page_number_format;
+  w.header_align = options.header_align;
+  w.footer_align = options.footer_align;
+  w.page_number_align = options.page_number_align;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-std::size_t OfficeController::InsertFootnote(std::string text) const {
-  if (!state_->doc || !state_->doc->Word() || text.empty()) return 0;
-  state_->PushUndoAndDetach();
-  auto& w = *state_->doc->Word();
+bool WordController::SetVariantHeaderFooter(HeaderFooterVariant variant, std::string header_text,
+                                            std::string footer_text) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
+  SetRunningText(w, variant, std::move(header_text), std::move(footer_text));
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool WordController::SetColumns(std::uint32_t columns) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWord()->columns = std::clamp<std::uint32_t>(columns, 1, 3);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+std::optional<std::size_t> WordController::InsertFootnote(std::string text) const {
+  if (!impl_->doc || !impl_->doc->AsWord() || text.empty()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
   const std::size_t num = w.footnotes.size() + 1;
   Footnote fn;
   fn.id = std::to_string(num);
-  fn.anchor_block = std::min(state_->selected_block, w.blocks.empty() ? 0 : w.blocks.size() - 1);
+  fn.anchor_block = std::min(impl_->selected_block, w.blocks.empty() ? 0 : w.blocks.size() - 1);
   OfficeParagraph fp;
   fp.runs.push_back(OfficeRun{.text = std::move(text)});
   fn.paragraphs.push_back(std::move(fp));
   w.footnotes.push_back(std::move(fn));
   // Append superscript reference marker [N] into active paragraph
-  if (state_->selected_block < w.blocks.size() && w.blocks[state_->selected_block].kind == BlockKind::Paragraph) {
-    w.blocks[state_->selected_block].paragraph.runs.push_back(OfficeRun{
+  if (impl_->selected_block < w.blocks.size() && w.blocks[impl_->selected_block].kind == BlockKind::Paragraph) {
+    w.blocks[impl_->selected_block].paragraph.runs.push_back(OfficeRun{
         .text = "[" + std::to_string(num) + "]",
         .superscript = true,
         .color_rgb = "2B579A",
     });
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
-  return num;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return num - 1;
 }
 
-bool OfficeController::EditFootnote(std::size_t footnote_index, std::string text) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  if (footnote_index >= state_->doc->Word()->footnotes.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& fn = state_->doc->Word()->footnotes[footnote_index];
+bool WordController::EditFootnote(std::size_t footnote_index, std::string text) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  if (footnote_index >= impl_->doc->AsWord()->footnotes.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& fn = impl_->doc->AsWord()->footnotes[footnote_index];
   fn.paragraphs.clear();
   OfficeParagraph fp;
   fp.runs.push_back(OfficeRun{.text = std::move(text)});
   fn.paragraphs.push_back(std::move(fp));
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::DeleteFootnote(std::size_t footnote_index) const {
-  if (!state_->doc || !state_->doc->Word()) return false;
-  if (footnote_index >= state_->doc->Word()->footnotes.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& fns = state_->doc->Word()->footnotes;
+bool WordController::DeleteFootnote(std::size_t footnote_index) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  if (footnote_index >= impl_->doc->AsWord()->footnotes.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& fns = impl_->doc->AsWord()->footnotes;
   fns.erase(fns.begin() + static_cast<std::ptrdiff_t>(footnote_index));
   for (std::size_t i = 0; i < fns.size(); ++i) fns[i].id = std::to_string(i + 1);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-std::size_t OfficeController::InsertSectionBreak(bool next_page, bool landscape, std::uint32_t columns) const {
-  if (!state_->doc || !state_->doc->Word()) return 0;
-  state_->PushUndoAndDetach();
-  auto& w = *state_->doc->Word();
+std::optional<std::size_t> WordController::InsertSectionBreak(bool next_page, bool landscape, std::uint32_t columns) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
   if (w.sections.empty()) w.sections.emplace_back();
   PageSetup next_sec = w.sections.back();
   if (next_sec.landscape != landscape) {
@@ -2660,11 +2667,11 @@ std::size_t OfficeController::InsertSectionBreak(bool next_page, bool landscape,
   sb.kind = BlockKind::SectionBreak;
   sb.section_index = sec_idx;
   sb.section_continuous = !next_page;
-  const std::size_t pos = std::min(state_->selected_block + 1, w.blocks.size());
+  const std::size_t pos = std::min(impl_->selected_block + 1, w.blocks.size());
   w.blocks.insert(w.blocks.begin() + static_cast<std::ptrdiff_t>(pos), std::move(sb));
-  state_->selected_block = pos;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->selected_block = pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return pos;
 }
 

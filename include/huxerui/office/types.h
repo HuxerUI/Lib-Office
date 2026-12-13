@@ -198,7 +198,7 @@ struct OpenOptions {
 struct ParseOptions {
   /// Container open limits and compatibility behavior.
   OpenOptions open;
-  /// Maximum cells materialized into an in-memory Workbook or DOCX table DOM.
+  /// Cell limit per worksheet or across all Word tables. Larger inputs can yield a partial model.
   /// Use WorkbookReader::StreamRows() for workbooks exceeding this budget.
   std::size_t max_cells = 1'000'000;
   /// Copy raw image/media bytes into MediaAsset::bytes. Metadata is populated regardless of this flag.
@@ -257,12 +257,23 @@ struct SearchOptions {
   bool search_formulas = true;
   /// Include PowerPoint speaker notes in search results.
   bool search_notes = true;
-  /// Include review comments in search results.
+  /// Include comment bodies and individual replies in search and replacement.
+  /// Only comments loaded into the document model are available.
   bool search_comments = false;
   /// Upper bound on returned matches.
   std::size_t max_matches = 2000;
 
   bool operator==(const SearchOptions&) const = default;
+};
+
+/// @brief Text source of a search result, independent of its document location.
+enum class SearchMatchKind {
+  /// Document content, including searchable formulas and speaker notes.
+  Content,
+  /// A review comment or cell note.
+  Comment,
+  /// One message in a comment thread.
+  CommentReply,
 };
 
 /// @brief A single hit returned by OfficeDocument::Search().
@@ -274,16 +285,23 @@ struct SearchMatch {
   std::string locator;
   /// Excerpt around the matching text suitable for list display.
   std::string snippet;
-  /// 0-based DOCX block index.
-  std::size_t block_index = 0;
+  /// Zero-based DOCX block index, absent for comments without a valid anchor and other formats.
+  std::optional<std::size_t> block_index;
   /// 0-based XLSX worksheet index.
   std::size_t sheet_index = 0;
-  /// 1-based XLSX row index.
+  /// One-based XLSX row, or zero when the cell address is unknown.
   std::uint32_t row = 0;
-  /// 1-based XLSX column index.
+  /// One-based XLSX column, or zero when the cell address is unknown.
   std::uint32_t col = 0;
   /// 0-based PPTX slide index.
   std::size_t slide_index = 0;
+  /// Identifies which text to display or replace at this location.
+  SearchMatchKind kind = SearchMatchKind::Content;
+  /// Zero-based index in the document, worksheet or slide comments vector.
+  /// Absent for content and notes stored only in OfficeCell::comment.
+  std::optional<std::size_t> comment_index;
+  /// Zero-based index in OfficeComment::replies for a CommentReply match.
+  std::size_t reply_index = 0;
 
   bool operator==(const SearchMatch&) const = default;
 };

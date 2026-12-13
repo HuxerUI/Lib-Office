@@ -20,9 +20,16 @@ inline bool Near(double a, double b, double eps = 0.01) {
   return std::fabs(a - b) <= eps;
 }
 
+void RunExportTests();
+
+void RunSearchTests();
+
 void RunWordFeatureTests();
+
 void RunSpreadsheetFeatureTests();
+
 void RunPresentationFeatureTests();
+
 void RunShellFeatureTests();
 
 } // namespace office_test

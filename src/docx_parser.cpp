@@ -61,7 +61,7 @@ struct NumLevelDef {
 };
 
 struct DocxCtx {
-  const PackageState& pkg;
+  const PackageImpl& pkg;
   const ParseOptions& opts;
   WordDocument* word = nullptr;
   std::vector<MediaAsset>* media = nullptr;
@@ -71,6 +71,12 @@ struct DocxCtx {
   std::size_t cell_counter = 0;
   std::size_t block_counter = 0;
   std::vector<std::pair<std::string, std::pair<bool, std::string>>> hf_refs;
+  std::unordered_map<std::string, std::size_t> comment_blocks;
+
+  void RecordCommentAnchor(pugi::xml_node node) {
+    if (!word || !opts.include_comments) return;
+    if (auto id = AttrLocal(node, "id")) comment_blocks.try_emplace(std::string(*id), block_counter);
+  }
 };
 
 std::uint32_t DetectHeadingLevel(std::string_view style_id, std::string_view style_name) {
@@ -198,6 +204,7 @@ std::string ExtractOmmlMath(pugi::xml_node node) {
 }
 
 OfficeParagraph ParseParagraph(DocxCtx& ctx, pugi::xml_node p_node, std::vector<DocumentBlock>* extras);
+
 OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node);
 
 void InspectDrawing(DocxCtx& ctx, pugi::xml_node node, OfficeParagraph& para,
@@ -338,6 +345,8 @@ void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para,
       auto t = AttrLocal(c, "type");
       if (t && *t == "page") saw_page_break = true;
       else text.push_back('\n');
+    } else if (ln == "commentReference") {
+      ctx.RecordCommentAnchor(c);
     } else if (ln == "noBreakHyphen") {
       text.push_back('-');
     } else if (ln == "drawing" || ln == "pict" || ln == "AlternateContent") {
@@ -381,6 +390,8 @@ void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagr
     const std::string_view ln = NodeLocalName(c);
     if (ln == "r") {
       ParseRun(ctx, c, para, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
+    } else if (ln == "commentRangeStart") {
+      ctx.RecordCommentAnchor(c);
     } else if (ln == "hyperlink") {
       std::string url = hyperlink;
       if (auto rid = AttrLocal(c, "id")) {
@@ -784,6 +795,7 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
     const std::string_view ln = NodeLocalName(c);
     if (ln == "p") {
       std::vector<DocumentBlock> extras;
+      const auto anchors_before = ctx.comment_blocks.size();
       auto para = ParseParagraph(ctx, c, &extras);
       pugi::xml_node inline_sect;
       if (auto ppr = FindChildLocal(c, "pPr")) {
@@ -805,7 +817,7 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
           ++ctx.block_counter;
           if (!emit(std::move(ib))) return false;
         }
-      } else if (!para.IsEmpty()) {
+      } else if (!para.IsEmpty() || ctx.comment_blocks.size() != anchors_before) {
         ++ctx.block_counter;
         if (!emit(DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(para)})) {
           return false;
@@ -826,9 +838,12 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
         ++ctx.block_counter;
         if (!emit(std::move(sb))) return false;
       }
+    } else if (ln == "commentRangeStart") {
+      ctx.RecordCommentAnchor(c);
     } else if (ln == "tbl") {
+      auto table = ParseTable(ctx, c);
       ++ctx.block_counter;
-      if (!emit(DocumentBlock{.kind = BlockKind::Table, .table = ParseTable(ctx, c)})) {
+      if (!emit(DocumentBlock{.kind = BlockKind::Table, .table = std::move(table)})) {
         return false;
       }
     } else if (ln == "sdt") {
@@ -907,6 +922,9 @@ void LoadComments(DocxCtx& ctx, const std::string& path) {
     if (c.type() != pugi::node_element || NodeLocalName(c) != "comment") continue;
     OfficeComment cm;
     if (auto v = AttrLocal(c, "id")) cm.id = std::string(*v);
+    if (auto it = ctx.comment_blocks.find(cm.id); it != ctx.comment_blocks.end() && it->second < ctx.word->blocks.size()) {
+      cm.anchor = "docx:block=" + std::to_string(it->second + 1);
+    }
     if (auto v = AttrLocal(c, "author")) cm.author = std::string(*v);
     if (auto v = AttrLocal(c, "initials")) cm.initials = std::string(*v);
     if (auto v = AttrLocal(c, "date")) cm.date = std::string(*v);
@@ -968,14 +986,14 @@ void PrepareAuxiliaryPaths(const RelationshipMap& rels, std::string& styles, std
 
 } // namespace
 
-OfficeResult<void> ParseDocxPackage(const PackageState& pkg,
+OfficeResult<void> ParseDocxPackage(const PackageImpl& pkg,
                                     const ParseOptions& options,
                                     OfficeDocument& doc) {
   const std::string main_path = pkg.MainPartPath();
   auto xml = pkg.ReadXmlPart(main_path);
   if (!xml.Succeeded()) return OfficeResult<void>::Failure(std::move(xml.Error()));
 
-  WordDocument& word = doc.EnsureWord();
+  WordDocument& word = *doc.AsWord();
   DocxCtx ctx{pkg, options, &word, &doc.Media(), pkg.LoadRelationships(main_path), {}, {}, 0, 0, {}};
 
   std::string styles = "word/styles.xml", numbering = "word/numbering.xml",
@@ -1009,7 +1027,8 @@ OfficeResult<void> ParseDocxPackage(const PackageState& pkg,
     if (!hf_xml.Succeeded()) continue;
     HeaderFooter hf;
     hf.is_footer = info.first;
-    hf.kind = info.second;
+    hf.kind = info.second == "first" ? HeaderFooterVariant::First
+             : info.second == "even" ? HeaderFooterVariant::Even : HeaderFooterVariant::Default;
     for (pugi::xml_node c : hf_xml.Value().document_element().children()) {
       if (c.type() != pugi::node_element) continue;
       if (NodeLocalName(c) == "p") {
@@ -1021,10 +1040,10 @@ OfficeResult<void> ParseDocxPackage(const PackageState& pkg,
     }
     if (!hf.paragraphs.empty() || !hf.tables.empty()) {
       const std::string plain = hf.PlainText();
-      if (hf.kind == "first") {
+      if (hf.kind == HeaderFooterVariant::First) {
         if (!hf.is_footer && word.first_page_header_text.empty()) word.first_page_header_text = plain;
         if (hf.is_footer && word.first_page_footer_text.empty()) word.first_page_footer_text = plain;
-      } else if (hf.kind == "even") {
+      } else if (hf.kind == HeaderFooterVariant::Even) {
         word.different_odd_even = true;
         if (!hf.is_footer && word.even_page_header_text.empty()) word.even_page_header_text = plain;
         if (hf.is_footer && word.even_page_footer_text.empty()) word.even_page_footer_text = plain;
@@ -1042,7 +1061,7 @@ OfficeResult<void> ParseDocxPackage(const PackageState& pkg,
   return OfficeResult<void>::Success();
 }
 
-OfficeResult<void> StreamDocxBlocks(const PackageState& pkg,
+OfficeResult<void> StreamDocxBlocks(const PackageImpl& pkg,
                                     std::function<bool(const DocumentBlock&)> on_block) {
   const std::string main_path = pkg.MainPartPath();
   auto xml = pkg.ReadXmlPart(main_path);
@@ -1067,3 +1086,17 @@ OfficeResult<void> StreamDocxBlocks(const PackageState& pkg,
 }
 
 } // namespace huxerui::office::internal
+
+namespace huxerui::office {
+
+std::vector<OfficeComment> WordReader::ReadComments() const {
+  WordDocument word;
+  ParseOptions options;
+  internal::DocxCtx ctx{*impl_, options, &word, nullptr, impl_->LoadRelationships(impl_->MainPartPath()), {}, {}, 0, 0, {}};
+  std::string styles, numbering, comments = "word/comments.xml", footnotes, endnotes;
+  internal::PrepareAuxiliaryPaths(ctx.rels, styles, numbering, comments, footnotes, endnotes);
+  internal::LoadComments(ctx, comments);
+  return std::move(word.comments);
+}
+
+} // namespace huxerui::office

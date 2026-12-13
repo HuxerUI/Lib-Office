@@ -27,11 +27,11 @@ void TestThemesPageModesRecentsBackstageAndTemplates() {
   EXPECT(c.ThemeMode() == OfficeThemeMode::EyeCare);
 
   // 2. Word PageView modes (SinglePage, FitWidth, DualPage) & continuous Zoom clamping
-  EXPECT(c.WordPageView() == WordPageViewMode::SinglePage);
-  c.SetWordPageView(WordPageViewMode::FitWidth);
-  EXPECT(c.WordPageView() == WordPageViewMode::FitWidth);
-  c.SetWordPageView(WordPageViewMode::DualPage);
-  EXPECT(c.WordPageView() == WordPageViewMode::DualPage);
+  EXPECT(c.Word().PageView() == WordPageViewMode::SinglePage);
+  c.Word().SetPageView(WordPageViewMode::FitWidth);
+  EXPECT(c.Word().PageView() == WordPageViewMode::FitWidth);
+  c.Word().SetPageView(WordPageViewMode::DualPage);
+  EXPECT(c.Word().PageView() == WordPageViewMode::DualPage);
 
   c.SetZoom(0.1F);
   EXPECT(std::fabs(c.Zoom() - 0.5F) < 1e-4F);
@@ -61,41 +61,41 @@ void TestThemesPageModesRecentsBackstageAndTemplates() {
   EXPECT(!c.BackstageOpen());
 
   // 4. Built-in Backstage starter templates + OOXML round-trip for every format
-  for (std::string_view tid : {"blank_word", "business_report", "budget_sheet", "pitch_deck"}) {
+  for (DocumentTemplate tid : {DocumentTemplate::BlankWord, DocumentTemplate::BusinessReport, DocumentTemplate::BudgetSheet, DocumentTemplate::PitchDeck}) {
     OfficeDocument tdoc = OfficeController::CreateDocumentFromTemplate(tid);
     auto bytes = tdoc.SaveToBytes();
     EXPECT(bytes.Succeeded());
     auto opened = OfficeDocument::Open(bytes.Value());
     EXPECT(opened.Succeeded());
     EXPECT(opened.Value().Format() == tdoc.Format());
-    if (tid == "budget_sheet") {
-      const auto* wb = opened.Value().WorkbookData();
+    if (tid == DocumentTemplate::BudgetSheet) {
+      const auto* wb = opened.Value().AsWorkbook();
       EXPECT(wb != nullptr && !wb->sheets.empty());
       const auto* tot = wb->sheets[0].CellAt(5, 2);
       EXPECT(tot != nullptr && tot->numeric_value.has_value() && std::fabs(*tot->numeric_value - 340000.0) < 0.01);
-    } else if (tid == "pitch_deck") {
-      const auto* pr = opened.Value().PresentationData();
+    } else if (tid == DocumentTemplate::PitchDeck) {
+      const auto* pr = opened.Value().AsPresentation();
       EXPECT(pr != nullptr && pr->slides.size() == 4);
       EXPECT(pr->master.logo_text == "HUXERUI");
-    } else if (tid == "business_report") {
-      const auto* w = opened.Value().Word();
+    } else if (tid == DocumentTemplate::BusinessReport) {
+      const auto* w = opened.Value().AsWord();
       EXPECT(w != nullptr && w->blocks.size() >= 5);
       EXPECT(w->header_text == "Quarterly Business Report");
     }
   }
   // 5. Video insertion in Word & PPT + Markdown export for Lib-Markdown rendering
   {
-    OfficeDocument wdoc = OfficeController::CreateDocumentFromTemplate("business_report");
+    OfficeDocument wdoc = OfficeController::CreateDocumentFromTemplate(DocumentTemplate::BusinessReport);
     OfficeController wc(wdoc);
-    EXPECT(wc.InsertVideo("Demo Clip", "https://example.com/demo.mp4", "01:20") > 0);
+    EXPECT(wc.Word().InsertVideo("Demo Clip", "https://example.com/demo.mp4", "01:20") > 0);
     const std::string md = wc.ExportMarkdown({.include_frontmatter = true});
     EXPECT(md.find("Quarterly Business Report") != std::string::npos);
     EXPECT(md.find("Demo Clip") != std::string::npos);
 
-    OfficeDocument pdoc = OfficeController::CreateDocumentFromTemplate("pitch_deck");
+    OfficeDocument pdoc = OfficeController::CreateDocumentFromTemplate(DocumentTemplate::PitchDeck);
     OfficeController pc(pdoc);
-    EXPECT(pc.AddVideoToActiveSlide("Product Walkthrough", "https://example.com/walkthrough.mp4", "02:30"));
-    const auto& els = pc.Document()->PresentationData()->slides[pc.ActiveSlideIndex()].elements;
+    EXPECT(pc.Presentation().AddVideo("Product Walkthrough", "https://example.com/walkthrough.mp4", "02:30"));
+    const auto& els = pc.Document()->AsPresentation()->slides[pc.Presentation().ActiveSlideIndex()].elements;
     EXPECT(!els.empty() && els.back().kind == SlideElementKind::Video && els.back().video.has_value());
     EXPECT(els.back().video->source_path == "https://example.com/walkthrough.mp4");
   }

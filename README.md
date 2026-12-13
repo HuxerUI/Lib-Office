@@ -1,7 +1,7 @@
 # Lib-Office
 
 Lib-Office provides C++20 OOXML (DOCX, XLSX, and PPTX) high-fidelity parsing,
-constant-memory streaming access, structured export, round-trip package generation,
+streaming worksheet access, structured export, round-trip package generation,
 vector printing, and interactive WPS/Office-grade document views for
 [HuxerUI](https://github.com/HuxerUI/HuxerUI) applications and Agent/LLM pipelines.
 
@@ -109,8 +109,8 @@ without loading document XML parts.
 
 ## Streaming large documents
 
-Use `OfficePackage` when opening large workbooks (100,000+ rows), long Word documents,
-or multi-slide decks without materializing the entire DOM in memory. Opening a local
+Use `OfficePackage` to read individual parts, worksheet rows, Word blocks or slides.
+Opening a local
 `File` indexes the ZIP Central Directory directly from disk.
 
 ```cpp
@@ -145,7 +145,7 @@ OfficeResult<double> SumLargeWorksheetColumn(const File& path) {
 - `WorkbookReader::Sheets()` lists worksheet names and visibility without parsing cell XML.
 - `WorkbookReader::ReadSheet(index, SheetReadOptions)` reads a bounded row slice (`start_row`, `max_rows`).
 - `WorkbookReader::StreamRows()` uses chunked ZIP inflation and incremental `<row>` parsing for constant-memory traversal.
-- `WordReader::StreamBlocks()` streams top-level paragraphs and tables in document order.
+- `WordReader::StreamBlocks()` parses the main XML part and then visits paragraphs and tables in document order.
 - `PresentationReader::SlideSummaries()` and `ReadSlide(index)` load slides on demand.
 
 ## Structured export, LLM chunking, and printing
@@ -157,8 +157,21 @@ plain text, RFC 8259 JSON, and RFC 4180 CSV:
 const std::string md = OfficeExporter::ToMarkdown(doc, {.include_frontmatter = true});
 const std::string text = OfficeExporter::ToPlainText(doc);
 const std::string json = OfficeExporter::ToJson(doc, {.pretty = true});
-const std::string csv = OfficeExporter::SheetToCsv(doc.WorkbookData()->sheets[0]);
+if (const auto* workbook = doc.AsWorkbook(); workbook && !workbook->sheets.empty()) {
+  const std::string csv = OfficeExporter::SheetToCsv(workbook->sheets.front());
+}
 ```
+
+For Word documents, set `include_headers_footers` to include running content in
+Markdown or plain text. Both formats include footnotes and endnotes by default.
+`include_comments` controls review threads in Word, Excel and PowerPoint. It
+defaults to true for Markdown and false for plain text and chunking. When enabled,
+`Chunk()` and `StreamChunks()` emit one additional chunk per comment thread with
+a source locator such as `xlsx:sheet=Revenue,comment=1`.
+
+JSON includes a `media_manifest` array of asset metadata by default. Set
+`JsonOptions::include_media_manifest` to false to omit it. The manifest never
+contains the binary media payloads.
 
 For large spreadsheets, `OfficeExporter::StreamCsv(reader, sheet_index, output_stream)`
 streams rows directly to a HuxerUI `OutputStream`.
@@ -181,9 +194,10 @@ DocumentChunker chunker({
 const std::vector<DocumentChunk> chunks = chunker.Chunk(doc);
 const std::string payload = DocumentChunker::ToJson(chunks);
 
-// Constant-memory streaming chunking directly from disk:
-auto streamed = chunker.StreamChunks(package, [](DocumentChunk chunk) {
-  IndexChunk(chunk.source_locator, chunk.markdown);
+// Estimate the token count without storing all chunks.
+std::size_t estimated_tokens = 0;
+auto streamed = chunker.StreamChunks(package, [&](DocumentChunk chunk) {
+  estimated_tokens += chunk.estimated_tokens;
   return true;
 });
 ```
@@ -192,6 +206,58 @@ Native vector printing integrates directly with [HuxerUI::Print](https://github.
 call `controller.BuildPrintableDocument()` / `BuildPrintableDocument(doc)` and
 `controller.DefaultPrintOptions()` to submit paginated Word pages, spreadsheet grids,
 or presentation slides to `huxerui::print::PrintService`.
+
+## Editing a document
+
+`OfficeDocument` holds at most one Word document, workbook or presentation.
+`AsWord()`, `AsWorkbook()` and `AsPresentation()` return borrowed pointers.
+A format mismatch returns `nullptr`. To switch formats, create or open another
+document and pass it to `OfficeController::Load()`.
+
+Use `Word()`, `Spreadsheet()` and `Presentation()` for format-specific commands.
+These handles share the session's document and history. A retained handle follows
+the current document when the session loads another file.
+
+```cpp
+using namespace huxerui::office;
+
+OfficeController session(OfficeDocument::CreateWord("Meeting notes"));
+auto word = session.Word();
+if (auto block = word.AddParagraph("Review budget")) {
+  word.SetSelection(*block, 0, 6);
+  word.ToggleBold();
+  word.AddComment("Ada", "Check the latest estimate");
+}
+
+session.SetSearchQuery("estimate", {.search_comments = true});
+const auto matches = session.SearchMatches();
+if (!matches.empty() && matches.front().kind == SearchMatchKind::Comment) {
+  session.ReplaceCurrentSearchMatch("forecast");
+}
+
+session.Load(OfficeDocument::CreateWorkbook("Budget"));
+auto sheet = session.Spreadsheet();
+sheet.EditCell(1, 1, "1200");
+sheet.SelectRange({{1, 1}, {4, 1}});
+sheet.FormatNumber(NumberFormatPreset::Currency);
+
+session.Load(OfficeDocument::CreatePresentation("Review"));
+auto slides = session.Presentation();
+slides.SetTheme(SlideTheme::OfficeBlue);
+slides.SetTransition(SlideTransitionEffect::Fade);
+```
+
+- Block, table cell, worksheet, slide and element indices start at zero. Worksheet rows and columns start at one. Both endpoints of a `CellRange` are inclusive.
+- Word text is UTF-8. Selection offsets count UTF-16 code units, with an exclusive end offset.
+- Commands that create and return an index use `std::optional<std::size_t>`. Check for `std::nullopt` before using the index. Index zero is valid.
+- Commands returning `bool` report whether the edit was accepted. File and package operations use `OfficeResult<T>` for error details.
+
+Search skips comments by default. Set `SearchOptions::search_comments` when
+calling `Search()`, `SetSearchQuery()` or `ReplaceAll()` to include comment
+bodies and individual replies present in the model. The search bar offers the
+same toggle. A comment hit targets the message itself. If a Word comment has no
+valid anchor, `SearchMatch::block_index` is empty and navigation leaves the
+selection unchanged. Worksheet comments mirrored on cells are counted once.
 
 ## Interactive controller and views
 
@@ -207,6 +273,7 @@ Undo/Redo snapshots.
 using namespace huxerui;
 using namespace huxerui::office;
 
+[[huxerui::composable]]
 View DocumentWorkspace() {
   auto ctrl = UseOfficeController();
   return Column {
@@ -221,6 +288,20 @@ View DocumentWorkspace() {
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
 }
 ```
+
+### View events
+
+Subscribe with `.On<OfficeEvents::CellEdited>(handler)` on `OfficeView` or another
+Office component. Mounted components observe events for their shared controller
+session. Register once per listener to avoid processing the same edit twice.
+Selection and navigation events report changes. `CellEdited` carries one-based
+coordinates and the original input of a single-cell edit. `DocumentChanged`
+covers both single and bulk edits, including undo and redo.
+
+`LinkActivated` passes the destination to the host on Ctrl/Command-click in the
+editor or a link click during a slideshow. Validate the destination before opening
+it. `OutlineSelected` carries the zero-based Word block index. Sheet and slide
+indices are also zero-based.
 
 ### Composable view catalog
 
@@ -245,6 +326,11 @@ complete type and option definitions.
 
 ## Architecture
 
+The [public headers](include/huxerui/office) separate shared value types (`model.h`),
+document ownership (`document.h`), session control (`controller.h`), printing (`print.h`)
+and UI components (`view.h`). Each of `word/`, `spreadsheet/` and `presentation/`
+provides its own `model.h` and `controller.h`.
+
 Source files under [src](src) are organized by domain:
 
 - **Core, Package & Parsers**: `types.cpp`, `model.cpp`, `package.cpp`, `office.cpp`, `docx_parser.cpp`, `xlsx_parser.cpp`, `pptx_parser.cpp`, `writer.cpp`
@@ -255,7 +341,7 @@ Source files under [src](src) are organized by domain:
 ## Limits, compatibility, and error handling
 
 - `OpenOptions` defaults to `max_entries = 200,000` and `max_part_bytes = 128 MiB` for random-access part reads; `WorkbookReader::StreamRows()` bypasses `max_part_bytes` through chunked inflation.
-- `ParseOptions::max_cells` defaults to `1,000,000` cells when materializing an in-memory `Workbook`. Use `WorkbookReader` for larger sheets.
+- `ParseOptions::max_cells` defaults to 1,000,000 cells per worksheet or across all Word tables. Use `WorkbookReader` for larger sheets.
 - `OpenOptions::wps_compatibility_mode` (enabled by default) normalizes Windows backslash ZIP/relationship paths, enables case-insensitive OPC part fallback, deduplicates `<mc:AlternateContent>` (`Choice` vs. `Fallback`), supports Chinese heading styles (`标题 1..6`) and CJK date formats (`yyyy"年"m"月"d"日"`), filters `<rPh>` phonetic runs in shared strings, and tolerates omitted row/cell `r` coordinate attributes.
 - Operational failures return `OfficeResult<T>` carrying `OfficeErrorCode`, a diagnostic `message`, an optional `part_path`, and the underlying `huxerui::IoError` when an SDK I/O call fails.
 - Async methods (`OpenAsync`, `ReadDocumentAsync`, `SaveAsync`) execute parsing and serialization on HuxerUI worker threads and resume on the application thread. `OfficeController` mutations should be invoked on the application thread when attached to live views.

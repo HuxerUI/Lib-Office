@@ -4,8 +4,8 @@
 /// @brief Structured Markdown, plain-text, JSON, CSV, and RAG/LLM chunk exporters for Lib-Office.
 ///
 /// Include <huxerui/office/export.h> (or <huxerui/office.h>) and link HuxerUI::Office.
-/// OfficeExporter and DocumentChunker support both in-memory OfficeDocument values and
-/// constant-memory streaming directly from an open OfficePackage or WorkbookReader.
+/// Export an OfficeDocument directly or use StreamCsv() and StreamChunks() with an open reader
+/// or package. Memory requirements depend on the format-specific reader.
 
 #include <cstddef>
 #include <functional>
@@ -16,7 +16,7 @@
 
 #include <huxerui/stream.h>
 
-#include <huxerui/office/model.h>
+#include <huxerui/office/document.h>
 #include <huxerui/office/package.h>
 
 namespace huxerui::office {
@@ -25,11 +25,11 @@ namespace huxerui::office {
 struct MarkdownOptions {
   /// Prepend a YAML frontmatter block containing format, title, and author metadata.
   bool include_frontmatter = false;
-  /// Include DOCX headers and footers.
+  /// Include Word headers and footers, including first-page and even-page variants and tables.
   bool include_headers_footers = false;
-  /// Append review comments after the document body.
+  /// Include review comments and replies for the document, visible sheets and exported slides.
   bool include_comments = true;
-  /// Append Word footnotes and endnotes.
+  /// Append Word footnotes and endnotes with their note identifiers.
   bool include_footnotes = true;
   /// Include PowerPoint speaker notes as blockquotes under each slide.
   bool include_speaker_notes = true;
@@ -39,7 +39,7 @@ struct MarkdownOptions {
   bool include_hidden_sheets = false;
   /// Include hidden PPTX slides.
   bool include_hidden_slides = false;
-  /// Emit Markdown image placeholders (![alt](part_path)) for embedded media.
+  /// Emit Markdown image links for inline Word images, image blocks and slide pictures.
   bool include_image_placeholders = true;
   /// Maximum rows emitted per worksheet table.
   std::size_t max_rows_per_sheet = 10'000;
@@ -51,11 +51,11 @@ struct MarkdownOptions {
 
 /// @brief Options controlling normalized UTF-8 text extraction in OfficeExporter::ToPlainText().
 struct PlainTextOptions {
-  /// Include DOCX headers and footers.
+  /// Include Word headers and footers, including first-page and even-page variants and tables.
   bool include_headers_footers = false;
-  /// Include review comments.
+  /// Include review comments and replies with author and anchor information when available.
   bool include_comments = false;
-  /// Include Word footnotes and endnotes.
+  /// Append Word footnotes and endnotes with their note identifiers.
   bool include_footnotes = true;
   /// Include PowerPoint speaker notes.
   bool include_speaker_notes = true;
@@ -79,7 +79,8 @@ struct JsonOptions {
   std::size_t indent_spaces = 2;
   /// Include the "metadata" object in the serialized output.
   bool include_metadata = true;
-  /// Include the embedded media manifest array when media assets exist.
+  /// Emit the media_manifest array with asset identifiers, paths, MIME types, sizes and available dimensions.
+  /// Binary payloads are omitted even if ParseOptions::extract_media_bytes was enabled.
   bool include_media_manifest = true;
   /// Include per-run inline style attributes (bold, italic, hyperlinks) inside paragraphs.
   bool include_styles = false;
@@ -113,7 +114,8 @@ struct ChunkOptions {
   bool repeat_table_headers = true;
   /// Include PowerPoint speaker notes in slide chunks.
   bool include_speaker_notes = true;
-  /// Include review comments in emitted chunks.
+  /// Emit a separate chunk per review thread in Chunk() and StreamChunks().
+  /// Comment locators identify the document, worksheet or slide and a one-based comment ordinal.
   bool include_comments = false;
   /// Include hidden worksheets and hidden slides when chunking.
   bool include_hidden_content = false;
@@ -194,14 +196,14 @@ public:
 
 /// @brief Structure-aware chunker for RAG indexing, citations, and Agent/LLM tool outputs.
 /// @code{.cpp}
+/// auto document = huxerui::office::OfficeDocument::CreateWord("Project notes");
+/// document.AppendParagraph("Review the release checklist.");
 /// huxerui::office::DocumentChunker chunker({.max_chars = 2000, .repeat_table_headers = true});
 /// auto chunks = chunker.Chunk(document);
 /// std::string json_payload = huxerui::office::DocumentChunker::ToJson(chunks);
 /// @endcode
 class DocumentChunker final {
 public:
-  /// @brief Constructs a chunker configured with the supplied sizing and context options.
-  /// @param options Chunk sizing, overlap, and header-repetition settings.
   explicit DocumentChunker(ChunkOptions options = {});
 
   /// @brief Splits an in-memory OfficeDocument into structure-aware chunks.
@@ -209,7 +211,7 @@ public:
   /// @return Ordered vector of DocumentChunk values with total_chunks populated.
   std::vector<DocumentChunk> Chunk(const OfficeDocument& doc) const;
 
-  /// @brief Streams structure-aware chunks directly from an open OfficePackage with bounded memory.
+  /// @brief Delivers one chunk at a time using the format-specific package reader.
   /// @param package Open OOXML package.
   /// @param on_chunk Callback invoked for each chunk; return false to stop early.
   /// @return Success after completing or stopping traversal, or OfficeError.

@@ -1,71 +1,73 @@
-#include "internal/controller_state.h"
+#include "internal/controller_impl.h"
+#include "internal/comments.h"
 
 namespace huxerui::office {
 
-std::size_t OfficeController::ActiveSheetIndex() const { (void)state_->ObserveUi(); return state_->active_sheet; }
+std::size_t SpreadsheetController::ActiveSheetIndex() const { (void)impl_->ObserveUi(); return impl_->active_sheet; }
 
-void OfficeController::SetActiveSheet(std::size_t sheet_index) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return;
-  if (sheet_index >= state_->doc->WorkbookData()->sheets.size()) return;
-  if (state_->active_sheet != sheet_index) {
-    state_->active_sheet = sheet_index;
-    state_->active_cell = CellSelection{1, 1, 1, 1};
-    state_->NotifyUiChanged();
+void SpreadsheetController::SetActiveSheet(std::size_t sheet_index) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return;
+  if (sheet_index >= impl_->doc->AsWorkbook()->sheets.size()) return;
+  if (impl_->active_sheet != sheet_index) {
+    impl_->active_sheet = sheet_index;
+    impl_->active_cell = CellSelection{1, 1, 1, 1};
+    impl_->NotifyUiChanged();
   }
 }
 
-CellSelection OfficeController::ActiveCellSelection() const { (void)state_->ObserveUi(); return state_->active_cell; }
+CellSelection SpreadsheetController::ActiveCellSelection() const { (void)impl_->ObserveUi(); return impl_->active_cell; }
 
-void OfficeController::SelectCell(std::uint32_t row, std::uint32_t col) const {
+void SpreadsheetController::SelectCell(std::uint32_t row, std::uint32_t col) const {
   const CellSelection next{std::max<std::uint32_t>(1, row), std::max<std::uint32_t>(1, col),
                            std::max<std::uint32_t>(1, row), std::max<std::uint32_t>(1, col)};
-  if (state_->active_cell != next) {
-    state_->active_cell = next;
-    state_->NotifyUiChanged();
+  if (impl_->active_cell != next) {
+    impl_->active_cell = next;
+    impl_->NotifyUiChanged();
   }
 }
 
-void OfficeController::SelectRange(std::uint32_t start_row, std::uint32_t start_col,
-                                   std::uint32_t end_row, std::uint32_t end_col) const {
+void SpreadsheetController::SelectRange(CellRange range) const {
+  const auto [start_row, start_col] = range.start;
+  const auto [end_row, end_col] = range.end;
   const CellSelection next{std::max<std::uint32_t>(1, start_row), std::max<std::uint32_t>(1, start_col),
                            std::max<std::uint32_t>(1, end_row), std::max<std::uint32_t>(1, end_col)};
-  if (state_->active_cell != next) {
-    state_->active_cell = next;
-    state_->NotifyUiChanged();
+  if (impl_->active_cell != next) {
+    impl_->active_cell = next;
+    impl_->NotifyUiChanged();
   }
 }
 
-void OfficeController::MoveCellSelection(int d_row, int d_col) const {
+void SpreadsheetController::MoveCellSelection(int d_row, int d_col) const {
   const auto r = static_cast<std::uint32_t>(
-      std::max<int>(1, static_cast<int>(state_->active_cell.anchor_row) + d_row));
+      std::max<int>(1, static_cast<int>(impl_->active_cell.anchor_row) + d_row));
   const auto c = static_cast<std::uint32_t>(
-      std::max<int>(1, static_cast<int>(state_->active_cell.anchor_col) + d_col));
+      std::max<int>(1, static_cast<int>(impl_->active_cell.anchor_col) + d_col));
   SelectCell(r, c);
 }
 
-std::string OfficeController::ActiveFormulaBarText() const {
-  (void)state_->ObserveDoc();
-  (void)state_->ObserveUi();
-  if (!state_->doc || !state_->doc->WorkbookData()) return {};
-  const auto& sheets = state_->doc->WorkbookData()->sheets;
-  if (state_->active_sheet >= sheets.size()) return {};
+std::string SpreadsheetController::ActiveFormulaBarText() const {
+  (void)impl_->ObserveDoc();
+  (void)impl_->ObserveUi();
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return {};
+  const auto& sheets = impl_->doc->AsWorkbook()->sheets;
+  if (impl_->active_sheet >= sheets.size()) return {};
   const OfficeCell* c =
-      sheets[state_->active_sheet].CellAt(state_->active_cell.anchor_row, state_->active_cell.anchor_col);
+      sheets[impl_->active_sheet].CellAt(impl_->active_cell.anchor_row, impl_->active_cell.anchor_col);
   return c ? c->FormulaBarText() : std::string{};
 }
 
-SelectionMetrics OfficeController::ActiveSelectionMetrics() const {
-  (void)state_->ObserveDoc();
-  (void)state_->ObserveUi();
+SelectionMetrics SpreadsheetController::ActiveSelectionMetrics() const {
+  (void)impl_->ObserveDoc();
+  (void)impl_->ObserveUi();
   SelectionMetrics m;
-  if (!state_->doc || !state_->doc->WorkbookData()) return m;
-  const auto& sheets = state_->doc->WorkbookData()->sheets;
-  if (state_->active_sheet >= sheets.size()) return m;
-  const auto& ws = sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return m;
+  const auto& sheets = impl_->doc->AsWorkbook()->sheets;
+  if (impl_->active_sheet >= sheets.size()) return m;
+  const auto& ws = sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
 
   double min_v = std::numeric_limits<double>::infinity();
   double max_v = -std::numeric_limits<double>::infinity();
@@ -105,57 +107,96 @@ SelectionMetrics OfficeController::ActiveSelectionMetrics() const {
   return m;
 }
 
-bool OfficeController::ShowGridLines() const { (void)state_->ObserveUi(); return state_->show_grid_lines; }
-void OfficeController::SetShowGridLines(bool show) const {
-  if (state_->show_grid_lines != show) { state_->show_grid_lines = show; state_->NotifyUiChanged(); }
+bool SpreadsheetController::ShowGridLines() const { (void)impl_->ObserveUi(); return impl_->show_grid_lines; }
+
+void SpreadsheetController::SetShowGridLines(bool show) const {
+  if (impl_->show_grid_lines != show) { impl_->show_grid_lines = show; impl_->NotifyUiChanged(); }
 }
 
-bool OfficeController::ShowFormulaBar() const { (void)state_->ObserveUi(); return state_->show_formula_bar; }
-void OfficeController::SetShowFormulaBar(bool show) const {
-  if (state_->show_formula_bar != show) { state_->show_formula_bar = show; state_->NotifyUiChanged(); }
+bool SpreadsheetController::ShowFormulaBar() const { (void)impl_->ObserveUi(); return impl_->show_formula_bar; }
+
+void SpreadsheetController::SetShowFormulaBar(bool show) const {
+  if (impl_->show_formula_bar != show) { impl_->show_formula_bar = show; impl_->NotifyUiChanged(); }
 }
 
-bool OfficeController::IsTopRowFrozen() const {
-  (void)state_->ObserveDoc();
-  (void)state_->ObserveUi();
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  const auto& sheets = state_->doc->WorkbookData()->sheets;
-  if (state_->active_sheet >= sheets.size()) return false;
-  return sheets[state_->active_sheet].frozen_rows > 0;
+bool SpreadsheetController::IsTopRowFrozen() const {
+  (void)impl_->ObserveDoc();
+  (void)impl_->ObserveUi();
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  const auto& sheets = impl_->doc->AsWorkbook()->sheets;
+  if (impl_->active_sheet >= sheets.size()) return false;
+  return sheets[impl_->active_sheet].frozen_rows > 0;
 }
 
-bool OfficeController::ToggleFreezeTopRow() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+bool SpreadsheetController::ToggleFreezeTopRow() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   ws.frozen_rows = (ws.frozen_rows > 0) ? 0 : 1;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::IsFirstColumnFrozen() const {
-  (void)state_->ObserveDoc();
-  (void)state_->ObserveUi();
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  const auto& sheets = state_->doc->WorkbookData()->sheets;
-  if (state_->active_sheet >= sheets.size()) return false;
-  return sheets[state_->active_sheet].frozen_cols > 0;
+bool SpreadsheetController::IsFirstColumnFrozen() const {
+  (void)impl_->ObserveDoc();
+  (void)impl_->ObserveUi();
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  const auto& sheets = impl_->doc->AsWorkbook()->sheets;
+  if (impl_->active_sheet >= sheets.size()) return false;
+  return sheets[impl_->active_sheet].frozen_cols > 0;
 }
 
-bool OfficeController::ToggleFreezeFirstColumn() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+bool SpreadsheetController::ToggleFreezeFirstColumn() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   ws.frozen_cols = (ws.frozen_cols > 0) ? 0 : 1;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
 namespace {
+
+void ReindexRows(Worksheet& sheet, std::vector<SheetRow>& rows, std::uint32_t first_row) {
+  std::unordered_map<std::uint32_t, std::uint32_t> destinations;
+  for (const auto& comment : sheet.comments) {
+    if (auto pos = internal::SheetCommentPosition(comment.anchor); pos && pos->row >= first_row) {
+      destinations.emplace(pos->row, pos->row);
+    }
+  }
+  // A row present in the original sheet but missing from the new order was deleted.
+  if (!destinations.empty()) {
+    for (const auto& row : sheet.rows) {
+      if (auto it = destinations.find(row.row_index); it != destinations.end()) it->second = 0;
+    }
+  }
+  // Keep comment-only rows free when compacting sparse data.
+  std::unordered_set<std::uint32_t> blank_rows;
+  for (const auto& [row, dest] : destinations) {
+    if (dest) blank_rows.insert(row);
+  }
+  auto next = first_row;
+  for (auto& row : rows) {
+    while (blank_rows.contains(next)) ++next;
+    if (auto it = destinations.find(row.row_index); it != destinations.end()) it->second = next;
+    row.row_index = next++;
+    for (auto& cell : row.cells) {
+      cell.row = row.row_index;
+      cell.ref = CellAddress::Format(cell.row, cell.col);
+    }
+  }
+  internal::RemapSheetComments(sheet, [&](CellPosition pos) -> std::optional<CellPosition> {
+    if (auto it = destinations.find(pos.row); it != destinations.end()) {
+      if (!it->second) return std::nullopt;
+      pos.row = it->second;
+    }
+    return pos;
+  });
+}
 
 OfficeCell* EnsureSheetCell(Worksheet& ws, std::uint32_t r, std::uint32_t c) {
   if (OfficeCell* existing = ws.MutableCellAt(r, c)) return existing;
@@ -267,20 +308,28 @@ void CopyCellStyle(OfficeCell& dst, const OfficeCell& src) {
 
 } // namespace
 
-bool OfficeController::AutoFillRange(std::uint32_t src_r0, std::uint32_t src_c0,
-                                     std::uint32_t src_r1, std::uint32_t src_c1,
-                                     std::uint32_t dst_r0, std::uint32_t dst_c0,
-                                     std::uint32_t dst_r1, std::uint32_t dst_c1) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+bool SpreadsheetController::AutoFill(std::string_view source, std::string_view destination) const {
+  const auto from = CellAddress::ParseRange(source);
+  const auto to = CellAddress::ParseRange(destination);
+  return from && to && AutoFill(*from, *to);
+}
+
+bool SpreadsheetController::AutoFill(CellRange source, CellRange destination) const {
+  auto [src_r0, src_c0] = source.start;
+  auto [src_r1, src_c1] = source.end;
+  auto [dst_r0, dst_c0] = destination.start;
+  auto [dst_r1, dst_c1] = destination.end;
+  if (!src_r0 || !src_c0 || !src_r1 || !src_c1 || !dst_r0 || !dst_c0 || !dst_r1 || !dst_c1) return false;
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   if (src_r0 > src_r1) std::swap(src_r0, src_r1);
   if (src_c0 > src_c1) std::swap(src_c0, src_c1);
   if (dst_r0 > dst_r1) std::swap(dst_r0, dst_r1);
   if (dst_c0 > dst_c1) std::swap(dst_c0, dst_c1);
   if (src_r0 == dst_r0 && src_r1 == dst_r1 && src_c0 == dst_c0 && src_c1 == dst_c1) return false;
 
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   const std::uint32_t src_h = src_r1 - src_r0 + 1;
   const std::uint32_t src_w = src_c1 - src_c0 + 1;
 
@@ -361,30 +410,29 @@ bool OfficeController::AutoFillRange(std::uint32_t src_r0, std::uint32_t src_c0,
     }
   }
 
-  state_->doc->WorkbookData()->RecalculateFormulas();
-  state_->active_cell = CellSelection{dst_r0, dst_c0, dst_r1, dst_c1};
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->doc->AsWorkbook()->RecalculateFormulas();
+  impl_->active_cell = CellSelection{dst_r0, dst_c0, dst_r1, dst_c1};
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ResizeSheetColumn(std::uint32_t col, double width_pt) const {
-  if (col == 0 || !state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+bool SpreadsheetController::ResizeSheetColumn(std::uint32_t col, double width_pt) const {
+  if (col == 0 || !impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   ws.col_widths_pt[col] = std::clamp(width_pt, 36.0, 480.0);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ResizeSheetRow(std::uint32_t row, double height_pt) const {
-  if (row == 0 || !state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+bool SpreadsheetController::ResizeSheetRow(std::uint32_t row, double height_pt) const {
+  if (row == 0 || !impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   const double clamped = std::clamp(height_pt, 18.0, 240.0);
   auto it = std::lower_bound(ws.rows.begin(), ws.rows.end(), row,
                              [](const SheetRow& sr, std::uint32_t idx) { return sr.row_index < idx; });
@@ -397,15 +445,15 @@ bool OfficeController::ResizeSheetRow(std::uint32_t row, double height_pt) const
     ws.rows.insert(it, std::move(sr));
     ws.max_row = std::max(ws.max_row, row);
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::AutoFitSheetColumn(std::uint32_t col) const {
-  if (col == 0 || !state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  const auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+bool SpreadsheetController::AutoFitSheetColumn(std::uint32_t col) const {
+  if (col == 0 || !impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   double max_px = 64.0;
   for (const auto& sr : ws.rows) {
     for (const auto& cell : sr.cells) {
@@ -427,10 +475,10 @@ bool OfficeController::AutoFitSheetColumn(std::uint32_t col) const {
   return ResizeSheetColumn(col, std::clamp(max_px, 56.0, 340.0));
 }
 
-bool OfficeController::AutoFitSheetRow(std::uint32_t row) const {
-  if (row == 0 || !state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  const auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+bool SpreadsheetController::AutoFitSheetRow(std::uint32_t row) const {
+  if (row == 0 || !impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   double max_h = 26.0;
   for (const auto& sr : ws.rows) {
     if (sr.row_index != row) continue;
@@ -453,15 +501,15 @@ bool OfficeController::AutoFitSheetRow(std::uint32_t row) const {
   return ResizeSheetRow(row, std::clamp(max_h, 24.0, 260.0));
 }
 
-std::size_t OfficeController::SplitSelectionTextToColumns(std::string_view delimiter) const {
-  if (delimiter.empty() || !state_->doc || !state_->doc->WorkbookData()) return 0;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return 0;
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t col = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
+std::size_t SpreadsheetController::SplitSelectionTextToColumns(std::string_view delimiter) const {
+  if (delimiter.empty() || !impl_->doc || !impl_->doc->AsWorkbook()) return 0;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return 0;
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t col = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
 
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   std::size_t split_rows = 0;
   for (std::uint32_t r = r0; r <= r1; ++r) {
     const OfficeCell* c = ws.CellAt(r, col);
@@ -486,26 +534,25 @@ std::size_t OfficeController::SplitSelectionTextToColumns(std::string_view delim
     ++split_rows;
   }
   if (split_rows == 0) {
-    state_->RollbackUndoDetach();
+    impl_->RollbackUndoDetach();
     return 0;
   }
-  state_->doc->WorkbookData()->RecalculateFormulas();
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->doc->AsWorkbook()->RecalculateFormulas();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return split_rows;
 }
 
-bool OfficeController::SetSelectionDataValidation(std::vector<std::string> allowed_values) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::SetSelectionDataValidation(std::vector<std::string> allowed_values) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
 
-  state_->PushUndoAndDetach();
-  auto& vals = state_->doc->WorkbookData()->sheets[state_->active_sheet].validations;
+  impl_->PushUndoAndDetach();
+  auto& vals = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].validations;
   vals.erase(std::remove_if(vals.begin(), vals.end(),
                             [&](const DataValidationRule& r) {
                               return r.start_row <= r1 && r.end_row >= r0 && r.start_col <= c1 && r.end_col >= c0;
@@ -514,16 +561,16 @@ bool OfficeController::SetSelectionDataValidation(std::vector<std::string> allow
   if (!allowed_values.empty()) {
     vals.push_back(DataValidationRule{r0, c0, r1, c1, std::move(allowed_values)});
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-std::vector<std::string> OfficeController::CellValidationOptions(std::uint32_t row, std::uint32_t col) const {
-  (void)state_->ObserveDoc();
-  if (!state_->doc || !state_->doc->WorkbookData()) return {};
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return {};
-  for (const auto& rule : state_->doc->WorkbookData()->sheets[state_->active_sheet].validations) {
+std::vector<std::string> SpreadsheetController::CellValidationOptions(std::uint32_t row, std::uint32_t col) const {
+  (void)impl_->ObserveDoc();
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return {};
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return {};
+  for (const auto& rule : impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].validations) {
     if (row >= rule.start_row && row <= rule.end_row && col >= rule.start_col && col <= rule.end_col) {
       return rule.allowed_values;
     }
@@ -531,73 +578,73 @@ std::vector<std::string> OfficeController::CellValidationOptions(std::uint32_t r
   return {};
 }
 
-bool OfficeController::DefineNamedRange(std::string name, std::string reference) const {
-  if (name.empty() || reference.empty() || !state_->doc || !state_->doc->WorkbookData()) return false;
-  state_->PushUndoAndDetach();
-  auto& names = state_->doc->WorkbookData()->defined_names;
+bool SpreadsheetController::DefineNamedRange(std::string name, std::string reference) const {
+  if (name.empty() || reference.empty() || !impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  impl_->PushUndoAndDetach();
+  auto& names = impl_->doc->AsWorkbook()->defined_names;
   for (auto& dn : names) {
     if (dn.name == name) {
       dn.formula = std::move(reference);
-      state_->dirty = true;
-      state_->NotifyDocChanged();
+      impl_->dirty = true;
+      impl_->NotifyDocChanged();
       return true;
     }
   }
   names.push_back(DefinedName{.name = std::move(name), .formula = std::move(reference)});
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::RemoveNamedRange(std::string_view name) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  auto& ro = state_->doc->WorkbookData()->defined_names;
+bool SpreadsheetController::RemoveNamedRange(std::string_view name) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  auto& ro = impl_->doc->AsWorkbook()->defined_names;
   const bool found = std::any_of(ro.begin(), ro.end(), [&](const DefinedName& dn) { return dn.name == name; });
   if (!found) return false;
-  state_->PushUndoAndDetach();
-  auto& names = state_->doc->WorkbookData()->defined_names;
+  impl_->PushUndoAndDetach();
+  auto& names = impl_->doc->AsWorkbook()->defined_names;
   names.erase(std::remove_if(names.begin(), names.end(), [&](const DefinedName& dn) { return dn.name == name; }),
               names.end());
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetActiveSheetPrintArea(std::string a1_range) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->WorkbookData()->sheets[state_->active_sheet].print_area_ref = std::move(a1_range);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+bool SpreadsheetController::SetActiveSheetPrintArea(std::string a1_range) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].print_area_ref = std::move(a1_range);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::IsActiveSelectionMerged() const {
-  (void)state_->ObserveDoc();
-  (void)state_->ObserveUi();
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  const auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::IsActiveSelectionMerged() const {
+  (void)impl_->ObserveDoc();
+  (void)impl_->ObserveUi();
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   for (const auto& mr : ws.merged_ranges) {
     if (mr.start_row <= r1 && mr.end_row >= r0 && mr.start_col <= c1 && mr.end_col >= c0) return true;
   }
   return false;
 }
 
-bool OfficeController::ToggleMergeAndCenterSelection() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::ToggleMergeAndCenterSelection() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
 
-  const auto& cur_ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  const auto& cur_ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   bool overlaps = false;
   for (const auto& mr : cur_ws.merged_ranges) {
     if (mr.start_row <= r1 && mr.end_row >= r0 && mr.start_col <= c1 && mr.end_col >= c0) {
@@ -607,8 +654,8 @@ bool OfficeController::ToggleMergeAndCenterSelection() const {
   }
   if (!overlaps && r0 == r1 && c0 == c1) return false;
 
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   if (overlaps) {
     std::vector<MergedRange> kept;
     for (const auto& mr : ws.merged_ranges) {
@@ -646,37 +693,37 @@ bool OfficeController::ToggleMergeAndCenterSelection() const {
         .end_row = r1,
         .end_col = c1,
     });
-    state_->doc->WorkbookData()->RecalculateFormulas();
+    impl_->doc->AsWorkbook()->RecalculateFormulas();
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetActiveCellBorders(std::string_view preset, std::string border_rgb) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::SetBorders(CellBorderPreset preset, std::string border_rgb) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
 
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
-      OfficeCell* cell = (preset == "none") ? ws.MutableCellAt(r, c) : EnsureSheetCell(ws, r, c);
+      OfficeCell* cell = (preset == CellBorderPreset::None) ? ws.MutableCellAt(r, c) : EnsureSheetCell(ws, r, c);
       if (!cell) continue;
-      if (preset == "all") {
+      if (preset == CellBorderPreset::All) {
         cell->border_top = cell->border_bottom = cell->border_left = cell->border_right = true;
         if (!border_rgb.empty()) cell->border_rgb = border_rgb;
-      } else if (preset == "outer") {
+      } else if (preset == CellBorderPreset::Outer) {
         if (r == r0) cell->border_top = true;
         if (r == r1) cell->border_bottom = true;
         if (c == c0) cell->border_left = true;
         if (c == c1) cell->border_right = true;
         if (!border_rgb.empty()) cell->border_rgb = border_rgb;
-      } else if (preset == "bottom") {
+      } else if (preset == CellBorderPreset::Bottom) {
         if (r == r1) cell->border_bottom = true;
         if (!border_rgb.empty()) cell->border_rgb = border_rgb;
       } else {
@@ -685,39 +732,39 @@ bool OfficeController::SetActiveCellBorders(std::string_view preset, std::string
       }
     }
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetActiveCellVerticalAlign(TableVerticalAlign valign) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::SetActiveCellVerticalAlign(TableVerticalAlign valign) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
       if (OfficeCell* cell = EnsureSheetCell(ws, r, c)) cell->vertical_align = valign;
     }
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::AdjustActiveCellDecimals(int delta) const {
-  if (delta == 0 || !state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::AdjustActiveCellDecimals(int delta) const {
+  if (delta == 0 || !impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   bool any_changed = false;
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
@@ -774,27 +821,27 @@ bool OfficeController::AdjustActiveCellDecimals(int delta) const {
     }
   }
   if (!any_changed) {
-    state_->RollbackUndoDetach();
+    impl_->RollbackUndoDetach();
     return false;
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::IsAutoFilterEnabled() const {
-  (void)state_->ObserveDoc();
-  (void)state_->ObserveUi();
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  return !state_->doc->WorkbookData()->sheets[state_->active_sheet].auto_filter_ref.empty();
+bool SpreadsheetController::IsAutoFilterEnabled() const {
+  (void)impl_->ObserveDoc();
+  (void)impl_->ObserveUi();
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  return !impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].auto_filter_ref.empty();
 }
 
-bool OfficeController::ToggleAutoFilter() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+bool SpreadsheetController::ToggleAutoFilter() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   if (ws.auto_filter_ref.empty()) {
     const std::uint32_t last_c = std::max<std::uint32_t>(ws.max_col, 1U);
     const std::uint32_t last_r = std::max<std::uint32_t>(ws.max_row, 1U);
@@ -804,16 +851,16 @@ bool OfficeController::ToggleAutoFilter() const {
     ws.active_column_filters.clear();
     for (auto& sr : ws.rows) sr.hidden = false;
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ApplyColumnFilter(std::uint32_t col, std::vector<std::string> allowed_values) const {
-  if (col == 0 || !state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+bool SpreadsheetController::ApplyColumnFilter(std::uint32_t col, std::vector<std::string> allowed_values) const {
+  if (col == 0 || !impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   if (ws.auto_filter_ref.empty()) {
     ws.auto_filter_ref = "A1:" + CellAddress::Format(std::max<std::uint32_t>(ws.max_row, 1U),
                                                      std::max<std::uint32_t>(ws.max_col, col));
@@ -845,18 +892,18 @@ bool OfficeController::ApplyColumnFilter(std::uint32_t col, std::vector<std::str
     }
     sr.hidden = !visible;
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-std::vector<std::string> OfficeController::DistinctColumnValues(std::uint32_t col) const {
-  (void)state_->ObserveDoc();
-  (void)state_->ObserveUi();
+std::vector<std::string> SpreadsheetController::DistinctColumnValues(std::uint32_t col) const {
+  (void)impl_->ObserveDoc();
+  (void)impl_->ObserveUi();
   std::vector<std::string> vals;
-  if (col == 0 || !state_->doc || !state_->doc->WorkbookData()) return vals;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return vals;
-  const auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  if (col == 0 || !impl_->doc || !impl_->doc->AsWorkbook()) return vals;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return vals;
+  const auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   std::unordered_set<std::string> seen;
   for (const auto& sr : ws.rows) {
     if (sr.row_index <= 1) continue;
@@ -870,16 +917,16 @@ std::vector<std::string> OfficeController::DistinctColumnValues(std::uint32_t co
   return vals;
 }
 
-bool OfficeController::AddConditionalFormatRule(ConditionalRuleKind kind, double threshold,
-                                                std::string fill_rgb, std::string text_rgb) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::AddConditionalFormatRule(ConditionalRuleKind kind, double threshold,
+                                                     std::string fill_rgb, std::string text_rgb) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   if (fill_rgb.empty()) {
     if (kind == ConditionalRuleKind::DataBar) fill_rgb = "63C384";
     else if (kind == ConditionalRuleKind::GreaterThan) fill_rgb = "C6EFCE";
@@ -899,58 +946,60 @@ bool OfficeController::AddConditionalFormatRule(ConditionalRuleKind kind, double
       .fill_rgb = std::move(fill_rgb),
       .text_rgb = std::move(text_rgb),
   });
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ClearConditionalFormatRules() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  if (state_->doc->WorkbookData()->sheets[state_->active_sheet].conditional_rules.empty()) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->WorkbookData()->sheets[state_->active_sheet].conditional_rules.clear();
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+bool SpreadsheetController::ClearConditionalFormatRules() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].conditional_rules.empty()) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].conditional_rules.clear();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetActiveSheetTabColor(std::string rgb) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->WorkbookData()->sheets[state_->active_sheet].tab_color_rgb = std::move(rgb);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+bool SpreadsheetController::SetActiveSheetTabColor(std::string rgb) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].tab_color_rgb = std::move(rgb);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::EditCell(std::uint32_t row, std::uint32_t col, std::string_view input) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  state_->PushUndoAndDetach();
-  if (!state_->doc->SetCellInput(state_->active_sheet, row, col, input)) {
-    state_->RollbackUndoDetach();
+bool SpreadsheetController::EditCell(std::uint32_t row, std::uint32_t col, std::string_view input) const {
+  const auto* wb = impl_->doc ? impl_->doc->AsWorkbook() : nullptr;
+  if (!wb || impl_->active_sheet >= wb->sheets.size() || row == 0 || col == 0) return false;
+  impl_->PushUndoAndDetach();
+  if (!impl_->doc->SetCellInput(impl_->active_sheet, row, col, input)) {
+    impl_->RollbackUndoDetach();
     return false;
   }
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  const std::string committed(input);
+  impl_->NotifyDocChanged();
+  impl_->Emit<OfficeEvents::CellEdited>(row, col, std::string_view(committed));
   return true;
 }
 
-bool OfficeController::CommitFormulaBar(std::string_view input) const {
-  return EditCell(state_->active_cell.anchor_row, state_->active_cell.anchor_col, input);
+bool SpreadsheetController::CommitFormulaBar(std::string_view input) const {
+  return EditCell(impl_->active_cell.anchor_row, impl_->active_cell.anchor_col, input);
 }
 
-bool OfficeController::ToggleActiveCellBold() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::ToggleActiveCellBold() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   const OfficeCell* anchor = ws.CellAt(r0, c0);
   const bool next = !(anchor && anchor->bold);
   for (std::uint32_t r = r0; r <= r1; ++r) {
@@ -958,20 +1007,20 @@ bool OfficeController::ToggleActiveCellBold() const {
       if (OfficeCell* cell = ws.MutableCellAt(r, c)) cell->bold = next;
     }
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ToggleActiveCellItalic() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::ToggleActiveCellItalic() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   const OfficeCell* anchor = ws.CellAt(r0, c0);
   const bool next = !(anchor && anchor->italic);
   for (std::uint32_t r = r0; r <= r1; ++r) {
@@ -979,20 +1028,20 @@ bool OfficeController::ToggleActiveCellItalic() const {
       if (OfficeCell* cell = ws.MutableCellAt(r, c)) cell->italic = next;
     }
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetActiveCellFillColor(std::string fill_rgb) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::SetActiveCellFillColor(std::string fill_rgb) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
       if (OfficeCell* cell = ws.MutableCellAt(r, c)) {
@@ -1007,58 +1056,58 @@ bool OfficeController::SetActiveCellFillColor(std::string fill_rgb) const {
       }
     }
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetActiveCellTextColor(std::string text_rgb) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::SetActiveCellTextColor(std::string text_rgb) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
       if (OfficeCell* cell = ws.MutableCellAt(r, c)) cell->text_rgb = text_rgb;
     }
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetActiveCellAlign(ParagraphAlign align) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::SetActiveCellAlign(ParagraphAlign align) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
       if (OfficeCell* cell = ws.MutableCellAt(r, c)) cell->align = align;
     }
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ToggleActiveCellWrapText() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::ToggleActiveCellWrapText() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   const OfficeCell* anchor = ws.CellAt(r0, c0);
   const bool next = !(anchor && anchor->wrap_text);
   for (std::uint32_t r = r0; r <= r1; ++r) {
@@ -1085,45 +1134,45 @@ bool OfficeController::ToggleActiveCellWrapText() const {
       }
     }
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ApplyActiveCellStylePreset(std::string_view preset) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::ApplyStyle(CellStylePreset preset) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
       OfficeCell* cell = ws.MutableCellAt(r, c);
       if (!cell) continue;
-      if (preset == "good") {
+      if (preset == CellStylePreset::Good) {
         cell->fill_rgb = "C6EFCE";
         cell->text_rgb = "006100";
         cell->bold = false;
-      } else if (preset == "bad") {
+      } else if (preset == CellStylePreset::Bad) {
         cell->fill_rgb = "FFC7CE";
         cell->text_rgb = "9C0006";
         cell->bold = false;
-      } else if (preset == "neutral") {
+      } else if (preset == CellStylePreset::Neutral) {
         cell->fill_rgb = "FFEB9C";
         cell->text_rgb = "9C6500";
         cell->bold = false;
-      } else if (preset == "accent") {
+      } else if (preset == CellStylePreset::Accent) {
         cell->fill_rgb = "D9E1F2";
         cell->text_rgb = "1F4E78";
         cell->bold = true;
-      } else if (preset == "total") {
+      } else if (preset == CellStylePreset::Total) {
         cell->fill_rgb = "E8F2EC";
         cell->text_rgb = "1B5E20";
         cell->bold = true;
-      } else if (preset == "heading") {
+      } else if (preset == CellStylePreset::Heading) {
         cell->fill_rgb = "217346";
         cell->text_rgb = "FFFFFF";
         cell->bold = true;
@@ -1136,40 +1185,40 @@ bool OfficeController::ApplyActiveCellStylePreset(std::string_view preset) const
       }
     }
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::FormatActiveCellNumber(std::string_view preset) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::FormatNumber(NumberFormatPreset preset) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
       OfficeCell* cell = ws.MutableCellAt(r, c);
       if (!cell || !cell->numeric_value.has_value()) continue;
       const double v = *cell->numeric_value;
-      if (preset == "currency") {
+      if (preset == NumberFormatPreset::Currency) {
         cell->number_format = "$#,##0.00";
         cell->formatted_value = "$" + FormatWithCommas(v, 2);
-      } else if (preset == "cny") {
+      } else if (preset == NumberFormatPreset::Cny) {
         cell->number_format = "¥#,##0.00";
         cell->formatted_value = "¥" + FormatWithCommas(v, 2);
-      } else if (preset == "percent") {
+      } else if (preset == NumberFormatPreset::Percent) {
         cell->number_format = "0.0%";
         char buf[64];
         std::snprintf(buf, sizeof(buf), "%.1f%%", std::fabs(v) <= 1.5 ? (v * 100.0) : v);
         cell->formatted_value = buf;
-      } else if (preset == "comma") {
+      } else if (preset == NumberFormatPreset::Comma) {
         cell->number_format = "#,##0";
         cell->formatted_value = FormatWithCommas(v, 0);
-      } else if (preset == "fixed2") {
+      } else if (preset == NumberFormatPreset::Fixed2) {
         cell->number_format = "0.00";
         char buf[64];
         std::snprintf(buf, sizeof(buf), "%.2f", v);
@@ -1182,50 +1231,50 @@ bool OfficeController::FormatActiveCellNumber(std::string_view preset) const {
       }
     }
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-std::size_t OfficeController::AddSheet(std::string name) const {
-  if (!state_->doc) return 0;
-  state_->PushUndoAndDetach();
-  const std::size_t idx = state_->doc->AddWorksheet(std::move(name));
-  state_->active_sheet = idx;
-  state_->active_cell = CellSelection{1, 1, 1, 1};
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+std::optional<std::size_t> SpreadsheetController::AddSheet(std::string name) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  const std::size_t idx = impl_->doc->AddWorksheet(std::move(name)).value();
+  impl_->active_sheet = idx;
+  impl_->active_cell = CellSelection{1, 1, 1, 1};
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return idx;
 }
 
-bool OfficeController::RenameActiveSheet(std::string new_name) const {
-  if (!state_->doc) return false;
-  state_->PushUndoAndDetach();
-  if (!state_->doc->RenameWorksheet(state_->active_sheet, std::move(new_name))) {
-    state_->RollbackUndoDetach();
+bool SpreadsheetController::RenameActiveSheet(std::string new_name) const {
+  if (!impl_->doc) return false;
+  impl_->PushUndoAndDetach();
+  if (!impl_->doc->RenameWorksheet(impl_->active_sheet, std::move(new_name))) {
+    impl_->RollbackUndoDetach();
     return false;
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::InsertRowAtSelection() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->WorkbookData()->sheets[state_->active_sheet].InsertRow(state_->active_cell.anchor_row);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+bool SpreadsheetController::InsertRowAtSelection() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].InsertRow(impl_->active_cell.anchor_row);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::DeleteRowAtSelection() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t target = state_->active_cell.anchor_row;
+bool SpreadsheetController::DeleteRowAtSelection() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t target = impl_->active_cell.anchor_row;
   ws.rows.erase(std::remove_if(ws.rows.begin(), ws.rows.end(),
                                [target](const SheetRow& r) { return r.row_index == target; }),
                 ws.rows.end());
@@ -1238,19 +1287,20 @@ bool OfficeController::DeleteRowAtSelection() const {
       }
     }
   }
+  internal::ShiftSheetComments(ws, &CellPosition::row, target, -1);
   if (ws.max_row > 0) --ws.max_row;
-  state_->doc->WorkbookData()->RecalculateFormulas();
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->doc->AsWorkbook()->RecalculateFormulas();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::InsertColumnAtSelection() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t target = state_->active_cell.anchor_col;
+bool SpreadsheetController::InsertColumnAtSelection() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t target = impl_->active_cell.anchor_col;
   for (auto& r : ws.rows) {
     for (auto& cell : r.cells) {
       if (cell.col >= target) {
@@ -1259,19 +1309,20 @@ bool OfficeController::InsertColumnAtSelection() const {
       }
     }
   }
+  internal::ShiftSheetComments(ws, &CellPosition::col, target, 1);
   ++ws.max_col;
-  state_->doc->WorkbookData()->RecalculateFormulas();
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->doc->AsWorkbook()->RecalculateFormulas();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SortActiveSheetByColumn(bool ascending) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t sort_col = state_->active_cell.anchor_col;
+bool SpreadsheetController::SortActiveSheetByColumn(bool ascending) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t sort_col = impl_->active_cell.anchor_col;
 
   std::vector<SheetRow> header_rows;
   std::vector<SheetRow> data_rows;
@@ -1296,30 +1347,23 @@ bool OfficeController::SortActiveSheetByColumn(bool ascending) const {
     return ascending ? (ca->DisplayText() < cb->DisplayText())
                      : (ca->DisplayText() > cb->DisplayText());
   });
+  ReindexRows(ws, data_rows, 2);
   ws.rows.clear();
   for (auto& hr : header_rows) ws.rows.push_back(std::move(hr));
-  std::uint32_t next_row = 2;
-  for (auto& dr : data_rows) {
-    dr.row_index = next_row++;
-    for (auto& c : dr.cells) {
-      c.row = dr.row_index;
-      c.ref = CellAddress::Format(c.row, c.col);
-    }
-    ws.rows.push_back(std::move(dr));
-  }
-  ws.RecalculateFormulas(state_->doc->WorkbookData());
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  for (auto& dr : data_rows) ws.rows.push_back(std::move(dr));
+  ws.RecalculateFormulas(impl_->doc->AsWorkbook());
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SortActiveSheetMultiColumn(std::uint32_t primary_col, bool primary_asc,
-                                                  std::uint32_t secondary_col, bool secondary_asc) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+bool SpreadsheetController::SortActiveSheetMultiColumn(std::uint32_t primary_col, bool primary_asc,
+                                                       std::uint32_t secondary_col, bool secondary_asc) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   if (primary_col == 0) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   std::vector<SheetRow> header_rows;
   std::vector<SheetRow> data_rows;
   for (auto& r : ws.rows) {
@@ -1353,30 +1397,23 @@ bool OfficeController::SortActiveSheetMultiColumn(std::uint32_t primary_col, boo
     }
     return false;
   });
+  ReindexRows(ws, data_rows, 2);
   ws.rows.clear();
   for (auto& hr : header_rows) ws.rows.push_back(std::move(hr));
-  std::uint32_t next_row = 2;
-  for (auto& dr : data_rows) {
-    dr.row_index = next_row++;
-    for (auto& c : dr.cells) {
-      c.row = dr.row_index;
-      c.ref = CellAddress::Format(c.row, c.col);
-    }
-    ws.rows.push_back(std::move(dr));
-  }
-  ws.RecalculateFormulas(state_->doc->WorkbookData());
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  for (auto& dr : data_rows) ws.rows.push_back(std::move(dr));
+  ws.RecalculateFormulas(impl_->doc->AsWorkbook());
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::HideActiveRow() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
+bool SpreadsheetController::HideActiveRow() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
   for (std::uint32_t r = r0; r <= r1; ++r) {
     bool found = false;
     for (auto& sr : ws.rows) {
@@ -1386,91 +1423,91 @@ bool OfficeController::HideActiveRow() const {
       ws.rows.push_back(SheetRow{.row_index = r, .hidden = true});
     }
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::UnhideAllRows() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+bool SpreadsheetController::UnhideAllRows() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   for (auto& sr : ws.rows) sr.hidden = false;
   ws.active_column_filters.clear();
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::HideActiveColumn() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::HideActiveColumn() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   for (std::uint32_t c = c0; c <= c1; ++c) {
     if (std::find(ws.hidden_cols.begin(), ws.hidden_cols.end(), c) == ws.hidden_cols.end()) {
       ws.hidden_cols.push_back(c);
     }
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::UnhideAllColumns() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  if (state_->doc->WorkbookData()->sheets[state_->active_sheet].hidden_cols.empty()) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->WorkbookData()->sheets[state_->active_sheet].hidden_cols.clear();
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+bool SpreadsheetController::UnhideAllColumns() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].hidden_cols.empty()) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].hidden_cols.clear();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-void OfficeController::SetFormulaEditingDraft(bool active, std::string draft) const {
-  const bool changed = (state_->formula_pick_active != active || state_->formula_draft != draft);
-  state_->formula_pick_active = active;
-  state_->formula_draft = std::move(draft);
-  if (changed) state_->NotifyUiChanged();
+void SpreadsheetController::SetFormulaEditingDraft(bool active, std::string draft) const {
+  const bool changed = (impl_->formula_pick_active != active || impl_->formula_draft != draft);
+  impl_->formula_pick_active = active;
+  impl_->formula_draft = std::move(draft);
+  if (changed) impl_->NotifyUiChanged();
 }
 
-bool OfficeController::IsFormulaReferencePickActive() const {
-  if (!state_->formula_pick_active) return false;
-  const std::string& d = state_->formula_draft;
+bool SpreadsheetController::IsFormulaReferencePickActive() const {
+  if (!impl_->formula_pick_active) return false;
+  const std::string& d = impl_->formula_draft;
   if (d.empty() || d.front() != '=') return false;
   const char last = d.back();
   return last == '=' || last == '(' || last == ',' || last == '+' || last == '-' ||
          last == '*' || last == '/' || last == ':' || last == '^' || last == '&';
 }
 
-std::string OfficeController::ActiveFormulaDraft() const {
-  (void)state_->ObserveUi();
-  return state_->formula_draft;
+std::string SpreadsheetController::ActiveFormulaDraft() const {
+  (void)impl_->ObserveUi();
+  return impl_->formula_draft;
 }
 
-bool OfficeController::AppendFormulaReference(std::string_view ref) const {
+bool SpreadsheetController::AppendFormulaReference(std::string_view ref) const {
   if (!IsFormulaReferencePickActive() || ref.empty()) return false;
-  state_->formula_draft.append(ref);
-  state_->NotifyUiChanged();
+  impl_->formula_draft.append(ref);
+  impl_->NotifyUiChanged();
   return true;
 }
 
-bool OfficeController::ClearActiveCell() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::ClearActiveCell() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   if (r0 == r1 && c0 == c1) {
     return CommitFormulaBar({});
   }
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
       if (ws.CellAt(r, c) != nullptr) {
@@ -1478,24 +1515,23 @@ bool OfficeController::ClearActiveCell() const {
       }
     }
   }
-  state_->doc->WorkbookData()->RecalculateFormulas();
-  state_->dirty = true;
-  state_->RefreshSearch();
-  state_->NotifyDocChanged();
+  impl_->doc->AsWorkbook()->RecalculateFormulas();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::AutoSumActiveCell() const {
+bool SpreadsheetController::AutoSumActiveCell() const {
   return InsertFunctionAtActiveCell("SUM");
 }
 
-bool OfficeController::InsertFunctionAtActiveCell(std::string_view fn_name) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  const auto& sheets = state_->doc->WorkbookData()->sheets;
-  if (state_->active_sheet >= sheets.size()) return false;
-  const auto& ws = sheets[state_->active_sheet];
-  const std::uint32_t r = state_->active_cell.anchor_row;
-  const std::uint32_t c = state_->active_cell.anchor_col;
+bool SpreadsheetController::InsertFunctionAtActiveCell(std::string_view fn_name) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  const auto& sheets = impl_->doc->AsWorkbook()->sheets;
+  if (impl_->active_sheet >= sheets.size()) return false;
+  const auto& ws = sheets[impl_->active_sheet];
+  const std::uint32_t r = impl_->active_cell.anchor_row;
+  const std::uint32_t c = impl_->active_cell.anchor_col;
   if (r <= 1) return false;
   std::uint32_t top = r - 1;
   while (top > 1) {
@@ -1509,20 +1545,21 @@ bool OfficeController::InsertFunctionAtActiveCell(std::string_view fn_name) cons
 }
 
 
-bool OfficeController::ShowFormulas() const { (void)state_->ObserveUi(); return state_->show_formulas; }
-void OfficeController::SetShowFormulas(bool show) const {
-  if (state_->show_formulas != show) { state_->show_formulas = show; state_->NotifyUiChanged(); }
+bool SpreadsheetController::ShowFormulas() const { (void)impl_->ObserveUi(); return impl_->show_formulas; }
+
+void SpreadsheetController::SetShowFormulas(bool show) const {
+  if (impl_->show_formulas != show) { impl_->show_formulas = show; impl_->NotifyUiChanged(); }
 }
 
-bool OfficeController::ToggleActiveCellUnderline() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::ToggleActiveCellUnderline() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   const OfficeCell* anchor = ws.CellAt(r0, c0);
   const bool next = !(anchor && anchor->underline);
   for (std::uint32_t r = r0; r <= r1; ++r) {
@@ -1530,85 +1567,86 @@ bool OfficeController::ToggleActiveCellUnderline() const {
       if (OfficeCell* cell = ws.MutableCellAt(r, c)) cell->underline = next;
     }
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetActiveCellFontFamily(std::string family) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+bool SpreadsheetController::SetActiveCellFontFamily(std::string family) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
       if (OfficeCell* cell = ws.MutableCellAt(r, c)) cell->font_family = family;
     }
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetActiveCellFontSize(double size_pt) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
+bool SpreadsheetController::SetActiveCellFontSize(double size_pt) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   const double clamped = std::clamp(size_pt, 8.0, 36.0);
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
       if (OfficeCell* cell = ws.MutableCellAt(r, c)) cell->font_size_pt = clamped;
     }
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-std::size_t OfficeController::DuplicateActiveSheet() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return 0;
-  auto& cur = state_->doc->WorkbookData()->sheets;
-  if (state_->active_sheet >= cur.size()) return 0;
-  state_->PushUndoAndDetach();
-  auto& sheets = state_->doc->WorkbookData()->sheets;
-  Worksheet copy = sheets[state_->active_sheet];
+std::optional<std::size_t> SpreadsheetController::DuplicateActiveSheet() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return std::nullopt;
+  auto& cur = impl_->doc->AsWorkbook()->sheets;
+  if (impl_->active_sheet >= cur.size()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& sheets = impl_->doc->AsWorkbook()->sheets;
+  Worksheet copy = sheets[impl_->active_sheet];
   copy.name += " (2)";
-  const std::size_t pos = state_->active_sheet + 1;
+  internal::RemapSheetComments(copy, [](CellPosition pos) { return pos; });
+  const std::size_t pos = impl_->active_sheet + 1;
   sheets.insert(sheets.begin() + static_cast<std::ptrdiff_t>(pos), std::move(copy));
-  state_->active_sheet = pos;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->active_sheet = pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return pos;
 }
 
-bool OfficeController::DeleteActiveSheet() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->doc->WorkbookData()->sheets.size() <= 1) return false;
-  state_->PushUndoAndDetach();
-  auto& sheets = state_->doc->WorkbookData()->sheets;
-  sheets.erase(sheets.begin() + static_cast<std::ptrdiff_t>(state_->active_sheet));
-  if (state_->active_sheet >= sheets.size()) state_->active_sheet = sheets.size() - 1;
-  state_->active_cell = {1, 1, 1, 1};
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+bool SpreadsheetController::DeleteActiveSheet() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->doc->AsWorkbook()->sheets.size() <= 1) return false;
+  impl_->PushUndoAndDetach();
+  auto& sheets = impl_->doc->AsWorkbook()->sheets;
+  sheets.erase(sheets.begin() + static_cast<std::ptrdiff_t>(impl_->active_sheet));
+  if (impl_->active_sheet >= sheets.size()) impl_->active_sheet = sheets.size() - 1;
+  impl_->active_cell = {1, 1, 1, 1};
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::DeleteColumnAtSelection() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  const std::uint32_t target_col = state_->active_cell.anchor_col;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+bool SpreadsheetController::DeleteColumnAtSelection() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const std::uint32_t target_col = impl_->active_cell.anchor_col;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   for (auto& row : ws.rows) {
     std::vector<OfficeCell> kept;
     kept.reserve(row.cells.size());
@@ -1622,27 +1660,26 @@ bool OfficeController::DeleteColumnAtSelection() const {
     }
     row.cells = std::move(kept);
   }
+  internal::ShiftSheetComments(ws, &CellPosition::col, target_col, -1);
   if (ws.max_col > 1) --ws.max_col;
-  state_->doc->WorkbookData()->RecalculateFormulas();
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->doc->AsWorkbook()->RecalculateFormulas();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-std::size_t OfficeController::RemoveDuplicateRows() const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return 0;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return 0;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+std::size_t SpreadsheetController::RemoveDuplicateRows() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return 0;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return 0;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   std::unordered_set<std::string> seen;
   std::vector<SheetRow> kept;
   kept.reserve(ws.rows.size());
   std::size_t removed = 0;
-  std::uint32_t next_row = 1;
   for (auto& row : ws.rows) {
     if (row.row_index == 1) {
       kept.push_back(std::move(row));
-      next_row = 2;
       continue;
     }
     std::string sig;
@@ -1656,37 +1693,33 @@ std::size_t OfficeController::RemoveDuplicateRows() const {
       ++removed;
       continue;
     }
-    row.row_index = next_row++;
-    for (auto& cell : row.cells) {
-      cell.row = row.row_index;
-      cell.ref = CellAddress::Format(cell.row, cell.col);
-    }
     kept.push_back(std::move(row));
   }
   if (removed == 0) {
-    state_->RollbackUndoDetach();
+    impl_->RollbackUndoDetach();
     return 0;
   }
+  ReindexRows(ws, kept, 1);
   ws.rows = std::move(kept);
-  ws.max_row = std::max<std::uint32_t>(1, next_row - 1);
-  state_->doc->WorkbookData()->RecalculateFormulas();
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  ws.max_row = ws.rows.empty() ? 1 : ws.rows.back().row_index;
+  impl_->doc->AsWorkbook()->RecalculateFormulas();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return removed;
 }
 
-bool OfficeController::InsertChartFromSelection(ChartKind kind) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+bool SpreadsheetController::InsertChartFromSelection(ChartKind kind) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   OfficeChart chart;
   chart.kind = kind;
   chart.title = ws.name + " Chart";
-  const std::uint32_t r0 = std::min(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t r1 = std::max(state_->active_cell.anchor_row, state_->active_cell.end_row);
-  const std::uint32_t c0 = std::min(state_->active_cell.anchor_col, state_->active_cell.end_col);
-  const std::uint32_t c1 = std::max(state_->active_cell.anchor_col, state_->active_cell.end_col);
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
   const bool multi = (r1 > r0 || c1 > c0);
   const std::uint32_t scan_r0 = multi ? r0 : 2;
   const std::uint32_t scan_r1 = multi ? std::min(r1, r0 + 11) : std::min<std::uint32_t>(ws.max_row, 8);
@@ -1753,60 +1786,60 @@ bool OfficeController::InsertChartFromSelection(ChartKind kind) const {
     chart.values = {156000.0, 112000.0, 248500.0};
   }
   ws.charts.push_back(std::move(chart));
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::RemoveSheetChart(std::size_t chart_index) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  if (chart_index >= state_->doc->WorkbookData()->sheets[state_->active_sheet].charts.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& charts = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts;
+bool SpreadsheetController::RemoveSheetChart(std::size_t chart_index) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (chart_index >= impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& charts = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts;
   charts.erase(charts.begin() + static_cast<std::ptrdiff_t>(chart_index));
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::MoveSheetChart(std::size_t chart_index, double x_pt, double y_pt) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  auto& charts = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts;
+bool SpreadsheetController::MoveSheetChart(std::size_t chart_index, double x_pt, double y_pt) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  auto& charts = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts;
   if (chart_index >= charts.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ch = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts[chart_index];
+  impl_->PushUndoAndDetach();
+  auto& ch = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index];
   ch.anchor_x_pt = std::max(4.0, x_pt);
   ch.anchor_y_pt = std::max(4.0, y_pt);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::ResizeSheetChart(std::size_t chart_index, double width_pt, double height_pt) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  auto& charts = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts;
+bool SpreadsheetController::ResizeSheetChart(std::size_t chart_index, double width_pt, double height_pt) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  auto& charts = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts;
   if (chart_index >= charts.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ch = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts[chart_index];
+  impl_->PushUndoAndDetach();
+  auto& ch = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index];
   ch.width_pt = std::clamp(width_pt, 220.0, 960.0);
   ch.height_pt = std::clamp(height_pt, 150.0, 640.0);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::EditSheetChart(std::size_t chart_index, std::string title, ChartKind kind,
-                                      std::string source_range, std::vector<std::string> categories,
-                                      std::vector<double> values) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  auto& charts = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts;
+bool SpreadsheetController::EditSheetChart(std::size_t chart_index, std::string title, ChartKind kind,
+                                           std::string source_range, std::vector<std::string> categories,
+                                           std::vector<double> values) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  auto& charts = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts;
   if (chart_index >= charts.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ch = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts[chart_index];
+  impl_->PushUndoAndDetach();
+  auto& ch = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index];
   ch.title = std::move(title);
   ch.kind = kind;
   ch.source_range = std::move(source_range);
@@ -1814,51 +1847,24 @@ bool OfficeController::EditSheetChart(std::size_t chart_index, std::string title
     ch.categories = std::move(categories);
     ch.values = std::move(values);
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::RefreshSheetChartFromRange(std::size_t chart_index, std::string_view range_ref) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  const auto& ws_ro = state_->doc->WorkbookData()->sheets[state_->active_sheet];
+bool SpreadsheetController::RefreshSheetChartFromRange(std::size_t chart_index, std::string_view range_ref) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const auto& ws_ro = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   if (chart_index >= ws_ro.charts.size()) return false;
 
-  auto trim = [](std::string_view sv) {
-    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '$')) sv.remove_prefix(1);
-    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
-    return sv;
-  };
-  auto parse_addr = [&](std::string_view tok) -> std::optional<std::pair<std::uint32_t, std::uint32_t>> {
-    tok = trim(tok);
-    std::string clean;
-    for (char ch : tok) {
-      if (ch != '$') clean.push_back(ch);
-    }
-    return CellAddress::Parse(clean);
-  };
-
-  std::uint32_t r0 = 0;
-  std::uint32_t c0 = 0;
-  std::uint32_t r1 = 0;
-  std::uint32_t c1 = 0;
-  const std::string_view ref_use = range_ref.empty() ? std::string_view(ws_ro.charts[chart_index].source_range) : range_ref;
-  const std::size_t colon = ref_use.find(':');
-  if (colon != std::string_view::npos) {
-    auto a = parse_addr(ref_use.substr(0, colon));
-    auto b = parse_addr(ref_use.substr(colon + 1));
-    if (!a || !b) return false;
-    r0 = std::min(a->first, b->first);
-    c0 = std::min(a->second, b->second);
-    r1 = std::max(a->first, b->first);
-    c1 = std::max(a->second, b->second);
-  } else {
-    auto a = parse_addr(ref_use);
-    if (!a) return false;
-    r0 = r1 = a->first;
-    c0 = c1 = a->second;
-  }
+  const auto range = CellAddress::ParseRange(
+      range_ref.empty() ? std::string_view(ws_ro.charts[chart_index].source_range) : range_ref);
+  if (!range) return false;
+  const auto r0 = std::min(range->start.row, range->end.row);
+  const auto c0 = std::min(range->start.col, range->end.col);
+  const auto r1 = std::max(range->start.row, range->end.row);
+  const auto c1 = std::max(range->start.col, range->end.col);
 
   const std::uint32_t label_col = c0;
   const std::uint32_t search_c0 = (c1 > c0) ? (c0 + 1) : c0;
@@ -1911,65 +1917,65 @@ bool OfficeController::RefreshSheetChartFromRange(std::size_t chart_index, std::
     if (!s.values.empty()) extras.push_back(std::move(s));
   }
 
-  state_->PushUndoAndDetach();
-  auto& ch = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts[chart_index];
+  impl_->PushUndoAndDetach();
+  auto& ch = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index];
   ch.source_range = CellAddress::Format(r0, c0) + ":" + CellAddress::Format(r1, c1);
   if (!primary_name.empty()) ch.series_name = std::move(primary_name);
   ch.categories = std::move(cats);
   ch.values = std::move(vals);
   ch.extra_series = std::move(extras);
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetSheetChartKind(std::size_t chart_index, ChartKind kind) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  if (chart_index >= state_->doc->WorkbookData()->sheets[state_->active_sheet].charts.size()) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->WorkbookData()->sheets[state_->active_sheet].charts[chart_index].kind = kind;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+bool SpreadsheetController::SetSheetChartKind(std::size_t chart_index, ChartKind kind) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (chart_index >= impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts.size()) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index].kind = kind;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SetSheetChartDisplayOptions(std::size_t chart_index, bool show_data_labels,
-                                                   bool show_legend) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  if (chart_index >= state_->doc->WorkbookData()->sheets[state_->active_sheet].charts.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ch = state_->doc->WorkbookData()->sheets[state_->active_sheet].charts[chart_index];
+bool SpreadsheetController::SetSheetChartDisplayOptions(std::size_t chart_index, bool show_data_labels,
+                                                        bool show_legend) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (chart_index >= impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ch = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index];
   ch.show_data_labels = show_data_labels;
   ch.show_legend = show_legend;
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::AddSheetChartSeries(std::size_t chart_index, ChartSeries series) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  if (chart_index >= state_->doc->WorkbookData()->sheets[state_->active_sheet].charts.size()) return false;
+bool SpreadsheetController::AddSheetChartSeries(std::size_t chart_index, ChartSeries series) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (chart_index >= impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts.size()) return false;
   if (series.values.empty()) return false;
-  state_->PushUndoAndDetach();
-  state_->doc->WorkbookData()->sheets[state_->active_sheet].charts[chart_index].extra_series.push_back(
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index].extra_series.push_back(
       std::move(series));
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::SelectCellByAddress(std::string_view a1_or_range) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
+bool SpreadsheetController::SelectCellByAddress(std::string_view a1_or_range) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   auto trim = [](std::string_view sv) {
     while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '$')) sv.remove_prefix(1);
     while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
     return sv;
   };
   const std::string_view key = trim(a1_or_range);
-  for (const auto& dn : state_->doc->WorkbookData()->defined_names) {
+  for (const auto& dn : impl_->doc->AsWorkbook()->defined_names) {
     if (dn.name == key && !dn.formula.empty()) {
       a1_or_range = dn.formula;
       if (const std::size_t bang = a1_or_range.find('!'); bang != std::string_view::npos) {
@@ -1977,7 +1983,7 @@ bool OfficeController::SelectCellByAddress(std::string_view a1_or_range) const {
         if (sh_name.size() >= 2 && sh_name.front() == '\'' && sh_name.back() == '\'') {
           sh_name = sh_name.substr(1, sh_name.size() - 2);
         }
-        const auto& sheets = state_->doc->WorkbookData()->sheets;
+        const auto& sheets = impl_->doc->AsWorkbook()->sheets;
         for (std::size_t si = 0; si < sheets.size(); ++si) {
           if (sheets[si].name == sh_name) {
             SetActiveSheet(si);
@@ -1989,48 +1995,31 @@ bool OfficeController::SelectCellByAddress(std::string_view a1_or_range) const {
       break;
     }
   }
-  auto parse_single = [&](std::string_view tok) -> std::optional<std::pair<std::uint32_t, std::uint32_t>> {
-    tok = trim(tok);
-    std::string clean;
-    for (char ch : tok) {
-      if (ch == '$') continue;
-      if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
-      clean.push_back(ch);
-    }
-    if (clean.empty()) return std::nullopt;
-    auto addr = CellAddress::Parse(clean);
-    if (!addr || addr->first == 0 || addr->second == 0) return std::nullopt;
-    return addr;
-  };
-  const std::size_t colon = a1_or_range.find(':');
-  if (colon != std::string_view::npos) {
-    auto a = parse_single(a1_or_range.substr(0, colon));
-    auto b = parse_single(a1_or_range.substr(colon + 1));
-    if (!a || !b) return false;
-    SelectRange(a->first, a->second, b->first, b->second);
-    return true;
-  }
-  auto a = parse_single(a1_or_range);
-  if (!a) return false;
-  SelectCell(a->first, a->second);
+  const auto range = CellAddress::ParseRange(a1_or_range);
+  if (!range) return false;
+  SelectRange(*range);
   return true;
 }
 
-bool OfficeController::SetActiveCellComment(std::string author, std::string comment_text) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (state_->active_sheet >= state_->doc->WorkbookData()->sheets.size()) return false;
-  state_->PushUndoAndDetach();
-  auto& ws = state_->doc->WorkbookData()->sheets[state_->active_sheet];
-  OfficeCell* cell = ws.MutableCellAt(state_->active_cell.anchor_row, state_->active_cell.anchor_col);
-  if (!cell) {
-    state_->RollbackUndoDetach();
+bool SpreadsheetController::SetActiveCellComment(std::string author, std::string comment_text) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const CellPosition pos{impl_->active_cell.anchor_row, impl_->active_cell.anchor_col};
+  OfficeCell* cell = comment_text.empty() ? ws.MutableCellAt(pos.row, pos.col) : EnsureSheetCell(ws, pos.row, pos.col);
+  if (cell) cell->comment = comment_text;
+  const auto previous_count = ws.comments.size();
+  const std::string ref = CellAddress::Format(impl_->active_cell.anchor_row, impl_->active_cell.anchor_col);
+  ws.comments.erase(std::remove_if(ws.comments.begin(), ws.comments.end(),
+                                   [&](const OfficeComment& c) {
+                                     return internal::SheetCommentPosition(c.anchor) == pos;
+                                   }),
+                    ws.comments.end());
+  if (!cell && (!comment_text.empty() || previous_count == ws.comments.size())) {
+    impl_->RollbackUndoDetach();
     return false;
   }
-  cell->comment = comment_text;
-  const std::string ref = CellAddress::Format(state_->active_cell.anchor_row, state_->active_cell.anchor_col);
-  ws.comments.erase(std::remove_if(ws.comments.begin(), ws.comments.end(),
-                                   [&](const OfficeComment& c) { return c.anchor == ref; }),
-                    ws.comments.end());
   if (!comment_text.empty()) {
     ws.comments.push_back(OfficeComment{
         .author = author.empty() ? "You" : std::move(author),
@@ -2038,18 +2027,18 @@ bool OfficeController::SetActiveCellComment(std::string author, std::string comm
         .anchor = ref,
     });
   }
-  state_->dirty = true;
-  state_->NotifyDocChanged();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
   return true;
 }
 
-bool OfficeController::PasteSpecialAtSelection(std::string_view clipboard_text, std::string_view mode) const {
-  if (!state_->doc || !state_->doc->WorkbookData()) return false;
-  if (mode == "format") {
-    return ApplyCopiedFormatToSelection();
+bool SpreadsheetController::PasteSpecial(std::string_view clipboard_text, PasteMode mode) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (mode == PasteMode::Format) {
+    return OfficeController(impl_).ApplyCopiedFormatToSelection();
   }
   if (clipboard_text.empty()) return false;
-  if (mode == "values") {
+  if (mode == PasteMode::Values) {
     std::string cleaned(clipboard_text);
     // Strip leading '=' on each cell so formulas paste as literal values
     std::string out;
@@ -2063,9 +2052,9 @@ bool OfficeController::PasteSpecialAtSelection(std::string_view clipboard_text, 
       out.push_back(ch);
       at_cell_start = (ch == '\t' || ch == '\n');
     }
-    return PasteTextAtSelection(out);
+    return OfficeController(impl_).PasteTextAtSelection(out);
   }
-  return PasteTextAtSelection(clipboard_text);
+  return OfficeController(impl_).PasteTextAtSelection(clipboard_text);
 }
 
 } // namespace huxerui::office

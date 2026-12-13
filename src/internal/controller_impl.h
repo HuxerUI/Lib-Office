@@ -490,7 +490,7 @@ inline std::vector<OfficeRun> ExtractRunsUtf16Slice(const OfficeParagraph& p, st
 
 using namespace detail;
 
-struct OfficeController::StateData {
+struct internal::ControllerImpl {
   std::shared_ptr<OfficeDocument> doc;
   std::shared_ptr<OfficePackage> streaming_pkg;
   std::string display_name;
@@ -574,6 +574,20 @@ struct OfficeController::StateData {
   std::optional<State<DocRev>> doc_rev_state;
   std::optional<State<UiRev>> ui_rev_state;
 
+  std::vector<std::shared_ptr<EventEmitter>> event_targets;
+  std::size_t last_sheet = 0;
+  std::size_t last_slide = 0;
+  CellSelection last_cell;
+
+  template <class Event, class... Args>
+  void Emit(const Args&... args) const {
+    // A handler may switch tabs or unmount its view during dispatch.
+    const auto targets = event_targets;
+    for (const auto& target : targets) target->Emit<Event>(args...);
+  }
+
+  void PublishNavigation();
+
   void InvalidateDocCaches() {
     stats_valid = false;
     outline_valid = false;
@@ -585,10 +599,18 @@ struct OfficeController::StateData {
     if (ui_rev_state.has_value()) {
       *ui_rev_state = UiRev{plain_ui_rev};
     }
+    PublishNavigation();
   }
 
-  void NotifyDocChanged() {
+  void NotifyDocChanged(bool content_changed = true, std::optional<std::size_t> focus_match = std::nullopt) {
     InvalidateDocCaches();
+    if (content_changed && !search_query.empty()) {
+      RefreshSearch();
+      if (focus_match && !search_matches.empty()) {
+        active_match = std::min(*focus_match, search_matches.size() - 1);
+        ApplySearchFocus();
+      }
+    }
     ++plain_doc_rev;
     ++plain_ui_rev;
     if (doc_rev_state.has_value()) {
@@ -597,6 +619,8 @@ struct OfficeController::StateData {
     if (ui_rev_state.has_value()) {
       *ui_rev_state = UiRev{plain_ui_rev};
     }
+    PublishNavigation();
+    if (content_changed) Emit<OfficeEvents::DocumentChanged>();
   }
 
   void NotifyMetaChanged() {
@@ -670,11 +694,20 @@ struct OfficeController::StateData {
     if (active_match >= search_matches.size() || !doc) return;
     const auto& m = search_matches[active_match];
     if (doc->Format() == DocumentFormat::Docx) {
-      selected_block = m.block_index;
+      if (!m.block_index) return;
+      selected_block = *m.block_index;
+      selected_table_row = selected_table_col = 0;
+      word_selection = WordSelection{selected_block, 0, 0, selected_block, 0, selected_block, 0};
+      pending_typing_style.reset();
     } else if (doc->Format() == DocumentFormat::Xlsx) {
+      if (active_sheet != m.sheet_index) active_cell = CellSelection{1, 1, 1, 1};
       active_sheet = m.sheet_index;
-      active_cell = CellSelection{m.row, m.col, m.row, m.col};
+      if (m.row && m.col) active_cell = CellSelection{m.row, m.col, m.row, m.col};
     } else if (doc->Format() == DocumentFormat::Pptx) {
+      if (active_slide != m.slide_index) {
+        selected_slide_element.reset();
+        selected_slide_elements.clear();
+      }
       active_slide = m.slide_index;
     }
   }

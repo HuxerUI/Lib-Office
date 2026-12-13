@@ -1,6 +1,6 @@
 #pragma once
 
-#include <huxerui/office/model.h>
+#include <huxerui/office/document.h>
 
 #include <huxerui/geometry.h>
 #include <huxerui/paint.h>
@@ -61,6 +61,7 @@ struct ParagraphExclusion {
   float right_cut = 0.0F;
 
   bool Active() const noexcept { return until_y > 0.0F && (left_cut > 0.0F || right_cut > 0.0F); }
+
   bool operator==(const ParagraphExclusion&) const = default;
 };
 
@@ -95,14 +96,23 @@ public:
                                const ParagraphLayoutParams& params);
 
   TextLayoutMetrics Metrics() const;
+
   std::span<const TextLineMetrics> Lines() const;
+
   std::size_t LineIndex(TextPosition position) const;
+
   TextPosition HitTest(Point point) const;
+
   Rect CaretRect(TextPosition position) const;
+
   std::vector<Rect> RangeRects(TextRange range) const;
+
   TextOffset PreviousCaretOffset(TextOffset offset) const;
+
   TextOffset NextCaretOffset(TextOffset offset) const;
+
   void Paint(PaintContext& paint, Point origin) const;
+
   std::size_t SegmentCount() const noexcept { return segments_.size(); }
 
 private:
@@ -114,6 +124,7 @@ private:
   };
 
   ParagraphLayout() = default;
+
   std::size_t SegmentFor(TextOffset offset, TextAffinity affinity) const;
 
   std::vector<Segment> segments_;

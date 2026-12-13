@@ -48,26 +48,23 @@ namespace strings = huxerui_office::strings;
 
 [[huxerui::composable]]
 View OfficeSearchBar(OfficeController controller) {
+  ControllerAccess::BindEvents(controller, UseEvents());
   const OfficePalette pal = PaletteFor(controller.Format(), controller.ThemeMode());
   auto query_val = UseState(TextEditingValue::FromText(controller.SearchQuery()));
   auto replace_val = UseState(TextEditingValue::FromText(""));
   auto replaced_count = UseState<std::optional<std::size_t>>(std::nullopt);
   const SearchOptions cur_opts = controller.ActiveSearchOptions();
-  auto case_st = UseState<bool>(bool{cur_opts.case_sensitive});
-  auto word_st = UseState<bool>(bool{cur_opts.whole_word});
-  auto regex_st = UseState<bool>(bool{cur_opts.use_regex});
-  auto wild_st = UseState<bool>(bool{cur_opts.use_wildcards});
-  const bool opt_case = case_st, opt_word = word_st, opt_regex = regex_st, opt_wild = wild_st;
-  auto make_opts = [](bool cs, bool ww, bool rx, bool wc) {
-    SearchOptions o;
-    o.case_sensitive = cs;
-    o.whole_word = ww;
-    o.use_regex = rx;
-    o.use_wildcards = wc;
-    return o;
+  auto toggle = [controller, query_val, replaced_count](bool SearchOptions::*field) {
+    auto options = controller.ActiveSearchOptions();
+    options.*field = !(options.*field);
+    if (field == &SearchOptions::use_regex && options.use_regex) options.use_wildcards = false;
+    if (field == &SearchOptions::use_wildcards && options.use_wildcards) options.use_regex = false;
+    replaced_count = std::nullopt;
+    controller.SetSearchQuery(query_val->text, options);
   };
   const auto matches = controller.SearchMatches();
   const std::size_t active = controller.ActiveSearchMatchIndex();
+  const bool comment_hit = active < matches.size() && matches[active].kind != SearchMatchKind::Content;
 
   std::string badge = Tr(strings::no_results);
   if (!matches.empty()) {
@@ -84,35 +81,23 @@ View OfficeSearchBar(OfficeController controller) {
     Theme(theme,
           TextField(query_val)
               .Placeholder(Tr(strings::search_placeholder))
-              .OnChanged([controller, query_val, replaced_count, make_opts, case_st, word_st, regex_st, wild_st](const TextEditingValue& v) {
+              .OnChanged([controller, query_val, replaced_count](const TextEditingValue& v) {
                 query_val = v;
                 replaced_count = std::nullopt;
-                controller.SetSearchQuery(v.text, make_opts(case_st, word_st, regex_st, wild_st));
+                controller.SetSearchQuery(v.text, controller.ActiveSearchOptions());
               })
               .OnSubmitted([controller] { controller.NextSearchMatch(); })
               .With(Frame{.width = 180.0F})),
-    MiniToggle("Aa", pal, opt_case, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-               [controller, query_val, case_st, word_st, regex_st, wild_st, make_opts, opt_case] {
-                 case_st = !opt_case;
-                 controller.SetSearchQuery(query_val->text, make_opts(!opt_case, word_st, regex_st, wild_st));
-               }, 26.0F),
-    MiniToggle("W", pal, opt_word, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-               [controller, query_val, case_st, word_st, regex_st, wild_st, make_opts, opt_word] {
-                 word_st = !opt_word;
-                 controller.SetSearchQuery(query_val->text, make_opts(case_st, !opt_word, regex_st, wild_st));
-               }, 24.0F),
-    MiniToggle(".*", pal, opt_regex, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-               [controller, query_val, case_st, word_st, regex_st, wild_st, make_opts, opt_regex] {
-                 regex_st = !opt_regex;
-                 if (!opt_regex) wild_st = false;
-                 controller.SetSearchQuery(query_val->text, make_opts(case_st, word_st, !opt_regex, !opt_regex ? false : static_cast<bool>(wild_st)));
-               }, 26.0F),
-    MiniToggle("*?", pal, opt_wild, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-               [controller, query_val, case_st, word_st, regex_st, wild_st, make_opts, opt_wild] {
-                 wild_st = !opt_wild;
-                 if (!opt_wild) regex_st = false;
-                 controller.SetSearchQuery(query_val->text, make_opts(case_st, word_st, !opt_wild ? false : static_cast<bool>(regex_st), !opt_wild));
-               }, 26.0F),
+    MiniToggle("Aa", pal, cur_opts.case_sensitive, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+               [toggle] { toggle(&SearchOptions::case_sensitive); }, 26.0F),
+    MiniToggle("W", pal, cur_opts.whole_word, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+               [toggle] { toggle(&SearchOptions::whole_word); }, 24.0F),
+    MiniToggle(".*", pal, cur_opts.use_regex, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+               [toggle] { toggle(&SearchOptions::use_regex); }, 26.0F),
+    MiniToggle("*?", pal, cur_opts.use_wildcards, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+               [toggle] { toggle(&SearchOptions::use_wildcards); }, 26.0F),
+    MiniToggle(Tr(strings::grp_comments), pal, cur_opts.search_comments, true, FontWeight::Medium, FontSlant::Normal,
+               TextDecoration::None, [toggle] { toggle(&SearchOptions::search_comments); }, 76.0F),
     Text(badge).Style(TextStyle{Font::System(11.0F), matches.empty() ? pal.ink_muted : pal.accent_ink}),
     MiniIconToggle(IconKind::ChevronLeft, pal, false, !matches.empty(), [controller] { controller.PrevSearchMatch(); }, 22.0F),
     MiniIconToggle(IconKind::ChevronRight, pal, false, !matches.empty(), [controller] { controller.NextSearchMatch(); }, 22.0F),
@@ -133,19 +118,23 @@ View OfficeSearchBar(OfficeController controller) {
                }, 54.0F),
     MiniToggle(Tr(strings::replace_all), pal, false, !query_val->text.empty(), FontWeight::Medium,
                FontSlant::Normal, TextDecoration::None,
-               [controller, query_val, replace_val, replaced_count, make_opts, case_st, word_st, regex_st, wild_st] {
+               [controller, query_val, replace_val, replaced_count] {
                  if (!query_val->text.empty()) {
                    replaced_count = controller.ReplaceAll(
-                       query_val->text, replace_val->text, make_opts(case_st, word_st, regex_st, wild_st));
+                       query_val->text, replace_val->text, controller.ActiveSearchOptions());
                  }
                }, 78.0F),
     MiniIconToggle(IconKind::Close, pal, false, true, [controller, query_val, replace_val, replaced_count] {
       query_val = TextEditingValue::FromText("");
       replace_val = TextEditingValue::FromText("");
       replaced_count = std::nullopt;
-      controller.SetSearchQuery("");
+      controller.SetSearchQuery("", controller.ActiveSearchOptions());
     }, 22.0F),
-    Spacer(),
+    Text(comment_hit ? matches[active].snippet : std::string{})
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis)
+        .Style(TextStyle{Font::System(11.0F), pal.ink_secondary})
+        .With(Grow()),
   }.With(
       Frame{.height = 36.0F},
       Spacing(6.0F),
@@ -162,6 +151,7 @@ struct ZoomSliderModifier;
 class ZoomSliderExtension final : public NodeExtension {
 public:
   ZoomSliderExtension(ViewNode&, const ZoomSliderModifier& mod);
+
   void Update(ViewNode&, const ZoomSliderModifier& mod);
 
   bool HitTest(ViewNode& node, Point pt) const override {
@@ -240,6 +230,7 @@ void ZoomSliderExtension::Update(ViewNode&, const ZoomSliderModifier& mod) {
 
 [[huxerui::composable]]
 View OfficeStatusBar(OfficeController controller) {
+  ControllerAccess::BindEvents(controller, UseEvents());
   const DocumentFormat fmt = controller.Format();
   const OfficeThemeMode theme_mode = controller.ThemeMode();
   const OfficePalette pal = PaletteFor(fmt, theme_mode);
@@ -253,24 +244,24 @@ View OfficeStatusBar(OfficeController controller) {
   if (fmt == DocumentFormat::Docx) {
     left_summary = UseString(StringVariant::Format(
         strings::status_word_fmt,
-        controller.ActiveWordPage(),
-        controller.WordPageCount(),
+        controller.Word().ActivePage(),
+        controller.Word().PageCount(),
         st.word_count,
         st.paragraph_count));
   } else if (fmt == DocumentFormat::Xlsx) {
     left_summary = Tr(strings::status_ready) + "  |  " +
                    UseString(StringVariant::Format(strings::status_sheet_fmt, st.sheet_count, st.cell_count));
-    const SelectionMetrics m = controller.ActiveSelectionMetrics();
+    const SelectionMetrics m = controller.Spreadsheet().ActiveSelectionMetrics();
     if (m.numeric_count > 0) {
       left_summary += "  |  " + UseString(StringVariant::Format(
                                     strings::status_metrics_fmt,
                                     FormatMetricNum(m.sum), FormatMetricNum(m.average), m.non_empty_count));
     }
   } else if (fmt == DocumentFormat::Pptx) {
-    const SlideVisualTheme t = ResolveSlideTheme(controller.PresentationTheme());
+    const SlideVisualTheme t = ResolveSlideTheme(controller.Presentation().Theme());
     left_summary = UseString(StringVariant::Format(
         strings::status_slide_fmt,
-        controller.ActiveSlideIndex() + 1,
+        controller.Presentation().ActiveSlideIndex() + 1,
         std::max<std::size_t>(1, st.slide_count),
         is_zh ? t.name_zh : t.name_en));
   } else {
@@ -282,32 +273,32 @@ View OfficeStatusBar(OfficeController controller) {
 
   Views right_items;
   if (fmt == DocumentFormat::Docx) {
-    const bool is_page = (controller.WordMode() == WordLayoutMode::PageLayout);
-    const WordPageViewMode pvm = controller.WordPageView();
+    const bool is_page = (controller.Word().LayoutMode() == WordLayoutMode::PageLayout);
+    const WordPageViewMode pvm = controller.Word().PageView();
     right_items.Add(MiniIconToggle(IconKind::PageLayout, pal, is_page && pvm == WordPageViewMode::SinglePage, true,
                                    [controller] {
-                                     controller.SetWordMode(WordLayoutMode::PageLayout);
-                                     controller.SetWordPageView(WordPageViewMode::SinglePage);
+                                     controller.Word().SetLayoutMode(WordLayoutMode::PageLayout);
+                                     controller.Word().SetPageView(WordPageViewMode::SinglePage);
                                    }, 24.0F));
     right_items.Add(MiniToggle("2P", pal, is_page && pvm == WordPageViewMode::DualPage, true, FontWeight::SemiBold,
                                FontSlant::Normal, TextDecoration::None,
                                [controller] {
-                                 controller.SetWordMode(WordLayoutMode::PageLayout);
-                                 controller.SetWordPageView(WordPageViewMode::DualPage);
+                                 controller.Word().SetLayoutMode(WordLayoutMode::PageLayout);
+                                 controller.Word().SetPageView(WordPageViewMode::DualPage);
                                }, 26.0F));
     right_items.Add(MiniToggle("Fit", pal, is_page && pvm == WordPageViewMode::FitWidth, true, FontWeight::Medium,
                                FontSlant::Normal, TextDecoration::None,
                                [controller] {
-                                 controller.SetWordMode(WordLayoutMode::PageLayout);
-                                 controller.SetWordPageView(WordPageViewMode::FitWidth);
+                                 controller.Word().SetLayoutMode(WordLayoutMode::PageLayout);
+                                 controller.Word().SetPageView(WordPageViewMode::FitWidth);
                                }, 28.0F));
     right_items.Add(MiniIconToggle(IconKind::WebLayout, pal, !is_page, true,
-                                   [controller] { controller.SetWordMode(WordLayoutMode::WebFlow); }, 24.0F));
+                                   [controller] { controller.Word().SetLayoutMode(WordLayoutMode::WebFlow); }, 24.0F));
   } else if (fmt == DocumentFormat::Pptx) {
-    right_items.Add(MiniIconToggle(IconKind::Sorter, pal, controller.SlideSorterMode(), true,
-                                   [controller] { controller.SetSlideSorterMode(!controller.SlideSorterMode()); }, 24.0F));
-    right_items.Add(MiniIconToggle(IconKind::Play, pal, controller.IsPresenting(), true,
-                                   [controller] { controller.SetPresenting(!controller.IsPresenting()); }, 24.0F));
+    right_items.Add(MiniIconToggle(IconKind::Sorter, pal, controller.Presentation().SlideSorterMode(), true,
+                                   [controller] { controller.Presentation().SetSlideSorterMode(!controller.Presentation().SlideSorterMode()); }, 24.0F));
+    right_items.Add(MiniIconToggle(IconKind::Play, pal, controller.Presentation().IsPresenting(), true,
+                                   [controller] { controller.Presentation().SetPresenting(!controller.Presentation().IsPresenting()); }, 24.0F));
   }
   const std::string theme_lbl = (theme_mode == OfficeThemeMode::Dark)
                                     ? Tr(strings::theme_dark)
@@ -332,9 +323,9 @@ View OfficeStatusBar(OfficeController controller) {
           .OnClick([controller] { controller.ResetZoom(); }));
 
   const OfficeDocument* doc = controller.Document();
-  const std::size_t n_pages = controller.WordPageCount();
-  const std::size_t n_comments = (doc && doc->Word()) ? doc->Word()->comments.size() : 0;
-  const std::size_t n_revs = (doc && doc->Word()) ? doc->Word()->tracked_changes.size() : 0;
+  const std::size_t n_pages = controller.Word().PageCount();
+  const std::size_t n_comments = (doc && doc->AsWord()) ? doc->AsWord()->comments.size() : 0;
+  const std::size_t n_revs = (doc && doc->AsWord()) ? doc->AsWord()->tracked_changes.size() : 0;
 
   return Row {
     Row {
@@ -393,6 +384,7 @@ View OfficeStatusBar(OfficeController controller) {
 
 [[huxerui::composable]]
 View OfficeInspectorView(OfficeController controller) {
+  ControllerAccess::BindEvents(controller, UseEvents());
   const OfficePalette pal = PaletteFor(controller.Format(), controller.ThemeMode());
   auto tab = UseState<std::size_t>(0);
   auto cached_doc_ptr = UseState<std::uintptr_t>(0);
@@ -413,7 +405,7 @@ View OfficeInspectorView(OfficeController controller) {
     reply_open_idx = std::nullopt;
     reply_val = TextEditingValue::FromText("");
   } else if (const std::optional<std::size_t> open_r = reply_open_idx;
-             open_r.has_value() && (!doc || !doc->Word() || *open_r >= doc->Word()->comments.size())) {
+             open_r.has_value() && (!doc || !doc->AsWord() || *open_r >= doc->AsWord()->comments.size())) {
     reply_open_idx = std::nullopt;
     reply_val = TextEditingValue::FromText("");
   }
@@ -424,10 +416,10 @@ View OfficeInspectorView(OfficeController controller) {
       rendered = controller.ExportMarkdown({.include_frontmatter = true, .max_rows_per_sheet = 60});
     } else if (cur_tab == 2) {
       std::vector<DocumentChunk> chunks;
-      if (const Workbook* wb = doc->WorkbookData()) {
+      if (const Workbook* wb = doc->AsWorkbook()) {
         OfficeDocument preview_doc = OfficeDocument::CreateWorkbook(doc->Metadata().title);
         preview_doc.Metadata() = doc->Metadata();
-        auto& pwb = *preview_doc.WorkbookData();
+        auto& pwb = *preview_doc.AsWorkbook();
         pwb.sheets.clear();
         for (const auto& sh : wb->sheets) {
           Worksheet ps = sh;
@@ -477,7 +469,7 @@ View OfficeInspectorView(OfficeController controller) {
     }.With(Spacing(6.0F), Padding(10.0F), Background(pal.surface), Border(pal.hairline, 1.0F), CornerRadius(6.0F),
            CrossAlign(CrossAxisAlignment::Stretch)));
 
-    if (const WordDocument* w = doc->Word()) {
+    if (const WordDocument* w = doc->AsWord()) {
       if (!w->tracked_changes.empty()) {
         body.Add(Text(Tr(strings::insp_tracked) + " (" + std::to_string(w->tracked_changes.size()) + ")")
                      .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), pal.ink})
@@ -485,9 +477,9 @@ View OfficeInspectorView(OfficeController controller) {
         body.Add(
             Row {
               MiniToggle(Tr(strings::btn_accept_all), pal, true, true, FontWeight::SemiBold, FontSlant::Normal,
-                         TextDecoration::None, [controller] { controller.AcceptAllTrackedChanges(); }, 86.0F),
+                         TextDecoration::None, [controller] { controller.Word().AcceptAllTrackedChanges(); }, 86.0F),
               MiniToggle(Tr(strings::btn_reject_all), pal, false, true, FontWeight::Medium, FontSlant::Normal,
-                         TextDecoration::None, [controller] { controller.RejectAllTrackedChanges(); }, 86.0F),
+                         TextDecoration::None, [controller] { controller.Word().RejectAllTrackedChanges(); }, 86.0F),
             }.With(Spacing(6.0F)));
         for (std::size_t ti = 0; ti < w->tracked_changes.size(); ++ti) {
           const auto& tc = w->tracked_changes[ti];
@@ -508,10 +500,10 @@ View OfficeInspectorView(OfficeController controller) {
                   Row {
                     MiniToggle(Tr(strings::btn_accept_one), pal, false, true, FontWeight::Medium,
                                FontSlant::Normal, TextDecoration::None,
-                               [controller, ti] { controller.AcceptTrackedChange(ti); }, 46.0F),
+                               [controller, ti] { controller.Word().AcceptTrackedChange(ti); }, 46.0F),
                     MiniToggle(Tr(strings::btn_reject_one), pal, false, true, FontWeight::Regular,
                                FontSlant::Normal, TextDecoration::None,
-                               [controller, ti] { controller.RejectTrackedChange(ti); }, 46.0F),
+                               [controller, ti] { controller.Word().RejectTrackedChange(ti); }, 46.0F),
                   }.With(Spacing(4.0F), Padding(EdgeInsets{.top = 3.0F})),
                 }.With(Grow(), Spacing(2.0F), Padding(EdgeInsets::Symmetric(8.0F, 6.0F))),
               }.With(Background(pal.surface), Border(pal.hairline, 1.0F), CornerRadius(5.0F),
@@ -532,7 +524,7 @@ View OfficeInspectorView(OfficeController controller) {
                       .OnChanged([new_comment_val](const TextEditingValue& v) { new_comment_val = v; })
                       .OnSubmitted([controller, new_comment_val] {
                         if (!new_comment_val->text.empty()) {
-                          controller.AddWordComment("You", new_comment_val->text);
+                          controller.Word().AddComment("You", new_comment_val->text);
                           new_comment_val = TextEditingValue::FromText("");
                         }
                       })
@@ -541,7 +533,7 @@ View OfficeInspectorView(OfficeController controller) {
                        FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
                        [controller, new_comment_val] {
                          if (!new_comment_val->text.empty()) {
-                           controller.AddWordComment("You", new_comment_val->text);
+                           controller.Word().AddComment("You", new_comment_val->text);
                            new_comment_val = TextEditingValue::FromText("");
                          }
                        }, 44.0F),
@@ -566,12 +558,12 @@ View OfficeInspectorView(OfficeController controller) {
                   .With(Grow()),
               MiniToggle(c.resolved ? Tr(strings::btn_resolved) : Tr(strings::btn_resolve), pal, c.resolved, true,
                          FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
-                         [controller, ci] { controller.ToggleWordCommentResolved(ci); }, 48.0F),
+                         [controller, ci] { controller.Word().ToggleCommentResolved(ci); }, 48.0F),
               MiniIconToggle(IconKind::Close, pal, false, true,
                              [controller, ci, reply_open_idx, reply_val] {
                                reply_open_idx = std::nullopt;
                                reply_val = TextEditingValue::FromText("");
-                               controller.DeleteWordComment(ci);
+                               controller.Word().DeleteComment(ci);
                              }, 20.0F),
             }.With(Spacing(5.0F), CrossAlign(CrossAxisAlignment::Center)));
         c_items.Add(Text(c.text).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}));
@@ -590,7 +582,7 @@ View OfficeInspectorView(OfficeController controller) {
                           .OnChanged([reply_val](const TextEditingValue& v) { reply_val = v; })
                           .OnSubmitted([controller, ci, reply_val, reply_open_idx] {
                             if (!reply_val->text.empty()) {
-                              controller.ReplyToWordComment(ci, "You", reply_val->text);
+                              controller.Word().ReplyToComment(ci, "You", reply_val->text);
                               reply_val = TextEditingValue::FromText("");
                               reply_open_idx = std::nullopt;
                             }
@@ -600,7 +592,7 @@ View OfficeInspectorView(OfficeController controller) {
                            FontSlant::Normal, TextDecoration::None,
                            [controller, ci, reply_val, reply_open_idx] {
                              if (!reply_val->text.empty()) {
-                               controller.ReplyToWordComment(ci, "You", reply_val->text);
+                               controller.Word().ReplyToComment(ci, "You", reply_val->text);
                                reply_val = TextEditingValue::FromText("");
                                reply_open_idx = std::nullopt;
                              }
@@ -702,6 +694,7 @@ View OfficeInspectorView(OfficeController controller) {
 
 [[huxerui::composable]]
 View OfficeView(OfficeController controller, OfficeViewOptions options) {
+  ControllerAccess::BindEvents(controller, UseEvents());
   const DocumentFormat fmt = controller.Format();
   if (controller.BackstageOpen()) {
     return OfficeBackstageView(controller, PaletteFor(fmt, controller.ThemeMode()));
@@ -711,7 +704,7 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
   }
   if (fmt == DocumentFormat::Xlsx) {
     Views col;
-    if (controller.ShowFormulaBar()) {
+    if (controller.Spreadsheet().ShowFormulaBar()) {
       col.Add(SpreadsheetFormulaBar(controller, options.spreadsheet.editable));
     }
     col.Add(SpreadsheetGridView(controller, options.spreadsheet));
@@ -719,7 +712,7 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
     return Column { std::move(col) }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
   }
   if (fmt == DocumentFormat::Pptx) {
-    if (controller.IsPresenting()) {
+    if (controller.Presentation().IsPresenting()) {
       return internal::SlideshowPlayerSurface(
           controller, Tr(strings::btn_prev), Tr(strings::btn_next),
           Tr(strings::btn_laser), Tr(strings::btn_exit_show));
@@ -727,11 +720,11 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
 
     Views stage_col;
     stage_col.Add(SlideStageView(controller, options.presentation.editable));
-    if (options.presentation.show_notes && controller.ShowSpeakerNotes() && !controller.SlideSorterMode()) {
+    if (options.presentation.show_notes && controller.Presentation().ShowSpeakerNotes() && !controller.Presentation().SlideSorterMode()) {
       stage_col.Add(SlideNotesView(controller, options.presentation.editable));
     }
     Views row;
-    if (options.presentation.show_thumbnails && !controller.SlideSorterMode()) {
+    if (options.presentation.show_thumbnails && !controller.Presentation().SlideSorterMode()) {
       row.Add(SlideThumbnailListView(controller, options.presentation.editable));
     }
     row.Add(Column { std::move(stage_col) }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)));

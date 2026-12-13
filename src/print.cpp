@@ -1,4 +1,4 @@
-#include <huxerui/office/view.h>
+#include <huxerui/office/print.h>
 
 #include <algorithm>
 #include <cmath>
@@ -103,7 +103,7 @@ struct WordPrintPage {
 
 print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
     std::shared_ptr<const OfficeDocument> doc, const print::PageGeometry& geom) {
-  const auto* word = doc->Word();
+  const auto* word = doc->AsWord();
   if (!word) {
     return print::PrintResult<std::vector<print::PagePainter>>::Failure(
         {print::PrintErrorCode::InvalidDocument, "Document has no Word payload."});
@@ -178,7 +178,7 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
   for (std::size_t pi = 0; pi < total_pages; ++pi) {
     const WordPrintPage page = pages[pi];
     painters.push_back([doc, geom, page, pi, total_pages](PaintContext& p) {
-      const auto* w = doc->Word();
+      const auto* w = doc->AsWord();
       if (!w) return;
       const Rect a = geom.printable_area;
       const Color page_bg = w->page_color_rgb.empty() ? Color::White() : ParseHexOr(w->page_color_rgb, Color::White());
@@ -323,7 +323,7 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
 
 print::PrintResult<std::vector<print::PagePainter>> PaginateWorkbook(
     std::shared_ptr<const OfficeDocument> doc, std::size_t sheet_idx, const print::PageGeometry& geom) {
-  const auto* wb = doc->WorkbookData();
+  const auto* wb = doc->AsWorkbook();
   if (!wb || wb->sheets.empty()) {
     return print::PrintResult<std::vector<print::PagePainter>>::Failure(
         {print::PrintErrorCode::InvalidDocument, "Workbook has no worksheets."});
@@ -348,7 +348,7 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWorkbook(
     const std::uint32_t r_begin = static_cast<std::uint32_t>(pi) * rows_per_page + 1;
     const std::uint32_t r_end = std::min(max_row, r_begin + rows_per_page - 1);
     painters.push_back([doc, idx, geom, max_col, r_begin, r_end, pi, total_pages, row_h, header_h](PaintContext& p) {
-      const auto& sh = doc->WorkbookData()->sheets[idx];
+      const auto& sh = doc->AsWorkbook()->sheets[idx];
       const Rect area = geom.printable_area;
       p.DrawRect({0.0F, 0.0F, geom.paper_size.width, geom.paper_size.height}, Color::White());
       p.DrawText({area.x, area.y, area.width, 18.0F}, sh.name,
@@ -413,7 +413,7 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWorkbook(
 
 print::PrintResult<std::vector<print::PagePainter>> PaginatePresentation(
     std::shared_ptr<const OfficeDocument> doc, const print::PageGeometry& geom) {
-  const auto* pres = doc->PresentationData();
+  const auto* pres = doc->AsPresentation();
   if (!pres || pres->slides.empty()) {
     return print::PrintResult<std::vector<print::PagePainter>>::Failure(
         {print::PrintErrorCode::InvalidDocument, "Presentation has no slides."});
@@ -423,12 +423,12 @@ print::PrintResult<std::vector<print::PagePainter>> PaginatePresentation(
   painters.reserve(total);
   for (std::size_t si = 0; si < total; ++si) {
     painters.push_back([doc, geom, si, total](PaintContext& p) {
-      const auto& slide = doc->PresentationData()->slides[si];
+      const auto& slide = doc->AsPresentation()->slides[si];
       const Rect area = geom.printable_area;
       p.DrawRect({0.0F, 0.0F, geom.paper_size.width, geom.paper_size.height}, Color::White());
 
-      const float ratio = static_cast<float>(doc->PresentationData()->slide_height_pt /
-                                             std::max(1.0, doc->PresentationData()->slide_width_pt));
+      const float ratio = static_cast<float>(doc->AsPresentation()->slide_height_pt /
+                                             std::max(1.0, doc->AsPresentation()->slide_width_pt));
       float sw = area.width;
       float sh = sw * ratio;
       if (sh > area.height) {
@@ -494,7 +494,7 @@ print::PrintOptions DefaultPrintOptions(const OfficeDocument& doc, std::string d
   print::PrintOptions opts;
   opts.title = !display_name.empty() ? std::move(display_name) : doc.Metadata().title;
   opts.scaling = print::Scaling::Fit;
-  if (const auto* w = doc.Word(); w && !w->sections.empty()) {
+  if (const auto* w = doc.AsWord(); w && !w->sections.empty()) {
     const auto& sec = w->sections.front();
     const float short_e = static_cast<float>(std::min(sec.width_pt, sec.height_pt));
     const float long_e = static_cast<float>(std::max(sec.width_pt, sec.height_pt));

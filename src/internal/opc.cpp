@@ -73,10 +73,10 @@ std::optional<std::uint64_t> ParseU64(std::string_view s) {
 
 } // namespace
 
-PackageState::PackageState(ZipStore store, OpenOptions options)
+PackageImpl::PackageImpl(ZipStore store, OpenOptions options)
     : store_(std::move(store)), options_(options) {}
 
-std::string PackageState::ResolveTarget(std::string_view source_part, std::string_view target) {
+std::string PackageImpl::ResolveTarget(std::string_view source_part, std::string_view target) {
   std::string decoded = PercentDecode(target);
   for (char& c : decoded) {
     if (c == '\\') c = '/';
@@ -96,10 +96,10 @@ std::string PackageState::ResolveTarget(std::string_view source_part, std::strin
   return ZipStore::NormalizePath(combined);
 }
 
-OfficeResult<std::shared_ptr<PackageState>> PackageState::Create(ZipStore store, OpenOptions options) {
-  auto state = std::shared_ptr<PackageState>(new PackageState(std::move(store), options));
+OfficeResult<std::shared_ptr<PackageImpl>> PackageImpl::Create(ZipStore store, OpenOptions options) {
+  auto impl = std::shared_ptr<PackageImpl>(new PackageImpl(std::move(store), options));
 
-  auto ct_str = state->store_.ReadEntryAsString(
+  auto ct_str = impl->store_.ReadEntryAsString(
       "[Content_Types].xml", options.max_part_bytes, options.wps_compatibility_mode);
   if (ct_str.Succeeded()) {
     auto xml = LoadXmlDocument(ct_str.Value(), "[Content_Types].xml");
@@ -110,35 +110,35 @@ OfficeResult<std::shared_ptr<PackageState>> PackageState::Create(ZipStore store,
         if (name == "Default") {
           auto ext = AttrLocal(child, "Extension");
           auto ct = AttrLocal(child, "ContentType");
-          if (ext && ct) state->default_types_[ZipStore::ToLowerAscii(*ext)] = std::string(*ct);
+          if (ext && ct) impl->default_types_[ZipStore::ToLowerAscii(*ext)] = std::string(*ct);
         } else if (name == "Override") {
           auto part = AttrLocal(child, "PartName");
           auto ct = AttrLocal(child, "ContentType");
           if (part && ct) {
-            state->override_types_[ZipStore::ToLowerAscii(ZipStore::NormalizePath(*part))] =
+            impl->override_types_[ZipStore::ToLowerAscii(ZipStore::NormalizePath(*part))] =
                 std::string(*ct);
           }
         }
       }
     }
   } else if (!options.wps_compatibility_mode) {
-    return OfficeResult<std::shared_ptr<PackageState>>::Failure(
+    return OfficeResult<std::shared_ptr<PackageImpl>>::Failure(
         {OfficeErrorCode::MissingRequiredPart, "Missing required [Content_Types].xml",
          "[Content_Types].xml", std::nullopt});
   }
 
-  state->root_rels_ = state->LoadRelationships({});
-  state->format_ = state->DetectFormat();
-  if (state->format_ == DocumentFormat::Unknown) {
-    return OfficeResult<std::shared_ptr<PackageState>>::Failure(
+  impl->root_rels_ = impl->LoadRelationships({});
+  impl->format_ = impl->DetectFormat();
+  if (impl->format_ == DocumentFormat::Unknown) {
+    return OfficeResult<std::shared_ptr<PackageImpl>>::Failure(
         {OfficeErrorCode::UnsupportedFormat,
          "ZIP container is not a recognized OOXML document (DOCX, XLSX, or PPTX)", {}, std::nullopt});
   }
-  state->LoadProperties();
-  return OfficeResult<std::shared_ptr<PackageState>>::Success(std::move(state));
+  impl->LoadProperties();
+  return OfficeResult<std::shared_ptr<PackageImpl>>::Success(std::move(impl));
 }
 
-RelationshipMap PackageState::LoadRelationships(std::string_view part_path) const {
+RelationshipMap PackageImpl::LoadRelationships(std::string_view part_path) const {
   RelationshipMap map;
   const std::string rels_path = RelsPathForPart(part_path);
   auto rels_str = store_.ReadEntryAsString(
@@ -164,7 +164,7 @@ RelationshipMap PackageState::LoadRelationships(std::string_view part_path) cons
   return map;
 }
 
-std::string PackageState::ContentTypeForPart(std::string_view part_path) const {
+std::string PackageImpl::ContentTypeForPart(std::string_view part_path) const {
   const std::string norm = ZipStore::NormalizePath(part_path);
   const std::string low = ZipStore::ToLowerAscii(norm);
   if (auto it = override_types_.find(low); it != override_types_.end()) return it->second;
@@ -178,7 +178,7 @@ std::string PackageState::ContentTypeForPart(std::string_view part_path) const {
   return "application/octet-stream";
 }
 
-DocumentFormat PackageState::DetectFormat() const noexcept {
+DocumentFormat PackageImpl::DetectFormat() const noexcept {
   for (const auto& [id, rel] : root_rels_) {
     if (rel.is_external) continue;
     if (ContainsCI(rel.type, "officeDocument")) {
@@ -204,7 +204,7 @@ DocumentFormat PackageState::DetectFormat() const noexcept {
   return DocumentFormat::Unknown;
 }
 
-std::string PackageState::MainPartPath() const {
+std::string PackageImpl::MainPartPath() const {
   for (const auto& [id, rel] : root_rels_) {
     if (!rel.is_external && ContainsCI(rel.type, "officeDocument") &&
         store_.FindEntry(rel.resolved_target, options_.wps_compatibility_mode)) {
@@ -220,14 +220,14 @@ std::string PackageState::MainPartPath() const {
   return {};
 }
 
-OfficeResult<pugi::xml_document> PackageState::ReadXmlPart(std::string_view part_path) const {
+OfficeResult<pugi::xml_document> PackageImpl::ReadXmlPart(std::string_view part_path) const {
   auto str = store_.ReadEntryAsString(
       part_path, options_.max_part_bytes, options_.wps_compatibility_mode);
   if (!str.Succeeded()) return OfficeResult<pugi::xml_document>::Failure(std::move(str.Error()));
   return LoadXmlDocument(str.Value(), part_path);
 }
 
-void PackageState::LoadProperties() {
+void PackageImpl::LoadProperties() {
   std::string core_path = "docProps/core.xml";
   std::string app_path = "docProps/app.xml";
   std::string custom_path = "docProps/custom.xml";
@@ -324,7 +324,7 @@ void PackageState::LoadProperties() {
   }
 }
 
-std::string PackageState::FindOrRegisterMedia(std::vector<MediaAsset>& media,
+std::string PackageImpl::FindOrRegisterMedia(std::vector<MediaAsset>& media,
                                               std::string_view part_path,
                                               bool extract_bytes,
                                               std::string_view alt_text,

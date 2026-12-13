@@ -109,7 +109,7 @@ struct XlsxStyleTable {
 };
 
 struct XlsxSharedContext {
-  std::shared_ptr<PackageState> pkg;
+  std::shared_ptr<PackageImpl> pkg;
   bool date_system_1904 = false;
   std::vector<std::string> shared_strings;
   XlsxStyleTable styles;
@@ -117,7 +117,7 @@ struct XlsxSharedContext {
   std::vector<DefinedName> defined_names;
 };
 
-OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr<PackageState> pkg) {
+OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr<PackageImpl> pkg) {
   const std::string main_path = pkg->MainPartPath();
   auto wb_xml = pkg->ReadXmlPart(main_path);
   if (!wb_xml.Succeeded()) {
@@ -358,8 +358,8 @@ SheetRow ParseRowNode(const XlsxSharedContext& ctx,
     if (auto ref_attr = AttrLocal(cnode, "r")) {
       cell.ref = std::string(*ref_attr);
       if (auto rc = CellAddress::Parse(*ref_attr)) {
-        cell.row = rc->first;
-        cell.col = rc->second;
+        cell.row = rc->row;
+        cell.col = rc->col;
         implicit_col = cell.col;
       }
     }
@@ -615,7 +615,7 @@ OfficeResult<void> StreamWorksheetRowsImpl(const XlsxSharedContext& ctx,
   return stream_res;
 }
 
-std::unordered_map<std::string, OfficeComment> LoadSheetComments(const PackageState& pkg,
+std::unordered_map<std::string, OfficeComment> LoadSheetComments(const PackageImpl& pkg,
                                                                  const std::string& path,
                                                                  const std::string& sheet_name) {
   std::unordered_map<std::string, OfficeComment> map;
@@ -647,6 +647,25 @@ std::unordered_map<std::string, OfficeComment> LoadSheetComments(const PackageSt
   return map;
 }
 
+std::unordered_map<std::string, OfficeComment> SheetCommentMap(const PackageImpl& pkg,
+                                                             const RelationshipMap& rels,
+                                                             const std::string& name) {
+  for (const auto& [rid, rel] : rels) {
+    if (!rel.is_external && ZipStore::ToLowerAscii(rel.type).ends_with("/comments")) {
+      return LoadSheetComments(pkg, rel.resolved_target, name);
+    }
+  }
+  return {};
+}
+
+std::vector<OfficeComment> OrderedComments(const std::unordered_map<std::string, OfficeComment>& comments) {
+  std::vector<OfficeComment> result;
+  result.reserve(comments.size());
+  for (const auto& [ref, comment] : comments) result.push_back(comment);
+  std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) { return a.anchor < b.anchor; });
+  return result;
+}
+
 OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
                                            std::size_t sheet_index,
                                            const SheetReadOptions& opts,
@@ -668,6 +687,13 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
     return OfficeResult<Worksheet>::Success(std::move(sheet));
   }
 
+  const RelationshipMap sheet_rels = ctx.pkg->LoadRelationships(sum.part_path);
+  std::unordered_map<std::string, OfficeComment> comment_map;
+  if (include_comments) {
+    comment_map = SheetCommentMap(*ctx.pkg, sheet_rels, sheet.name);
+    sheet.comments = OrderedComments(comment_map);
+  }
+
   // Huge-sheet fast path: if uncompressed sheet XML > 16 MiB or bounded slice requested, use streaming!
   if (entry->uncompressed_size > (16ull << 20) || opts.max_rows > 0 || opts.start_row > 1) {
     std::size_t cell_count = 0;
@@ -684,6 +710,12 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
         if (++cell_count > max_cells) return false;
       }
       sheet.rows.push_back(row);
+      if (!comment_map.empty()) {
+        for (auto& cell : sheet.rows.back().cells) {
+          auto it = comment_map.find(cell.ref);
+          if (it != comment_map.end()) cell.comment = it->second.text;
+        }
+      }
       return true;
     });
     if (!sres.Succeeded()) return OfficeResult<Worksheet>::Failure(std::move(sres.Error()));
@@ -696,19 +728,6 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
     return OfficeResult<Worksheet>::Failure(std::move(sheet_xml.Error()));
   }
   pugi::xml_node root = sheet_xml.Value().document_element();
-  const RelationshipMap sheet_rels = ctx.pkg->LoadRelationships(sum.part_path);
-
-  std::unordered_map<std::string, OfficeComment> comment_map;
-  if (include_comments) {
-    for (const auto& [rid, rel] : sheet_rels) {
-      if (!rel.is_external && ZipStore::ToLowerAscii(rel.type).ends_with("/comments")) {
-        comment_map = LoadSheetComments(*ctx.pkg, rel.resolved_target, sheet.name);
-        for (const auto& [k, v] : comment_map) sheet.comments.push_back(v);
-        break;
-      }
-    }
-  }
-
   std::unordered_map<std::string, std::string> hyperlink_map;
   if (auto hls = FindChildLocal(root, "hyperlinks")) {
     for (pugi::xml_node hl : hls.children()) {
@@ -776,10 +795,10 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
         auto a = CellAddress::Parse(ref->substr(0, colon));
         auto b = CellAddress::Parse(ref->substr(colon + 1));
         if (a && b) {
-          mr.start_row = a->first;
-          mr.start_col = a->second;
-          mr.end_row = b->first;
-          mr.end_col = b->second;
+          mr.start_row = a->row;
+          mr.start_col = a->col;
+          mr.end_row = b->row;
+          mr.end_col = b->col;
         }
       }
       sheet.merged_ranges.push_back(std::move(mr));
@@ -798,9 +817,9 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
       auto a = CellAddress::Parse(first_range.substr(0, colon));
       auto b = CellAddress::Parse(first_range.substr(colon + 1));
       if (!a || !b) continue;
-      r0 = a->first; c0 = a->second; r1 = b->first; c1 = b->second;
+      r0 = a->row; c0 = a->col; r1 = b->row; c1 = b->col;
     } else if (auto a = CellAddress::Parse(first_range)) {
-      r0 = r1 = a->first; c0 = c1 = a->second;
+      r0 = r1 = a->row; c0 = c1 = a->col;
     } else {
       continue;
     }
@@ -1068,16 +1087,16 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
 
 } // namespace
 
-OfficeResult<void> ParseXlsxPackage(const PackageState& pkg,
+OfficeResult<void> ParseXlsxPackage(const PackageImpl& pkg,
                                     const ParseOptions& options,
                                     OfficeDocument& doc) {
   // Borrow non-owning shared_ptr for synchronous parse
-  auto shared_pkg = std::shared_ptr<PackageState>(const_cast<PackageState*>(&pkg), [](PackageState*) {});
+  auto shared_pkg = std::shared_ptr<PackageImpl>(const_cast<PackageImpl*>(&pkg), [](PackageImpl*) {});
   auto ctx_res = LoadXlsxContext(std::move(shared_pkg));
   if (!ctx_res.Succeeded()) return OfficeResult<void>::Failure(std::move(ctx_res.Error()));
 
   const auto& ctx = *ctx_res.Value();
-  Workbook& wb = doc.EnsureWorkbook();
+  Workbook& wb = *doc.AsWorkbook();
   wb.date_system_1904 = ctx.date_system_1904;
   wb.shared_string_count = ctx.shared_strings.size();
   wb.fonts_used = ctx.styles.fonts_used;
@@ -1115,6 +1134,11 @@ std::vector<SheetSummary> WorkbookReader::Sheets() const {
   return impl_->ctx->sheets;
 }
 
+std::vector<OfficeComment> WorkbookReader::ReadComments(const SheetSummary& sheet) const {
+  const auto& pkg = *impl_->ctx->pkg;
+  return internal::OrderedComments(internal::SheetCommentMap(pkg, pkg.LoadRelationships(sheet.part_path), sheet.name));
+}
+
 OfficeResult<Worksheet> WorkbookReader::ReadSheet(std::size_t sheet_index,
                                                   SheetReadOptions options) const {
   return internal::ReadWorksheetSlice(*impl_->ctx, sheet_index, options, 2'000'000, true);
@@ -1127,11 +1151,11 @@ OfficeResult<void> WorkbookReader::StreamRows(std::size_t sheet_index,
 }
 
 OfficeResult<WorkbookReader> OfficePackage::OpenWorkbookReader() const {
-  if (state_->Format() != DocumentFormat::Xlsx) {
+  if (impl_->Format() != DocumentFormat::Xlsx) {
     return OfficeResult<WorkbookReader>::Failure(
         {OfficeErrorCode::UnsupportedFormat, "Package is not an XLSX workbook", {}, std::nullopt});
   }
-  auto ctx = internal::LoadXlsxContext(state_);
+  auto ctx = internal::LoadXlsxContext(impl_);
   if (!ctx.Succeeded()) return OfficeResult<WorkbookReader>::Failure(std::move(ctx.Error()));
   auto impl = std::make_shared<WorkbookReader::Impl>();
   impl->ctx = std::move(ctx.Value());

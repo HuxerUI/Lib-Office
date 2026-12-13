@@ -43,14 +43,18 @@ public:
   ~ZipStore();
 
   static OfficeResult<ZipStore> OpenMemory(Bytes owned_bytes, const OpenOptions& options = {});
+
   static OfficeResult<ZipStore> OpenMemorySpan(std::span<const std::byte> bytes, const OpenOptions& options = {});
+
   static OfficeResult<ZipStore> OpenFilePath(std::string_view utf8_path, const OpenOptions& options = {});
 
   const std::vector<ZipEntryMeta>& Entries() const noexcept;
+
   const ZipEntryMeta* FindEntry(std::string_view path, bool case_insensitive_fallback = true) const noexcept;
 
   /// Random-access O(1) extraction into memory (bounded by max_bytes).
   OfficeResult<Bytes> ReadEntry(const ZipEntryMeta& entry, std::uint64_t max_bytes) const;
+
   OfficeResult<std::string> ReadEntryAsString(std::string_view path,
                                               std::uint64_t max_bytes,
                                               bool case_insensitive_fallback = true) const;
@@ -61,11 +65,13 @@ public:
                                  std::function<bool(std::string_view chunk)> on_chunk) const;
 
   static std::string NormalizePath(std::string_view raw);
+
   static std::string ToLowerAscii(std::string_view s);
 
 private:
   struct Impl;
   explicit ZipStore(std::unique_ptr<Impl> impl);
+
   std::unique_ptr<Impl> impl_;
 };
 

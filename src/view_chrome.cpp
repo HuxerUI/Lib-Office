@@ -1038,9 +1038,9 @@ void ShowOfficeColorPopup(const PopupHandle& popup, const ViewHandle& anchor, co
 void ShowSlideLayoutPopup(const PopupHandle& popup, const ViewHandle& anchor, const OfficePalette& pal,
                           std::string current_layout,
                           std::array<std::string, 6> labels,
-                          std::function<void(std::string)> on_pick) {
-  static constexpr std::array<const char*, 6> kIds = {
-      "Title Slide", "Title & Content", "Two Column", "Section Header", "Picture & Caption", "Blank",
+                          std::function<void(SlideLayout)> on_pick) {
+  static constexpr std::array<SlideLayout, 6> kIds = {
+      SlideLayout::TitleSlide, SlideLayout::TitleAndContent, SlideLayout::TwoColumn, SlideLayout::SectionHeader, SlideLayout::PictureAndCaption, SlideLayout::Blank,
   };
   popup.Show(anchor, [pal, current_layout = std::move(current_layout), labels = std::move(labels),
                       on_pick = std::move(on_pick)](PopupContext ctx) -> View {
@@ -1049,8 +1049,8 @@ void ShowSlideLayoutPopup(const PopupHandle& popup, const ViewHandle& anchor, co
       Views row;
       for (std::size_t c = 0; c < 3; ++c) {
         const std::size_t idx = r * 3 + c;
-        const std::string id(kIds[idx]);
-        const bool active = (current_layout == id);
+        const SlideLayout id = kIds[idx];
+        const bool active = (current_layout == SlideLayoutName(id));
         row.Add(
             Column {
               Canvas([idx, pal](PaintContext& p, Size s) {
@@ -1100,16 +1100,16 @@ void ShowSlideLayoutPopup(const PopupHandle& popup, const ViewHandle& anchor, co
 }
 
 void ShowCellStylePopup(const PopupHandle& popup, const ViewHandle& anchor, const OfficePalette& pal,
-                        std::array<std::string, 7> labels, std::function<void(std::string)> on_pick) {
-  struct Preset { const char* id; Color bg; Color fg; bool bold; };
+                        std::array<std::string, 7> labels, std::function<void(CellStylePreset)> on_pick) {
+  struct Preset { CellStylePreset id; Color bg; Color fg; bool bold; };
   static constexpr std::array<Preset, 7> kPresets = {{
-      {"normal", Color::White(), Color::Rgb(31, 35, 40), false},
-      {"good", Color::Rgb(198, 239, 206), Color::Rgb(0, 97, 0), false},
-      {"bad", Color::Rgb(255, 199, 206), Color::Rgb(156, 0, 6), false},
-      {"neutral", Color::Rgb(255, 235, 156), Color::Rgb(156, 101, 0), false},
-      {"accent", Color::Rgb(217, 225, 242), Color::Rgb(31, 78, 120), true},
-      {"total", Color::Rgb(232, 242, 236), Color::Rgb(27, 94, 32), true},
-      {"heading", Color::Rgb(33, 115, 70), Color::White(), true},
+      {CellStylePreset::Normal, Color::White(), Color::Rgb(31, 35, 40), false},
+      {CellStylePreset::Good, Color::Rgb(198, 239, 206), Color::Rgb(0, 97, 0), false},
+      {CellStylePreset::Bad, Color::Rgb(255, 199, 206), Color::Rgb(156, 0, 6), false},
+      {CellStylePreset::Neutral, Color::Rgb(255, 235, 156), Color::Rgb(156, 101, 0), false},
+      {CellStylePreset::Accent, Color::Rgb(217, 225, 242), Color::Rgb(31, 78, 120), true},
+      {CellStylePreset::Total, Color::Rgb(232, 242, 236), Color::Rgb(27, 94, 32), true},
+      {CellStylePreset::Heading, Color::Rgb(33, 115, 70), Color::White(), true},
   }};
   popup.Show(anchor, [pal, labels = std::move(labels), on_pick = std::move(on_pick)](PopupContext ctx) -> View {
     Views rows;
@@ -1127,7 +1127,7 @@ void ShowCellStylePopup(const PopupHandle& popup, const ViewHandle& anchor, cons
               Border(pal.hairline, 1.0F),
               CornerRadius(4.0F),
               PointerCursor(PointerCursorKind::Hand))
-              .OnClick([ctx, on_pick, id = std::string(pr.id)] {
+              .OnClick([ctx, on_pick, id = pr.id] {
                 on_pick(id);
                 ctx.Dismiss();
               }));
@@ -1425,7 +1425,7 @@ View HyperlinkPopoverBody(OfficeController controller, OfficePalette pal, PopupC
       MiniToggle(Tr(strings::link_remove), pal, false, !init_url.empty(), FontWeight::Regular,
                  FontSlant::Normal, TextDecoration::None,
                  [controller, ctx] {
-                   controller.SetSelectionHyperlink("");
+                   controller.Word().SetSelectionHyperlink("");
                    ctx.Dismiss();
                  }, 82.0F),
       Spacer(),
@@ -1433,7 +1433,7 @@ View HyperlinkPopoverBody(OfficeController controller, OfficePalette pal, PopupC
                  FontSlant::Normal, TextDecoration::None,
                  [controller, url_val, label_val, ctx] {
                    if (!url_val->text.empty()) {
-                     controller.SetSelectionHyperlink(url_val->text, label_val->text);
+                     controller.Word().SetSelectionHyperlink(url_val->text, label_val->text);
                    }
                    ctx.Dismiss();
                  }, 74.0F),
@@ -1451,13 +1451,13 @@ View WordHorizontalRuler(OfficeController controller, float base_page_w, float m
   double first_pt = 0.0;
   double right_pt = 0.0;
   std::vector<TabStop> tabs;
-  if (const OfficeDocument* doc = controller.Document(); doc && doc->Word()) {
-    const std::size_t sb = controller.SelectedBlockIndex();
-    if (sb < doc->Word()->blocks.size() && doc->Word()->blocks[sb].kind == BlockKind::Paragraph) {
-      left_pt = doc->Word()->blocks[sb].paragraph.indent_left_pt;
-      first_pt = doc->Word()->blocks[sb].paragraph.first_line_indent_pt;
-      right_pt = doc->Word()->blocks[sb].paragraph.indent_right_pt;
-      tabs = doc->Word()->blocks[sb].paragraph.tab_stops;
+  if (const OfficeDocument* doc = controller.Document(); doc && doc->AsWord()) {
+    const std::size_t sb = controller.Word().SelectedBlockIndex();
+    if (sb < doc->AsWord()->blocks.size() && doc->AsWord()->blocks[sb].kind == BlockKind::Paragraph) {
+      left_pt = doc->AsWord()->blocks[sb].paragraph.indent_left_pt;
+      first_pt = doc->AsWord()->blocks[sb].paragraph.first_line_indent_pt;
+      right_pt = doc->AsWord()->blocks[sb].paragraph.indent_right_pt;
+      tabs = doc->AsWord()->blocks[sb].paragraph.tab_stops;
     }
   }
   auto dragging_mode = UseState<int>(0); // 0=none, 1=first-line, 2=left-indent, 3=left-margin, 4=right-margin
@@ -1529,10 +1529,10 @@ View WordHorizontalRuler(OfficeController controller, float base_page_w, float m
           if (ev.type == PointerEventType::Down && ev.changed_button == PointerButton::Secondary) {
             const double pos_pt = static_cast<double>(ev.position.x - ml) / std::max(0.25, static_cast<double>(zoom));
             if (pos_pt < 0.0 || ev.position.x > paper_w - mr) return;
-            if (!controller.RemoveSelectedParagraphTabStop(pos_pt, 6.0)) {
+            if (!controller.Word().RemoveTabStop(pos_pt, 6.0)) {
               const TabAlign next_align = ev.modifiers.shift ? TabAlign::Right
                                           : (ev.modifiers.control ? TabAlign::Center : TabAlign::Left);
-              controller.AddSelectedParagraphTabStop(std::round(pos_pt / 6.0) * 6.0, next_align);
+              controller.Word().AddTabStop(std::round(pos_pt / 6.0) * 6.0, next_align);
             }
             return;
           }
@@ -1563,20 +1563,20 @@ View WordHorizontalRuler(OfficeController controller, float base_page_w, float m
           const double inv_z = 1.0 / std::max(0.25, static_cast<double>(zoom));
           if (mode == 3) {
             const double next_ml = std::round(std::clamp(static_cast<double>(ev.position.x) * inv_z, 24.0, 180.0) / 4.0) * 4.0;
-            controller.SetWordPageMarginsLR(next_ml, static_cast<double>(margin_r_pt));
+            controller.Word().SetHorizontalMargins(next_ml, static_cast<double>(margin_r_pt));
             return;
           }
           if (mode == 4) {
             const double next_mr = std::round(std::clamp(static_cast<double>(paper_w - ev.position.x) * inv_z, 24.0, 180.0) / 4.0) * 4.0;
-            controller.SetWordPageMarginsLR(static_cast<double>(margin_l_pt), next_mr);
+            controller.Word().SetHorizontalMargins(static_cast<double>(margin_l_pt), next_mr);
             return;
           }
           const double raw_pt = std::max(0.0, static_cast<double>(ev.position.x - ml) * inv_z);
           const double snapped = std::round(raw_pt / 6.0) * 6.0;
           if (mode == 1) {
-            controller.SetSelectedParagraphIndent(left_pt, std::clamp(snapped - left_pt, -48.0, 96.0));
+            controller.Word().SetIndent(left_pt, std::clamp(snapped - left_pt, -48.0, 96.0));
           } else {
-            controller.SetSelectedParagraphIndent(std::clamp(snapped, 0.0, 216.0), first_pt);
+            controller.Word().SetIndent(std::clamp(snapped, 0.0, 216.0), first_pt);
           }
         }),
     Spacer(),
@@ -1587,28 +1587,28 @@ View WordHorizontalRuler(OfficeController controller, float base_page_w, float m
 }
 
 
-SlideVisualTheme ResolveSlideTheme(std::string_view id) {
-  if (id == "office_blue") {
-    return {"office_blue", "Office Blue", "商务蓝", Color::White(), Color::Rgb(43, 87, 154),
+SlideVisualTheme ResolveSlideTheme(SlideTheme id) {
+  if (id == SlideTheme::OfficeBlue) {
+    return {SlideTheme::OfficeBlue, "Office Blue", "商务蓝", Color::White(), Color::Rgb(43, 87, 154),
             Color::Rgb(43, 87, 154, 0.25F), Color::Rgb(23, 52, 99), Color::Rgb(58, 69, 84), Color::Rgb(132, 141, 152)};
   }
-  if (id == "emerald") {
-    return {"emerald", "Emerald", "翡翠绿", Color::Rgb(248, 252, 249), Color::Rgb(33, 115, 70),
+  if (id == SlideTheme::Emerald) {
+    return {SlideTheme::Emerald, "Emerald", "翡翠绿", Color::Rgb(248, 252, 249), Color::Rgb(33, 115, 70),
             Color::Rgb(33, 115, 70, 0.25F), Color::Rgb(20, 74, 45), Color::Rgb(54, 72, 62), Color::Rgb(116, 138, 126)};
   }
-  if (id == "midnight") {
-    return {"midnight", "Midnight", "午夜深蓝", Color::Rgb(20, 29, 46), Color::Rgb(79, 142, 247),
+  if (id == SlideTheme::Midnight) {
+    return {SlideTheme::Midnight, "Midnight", "午夜深蓝", Color::Rgb(20, 29, 46), Color::Rgb(79, 142, 247),
             Color::Rgb(255, 255, 255, 0.18F), Color::White(), Color::Rgb(203, 214, 232), Color::Rgb(142, 158, 184)};
   }
-  if (id == "royal") {
-    return {"royal", "Royal Purple", "皇家紫", Color::Rgb(250, 248, 255), Color::Rgb(109, 40, 217),
+  if (id == SlideTheme::Royal) {
+    return {SlideTheme::Royal, "Royal Purple", "皇家紫", Color::Rgb(250, 248, 255), Color::Rgb(109, 40, 217),
             Color::Rgb(109, 40, 217, 0.22F), Color::Rgb(59, 20, 128), Color::Rgb(74, 64, 96), Color::Rgb(136, 124, 160)};
   }
-  if (id == "minimal") {
-    return {"minimal", "Minimal", "极简灰", Color::White(), Color::Rgb(55, 65, 81),
+  if (id == SlideTheme::Minimal) {
+    return {SlideTheme::Minimal, "Minimal", "极简灰", Color::White(), Color::Rgb(55, 65, 81),
             Color::Rgb(220, 224, 230), Color::Rgb(17, 24, 39), Color::Rgb(75, 85, 99), Color::Rgb(156, 163, 175)};
   }
-  return {"wps_coral", "WPS Coral", "WPS 珊瑚红", Color::White(), Color::Rgb(210, 71, 38),
+  return {SlideTheme::WpsCoral, "WPS Coral", "WPS 珊瑚红", Color::White(), Color::Rgb(210, 71, 38),
           Color::Rgb(210, 71, 38, 0.25F), Color::Rgb(31, 35, 40), Color::Rgb(72, 82, 94), Color::Rgb(132, 141, 152)};
 }
 
@@ -1654,10 +1654,10 @@ View ParagraphSettingsPopoverBody(OfficeController controller, OfficePalette pal
   bool init_kl = false;
   bool init_wc = true;
   std::string init_tabs;
-  if (const OfficeDocument* d = controller.Document(); d && d->Word()) {
-    const std::size_t sb = controller.SelectedBlockIndex();
-    if (sb < d->Word()->blocks.size() && d->Word()->blocks[sb].kind == BlockKind::Paragraph) {
-      const auto& p = d->Word()->blocks[sb].paragraph;
+  if (const OfficeDocument* d = controller.Document(); d && d->AsWord()) {
+    const std::size_t sb = controller.Word().SelectedBlockIndex();
+    if (sb < d->AsWord()->blocks.size() && d->AsWord()->blocks[sb].kind == BlockKind::Paragraph) {
+      const auto& p = d->AsWord()->blocks[sb].paragraph;
       init_align = (p.align == ParagraphAlign::Default) ? ParagraphAlign::Left : p.align;
       init_outline = static_cast<int>(std::min<std::uint32_t>(p.heading_level, 3U));
       init_left = p.indent_left_pt;
@@ -1964,7 +1964,7 @@ View ParagraphSettingsPopoverBody(OfficeController controller, OfficePalette pal
               s.keep_with_next = static_cast<bool>(kn_st);
               s.keep_lines_together = static_cast<bool>(kl_st);
               s.widow_control = static_cast<bool>(wc_st);
-              controller.ApplySelectedParagraphSettings(s);
+              controller.Word().ApplyParagraphSettings(s);
               ctx.Dismiss();
             }),
       }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 2.0F}), CrossAlign(CrossAxisAlignment::Center)));
@@ -1980,9 +1980,9 @@ View ChartDataPopoverBody(OfficeController controller, OfficePalette pal, PopupC
   std::string init_cats = "Q1, Q2, Q3, Q4";
   std::string init_vals = "42, 68, 59, 94";
   if (const OfficeDocument* d = controller.Document();
-      d && d->Word() && block_index < d->Word()->blocks.size() &&
-      d->Word()->blocks[block_index].kind == BlockKind::Chart) {
-    const auto& ch = d->Word()->blocks[block_index].chart;
+      d && d->AsWord() && block_index < d->AsWord()->blocks.size() &&
+      d->AsWord()->blocks[block_index].kind == BlockKind::Chart) {
+    const auto& ch = d->AsWord()->blocks[block_index].chart;
     init_title = ch.title;
     init_kind = ch.kind;
     init_cats.clear();
@@ -2065,7 +2065,7 @@ View ChartDataPopoverBody(OfficeController controller, OfficePalette pal, PopupC
             }
             if (!cats.empty() && !vals.empty()) {
               const ChartKind k = kind_st;
-              controller.EditChartBlockData(block_index, title_val->text, k, std::move(cats), std::move(vals));
+              controller.Word().EditChartBlockData(block_index, title_val->text, k, std::move(cats), std::move(vals));
             }
             ctx.Dismiss();
           }),
@@ -2083,10 +2083,10 @@ View SheetChartPopoverBody(OfficeController controller, OfficePalette pal, Popup
   std::string init_vals = "156000, 112000, 248500";
   double init_w = 340.0;
   double init_h = 210.0;
-  if (const OfficeDocument* d = controller.Document(); d && d->WorkbookData()) {
-    const std::size_t si = controller.ActiveSheetIndex();
-    if (si < d->WorkbookData()->sheets.size()) {
-      const auto& charts = d->WorkbookData()->sheets[si].charts;
+  if (const OfficeDocument* d = controller.Document(); d && d->AsWorkbook()) {
+    const std::size_t si = controller.Spreadsheet().ActiveSheetIndex();
+    if (si < d->AsWorkbook()->sheets.size()) {
+      const auto& charts = d->AsWorkbook()->sheets[si].charts;
       if (chart_index < charts.size()) {
         const auto& ch = charts[chart_index];
         init_title = ch.title;
@@ -2143,12 +2143,12 @@ View SheetChartPopoverBody(OfficeController controller, OfficePalette pal, Popup
                 .With(Grow())),
       MiniToggle(Tr(strings::btn_load_range), pal, false, true, FontWeight::Medium, FontSlant::Normal,
                  TextDecoration::None, [controller, chart_index, range_val, cats_val, vals_val] {
-                   if (controller.RefreshSheetChartFromRange(chart_index, range_val->text)) {
-                     if (const OfficeDocument* d = controller.Document(); d && d->WorkbookData()) {
-                       const std::size_t si = controller.ActiveSheetIndex();
-                       if (si < d->WorkbookData()->sheets.size() &&
-                           chart_index < d->WorkbookData()->sheets[si].charts.size()) {
-                         const auto& ch = d->WorkbookData()->sheets[si].charts[chart_index];
+                   if (controller.Spreadsheet().RefreshSheetChartFromRange(chart_index, range_val->text)) {
+                     if (const OfficeDocument* d = controller.Document(); d && d->AsWorkbook()) {
+                       const std::size_t si = controller.Spreadsheet().ActiveSheetIndex();
+                       if (si < d->AsWorkbook()->sheets.size() &&
+                           chart_index < d->AsWorkbook()->sheets[si].charts.size()) {
+                         const auto& ch = d->AsWorkbook()->sheets[si].charts[chart_index];
                          std::string c_s;
                          for (std::size_t i = 0; i < ch.categories.size(); ++i) {
                            if (i > 0) c_s += ", ";
@@ -2223,8 +2223,8 @@ View SheetChartPopoverBody(OfficeController controller, OfficePalette pal, Popup
               }
             }
             const ChartKind k = static_cast<ChartKind>(static_cast<int>(kind_st));
-            controller.EditSheetChart(chart_index, title_val->text, k, range_val->text, std::move(cats), std::move(vals));
-            controller.ResizeSheetChart(chart_index, ParseDoubleSafe(w_val->text, 340.0), ParseDoubleSafe(h_val->text, 210.0));
+            controller.Spreadsheet().EditSheetChart(chart_index, title_val->text, k, range_val->text, std::move(cats), std::move(vals));
+            controller.Spreadsheet().ResizeSheetChart(chart_index, ParseDoubleSafe(w_val->text, 340.0), ParseDoubleSafe(h_val->text, 210.0));
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
@@ -2238,9 +2238,9 @@ View ImagePropsPopoverBody(OfficeController controller, OfficePalette pal, Popup
   double init_w = 80.0;
   ImageWrapMode init_wrap = ImageWrapMode::Inline;
   if (const OfficeDocument* d = controller.Document();
-      d && d->Word() && block_index < d->Word()->blocks.size() &&
-      d->Word()->blocks[block_index].kind == BlockKind::Image) {
-    const auto& blk = d->Word()->blocks[block_index];
+      d && d->AsWord() && block_index < d->AsWord()->blocks.size() &&
+      d->AsWord()->blocks[block_index].kind == BlockKind::Image) {
+    const auto& blk = d->AsWord()->blocks[block_index];
     init_cap = blk.image_caption;
     init_w = blk.image_width_percent;
     init_wrap = blk.image_wrap;
@@ -2318,9 +2318,9 @@ View ImagePropsPopoverBody(OfficeController controller, OfficePalette pal, Popup
           PointerCursor(PointerCursorKind::Hand))
           .OnClick([controller, block_index, cap_val, width_val, wrap_st, ctx] {
             const ImageWrapMode m = wrap_st;
-            controller.SetImageBlockCaption(block_index, cap_val->text);
-            controller.ResizeImageBlock(block_index, ParseDoubleSafe(width_val->text, 80.0));
-            controller.SetImageBlockWrapMode(block_index, m);
+            controller.Word().SetImageBlockCaption(block_index, cap_val->text);
+            controller.Word().ResizeImageBlock(block_index, ParseDoubleSafe(width_val->text, 80.0));
+            controller.Word().SetImageBlockWrapMode(block_index, m);
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
@@ -2329,23 +2329,23 @@ View ImagePropsPopoverBody(OfficeController controller, OfficePalette pal, Popup
 
 [[huxerui::composable]]
 View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
-  std::string init_num = "general";
+  NumberFormatPreset init_num = NumberFormatPreset::General;
   ParagraphAlign init_ha = ParagraphAlign::Left;
   TableVerticalAlign init_va = TableVerticalAlign::Center;
   bool init_wrap = false;
-  std::string init_border = "all";
+  CellBorderPreset init_border = CellBorderPreset::All;
   std::string init_fill;
-  if (const OfficeDocument* d = controller.Document(); d && d->WorkbookData()) {
-    const auto& sheets = d->WorkbookData()->sheets;
-    const std::size_t si = std::min(controller.ActiveSheetIndex(), sheets.empty() ? 0 : sheets.size() - 1);
+  if (const OfficeDocument* d = controller.Document(); d && d->AsWorkbook()) {
+    const auto& sheets = d->AsWorkbook()->sheets;
+    const std::size_t si = std::min(controller.Spreadsheet().ActiveSheetIndex(), sheets.empty() ? 0 : sheets.size() - 1);
     if (!sheets.empty()) {
-      const auto sel = controller.ActiveCellSelection();
+      const auto sel = controller.Spreadsheet().ActiveCellSelection();
       if (const OfficeCell* c = sheets[si].CellAt(sel.anchor_row, sel.anchor_col)) {
-        if (c->number_format.find('%') != std::string::npos) init_num = "percent";
-        else if (c->number_format.find('$') != std::string::npos) init_num = "currency";
-        else if (c->number_format.find("\xC2\xA5") != std::string::npos) init_num = "cny";
-        else if (c->number_format.find("#,##0") != std::string::npos) init_num = "comma";
-        else if (c->number_format == "0.00") init_num = "fixed2";
+        if (c->number_format.find('%') != std::string::npos) init_num = NumberFormatPreset::Percent;
+        else if (c->number_format.find('$') != std::string::npos) init_num = NumberFormatPreset::Currency;
+        else if (c->number_format.find("\xC2\xA5") != std::string::npos) init_num = NumberFormatPreset::Cny;
+        else if (c->number_format.find("#,##0") != std::string::npos) init_num = NumberFormatPreset::Comma;
+        else if (c->number_format == "0.00") init_num = NumberFormatPreset::Fixed2;
         init_ha = (c->align == ParagraphAlign::Default) ? ParagraphAlign::Left : c->align;
         init_va = c->vertical_align;
         init_wrap = c->wrap_text;
@@ -2361,11 +2361,11 @@ View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, Popup
   auto border_st = UseState(init_border);
   auto fill_st = UseState(init_fill);
 
-  const std::string cur_num = num_st;
+  const NumberFormatPreset cur_num = num_st;
   const ParagraphAlign cur_ha = ha_st;
   const TableVerticalAlign cur_va = va_st;
   const bool cur_wrap = wrap_st;
-  const std::string cur_border = border_st;
+  const CellBorderPreset cur_border = border_st;
   const std::string cur_fill = fill_st;
 
   Views fill_dots;
@@ -2387,20 +2387,20 @@ View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, Popup
     Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
     Text(Tr(strings::dlg_cell_num_fmt)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
     Row {
-      MiniToggle(Tr(strings::menu_num_general), pal, cur_num == "general", true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = std::string("general"); }, 82.0F),
-      MiniToggle(Tr(strings::menu_num_usd), pal, cur_num == "currency", true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = std::string("currency"); }, 86.0F),
-      MiniToggle(Tr(strings::menu_num_cny), pal, cur_num == "cny", true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = std::string("cny"); }, 86.0F),
+      MiniToggle(Tr(strings::menu_num_general), pal, cur_num == NumberFormatPreset::General, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::General; }, 82.0F),
+      MiniToggle(Tr(strings::menu_num_usd), pal, cur_num == NumberFormatPreset::Currency, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::Currency; }, 86.0F),
+      MiniToggle(Tr(strings::menu_num_cny), pal, cur_num == NumberFormatPreset::Cny, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::Cny; }, 86.0F),
     }.With(Spacing(4.0F)),
     Row {
-      MiniToggle(Tr(strings::menu_num_percent), pal, cur_num == "percent", true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = std::string("percent"); }, 82.0F),
-      MiniToggle(Tr(strings::menu_num_comma), pal, cur_num == "comma", true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = std::string("comma"); }, 86.0F),
-      MiniToggle(Tr(strings::menu_num_fixed2), pal, cur_num == "fixed2", true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = std::string("fixed2"); }, 86.0F),
+      MiniToggle(Tr(strings::menu_num_percent), pal, cur_num == NumberFormatPreset::Percent, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::Percent; }, 82.0F),
+      MiniToggle(Tr(strings::menu_num_comma), pal, cur_num == NumberFormatPreset::Comma, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::Comma; }, 86.0F),
+      MiniToggle(Tr(strings::menu_num_fixed2), pal, cur_num == NumberFormatPreset::Fixed2, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::Fixed2; }, 86.0F),
     }.With(Spacing(4.0F)),
     Row {
       Text(Tr(strings::dlg_cell_halign)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
@@ -2422,12 +2422,12 @@ View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, Popup
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
     Row {
       Text(Tr(strings::dlg_cell_borders)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
-      MiniToggle(Tr(strings::tbl_border_all), pal, cur_border == "all", true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [border_st] { border_st = std::string("all"); }, 54.0F),
-      MiniToggle(Tr(strings::tbl_border_outer), pal, cur_border == "outer", true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [border_st] { border_st = std::string("outer"); }, 54.0F),
-      MiniToggle(Tr(strings::tbl_border_none), pal, cur_border == "none", true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [border_st] { border_st = std::string("none"); }, 54.0F),
+      MiniToggle(Tr(strings::tbl_border_all), pal, cur_border == CellBorderPreset::All, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [border_st] { border_st = CellBorderPreset::All; }, 54.0F),
+      MiniToggle(Tr(strings::tbl_border_outer), pal, cur_border == CellBorderPreset::Outer, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [border_st] { border_st = CellBorderPreset::Outer; }, 54.0F),
+      MiniToggle(Tr(strings::tbl_border_none), pal, cur_border == CellBorderPreset::None, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [border_st] { border_st = CellBorderPreset::None; }, 54.0F),
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
     Row {
       Text(Tr(strings::dlg_cell_fill)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
@@ -2461,18 +2461,18 @@ View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, Popup
           CornerRadius(4.0F),
           PointerCursor(PointerCursorKind::Hand))
           .OnClick([controller, num_st, ha_st, va_st, wrap_st, border_st, fill_st, init_wrap, ctx] {
-            const std::string n = num_st;
+            const NumberFormatPreset n = num_st;
             const ParagraphAlign ha = ha_st;
             const TableVerticalAlign va = va_st;
             const bool wr = wrap_st;
-            const std::string bd = border_st;
+            const CellBorderPreset bd = border_st;
             const std::string fl = fill_st;
-            controller.FormatActiveCellNumber(n);
-            controller.SetActiveCellAlign(ha);
-            controller.SetActiveCellVerticalAlign(va);
-            controller.SetActiveCellBorders(bd);
-            controller.SetActiveCellFillColor(fl);
-            if (wr != init_wrap) controller.ToggleActiveCellWrapText();
+            controller.Spreadsheet().FormatNumber(n);
+            controller.Spreadsheet().SetActiveCellAlign(ha);
+            controller.Spreadsheet().SetActiveCellVerticalAlign(va);
+            controller.Spreadsheet().SetBorders(bd);
+            controller.Spreadsheet().SetActiveCellFillColor(fl);
+            if (wr != init_wrap) controller.Spreadsheet().ToggleActiveCellWrapText();
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
@@ -2482,11 +2482,11 @@ View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, Popup
 [[huxerui::composable]]
 View MultiSortPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
   std::uint32_t max_col = 4;
-  if (const OfficeDocument* d = controller.Document(); d && d->WorkbookData() && !d->WorkbookData()->sheets.empty()) {
-    const std::size_t si = std::min(controller.ActiveSheetIndex(), d->WorkbookData()->sheets.size() - 1);
-    max_col = std::clamp<std::uint32_t>(d->WorkbookData()->sheets[si].max_col, 2, 16);
+  if (const OfficeDocument* d = controller.Document(); d && d->AsWorkbook() && !d->AsWorkbook()->sheets.empty()) {
+    const std::size_t si = std::min(controller.Spreadsheet().ActiveSheetIndex(), d->AsWorkbook()->sheets.size() - 1);
+    max_col = std::clamp<std::uint32_t>(d->AsWorkbook()->sheets[si].max_col, 2, 16);
   }
-  const std::uint32_t init_c1 = std::clamp<std::uint32_t>(controller.ActiveCellSelection().anchor_col, 1, max_col);
+  const std::uint32_t init_c1 = std::clamp<std::uint32_t>(controller.Spreadsheet().ActiveCellSelection().anchor_col, 1, max_col);
   const std::uint32_t init_c2 = (init_c1 < max_col) ? (init_c1 + 1) : 1;
 
   auto c1_st = UseState(init_c1);
@@ -2535,7 +2535,7 @@ View MultiSortPopoverBody(OfficeController controller, OfficePalette pal, PopupC
           CornerRadius(4.0F),
           PointerCursor(PointerCursorKind::Hand))
           .OnClick([controller, c1, a1, c2, a2, ctx] {
-            controller.SortActiveSheetMultiColumn(c1, a1, c2, a2);
+            controller.Spreadsheet().SortActiveSheetMultiColumn(c1, a1, c2, a2);
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
@@ -2546,9 +2546,9 @@ View MultiSortPopoverBody(OfficeController controller, OfficePalette pal, PopupC
 View RowColSizePopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
                            bool is_row, std::uint32_t index) {
   double init_sz = is_row ? 26.0 : 112.0;
-  if (const OfficeDocument* d = controller.Document(); d && d->WorkbookData() && !d->WorkbookData()->sheets.empty()) {
-    const std::size_t si = std::min(controller.ActiveSheetIndex(), d->WorkbookData()->sheets.size() - 1);
-    const auto& ws = d->WorkbookData()->sheets[si];
+  if (const OfficeDocument* d = controller.Document(); d && d->AsWorkbook() && !d->AsWorkbook()->sheets.empty()) {
+    const std::size_t si = std::min(controller.Spreadsheet().ActiveSheetIndex(), d->AsWorkbook()->sheets.size() - 1);
+    const auto& ws = d->AsWorkbook()->sheets[si];
     if (is_row) {
       for (const auto& sr : ws.rows) {
         if (sr.row_index == index && sr.height_pt.has_value()) {
@@ -2570,15 +2570,15 @@ View RowColSizePopoverBody(OfficeController controller, OfficePalette pal, Popup
               .OnChanged([val](const TextEditingValue& v) { val = v; })
               .OnSubmitted([controller, is_row, index, val, ctx] {
                 const double px = ParseDoubleSafe(val->text, is_row ? 26.0 : 112.0);
-                if (is_row) controller.ResizeSheetRow(index, px);
-                else controller.ResizeSheetColumn(index, px);
+                if (is_row) controller.Spreadsheet().ResizeSheetRow(index, px);
+                else controller.Spreadsheet().ResizeSheetColumn(index, px);
                 ctx.Dismiss();
               })),
     Row {
       !is_row ? MiniToggle(Tr(strings::ctx_autofit_col), pal, false, true, FontWeight::Regular,
                            FontSlant::Normal, TextDecoration::None,
                            [controller, index, ctx] {
-                             controller.AutoFitSheetColumn(index);
+                             controller.Spreadsheet().AutoFitSheetColumn(index);
                              ctx.Dismiss();
                            }, 106.0F)
               : View(Column {}.With(Frame{.width = 1.0F})),
@@ -2593,8 +2593,8 @@ View RowColSizePopoverBody(OfficeController controller, OfficePalette pal, Popup
           PointerCursor(PointerCursorKind::Hand))
           .OnClick([controller, is_row, index, val, ctx] {
             const double px = ParseDoubleSafe(val->text, is_row ? 26.0 : 112.0);
-            if (is_row) controller.ResizeSheetRow(index, px);
-            else controller.ResizeSheetColumn(index, px);
+            if (is_row) controller.Spreadsheet().ResizeSheetRow(index, px);
+            else controller.Spreadsheet().ResizeSheetColumn(index, px);
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
@@ -2604,10 +2604,10 @@ View RowColSizePopoverBody(OfficeController controller, OfficePalette pal, Popup
 [[huxerui::composable]]
 View CellCommentPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
   std::string init_cmt;
-  if (const OfficeDocument* d = controller.Document(); d && d->WorkbookData() && !d->WorkbookData()->sheets.empty()) {
-    const std::size_t si = std::min(controller.ActiveSheetIndex(), d->WorkbookData()->sheets.size() - 1);
-    const auto sel = controller.ActiveCellSelection();
-    if (const OfficeCell* c = d->WorkbookData()->sheets[si].CellAt(sel.anchor_row, sel.anchor_col); c && !c->comment.empty()) {
+  if (const OfficeDocument* d = controller.Document(); d && d->AsWorkbook() && !d->AsWorkbook()->sheets.empty()) {
+    const std::size_t si = std::min(controller.Spreadsheet().ActiveSheetIndex(), d->AsWorkbook()->sheets.size() - 1);
+    const auto sel = controller.Spreadsheet().ActiveCellSelection();
+    if (const OfficeCell* c = d->AsWorkbook()->sheets[si].CellAt(sel.anchor_row, sel.anchor_col); c && !c->comment.empty()) {
       init_cmt = c->comment;
     }
   }
@@ -2621,7 +2621,7 @@ View CellCommentPopoverBody(OfficeController controller, OfficePalette pal, Popu
               .Placeholder(Tr(strings::dlg_cell_comment_placeholder))
               .OnChanged([val](const TextEditingValue& v) { val = v; })
               .OnSubmitted([controller, val, ctx] {
-                controller.SetActiveCellComment("You", val->text);
+                controller.Spreadsheet().SetActiveCellComment("You", val->text);
                 ctx.Dismiss();
               })),
     Row {
@@ -2637,7 +2637,7 @@ View CellCommentPopoverBody(OfficeController controller, OfficePalette pal, Popu
           CornerRadius(4.0F),
           PointerCursor(PointerCursorKind::Hand))
           .OnClick([controller, val, ctx] {
-            controller.SetActiveCellComment("You", val->text);
+            controller.Spreadsheet().SetActiveCellComment("You", val->text);
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
@@ -2651,9 +2651,9 @@ View TocSettingsPopoverBody(OfficeController controller, OfficePalette pal, Popu
   std::uint32_t init_lvl = 3;
   bool init_pn = true;
   if (const OfficeDocument* d = controller.Document();
-      d && d->Word() && block_index < d->Word()->blocks.size() &&
-      d->Word()->blocks[block_index].kind == BlockKind::Toc) {
-    const auto& toc = d->Word()->blocks[block_index].toc;
+      d && d->AsWord() && block_index < d->AsWord()->blocks.size() &&
+      d->AsWord()->blocks[block_index].kind == BlockKind::Toc) {
+    const auto& toc = d->AsWord()->blocks[block_index].toc;
     init_title = toc.title;
     init_lvl = toc.max_level;
     init_pn = toc.show_page_numbers;
@@ -2715,7 +2715,7 @@ View TocSettingsPopoverBody(OfficeController controller, OfficePalette pal, Popu
           .OnClick([controller, block_index, title_val, lvl_st, pn_st, ctx] {
             const std::uint32_t lv = lvl_st;
             const bool pn = pn_st;
-            controller.ConfigureTableOfContents(block_index, title_val->text, lv, pn);
+            controller.Word().ConfigureTableOfContents(block_index, title_val->text, lv, pn);
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
@@ -2734,7 +2734,7 @@ View FootnotePopoverBody(OfficeController controller, OfficePalette pal, PopupCo
               .Placeholder(Tr(strings::dlg_fn_placeholder))
               .OnChanged([val](const TextEditingValue& v) { val = v; })
               .OnSubmitted([controller, val, ctx] {
-                if (!val->text.empty()) controller.InsertFootnote(val->text);
+                if (!val->text.empty()) controller.Word().InsertFootnote(val->text);
                 ctx.Dismiss();
               })),
     Row {
@@ -2750,7 +2750,7 @@ View FootnotePopoverBody(OfficeController controller, OfficePalette pal, PopupCo
           CornerRadius(4.0F),
           PointerCursor(PointerCursorKind::Hand))
           .OnClick([controller, val, ctx] {
-            if (!val->text.empty()) controller.InsertFootnote(val->text);
+            if (!val->text.empty()) controller.Word().InsertFootnote(val->text);
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
@@ -2760,8 +2760,8 @@ View FootnotePopoverBody(OfficeController controller, OfficePalette pal, PopupCo
 [[huxerui::composable]]
 View CustomMarginsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
   double init_t = 72.0, init_b = 72.0, init_l = 90.0, init_r = 90.0;
-  if (const OfficeDocument* d = controller.Document(); d && d->Word() && !d->Word()->sections.empty()) {
-    const auto& s = d->Word()->sections.front();
+  if (const OfficeDocument* d = controller.Document(); d && d->AsWord() && !d->AsWord()->sections.empty()) {
+    const auto& s = d->AsWord()->sections.front();
     init_t = s.margin_top_pt;
     init_b = s.margin_bottom_pt;
     init_l = s.margin_left_pt;
@@ -2808,8 +2808,8 @@ View CustomMarginsPopoverBody(OfficeController controller, OfficePalette pal, Po
             const double b = ParseDoubleSafe(bot_v->text, 72.0);
             const double l = ParseDoubleSafe(left_v->text, 90.0);
             const double r = ParseDoubleSafe(right_v->text, 90.0);
-            controller.SetWordPageMargins(l, 0.5 * (t + b));
-            controller.SetWordPageMarginsLR(l, r);
+            controller.Word().SetPageMargins(l, 0.5 * (t + b));
+            controller.Word().SetHorizontalMargins(l, r);
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
@@ -2819,8 +2819,8 @@ View CustomMarginsPopoverBody(OfficeController controller, OfficePalette pal, Po
 [[huxerui::composable]]
 View CustomWatermarkPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
   std::string init_wm;
-  if (const OfficeDocument* d = controller.Document(); d && d->Word()) {
-    init_wm = d->Word()->watermark_text;
+  if (const OfficeDocument* d = controller.Document(); d && d->AsWord()) {
+    init_wm = d->AsWord()->watermark_text;
   }
   auto wm_v = UseState(TextEditingValue::FromText(init_wm));
   auto input_theme = CompactInputTheme(pal.accent, false, 12.0F, FontWeight::Regular, pal.ink, 28.0F);
@@ -2832,7 +2832,7 @@ View CustomWatermarkPopoverBody(OfficeController controller, OfficePalette pal, 
               .Placeholder(Tr(strings::dlg_watermark_placeholder))
               .OnChanged([wm_v](const TextEditingValue& v) { wm_v = v; })
               .OnSubmitted([controller, wm_v, ctx] {
-                controller.SetWordWatermark(wm_v->text);
+                controller.Word().SetWatermark(wm_v->text);
                 ctx.Dismiss();
               })),
     Row {
@@ -2848,7 +2848,7 @@ View CustomWatermarkPopoverBody(OfficeController controller, OfficePalette pal, 
           CornerRadius(4.0F),
           PointerCursor(PointerCursorKind::Hand))
           .OnClick([controller, wm_v, ctx] {
-            controller.SetWordWatermark(wm_v->text);
+            controller.Word().SetWatermark(wm_v->text);
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
@@ -2899,10 +2899,10 @@ View WordVerticalRuler(OfficeController controller, float margin_top_pt, float z
         const double inv_z = 1.0 / std::max(0.25, static_cast<double>(zoom));
         const double next_tb = std::round(std::clamp((static_cast<double>(ev.position.y) - 22.0) * inv_z, 24.0, 144.0) / 4.0) * 4.0;
         double cur_ml = 90.0;
-        if (const OfficeDocument* d = controller.Document(); d && d->Word() && !d->Word()->sections.empty()) {
-          cur_ml = d->Word()->sections.front().margin_left_pt;
+        if (const OfficeDocument* d = controller.Document(); d && d->AsWord() && !d->AsWord()->sections.empty()) {
+          cur_ml = d->AsWord()->sections.front().margin_left_pt;
         }
-        controller.SetWordPageMargins(cur_ml, next_tb);
+        controller.Word().SetPageMargins(cur_ml, next_tb);
       });
 }
 
@@ -2911,9 +2911,9 @@ View TablePropertiesPopoverBody(OfficeController controller, OfficePalette pal, 
                                 std::size_t block_index) {
   TableProperties init;
   if (const OfficeDocument* d = controller.Document();
-      d && d->Word() && block_index < d->Word()->blocks.size() &&
-      d->Word()->blocks[block_index].kind == BlockKind::Table) {
-    const auto& t = d->Word()->blocks[block_index].table;
+      d && d->AsWord() && block_index < d->AsWord()->blocks.size() &&
+      d->AsWord()->blocks[block_index].kind == BlockKind::Table) {
+    const auto& t = d->AsWord()->blocks[block_index].table;
     init.align = (t.table_align == ParagraphAlign::Default) ? ParagraphAlign::Left : t.table_align;
     init.width_percent = t.width_percent;
     init.cell_padding_pt = t.cell_padding_pt;
@@ -3028,7 +3028,7 @@ View TablePropertiesPopoverBody(OfficeController controller, OfficePalette pal, 
             p.header_row = static_cast<bool>(hdr_st);
             p.banded_rows = static_cast<bool>(band_st);
             p.rows_cant_split = static_cast<bool>(split_st);
-            controller.ApplyTableProperties(block_index, p);
+            controller.Word().ApplyTableProperties(block_index, p);
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
@@ -3037,7 +3037,7 @@ View TablePropertiesPopoverBody(OfficeController controller, OfficePalette pal, 
 
 [[huxerui::composable]]
 View FontSettingsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
-  const OfficeRun r = controller.ActiveWordRunStyle();
+  const OfficeRun r = controller.Word().ActiveRunStyle();
   auto fam_val = UseState(TextEditingValue::FromText(r.font_family));
   auto sz_val = UseState(TextEditingValue::FromText(FormatPtInput(r.font_size_pt.value_or(11.0))));
   auto sp_val = UseState(TextEditingValue::FromText(FormatPtInput(r.char_spacing_pt)));
@@ -3128,7 +3128,7 @@ View FontSettingsPopoverBody(OfficeController controller, OfficePalette pal, Pop
             fs.subscript = static_cast<bool>(sub_st);
             fs.color_rgb = static_cast<std::string>(col_st);
             fs.highlight = static_cast<std::string>(hl_st);
-            controller.ApplySelectedFontSettings(fs);
+            controller.Word().ApplyFontSettings(fs);
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
@@ -3139,7 +3139,7 @@ View FontSettingsPopoverBody(OfficeController controller, OfficePalette pal, Pop
 View SlideMasterPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
   auto doc = ControllerAccess::SharedDoc(controller);
   SlideMaster cur;
-  if (doc && doc->PresentationData()) cur = doc->PresentationData()->master;
+  if (doc && doc->AsPresentation()) cur = doc->AsPresentation()->master;
 
   auto logo_val = UseState(TextEditingValue::FromText(cur.logo_text));
   auto hdr_val = UseState(TextEditingValue::FromText(cur.header_text));
@@ -3186,7 +3186,7 @@ View SlideMasterPopoverBody(OfficeController controller, OfficePalette pal, Popu
             m.accent_rgb = acc_val->text;
             m.background_rgb = bg_val->text;
             m.show_slide_number = static_cast<bool>(num_st);
-            controller.UpdateSlideMaster(std::move(m));
+            controller.Presentation().UpdateSlideMaster(std::move(m));
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
@@ -3245,7 +3245,7 @@ View OfficeBackstageView(OfficeController controller, OfficePalette pal) {
   if (cur_nav == 0) {
     content.Add(Text(Tr(strings::bs_new))
                     .Style(TextStyle{Font::System(18.0F).WithWeight(FontWeight::SemiBold), pal.ink}));
-    auto tpl_card = [&](std::string tid, std::string title, std::string sub, Color badge_col, std::string glyph) -> View {
+    auto tpl_card = [&](DocumentTemplate tid, std::string key, std::string title, std::string sub, Color badge_col, std::string glyph) -> View {
       return Column {
         Row {
           Text(std::move(glyph)).Style(TextStyle{Font::System(14.0F).WithWeight(FontWeight::Bold), Color::White()}),
@@ -3256,20 +3256,20 @@ View OfficeBackstageView(OfficeController controller, OfficePalette pal) {
       }.With(Frame{.width = 178.0F, .height = 112.0F}, Spacing(6.0F), Padding(14.0F),
              Background(pal.surface), Border(pal.border_strong, 1.0F), CornerRadius(8.0F),
              PointerCursor(PointerCursorKind::Hand))
-          .OnClick([controller, tid = std::move(tid)] {
+          .OnClick([controller, tid, key = std::move(key)] {
             OfficeDocument next = OfficeController::CreateDocumentFromTemplate(tid);
             const std::string title = next.Metadata().title;
             const DocumentFormat f = next.Format();
             controller.Load(std::move(next), title);
-            controller.RecordRecentDocument(title, "template:" + tid, f);
+            controller.RecordRecentDocument(title, "template:" + key, f);
             controller.SetBackstageOpen(false);
           });
     };
     content.Add(Row {
-      tpl_card("blank_word", Tr(strings::tpl_blank_word), ".docx", Color::Rgb(43, 87, 154), "W"),
-      tpl_card("business_report", Tr(strings::tpl_report), ".docx", Color::Rgb(37, 99, 235), "W"),
-      tpl_card("budget_sheet", Tr(strings::tpl_budget), ".xlsx", Color::Rgb(33, 115, 70), "X"),
-      tpl_card("pitch_deck", Tr(strings::tpl_pitch), ".pptx", Color::Rgb(210, 71, 38), "P"),
+      tpl_card(DocumentTemplate::BlankWord, "blank_word", Tr(strings::tpl_blank_word), ".docx", Color::Rgb(43, 87, 154), "W"),
+      tpl_card(DocumentTemplate::BusinessReport, "business_report", Tr(strings::tpl_report), ".docx", Color::Rgb(37, 99, 235), "W"),
+      tpl_card(DocumentTemplate::BudgetSheet, "budget_sheet", Tr(strings::tpl_budget), ".xlsx", Color::Rgb(33, 115, 70), "X"),
+      tpl_card(DocumentTemplate::PitchDeck, "pitch_deck", Tr(strings::tpl_pitch), ".pptx", Color::Rgb(210, 71, 38), "P"),
     }.With(Spacing(12.0F)));
   } else if (cur_nav == 1) {
     content.Add(Row {

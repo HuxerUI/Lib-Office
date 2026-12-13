@@ -1,0 +1,405 @@
+#pragma once
+
+/// @file
+/// @brief Workbook, worksheet, formula, cell and range value types.
+///
+/// Include <huxerui/office/spreadsheet/model.h> or <huxerui/office.h> and link HuxerUI::Office.
+/// Sheet indices start at zero. Row and column coordinates start at one, matching A1 notation.
+
+#include <unordered_map>
+
+#include <huxerui/office/model.h>
+
+namespace huxerui::office {
+
+/// @brief One-based position in a worksheet.
+struct CellPosition {
+  /// One-based row number.
+  std::uint32_t row = 1;
+  /// One-based column number.
+  std::uint32_t col = 1;
+
+  bool operator==(const CellPosition&) const = default;
+};
+
+/// @brief Inclusive worksheet endpoints in selection order.
+struct CellRange {
+  /// First endpoint, also the selection anchor.
+  CellPosition start;
+  /// Second endpoint, also the selection focus.
+  CellPosition end;
+
+  bool operator==(const CellRange&) const = default;
+};
+
+/// @brief Typed value category of an OfficeCell.
+enum class CellValueType {
+  /// Unpopulated cell.
+  Empty,
+  /// Shared, inline, or string-formula text value.
+  String,
+  /// IEEE-754 numeric value.
+  Number,
+  /// Logical TRUE/FALSE value.
+  Boolean,
+  /// Numeric Excel serial date or ISO date value.
+  Date,
+  /// Cell with a formula expression and optional cached value.
+  Formula,
+  /// Excel error literal such as #DIV/0!, #REF!, #VALUE!, or #NAME?.
+  Error,
+};
+
+/// @brief Visibility state of a worksheet tab in a workbook.
+enum class SheetVisibility {
+  /// Displayed in the tab bar.
+  Visible,
+  /// Hidden via UI but unhideable by the user.
+  Hidden,
+  /// Hidden via workbook state="veryHidden".
+  VeryHidden,
+};
+
+/// @brief A single populated cell inside a SheetRow.
+struct OfficeCell {
+  /// 1-based row coordinate.
+  std::uint32_t row = 0;
+  /// 1-based column coordinate.
+  std::uint32_t col = 0;
+  /// A1-style coordinate string (for example, "C12").
+  std::string ref;
+  /// Classified value category.
+  CellValueType type = CellValueType::Empty;
+  /// Raw unformatted string value stored in the worksheet XML.
+  std::string raw_value;
+  /// Display-formatted UTF-8 value after applying number/date formatting.
+  std::string formatted_value;
+  /// Parsed double value for numeric, date-serial, and numeric-formula cells.
+  std::optional<double> numeric_value;
+  /// Parsed boolean value when type == CellValueType::Boolean.
+  std::optional<bool> bool_value;
+  /// Formula expression without a leading '=', or empty for literal cells.
+  std::string formula;
+  /// Resolved Excel/WPS number format code (for example, "yyyy-mm-dd" or "0.00%").
+  std::string number_format;
+  /// Index into styles.xml cellXfs.
+  std::uint32_t style_index = 0;
+  /// Resolved external URL or internal "#location" hyperlink target.
+  std::string hyperlink;
+  /// Plain comment text attached to this cell, when present.
+  std::string comment;
+  /// True when a formula cell carried or evaluated a cached result value.
+  bool has_cached_value = false;
+  /// Bold display override for spreadsheet cell text.
+  bool bold = false;
+  /// Italic display override for spreadsheet cell text.
+  bool italic = false;
+  /// Underline display override for spreadsheet cell text.
+  bool underline = false;
+  /// Explicit font family override for spreadsheet cell text.
+  std::string font_family;
+  /// Explicit font size in points for spreadsheet cell text.
+  std::optional<double> font_size_pt;
+  /// Six-digit uppercase RGB hex background fill color without '#', when shaded.
+  std::string fill_rgb;
+  /// Six-digit uppercase RGB hex text color without '#', when explicitly colored.
+  std::string text_rgb;
+  /// Explicit horizontal alignment override for the cell.
+  ParagraphAlign align = ParagraphAlign::Default;
+  /// Explicit vertical alignment override for the cell.
+  TableVerticalAlign vertical_align = TableVerticalAlign::Center;
+  /// Wrap long cell text across multiple lines when true.
+  bool wrap_text = false;
+  /// Explicit top border drawn over the gridline.
+  bool border_top = false;
+  /// Explicit bottom border drawn over the gridline.
+  bool border_bottom = false;
+  /// Explicit left border drawn over the gridline.
+  bool border_left = false;
+  /// Explicit right border drawn over the gridline.
+  bool border_right = false;
+  /// Six-digit uppercase RGB hex border color without '#', or empty for default slate.
+  std::string border_rgb;
+
+  /// @brief Returns formatted_value when nonempty, otherwise raw_value.
+  /// @return Borrowed view of the display string.
+  std::string_view DisplayText() const noexcept {
+    return !formatted_value.empty() ? std::string_view(formatted_value) : std::string_view(raw_value);
+  }
+
+  /// @brief Returns "=" + formula for formula cells, or DisplayText() for literal cells.
+  /// @return Text suitable for a spreadsheet formula bar editor.
+  std::string FormulaBarText() const;
+
+  bool operator==(const OfficeCell&) const = default;
+};
+
+/// @brief A sparse worksheet row holding populated cells in ascending column order.
+struct SheetRow {
+  /// 1-based row coordinate.
+  std::uint32_t row_index = 0;
+  /// Explicit row height in points, when declared.
+  std::optional<double> height_pt;
+  /// True when the row is marked hidden="1".
+  bool hidden = false;
+  /// Populated cells in this row.
+  std::vector<OfficeCell> cells;
+
+  bool operator==(const SheetRow&) const = default;
+};
+
+/// @brief A rectangular merged cell region with 1-based inclusive coordinates.
+struct MergedRange {
+  /// A1 range notation (for example, "A1:C3").
+  std::string ref;
+  /// 1-based top row.
+  std::uint32_t start_row = 0;
+  /// 1-based left column.
+  std::uint32_t start_col = 0;
+  /// 1-based bottom row.
+  std::uint32_t end_row = 0;
+  /// 1-based right column.
+  std::uint32_t end_col = 0;
+
+  bool operator==(const MergedRange&) const = default;
+};
+
+/// @brief Lightweight metadata describing one worksheet without parsing its cell payload.
+struct SheetSummary {
+  /// 0-based index in the workbook's sheet order.
+  std::size_t index = 0;
+  /// Worksheet tab name.
+  std::string name;
+  /// Numeric sheetId string from workbook.xml.
+  std::string sheet_id;
+  /// Canonical OPC part path (for example, "xl/worksheets/sheet1.xml").
+  std::string part_path;
+  /// Tab visibility state.
+  SheetVisibility visibility = SheetVisibility::Visible;
+
+  bool operator==(const SheetSummary&) const = default;
+};
+
+/// @brief Active cell or rectangular range selection using 1-based coordinates.
+struct CellSelection {
+  /// 1-based anchor row.
+  std::uint32_t anchor_row = 1;
+  /// 1-based anchor column.
+  std::uint32_t anchor_col = 1;
+  /// 1-based active end row.
+  std::uint32_t end_row = 1;
+  /// 1-based active end column.
+  std::uint32_t end_col = 1;
+
+  /// @brief Formats the selection as "A1" for a single cell or "A1:C5" for a multi-cell range.
+  /// @return A1-style address string.
+  std::string Address() const;
+
+  bool operator==(const CellSelection&) const = default;
+};
+
+struct Workbook;
+
+/// @brief Visual rule kind for worksheet conditional formatting.
+enum class ConditionalRuleKind {
+  /// Horizontal proportional bar scaled across the rule's numeric range.
+  DataBar,
+  /// Highlight cells whose numeric value exceeds the threshold.
+  GreaterThan,
+  /// Highlight cells whose numeric value is below the threshold.
+  LessThan,
+  /// Three-point or two-point gradient color scale across the rule's numeric range.
+  ColorScale,
+  /// Highlight cells whose display value appears more than once in the rule's range.
+  DuplicateValues,
+};
+
+/// @brief List-based data validation rule attached to a rectangular cell range.
+struct DataValidationRule {
+  /// First applicable row, one-based.
+  std::uint32_t start_row = 1;
+  /// First applicable column, one-based.
+  std::uint32_t start_col = 1;
+  /// Last applicable row, inclusive.
+  std::uint32_t end_row = 1;
+  /// Last applicable column, inclusive.
+  std::uint32_t end_col = 1;
+  /// Values available in the cell dropdown.
+  std::vector<std::string> allowed_values;
+
+  bool operator==(const DataValidationRule&) const = default;
+};
+
+/// @brief One conditional formatting rule applied to a rectangular cell region.
+struct ConditionalRule {
+  /// Visual rule type.
+  ConditionalRuleKind kind = ConditionalRuleKind::DataBar;
+  /// 1-based inclusive start row.
+  std::uint32_t start_row = 1;
+  /// 1-based inclusive start column.
+  std::uint32_t start_col = 1;
+  /// 1-based inclusive end row.
+  std::uint32_t end_row = 1;
+  /// 1-based inclusive end column.
+  std::uint32_t end_col = 1;
+  /// Numeric threshold for GreaterThan / LessThan rules.
+  double threshold = 0.0;
+  /// Six-digit uppercase RGB hex bar/fill tint color without '#'.
+  std::string fill_rgb;
+  /// Optional six-digit uppercase RGB hex text color without '#'.
+  std::string text_rgb;
+
+  bool operator==(const ConditionalRule&) const = default;
+};
+
+/// @brief One parsed and editable worksheet inside a Workbook.
+struct Worksheet {
+  /// Worksheet tab display name.
+  std::string name;
+  /// Numeric sheetId string from workbook.xml.
+  std::string sheet_id;
+  /// Tab visibility state.
+  SheetVisibility visibility = SheetVisibility::Visible;
+  /// Sparse populated rows sorted by row_index.
+  std::vector<SheetRow> rows;
+  /// Merged cell regions.
+  std::vector<MergedRange> merged_ranges;
+  /// Worksheet review comments.
+  std::vector<OfficeComment> comments;
+  /// Number of frozen header rows (ySplit).
+  std::uint32_t frozen_rows = 0;
+  /// Number of frozen leading columns (xSplit).
+  std::uint32_t frozen_cols = 0;
+  /// AutoFilter range reference, when present.
+  std::string auto_filter_ref;
+  /// Highest populated 1-based row index.
+  std::uint32_t max_row = 0;
+  /// Highest populated 1-based column index.
+  std::uint32_t max_col = 0;
+  /// Count of formula cells observed or evaluated in this sheet.
+  std::size_t formula_count = 0;
+  /// Count of error cells observed or evaluated in this sheet.
+  std::size_t formula_error_count = 0;
+  /// Embedded data charts anchored on this worksheet.
+  std::vector<OfficeChart> charts;
+  /// Explicit per-column widths in logical pixels (1-based column -> width).
+  std::unordered_map<std::uint32_t, double> col_widths_pt;
+  /// Optional six-digit uppercase RGB hex color for the sheet tab accent.
+  std::string tab_color_rgb;
+  /// Dropdown list validation rules anchored to rectangular cell regions.
+  std::vector<DataValidationRule> validations;
+  /// Optional print area A1 range (for example, "A1:F20").
+  std::string print_area_ref;
+  /// Conditional formatting rules evaluated when painting the grid.
+  std::vector<ConditionalRule> conditional_rules;
+  /// Active AutoFilter allowed display values per 1-based column.
+  std::unordered_map<std::uint32_t, std::vector<std::string>> active_column_filters;
+  /// Hidden 1-based column indices.
+  std::vector<std::uint32_t> hidden_cols;
+
+  /// @brief Looks up a cell by 1-based coordinates.
+  /// @param row 1-based row coordinate.
+  /// @param col 1-based column coordinate.
+  /// @return Pointer to the cell, or nullptr when unpopulated.
+  const OfficeCell* CellAt(std::uint32_t row, std::uint32_t col) const noexcept;
+
+  /// @brief Looks up a mutable cell by 1-based coordinates.
+  /// @param row 1-based row coordinate.
+  /// @param col 1-based column coordinate.
+  /// @return Mutable pointer to the cell, or nullptr when unpopulated.
+  OfficeCell* MutableCellAt(std::uint32_t row, std::uint32_t col) noexcept;
+
+  /// @brief Looks up a cell by A1 reference (case-insensitive, optional '$' anchors).
+  /// @param a1_ref Cell reference such as "B3" or "$B$3".
+  /// @return Pointer to the cell, or nullptr if invalid or unpopulated.
+  const OfficeCell* CellByRef(std::string_view a1_ref) const noexcept;
+
+  /// @brief Updates or clears a cell from user input and recalculates dependent formulas.
+  ///
+  /// Inputs beginning with '=' are evaluated with the built-in formula engine supporting
+  /// +, -, *, /, parentheses, cell references, ranges, and SUM/AVERAGE/MIN/MAX/COUNT/ABS/ROUND.
+  /// An empty input clears the cell.
+  /// @param row 1-based row coordinate.
+  /// @param col 1-based column coordinate.
+  /// @param input UTF-8 literal or formula text.
+  /// @return False when either coordinate is zero.
+  bool SetCellInput(std::uint32_t row, std::uint32_t col, std::string_view input);
+
+  /// @brief Re-evaluates all formula cells in this worksheet and updates formula_count and formula_error_count.
+  /// @param workbook Optional enclosing workbook enabling cross-sheet references (e.g. Sheet2!A1).
+  void RecalculateFormulas(const Workbook* workbook = nullptr);
+
+  /// @brief Inserts a blank row at row_index and shifts existing rows at or below it down by one.
+  /// @param row_index 1-based insertion row coordinate (0 is treated as 1).
+  void InsertRow(std::uint32_t row_index);
+
+  bool operator==(const Worksheet&) const = default;
+};
+
+/// @brief A workbook-level or worksheet-scoped named range or formula definition.
+struct DefinedName {
+  /// Defined name identifier.
+  std::string name;
+  /// Target range or formula expression.
+  std::string formula;
+  /// 0-based worksheet index when scoped to a single sheet; empty for workbook scope.
+  std::optional<std::uint32_t> local_sheet_id;
+
+  bool operator==(const DefinedName&) const = default;
+};
+
+/// @brief Parsed and editable payload of a SpreadsheetML (.xlsx) workbook.
+struct Workbook {
+  /// Worksheets in workbook tab order.
+  std::vector<Worksheet> sheets;
+  /// Workbook and sheet defined names.
+  std::vector<DefinedName> defined_names;
+  /// True when workbookPr sets date1904="1" (macOS 1904 serial date epoch).
+  bool date_system_1904 = false;
+  /// Entry count observed in xl/sharedStrings.xml.
+  std::size_t shared_string_count = 0;
+  /// Unique font names observed in xl/styles.xml.
+  std::vector<std::string> fonts_used;
+
+  /// @brief Finds a worksheet by exact tab name.
+  /// @param name UTF-8 worksheet name.
+  /// @return Pointer to the matching worksheet, or nullptr if absent.
+  const Worksheet* FindSheet(std::string_view name) const noexcept;
+
+  /// @brief Finds a mutable worksheet by exact tab name.
+  /// @param name UTF-8 worksheet name.
+  /// @return Mutable pointer to the matching worksheet, or nullptr if absent.
+  Worksheet* FindSheetMutable(std::string_view name) noexcept;
+
+  /// @brief Re-evaluates all formulas across all worksheets with cross-sheet reference support.
+  void RecalculateFormulas();
+
+  bool operator==(const Workbook&) const = default;
+};
+
+/// @brief Utility conversions between 1-based worksheet coordinates and A1-style cell references.
+class CellAddress final {
+public:
+  /// @brief Converts a 1-based column index to Excel column letters (1 -> "A", 27 -> "AA").
+  /// @param col_1based Positive column index; 0 returns an empty string.
+  /// @return Uppercase ASCII column label.
+  static std::string ColumnToLetters(std::uint32_t col_1based);
+
+  /// @brief Formats 1-based (row, col) coordinates into an A1 reference (for example, "C12").
+  /// @param row_1based Positive row index.
+  /// @param col_1based Positive column index.
+  /// @return A1 coordinate string.
+  static std::string Format(std::uint32_t row_1based, std::uint32_t col_1based);
+
+  /// @brief Parses an A1 reference (case-insensitive, optional '$' anchors) into 1-based (row, col).
+  /// @param a1_ref Input coordinate such as "B3" or "$AA$100".
+  /// @return Cell position on success, or std::nullopt if malformed.
+  static std::optional<CellPosition> Parse(std::string_view a1_ref);
+
+  /// @brief Parses one cell or an inclusive A1 range, preserving endpoint order.
+  /// @param ref A single cell or a pair of cells separated by a colon.
+  /// @return Both endpoints, or std::nullopt if either address is malformed.
+  static std::optional<CellRange> ParseRange(std::string_view ref);
+};
+
+} // namespace huxerui::office

@@ -1,0 +1,557 @@
+#pragma once
+
+/// @file
+/// @brief Spreadsheet selections, editing, formatting, filtering and chart commands.
+///
+/// Include <huxerui/office/spreadsheet/controller.h> or <huxerui/office.h> and link HuxerUI::Office.
+/// Operations apply to the active worksheet unless a sheet index is supplied.
+
+#include <memory>
+#include <utility>
+
+#include <huxerui/office/spreadsheet/model.h>
+
+namespace huxerui::office {
+
+namespace internal {
+struct ControllerImpl;
+} // namespace internal
+
+/// @brief How the clipboard is applied to the active selection.
+enum class PasteMode : std::uint8_t {
+  /// Paste text with leading formula markers removed.
+  Values,
+  /// Interpret formula input as formulas.
+  Formulas,
+  /// Apply the format previously copied within the session.
+  Format,
+};
+
+/// @brief Borders applied to a worksheet selection.
+enum class CellBorderPreset : std::uint8_t {
+  /// Clear borders.
+  None,
+  /// Draw all four sides of every cell.
+  All,
+  /// Draw only the perimeter of the selection.
+  Outer,
+  /// Draw the lower edge of the selection.
+  Bottom,
+};
+
+/// @brief Bundled cell formatting styles.
+enum class CellStylePreset : std::uint8_t {
+  /// Reset the preset formatting.
+  Normal,
+  /// Green accent for positive results.
+  Good,
+  /// Red accent for negative results.
+  Bad,
+  /// Yellow accent for neutral results.
+  Neutral,
+  /// Emphasized blue text.
+  Accent,
+  /// Emphasized totals.
+  Total,
+  /// High-contrast heading cells.
+  Heading,
+};
+
+/// @brief Display format for numeric cells in the active selection.
+enum class NumberFormatPreset : std::uint8_t {
+  /// General numeric display.
+  General,
+  /// Dollar amounts with two decimals.
+  Currency,
+  /// Yuan amounts with two decimals.
+  Cny,
+  /// Percentage with one decimal.
+  Percent,
+  /// Grouped integers.
+  Comma,
+  /// Two decimal places.
+  Fixed2,
+};
+
+/// @brief Aggregate numeric metrics computed over the active spreadsheet CellSelection.
+struct SelectionMetrics {
+  /// Number of nonempty cells in the selection.
+  std::size_t non_empty_count = 0;
+  /// Number of cells with numeric values in the selection.
+  std::size_t numeric_count = 0;
+  /// Sum of numeric values in the selection.
+  double sum = 0.0;
+  /// Arithmetic mean of numeric values, or zero when numeric_count is zero.
+  double average = 0.0;
+  /// Minimum numeric value, or zero when numeric_count is zero.
+  double min_value = 0.0;
+  /// Maximum numeric value, or zero when numeric_count is zero.
+  double max_value = 0.0;
+
+  bool operator==(const SelectionMetrics&) const = default;
+};
+
+/// @brief Spreadsheet commands on a shared Office session.
+/// Index-producing edits return a zero-based index on success and std::nullopt on failure.
+/// Commands operate on the current document, including after OfficeController::Load().
+/// Invoke mutations on the application thread when bound to a view.
+/// @code{.cpp}
+/// using namespace huxerui::office;
+/// OfficeController session(OfficeDocument::CreateWorkbook());
+/// auto sheet = session.Spreadsheet();
+/// sheet.EditCell(1, 1, "100");
+/// sheet.AutoFill("A1", "A1:A4");
+/// sheet.SelectRange({{1, 1}, {4, 1}});
+/// sheet.FormatNumber(NumberFormatPreset::Currency);
+/// @endcode
+class SpreadsheetController final {
+public:
+  /// @brief Returns the 0-based active worksheet index.
+  /// @return Zero-based position in Workbook::sheets.
+  std::size_t ActiveSheetIndex() const;
+
+  /// @brief Switches the active worksheet and resets cell selection to A1.
+  /// @param sheet_index 0-based worksheet index.
+  void SetActiveSheet(std::size_t sheet_index) const;
+
+  /// @brief Returns the active cell or range selection.
+  /// @return The anchor and focus cells in selection order.
+  CellSelection ActiveCellSelection() const;
+
+  /// @brief Selects a single cell by 1-based coordinates.
+  /// @param row One-based worksheet row.
+  /// @param col One-based worksheet column.
+  void SelectCell(std::uint32_t row, std::uint32_t col) const;
+
+  /// @brief Parses an A1 cell or range address (for example, "C12" or "B2:D5") and selects it.
+  /// @param a1_or_range A cell, an inclusive range such as "B2:D5", or a defined name.
+  /// @return True if the address resolved to a cell or range.
+  bool SelectCellByAddress(std::string_view a1_or_range) const;
+
+  /// @brief Sets or clears (when comment_text is empty) a review comment on the active anchor cell.
+  /// @param author Display name of the comment author.
+  /// @param comment_text Comment body, or an empty string to clear the comment.
+  /// @return True if the comment was updated or cleared.
+  bool SetActiveCellComment(std::string author, std::string comment_text) const;
+
+  /// @brief Pastes clipboard content into the active spreadsheet selection using mode.
+  /// @param clipboard_text Tab-separated cell text with newlines between rows. Ignored in format mode.
+  /// @param mode How to interpret the pasted content.
+  /// @return True if the requested content or style could be pasted.
+  bool PasteSpecial(std::string_view clipboard_text, PasteMode mode) const;
+
+  /// @brief Selects a rectangular range by 1-based inclusive coordinates.
+  /// @param range One-based anchor and focus cells, both inclusive.
+  void SelectRange(CellRange range) const;
+
+  /// @brief Moves the active cell selection by (d_row, d_col), clamped to >= 1.
+  /// @param d_row Signed vertical offset in rows.
+  /// @param d_col Signed horizontal offset in columns.
+  void MoveCellSelection(int d_row, int d_col) const;
+
+  /// @brief Returns formula-bar text ("=FORMULA" or display text) for the anchor cell.
+  /// @return Editable formula or cell text. Empty for a blank or unavailable cell.
+  std::string ActiveFormulaBarText() const;
+
+  /// @brief Computes SUM, AVERAGE, MIN, MAX, and COUNT across the active selection.
+  /// @return Summary of numeric and populated cells in the selected range.
+  SelectionMetrics ActiveSelectionMetrics() const;
+
+  /// @brief Returns whether cell gridlines are visible in SpreadsheetGridView.
+  /// @return True when worksheet gridlines are visible.
+  bool ShowGridLines() const;
+
+  /// @brief Toggles cell gridline visibility.
+  /// @param show True to show the control, false to hide it.
+  void SetShowGridLines(bool show) const;
+
+  /// @brief Returns whether the top formula bar is visible in Spreadsheet views.
+  /// @return True when the formula bar is enabled.
+  bool ShowFormulaBar() const;
+
+  /// @brief Toggles top formula bar visibility.
+  /// @param show True to show the control, false to hide it.
+  void SetShowFormulaBar(bool show) const;
+
+  /// @brief Returns whether spreadsheet cells display raw formulas instead of evaluated values.
+  /// @return True when formulas are shown in place of their values.
+  bool ShowFormulas() const;
+
+  /// @brief Toggles displaying raw formulas inside spreadsheet grid cells.
+  /// @param show Show formulas in place of calculated values.
+  void SetShowFormulas(bool show) const;
+
+  /// @brief Returns whether the first row of the active worksheet is frozen.
+  /// @return True if the first row is frozen.
+  bool IsTopRowFrozen() const;
+
+  /// @brief Toggles freezing the first row of the active worksheet.
+  /// @return True if the active sheet exists and its freeze setting was toggled.
+  bool ToggleFreezeTopRow() const;
+
+  /// @brief Returns whether the first column of the active worksheet is frozen.
+  /// @return True if the first column is frozen.
+  bool IsFirstColumnFrozen() const;
+
+  /// @brief Toggles freezing the first column of the active worksheet.
+  /// @return True if the active sheet exists and its freeze setting was toggled.
+  bool ToggleFreezeFirstColumn() const;
+
+  /// @brief Auto-fills target range from source range with arithmetic series, suffix patterns, or shifted formulas.
+  /// @param source Source cells whose values or formulas supply the fill pattern.
+  /// @param destination Inclusive range to fill on the active worksheet.
+  /// @return True when a fill was applied. Invalid addresses and identical ranges return false.
+  bool AutoFill(CellRange source, CellRange destination) const;
+
+  /// @brief Fills an A1 range from another range on the active worksheet.
+  /// @param source Source cell or range in A1 notation.
+  /// @param destination Destination cell or range in A1 notation.
+  /// @return True when a fill was applied. Invalid addresses and identical ranges return false.
+  bool AutoFill(std::string_view source, std::string_view destination) const;
+
+  /// @brief Resizes a worksheet column width in logical pixels (clamped 36..480).
+  /// @param col One-based worksheet column.
+  /// @param width_pt Column width in logical pixels.
+  /// @return True if the column width was set. Column zero is invalid.
+  bool ResizeSheetColumn(std::uint32_t col, double width_pt) const;
+
+  /// @brief Resizes a worksheet row height in logical pixels (clamped 18..240).
+  /// @param row One-based worksheet row.
+  /// @param height_pt Row height in logical pixels.
+  /// @return True if the row height was set. Row zero is invalid.
+  bool ResizeSheetRow(std::uint32_t row, double height_pt) const;
+
+  /// @brief Auto-fits a worksheet column width to its widest cell display text.
+  /// @param col One-based worksheet column.
+  /// @return True if the column width was set. Column zero is invalid.
+  bool AutoFitSheetColumn(std::uint32_t col) const;
+
+  /// @brief Auto-fits a worksheet row height to its wrapped or multiline cell content.
+  /// @param row One-based worksheet row.
+  /// @return True if the row height was set. Row zero is invalid.
+  bool AutoFitSheetRow(std::uint32_t row) const;
+
+  /// @brief Splits delimited text in the active selection's column across adjacent columns to the right.
+  /// @param delimiter Text that separates adjacent output fields.
+  /// @return Number of rows that were split.
+  std::size_t SplitSelectionTextToColumns(std::string_view delimiter) const;
+
+  /// @brief Attaches a dropdown list validation rule to the active selection (empty list clears overlapping rules).
+  /// @param allowed_values Values to allow. Pass an empty list to clear the restriction.
+  /// @return True if the validation settings were applied to the active sheet.
+  bool SetSelectionDataValidation(std::vector<std::string> allowed_values) const;
+
+  /// @brief Returns allowed dropdown values for (row, col), or empty when unconstrained.
+  /// @param row One-based worksheet row.
+  /// @param col One-based worksheet column.
+  /// @return Allowed values in dropdown order, or an empty vector for an unrestricted cell.
+  std::vector<std::string> CellValidationOptions(std::uint32_t row, std::uint32_t col) const;
+
+  /// @brief Defines or updates a named range in Workbook::defined_names.
+  /// @param name Workbook name to create or replace.
+  /// @param reference Worksheet reference stored for the defined name.
+  /// @return True if a workbook was loaded and both the name and reference were nonempty.
+  bool DefineNamedRange(std::string name, std::string reference) const;
+
+  /// @brief Removes a defined name from Workbook::defined_names.
+  /// @param name Workbook name to remove.
+  /// @return True when a matching name was removed.
+  bool RemoveNamedRange(std::string_view name) const;
+
+  /// @brief Sets the print area of the active worksheet (empty clears it).
+  /// @param a1_range Printable region in A1 notation.
+  /// @return True if the active workbook accepted the change.
+  bool SetActiveSheetPrintArea(std::string a1_range) const;
+
+  /// @brief Returns whether the active selection overlaps a merged cell range.
+  /// @return True if the selection intersects a merged range.
+  bool IsActiveSelectionMerged() const;
+
+  /// @brief Merges & centers the active multi-cell selection, or unmerges overlapping merged ranges.
+  /// @return True after merging or unmerging. A single unmerged cell returns false.
+  bool ToggleMergeAndCenterSelection() const;
+
+  /// @brief Sets cell borders on the active selection.
+  /// @param preset Preset to apply to the selection.
+  /// @param border_rgb Optional RGB hex color for the selected borders.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool SetBorders(CellBorderPreset preset, std::string border_rgb = {}) const;
+
+  /// @brief Sets vertical text alignment on all cells in the active selection.
+  /// @param valign Vertical position of the cell contents.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool SetActiveCellVerticalAlign(TableVerticalAlign valign) const;
+
+  /// @brief Increases (+1) or decreases (-1) displayed decimal places on numeric cells in the active selection.
+  /// @param delta Signed change in the number of displayed decimals.
+  /// @return True if a nonzero change was applied to the number format.
+  bool AdjustActiveCellDecimals(int delta) const;
+
+  /// @brief Returns whether header AutoFilter dropdowns are enabled on the active worksheet.
+  /// @return True when the active sheet has an AutoFilter range.
+  bool IsAutoFilterEnabled() const;
+
+  /// @brief Toggles AutoFilter on Row 1 of the active worksheet (clears active row filters when disabled).
+  /// @return True if the active sheet was available and filtering was toggled.
+  bool ToggleAutoFilter() const;
+
+  /// @brief Filters rows >= 2 on the active worksheet by allowed display values for a column (empty clears filter).
+  /// @param col One-based worksheet column.
+  /// @param allowed_values Values to allow. Pass an empty list to clear the restriction.
+  /// @return True if an active sheet exists and the column number is positive.
+  bool ApplyColumnFilter(std::uint32_t col, std::vector<std::string> allowed_values) const;
+
+  /// @brief Collects sorted distinct display values in rows >= 2 for the given 1-based column.
+  /// @param col One-based worksheet column.
+  /// @return Unique filter choices for the requested column.
+  std::vector<std::string> DistinctColumnValues(std::uint32_t col) const;
+
+  /// @brief Adds a conditional formatting rule covering the active selection.
+  /// @param kind Rule used to determine which cells to highlight.
+  /// @param threshold Numeric comparison value for rules that use one.
+  /// @param fill_rgb Fill color as six RGB hex digits.
+  /// @param text_rgb Foreground color as six RGB hex digits.
+  /// @return True if the rule was added to the active sheet.
+  bool AddConditionalFormatRule(ConditionalRuleKind kind, double threshold = 0.0,
+                                std::string fill_rgb = {}, std::string text_rgb = {}) const;
+
+  /// @brief Clears all conditional formatting rules on the active worksheet.
+  /// @return True if the sheet contained rules to remove.
+  bool ClearConditionalFormatRules() const;
+
+  /// @brief Sets or clears the six-digit RGB hex tab color on the active worksheet.
+  /// @param rgb RGB hex color, or an empty string to clear the override.
+  /// @return True if the active workbook accepted the change.
+  bool SetActiveSheetTabColor(std::string rgb) const;
+
+  /// @brief Edits a cell on the active worksheet, recalculates formulas, and records an Undo snapshot.
+  /// @param row 1-based row coordinate.
+  /// @param col 1-based column coordinate.
+  /// @param input Plain literal or "=FORMULA" text.
+  /// @return True when the cell was updated.
+  bool EditCell(std::uint32_t row, std::uint32_t col, std::string_view input) const;
+
+  /// @brief Commits formula-bar input into the currently selected anchor cell.
+  /// @param input Literal cell text or a formula starting with '='.
+  /// @return True when the active cell accepted the input. A formula error is stored in the cell.
+  bool CommitFormulaBar(std::string_view input) const;
+
+  /// @brief Toggles bold styling on all cells in the active spreadsheet selection.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool ToggleActiveCellBold() const;
+
+  /// @brief Toggles italic styling on all cells in the active spreadsheet selection.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool ToggleActiveCellItalic() const;
+
+  /// @brief Toggles underline styling on all cells in the active spreadsheet selection.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool ToggleActiveCellUnderline() const;
+
+  /// @brief Sets font family override on all cells in the active spreadsheet selection.
+  /// @param family Font family name.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool SetActiveCellFontFamily(std::string family) const;
+
+  /// @brief Sets font size override in points on all cells in the active spreadsheet selection.
+  /// @param size_pt Requested font size in points.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool SetActiveCellFontSize(double size_pt) const;
+
+  /// @brief Sets the background fill RGB hex (or empty to clear) on the active spreadsheet selection.
+  /// @param fill_rgb Fill color as six RGB hex digits.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool SetActiveCellFillColor(std::string fill_rgb) const;
+
+  /// @brief Sets the text RGB hex (or empty to reset) on the active spreadsheet selection.
+  /// @param text_rgb Foreground color as six RGB hex digits.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool SetActiveCellTextColor(std::string text_rgb) const;
+
+  /// @brief Sets horizontal alignment on the active spreadsheet selection.
+  /// @param align Horizontal alignment.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool SetActiveCellAlign(ParagraphAlign align) const;
+
+  /// @brief Toggles text wrapping on the active spreadsheet selection.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool ToggleActiveCellWrapText() const;
+
+  /// @brief Applies a named Office cell style to the selection.
+  /// @param preset Preset to apply to the selection.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool ApplyStyle(CellStylePreset preset) const;
+
+  /// @brief Applies a preset number format to the selection.
+  /// @param preset Preset to apply to the selection.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool FormatNumber(NumberFormatPreset preset) const;
+
+  /// @brief Appends a new worksheet and activates it, recording an Undo snapshot.
+  /// @param name Worksheet name, or an empty string to generate one.
+  /// @return Zero-based index of the new sheet, or std::nullopt outside a workbook.
+  std::optional<std::size_t> AddSheet(std::string name) const;
+
+  /// @brief Duplicates the active worksheet and activates the copy.
+  /// @return Zero-based index of the copy, or std::nullopt without an active sheet.
+  std::optional<std::size_t> DuplicateActiveSheet() const;
+
+  /// @brief Deletes the active worksheet when more than one sheet exists.
+  /// @return True if the sheet was removed. The last sheet cannot be deleted.
+  bool DeleteActiveSheet() const;
+
+  /// @brief Renames the active worksheet tab, recording an Undo snapshot.
+  /// @param new_name New worksheet name.
+  /// @return True if an active sheet was renamed. An empty name is rejected.
+  bool RenameActiveSheet(std::string new_name) const;
+
+  /// @brief Inserts a blank row at the active anchor row, recording an Undo snapshot.
+  /// @return True if the requested operation was applied to the active worksheet.
+  bool InsertRowAtSelection() const;
+
+  /// @brief Deletes the active anchor row and shifts rows below up by one.
+  /// @return True if the requested operation was applied to the active worksheet.
+  bool DeleteRowAtSelection() const;
+
+  /// @brief Inserts a blank column at the active anchor column and shifts cells right by one.
+  /// @return True if the requested operation was applied to the active worksheet.
+  bool InsertColumnAtSelection() const;
+
+  /// @brief Deletes the active anchor column and shifts cells left by one.
+  /// @return True if the requested operation was applied to the active worksheet.
+  bool DeleteColumnAtSelection() const;
+
+  /// @brief Removes duplicate data rows below row 1 in the active worksheet.
+  /// @return Number of duplicate rows removed.
+  std::size_t RemoveDuplicateRows() const;
+
+  /// @brief Creates an embedded worksheet chart from the active selection or leading numeric columns.
+  /// @param kind Chart family to display.
+  /// @return True if a chart was added to the active sheet.
+  bool InsertChartFromSelection(ChartKind kind) const;
+
+  /// @brief Removes an embedded chart from the active worksheet by 0-based index.
+  /// @param chart_index Zero-based index in the active sheet's chart list.
+  /// @return True if the chart was found on the active sheet and removed.
+  bool RemoveSheetChart(std::size_t chart_index) const;
+
+  /// @brief Repositions a floating embedded chart on the active worksheet canvas.
+  /// @param chart_index Zero-based index in the active sheet's chart list.
+  /// @param x_pt Horizontal chart position in points.
+  /// @param y_pt Vertical chart position in points.
+  /// @return True if the chart exists on the active sheet and was updated.
+  bool MoveSheetChart(std::size_t chart_index, double x_pt, double y_pt) const;
+
+  /// @brief Resizes a floating embedded chart on the active worksheet canvas.
+  /// @param chart_index Zero-based index in the active sheet's chart list.
+  /// @param width_pt Requested width in points.
+  /// @param height_pt Requested height in points.
+  /// @return True if the chart exists on the active sheet and was updated.
+  bool ResizeSheetChart(std::size_t chart_index, double width_pt, double height_pt) const;
+
+  /// @brief Updates title, kind, source range, categories, and values of an embedded worksheet chart.
+  /// @param chart_index Zero-based index in the active sheet's chart list.
+  /// @param title UTF-8 title to display.
+  /// @param kind Chart family to display.
+  /// @param source_range Worksheet range in A1 notation.
+  /// @param categories Category labels in display order.
+  /// @param values Primary series values in category order.
+  /// @return True if the chart exists on the active sheet and was updated.
+  bool EditSheetChart(std::size_t chart_index, std::string title, ChartKind kind, std::string source_range,
+                      std::vector<std::string> categories, std::vector<double> values) const;
+
+  /// @brief Re-reads categories and numeric values for an embedded worksheet chart from an A1 cell range.
+  /// @param chart_index Zero-based index in the active sheet's chart list.
+  /// @param range_ref A1 range to read, or an empty string to reuse the chart source.
+  /// @return True if the source range resolved and supplied numeric chart data.
+  bool RefreshSheetChartFromRange(std::size_t chart_index, std::string_view range_ref) const;
+
+  /// @brief Changes the chart kind (Bar, Line, Pie) of an embedded worksheet chart.
+  /// @param chart_index Zero-based index in the active sheet's chart list.
+  /// @param kind Chart family to display.
+  /// @return True if the chart exists on the active sheet and was updated.
+  bool SetSheetChartKind(std::size_t chart_index, ChartKind kind) const;
+
+  /// @brief Updates data-label and legend visibility on an embedded worksheet chart.
+  /// @param chart_index Zero-based index in the active sheet's chart list.
+  /// @param show_data_labels Show values next to the plotted points.
+  /// @param show_legend Show the series legend.
+  /// @return True if the chart exists on the active sheet and was updated.
+  bool SetSheetChartDisplayOptions(std::size_t chart_index, bool show_data_labels, bool show_legend) const;
+
+  /// @brief Appends an additional numeric series to an embedded worksheet chart.
+  /// @param chart_index Zero-based index in the active sheet's chart list.
+  /// @param series Additional series to append to the chart.
+  /// @return True if the chart exists and the new series contains values.
+  bool AddSheetChartSeries(std::size_t chart_index, ChartSeries series) const;
+
+  /// @brief Sorts rows below row 1 in the active worksheet by the active anchor column.
+  /// @param ascending True for ascending order, false for descending order.
+  /// @return True if the requested operation was applied to the active worksheet.
+  bool SortActiveSheetByColumn(bool ascending) const;
+
+  /// @brief Sorts rows below row 1 by primary and secondary 1-based columns.
+  /// @param primary_col One-based column for the first sort key.
+  /// @param primary_asc Sort the primary key in ascending order when true.
+  /// @param secondary_col One-based column used to break ties.
+  /// @param secondary_asc Sort the secondary key in ascending order when true.
+  /// @return True if the requested operation was applied to the active worksheet.
+  bool SortActiveSheetMultiColumn(std::uint32_t primary_col, bool primary_asc,
+                                  std::uint32_t secondary_col, bool secondary_asc) const;
+
+  /// @brief Hides the rows intersecting the active selection.
+  /// @return True if the requested operation was applied to the active worksheet.
+  bool HideActiveRow() const;
+
+  /// @brief Unhides all hidden rows in the active worksheet.
+  /// @return True if the requested operation was applied to the active worksheet.
+  bool UnhideAllRows() const;
+
+  /// @brief Hides the columns intersecting the active selection.
+  /// @return True if the requested operation was applied to the active worksheet.
+  bool HideActiveColumn() const;
+
+  /// @brief Unhides all hidden columns in the active worksheet.
+  /// @return True if at least one hidden column was restored.
+  bool UnhideAllColumns() const;
+
+  /// @brief Updates active formula-bar draft state for click-to-insert cell reference picking.
+  /// @param active True while the formula bar accepts cell references.
+  /// @param draft Current formula input, including the leading '='.
+  void SetFormulaEditingDraft(bool active, std::string draft) const;
+
+  /// @brief Returns true when clicking a grid cell should append its A1 reference to the active formula draft.
+  /// @return True when clicking a cell inserts a reference in the current draft.
+  bool IsFormulaReferencePickActive() const;
+
+  /// @brief Returns the active formula-bar draft string when editing a formula.
+  /// @return Pending formula input before it is committed.
+  std::string ActiveFormulaDraft() const;
+
+  /// @brief Appends a cell or range reference (for example, "B2" or "B2:B4") into the active formula draft.
+  /// @param ref A1 reference to append to the pending formula.
+  /// @return True if reference picking is active and a nonempty reference was appended.
+  bool AppendFormulaReference(std::string_view ref) const;
+
+  /// @brief Clears the value and formula of the active anchor cell, recording an Undo snapshot.
+  /// @return True if the active worksheet accepted the command for this selection.
+  bool ClearActiveCell() const;
+
+  /// @brief Inserts a "=SUM(...)" formula summing numeric cells directly above the active anchor cell.
+  /// @return True if the active worksheet accepted the command for this selection.
+  bool AutoSumActiveCell() const;
+
+  /// @brief Inserts "=FN(top:above)" at the active anchor cell.
+  /// @param fn_name Spreadsheet function name, such as "SUM" or "AVERAGE".
+  /// @return True if the active worksheet accepted the command for this selection.
+  bool InsertFunctionAtActiveCell(std::string_view fn_name) const;
+
+private:
+  friend class OfficeController;
+
+  explicit SpreadsheetController(std::shared_ptr<internal::ControllerImpl> impl) : impl_(std::move(impl)) {}
+
+  std::shared_ptr<internal::ControllerImpl> impl_;
+};
+
+} // namespace huxerui::office

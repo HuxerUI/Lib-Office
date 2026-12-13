@@ -7,7 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <huxerui/office/model.h>
+#include <huxerui/office/document.h>
 #include <huxerui/office/types.h>
 #include "internal/xml_util.h"
 #include "internal/zip.h"
@@ -24,20 +24,27 @@ struct OpcRelationship {
 
 using RelationshipMap = std::unordered_map<std::string, OpcRelationship>;
 
-/// @brief Shared internal OPC package state powering OfficePackage and streaming readers.
-class PackageState final {
+/// @brief OPC package implementation shared by OfficePackage and its readers.
+class PackageImpl final {
 public:
-  static OfficeResult<std::shared_ptr<PackageState>> Create(ZipStore store, OpenOptions options);
+  static OfficeResult<std::shared_ptr<PackageImpl>> Create(ZipStore store, OpenOptions options);
 
   const ZipStore& Store() const noexcept { return store_; }
+
   const OpenOptions& Options() const noexcept { return options_; }
+
   DocumentFormat Format() const noexcept { return format_; }
+
   const ProducerInfo& Producer() const noexcept { return producer_; }
+
   const DocumentMetadata& Metadata() const noexcept { return metadata_; }
 
   std::string MainPartPath() const;
+
   std::string ContentTypeForPart(std::string_view part_path) const;
+
   RelationshipMap LoadRelationships(std::string_view part_path) const;
+
   OfficeResult<pugi::xml_document> ReadXmlPart(std::string_view part_path) const;
 
   static std::string ResolveTarget(std::string_view source_part, std::string_view target);
@@ -50,8 +57,10 @@ public:
                                   std::optional<double> height_pt = std::nullopt) const;
 
 private:
-  PackageState(ZipStore store, OpenOptions options);
+  PackageImpl(ZipStore store, OpenOptions options);
+
   DocumentFormat DetectFormat() const noexcept;
+
   void LoadProperties();
 
   ZipStore store_;

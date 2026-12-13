@@ -1,0 +1,186 @@
+#include "test_support.h"
+
+#include <huxerui/huxerui.h>
+#include <huxerui/testing/ui_test.h>
+
+using namespace huxerui;
+using namespace huxerui::office;
+using namespace huxerui::testing;
+
+namespace {
+
+class OfficeResources final : public PlatformResources {
+public:
+  ResourceConfiguration Configuration() const override { return {}; }
+
+  std::optional<InputStream> OpenRead(std::string_view path) override {
+    auto stream = File(OFFICE_TEST_RESOURCES).Resolve(path).OpenRead();
+    if (stream.Succeeded()) return std::move(stream.Value());
+    if (stream.Error().code == IoErrorCode::NotFound) return std::nullopt;
+    throw std::runtime_error(stream.Error().message);
+  }
+};
+
+OfficeController session;
+std::vector<std::string> events;
+
+View Workspace() {
+  return OfficeView(session)
+      .On<OfficeEvents::LinkActivated>([](std::string_view url) { events.emplace_back(url); })
+      .On<OfficeEvents::SheetChanged>([](std::size_t index) { events.push_back("sheet " + std::to_string(index)); })
+      .On<OfficeEvents::SlideChanged>([](std::size_t index) { events.push_back("slide " + std::to_string(index)); })
+      .On<OfficeEvents::CellSelected>([](const CellSelection& range) { events.push_back(range.Address()); })
+      .On<OfficeEvents::CellEdited>([](std::uint32_t row, std::uint32_t col, std::string_view input) {
+        events.push_back(CellAddress::Format(row, col) + " " + std::string(input));
+      })
+      .On<OfficeEvents::DocumentChanged>([] { events.emplace_back("edited"); });
+}
+
+View Outline() {
+  return WordOutlineView(session).On<OfficeEvents::OutlineSelected>([](std::size_t block) {
+    events.push_back("heading " + std::to_string(block));
+  });
+}
+
+View Grid() {
+  return SpreadsheetGridView(session).On<OfficeEvents::LinkActivated>([](std::string_view url) {
+    events.emplace_back(url);
+  });
+}
+
+View SearchBar() {
+  return OfficeSearchBar(session);
+}
+
+void TestCommentToggle() {
+  auto doc = OfficeDocument::CreateWord("Title");
+  doc.AsWord()->comments.push_back({.text = "Search marker"});
+  session.Load(std::move(doc));
+  session.SetSearchQuery("marker", {.search_formulas = false, .search_notes = false, .max_matches = 7});
+  Application app(SearchBar);
+  UiTest ui(app, {.viewport = {1200, 120}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Find(UiSelector::Text("Comments")).Tap();
+  ui.Pump();
+  EXPECT(session.SearchMatches().size() == 1);
+  ui.Find(UiSelector::Text("Aa")).Tap();
+  ui.Pump();
+  const auto options = session.ActiveSearchOptions();
+  EXPECT(options.case_sensitive && options.search_comments && options.max_matches == 7);
+  EXPECT(!options.search_notes && !options.search_formulas);
+  ui.Find(UiSelector::Text("Comments")).Tap();
+  EXPECT(session.SearchMatches().empty());
+  session.SetSearchQuery("");
+}
+
+void TestSessionEvents() {
+  auto book = OfficeDocument::CreateWorkbook();
+  book.AddWorksheet("Other");
+  session.Load(std::move(book));
+  const auto sheet = session.Spreadsheet();
+  {
+    Application app(Workspace);
+    UiTest ui(app, {.viewport = {960, 640}, .resource_provider = std::make_shared<OfficeResources>()});
+    EXPECT(events.empty());
+    sheet.SetActiveSheet(1);
+    sheet.SetActiveSheet(1);
+    sheet.SelectRange({{2, 2}, {4, 3}});
+    sheet.SelectRange({{2, 2}, {4, 3}});
+    EXPECT(!sheet.EditCell(0, 2, "invalid"));
+    EXPECT(sheet.CommitFormulaBar("=1+2"));
+    EXPECT((events == std::vector<std::string>{"sheet 1", "B2:C4", "edited", "B2 =1+2"}));
+    events.clear();
+    session.ZoomIn();
+    EXPECT(session.Undo());
+    EXPECT(session.Redo());
+    ui.Pump();
+    EXPECT((events == std::vector<std::string>{"edited", "edited"}));
+    events.clear();
+    EXPECT(sheet.AddSheet("More") == 2);
+    EXPECT(session.Undo());
+    EXPECT(sheet.ActiveSheetIndex() == 1);
+    EXPECT((events == std::vector<std::string>{"sheet 2", "A1", "edited", "sheet 1", "edited"}));
+  }
+  events.clear();
+  sheet.SelectCell(5, 6);
+  EXPECT(events.empty());
+
+  auto deck = OfficeDocument::CreatePresentation();
+  deck.AddSlide("Second");
+  session.Load(std::move(deck));
+  Application app(Workspace);
+  UiTest ui(app, {.viewport = {960, 640}, .resource_provider = std::make_shared<OfficeResources>()});
+  session.Presentation().NextSlide();
+  session.Presentation().NextSlide();
+  session.Presentation().PrevSlide();
+  EXPECT((events == std::vector<std::string>{"slide 1", "slide 0"}));
+}
+
+void TestOutline() {
+  events.clear();
+  auto doc = OfficeDocument::CreateWord("Title");
+  doc.AppendParagraph("Overview", 2);
+  session.Load(std::move(doc));
+  Application app(Outline);
+  UiTest ui(app, {.viewport = {480, 480}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Find(UiSelector::Text("Overview")).Tap();
+  EXPECT(session.Word().SelectedBlockIndex() == 1);
+  EXPECT((events == std::vector<std::string>{"heading 1"}));
+}
+
+void TestSlideLink() {
+  events.clear();
+  auto deck = OfficeDocument::CreatePresentation("Links");
+  deck.AddSlide("Next");
+  auto& pres = *deck.AsPresentation();
+  SlideElement box;
+  box.kind = SlideElementKind::TextBox;
+  box.width_pt = pres.slide_width_pt;
+  box.height_pt = pres.slide_height_pt;
+  box.align = ParagraphAlign::Center;
+  box.font_size_pt = 52.0;
+  box.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "Open guide", .hyperlink = "#guide"}}});
+  pres.slides.front().elements.push_back(std::move(box));
+  session.Load(std::move(deck));
+  session.Presentation().SetPresenting(true);
+  Application app(Workspace);
+  UiTest ui(app, {.viewport = {960, 640}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.TapAt({480, 288});
+  EXPECT((events == std::vector<std::string>{"#guide"}));
+  EXPECT(session.Presentation().ActiveSlideIndex() == 0);
+  ui.TapAt({100, 120});
+  EXPECT(session.Presentation().ActiveSlideIndex() == 1);
+  session.Presentation().SetPresenting(false);
+}
+
+void TestGridLink() {
+  events.clear();
+  auto doc = OfficeDocument::CreateWorkbook();
+  doc.SetCellInput(0, 1, 1, "Guide");
+  doc.AsWorkbook()->sheets.front().MutableCellAt(1, 1)->hyperlink = "https://example.com/guide";
+  session.Load(std::move(doc));
+  Application app(Grid);
+  UiTest ui(app, {.viewport = {960, 640}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.SendPointer({.type = PointerEventType::Down, .pointer_id = 1, .position = {84, 46},
+                  .changed_button = PointerButton::Primary, .pressed_buttons = PointerButton::Primary,
+                  .modifiers = {.control = true}});
+  ui.SendPointer({.type = PointerEventType::Up, .pointer_id = 1, .position = {84, 46},
+                  .changed_button = PointerButton::Primary});
+  ui.Pump();
+  EXPECT((events == std::vector<std::string>{"https://example.com/guide"}));
+}
+
+} // namespace
+
+int main() {
+  try {
+    TestCommentToggle();
+    TestSessionEvents();
+    TestOutline();
+    TestGridLink();
+    TestSlideLink();
+  } catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+  return office_test::g_failures ? 1 : 0;
+}

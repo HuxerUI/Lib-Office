@@ -47,9 +47,10 @@ namespace strings = huxerui_office::strings;
 
 [[huxerui::composable]]
 View WordOutlineView(OfficeController controller) {
+  ControllerAccess::BindEvents(controller, UseEvents());
   const OfficePalette pal = PaletteFor(DocumentFormat::Docx);
-  const auto outline = controller.WordOutline();
-  const std::size_t selected = controller.SelectedBlockIndex();
+  const auto outline = controller.Word().Outline();
+  const std::size_t selected = controller.Word().SelectedBlockIndex();
 
   Views items;
   items.Add(
@@ -93,7 +94,9 @@ View WordOutlineView(OfficeController controller) {
               CornerRadius(3.0F),
               CrossAlign(CrossAxisAlignment::Center),
               PointerCursor(PointerCursorKind::Hand))
-              .OnClick([controller, idx = item.block_index] { controller.SelectBlock(idx); }));
+              .OnClick([controller, idx = item.block_index] {
+                ControllerAccess::SelectOutline(controller, idx);
+              }));
     }
   }
 
@@ -111,17 +114,18 @@ View WordOutlineView(OfficeController controller) {
 
 [[huxerui::composable]]
 View WordCanvasView(OfficeController controller, WordViewOptions options) {
+  ControllerAccess::BindEvents(controller, UseEvents());
   const OfficePalette pal = PaletteFor(DocumentFormat::Docx);
   auto doc = internal::ControllerAccess::SharedDoc(controller);
-  if (!doc || !doc->Word()) {
+  if (!doc || !doc->AsWord()) {
     return Column { Text("No Word document loaded.").Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
         .With(Padding(32.0F), Grow(), Background(pal.desk_bg));
   }
 
-  const WordDocument& word = *doc->Word();
+  const WordDocument& word = *doc->AsWord();
   const float zoom = controller.Zoom();
-  const bool page_mode = (controller.WordMode() == WordLayoutMode::PageLayout);
-  const bool show_ruler = options.show_ruler && controller.ShowRuler();
+  const bool page_mode = (controller.Word().LayoutMode() == WordLayoutMode::PageLayout);
+  const bool show_ruler = options.show_ruler && controller.Word().ShowRuler();
 
   auto ctx_popup = UsePopup();
   auto mini_popup = UsePopup();
@@ -155,37 +159,37 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
     dismiss_mini();
     auto holder = static_cast<std::shared_ptr<std::optional<LayerId>>>(mini_layer);
     const LayerId id = mini_popup.ShowAt(pos, [pal, controller, copy_to_clip](PopupContext ctx) -> View {
-      const OfficeRun run_st = controller.ActiveWordRunStyle();
+      const OfficeRun run_st = controller.Word().ActiveRunStyle();
       return OfficePopoverShell(
           Row {
             MiniToggle("B", pal, run_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                       [controller] { controller.ToggleSelectedParagraphBold(); }),
+                       [controller] { controller.Word().ToggleBold(); }),
             MiniToggle("I", pal, run_st.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
-                       [controller] { controller.ToggleSelectedParagraphItalic(); }),
+                       [controller] { controller.Word().ToggleItalic(); }),
             MiniToggle("U", pal, run_st.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
-                       [controller] { controller.ToggleSelectedParagraphUnderline(); }),
+                       [controller] { controller.Word().ToggleUnderline(); }),
             MiniToggle("S", pal, run_st.strikethrough, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::StrikeThrough,
-                       [controller] { controller.ToggleSelectedParagraphStrike(); }),
+                       [controller] { controller.Word().ToggleStrike(); }),
             Column {}.With(Frame{.width = 1.0F, .height = 16.0F}, Background(pal.hairline)),
             MiniToggle("A+", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-                       [controller] { controller.AdjustSelectedParagraphFontSize(2.0); }, 26.0F),
+                       [controller] { controller.Word().AdjustFontSize(2.0); }, 26.0F),
             MiniToggle("A-", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
-                       [controller] { controller.AdjustSelectedParagraphFontSize(-2.0); }, 26.0F),
+                       [controller] { controller.Word().AdjustFontSize(-2.0); }, 26.0F),
             MiniIconToggle(IconKind::Highlighter, pal, !run_st.highlight.empty(), true,
                            [controller, hl = run_st.highlight] {
-                             controller.SetSelectedParagraphHighlight(hl.empty() ? "FFF59D" : "");
+                             controller.Word().SetHighlight(hl.empty() ? "FFF59D" : "");
                            }, 24.0F),
             MiniToggle("A", pal, !run_st.color_rgb.empty(), true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
                        [controller, col = run_st.color_rgb] {
-                         controller.SetSelectedParagraphColor(col.empty() ? "C00000" : "");
+                         controller.Word().SetColor(col.empty() ? "C00000" : "");
                        }, 24.0F),
             Column {}.With(Frame{.width = 1.0F, .height = 16.0F}, Background(pal.hairline)),
             MiniIconToggle(IconKind::AlignLeft, pal, false, true,
-                           [controller] { controller.SetSelectedParagraphAlign(ParagraphAlign::Left); }, 24.0F),
+                           [controller] { controller.Word().SetAlign(ParagraphAlign::Left); }, 24.0F),
             MiniIconToggle(IconKind::AlignCenter, pal, false, true,
-                           [controller] { controller.SetSelectedParagraphAlign(ParagraphAlign::Center); }, 24.0F),
+                           [controller] { controller.Word().SetAlign(ParagraphAlign::Center); }, 24.0F),
             MiniIconToggle(IconKind::AlignRight, pal, false, true,
-                           [controller] { controller.SetSelectedParagraphAlign(ParagraphAlign::Right); }, 24.0F),
+                           [controller] { controller.Word().SetAlign(ParagraphAlign::Right); }, 24.0F),
             MiniIconToggle(IconKind::Copy, pal, false, true,
                            [copy_to_clip, ctx] {
                              copy_to_clip(false);
@@ -221,30 +225,30 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
                              l_toc_cfg = Tr(strings::ctx_edit_toc),
                              l_play_vid = Tr(strings::ctx_play_video)](std::size_t blk_idx, Point pos) {
     auto mini = [pal, controller](const PopupContext&) -> View {
-      const OfficeRun run_st = controller.ActiveWordRunStyle();
+      const OfficeRun run_st = controller.Word().ActiveRunStyle();
       return Row {
         MiniToggle("B", pal, run_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                   [controller] { controller.ToggleSelectedParagraphBold(); }),
+                   [controller] { controller.Word().ToggleBold(); }),
         MiniToggle("I", pal, run_st.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
-                   [controller] { controller.ToggleSelectedParagraphItalic(); }),
+                   [controller] { controller.Word().ToggleItalic(); }),
         MiniToggle("U", pal, run_st.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
-                   [controller] { controller.ToggleSelectedParagraphUnderline(); }),
+                   [controller] { controller.Word().ToggleUnderline(); }),
         MiniToggle("S", pal, run_st.strikethrough, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::StrikeThrough,
-                   [controller] { controller.ToggleSelectedParagraphStrike(); }),
+                   [controller] { controller.Word().ToggleStrike(); }),
         MiniToggle("A+", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-                   [controller] { controller.AdjustSelectedParagraphFontSize(2.0); }, 25.0F),
+                   [controller] { controller.Word().AdjustFontSize(2.0); }, 25.0F),
         MiniToggle("A-", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
-                   [controller] { controller.AdjustSelectedParagraphFontSize(-2.0); }, 25.0F),
+                   [controller] { controller.Word().AdjustFontSize(-2.0); }, 25.0F),
         MiniIconToggle(IconKind::Highlighter, pal, !run_st.highlight.empty(), true,
                        [controller, hl = run_st.highlight] {
-                         controller.SetSelectedParagraphHighlight(hl.empty() ? "FFF59D" : "");
+                         controller.Word().SetHighlight(hl.empty() ? "FFF59D" : "");
                        }, 23.0F),
         MiniIconToggle(IconKind::AlignLeft, pal, false, true,
-                       [controller] { controller.SetSelectedParagraphAlign(ParagraphAlign::Left); }, 23.0F),
+                       [controller] { controller.Word().SetAlign(ParagraphAlign::Left); }, 23.0F),
         MiniIconToggle(IconKind::AlignCenter, pal, false, true,
-                       [controller] { controller.SetSelectedParagraphAlign(ParagraphAlign::Center); }, 23.0F),
+                       [controller] { controller.Word().SetAlign(ParagraphAlign::Center); }, 23.0F),
         MiniIconToggle(IconKind::AlignRight, pal, false, true,
-                       [controller] { controller.SetSelectedParagraphAlign(ParagraphAlign::Right); }, 23.0F),
+                       [controller] { controller.Word().SetAlign(ParagraphAlign::Right); }, 23.0F),
       }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center));
     };
     std::vector<OfficeMenuOption> opts = {
@@ -254,9 +258,9 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
         {.label = l_paste_plain, .icon = IconKind::Paste, .on_select = [paste_from_clip] { paste_from_clip(true); }},
         {.is_divider = true},
     };
-    const std::size_t active_blk = controller.SelectedBlockIndex();
-    if (const OfficeDocument* d = controller.Document(); d && d->Word() && active_blk < d->Word()->blocks.size()) {
-      const auto& ab = d->Word()->blocks[active_blk];
+    const std::size_t active_blk = controller.Word().SelectedBlockIndex();
+    if (const OfficeDocument* d = controller.Document(); d && d->AsWord() && active_blk < d->AsWord()->blocks.size()) {
+      const auto& ab = d->AsWord()->blocks[active_blk];
       if (ab.kind == BlockKind::Image) {
         opts.push_back({.label = l_img_props, .icon = IconKind::Picture, .on_select = [ctx_popup, pal, controller, active_blk, pos] {
           ctx_popup.ShowAt(pos, [controller, pal, active_blk](PopupContext ctx) -> View {
@@ -265,19 +269,19 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
         }});
         opts.push_back({.label = l_w_in, .icon = IconKind::Picture,
                         .checked = (ab.image_wrap == ImageWrapMode::Inline),
-                        .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::Inline); }});
+                        .on_select = [controller, active_blk] { controller.Word().SetImageBlockWrapMode(active_blk, ImageWrapMode::Inline); }});
         opts.push_back({.label = l_w_l, .icon = IconKind::AlignLeft,
                         .checked = (ab.image_wrap == ImageWrapMode::SquareLeft),
-                        .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::SquareLeft); }});
+                        .on_select = [controller, active_blk] { controller.Word().SetImageBlockWrapMode(active_blk, ImageWrapMode::SquareLeft); }});
         opts.push_back({.label = l_w_r, .icon = IconKind::AlignRight,
                         .checked = (ab.image_wrap == ImageWrapMode::SquareRight),
-                        .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::SquareRight); }});
+                        .on_select = [controller, active_blk] { controller.Word().SetImageBlockWrapMode(active_blk, ImageWrapMode::SquareRight); }});
         opts.push_back({.label = l_w_bh, .icon = IconKind::Picture,
                         .checked = (ab.image_wrap == ImageWrapMode::BehindText),
-                        .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::BehindText); }});
+                        .on_select = [controller, active_blk] { controller.Word().SetImageBlockWrapMode(active_blk, ImageWrapMode::BehindText); }});
         opts.push_back({.label = l_w_fr, .icon = IconKind::Picture,
                         .checked = (ab.image_wrap == ImageWrapMode::InFrontOfText),
-                        .on_select = [controller, active_blk] { controller.SetImageBlockWrapMode(active_blk, ImageWrapMode::InFrontOfText); }});
+                        .on_select = [controller, active_blk] { controller.Word().SetImageBlockWrapMode(active_blk, ImageWrapMode::InFrontOfText); }});
         opts.push_back({.is_divider = true});
       } else if (ab.kind == BlockKind::Chart) {
         opts.push_back({.label = l_ch_edit, .icon = IconKind::Chart, .on_select = [ctx_popup, pal, controller, active_blk, pos] {
@@ -287,13 +291,13 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
         }});
         opts.push_back({.label = l_ch_bar, .icon = IconKind::Chart,
                         .checked = (ab.chart.kind == ChartKind::Bar),
-                        .on_select = [controller, active_blk] { controller.SetWordChartKind(active_blk, ChartKind::Bar); }});
+                        .on_select = [controller, active_blk] { controller.Word().SetChartKind(active_blk, ChartKind::Bar); }});
         opts.push_back({.label = l_ch_line, .icon = IconKind::Chart,
                         .checked = (ab.chart.kind == ChartKind::Line),
-                        .on_select = [controller, active_blk] { controller.SetWordChartKind(active_blk, ChartKind::Line); }});
+                        .on_select = [controller, active_blk] { controller.Word().SetChartKind(active_blk, ChartKind::Line); }});
         opts.push_back({.label = l_ch_pie, .icon = IconKind::Palette,
                         .checked = (ab.chart.kind == ChartKind::Pie),
-                        .on_select = [controller, active_blk] { controller.SetWordChartKind(active_blk, ChartKind::Pie); }});
+                        .on_select = [controller, active_blk] { controller.Word().SetChartKind(active_blk, ChartKind::Pie); }});
         opts.push_back({.is_divider = true});
       } else if (ab.kind == BlockKind::Video) {
         opts.push_back({.label = l_play_vid, .icon = IconKind::Play,
@@ -305,7 +309,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
         opts.push_back({.is_divider = true});
       } else if (ab.kind == BlockKind::Toc) {
         opts.push_back({.label = l_toc_upd, .icon = IconKind::NumberList, .on_select = [controller] {
-          controller.UpdateTableOfContents();
+          controller.Word().UpdateTableOfContents();
         }});
         opts.push_back({.label = l_toc_cfg, .icon = IconKind::TextBox, .on_select = [ctx_popup, pal, controller, active_blk, pos] {
           ctx_popup.ShowAt(pos, [controller, pal, active_blk](PopupContext ctx) -> View {
@@ -331,34 +335,34 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
                       if (controller.HasCopiedFormat()) controller.ApplyCopiedFormatToSelection();
                       else controller.CopyFormatFromSelection();
                     }});
-    opts.push_back({.label = l_clr, .icon = IconKind::Close, .on_select = [controller] { controller.ClearSelectedParagraphFormatting(); }});
+    opts.push_back({.label = l_clr, .icon = IconKind::Close, .on_select = [controller] { controller.Word().ClearFormatting(); }});
     opts.push_back({.is_divider = true});
-    opts.push_back({.label = l_norm, .icon = IconKind::PageLayout, .on_select = [controller] { controller.SetSelectedParagraphHeading(0); }});
-    opts.push_back({.label = l_h1, .icon = IconKind::TextBox, .on_select = [controller] { controller.SetSelectedParagraphHeading(1); }});
-    opts.push_back({.label = l_h2, .icon = IconKind::TextBox, .on_select = [controller] { controller.SetSelectedParagraphHeading(2); }});
-    opts.push_back({.label = l_bul, .icon = IconKind::BulletList, .on_select = [controller] { controller.ToggleSelectedParagraphList(false); }});
+    opts.push_back({.label = l_norm, .icon = IconKind::PageLayout, .on_select = [controller] { controller.Word().SetHeading(0); }});
+    opts.push_back({.label = l_h1, .icon = IconKind::TextBox, .on_select = [controller] { controller.Word().SetHeading(1); }});
+    opts.push_back({.label = l_h2, .icon = IconKind::TextBox, .on_select = [controller] { controller.Word().SetHeading(2); }});
+    opts.push_back({.label = l_bul, .icon = IconKind::BulletList, .on_select = [controller] { controller.Word().ToggleList(false); }});
     opts.push_back({.is_divider = true});
     opts.push_back({.label = l_ins_p, .icon = IconKind::ParaPlus, .on_select = [controller, blk_idx] {
-      controller.InsertParagraphAfter(blk_idx);
+      controller.Word().InsertParagraphAfter(blk_idx);
     }});
-    opts.push_back({.label = l_ins_t, .icon = IconKind::Table, .on_select = [controller] { controller.InsertTable(3, 3); }});
-    opts.push_back({.label = l_ins_pb, .icon = IconKind::PageBreak, .on_select = [controller] { controller.InsertPageBreak(); }});
+    opts.push_back({.label = l_ins_t, .icon = IconKind::Table, .on_select = [controller] { controller.Word().InsertTable(3, 3); }});
+    opts.push_back({.label = l_ins_pb, .icon = IconKind::PageBreak, .on_select = [controller] { controller.Word().InsertPageBreak(); }});
     opts.push_back({.label = l_ins_fn, .icon = IconKind::Comment, .on_select = [ctx_popup, pal, controller, pos] {
       ctx_popup.ShowAt(pos, [controller, pal](PopupContext ctx) -> View {
         return OfficePopoverShell(FootnotePopoverBody(controller, pal, ctx), 272.0F, pal);
       }, PopupOptions{});
     }});
     opts.push_back({.label = l_link, .icon = IconKind::Link, .on_select = [ctx_popup, pal, controller, pos] {
-      const OfficeRun cur_r = controller.ActiveWordRunStyle();
-      const std::string sel_t = controller.ActiveWordSelection().HasRange() ? controller.CopySelectionText() : std::string{};
+      const OfficeRun cur_r = controller.Word().ActiveRunStyle();
+      const std::string sel_t = controller.Word().Selection().HasRange() ? controller.CopySelectionText() : std::string{};
       ctx_popup.ShowAt(pos, [controller, pal, u = cur_r.hyperlink, l = sel_t](PopupContext ctx) -> View {
         return OfficePopoverShell(HyperlinkPopoverBody(controller, pal, ctx, u, l), 276.0F, pal);
       }, PopupOptions{});
     }});
-    opts.push_back({.label = l_cmt, .icon = IconKind::Comment, .on_select = [controller] { controller.AddWordComment("Reviewer", "Review note"); }});
+    opts.push_back({.label = l_cmt, .icon = IconKind::Comment, .on_select = [controller] { controller.Word().AddComment("Reviewer", "Review note"); }});
     opts.push_back({.is_divider = true});
     opts.push_back({.label = l_del, .icon = IconKind::Trash, .on_select = [controller] {
-      controller.DeleteSelectedBlock();
+      controller.Word().DeleteSelectedBlock();
     }});
     ShowOfficeContextMenuAt(ctx_popup, pos, pal, std::move(mini), std::move(opts), 266.0F);
   };
@@ -377,17 +381,17 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
                               l_tprops = Tr(strings::ctx_table_props),
                               l_dt = Tr(strings::ctx_delete_table)](
                                  std::size_t blk_idx, std::size_t r, std::size_t c, Point pos) {
-    const WordSelection cur_ws = controller.ActiveWordSelection();
+    const WordSelection cur_ws = controller.Word().Selection();
     if (!cur_ws.in_table_cell || !cur_ws.HasRange() || cur_ws.focus_block != blk_idx) {
-      controller.SelectTableCell(blk_idx, r, c);
+      controller.Word().SelectTableCell(blk_idx, r, c);
     }
     bool hdr_on = false;
     bool band_on = false;
     TableBorderPreset cur_bp = TableBorderPreset::All;
     TableVerticalAlign cur_va = TableVerticalAlign::Center;
-    if (const OfficeDocument* d = controller.Document(); d && d->Word() && blk_idx < d->Word()->blocks.size() &&
-        d->Word()->blocks[blk_idx].kind == BlockKind::Table) {
-      const auto& tb = d->Word()->blocks[blk_idx].table;
+    if (const OfficeDocument* d = controller.Document(); d && d->AsWord() && blk_idx < d->AsWord()->blocks.size() &&
+        d->AsWord()->blocks[blk_idx].kind == BlockKind::Table) {
+      const auto& tb = d->AsWord()->blocks[blk_idx].table;
       hdr_on = !tb.rows.empty() && tb.rows.front().is_header_row;
       band_on = tb.banded_rows;
       cur_bp = tb.border_preset;
@@ -396,7 +400,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
       }
     }
     auto mini = [pal, controller, blk_idx, r, c](const PopupContext& ctx) -> View {
-      const OfficeRun run_st = controller.ActiveWordRunStyle();
+      const OfficeRun run_st = controller.Word().ActiveRunStyle();
       Views swatches;
       for (const char* hex : {"E8F0FE", "E6F4EA", "FEF7E0", "FCE8E6", "F1F3F4", ""}) {
         const bool clear = (hex[0] == '\0');
@@ -407,29 +411,29 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
                          CornerRadius(3.0F),
                          PointerCursor(PointerCursorKind::Hand))
                          .OnClick([controller, blk_idx, r, c, h = std::string(hex), ctx] {
-                           controller.SetTableCellFill(blk_idx, r, c, h);
+                           controller.Word().SetTableCellFill(blk_idx, r, c, h);
                            ctx.Dismiss();
                          }));
       }
       return Column {
         Row {
           MiniToggle("B", pal, run_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                     [controller] { controller.ToggleSelectedParagraphBold(); }),
+                     [controller] { controller.Word().ToggleBold(); }),
           MiniToggle("I", pal, run_st.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
-                     [controller] { controller.ToggleSelectedParagraphItalic(); }),
+                     [controller] { controller.Word().ToggleItalic(); }),
           MiniToggle("U", pal, run_st.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
-                     [controller] { controller.ToggleSelectedParagraphUnderline(); }),
+                     [controller] { controller.Word().ToggleUnderline(); }),
           MiniIconToggle(IconKind::Highlighter, pal, !run_st.highlight.empty(), true,
                          [controller, hl = run_st.highlight] {
-                           controller.SetSelectedParagraphHighlight(hl.empty() ? "FFF59D" : "");
+                           controller.Word().SetHighlight(hl.empty() ? "FFF59D" : "");
                          }, 24.0F),
           Column {}.With(Frame{.width = 1.0F, .height = 16.0F}, Background(pal.hairline)),
           MiniIconToggle(IconKind::AlignLeft, pal, false, true,
-                         [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Left); }, 24.0F),
+                         [controller, blk_idx, r, c] { controller.Word().SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Left); }, 24.0F),
           MiniIconToggle(IconKind::AlignCenter, pal, false, true,
-                         [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Center); }, 24.0F),
+                         [controller, blk_idx, r, c] { controller.Word().SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Center); }, 24.0F),
           MiniIconToggle(IconKind::AlignRight, pal, false, true,
-                         [controller, blk_idx, r, c] { controller.SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Right); }, 24.0F),
+                         [controller, blk_idx, r, c] { controller.Word().SetTableCellAlign(blk_idx, r, c, ParagraphAlign::Right); }, 24.0F),
         }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),
         Row {
           OfficeIcon(IconKind::FillBucket, pal.ink_secondary, 13.0F),
@@ -442,43 +446,43 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
         {.label = l_copy, .shortcut = "Ctrl+C", .icon = IconKind::Copy, .on_select = [copy_to_clip] { copy_to_clip(false); }},
         {.label = l_paste, .shortcut = "Ctrl+V", .icon = IconKind::Paste, .on_select = [paste_from_clip] { paste_from_clip(false); }},
         {.is_divider = true},
-        {.label = l_ra, .icon = IconKind::RowPlus, .on_select = [controller, blk_idx, r] { controller.InsertTableRow(blk_idx, r, false); }},
-        {.label = l_rb, .icon = IconKind::RowPlus, .on_select = [controller, blk_idx, r] { controller.InsertTableRow(blk_idx, r, true); }},
-        {.label = l_cl, .icon = IconKind::ColPlus, .on_select = [controller, blk_idx, c] { controller.InsertTableColumn(blk_idx, c, false); }},
-        {.label = l_cr, .icon = IconKind::ColPlus, .on_select = [controller, blk_idx, c] { controller.InsertTableColumn(blk_idx, c, true); }},
+        {.label = l_ra, .icon = IconKind::RowPlus, .on_select = [controller, blk_idx, r] { controller.Word().InsertTableRow(blk_idx, r, false); }},
+        {.label = l_rb, .icon = IconKind::RowPlus, .on_select = [controller, blk_idx, r] { controller.Word().InsertTableRow(blk_idx, r, true); }},
+        {.label = l_cl, .icon = IconKind::ColPlus, .on_select = [controller, blk_idx, c] { controller.Word().InsertTableColumn(blk_idx, c, false); }},
+        {.label = l_cr, .icon = IconKind::ColPlus, .on_select = [controller, blk_idx, c] { controller.Word().InsertTableColumn(blk_idx, c, true); }},
         {.is_divider = true},
-        {.label = l_mg, .icon = IconKind::Table, .on_select = [controller, blk_idx] { controller.MergeSelectedTableCells(blk_idx); }},
-        {.label = l_sp, .icon = IconKind::Grid, .on_select = [controller, blk_idx, r, c] { controller.SplitTableCell(blk_idx, r, c); }},
-        {.label = l_dist, .icon = IconKind::Grid, .on_select = [controller, blk_idx] { controller.DistributeTableColumnsEvenly(blk_idx); }},
+        {.label = l_mg, .icon = IconKind::Table, .on_select = [controller, blk_idx] { controller.Word().MergeSelectedTableCells(blk_idx); }},
+        {.label = l_sp, .icon = IconKind::Grid, .on_select = [controller, blk_idx, r, c] { controller.Word().SplitTableCell(blk_idx, r, c); }},
+        {.label = l_dist, .icon = IconKind::Grid, .on_select = [controller, blk_idx] { controller.Word().DistributeTableColumnsEvenly(blk_idx); }},
         {.is_divider = true},
         {.label = l_vt, .checked = (cur_va == TableVerticalAlign::Top),
-         .on_select = [controller, blk_idx, r, c] { controller.SetTableCellVerticalAlign(blk_idx, r, c, TableVerticalAlign::Top); }},
+         .on_select = [controller, blk_idx, r, c] { controller.Word().SetTableCellVerticalAlign(blk_idx, r, c, TableVerticalAlign::Top); }},
         {.label = l_vm, .checked = (cur_va == TableVerticalAlign::Center),
-         .on_select = [controller, blk_idx, r, c] { controller.SetTableCellVerticalAlign(blk_idx, r, c, TableVerticalAlign::Center); }},
+         .on_select = [controller, blk_idx, r, c] { controller.Word().SetTableCellVerticalAlign(blk_idx, r, c, TableVerticalAlign::Center); }},
         {.label = l_vb, .checked = (cur_va == TableVerticalAlign::Bottom),
-         .on_select = [controller, blk_idx, r, c] { controller.SetTableCellVerticalAlign(blk_idx, r, c, TableVerticalAlign::Bottom); }},
+         .on_select = [controller, blk_idx, r, c] { controller.Word().SetTableCellVerticalAlign(blk_idx, r, c, TableVerticalAlign::Bottom); }},
         {.is_divider = true},
         {.label = l_ba, .icon = IconKind::Borders, .checked = (cur_bp == TableBorderPreset::All),
-         .on_select = [controller, blk_idx] { controller.SetTableBorderPreset(blk_idx, TableBorderPreset::All); }},
+         .on_select = [controller, blk_idx] { controller.Word().SetTableBorderPreset(blk_idx, TableBorderPreset::All); }},
         {.label = l_bo, .icon = IconKind::Borders, .checked = (cur_bp == TableBorderPreset::OuterBox),
-         .on_select = [controller, blk_idx] { controller.SetTableBorderPreset(blk_idx, TableBorderPreset::OuterBox); }},
+         .on_select = [controller, blk_idx] { controller.Word().SetTableBorderPreset(blk_idx, TableBorderPreset::OuterBox); }},
         {.label = l_b3, .icon = IconKind::Borders, .checked = (cur_bp == TableBorderPreset::ThreeLine),
-         .on_select = [controller, blk_idx] { controller.SetTableBorderPreset(blk_idx, TableBorderPreset::ThreeLine); }},
+         .on_select = [controller, blk_idx] { controller.Word().SetTableBorderPreset(blk_idx, TableBorderPreset::ThreeLine); }},
         {.label = l_bn, .icon = IconKind::Borders, .checked = (cur_bp == TableBorderPreset::None),
-         .on_select = [controller, blk_idx] { controller.SetTableBorderPreset(blk_idx, TableBorderPreset::None); }},
-        {.label = l_hr, .checked = hdr_on, .on_select = [controller, blk_idx] { controller.ToggleTableHeaderRow(blk_idx); }},
-        {.label = l_br, .checked = band_on, .on_select = [controller, blk_idx] { controller.ToggleTableBandedRows(blk_idx); }},
+         .on_select = [controller, blk_idx] { controller.Word().SetTableBorderPreset(blk_idx, TableBorderPreset::None); }},
+        {.label = l_hr, .checked = hdr_on, .on_select = [controller, blk_idx] { controller.Word().ToggleTableHeaderRow(blk_idx); }},
+        {.label = l_br, .checked = band_on, .on_select = [controller, blk_idx] { controller.Word().ToggleTableBandedRows(blk_idx); }},
         {.label = l_tprops, .icon = IconKind::Table, .on_select = [ctx_popup, pal, controller, blk_idx, pos] {
           ctx_popup.ShowAt(pos, [controller, pal, blk_idx](PopupContext ctx) -> View {
             return OfficePopoverShell(TablePropertiesPopoverBody(controller, pal, ctx, blk_idx), 320.0F, pal);
           }, PopupOptions{});
         }},
         {.is_divider = true},
-        {.label = l_dr, .icon = IconKind::Trash, .on_select = [controller, blk_idx, r] { controller.DeleteTableRow(blk_idx, r); }},
-        {.label = l_dc, .icon = IconKind::Trash, .on_select = [controller, blk_idx, c] { controller.DeleteTableColumn(blk_idx, c); }},
+        {.label = l_dr, .icon = IconKind::Trash, .on_select = [controller, blk_idx, r] { controller.Word().DeleteTableRow(blk_idx, r); }},
+        {.label = l_dc, .icon = IconKind::Trash, .on_select = [controller, blk_idx, c] { controller.Word().DeleteTableColumn(blk_idx, c); }},
         {.label = l_dt, .icon = IconKind::Trash, .on_select = [controller, blk_idx] {
-          controller.SelectBlock(blk_idx);
-          controller.DeleteSelectedBlock();
+          controller.Word().SelectBlock(blk_idx);
+          controller.Word().DeleteSelectedBlock();
         }},
     }, 244.0F);
   };
@@ -510,9 +514,8 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
       .on_dismiss_selection_toolbar = [dismiss_mini] {
         dismiss_mini();
       },
-      .on_link_activated = [app_handle](std::string_view url) {
-        (void)url;
-        (void)app_handle;
+      .on_link_activated = [controller](std::string_view url) {
+        ControllerAccess::ActivateLink(controller, url);
       },
       .on_play_video = [ctx_popup, pal, dismiss_mini](const OfficeVideo& vid, Point pos) {
         dismiss_mini();
@@ -524,16 +527,16 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
   View document_surface = internal::WordRichDocumentSurface(controller, options, std::move(editor_cbs));
 
   Views root;
-  const HeaderFooterEditTarget hf_mode = controller.WordHeaderFooterEditMode();
+  const HeaderFooterEditTarget hf_mode = controller.Word().HeaderFooterEditMode();
   const std::uintptr_t cur_doc_ptr = reinterpret_cast<std::uintptr_t>(doc.get());
   auto last_doc_ptr = UseState<std::uintptr_t>(std::uintptr_t{cur_doc_ptr});
-  auto hf_variant = UseState<std::string>("default");
+  auto hf_variant = UseState(HeaderFooterVariant::Default);
   auto hf_hdr_val = UseState(TextEditingValue::FromText(word.header_text));
   auto hf_ftr_val = UseState(TextEditingValue::FromText(word.footer_text));
   auto hf_synced_key = UseState<std::string>("");
   if (last_doc_ptr != cur_doc_ptr) {
     last_doc_ptr = cur_doc_ptr;
-    hf_variant = std::string("default");
+    hf_variant = HeaderFooterVariant::Default;
     dismiss_mini();
   } else if (hf_mode != HeaderFooterEditTarget::None) {
     dismiss_mini();
@@ -546,13 +549,13 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
     root.Add(WordHorizontalRuler(controller, base_page_w, margin_x, margin_r_pt, zoom, pal, options.editable));
   }
   if (page_mode && options.editable && hf_mode != HeaderFooterEditTarget::None) {
-    const std::string cur_var = hf_variant;
-    const std::string cur_h = (cur_var == "first") ? word.first_page_header_text
-                                                   : (cur_var == "even" ? word.even_page_header_text : word.header_text);
-    const std::string cur_f = (cur_var == "first") ? word.first_page_footer_text
-                                                   : (cur_var == "even" ? word.even_page_footer_text : word.footer_text);
+    const HeaderFooterVariant cur_var = hf_variant;
+    const std::string cur_h = (cur_var == HeaderFooterVariant::First) ? word.first_page_header_text
+                                                   : (cur_var == HeaderFooterVariant::Even ? word.even_page_header_text : word.header_text);
+    const std::string cur_f = (cur_var == HeaderFooterVariant::First) ? word.first_page_footer_text
+                                                   : (cur_var == HeaderFooterVariant::Even ? word.even_page_footer_text : word.footer_text);
     const std::string doc_tag = std::to_string(cur_doc_ptr) + "|";
-    const std::string sync_k = doc_tag + cur_var + "|" + cur_h + "|" + cur_f;
+    const std::string sync_k = doc_tag + std::to_string(static_cast<int>(cur_var)) + "|" + cur_h + "|" + cur_f;
     const std::string prev_sk = hf_synced_key;
     if (prev_sk != sync_k) {
       hf_hdr_val = TextEditingValue::FromText(cur_h);
@@ -563,23 +566,23 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
     root.Add(
         Row {
           OfficeIcon(IconKind::HeaderFooter, pal.accent, 15.0F),
-          MiniToggle(Tr(strings::hf_header_label), pal, cur_var == "default", true, FontWeight::Medium,
-                     FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = std::string("default"); }, 54.0F),
+          MiniToggle(Tr(strings::hf_header_label), pal, cur_var == HeaderFooterVariant::Default, true, FontWeight::Medium,
+                     FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = HeaderFooterVariant::Default; }, 54.0F),
           word.different_first_page
-              ? MiniToggle(Tr(strings::hf_first_badge), pal, cur_var == "first", true, FontWeight::Medium,
-                           FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = std::string("first"); }, 58.0F)
+              ? MiniToggle(Tr(strings::hf_first_badge), pal, cur_var == HeaderFooterVariant::First, true, FontWeight::Medium,
+                           FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = HeaderFooterVariant::First; }, 58.0F)
               : View(Column {}.With(Frame{.width = 1.0F})),
           word.different_odd_even
-              ? MiniToggle(Tr(strings::hf_even_badge), pal, cur_var == "even", true, FontWeight::Medium,
-                           FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = std::string("even"); }, 58.0F)
+              ? MiniToggle(Tr(strings::hf_even_badge), pal, cur_var == HeaderFooterVariant::Even, true, FontWeight::Medium,
+                           FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = HeaderFooterVariant::Even; }, 58.0F)
               : View(Column {}.With(Frame{.width = 1.0F})),
           Theme(hf_in_theme,
                 TextField(hf_hdr_val)
                     .Placeholder(Tr(strings::hf_header_placeholder))
                     .OnChanged([controller, hf_hdr_val, hf_ftr_val, hf_synced_key, cur_var, doc_tag](const TextEditingValue& v) {
                       hf_hdr_val = v;
-                      hf_synced_key = doc_tag + cur_var + "|" + v.text + "|" + hf_ftr_val->text;
-                      controller.SetWordVariantHeaderFooter(cur_var, v.text, hf_ftr_val->text);
+                      hf_synced_key = doc_tag + std::to_string(static_cast<int>(cur_var)) + "|" + v.text + "|" + hf_ftr_val->text;
+                      controller.Word().SetVariantHeaderFooter(cur_var, v.text, hf_ftr_val->text);
                     })
                     .With(Grow())),
           Theme(hf_in_theme,
@@ -587,8 +590,8 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
                     .Placeholder(Tr(strings::hf_footer_placeholder))
                     .OnChanged([controller, hf_hdr_val, hf_ftr_val, hf_synced_key, cur_var, doc_tag](const TextEditingValue& v) {
                       hf_ftr_val = v;
-                      hf_synced_key = doc_tag + cur_var + "|" + hf_hdr_val->text + "|" + v.text;
-                      controller.SetWordVariantHeaderFooter(cur_var, hf_hdr_val->text, v.text);
+                      hf_synced_key = doc_tag + std::to_string(static_cast<int>(cur_var)) + "|" + hf_hdr_val->text + "|" + v.text;
+                      controller.Word().SetVariantHeaderFooter(cur_var, hf_hdr_val->text, v.text);
                     })
                     .With(Grow())),
           Row {
@@ -599,7 +602,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
               Background(pal.accent),
               CornerRadius(4.0F),
               PointerCursor(PointerCursorKind::Hand))
-              .OnClick([controller] { controller.SetWordHeaderFooterEditMode(HeaderFooterEditTarget::None); }),
+              .OnClick([controller] { controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::None); }),
         }.With(
             Frame{.height = 34.0F},
             Spacing(6.0F),
@@ -625,11 +628,12 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
 
 [[huxerui::composable]]
 View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
+  ControllerAccess::BindEvents(controller, UseEvents());
   const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx);
-  const CellSelection sel = controller.ActiveCellSelection();
+  const CellSelection sel = controller.Spreadsheet().ActiveCellSelection();
   const std::string addr = sel.Address();
-  const std::string formula_text = controller.ActiveFormulaBarText();
-  const std::string active_draft = controller.ActiveFormulaDraft();
+  const std::string formula_text = controller.Spreadsheet().ActiveFormulaBarText();
+  const std::string active_draft = controller.Spreadsheet().ActiveFormulaDraft();
   const std::uint64_t doc_rev = internal::ControllerAccess::DocRevision(controller);
 
   auto input_val = UseState(TextEditingValue::FromText(formula_text));
@@ -660,7 +664,7 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
               .Align(TextAlign::Center)
               .OnChanged([name_box_val](const TextEditingValue& v) { name_box_val = v; })
               .OnSubmitted([controller, name_box_val, addr] {
-                if (!controller.SelectCellByAddress(name_box_val->text)) {
+                if (!controller.Spreadsheet().SelectCellByAddress(name_box_val->text)) {
                   name_box_val = TextEditingValue::FromText(addr);
                 }
               })
@@ -668,12 +672,12 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
     Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(pal.hairline)),
     Row {
       MiniIconToggle(IconKind::Close, pal, false, editable, [controller, input_val, formula_text] {
-        controller.SetFormulaEditingDraft(false, {});
+        controller.Spreadsheet().SetFormulaEditingDraft(false, {});
         input_val = TextEditingValue::FromText(formula_text);
       }, 22.0F),
       MiniIconToggle(IconKind::Check, pal, false, editable, [controller, input_val] {
-        controller.SetFormulaEditingDraft(false, {});
-        controller.CommitFormulaBar(input_val->text);
+        controller.Spreadsheet().SetFormulaEditingDraft(false, {});
+        controller.Spreadsheet().CommitFormulaBar(input_val->text);
       }, 22.0F),
       Text("fx")
           .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold).WithSlant(FontSlant::Italic),
@@ -688,13 +692,13 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
                 input_val = v;
                 synced_draft = v.text;
                 const bool is_formula = (!v.text.empty() && v.text.front() == '=');
-                controller.SetFormulaEditingDraft(is_formula, is_formula ? v.text : std::string{});
+                controller.Spreadsheet().SetFormulaEditingDraft(is_formula, is_formula ? v.text : std::string{});
               })
               .OnSubmitted([controller, input_val, synced_draft] {
-                controller.SetFormulaEditingDraft(false, {});
+                controller.Spreadsheet().SetFormulaEditingDraft(false, {});
                 synced_draft = std::string{};
-                controller.CommitFormulaBar(input_val->text);
-                controller.MoveCellSelection(1, 0);
+                controller.Spreadsheet().CommitFormulaBar(input_val->text);
+                controller.Spreadsheet().MoveCellSelection(1, 0);
               })
               .With(Grow(), Padding(EdgeInsets::Symmetric(6.0F, 0.0F)), Enabled{editable})),
   }.With(
@@ -706,9 +710,10 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
 
 [[huxerui::composable]]
 View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions options) {
+  ControllerAccess::BindEvents(controller, UseEvents());
   const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx);
   auto doc = internal::ControllerAccess::SharedDoc(controller);
-  if (!doc || !doc->WorkbookData() || doc->WorkbookData()->sheets.empty()) {
+  if (!doc || !doc->AsWorkbook() || doc->AsWorkbook()->sheets.empty()) {
     return Column { Text("No workbook loaded.").Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
         .With(Padding(24.0F), Grow(), Background(pal.surface));
   }
@@ -745,10 +750,10 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
     if (target == internal::SpreadsheetContextTarget::Chart) {
       const std::size_t ci = static_cast<std::size_t>(row);
       ChartKind cur_k = ChartKind::Bar;
-      if (const OfficeDocument* d = controller.Document(); d && d->WorkbookData()) {
-        const std::size_t si = controller.ActiveSheetIndex();
-        if (si < d->WorkbookData()->sheets.size() && ci < d->WorkbookData()->sheets[si].charts.size()) {
-          cur_k = d->WorkbookData()->sheets[si].charts[ci].kind;
+      if (const OfficeDocument* d = controller.Document(); d && d->AsWorkbook()) {
+        const std::size_t si = controller.Spreadsheet().ActiveSheetIndex();
+        if (si < d->AsWorkbook()->sheets.size() && ci < d->AsWorkbook()->sheets[si].charts.size()) {
+          cur_k = d->AsWorkbook()->sheets[si].charts[ci].kind;
         }
       }
       ShowOfficeContextMenuAt(ctx_popup, pos, pal, {}, {
@@ -756,59 +761,59 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
             open_sheet_chart_editor(ci, pos);
           }},
           {.label = l_cref, .icon = IconKind::AutoSum, .on_select = [controller, ci] {
-            controller.RefreshSheetChartFromRange(ci, {});
+            controller.Spreadsheet().RefreshSheetChartFromRange(ci, {});
           }},
           {.is_divider = true},
           {.label = l_cbar, .icon = IconKind::Chart, .checked = (cur_k == ChartKind::Bar),
-           .on_select = [controller, ci] { controller.SetSheetChartKind(ci, ChartKind::Bar); }},
+           .on_select = [controller, ci] { controller.Spreadsheet().SetSheetChartKind(ci, ChartKind::Bar); }},
           {.label = l_cline, .icon = IconKind::Chart, .checked = (cur_k == ChartKind::Line),
-           .on_select = [controller, ci] { controller.SetSheetChartKind(ci, ChartKind::Line); }},
+           .on_select = [controller, ci] { controller.Spreadsheet().SetSheetChartKind(ci, ChartKind::Line); }},
           {.label = l_cpie, .icon = IconKind::Chart, .checked = (cur_k == ChartKind::Pie),
-           .on_select = [controller, ci] { controller.SetSheetChartKind(ci, ChartKind::Pie); }},
+           .on_select = [controller, ci] { controller.Spreadsheet().SetSheetChartKind(ci, ChartKind::Pie); }},
           {.is_divider = true},
           {.label = l_cdel, .icon = IconKind::Trash, .on_select = [controller, ci] {
-            controller.RemoveSheetChart(ci);
+            controller.Spreadsheet().RemoveSheetChart(ci);
           }},
       }, 228.0F);
       return;
     }
     if (target == internal::SpreadsheetContextTarget::RowHeader) {
       ShowOfficeContextMenuAt(ctx_popup, pos, pal, {}, {
-          {.label = l_ir, .icon = IconKind::RowPlus, .on_select = [controller] { controller.InsertRowAtSelection(); }},
-          {.label = l_dr, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteRowAtSelection(); }},
+          {.label = l_ir, .icon = IconKind::RowPlus, .on_select = [controller] { controller.Spreadsheet().InsertRowAtSelection(); }},
+          {.label = l_dr, .icon = IconKind::Trash, .on_select = [controller] { controller.Spreadsheet().DeleteRowAtSelection(); }},
           {.is_divider = true},
           {.label = l_rh, .icon = IconKind::LineSpacing, .on_select = [ctx_popup, pal, controller, row, pos] {
             ctx_popup.ShowAt(pos, [controller, pal, row](PopupContext ctx) -> View {
               return OfficePopoverShell(RowColSizePopoverBody(controller, pal, ctx, true, row), 232.0F, pal);
             }, PopupOptions{});
           }},
-          {.label = l_hr, .icon = IconKind::Table, .on_select = [controller] { controller.HideActiveRow(); }},
-          {.label = l_unr, .icon = IconKind::Freeze, .on_select = [controller] { controller.UnhideAllRows(); }},
+          {.label = l_hr, .icon = IconKind::Table, .on_select = [controller] { controller.Spreadsheet().HideActiveRow(); }},
+          {.label = l_unr, .icon = IconKind::Freeze, .on_select = [controller] { controller.Spreadsheet().UnhideAllRows(); }},
           {.is_divider = true},
-          {.label = l_frz, .icon = IconKind::Freeze, .checked = controller.IsTopRowFrozen(),
-           .on_select = [controller] { controller.ToggleFreezeTopRow(); }},
+          {.label = l_frz, .icon = IconKind::Freeze, .checked = controller.Spreadsheet().IsTopRowFrozen(),
+           .on_select = [controller] { controller.Spreadsheet().ToggleFreezeTopRow(); }},
       }, 224.0F);
       return;
     }
     if (target == internal::SpreadsheetContextTarget::ColHeader) {
       ShowOfficeContextMenuAt(ctx_popup, pos, pal, {}, {
-          {.label = l_ic, .icon = IconKind::ColPlus, .on_select = [controller] { controller.InsertColumnAtSelection(); }},
-          {.label = l_dc, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteColumnAtSelection(); }},
+          {.label = l_ic, .icon = IconKind::ColPlus, .on_select = [controller] { controller.Spreadsheet().InsertColumnAtSelection(); }},
+          {.label = l_dc, .icon = IconKind::Trash, .on_select = [controller] { controller.Spreadsheet().DeleteColumnAtSelection(); }},
           {.is_divider = true},
           {.label = l_cw, .icon = IconKind::LineSpacing, .on_select = [ctx_popup, pal, controller, col, pos] {
             ctx_popup.ShowAt(pos, [controller, pal, col](PopupContext ctx) -> View {
               return OfficePopoverShell(RowColSizePopoverBody(controller, pal, ctx, false, col), 248.0F, pal);
             }, PopupOptions{});
           }},
-          {.label = l_af, .icon = IconKind::Grid, .on_select = [controller, col] { controller.AutoFitSheetColumn(col); }},
+          {.label = l_af, .icon = IconKind::Grid, .on_select = [controller, col] { controller.Spreadsheet().AutoFitSheetColumn(col); }},
           {.is_divider = true},
-          {.label = l_asc, .icon = IconKind::SortAsc, .on_select = [controller] { controller.SortActiveSheetByColumn(true); }},
-          {.label = l_desc, .icon = IconKind::SortDesc, .on_select = [controller] { controller.SortActiveSheetByColumn(false); }},
+          {.label = l_asc, .icon = IconKind::SortAsc, .on_select = [controller] { controller.Spreadsheet().SortActiveSheetByColumn(true); }},
+          {.label = l_desc, .icon = IconKind::SortDesc, .on_select = [controller] { controller.Spreadsheet().SortActiveSheetByColumn(false); }},
           {.is_divider = true},
-          {.label = l_hc, .icon = IconKind::Table, .on_select = [controller] { controller.HideActiveColumn(); }},
-          {.label = l_unc, .icon = IconKind::Freeze, .on_select = [controller] { controller.UnhideAllColumns(); }},
-          {.label = l_frz_col, .icon = IconKind::Freeze, .checked = controller.IsFirstColumnFrozen(),
-           .on_select = [controller] { controller.ToggleFreezeFirstColumn(); }},
+          {.label = l_hc, .icon = IconKind::Table, .on_select = [controller] { controller.Spreadsheet().HideActiveColumn(); }},
+          {.label = l_unc, .icon = IconKind::Freeze, .on_select = [controller] { controller.Spreadsheet().UnhideAllColumns(); }},
+          {.label = l_frz_col, .icon = IconKind::Freeze, .checked = controller.Spreadsheet().IsFirstColumnFrozen(),
+           .on_select = [controller] { controller.Spreadsheet().ToggleFreezeFirstColumn(); }},
       }, 228.0F);
       return;
     }
@@ -816,19 +821,19 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
     auto mini = [pal, controller](const PopupContext&) -> View {
       return Row {
         MiniToggle("B", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                   [controller] { controller.ToggleActiveCellBold(); }),
+                   [controller] { controller.Spreadsheet().ToggleActiveCellBold(); }),
         MiniToggle("I", pal, false, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
-                   [controller] { controller.ToggleActiveCellItalic(); }),
+                   [controller] { controller.Spreadsheet().ToggleActiveCellItalic(); }),
         MiniToggle("U", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
-                   [controller] { controller.ToggleActiveCellUnderline(); }),
+                   [controller] { controller.Spreadsheet().ToggleActiveCellUnderline(); }),
         MiniIconToggle(IconKind::AlignLeft, pal, false, true,
-                       [controller] { controller.SetActiveCellAlign(ParagraphAlign::Left); }, 24.0F),
+                       [controller] { controller.Spreadsheet().SetActiveCellAlign(ParagraphAlign::Left); }, 24.0F),
         MiniIconToggle(IconKind::AlignCenter, pal, false, true,
-                       [controller] { controller.SetActiveCellAlign(ParagraphAlign::Center); }, 24.0F),
+                       [controller] { controller.Spreadsheet().SetActiveCellAlign(ParagraphAlign::Center); }, 24.0F),
         MiniIconToggle(IconKind::AlignRight, pal, false, true,
-                       [controller] { controller.SetActiveCellAlign(ParagraphAlign::Right); }, 24.0F),
+                       [controller] { controller.Spreadsheet().SetActiveCellAlign(ParagraphAlign::Right); }, 24.0F),
         MiniToggle("%", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                   [controller] { controller.FormatActiveCellNumber("percent"); }, 24.0F),
+                   [controller] { controller.Spreadsheet().FormatNumber(NumberFormatPreset::Percent); }, 24.0F),
       }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center));
     };
     ShowOfficeContextMenuAt(ctx_popup, pos, pal, std::move(mini), {
@@ -851,14 +856,14 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
         }},
         {.label = l_paste_val, .icon = IconKind::Paste, .on_select = [controller, app_handle] {
           if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
-            if (auto sys = cb->ReadText(); sys && !sys->empty()) controller.PasteSpecialAtSelection(*sys, "values");
+            if (auto sys = cb->ReadText(); sys && !sys->empty()) controller.Spreadsheet().PasteSpecial(*sys, PasteMode::Values);
           }
         }},
         {.label = l_paste_fmt, .icon = IconKind::Brush, .on_select = [controller] {
-          controller.PasteSpecialAtSelection({}, "format");
+          controller.Spreadsheet().PasteSpecial({}, PasteMode::Format);
         }},
         {.label = l_clr, .shortcut = "Del", .icon = IconKind::Close, .on_select = [controller] {
-          controller.ClearActiveCell();
+          controller.Spreadsheet().ClearActiveCell();
         }},
         {.is_divider = true},
         {.label = l_fmt_cells, .icon = IconKind::Palette, .on_select = [ctx_popup, pal, controller, pos] {
@@ -872,29 +877,29 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
           }, PopupOptions{});
         }},
         {.is_divider = true},
-        {.label = l_ir, .icon = IconKind::RowPlus, .on_select = [controller] { controller.InsertRowAtSelection(); }},
-        {.label = l_ic, .icon = IconKind::ColPlus, .on_select = [controller] { controller.InsertColumnAtSelection(); }},
-        {.label = l_dr, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteRowAtSelection(); }},
-        {.label = l_dc, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteColumnAtSelection(); }},
+        {.label = l_ir, .icon = IconKind::RowPlus, .on_select = [controller] { controller.Spreadsheet().InsertRowAtSelection(); }},
+        {.label = l_ic, .icon = IconKind::ColPlus, .on_select = [controller] { controller.Spreadsheet().InsertColumnAtSelection(); }},
+        {.label = l_dr, .icon = IconKind::Trash, .on_select = [controller] { controller.Spreadsheet().DeleteRowAtSelection(); }},
+        {.label = l_dc, .icon = IconKind::Trash, .on_select = [controller] { controller.Spreadsheet().DeleteColumnAtSelection(); }},
         {.is_divider = true},
-        {.label = l_sum, .icon = IconKind::AutoSum, .on_select = [controller] { controller.AutoSumActiveCell(); }},
-        {.label = l_merge, .icon = IconKind::Table, .checked = controller.IsActiveSelectionMerged(),
-         .on_select = [controller] { controller.ToggleMergeAndCenterSelection(); }},
-        {.label = l_asc, .icon = IconKind::SortAsc, .on_select = [controller] { controller.SortActiveSheetByColumn(true); }},
-        {.label = l_desc, .icon = IconKind::SortDesc, .on_select = [controller] { controller.SortActiveSheetByColumn(false); }},
+        {.label = l_sum, .icon = IconKind::AutoSum, .on_select = [controller] { controller.Spreadsheet().AutoSumActiveCell(); }},
+        {.label = l_merge, .icon = IconKind::Table, .checked = controller.Spreadsheet().IsActiveSelectionMerged(),
+         .on_select = [controller] { controller.Spreadsheet().ToggleMergeAndCenterSelection(); }},
+        {.label = l_asc, .icon = IconKind::SortAsc, .on_select = [controller] { controller.Spreadsheet().SortActiveSheetByColumn(true); }},
+        {.label = l_desc, .icon = IconKind::SortDesc, .on_select = [controller] { controller.Spreadsheet().SortActiveSheetByColumn(false); }},
         {.label = l_msort, .icon = IconKind::SortAsc, .on_select = [ctx_popup, pal, controller, pos] {
           ctx_popup.ShowAt(pos, [controller, pal](PopupContext ctx) -> View {
             return OfficePopoverShell(MultiSortPopoverBody(controller, pal, ctx), 292.0F, pal);
           }, PopupOptions{});
         }},
-        {.label = l_frz, .icon = IconKind::Freeze, .checked = controller.IsTopRowFrozen(), .on_select = [controller] { controller.ToggleFreezeTopRow(); }},
-        {.label = l_frz_col, .icon = IconKind::Freeze, .checked = controller.IsFirstColumnFrozen(), .on_select = [controller] { controller.ToggleFreezeFirstColumn(); }},
+        {.label = l_frz, .icon = IconKind::Freeze, .checked = controller.Spreadsheet().IsTopRowFrozen(), .on_select = [controller] { controller.Spreadsheet().ToggleFreezeTopRow(); }},
+        {.label = l_frz_col, .icon = IconKind::Freeze, .checked = controller.Spreadsheet().IsFirstColumnFrozen(), .on_select = [controller] { controller.Spreadsheet().ToggleFreezeFirstColumn(); }},
         {.is_divider = true},
-        {.label = l_hr, .icon = IconKind::Table, .on_select = [controller] { controller.HideActiveRow(); }},
-        {.label = l_hc, .icon = IconKind::Table, .on_select = [controller] { controller.HideActiveColumn(); }},
+        {.label = l_hr, .icon = IconKind::Table, .on_select = [controller] { controller.Spreadsheet().HideActiveRow(); }},
+        {.label = l_hc, .icon = IconKind::Table, .on_select = [controller] { controller.Spreadsheet().HideActiveColumn(); }},
         {.label = l_unall, .icon = IconKind::Freeze, .on_select = [controller] {
-          controller.UnhideAllRows();
-          controller.UnhideAllColumns();
+          controller.Spreadsheet().UnhideAllRows();
+          controller.Spreadsheet().UnhideAllColumns();
         }},
     }, 256.0F);
   };
@@ -902,25 +907,25 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
   auto open_filter_popup = [ctx_popup, pal, controller,
                             l_asc = Tr(strings::ctx_sort_asc), l_desc = Tr(strings::ctx_sort_desc),
                             l_all = Tr(strings::menu_filter_all)](std::uint32_t col, Point pos) {
-    const auto vals = controller.DistinctColumnValues(col);
+    const auto vals = controller.Spreadsheet().DistinctColumnValues(col);
     std::vector<OfficeMenuOption> items;
     items.push_back({.label = l_asc, .icon = IconKind::SortAsc, .on_select = [controller, col] {
-      controller.SelectCell(1, col);
-      controller.SortActiveSheetByColumn(true);
+      controller.Spreadsheet().SelectCell(1, col);
+      controller.Spreadsheet().SortActiveSheetByColumn(true);
     }});
     items.push_back({.label = l_desc, .icon = IconKind::SortDesc, .on_select = [controller, col] {
-      controller.SelectCell(1, col);
-      controller.SortActiveSheetByColumn(false);
+      controller.Spreadsheet().SelectCell(1, col);
+      controller.Spreadsheet().SortActiveSheetByColumn(false);
     }});
     items.push_back({.is_divider = true});
     items.push_back({.label = l_all, .icon = IconKind::Check, .on_select = [controller, col] {
-      controller.ApplyColumnFilter(col, {});
+      controller.Spreadsheet().ApplyColumnFilter(col, {});
     }});
     const std::size_t limit = std::min<std::size_t>(vals.size(), 12);
     for (std::size_t vi = 0; vi < limit; ++vi) {
       const std::string& v = vals[vi];
       items.push_back({.label = v, .on_select = [controller, col, v] {
-        controller.ApplyColumnFilter(col, {v});
+        controller.Spreadsheet().ApplyColumnFilter(col, {v});
       }});
     }
     ShowOfficeContextMenuAt(ctx_popup, pos, pal, {}, std::move(items), 210.0F);
@@ -948,7 +953,7 @@ View SheetRenamePopoverBody(OfficeController controller, OfficePalette pal, Popu
               .Placeholder(Tr(strings::sheet_rename_placeholder))
               .OnChanged([name_val](const TextEditingValue& v) { name_val = v; })
               .OnSubmitted([controller, name_val, ctx] {
-                if (!name_val->text.empty()) controller.RenameActiveSheet(name_val->text);
+                if (!name_val->text.empty()) controller.Spreadsheet().RenameActiveSheet(name_val->text);
                 ctx.Dismiss();
               })),
     Row {
@@ -962,7 +967,7 @@ View SheetRenamePopoverBody(OfficeController controller, OfficePalette pal, Popu
           CornerRadius(4.0F),
           PointerCursor(PointerCursorKind::Hand))
           .OnClick([controller, name_val, ctx] {
-            if (!name_val->text.empty()) controller.RenameActiveSheet(name_val->text);
+            if (!name_val->text.empty()) controller.Spreadsheet().RenameActiveSheet(name_val->text);
             ctx.Dismiss();
           }),
     }.With(CrossAlign(CrossAxisAlignment::Center)),
@@ -971,11 +976,12 @@ View SheetRenamePopoverBody(OfficeController controller, OfficePalette pal, Popu
 
 [[huxerui::composable]]
 View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
+  ControllerAccess::BindEvents(controller, UseEvents());
   const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx);
   const OfficeDocument* doc = controller.Document();
-  if (!doc || !doc->WorkbookData()) return Row {}.With(Frame{.height = 30.0F});
+  if (!doc || !doc->AsWorkbook()) return Row {}.With(Frame{.height = 30.0F});
 
-  const std::size_t active = controller.ActiveSheetIndex();
+  const std::size_t active = controller.Spreadsheet().ActiveSheetIndex();
   auto tab_popup = UsePopup();
   Views tabs;
   tabs.Add(
@@ -984,7 +990,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
         OfficeIcon(IconKind::ChevronRight, pal.ink_muted, 13.0F),
       }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(6.0F, 0.0F)), CrossAlign(CrossAxisAlignment::Center)));
 
-  const auto& sheets = doc->WorkbookData()->sheets;
+  const auto& sheets = doc->AsWorkbook()->sheets;
   const std::size_t sheet_count = sheets.size();
   for (std::size_t i = 0; i < sheets.size(); ++i) {
     const bool is_cur = (i == active);
@@ -1011,13 +1017,13 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
             CornerRadius(CornerRadii{0.0F, 0.0F, 3.0F, 3.0F}),
             CrossAlign(CrossAxisAlignment::Stretch),
             PointerCursor(PointerCursorKind::Hand))
-            .OnClick([controller, i] { controller.SetActiveSheet(i); })
+            .OnClick([controller, i] { controller.Spreadsheet().SetActiveSheet(i); })
             .On<ViewEvents::ContextMenuRequested>(
                 [tab_popup, pal, controller, i, sname, sheet_count,
                  l_new = Tr(strings::btn_new_sheet), l_dup = Tr(strings::btn_dup_sheet),
                  l_ren = Tr(strings::menu_rename_sheet), l_del = Tr(strings::btn_del_sheet),
                  l_clr = Tr(strings::menu_tab_color)](Point pos) {
-                  controller.SetActiveSheet(i);
+                  controller.Spreadsheet().SetActiveSheet(i);
                   auto color_row = [pal, controller](const PopupContext& ctx) -> View {
                     Views dots;
                     for (const char* hex : {"217346", "2B579A", "D24726", "D97706", "7C3AED", ""}) {
@@ -1030,7 +1036,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
                                    CornerRadius(9.0F),
                                    PointerCursor(PointerCursorKind::Hand))
                                    .OnClick([controller, hex_s = std::string(hex), ctx] {
-                                     controller.SetActiveSheetTabColor(hex_s);
+                                     controller.Spreadsheet().SetActiveSheetTabColor(hex_s);
                                      ctx.Dismiss();
                                    }));
                     }
@@ -1039,10 +1045,10 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
                   };
                   ShowOfficeContextMenuAt(tab_popup, pos, pal, std::move(color_row), {
                       {.label = l_new, .icon = IconKind::SheetPlus, .on_select = [controller, sheet_count] {
-                        controller.AddSheet("Sheet " + std::to_string(sheet_count + 1));
+                        controller.Spreadsheet().AddSheet("Sheet " + std::to_string(sheet_count + 1));
                       }},
                       {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] {
-                        controller.DuplicateActiveSheet();
+                        controller.Spreadsheet().DuplicateActiveSheet();
                       }},
                       {.label = l_ren, .icon = IconKind::TrackEdit, .on_select = [tab_popup, pos, pal, controller, sname] {
                         tab_popup.ShowAt(Point{pos.x, std::max(40.0F, pos.y - 96.0F)},
@@ -1052,7 +1058,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
                       }},
                       {.is_divider = true},
                       {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] {
-                        controller.DeleteActiveSheet();
+                        controller.Spreadsheet().DeleteActiveSheet();
                       }},
                   }, 192.0F);
                   (void)l_clr;
@@ -1072,7 +1078,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
             CornerRadius(12.0F),
             PointerCursor(PointerCursorKind::Hand))
             .OnClick([controller, count = sheets.size()] {
-              controller.AddSheet("Sheet " + std::to_string(count + 1));
+              controller.Spreadsheet().AddSheet("Sheet " + std::to_string(count + 1));
             }));
   }
   tabs.Add(Spacer());
@@ -1088,12 +1094,13 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
 
 [[huxerui::composable]]
 View SlideThumbnailListView(OfficeController controller, bool editable) {
+  ControllerAccess::BindEvents(controller, UseEvents());
   const OfficePalette pal = PaletteFor(DocumentFormat::Pptx);
   const OfficeDocument* doc = controller.Document();
-  if (!doc || !doc->PresentationData()) return Column {}.With(Frame{.width = 192.0F});
+  if (!doc || !doc->AsPresentation()) return Column {}.With(Frame{.width = 192.0F});
 
-  const auto& pres = *doc->PresentationData();
-  const std::size_t active = controller.ActiveSlideIndex();
+  const auto& pres = *doc->AsPresentation();
+  const std::size_t active = controller.Presentation().ActiveSlideIndex();
   auto thumb_ctx = UsePopup();
 
   auto open_thumb_ctx = [thumb_ctx, pal, controller,
@@ -1104,13 +1111,13 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
                          l_up = Tr(strings::ctx_move_up), l_dn = Tr(strings::ctx_move_down),
                          l_del = Tr(strings::ctx_delete_slide), l_play = Tr(strings::ctx_present_from_here)](
                             std::size_t slide_i, Point pos) {
-    controller.SetActiveSlide(slide_i);
+    controller.Presentation().SetActiveSlide(slide_i);
     bool is_hidden = false;
     std::string cur_lay;
     if (const OfficeDocument* d = controller.Document();
-        d && d->PresentationData() && slide_i < d->PresentationData()->slides.size()) {
-      is_hidden = d->PresentationData()->slides[slide_i].hidden;
-      cur_lay = d->PresentationData()->slides[slide_i].layout_name;
+        d && d->AsPresentation() && slide_i < d->AsPresentation()->slides.size()) {
+      is_hidden = d->AsPresentation()->slides[slide_i].hidden;
+      cur_lay = d->AsPresentation()->slides[slide_i].layout_name;
     }
     auto bg_bar = [pal, controller](const PopupContext& ctx) -> View {
       Views dots;
@@ -1123,7 +1130,7 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
                      CornerRadius(9.0F),
                      PointerCursor(PointerCursorKind::Hand))
                      .OnClick([controller, h = std::string(hex), ctx] {
-                       controller.SetActiveSlideBackground(h);
+                       controller.Presentation().SetActiveSlideBackground(h);
                        ctx.Dismiss();
                      }));
       }
@@ -1131,25 +1138,25 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
                                           CrossAlign(CrossAxisAlignment::Center));
     };
     ShowOfficeContextMenuAt(thumb_ctx, pos, pal, std::move(bg_bar), {
-        {.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { controller.AddSlide(); }},
-        {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.DuplicateActiveSlide(); }},
+        {.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { controller.Presentation().AddSlide(); }},
+        {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.Presentation().DuplicateActiveSlide(); }},
         {.label = l_hide, .icon = IconKind::Close, .checked = is_hidden,
-         .on_select = [controller] { controller.ToggleActiveSlideHidden(); }},
+         .on_select = [controller] { controller.Presentation().ToggleActiveSlideHidden(); }},
         {.is_divider = true},
         {.label = l_lay_t, .checked = (cur_lay == "Title Slide"),
-         .on_select = [controller] { controller.SetActiveSlideLayout("Title Slide"); }},
+         .on_select = [controller] { controller.Presentation().SetLayout(SlideLayout::TitleSlide); }},
         {.label = l_lay_c, .checked = (cur_lay == "Title & Content" || cur_lay.empty()),
-         .on_select = [controller] { controller.SetActiveSlideLayout("Title & Content"); }},
+         .on_select = [controller] { controller.Presentation().SetLayout(SlideLayout::TitleAndContent); }},
         {.label = l_lay_2, .checked = (cur_lay == "Two Column"),
-         .on_select = [controller] { controller.SetActiveSlideLayout("Two Column"); }},
+         .on_select = [controller] { controller.Presentation().SetLayout(SlideLayout::TwoColumn); }},
         {.label = l_lay_b, .checked = (cur_lay == "Blank"),
-         .on_select = [controller] { controller.SetActiveSlideLayout("Blank"); }},
+         .on_select = [controller] { controller.Presentation().SetLayout(SlideLayout::Blank); }},
         {.is_divider = true},
-        {.label = l_up, .icon = IconKind::ArrowUp, .on_select = [controller] { controller.MoveActiveSlide(-1); }},
-        {.label = l_dn, .icon = IconKind::ArrowDown, .on_select = [controller] { controller.MoveActiveSlide(1); }},
+        {.label = l_up, .icon = IconKind::ArrowUp, .on_select = [controller] { controller.Presentation().MoveActiveSlide(-1); }},
+        {.label = l_dn, .icon = IconKind::ArrowDown, .on_select = [controller] { controller.Presentation().MoveActiveSlide(1); }},
         {.is_divider = true},
-        {.label = l_play, .icon = IconKind::Play, .on_select = [controller] { controller.SetPresenting(true); }},
-        {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteActiveSlide(); }},
+        {.label = l_play, .icon = IconKind::Play, .on_select = [controller] { controller.Presentation().SetPresenting(true); }},
+        {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.Presentation().DeleteActiveSlide(); }},
     }, 220.0F);
   };
 
@@ -1159,19 +1166,19 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
   header.Add(Spacer());
   if (editable) {
     header.Add(MiniIconToggle(IconKind::SlidePlus, pal, false, true, [controller] {
-      controller.AddSlide("New Slide", "Click to add slide content");
+      controller.Presentation().AddSlide("New Slide", "Click to add slide content");
     }, 22.0F));
     header.Add(MiniIconToggle(IconKind::Duplicate, pal, false, true, [controller] {
-      controller.DuplicateActiveSlide();
+      controller.Presentation().DuplicateActiveSlide();
     }, 22.0F));
     header.Add(MiniIconToggle(IconKind::ArrowUp, pal, false, active > 0, [controller] {
-      controller.MoveActiveSlide(-1);
+      controller.Presentation().MoveActiveSlide(-1);
     }, 20.0F));
     header.Add(MiniIconToggle(IconKind::ArrowDown, pal, false, active + 1 < pres.slides.size(), [controller] {
-      controller.MoveActiveSlide(1);
+      controller.Presentation().MoveActiveSlide(1);
     }, 20.0F));
     header.Add(MiniIconToggle(IconKind::Trash, pal, false, pres.slides.size() > 1, [controller] {
-      controller.DeleteActiveSlide();
+      controller.Presentation().DeleteActiveSlide();
     }, 20.0F));
   }
 
@@ -1200,14 +1207,14 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
                 .Style(TextStyle{Font::System(11.0F).WithWeight(is_cur ? FontWeight::Bold : FontWeight::Regular),
                                  slide.hidden ? pal.danger : (is_cur ? pal.accent : pal.ink_muted),
                                  slide.hidden ? TextDecoration::StrikeThrough : TextDecoration::None}),
-            (slide.transition != "none" && !slide.transition.empty())
+            (slide.transition != SlideTransitionEffect::None)
                 ? OfficeIcon(IconKind::Sparkle, pal.accent, 10.0F)
                 : View(Column {}.With(Frame{.height = 1.0F})),
           }.With(Frame{.width = 18.0F}, Spacing(3.0F), Padding(EdgeInsets{.top = 4.0F}),
                  CrossAlign(CrossAxisAlignment::Center)),
           Canvas([doc_sp, i](PaintContext& p, Size s) {
-            if (!doc_sp || !doc_sp->PresentationData() || i >= doc_sp->PresentationData()->slides.size()) return;
-            const auto& pr = *doc_sp->PresentationData();
+            if (!doc_sp || !doc_sp->AsPresentation() || i >= doc_sp->AsPresentation()->slides.size()) return;
+            const auto& pr = *doc_sp->AsPresentation();
             internal::PaintSlideContent(p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
           }).With(
               Frame{.width = thumb_w, .height = thumb_h},
@@ -1228,13 +1235,13 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
                 return;
               }
               if (ev.type == PointerEventType::Down) {
-                controller.SetActiveSlide(i);
+                controller.Presentation().SetActiveSlide(i);
                 if (editable) drag_from = i;
               } else if (ev.type == PointerEventType::Up) {
                 const std::optional<std::size_t> from = drag_from;
                 drag_from = std::nullopt;
                 if (editable && from.has_value() && *from != i) {
-                  controller.MoveSlideTo(*from, i);
+                  controller.Presentation().MoveSlideTo(*from, i);
                 }
               }
             })
@@ -1260,16 +1267,17 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
 
 [[huxerui::composable]]
 View SlideStageView(OfficeController controller, bool editable) {
+  ControllerAccess::BindEvents(controller, UseEvents());
   const OfficePalette pal = PaletteFor(DocumentFormat::Pptx);
   const OfficeDocument* doc = controller.Document();
-  if (!doc || !doc->PresentationData() || doc->PresentationData()->slides.empty()) {
+  if (!doc || !doc->AsPresentation() || doc->AsPresentation()->slides.empty()) {
     return Column { Text("No presentation loaded.").Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
         .With(Padding(32.0F), Grow(), Background(pal.desk_bg));
   }
 
-  const auto& pres = *doc->PresentationData();
+  const auto& pres = *doc->AsPresentation();
 
-  if (controller.SlideSorterMode()) {
+  if (controller.Presentation().SlideSorterMode()) {
     auto doc_sp = internal::ControllerAccess::SharedDoc(controller);
     auto sorter_ctx = UsePopup();
     Views grid_rows;
@@ -1277,14 +1285,14 @@ View SlideStageView(OfficeController controller, bool editable) {
     for (std::size_t r0 = 0; r0 < pres.slides.size(); r0 += per_row) {
       Views row_cards;
       for (std::size_t i = r0; i < std::min(pres.slides.size(), r0 + per_row); ++i) {
-        const bool is_cur = (i == controller.ActiveSlideIndex());
+        const bool is_cur = (i == controller.Presentation().ActiveSlideIndex());
         const auto& sl = pres.slides[i];
         const std::string caption = std::to_string(i + 1) + ". " + (sl.title.empty() ? "Slide" : sl.title);
         row_cards.Add(
             Column {
               Canvas([doc_sp, i](PaintContext& p, Size s) {
-                if (!doc_sp || !doc_sp->PresentationData() || i >= doc_sp->PresentationData()->slides.size()) return;
-                const auto& pr = *doc_sp->PresentationData();
+                if (!doc_sp || !doc_sp->AsPresentation() || i >= doc_sp->AsPresentation()->slides.size()) return;
+                const auto& pr = *doc_sp->AsPresentation();
                 internal::PaintSlideContent(p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
               }).With(Frame{.width = 260.0F, .height = 146.0F}),
               Row {
@@ -1304,26 +1312,26 @@ View SlideStageView(OfficeController controller, bool editable) {
                 CrossAlign(CrossAxisAlignment::Stretch),
                 PointerCursor(PointerCursorKind::Hand))
                 .OnClick([controller, i] {
-                  controller.SetActiveSlide(i);
-                  controller.SetSlideSorterMode(false);
+                  controller.Presentation().SetActiveSlide(i);
+                  controller.Presentation().SetSlideSorterMode(false);
                 })
                 .On<ViewEvents::ContextMenuRequested>(
                     [sorter_ctx, pal, controller, i, is_hid = sl.hidden,
                      l_new = Tr(strings::ctx_new_slide), l_dup = Tr(strings::ctx_dup_slide),
                      l_hide = Tr(strings::ctx_hide_slide), l_del = Tr(strings::ctx_delete_slide),
                      l_play = Tr(strings::ctx_present_from_here)](Point pos) {
-                      controller.SetActiveSlide(i);
+                      controller.Presentation().SetActiveSlide(i);
                       ShowOfficeContextMenuAt(sorter_ctx, pos, pal, {}, {
-                          {.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { controller.AddSlide(); }},
-                          {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.DuplicateActiveSlide(); }},
+                          {.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { controller.Presentation().AddSlide(); }},
+                          {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.Presentation().DuplicateActiveSlide(); }},
                           {.label = l_hide, .icon = IconKind::Close, .checked = is_hid,
-                           .on_select = [controller] { controller.ToggleActiveSlideHidden(); }},
+                           .on_select = [controller] { controller.Presentation().ToggleActiveSlideHidden(); }},
                           {.is_divider = true},
                           {.label = l_play, .icon = IconKind::Play, .on_select = [controller] {
-                            controller.SetSlideSorterMode(false);
-                            controller.SetPresenting(true);
+                            controller.Presentation().SetSlideSorterMode(false);
+                            controller.Presentation().SetPresenting(true);
                           }},
-                          {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteActiveSlide(); }},
+                          {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.Presentation().DeleteActiveSlide(); }},
                       }, 200.0F);
                     }));
       }
@@ -1368,7 +1376,7 @@ View SlideStageView(OfficeController controller, bool editable) {
                        CornerRadius(8.0F),
                        PointerCursor(PointerCursorKind::Hand))
                        .OnClick([controller, ei, h = std::string(hex), ctx] {
-                         controller.StyleSlideElement(ei, h);
+                         controller.Presentation().StyleElement(ei, {.fill_rgb = h});
                          ctx.Dismiss();
                        }));
         }
@@ -1379,9 +1387,9 @@ View SlideStageView(OfficeController controller, bool editable) {
       };
 
       // If the right-clicked element is a Video or Table, expose dedicated actions at top
-      if (const OfficeDocument* d = controller.Document(); d && d->PresentationData()) {
-        const auto& sls = d->PresentationData()->slides;
-        const std::size_t si = controller.ActiveSlideIndex();
+      if (const OfficeDocument* d = controller.Document(); d && d->AsPresentation()) {
+        const auto& sls = d->AsPresentation()->slides;
+        const std::size_t si = controller.Presentation().ActiveSlideIndex();
         if (si < sls.size() && ei < sls[si].elements.size() &&
             sls[si].elements[ei].kind == SlideElementKind::Video && sls[si].elements[ei].video.has_value()) {
           items.push_back({.label = l_play_vid, .icon = IconKind::Play,
@@ -1397,71 +1405,71 @@ View SlideStageView(OfficeController controller, bool editable) {
           const std::size_t last_r = tbl.rows.empty() ? 0 : (tbl.rows.size() - 1);
           const std::size_t last_c = tbl.ColCount() == 0 ? 0 : (tbl.ColCount() - 1);
           items.push_back({.label = l_rb, .icon = IconKind::RowPlus, .on_select = [controller, ei, last_r] {
-            controller.InsertSlideTableRow(ei, last_r, true);
+            controller.Presentation().InsertTableRow(ei, last_r, true);
           }});
           items.push_back({.label = l_cr, .icon = IconKind::ColPlus, .on_select = [controller, ei, last_c] {
-            controller.InsertSlideTableColumn(ei, last_c, true);
+            controller.Presentation().InsertTableColumn(ei, last_c, true);
           }});
           items.push_back({.label = l_dr, .icon = IconKind::Trash, .on_select = [controller, ei, last_r] {
-            controller.DeleteSlideTableRow(ei, last_r);
+            controller.Presentation().DeleteTableRow(ei, last_r);
           }});
           items.push_back({.label = l_dc, .icon = IconKind::Trash, .on_select = [controller, ei, last_c] {
-            controller.DeleteSlideTableColumn(ei, last_c);
+            controller.Presentation().DeleteTableColumn(ei, last_c);
           }});
           items.push_back({.is_divider = true});
         }
       }
 
       items.push_back({.label = l_front, .icon = IconKind::ArrowUp, .on_select = [controller, ei] {
-        controller.ReorderSlideElementZ(ei, true);
+        controller.Presentation().ReorderElementZ(ei, true);
       }});
       items.push_back({.label = l_fwd, .icon = IconKind::ArrowUp, .on_select = [controller, ei] {
-        controller.StepSlideElementZ(ei, true);
+        controller.Presentation().StepElementZ(ei, true);
       }});
       items.push_back({.label = l_bwd, .icon = IconKind::ArrowDown, .on_select = [controller, ei] {
-        controller.StepSlideElementZ(ei, false);
+        controller.Presentation().StepElementZ(ei, false);
       }});
       items.push_back({.label = l_back, .icon = IconKind::ArrowDown, .on_select = [controller, ei] {
-        controller.ReorderSlideElementZ(ei, false);
+        controller.Presentation().ReorderElementZ(ei, false);
       }});
       items.push_back({.is_divider = true});
       items.push_back({.label = l_rot90, .icon = IconKind::Orient, .on_select = [controller] {
-        controller.RotateSelectedSlideElementsBy(90.0);
+        controller.Presentation().RotateSelectedElementsBy(90.0);
       }});
       items.push_back({.label = l_rotrst, .icon = IconKind::Orient, .on_select = [controller, ei] {
-        controller.RotateSlideElement(ei, 0.0);
+        controller.Presentation().RotateElement(ei, 0.0);
       }});
       items.push_back({.label = l_dup_el, .icon = IconKind::Duplicate, .on_select = [controller, ei] {
-        controller.DuplicateSlideElement(ei);
+        controller.Presentation().DuplicateElement(ei);
       }});
       items.push_back({.label = l_del_el, .shortcut = "Del", .icon = IconKind::Trash, .on_select = [controller] {
-        controller.RemoveSelectedSlideElements();
+        controller.Presentation().RemoveSelectedElements();
       }});
       items.push_back({.is_divider = true});
       items.push_back({.label = l_al_l, .icon = IconKind::AlignLeft, .on_select = [controller] {
-        controller.AlignSelectedSlideElements("left");
+        controller.Presentation().AlignElements(SlideAlignment::Left);
       }});
       items.push_back({.label = l_al_c, .icon = IconKind::AlignCenter, .on_select = [controller] {
-        controller.AlignSelectedSlideElements("center");
+        controller.Presentation().AlignElements(SlideAlignment::Center);
       }});
       items.push_back({.label = l_al_r, .icon = IconKind::AlignRight, .on_select = [controller] {
-        controller.AlignSelectedSlideElements("right");
+        controller.Presentation().AlignElements(SlideAlignment::Right);
       }});
       items.push_back({.label = l_al_t, .icon = IconKind::ArrowUp, .on_select = [controller] {
-        controller.AlignSelectedSlideElements("top");
+        controller.Presentation().AlignElements(SlideAlignment::Top);
       }});
       items.push_back({.label = l_al_m, .icon = IconKind::AlignCenter, .on_select = [controller] {
-        controller.AlignSelectedSlideElements("middle");
+        controller.Presentation().AlignElements(SlideAlignment::Middle);
       }});
       items.push_back({.label = l_al_b, .icon = IconKind::ArrowDown, .on_select = [controller] {
-        controller.AlignSelectedSlideElements("bottom");
+        controller.Presentation().AlignElements(SlideAlignment::Bottom);
       }});
-      if (controller.SelectedSlideElements().size() >= 3) {
+      if (controller.Presentation().SelectedElements().size() >= 3) {
         items.push_back({.label = l_dh, .icon = IconKind::AlignCenter, .on_select = [controller] {
-          controller.AlignSelectedSlideElements("distribute_h");
+          controller.Presentation().AlignElements(SlideAlignment::DistributeHorizontal);
         }});
         items.push_back({.label = l_dv, .icon = IconKind::AlignCenter, .on_select = [controller] {
-          controller.AlignSelectedSlideElements("distribute_v");
+          controller.Presentation().AlignElements(SlideAlignment::DistributeVertical);
         }});
       }
       items.push_back({.is_divider = true});
@@ -1478,15 +1486,15 @@ View SlideStageView(OfficeController controller, bool editable) {
       }
     }});
     items.push_back({.is_divider = true});
-    items.push_back({.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { controller.AddSlide(); }});
-    items.push_back({.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.DuplicateActiveSlide(); }});
+    items.push_back({.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { controller.Presentation().AddSlide(); }});
+    items.push_back({.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.Presentation().DuplicateActiveSlide(); }});
     items.push_back({.is_divider = true});
-    items.push_back({.label = l_tb, .icon = IconKind::TextBox, .on_select = [controller] { controller.AddTextBoxToActiveSlide(); }});
-    items.push_back({.label = l_tbl, .icon = IconKind::Table, .on_select = [controller] { controller.AddTableToActiveSlide(3, 3); }});
-    items.push_back({.label = l_ch, .icon = IconKind::Chart, .on_select = [controller] { controller.AddChartToActiveSlide(ChartKind::Bar, "Metrics"); }});
+    items.push_back({.label = l_tb, .icon = IconKind::TextBox, .on_select = [controller] { controller.Presentation().AddTextBox(); }});
+    items.push_back({.label = l_tbl, .icon = IconKind::Table, .on_select = [controller] { controller.Presentation().AddTable(3, 3); }});
+    items.push_back({.label = l_ch, .icon = IconKind::Chart, .on_select = [controller] { controller.Presentation().AddChart(ChartKind::Bar, "Metrics"); }});
     items.push_back({.is_divider = true});
-    items.push_back({.label = l_play, .icon = IconKind::Play, .on_select = [controller] { controller.SetPresenting(true); }});
-    items.push_back({.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.DeleteActiveSlide(); }});
+    items.push_back({.label = l_play, .icon = IconKind::Play, .on_select = [controller] { controller.Presentation().SetPresenting(true); }});
+    items.push_back({.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.Presentation().DeleteActiveSlide(); }});
     ShowOfficeContextMenuAt(stage_ctx, pos, pal, std::move(mini_bar), std::move(items), 238.0F);
   };
 
@@ -1495,9 +1503,9 @@ View SlideStageView(OfficeController controller, bool editable) {
       internal::SlideStageCallbacks{
           .on_context_menu = open_slide_ctx,
           .on_double_click_element = [controller, stage_ctx, pal](std::size_t ei, Rect rect) {
-            if (const OfficeDocument* d = controller.Document(); d && d->PresentationData()) {
-              const auto& sls = d->PresentationData()->slides;
-              const std::size_t si = controller.ActiveSlideIndex();
+            if (const OfficeDocument* d = controller.Document(); d && d->AsPresentation()) {
+              const auto& sls = d->AsPresentation()->slides;
+              const std::size_t si = controller.Presentation().ActiveSlideIndex();
               if (si < sls.size() && ei < sls[si].elements.size() &&
                   sls[si].elements[ei].kind == SlideElementKind::Video && sls[si].elements[ei].video.has_value()) {
                 stage_ctx.ShowAt({rect.x + rect.width * 0.5F, rect.y + 40.0F},
@@ -1530,13 +1538,14 @@ View SlideStageView(OfficeController controller, bool editable) {
 
 [[huxerui::composable]]
 View SlideNotesView(OfficeController controller, bool editable) {
+  ControllerAccess::BindEvents(controller, UseEvents());
   const OfficePalette pal = PaletteFor(DocumentFormat::Pptx);
   const OfficeDocument* doc = controller.Document();
-  if (!doc || !doc->PresentationData() || doc->PresentationData()->slides.empty()) {
+  if (!doc || !doc->AsPresentation() || doc->AsPresentation()->slides.empty()) {
     return Column {}.With(Frame{.height = 0.0F});
   }
-  const std::size_t idx = std::min(controller.ActiveSlideIndex(), doc->PresentationData()->slides.size() - 1);
-  const std::string cur_notes = doc->PresentationData()->slides[idx].NotesText();
+  const std::size_t idx = std::min(controller.Presentation().ActiveSlideIndex(), doc->AsPresentation()->slides.size() - 1);
+  const std::string cur_notes = doc->AsPresentation()->slides[idx].NotesText();
   const std::uintptr_t cur_doc_ptr = reinterpret_cast<std::uintptr_t>(doc);
   const std::uint64_t doc_rev = internal::ControllerAccess::DocRevision(controller);
 
@@ -1563,7 +1572,7 @@ View SlideNotesView(OfficeController controller, bool editable) {
               .Placeholder(Tr(strings::ppt_notes_placeholder))
               .OnChanged([controller, notes_val](const TextEditingValue& v) {
                 notes_val = v;
-                controller.EditActiveSlideNotes(v.text);
+                controller.Presentation().EditActiveSlideNotes(v.text);
               })
               .With(Grow(), Padding(EdgeInsets::Symmetric(8.0F, 0.0F)), Enabled{editable})),
   }.With(

@@ -1,0 +1,279 @@
+#pragma once
+
+/// @file
+/// @brief Presentation slides, master settings, shape geometry and visual effects.
+///
+/// Include <huxerui/office/presentation/model.h> or <huxerui/office.h> and link HuxerUI::Office.
+/// Slide and element indices start at zero. Slide::index is the one-based slide number.
+
+#include <huxerui/office/model.h>
+
+namespace huxerui::office {
+
+/// @brief Visual effect used when entering a slide.
+enum class SlideTransitionEffect : std::uint8_t {
+  /// Switch immediately.
+  None,
+  /// Fade between slides.
+  Fade,
+  /// Push the previous slide off the stage.
+  Push,
+  /// Reveal the new slide with a moving edge.
+  Wipe,
+  /// Scale the incoming slide into place.
+  Zoom,
+};
+
+/// @brief Built-in color schemes for the slide stage.
+enum class SlideTheme : std::uint8_t {
+  /// White canvas with coral accents.
+  WpsCoral,
+  /// White canvas with blue accents.
+  OfficeBlue,
+  /// Pale green canvas with green accents.
+  Emerald,
+  /// Dark navy canvas with light text.
+  Midnight,
+  /// Violet accents and dark purple headings.
+  Royal,
+  /// Neutral grayscale palette.
+  Minimal,
+};
+
+/// @brief Built-in slide layout presets for the editor.
+enum class SlideLayout : std::uint8_t {
+  /// Title and subtitle.
+  TitleSlide,
+  /// Title above the main content.
+  TitleAndContent,
+  /// Two side-by-side content areas.
+  TwoColumn,
+  /// Heading for a new section.
+  SectionHeader,
+  /// Image with a caption.
+  PictureAndCaption,
+  /// Unstructured slide.
+  Blank,
+};
+
+/// @brief Built-in layout name used by PowerPoint. Imported layouts may have custom names.
+/// @param layout Built-in slide layout.
+/// @return Static UTF-8 name associated with the built-in preset.
+std::string_view SlideLayoutName(SlideLayout layout) noexcept;
+
+/// @brief OOXML transition element name, without the namespace prefix.
+/// @param transition Effect to convert to an OOXML name.
+/// @return Local XML element name, or "none" when no effect is configured.
+std::string_view SlideTransitionName(SlideTransitionEffect transition) noexcept;
+
+/// @brief Semantic role of a positioned element on a presentation slide.
+enum class SlideElementKind {
+  /// Title or centered-title placeholder.
+  Title,
+  /// Subtitle placeholder.
+  Subtitle,
+  /// Main body content placeholder.
+  Body,
+  /// Free-form text shape.
+  TextBox,
+  /// DrawingML table inside a graphicFrame.
+  Table,
+  /// Embedded image shape.
+  Picture,
+  /// Composite group of nested child elements (p:grpSp).
+  Group,
+  /// Embedded chart graphic.
+  Chart,
+  /// SmartArt / diagram graphic placeholder.
+  Diagram,
+  /// Unclassified graphic or geometric shape.
+  Shape,
+  /// Embedded or linked video player card.
+  Video,
+};
+
+/// @brief Geometric vector preset for slide shape elements.
+enum class SlideShapeKind {
+  /// Default non-geometric text container.
+  None,
+  /// Sharp-cornered rectangle.
+  Rectangle,
+  /// Rounded rectangle card.
+  RoundedRect,
+  /// Circle or ellipse.
+  Ellipse,
+  /// Block right-pointing arrow.
+  ArrowRight,
+  /// Pill-shaped highlight badge.
+  Badge,
+  /// Straight vector line segment.
+  Line,
+  /// Double-headed horizontal arrow.
+  DoubleArrow,
+  /// Elbow or straight connector line with end arrowhead.
+  Connector,
+};
+
+/// @brief Click-step entrance animation effect played on a SlideElement during slideshow mode.
+enum class EntranceAnimation {
+  /// Always visible immediately when the slide enters.
+  None,
+  /// Appears instantaneously on click step.
+  Appear,
+  /// Fades smoothly in on click step.
+  Fade,
+  /// Slides upward into place while fading in on click step.
+  FlyIn,
+};
+
+/// @brief One positioned element on a PowerPoint slide.
+struct SlideElement {
+  /// Semantic element category.
+  SlideElementKind kind = SlideElementKind::Shape;
+  /// Vector shape geometry preset when kind == SlideElementKind::Shape.
+  SlideShapeKind shape_kind = SlideShapeKind::None;
+  /// Click-step entrance animation played in slideshow mode.
+  EntranceAnimation entrance_animation = EntranceAnimation::None;
+  /// Shape identifier (cNvPr/@id).
+  std::string id;
+  /// Shape display name (cNvPr/@name).
+  std::string name;
+  /// Optional logical group identifier linking sibling elements moved together.
+  std::string group_id;
+  /// Horizontal offset from the slide's top-left corner in typographic points.
+  double x_pt = 0.0;
+  /// Vertical offset from the slide's top-left corner in typographic points.
+  double y_pt = 0.0;
+  /// Element width in typographic points.
+  double width_pt = 0.0;
+  /// Element height in typographic points.
+  double height_pt = 0.0;
+  /// Clockwise rotation angle in degrees.
+  double rotation_deg = 0.0;
+  /// Element fill opacity multiplier in [0.1, 1.0].
+  double opacity = 1.0;
+  /// True when a soft drop shadow is rendered beneath the element.
+  bool has_shadow = false;
+  /// True when the element outline uses a dashed stroke pattern.
+  bool dashed_stroke = false;
+  /// True when a text box is rendered without a visible border or card background.
+  bool borderless = false;
+  /// Optional six-digit uppercase RGB hex shape fill color without '#'.
+  std::string fill_rgb;
+  /// Optional six-digit uppercase RGB hex second stop for a linear gradient fill.
+  std::string gradient_end_rgb;
+  /// Optional six-digit uppercase RGB hex shape outline color without '#'.
+  std::string stroke_rgb;
+  /// Optional six-digit uppercase RGB hex text foreground color without '#'.
+  std::string text_rgb;
+  /// Optional explicit font size in typographic points.
+  std::optional<double> font_size_pt;
+  /// Optional horizontal text alignment override inside the element.
+  ParagraphAlign align = ParagraphAlign::Default;
+  /// Paragraphs contained in text shapes and placeholders.
+  std::vector<OfficeParagraph> paragraphs;
+  /// Populated when kind == SlideElementKind::Table.
+  std::optional<OfficeTable> table;
+  /// Document-local MediaAsset::id when kind == SlideElementKind::Picture.
+  std::string image_id;
+  /// Alternative description text for images.
+  std::string alt_text;
+  /// Populated when kind == SlideElementKind::Video.
+  std::optional<OfficeVideo> video;
+  /// Populated when kind == SlideElementKind::Chart.
+  std::optional<OfficeChart> chart;
+  /// Nested elements when kind == SlideElementKind::Group.
+  std::vector<SlideElement> children;
+
+  /// @brief Flattens paragraph, table, and child-group text into plain UTF-8 text.
+  /// @return Plain UTF-8 element text.
+  std::string PlainText() const;
+
+  bool operator==(const SlideElement&) const = default;
+};
+
+/// @brief Lightweight descriptor returned by PresentationReader::SlideSummaries() without parsing slide XML.
+struct SlideSummary {
+  /// 0-based slide index in presentation order.
+  std::size_t index = 0;
+  /// Numeric slide identifier from presentation.xml.
+  std::string slide_id;
+  /// Canonical OPC part path (for example, "ppt/slides/slide1.xml").
+  std::string part_path;
+  /// Cached title preview when available, or empty before parsing.
+  std::string title_preview;
+  /// True when the slide is marked hidden.
+  bool hidden = false;
+
+  bool operator==(const SlideSummary&) const = default;
+};
+
+/// @brief One parsed and editable slide in a Presentation.
+struct Slide {
+  /// 1-based presentation order index.
+  std::uint32_t index = 0;
+  /// Numeric slide identifier from presentation.xml.
+  std::string slide_id;
+  /// Slide layout display name resolved from the slideLayout relationship, when available.
+  std::string layout_name;
+  /// Primary title text extracted from the Title placeholder.
+  std::string title;
+  /// True when show="0" on <p:sld>.
+  bool hidden = false;
+  /// Ordered visual elements on the slide.
+  std::vector<SlideElement> elements;
+  /// Speaker notes paragraphs parsed from the linked notesSlide part.
+  std::vector<OfficeParagraph> notes;
+  /// Slide review comments.
+  std::vector<OfficeComment> comments;
+  /// Slide transition effect name ("none", "fade", "push", "wipe", "zoom").
+  SlideTransitionEffect transition = SlideTransitionEffect::None;
+  /// Optional six-digit uppercase RGB custom slide background override without '#'.
+  std::string background_rgb;
+
+  /// @brief Concatenates speaker notes paragraphs with newline separators.
+  /// @return Plain UTF-8 speaker notes text.
+  std::string NotesText() const;
+
+  bool operator==(const Slide&) const = default;
+};
+
+/// @brief Slide Master branding, header/footer, and shared visual defaults applied across a Presentation.
+struct SlideMaster {
+  /// Optional header text displayed near the top of content slides.
+  std::string header_text;
+  /// Optional footer text displayed near the bottom of slides.
+  std::string footer_text;
+  /// Optional brand or logo text badge rendered in the slide header corner.
+  std::string logo_text;
+  /// Optional six-digit uppercase RGB accent override without '#'.
+  std::string accent_rgb;
+  /// Optional six-digit uppercase RGB default slide background without '#'.
+  std::string background_rgb;
+  /// Optional default font family applied across master text.
+  std::string font_family;
+  /// Whether slide numbers are displayed in the footer.
+  bool show_slide_number = true;
+
+  bool operator==(const SlideMaster&) const = default;
+};
+
+/// @brief Parsed and editable payload of a PresentationML (.pptx) deck.
+struct Presentation {
+  /// Slide canvas width in typographic points (default 16:9 widescreen: 960 pt).
+  double slide_width_pt = 960.0;
+  /// Slide canvas height in typographic points (default 16:9 widescreen: 540 pt).
+  double slide_height_pt = 540.0;
+  /// Slides in presentation order.
+  std::vector<Slide> slides;
+  /// Unique font family names observed while parsing slide runs.
+  std::vector<std::string> fonts_used;
+  /// Visual presentation theme identifier ("wps_coral", "office_blue", "emerald", "midnight", "minimal").
+  SlideTheme theme = SlideTheme::WpsCoral;
+  /// Presentation-wide Slide Master settings synced across all slides.
+  SlideMaster master;
+
+  bool operator==(const Presentation&) const = default;
+};
+
+} // namespace huxerui::office
