@@ -53,7 +53,7 @@ if (NOT TARGET HuxerUI::Print)
     huxerui_use_library(huxerui_office
             TARGET HuxerUI::Print
             URL "https://github.com/HuxerUI/Lib-Print.git"
-            COMMIT "a0af407ca64a440c8bde09a1cb08eb357af28dcb"
+            COMMIT "19122b0df62187c0895dba9ded26d58d9b2e4c21"
     )
 else ()
     huxerui_use_library(huxerui_office TARGET HuxerUI::Print)
