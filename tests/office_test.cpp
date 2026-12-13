@@ -122,6 +122,45 @@ void TestOle2AndEncryptedProbe() {
   EXPECT(!opened_doc.Succeeded() && opened_doc.Error().code == OfficeErrorCode::LegacyBinaryFormat);
 }
 
+void TestSlideLayoutInheritance() {
+  const internal::ZipWriteEntry entries[] = {
+      {"ppt/presentation.xml", ToBytes(R"(<presentation xmlns:r="r"><sldIdLst><sldId id="256" r:id="s"/></sldIdLst></presentation>)")},
+      {"ppt/_rels/presentation.xml.rels", ToBytes(R"(<Relationships>
+        <Relationship Id="s" Type="urn:rel/slide" Target="slides/slide1.xml"/>
+        <Relationship Id="m" Type="urn:rel/slideMaster" Target="slideMasters/slideMaster1.xml"/></Relationships>)")},
+      {"ppt/slides/slide1.xml", ToBytes(R"(<sld><cSld><spTree><sp><nvSpPr><nvPr><ph type="title"/></nvPr></nvSpPr>
+        <spPr/><txBody><p><r><t>Hello</t></r></p></txBody></sp></spTree></cSld></sld>)")},
+      {"ppt/slides/_rels/slide1.xml.rels", ToBytes(R"(<Relationships>
+        <Relationship Id="l" Type="urn:rel/slideLayout" Target="../slideLayouts/slideLayout2.xml"/></Relationships>)")},
+      {"ppt/slideLayouts/slideLayout2.xml", ToBytes(R"(<sldLayout><cSld name="Cover"><spTree>
+        <sp><nvSpPr><nvPr><ph type="title"/></nvPr></nvSpPr><spPr><xfrm><off x="12700" y="25400"/>
+        <ext cx="1270000" cy="254000"/></xfrm></spPr></sp>
+        <sp><spPr><solidFill><schemeClr val="accent1"/></solidFill></spPr></sp></spTree></cSld></sldLayout>)")},
+      {"ppt/slideLayouts/_rels/slideLayout2.xml.rels", ToBytes(R"(<Relationships>
+        <Relationship Id="m" Type="urn:rel/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>)")},
+      {"ppt/slideMasters/slideMaster1.xml", ToBytes(R"(<sldMaster><cSld><bg><bgRef><schemeClr val="bg2"/></bgRef></bg></cSld>
+        <clrMap bg2="dk1"/><txStyles><titleStyle><lvl1pPr><defRPr sz="2300"><solidFill>
+        <schemeClr val="accent1"/></solidFill></defRPr></lvl1pPr></titleStyle></txStyles></sldMaster>)")},
+      {"ppt/slideMasters/_rels/slideMaster1.xml.rels", ToBytes(R"(<Relationships>
+        <Relationship Id="l" Type="urn:rel/slideLayout" Target="../slideLayouts/slideLayout2.xml"/>
+        <Relationship Id="t" Type="urn:rel/theme" Target="../theme/theme1.xml"/></Relationships>)")},
+      {"ppt/theme/theme1.xml", ToBytes(R"(<theme><clrScheme><accent1><srgbClr val="2266AA"/></accent1></clrScheme></theme>)")},
+  };
+  auto bytes = internal::BuildZipArchive(entries);
+  for (int i = 0; i < 2; ++i) {
+    auto opened = OfficeDocument::Open(bytes.Value());
+    EXPECT(opened.Succeeded());
+    if (!opened.Succeeded()) return;
+    const auto& slide = opened.Value().AsPresentation()->slides.front();
+    EXPECT(slide.layout_name == "Cover" && slide.inherited_background_rgb == "000000");
+    EXPECT(slide.inherited_elements.size() == 1 && slide.inherited_elements.front().fill_rgb == "2266AA");
+    EXPECT(slide.elements.size() == 1 && slide.elements.front().width_pt == 100);
+    EXPECT(slide.elements.front().text_rgb == "2266AA" && slide.elements.front().font_size_pt == 23);
+    bytes = opened.Value().SaveToBytes();
+    EXPECT(bytes.Succeeded());
+  }
+}
+
 void TestSpreadsheetThemeAndStyles() {
   const internal::ZipWriteEntry entries[] = {
       {"xl/workbook.xml", ToBytes(R"(<workbook xmlns:r="rel"><sheets><sheet name="Data" sheetId="1" r:id="s"/></sheets></workbook>)")},
@@ -1941,6 +1980,7 @@ int main() {
   TestOle2AndEncryptedProbe();
   TestWordStyleInheritance();
   TestWordParagraphAndTableGeometry();
+  TestSlideLayoutInheritance();
   TestSpreadsheetThemeAndStyles();
   TestSharedFormulas();
   TestWordRunningFields();

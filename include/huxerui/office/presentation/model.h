@@ -196,6 +196,10 @@ struct SlideElement {
   bool flip_horizontal = false;
   /// Mirror vertically in local coordinates before applying rotation.
   bool flip_vertical = false;
+  /// PresentationML placeholder kind when linked to a slide layout.
+  std::string placeholder_type;
+  /// Placeholder index in the linked layout.
+  std::optional<std::uint32_t> placeholder_index;
 
   /// @brief Flattens paragraph, table, and child-group text into plain UTF-8 text.
   /// @return Plain UTF-8 element text.
@@ -242,6 +246,13 @@ struct Slide {
   SlideTransitionEffect transition = SlideTransitionEffect::None;
   /// Optional six-digit uppercase RGB custom slide background override without '#'.
   std::string background_rgb;
+
+  /// Original layout part used for inherited formatting and round trips.
+  std::string layout_part;
+  /// Master and layout artwork, painted below editable slide elements.
+  std::vector<SlideElement> inherited_elements;
+  /// Effective background inherited from the slide layout or master.
+  std::string inherited_background_rgb;
 
   /// @brief Concatenates speaker notes paragraphs with newline separators.
   /// @return Plain UTF-8 speaker notes text.

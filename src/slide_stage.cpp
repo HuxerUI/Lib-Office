@@ -436,7 +436,7 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
   auto with_alpha = [&](Color c) -> Color {
     return Color{c.red, c.green, c.blue, std::clamp(c.alpha * eff_alpha, 0.0F, 1.0F)};
   };
-  const Color fill_c = with_alpha(!el.fill_rgb.empty()
+  const Color fill_c = !slide.layout_part.empty() && el.fill_rgb.empty() ? Color::Transparent() : with_alpha(!el.fill_rgb.empty()
                                       ? ParseHexColor(el.fill_rgb, Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.14F})
                                       : Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.12F});
   const bool has_grad = !el.fill_rgb.empty() && !el.gradient_end_rgb.empty();
@@ -444,7 +444,7 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
   const Brush shape_brush = has_grad
                                 ? Brush(LinearGradient{.stops = {{0.0F, fill_c}, {1.0F, grad_end_c}}})
                                 : Brush(fill_c);
-  const Color stroke_c = with_alpha(!el.stroke_rgb.empty() ? ParseHexColor(el.stroke_rgb, theme.stripe) : theme.stripe);
+  const Color stroke_c = !slide.layout_part.empty() && el.stroke_rgb.empty() ? Color::Transparent() : with_alpha(!el.stroke_rgb.empty() ? ParseHexColor(el.stroke_rgb, theme.stripe) : theme.stripe);
   StrokeStyle shape_stroke{.width = std::max(0.75F, 1.5F * scale)};
   if (el.dashed_stroke) shape_stroke.dash_pattern = {6.0F * scale, 4.0F * scale};
   const Color shadow_col = Color::Rgb(15, 23, 42, 0.18F);
@@ -1296,7 +1296,8 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
   const Color master_bg = pres.master.background_rgb.empty()
                               ? theme.slide_bg
                               : ParseHexColor(pres.master.background_rgb, theme.slide_bg);
-  const Color bg = slide.background_rgb.empty() ? master_bg : ParseHexColor(slide.background_rgb, master_bg);
+  const Color inherited = ParseHexColor(slide.inherited_background_rgb, master_bg);
+  const Color bg = ParseHexColor(slide.background_rgb, inherited);
   const double slide_w = std::max(100.0, pres.slide_width_pt);
   const double slide_h = std::max(100.0, pres.slide_height_pt);
   const float scale = static_cast<float>(stage_rect.width / slide_w);
@@ -1306,7 +1307,14 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
 
   // Slide paper + top theme/master accent stripe
   paint.DrawRect({0.0F, 0.0F, stage_rect.width, stage_rect.height}, bg);
-  paint.DrawRect({0.0F, 0.0F, stage_rect.width, std::max(2.0F, 6.0F * scale)}, theme.stripe);
+  if (slide.layout_part.empty()) {
+    paint.DrawRect({0.0F, 0.0F, stage_rect.width, std::max(2.0F, 6.0F * scale)}, theme.stripe);
+  }
+  for (const auto& el : slide.inherited_elements) {
+    const Rect box{static_cast<float>(el.x_pt) * scale, static_cast<float>(el.y_pt) * scale,
+                   static_cast<float>(el.width_pt) * scale, static_cast<float>(el.height_pt) * scale};
+    PaintSlideElementWithRotation(labels, paint, doc, slide, el, box, scale, theme, el.rotation_deg);
+  }
 
   // Slide Master header & brand logo badge
   if (scale >= 0.35F) {
@@ -1383,7 +1391,7 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
                      TextStyle{Font::System(std::max(5.5F, 9.5F * scale)), theme.footer_ink},
                      TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
     }
-    if (pres.master.show_slide_number && scale >= 0.42F) {
+    if (slide.layout_part.empty() && pres.master.show_slide_number && scale >= 0.42F) {
       const std::string foot = std::to_string(slide.index) + " / " + std::to_string(pres.slides.size());
       paint.DrawText({stage_rect.width - 96.0F * scale, stage_rect.height - 24.0F * scale, 72.0F * scale, 16.0F * scale},
                      foot,

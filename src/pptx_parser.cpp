@@ -1,3 +1,4 @@
+#include "internal/drawing_theme.h"
 #include "internal/format_parsers.h"
 #include "internal/comment_threads.h"
 #include "internal/text_util.h"
@@ -338,6 +339,130 @@ OfficeTable ParseDrawingTable(pugi::xml_node tbl_node,
   return table;
 }
 
+pugi::xml_node Placeholder(pugi::xml_node shape) {
+  return FindChildLocal(FindChildLocal(shape.first_child(), "nvPr"), "ph");
+}
+
+pugi::xml_node MatchPlaceholder(pugi::xml_node tree, pugi::xml_node ph, bool master) {
+  if (!ph) return {};
+  const auto role = [](pugi::xml_node node) -> std::string_view {
+    const auto kind = AttrLocal(node, "type").value_or("obj");
+    if (kind == "title" || kind == "ctrTitle") return "title";
+    if (kind == "dt" || kind == "ftr" || kind == "sldNum" || kind == "hdr") return kind;
+    return "body";
+  };
+  for (auto shape : tree.children()) {
+    auto other = Placeholder(shape);
+    if (!other) continue;
+    if (master ? role(ph) == role(other) : ph.attribute("idx").as_uint() == other.attribute("idx").as_uint()) {
+      return shape;
+    }
+  }
+  return {};
+}
+
+void InheritProperties(pugi::xml_node target, pugi::xml_node source) {
+  if (!source || !target) return;
+  for (auto attr : source.attributes()) {
+    if (!target.attribute(attr.name())) target.append_copy(attr);
+  }
+  for (auto value : source.children()) {
+    const auto name = NodeLocalName(value);
+    if ((name == "buNone" || name == "buChar" || name == "buAutoNum") &&
+        (FindChildLocal(target, "buNone") || FindChildLocal(target, "buChar") || FindChildLocal(target, "buAutoNum"))) continue;
+    if (!FindChildLocal(target, name)) target.append_copy(value);
+    else if (name == "defRPr") InheritProperties(FindChildLocal(target, name), value);
+  }
+}
+
+void ResolveSlideTheme(pugi::xml_node node, const DrawingTheme& theme) {
+  for (auto child : node.children()) {
+    const auto name = NodeLocalName(child);
+    if (name == "schemeClr" || name == "sysClr" || name == "srgbClr") {
+      const auto rgb = theme.Resolve(node);
+      if (!rgb.empty()) {
+        child.set_name("a:srgbClr");
+        child.attribute("val").set_value(rgb.c_str());
+      }
+    } else if (name == "latin" || name == "ea") {
+      auto attr = child.attribute("typeface");
+      const std::string_view face = attr.value();
+      if (face.starts_with("+mj-")) attr.set_value(theme.major_font.c_str());
+      else if (face.starts_with("+mn-")) attr.set_value(theme.minor_font.c_str());
+    } else ResolveSlideTheme(child, theme);
+  }
+}
+
+void ApplySlideLayout(pugi::xml_node tree, pugi::xml_node layout, pugi::xml_node master,
+                      pugi::xml_node styles, const DrawingTheme& theme) {
+  for (auto shape : tree.children()) {
+    const auto kind = NodeLocalName(shape);
+    if (kind == "grpSp") {
+      ApplySlideLayout(shape, {}, {}, styles, theme);
+      continue;
+    }
+    if (kind != "sp" && kind != "pic" && kind != "graphicFrame" && kind != "cxnSp") continue;
+    const auto ph = Placeholder(shape);
+    const auto layout_shape = MatchPlaceholder(layout, ph, false);
+    const auto master_shape = MatchPlaceholder(master, layout_shape ? Placeholder(layout_shape) : ph, true);
+    auto props = FindChildLocal(shape, "spPr");
+    if (!props && kind != "graphicFrame") props = shape.append_child("p:spPr");
+    auto body = FindChildLocal(shape, "txBody");
+    auto body_props = FindChildLocal(body, "bodyPr");
+    if (body && !body_props) body_props = body.prepend_child("a:bodyPr");
+    for (auto parent : {layout_shape, master_shape}) {
+      if (!parent) continue;
+      auto from = FindChildLocal(parent, "spPr");
+      if (kind == "graphicFrame" && !FindChildLocal(shape, "xfrm")) shape.append_copy(FindChildLocal(from, "xfrm"));
+      for (auto child : from.children()) {
+        const auto name = NodeLocalName(child);
+        if (name == "solidFill" && FindChildLocal(props, "noFill")) continue;
+        if (!FindChildLocal(props, name)) props.append_copy(child);
+      }
+      InheritProperties(body_props, FindChildLocal(FindChildLocal(parent, "txBody"), "bodyPr"));
+    }
+    const auto role = AttrLocal(ph, "type").value_or("obj");
+    const bool title = role == "title" || role == "ctrTitle";
+    auto defaults = FindChildLocal(styles, title ? "titleStyle" : (ph ? "bodyStyle" : "otherStyle"));
+    const auto style = FindChildLocal(shape, "style");
+    const auto fill_ref = FindChildLocal(style, "fillRef");
+    if (!FindChildLocal(props, "solidFill") && !FindChildLocal(props, "noFill") &&
+        !FindChildLocal(props, "gradFill") && fill_ref.attribute("idx").as_uint() > 0) {
+      props.append_child("a:solidFill").append_copy(fill_ref.first_child());
+    }
+    for (auto p : body.children()) {
+      if (NodeLocalName(p) != "p") continue;
+      auto ppr = FindChildLocal(p, "pPr");
+      if (!ppr) ppr = p.prepend_child("a:pPr");
+      const auto level = "lvl" + std::to_string(1 + std::min(8U, ppr.attribute("lvl").as_uint())) + "pPr";
+      for (auto ancestor : {shape, layout_shape, master_shape}) {
+        auto list = FindChildLocal(FindChildLocal(ancestor, "txBody"), "lstStyle");
+        InheritProperties(ppr, FindChildLocal(list, level));
+        InheritProperties(ppr, FindChildLocal(list, "defPPr"));
+      }
+      InheritProperties(ppr, FindChildLocal(defaults, level));
+      for (auto run : p.children()) {
+        if (NodeLocalName(run) != "r" && NodeLocalName(run) != "fld") continue;
+        auto rpr = FindChildLocal(run, "rPr");
+        if (!rpr) rpr = run.prepend_child("a:rPr");
+        InheritProperties(rpr, FindChildLocal(ppr, "defRPr"));
+        if (!FindChildLocal(rpr, "solidFill")) {
+          auto ref = FindChildLocal(style, "fontRef");
+          if (ref.first_child()) rpr.append_child("a:solidFill").append_copy(ref.first_child());
+        }
+      }
+    }
+    ResolveSlideTheme(shape, theme);
+  }
+}
+
+void ReadPlaceholder(pugi::xml_node node, SlideElement& el) {
+  if (auto ph = Placeholder(node)) {
+    el.placeholder_type = ph.attribute("type").as_string("obj");
+    if (auto idx = ph.attribute("idx")) el.placeholder_index = idx.as_uint();
+  }
+}
+
 void ParseShapeTree(const PackageImpl& pkg,
                     std::vector<MediaAsset>* media,
                     bool extract_media_bytes,
@@ -356,8 +481,9 @@ void ParseShapeTree(const PackageImpl& pkg,
       }
       continue;
     }
-    if (ln == "sp") {
+    if (ln == "sp" || ln == "cxnSp") {
       SlideElement el;
+      ReadPlaceholder(c, el);
       el.kind = SlideElementKind::TextBox;
       bool is_placeholder = false;
       bool is_txbox = false;
@@ -400,6 +526,7 @@ void ParseShapeTree(const PackageImpl& pkg,
       }
     } else if (ln == "pic") {
       SlideElement el;
+      ReadPlaceholder(c, el);
       el.kind = SlideElementKind::Picture;
       if (auto nv = FindChildLocal(c, "nvPicPr")) {
         if (auto cnv = FindChildLocal(nv, "cNvPr")) {
@@ -445,6 +572,7 @@ void ParseShapeTree(const PackageImpl& pkg,
       out.push_back(std::move(el));
     } else if (ln == "graphicFrame") {
       SlideElement el;
+      ReadPlaceholder(c, el);
       el.kind = SlideElementKind::Shape;
       if (auto nv = FindChildLocal(c, "nvGraphicFramePr")) {
         if (auto cnv = FindChildLocal(nv, "cNvPr")) {
@@ -492,6 +620,75 @@ void ParseShapeTree(const PackageImpl& pkg,
       if (!grp.children.empty()) out.push_back(std::move(grp));
     }
   }
+}
+
+struct SlideLayer {
+  std::string part;
+  pugi::xml_document xml;
+  RelationshipMap rels;
+
+  pugi::xml_node Root() const { return xml.document_element(); }
+
+  pugi::xml_node Content() const { return FindChildLocal(Root(), "cSld"); }
+
+  pugi::xml_node Tree() const { return FindChildLocal(Content(), "spTree"); }
+
+  void Load(const PackageImpl& pkg, const RelationshipMap& parent, std::string_view suffix) {
+    for (const auto& [id, rel] : parent) {
+      if (rel.is_external || !rel.type.ends_with(suffix)) continue;
+      auto data = pkg.ReadXmlPart(rel.resolved_target);
+      if (!data.Succeeded()) continue;
+      xml = std::move(data.Value());
+      part = rel.resolved_target;
+      rels = pkg.LoadRelationships(part);
+      break;
+    }
+  }
+};
+
+void ReadSlideLayers(const PackageImpl& pkg, pugi::xml_node root, const RelationshipMap& rels,
+                     std::vector<MediaAsset>* media, bool extract, std::vector<std::string>* fonts, Slide& slide) {
+  SlideLayer layout, master, theme_part;
+  layout.Load(pkg, rels, "/slideLayout");
+  master.Load(pkg, layout.rels, "/slideMaster");
+  theme_part.Load(pkg, master.rels, "/theme");
+  DrawingTheme theme;
+  if (theme_part.Root()) theme.Load(theme_part.Root());
+  slide.layout_name = layout.Content().attribute("name").value();
+  auto info = FindChildLocal(FindChildLocal(master.Tree(), "nvGrpSpPr"), "cNvPr");
+  if (!std::string_view(info.attribute("descr").value()).starts_with("slideNum=")) slide.layout_part = layout.part;
+  auto content = FindChildLocal(root, "cSld");
+  auto tree = FindChildLocal(content, "spTree");
+  auto styles = FindChildLocal(master.Root(), "txStyles");
+  for (auto layer : {master.Root(), layout.Root(), root}) {
+    auto map = FindChildLocal(layer, "clrMap");
+    if (!map) map = FindChildLocal(FindChildLocal(layer, "clrMapOvr"), "overrideClrMapping");
+    for (auto attr : map.attributes()) theme.mapping[attr.name()] = attr.value();
+  }
+  auto background = [&](pugi::xml_node csld) {
+    auto bg = FindChildLocal(csld, "bg");
+    auto fill = FindChildLocal(FindChildLocal(bg, "bgPr"), "solidFill");
+    return theme.Resolve(fill ? fill : FindChildLocal(bg, "bgRef"));
+  };
+  slide.background_rgb = background(content);
+  if (!slide.layout_part.empty()) {
+    slide.inherited_background_rgb = background(layout.Content());
+    if (slide.inherited_background_rgb.empty()) slide.inherited_background_rgb = background(master.Content());
+    ApplySlideLayout(tree, layout.Tree(), master.Tree(), styles, theme);
+    for (auto* layer : {&master, &layout}) {
+      if (layer == &master && (!layout.Root().attribute("showMasterSp").as_bool(true) ||
+                                !root.attribute("showMasterSp").as_bool(true))) continue;
+      auto art = layer->Tree();
+      for (auto shape = art.first_child(); shape;) {
+        auto next = shape.next_sibling();
+        if (Placeholder(shape)) art.remove_child(shape);
+        shape = next;
+      }
+      ApplySlideLayout(art, {}, {}, styles, theme);
+      ParseShapeTree(pkg, media, extract, fonts, art, layer->rels, slide.inherited_elements);
+    }
+  }
+  ParseShapeTree(pkg, media, extract, fonts, tree, rels, slide.elements);
 }
 
 struct PptxSharedContext {
@@ -601,20 +798,7 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
   }
 
   const RelationshipMap srels = ctx.pkg->LoadRelationships(sum.part_path);
-  if (auto csld = FindChildLocal(root, "cSld")) {
-    if (auto bg = FindChildLocal(csld, "bg")) {
-      if (auto bgpr = FindChildLocal(bg, "bgPr")) {
-        if (auto sf = FindChildLocal(bgpr, "solidFill")) {
-          if (auto srgb = FindChildLocal(sf, "srgbClr")) {
-            if (auto v = AttrLocal(srgb, "val")) slide.background_rgb = std::string(*v);
-          }
-        }
-      }
-    }
-    if (auto sp_tree = FindChildLocal(csld, "spTree")) {
-      ParseShapeTree(*ctx.pkg, media, extract_media_bytes, fonts_used, sp_tree, srels, slide.elements);
-    }
-  }
+  ReadSlideLayers(*ctx.pkg, root, srels, media, extract_media_bytes, fonts_used, slide);
   if (auto tr = FindChildLocal(root, "transition")) {
     for (pugi::xml_node ch : tr.children()) {
       if (ch.type() != pugi::node_element) continue;
@@ -698,12 +882,6 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
             c.replies.push_back(std::move(text));
           }
           if (!c.text.empty() || !c.replies.empty() || c.resolved) slide.comments.push_back(std::move(c));
-        }
-      }
-    } else if (lt.ends_with("/slidelayout")) {
-      if (auto lxml = ctx.pkg->ReadXmlPart(rel.resolved_target); lxml.Succeeded()) {
-        if (auto lc = FindChildLocal(lxml.Value().document_element(), "cSld")) {
-          if (auto nm = AttrLocal(lc, "name")) slide.layout_name = std::string(*nm);
         }
       }
     }

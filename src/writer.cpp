@@ -2126,14 +2126,65 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
   add_def("rels", "application/vnd.openxmlformats-package.relationships+xml");
   add_def("xml", "application/xml");
   add_ovr("/ppt/presentation.xml", "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml");
-  add_ovr("/ppt/slideMasters/slideMaster1.xml", "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml");
-  add_ovr("/ppt/slideLayouts/slideLayout1.xml", "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml");
-  add_ovr("/ppt/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml");
   add_ovr("/docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");
   add_ovr("/docProps/app.xml", "application/vnd.openxmlformats-officedocument.extended-properties+xml");
 
-  // Minimal valid theme1.xml, slideMaster1.xml, and slideLayout1.xml for clean WPS / PowerPoint opening
-  {
+  const auto* source = internal::PackageImpl::Source(doc);
+  std::vector<std::string> masters;
+  std::set<std::string> parts;
+  std::string default_layout = "ppt/slideLayouts/slideLayout1.xml";
+  if (source && std::any_of(pres->slides.begin(), pres->slides.end(), [](const Slide& s) {
+        return !s.layout_part.empty();
+      })) {
+    for (const auto& [id, rel] : source->LoadRelationships(source->MainPartPath())) {
+      if (!rel.is_external && rel.type.ends_with("/slideMaster") && rel.resolved_target.starts_with("ppt/slideMasters/")) {
+        masters.push_back(rel.resolved_target);
+      }
+    }
+    std::sort(masters.begin(), masters.end());
+  }
+  const bool native = !masters.empty();
+  if (native) {
+    std::vector<std::string> pending = masters;
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      const std::string part = pending[i];
+      if (!parts.insert(part).second) continue;
+      const auto& store = source->Store();
+      auto copy_part = [&](const internal::ZipEntryMeta& entry) -> OfficeResult<void> {
+        auto bytes = store.ReadEntry(entry, source->Options().max_part_bytes);
+        if (!bytes.Succeeded()) return OfficeResult<void>::Failure(std::move(bytes.Error()));
+        entries.push_back({entry.normalized_name, std::move(bytes.Value()), opts.compress});
+        return OfficeResult<void>::Success();
+      };
+      auto entry = store.FindEntry(part);
+      if (!entry) continue;
+      auto copied = copy_part(*entry);
+      if (!copied.Succeeded()) return OfficeResult<Bytes>::Failure(std::move(copied.Error()));
+      add_ovr("/" + part, source->ContentTypeForPart(part).c_str());
+      if (part.starts_with("ppt/media/")) continue;
+      auto slash = part.rfind('/') + 1;
+      auto rels = part.substr(0, slash) + "_rels/" + part.substr(slash) + ".rels";
+      if (auto links = store.FindEntry(rels)) {
+        auto result = copy_part(*links);
+        if (!result.Succeeded()) return OfficeResult<Bytes>::Failure(std::move(result.Error()));
+        for (const auto& [id, rel] : source->LoadRelationships(part)) {
+          if (rel.is_external) continue;
+          const auto& target = rel.resolved_target;
+          if (target.starts_with("ppt/slideLayouts/") || target.starts_with("ppt/theme/") ||
+              (target.starts_with("ppt/media/") && rel.type.ends_with("/image"))) pending.push_back(target);
+        }
+      }
+    }
+    if (!parts.contains(default_layout)) {
+      for (const auto& part : parts) {
+        if (part.starts_with("ppt/slideLayouts/")) { default_layout = part; break; }
+      }
+    }
+  } else {
+    masters.emplace_back("ppt/slideMasters/slideMaster1.xml");
+    add_ovr("/ppt/slideMasters/slideMaster1.xml", "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml");
+    add_ovr("/ppt/slideLayouts/slideLayout1.xml", "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml");
+    add_ovr("/ppt/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml");
     const char* kThemeXml =
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
         "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"HuxerUI\">"
@@ -2249,20 +2300,21 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
   proot.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
   proot.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
   auto sm_list = proot.append_child("p:sldMasterIdLst");
-  auto sm_id = sm_list.append_child("p:sldMasterId");
-  sm_id.append_attribute("id") = "2147483648";
-  sm_id.append_attribute("r:id") = "rMaster1";
   auto sld_list = proot.append_child("p:sldIdLst");
 
   pugi::xml_document prels;
   AddXmlDecl(prels);
   auto pr = prels.append_child("Relationships");
   pr.append_attribute("xmlns") = "http://schemas.openxmlformats.org/package/2006/relationships";
-  {
+  for (std::size_t i = 0; i < masters.size(); ++i) {
+    const std::string id = "rMaster" + std::to_string(i + 1);
+    auto sm_id = sm_list.append_child("p:sldMasterId");
+    sm_id.append_attribute("id") = 2147483648ULL + i;
+    sm_id.append_attribute("r:id") = id.c_str();
     auto mr = pr.append_child("Relationship");
-    mr.append_attribute("Id") = "rMaster1";
+    mr.append_attribute("Id") = id.c_str();
     mr.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster";
-    mr.append_attribute("Target") = "slideMasters/slideMaster1.xml";
+    mr.append_attribute("Target") = masters[i].substr(4).c_str();
   }
 
   // Track emitted media binaries to deduplicate across slides
@@ -2275,7 +2327,10 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     if (!bytes.Succeeded()) return OfficeResult<std::string>::Failure(std::move(bytes.Error()));
     const std::string ext = MediaExtFromMimeOrPath(*asset);
     add_def(ext, MimeForImageExt(ext));
-    const std::string part = "ppt/media/image" + std::to_string(next_media_idx++) + "." + ext;
+    std::string part;
+    do {
+      part = "ppt/media/image" + std::to_string(next_media_idx++) + "." + ext;
+    } while (parts.contains(part));
     entries.push_back(internal::ZipWriteEntry{
         .path = part,
         .data = std::move(bytes.Value()),
@@ -2319,7 +2374,8 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       auto lr = sr.append_child("Relationship");
       lr.append_attribute("Id") = "rLayout";
       lr.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout";
-      lr.append_attribute("Target") = "../slideLayouts/slideLayout1.xml";
+      const auto& layout = parts.contains(slide.layout_part) ? slide.layout_part : default_layout;
+      lr.append_attribute("Target") = ("../" + layout.substr(4)).c_str();
     }
     std::uint32_t next_srel = 1;
 
@@ -2369,6 +2425,19 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       txb.append_child("a:p").append_child("a:r").append_child("a:t").text().set(slide.title.c_str());
     }
 
+    auto emit_placeholder = [](pugi::xml_node nv, const SlideElement& el) {
+      auto props = nv.append_child("p:nvPr");
+      std::string type = el.placeholder_type;
+      if (type.empty()) {
+        if (el.kind == SlideElementKind::Title) type = "title";
+        else if (el.kind == SlideElementKind::Subtitle) type = "subTitle";
+        else if (el.kind == SlideElementKind::Body) type = "body";
+      }
+      if (type.empty()) return;
+      auto ph = props.append_child("p:ph");
+      ph.append_attribute("type") = type.c_str();
+      if (el.placeholder_index) ph.append_attribute("idx") = *el.placeholder_index;
+    };
     auto emit_element = [&](auto&& self, pugi::xml_node parent, const SlideElement& el) -> OfficeResult<void> {
       const double ex = el.x_pt;
       const double ey = el.y_pt;
@@ -2383,7 +2452,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         cnv.append_attribute("id") = static_cast<unsigned long long>(shape_id++);
         cnv.append_attribute("name") = el.name.empty() ? "Group" : el.name.c_str();
         nv.append_child("p:cNvGrpSpPr");
-        nv.append_child("p:nvPr");
+        emit_placeholder(nv, el);
         auto props = group.append_child("p:grpSpPr");
         EmitDrawingXfrm(props, ex, ey, ew, eh, el.rotation_deg, false, &el);
         auto xfrm = props.child("a:xfrm");
@@ -2404,7 +2473,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         cnv.append_attribute("id") = static_cast<unsigned long long>(shape_id++);
         cnv.append_attribute("name") = el.name.empty() ? "Table" : el.name.c_str();
         nv.append_child("p:cNvGraphicFramePr");
-        nv.append_child("p:nvPr");
+        emit_placeholder(nv, el);
         EmitDrawingXfrm(gf, ex, ey, ew, eh, el.rotation_deg, true, &el);
         auto gd = gf.append_child("a:graphic").append_child("a:graphicData");
         gd.append_attribute("uri") = "http://schemas.openxmlformats.org/drawingml/2006/table";
@@ -2452,7 +2521,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         cnv.append_attribute("name") = el.name.empty() ? "Chart" : el.name.c_str();
         if (!el.group_id.empty()) cnv.append_attribute("descr") = ("group=" + el.group_id).c_str();
         nv.append_child("p:cNvGraphicFramePr");
-        nv.append_child("p:nvPr");
+        emit_placeholder(nv, el);
         EmitDrawingXfrm(gf, ex, ey, ew, eh, el.rotation_deg, true, &el);
         auto gd = gf.append_child("a:graphic").append_child("a:graphicData");
         gd.append_attribute("uri") = "http://schemas.openxmlformats.org/drawingml/2006/chart";
@@ -2527,7 +2596,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
           cnv.append_attribute("name") = el.name.empty() ? "Picture" : el.name.c_str();
           if (!el.alt_text.empty()) cnv.append_attribute("descr") = el.alt_text.c_str();
           nv.append_child("p:cNvPicPr").append_child("a:picLocks").append_attribute("noChangeAspect") = "1";
-          nv.append_child("p:nvPr");
+          emit_placeholder(nv, el);
 
           auto bf = pic.append_child("p:blipFill");
           bf.append_child("a:blip").append_attribute("r:embed") = img_rid.c_str();
@@ -2554,10 +2623,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         if (!meta_descr.empty()) cnv.append_attribute("descr") = meta_descr.c_str();
         auto cnv_sp = nv.append_child("p:cNvSpPr");
         if (el.kind == SlideElementKind::TextBox) cnv_sp.append_attribute("txBox") = "1";
-        auto nvpr = nv.append_child("p:nvPr");
-        if (el.kind == SlideElementKind::Title) nvpr.append_child("p:ph").append_attribute("type") = "title";
-        else if (el.kind == SlideElementKind::Subtitle) nvpr.append_child("p:ph").append_attribute("type") = "subTitle";
-        else if (el.kind == SlideElementKind::Body) nvpr.append_child("p:ph").append_attribute("type") = "body";
+        emit_placeholder(nv, el);
 
         auto sp_pr = sp.append_child("p:spPr");
         EmitDrawingXfrm(sp_pr, ex, ey, ew, eh, el.rotation_deg, false, &el);
