@@ -269,70 +269,6 @@ OfficeCell* EnsureSheetCell(Worksheet& ws, std::uint32_t r, std::uint32_t c) {
   return nullptr;
 }
 
-std::string ShiftFormulaReferences(std::string_view formula, int dr, int dc) {
-  std::string out;
-  out.reserve(formula.size() + 8);
-  bool in_quotes = false;
-  std::size_t i = 0;
-  while (i < formula.size()) {
-    const char ch = formula[i];
-    if (ch == '"') {
-      in_quotes = !in_quotes;
-      out.push_back(ch);
-      ++i;
-      continue;
-    }
-    if (in_quotes) {
-      out.push_back(ch);
-      ++i;
-      continue;
-    }
-    const bool prev_ident = (i > 0 && (std::isalnum(static_cast<unsigned char>(formula[i - 1])) || formula[i - 1] == '_'));
-    if (!prev_ident && (ch == '$' || std::isalpha(static_cast<unsigned char>(ch)))) {
-      std::size_t p = i;
-      bool abs_col = false;
-      if (p < formula.size() && formula[p] == '$') { abs_col = true; ++p; }
-      const std::size_t col_start = p;
-      while (p < formula.size() && std::isalpha(static_cast<unsigned char>(formula[p]))) ++p;
-      const std::size_t col_len = p - col_start;
-      bool abs_row = false;
-      if (col_len >= 1 && col_len <= 3) {
-        if (p < formula.size() && formula[p] == '$') { abs_row = true; ++p; }
-        const std::size_t row_start = p;
-        while (p < formula.size() && std::isdigit(static_cast<unsigned char>(formula[p]))) ++p;
-        const std::size_t row_len = p - row_start;
-        const bool next_ident = (p < formula.size() &&
-                                 (std::isalnum(static_cast<unsigned char>(formula[p])) || formula[p] == '_' ||
-                                  formula[p] == '(' || formula[p] == '!'));
-        if (row_len >= 1 && !next_ident) {
-          std::uint32_t col = 0;
-          for (std::size_t k = col_start; k < col_start + col_len; ++k) {
-            const char uc = static_cast<char>(std::toupper(static_cast<unsigned char>(formula[k])));
-            col = col * 26U + static_cast<std::uint32_t>(uc - 'A' + 1);
-          }
-          std::uint32_t row = 0;
-          for (std::size_t k = row_start; k < row_start + row_len; ++k) {
-            row = row * 10U + static_cast<std::uint32_t>(formula[k] - '0');
-          }
-          if (col >= 1 && row >= 1) {
-            const std::uint32_t new_col = abs_col ? col : static_cast<std::uint32_t>(std::max<int>(1, static_cast<int>(col) + dc));
-            const std::uint32_t new_row = abs_row ? row : static_cast<std::uint32_t>(std::max<int>(1, static_cast<int>(row) + dr));
-            if (abs_col) out.push_back('$');
-            out += CellAddress::ColumnToLetters(new_col);
-            if (abs_row) out.push_back('$');
-            out += std::to_string(new_row);
-            i = p;
-            continue;
-          }
-        }
-      }
-    }
-    out.push_back(ch);
-    ++i;
-  }
-  return out;
-}
-
 bool SplitTrailingInteger(std::string_view text, std::string& prefix, std::int64_t& num) {
   if (text.empty()) return false;
   std::size_t p = text.size();
@@ -415,7 +351,7 @@ bool SpreadsheetController::AutoFill(CellRange source, CellRange destination) co
         if (!tmpl->formula.empty()) {
           const int dr_shift = static_cast<int>(r) - static_cast<int>(src_r0 + sr_off);
           const int dc_shift = static_cast<int>(c) - static_cast<int>(src_c0 + sc_off);
-          ws.SetCellInput(r, c, "=" + ShiftFormulaReferences(tmpl->formula, dr_shift, dc_shift));
+          ws.SetCellInput(r, c, "=" + internal::ShiftFormulaReferences(tmpl->formula, dr_shift, dc_shift));
         } else if (src_h >= 2 && src[0][sc_off] && src[src_h - 1][sc_off] &&
                    src[0][sc_off]->numeric_value && src[src_h - 1][sc_off]->numeric_value) {
           const double v0 = *src[0][sc_off]->numeric_value;
@@ -445,7 +381,7 @@ bool SpreadsheetController::AutoFill(CellRange source, CellRange destination) co
         if (!tmpl->formula.empty()) {
           const int dr_shift = static_cast<int>(r) - static_cast<int>(src_r0 + sr_off);
           const int dc_shift = static_cast<int>(c) - static_cast<int>(src_c0 + sc_off);
-          ws.SetCellInput(r, c, "=" + ShiftFormulaReferences(tmpl->formula, dr_shift, dc_shift));
+          ws.SetCellInput(r, c, "=" + internal::ShiftFormulaReferences(tmpl->formula, dr_shift, dc_shift));
         } else if (src_w >= 2 && src[sr_off][0] && src[sr_off][src_w - 1] &&
                    src[sr_off][0]->numeric_value && src[sr_off][src_w - 1]->numeric_value) {
           const double v0 = *src[sr_off][0]->numeric_value;

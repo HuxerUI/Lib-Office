@@ -122,6 +122,40 @@ void TestOle2AndEncryptedProbe() {
   EXPECT(!opened_doc.Succeeded() && opened_doc.Error().code == OfficeErrorCode::LegacyBinaryFormat);
 }
 
+void TestSharedFormulas() {
+  const internal::ZipWriteEntry entries[] = {
+      {"xl/workbook.xml", ToBytes(R"(<workbook xmlns:r="rel"><sheets><sheet name="Data" sheetId="1" r:id="s"/></sheets></workbook>)")},
+      {"xl/_rels/workbook.xml.rels", ToBytes(R"(<Relationships><Relationship Id="s" Type="urn:rel/worksheet" Target="worksheets/sheet1.xml"/></Relationships>)")},
+      {"xl/worksheets/sheet1.xml", ToBytes(R"(<worksheet><sheetData>
+        <row r="1"><c r="B1"><f t="shared" ref="B1:C2" si="1">SUM(A1:$A1,A$1,$A$1,'AB1'!A1,"A1",Table1[A1])</f><v>4</v></c></row>
+        <row r="2"><c r="C2"><f t="shared" si="1"/><v>6</v></c></row>
+        </sheetData></worksheet>)")},
+  };
+  auto zip = internal::BuildZipArchive(entries);
+  EXPECT(zip.Succeeded());
+  if (!zip.Succeeded()) return;
+  const std::string expected = R"(SUM(B2:$A2,B$1,$A$1,'AB1'!B2,"A1",Table1[A1]))";
+  auto package = OfficePackage::Open(zip.Value());
+  EXPECT(package.Succeeded());
+  if (!package.Succeeded()) return;
+  auto reader = package.Value().OpenWorkbookReader();
+  EXPECT(reader.Succeeded());
+  if (!reader.Succeeded()) return;
+  auto slice = reader.Value().ReadSheet(0, {.start_row = 2, .max_rows = 1});
+  EXPECT(slice.Succeeded() && slice.Value().CellAt(2, 3) && slice.Value().CellAt(2, 3)->formula == expected);
+  for (int pass = 0; pass < 2; ++pass) {
+    auto doc = OfficeDocument::Open(zip.Value());
+    EXPECT(doc.Succeeded() && !doc.Value().AsWorkbook()->sheets.empty());
+    if (!doc.Succeeded() || doc.Value().AsWorkbook()->sheets.empty()) return;
+    const auto* c = doc.Value().AsWorkbook()->sheets[0].CellAt(2, 3);
+    EXPECT(c && c->formula == expected && c->numeric_value == 6);
+    if (pass) break;
+    zip = doc.Value().SaveToBytes();
+    EXPECT(zip.Succeeded());
+    if (!zip.Succeeded()) return;
+  }
+}
+
 void TestWordRunningFields() {
   const internal::ZipWriteEntry entries[] = {
       {"word/document.xml", ToBytes(R"(<w:document xmlns:w="urn:word" xmlns:r="urn:rel"><w:body>
@@ -1864,6 +1898,7 @@ int main() {
   TestOle2AndEncryptedProbe();
   TestWordStyleInheritance();
   TestWordParagraphAndTableGeometry();
+  TestSharedFormulas();
   TestWordRunningFields();
   TestDocxRoundTripStreamingAndWpsQuirks();
   TestDocumentPartFallbackWithProperties();

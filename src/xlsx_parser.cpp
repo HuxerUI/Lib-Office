@@ -354,7 +354,15 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
   return OfficeResult<std::shared_ptr<XlsxSharedContext>>::Success(std::move(ctx));
 }
 
-SheetRow ParseRowNode(const XlsxSharedContext& ctx,
+struct SharedFormula {
+  std::uint32_t row;
+  std::uint32_t col;
+  std::string formula;
+};
+
+using SharedFormulas = std::unordered_map<std::uint32_t, SharedFormula>;
+
+SheetRow ParseRowNode(const XlsxSharedContext& ctx, SharedFormulas& formulas,
                       pugi::xml_node rnode,
                       std::uint32_t& implicit_row,
                       bool evaluate_number_formats,
@@ -442,6 +450,19 @@ SheetRow ParseRowNode(const XlsxSharedContext& ctx,
 
     if (f_node) {
       cell.formula = InnerText(f_node);
+      if (AttrLocal(f_node, "t") == "shared") {
+        if (auto id = ParseU32(AttrLocal(f_node, "si").value_or(""))) {
+          if (!cell.formula.empty()) {
+            formulas[*id] = {cell.row, cell.col, cell.formula};
+          } else if (auto it = formulas.find(*id); it != formulas.end()) {
+            const auto& master = it->second;
+            cell.formula = ShiftFormulaReferences(master.formula, static_cast<int>(cell.row) - static_cast<int>(master.row),
+                                                  static_cast<int>(cell.col) - static_cast<int>(master.col));
+          } else {
+            cell.formula = "#REF!";
+          }
+        }
+      }
       cell.has_cached_value = static_cast<bool>(v_node) && !InnerText(v_node).empty();
     }
 
@@ -545,6 +566,7 @@ OfficeResult<void> StreamWorksheetRowsImpl(const XlsxSharedContext& ctx,
   std::string buf;
   buf.reserve(131072);
   std::uint32_t implicit_row = 0;
+  SharedFormulas formulas;
   bool keep_going = true;
 
   auto find_row_open = [](std::string_view s, std::size_t from) -> std::size_t {
@@ -622,7 +644,7 @@ OfficeResult<void> StreamWorksheetRowsImpl(const XlsxSharedContext& ctx,
       pugi::xml_document row_doc;
       if (row_doc.load_buffer(buf.data() + start, end_pos - start,
                               pugi::parse_default | pugi::parse_ws_pcdata_single)) {
-        SheetRow row = ParseRowNode(ctx, row_doc.document_element(), implicit_row,
+        SheetRow row = ParseRowNode(ctx, formulas, row_doc.document_element(), implicit_row,
                                     evaluate_number_formats, nullptr, nullptr);
         if (!row.cells.empty()) {
           keep_going = on_row(row);
@@ -924,10 +946,11 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
 
   if (auto data = FindChildLocal(root, "sheetData")) {
     std::uint32_t implicit_row = 0;
+    SharedFormulas formulas;
     std::size_t cell_count = 0;
     for (pugi::xml_node rnode : data.children()) {
       if (rnode.type() != pugi::node_element || NodeLocalName(rnode) != "row") continue;
-      SheetRow row = ParseRowNode(ctx, rnode, implicit_row, opts.evaluate_number_formats,
+      SheetRow row = ParseRowNode(ctx, formulas, rnode, implicit_row, opts.evaluate_number_formats,
                                   &hyperlink_map, &comment_map);
       if (row.hidden && !opts.include_hidden_rows) continue;
       if (row.cells.empty()) continue;

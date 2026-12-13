@@ -10,6 +10,9 @@ struct OfficeCell;
 
 namespace huxerui::office::internal {
 
+/// Translate relative A1 references for fills and shared SpreadsheetML formulas.
+std::string ShiftFormulaReferences(std::string_view formula, int dr, int dc);
+
 /// Keeps typed values consistent with edited literal text.
 void UpdateCellLiteral(OfficeCell& cell, std::string_view input);
 

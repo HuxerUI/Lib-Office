@@ -1247,9 +1247,12 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
 
         if (!c.formula.empty()) {
           if (c.type == CellValueType::Error) cn.append_attribute("t") = "e";
-          else if (c.type == CellValueType::String) cn.append_attribute("t") = "str";
+          else if (c.type == CellValueType::Boolean) cn.append_attribute("t") = "b";
+          else if (c.type == CellValueType::String || (c.type == CellValueType::Formula && !c.numeric_value && !c.raw_value.empty()))
+            cn.append_attribute("t") = "str";
           cn.append_child("f").text().set(c.formula.c_str());
-          if (!c.raw_value.empty()) cn.append_child("v").text().set(c.raw_value.c_str());
+          if (c.bool_value) cn.append_child("v").text().set(*c.bool_value ? "1" : "0");
+          else if (!c.raw_value.empty()) cn.append_child("v").text().set(c.raw_value.c_str());
         } else if ((c.type == CellValueType::Number || c.type == CellValueType::Date) && c.numeric_value.has_value()) {
           char buf[64];
           std::snprintf(buf, sizeof(buf), "%.12g", *c.numeric_value);
