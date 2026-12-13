@@ -420,20 +420,25 @@ View TitleActionChip(ImageResource icon, StringVariant label, bool active, Color
       .OnClick(std::move(on_click));
 }
 
-View DocTab(ImageResource badge_icon, const std::string& title, bool active, bool closable, Color inactive_bg,
-            std::function<void()> on_click, std::function<void()> on_close) {
+constexpr float kTitleTabHeight = 31.0F;
+constexpr float kTitleTabGap = 4.0F;
+constexpr float kDocumentTabWidth = 192.0F;
+constexpr float kOpenButtonWidth = 28.0F;
+
+View TitleTab(ImageResource icon, StringVariant title, bool active, Color inactive_bg,
+              std::function<void()> on_click = {}, std::function<void()> on_close = {}) {
   Views items;
-  items.Add(Image(std::move(badge_icon))
+  items.Add(Image(std::move(icon))
                 .Fit(ImageFit::Contain)
-                .With(Frame{.width = 15.0F, .height = 15.0F}));
-  items.Add(Text(title)
+                .With(Frame{.width = 16.0F, .height = 16.0F}));
+  items.Add(Text(std::move(title))
                 .LineLimit(1)
                 .Overflow(TextOverflow::Ellipsis)
                 .Style(TextStyle{
                     Font::System(12.0F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Regular),
                     active ? Color::Rgb(28, 33, 41) : Color::Rgb(84, 93, 104)})
-                .With(Grow()));
-  if (closable) {
+                .With(Grow(on_click ? 1.0F : 0.0F)));
+  if (on_close) {
     items.Add(
         Row {
           Text("×").Style(TextStyle{Font::System(12.0F), Color::Rgb(124, 134, 148)}),
@@ -446,14 +451,16 @@ View DocTab(ImageResource badge_icon, const std::string& title, bool active, boo
             .OnClick(std::move(on_close)));
   }
 
-  return Row { std::move(items) }.With(
-      Frame{.height = 31.0F, .min_width = 128.0F, .max_width = 192.0F},
+  View tab = Row { std::move(items) }.With(
+      Frame{.height = kTitleTabHeight},
       Spacing(6.0F),
-      Padding(EdgeInsets{.top = 0.0F, .right = 6.0F, .bottom = 0.0F, .left = 10.0F}),
+      Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
       CrossAlign(CrossAxisAlignment::Center),
       Background(active ? Color::White() : inactive_bg),
-      CornerRadius(CornerRadii::Top(7.0F)),
-      PointerCursor(PointerCursorKind::Hand))
+      CornerRadius(6.0F));
+  if (!on_click) return tab;
+  return std::move(tab)
+      .With(Frame{.width = kDocumentTabWidth}, PointerCursor(PointerCursorKind::Hand))
       .OnClick(std::move(on_click));
 }
 
@@ -617,55 +624,65 @@ View App() {
     });
   };
 
-  // Keep the open-file button directly after the last document tab.
+  auto tab_scroll = UseScrollController();
+  // Keep manual scrolling independent of selection and layout changes.
+  Lifecycle([tab_scroll, safe_idx] {
+    const auto metrics = tab_scroll.Metrics();
+    if (metrics.viewport_extent <= 0.0F) return;
+    const float left = static_cast<float>(safe_idx) * (kDocumentTabWidth + kTitleTabGap);
+    const float right = left + kDocumentTabWidth;
+    if (left < metrics.offset || metrics.viewport_extent < kDocumentTabWidth) {
+      tab_scroll.ScrollTo(left);
+    } else if (right > metrics.offset + metrics.viewport_extent) {
+      tab_scroll.ScrollTo(right - metrics.viewport_extent);
+    }
+  }, safe_idx, tab_scroll.ViewportExtent(), tab_scroll.ContentExtent());
+
   Views tab_strip_items;
-  const bool closable = tabs_snap.size() > 1;
   for (std::size_t i = 0; i < tabs_snap.size(); ++i) {
     const OfficeController& tab_ctrl = tabs_snap[i].controller;
+    std::function<void()> close;
+    if (tabs_snap.size() > 1) {
+      close = [doc_tabs, active_tab, i] {
+        DocumentTabs list = doc_tabs;
+        if (list.size() <= 1 || i >= list.size()) return;
+        list.erase(list.begin() + static_cast<std::ptrdiff_t>(i));
+        const std::size_t cur = active_tab;
+        doc_tabs = std::move(list);
+        if (cur >= i && cur > 0) active_tab = cur - 1;
+      };
+    }
     tab_strip_items.Add(
-        DocTab(BadgeForFormat(tab_ctrl.Format()), tab_ctrl.DisplayName(), i == safe_idx, closable, inactive_tab_bg,
-               [active_tab, i] { active_tab = i; },
-               [doc_tabs, active_tab, i] {
-                 DocumentTabs list = doc_tabs;
-                 if (list.size() <= 1 || i >= list.size()) return;
-                 list.erase(list.begin() + static_cast<std::ptrdiff_t>(i));
-                 const std::size_t cur = active_tab;
-                 doc_tabs = std::move(list);
-                 if (cur >= i && cur > 0) active_tab = cur - 1;
-               })
+        TitleTab(BadgeForFormat(tab_ctrl.Format()), tab_ctrl.DisplayName(), i == safe_idx, inactive_tab_bg,
+                 [active_tab, i] { active_tab = i; }, std::move(close))
             .Key(i));
   }
-  tab_strip_items.Add(
-      Row {
-        Image(app::images::add)
-            .Fit(ImageFit::Contain)
-            .Tint(Color::Rgb(74, 83, 94))
-            .With(Frame{.width = 14.0F, .height = 14.0F}),
-      }.With(
-          Frame{.width = 28.0F, .height = 28.0F},
-          MainAlign(MainAxisAlignment::Center),
-          CrossAlign(CrossAxisAlignment::Center),
-          Padding(EdgeInsets{.bottom = 2.0F}),
-          CornerRadius(6.0F),
-          PointerCursor(PointerCursorKind::Hand))
-          .OnClick(open_file_in_new_tab));
+  View open_button = Row {
+    Image(app::images::add)
+        .Fit(ImageFit::Contain)
+        .Tint(Color::Rgb(74, 83, 94))
+        .With(Frame{.width = 14.0F, .height = 14.0F}),
+  }.With(
+      Frame{.width = kOpenButtonWidth, .height = kTitleTabHeight},
+      MainAlign(MainAxisAlignment::Center),
+      CrossAlign(CrossAxisAlignment::Center),
+      CornerRadius(6.0F),
+      PointerCursor(PointerCursorKind::Hand))
+      .OnClick(open_file_in_new_tab);
 
+  const float strip_width = static_cast<float>(tabs_snap.size()) * (kDocumentTabWidth + kTitleTabGap) + kOpenButtonWidth;
   Views title_items;
+  title_items.Add(TitleTab(app::images::office_brand, app::strings::app_name, false, inactive_tab_bg));
   title_items.Add(
-      Row {
-        Image(app::images::office_brand)
-            .Fit(ImageFit::Contain)
-            .With(Frame{.width = 22.0F, .height = 22.0F},
-                  Semantics{.role = SemanticRole::Image, .label = app::strings::app_name}),
-      }.With(Padding(EdgeInsets{.right = 6.0F, .left = 10.0F})));
-
-  title_items.Add(
-      Row { std::move(tab_strip_items) }.With(
-          Spacing(3.0F),
-          Padding(EdgeInsets{.top = 9.0F, .left = 4.0F}),
-          CrossAlign(CrossAxisAlignment::End)));
-
-  title_items.Add(Spacer());
+      Column {
+        Row {
+          ScrollView(Row { std::move(tab_strip_items) }.With(Spacing(kTitleTabGap)))
+              .ScrollAxis(Axis::Horizontal)
+              .Controller(tab_scroll)
+              .With(Grow(), Frame{.height = kTitleTabHeight}),
+          std::move(open_button),
+        }.With(Frame{.max_width = strip_width}, Spacing(kTitleTabGap)),
+      }.With(Grow(), CrossAlign(CrossAxisAlignment::Start)));
 
   if (!toast.empty()) {
     title_items.Add(
@@ -691,7 +708,8 @@ View App() {
                         [show_inspector] { show_inspector = !show_inspector; }),
       }.With(Spacing(3.0F), Padding(EdgeInsets{.right = 8.0F})));
 
-  View title_bar = WindowTitleBar { std::move(title_items) }.With(Background(chrome_bg));
+  View title_bar = WindowTitleBar { std::move(title_items) }.With(
+      Padding(EdgeInsets{.left = 12.0F}), Spacing(kTitleTabGap), Background(chrome_bg));
 
   if (presenting) {
     return Column {
