@@ -56,6 +56,10 @@ std::string ExtensionLower(std::string_view path) {
   return ToLowerAscii(path.substr(dot + 1));
 }
 
+bool IsMainDocumentRelationship(const OpcRelationship& rel) {
+  return !rel.is_external && ToLowerAscii(BasenameOf(rel.type)) == "officedocument";
+}
+
 bool ContainsCI(std::string_view haystack, std::string_view needle) {
   return ToLowerAscii(haystack).find(ToLowerAscii(needle)) != std::string::npos;
 }
@@ -181,8 +185,7 @@ std::string PackageImpl::ContentTypeForPart(std::string_view part_path) const {
 
 DocumentFormat PackageImpl::DetectFormat() const noexcept {
   for (const auto& [id, rel] : root_rels_) {
-    if (rel.is_external) continue;
-    if (ContainsCI(rel.type, "officeDocument")) {
+    if (IsMainDocumentRelationship(rel)) {
       const std::string ct = ToLowerAscii(ContentTypeForPart(rel.resolved_target));
       if (ct.find("wordprocessingml") != std::string::npos) return DocumentFormat::Docx;
       if (ct.find("spreadsheetml") != std::string::npos) return DocumentFormat::Xlsx;
@@ -207,7 +210,7 @@ DocumentFormat PackageImpl::DetectFormat() const noexcept {
 
 std::string PackageImpl::MainPartPath() const {
   for (const auto& [id, rel] : root_rels_) {
-    if (!rel.is_external && ContainsCI(rel.type, "officeDocument") &&
+    if (IsMainDocumentRelationship(rel) &&
         store_.FindEntry(rel.resolved_target, options_.wps_compatibility_mode)) {
       return rel.resolved_target;
     }

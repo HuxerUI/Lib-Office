@@ -230,6 +230,22 @@ void TestDocxRoundTripStreamingAndWpsQuirks() {
   EXPECT(p1 != std::string::npos && plain.find("去重文本框", p1 + 1) == std::string::npos);
 }
 
+void TestDocumentPartFallbackWithProperties() {
+  // The officeDocument namespace also appears in property relationships.
+  const internal::ZipWriteEntry entries[] = {
+      {"_rels/.rels", ToBytes(
+          R"(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">)"
+          R"(<Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>)"
+          R"(</Relationships>)")},
+      {"docProps/app.xml", ToBytes("<Properties/>")},
+      {"word/document.xml", ToBytes(
+          R"(<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>)")},
+  };
+  auto bytes = internal::BuildZipArchive(entries);
+  EXPECT(bytes.Succeeded());
+  if (bytes.Succeeded()) EXPECT(OfficeDocument::Open(bytes.Value()).Succeeded());
+}
+
 void TestHugeXlsxStreamingAndFormulaEval() {
   std::cout << "Running TestHugeXlsxStreamingAndFormulaEval...\n";
   // Build a 5,000-row XLSX workbook and test streaming row reader, streaming CSV, and streaming LLM chunks!
@@ -1683,6 +1699,7 @@ int main() {
   TestStreamingLoadFailurePreservesSession();
   TestOle2AndEncryptedProbe();
   TestDocxRoundTripStreamingAndWpsQuirks();
+  TestDocumentPartFallbackWithProperties();
   TestHugeXlsxStreamingAndFormulaEval();
   TestPptxLazyReaderAndController();
   TestInteractiveEditingAndFormatting();
