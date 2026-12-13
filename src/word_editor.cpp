@@ -251,8 +251,7 @@ struct LaidOutRepeatHeaderCell {
   Color border_color = Color::Rgb(208, 214, 224);
   TableBorderPreset border_preset = TableBorderPreset::All;
   bool show_borders = true;
-  std::string text;
-  ParagraphAlign align = ParagraphAlign::Left;
+  std::optional<ParagraphLayout> layout;
 };
 
 struct WordLayoutEngine {
@@ -592,18 +591,16 @@ struct WordLayoutEngine {
       if (blk.kind == BlockKind::Table) {
         const auto& tbl = blk.table;
         const std::size_t col_count = std::max<std::size_t>(1, tbl.ColCount());
-        const float cell_px = static_cast<float>(std::clamp(tbl.cell_padding_pt, 0.0, 36.0)) * point_scale;
-        const float cell_py = std::max(3.0F * z, cell_px * 0.65F);
-        const float target_tbl_w = std::max(120.0F * z, content_w * static_cast<float>(std::clamp(tbl.width_percent, 10.0, 100.0) / 100.0));
-
-        // Compute per-column pixel widths respecting tbl.col_widths_pt and tbl.width_percent
-        std::vector<float> col_widths(col_count, std::max(36.0F, target_tbl_w / static_cast<float>(col_count)));
+        const double pad = std::clamp(tbl.cell_padding_pt, 0.0, 36.0);
+        const auto defaults = tbl.cell_margins.value_or(TableCellMargins{pad, pad});
+        const float target_tbl_w = tbl.width_pt ? std::max(1.0F, static_cast<float>(*tbl.width_pt) * point_scale)
+            : content_w * static_cast<float>(std::clamp(tbl.width_percent, 10.0, 100.0) / 100.0);
+        std::vector<float> col_widths(col_count, target_tbl_w / static_cast<float>(col_count));
         if (tbl.col_widths_pt.size() == col_count) {
           double sum_pt = 0.0;
-          for (double w_pt : tbl.col_widths_pt) sum_pt += std::max(36.0, w_pt);
-          const double scale = (sum_pt > 1.0) ? (static_cast<double>(target_tbl_w) / sum_pt) : 1.0;
+          for (double w_pt : tbl.col_widths_pt) sum_pt += std::max(0.1, w_pt);
           for (std::size_t c = 0; c < col_count; ++c) {
-            col_widths[c] = std::max(36.0F * z, static_cast<float>(std::max(36.0, tbl.col_widths_pt[c]) * scale));
+            col_widths[c] = target_tbl_w * static_cast<float>(std::max(0.1, tbl.col_widths_pt[c]) / sum_pt);
           }
         }
         std::vector<float> col_offsets(col_count + 1, 0.0F);
@@ -616,8 +613,6 @@ struct WordLayoutEngine {
                                      : ParseHexColor(tbl.border_color_rgb, Color::Rgb(208, 214, 224));
 
         struct CellPrep {
-          std::size_t r = 0;
-          std::size_t c = 0;
           std::uint32_t row_span = 1;
           std::uint32_t col_span = 1;
           bool skip = false;
@@ -626,20 +621,26 @@ struct WordLayoutEngine {
           bool is_hdr = false;
           Color fill = Color::White();
           TableVerticalAlign valign = TableVerticalAlign::Top;
-          float text_h = 16.0F;
-          float needed_h = 28.0F;
+          float left = 0.0F;
+          float top = 0.0F;
+          float needed_h = 0.0F;
+
+          float Inset(float height) const {
+            const float extra = std::max(0.0F, height - needed_h);
+            if (valign == TableVerticalAlign::Center) return top + extra * 0.5F;
+            if (valign == TableVerticalAlign::Bottom) return top + extra;
+            return top;
+          }
         };
         std::vector<std::vector<CellPrep>> grid;
-        std::vector<float> row_heights(tbl.rows.size(), 28.0F * z);
+        std::vector<float> row_heights(tbl.rows.size());
 
         for (std::size_t r = 0; r < tbl.rows.size(); ++r) {
           const auto& row = tbl.rows[r];
           std::vector<CellPrep> row_prep;
-          float rh = std::max(28.0F * z, static_cast<float>(std::min(row.min_height_pt, 1584.0)) * point_scale);
+          float rh = std::max(1.0F, static_cast<float>(std::min(row.min_height_pt, 1584.0)) * point_scale);
           for (std::size_t c = 0; c < col_count; ++c) {
             CellPrep cp;
-            cp.r = r;
-            cp.c = c;
             const bool has_cell = c < row.cells.size();
             if (has_cell && row.cells[c].is_merged_continuation) {
               cp.skip = true;
@@ -651,7 +652,7 @@ struct WordLayoutEngine {
             const std::size_t c_end = std::min(col_count, c + static_cast<std::size_t>(cs));
             cp.col_span = static_cast<std::uint32_t>(std::max<std::size_t>(1, c_end - c));
             cp.row_span = static_cast<std::uint32_t>(std::min<std::size_t>(tbl.rows.size() - r, rs));
-            const float span_w = std::max(36.0F, col_offsets[c_end] - col_offsets[c]);
+            const float span_w = std::max(1.0F, col_offsets[c_end] - col_offsets[c]);
 
             const bool hdr = row.is_header_row || (has_cell && row.cells[c].is_header);
             cp.is_hdr = hdr;
@@ -661,57 +662,43 @@ struct WordLayoutEngine {
                                      : ((tbl.banded_rows && (r % 2 == 0)) ? Color::Rgb(250, 251, 253) : Color::White());
             cp.fill = (has_cell && !row.cells[c].background_rgb.empty())
                           ? ParseHexColor(row.cells[c].background_rgb, def_bg) : def_bg;
-            const ParagraphAlign al = has_cell ? row.cells[c].align : ParagraphAlign::Left;
-            const TextStyle st{
-                Font::System(12.0F * z).WithWeight(hdr ? FontWeight::SemiBold : FontWeight::Regular),
-                hdr ? Color::Rgb(26, 56, 108) : ink};
-            AttributedText cell_at(cp.plain);
-            if (has_cell && !row.cells[c].paragraphs.empty()) {
-              std::vector<TextSpan> cspans;
-              for (std::size_t pi = 0; pi < row.cells[c].paragraphs.size(); ++pi) {
-                if (pi > 0) {
-                  TextSpanStyle sep_st;
-                  sep_st.font = st.font;
-                  sep_st.foreground = hdr ? Color::Rgb(26, 56, 108) : ink;
-                  cspans.push_back(TextSpan("\n").Style(std::move(sep_st)));
-                }
-                for (const auto& run : row.cells[c].paragraphs[pi].runs) {
-                  if (run.text.empty() || run.is_deletion || run.hidden) continue;
-                  float rsz = run.font_size_pt.has_value()
-                                  ? std::clamp(static_cast<float>(*run.font_size_pt), 1.0F, 1638.0F) * point_scale
-                                  : 12.0F * z;
-                  if (run.superscript || run.subscript) rsz = std::max(8.5F, rsz * 0.78F);
-                  const FontWeight rw = (run.bold || (hdr && !run.italic && run.color_rgb.empty() && run.highlight.empty() && !run.underline && !run.strikethrough))
-                                            ? FontWeight::Bold : FontWeight::Regular;
-                  const FontSlant rsl = run.italic ? FontSlant::Italic : FontSlant::Normal;
-                  TextSpanStyle span_st;
-                  span_st.font = MakeRunFont(run.font_family, rsz, rw, rsl);
-                  span_st.foreground = !run.color_rgb.empty()
-                                           ? ParseHexColor(run.color_rgb, hdr ? Color::Rgb(26, 56, 108) : ink)
-                                           : (hdr ? Color::Rgb(26, 56, 108) : ink);
-                  if (!run.highlight.empty()) {
-                    span_st.background = ParseHexColor(run.highlight, Color::Rgb(255, 245, 157));
-                  }
-                  TextDecoration deco = TextDecoration::None;
-                  if (run.underline) deco = deco | TextDecoration::Underline;
-                  if (run.strikethrough) deco = deco | TextDecoration::StrikeThrough;
-                  if (deco != TextDecoration::None) span_st.decoration = deco;
-                  cspans.push_back(TextSpan(run.text).Style(std::move(span_st)));
-                }
+            const auto padding = has_cell ? row.cells[c].margins.value_or(defaults) : defaults;
+            cp.left = static_cast<float>(padding.left) * point_scale;
+            cp.top = static_cast<float>(padding.top) * point_scale;
+            const float width = std::max(1.0F, span_w - cp.left - static_cast<float>(padding.right) * point_scale);
+            const auto count = has_cell ? row.cells[c].paragraphs.size() : 0;
+            const OfficeParagraph empty;
+            float after = 0;
+            for (std::size_t pi = 0; pi < std::max<std::size_t>(1, count); ++pi) {
+              const auto& p = count ? row.cells[c].paragraphs[pi] : empty;
+              ParagraphLayoutParams params;
+              params.indent = ComputeParagraphIndentGeometry(width,
+                  static_cast<float>(p.indent_left_pt) * point_scale, static_cast<float>(p.indent_right_pt) * point_scale,
+                  static_cast<float>(p.first_line_indent_pt) * point_scale, 1.0F);
+              params.indent.first_offset += params.indent.origin_shift;
+              params.indent.rest_offset += params.indent.origin_shift;
+              params.indent.origin_shift = 0;
+              params.align = p.align == ParagraphAlign::Default && has_cell ? row.cells[c].align : p.align;
+              params.line_spacing = p.line_spacing;
+              params.height = p.line_height;
+              params.tab_stops = p.tab_stops;
+              params.zoom = point_scale;
+              params.split_lines = count > 1;
+              const auto font = MakeRunFont(p.runs.empty() ? std::string{} : p.runs.front().font_family,
+                  ParagraphBaseFontSize(p) * point_scale, ParagraphBaseWeight(p), FontSlant::Normal);
+              auto layout = ParagraphLayout::Build(measurer,
+                  BuildEditableParagraphAttributedText(p, point_scale, show_tracked), TextStyle{font, ink}, params);
+              const float before = static_cast<float>(p.space_before_pt) * point_scale;
+              if (cp.layout) {
+                cp.layout->Append(std::move(layout), std::max(before, after));
+              } else {
+                cp.top += before;
+                cp.layout = std::move(layout);
               }
-              if (!cspans.empty()) {
-                cell_at = AttributedText(std::move(cspans));
-              }
+              after = static_cast<float>(p.space_after_pt) * point_scale;
             }
-            TextLayout ctl = measurer.CreateTextLayout(
-                cell_at, st, std::max(24.0F, span_w - 2.0F * cell_px),
-                TextLayoutOptions{.align = ToTextAlign(al), .wrap = TextWrap::Word});
-            cp.text_h = std::max(16.0F * z, ctl.Metrics().size.height);
-            cp.needed_h = cp.text_h + 2.0F * cell_py;
-            if (cp.row_span == 1) {
-              rh = std::max(rh, cp.needed_h);
-            }
-            cp.layout = ParagraphLayout(std::move(ctl));
+            cp.needed_h = cp.top + cp.layout->Metrics().size.height + after + static_cast<float>(padding.bottom) * point_scale;
+            if (cp.row_span == 1 && !(row.exact_height && row.min_height_pt > 0)) rh = std::max(rh, cp.needed_h);
             row_prep.push_back(std::move(cp));
           }
           row_heights[r] = rh;
@@ -727,7 +714,11 @@ struct WordLayoutEngine {
               sum_h += row_heights[r + k];
             }
             if (cp.needed_h > sum_h && r + cp.row_span - 1 < row_heights.size()) {
-              row_heights[r + cp.row_span - 1] += (cp.needed_h - sum_h);
+              for (auto k = r + cp.row_span; k > r; --k) {
+                if (tbl.rows[k - 1].exact_height && tbl.rows[k - 1].min_height_pt > 0) continue;
+                row_heights[k - 1] += cp.needed_h - sum_h;
+                break;
+              }
             }
           }
         }
@@ -741,14 +732,13 @@ struct WordLayoutEngine {
           return x;
         };
 
-        if (page_mode && !row_heights.empty()) {
-          const float first_need = (has_hdr_row || tbl.rows.front().cant_split) ? row_heights.front() : 28.0F * z;
-          ensure_fits(first_need + 6.0F * z);
+        if (page_mode && !row_heights.empty() && (has_hdr_row || tbl.rows.front().cant_split)) {
+          ensure_fits(std::min(row_heights.front(), pages.back().content_rect.height));
         }
 
         std::size_t seg_page_idx = pages.size() - 1;
         float seg_tx = calc_tx();
-        float seg_top_y = cursor_y + 6.0F * z;
+        float seg_top_y = cursor_y;
         float cur_row_y = seg_top_y;
         std::vector<float> seg_row_y{seg_top_y};
         std::vector<float> seg_row_heights;
@@ -808,13 +798,12 @@ struct WordLayoutEngine {
             repeat_headers.push_back(LaidOutRepeatHeaderCell{
                 .page_index = seg_page_idx,
                 .box_rect = {cx0, cur_row_y, cw0, hdr_h},
-                .text_origin = {cx0 + cell_px, cur_row_y + cell_py},
+                .text_origin = {cx0 + hcp.left, cur_row_y + hcp.Inset(hdr_h)},
                 .fill = hcp.fill,
                 .border_color = border_col,
                 .border_preset = tbl.border_preset,
                 .show_borders = tbl.show_borders,
-                .text = hcp.plain,
-                .align = (c < tbl.rows[0].cells.size()) ? tbl.rows[0].cells[c].align : ParagraphAlign::Left,
+                .layout = hcp.layout,
             });
           }
           cur_row_y += hdr_h;
@@ -822,17 +811,16 @@ struct WordLayoutEngine {
           seg_row_heights.push_back(hdr_h);
         };
 
-        auto cell_inset = [&](const CellPrep& cp, float height) {
-          if (cp.valign == TableVerticalAlign::Center) return std::max(cell_py, (height - cp.text_h) * 0.5F);
-          if (cp.valign == TableVerticalAlign::Bottom) return std::max(cell_py, height - cp.text_h - cell_py);
-          return cell_py;
-        };
-
         for (std::size_t r = 0; r < grid.size(); ++r) {
           const float rh = row_heights[r];
           const bool keep = tbl.rows[r].cant_split || (r == 0 && has_hdr_row);
           const auto capacity = pages.back().content_rect.height;
-          const float minimum = std::min(capacity, keep ? rh : 28.0F * z);
+          float first_line = 1.0F;
+          for (const auto& cell : grid[r]) {
+            if (!cell.layout || cell.layout->Lines().empty() || cell.row_span > 1) continue;
+            first_line = std::max(first_line, cell.top + cell.layout->Lines().front().bounds.height);
+          }
+          const float minimum = std::min(capacity, keep ? rh : std::min(rh, first_line));
           float used = 0.0F;
           bool fresh = false;
           while (used < rh) {
@@ -852,7 +840,7 @@ struct WordLayoutEngine {
                 last_cut = cut;
                 for (const auto& cell : grid[r]) {
                   if (!cell.layout || cell.skip || cell.row_span > 1) continue;
-                  const float inset = cell_inset(cell, rh);
+                  const float inset = cell.Inset(rh);
                   const auto lines = cell.layout->Lines();
                   const auto next = std::lower_bound(lines.begin(), lines.end(), cut - inset - 0.01F,
                       [](const auto& line, float y) { return line.bounds.y < y; });
@@ -860,13 +848,13 @@ struct WordLayoutEngine {
                   const auto& line = (next - 1)->bounds;
                   if (inset + line.y + line.height > cut + 0.01F) cut = inset + line.y;
                 }
-              } while (cut < last_cut && cut > used + cell_py);
-              if (cut <= used + cell_py && !fresh) {
+              } while (cut < last_cut && cut > used + 0.01F);
+              if (cut <= used + 0.01F && !fresh) {
                 fresh = true;
                 continue_table(r, std::min(capacity, rh));
                 continue;
               }
-              part_h = cut > used + cell_py ? cut - used : room;
+              part_h = cut > used + 0.01F ? cut - used : room;
             }
             row_parts[r].push_back({seg_page_idx, seg_tx, cur_row_y, part_h});
             cur_row_y += part_h;
@@ -901,7 +889,7 @@ struct WordLayoutEngine {
             float cell_h = 0.0F;
             const auto end_row = std::min(grid.size(), r + cp.row_span);
             for (auto i = r; i < end_row; ++i) cell_h += row_heights[i];
-            const float inset = cell_inset(cp, cell_h);
+            const float inset = cp.Inset(cell_h);
             float offset = 0.0F;
             WordFragment* last = nullptr;
             for (auto i = r; i < end_row; ++i) {
@@ -913,7 +901,7 @@ struct WordLayoutEngine {
                   last = last ? &slot.continuations.emplace_back() : static_cast<WordFragment*>(&slot);
                   last->page_index = part.page;
                   last->box_rect = {x, part.y, cell_w, part.height};
-                  last->text_origin = {x + cell_px, part.y + inset - offset};
+                  last->text_origin = {x + cp.left, part.y + inset - offset};
                 }
                 offset += part.height;
               }
@@ -928,7 +916,7 @@ struct WordLayoutEngine {
           }
         }
 
-        cursor_y = cur_row_y + 14.0F * z;
+        cursor_y = cur_row_y;
         continue;
       }
 
@@ -3275,12 +3263,11 @@ public:
       if (rh.show_borders && rh.border_preset == TableBorderPreset::All) {
         paint.DrawBorder(rh.box_rect, rh.border_color, StrokeStyle{.width = 0.75F});
       }
-      paint.DrawText({rh.text_origin.x, rh.text_origin.y,
-                      std::max(16.0F, rh.box_rect.width - 2.0F * (rh.text_origin.x - rh.box_rect.x)),
-                      std::max(14.0F, rh.box_rect.height - 2.0F * (rh.text_origin.y - rh.box_rect.y))},
-                     rh.text,
-                     TextStyle{Font::System(12.0F * z).WithWeight(FontWeight::SemiBold), Color::Rgb(26, 56, 108)},
-                     TextLayoutOptions{.align = ToTextAlign(rh.align), .wrap = TextWrap::Word});
+      if (rh.layout) {
+        paint.PushClip(rh.box_rect);
+        rh.layout->Paint(paint, rh.text_origin);
+        paint.PopClip();
+      }
     }
 
     // Paint OuterBox and ThreeLine (academic three-line table) borders at the table level

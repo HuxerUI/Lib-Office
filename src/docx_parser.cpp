@@ -676,6 +676,20 @@ OfficeParagraph ParseParagraph(DocxCtx& ctx, pugi::xml_node p_node, std::vector<
   return para;
 }
 
+TableCellMargins ReadCellMargins(pugi::xml_node node, TableCellMargins margins = {}) {
+  for (auto side : node.children()) {
+    const auto name = NodeLocalName(side);
+    const auto value = ParseInt(AttrLocal(side, "w").value_or("0"));
+    if (!value || *value < 0) continue;
+    const double points = *value / kTwipsPerPoint;
+    if (name == "top") margins.top = points;
+    else if (name == "bottom") margins.bottom = points;
+    else if (name == "left" || name == "start") margins.left = points;
+    else if (name == "right" || name == "end") margins.right = points;
+  }
+  return margins;
+}
+
 OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
   OfficeTable table;
   if (auto pr = FindChildLocal(tbl_node, "tblPr")) {
@@ -731,6 +745,8 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
           pct = static_cast<double>(*n) / 50.0;
         }
         table.width_percent = std::clamp(pct, 10.0, 100.0);
+      } else if (w && type == "dxa") {
+        if (auto n = ParseInt(*w); n && *n > 0) table.width_pt = *n / kTwipsPerPoint;
       }
     }
     if (auto jc = FindChildLocal(pr, "jc")) {
@@ -740,13 +756,8 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
       }
     }
     if (auto mar = FindChildLocal(pr, "tblCellMar")) {
-      pugi::xml_node l = FindChildLocal(mar, "left");
-      if (!l) l = FindChildLocal(mar, "start");
-      if (l) {
-        if (auto w = AttrLocal(l, "w")) {
-          if (auto n = ParseInt(*w); n && *n >= 0) table.cell_padding_pt = *n / kTwipsPerPoint;
-        }
-      }
+      table.cell_margins = ReadCellMargins(mar);
+      table.cell_padding_pt = table.cell_margins->left;
     }
   }
   if (auto grid = FindChildLocal(tbl_node, "tblGrid")) {
@@ -764,9 +775,10 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
     if (tr_node.type() != pugi::node_element || NodeLocalName(tr_node) != "tr") continue;
     OfficeTableRow row;
     if (auto tr_pr = FindChildLocal(tr_node, "trPr")) {
-      row.is_header_row = static_cast<bool>(FindChildLocal(tr_pr, "tblHeader"));
-      row.cant_split = static_cast<bool>(FindChildLocal(tr_pr, "cantSplit"));
+      if (auto header = FindChildLocal(tr_pr, "tblHeader")) row.is_header_row = IsOnOffTrue(header);
+      if (auto keep = FindChildLocal(tr_pr, "cantSplit")) row.cant_split = IsOnOffTrue(keep);
       if (auto th = FindChildLocal(tr_pr, "trHeight")) {
+        row.exact_height = AttrLocal(th, "hRule") == "exact";
         if (auto v = AttrLocal(th, "val")) {
           if (auto n = ParseInt(*v); n && *n > 0) row.min_height_pt = *n / kTwipsPerPoint;
         }
@@ -784,6 +796,9 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
       bool vm_restart = false;
       bool vm_continue = false;
       if (auto tc_pr = FindChildLocal(tc_node, "tcPr")) {
+        if (auto mar = FindChildLocal(tc_pr, "tcMar")) {
+          cell.margins = ReadCellMargins(mar, table.cell_margins.value_or(TableCellMargins{}));
+        }
         if (auto gs = FindChildLocal(tc_pr, "gridSpan")) {
           if (auto v = AttrLocal(gs, "val")) {
             if (auto n = ParseInt(*v); n && *n >= 1) cell.col_span = static_cast<std::uint32_t>(*n);
@@ -848,8 +863,15 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
       } else {
         active_vmerge.erase(logical_col);
       }
-      logical_col += std::max<std::uint32_t>(1, cell.col_span);
+      // Store every covered grid position so editing and saving use the same column indices.
+      const auto extra = std::min<std::size_t>({cell.col_span - 1, 16383, ctx.opts.max_cells - ctx.cell_counter});
+      cell.col_span = static_cast<std::uint32_t>(extra + 1);
+      logical_col += cell.col_span;
       row.cells.push_back(std::move(cell));
+      ctx.cell_counter += extra;
+      for (std::size_t k = 0; k < extra; ++k) {
+        row.cells.emplace_back().is_merged_continuation = true;
+      }
     }
     table.rows.push_back(std::move(row));
   }

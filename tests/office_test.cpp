@@ -121,7 +121,7 @@ void TestOle2AndEncryptedProbe() {
   EXPECT(!opened_doc.Succeeded() && opened_doc.Error().code == OfficeErrorCode::LegacyBinaryFormat);
 }
 
-void TestParagraphLineHeights() {
+void TestWordParagraphAndTableGeometry() {
   const internal::ZipWriteEntry entries[] = {
       {"word/styles.xml", ToBytes(R"(<w:styles xmlns:w="urn:word"><w:docDefaults>
         <w:pPrDefault><w:pPr><w:spacing w:line="340" w:lineRule="exact"/></w:pPr></w:pPrDefault>
@@ -130,6 +130,15 @@ void TestParagraphLineHeights() {
         <w:p><w:pPr><w:spacing w:after="80"/></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>
         <w:p><w:pPr><w:spacing w:line="400" w:lineRule="atLeast"/></w:pPr></w:p>
         <w:p><w:pPr><w:spacing w:line="360" w:lineRule="auto"/></w:pPr></w:p>
+        <w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="6400"/><w:tblCellMar>
+          <w:start w:w="95"/><w:end w:w="100"/><w:top w:w="80"/></w:tblCellMar></w:tblPr>
+          <w:tr><w:trPr><w:trHeight w:hRule="exact" w:val="480"/></w:trPr>
+            <w:tc><w:tcPr><w:gridSpan w:val="2"/><w:tcMar><w:bottom w:w="60"/></w:tcMar></w:tcPr>
+              <w:p><w:pPr><w:spacing w:lineRule="exact" w:line="270"/></w:pPr><w:r><w:t>A</w:t></w:r></w:p>
+              <w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:t>C</w:t></w:r></w:p></w:tc></w:tr>
+          <w:tr><w:trPr><w:trHeight w:val="360"/></w:trPr><w:tc><w:p/></w:tc></w:tr>
+        </w:tbl>
         </w:body></w:document>)")},
   };
   auto bytes = internal::BuildZipArchive(entries);
@@ -140,14 +149,25 @@ void TestParagraphLineHeights() {
     EXPECT(doc.Succeeded());
     if (!doc.Succeeded()) return;
     const auto& blocks = doc.Value().AsWord()->blocks;
-    EXPECT(blocks.size() == 3);
-    if (blocks.size() != 3) return;
+    EXPECT(blocks.size() == 4);
+    if (blocks.size() != 4) return;
     const auto exact = blocks[0].paragraph.line_height;
     EXPECT(exact.rule == LineHeightRule::Exact && exact.points == 17);
     const auto minimum = blocks[1].paragraph.line_height;
     EXPECT(minimum.rule == LineHeightRule::AtLeast && minimum.points == 20);
     EXPECT(blocks[2].paragraph.line_height.rule == LineHeightRule::Multiple);
     EXPECT(blocks[2].paragraph.line_spacing == 1.5);
+    const auto& table = blocks[3].table;
+    EXPECT(table.width_pt == 320 && table.ColCount() == 3);
+    EXPECT(table.rows.size() == 2 && table.rows.front().cells.size() == 3);
+    if (table.rows.size() != 2 || table.rows.front().cells.size() != 3) return;
+    EXPECT(table.rows[0].exact_height && table.rows[0].min_height_pt == 24);
+    EXPECT(!table.rows[1].exact_height && table.rows[1].min_height_pt == 18);
+    const auto& cells = table.rows[0].cells;
+    EXPECT(cells[0].col_span == 2 && cells[1].is_merged_continuation && cells[2].PlainText() == "C");
+    EXPECT(cells[0].margins && cells[0].margins->bottom == 3 && cells[0].margins->top == 4);
+    EXPECT(cells[0].margins && cells[0].margins->left == 4.75 && cells[0].margins->right == 5);
+    EXPECT(cells[0].PlainText() == "A\nB" && cells[0].paragraphs[0].line_height.points == 13.5);
     if (pass) break;
     bytes = doc.Value().SaveToBytes();
     EXPECT(bytes.Succeeded());
@@ -1790,7 +1810,7 @@ int main() {
   TestStreamingLoadFailurePreservesSession();
   TestOle2AndEncryptedProbe();
   TestWordStyleInheritance();
-  TestParagraphLineHeights();
+  TestWordParagraphAndTableGeometry();
   TestDocxRoundTripStreamingAndWpsQuirks();
   TestDocumentPartFallbackWithProperties();
   TestHugeXlsxStreamingAndFormulaEval();

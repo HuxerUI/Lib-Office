@@ -488,7 +488,11 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     } else if (blk.kind == BlockKind::Table) {
       auto tbl = body.append_child("w:tbl");
       auto tblpr = tbl.append_child("w:tblPr");
-      if (blk.table.width_percent < 99.5) {
+      if (blk.table.width_pt) {
+        auto tw = tblpr.append_child("w:tblW");
+        tw.append_attribute("w:w") = static_cast<int>(std::llround(*blk.table.width_pt * 20.0));
+        tw.append_attribute("w:type") = "dxa";
+      } else if (blk.table.width_percent < 99.5) {
         auto tw = tblpr.append_child("w:tblW");
         tw.append_attribute("w:w") = static_cast<int>(std::llround(std::clamp(blk.table.width_percent, 10.0, 100.0) * 50.0));
         tw.append_attribute("w:type") = "pct";
@@ -521,14 +525,20 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
       emit_tb("w:right", sides.right);
       emit_tb("w:insideH", sides.inside_h);
       emit_tb("w:insideV", sides.inside_v);
-      if (std::fabs(blk.table.cell_padding_pt - 5.4) > 0.05) {
-        auto mar = tblpr.append_child("w:tblCellMar");
-        const int tw = static_cast<int>(std::llround(std::clamp(blk.table.cell_padding_pt, 0.0, 72.0) * 20.0));
-        for (const char* side : {"w:left", "w:right"}) {
+      auto write_margins = [](pugi::xml_node mar, const TableCellMargins& margins) {
+        auto emit = [&](const char* side, double points) {
           auto m = mar.append_child(side);
-          m.append_attribute("w:w") = tw;
+          m.append_attribute("w:w") = static_cast<int>(std::llround(std::max(0.0, points) * 20.0));
           m.append_attribute("w:type") = "dxa";
-        }
+        };
+        emit("w:top", margins.top);
+        emit("w:left", margins.left);
+        emit("w:bottom", margins.bottom);
+        emit("w:right", margins.right);
+      };
+      if (blk.table.cell_margins || std::fabs(blk.table.cell_padding_pt - 5.4) > 0.05) {
+        const double pad = blk.table.cell_padding_pt;
+        write_margins(tblpr.append_child("w:tblCellMar"), blk.table.cell_margins.value_or(TableCellMargins{pad, pad}));
       }
 
       if (!blk.table.col_widths_pt.empty()) {
@@ -544,8 +554,9 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
           if (row.cant_split) trpr.append_child("w:cantSplit");
           if (row.is_header_row) trpr.append_child("w:tblHeader");
           if (row.min_height_pt > 0.0) {
-            trpr.append_child("w:trHeight").append_attribute("w:val") =
-                static_cast<int>(std::round(row.min_height_pt * 20.0));
+            auto height = trpr.append_child("w:trHeight");
+            height.append_attribute("w:val") = static_cast<int>(std::round(row.min_height_pt * 20.0));
+            if (row.exact_height) height.append_attribute("w:hRule") = "exact";
           }
         }
         std::uint32_t skip_horiz = 0;
@@ -566,6 +577,7 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
             shd.append_attribute("w:color") = "auto";
             shd.append_attribute("w:fill") = cshd.c_str();
           }
+          if (cell.margins) write_margins(tcpr.append_child("w:tcMar"), *cell.margins);
           if (cell.vertical_align == TableVerticalAlign::Center) {
             tcpr.append_child("w:vAlign").append_attribute("w:val") = "center";
           } else if (cell.vertical_align == TableVerticalAlign::Bottom) {

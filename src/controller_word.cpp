@@ -2312,7 +2312,11 @@ bool WordController::ApplyTableProperties(std::size_t block_index, const TablePr
   impl_->PushUndoAndDetach();
   auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
   tbl.table_align = props.align;
+  if (tbl.width_percent != props.width_percent) tbl.width_pt.reset();
   tbl.width_percent = std::clamp(props.width_percent, 10.0, 100.0);
+  if (tbl.cell_padding_pt != props.cell_padding_pt && tbl.cell_margins) {
+    tbl.cell_margins->left = tbl.cell_margins->right = std::clamp(props.cell_padding_pt, 0.0, 36.0);
+  }
   tbl.cell_padding_pt = std::clamp(props.cell_padding_pt, 0.0, 36.0);
   tbl.border_preset = props.border_preset;
   tbl.custom_borders = props.custom_borders;

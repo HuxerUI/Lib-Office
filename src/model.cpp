@@ -1260,7 +1260,11 @@ std::size_t OfficeTable::ColCount() const noexcept {
   std::size_t cols = 0;
   for (const auto& row : rows) {
     std::size_t c = 0;
-    for (const auto& cell : row.cells) c += std::max<std::uint32_t>(1, cell.col_span);
+    for (std::size_t i = 0; i < row.cells.size(); ++i) {
+      const auto span = std::max<std::uint32_t>(1, row.cells[i].col_span);
+      c += span;
+      for (std::uint32_t n = 1; n < span && i + 1 < row.cells.size() && row.cells[i + 1].is_merged_continuation; ++n) ++i;
+    }
     cols = std::max(cols, c);
   }
   return cols;

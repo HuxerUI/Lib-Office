@@ -217,7 +217,7 @@ ParagraphLayout ParagraphLayout::Build(TextMeasurer& measurer, const AttributedT
   const TextLayoutOptions lo{.align = ToTextAlign(params.align), .wrap = TextWrap::Word};
   const TextOffset len = text.Length();
 
-  if ((!has_tabs && !justify && !spacing && !split_indent && !excluded) || !text.InlineObjects().empty()) {
+  if ((!params.split_lines && !has_tabs && !justify && !spacing && !split_indent && !excluded) || !text.InlineObjects().empty()) {
     TextLayout tl = measurer.CreateTextLayout(text, style, g.rest_width, lo);
     ParagraphLayout pl(std::move(tl));
     pl.segments_.front().offset = {g.rest_offset, 0.0F};
@@ -242,7 +242,7 @@ ParagraphLayout ParagraphLayout::Build(TextMeasurer& measurer, const AttributedT
     bool need_tail = false;
     while (plan.size() < 100000) {
       if (pos >= len && !need_tail && !first) break;
-      const LineBox box = ResolveLineBox(g, params.exclusion, first, y_est);
+      const LineBox box = ResolveLineBox(g, params.exclusion, first, y_est, 1.0F);
       if (pos >= len) {
         plan.push_back({{len, len}, box.width, box.x, false});
         break;
@@ -384,6 +384,30 @@ ParagraphLayout ParagraphLayout::Build(TextMeasurer& measurer, const AttributedT
   out.metrics_.first_baseline = out.lines_.empty() ? 0.0F : out.lines_.front().baseline;
   out.metrics_.last_baseline = out.lines_.empty() ? 0.0F : out.lines_.back().baseline;
   return out;
+}
+
+void ParagraphLayout::Append(ParagraphLayout next, float gap) {
+  const float y = metrics_.size.height + gap;
+  const auto start = length_ + 1;
+  for (auto& segment : next.segments_) {
+    segment.line += lines_.size();
+    segment.range.start += start;
+    segment.range.end += start;
+    segment.offset.y += y;
+    segments_.push_back(std::move(segment));
+  }
+  for (auto line : next.lines_) {
+    line.range.start += start;
+    line.range.end += start;
+    line.bounds.y += y;
+    line.baseline += y;
+    lines_.push_back(line);
+  }
+  length_ = start + next.length_;
+  metrics_.size.width = std::max(metrics_.size.width, next.metrics_.size.width);
+  metrics_.size.height = y + next.metrics_.size.height;
+  metrics_.last_baseline = y + next.metrics_.last_baseline;
+  metrics_.line_count = lines_.size();
 }
 
 TextLayoutMetrics ParagraphLayout::Metrics() const {

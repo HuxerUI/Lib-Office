@@ -95,6 +95,7 @@ struct ParagraphLayoutParams {
   std::vector<TabStop> tab_stops;
   float zoom = 1.0F;
   ParagraphExclusion exclusion;
+  bool split_lines = false;
 };
 
 /// Multi-segment paragraph layout supporting first-line/hanging indent, true line spacing, justification,
@@ -102,6 +103,9 @@ struct ParagraphLayoutParams {
 class ParagraphLayout final {
 public:
   explicit ParagraphLayout(TextLayout single);
+
+  /// Stack a paragraph after a newline, retaining its own style and line boxes.
+  void Append(ParagraphLayout next, float gap);
 
   /// Builds a layout using measurer; falls back to a single TextLayout when no advanced feature is active.
   static ParagraphLayout Build(TextMeasurer& measurer, const AttributedText& text, const TextStyle& style,

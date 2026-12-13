@@ -249,6 +249,20 @@ struct TableBorderSides {
   bool operator==(const TableBorderSides&) const = default;
 };
 
+/// @brief Distances in typographic points between the cell border and the text area.
+struct TableCellMargins {
+  /// Inset from the left edge.
+  double left = 5.4;
+  /// Inset from the right edge.
+  double right = 5.4;
+  /// Space above the first paragraph.
+  double top = 0.0;
+  /// Space below the last paragraph.
+  double bottom = 0.0;
+
+  bool operator==(const TableCellMargins&) const = default;
+};
+
 /// @brief One cell inside an OfficeTableRow, including horizontal and vertical merge spans.
 struct OfficeTableCell {
   /// Paragraphs contained inside the cell.
@@ -267,6 +281,8 @@ struct OfficeTableCell {
   ParagraphAlign align = ParagraphAlign::Default;
   /// Vertical content alignment inside the cell.
   TableVerticalAlign vertical_align = TableVerticalAlign::Top;
+  /// Cell-specific insets overriding the table defaults when present.
+  std::optional<TableCellMargins> margins;
 
   /// @brief Joins all cell paragraphs with newline separators.
   /// @param include_deletions Include tracked deletions when true.
@@ -286,6 +302,8 @@ struct OfficeTableRow {
   double min_height_pt = 0.0;
   /// Prevent this row from breaking across pages when true.
   bool cant_split = false;
+  /// Treat a positive min_height_pt as a fixed height and clip overflowing text.
+  bool exact_height = false;
 
   bool operator==(const OfficeTableRow&) const = default;
 };
@@ -318,6 +336,10 @@ struct OfficeTable {
   double cell_padding_pt = 5.4;
   /// Preferred table width as a percentage of the printable width (10..100).
   double width_percent = 100.0;
+  /// Preferred fixed width in points, overriding width_percent when present.
+  std::optional<double> width_pt;
+  /// Default insets for cells without overrides. Falls back to horizontal cell_padding_pt.
+  std::optional<TableCellMargins> cell_margins;
 
   /// @brief Resolves the effective per-edge borders implied by border_preset and show_borders.
   /// @return The configured sides after resolving the active border preset.
