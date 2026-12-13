@@ -78,6 +78,31 @@ void TestSheetChartEditResizeMoveRefresh() {
   EXPECT(ActiveSheet(c).charts.empty());
 }
 
+void TestFormulaResultTransitions() {
+  Worksheet sheet;
+  EXPECT(sheet.SetCellInput(1, 1, "=5/2"));
+  auto* cell = sheet.MutableCellAt(1, 1);
+  EXPECT(cell && cell->numeric_value == 2.5 && cell->has_cached_value);
+  if (!cell) return;
+  cell->number_format = "0.00";
+  sheet.RecalculateFormulas();
+  EXPECT(cell->raw_value == "2.5" && cell->formatted_value == "2.50");
+  cell->formula = "1=1";
+  sheet.RecalculateFormulas();
+  EXPECT(cell->bool_value == true && !cell->numeric_value && cell->DisplayText() == "TRUE");
+  cell->formula = "\"text\"";
+  sheet.RecalculateFormulas();
+  EXPECT(!cell->bool_value && !cell->numeric_value && cell->DisplayText() == "text");
+  cell->formula = "1/0";
+  cell->has_cached_value = false;
+  sheet.RecalculateFormulas();
+  EXPECT(cell->type == CellValueType::Error && !cell->has_cached_value && sheet.formula_error_count == 1);
+  cell->formula = "3";
+  sheet.RecalculateFormulas();
+  EXPECT(cell->type == CellValueType::Formula && cell->has_cached_value && sheet.formula_error_count == 0);
+  EXPECT(cell->DisplayText() == "3.00");
+}
+
 void TestExpandedFormulaEngineAndAbsoluteFill() {
   std::cout << "Running TestExpandedFormulaEngineAndAbsoluteFill...\n";
   OfficeController c = MakeSalesWorkbook();
@@ -345,6 +370,7 @@ void RunSpreadsheetFeatureTests() {
   TestLiteralFormatting();
   TestWorksheetPrintArea();
   TestSheetChartEditResizeMoveRefresh();
+  TestFormulaResultTransitions();
   TestExpandedFormulaEngineAndAbsoluteFill();
   TestTsvPasteAutoFitRowValidationTextToColsNamesAndCf();
   TestXlsxChartPersistenceAndMultiSeries();

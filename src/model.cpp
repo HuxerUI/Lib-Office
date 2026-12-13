@@ -1115,6 +1115,29 @@ private:
   std::string error_;
 };
 
+void ApplyFormulaResult(OfficeCell& cell, const FormulaVal& result, std::string_view number_format = {}) {
+  cell.type = result.IsError() ? CellValueType::Error : CellValueType::Formula;
+  cell.numeric_value.reset();
+  cell.bool_value.reset();
+  switch (result.kind) {
+    case FormulaVal::Kind::Number:
+      cell.numeric_value = result.num;
+      cell.raw_value = FormatCleanDouble(result.num);
+      break;
+    case FormulaVal::Kind::Bool:
+      cell.bool_value = result.boolean;
+      cell.raw_value = result.boolean ? "TRUE" : "FALSE";
+      break;
+    case FormulaVal::Kind::String:
+    case FormulaVal::Kind::Error:
+      cell.raw_value = result.str;
+      break;
+  }
+  cell.formatted_value = cell.numeric_value && !number_format.empty()
+                             ? internal::FormatExcelNumber(*cell.numeric_value, 0, number_format, false)
+                             : cell.raw_value;
+}
+
 } // namespace
 
 std::string_view SlideLayoutName(SlideLayout layout) noexcept {
@@ -1367,27 +1390,8 @@ bool Worksheet::SetCellInput(std::uint32_t row, std::uint32_t col, std::string_v
     cell.type = CellValueType::Formula;
     cell.formula = std::string(input.substr(1));
     FormulaEvaluator eval(*this, input);
-    const auto res = eval.Run();
-    if (res.kind == FormulaVal::Kind::Number) {
-      cell.numeric_value = res.num;
-      cell.raw_value = FormatCleanDouble(res.num);
-      cell.formatted_value = cell.raw_value;
-      cell.has_cached_value = true;
-    } else if (res.kind == FormulaVal::Kind::Bool) {
-      cell.bool_value = res.boolean;
-      cell.raw_value = res.boolean ? "TRUE" : "FALSE";
-      cell.formatted_value = cell.raw_value;
-      cell.has_cached_value = true;
-    } else if (res.kind == FormulaVal::Kind::String) {
-      cell.raw_value = res.str;
-      cell.formatted_value = res.str;
-      cell.has_cached_value = true;
-    } else {
-      cell.type = CellValueType::Error;
-      cell.raw_value = res.str;
-      cell.formatted_value = res.str;
-      cell.has_cached_value = true;
-    }
+    ApplyFormulaResult(cell, eval.Run());
+    cell.has_cached_value = true;
   } else {
     internal::UpdateCellLiteral(cell, input);
   }
@@ -1409,37 +1413,12 @@ void Worksheet::RecalculateFormulas(const Workbook* workbook) {
         if (!c.formula.empty()) {
           ++formula_count;
           FormulaEvaluator eval(*this, c.formula, workbook);
-          const auto res = eval.Run();
-          if (res.kind == FormulaVal::Kind::Number) {
-            c.type = CellValueType::Formula;
-            c.numeric_value = res.num;
-            c.bool_value.reset();
-            c.raw_value = FormatCleanDouble(res.num);
-            c.formatted_value = !c.number_format.empty()
-                                    ? internal::FormatExcelNumber(res.num, 0, c.number_format, false)
-                                    : c.raw_value;
-            c.has_cached_value = true;
-          } else if (res.kind == FormulaVal::Kind::Bool) {
-            c.type = CellValueType::Formula;
-            c.numeric_value.reset();
-            c.bool_value = res.boolean;
-            c.raw_value = res.boolean ? "TRUE" : "FALSE";
-            c.formatted_value = c.raw_value;
-            c.has_cached_value = true;
-          } else if (res.kind == FormulaVal::Kind::String) {
-            c.type = CellValueType::Formula;
-            c.numeric_value.reset();
-            c.bool_value.reset();
-            c.raw_value = res.str;
-            c.formatted_value = res.str;
-            c.has_cached_value = true;
-          } else {
-            c.type = CellValueType::Error;
-            c.numeric_value.reset();
-            c.bool_value.reset();
-            c.raw_value = res.str;
-            c.formatted_value = res.str;
+          const auto result = eval.Run();
+          ApplyFormulaResult(c, result, c.number_format);
+          if (result.IsError()) {
             ++formula_error_count;
+          } else {
+            c.has_cached_value = true;
           }
         } else if (c.type == CellValueType::Error) {
           ++formula_error_count;
