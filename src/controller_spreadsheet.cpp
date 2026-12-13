@@ -1,5 +1,6 @@
-#include "internal/controller_impl.h"
 #include "internal/comments.h"
+#include "internal/controller_impl.h"
+#include "internal/document_text.h"
 #include "internal/number_format.h"
 #include "internal/print_area.h"
 
@@ -10,7 +11,14 @@
 
 namespace huxerui::office {
 
+namespace strings = huxerui_office::strings;
+using internal::DocumentText;
+
 namespace {
+
+std::string DefaultSeriesName(std::size_t number) {
+  return DocumentText(StringVariant::Format(strings::chart_series_fmt, number), "Series " + std::to_string(number));
+}
 
 struct SelectionBounds {
   std::uint32_t first_row;
@@ -1473,7 +1481,6 @@ bool SpreadsheetController::InsertFunctionAtActiveCell(std::string_view fn_name)
   return EditCell(r, c, formula);
 }
 
-
 bool SpreadsheetController::ShowFormulas() const { (void)impl_->ObserveUi(); return impl_->show_formulas; }
 
 void SpreadsheetController::SetShowFormulas(bool show) const {
@@ -1597,7 +1604,7 @@ bool SpreadsheetController::InsertChartFromSelection(ChartKind kind) const {
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   OfficeChart chart;
   chart.kind = kind;
-  chart.title = ws.name + " Chart";
+  chart.title = DocumentText(StringVariant::Format(strings::sheet_chart_name, ws.name), ws.name + " Chart");
   const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
   const bool multi = (r1 > r0 || c1 > c0);
   const std::uint32_t scan_r0 = multi ? r0 : 2;
@@ -1650,7 +1657,7 @@ bool SpreadsheetController::InsertChartFromSelection(ChartKind kind) const {
           extra.name = std::string(h->DisplayText());
         }
       }
-      if (extra.name.empty()) extra.name = "Series " + std::to_string(ni + 1);
+      if (extra.name.empty()) extra.name = DefaultSeriesName(ni + 1);
       for (std::uint32_t r = data_r0; r <= scan_r1; ++r) {
         const OfficeCell* vc0 = ws.CellAt(r, first_val_col);
         if (!vc0 || !vc0->numeric_value.has_value()) continue;
@@ -1661,7 +1668,8 @@ bool SpreadsheetController::InsertChartFromSelection(ChartKind kind) const {
     }
   }
   if (chart.values.empty()) {
-    chart.categories = {"APAC", "EMEA", "Americas"};
+    chart.categories = {DocumentText(strings::doc_apac, "APAC"), DocumentText(strings::doc_emea, "EMEA"),
+                        DocumentText(strings::doc_americas, "Americas")};
     chart.values = {156000.0, 112000.0, 248500.0};
   }
   ws.charts.push_back(std::move(chart));
@@ -1786,7 +1794,7 @@ bool SpreadsheetController::RefreshSheetChartFromRange(std::size_t chart_index, 
     if (data_r0 > r0) {
       if (const OfficeCell* h = ws_ro.CellAt(r0, col); h && !h->DisplayText().empty()) s.name = std::string(h->DisplayText());
     }
-    if (s.name.empty()) s.name = "Series " + std::to_string(ni + 1);
+    if (s.name.empty()) s.name = DefaultSeriesName(ni + 1);
     for (std::uint32_t r = data_r0; r <= r_end; ++r) {
       const OfficeCell* vc0 = ws_ro.CellAt(r, first_val_col);
       if (!vc0 || !vc0->numeric_value.has_value()) continue;
@@ -1901,7 +1909,7 @@ bool SpreadsheetController::SetActiveCellComment(std::string author, std::string
   }
   if (!comment_text.empty()) {
     ws.comments.push_back(OfficeComment{
-        .author = author.empty() ? "You" : std::move(author),
+        .author = author.empty() ? DocumentText(strings::author_you, "You") : std::move(author),
         .text = std::move(comment_text),
         .anchor = ref,
     });

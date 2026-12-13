@@ -65,8 +65,7 @@ struct OfficeMenuOption {
 
 struct SlideVisualTheme {
   SlideTheme id;
-  std::string name_en;
-  std::string name_zh;
+  StringResource name;
   Color slide_bg;
   Color stripe;
   Color divider;
@@ -74,6 +73,8 @@ struct SlideVisualTheme {
   Color body_ink;
   Color footer_ink;
 };
+
+void AddDefaultSlide(const OfficeController& controller);
 
 std::string FormatExtName(DocumentFormat fmt);
 
@@ -89,9 +90,9 @@ ThemeDefinition CompactInputTheme(Color accent, bool borderless, float font_size
 
 std::string FormatMetricNum(double v);
 
-std::string FontDisplayName(std::string_view family, bool is_zh);
+std::string FontDisplayName(std::string_view family);
 
-std::string FormatFontSizeLabel(double pt, bool is_zh);
+std::string FormatFontSizeLabel(double pt, bool use_cn_sizes);
 
 Bitmap BuildSampleInfographicBitmap();
 
@@ -111,7 +112,7 @@ void ShowOfficeContextMenuAt(const PopupHandle& popup, Point window_pos,
                              std::vector<OfficeMenuOption> options, float width = 224.0F);
 
 void ShowFontFamilyPopup(const PopupHandle& popup, const ViewHandle& anchor,
-                         const OfficePalette& pal, std::string current_family, bool is_zh,
+                         const OfficePalette& pal, std::string current_family,
                          std::string grp_sys, std::string grp_cjk, std::string grp_latin,
                          std::function<void(std::string)> on_pick);
 

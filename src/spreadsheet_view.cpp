@@ -2,6 +2,8 @@
 #include "internal/controller_access.h"
 #include "internal/paint.h"
 
+#include <huxerui_office_resources.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -23,6 +25,9 @@
 #include <huxerui/theme.h>
 
 namespace huxerui::office::internal {
+
+namespace strings = huxerui_office::strings;
+
 namespace {
 
 TextVerticalAlign ToTextVerticalAlign(TableVerticalAlign va) {
@@ -83,6 +88,11 @@ struct SpreadsheetSharedState {
   std::uint32_t last_ctx_col = 1;
   std::function<void(std::uint32_t, std::uint32_t, std::string, Rect)> open_inline_editor;
   std::function<void()> close_inline_editor;
+};
+
+struct SheetChartLabels {
+  std::string chart, edit, line, pie, bar, series;
+  bool operator==(const SheetChartLabels&) const = default;
 };
 
 struct SpreadsheetGridModifier;
@@ -1451,7 +1461,7 @@ private:
     return {x, y, w, h};
   }
 
-  static void PaintFloatingChart(PaintContext& paint, const OfficeChart& ch, Rect r, Color accent, bool selected) {
+  void PaintFloatingChart(PaintContext& paint, const OfficeChart& ch, Rect r, Color accent, bool selected) const {
     // Card shadow + paper
     paint.DrawRect({r.x + 2.0F, r.y + 4.0F, r.width, r.height}, Color::Rgb(15, 23, 42, 0.12F), CornerRadii{6.0F});
     paint.DrawRect(r, Color::White(), CornerRadii{6.0F});
@@ -1461,19 +1471,19 @@ private:
     // Header bar
     paint.DrawRect({r.x + 1.0F, r.y + 1.0F, r.width - 2.0F, 28.0F}, Color::Rgb(248, 250, 252), CornerRadii{5.0F});
     paint.DrawLine({r.x, r.y + 29.0F}, {r.x + r.width, r.y + 29.0F}, Color::Rgb(226, 232, 240), StrokeStyle{.width = 1.0F});
-    const std::string title = ch.title.empty() ? "Chart" : ch.title;
+    const std::string title = ch.title.empty() ? labels_.chart : ch.title;
     paint.DrawText({r.x + 10.0F, r.y + 4.0F, std::max(0.0F, r.width - 122.0F), 22.0F}, title,
                    TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(30, 41, 59)},
                    TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
     // Edit button
     const Rect eb{r.x + r.width - 108.0F, r.y + 5.0F, 38.0F, 18.0F};
     paint.DrawRect(eb, Color::Rgb(239, 246, 255), CornerRadii{4.0F});
-    paint.DrawText(eb, "Edit", TextStyle{Font::System(9.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(37, 99, 235)},
+    paint.DrawText(eb, labels_.edit, TextStyle{Font::System(9.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(37, 99, 235)},
                    TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
     // Chart kind switcher badge
     const Rect kb{r.x + r.width - 66.0F, r.y + 5.0F, 38.0F, 18.0F};
     paint.DrawRect(kb, Color::Rgb(232, 244, 238), CornerRadii{4.0F});
-    const char* klabel = (ch.kind == ChartKind::Line) ? "Line" : (ch.kind == ChartKind::Pie ? "Pie" : "Bar");
+    const auto& klabel = ch.kind == ChartKind::Line ? labels_.line : (ch.kind == ChartKind::Pie ? labels_.pie : labels_.bar);
     paint.DrawText(kb, klabel, TextStyle{Font::System(9.5F).WithWeight(FontWeight::SemiBold), accent},
                    TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
     // Close "x" button
@@ -1489,7 +1499,7 @@ private:
                    grip_col, StrokeStyle{.width = 1.2F});
 
     const Rect plot{r.x + 10.0F, r.y + 34.0F, std::max(20.0F, r.width - 20.0F), std::max(20.0F, r.height - 42.0F)};
-    PaintOfficeChartPlot(paint, ch, plot, 1.0F, accent, Color::Rgb(30, 41, 59), Color::Rgb(100, 116, 139),
+    PaintOfficeChartPlot(paint, labels_.series, ch, plot, 1.0F, accent, Color::Rgb(30, 41, 59), Color::Rgb(100, 116, 139),
                          Color::Rgb(241, 245, 249));
   }
 
@@ -1604,6 +1614,7 @@ private:
   }
 
   std::shared_ptr<SpreadsheetSharedState> shared_;
+  SheetChartLabels labels_;
   Size viewport_size_{800.0F, 600.0F};
   std::uint64_t obs_doc_rev_ = 0;
   std::uint64_t obs_ui_rev_ = 0;
@@ -1656,6 +1667,7 @@ private:
 struct SpreadsheetGridModifier {
   using Extension = SpreadsheetGridExtension;
   std::shared_ptr<SpreadsheetSharedState> shared;
+  SheetChartLabels labels;
   std::uint64_t doc_rev = 0;
   std::uint64_t ui_rev = 0;
   float scroll_x = 0.0F;
@@ -1666,10 +1678,11 @@ struct SpreadsheetGridModifier {
 };
 
 SpreadsheetGridExtension::SpreadsheetGridExtension(ViewNode&, const SpreadsheetGridModifier& mod)
-    : shared_(mod.shared) {}
+    : shared_(mod.shared), labels_(mod.labels) {}
 
 void SpreadsheetGridExtension::Update(ViewNode&, const SpreadsheetGridModifier& mod) {
   shared_ = mod.shared;
+  labels_ = mod.labels;
   InvalidatePaint();
 }
 
@@ -1933,7 +1946,9 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
       Focusable{},
       grid_handle,
       PointerCursor(cur_cursor),
-      SpreadsheetGridModifier{shared, d_rev, u_rev, sx, sy, options})
+      SpreadsheetGridModifier{shared, SheetChartLabels{
+          UseString(strings::btn_chart), UseString(strings::btn_edit), UseString(strings::btn_line_chart),
+          UseString(strings::btn_pie_chart), UseString(strings::btn_bar_chart), UseString(strings::chart_series_fmt, "{0}")}, d_rev, u_rev, sx, sy, options})
       .On<ViewEvents::ContextMenuRequested>([shared](Point window_pos) {
         if (shared->callbacks.on_context_menu) {
           shared->callbacks.on_context_menu(shared->last_ctx_target, shared->last_ctx_row,

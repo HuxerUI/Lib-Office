@@ -306,6 +306,90 @@ void TestWordOverflow() {
   }
 }
 
+void CreateLocalizedDocuments() {
+  const auto budget = OfficeController::CreateDocumentFromTemplate(DocumentTemplate::BudgetSheet);
+  EXPECT(budget.AsWorkbook()->sheets.front().name == "预算");
+  auto workbook = OfficeDocument::CreateWorkbook();
+  EXPECT(workbook.AsWorkbook()->sheets.front().name == "工作表1");
+  EXPECT(workbook.AddWorksheet({}) == 1);
+  EXPECT(workbook.AsWorkbook()->sheets.back().name == "工作表2");
+  auto localized = OfficeController::CreateDocumentFromTemplate(DocumentTemplate::BusinessReport);
+  EXPECT(localized.Metadata().title == "季度业务报告");
+  EXPECT(localized.AsWord()->header_text == localized.Metadata().title);
+  OfficeController word(std::move(localized));
+  const auto table = word.Word().InsertTable(2, 2).value();
+  EXPECT(word.Document()->AsWord()->blocks[table].table.rows[1].cells[1].PlainText() == "单元格 1,2");
+
+  editor.Load(OfficeController::CreateDocumentFromTemplate(DocumentTemplate::PitchDeck));
+  auto slides = editor.Presentation();
+  EXPECT(slides.AddShape(SlideShapeKind::Rectangle, "User text"));
+  EXPECT(slides.AddShape(SlideShapeKind::Rectangle));
+  slides.SetTransition(SlideTransitionEffect::Fade);
+  slides.SetPresenterViewMode(true);
+  slides.SetPresenting(true);
+}
+
+View LocalizedEditor() {
+  editor = UseOfficeController();
+  if (editor.Document()) return OfficeView(editor);
+  return Text("Create").With(Frame{.width = 120.0F, .height = 40.0F}).OnClick(CreateLocalizedDocuments);
+}
+
+void TestOfficeLocalization() {
+  const auto report = OfficeController::CreateDocumentFromTemplate(DocumentTemplate::BusinessReport);
+  EXPECT(report.Metadata().title == "Quarterly Business Report");
+
+  Application app(LocalizedEditor);
+  UiTest ui(app, {.viewport = {1440, 860}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.UpdateResourceConfiguration({.locale = Locale::FromLanguageTag("zh-CN")});
+  ui.Pump();
+  ui.Find(UiSelector::Text("Create")).Tap();
+  ui.Pump();
+  const auto zh = ui.CaptureSnapshot().ToString();
+  EXPECT(zh.find("演讲者备注") != std::string::npos);
+  EXPECT(zh.find("下一张幻灯片") != std::string::npos);
+  EXPECT(zh.find("淡出") != std::string::npos);
+  ui.UpdateResourceConfiguration({.locale = Locale::FromLanguageTag("en-US")});
+  ui.Pump();
+  const auto en = ui.CaptureSnapshot().ToString();
+  EXPECT(en.find("SPEAKER NOTES") != std::string::npos);
+  EXPECT(en.find("演讲者备注") == std::string::npos);
+  EXPECT(editor.Document()->Metadata().title == "产品推介");
+  const auto& elements = editor.Document()->AsPresentation()->slides.front().elements;
+  EXPECT(elements.front().paragraphs.front().PlainText() == "User text");
+  EXPECT(elements.back().paragraphs.front().PlainText() == "流程步骤");
+  EXPECT(OfficeDocument::CreateWorkbook().AsWorkbook()->sheets.front().name == "Sheet1");
+}
+
+void TestLocalizedCanvasLabels() {
+  auto check = [](OfficeDocument doc, std::string_view translated, std::string_view original) {
+    session.Load(std::move(doc));
+    session.ResetZoom();
+    Application app(Workspace);
+    UiTest ui(app, {.viewport = {1200, 800}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    EXPECT(ui.CaptureSnapshot().ToString().find(original) != std::string::npos);
+    ui.UpdateResourceConfiguration({.locale = Locale::FromLanguageTag("zh-CN")});
+    ui.Pump();
+    const auto zh = ui.CaptureSnapshot().ToString();
+    EXPECT(zh.find(translated) != std::string::npos);
+    EXPECT(zh.find(original) == std::string::npos);
+  };
+
+  auto book = OfficeDocument::CreateWorkbook();
+  OfficeChart chart{.kind = ChartKind::Line, .categories = {"A", "B"}, .values = {10, 5},
+                    .anchor_x_pt = 20, .anchor_y_pt = 30};
+  chart.show_legend = true;
+  chart.series_name = "Custom";
+  chart.extra_series.push_back({"", {20, 12}, "146C94"});
+  book.AsWorkbook()->sheets.front().charts.push_back(chart);
+  check(std::move(book), "系列 2", "Series 2");
+
+  auto word = OfficeDocument::CreateWord();
+  word.AsWord()->blocks.push_back(DocumentBlock{.kind = BlockKind::Toc, .toc = {.title = {}}});
+  check(std::move(word), "目录", "Table of Contents");
+}
+
 void TestEmbeddedCharts() {
   auto check = [](OfficeDocument doc, std::string_view label) {
     session.Load(std::move(doc));
@@ -488,6 +572,8 @@ int main() {
     TestGridLink();
     TestSlideLink();
     TestSlideStageFit();
+    TestOfficeLocalization();
+    TestLocalizedCanvasLabels();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

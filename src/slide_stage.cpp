@@ -1,6 +1,8 @@
 #include "internal/view_surfaces.h"
 #include "internal/paint.h"
 
+#include <huxerui_office_resources.h>
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -27,6 +29,23 @@
 #include "internal/controller_access.h"
 
 namespace huxerui::office::internal {
+
+namespace strings = huxerui_office::strings;
+
+StringResource SlideTransitionLabel(SlideTransitionEffect effect) {
+  switch (effect) {
+    case SlideTransitionEffect::Fade: return strings::menu_trans_fade;
+    case SlideTransitionEffect::Push: return strings::menu_trans_push;
+    case SlideTransitionEffect::Wipe: return strings::menu_trans_wipe;
+    case SlideTransitionEffect::Zoom: return strings::menu_trans_zoom;
+    default: return strings::menu_trans_none;
+  }
+}
+
+SlidePaintLabels UseSlidePaintLabels() {
+  return {UseString(strings::btn_picture), UseString(strings::chart_series_fmt, "{0}")};
+}
+
 namespace {
 
 struct StageTheme {
@@ -106,7 +125,7 @@ RectPt ResolveElementRectPt(const Slide& slide, std::size_t idx, double slide_w,
   return {ex, std::min(ey, slide_h - 110.0), std::min(340.0, inner_w), 76.0};
 }
 
-void PaintChartInRect(PaintContext& paint, const OfficeChart& ch, Rect r, float scale, Color accent) {
+void PaintChartInRect(const SlidePaintLabels& labels, PaintContext& paint, const OfficeChart& ch, Rect r, float scale, Color accent) {
   constexpr Color ink = Color::Rgb(30, 41, 59);
   paint.DrawRect(r, Color::Rgb(249, 250, 252), CornerRadii{6.0F * scale});
   paint.DrawBorder(r, Color::Rgb(218, 224, 232), StrokeStyle{.width = std::max(0.75F, 1.0F * scale)},
@@ -119,7 +138,7 @@ void PaintChartInRect(PaintContext& paint, const OfficeChart& ch, Rect r, float 
                    TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
   }
   const Rect plot{r.x + pad * 0.6F, r.y + pad + title_h, r.width - pad * 1.2F, r.height - pad * 1.6F - title_h};
-  PaintOfficeChartPlot(paint, ch, plot, scale, accent, ink, Color::Rgb(100, 110, 124), Color::Rgb(226, 232, 240));
+  PaintOfficeChartPlot(paint, labels.series, ch, plot, scale, accent, ink, Color::Rgb(100, 110, 124), Color::Rgb(226, 232, 240));
 }
 
 void PaintTableInRect(PaintContext& paint, const OfficeTable& tbl, Rect r, float scale, Color accent, Color ink) {
@@ -345,14 +364,14 @@ private:
   std::vector<Link> links_;
 };
 
-void PaintSlideElement(PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
+void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
                        const SlideElement& el, Rect r, float scale, const StageTheme& theme) {
   if (el.kind == SlideElementKind::Table && el.table) {
     PaintTableInRect(paint, *el.table, r, scale, theme.stripe, theme.title_ink);
     return;
   }
   if (el.kind == SlideElementKind::Chart && el.chart) {
-    PaintChartInRect(paint, *el.chart, r, scale, theme.stripe);
+    PaintChartInRect(labels, paint, *el.chart, r, scale, theme.stripe);
     return;
   }
   if (el.kind == SlideElementKind::Picture) {
@@ -372,7 +391,7 @@ void PaintSlideElement(PaintContext& paint, const OfficeDocument& doc, const Sli
       paint.DrawRect(r, Color::Rgb(241, 245, 249), CornerRadii{6.0F * scale});
       paint.DrawBorder(r, Color::Rgb(198, 206, 218), StrokeStyle{.width = std::max(0.75F, 1.0F * scale)},
                        CornerRadii{6.0F * scale});
-      paint.DrawText(r, el.alt_text.empty() ? "Image" : el.alt_text,
+      paint.DrawText(r, el.alt_text.empty() ? labels.image : el.alt_text,
                      TextStyle{Font::System(std::max(6.0F, 12.0F * scale)), theme.footer_ink},
                      TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
     }
@@ -556,7 +575,7 @@ struct StageSharedState {
   std::function<void()> close_inline_editor;
 };
 
-void PaintSlideElementWithRotation(PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
+void PaintSlideElementWithRotation(const SlidePaintLabels& labels, PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
                                    const SlideElement& el, Rect r, float scale, const StageTheme& theme,
                                    double rot_deg) {
   if (std::fabs(rot_deg) > 0.05) {
@@ -570,11 +589,11 @@ void PaintSlideElementWithRotation(PaintContext& paint, const OfficeDocument& do
         .translate_x = cx - c * cx + s * cy,
         .translate_y = cy - s * cx - c * cy,
     });
-    PaintSlideElement(paint, doc, slide, el, r, scale, theme);
+    PaintSlideElement(labels, paint, doc, slide, el, r, scale, theme);
     paint.PopTransform();
     return;
   }
-  PaintSlideElement(paint, doc, slide, el, r, scale, theme);
+  PaintSlideElement(labels, paint, doc, slide, el, r, scale, theme);
 }
 
 struct SlideSizing {
@@ -981,7 +1000,7 @@ public:
     const bool active_el_drag = (drag_mode_ != StageDragMode::None && drag_mode_ != StageDragMode::Marquee);
     const std::optional<std::size_t> skip_live = active_el_drag
                                                      ? std::optional<std::size_t>(drag_el_) : std::nullopt;
-    PaintSlideContent(paint, *doc, slide, pres, bounds, skip_live);
+    PaintSlideContent(labels_, paint, *doc, slide, pres, bounds, skip_live);
 
     paint.PushClip(bounds);
     paint.PushTransform({.translate_x = bounds.x, .translate_y = bounds.y});
@@ -992,7 +1011,7 @@ public:
       const Rect lr{static_cast<float>(live_rect_pt_.x) * scale, static_cast<float>(live_rect_pt_.y) * scale,
                     static_cast<float>(live_rect_pt_.w) * scale, static_cast<float>(live_rect_pt_.h) * scale};
       const double rot = (drag_mode_ == StageDragMode::Rotate) ? live_rot_deg_ : slide.elements[drag_el_].rotation_deg;
-      PaintSlideElementWithRotation(paint, *doc, slide, slide.elements[drag_el_], lr, scale, theme, rot);
+      PaintSlideElementWithRotation(labels_, paint, *doc, slide, slide.elements[drag_el_], lr, scale, theme, rot);
     }
 
     // Smart alignment guide lines (magenta) during move
@@ -1201,6 +1220,7 @@ private:
   }
 
   std::shared_ptr<StageSharedState> shared_;
+  SlidePaintLabels labels_;
   SlideLinks links_;
   std::uint64_t obs_doc_rev_ = 0;
   std::uint64_t obs_ui_rev_ = 0;
@@ -1225,22 +1245,24 @@ private:
 struct SlideStageModifier {
   using Extension = SlideStageExtension;
   std::shared_ptr<StageSharedState> shared;
+  SlidePaintLabels labels;
   std::uint64_t doc_rev = 0;
   std::uint64_t ui_rev = 0;
   bool operator==(const SlideStageModifier&) const = default;
 };
 
 SlideStageExtension::SlideStageExtension(ViewNode&, const SlideStageModifier& mod)
-    : shared_(mod.shared) {}
+    : shared_(mod.shared), labels_(mod.labels) {}
 
 void SlideStageExtension::Update(ViewNode&, const SlideStageModifier& mod) {
   shared_ = mod.shared;
+  labels_ = mod.labels;
   InvalidatePaint();
 }
 
 } // namespace
 
-void PaintSlideContentWithAnim(PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
+void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
                                const Presentation& pres, Rect stage_rect,
                                std::optional<std::size_t> skip_element,
                                std::optional<std::size_t> revealed_anim_steps,
@@ -1328,7 +1350,7 @@ void PaintSlideContentWithAnim(PaintContext& paint, const OfficeDocument& doc, c
     }
     const Rect r{static_cast<float>(rp.x) * scale, static_cast<float>(rp.y) * scale,
                  static_cast<float>(rp.w) * scale, static_cast<float>(rp.h) * scale};
-    PaintSlideElementWithRotation(paint, doc, slide, *draw_el, r, scale, theme, draw_el->rotation_deg);
+    PaintSlideElementWithRotation(labels, paint, doc, slide, *draw_el, r, scale, theme, draw_el->rotation_deg);
   }
 
   // Slide Master footer + slide number
@@ -1352,10 +1374,10 @@ void PaintSlideContentWithAnim(PaintContext& paint, const OfficeDocument& doc, c
   paint.PopClip();
 }
 
-void PaintSlideContent(PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
+void PaintSlideContent(const SlidePaintLabels& labels, PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
                        const Presentation& pres, Rect stage_rect,
                        std::optional<std::size_t> skip_element) {
-  PaintSlideContentWithAnim(paint, doc, slide, pres, stage_rect, skip_element, std::nullopt, 1.0F);
+  PaintSlideContentWithAnim(labels, paint, doc, slide, pres, stage_rect, skip_element, std::nullopt, 1.0F);
 }
 
 struct SlideAutoFocusModifier;
@@ -1647,7 +1669,7 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
       Focusable{},
       stage_handle,
       PointerCursor(cur_cursor),
-      SlideStageModifier{shared, d_rev, u_rev})
+      SlideStageModifier{shared, UseSlidePaintLabels(), d_rev, u_rev})
       .On<ViewEvents::ContextMenuRequested>([shared](Point window_pos) {
         if (shared->callbacks.on_context_menu) {
           shared->callbacks.on_context_menu(shared->controller.Presentation().SelectedElementIndex(), window_pos);
@@ -1965,30 +1987,30 @@ public:
     paint.DrawShadow(stage, Color::Rgb(0, 0, 0, 0.45F), {}, 28.0F, 0.0F);
     paint.PushClip(stage);
     if (!animating) {
-      PaintSlideContentWithAnim(paint, *doc, cur_slide, pres, stage, std::nullopt, step_count, anim_progress_);
+      PaintSlideContentWithAnim(labels_, paint, *doc, cur_slide, pres, stage, std::nullopt, step_count, anim_progress_);
     } else if (tr == SlideTransitionEffect::Push) {
       const float dx_out = -trans_dir_ * sw * t;
       const float dx_in = trans_dir_ * sw * (1.0F - t);
-      PaintSlideContent(paint, *doc, pres.slides[prev_idx], pres, {stage.x + dx_out, stage.y, sw, sh});
-      PaintSlideContentWithAnim(paint, *doc, cur_slide, pres, {stage.x + dx_in, stage.y, sw, sh}, std::nullopt, step_count, 1.0F);
+      PaintSlideContent(labels_, paint, *doc, pres.slides[prev_idx], pres, {stage.x + dx_out, stage.y, sw, sh});
+      PaintSlideContentWithAnim(labels_, paint, *doc, cur_slide, pres, {stage.x + dx_in, stage.y, sw, sh}, std::nullopt, step_count, 1.0F);
     } else if (tr == SlideTransitionEffect::Wipe) {
-      PaintSlideContent(paint, *doc, pres.slides[prev_idx], pres, stage);
+      PaintSlideContent(labels_, paint, *doc, pres.slides[prev_idx], pres, stage);
       paint.PushClip({stage.x, stage.y, sw * t, sh});
-      PaintSlideContentWithAnim(paint, *doc, cur_slide, pres, stage, std::nullopt, step_count, 1.0F);
+      PaintSlideContentWithAnim(labels_, paint, *doc, cur_slide, pres, stage, std::nullopt, step_count, 1.0F);
       paint.PopClip();
     } else if (tr == SlideTransitionEffect::Zoom) {
-      PaintSlideContent(paint, *doc, pres.slides[prev_idx], pres, stage);
+      PaintSlideContent(labels_, paint, *doc, pres.slides[prev_idx], pres, stage);
       const float s = 0.84F + 0.16F * t;
       const float zw = sw * s;
       const float zh = sh * s;
       const Rect zr{stage.x + (sw - zw) * 0.5F, stage.y + (sh - zh) * 0.5F, zw, zh};
-      PaintSlideContentWithAnim(paint, *doc, cur_slide, pres, zr, std::nullopt, step_count, 1.0F);
+      PaintSlideContentWithAnim(labels_, paint, *doc, cur_slide, pres, zr, std::nullopt, step_count, 1.0F);
     } else {
       if (t < 0.5F) {
-        PaintSlideContent(paint, *doc, pres.slides[prev_idx], pres, stage);
+        PaintSlideContent(labels_, paint, *doc, pres.slides[prev_idx], pres, stage);
         paint.DrawRect(stage, Color::Rgb(12, 15, 20, t * 2.0F));
       } else {
-        PaintSlideContentWithAnim(paint, *doc, cur_slide, pres, stage, std::nullopt, step_count, 1.0F);
+        PaintSlideContentWithAnim(labels_, paint, *doc, cur_slide, pres, stage, std::nullopt, step_count, 1.0F);
         paint.DrawRect(stage, Color::Rgb(12, 15, 20, (1.0F - t) * 2.0F));
       }
     }
@@ -2026,6 +2048,7 @@ public:
 
 private:
   std::shared_ptr<SlideshowShared> shared_;
+  SlidePaintLabels labels_;
   bool initialized_ = false;
   bool focused_once_ = false;
   bool drawing_ink_ = false;
@@ -2044,6 +2067,7 @@ private:
 struct SlideshowCanvasModifier {
   using Extension = SlideshowCanvasExtension;
   std::shared_ptr<SlideshowShared> shared;
+  SlidePaintLabels labels;
   std::size_t slide_idx = 0;
   bool laser = false;
   int ink_tool = 0;
@@ -2054,10 +2078,11 @@ struct SlideshowCanvasModifier {
 };
 
 SlideshowCanvasExtension::SlideshowCanvasExtension(ViewNode&, const SlideshowCanvasModifier& mod)
-    : shared_(mod.shared) {}
+    : shared_(mod.shared), labels_(mod.labels) {}
 
 void SlideshowCanvasExtension::Update(ViewNode&, const SlideshowCanvasModifier& mod) {
   shared_ = mod.shared;
+  labels_ = mod.labels;
   InvalidatePaint();
 }
 
@@ -2072,9 +2097,7 @@ std::string FormatElapsedMMSS(int secs) {
 } // namespace
 
 [[huxerui::composable]]
-View SlideshowPlayerSurface(OfficeController controller, std::string prev_label,
-                                     std::string next_label, std::string laser_label,
-                                     std::string exit_label) {
+View SlideshowPlayerSurface(OfficeController controller) {
   auto doc = ControllerAccess::SharedDoc(controller);
   if (!doc || !doc->AsPresentation() || doc->AsPresentation()->slides.empty()) {
     return Column {}.With(Grow(), Background(Color::Rgb(12, 15, 20)));
@@ -2130,7 +2153,7 @@ View SlideshowPlayerSurface(OfficeController controller, std::string prev_label,
       Focusable{},
       player_handle,
       PointerCursor((laser_on || cur_ink != 0) ? PointerCursorKind::Crosshair : PointerCursorKind::Hand),
-      SlideshowCanvasModifier{shared, idx, laser_on, cur_ink, cur_blank, cur_steps, cur_ink_v})
+      SlideshowCanvasModifier{shared, UseSlidePaintLabels(), idx, laser_on, cur_ink, cur_blank, cur_steps, cur_ink_v})
       .On<ViewEvents::KeyDown>([controller, laser_enabled, ink_tool, screen_blank, ink_version, strokes_map, idx, advance_fn](const KeyEvent& ev) {
         switch (ev.key) {
           case Key::Escape:
@@ -2178,22 +2201,22 @@ View SlideshowPlayerSurface(OfficeController controller, std::string prev_label,
     const std::string notes_txt = pres.slides[idx].NotesText();
     const bool has_next = (idx + 1 < total);
     View next_preview = has_next
-        ? View(Canvas([doc, next_idx = idx + 1](PaintContext& p, Size sz) {
+        ? View(Canvas([doc, next_idx = idx + 1, labels = UseSlidePaintLabels()](PaintContext& p, Size sz) {
             if (!doc || !doc->AsPresentation() || next_idx >= doc->AsPresentation()->slides.size()) return;
-            PaintSlideContent(p, *doc, doc->AsPresentation()->slides[next_idx], *doc->AsPresentation(),
+            PaintSlideContent(labels, p, *doc, doc->AsPresentation()->slides[next_idx], *doc->AsPresentation(),
                               {0.0F, 0.0F, sz.width, sz.height});
           }).With(Frame{.height = 160.0F}, Border(Color::Rgb(64, 73, 88), 1.0F), CornerRadius(6.0F)))
         : View(Row {
-            Text("End of presentation").Style(TextStyle{Font::System(12.0F), Color::Rgb(148, 163, 184)}),
+            Text(UseString(strings::ppt_end)).Style(TextStyle{Font::System(12.0F), Color::Rgb(148, 163, 184)}),
           }.With(Frame{.height = 120.0F}, MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center),
                  Background(Color::Rgb(24, 29, 39)), CornerRadius(6.0F)));
 
     View presenter_panel = Column {
-      Text("NEXT SLIDE").Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::Bold), Color::Rgb(148, 163, 184)}),
+      Text(UseString(strings::ppt_next_slide)).Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::Bold), Color::Rgb(148, 163, 184)}),
       std::move(next_preview),
-      Text("SPEAKER NOTES").Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::Bold), Color::Rgb(148, 163, 184)}),
+      Text(UseString(strings::ppt_speaker_notes)).Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::Bold), Color::Rgb(148, 163, 184)}),
       Column {
-        Text(notes_txt.empty() ? "(No speaker notes on this slide)" : notes_txt)
+        Text(notes_txt.empty() ? UseString(strings::ppt_no_notes) : notes_txt)
             .Style(TextStyle{Font::System(13.0F), notes_txt.empty() ? Color::Rgb(120, 132, 150) : Color::Rgb(236, 240, 248)}),
       }.With(Grow(), Padding(10.0F), Background(Color::Rgb(22, 27, 36)), Border(Color::Rgb(54, 62, 78), 1.0F),
              CornerRadius(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
@@ -2209,36 +2232,36 @@ View SlideshowPlayerSurface(OfficeController controller, std::string prev_label,
   View hud_bar = Row {
     Spacer(),
     Row {
-      hud_btn(std::move(prev_label), false, idx > 0, Color::Rgb(42, 48, 60),
+      hud_btn(UseString(strings::btn_prev), false, idx > 0, Color::Rgb(42, 48, 60),
               [controller] { controller.Presentation().PrevSlide(); }, 62.0F),
       Text(std::to_string(idx + 1) + " / " + std::to_string(total))
           .Style(TextStyle{Font::Monospace(11.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(236, 240, 248)})
           .With(Padding(EdgeInsets::Symmetric(4.0F, 0.0F))),
-      hud_btn(std::move(next_label), false, (idx + 1 < total) || (static_cast<std::size_t>(cur_steps) < total_anims),
+      hud_btn(UseString(strings::btn_next), false, (idx + 1 < total) || (static_cast<std::size_t>(cur_steps) < total_anims),
               Color::Rgb(42, 48, 60), advance_fn, 62.0F),
       Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(Color::Rgb(62, 70, 84))),
       Text(FormatElapsedMMSS(secs))
           .Style(TextStyle{Font::Monospace(11.5F), Color::Rgb(176, 188, 206)})
           .With(Padding(EdgeInsets::Symmetric(4.0F, 0.0F))),
-      hud_btn(std::move(laser_label) + " (L)", laser_on, true, Color::Rgb(220, 38, 38),
+      hud_btn(UseString(strings::btn_laser) + " (L)", laser_on, true, Color::Rgb(220, 38, 38),
               [laser_enabled, ink_tool] { const bool c = laser_enabled; laser_enabled = !c; ink_tool = 0; }, 80.0F),
-      hud_btn("Pen (P)", cur_ink == 1, true, Color::Rgb(220, 38, 38),
+      hud_btn(UseString(strings::ppt_pen), cur_ink == 1, true, Color::Rgb(220, 38, 38),
               [ink_tool, laser_enabled] { const int c = ink_tool; ink_tool = (c == 1 ? 0 : 1); laser_enabled = false; }, 64.0F),
-      hud_btn("Hi (H)", cur_ink == 2, true, Color::Rgb(202, 138, 4),
-              [ink_tool, laser_enabled] { const int c = ink_tool; ink_tool = (c == 2 ? 0 : 2); laser_enabled = false; }, 56.0F),
-      hud_btn("Clear (E)", false, true, Color::Rgb(71, 85, 105),
+      hud_btn(UseString(strings::ppt_highlight), cur_ink == 2, true, Color::Rgb(202, 138, 4),
+              [ink_tool, laser_enabled] { const int c = ink_tool; ink_tool = (c == 2 ? 0 : 2); laser_enabled = false; }, 88.0F),
+      hud_btn(UseString(strings::ppt_clear), false, true, Color::Rgb(71, 85, 105),
               [strokes_map, idx, ink_version] { strokes_map->erase(idx); const int iv = ink_version; ink_version = iv + 1; }, 68.0F),
-      hud_btn("B/W", cur_blank != 0, true, Color::Rgb(71, 85, 105),
+      hud_btn(UseString(strings::ppt_blank), cur_blank != 0, true, Color::Rgb(71, 85, 105),
               [screen_blank] { const int c = screen_blank; screen_blank = (c + 1) % 3; }, 44.0F),
-      hud_btn("Presenter", presenter_mode, true, Color::Rgb(37, 99, 235),
+      hud_btn(UseString(strings::ppt_presenter), presenter_mode, true, Color::Rgb(37, 99, 235),
               [controller, presenter_mode] { controller.Presentation().SetPresenterViewMode(!presenter_mode); }, 78.0F),
       (transition != SlideTransitionEffect::None)
-          ? View(Text(std::string(SlideTransitionName(transition)))
+          ? View(Text(SlideTransitionLabel(transition))
                      .Style(TextStyle{Font::System(10.0F), Color::Rgb(165, 180, 200)})
                      .With(Padding(EdgeInsets::Symmetric(6.0F, 2.0F)),
                            Background(Color::Rgb(34, 40, 52)), CornerRadius(4.0F)))
           : View(Column {}.With(Frame{.width = 1.0F})),
-      hud_btn(std::move(exit_label) + " (Esc)", true, true, Color::Rgb(210, 71, 38),
+      hud_btn(UseString(strings::btn_exit_show) + " (Esc)", true, true, Color::Rgb(210, 71, 38),
               [controller] { controller.Presentation().SetPresenting(false); }, 96.0F),
     }.With(
         Spacing(6.0F),

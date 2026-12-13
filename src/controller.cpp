@@ -1,6 +1,7 @@
-#include "internal/controller_impl.h"
 #include "internal/comments.h"
 #include "internal/controller_access.h"
+#include "internal/controller_impl.h"
+#include "internal/document_text.h"
 #include "internal/number_format.h"
 #include "internal/text_util.h"
 
@@ -12,6 +13,9 @@
 #include <huxerui/print.h>
 
 namespace huxerui::office {
+
+namespace strings = huxerui_office::strings;
+using internal::DocumentText;
 
 using internal::ApplyDeltaEditPreservingRuns;
 using internal::CoalesceRuns;
@@ -157,7 +161,7 @@ OfficeController OfficeController::CreateSession() const {
 void OfficeController::Load(OfficeDocument doc, std::string display_name) const {
   impl_->streaming_pkg.reset();
   if (display_name.empty()) {
-    display_name = !doc.Metadata().title.empty() ? doc.Metadata().title : "Untitled";
+    display_name = !doc.Metadata().title.empty() ? doc.Metadata().title : DocumentText(strings::doc_untitled, "Untitled");
   }
   impl_->doc = std::make_shared<OfficeDocument>(std::move(doc));
   impl_->display_name = std::move(display_name);
@@ -189,7 +193,7 @@ OfficeResult<void> OfficeController::LoadStreamingPackage(std::shared_ptr<Office
   options.max_cells = 250'000;
   auto result = package->ReadDocument(options);
   if (!result.Succeeded()) return OfficeResult<void>::Failure(std::move(result.Error()));
-  if (display_name.empty() && package->Metadata().title.empty()) display_name = "Large Document";
+  if (display_name.empty() && package->Metadata().title.empty()) display_name = DocumentText(strings::doc_large, "Large Document");
   Load(std::move(result.Value()), std::move(display_name));
   impl_->streaming_pkg = std::move(package);
   return OfficeResult<void>::Success();
@@ -393,49 +397,69 @@ void OfficeController::ClearRecentDocuments() const {
 
 OfficeDocument OfficeController::CreateDocumentFromTemplate(DocumentTemplate template_id) {
   if (template_id == DocumentTemplate::BusinessReport) {
-    OfficeDocument doc = OfficeDocument::CreateWord("Quarterly Business Report");
-    doc.AppendParagraph("Executive Summary", 2);
-    doc.AppendParagraph("Revenue expanded 24% year-over-year across core enterprise accounts with healthy operating margins.");
-    doc.AppendParagraph("Key Milestones", 2);
-    doc.AppendParagraph("Launched unified cross-platform Office workstation with live OOXML editing.");
-    doc.AppendParagraph("Completed high-throughput streaming workbook verification for 100k+ rows.");
+    OfficeDocument doc = OfficeDocument::CreateWord(DocumentText(strings::report_title, "Quarterly Business Report"));
+    doc.AppendParagraph(DocumentText(strings::report_summary, "Executive Summary"), 2);
+    doc.AppendParagraph(DocumentText(
+        strings::report_revenue, "Revenue expanded 24% year-over-year across core enterprise accounts with healthy operating margins."));
+    doc.AppendParagraph(DocumentText(strings::report_milestones, "Key Milestones"), 2);
+    doc.AppendParagraph(DocumentText(
+        strings::report_launch, "Launched unified cross-platform Office workstation with live OOXML editing."));
+    doc.AppendParagraph(DocumentText(
+        strings::report_workbook, "Completed high-throughput streaming workbook verification for 100k+ rows."));
     if (auto* w = doc.AsWord()) {
-      w->header_text = "Quarterly Business Report";
-      w->footer_text = "Confidential";
+      w->header_text = doc.Metadata().title;
+      w->footer_text = DocumentText(strings::report_confidential, "Confidential");
       w->show_page_numbers = true;
     }
     return doc;
   }
   if (template_id == DocumentTemplate::BudgetSheet) {
-    OfficeDocument doc = OfficeDocument::CreateWorkbook("Q4 Budget Planner");
+    OfficeDocument doc = OfficeDocument::CreateWorkbook(DocumentText(strings::budget_title, "Q4 Budget Planner"));
     if (auto* wb = doc.AsWorkbook(); wb && !wb->sheets.empty()) {
       auto& ws = wb->sheets[0];
-      ws.name = "Budget";
-      ws.SetCellInput(1, 1, "Category");
-      ws.SetCellInput(1, 2, "Planned");
-      ws.SetCellInput(1, 3, "Actual");
-      ws.SetCellInput(1, 4, "Variance");
-      ws.SetCellInput(2, 1, "Engineering"); ws.SetCellInput(2, 2, "180000"); ws.SetCellInput(2, 3, "172500"); ws.SetCellInput(2, 4, "=B2-C2");
-      ws.SetCellInput(3, 1, "Design"); ws.SetCellInput(3, 2, "65000"); ws.SetCellInput(3, 3, "62000"); ws.SetCellInput(3, 4, "=B3-C3");
-      ws.SetCellInput(4, 1, "Marketing"); ws.SetCellInput(4, 2, "95000"); ws.SetCellInput(4, 3, "91000"); ws.SetCellInput(4, 4, "=B4-C4");
-      ws.SetCellInput(5, 1, "Total"); ws.SetCellInput(5, 2, "=SUM(B2:B4)"); ws.SetCellInput(5, 3, "=SUM(C2:C4)"); ws.SetCellInput(5, 4, "=SUM(D2:D4)");
+      ws.name = DocumentText(strings::budget_tab, "Budget");
+      ws.SetCellInput(1, 1, DocumentText(strings::budget_category, "Category"));
+      ws.SetCellInput(1, 2, DocumentText(strings::budget_planned, "Planned"));
+      ws.SetCellInput(1, 3, DocumentText(strings::budget_actual, "Actual"));
+      ws.SetCellInput(1, 4, DocumentText(strings::budget_variance, "Variance"));
+      ws.SetCellInput(2, 1, DocumentText(strings::budget_engineering, "Engineering"));
+      ws.SetCellInput(2, 2, "180000");
+      ws.SetCellInput(2, 3, "172500");
+      ws.SetCellInput(2, 4, "=B2-C2");
+      ws.SetCellInput(3, 1, DocumentText(strings::budget_design, "Design"));
+      ws.SetCellInput(3, 2, "65000");
+      ws.SetCellInput(3, 3, "62000");
+      ws.SetCellInput(3, 4, "=B3-C3");
+      ws.SetCellInput(4, 1, DocumentText(strings::budget_marketing, "Marketing"));
+      ws.SetCellInput(4, 2, "95000");
+      ws.SetCellInput(4, 3, "91000");
+      ws.SetCellInput(4, 4, "=B4-C4");
+      ws.SetCellInput(5, 1, DocumentText(strings::budget_total, "Total"));
+      ws.SetCellInput(5, 2, "=SUM(B2:B4)");
+      ws.SetCellInput(5, 3, "=SUM(C2:C4)");
+      ws.SetCellInput(5, 4, "=SUM(D2:D4)");
       wb->RecalculateFormulas();
     }
     return doc;
   }
   if (template_id == DocumentTemplate::PitchDeck) {
-    OfficeDocument doc = OfficeDocument::CreatePresentation("Product Pitch Deck");
-    doc.AddSlide("Problem & Opportunity", "Modern teams need fast, native, zero-GPL OOXML document workflows.");
-    doc.AddSlide("Product Architecture", "Native C++20 rendering for Word, Excel, and PowerPoint on HuxerUI.");
-    doc.AddSlide("Roadmap & Next Steps", "Q1: Core suite launch\nQ2: Cloud collaboration\nQ3: AI Agent integration");
+    OfficeDocument doc = OfficeDocument::CreatePresentation(DocumentText(strings::pitch_title, "Product Pitch Deck"));
+    doc.AddSlide(DocumentText(strings::pitch_problem, "Problem & Opportunity"),
+                 DocumentText(strings::pitch_problem_body, "Modern teams need fast, native, zero-GPL OOXML document workflows."));
+    doc.AddSlide(DocumentText(strings::pitch_architecture, "Product Architecture"),
+                 DocumentText(strings::pitch_architecture_body, "Native C++20 rendering for Word, Excel, and PowerPoint on HuxerUI."));
+    doc.AddSlide(DocumentText(strings::pitch_roadmap, "Roadmap & Next Steps"),
+                 DocumentText(strings::pitch_q1, "Q1: Core suite launch") + "\n" +
+                 DocumentText(strings::pitch_q2, "Q2: Cloud collaboration") + "\n" +
+                 DocumentText(strings::pitch_q3, "Q3: AI Agent integration"));
     if (auto* pres = doc.AsPresentation()) {
       pres->theme = SlideTheme::OfficeBlue;
       pres->master.logo_text = "HUXERUI";
-      pres->master.footer_text = "Product Pitch Deck";
+      pres->master.footer_text = doc.Metadata().title;
     }
     return doc;
   }
-  return OfficeDocument::CreateWord("Untitled Document");
+  return OfficeDocument::CreateWord(DocumentText(strings::doc_blank, "Untitled Document"));
 }
 
 std::string OfficeController::SearchQuery() const { (void)impl_->ObserveUi(); return impl_->search_query; }

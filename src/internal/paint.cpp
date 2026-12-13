@@ -13,6 +13,11 @@
 
 namespace huxerui::office::internal {
 
+std::string FormatPaintLabel(std::string pattern, std::string_view value) {
+  if (const auto pos = pattern.find("{0}"); pos != std::string::npos) pattern.replace(pos, 3, value);
+  return pattern;
+}
+
 namespace {
 
 Color SeriesPaletteColor(std::size_t idx, Color accent) {
@@ -53,7 +58,7 @@ void PaintPie(PaintContext& paint, const OfficeChart& chart, Rect area, Color pr
 }
 
 template <typename Spec>
-void PaintSeries(PaintContext& paint, const OfficeChart& chart, Rect area, Color primary,
+void PaintSeries(PaintContext& paint, const std::string& series_label, const OfficeChart& chart, Rect area, Color primary,
                  const ChartPaintOptions& options, Spec spec) {
   std::size_t count = chart.values.size();
   for (const auto& extra : chart.extra_series) count = std::max(count, extra.values.size());
@@ -76,7 +81,7 @@ void PaintSeries(PaintContext& paint, const OfficeChart& chart, Rect area, Color
     }
     if (samples.empty()) return;
     const auto key = std::to_string(index + 1);
-    series.emplace_back(key, name.empty() ? "Series " + key : name, std::move(samples));
+    series.emplace_back(key, name.empty() ? FormatPaintLabel(series_label, key) : name, std::move(samples));
     auto& style = spec.series_styles[key];
     style.stroke = Brush(color);
     if constexpr (std::is_same_v<Spec, BarChartSpec>) style.fill = Brush(color);
@@ -126,6 +131,7 @@ TextAlign ToTextAlign(ParagraphAlign align) {
 }
 
 void PaintOfficeChartPlot(PaintContext& paint,
+                          const std::string& series_label,
                           const OfficeChart& chart,
                           Rect area,
                           float scale,
@@ -147,13 +153,13 @@ void PaintOfficeChartPlot(PaintContext& paint,
 
   switch (chart.kind) {
     case ChartKind::Bar:
-      PaintSeries(paint, chart, area, primary, options, BarChartSpec{});
+      PaintSeries(paint, series_label, chart, area, primary, options, BarChartSpec{});
       break;
     case ChartKind::Line: {
       LineChartSpec spec;
       spec.y_axis = ChartAxis::Linear().IncludeZero();
       spec.style.marker = {.shape = ChartMarkerShape::Circle, .visible = true, .stroke = Brush(Color::White())};
-      PaintSeries(paint, chart, area, primary, options, std::move(spec));
+      PaintSeries(paint, series_label, chart, area, primary, options, std::move(spec));
       break;
     }
     case ChartKind::Pie:

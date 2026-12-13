@@ -3,6 +3,7 @@
 #include <huxerui/office/package.h>
 
 #include "internal/comments.h"
+#include "internal/document_text.h"
 #include "internal/number_format.h"
 #include "internal/text_util.h"
 
@@ -16,7 +17,14 @@
 
 namespace huxerui::office {
 
+namespace strings = huxerui_office::strings;
+using internal::DocumentText;
+
 namespace {
+
+std::string DefaultSheetName(std::size_t number) {
+  return DocumentText(StringVariant::Format(strings::new_sheet_name, number), "Sheet" + std::to_string(number));
+}
 
 using internal::FormatCleanDouble;
 using internal::ToLowerAscii;
@@ -1569,7 +1577,7 @@ OfficeDocument OfficeDocument::CreateWorkbook(std::string title) {
   doc.producer_.producer = DocumentProducer::LibOffice;
   doc.metadata_.title = std::move(title);
   auto& wb = doc.content_.emplace<Workbook>();
-  wb.sheets.push_back(Worksheet{.name = "Sheet1", .sheet_id = "1"});
+  wb.sheets.push_back(Worksheet{.name = DefaultSheetName(1), .sheet_id = "1"});
   return doc;
 }
 
@@ -1835,7 +1843,7 @@ bool OfficeDocument::SetCellInput(std::size_t sheet_index, std::uint32_t row, st
 std::optional<std::size_t> OfficeDocument::AddWorksheet(std::string name) {
   if (!AsWorkbook()) return std::nullopt;
   auto& wb = *AsWorkbook();
-  if (name.empty()) name = "Sheet" + std::to_string(wb.sheets.size() + 1);
+  if (name.empty()) name = DefaultSheetName(wb.sheets.size() + 1);
   wb.sheets.push_back(Worksheet{.name = std::move(name), .sheet_id = std::to_string(wb.sheets.size() + 1)});
   return wb.sheets.size() - 1;
 }
@@ -1855,11 +1863,13 @@ std::optional<std::size_t> OfficeDocument::AddSlide(std::string title, std::stri
   Slide s;
   s.index = static_cast<std::uint32_t>(pres.slides.size() + 1);
   s.slide_id = std::to_string(256 + pres.slides.size());
-  s.title = title.empty() ? ("Slide " + std::to_string(s.index)) : std::move(title);
+  s.title = title.empty() ? DocumentText(StringVariant::Format(strings::ppt_numbered_slide, s.index),
+                                         "Slide " + std::to_string(s.index))
+                          : std::move(title);
   s.elements.push_back(SlideElement{
       .kind = SlideElementKind::Title,
       .id = "1",
-      .name = "Title",
+      .name = DocumentText(strings::ppt_title_name, "Title"),
       .x_pt = 56.0,
       .y_pt = 36.0,
       .width_pt = std::max(320.0, pres.slide_width_pt - 112.0),
@@ -1869,7 +1879,7 @@ std::optional<std::size_t> OfficeDocument::AddSlide(std::string title, std::stri
     s.elements.push_back(SlideElement{
         .kind = SlideElementKind::Body,
         .id = "2",
-        .name = "Body",
+        .name = DocumentText(strings::ppt_body_name, "Body"),
         .x_pt = 56.0,
         .y_pt = 122.0,
         .width_pt = std::max(320.0, pres.slide_width_pt - 112.0),
@@ -1942,7 +1952,9 @@ bool OfficeDocument::SetSlideBodyText(std::size_t slide_index, std::string body_
       return true;
     }
   }
-  sl.elements.push_back(SlideElement{.kind = SlideElementKind::Body, .name = "Body", .paragraphs = std::move(paras)});
+  sl.elements.push_back(SlideElement{.kind = SlideElementKind::Body,
+                                     .name = DocumentText(strings::ppt_body_name, "Body"),
+                                     .paragraphs = std::move(paras)});
   return true;
 }
 

@@ -1,11 +1,11 @@
 #include <huxerui/office/view.h>
 
 #include "internal/controller_access.h"
+#include "internal/document_text.h"
 #include "internal/paint.h"
 #include "internal/view_chrome.h"
 #include "internal/view_surfaces.h"
 
-#include <huxerui_office_resources.h>
 #include <huxerui/app.h>
 #include <huxerui/bitmap.h>
 #include <huxerui/clipboard.h>
@@ -117,7 +117,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
   const OfficePalette pal = PaletteFor(DocumentFormat::Docx);
   auto doc = internal::ControllerAccess::SharedDoc(controller);
   if (!doc || !doc->AsWord()) {
-    return Column { Text("No Word document loaded.").Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
+    return Column { Text(strings::empty_word).Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
         .With(Padding(32.0F), Grow(), Background(pal.desk_bg));
   }
 
@@ -357,7 +357,9 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
         return OfficePopoverShell(HyperlinkPopoverBody(controller, pal, ctx, u, l), 276.0F, pal);
       }, PopupOptions{});
     }});
-    opts.push_back({.label = l_cmt, .icon = IconKind::Comment, .on_select = [controller] { controller.Word().AddComment("Reviewer", "Review note"); }});
+    opts.push_back({.label = l_cmt, .icon = IconKind::Comment, .on_select = [controller] {
+      controller.Word().AddComment(ActionText(strings::reviewer), ActionText(strings::comment_note));
+    }});
     opts.push_back({.is_divider = true});
     opts.push_back({.label = l_del, .icon = IconKind::Trash, .on_select = [controller] {
       controller.Word().DeleteSelectedBlock();
@@ -699,7 +701,7 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
   const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx);
   auto doc = internal::ControllerAccess::SharedDoc(controller);
   if (!doc || !doc->AsWorkbook() || doc->AsWorkbook()->sheets.empty()) {
-    return Column { Text("No workbook loaded.").Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
+    return Column { Text(strings::empty_sheet).Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
         .With(Padding(24.0F), Grow(), Background(pal.surface));
   }
 
@@ -976,7 +978,6 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
       }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(6.0F, 0.0F)), CrossAlign(CrossAxisAlignment::Center)));
 
   const auto& sheets = doc->AsWorkbook()->sheets;
-  const std::size_t sheet_count = sheets.size();
   for (std::size_t i = 0; i < sheets.size(); ++i) {
     const bool is_cur = (i == active);
     const std::string tab_hex = sheets[i].tab_color_rgb;
@@ -1004,7 +1005,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
             PointerCursor(PointerCursorKind::Hand))
             .OnClick([controller, i] { controller.Spreadsheet().SetActiveSheet(i); })
             .On<ViewEvents::ContextMenuRequested>(
-                [tab_popup, pal, controller, i, sname, sheet_count,
+                [tab_popup, pal, controller, i, sname,
                  l_new = Tr(strings::btn_new_sheet), l_dup = Tr(strings::btn_dup_sheet),
                  l_ren = Tr(strings::menu_rename_sheet), l_del = Tr(strings::btn_del_sheet),
                  l_clr = Tr(strings::menu_tab_color)](Point pos) {
@@ -1029,8 +1030,8 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
                                                         CrossAlign(CrossAxisAlignment::Center));
                   };
                   ShowOfficeContextMenuAt(tab_popup, pos, pal, std::move(color_row), {
-                      {.label = l_new, .icon = IconKind::SheetPlus, .on_select = [controller, sheet_count] {
-                        controller.Spreadsheet().AddSheet("Sheet " + std::to_string(sheet_count + 1));
+                      {.label = l_new, .icon = IconKind::SheetPlus, .on_select = [controller] {
+                        controller.Spreadsheet().AddSheet({});
                       }},
                       {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] {
                         controller.Spreadsheet().DuplicateActiveSheet();
@@ -1062,8 +1063,8 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
             Border(pal.hairline, 1.0F),
             CornerRadius(12.0F),
             PointerCursor(PointerCursorKind::Hand))
-            .OnClick([controller, count = sheets.size()] {
-              controller.Spreadsheet().AddSheet("Sheet " + std::to_string(count + 1));
+            .OnClick([controller] {
+              controller.Spreadsheet().AddSheet({});
             }));
   }
   tabs.Add(Spacer());
@@ -1123,7 +1124,7 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
                                           CrossAlign(CrossAxisAlignment::Center));
     };
     ShowOfficeContextMenuAt(thumb_ctx, pos, pal, std::move(bg_bar), {
-        {.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { controller.Presentation().AddSlide(); }},
+        {.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { AddDefaultSlide(controller); }},
         {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.Presentation().DuplicateActiveSlide(); }},
         {.label = l_hide, .icon = IconKind::Close, .checked = is_hidden,
          .on_select = [controller] { controller.Presentation().ToggleActiveSlideHidden(); }},
@@ -1151,7 +1152,7 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
   header.Add(Spacer());
   if (editable) {
     header.Add(MiniIconToggle(IconKind::SlidePlus, pal, false, true, [controller] {
-      controller.Presentation().AddSlide("New Slide", "Click to add slide content");
+      AddDefaultSlide(controller);
     }, 22.0F));
     header.Add(MiniIconToggle(IconKind::Duplicate, pal, false, true, [controller] {
       controller.Presentation().DuplicateActiveSlide();
@@ -1168,6 +1169,7 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
   }
 
   auto doc_sp = internal::ControllerAccess::SharedDoc(controller);
+  const auto labels = UseSlidePaintLabels();
   const std::uintptr_t cur_doc_ptr = reinterpret_cast<std::uintptr_t>(doc_sp.get());
   auto last_doc_ptr = UseState<std::uintptr_t>(std::uintptr_t{cur_doc_ptr});
   auto drag_from = UseState<std::optional<std::size_t>>(std::nullopt);
@@ -1197,10 +1199,10 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
                 : View(Column {}.With(Frame{.height = 1.0F})),
           }.With(Frame{.width = 18.0F}, Spacing(3.0F), Padding(EdgeInsets{.top = 4.0F}),
                  CrossAlign(CrossAxisAlignment::Center)),
-          Canvas([doc_sp, i](PaintContext& p, Size s) {
+          Canvas([doc_sp, i, labels](PaintContext& p, Size s) {
             if (!doc_sp || !doc_sp->AsPresentation() || i >= doc_sp->AsPresentation()->slides.size()) return;
             const auto& pr = *doc_sp->AsPresentation();
-            internal::PaintSlideContent(p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
+            internal::PaintSlideContent(labels, p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
           }).With(
               Frame{.width = thumb_w, .height = thumb_h},
               Border(is_cur ? pal.accent : pal.border_strong, is_cur ? 2.0F : 1.0F),
@@ -1256,7 +1258,7 @@ View SlideStageView(OfficeController controller, bool editable) {
   const OfficePalette pal = PaletteFor(DocumentFormat::Pptx);
   const OfficeDocument* doc = controller.Document();
   if (!doc || !doc->AsPresentation() || doc->AsPresentation()->slides.empty()) {
-    return Column { Text("No presentation loaded.").Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
+    return Column { Text(strings::empty_slides).Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
         .With(Padding(32.0F), Grow(), Background(pal.desk_bg));
   }
 
@@ -1264,6 +1266,7 @@ View SlideStageView(OfficeController controller, bool editable) {
 
   if (controller.Presentation().SlideSorterMode()) {
     auto doc_sp = internal::ControllerAccess::SharedDoc(controller);
+    const auto labels = UseSlidePaintLabels();
     auto sorter_ctx = UsePopup();
     Views grid_rows;
     const std::size_t per_row = 3;
@@ -1272,13 +1275,13 @@ View SlideStageView(OfficeController controller, bool editable) {
       for (std::size_t i = r0; i < std::min(pres.slides.size(), r0 + per_row); ++i) {
         const bool is_cur = (i == controller.Presentation().ActiveSlideIndex());
         const auto& sl = pres.slides[i];
-        const std::string caption = std::to_string(i + 1) + ". " + (sl.title.empty() ? "Slide" : sl.title);
+        const std::string caption = std::to_string(i + 1) + ". " + (sl.title.empty() ? Tr(strings::ppt_slide) : sl.title);
         row_cards.Add(
             Column {
-              Canvas([doc_sp, i](PaintContext& p, Size s) {
+              Canvas([doc_sp, i, labels](PaintContext& p, Size s) {
                 if (!doc_sp || !doc_sp->AsPresentation() || i >= doc_sp->AsPresentation()->slides.size()) return;
                 const auto& pr = *doc_sp->AsPresentation();
-                internal::PaintSlideContent(p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
+                internal::PaintSlideContent(labels, p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
               }).With(Frame{.width = 260.0F, .height = 146.0F}),
               Row {
                 Text(caption)
@@ -1307,7 +1310,7 @@ View SlideStageView(OfficeController controller, bool editable) {
                      l_play = Tr(strings::ctx_present_from_here)](Point pos) {
                       controller.Presentation().SetActiveSlide(i);
                       ShowOfficeContextMenuAt(sorter_ctx, pos, pal, {}, {
-                          {.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { controller.Presentation().AddSlide(); }},
+                          {.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { AddDefaultSlide(controller); }},
                           {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.Presentation().DuplicateActiveSlide(); }},
                           {.label = l_hide, .icon = IconKind::Close, .checked = is_hid,
                            .on_select = [controller] { controller.Presentation().ToggleActiveSlideHidden(); }},
@@ -1471,12 +1474,16 @@ View SlideStageView(OfficeController controller, bool editable) {
       }
     }});
     items.push_back({.is_divider = true});
-    items.push_back({.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { controller.Presentation().AddSlide(); }});
+    items.push_back({.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { AddDefaultSlide(controller); }});
     items.push_back({.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.Presentation().DuplicateActiveSlide(); }});
     items.push_back({.is_divider = true});
-    items.push_back({.label = l_tb, .icon = IconKind::TextBox, .on_select = [controller] { controller.Presentation().AddTextBox(); }});
+    items.push_back({.label = l_tb, .icon = IconKind::TextBox, .on_select = [controller] {
+      controller.Presentation().AddTextBox(ActionText(strings::ppt_textbox));
+    }});
     items.push_back({.label = l_tbl, .icon = IconKind::Table, .on_select = [controller] { controller.Presentation().AddTable(3, 3); }});
-    items.push_back({.label = l_ch, .icon = IconKind::Chart, .on_select = [controller] { controller.Presentation().AddChart(ChartKind::Bar, "Metrics"); }});
+    items.push_back({.label = l_ch, .icon = IconKind::Chart, .on_select = [controller] {
+      controller.Presentation().AddChart(ChartKind::Bar, ActionText(strings::doc_metrics));
+    }});
     items.push_back({.is_divider = true});
     items.push_back({.label = l_play, .icon = IconKind::Play, .on_select = [controller] { controller.Presentation().SetPresenting(true); }});
     items.push_back({.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.Presentation().DeleteActiveSlide(); }});

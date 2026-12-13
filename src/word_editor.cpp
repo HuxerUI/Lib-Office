@@ -26,7 +26,7 @@
 namespace huxerui::office::internal {
 namespace {
 
-using huxerui_office::strings::btn_page_break;
+namespace strings = huxerui_office::strings;
 
 Font MakeRunFont(const std::string& family, float size, FontWeight weight, FontSlant slant) {
   Font f = (family.empty() || family == "System")
@@ -2368,16 +2368,24 @@ private:
   HeaderFooterEditMode hf_mode_ = HeaderFooterEditMode::None;
 };
 
-void PaintChartInCanvas(PaintContext& p, const OfficeChart& ch, Rect bounds, float zoom) {
+void PaintChartInCanvas(PaintContext& p, const std::string& series_label, const OfficeChart& ch, Rect bounds, float zoom) {
   p.DrawRect(bounds, Color::White(), CornerRadii{6.0F});
   p.DrawBorder(bounds, Color::Rgb(204, 211, 222), StrokeStyle{.width = 1.0F}, CornerRadii{6.0F});
   p.DrawText({bounds.x + 12.0F, bounds.y + 8.0F, std::max(0.0F, bounds.width - 24.0F), 20.0F * zoom}, ch.title,
              TextStyle{Font::System(12.0F * zoom).WithWeight(FontWeight::SemiBold), Color::Rgb(28, 33, 41)});
   const Rect plot{bounds.x + 10.0F, bounds.y + 30.0F * zoom, std::max(20.0F, bounds.width - 20.0F),
                   std::max(20.0F, bounds.height - 38.0F * zoom)};
-  PaintOfficeChartPlot(p, ch, plot, zoom, Color::Rgb(43, 87, 154), Color::Rgb(28, 33, 41), Color::Rgb(74, 83, 94),
+  PaintOfficeChartPlot(p, series_label, ch, plot, zoom, Color::Rgb(43, 87, 154), Color::Rgb(28, 33, 41), Color::Rgb(74, 83, 94),
                        Color::Rgb(236, 240, 246));
 }
+
+struct WordPaintLabels {
+  std::string header, header_first, header_even;
+  std::string footer, footer_first, footer_even;
+  std::string page_break, continuous, next_page;
+  std::string toc, update, reviewer, resolved, series;
+  bool operator==(const WordPaintLabels&) const = default;
+};
 
 struct WordRichSurfaceModifier;
 
@@ -2983,7 +2991,7 @@ public:
           const Rect hbox{pg.content_rect.x - 4.0F, hy - 4.0F, pg.content_rect.width + 8.0F, 26.0F * z};
           paint.DrawRect(hbox, Color::Rgb(235, 243, 255, 0.45F), CornerRadii{3.0F});
           paint.DrawBorder(hbox, accent, StrokeStyle{.width = 1.1F}, CornerRadii{3.0F});
-          const std::string badge = is_first_pg ? "Header (First)" : (is_even_pg ? "Header (Even)" : "Header");
+          const auto& badge = is_first_pg ? labels_.header_first : (is_even_pg ? labels_.header_even : labels_.header);
           const Rect pill{pg.content_rect.x - 4.0F, hy + 22.0F * z, 94.0F * z, 15.0F * z};
           paint.DrawRect(pill, accent, CornerRadii{3.0F});
           paint.DrawText(pill, badge, TextStyle{Font::System(8.5F * z).WithWeight(FontWeight::SemiBold), Color::White()},
@@ -3027,7 +3035,7 @@ public:
           const Rect fbox{pg.content_rect.x - 4.0F, fy - 6.0F, pg.content_rect.width + 8.0F, 26.0F * z};
           paint.DrawRect(fbox, Color::Rgb(235, 243, 255, 0.45F), CornerRadii{3.0F});
           paint.DrawBorder(fbox, accent, StrokeStyle{.width = 1.1F}, CornerRadii{3.0F});
-          const std::string badge = is_first_pg ? "Footer (First)" : (is_even_pg ? "Footer (Even)" : "Footer");
+          const auto& badge = is_first_pg ? labels_.footer_first : (is_even_pg ? labels_.footer_even : labels_.footer);
           const Rect pill{pg.content_rect.x - 4.0F, fy - 21.0F * z, 94.0F * z, 15.0F * z};
           paint.DrawRect(pill, accent, CornerRadii{3.0F});
           paint.DrawText(pill, badge, TextStyle{Font::System(8.5F * z).WithWeight(FontWeight::SemiBold), Color::White()},
@@ -3076,7 +3084,7 @@ public:
       if (vis.kind == BlockKind::Image) {
         if (vis.wrap != ImageWrapMode::InFrontOfText) paint_image_card(vis);
       } else if (vis.kind == BlockKind::Chart && vis.chart) {
-        PaintChartInCanvas(paint, *vis.chart, vis.bounds, z);
+        PaintChartInCanvas(paint, labels_.series, *vis.chart, vis.bounds, z);
       } else if (vis.kind == BlockKind::Video && vis.video) {
         paint.DrawRect(vis.bounds, Color::Rgb(22, 28, 38), CornerRadii{6.0F});
         const Point center{vis.bounds.x + vis.bounds.width * 0.5F, vis.bounds.y + (vis.bounds.height - 28.0F * z) * 0.5F};
@@ -3099,9 +3107,9 @@ public:
             paint.DrawLine({dx, cy}, {std::min(dx + 4.0F * z, vis.bounds.x + vis.bounds.width), cy},
                            line_c, StrokeStyle{.width = is_sel ? 1.3F : 0.9F});
           }
-          const std::string tag = (vis.kind == BlockKind::PageBreak)
-                                      ? "Page Break"
-                                      : (vis.section_continuous ? "Section Break (Continuous)" : "Section Break (Next Page)");
+          const auto& tag = (vis.kind == BlockKind::PageBreak)
+                                      ? labels_.page_break
+                                      : (vis.section_continuous ? labels_.continuous : labels_.next_page);
           const float tw = (vis.kind == BlockKind::PageBreak) ? 88.0F * z : 164.0F * z;
           const Rect pill{vis.bounds.x + (vis.bounds.width - tw) * 0.5F, cy - 8.5F * z, tw, 17.0F * z};
           paint.DrawRect(pill, is_sel ? Color::Rgb(233, 241, 252) : Color::White(), CornerRadii{4.0F});
@@ -3115,7 +3123,7 @@ public:
         paint.DrawBorder(vis.bounds, sel_toc ? accent : Color::Rgb(210, 218, 230),
                          StrokeStyle{.width = sel_toc ? 1.5F : 1.0F}, CornerRadii{6.0F});
         paint.DrawText({vis.bounds.x + 14.0F * z, vis.bounds.y + 8.0F * z, vis.bounds.width - 96.0F * z, 22.0F * z},
-                       vis.toc->title.empty() ? "Table of Contents" : vis.toc->title,
+                       vis.toc->title.empty() ? labels_.toc : vis.toc->title,
                        TextStyle{Font::System(13.0F * z).WithWeight(FontWeight::Bold), Color::Rgb(28, 56, 106)},
                        TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
         if (shared_->options.editable) {
@@ -3123,7 +3131,7 @@ public:
                              68.0F * z, 20.0F * z};
           paint.DrawRect(upd_btn, Color::Rgb(233, 241, 252), CornerRadii{4.0F});
           paint.DrawBorder(upd_btn, Color::Rgb(168, 196, 236), StrokeStyle{.width = 0.8F}, CornerRadii{4.0F});
-          paint.DrawText(upd_btn, "Update",
+          paint.DrawText(upd_btn, labels_.update,
                          TextStyle{Font::System(9.5F * z).WithWeight(FontWeight::SemiBold), accent},
                          TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
         }
@@ -3452,7 +3460,8 @@ public:
           paint.DrawLine({right_edge - 4.0F, anchor_y + 10.0F}, {card_x, cy + 12.0F}, br, StrokeStyle{.width = 1.0F});
           paint.DrawRect(card, bg, CornerRadii{6.0F});
           paint.DrawBorder(card, selected ? accent : br, StrokeStyle{.width = selected ? 2.0F : 1.0F}, CornerRadii{6.0F});
-          const std::string hdr = (c.author.empty() ? "Reviewer" : c.author) + (c.resolved ? " [Resolved]" : "");
+          const auto& author = c.author.empty() ? labels_.reviewer : c.author;
+          const auto hdr = c.resolved ? FormatPaintLabel(labels_.resolved, author) : author;
           paint.DrawText({card.x + 8.0F, card.y + 6.0F, card.width - 16.0F, 15.0F}, hdr,
                          TextStyle{Font::System(10.5F).WithWeight(FontWeight::SemiBold),
                                    c.resolved ? Color::Rgb(110, 120, 132) : Color::Rgb(146, 102, 16)});
@@ -3588,6 +3597,7 @@ private:
   }
 
   std::shared_ptr<WordEditorState> shared_;
+  WordPaintLabels labels_;
   std::shared_ptr<WordRichClient> client_;
   std::uint64_t observed_doc_rev_ = 0;
   std::uint64_t observed_ui_rev_ = 0;
@@ -3628,18 +3638,20 @@ private:
 struct WordRichSurfaceModifier {
   using Extension = WordRichExtension;
   std::shared_ptr<WordEditorState> shared;
+  WordPaintLabels labels;
   std::uint64_t doc_rev = 0;
   std::uint64_t ui_rev = 0;
   bool operator==(const WordRichSurfaceModifier&) const = default;
 };
 
 WordRichExtension::WordRichExtension(ViewNode& node, const WordRichSurfaceModifier& mod)
-    : shared_(mod.shared), client_(std::make_shared<WordRichClient>(mod.shared)) {
+    : shared_(mod.shared), labels_(mod.labels), client_(std::make_shared<WordRichClient>(mod.shared)) {
   client_->AttachNode(node);
 }
 
 void WordRichExtension::Update(ViewNode& node, const WordRichSurfaceModifier& mod) {
   shared_ = mod.shared;
+  labels_ = mod.labels;
   if (client_) {
     client_->AttachNode(node);
     client_->UpdateShared(mod.shared);
@@ -3695,7 +3707,12 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
       CrossAlign(CrossAxisAlignment::Stretch),
       Focusable{},
       PointerCursor(cur_cursor),
-      WordRichSurfaceModifier{shared, d_rev, u_rev})
+      WordRichSurfaceModifier{shared, WordPaintLabels{
+          UseString(strings::hf_header_label), UseString(strings::hf_header_first), UseString(strings::hf_header_even),
+          UseString(strings::hf_footer_label), UseString(strings::hf_footer_first), UseString(strings::hf_footer_even),
+          UseString(strings::btn_page_break), UseString(strings::break_continuous), UseString(strings::break_next),
+          UseString(strings::toc_title), UseString(strings::toc_update), UseString(strings::reviewer),
+          UseString(strings::comment_resolved, "{0}"), UseString(strings::chart_series_fmt, "{0}")}, d_rev, u_rev})
       .On<ViewEvents::ContextMenuRequested>([shared](Point window_pos) {
         if (shared->last_ctx_is_table) {
           if (shared->callbacks.on_table_context_menu) {

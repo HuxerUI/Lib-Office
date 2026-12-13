@@ -1,11 +1,12 @@
 #include <huxerui/office/view.h>
 
 #include "internal/controller_access.h"
+#include "internal/document_text.h"
 #include "internal/paint.h"
 #include "internal/video.h"
 #include "internal/view_chrome.h"
+#include "internal/view_surfaces.h"
 
-#include <huxerui_office_resources.h>
 #include <huxerui/app.h>
 #include <huxerui/bitmap.h>
 #include <huxerui/clipboard.h>
@@ -50,7 +51,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
   const DocumentFormat fmt = controller.Format();
   const OfficeThemeMode theme_mode = controller.ThemeMode();
   const OfficePalette pal = PaletteFor(fmt, theme_mode);
-  const bool is_zh = (Tr(strings::use_cn_sizes) == "1");
+  const bool use_cn_sizes = (Tr(strings::use_cn_sizes) == "1");
   auto active_tab = UseState<std::size_t>(0);
   auto last_fmt = UseState<int>(static_cast<int>(fmt));
   if (last_fmt != static_cast<int>(fmt)) {
@@ -181,7 +182,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
         {.label = lbl_pick, .icon = IconKind::Picture, .on_select = [file_picker, tasks, controller, fmt] {
           if (!file_picker || !file_picker->CanOpenFiles()) return;
           tasks.Launch([file_picker, controller, fmt]() -> Task<void> {
-            FilePickerFilter f{.name = "Images", .extensions = {"png", "jpg", "jpeg"}};
+            FilePickerFilter f{.name = ActionText(strings::filter_images), .extensions = {"png", "jpg", "jpeg"}};
             auto picked = co_await file_picker->OpenFileAsync(f);
             if (!picked) co_return;
             auto bytes = co_await picked->ReadBytesAsync();
@@ -195,8 +196,8 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
           tasks.Launch([controller, fmt]() -> Task<void> {
             Bitmap bmp = BuildSampleInfographicBitmap();
             Bytes encoded = co_await bmp.EncodeAsync({.format = ImageFormat::Png});
-            if (fmt == DocumentFormat::Pptx) controller.Presentation().AddImage(std::move(encoded), "analytics.png", "Q4 Analytics");
-            else controller.Word().InsertImage(std::move(encoded), "analytics.png", "Q4 Analytics");
+            if (fmt == DocumentFormat::Pptx) controller.Presentation().AddImage(std::move(encoded), "analytics.png", ActionText(strings::doc_analytics));
+            else controller.Word().InsertImage(std::move(encoded), "analytics.png", ActionText(strings::doc_analytics));
           });
         }},
     }, 228.0F);
@@ -209,7 +210,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
         {.label = lbl_pick, .icon = IconKind::Video, .on_select = [file_picker, tasks, controller, fmt] {
           if (!file_picker || !file_picker->CanOpenFiles()) return;
           tasks.Launch([file_picker, controller, fmt]() -> Task<void> {
-            FilePickerFilter f{.name = "Video Files", .extensions = {"mp4", "mov", "webm", "mkv"}};
+            FilePickerFilter f{.name = ActionText(strings::filter_videos), .extensions = {"mp4", "mov", "webm", "mkv"}};
             auto picked = co_await file_picker->OpenFileAsync(f);
             if (!picked) co_return;
             auto bytes = co_await picked->ReadBytesAsync();
@@ -678,16 +679,16 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
       groups.Add(RibbonGroup(
           Column {
             Row {
-              ComboBoxTrigger(FontDisplayName(cur_font, is_zh), 114.0F, pal, font_anchor,
-                              [popup, font_anchor, pal, cur_font, is_zh, controller,
+              ComboBoxTrigger(FontDisplayName(cur_font), 114.0F, pal, font_anchor,
+                              [popup, font_anchor, pal, cur_font, controller,
                                gs = Tr(strings::font_group_system), gc = Tr(strings::font_group_cjk),
                                gl = Tr(strings::font_group_latin)] {
-                                ShowFontFamilyPopup(popup, font_anchor, pal, cur_font, is_zh, gs, gc, gl,
+                                ShowFontFamilyPopup(popup, font_anchor, pal, cur_font, gs, gc, gl,
                                                     [controller](std::string fam) {
                                                       controller.Word().SetFontFamily(std::move(fam));
                                                     });
                               }),
-              ComboBoxTrigger(FormatFontSizeLabel(cur_size, is_zh), 56.0F, pal, size_anchor,
+              ComboBoxTrigger(FormatFontSizeLabel(cur_size, use_cn_sizes), 56.0F, pal, size_anchor,
                               [popup, size_anchor, pal, cur_size, controller,
                                hc = Tr(strings::size_group_cn), hp = Tr(strings::size_group_pt)] {
                                 ShowFontSizePopup(popup, size_anchor, pal, cur_size, hc, hp,
@@ -871,16 +872,16 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
       groups.Add(RibbonGroup(
           Column {
             Row {
-              ComboBoxTrigger(FontDisplayName(cell_font, is_zh), 110.0F, pal, font_anchor,
-                              [popup, font_anchor, pal, cell_font, is_zh, controller,
+              ComboBoxTrigger(FontDisplayName(cell_font), 110.0F, pal, font_anchor,
+                              [popup, font_anchor, pal, cell_font, controller,
                                gs = Tr(strings::font_group_system), gc = Tr(strings::font_group_cjk),
                                gl = Tr(strings::font_group_latin)] {
-                                ShowFontFamilyPopup(popup, font_anchor, pal, cell_font, is_zh, gs, gc, gl,
+                                ShowFontFamilyPopup(popup, font_anchor, pal, cell_font, gs, gc, gl,
                                                     [controller](std::string fam) {
                                                       controller.Spreadsheet().SetActiveCellFontFamily(std::move(fam));
                                                     });
                               }),
-              ComboBoxTrigger(FormatFontSizeLabel(cell_size, is_zh), 54.0F, pal, size_anchor,
+              ComboBoxTrigger(FormatFontSizeLabel(cell_size, use_cn_sizes), 54.0F, pal, size_anchor,
                               [popup, size_anchor, pal, cell_size, controller,
                                hc = Tr(strings::size_group_cn), hp = Tr(strings::size_group_pt)] {
                                 ShowFontSizePopup(popup, size_anchor, pal, cell_size, hc, hp,
@@ -1037,7 +1038,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
       groups.Add(RibbonGroup(
           Row {
             FlatToolBtn(OfficeIcon(IconKind::SlidePlus, pal.accent, 16.0F), Tr(strings::btn_new_slide), pal, false, true,
-                        [controller] { controller.Presentation().AddSlide("New Slide", "Click to add slide content"); }),
+                        [controller] { AddDefaultSlide(controller); }),
             FlatToolBtn(OfficeIcon(IconKind::Duplicate, pal.ink_secondary, 15.0F), Tr(strings::btn_duplicate), pal, false, true,
                         [controller] { controller.Presentation().DuplicateActiveSlide(); }),
             FlatToolBtn(OfficeIcon(IconKind::ArrowUp, pal.ink, 15.0F), Tr(strings::btn_move_up), pal, false, true,
@@ -1082,7 +1083,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
       groups.Add(RibbonGroup(
           Row {
             FlatToolBtn(OfficeIcon(IconKind::TextBox, pal.accent, 16.0F), Tr(strings::btn_textbox), pal, false, true,
-                        [controller] { controller.Presentation().AddTextBox("Key insight callout"); }),
+                        [controller] { controller.Presentation().AddTextBox(ActionText(strings::ppt_key_callout)); }),
             FlatToolBtn(OfficeIcon(IconKind::Sparkle, pal.accent, 16.0F), Tr(strings::btn_shapes), pal, false, true,
                         open_shapes_popup, true).With(shape_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Picture, pal.accent, 16.0F), Tr(strings::btn_picture), pal, false, true,
@@ -1256,18 +1257,23 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                          l_pie = Tr(strings::btn_pie_chart)] {
                           ShowOfficeMenuPopup(popup, chart_anchor, pal, {
                               {.label = l_bar, .icon = IconKind::Chart, .on_select = [controller] {
-                                controller.Word().InsertChart(ChartKind::Bar, "Q1-Q4", {"Q1", "Q2", "Q3", "Q4"}, {128, 156, 184, 248});
+                                controller.Word().InsertChart(ChartKind::Bar, ActionText(strings::doc_quarters),
+                                                              {"Q1", "Q2", "Q3", "Q4"}, {128, 156, 184, 248});
                               }},
                               {.label = l_line, .icon = IconKind::Chart, .on_select = [controller] {
-                                controller.Word().InsertChart(ChartKind::Line, "Trend", {"Jan", "Feb", "Mar", "Apr", "May"}, {42, 55, 63, 78, 95});
+                                controller.Word().InsertChart(ChartKind::Line, ActionText(strings::doc_trend),
+                                    {ActionText(strings::doc_jan), ActionText(strings::doc_feb), ActionText(strings::doc_mar),
+                                     ActionText(strings::doc_apr), ActionText(strings::doc_may)}, {42, 55, 63, 78, 95});
                               }},
                               {.label = l_pie, .icon = IconKind::Palette, .on_select = [controller] {
-                                controller.Word().InsertChart(ChartKind::Pie, "Mix", {"APAC", "EMEA", "Americas"}, {156, 112, 248});
+                                controller.Word().InsertChart(ChartKind::Pie, ActionText(strings::doc_mix),
+                                    {ActionText(strings::doc_apac), ActionText(strings::doc_emea), ActionText(strings::doc_americas)},
+                                    {156, 112, 248});
                               }},
                           }, 148.0F);
                         }, true).With(chart_anchor),
             FlatToolBtn(OfficeIcon(IconKind::TextBox, pal.accent, 16.0F), Tr(strings::btn_textbox), pal, false, true,
-                        [controller] { controller.Word().InsertTextBox("Highlight callout note"); }),
+                        [controller] { controller.Word().InsertTextBox(ActionText(strings::doc_callout)); }),
             FlatToolBtn(OfficeIcon(IconKind::NumberList, pal.accent, 16.0F), Tr(strings::btn_toc), pal, false, true,
                         [controller] { controller.Word().InsertTableOfContents(); }),
             FlatToolBtn(OfficeIcon(IconKind::Comment, pal.accent, 16.0F), Tr(strings::btn_footnote), pal, false, true,
@@ -1307,10 +1313,10 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                               }},
                               {.is_divider = true},
                               {.label = l_hdr, .icon = IconKind::HeaderFooter, .checked = !cur_h.empty(), .on_select = [controller, cur_h, cur_f, cur_p] {
-                                controller.Word().SetHeaderFooter(cur_h.empty() ? "HuxerUI WPS Document" : "", cur_f, cur_p);
+                                controller.Word().SetHeaderFooter(cur_h.empty() ? ActionText(strings::document_header) : "", cur_f, cur_p);
                               }},
                               {.label = l_ftr, .icon = IconKind::HeaderFooter, .checked = !cur_f.empty(), .on_select = [controller, cur_h, cur_f, cur_p] {
-                                controller.Word().SetHeaderFooter(cur_h, cur_f.empty() ? "Internal Review" : "", cur_p);
+                                controller.Word().SetHeaderFooter(cur_h, cur_f.empty() ? ActionText(strings::document_footer) : "", cur_p);
                               }},
                               {.label = l_pg, .checked = cur_p, .on_select = [controller, cur_h, cur_f, cur_p] {
                                 controller.Word().SetHeaderFooter(cur_h, cur_f, !cur_p);
@@ -1318,17 +1324,14 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                           }, 208.0F);
                         }, true).With(hf_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Comment, pal.accent, 16.0F), Tr(strings::btn_comment), pal, false, true,
-                        [controller] { controller.Word().AddComment("Reviewer", "Please review this section."); }),
+                        [controller] { controller.Word().AddComment(ActionText(strings::reviewer), ActionText(strings::comment_review)); }),
           }.With(Spacing(2.0F)),
           Tr(strings::grp_links_header), pal, false));
     } else if (fmt == DocumentFormat::Xlsx) {
       groups.Add(RibbonGroup(
           Row {
             FlatToolBtn(OfficeIcon(IconKind::SheetPlus, pal.accent, 16.0F), Tr(strings::btn_new_sheet), pal, false, true,
-                        [controller, doc] {
-                          const std::size_t n = (doc && doc->AsWorkbook()) ? doc->AsWorkbook()->sheets.size() + 1 : 2;
-                          controller.Spreadsheet().AddSheet("Sheet " + std::to_string(n));
-                        }),
+                        [controller] { controller.Spreadsheet().AddSheet({}); }),
             FlatToolBtn(OfficeIcon(IconKind::Duplicate, pal.ink, 15.0F), Tr(strings::btn_dup_sheet), pal, false, true,
                         [controller] { controller.Spreadsheet().DuplicateActiveSheet(); }),
             FlatToolBtn(OfficeIcon(IconKind::Trash, pal.danger, 15.0F), Tr(strings::btn_del_sheet), pal, false, true,
@@ -1349,7 +1352,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
       groups.Add(RibbonGroup(
           Row {
             FlatToolBtn(OfficeIcon(IconKind::SlidePlus, pal.accent, 16.0F), Tr(strings::btn_new_slide), pal, false, true,
-                        [controller] { controller.Presentation().AddSlide("New Slide", "Click to edit slide content"); }),
+                        [controller] { AddDefaultSlide(controller); }),
             FlatToolBtn(OfficeIcon(IconKind::Picture, pal.accent, 16.0F), Tr(strings::btn_picture), pal, false, true,
                         open_picture_popup, true).With(picture_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Video, pal.accent, 16.0F), Tr(strings::btn_video), pal, false, true,
@@ -1359,9 +1362,15 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                          l_bar = Tr(strings::btn_bar_chart), l_line = Tr(strings::btn_line_chart),
                          l_pie = Tr(strings::btn_pie_chart)] {
                           ShowOfficeMenuPopup(popup, chart_anchor, pal, {
-                              {.label = l_bar, .icon = IconKind::Chart, .on_select = [controller] { controller.Presentation().AddChart(ChartKind::Bar, "Growth"); }},
-                              {.label = l_line, .icon = IconKind::Chart, .on_select = [controller] { controller.Presentation().AddChart(ChartKind::Line, "Trend"); }},
-                              {.label = l_pie, .icon = IconKind::Palette, .on_select = [controller] { controller.Presentation().AddChart(ChartKind::Pie, "Share"); }},
+                              {.label = l_bar, .icon = IconKind::Chart, .on_select = [controller] {
+                                controller.Presentation().AddChart(ChartKind::Bar, ActionText(strings::doc_growth));
+                              }},
+                              {.label = l_line, .icon = IconKind::Chart, .on_select = [controller] {
+                                controller.Presentation().AddChart(ChartKind::Line, ActionText(strings::doc_trend));
+                              }},
+                              {.label = l_pie, .icon = IconKind::Palette, .on_select = [controller] {
+                                controller.Presentation().AddChart(ChartKind::Pie, ActionText(strings::doc_share));
+                              }},
                           }, 144.0F);
                         }, true).With(chart_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Table, pal.accent, 16.0F), Tr(strings::btn_table), pal, false, true,
@@ -1373,7 +1382,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                           }, {.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
                         }, true).With(table_anchor),
             FlatToolBtn(OfficeIcon(IconKind::TextBox, pal.ink, 16.0F), Tr(strings::btn_textbox), pal, false, true,
-                        [controller] { controller.Presentation().AddTextBox("Callout annotation"); }),
+                        [controller] { controller.Presentation().AddTextBox(ActionText(strings::ppt_annotation)); }),
             FlatToolBtn(OfficeIcon(IconKind::Sparkle, pal.accent, 16.0F), Tr(strings::btn_shapes), pal, false, true,
                         [popup, shape_anchor, pal, controller,
                          s0 = Tr(strings::shape_rect), s1 = Tr(strings::shape_round_rect),
@@ -1514,7 +1523,8 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             FlatToolBtn(OfficeIcon(IconKind::AutoSum, pal.ink, 16.0F), "MAX", pal, false, true,
                         [controller] { controller.Spreadsheet().InsertFunctionAtActiveCell("MAX"); }),
             FlatToolBtn(OfficeIcon(IconKind::FormulaFx, pal.accent, 15.0F), "IF", pal, false, true,
-                        [controller] { controller.Spreadsheet().CommitFormulaBar("=IF(A1>0,\"Yes\",\"No\")"); }),
+                        [controller] { controller.Spreadsheet().CommitFormulaBar(
+                            "=IF(A1>0,\"" + ActionText(strings::doc_yes) + "\",\"" + ActionText(strings::doc_no) + "\")"); }),
             FlatToolBtn(OfficeIcon(IconKind::FormulaFx, pal.ink, 15.0F), "SUMIF", pal, false, true,
                         [controller] { controller.Spreadsheet().CommitFormulaBar("=SUMIF(A2:A10,\">0\",B2:B10)"); }),
             FlatToolBtn(OfficeIcon(IconKind::FormulaFx, pal.ink, 15.0F), "VLOOKUP", pal, false, true,
@@ -1550,7 +1560,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                   Border(sel ? pal.accent : pal.border_strong, sel ? 2.0F : 1.0F),
                   CornerRadius(4.0F),
                   CrossAlign(CrossAxisAlignment::Stretch)),
-              Text(is_zh ? t.name_zh : t.name_en)
+              Text(Tr(t.name))
                   .Style(TextStyle{Font::System(9.5F), sel ? pal.accent_ink : pal.ink_secondary}),
             }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center), PointerCursor(PointerCursorKind::Hand))
                 .OnClick([controller, id = t.id] { controller.Presentation().SetTheme(id); }));
@@ -1643,7 +1653,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
       groups.Add(RibbonGroup(
           Row {
             FlatToolBtn(OfficeIcon(IconKind::Comment, pal.accent, 16.0F), Tr(strings::btn_comment), pal,
-                        false, true, [controller] { controller.Word().AddComment("Reviewer", "Looks good!"); }),
+                        false, true, [controller] { controller.Word().AddComment(ActionText(strings::reviewer), ActionText(strings::comment_approved)); }),
           },
           Tr(strings::grp_comments), pal, false));
     } else if (fmt == DocumentFormat::Xlsx) {
@@ -1695,7 +1705,9 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                         [controller] { controller.Spreadsheet().SplitSelectionTextToColumns(","); }),
             FlatToolBtn(OfficeIcon(IconKind::CheckList, pal.accent, 16.0F), Tr(strings::btn_validation), pal, false, true,
                         [controller] {
-                          controller.Spreadsheet().SetSelectionDataValidation({"Planned", "In Progress", "Completed", "Blocked"});
+                          controller.Spreadsheet().SetSelectionDataValidation({
+                              ActionText(strings::validation_planned), ActionText(strings::validation_progress),
+                              ActionText(strings::validation_done), ActionText(strings::validation_blocked)});
                         }),
             FlatToolBtn(OfficeIcon(IconKind::Freeze, pal.accent, 16.0F), Tr(strings::btn_freeze), pal,
                         controller.Spreadsheet().IsTopRowFrozen(), true, [controller] { controller.Spreadsheet().ToggleFreezeTopRow(); }),
@@ -1706,19 +1718,12 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
       if (doc && doc->AsPresentation() && controller.Presentation().ActiveSlideIndex() < doc->AsPresentation()->slides.size()) {
         cur_tr = doc->AsPresentation()->slides[controller.Presentation().ActiveSlideIndex()].transition;
       }
-      struct TrOpt { SlideTransitionEffect id; StringResource label; };
-      const std::array<TrOpt, 5> opts = {{
-          {SlideTransitionEffect::None, strings::menu_trans_none},
-          {SlideTransitionEffect::Fade, strings::menu_trans_fade},
-          {SlideTransitionEffect::Push, strings::menu_trans_push},
-          {SlideTransitionEffect::Wipe, strings::menu_trans_wipe},
-          {SlideTransitionEffect::Zoom, strings::menu_trans_zoom},
-      }};
       Views tr_btns;
-      for (const auto& o : opts) {
-        tr_btns.Add(FlatToolBtn(OfficeIcon(IconKind::Sparkle, cur_tr == o.id ? pal.accent : pal.ink_secondary, 16.0F),
-                                Tr(o.label), pal, cur_tr == o.id, true,
-                                [controller, id = o.id] { controller.Presentation().SetTransition(id); }));
+      for (const auto id : {SlideTransitionEffect::None, SlideTransitionEffect::Fade, SlideTransitionEffect::Push,
+                            SlideTransitionEffect::Wipe, SlideTransitionEffect::Zoom}) {
+        tr_btns.Add(FlatToolBtn(OfficeIcon(IconKind::Sparkle, cur_tr == id ? pal.accent : pal.ink_secondary, 16.0F),
+                                Tr(SlideTransitionLabel(id)), pal, cur_tr == id, true,
+                                [controller, id] { controller.Presentation().SetTransition(id); }));
       }
       groups.Add(RibbonGroup(Row { std::move(tr_btns) }.With(Spacing(4.0F)), Tr(strings::grp_transition), pal));
 

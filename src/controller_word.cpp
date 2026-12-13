@@ -1,5 +1,6 @@
-#include "internal/controller_impl.h"
 #include "internal/controller_access.h"
+#include "internal/controller_impl.h"
+#include "internal/document_text.h"
 #include "internal/text_util.h"
 #include "internal/video.h"
 
@@ -7,6 +8,9 @@
 #include <cmath>
 
 namespace huxerui::office {
+
+namespace strings = huxerui_office::strings;
+using internal::DocumentText;
 
 using internal::ApplyDeltaEditPreservingRuns;
 using internal::CoalesceRuns;
@@ -574,8 +578,9 @@ bool ReplaceParagraphRange(internal::ControllerImpl& impl, const WordSelection& 
       deleted_for_track = s_plain.substr(b_start, b_end - b_start);
     }
   }
-  const std::string track_author =
-      impl.doc->Metadata().creator.empty() ? "User" : impl.doc->Metadata().creator;
+  const auto& creator = impl.doc->Metadata().creator;
+  const std::string track_author = impl.track_changes_recording && creator.empty()
+                                       ? DocumentText(strings::author_user, "User") : creator;
   const std::string track_loc = "docx:block=" + std::to_string(sb + 1);
 
   std::size_t final_block = sb;
@@ -965,6 +970,8 @@ bool WordController::EditParagraphText(std::size_t block_index, std::string new_
   if (impl_->track_changes_recording) {
     auto& w = *impl_->doc->AsWord();
     auto& p = w.blocks[block_index].paragraph;
+    const auto& creator = impl_->doc->Metadata().creator;
+    const std::string track_author = creator.empty() ? DocumentText(strings::author_user, "User") : creator;
     OfficeRun base = p.runs.empty() ? OfficeRun{} : p.runs.front();
     p.runs.clear();
     if (!old_text.empty()) {
@@ -972,11 +979,11 @@ bool WordController::EditParagraphText(std::size_t block_index, std::string new_
       del.text = old_text;
       del.is_deletion = true;
       del.is_insertion = false;
-      del.revision_author = impl_->doc->Metadata().creator.empty() ? "User" : impl_->doc->Metadata().creator;
+      del.revision_author = track_author;
       p.runs.push_back(std::move(del));
       w.tracked_changes.push_back(TrackedChange{
           TrackedChange::Kind::Deletion, std::to_string(w.tracked_changes.size() + 1),
-          impl_->doc->Metadata().creator.empty() ? "User" : impl_->doc->Metadata().creator,
+          track_author,
           "", old_text, "docx:block=" + std::to_string(block_index + 1)});
     }
     if (!new_text.empty()) {
@@ -984,11 +991,11 @@ bool WordController::EditParagraphText(std::size_t block_index, std::string new_
       ins.text = new_text;
       ins.is_insertion = true;
       ins.is_deletion = false;
-      ins.revision_author = impl_->doc->Metadata().creator.empty() ? "User" : impl_->doc->Metadata().creator;
+      ins.revision_author = track_author;
       p.runs.push_back(std::move(ins));
       w.tracked_changes.push_back(TrackedChange{
           TrackedChange::Kind::Insertion, std::to_string(w.tracked_changes.size() + 1),
-          impl_->doc->Metadata().creator.empty() ? "User" : impl_->doc->Metadata().creator,
+          track_author,
           "", new_text, "docx:block=" + std::to_string(block_index + 1)});
     }
   } else {
@@ -1381,7 +1388,7 @@ bool WordController::AddComment(std::string author, std::string text) const {
   auto& comments = impl_->doc->AsWord()->comments;
   comments.push_back(OfficeComment{
       .id = std::to_string(comments.size() + 1),
-      .author = author.empty() ? "Reviewer" : std::move(author),
+      .author = author.empty() ? DocumentText(strings::reviewer, "Reviewer") : std::move(author),
       .text = std::move(text),
       .anchor = "docx:block=" + std::to_string(impl_->selected_block + 1),
   });
@@ -1395,7 +1402,7 @@ bool WordController::ReplyToComment(std::size_t comment_index, std::string autho
   if (!impl_->doc || !impl_->doc->AsWord() || reply_text.empty()) return false;
   if (comment_index >= impl_->doc->AsWord()->comments.size()) return false;
   impl_->PushUndoAndDetach();
-  const std::string who = author.empty() ? "You" : std::move(author);
+  const std::string who = author.empty() ? DocumentText(strings::author_you, "You") : std::move(author);
   impl_->doc->AsWord()->comments[comment_index].replies.push_back(who + ": " + std::move(reply_text));
   impl_->dirty = true;
   impl_->NotifyDocChanged();
@@ -1515,7 +1522,10 @@ std::optional<std::size_t> WordController::InsertTable(std::size_t rows, std::si
       cell.is_header = (r == 0);
       OfficeParagraph cp;
       cp.runs.push_back(OfficeRun{
-          .text = (r == 0) ? ("Column " + std::to_string(c + 1)) : ("Cell " + std::to_string(r) + "," + std::to_string(c + 1)),
+          .text = (r == 0)
+                      ? DocumentText(StringVariant::Format(strings::doc_column_fmt, c + 1), "Column " + std::to_string(c + 1))
+                      : DocumentText(StringVariant::Format(strings::doc_cell_fmt, r, c + 1),
+                                     "Cell " + std::to_string(r) + "," + std::to_string(c + 1)),
           .bold = (r == 0),
       });
       cell.paragraphs.push_back(std::move(cp));
@@ -1638,7 +1648,6 @@ bool WordController::RejectAllTrackedChanges() const {
   return true;
 }
 
-
 namespace {
 
 std::vector<OfficeTocEntry> BuildTocEntriesFromWord(const WordDocument& w, std::uint32_t max_level) {
@@ -1707,7 +1716,7 @@ std::optional<std::size_t> WordController::InsertTableOfContents(std::string tit
                               : 0;
   DocumentBlock toc_blk;
   toc_blk.kind = BlockKind::Toc;
-  toc_blk.toc.title = title.empty() ? "Table of Contents" : std::move(title);
+  toc_blk.toc.title = title.empty() ? DocumentText(strings::toc_title, "Table of Contents") : std::move(title);
   toc_blk.toc.max_level = std::clamp<std::uint32_t>(max_level, 1, 6);
   toc_blk.toc.show_page_numbers = show_page_numbers;
   blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(insert_at), std::move(toc_blk));
@@ -1796,8 +1805,9 @@ bool WordController::InsertTableColumn(std::size_t block_index, std::size_t col_
   impl_->PushUndoAndDetach();
   auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
   for (auto& r : tbl.rows) {
+    const auto header = r.is_header_row ? DocumentText(strings::doc_column, "Column") : "";
     const std::size_t pos = std::min(r.cells.size(), right ? (col_index + 1) : col_index);
-    OfficeTableCell nc{.paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = r.is_header_row ? "Column" : ""}}}},
+    OfficeTableCell nc{.paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = header}}}},
                        .is_header = r.is_header_row};
     r.cells.insert(r.cells.begin() + static_cast<std::ptrdiff_t>(pos), std::move(nc));
   }
@@ -2426,7 +2436,7 @@ std::optional<std::size_t> WordController::InsertVideo(OfficeVideo video, Bytes 
   if (!impl_->doc || !impl_->doc->AsWord() ||
       !internal::VideoAccess::CanInsert(*impl_->doc, video, encoded_bytes)) return std::nullopt;
   impl_->PushUndoAndDetach();
-  if (video.title.empty()) video.title = "Embedded Video";
+  if (video.title.empty()) video.title = DocumentText(strings::doc_video, "Embedded Video");
   if (!encoded_bytes.empty()) internal::VideoAccess::Embed(*impl_->doc, video, std::move(encoded_bytes));
   DocumentBlock blk{.kind = BlockKind::Video, .video = std::move(video)};
   auto& blocks = impl_->doc->AsWord()->blocks;
@@ -2445,7 +2455,7 @@ std::optional<std::size_t> WordController::InsertChart(ChartKind kind, std::stri
   DocumentBlock blk;
   blk.kind = BlockKind::Chart;
   blk.chart.kind = kind;
-  blk.chart.title = title.empty() ? "Quarterly Performance" : std::move(title);
+  blk.chart.title = title.empty() ? DocumentText(strings::doc_quarterly, "Quarterly Performance") : std::move(title);
   blk.chart.categories = categories.empty() ? std::vector<std::string>{"Q1", "Q2", "Q3", "Q4"} : std::move(categories);
   blk.chart.values = values.empty() ? std::vector<double>{42.0, 68.0, 59.0, 94.0} : std::move(values);
   auto& blocks = impl_->doc->AsWord()->blocks;

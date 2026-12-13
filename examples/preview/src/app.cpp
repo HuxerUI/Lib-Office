@@ -302,10 +302,61 @@ void InstallFileActivation(ApplicationContext& context) {
   context.OnActivation(activate);
 }
 
+StringResource OfficeErrorText(OfficeErrorCode code) {
+  switch (code) {
+    case OfficeErrorCode::InvalidArgument: return app::strings::error_argument;
+    case OfficeErrorCode::FileNotFound: return app::strings::error_missing;
+    case OfficeErrorCode::IoError: return app::strings::error_io;
+    case OfficeErrorCode::InvalidArchive: return app::strings::error_archive;
+    case OfficeErrorCode::UnsupportedCompression: return app::strings::error_compression;
+    case OfficeErrorCode::EncryptedDocument: return app::strings::error_encrypted;
+    case OfficeErrorCode::LegacyBinaryFormat: return app::strings::error_legacy;
+    case OfficeErrorCode::UnsupportedFormat: return app::strings::error_format;
+    case OfficeErrorCode::InvalidXml: return app::strings::error_xml;
+    case OfficeErrorCode::MissingRequiredPart: return app::strings::error_part;
+    case OfficeErrorCode::LimitExceeded: return app::strings::error_limit;
+    case OfficeErrorCode::SerializationError: return app::strings::error_serialize;
+  }
+  return app::strings::error_io;
+}
+
+struct StatusToast {
+  StringResource label;
+  std::optional<StringVariant> first, second;
+  bool operator==(const StatusToast&) const = default;
+};
+
+std::string UseStatusText(const std::optional<StatusToast>& toast) {
+  if (!toast) return {};
+  if (!toast->first) return UseString(toast->label);
+  const auto first = UseString(*toast->first);
+  if (!toast->second) return UseString(toast->label, first);
+  return UseString(toast->label, first, UseString(*toast->second));
+}
+
+StatusToast PrintFailure(print::PrintErrorCode code) {
+  using print::PrintErrorCode;
+  const auto failed = app::strings::toast_print_failed;
+  switch (code) {
+    case PrintErrorCode::Unsupported: return {failed, app::strings::error_print_unsupported};
+    case PrintErrorCode::Unavailable: return {app::strings::toast_print_unavailable};
+    case PrintErrorCode::Busy: return {failed, app::strings::error_print_busy};
+    case PrintErrorCode::InvalidSettings: return {failed, app::strings::error_print_settings};
+    case PrintErrorCode::InvalidPageRange: return {failed, app::strings::error_print_range};
+    case PrintErrorCode::ReadFailed: return {failed, app::strings::error_print_read};
+    case PrintErrorCode::UnsupportedFormat: return {failed, app::strings::error_format};
+    case PrintErrorCode::InvalidDocument: return {failed, app::strings::error_print_document};
+    case PrintErrorCode::RenderFailed: return {failed, app::strings::error_print_render};
+    case PrintErrorCode::Cancelled: return {app::strings::toast_print_cancelled};
+    case PrintErrorCode::PlatformFailure: return {failed, app::strings::error_print_system};
+  }
+  return {failed, app::strings::error_print_system};
+}
+
 Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController session_anchor,
-                            std::shared_ptr<Resources> resources, State<DocumentTabs> tabs,
-                            State<std::size_t> active_tab, State<std::string> status) {
-  std::string first_error;
+                            State<DocumentTabs> tabs,
+                            State<std::size_t> active_tab, State<std::optional<StatusToast>> status) {
+  std::optional<StatusToast> first_error;
   while (!queue->files.empty()) {
     FileReference file = std::move(queue->files.front());
     queue->files.pop_front();
@@ -316,17 +367,16 @@ Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController s
       const auto existing = std::ranges::find(list, source, &DocumentTab::source);
       if (existing != list.end()) {
         active_tab = static_cast<std::size_t>(existing - list.begin());
-        status = resources->GetString(StringVariant::Format(app::strings::toast_opened, name));
+        status = StatusToast{app::strings::toast_opened, name};
         continue;
       }
     }
 
-    status = resources->GetString(StringVariant::Format(app::strings::toast_opening, name));
+    status = StatusToast{app::strings::toast_opening, name};
     auto loaded = co_await OfficeDocument::OpenAsync(std::move(file));
     if (!loaded.Succeeded()) {
-      if (first_error.empty()) {
-        first_error = resources->GetString(
-            StringVariant::Format(app::strings::toast_open_failed, name, loaded.Error().message));
+      if (!first_error) {
+        first_error = StatusToast{app::strings::toast_open_failed, name, OfficeErrorText(loaded.Error().code)};
       }
       continue;
     }
@@ -335,9 +385,9 @@ Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController s
     controller.Load(std::move(loaded.Value()), name);
     tabs.Update([&](DocumentTabs& list) { list.push_back({std::move(controller), source}); });
     active_tab = tabs->size() - 1;
-    status = resources->GetString(StringVariant::Format(app::strings::toast_opened, name));
+    status = StatusToast{app::strings::toast_opened, name};
   }
-  if (!first_error.empty()) status = std::move(first_error);
+  if (first_error) status = std::move(first_error);
   queue->pending = false;
 }
 
@@ -437,23 +487,24 @@ View App() {
   auto show_word_outline = UseState(false);
   auto show_inspector = UseState(false);
   auto show_search = UseState(false);
-  auto status_toast = UseState<std::string>("");
+  auto status_toast = UseState(std::optional<StatusToast>{});
+  const std::string toast = UseStatusText(status_toast);
 
   Lifecycle([open_queue, owner_win] {
     open_queue->window = owner_win;
     return [open_queue] { open_queue->window.reset(); };
   }, owner_win);
 
-  Lifecycle([open_queue, tasks, session_anchor, resources, doc_tabs, active_tab, status_toast] {
+  Lifecycle([open_queue, tasks, session_anchor, doc_tabs, active_tab, status_toast] {
     if (open_queue->pending) {
-      tasks.Launch(OpenPendingFiles(open_queue, session_anchor, resources, doc_tabs, active_tab, status_toast));
+      tasks.Launch(OpenPendingFiles(open_queue, session_anchor, doc_tabs, active_tab, status_toast));
     }
   }, open_queue->pending);
 
   const DocumentTabs& tabs_snap = doc_tabs;
   if (tabs_snap.empty()) {
     return Column {
-      WindowTitleBar { Text(status_toast) },
+      WindowTitleBar { Text(toast) },
     }.With(Grow(), Background(Color::White()));
   }
   const std::size_t safe_idx = std::min<std::size_t>(active_tab, tabs_snap.size() - 1);
@@ -476,7 +527,7 @@ View App() {
 
   auto open_file_in_new_tab = [file_picker, tasks, resources, open_queue, status_toast] {
     if (!file_picker || !file_picker->CanOpenFiles()) {
-      status_toast = resources->GetString(app::strings::toast_picker_unavailable);
+      status_toast = StatusToast{app::strings::toast_picker_unavailable};
       return;
     }
     tasks.Launch([file_picker, resources, open_queue]() -> Task<void> {
@@ -518,8 +569,7 @@ View App() {
         File temp_file(temp_path.string());
         auto saved = co_await current.SaveAsync(temp_file);
         if (!saved.Succeeded()) {
-          status_toast = resources->GetString(
-              StringVariant::Format(app::strings::toast_save_failed, saved.Error().message));
+          status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(saved.Error().code)};
           co_return;
         }
         SaveFileOptions opts{
@@ -531,42 +581,38 @@ View App() {
         };
         const bool exported = co_await file_picker->SaveFileAsync(temp_file, opts);
         status_toast = exported
-                           ? resources->GetString(StringVariant::Format(app::strings::toast_saved, name))
-                           : resources->GetString(app::strings::toast_save_cancelled);
+                           ? StatusToast{app::strings::toast_saved, name}
+                           : StatusToast{app::strings::toast_save_cancelled};
       });
     } else {
       auto bytes = current.SaveToBytes();
       if (bytes.Succeeded()) {
-        status_toast = resources->GetString(
-            StringVariant::Format(app::strings::toast_exported, current.DisplayName(), bytes.Value().size()));
+        status_toast = StatusToast{app::strings::toast_exported, current.DisplayName(), std::to_string(bytes.Value().size())};
       } else {
-        status_toast = resources->GetString(
-            StringVariant::Format(app::strings::toast_export_failed, bytes.Error().message));
+        status_toast = StatusToast{app::strings::toast_export_failed, OfficeErrorText(bytes.Error().code)};
       }
     }
   };
 
-  auto print_current = [print_service, tasks, owner_win, resources, current, status_toast] {
+  auto print_current = [print_service, tasks, owner_win, current, status_toast] {
     if (!print_service) {
-      status_toast = resources->GetString(app::strings::toast_print_unavailable);
+      status_toast = StatusToast{app::strings::toast_print_unavailable};
       return;
     }
-    status_toast = resources->GetString(app::strings::toast_printing);
-    tasks.Launch([print_service, owner_win, resources, current, status_toast]() -> Task<void> {
+    status_toast = StatusToast{app::strings::toast_printing};
+    tasks.Launch([print_service, owner_win, current, status_toast]() -> Task<void> {
       try {
         auto result = co_await print_service->ShowDialogAsync(
             owner_win, current.BuildPrintableDocument(), current.DefaultPrintOptions());
         if (!result.Succeeded()) {
-          status_toast = resources->GetString(
-              StringVariant::Format(app::strings::toast_print_failed, result.Error().message));
+          status_toast = PrintFailure(result.Error().code);
         } else if (result.Value().outcome == print::SubmissionOutcome::Cancelled) {
-          status_toast = resources->GetString(app::strings::toast_print_cancelled);
+          status_toast = StatusToast{app::strings::toast_print_cancelled};
         } else {
-          status_toast = resources->GetString(app::strings::toast_printed);
+          status_toast = StatusToast{app::strings::toast_printed};
         }
-      } catch (const std::exception& err) {
-        status_toast = resources->GetString(
-            StringVariant::Format(app::strings::toast_print_failed, std::string(err.what())));
+      } catch (const std::exception&) {
+        status_toast = PrintFailure(print::PrintErrorCode::PlatformFailure);
       }
     });
   };
@@ -621,8 +667,7 @@ View App() {
 
   title_items.Add(Spacer());
 
-  if (!status_toast->empty()) {
-    const std::string& toast = status_toast;
+  if (!toast.empty()) {
     title_items.Add(
         Text(toast)
             .Style(TextStyle{Font::System(11.0F), accent})

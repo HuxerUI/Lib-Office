@@ -1,5 +1,6 @@
 #include <huxerui/office/print.h>
 
+#include "internal/document_text.h"
 #include "internal/paint.h"
 #include "internal/para_layout.h"
 #include "internal/print_area.h"
@@ -77,7 +78,7 @@ struct WordPrintPage {
 };
 
 print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
-    std::shared_ptr<const OfficeDocument> doc, const print::PageGeometry& geom) {
+    std::shared_ptr<const OfficeDocument> doc, const print::PageGeometry& geom, const std::string& toc_title) {
   const auto* word = doc->AsWord();
   if (!word) {
     return print::PrintResult<std::vector<print::PagePainter>>::Failure(
@@ -190,7 +191,7 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
   painters.reserve(total_pages);
 
   for (std::size_t pi = 0; pi < total_pages; ++pi) {
-    painters.push_back([doc, geom, page = std::move(pages[pi]), pi, total_pages](PaintContext& p) {
+    painters.push_back([doc, geom, toc_title, page = std::move(pages[pi]), pi, total_pages](PaintContext& p) {
       const auto* w = doc->AsWord();
       if (!w) return;
       const Rect a = geom.printable_area;
@@ -291,7 +292,7 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
                      TextStyle{Font::System(11.0F).WithWeight(FontWeight::Bold), Color::Rgb(30, 36, 46)});
         } else if (blk.kind == BlockKind::Toc) {
           p.DrawText({a.x, cmd.y + 2.0F, a.width, 18.0F},
-                     blk.toc.title.empty() ? "Table of Contents" : blk.toc.title,
+                     blk.toc.title.empty() ? toc_title : blk.toc.title,
                      TextStyle{Font::System(12.0F).WithWeight(FontWeight::Bold), Color::Rgb(30, 56, 108)});
           float ey = cmd.y + 24.0F;
           for (const auto& e : blk.toc.entries) {
@@ -447,7 +448,7 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWorkbook(
 }
 
 print::PrintResult<std::vector<print::PagePainter>> PaginatePresentation(
-    std::shared_ptr<const OfficeDocument> doc, const print::PageGeometry& geom) {
+    std::shared_ptr<const OfficeDocument> doc, const print::PageGeometry& geom, const internal::SlidePaintLabels& labels) {
   const auto* pres = doc->AsPresentation();
   if (!pres || pres->slides.empty()) {
     return print::PrintResult<std::vector<print::PagePainter>>::Failure(
@@ -468,11 +469,11 @@ print::PrintResult<std::vector<print::PagePainter>> PaginatePresentation(
   std::vector<print::PagePainter> painters;
   painters.reserve(pres->slides.size());
   for (std::size_t i = 0; i < pres->slides.size(); ++i) {
-    painters.push_back([doc, paper = geom.paper_size, stage, fit, i](PaintContext& paint) {
+    painters.push_back([doc, paper = geom.paper_size, stage, fit, i, labels](PaintContext& paint) {
       const auto& presentation = *doc->AsPresentation();
       paint.DrawRect({0.0F, 0.0F, paper.width, paper.height}, Color::White());
       paint.PushTransform(fit);
-      internal::PaintSlideContent(paint, *doc, presentation.slides[i], presentation, stage);
+      internal::PaintSlideContent(labels, paint, *doc, presentation.slides[i], presentation, stage);
       paint.PopTransform();
     });
   }
@@ -483,13 +484,22 @@ print::PrintResult<std::vector<print::PagePainter>> PaginatePresentation(
 
 print::PrintableDocument BuildPrintableDocument(const OfficeDocument& doc,
                                                          std::size_t active_sheet_index) {
+  namespace strings = huxerui_office::strings;
   auto snapshot = std::make_shared<OfficeDocument>(doc);
+  std::string toc_title;
+  internal::SlidePaintLabels labels;
+  if (doc.AsWord()) {
+    toc_title = internal::DocumentText(strings::toc_title, "Table of Contents");
+  } else if (doc.AsPresentation()) {
+    labels.image = internal::DocumentText(strings::btn_picture, "Image");
+    labels.series = internal::DocumentText(StringVariant::Format(strings::chart_series_fmt, "{0}"), "Series {0}");
+  }
   return print::PrintableDocument{
-      .paginate = [snapshot, active_sheet_index](print::PageGeometry geom) {
+      .paginate = [snapshot, active_sheet_index, toc_title, labels](print::PageGeometry geom) {
         switch (snapshot->Format()) {
-          case DocumentFormat::Docx: return PaginateWord(snapshot, geom);
+          case DocumentFormat::Docx: return PaginateWord(snapshot, geom, toc_title);
           case DocumentFormat::Xlsx: return PaginateWorkbook(snapshot, active_sheet_index, geom);
-          case DocumentFormat::Pptx: return PaginatePresentation(snapshot, geom);
+          case DocumentFormat::Pptx: return PaginatePresentation(snapshot, geom, labels);
           default:
             return print::PrintResult<std::vector<print::PagePainter>>::Failure(
                 {print::PrintErrorCode::InvalidDocument, "Unsupported or empty Office document."});

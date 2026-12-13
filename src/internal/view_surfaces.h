@@ -57,15 +57,23 @@ struct SlideStageCallbacks {
   std::function<void(std::size_t element_index, Rect stage_local_rect)> on_double_click_element;
 };
 
-void PaintSlideContent(PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
+struct SlidePaintLabels {
+  std::string image;
+  std::string series;
+  bool operator==(const SlidePaintLabels&) const = default;
+};
+
+SlidePaintLabels UseSlidePaintLabels();
+
+void PaintSlideContent(const SlidePaintLabels& labels, PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
                        const Presentation& pres, Rect stage_rect,
                        std::optional<std::size_t> skip_element = std::nullopt);
 
 View SlideStageSurface(OfficeController controller, bool editable,
                        SlideStageCallbacks callbacks = {});
 
-View SlideshowPlayerSurface(OfficeController controller, std::string prev_label,
-                            std::string next_label, std::string laser_label,
-                            std::string exit_label);
+StringResource SlideTransitionLabel(SlideTransitionEffect effect);
+
+View SlideshowPlayerSurface(OfficeController controller);
 
 } // namespace huxerui::office::internal

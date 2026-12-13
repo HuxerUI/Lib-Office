@@ -1,9 +1,13 @@
 #include "internal/controller_impl.h"
+#include "internal/document_text.h"
 #include "internal/video.h"
 
 #include <cmath>
 
 namespace huxerui::office {
+
+namespace strings = huxerui_office::strings;
+using internal::DocumentText;
 
 std::size_t PresentationController::ActiveSlideIndex() const { (void)impl_->ObserveUi(); return impl_->active_slide; }
 
@@ -79,7 +83,7 @@ bool PresentationController::AddTextBox(std::string text) const {
   SlideElement el;
   el.kind = SlideElementKind::TextBox;
   el.id = std::to_string(sl.elements.size() + 10);
-  el.name = "TextBox " + el.id;
+  el.name = DocumentText(StringVariant::Format(strings::doc_textbox_fmt, el.id), "TextBox " + el.id);
   const double shift = static_cast<double>(sl.elements.size() % 5) * 18.0;
   el.x_pt = 96.0 + shift;
   el.y_pt = 320.0 + shift * 0.5;
@@ -111,7 +115,10 @@ bool PresentationController::AddTable(std::size_t rows, std::size_t cols) const 
       cell.is_header = (r == 0);
       OfficeParagraph p;
       p.runs.push_back(OfficeRun{
-          .text = (r == 0) ? ("Header " + std::to_string(c + 1)) : ("Item " + std::to_string(r) + "." + std::to_string(c + 1)),
+          .text = (r == 0)
+                      ? DocumentText(StringVariant::Format(strings::doc_header_fmt, c + 1), "Header " + std::to_string(c + 1))
+                      : DocumentText(StringVariant::Format(strings::doc_item_fmt, r, c + 1),
+                                     "Item " + std::to_string(r) + "." + std::to_string(c + 1)),
           .bold = (r == 0),
       });
       cell.paragraphs.push_back(std::move(p));
@@ -122,7 +129,7 @@ bool PresentationController::AddTable(std::size_t rows, std::size_t cols) const 
   SlideElement el;
   el.kind = SlideElementKind::Table;
   el.id = std::to_string(sl.elements.size() + 20);
-  el.name = "Table " + el.id;
+  el.name = DocumentText(StringVariant::Format(strings::doc_table_fmt, el.id), "Table " + el.id);
   el.x_pt = 72.0;
   el.y_pt = 210.0;
   el.width_pt = 520.0;
@@ -254,9 +261,10 @@ bool PresentationController::InsertTableColumn(std::size_t element_index, std::s
   impl_->PushUndoAndDetach();
   auto& tbl = *impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index].table;
   for (auto& r : tbl.rows) {
+    const auto header = r.is_header_row ? DocumentText(strings::doc_col, "Col") : "";
     const std::size_t pos = std::min(r.cells.size(), right ? (col_index + 1) : col_index);
     r.cells.insert(r.cells.begin() + static_cast<std::ptrdiff_t>(pos),
-                   OfficeTableCell{.paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = r.is_header_row ? "Col" : ""}}}},
+                   OfficeTableCell{.paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = header}}}},
                                    .is_header = r.is_header_row});
   }
   impl_->dirty = true;
@@ -383,7 +391,7 @@ bool PresentationController::AddVideo(OfficeVideo video, Bytes encoded_bytes) co
   if (impl_->active_slide >= impl_->doc->AsPresentation()->slides.size() ||
       !internal::VideoAccess::CanInsert(*impl_->doc, video, encoded_bytes)) return false;
   impl_->PushUndoAndDetach();
-  if (video.title.empty()) video.title = "Slide Video";
+  if (video.title.empty()) video.title = DocumentText(strings::doc_slide_video, "Slide Video");
   if (!encoded_bytes.empty()) internal::VideoAccess::Embed(*impl_->doc, video, std::move(encoded_bytes));
   SlideElement el;
   el.kind = SlideElementKind::Video;
@@ -407,14 +415,14 @@ bool PresentationController::AddChart(ChartKind kind, std::string title) const {
   impl_->PushUndoAndDetach();
   SlideElement el;
   el.kind = SlideElementKind::Chart;
-  el.name = title.empty() ? "Slide Chart" : title;
+  el.name = title.empty() ? DocumentText(strings::doc_slide_chart, "Slide Chart") : title;
   el.x_pt = 480.0;
   el.y_pt = 150.0;
   el.width_pt = 400.0;
   el.height_pt = 250.0;
   el.chart = OfficeChart{
       .kind = kind,
-      .title = title.empty() ? "Quarterly Growth" : std::move(title),
+      .title = title.empty() ? DocumentText(strings::doc_quarterly_growth, "Quarterly Growth") : std::move(title),
       .categories = {"Q1", "Q2", "Q3", "Q4"},
       .values = {34.0, 58.0, 74.0, 96.0},
       .height_pt = 175.0,
@@ -438,7 +446,7 @@ bool PresentationController::EditChart(std::size_t element_index, std::string ti
   auto& el = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index];
   auto& ch = *el.chart;
   ch.title = std::move(title);
-  el.name = ch.title.empty() ? "Slide Chart" : ch.title;
+  el.name = ch.title.empty() ? DocumentText(strings::doc_slide_chart, "Slide Chart") : ch.title;
   ch.kind = kind;
   if (!categories.empty()) ch.categories = std::move(categories);
   if (!values.empty()) ch.values = std::move(values);
@@ -764,43 +772,43 @@ bool PresentationController::AddShape(SlideShapeKind kind, std::string text,
   el.y_pt = 220.0 + shift * 0.6;
   switch (kind) {
     case SlideShapeKind::Rectangle:
-      el.name = "Rectangle";
+      el.name = DocumentText(strings::shape_rect, "Rectangle");
       el.width_pt = 210.0;
       el.height_pt = 110.0;
       el.fill_rgb = fill_rgb.empty() ? "EBF3FE" : std::move(fill_rgb);
       el.stroke_rgb = stroke_rgb.empty() ? "2B579A" : std::move(stroke_rgb);
       el.text_rgb = "1E3A5F";
-      if (text.empty()) text = "Process Step";
+      if (text.empty()) text = DocumentText(strings::doc_step, "Process Step");
       break;
     case SlideShapeKind::RoundedRect:
-      el.name = "Rounded Rectangle";
+      el.name = DocumentText(strings::shape_round_rect, "Rounded Rectangle");
       el.width_pt = 230.0;
       el.height_pt = 104.0;
       el.fill_rgb = fill_rgb.empty() ? "FFF4EE" : std::move(fill_rgb);
       el.stroke_rgb = stroke_rgb.empty() ? "D24726" : std::move(stroke_rgb);
       el.text_rgb = "7C2D12";
-      if (text.empty()) text = "Highlight Card";
+      if (text.empty()) text = DocumentText(strings::doc_card, "Highlight Card");
       break;
     case SlideShapeKind::Ellipse:
-      el.name = "Ellipse";
+      el.name = DocumentText(strings::shape_ellipse, "Ellipse");
       el.width_pt = 156.0;
       el.height_pt = 156.0;
       el.fill_rgb = fill_rgb.empty() ? "E8F5EE" : std::move(fill_rgb);
       el.stroke_rgb = stroke_rgb.empty() ? "217346" : std::move(stroke_rgb);
       el.text_rgb = "14532D";
-      if (text.empty()) text = "Core Node";
+      if (text.empty()) text = DocumentText(strings::doc_node, "Core Node");
       break;
     case SlideShapeKind::ArrowRight:
-      el.name = "Right Arrow";
+      el.name = DocumentText(strings::shape_arrow, "Right Arrow");
       el.width_pt = 190.0;
       el.height_pt = 76.0;
       el.fill_rgb = fill_rgb.empty() ? "2B579A" : std::move(fill_rgb);
       el.stroke_rgb = stroke_rgb.empty() ? "1E3A5F" : std::move(stroke_rgb);
       el.text_rgb = "FFFFFF";
-      if (text.empty()) text = "Next";
+      if (text.empty()) text = DocumentText(strings::doc_next, "Next");
       break;
     case SlideShapeKind::Line:
-      el.name = "Line";
+      el.name = DocumentText(strings::shape_line, "Line");
       el.width_pt = 240.0;
       el.height_pt = 28.0;
       el.fill_rgb = "";
@@ -808,16 +816,16 @@ bool PresentationController::AddShape(SlideShapeKind kind, std::string text,
       el.text_rgb = "1E3A5F";
       break;
     case SlideShapeKind::DoubleArrow:
-      el.name = "Double Arrow";
+      el.name = DocumentText(strings::shape_double_arrow, "Double Arrow");
       el.width_pt = 220.0;
       el.height_pt = 64.0;
       el.fill_rgb = fill_rgb.empty() ? "217346" : std::move(fill_rgb);
       el.stroke_rgb = stroke_rgb.empty() ? "14532D" : std::move(stroke_rgb);
       el.text_rgb = "FFFFFF";
-      if (text.empty()) text = "Sync";
+      if (text.empty()) text = DocumentText(strings::doc_sync, "Sync");
       break;
     case SlideShapeKind::Connector:
-      el.name = "Connector";
+      el.name = DocumentText(strings::shape_connector, "Connector");
       el.width_pt = 200.0;
       el.height_pt = 76.0;
       el.fill_rgb = "";
@@ -826,13 +834,13 @@ bool PresentationController::AddShape(SlideShapeKind kind, std::string text,
       break;
     case SlideShapeKind::Badge:
     default:
-      el.name = "Badge";
+      el.name = DocumentText(strings::shape_badge, "Badge");
       el.width_pt = 160.0;
       el.height_pt = 44.0;
       el.fill_rgb = fill_rgb.empty() ? "D24726" : std::move(fill_rgb);
       el.stroke_rgb = stroke_rgb.empty() ? "B8391B" : std::move(stroke_rgb);
       el.text_rgb = "FFFFFF";
-      if (text.empty()) text = "KEY MILESTONE";
+      if (text.empty()) text = DocumentText(strings::doc_milestone, "KEY MILESTONE");
       break;
   }
   el.align = ParagraphAlign::Center;

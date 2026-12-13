@@ -1,11 +1,11 @@
 #include <huxerui/office/view.h>
 
 #include "internal/controller_access.h"
+#include "internal/document_text.h"
 #include "internal/text_util.h"
 #include "internal/view_chrome.h"
 #include "internal/view_surfaces.h"
 
-#include <huxerui_office_resources.h>
 #include <huxerui/app.h>
 #include <huxerui/bitmap.h>
 #include <huxerui/clipboard.h>
@@ -233,7 +233,6 @@ View OfficeStatusBar(OfficeController controller) {
   const DocumentFormat fmt = controller.Format();
   const OfficeThemeMode theme_mode = controller.ThemeMode();
   const OfficePalette pal = PaletteFor(fmt, theme_mode);
-  const bool is_zh = (Tr(strings::use_cn_sizes) == "1");
   const DocumentStats st = controller.Stats();
   const float zoom = controller.Zoom();
   auto popup = UsePopup();
@@ -262,7 +261,7 @@ View OfficeStatusBar(OfficeController controller) {
         strings::status_slide_fmt,
         controller.Presentation().ActiveSlideIndex() + 1,
         std::max<std::size_t>(1, st.slide_count),
-        is_zh ? t.name_zh : t.name_en));
+        Tr(t.name)));
   } else {
     left_summary = Tr(strings::status_ready);
   }
@@ -279,18 +278,18 @@ View OfficeStatusBar(OfficeController controller) {
                                      controller.Word().SetLayoutMode(WordLayoutMode::PageLayout);
                                      controller.Word().SetPageView(WordPageViewMode::SinglePage);
                                    }, 24.0F));
-    right_items.Add(MiniToggle("2P", pal, is_page && pvm == WordPageViewMode::DualPage, true, FontWeight::SemiBold,
+    right_items.Add(MiniToggle(Tr(strings::status_dual), pal, is_page && pvm == WordPageViewMode::DualPage, true, FontWeight::SemiBold,
                                FontSlant::Normal, TextDecoration::None,
                                [controller] {
                                  controller.Word().SetLayoutMode(WordLayoutMode::PageLayout);
                                  controller.Word().SetPageView(WordPageViewMode::DualPage);
-                               }, 26.0F));
-    right_items.Add(MiniToggle("Fit", pal, is_page && pvm == WordPageViewMode::FitWidth, true, FontWeight::Medium,
+                               }, 32.0F));
+    right_items.Add(MiniToggle(Tr(strings::status_fit), pal, is_page && pvm == WordPageViewMode::FitWidth, true, FontWeight::Medium,
                                FontSlant::Normal, TextDecoration::None,
                                [controller] {
                                  controller.Word().SetLayoutMode(WordLayoutMode::PageLayout);
                                  controller.Word().SetPageView(WordPageViewMode::FitWidth);
-                               }, 28.0F));
+                               }, 36.0F));
     right_items.Add(MiniIconToggle(IconKind::WebLayout, pal, !is_page, true,
                                    [controller] { controller.Word().SetLayoutMode(WordLayoutMode::WebFlow); }, 24.0F));
   } else if (fmt == DocumentFormat::Pptx) {
@@ -389,6 +388,8 @@ View OfficeInspectorView(OfficeController controller) {
   auto cached_doc_ptr = UseState<std::uintptr_t>(0);
   auto cached_rev = UseState<std::uint64_t>(static_cast<std::uint64_t>(-1));
   auto cached_tab = UseState<std::size_t>(static_cast<std::size_t>(-1));
+  auto cached_truncation = UseState<std::string>("");
+  const auto truncation = Tr(strings::insp_truncated);
   auto cached_text = UseState<std::string>("");
   auto new_comment_val = UseState(TextEditingValue::FromText(""));
   auto reply_open_idx = UseState<std::optional<std::size_t>>(std::nullopt);
@@ -409,7 +410,8 @@ View OfficeInspectorView(OfficeController controller) {
     reply_val = TextEditingValue::FromText("");
   }
 
-  if (doc && cur_tab != 0 && (cached_doc_ptr != doc_key || cached_rev != doc_rev || cached_tab != cur_tab)) {
+  if (doc && cur_tab != 0 && (cached_doc_ptr != doc_key || cached_rev != doc_rev || cached_tab != cur_tab ||
+                              cached_truncation->compare(truncation) != 0)) {
     std::string rendered;
     if (cur_tab == 1) {
       rendered = controller.ExportMarkdown({.include_frontmatter = true, .max_rows_per_sheet = 60});
@@ -438,17 +440,18 @@ View OfficeInspectorView(OfficeController controller) {
     constexpr std::size_t kMaxPreviewBytes = 8000;
     if (rendered.size() > kMaxPreviewBytes) {
       SafeTruncateUtf8(rendered, kMaxPreviewBytes);
-      rendered += "\n... (preview truncated)";
+      rendered += "\n" + truncation;
     }
     cached_text = std::move(rendered);
     cached_doc_ptr = doc_key;
     cached_rev = doc_rev;
     cached_tab = cur_tab;
+    cached_truncation = truncation;
   }
 
   Views body;
   if (!doc) {
-    body.Add(Text("No document selected.").Style(TextStyle{Font::System(12.0F), pal.ink_muted}));
+    body.Add(Text(strings::insp_empty).Style(TextStyle{Font::System(12.0F), pal.ink_muted}));
   } else if (cur_tab == 0) {
     const auto& meta = doc->Metadata();
     auto prop_row = [&](std::string k, const std::string& v) {
@@ -483,7 +486,7 @@ View OfficeInspectorView(OfficeController controller) {
         for (std::size_t ti = 0; ti < w->tracked_changes.size(); ++ti) {
           const auto& tc = w->tracked_changes[ti];
           const bool is_del = (tc.kind == TrackedChange::Kind::Deletion);
-          const std::string author = tc.author.empty() ? "Author" : tc.author;
+          const std::string author = tc.author.empty() ? Tr(strings::insp_author) : tc.author;
           const std::string action_hdr = UseString(StringVariant::Format(
               is_del ? strings::insp_deleted_by : strings::insp_inserted_by, author));
           body.Add(
@@ -523,7 +526,7 @@ View OfficeInspectorView(OfficeController controller) {
                       .OnChanged([new_comment_val](const TextEditingValue& v) { new_comment_val = v; })
                       .OnSubmitted([controller, new_comment_val] {
                         if (!new_comment_val->text.empty()) {
-                          controller.Word().AddComment("You", new_comment_val->text);
+                          controller.Word().AddComment(ActionText(strings::author_you), new_comment_val->text);
                           new_comment_val = TextEditingValue::FromText("");
                         }
                       })
@@ -532,7 +535,7 @@ View OfficeInspectorView(OfficeController controller) {
                        FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
                        [controller, new_comment_val] {
                          if (!new_comment_val->text.empty()) {
-                           controller.Word().AddComment("You", new_comment_val->text);
+                           controller.Word().AddComment(ActionText(strings::author_you), new_comment_val->text);
                            new_comment_val = TextEditingValue::FromText("");
                          }
                        }, 44.0F),
@@ -540,7 +543,8 @@ View OfficeInspectorView(OfficeController controller) {
 
       for (std::size_t ci = 0; ci < w->comments.size(); ++ci) {
         const auto& c = w->comments[ci];
-        const std::string initial = SafeFirstUtf8CodePoint(c.author, "R");
+        const std::string author = c.author.empty() ? Tr(strings::reviewer) : c.author;
+        const std::string initial = SafeFirstUtf8CodePoint(author, "?");
         Views c_items;
         c_items.Add(
             Row {
@@ -552,7 +556,7 @@ View OfficeInspectorView(OfficeController controller) {
                   CrossAlign(CrossAxisAlignment::Center),
                   Background(c.resolved ? pal.ink_muted : pal.accent),
                   CornerRadius(10.0F)),
-              Text(c.author.empty() ? "Reviewer" : c.author)
+              Text(author)
                   .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), pal.ink})
                   .With(Grow()),
               MiniToggle(c.resolved ? Tr(strings::btn_resolved) : Tr(strings::btn_resolve), pal, c.resolved, true,
@@ -581,7 +585,7 @@ View OfficeInspectorView(OfficeController controller) {
                           .OnChanged([reply_val](const TextEditingValue& v) { reply_val = v; })
                           .OnSubmitted([controller, ci, reply_val, reply_open_idx] {
                             if (!reply_val->text.empty()) {
-                              controller.Word().ReplyToComment(ci, "You", reply_val->text);
+                              controller.Word().ReplyToComment(ci, ActionText(strings::author_you), reply_val->text);
                               reply_val = TextEditingValue::FromText("");
                               reply_open_idx = std::nullopt;
                             }
@@ -591,7 +595,7 @@ View OfficeInspectorView(OfficeController controller) {
                            FontSlant::Normal, TextDecoration::None,
                            [controller, ci, reply_val, reply_open_idx] {
                              if (!reply_val->text.empty()) {
-                               controller.Word().ReplyToComment(ci, "You", reply_val->text);
+                               controller.Word().ReplyToComment(ci, ActionText(strings::author_you), reply_val->text);
                                reply_val = TextEditingValue::FromText("");
                                reply_open_idx = std::nullopt;
                              }
@@ -712,9 +716,7 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
   }
   if (fmt == DocumentFormat::Pptx) {
     if (controller.Presentation().IsPresenting()) {
-      return internal::SlideshowPlayerSurface(
-          controller, Tr(strings::btn_prev), Tr(strings::btn_next),
-          Tr(strings::btn_laser), Tr(strings::btn_exit_show));
+      return internal::SlideshowPlayerSurface(controller);
     }
 
     Views stage_col;
@@ -731,7 +733,7 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
   }
 
   return Column {
-    Text("Open or create a Word (.docx), Spreadsheet (.xlsx), or Presentation (.pptx) document.")
+    Text(strings::empty_office)
         .Style(TextStyle{Font::System(13.5F), Color::Rgb(108, 117, 128)}),
   }.With(
       Padding(40.0F),

@@ -1,13 +1,14 @@
 #include <huxerui/office/view.h>
 
+#include "internal/comments.h"
 #include "internal/controller_access.h"
+#include "internal/document_text.h"
 #include "internal/paint.h"
 #include "internal/para_layout.h"
 #include "internal/view_chrome.h"
 #include "internal/view_surfaces.h"
 #include "internal/video.h"
 
-#include <huxerui_office_resources.h>
 #include <huxerui/app.h>
 #include <huxerui/bitmap.h>
 #include <huxerui/clipboard.h>
@@ -45,6 +46,10 @@ namespace huxerui::office::internal {
 using namespace huxerui;
 namespace strings = huxerui_office::strings;
 #define Tr(k) UseString(k)
+
+void AddDefaultSlide(const OfficeController& controller) {
+  controller.Presentation().AddSlide(ActionText(strings::ctx_new_slide), ActionText(strings::ppt_body_placeholder));
+}
 
 std::string FormatExtName(DocumentFormat fmt) {
   switch (fmt) {
@@ -159,62 +164,61 @@ std::string FormatMetricNum(double v) {
 
 struct FontCatalogEntry {
   const char* family_id;
-  const char* display_en;
-  const char* display_zh;
+  StringVariant label;
   int group; // 0=system, 1=cjk, 2=latin/mono
 };
 
-constexpr std::array<FontCatalogEntry, 20> kFontCatalog = {{
-    {"System", "System Default", "系统默认", 0},
-    {"Microsoft YaHei", "Microsoft YaHei", "微软雅黑", 1},
-    {"SimSun", "SimSun", "宋体", 1},
-    {"SimHei", "SimHei", "黑体", 1},
-    {"KaiTi", "KaiTi", "楷体", 1},
-    {"FangSong", "FangSong", "仿宋", 1},
-    {"DengXian", "DengXian", "等线", 1},
-    {"STXihei", "STXihei", "华文细黑", 1},
-    {"Noto Sans SC", "Noto Sans SC", "思源黑体", 1},
-    {"Calibri", "Calibri", "Calibri", 2},
-    {"Segoe UI", "Segoe UI", "Segoe UI", 2},
-    {"Arial", "Arial", "Arial", 2},
-    {"Times New Roman", "Times New Roman", "Times New Roman", 2},
-    {"Georgia", "Georgia", "Georgia", 2},
-    {"Cambria", "Cambria", "Cambria", 2},
-    {"Verdana", "Verdana", "Verdana", 2},
-    {"Tahoma", "Tahoma", "Tahoma", 2},
-    {"Consolas", "Consolas", "Consolas", 2},
-    {"Courier New", "Courier New", "Courier New", 2},
-    {"Cascadia Mono", "Cascadia Mono", "Cascadia Mono", 2},
+const std::array<FontCatalogEntry, 20> kFontCatalog = {{
+    {"System", strings::font_system, 0},
+    {"Microsoft YaHei", strings::font_yahei, 1},
+    {"SimSun", strings::font_simsun, 1},
+    {"SimHei", strings::font_simhei, 1},
+    {"KaiTi", strings::font_kaiti, 1},
+    {"FangSong", strings::font_fangsong, 1},
+    {"DengXian", strings::font_dengxian, 1},
+    {"STXihei", strings::font_stxihei, 1},
+    {"Noto Sans SC", strings::font_noto_sc, 1},
+    {"Calibri", "Calibri", 2},
+    {"Segoe UI", "Segoe UI", 2},
+    {"Arial", "Arial", 2},
+    {"Times New Roman", "Times New Roman", 2},
+    {"Georgia", "Georgia", 2},
+    {"Cambria", "Cambria", 2},
+    {"Verdana", "Verdana", 2},
+    {"Tahoma", "Tahoma", 2},
+    {"Consolas", "Consolas", 2},
+    {"Courier New", "Courier New", 2},
+    {"Cascadia Mono", "Cascadia Mono", 2},
 }};
 
-std::string FontDisplayName(std::string_view family, bool is_zh) {
-  if (family.empty() || family == "System") return is_zh ? "微软雅黑" : "System";
+std::string FontDisplayName(std::string_view family) {
+  if (family.empty() || family == "System") return Tr(strings::font_system);
   for (const auto& f : kFontCatalog) {
-    if (family == f.family_id) return is_zh ? f.display_zh : f.display_en;
+    if (family == f.family_id) return Tr(f.label);
   }
   return std::string(family);
 }
 
 struct ChineseFontSize {
-  const char* label;
+  StringResource label;
   double pt;
 };
 
-constexpr std::array<ChineseFontSize, 16> kChineseSizes = {{
-    {"初号", 42.0}, {"小初", 36.0}, {"一号", 26.0}, {"小一", 24.0},
-    {"二号", 22.0}, {"小二", 18.0}, {"三号", 16.0}, {"小三", 15.0},
-    {"四号", 14.0}, {"小四", 12.0}, {"五号", 10.5}, {"小五", 9.0},
-    {"六号", 7.5},  {"小六", 6.5},  {"七号", 5.5},  {"八号", 5.0},
+const std::array<ChineseFontSize, 16> kChineseSizes = {{
+    {strings::size_chu, 42.0}, {strings::size_xiaochu, 36.0}, {strings::size_yi, 26.0}, {strings::size_xiaoyi, 24.0},
+    {strings::size_er, 22.0}, {strings::size_xiaoer, 18.0}, {strings::size_san, 16.0}, {strings::size_xiaosan, 15.0},
+    {strings::size_si, 14.0}, {strings::size_xiaosi, 12.0}, {strings::size_wu, 10.5}, {strings::size_xiaowu, 9.0},
+    {strings::size_liu, 7.5},  {strings::size_xiaoliu, 6.5},  {strings::size_qi, 5.5},  {strings::size_ba, 5.0},
 }};
 
 constexpr std::array<double, 16> kNumericSizes = {
     8.0, 9.0, 10.0, 10.5, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 28.0, 36.0, 48.0, 72.0,
 };
 
-std::string FormatFontSizeLabel(double pt, bool is_zh) {
-  if (is_zh) {
+std::string FormatFontSizeLabel(double pt, bool use_cn_sizes) {
+  if (use_cn_sizes) {
     for (const auto& cs : kChineseSizes) {
-      if (std::fabs(pt - cs.pt) < 0.08) return cs.label;
+      if (std::fabs(pt - cs.pt) < 0.08) return Tr(cs.label);
     }
   }
   char buf[16];
@@ -777,10 +781,10 @@ void ShowOfficeContextMenuAt(const PopupHandle& popup, Point window_pos, const O
 }
 
 void ShowFontFamilyPopup(const PopupHandle& popup, const ViewHandle& anchor, const OfficePalette& pal,
-                         std::string current_family, bool is_zh,
+                         std::string current_family,
                          std::string grp_sys, std::string grp_cjk, std::string grp_latin,
                          std::function<void(std::string)> on_pick) {
-  popup.Show(anchor, [pal, current_family = std::move(current_family), is_zh,
+  popup.Show(anchor, [pal, current_family = std::move(current_family),
                       grp_sys = std::move(grp_sys), grp_cjk = std::move(grp_cjk), grp_latin = std::move(grp_latin),
                       on_pick = std::move(on_pick)](PopupContext ctx) -> View {
     Views list;
@@ -799,11 +803,10 @@ void ShowFontFamilyPopup(const PopupHandle& popup, const ViewHandle& anchor, con
       }
       const bool active = (current_family == f.family_id) ||
                           (current_family.empty() && std::string_view(f.family_id) == "System");
-      const std::string label = is_zh ? f.display_zh : f.display_en;
       const std::string fid(f.family_id);
       list.Add(
           Row {
-            Text(label)
+            Text(f.label)
                 .LineLimit(1)
                 .Style(TextStyle{MakeRunFont(fid, 12.5F, active ? FontWeight::SemiBold : FontWeight::Regular, FontSlant::Normal),
                                  active ? pal.accent_ink : pal.ink})
@@ -1634,26 +1637,26 @@ View WordRuler(OfficeController controller, State<WordRulerPage> page, Axis axis
 
 SlideVisualTheme ResolveSlideTheme(SlideTheme id) {
   if (id == SlideTheme::OfficeBlue) {
-    return {SlideTheme::OfficeBlue, "Office Blue", "商务蓝", Color::White(), Color::Rgb(43, 87, 154),
+    return {SlideTheme::OfficeBlue, strings::slide_theme_blue, Color::White(), Color::Rgb(43, 87, 154),
             Color::Rgb(43, 87, 154, 0.25F), Color::Rgb(23, 52, 99), Color::Rgb(58, 69, 84), Color::Rgb(132, 141, 152)};
   }
   if (id == SlideTheme::Emerald) {
-    return {SlideTheme::Emerald, "Emerald", "翡翠绿", Color::Rgb(248, 252, 249), Color::Rgb(33, 115, 70),
+    return {SlideTheme::Emerald, strings::slide_theme_green, Color::Rgb(248, 252, 249), Color::Rgb(33, 115, 70),
             Color::Rgb(33, 115, 70, 0.25F), Color::Rgb(20, 74, 45), Color::Rgb(54, 72, 62), Color::Rgb(116, 138, 126)};
   }
   if (id == SlideTheme::Midnight) {
-    return {SlideTheme::Midnight, "Midnight", "午夜深蓝", Color::Rgb(20, 29, 46), Color::Rgb(79, 142, 247),
+    return {SlideTheme::Midnight, strings::slide_theme_midnight, Color::Rgb(20, 29, 46), Color::Rgb(79, 142, 247),
             Color::Rgb(255, 255, 255, 0.18F), Color::White(), Color::Rgb(203, 214, 232), Color::Rgb(142, 158, 184)};
   }
   if (id == SlideTheme::Royal) {
-    return {SlideTheme::Royal, "Royal Purple", "皇家紫", Color::Rgb(250, 248, 255), Color::Rgb(109, 40, 217),
+    return {SlideTheme::Royal, strings::slide_theme_purple, Color::Rgb(250, 248, 255), Color::Rgb(109, 40, 217),
             Color::Rgb(109, 40, 217, 0.22F), Color::Rgb(59, 20, 128), Color::Rgb(74, 64, 96), Color::Rgb(136, 124, 160)};
   }
   if (id == SlideTheme::Minimal) {
-    return {SlideTheme::Minimal, "Minimal", "极简灰", Color::White(), Color::Rgb(55, 65, 81),
+    return {SlideTheme::Minimal, strings::slide_theme_minimal, Color::White(), Color::Rgb(55, 65, 81),
             Color::Rgb(220, 224, 230), Color::Rgb(17, 24, 39), Color::Rgb(75, 85, 99), Color::Rgb(156, 163, 175)};
   }
-  return {SlideTheme::WpsCoral, "WPS Coral", "WPS 珊瑚红", Color::White(), Color::Rgb(210, 71, 38),
+  return {SlideTheme::WpsCoral, strings::slide_theme_coral, Color::White(), Color::Rgb(210, 71, 38),
           Color::Rgb(210, 71, 38, 0.25F), Color::Rgb(31, 35, 40), Color::Rgb(72, 82, 94), Color::Rgb(132, 141, 152)};
 }
 
@@ -2020,7 +2023,7 @@ View ParagraphSettingsPopoverBody(OfficeController controller, OfficePalette pal
 [[huxerui::composable]]
 View ChartDataPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
                           std::size_t block_index) {
-  std::string init_title = "Quarterly Performance";
+  std::string init_title = Tr(strings::doc_quarterly);
   ChartKind init_kind = ChartKind::Bar;
   std::string init_cats = "Q1, Q2, Q3, Q4";
   std::string init_vals = "42, 68, 59, 94";
@@ -2121,10 +2124,10 @@ View ChartDataPopoverBody(OfficeController controller, OfficePalette pal, PopupC
 [[huxerui::composable]]
 View SheetChartPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
                            std::size_t chart_index) {
-  std::string init_title = "Chart";
+  std::string init_title = Tr(strings::btn_chart);
   ChartKind init_kind = ChartKind::Bar;
   std::string init_range = "A2:B6";
-  std::string init_cats = "APAC, EMEA, Americas";
+  std::string init_cats = Tr(strings::doc_apac) + ", " + Tr(strings::doc_emea) + ", " + Tr(strings::doc_americas);
   std::string init_vals = "156000, 112000, 248500";
   double init_w = 340.0;
   double init_h = 210.0;
@@ -2649,14 +2652,27 @@ View RowColSizePopoverBody(OfficeController controller, OfficePalette pal, Popup
 [[huxerui::composable]]
 View CellCommentPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
   std::string init_cmt;
+  std::string author;
   if (const OfficeDocument* d = controller.Document(); d && d->AsWorkbook() && !d->AsWorkbook()->sheets.empty()) {
     const std::size_t si = std::min(controller.Spreadsheet().ActiveSheetIndex(), d->AsWorkbook()->sheets.size() - 1);
     const auto sel = controller.Spreadsheet().ActiveCellSelection();
-    if (const OfficeCell* c = d->AsWorkbook()->sheets[si].CellAt(sel.anchor_row, sel.anchor_col); c && !c->comment.empty()) {
+    const auto& sheet = d->AsWorkbook()->sheets[si];
+    if (const OfficeCell* c = sheet.CellAt(sel.anchor_row, sel.anchor_col); c && !c->comment.empty()) {
       init_cmt = c->comment;
+      const CellPosition pos{sel.anchor_row, sel.anchor_col};
+      for (const auto& comment : sheet.comments) {
+        if (SheetCommentPosition(comment.anchor) == pos) {
+          author = comment.author;
+          break;
+        }
+      }
     }
   }
   auto val = UseState(TextEditingValue::FromText(init_cmt));
+  auto apply = [controller, val, ctx, author] {
+    controller.Spreadsheet().SetActiveCellComment(author, val->text);
+    ctx.Dismiss();
+  };
   auto input_theme = CompactInputTheme(pal.accent, false, 12.0F, FontWeight::Regular, pal.ink, 28.0F);
   return Column {
     Text(Tr(strings::dlg_cell_comment_title))
@@ -2665,10 +2681,7 @@ View CellCommentPopoverBody(OfficeController controller, OfficePalette pal, Popu
           TextField(val)
               .Placeholder(Tr(strings::dlg_cell_comment_placeholder))
               .OnChanged([val](const TextEditingValue& v) { val = v; })
-              .OnSubmitted([controller, val, ctx] {
-                controller.Spreadsheet().SetActiveCellComment("You", val->text);
-                ctx.Dismiss();
-              })),
+              .OnSubmitted(apply)),
     Row {
       Spacer(),
       MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
@@ -2681,10 +2694,7 @@ View CellCommentPopoverBody(OfficeController controller, OfficePalette pal, Popu
           Background(pal.accent),
           CornerRadius(4.0F),
           PointerCursor(PointerCursorKind::Hand))
-          .OnClick([controller, val, ctx] {
-            controller.Spreadsheet().SetActiveCellComment("You", val->text);
-            ctx.Dismiss();
-          }),
+          .OnClick(apply),
     }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
   }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
@@ -2692,7 +2702,7 @@ View CellCommentPopoverBody(OfficeController controller, OfficePalette pal, Popu
 [[huxerui::composable]]
 View TocSettingsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
                             std::size_t block_index) {
-  std::string init_title = "Table of Contents";
+  std::string init_title = Tr(strings::toc_title);
   std::uint32_t init_lvl = 3;
   bool init_pn = true;
   if (const OfficeDocument* d = controller.Document();
@@ -3328,10 +3338,9 @@ std::string FormatMediaMMSS(double sec) {
 }
 
 bool LoadOfficeVideoIntoPlayer(const media::MediaPlayer& player, const std::string& src_path,
-                               const State<std::string>& notice, const std::string& no_src_msg,
-                               const std::string& unavail_msg) {
+                               const State<StringVariant>& notice) {
   if (src_path.empty()) {
-    notice = no_src_msg;
+    notice = strings::video_no_source;
     return false;
   }
   try {
@@ -3339,14 +3348,14 @@ bool LoadOfficeVideoIntoPlayer(const media::MediaPlayer& player, const std::stri
     media::MediaSource src = is_http ? media::MediaSource(media::MediaHttpSource{.url = src_path})
                                      : media::MediaSource(File(src_path));
     if (!player.Load(std::move(src))) {
-      notice = unavail_msg;
+      notice = strings::video_unavailable;
       return false;
     }
-    notice = std::string{};
+    notice = StringVariant{};
     (void)player.Play();
     return true;
-  } catch (const std::exception& ex) {
-    notice = std::string(ex.what());
+  } catch (const std::exception&) {
+    notice = strings::video_error;
     return false;
   }
 }
@@ -3361,22 +3370,32 @@ View OfficeVideoPlayerPopoverBody(std::shared_ptr<const OfficeDocument> doc, Off
   auto retry = UseState(0u);
   auto player = media::UseMediaPlayer();
   auto progress = UseState(media::MediaProgress{});
-  auto notice = UseState(std::string{});
-  const std::string no_src_msg = Tr(strings::video_no_source);
-  const std::string unavail_msg = Tr(strings::video_unavailable);
+  auto notice = UseState(StringVariant{});
 
   player.OnProgress([progress](const media::MediaProgress& p) { progress = p; });
-  player.OnError([notice](const media::MediaError& err) {
-    notice = err.message.empty() ? "Playback error" : err.message;
+  player.OnError([notice](const media::MediaError& error) {
+    using media::MediaErrorCode;
+    switch (error.code) {
+      case MediaErrorCode::NotFound: notice = strings::video_not_found; break;
+      case MediaErrorCode::PermissionDenied:
+      case MediaErrorCode::PlaybackNotAllowed: notice = strings::video_denied; break;
+      case MediaErrorCode::InvalidSource: notice = strings::video_invalid; break;
+      case MediaErrorCode::Unsupported: notice = strings::video_unsupported; break;
+      case MediaErrorCode::Network: notice = strings::video_network; break;
+      case MediaErrorCode::Decode: notice = strings::video_decode; break;
+      case MediaErrorCode::Output: notice = strings::video_output; break;
+      case MediaErrorCode::SeekFailed: notice = strings::video_seek; break;
+      default: notice = strings::video_error; break;
+    }
   });
 
   Lifecycle([=]() -> std::function<void()> {
     if (video.media_id.empty()) {
-      (void)LoadOfficeVideoIntoPlayer(player, video.source_path, notice, no_src_msg, unavail_msg);
+      (void)LoadOfficeVideoIntoPlayer(player, video.source_path, notice);
       return [player] { (void)player.Clear(); };
     }
     if (!doc) {
-      notice = unavail_msg;
+      notice = strings::video_unavailable;
       return {};
     }
     struct Playback {
@@ -3390,13 +3409,17 @@ View OfficeVideoPlayerPopoverBody(std::shared_ptr<const OfficeDocument> doc, Off
           return VideoAccess::PlaybackFile(*doc, video, directory);
         });
         if (!prepared.Succeeded()) {
-          notice = prepared.Error().message;
+          switch (prepared.Error().code) {
+            case OfficeErrorCode::MissingRequiredPart: notice = strings::video_missing; break;
+            case OfficeErrorCode::UnsupportedFormat: notice = strings::video_unsupported; break;
+            default: notice = strings::video_prepare_error; break;
+          }
           co_return;
         }
         playback->file = std::move(prepared.Value());
-        (void)LoadOfficeVideoIntoPlayer(player, playback->file->Path(), notice, no_src_msg, unavail_msg);
-      } catch (const std::exception& ex) {
-        notice = std::string(ex.what());
+        (void)LoadOfficeVideoIntoPlayer(player, playback->file->Path(), notice);
+      } catch (const std::exception&) {
+        notice = strings::video_prepare_error;
       }
     });
     return [player, request, playback] {
@@ -3415,12 +3438,13 @@ View OfficeVideoPlayerPopoverBody(std::shared_ptr<const OfficeDocument> doc, Off
   const float frac = (dur_s > 0.05) ? static_cast<float>(std::clamp(pos_s / dur_s, 0.0, 1.0)) : 0.0F;
   const std::string time_lbl = FormatMediaMMSS(pos_s) + " / " +
                                (dur_s > 0.05 ? FormatMediaMMSS(dur_s) : (video.duration_text.empty() ? "00:00" : video.duration_text));
-  const std::string err_txt = notice;
+  const StringVariant error = notice;
+  const std::string err_txt = UseString(error);
 
   return Column {
     Row {
       OfficeIcon(IconKind::Video, pal.accent, 15.0F),
-      Text(video.title.empty() ? "Video" : video.title)
+      Text(video.title.empty() ? Tr(strings::btn_video) : video.title)
           .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink})
           .With(Grow()),
       MiniIconToggle(IconKind::Close, pal, false, true, [ctx] { ctx.Dismiss(); }, 22.0F),
@@ -3464,7 +3488,7 @@ View OfficeVideoPlayerPopoverBody(std::shared_ptr<const OfficeDocument> doc, Off
     }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
     !err_txt.empty()
         ? View(Text(err_txt).Style(TextStyle{Font::System(11.0F), pal.danger}))
-        : View(Text(!video.media_id.empty() ? video.title : video.source_path.empty() ? no_src_msg : video.source_path)
+        : View(Text(!video.media_id.empty() ? video.title : video.source_path.empty() ? Tr(strings::video_no_source) : video.source_path)
                    .Style(TextStyle{Font::System(10.5F), pal.ink_muted})),
   }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
