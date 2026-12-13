@@ -4,6 +4,7 @@
 #include "internal/paint.h"
 #include "internal/para_layout.h"
 #include "internal/view_chrome.h"
+#include "internal/view_surfaces.h"
 #include "internal/video.h"
 
 #include <huxerui_office_resources.h>
@@ -1347,151 +1348,289 @@ View HyperlinkPopoverBody(OfficeController controller, OfficePalette pal, PopupC
   }.With(Spacing(8.0F), Padding(8.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
-[[huxerui::composable]]
-View WordHorizontalRuler(OfficeController controller, float base_page_w, float margin_l_pt, float margin_r_pt,
-                         float zoom, const OfficePalette& pal, bool editable) {
-  const float paper_w = base_page_w * zoom;
-  const float ml = margin_l_pt * zoom;
-  const float mr = margin_r_pt * zoom;
-  double left_pt = 0.0;
-  double first_pt = 0.0;
-  double right_pt = 0.0;
-  std::vector<TabStop> tabs;
-  if (const OfficeDocument* doc = controller.Document(); doc && doc->AsWord()) {
-    const std::size_t sb = controller.Word().SelectedBlockIndex();
-    if (sb < doc->AsWord()->blocks.size() && doc->AsWord()->blocks[sb].kind == BlockKind::Paragraph) {
-      left_pt = doc->AsWord()->blocks[sb].paragraph.indent_left_pt;
-      first_pt = doc->AsWord()->blocks[sb].paragraph.first_line_indent_pt;
-      right_pt = doc->AsWord()->blocks[sb].paragraph.indent_right_pt;
-      tabs = doc->AsWord()->blocks[sb].paragraph.tab_stops;
+namespace {
+
+constexpr float kRulerThickness = 22.0F;
+
+struct RulerMark {
+  WordRulerHandle handle;
+  double value;
+  float position;
+  double minimum;
+  double maximum;
+  double signed_step;
+
+  double DragValue(double delta) const {
+    const double steps = std::round(delta / std::fabs(signed_step));
+    if (steps == 0) return value;
+    return std::clamp(value + steps * signed_step, minimum, std::max(minimum, maximum));
+  }
+};
+
+struct RulerMarks {
+  RulerMark start;
+  RulerMark end;
+  RulerMark first{};
+  RulerMark left{};
+  RulerMark right{};
+  const OfficeParagraph* paragraph = nullptr;
+};
+
+struct RulerDrag {
+  RulerMark mark;
+  std::int64_t pointer;
+  float origin;
+  double preview;
+  std::uint64_t revision;
+  std::size_t block;
+  WordRulerPage page;
+};
+
+class WordRulerExtension;
+
+struct WordRulerModifier {
+  using Extension = WordRulerExtension;
+  OfficeController controller;
+  State<WordRulerPage> page;
+  Axis axis;
+  OfficePalette palette;
+  bool editable;
+  State<PointerCursorKind> cursor;
+};
+
+class WordRulerExtension final : public NodeExtension {
+public:
+  WordRulerExtension(ViewNode&, const WordRulerModifier& mod) : config_(mod) {}
+
+  void Update(ViewNode&, const WordRulerModifier& mod) {
+    if (!mod.editable || mod.controller != config_.controller || mod.axis != config_.axis) {
+      drag_.reset();
+    }
+    config_ = mod;
+    if (drag_ && !CurrentTarget()) drag_.reset();
+    InvalidatePaint();
+  }
+
+  bool HitTest(ViewNode& node, Point point) const override {
+    return config_.editable && node.IsEnabled() && node.ContentBounds().Contains(point) &&
+           config_.page->paper.width > 0.0F;
+  }
+
+  bool HoverHitTest(ViewNode& node, Point point) const override {
+    return HitTest(node, point) && HitMark(Marks(), point).has_value();
+  }
+
+  void OnHover(ViewNode&, const HoverEvent& ev) override {
+    config_.cursor = ev.type == HoverEventType::Leave ? PointerCursorKind::Default :
+                     Vertical() ? PointerCursorKind::ResizeVertical : PointerCursorKind::ResizeHorizontal;
+  }
+
+  PointerResult OnPointer(ViewNode&, const PointerEvent& ev) override {
+    const auto& ctrl = config_.controller;
+    const float position = Vertical() ? ev.position.y : ev.position.x;
+    if (!drag_) {
+      if (ev.type != PointerEventType::Down || !config_.editable) return PointerResult::Ignored;
+      if (ev.changed_button != PointerButton::Primary && ev.changed_button != PointerButton::None) {
+        return PointerResult::Ignored;
+      }
+      const auto mark = HitMark(Marks(), ev.position);
+      if (!mark) return PointerResult::Ignored;
+      drag_ = RulerDrag{*mark, ev.pointer_id, position, mark->value, ControllerAccess::DocRevision(ctrl),
+                        ctrl.Word().SelectedBlockIndex(), config_.page};
+      return PointerResult::Capture;
+    }
+    if (drag_->pointer != ev.pointer_id) return PointerResult::Ignored;
+    if (ev.type == PointerEventType::Up && ev.changed_button != PointerButton::Primary &&
+        ev.changed_button != PointerButton::None) return PointerResult::Handled;
+    const bool lost_button = ev.type == PointerEventType::Move && ev.device_kind == PointerDeviceKind::Mouse &&
+                             !ev.IsButtonPressed(PointerButton::Primary);
+    if (ev.type == PointerEventType::Cancel || lost_button || !CurrentTarget()) {
+      drag_.reset();
+    } else if (ev.type == PointerEventType::Move || ev.type == PointerEventType::Up) {
+      const auto mark = drag_->mark;
+      const double delta = (position - drag_->origin) / config_.page->zoom;
+      const double next = mark.DragValue(delta);
+      if (ev.type == PointerEventType::Up) {
+        drag_.reset();
+        if (next != mark.value) ControllerAccess::SetWordRulerValue(ctrl, mark.handle, config_.page->section, next);
+      } else {
+        drag_->preview = next;
+      }
+    }
+    InvalidatePaint();
+    return PointerResult::Handled;
+  }
+
+  void PaintAboveContent(const ViewNode& node, PaintContext& paint) const override {
+    const auto& paper = config_.page->paper;
+    if (paper.width <= 0) return;
+    const auto marks = Marks();
+    const auto& pal = config_.palette;
+    const float start = marks.start.position;
+    const float end = marks.end.position;
+    const float extent = Vertical() ? paper.height : paper.width;
+    const float origin = Vertical() ? paper.y : paper.x + kRulerThickness;
+    const float thickness = kRulerThickness;
+    const StrokeStyle tick{.width = 1.0F};
+    const auto strip = [&](float pos, float length) {
+      return Vertical() ? Rect{0, pos, thickness, length} : Rect{pos, 0, length, thickness};
+    };
+    const auto line = [&](float pos, float length, Color color) {
+      if (Vertical()) paint.DrawLine({thickness - length, pos}, {thickness, pos}, color, tick);
+      else paint.DrawLine({pos, thickness - length}, {pos, thickness}, color, tick);
+    };
+    paint.PushClip(node.ContentBounds());
+    paint.DrawRect(strip(origin, extent), Color::Rgb(228, 233, 240));
+    paint.DrawRect(strip(start, std::max(0.0F, end - start)), pal.surface);
+    const float step = (72.0F / 2.54F) * config_.page->zoom;
+    for (int i = 1; start + i * step < end; ++i) {
+      const float at = start + i * step;
+      line(at, 6.0F, pal.ink_muted);
+      line(at - step * 0.5F, 4.0F, pal.border_strong);
+      if (step < 18.0F && i % 2 != 0) continue;
+      const Rect label = Vertical() ? Rect{0, at - 6, 16, 12} : Rect{at - 10, 1, 20, 13};
+      paint.DrawText(label, std::to_string(i), TextStyle{Font::System(9.0F), pal.ink_muted},
+                     TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+    }
+    line(start, thickness, Vertical() ? pal.accent : pal.ink_muted);
+    line(end, thickness, Vertical() ? pal.accent : pal.ink_muted);
+    if (!Vertical()) {
+      paint.DrawRect({start - 3, 9, 6, 5}, pal.ink_muted, CornerRadii{1.0F});
+      paint.DrawRect({end - 3, 15, 6, 6}, pal.ink_muted, CornerRadii{1.0F});
+      if (marks.paragraph) {
+        PaintTabs(paint, marks.paragraph->tab_stops, start, end);
+        paint.DrawRect({marks.first.position - 3.5F, 2, 7, 6}, pal.accent, CornerRadii{1.5F});
+        paint.DrawRect({marks.left.position - 3.5F, 15, 7, 6}, pal.accent, CornerRadii{1.5F});
+        paint.DrawRect({marks.right.position - 3.5F, 9, 7, 5}, pal.accent, CornerRadii{1.5F});
+      }
+    }
+    paint.PopClip();
+  }
+
+private:
+  bool Vertical() const { return config_.axis == Axis::Vertical; }
+
+  bool CurrentTarget() const {
+    WordRulerPage page = config_.page;
+    if (!Vertical()) page.paper.y = drag_->page.paper.y;
+    return drag_->page == page && drag_->revision == ControllerAccess::DocRevision(config_.controller) &&
+           drag_->block == config_.controller.Word().SelectedBlockIndex();
+  }
+
+  RulerMarks Marks() const {
+    const WordRulerPage& page = config_.page;
+    const auto& paper = page.paper;
+    const auto& margins = page.margins;
+    const float zoom = page.zoom;
+    const auto mark = [&](WordRulerHandle handle, double value, float origin, double step,
+                          double minimum, double maximum) {
+      if (drag_ && drag_->mark.handle == handle) value = drag_->preview;
+      const float scale = step < 0 ? -zoom : zoom;
+      return RulerMark{handle, value, origin + static_cast<float>(value) * scale, minimum, maximum, step};
+    };
+    if (Vertical()) {
+      const double room = (paper.height - 120.0F) / zoom;
+      return {mark(WordRulerHandle::TopMargin, margins.top, paper.y, 4, 24, std::min(144.0, room - margins.bottom)),
+              mark(WordRulerHandle::BottomMargin, margins.bottom, paper.y + paper.height, -4, 24, std::min(144.0, room - margins.top))};
+    }
+    const float x = paper.x + kRulerThickness;
+    const double room = (paper.width - 80.0F) / zoom;
+    RulerMarks result{
+        mark(WordRulerHandle::LeftMargin, margins.left, x, 4, 24, std::min(180.0, room - margins.right)),
+        mark(WordRulerHandle::RightMargin, margins.right, x + paper.width, -4, 24, std::min(180.0, room - margins.left)),
+    };
+    const auto* doc = config_.controller.Document();
+    const auto* word = doc ? doc->AsWord() : nullptr;
+    const auto block = config_.controller.Word().SelectedBlockIndex();
+    if (word && block < word->blocks.size() && word->blocks[block].kind == BlockKind::Paragraph) {
+      const auto& p = word->blocks[block].paragraph;
+      result.paragraph = &p;
+      const double available = room - margins.left - margins.right;
+      const double first = std::max(0.0, p.first_line_indent_pt);
+      result.left = mark(WordRulerHandle::LeftIndent, p.indent_left_pt, result.start.position, 6, 0,
+                         std::min(240.0, available - first - p.indent_right_pt));
+      result.first = mark(WordRulerHandle::FirstLine, p.first_line_indent_pt, result.left.position, 6,
+                          -std::clamp(p.indent_left_pt, 0.0, 72.0),
+                          std::min(120.0, available - p.indent_left_pt - p.indent_right_pt));
+      result.right = mark(WordRulerHandle::RightIndent, p.indent_right_pt, result.end.position, -6, 0,
+                          std::min(240.0, available - first - p.indent_left_pt));
+      result.first.position = std::max(result.start.position, result.first.position);
+    }
+    return result;
+  }
+
+  std::optional<RulerMark> HitMark(const RulerMarks& marks, Point pt) const {
+    const float axis = Vertical() ? pt.y : pt.x;
+    const auto near = [axis](RulerMark mark) { return std::fabs(axis - mark.position) <= 5.0F; };
+    if (marks.paragraph) {
+      if (pt.y < 9 && near(marks.first)) return marks.first;
+      if (pt.y >= 14 && near(marks.left)) return marks.left;
+      if (pt.y >= 9 && pt.y < 14 && near(marks.right)) return marks.right;
+    }
+    if (near(marks.start)) return marks.start;
+    if (near(marks.end)) return marks.end;
+    return std::nullopt;
+  }
+
+  void PaintTabs(PaintContext& p, const std::vector<TabStop>& tabs, float start, float end) const {
+    for (const auto& ts : tabs) {
+      const float tx = start + static_cast<float>(ts.position_pt) * config_.page->zoom;
+      if (tx < start || tx > end) continue;
+      const Color tc = Color::Rgb(31, 41, 55);
+      const StrokeStyle ts_st{.width = 1.6F};
+      const float by = kRulerThickness - 3.0F;
+      switch (ts.align) {
+        case TabAlign::Center:
+          p.DrawLine({tx, by - 6.0F}, {tx, by}, tc, ts_st);
+          p.DrawLine({tx - 4.0F, by}, {tx + 4.0F, by}, tc, ts_st);
+          break;
+        case TabAlign::Right:
+          p.DrawLine({tx, by - 6.0F}, {tx, by}, tc, ts_st);
+          p.DrawLine({tx - 5.0F, by}, {tx, by}, tc, ts_st);
+          break;
+        case TabAlign::Decimal:
+          p.DrawLine({tx, by - 6.0F}, {tx, by}, tc, ts_st);
+          p.DrawLine({tx - 4.0F, by}, {tx + 4.0F, by}, tc, ts_st);
+          p.DrawRect({tx + 2.0F, by - 4.0F, 1.6F, 1.6F}, tc);
+          break;
+        default:
+          p.DrawLine({tx, by - 6.0F}, {tx, by}, tc, ts_st);
+          p.DrawLine({tx, by}, {tx + 5.0F, by}, tc, ts_st);
+          break;
+      }
     }
   }
-  auto dragging_mode = UseState<int>(0); // 0=none, 1=first-line, 2=left-indent, 3=left-margin, 4=right-margin
 
-  return Row {
-    Spacer(),
-    Canvas([ml, mr, zoom, left_pt, first_pt, right_pt, tabs, pal](PaintContext& p, Size s) {
-      p.DrawRect({0.0F, 0.0F, s.width, s.height}, pal.surface);
-      p.DrawRect({0.0F, 0.0F, ml, s.height}, Color::Rgb(228, 233, 240));
-      p.DrawRect({s.width - mr, 0.0F, mr, s.height}, Color::Rgb(228, 233, 240));
-      const float printable_w = std::max(40.0F, s.width - ml - mr);
-      const float step = printable_w / 16.0F;
-      const StrokeStyle tick{.width = 1.0F};
-      for (int i = 0; i <= 16; ++i) {
-        const float x = ml + static_cast<float>(i) * step;
-        p.DrawLine({x, s.height - 6.0F}, {x, s.height}, pal.ink_muted, tick);
-        if (i > 0 && i <= 16) {
-          p.DrawText({x - 10.0F, 1.0F, 20.0F, 13.0F}, std::to_string(i),
-                     TextStyle{Font::System(9.0F), pal.ink_muted},
-                     TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
-        }
-        if (i < 16) {
-          p.DrawLine({x + step * 0.5F, s.height - 4.0F}, {x + step * 0.5F, s.height}, pal.border_strong, tick);
-        }
-      }
-      const float max_indent_x = std::max(ml, s.width - mr - 40.0F);
-      const float left_x = std::clamp(ml + static_cast<float>(left_pt) * zoom, ml, max_indent_x);
-      const float first_x = std::clamp(ml + static_cast<float>(left_pt + first_pt) * zoom, ml, max_indent_x);
-      const float right_x = std::clamp(s.width - mr - static_cast<float>(right_pt) * zoom, ml + 40.0F, s.width - mr);
-      for (const auto& ts : tabs) {
-        const float tx = ml + static_cast<float>(ts.position_pt) * zoom;
-        if (tx < ml || tx > s.width - mr) continue;
-        const Color tc = Color::Rgb(31, 41, 55);
-        const StrokeStyle ts_st{.width = 1.6F};
-        const float by = s.height - 3.0F;
-        switch (ts.align) {
-          case TabAlign::Center:
-            p.DrawLine({tx, by - 6.0F}, {tx, by}, tc, ts_st);
-            p.DrawLine({tx - 4.0F, by}, {tx + 4.0F, by}, tc, ts_st);
-            break;
-          case TabAlign::Right:
-            p.DrawLine({tx, by - 6.0F}, {tx, by}, tc, ts_st);
-            p.DrawLine({tx - 5.0F, by}, {tx, by}, tc, ts_st);
-            break;
-          case TabAlign::Decimal:
-            p.DrawLine({tx, by - 6.0F}, {tx, by}, tc, ts_st);
-            p.DrawLine({tx - 4.0F, by}, {tx + 4.0F, by}, tc, ts_st);
-            p.DrawRect({tx + 2.0F, by - 4.0F, 1.6F, 1.6F}, tc);
-            break;
-          default:
-            p.DrawLine({tx, by - 6.0F}, {tx, by}, tc, ts_st);
-            p.DrawLine({tx, by}, {tx + 5.0F, by}, tc, ts_st);
-            break;
-        }
-      }
-      // Left margin edge, first-line indent, left indent, and right margin handle
-      p.DrawLine({ml, 0.0F}, {ml, s.height}, Color::Rgb(148, 163, 184), tick);
-      p.DrawLine({s.width - mr, 0.0F}, {s.width - mr, s.height}, Color::Rgb(148, 163, 184), tick);
-      p.DrawRect({first_x - 3.5F, 2.0F, 7.0F, 6.0F}, pal.accent, CornerRadii{1.5F});
-      p.DrawRect({left_x - 3.5F, s.height - 7.0F, 7.0F, 6.0F}, pal.accent, CornerRadii{1.5F});
-      p.DrawRect({s.width - mr - 3.5F, s.height - 7.0F, 7.0F, 6.0F}, pal.accent, CornerRadii{1.5F});
-      p.DrawRect({right_x - 3.0F, s.height - 12.0F, 6.0F, 4.0F}, pal.accent_border, CornerRadii{1.0F});
-      p.DrawLine({0.0F, s.height - 0.5F}, {s.width, s.height - 0.5F}, pal.hairline, tick);
-    })
-        .With(Frame{.width = paper_w, .height = 22.0F},
-              PointerCursor(editable ? PointerCursorKind::ResizeHorizontal : PointerCursorKind::Default))
-        .On<ViewEvents::Pointer>([editable, controller, paper_w, ml, mr, margin_l_pt, margin_r_pt, zoom, left_pt, first_pt, dragging_mode](const PointerEvent& ev) {
-          if (!editable) return;
-          if (ev.type == PointerEventType::Down && ev.changed_button == PointerButton::Secondary) {
-            const double pos_pt = static_cast<double>(ev.position.x - ml) / std::max(0.25, static_cast<double>(zoom));
-            if (pos_pt < 0.0 || ev.position.x > paper_w - mr) return;
-            if (!controller.Word().RemoveTabStop(pos_pt, 6.0)) {
-              const TabAlign next_align = ev.modifiers.shift ? TabAlign::Right
-                                          : (ev.modifiers.control ? TabAlign::Center : TabAlign::Left);
-              controller.Word().AddTabStop(std::round(pos_pt / 6.0) * 6.0, next_align);
-            }
-            return;
-          }
-          if (ev.type == PointerEventType::Up || ev.type == PointerEventType::Cancel) {
-            dragging_mode = 0;
-            return;
-          }
-          if (ev.type == PointerEventType::Move && !ev.IsButtonPressed(PointerButton::Primary)) {
-            dragging_mode = 0;
-            return;
-          }
-          if (ev.type == PointerEventType::Down &&
-              (ev.changed_button == PointerButton::Primary || ev.changed_button == PointerButton::None)) {
-            if (std::fabs(ev.position.x - (paper_w - mr)) <= 8.0F) {
-              dragging_mode = 4; // right page margin
-            } else if (std::fabs(ev.position.x - ml) <= 6.0F && left_pt > 8.0) {
-              dragging_mode = 3; // left page margin
-            } else if (ev.position.x < ml - 2.0F) {
-              dragging_mode = 3; // left margin area
-            } else if (ev.position.x > paper_w - mr + 2.0F) {
-              dragging_mode = 4; // right margin area
-            } else {
-              dragging_mode = (ev.position.y < 11.0F) ? 1 : 2;
-            }
-          }
-          const int mode = dragging_mode;
-          if (mode == 0) return;
-          const double inv_z = 1.0 / std::max(0.25, static_cast<double>(zoom));
-          if (mode == 3) {
-            const double next_ml = std::round(std::clamp(static_cast<double>(ev.position.x) * inv_z, 24.0, 180.0) / 4.0) * 4.0;
-            controller.Word().SetHorizontalMargins(next_ml, static_cast<double>(margin_r_pt));
-            return;
-          }
-          if (mode == 4) {
-            const double next_mr = std::round(std::clamp(static_cast<double>(paper_w - ev.position.x) * inv_z, 24.0, 180.0) / 4.0) * 4.0;
-            controller.Word().SetHorizontalMargins(static_cast<double>(margin_l_pt), next_mr);
-            return;
-          }
-          const double raw_pt = std::max(0.0, static_cast<double>(ev.position.x - ml) * inv_z);
-          const double snapped = std::round(raw_pt / 6.0) * 6.0;
-          if (mode == 1) {
-            controller.Word().SetIndent(left_pt, std::clamp(snapped - left_pt, -48.0, 96.0));
-          } else {
-            controller.Word().SetIndent(std::clamp(snapped, 0.0, 216.0), first_pt);
-          }
-        }),
-    Spacer(),
-  }.With(
-      Frame{.height = 22.0F},
-      Background(pal.chrome_bg),
-      Border(pal.hairline, 1.0F));
+  WordRulerModifier config_;
+  std::optional<RulerDrag> drag_;
+};
+
+} // namespace
+
+[[huxerui::composable]]
+View WordRuler(OfficeController controller, State<WordRulerPage> page, Axis axis,
+               const OfficePalette& pal, bool editable) {
+  const bool vertical = axis == Axis::Vertical;
+  auto cursor = UseState(PointerCursorKind::Default);
+  // Subscribe this scope for repaint, while input can read geometry published later in the same frame.
+  (void)page->paper;
+  View ruler = Column {}.With(
+      vertical ? Frame{.width = kRulerThickness} : Frame{.height = kRulerThickness},
+      Background(pal.chrome_bg), Border(pal.hairline, 1.0F), PointerCursor(cursor),
+      WordRulerModifier{controller, page, axis, pal, editable, cursor});
+  if (vertical || !editable) return ruler;
+  // Secondary presses arrive as raw window events, outside the primary drag recognizer.
+  return std::move(ruler).On<ViewEvents::Pointer>([controller, page](const PointerEvent& ev) {
+    if (ev.type != PointerEventType::Down || ev.changed_button != PointerButton::Secondary ||
+        ev.IsButtonPressed(PointerButton::Primary)) return;
+    const double x = (ev.position.x - page->window_x) / page->zoom;
+    if (x < page->margins.left || x > page->paper.width / page->zoom - page->margins.right) return;
+    const double pt = x - page->margins.left;
+    if (controller.Word().RemoveTabStop(pt, 6.0)) return;
+    const auto align = ev.modifiers.shift ? TabAlign::Right : ev.modifiers.control ? TabAlign::Center : TabAlign::Left;
+    controller.Word().AddTabStop(std::round(pt / 6.0) * 6.0, align);
+  });
 }
-
 
 SlideVisualTheme ResolveSlideTheme(SlideTheme id) {
   if (id == SlideTheme::OfficeBlue) {
@@ -2759,57 +2898,6 @@ View CustomWatermarkPopoverBody(OfficeController controller, OfficePalette pal, 
           }),
     }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
   }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
-}
-
-[[huxerui::composable]]
-View WordVerticalRuler(OfficeController controller, float margin_top_pt, float zoom,
-                       const OfficePalette& pal, bool editable) {
-  const float mt = (22.0F + margin_top_pt * zoom);
-  auto dragging = UseState(false);
-  return Canvas([mt, zoom, pal](PaintContext& p, Size s) {
-    p.DrawRect({0.0F, 0.0F, s.width, s.height}, pal.surface);
-    p.DrawRect({0.0F, 0.0F, s.width, std::min(s.height, mt)}, Color::Rgb(228, 233, 240));
-    const float step = std::max(18.0F, 36.0F * zoom);
-    const StrokeStyle tick{.width = 1.0F};
-    for (int i = 0; i < 40; ++i) {
-      const float y = mt + static_cast<float>(i) * step;
-      if (y > s.height) break;
-      p.DrawLine({s.width - 6.0F, y}, {s.width, y}, pal.ink_muted, tick);
-      if (i > 0) {
-        p.DrawText({1.0F, y - 6.0F, s.width - 6.0F, 12.0F}, std::to_string(i),
-                   TextStyle{Font::System(8.5F), pal.ink_muted},
-                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
-      }
-    }
-    p.DrawLine({0.0F, mt}, {s.width, mt}, pal.accent, StrokeStyle{.width = 1.2F});
-    p.DrawLine({s.width - 0.5F, 0.0F}, {s.width - 0.5F, s.height}, pal.hairline, tick);
-  })
-      .With(Frame{.width = 22.0F},
-            CrossAlign(CrossAxisAlignment::Stretch),
-            PointerCursor(editable ? PointerCursorKind::ResizeVertical : PointerCursorKind::Default))
-      .On<ViewEvents::Pointer>([editable, controller, zoom, dragging](const PointerEvent& ev) {
-        if (!editable) return;
-        if (ev.type == PointerEventType::Up || ev.type == PointerEventType::Cancel) {
-          dragging = false;
-          return;
-        }
-        if (ev.type == PointerEventType::Move && !ev.IsButtonPressed(PointerButton::Primary)) {
-          dragging = false;
-          return;
-        }
-        if (ev.type == PointerEventType::Down &&
-            (ev.changed_button == PointerButton::Primary || ev.changed_button == PointerButton::None)) {
-          dragging = true;
-        }
-        if (!dragging) return;
-        const double inv_z = 1.0 / std::max(0.25, static_cast<double>(zoom));
-        const double next_tb = std::round(std::clamp((static_cast<double>(ev.position.y) - 22.0) * inv_z, 24.0, 144.0) / 4.0) * 4.0;
-        double cur_ml = 90.0;
-        if (const OfficeDocument* d = controller.Document(); d && d->AsWord() && !d->AsWord()->sections.empty()) {
-          cur_ml = d->AsWord()->sections.front().margin_left_pt;
-        }
-        controller.Word().SetPageMargins(cur_ml, next_tb);
-      });
 }
 
 [[huxerui::composable]]

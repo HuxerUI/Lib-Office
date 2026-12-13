@@ -210,6 +210,8 @@ struct LaidOutBlockVisual {
 struct LaidOutPage {
   std::size_t page_number = 1;
   Rect paper_rect{};
+  EdgeInsets margins{};
+  std::size_t section = 0;
   Rect content_rect{};
 };
 
@@ -234,10 +236,6 @@ struct WordLayoutEngine {
   TextOffset total_length = 0;
   float total_height = 600.0F;
   float canvas_width = 800.0F;
-  float paper_w = 794.0F;
-  float paper_h = 1122.0F;
-  float margin_x = 72.0F;
-  float margin_y = 54.0F;
   bool page_mode = true;
   float zoom = 1.0F;
   std::uint64_t doc_rev = 0;
@@ -262,29 +260,6 @@ struct WordLayoutEngine {
     doc_rev = d_rev;
     ui_rev = u_rev;
 
-    float base_page_w = opts.page_width;
-    float base_page_h = opts.page_width * (841.9F / 595.3F);
-    float mx_l = 72.0F;
-    float mx_r = 72.0F;
-    float my = 54.0F;
-    if (!word.sections.empty()) {
-      const auto& sec = word.sections.front();
-      const float ratio = static_cast<float>(sec.width_pt / 595.3);
-      base_page_w = (sec.landscape ? 1040.0F : opts.page_width) * std::clamp(ratio, 0.85F, 1.35F);
-      const float aspect = static_cast<float>(sec.height_pt / std::max(100.0, sec.width_pt));
-      base_page_h = base_page_w * std::clamp(aspect, 0.65F, 1.65F);
-      mx_l = static_cast<float>(std::clamp(sec.margin_left_pt, 24.0, 180.0));
-      mx_r = static_cast<float>(std::clamp(sec.margin_right_pt, 24.0, 180.0));
-      my = static_cast<float>(std::clamp(sec.margin_top_pt, 24.0, 120.0));
-    }
-    if (!page_mode) {
-      base_page_w = std::max(420.0F, canvas_width / std::max(0.5F, z));
-      base_page_h = 1'000'000.0F;
-      mx_l = 36.0F;
-      mx_r = 36.0F;
-      my = 28.0F;
-    }
-
     const float top_pad = page_mode ? 22.0F : 0.0F;
     const float page_gap = page_mode ? 22.0F * z : 0.0F;
     const float header_h = (page_mode && !word.header_text.empty()) ? (28.0F * z) : 0.0F;
@@ -294,45 +269,40 @@ struct WordLayoutEngine {
             ? (std::min<float>(140.0F, 18.0F + static_cast<float>(word.footnotes.size()) * 15.0F) * z)
             : 0.0F;
 
-    float cur_paper_w = base_page_w * z;
-    float cur_paper_h = base_page_h * z;
-    float cur_margin_l = mx_l * z;
-    float cur_margin_r = mx_r * z;
-    float cur_margin_y = my * z;
-    float cur_page_x = page_mode ? std::max(20.0F, (canvas_width - cur_paper_w) * 0.5F) : 0.0F;
-    float full_content_w = std::max(240.0F, cur_paper_w - cur_margin_l - cur_margin_r);
-    std::uint32_t col_n = page_mode ? std::clamp<std::uint32_t>(word.columns, 1, 3) : 1;
-    float col_gutter = (col_n > 1) ? (18.0F * z) : 0.0F;
-    float content_w = std::max(140.0F, (full_content_w - col_gutter * static_cast<float>(col_n - 1)) /
-                                           static_cast<float>(col_n));
+    float cur_paper_w = std::max(420.0F, canvas_width / std::max(0.5F, z)) * z;
+    float cur_paper_h = 1'000'000.0F * z;
+    float cur_page_x = 0.0F;
+    EdgeInsets margins = EdgeInsets::Symmetric(36.0F, 28.0F);
+    std::size_t section = 0;
+    float full_content_w = std::max(240.0F, cur_paper_w - (margins.left + margins.right) * z);
+    std::uint32_t col_n = 1;
+    float col_gutter = 0.0F;
+    float content_w = full_content_w;
 
     auto apply_section = [&](std::size_t sec_idx) {
       if (!page_mode) return;
-      const PageSetup& sec = (!word.sections.empty())
-                                 ? word.sections[std::min(sec_idx, word.sections.size() - 1)]
-                                 : PageSetup{};
+      section = word.sections.empty() ? 0 : std::min(sec_idx, word.sections.size() - 1);
+      const PageSetup& sec = word.sections.empty() ? PageSetup{} : word.sections[section];
       const float ratio = static_cast<float>(sec.width_pt / 595.3);
       const float bw = (sec.landscape ? 1040.0F : opts.page_width) * std::clamp(ratio, 0.85F, 1.35F);
       const float aspect = static_cast<float>(sec.height_pt / std::max(100.0, sec.width_pt));
       const float bh = bw * std::clamp(aspect, 0.65F, 1.65F);
       cur_paper_w = bw * z;
       cur_paper_h = bh * z;
-      cur_margin_l = static_cast<float>(std::clamp(sec.margin_left_pt, 24.0, 180.0)) * z;
-      cur_margin_r = static_cast<float>(std::clamp(sec.margin_right_pt, 24.0, 180.0)) * z;
-      cur_margin_y = static_cast<float>(std::clamp(sec.margin_top_pt, 24.0, 120.0)) * z;
+      margins = {
+          .top = static_cast<float>(std::clamp(sec.margin_top_pt, 24.0, 144.0)),
+          .right = static_cast<float>(std::clamp(sec.margin_right_pt, 24.0, 180.0)),
+          .bottom = static_cast<float>(std::clamp(sec.margin_bottom_pt, 24.0, 144.0)),
+          .left = static_cast<float>(std::clamp(sec.margin_left_pt, 24.0, 180.0)),
+      };
       cur_page_x = std::max(20.0F, (canvas_width - cur_paper_w) * 0.5F);
-      full_content_w = std::max(240.0F, cur_paper_w - cur_margin_l - cur_margin_r);
+      full_content_w = std::max(80.0F, cur_paper_w - (margins.left + margins.right) * z);
       const std::uint32_t sc = (sec_idx == 0) ? std::max(sec.columns, word.columns) : sec.columns;
       col_n = std::clamp<std::uint32_t>(sc, 1, 3);
       col_gutter = (col_n > 1) ? (18.0F * z) : 0.0F;
-      content_w = std::max(140.0F, (full_content_w - col_gutter * static_cast<float>(col_n - 1)) /
+      content_w = std::max(80.0F, (full_content_w - col_gutter * static_cast<float>(col_n - 1)) /
                                        static_cast<float>(col_n));
     };
-
-    paper_w = cur_paper_w;
-    paper_h = cur_paper_h;
-    margin_x = cur_margin_l;
-    margin_y = cur_margin_y;
 
     float next_page_y = top_pad;
     auto start_new_page = [&]() -> LaidOutPage& {
@@ -341,8 +311,11 @@ struct WordLayoutEngine {
       LaidOutPage pg;
       pg.page_number = idx + 1;
       pg.paper_rect = {cur_page_x, py, cur_paper_w, cur_paper_h};
-      pg.content_rect = {cur_page_x + cur_margin_l, py + cur_margin_y + header_h,
-                         full_content_w, std::max(120.0F, cur_paper_h - 2.0F * cur_margin_y - header_h - footer_h - footnote_reserve)};
+      pg.margins = margins;
+      pg.section = section;
+      const float body_h = cur_paper_h - (margins.top + margins.bottom) * z - header_h - footer_h - footnote_reserve;
+      pg.content_rect = {cur_page_x + margins.left * z, py + margins.top * z + header_h,
+                         full_content_w, std::max(120.0F, body_h)};
       next_page_y = py + cur_paper_h + page_gap;
       pages.push_back(pg);
       return pages.back();
@@ -2473,7 +2446,7 @@ public:
     // Synchronize external controller navigation/edits into linear selection without losing active drag ranges
     client_->SyncFromControllerIfExternal(d_rev, u_rev);
 
-    // Publish real active page & total page count back to controller for StatusBar!
+    const float cur_scroll = shared_->scroll.Metrics().offset;
     if (layout.valid && !layout.pages.empty()) {
       const TextSelection sel = client_->CurrentDocSelection();
       const std::size_t si = layout.SlotIndexForDocOffset(sel.active);
@@ -2487,9 +2460,24 @@ public:
         }
       }
       ControllerAccess::SetWordPageMetrics(shared_->controller, active_pg, layout.pages.size());
+      if (page_mode && shared_->callbacks.on_ruler_page) {
+        auto index = std::min(active_pg, layout.pages.size()) - 1;
+        const auto& paper = layout.pages[index].paper_rect;
+        if (paper.y + paper.height <= cur_scroll || paper.y >= cur_scroll + bounds.height) {
+          const float center = cur_scroll + bounds.height * 0.5F;
+          const auto visible = std::find_if(layout.pages.begin(), layout.pages.end(), [center](const LaidOutPage& pg) {
+            return pg.paper_rect.y + pg.paper_rect.height >= center;
+          });
+          index = std::min<std::size_t>(visible - layout.pages.begin(), layout.pages.size() - 1);
+        }
+        const auto& pg = layout.pages[index];
+        WordRulerPage ruler{pg.paper_rect, pg.margins, layout.zoom, pg.section};
+        ruler.paper.y -= cur_scroll;
+        ruler.window_x = node.LocalToWindow({pg.paper_rect.x, 0.0F}).x;
+        shared_->callbacks.on_ruler_page(ruler);
+      }
     }
 
-    const float cur_scroll = shared_->scroll.Metrics().offset;
     const bool scroll_changed = (std::fabs(observed_scroll_ - cur_scroll) > 0.25F);
     const bool changed = needs_layout || observed_doc_rev_ != d_rev || observed_ui_rev_ != u_rev ||
                          observed_local_rev_ != l_rev || scroll_changed;
@@ -2990,7 +2978,7 @@ public:
       const bool show_pn_here = word.show_page_numbers && (!is_first_pg || !word.first_page_footer_text.empty());
 
       if (layout.page_mode && (!active_hdr_txt.empty() || editing_hdr)) {
-        const float hy = pg.paper_rect.y + layout.margin_y * 0.50F;
+        const float hy = pg.paper_rect.y + pg.margins.top * z * 0.50F;
         if (editing_hdr) {
           const Rect hbox{pg.content_rect.x - 4.0F, hy - 4.0F, pg.content_rect.width + 8.0F, 26.0F * z};
           paint.DrawRect(hbox, Color::Rgb(235, 243, 255, 0.45F), CornerRadii{3.0F});
@@ -3034,7 +3022,7 @@ public:
       }
 
       if (layout.page_mode && (!active_ftr_txt.empty() || show_pn_here || editing_ftr)) {
-        const float fy = pg.paper_rect.y + pg.paper_rect.height - layout.margin_y * 0.72F;
+        const float fy = pg.paper_rect.y + pg.paper_rect.height - pg.margins.bottom * z * 0.72F;
         if (editing_ftr) {
           const Rect fbox{pg.content_rect.x - 4.0F, fy - 6.0F, pg.content_rect.width + 8.0F, 26.0F * z};
           paint.DrawRect(fbox, Color::Rgb(235, 243, 255, 0.45F), CornerRadii{3.0F});

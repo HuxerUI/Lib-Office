@@ -10,6 +10,10 @@
 
 namespace huxerui::office::internal {
 
+enum class WordRulerHandle {
+  LeftMargin, RightMargin, TopMargin, BottomMargin, FirstLine, LeftIndent, RightIndent,
+};
+
 struct ControllerAccess {
   static void BindEvents(const OfficeController& ctrl, EventEmitter events);
 
@@ -29,6 +33,8 @@ struct ControllerAccess {
   // The edit target may differ from the selection that undo should restore.
   static bool ReplaceWordRange(const OfficeController& ctrl, WordPosition start, WordPosition end,
                                std::string_view replacement);
+
+  static void SetWordRulerValue(const OfficeController& ctrl, WordRulerHandle handle, std::size_t section, double value);
 
   static void SetWordPageMetrics(const OfficeController& ctrl, std::size_t active_page, std::size_t total_pages);
 };

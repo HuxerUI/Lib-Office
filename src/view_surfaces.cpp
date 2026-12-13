@@ -122,7 +122,6 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
   }
 
   const WordDocument& word = *doc->AsWord();
-  const float zoom = controller.Zoom();
   const bool page_mode = (controller.Word().LayoutMode() == WordLayoutMode::PageLayout);
   const bool show_ruler = options.show_ruler && controller.Word().ShowRuler();
 
@@ -486,18 +485,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
     }, 244.0F);
   };
 
-  float base_page_w = options.page_width;
-  float margin_x = 72.0F;
-  if (!word.sections.empty()) {
-    const auto& sec = word.sections.front();
-    const float ratio = static_cast<float>(sec.width_pt / 595.3);
-    base_page_w = (sec.landscape ? 1040.0F : options.page_width) * std::clamp(ratio, 0.85F, 1.35F);
-    margin_x = static_cast<float>(std::clamp(sec.margin_left_pt, 24.0, 144.0));
-  }
-  if (!page_mode) {
-    margin_x = 32.0F;
-  }
-
+  auto ruler_page = UseState(WordRulerPage{});
   internal::WordEditorCallbacks editor_cbs{
       .on_paragraph_context_menu = [open_word_para_ctx, dismiss_mini](std::size_t idx, Point pos) {
         dismiss_mini();
@@ -524,6 +512,9 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
         }, PopupOptions{});
       },
   };
+  if (page_mode && show_ruler) {
+    editor_cbs.on_ruler_page = [ruler_page](WordRulerPage page) { ruler_page = page; };
+  }
   View document_surface = internal::WordRichDocumentSurface(controller, options, std::move(editor_cbs));
 
   Views root;
@@ -543,10 +534,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
   }
 
   if (page_mode && show_ruler) {
-    const float margin_r_pt = !word.sections.empty()
-                                  ? static_cast<float>(std::clamp(word.sections.front().margin_right_pt, 24.0, 180.0))
-                                  : margin_x;
-    root.Add(WordHorizontalRuler(controller, base_page_w, margin_x, margin_r_pt, zoom, pal, options.editable));
+    root.Add(Scope(WordRuler, controller, ruler_page, Axis::Horizontal, pal, options.editable));
   }
   if (page_mode && options.editable && hf_mode != HeaderFooterEditTarget::None) {
     const HeaderFooterVariant cur_var = hf_variant;
@@ -612,12 +600,9 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
             CrossAlign(CrossAxisAlignment::Center)));
   }
   if (page_mode && show_ruler) {
-    const float margin_top_pt = !word.sections.empty()
-                                    ? static_cast<float>(std::clamp(word.sections.front().margin_top_pt, 24.0, 144.0))
-                                    : 72.0F;
     root.Add(
         Row {
-          WordVerticalRuler(controller, margin_top_pt, zoom, pal, options.editable),
+          Scope(WordRuler, controller, ruler_page, Axis::Vertical, pal, options.editable),
           std::move(document_surface),
         }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)));
   } else {

@@ -1288,6 +1288,40 @@ bool WordController::SetLineSpacing(double spacing) const {
   return true;
 }
 
+void internal::ControllerAccess::SetWordRulerValue(const OfficeController& ctrl, WordRulerHandle handle,
+                                                  std::size_t section, double value) {
+  auto& state = *ctrl.impl_;
+  const auto* word = state.doc ? state.doc->AsWord() : nullptr;
+  if (!word) return;
+
+  double PageSetup::*margin = nullptr;
+  double OfficeParagraph::*indent = nullptr;
+  switch (handle) {
+    case WordRulerHandle::LeftMargin: margin = &PageSetup::margin_left_pt; break;
+    case WordRulerHandle::RightMargin: margin = &PageSetup::margin_right_pt; break;
+    case WordRulerHandle::TopMargin: margin = &PageSetup::margin_top_pt; break;
+    case WordRulerHandle::BottomMargin: margin = &PageSetup::margin_bottom_pt; break;
+    case WordRulerHandle::FirstLine: indent = &OfficeParagraph::first_line_indent_pt; break;
+    case WordRulerHandle::LeftIndent: indent = &OfficeParagraph::indent_left_pt; break;
+    case WordRulerHandle::RightIndent: indent = &OfficeParagraph::indent_right_pt; break;
+  }
+
+  if (margin) {
+    if (section >= std::max<std::size_t>(1, word->sections.size())) return;
+    state.PushUndoAndDetach();
+    auto& sections = state.doc->AsWord()->sections;
+    if (sections.empty()) sections.emplace_back();
+    sections[section].*margin = value;
+  } else {
+    const auto block = state.selected_block;
+    if (!indent || block >= word->blocks.size() || word->blocks[block].kind != BlockKind::Paragraph) return;
+    state.PushUndoAndDetach();
+    state.doc->AsWord()->blocks[block].paragraph.*indent = value;
+  }
+  state.dirty = true;
+  state.NotifyDocChanged();
+}
+
 bool WordController::SetPageMargins(double left_right_pt, double top_bottom_pt) const {
   if (!impl_->doc || !impl_->doc->AsWord()) return false;
   impl_->PushUndoAndDetach();

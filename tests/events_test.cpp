@@ -101,6 +101,131 @@ void TestSlideStageFit() {
   EXPECT(office_test::Near(stage.One().bounds.height, 378));
 }
 
+View RulerEditor() {
+  editor = UseOfficeController();
+  if (!editor.Document()) {
+    auto doc = OfficeDocument::CreateWord();
+    auto& sec = doc.AsWord()->sections.front();
+    sec.margin_right_pt = 66;
+    sec.margin_bottom_pt = 48;
+    editor.Load(std::move(doc));
+  }
+  return Column{WordCanvasView(editor, {.page_width = 420})}
+      .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Padding(EdgeInsets::Symmetric(32, 48)));
+}
+
+void TestWordRuler() {
+  Application app(RulerEditor);
+  UiTest ui(app, {.viewport = {724, 896}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  auto pointer = [&](PointerEventType type, float x, float y, std::int64_t id = 1) {
+    const bool down = type == PointerEventType::Down;
+    const bool up = type == PointerEventType::Up;
+    ui.SendPointer({.type = type, .pointer_id = id, .position = {x + 32, y + 48},
+                    .changed_button = down || up ? PointerButton::Primary : PointerButton::None,
+                    .pressed_buttons = down || type == PointerEventType::Move ? PointerButton::Primary : PointerButton::None});
+    ui.Pump();
+  };
+  auto undo = [&] {
+    EXPECT(editor.Undo());
+    ui.Pump();
+    EXPECT(!editor.CanUndo());
+  };
+  auto paragraph = [] { return editor.Document()->AsWord()->blocks.front().paragraph; };
+  auto section = [] { return editor.Document()->AsWord()->sections.front(); };
+
+  // The page spans x=131..551 in the padded editor. Its printable area starts at x=221, y=116.
+  ui.TapAt({32 + 320, 48 + 12});
+  ui.TapAt({32 + 10, 48 + 200});
+  ui.TapAt({32 + 223, 48 + 5});
+  EXPECT(!editor.IsDirty());
+  pointer(PointerEventType::Down, 221, 5);
+  pointer(PointerEventType::Move, 242, 5);
+  pointer(PointerEventType::Cancel, 242, 5);
+  EXPECT(!editor.CanUndo());
+
+  pointer(PointerEventType::Down, 223, 5);
+  pointer(PointerEventType::Down, 485, 18, 2);
+  pointer(PointerEventType::Up, 460, 18, 2);
+  pointer(PointerEventType::Move, 235, 5);
+  pointer(PointerEventType::Move, 241, 70);
+  EXPECT(!editor.CanUndo());
+  pointer(PointerEventType::Up, 247, 70);
+  EXPECT(paragraph().first_line_indent_pt == 24);
+  EXPECT(paragraph().indent_left_pt == 0);
+  undo();
+
+  auto drag = [&](float x, float y, float dx, float dy) {
+    pointer(PointerEventType::Down, x, y);
+    pointer(PointerEventType::Move, x + dx, y + dy);
+    pointer(PointerEventType::Up, x + dx, y + dy);
+  };
+  drag(221, 5, -48, 0);
+  EXPECT(!editor.CanUndo());
+  drag(221, 18, 30, 0);
+  EXPECT(paragraph().indent_left_pt == 30 && paragraph().first_line_indent_pt == 0);
+  drag(251, 5, -48, 0);
+  EXPECT(paragraph().first_line_indent_pt == -30);
+  EXPECT(editor.Undo());
+  ui.Pump();
+  EXPECT(paragraph().indent_left_pt == 30 && paragraph().first_line_indent_pt == 0);
+  undo();
+  drag(221, 11, 16, 0);
+  EXPECT(section().margin_left_pt == 106 && section().margin_right_pt == 66);
+  undo();
+  drag(485, 11, -18, 0);
+  EXPECT(paragraph().indent_right_pt == 18 && section().margin_right_pt == 66);
+  undo();
+  drag(485, 18, -12, 0);
+  EXPECT(section().margin_right_pt == 78 && section().margin_left_pt == 90);
+  undo();
+  drag(10, 116, 30, 20);
+  EXPECT(section().margin_top_pt == 92 && section().margin_bottom_pt == 48 && section().margin_right_pt == 66);
+  undo();
+  drag(10, 590, 0, -12);
+  EXPECT(section().margin_bottom_pt == 60 && section().margin_top_pt == 72);
+  undo();
+
+  const Point tab{32 + 221 + 60, 48 + 16};
+  ui.SendPointer({.type = PointerEventType::Down, .pointer_id = 1, .position = tab,
+                  .changed_button = PointerButton::Secondary, .pressed_buttons = PointerButton::Secondary,
+                  .modifiers = {.shift = true}});
+  ui.SendPointer({.type = PointerEventType::Up, .pointer_id = 1, .position = tab, .changed_button = PointerButton::Secondary});
+  ui.Pump();
+  const auto stops = paragraph().tab_stops;
+  EXPECT(stops.size() == 1 && stops.front().position_pt == 60 && stops.front().align == TabAlign::Right);
+  undo();
+
+  editor.Word().SetPageView(WordPageViewMode::FitWidth);
+  ui.Pump();
+  const float scale = (638.0F - 52.0F) / 420.0F;
+  drag(22 + 26 + 90 * scale, 5, 24 * scale, 0);
+  EXPECT(paragraph().first_line_indent_pt == 24);
+  undo();
+  const auto scrolled = ui.SendScroll({.position = {350, 250}, .delta_y = 40});
+  ui.Pump();
+  EXPECT(office_test::Near(scrolled.y, 40));
+  drag(10, 44 + 72 * scale - 40, 0, 16 * scale);
+  EXPECT(section().margin_top_pt == 88);
+  undo();
+
+  auto doc = OfficeDocument::CreateWord();
+  auto& word = *doc.AsWord();
+  word.sections.push_back(PageSetup{.margin_left_pt = 60});
+  word.blocks.push_back(DocumentBlock{.kind = BlockKind::SectionBreak, .section_index = 1});
+  word.blocks.push_back(DocumentBlock{.paragraph = OfficeParagraph{.runs = {{.text = "Second"}}}});
+  editor.Load(std::move(doc));
+  editor.Word().SetPageView(WordPageViewMode::DualPage);
+  editor.Word().SetSelection(2, 1, 1);
+  ui.SetWindowMetrics({.viewport = {1100, 896}});
+  ui.Pump();
+  EXPECT(editor.Word().ActivePage() == 2);
+  const float second_page_x = 22 + (1100 - 64 - 22 + 22) * 0.5F;
+  drag(second_page_x + 60, 11, 20, 0);
+  EXPECT(section().margin_left_pt == 90 && editor.Document()->AsWord()->sections.back().margin_left_pt == 80);
+  undo();
+}
+
 void TestWordUndoCaret() {
   auto doc = OfficeDocument::CreateWord();
   auto& paragraph = doc.AsWord()->blocks.front().paragraph;
@@ -356,6 +481,7 @@ int main() {
     TestSessionEvents();
     TestOutline();
     TestWordUndoCaret();
+    TestWordRuler();
     TestWordOverflow();
     TestEmbeddedCharts();
     TestGridDimensions();

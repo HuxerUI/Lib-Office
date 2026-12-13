@@ -14,7 +14,17 @@
 
 namespace huxerui::office::internal {
 
+struct WordRulerPage {
+  Rect paper;
+  EdgeInsets margins;
+  float zoom = 1.0F;
+  std::size_t section = 0;
+  float window_x = 0.0F;
+  bool operator==(const WordRulerPage&) const = default;
+};
+
 struct WordEditorCallbacks {
+  std::function<void(WordRulerPage)> on_ruler_page;
   std::function<void(std::size_t block_idx, Point window_pos)> on_paragraph_context_menu;
   std::function<void(std::size_t block_idx, std::size_t row, std::size_t col, Point window_pos)> on_table_context_menu;
   std::function<void(Point window_pos)> on_selection_toolbar;

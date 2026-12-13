@@ -163,8 +163,10 @@ View TableGridPickerBody(PopupContext ctx, OfficePalette pal,
 View HyperlinkPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
                                    std::string init_url, std::string init_label);
 
-View WordHorizontalRuler(OfficeController controller, float base_page_w, float margin_l_pt, float margin_r_pt,
-                                  float zoom, const OfficePalette& pal, bool editable);
+struct WordRulerPage;
+
+View WordRuler(OfficeController controller, State<WordRulerPage> page, Axis axis,
+               const OfficePalette& pal, bool editable);
 
 View ParagraphSettingsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);
 
@@ -194,9 +196,6 @@ View FootnotePopoverBody(OfficeController controller, OfficePalette pal, PopupCo
 View CustomMarginsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);
 
 View CustomWatermarkPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);
-
-View WordVerticalRuler(OfficeController controller, float margin_top_pt, float zoom,
-                                const OfficePalette& pal, bool editable);
 
 View TablePropertiesPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
                                 std::size_t block_index);
