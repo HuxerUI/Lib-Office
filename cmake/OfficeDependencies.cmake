@@ -25,7 +25,12 @@ function(huxerui_office_attach_dependencies target_name)
     set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
     set(JSON_Install OFF CACHE BOOL "" FORCE)
 
-    FetchContent_MakeAvailable(huxerui_office_pugixml huxerui_office_nlohmann_json)
+    if (NOT TARGET pugixml::static)
+        FetchContent_MakeAvailable(huxerui_office_pugixml)
+    endif ()
+    if (NOT TARGET nlohmann_json::nlohmann_json)
+        FetchContent_MakeAvailable(huxerui_office_nlohmann_json)
+    endif ()
 
     target_link_libraries(${target_name} PRIVATE
         pugixml::static
