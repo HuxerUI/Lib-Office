@@ -178,7 +178,7 @@ enum class ImageWrapMode : std::uint8_t {
 struct DocumentBlock {
   /// Active block variant discriminator.
   BlockKind kind = BlockKind::Paragraph;
-  /// Populated when kind == BlockKind::Paragraph.
+  /// Text for paragraph blocks or paragraph formatting for a standalone image.
   OfficeParagraph paragraph;
   /// Populated when kind == BlockKind::Table.
   OfficeTable table;

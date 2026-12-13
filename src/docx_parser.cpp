@@ -965,6 +965,9 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
           ctx.comment_blocks.size() != anchors_before) {
         ++ctx.block_counter;
         if (!emit(DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(para)})) return false;
+      } else if (extras.size() == 1 && extras.front().kind == BlockKind::Image) {
+        para.image_ids.clear();
+        extras.front().paragraph = std::move(para);
       }
       for (auto& ex : extras) {
         ++ctx.block_counter;

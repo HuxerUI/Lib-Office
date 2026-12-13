@@ -170,6 +170,7 @@ struct WordSlot : WordFragment {
   bool table_show_borders = true;
   TableBorderPreset table_border_preset = TableBorderPreset::All;
   Color table_border_color = Color::Rgb(208, 214, 224);
+  float table_border_width = 0.75F;
 
   std::optional<ParagraphLayout> layout;
 
@@ -278,6 +279,7 @@ struct LaidOutRepeatHeaderCell {
   Point text_origin{};
   Color fill = Color::Rgb(241, 245, 251);
   Color border_color = Color::Rgb(208, 214, 224);
+  float border_width = 0.75F;
   TableBorderPreset border_preset = TableBorderPreset::All;
   bool show_borders = true;
   std::optional<ParagraphLayout> layout;
@@ -469,8 +471,7 @@ struct WordLayoutEngine {
         }
         const float base_sz = ParagraphBaseFontSize(para) * point_scale;
         const FontWeight base_w = ParagraphBaseWeight(para);
-        const double previous_after = bi && word.blocks[bi - 1].kind == BlockKind::Paragraph
-            ? word.blocks[bi - 1].paragraph.space_after_pt : 0.0;
+        const double previous_after = bi ? word.blocks[bi - 1].paragraph.space_after_pt : 0.0;
         const float top_gap = static_cast<float>(std::max(0.0, para.space_before_pt - previous_after)) * point_scale;
         const float bot_gap = static_cast<float>(std::max(0.0, para.space_after_pt)) * point_scale;
         const float base_left = static_cast<float>(std::max(0.0, para.indent_left_pt)) * point_scale;
@@ -573,7 +574,8 @@ struct WordLayoutEngine {
         std::size_t first = 0;
         while (first < count) {
           const auto cr = pages.back().content_rect;
-          const float before = first || (page_mode && cursor_y <= cr.y + 0.01F) ? 0.0F : top_gap;
+          const bool automatic_break = page_mode && !para.page_break_before && cursor_y <= cr.y + 0.01F;
+          const float before = first || automatic_break ? 0.0F : top_gap;
           auto height = [&](std::size_t n) {
             return before + line_y(first + n) - line_y(first) + (first + n == count ? keep_extra : 0.0F);
           };
@@ -620,6 +622,8 @@ struct WordLayoutEngine {
         const std::size_t col_count = std::max<std::size_t>(1, tbl.ColCount());
         const double pad = std::clamp(tbl.cell_padding_pt, 0.0, 36.0);
         const auto defaults = tbl.cell_margins.value_or(TableCellMargins{pad, pad});
+        const auto sides = tbl.EffectiveBorders();
+        const float border = static_cast<float>(std::clamp(tbl.border_width_pt, 0.0, 12.0)) * point_scale;
         const float target_tbl_w = tbl.width_pt ? std::max(1.0F, static_cast<float>(*tbl.width_pt) * point_scale)
             : content_w * static_cast<float>(std::clamp(tbl.width_percent, 10.0, 100.0) / 100.0);
         std::vector<float> col_widths(col_count, target_tbl_w / static_cast<float>(col_count));
@@ -713,6 +717,11 @@ struct WordLayoutEngine {
             if (cp.row_span == 1 && !(row.exact_height && row.min_height_pt > 0)) rh = std::max(rh, cp.needed_h);
             row_prep.push_back(std::move(cp));
           }
+          // Adjacent rows share one horizontal border. A fixed height already includes it.
+          if (!(row.exact_height && row.min_height_pt > 0)) {
+            if (r == 0 ? sides.top : sides.inside_h) rh += border;
+            if (r + 1 == tbl.rows.size() && sides.bottom) rh += border;
+          }
           row_heights[r] = rh;
           grid.push_back(std::move(row_prep));
         }
@@ -778,8 +787,8 @@ struct WordLayoutEngine {
           meta.show_borders = tbl.show_borders;
           meta.has_header_row = has_hdr_row;
           meta.border_preset = tbl.border_preset;
-          meta.border_sides = tbl.EffectiveBorders();
-          meta.border_width = std::clamp(static_cast<float>(tbl.border_width_pt) * point_scale, 0.6F, 6.0F);
+          meta.border_sides = sides;
+          meta.border_width = border;
           meta.border_color = border_col;
           meta.col_widths = col_widths;
           meta.row_heights = seg_row_heights;
@@ -813,6 +822,7 @@ struct WordLayoutEngine {
                 .text_origin = {cx0 + hcp.left, cur_row_y + hcp.Inset(hdr_h)},
                 .fill = hcp.fill,
                 .border_color = border_col,
+                .border_width = border,
                 .border_preset = tbl.border_preset,
                 .show_borders = tbl.show_borders,
                 .layout = hcp.layout,
@@ -923,6 +933,7 @@ struct WordLayoutEngine {
             slot.table_show_borders = tbl.show_borders;
             slot.table_border_preset = tbl.border_preset;
             slot.table_border_color = border_col;
+            slot.table_border_width = border;
             slot.layout = std::move(cp.layout);
             slots.push_back(std::move(slot));
           }
@@ -960,7 +971,17 @@ struct WordLayoutEngine {
         if (page_mode) img_w = std::min(img_w, std::max(1.0F, pages.back().content_rect.height - caption_h) / aspect);
         const float card_h = img_w * aspect + caption_h;
         const bool overlay = blk.image_wrap == ImageWrapMode::BehindText || blk.image_wrap == ImageWrapMode::InFrontOfText;
-        if (!overlay) ensure_fits(card_h);
+        const auto& p = blk.paragraph;
+        const bool inline_image = blk.image_wrap == ImageWrapMode::Inline;
+        const double previous_after = bi ? word.blocks[bi - 1].paragraph.space_after_pt : 0.0;
+        const float before = inline_image ? static_cast<float>(std::max(0.0, p.space_before_pt - previous_after)) * point_scale : 0.0F;
+        if (inline_image && page_mode && p.page_break_before && cursor_y > pages.back().content_rect.y + 0.01F) {
+          start_new_page();
+          cur_col = 0;
+          cursor_y = pages.back().content_rect.y;
+        }
+        if (!overlay) ensure_fits(card_h + before);
+        if (!page_mode || p.page_break_before || cursor_y > pages.back().content_rect.y + 0.01F) cursor_y += before;
         LaidOutBlockVisual vis;
         vis.kind = BlockKind::Image;
         vis.block_index = bi;
@@ -991,6 +1012,7 @@ struct WordLayoutEngine {
           continue;
         }
         cursor_y += card_h;
+        if (inline_image) cursor_y += static_cast<float>(std::max(0.0, p.space_after_pt)) * point_scale;
         continue;
       }
 
@@ -3235,7 +3257,7 @@ public:
           paint.DrawRect(part.box_rect, sel_fill);
         }
         if (sl.table_show_borders && sl.table_border_preset == TableBorderPreset::All) {
-          paint.DrawBorder(part.box_rect, sl.table_border_color, StrokeStyle{.width = 0.75F});
+          paint.DrawBorder(part.box_rect, sl.table_border_color, StrokeStyle{.width = sl.table_border_width});
         } else if (sl.table_border_preset == TableBorderPreset::None && shared_->options.editable &&
                    sl.block_index == sel_blk) {
           paint.DrawBorder(part.box_rect, Color::Rgb(220, 226, 236), StrokeStyle{.width = 0.5F});
@@ -3250,7 +3272,7 @@ public:
       if (!rh.box_rect.Intersects(visible)) continue;
       paint.DrawRect(rh.box_rect, rh.fill);
       if (rh.show_borders && rh.border_preset == TableBorderPreset::All) {
-        paint.DrawBorder(rh.box_rect, rh.border_color, StrokeStyle{.width = 0.75F});
+        paint.DrawBorder(rh.box_rect, rh.border_color, StrokeStyle{.width = rh.border_width});
       }
       if (rh.layout) {
         paint.PushClip(rh.box_rect);

@@ -190,7 +190,7 @@ const char* MimeForImageExt(std::string_view ext) {
   return "image/png";
 }
 
-void AppendDocxParagraph(pugi::xml_node parent,
+pugi::xml_node AppendDocxParagraph(pugi::xml_node parent,
                          const OfficeParagraph& p,
                          std::vector<std::pair<std::string, std::string>>& ext_links,
                          PageNumberFormat format = PageNumberFormat::SimpleNumber) {
@@ -362,6 +362,7 @@ void AppendDocxParagraph(pugi::xml_node parent,
       start = end + 1;
     }
   }
+  return pnode;
 }
 
 constexpr auto kVideoRelationship = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/video";
@@ -641,7 +642,7 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
       const long long cx = static_cast<long long>(std::llround(w_pt * 12700.0));
       const long long cy = static_cast<long long>(std::llround(h_pt * 12700.0));
 
-      auto p = body.append_child("w:p");
+      auto p = AppendDocxParagraph(body, blk.paragraph, ext_links);
       auto drw = p.append_child("w:r").append_child("w:drawing");
       const bool floating = blk.image_wrap != ImageWrapMode::Inline;
       auto inl = drw.append_child(floating ? "wp:anchor" : "wp:inline");

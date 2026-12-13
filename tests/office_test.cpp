@@ -1428,7 +1428,8 @@ void TestDocxHighFidelityRoundTrip() {
   img.height_pt = 180.0;
   doc.Media().push_back(std::move(img));
   wd->blocks.push_back(DocumentBlock{
-      .kind = BlockKind::Image, .image_id = "w_img1", .image_caption = "Architecture Diagram",
+      .kind = BlockKind::Image, .paragraph = {.space_before_pt = 2, .space_after_pt = 6},
+      .image_id = "w_img1", .image_caption = "Architecture Diagram",
       .image_width_percent = 57, .image_wrap = ImageWrapMode::SquareRight,
   });
 
@@ -1508,6 +1509,7 @@ void TestDocxHighFidelityRoundTrip() {
     } else if (blk.kind == BlockKind::Image) {
       found_img = true;
       EXPECT(blk.image_caption == "Architecture Diagram");
+      EXPECT(blk.paragraph.space_before_pt == 2 && blk.paragraph.space_after_pt == 6);
       EXPECT(blk.image_wrap == ImageWrapMode::SquareRight);
       EXPECT(std::fabs(blk.image_width_percent - 57.0) < 0.01);
       const MediaAsset* lm = loaded.Value().FindMedia(blk.image_id);
