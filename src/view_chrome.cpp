@@ -684,7 +684,7 @@ View OfficePopoverShell(View content, float width, const OfficePalette& pal) {
       Background(Color::White()),
       Border(pal.border_strong, 1.0F),
       CornerRadius(7.0F),
-      Shadow{Color::Rgb(15, 23, 42, 0.14F), {0.0F, 5.0F}, 14.0F, 0.0F},
+      Shadow{.color = Color::Rgb(15, 23, 42, 0.14F), .blur_radius = 14.0F},
       CrossAlign(CrossAxisAlignment::Stretch));
 }
 

@@ -2222,7 +2222,7 @@ View SlideshowPlayerSurface(OfficeController controller, std::string prev_label,
         Background(Color::Rgb(20, 24, 32, 0.92F)),
         Border(Color::Rgb(58, 66, 82), 1.0F),
         CornerRadius(10.0F),
-        Shadow{Color::Rgb(0, 0, 0, 0.36F), {0.0F, 4.0F}, 14.0F, 0.0F},
+        Shadow{.color = Color::Rgb(0, 0, 0, 0.36F), .blur_radius = 14.0F},
         CrossAlign(CrossAxisAlignment::Center)),
     Spacer(),
   }.With(Padding(EdgeInsets::Symmetric(12.0F, 10.0F)), Background(Color::Rgb(12, 15, 20)));

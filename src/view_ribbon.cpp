@@ -1870,7 +1870,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
               Background(pal.surface),
               Border(Color::Rgb(210, 217, 227), 1.0F),
               CornerRadius(8.0F),
-              Shadow{Color::Rgb(15, 23, 42, 0.06F), {0.0F, 1.0F}, 4.0F, 0.0F}),
+              Shadow{.color = Color::Rgb(15, 23, 42, 0.06F), .blur_radius = 4.0F}),
     }.With(
         Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 7.0F, .left = 8.0F}),
         Background(pal.ribbon_tray),
