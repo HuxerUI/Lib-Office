@@ -414,11 +414,20 @@ huxerui run windows --config debug
 
 ### Desktop builds and releases
 
-Run the [Desktop workflow](https://github.com/HuxerUI/Lib-Office/actions/workflows/desktop.yml)
-manually to build the five installers with `huxerui package` and download them
-as workflow artifacts. Pushing a `vMAJOR.MINOR.PATCH` tag sets the preview version
-and publishes all five installers and their SHA-256 checksums to GitHub Releases
-after every target finishes packaging successfully.
+The [Desktop workflow](https://github.com/HuxerUI/Lib-Office/actions/workflows/desktop.yml)
+builds five installers with `huxerui package`. Run it manually to download them as
+workflow artifacts without publishing a release.
+
+Use a `vMAJOR.MINOR.PATCH` tag (for example, `v0.1.0`) to set the installer version.
+
+- **GitHub Releases** — Publish a release or prerelease, including one saved as a
+  draft. Once all four targets finish, the workflow attaches the five installers
+  and `SHA256SUMS.txt` to that release. Saving a draft alone does not start a build.
+- **Git** — Push a version tag to create a release automatically after packaging.
+  If the release already exists, the workflow uploads the files to it instead.
+
+Rerunning a release build replaces assets with the same filenames and preserves
+the release title, notes, and prerelease status.
 
 ## Dependencies
 
