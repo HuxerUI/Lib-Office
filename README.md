@@ -411,10 +411,11 @@ huxerui run windows --config debug
 ### Desktop builds and releases
 
 The [Desktop workflow](https://github.com/HuxerUI/Lib-Office/actions/workflows/desktop.yml)
-builds and runs the library and UI event tests on all four targets for pull requests.
-Pushes to `main` and manual runs also upload the preview installers as workflow artifacts.
-Pushing a `vMAJOR.MINOR.PATCH` tag sets the preview version and publishes all five
-packages and their SHA-256 checksums to GitHub Releases after every target passes.
+runs only when started manually or when a `vMAJOR.MINOR.PATCH` tag is pushed.
+Both triggers run the library and UI event tests on all four targets and upload
+the five preview installers as workflow artifacts. A tag push also sets the preview
+version and publishes the packages and their SHA-256 checksums to GitHub Releases
+after every target passes.
 
 ## Dependencies
 
