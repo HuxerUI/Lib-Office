@@ -1,6 +1,7 @@
 #include <huxerui/office/print.h>
 
 #include "internal/print_area.h"
+#include "internal/word_pagination.h"
 
 #include <algorithm>
 #include <cmath>
@@ -58,20 +59,19 @@ Font MakePrintFont(const std::string& family, float size_pt, bool bold, bool ita
   return f;
 }
 
-float EstimateWrappedHeight(std::string_view text, float max_width, float font_size, float line_spacing) {
-  if (text.empty()) {
-    return font_size * line_spacing;
-  }
+// Pagination runs before a platform PaintContext exists. Paint the same line breaks used here.
+std::vector<std::string> PrintLines(std::string_view text, float max_width, float font_size) {
+  std::vector<std::string> lines;
+  std::size_t first = 0;
   const float safe_w = std::max(40.0F, max_width);
   float line_w = 0.0F;
-  std::size_t lines = 1;
   std::size_t i = 0;
   while (i < text.size()) {
     const unsigned char c = static_cast<unsigned char>(text[i]);
     if (c == '\n') {
-      ++lines;
+      lines.emplace_back(text.substr(first, i - first));
       line_w = 0.0F;
-      ++i;
+      first = ++i;
       continue;
     }
     std::size_t len = 1;
@@ -83,20 +83,25 @@ float EstimateWrappedHeight(std::string_view text, float max_width, float font_s
       glyph_w = font_size * 1.02F;
     }
     if (line_w + glyph_w > safe_w && line_w > 0.0F) {
-      ++lines;
+      lines.emplace_back(text.substr(first, i - first));
+      first = i;
       line_w = glyph_w;
     } else {
       line_w += glyph_w;
     }
     i += std::min(len, text.size() - i);
   }
-  return static_cast<float>(lines) * font_size * std::max(1.15F, line_spacing) + 4.0F;
+  lines.emplace_back(text.substr(first));
+  return lines;
 }
 
 struct WordPrintCommand {
   std::size_t block_index = 0;
   float y = 0.0F;
   float height = 0.0F;
+  std::size_t row = 0;
+  float advance = 0.0F;
+  std::vector<std::vector<std::string>> columns;
 };
 
 struct WordPrintPage {
@@ -121,6 +126,42 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
   std::vector<WordPrintPage> pages;
   pages.emplace_back();
   float cursor_y = body_top;
+  const float capacity = body_bottom - body_top;
+  if (!std::isfinite(capacity) || capacity < 1.0F) {
+    return print::PrintResult<std::vector<print::PagePainter>>::Failure(
+        {print::PrintErrorCode::InvalidSettings, "Word page has no printable body."});
+  }
+  auto new_page = [&]() {
+    if (!pages.back().items.empty()) pages.emplace_back();
+    cursor_y = body_top;
+  };
+  auto flow = [&](std::size_t block, std::size_t row, std::vector<std::vector<std::string>> columns,
+                  float advance, float padding, float min_height, bool keep, bool widow) {
+    std::size_t count = 1;
+    for (const auto& column : columns) count = std::max(count, column.size());
+    std::size_t first = 0;
+    while (first < count) {
+      auto height = [&](std::size_t n) {
+        const auto h = padding + static_cast<float>(n) * advance;
+        return first == 0 && n == count ? std::max(h, std::min(min_height, capacity)) : h;
+      };
+      const auto n = internal::FitWordLines(count - first, body_bottom - cursor_y, capacity,
+                                             pages.back().items.empty(), keep, widow, height);
+      if (!n) {
+        new_page();
+        continue;
+      }
+      WordPrintCommand item{block, cursor_y, height(n), row, advance};
+      for (auto& column : columns) {
+        auto& lines = item.columns.emplace_back();
+        for (auto i = first; i < std::min(first + n, column.size()); ++i) lines.push_back(std::move(column[i]));
+      }
+      cursor_y += item.height;
+      pages.back().items.push_back(std::move(item));
+      first += n;
+      if (first < count) new_page();
+    }
+  };
 
   for (std::size_t bi = 0; bi < word->blocks.size(); ++bi) {
     const auto& blk = word->blocks[bi];
@@ -143,20 +184,23 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
       }
       const float indent = static_cast<float>(std::max(0.0, blk.paragraph.indent_left_pt));
       const float spacing = static_cast<float>(blk.paragraph.line_spacing > 0.5 ? blk.paragraph.line_spacing : 1.25);
-      item_h = EstimateWrappedHeight(blk.paragraph.PlainText(), body_w - indent, fsz, spacing) +
-               (blk.paragraph.heading_level > 0 ? 10.0F : 6.0F);
+      const auto& para = blk.paragraph;
+      if (para.page_break_before) new_page();
+      auto text = para.PlainText();
+      if (para.list) text.insert(0, para.list->is_ordered ? "1. " : "• ");
+      flow(bi, 0, {PrintLines(text, body_w - indent, fsz)}, fsz * std::max(1.15F, spacing),
+           para.heading_level > 0 ? 14.0F : 10.0F, 0.0F, para.keep_lines_together, para.widow_control);
+      continue;
     } else if (blk.kind == BlockKind::Table) {
-      const std::size_t cols = std::max<std::size_t>(1, blk.table.ColCount());
+      const auto cols = std::max<std::size_t>(1, blk.table.ColCount());
       const float col_w = body_w / static_cast<float>(cols);
-      item_h = 6.0F;
-      for (const auto& row : blk.table.rows) {
-        float row_h = 22.0F;
-        for (const auto& cell : row.cells) {
-          row_h = std::max(row_h, EstimateWrappedHeight(cell.PlainText(), col_w - 10.0F, 9.5F, 1.2F) + 8.0F);
-        }
-        item_h += row_h;
+      for (std::size_t ri = 0; ri < blk.table.rows.size(); ++ri) {
+        const auto& row = blk.table.rows[ri];
+        std::vector<std::vector<std::string>> cells;
+        for (const auto& cell : row.cells) cells.push_back(PrintLines(cell.PlainText(), col_w - 10.0F, 9.5F));
+        flow(bi, ri, std::move(cells), 9.5F * 1.2F, 12.0F, static_cast<float>(row.min_height_pt), row.cant_split, false);
       }
-      item_h += 8.0F;
+      continue;
     } else if (blk.kind == BlockKind::HorizontalRule) {
       item_h = 14.0F;
     } else if (blk.kind == BlockKind::Image || blk.kind == BlockKind::Chart || blk.kind == BlockKind::Video) {
@@ -178,8 +222,7 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
   painters.reserve(total_pages);
 
   for (std::size_t pi = 0; pi < total_pages; ++pi) {
-    const WordPrintPage page = pages[pi];
-    painters.push_back([doc, geom, page, pi, total_pages](PaintContext& p) {
+    painters.push_back([doc, geom, page = std::move(pages[pi]), pi, total_pages](PaintContext& p) {
       const auto* w = doc->AsWord();
       if (!w) return;
       const Rect a = geom.printable_area;
@@ -234,47 +277,41 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
                        ParseHexOr(para.shading_rgb, Color::Rgb(244, 247, 252)), CornerRadii{2.0F});
           }
 
-          std::string line = para.PlainText();
-          if (para.list) {
-            line = (para.list->is_ordered ? "1. " : "• ") + line;
+          for (std::size_t i = 0; i < cmd.columns.front().size(); ++i) {
+            p.DrawText({a.x + indent, cmd.y + 2.0F + static_cast<float>(i) * cmd.advance,
+                        std::max(40.0F, a.width - indent), cmd.advance + 2.0F},
+                       cmd.columns.front()[i], TextStyle{MakePrintFont(fam, fsz, bold, italic), fg},
+                       TextLayoutOptions{.align = ToPrintAlign(para.align), .wrap = TextWrap::NoWrap});
           }
-          p.DrawText({a.x + indent, cmd.y + 2.0F, std::max(40.0F, a.width - indent), cmd.height - 2.0F},
-                     line, TextStyle{MakePrintFont(fam, fsz, bold, italic), fg},
-                     TextLayoutOptions{.align = ToPrintAlign(para.align)});
         } else if (blk.kind == BlockKind::Table) {
           const auto& tbl = blk.table;
           const std::size_t cols = std::max<std::size_t>(1, tbl.ColCount());
           const float col_w = a.width / static_cast<float>(cols);
-          float ry = cmd.y + 3.0F;
-          for (std::size_t ri = 0; ri < tbl.rows.size(); ++ri) {
-            const auto& row = tbl.rows[ri];
-            float row_h = 22.0F;
-            for (const auto& cell : row.cells) {
-              row_h = std::max(row_h, EstimateWrappedHeight(cell.PlainText(), col_w - 10.0F, 9.5F, 1.2F) + 8.0F);
+          const auto ri = cmd.row;
+          const auto& row = tbl.rows[ri];
+          const bool is_hdr = row.is_header_row;
+          const bool banded = tbl.banded_rows && !is_hdr && (ri % 2 == 0);
+          for (std::size_t ci = 0; ci < cols; ++ci) {
+            const Rect cell_rect{a.x + static_cast<float>(ci) * col_w, cmd.y, col_w, cmd.height};
+            Color fill = is_hdr ? Color::Rgb(236, 242, 250) : (banded ? Color::Rgb(248, 250, 252) : Color::White());
+            ParagraphAlign align = ParagraphAlign::Left;
+            if (ci < row.cells.size()) {
+              if (!row.cells[ci].background_rgb.empty()) fill = ParseHexOr(row.cells[ci].background_rgb, fill);
+              align = row.cells[ci].align;
             }
-            const bool is_hdr = row.is_header_row;
-            const bool banded = tbl.banded_rows && !is_hdr && (ri % 2 == 0);
-            for (std::size_t ci = 0; ci < cols; ++ci) {
-              const Rect cell_rect{a.x + static_cast<float>(ci) * col_w, ry, col_w, row_h};
-              Color fill = is_hdr ? Color::Rgb(236, 242, 250) : (banded ? Color::Rgb(248, 250, 252) : Color::White());
-              std::string cell_txt;
-              ParagraphAlign align = ParagraphAlign::Left;
-              if (ci < row.cells.size()) {
-                cell_txt = row.cells[ci].PlainText();
-                if (!row.cells[ci].background_rgb.empty()) fill = ParseHexOr(row.cells[ci].background_rgb, fill);
-                align = row.cells[ci].align;
-              }
-              p.DrawRect(cell_rect, fill);
-              if (tbl.show_borders) {
-                p.DrawBorder(cell_rect, Color::Rgb(200, 208, 220), StrokeStyle{.width = 0.6F});
-              }
-              p.DrawText({cell_rect.x + 5.0F, cell_rect.y + 4.0F, std::max(10.0F, col_w - 10.0F), row_h - 6.0F},
-                         cell_txt,
+            p.DrawRect(cell_rect, fill);
+            if (tbl.show_borders) {
+              p.DrawBorder(cell_rect, Color::Rgb(200, 208, 220), StrokeStyle{.width = 0.6F});
+            }
+            if (ci >= cmd.columns.size()) continue;
+            for (std::size_t i = 0; i < cmd.columns[ci].size(); ++i) {
+              p.DrawText({cell_rect.x + 5.0F, cmd.y + 4.0F + static_cast<float>(i) * cmd.advance,
+                          std::max(10.0F, col_w - 10.0F), cmd.advance + 2.0F},
+                         cmd.columns[ci][i],
                          TextStyle{Font::System(9.5F).WithWeight(is_hdr ? FontWeight::Bold : FontWeight::Regular),
                                    is_hdr ? Color::Rgb(30, 62, 118) : Color::Rgb(30, 36, 46)},
-                         TextLayoutOptions{.align = ToPrintAlign(align)});
+                         TextLayoutOptions{.align = ToPrintAlign(align), .wrap = TextWrap::NoWrap});
             }
-            ry += row_h;
           }
         } else if (blk.kind == BlockKind::HorizontalRule) {
           p.DrawLine({a.x, cmd.y + 7.0F}, {a.x + a.width, cmd.y + 7.0F}, Color::Rgb(196, 204, 216),

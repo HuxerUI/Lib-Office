@@ -52,6 +52,39 @@ View CustomGrid() {
   return SpreadsheetGridView(session, {.row_height = 44.0F, .default_col_width = 180.0F, .row_header_width = 90.0F});
 }
 
+View WordPages() {
+  return WordCanvasView(session, {.page_width = 420.0F});
+}
+
+void TestWordOverflow() {
+  for (bool table : {false, true}) {
+    auto doc = OfficeDocument::CreateWord();
+    auto& block = doc.AsWord()->blocks.front();
+    std::string text;
+    for (int i = 0; i < 90; ++i) text.append("A line of text to wrap across pages.\n");
+    if (table) {
+      block.kind = BlockKind::Table;
+      auto& row = block.table.rows.emplace_back();
+      row.cant_split = true;
+      row.cells.emplace_back().paragraphs.emplace_back().runs.emplace_back().text = text;
+    } else {
+      block.paragraph.heading_level = 0;
+      block.paragraph.keep_lines_together = true;
+      block.paragraph.runs.front().text = text;
+    }
+    session.Load(std::move(doc));
+    session.ResetZoom();
+    session.Word().SetLayoutMode(WordLayoutMode::PageLayout);
+    Application app(WordPages);
+    UiTest ui(app, {.viewport = {660, 1180}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    EXPECT(session.Word().PageCount() >= 2);
+    ui.TapAt({252, 770});
+    ui.Pump();
+    EXPECT(session.Word().ActivePage() == 2);
+  }
+}
+
 void TestGridDimensions() {
   session.Load(OfficeDocument::CreateWorkbook());
   session.ResetZoom();
@@ -192,6 +225,7 @@ int main() {
     TestCommentToggle();
     TestSessionEvents();
     TestOutline();
+    TestWordOverflow();
     TestGridDimensions();
     TestGridLink();
     TestSlideLink();

@@ -1,4 +1,5 @@
 #include "internal/word_editor.h"
+#include "internal/word_pagination.h"
 #include "internal/chart_paint.h"
 #include "internal/comments.h"
 #include "internal/controller_access.h"
@@ -172,21 +173,25 @@ AttributedText BuildEditableParagraphAttributedText(const OfficeParagraph& p, fl
   return AttributedText(std::move(spans));
 }
 
-struct WordSlot {
+struct WordFragment {
+  std::size_t page_index = 0;
+  Point text_origin{};
+  Rect box_rect{};
+};
+
+// Each editable paragraph or cell retains one UTF-16 range even when displayed on several pages.
+struct WordSlot : WordFragment {
   bool is_table_cell = false;
   bool is_textbox = false;
   std::size_t block_index = 0;
   std::size_t row = 0;
   std::size_t col = 0;
 
-  std::size_t page_index = 0;
   TextOffset doc_start = 0;
   TextOffset doc_end = 0;
   std::string plain_text;
 
-  // Content geometry in document-canvas coordinates
-  Point text_origin{};
-  Rect box_rect{};
+  std::vector<WordFragment> continuations;
   Rect marker_rect{};
   std::string marker_text;
   bool is_checklist = false;
@@ -202,6 +207,31 @@ struct WordSlot {
   std::optional<ParagraphLayout> layout;
 
   TextOffset Length() const noexcept { return doc_end - doc_start; }
+
+  template <class Visit>
+  void ForEachFragment(Visit visit) const {
+    visit(static_cast<const WordFragment&>(*this));
+    for (const auto& part : continuations) visit(part);
+  }
+
+  bool Intersects(Rect rect) const {
+    return box_rect.Intersects(rect) || std::any_of(continuations.begin(), continuations.end(),
+        [&](const auto& part) { return part.box_rect.Intersects(rect); });
+  }
+
+  const WordFragment& FragmentAt(float local_y) const {
+    for (auto it = continuations.rbegin(); it != continuations.rend(); ++it) {
+      if (local_y >= it->box_rect.y - it->text_origin.y - 0.01F) return *it;
+    }
+    return *this;
+  }
+
+  Rect ToCanvas(Rect local) const {
+    const auto origin = FragmentAt(local.y + local.height * 0.5F).text_origin;
+    local.x += origin.x;
+    local.y += origin.y;
+    return local;
+  }
 };
 
 struct LaidOutTableMeta {
@@ -246,6 +276,7 @@ struct LaidOutPage {
 };
 
 struct LaidOutRepeatHeaderCell {
+  std::size_t page_index = 0;
   Rect box_rect{};
   Point text_origin{};
   Color fill = Color::Rgb(241, 245, 251);
@@ -389,19 +420,19 @@ struct WordLayoutEngine {
       return pages.back().content_rect.x + static_cast<float>(cur_col) * (content_w + col_gutter);
     };
 
+    auto advance_column = [&]() {
+      if (cur_col + 1 < col_n) ++cur_col;
+      else {
+        start_new_page();
+        cur_col = 0;
+      }
+      cursor_y = pages.back().content_rect.y;
+    };
+
     auto ensure_fits = [&](float needed_h) {
       if (!page_mode) return;
       const Rect& cr = pages.back().content_rect;
-      if (cursor_y > cr.y + 4.0F && cursor_y + needed_h > cr.y + cr.height) {
-        if (cur_col + 1 < col_n) {
-          ++cur_col;
-          cursor_y = cr.y;
-        } else {
-          start_new_page();
-          cur_col = 0;
-          cursor_y = pages.back().content_rect.y;
-        }
-      }
+      if (cursor_y > cr.y + 4.0F && cursor_y + needed_h > cr.y + cr.height) advance_column();
     };
 
     std::array<std::size_t, 4> ordered_levels{0, 0, 0, 0};
@@ -546,29 +577,53 @@ struct WordLayoutEngine {
         }
         ParagraphLayout tl = ParagraphLayout::Build(measurer, attr, base_style, plp);
         const float text_h = std::max(base_sz * 1.35F, tl.Metrics().size.height);
-        const float block_h = top_gap + text_h + bot_gap;
-        const float keep_extra = (page_mode && para.keep_with_next && bi + 1 < word.blocks.size()) ? (36.0F * z) : 0.0F;
-
-        ensure_fits(block_h + keep_extra);
-        const std::size_t p_idx = pages.size() - 1;
-        const float cx = active_col_x();
-        const float text_y = cursor_y + top_gap;
-
+        const auto lines = tl.Lines();
+        const auto count = std::max<std::size_t>(1, lines.size());
+        auto line_y = [&](std::size_t index) {
+          if (index == 0) return 0.0F;
+          return index < lines.size() ? lines[index].bounds.y : text_h;
+        };
         WordSlot slot;
-        slot.is_table_cell = false;
         slot.block_index = bi;
-        slot.page_index = p_idx;
         if (!slots.empty()) total_length += 1;
         slot.doc_start = total_length;
         slot.plain_text = para.PlainText();
-        const TextOffset u16_len = static_cast<TextOffset>(Utf8ToUtf16Len(slot.plain_text));
-        slot.doc_end = slot.doc_start + u16_len;
-        total_length = slot.doc_end;
-
-        slot.text_origin = {cx + text_x_rel, text_y};
-        slot.box_rect = {cx + left_indent, text_y - 2.0F, std::max(80.0F, content_w - left_indent - right_indent), text_h + 4.0F};
+        total_length += static_cast<TextOffset>(Utf8ToUtf16Len(slot.plain_text));
+        slot.doc_end = total_length;
         slot.marker_text = std::move(marker);
-        slot.marker_rect = {cx + left_indent + ig.first_offset, text_y, std::max(0.0F, marker_w - 4.0F * z), base_sz * 1.4F};
+
+        std::size_t first = 0;
+        while (first < count) {
+          const auto cr = pages.back().content_rect;
+          const float before = first ? 0.0F : top_gap;
+          const float keep_extra = para.keep_with_next && bi + 1 < word.blocks.size() ? 36.0F * z : 0.0F;
+          auto height = [&](std::size_t n) {
+            return before + line_y(first + n) - line_y(first) + (first + n == count ? bot_gap + keep_extra : 0.0F);
+          };
+          const auto n = page_mode ? FitWordLines(count - first, cr.y + cr.height - cursor_y, cr.height,
+              cursor_y <= cr.y + 0.01F, para.keep_lines_together || para.keep_with_next, para.widow_control, height)
+              : count;
+          if (!n) {
+            advance_column();
+            continue;
+          }
+          const float cx = active_col_x();
+          const float y = cursor_y + before;
+          const float h = line_y(first + n) - line_y(first);
+          WordFragment& part = first ? slot.continuations.emplace_back() : static_cast<WordFragment&>(slot);
+          part.page_index = pages.size() - 1;
+          part.text_origin = {cx + text_x_rel, y - line_y(first)};
+          const float pad_top = first ? 0.0F : 2.0F;
+          const float pad_bottom = first + n == count ? 2.0F : 0.0F;
+          part.box_rect = {cx + left_indent, y - pad_top, std::max(80.0F, content_w - left_indent - right_indent),
+                           h + pad_top + pad_bottom};
+          if (!first) {
+            slot.marker_rect = {cx + left_indent + ig.first_offset, y, std::max(0.0F, marker_w - 4.0F * z), base_sz * 1.4F};
+          }
+          cursor_y = y + h + bot_gap;
+          first += n;
+          if (first < count) advance_column();
+        }
         slot.is_checklist = is_checklist;
         slot.is_quote = is_quote;
         slot.is_hit = hit_set.contains(bi);
@@ -578,7 +633,6 @@ struct WordLayoutEngine {
         slot.layout = std::move(tl);
         slots.push_back(std::move(slot));
 
-        cursor_y += block_h;
         continue;
       }
 
@@ -630,7 +684,7 @@ struct WordLayoutEngine {
         for (std::size_t r = 0; r < tbl.rows.size(); ++r) {
           const auto& row = tbl.rows[r];
           std::vector<CellPrep> row_prep;
-          float rh = std::max(28.0F * z, static_cast<float>(row.min_height_pt) * z);
+          float rh = std::max(28.0F * z, static_cast<float>(std::min(row.min_height_pt, 1584.0)) * z);
           for (std::size_t c = 0; c < col_count; ++c) {
             CellPrep cp;
             cp.r = r;
@@ -727,33 +781,33 @@ struct WordLayoutEngine {
           }
         }
 
-        float tbl_h = 0.0F;
-        for (float rh : row_heights) tbl_h += rh;
-
-        // Place table rows across pages (splitting row-by-row with repeating header rows when taller than remaining page)
         const bool has_hdr_row = !tbl.rows.empty() && tbl.rows[0].is_header_row;
         const float hdr_h = has_hdr_row && !row_heights.empty() ? row_heights[0] : 0.0F;
         auto calc_tx = [&]() -> float {
-          float x = pages.back().content_rect.x;
+          float x = active_col_x();
           if (tbl.table_align == ParagraphAlign::Center) x += std::max(0.0F, (content_w - total_tbl_w) * 0.5F);
           else if (tbl.table_align == ParagraphAlign::Right) x += std::max(0.0F, content_w - total_tbl_w);
           return x;
         };
 
         if (page_mode && !row_heights.empty()) {
-          const float first_need = row_heights[0] + (row_heights.size() > 1 ? row_heights[1] : 0.0F) + 16.0F * z;
-          ensure_fits(first_need);
+          const float first_need = (has_hdr_row || tbl.rows.front().cant_split) ? row_heights.front() : 28.0F * z;
+          ensure_fits(first_need + 6.0F * z);
         }
 
-        std::size_t seg_start_row = 0;
         std::size_t seg_page_idx = pages.size() - 1;
         float seg_tx = calc_tx();
         float seg_top_y = cursor_y + 6.0F * z;
         float cur_row_y = seg_top_y;
         std::vector<float> seg_row_y{seg_top_y};
         std::vector<float> seg_row_heights;
-        std::vector<std::size_t> row_page(grid.size(), seg_page_idx);
-        std::vector<float> row_abs_y(grid.size(), seg_top_y);
+        struct RowPart {
+          std::size_t page;
+          float x;
+          float y;
+          float height;
+        };
+        std::vector<std::vector<RowPart>> row_parts(grid.size());
 
         auto flush_table_segment = [&](bool is_last_seg) {
           if (seg_row_heights.empty()) return;
@@ -785,51 +839,93 @@ struct WordLayoutEngine {
           tables.push_back(std::move(meta));
         };
 
+        auto continue_table = [&](std::size_t row, float minimum) {
+          flush_table_segment(false);
+          advance_column();
+          seg_page_idx = pages.size() - 1;
+          seg_tx = calc_tx();
+          seg_top_y = cur_row_y = cursor_y;
+          seg_row_y = {seg_top_y};
+          seg_row_heights.clear();
+          if (!row || !has_hdr_row || hdr_h + minimum > pages.back().content_rect.height) return;
+          for (std::size_t c = 0; c < grid[0].size(); ++c) {
+            const auto& hcp = grid[0][c];
+            if (hcp.skip) continue;
+            const std::size_t c_end = std::min(col_count, c + static_cast<std::size_t>(hcp.col_span));
+            const float cx0 = seg_tx + col_offsets[c];
+            const float cw0 = col_offsets[c_end] - col_offsets[c];
+            repeat_headers.push_back(LaidOutRepeatHeaderCell{
+                .page_index = seg_page_idx,
+                .box_rect = {cx0, cur_row_y, cw0, hdr_h},
+                .text_origin = {cx0 + cell_px, cur_row_y + cell_py},
+                .fill = hcp.fill,
+                .border_color = border_col,
+                .border_preset = tbl.border_preset,
+                .show_borders = tbl.show_borders,
+                .text = hcp.plain,
+                .align = (c < tbl.rows[0].cells.size()) ? tbl.rows[0].cells[c].align : ParagraphAlign::Left,
+            });
+          }
+          cur_row_y += hdr_h;
+          seg_row_y.push_back(cur_row_y);
+          seg_row_heights.push_back(hdr_h);
+        };
+
+        auto cell_inset = [&](const CellPrep& cp, float height) {
+          if (cp.valign == TableVerticalAlign::Center) return std::max(cell_py, (height - cp.text_h) * 0.5F);
+          if (cp.valign == TableVerticalAlign::Bottom) return std::max(cell_py, height - cp.text_h - cell_py);
+          return cell_py;
+        };
+
         for (std::size_t r = 0; r < grid.size(); ++r) {
           const float rh = row_heights[r];
-          if (page_mode && r > seg_start_row) {
-            const Rect& cr = pages.back().content_rect;
-            if (cur_row_y + rh > cr.y + cr.height) {
-              flush_table_segment(false);
-              start_new_page();
-              seg_page_idx = pages.size() - 1;
-              seg_tx = calc_tx();
-              seg_top_y = pages.back().content_rect.y;
-              cur_row_y = seg_top_y;
-              seg_row_y = {seg_top_y};
-              seg_row_heights.clear();
-              seg_start_row = r;
-
-              // Emit visual repeating header row at top of continuation page
-              if (has_hdr_row && !grid.empty()) {
-                for (std::size_t c = 0; c < grid[0].size(); ++c) {
-                  const auto& hcp = grid[0][c];
-                  if (hcp.skip) continue;
-                  const std::size_t c_end = std::min(col_count, c + static_cast<std::size_t>(hcp.col_span));
-                  const float cx0 = seg_tx + col_offsets[c];
-                  const float cw0 = col_offsets[c_end] - col_offsets[c];
-                  repeat_headers.push_back(LaidOutRepeatHeaderCell{
-                      .box_rect = {cx0, cur_row_y, cw0, hdr_h},
-                      .text_origin = {cx0 + cell_px, cur_row_y + cell_py},
-                      .fill = hcp.fill,
-                      .border_color = border_col,
-                      .border_preset = tbl.border_preset,
-                      .show_borders = tbl.show_borders,
-                      .text = hcp.plain,
-                      .align = (c < tbl.rows[0].cells.size()) ? tbl.rows[0].cells[c].align : ParagraphAlign::Left,
-                  });
-                }
-                cur_row_y += hdr_h;
-                seg_row_y.push_back(cur_row_y);
-                seg_row_heights.push_back(hdr_h);
+          const bool keep = tbl.rows[r].cant_split || (r == 0 && has_hdr_row);
+          const auto capacity = pages.back().content_rect.height;
+          const float minimum = std::min(capacity, keep ? rh : 28.0F * z);
+          float used = 0.0F;
+          bool fresh = false;
+          while (used < rh) {
+            const auto cr = pages.back().content_rect;
+            const float room = cr.y + cr.height - cur_row_y;
+            float part_h = rh - used;
+            if (page_mode && part_h > room + 0.01F) {
+              if (!fresh && ((used == 0.0F && keep && rh <= capacity) || room < minimum)) {
+                fresh = true;
+                continue_table(r, minimum);
+                continue;
               }
+              // Break at a line boundary shared by the cells whenever the row can be split.
+              float cut = used + room;
+              float last_cut;
+              do {
+                last_cut = cut;
+                for (const auto& cell : grid[r]) {
+                  if (!cell.layout || cell.skip || cell.row_span > 1) continue;
+                  const float inset = cell_inset(cell, rh);
+                  const auto lines = cell.layout->Lines();
+                  const auto next = std::lower_bound(lines.begin(), lines.end(), cut - inset - 0.01F,
+                      [](const auto& line, float y) { return line.bounds.y < y; });
+                  if (next == lines.begin()) continue;
+                  const auto& line = (next - 1)->bounds;
+                  if (inset + line.y + line.height > cut + 0.01F) cut = inset + line.y;
+                }
+              } while (cut < last_cut && cut > used + cell_py);
+              if (cut <= used + cell_py && !fresh) {
+                fresh = true;
+                continue_table(r, std::min(capacity, rh));
+                continue;
+              }
+              part_h = cut > used + cell_py ? cut - used : room;
             }
+            row_parts[r].push_back({seg_page_idx, seg_tx, cur_row_y, part_h});
+            cur_row_y += part_h;
+            seg_row_y.push_back(cur_row_y);
+            seg_row_heights.push_back(part_h);
+            used += part_h;
+            fresh = true;
+            if (used + 0.01F < rh) continue_table(r, minimum);
+            else break;
           }
-          row_page[r] = seg_page_idx;
-          row_abs_y[r] = cur_row_y;
-          cur_row_y += rh;
-          seg_row_y.push_back(cur_row_y);
-          seg_row_heights.push_back(rh);
         }
         flush_table_segment(true);
 
@@ -842,7 +938,7 @@ struct WordLayoutEngine {
             slot.block_index = bi;
             slot.row = r;
             slot.col = c;
-            slot.page_index = row_page[r];
+            slot.page_index = row_parts[r].front().page;
             if (!slots.empty()) total_length += 1;
             slot.doc_start = total_length;
             slot.plain_text = std::move(cp.plain);
@@ -850,28 +946,27 @@ struct WordLayoutEngine {
             total_length = slot.doc_end;
 
             const std::size_t c_end = std::min(col_count, c + static_cast<std::size_t>(cp.col_span));
-            const float cell_x = pages[row_page[r]].content_rect.x +
-                                 (tbl.table_align == ParagraphAlign::Center ? std::max(0.0F, (content_w - total_tbl_w) * 0.5F)
-                                  : (tbl.table_align == ParagraphAlign::Right ? std::max(0.0F, content_w - total_tbl_w) : 0.0F)) +
-                                 col_offsets[c];
             const float cell_w = col_offsets[c_end] - col_offsets[c];
-            const float cell_y = row_abs_y[r];
             float cell_h = 0.0F;
-            for (std::size_t k = 0; k < cp.row_span && r + k < row_heights.size(); ++k) {
-              if (row_page[r + k] != row_page[r]) break;
-              cell_h += row_heights[r + k];
+            const auto end_row = std::min(grid.size(), r + cp.row_span);
+            for (auto i = r; i < end_row; ++i) cell_h += row_heights[i];
+            const float inset = cell_inset(cp, cell_h);
+            float offset = 0.0F;
+            WordFragment* last = nullptr;
+            for (auto i = r; i < end_row; ++i) {
+              for (const auto& part : row_parts[i]) {
+                const float x = part.x + col_offsets[c];
+                if (last && last->page_index == part.page && last->box_rect.x == x) {
+                  last->box_rect.height += part.height;
+                } else {
+                  last = last ? &slot.continuations.emplace_back() : static_cast<WordFragment*>(&slot);
+                  last->page_index = part.page;
+                  last->box_rect = {x, part.y, cell_w, part.height};
+                  last->text_origin = {x + cell_px, part.y + inset - offset};
+                }
+                offset += part.height;
+              }
             }
-            if (cell_h <= 0.0F) cell_h = row_heights[r];
-
-            float text_y = cell_y + cell_py;
-            if (cp.valign == TableVerticalAlign::Center) {
-              text_y = cell_y + std::max(cell_py, (cell_h - cp.text_h) * 0.5F);
-            } else if (cp.valign == TableVerticalAlign::Bottom) {
-              text_y = cell_y + std::max(cell_py, cell_h - cp.text_h - cell_py);
-            }
-
-            slot.box_rect = {cell_x, cell_y, cell_w, cell_h};
-            slot.text_origin = {cell_x + cell_px, text_y};
             slot.cell_fill = cp.fill;
             slot.cell_is_header = cp.is_hdr;
             slot.table_show_borders = tbl.show_borders;
@@ -1110,7 +1205,22 @@ struct WordLayoutEngine {
           const Point d = page_deltas[sl.page_index];
           sl.box_rect.x += d.x; sl.box_rect.y += d.y;
           sl.text_origin.x += d.x; sl.text_origin.y += d.y;
+          sl.marker_rect.x += d.x; sl.marker_rect.y += d.y;
+          for (auto& part : sl.continuations) {
+            const auto shift = page_deltas[part.page_index];
+            part.text_origin.x += shift.x;
+            part.text_origin.y += shift.y;
+            part.box_rect.x += shift.x;
+            part.box_rect.y += shift.y;
+          }
         }
+      }
+      for (auto& header : repeat_headers) {
+        const auto d = page_deltas[header.page_index];
+        header.box_rect.x += d.x;
+        header.box_rect.y += d.y;
+        header.text_origin.x += d.x;
+        header.text_origin.y += d.y;
       }
       for (auto& tbl : tables) {
         if (tbl.page_index < page_deltas.size()) {
@@ -1170,34 +1280,28 @@ struct WordLayoutEngine {
 
   TextPosition HitTest(Point doc_point, std::size_t* out_slot_index = nullptr) const {
     if (slots.empty()) return TextPosition{0, TextAffinity::Downstream};
-    // First check exact box hit (critical for table cells!)
-    for (std::size_t i = 0; i < slots.size(); ++i) {
-      const auto& sl = slots[i];
-      if (sl.box_rect.Contains(doc_point) && sl.layout) {
-        if (out_slot_index) *out_slot_index = i;
-        const TextPosition local = sl.layout->HitTest({doc_point.x - sl.text_origin.x, doc_point.y - sl.text_origin.y});
-        return TextPosition{sl.doc_start + std::clamp<TextOffset>(local.offset, 0, sl.Length()), local.affinity};
-      }
-    }
-    // Nearest slot vertically (and horizontally for table rows)
     std::size_t best = 0;
+    const WordFragment* nearest = &slots.front();
     float best_dist = 1e30F;
-    for (std::size_t i = 0; i < slots.size(); ++i) {
-      const Rect& b = slots[i].box_rect;
-      const float dy = (doc_point.y < b.y) ? (b.y - doc_point.y)
-                                           : ((doc_point.y > b.y + b.height) ? (doc_point.y - (b.y + b.height)) : 0.0F);
-      const float dx = (doc_point.x < b.x) ? (b.x - doc_point.x)
-                                           : ((doc_point.x > b.x + b.width) ? (doc_point.x - (b.x + b.width)) : 0.0F);
-      const float score = dy * 4.0F + dx;
-      if (score < best_dist) {
-        best_dist = score;
-        best = i;
-      }
+    for (std::size_t i = 0; i < slots.size() && best_dist > 0; ++i) {
+      slots[i].ForEachFragment([&](const WordFragment& part) {
+        const auto& b = part.box_rect;
+        const float dy = std::max({b.y - doc_point.y, doc_point.y - (b.y + b.height), 0.0F});
+        const float dx = std::max({b.x - doc_point.x, doc_point.x - (b.x + b.width), 0.0F});
+        const float score = dy * 4.0F + dx;
+        if (score < best_dist) {
+          best_dist = score;
+          best = i;
+          nearest = &part;
+        }
+      });
     }
     if (out_slot_index) *out_slot_index = best;
     const auto& sl = slots[best];
     if (!sl.layout) return TextPosition{sl.doc_start, TextAffinity::Downstream};
-    const TextPosition local = sl.layout->HitTest({doc_point.x - sl.text_origin.x, doc_point.y - sl.text_origin.y});
+    const auto origin = nearest->text_origin;
+    const auto y = std::clamp(doc_point.y, nearest->box_rect.y, nearest->box_rect.y + nearest->box_rect.height - 0.01F);
+    const TextPosition local = sl.layout->HitTest({doc_point.x - origin.x, y - origin.y});
     return TextPosition{sl.doc_start + std::clamp<TextOffset>(local.offset, 0, sl.Length()), local.affinity};
   }
 
@@ -1208,8 +1312,7 @@ struct WordLayoutEngine {
     if (!sl.layout) return {sl.text_origin.x, sl.text_origin.y, 1.5F, 16.0F};
     const TextOffset local = std::clamp<TextOffset>(pos.offset - sl.doc_start, 0, sl.Length());
     Rect r = sl.layout->CaretRect(TextPosition{local, pos.affinity});
-    r.x += sl.text_origin.x;
-    r.y += sl.text_origin.y;
+    r = sl.ToCanvas(r);
     r.width = std::max(1.6F, r.width);
     r.height = std::max(14.0F, r.height);
     return r;
@@ -1225,8 +1328,7 @@ struct WordLayoutEngine {
       const TextOffset le = std::min<TextOffset>(sl.Length(), range.end - sl.doc_start);
       if (ls >= le) continue;
       for (Rect r : sl.layout->RangeRects(TextRange{ls, le})) {
-        r.x += sl.text_origin.x;
-        r.y += sl.text_origin.y;
+        r = sl.ToCanvas(r);
         out.push_back(r);
       }
     }
@@ -1412,7 +1514,7 @@ public:
       std::size_t hit_slot = 0;
       const TextPosition hit = layout_.HitTest(doc_pt, &hit_slot);
       const auto& sl = layout_.slots[hit_slot];
-      if (!sl.box_rect.Contains(doc_pt)) return false;
+      if (!sl.Intersects({doc_pt.x, doc_pt.y, 0.1F, 0.1F})) return false;
       auto doc = ControllerAccess::SharedDoc(shared_->controller);
       if (doc && doc->AsWord() && sl.block_index < doc->AsWord()->blocks.size()) {
         const auto& blk = doc->AsWord()->blocks[sl.block_index];
@@ -2318,12 +2420,12 @@ private:
       const std::size_t li = sl.layout->LineIndex({local, pos.affinity});
       if (down && li + 1 < lines.size()) {
         const Rect& nb = lines[li + 1].bounds;
-        const TextPosition hit = sl.layout->HitTest({*preferred_x_ - sl.text_origin.x, nb.y + nb.height * 0.5F});
+        const TextPosition hit = sl.layout->HitTest({*preferred_x_ - sl.FragmentAt(nb.y).text_origin.x, nb.y + nb.height * 0.5F});
         return {sl.doc_start + hit.offset, hit.affinity};
       }
       if (!down && li > 0) {
         const Rect& pb = lines[li - 1].bounds;
-        const TextPosition hit = sl.layout->HitTest({*preferred_x_ - sl.text_origin.x, pb.y + pb.height * 0.5F});
+        const TextPosition hit = sl.layout->HitTest({*preferred_x_ - sl.FragmentAt(pb.y).text_origin.x, pb.y + pb.height * 0.5F});
         return {sl.doc_start + hit.offset, hit.affinity};
       }
     }
@@ -2332,7 +2434,7 @@ private:
       const auto& nsl = layout_.slots[si + 1];
       if (nsl.layout && !nsl.layout->Lines().empty()) {
         const Rect& nb = nsl.layout->Lines().front().bounds;
-        const TextPosition hit = nsl.layout->HitTest({*preferred_x_ - nsl.text_origin.x, nb.y + nb.height * 0.5F});
+        const TextPosition hit = nsl.layout->HitTest({*preferred_x_ - nsl.FragmentAt(nb.y).text_origin.x, nb.y + nb.height * 0.5F});
         return {nsl.doc_start + hit.offset, hit.affinity};
       }
       return {nsl.doc_start, TextAffinity::Downstream};
@@ -2341,7 +2443,7 @@ private:
       const auto& psl = layout_.slots[si - 1];
       if (psl.layout && !psl.layout->Lines().empty()) {
         const Rect& pb = psl.layout->Lines().back().bounds;
-        const TextPosition hit = psl.layout->HitTest({*preferred_x_ - psl.text_origin.x, pb.y + pb.height * 0.5F});
+        const TextPosition hit = psl.layout->HitTest({*preferred_x_ - psl.FragmentAt(pb.y).text_origin.x, pb.y + pb.height * 0.5F});
         return {psl.doc_start + hit.offset, hit.affinity};
       }
       return {psl.doc_end, TextAffinity::Upstream};
@@ -2455,7 +2557,15 @@ public:
     if (layout.valid && !layout.pages.empty()) {
       const TextSelection sel = client_->CurrentDocSelection();
       const std::size_t si = layout.SlotIndexForDocOffset(sel.active);
-      const std::size_t active_pg = (si < layout.slots.size()) ? (layout.slots[si].page_index + 1) : 1;
+      std::size_t active_pg = 1;
+      if (si < layout.slots.size()) {
+        const auto& slot = layout.slots[si];
+        active_pg = slot.page_index + 1;
+        if (slot.layout && !slot.continuations.empty()) {
+          auto caret = slot.layout->CaretRect({std::clamp(sel.active - slot.doc_start, TextOffset{0}, slot.Length()), sel.affinity});
+          active_pg = slot.FragmentAt(caret.y + caret.height * 0.5F).page_index + 1;
+        }
+      }
       ControllerAccess::SetWordPageMetrics(shared_->controller, active_pg, layout.pages.size());
     }
 
@@ -3181,21 +3291,24 @@ public:
     const auto [sel_tr, sel_tc] = shared_->controller.Word().SelectedTableCell();
     for (std::size_t si = 0; si < layout.slots.size(); ++si) {
       const auto& sl = layout.slots[si];
-      if (!sl.is_table_cell || !sl.box_rect.Intersects(visible)) continue;
+      if (!sl.is_table_cell || !sl.Intersects(visible)) continue;
       const bool active_cell = !multi_slot_sel && (sl.block_index == sel_blk && sl.row == sel_tr && sl.col == sel_tc);
-      paint.DrawRect(sl.box_rect, active_cell ? Color::Rgb(240, 246, 255) : sl.cell_fill);
-      if (is_full_cell_highlighted(si, sl)) {
-        paint.DrawRect(sl.box_rect, sel_fill);
-      }
-      if (sl.table_show_borders && sl.table_border_preset == TableBorderPreset::All) {
-        paint.DrawBorder(sl.box_rect, sl.table_border_color, StrokeStyle{.width = 0.75F});
-      } else if (sl.table_border_preset == TableBorderPreset::None && shared_->options.editable &&
-                 sl.block_index == sel_blk) {
-        paint.DrawBorder(sl.box_rect, Color::Rgb(220, 226, 236), StrokeStyle{.width = 0.5F});
-      }
-      if (active_cell) {
-        paint.DrawBorder(sl.box_rect, accent, StrokeStyle{.width = 1.6F});
-      }
+      sl.ForEachFragment([&](const WordFragment& part) {
+        if (!part.box_rect.Intersects(visible)) return;
+        paint.DrawRect(part.box_rect, active_cell ? Color::Rgb(240, 246, 255) : sl.cell_fill);
+        if (is_full_cell_highlighted(si, sl)) {
+          paint.DrawRect(part.box_rect, sel_fill);
+        }
+        if (sl.table_show_borders && sl.table_border_preset == TableBorderPreset::All) {
+          paint.DrawBorder(part.box_rect, sl.table_border_color, StrokeStyle{.width = 0.75F});
+        } else if (sl.table_border_preset == TableBorderPreset::None && shared_->options.editable &&
+                   sl.block_index == sel_blk) {
+          paint.DrawBorder(part.box_rect, Color::Rgb(220, 226, 236), StrokeStyle{.width = 0.5F});
+        }
+        if (active_cell) {
+          paint.DrawBorder(part.box_rect, accent, StrokeStyle{.width = 1.6F});
+        }
+      });
     }
     // Paint repeating table header rows on continuation pages
     for (const auto& rh : layout.repeat_headers) {
@@ -3293,19 +3406,22 @@ public:
     const auto active_match_blk = active && active->kind == SearchMatchKind::Content ? active->block_index : std::nullopt;
 
     for (const auto& sl : layout.slots) {
-      if (sl.is_table_cell || !sl.box_rect.Intersects(visible)) continue;
-      if (sl.is_textbox) {
-        const bool active_tb = (sl.block_index == sel_blk);
-        paint.DrawRect(sl.box_rect, Color::Rgb(245, 249, 255), CornerRadii{5.0F});
-        paint.DrawBorder(sl.box_rect, active_tb ? accent : Color::Rgb(166, 195, 236),
-                         StrokeStyle{.width = active_tb ? 1.6F : 1.25F}, CornerRadii{5.0F});
-      } else if (sl.shading.alpha > 0.01F) {
-        paint.DrawRect(sl.box_rect, sl.shading, CornerRadii{2.0F});
-      }
-      if (sl.is_quote) {
-        paint.DrawRect({sl.box_rect.x, sl.box_rect.y + 2.0F, 3.5F * z, std::max(12.0F, sl.box_rect.height - 4.0F)},
-                       accent, CornerRadii{1.5F});
-      }
+      if (sl.is_table_cell || !sl.Intersects(visible)) continue;
+      sl.ForEachFragment([&](const WordFragment& part) {
+        if (!part.box_rect.Intersects(visible)) return;
+        if (sl.is_textbox) {
+          const bool active_tb = (sl.block_index == sel_blk);
+          paint.DrawRect(part.box_rect, Color::Rgb(245, 249, 255), CornerRadii{5.0F});
+          paint.DrawBorder(part.box_rect, active_tb ? accent : Color::Rgb(166, 195, 236),
+                           StrokeStyle{.width = active_tb ? 1.6F : 1.25F}, CornerRadii{5.0F});
+        } else if (sl.shading.alpha > 0.01F) {
+          paint.DrawRect(part.box_rect, sl.shading, CornerRadii{2.0F});
+        }
+        if (sl.is_quote) {
+          paint.DrawRect({part.box_rect.x, part.box_rect.y + 2.0F, 3.5F * z, std::max(12.0F, part.box_rect.height - 4.0F)},
+                         accent, CornerRadii{1.5F});
+        }
+      });
       if (!sl.marker_text.empty()) {
         paint.DrawText(sl.marker_rect, sl.marker_text,
                        TextStyle{Font::System(12.5F * z).WithWeight(FontWeight::SemiBold),
@@ -3313,8 +3429,8 @@ public:
                        TextLayoutOptions{.align = TextAlign::Trailing});
       }
       if (shared_->controller.Word().ShowFormattingMarks() && sl.layout) {
-        const Rect cr = sl.layout->CaretRect(TextPosition{sl.Length(), TextAffinity::Downstream});
-        paint.DrawText({sl.text_origin.x + cr.x + 2.0F, sl.text_origin.y + cr.y, 14.0F * z, std::max(14.0F * z, cr.height)},
+        const Rect cr = sl.ToCanvas(sl.layout->CaretRect(TextPosition{sl.Length(), TextAffinity::Downstream}));
+        paint.DrawText({cr.x + 2.0F, cr.y, 14.0F * z, std::max(14.0F * z, cr.height)},
                        "\xC2\xB6", TextStyle{Font::System(10.5F * z), Color::Rgb(118, 152, 206)});
       }
     }
@@ -3323,7 +3439,7 @@ public:
     if (!search_q.empty()) {
       const SearchOptions sopts = shared_->controller.ActiveSearchOptions();
       for (const auto& sl : layout.slots) {
-        if (!sl.layout || !sl.box_rect.Intersects(visible) || sl.plain_text.empty()) continue;
+        if (!sl.layout || !sl.Intersects(visible) || sl.plain_text.empty()) continue;
         const auto spans = FindQuerySpans(sl.plain_text, search_q, sopts);
         bool first_in_active = (active_match_blk && *active_match_blk == sl.block_index);
         for (const auto& [b0, b1] : spans) {
@@ -3332,8 +3448,7 @@ public:
           const Color hit_col = first_in_active ? Color::Rgb(255, 168, 38, 0.72F) : Color::Rgb(255, 240, 128, 0.75F);
           first_in_active = false;
           for (Rect hr : sl.layout->RangeRects(TextRange{u0, u1})) {
-            hr.x += sl.text_origin.x;
-            hr.y += sl.text_origin.y;
+            hr = sl.ToCanvas(hr);
             if (hr.Intersects(visible)) {
               paint.DrawRect(hr, hit_col, CornerRadii{2.0F});
             }
@@ -3345,15 +3460,14 @@ public:
     if (has_range_sel) {
       for (std::size_t si = 0; si < layout.slots.size(); ++si) {
         const auto& sl = layout.slots[si];
-        if (!sl.layout || !sl.box_rect.Intersects(visible)) continue;
+        if (!sl.layout || !sl.Intersects(visible)) continue;
         if (sel_range.end <= sl.doc_start || sel_range.start >= sl.doc_end) continue;
         if (is_full_cell_highlighted(si, sl)) continue;
         const TextOffset ls = std::max<TextOffset>(0, sel_range.start - sl.doc_start);
         const TextOffset le = std::min<TextOffset>(sl.Length(), sel_range.end - sl.doc_start);
         if (ls >= le) continue;
         for (Rect sr : sl.layout->RangeRects(TextRange{ls, le})) {
-          sr.x += sl.text_origin.x;
-          sr.y += sl.text_origin.y;
+          sr = sl.ToCanvas(sr);
           if (sr.Intersects(visible)) {
             paint.DrawRect(sr, sel_fill);
           }
@@ -3361,16 +3475,15 @@ public:
       }
     }
 
-    // 5. Paint ALL rich AttributedText layouts (paragraphs AND table cells) — ZERO style loss while editing!
     for (const auto& sl : layout.slots) {
-      if (!sl.layout || !sl.box_rect.Intersects(visible)) continue;
-      if (sl.is_table_cell) {
-        paint.PushClip(sl.box_rect);
-        sl.layout->Paint(paint, sl.text_origin);
-        paint.PopClip();
-      } else {
-        sl.layout->Paint(paint, sl.text_origin);
-      }
+      if (!sl.layout) continue;
+      sl.ForEachFragment([&](const WordFragment& part) {
+        if (!part.box_rect.Intersects(visible)) return;
+        const bool clip = sl.is_table_cell || !sl.continuations.empty();
+        if (clip) paint.PushClip(part.box_rect);
+        sl.layout->Paint(paint, part.text_origin);
+        if (clip) paint.PopClip();
+      });
     }
 
     for (const auto& vis : layout.visuals) {

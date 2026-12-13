@@ -283,9 +283,53 @@ void TestFontSettingsAndAdvancedSearchReplace() {
   EXPECT(sc.SearchMatches().empty());
 }
 
+void TestWordPagination() {
+  auto doc = OfficeDocument::CreateWord();
+  auto& word = *doc.AsWord();
+  word.blocks.clear();
+  word.show_page_numbers = false;
+  auto lines = [](std::size_t n) {
+    std::string text = "Line";
+    while (--n) text += "\nLine";
+    return text;
+  };
+  auto pages = [&]() {
+    auto result = OfficeController(doc).BuildPrintableDocument().paginate(
+        {.paper_size = {320, 140}, .printable_area = {10, 20, 300, 100}});
+    EXPECT(result.Succeeded());
+    return result.Succeeded() ? result.Value().size() : 0u;
+  };
+  doc.AppendParagraph(lines(4));
+  doc.AppendParagraph(lines(6));
+  doc.AppendParagraph(lines(2));
+  auto& middle = word.blocks[1].paragraph;
+  EXPECT(pages() == 2);
+  middle.keep_lines_together = true;
+  EXPECT(pages() == 3);
+  middle.keep_lines_together = false;
+  word.blocks[0].paragraph.runs.front().text = lines(5);
+  middle.runs.front().text = lines(5);
+  EXPECT(pages() == 3);
+  middle.widow_control = false;
+  EXPECT(pages() == 2);
+
+  word.blocks[0].paragraph.runs.front().text = lines(4);
+  auto& table = word.blocks[1];
+  table.kind = BlockKind::Table;
+  auto& row = table.table.rows.emplace_back();
+  auto& run = row.cells.emplace_back().paragraphs.emplace_back().runs.emplace_back();
+  run.text = lines(6);
+  EXPECT(pages() == 2);
+  row.cant_split = true;
+  EXPECT(pages() == 3);
+  run.text = lines(40);
+  EXPECT(pages() >= 6);
+}
+
 } // namespace
 
 void RunWordFeatureTests() {
+  TestWordPagination();
   TestParagraphSettingsApplyAndRoundTrip();
   TestParagraphSettingsClampAndBodyLevel();
   TestParagraphIndentGeometryAndSpacing();
