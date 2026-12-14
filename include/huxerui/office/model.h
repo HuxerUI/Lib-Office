@@ -42,6 +42,22 @@ enum class ParagraphAlign {
   Justify,
 };
 
+/// @brief Line style for individual spreadsheet or table cell borders.
+enum class CellBorderStyle : std::uint8_t {
+  /// No border drawn on this edge.
+  None = 0,
+  /// Standard thin solid rule.
+  Thin = 1,
+  /// Medium solid rule.
+  Medium = 2,
+  /// Thick heavy solid rule.
+  Thick = 3,
+  /// Dashed border rule.
+  Dashed = 4,
+  /// Double parallel rule (such as accounting totals).
+  Double = 5,
+};
+
 /// @brief Dynamic page values resolved after pagination in a Word header or footer.
 enum class PageField : std::uint8_t {
   /// The current page number (PAGE).

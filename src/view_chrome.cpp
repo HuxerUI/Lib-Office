@@ -2394,7 +2394,13 @@ View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, Popup
   ParagraphAlign init_ha = ParagraphAlign::Left;
   TableVerticalAlign init_va = TableVerticalAlign::Center;
   bool init_wrap = false;
+  bool init_shrink = false;
+  int init_rot = 0;
+  std::uint8_t init_indent = 0;
   CellBorderPreset init_border = CellBorderPreset::All;
+  CellBorderStyle init_bstyle = CellBorderStyle::Thin;
+  bool init_diag_dn = false;
+  bool init_diag_up = false;
   std::string init_fill;
   if (const OfficeDocument* d = controller.Document(); d && d->AsWorkbook()) {
     const auto& sheets = d->AsWorkbook()->sheets;
@@ -2410,6 +2416,13 @@ View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, Popup
         init_ha = (c->align == ParagraphAlign::Default) ? ParagraphAlign::Left : c->align;
         init_va = c->vertical_align;
         init_wrap = c->wrap_text;
+        init_shrink = c->shrink_to_fit;
+        init_rot = c->text_rotation_deg;
+        init_indent = c->indent_level;
+        if (c->EffectiveBorderBottom() != CellBorderStyle::None) init_bstyle = c->EffectiveBorderBottom();
+        else if (c->EffectiveBorderTop() != CellBorderStyle::None) init_bstyle = c->EffectiveBorderTop();
+        init_diag_dn = (c->border_diag_down_style != CellBorderStyle::None);
+        init_diag_up = (c->border_diag_up_style != CellBorderStyle::None);
         init_fill = c->fill_rgb;
       }
     }
@@ -2419,14 +2432,26 @@ View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, Popup
   auto ha_st = UseState(init_ha);
   auto va_st = UseState(init_va);
   auto wrap_st = UseState(init_wrap);
+  auto shrink_st = UseState(init_shrink);
+  auto rot_st = UseState(init_rot);
+  auto indent_st = UseState<int>(static_cast<int>(init_indent));
   auto border_st = UseState(init_border);
+  auto bstyle_st = UseState(init_bstyle);
+  auto diag_dn_st = UseState(init_diag_dn);
+  auto diag_up_st = UseState(init_diag_up);
   auto fill_st = UseState(init_fill);
 
   const NumberFormatPreset cur_num = num_st;
   const ParagraphAlign cur_ha = ha_st;
   const TableVerticalAlign cur_va = va_st;
   const bool cur_wrap = wrap_st;
+  const bool cur_shrink = shrink_st;
+  const int cur_rot = rot_st;
+  const int cur_indent = indent_st;
   const CellBorderPreset cur_border = border_st;
+  const CellBorderStyle cur_bstyle = bstyle_st;
+  const bool cur_diag_dn = diag_dn_st;
+  const bool cur_diag_up = diag_up_st;
   const std::string cur_fill = fill_st;
 
   Views fill_dots;
@@ -2491,24 +2516,83 @@ View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, Popup
                  FontSlant::Normal, TextDecoration::None, [border_st] { border_st = CellBorderPreset::None; }, 54.0F),
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
     Row {
+      Text(Tr(strings::dlg_cell_border_style)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}).With(Grow()),
+      MiniToggle(Tr(strings::border_thin), pal, cur_bstyle == CellBorderStyle::Thin, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [bstyle_st] { bstyle_st = CellBorderStyle::Thin; }, 38.0F),
+      MiniToggle(Tr(strings::border_medium), pal, cur_bstyle == CellBorderStyle::Medium, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [bstyle_st] { bstyle_st = CellBorderStyle::Medium; }, 42.0F),
+      MiniToggle(Tr(strings::border_thick), pal, cur_bstyle == CellBorderStyle::Thick, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [bstyle_st] { bstyle_st = CellBorderStyle::Thick; }, 38.0F),
+      MiniToggle(Tr(strings::border_dashed), pal, cur_bstyle == CellBorderStyle::Dashed, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [bstyle_st] { bstyle_st = CellBorderStyle::Dashed; }, 42.0F),
+      MiniToggle(Tr(strings::border_double), pal, cur_bstyle == CellBorderStyle::Double, true, FontWeight::Regular,
+                 FontSlant::Normal, TextDecoration::None, [bstyle_st] { bstyle_st = CellBorderStyle::Double; }, 42.0F),
+    }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      Text(Tr(strings::dlg_cell_diagonal)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}).With(Grow()),
+      MiniToggle("\\", pal, cur_diag_dn, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                 [diag_dn_st, cur_diag_dn] { diag_dn_st = !cur_diag_dn; }, 34.0F),
+      MiniToggle("/", pal, cur_diag_up, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                 [diag_up_st, cur_diag_up] { diag_up_st = !cur_diag_up; }, 34.0F),
+      Text(Tr(strings::dlg_cell_indent)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
+      MiniToggle("-", pal, false, cur_indent > 0, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                 [indent_st, cur_indent] { if (cur_indent > 0) indent_st = cur_indent - 1; }, 22.0F),
+      Text(std::to_string(cur_indent)).Align(TextAlign::Center)
+          .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), pal.ink})
+          .With(Frame{.width = 20.0F}),
+      MiniToggle("+", pal, false, cur_indent < 15, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                 [indent_st, cur_indent] { if (cur_indent < 15) indent_st = cur_indent + 1; }, 22.0F),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      Text(Tr(strings::dlg_cell_rotation)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}).With(Grow()),
+      MiniToggle("0\xC2\xB0", pal, cur_rot == 0, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                 [rot_st] { rot_st = 0; }, 34.0F),
+      MiniToggle("45\xC2\xB0", pal, cur_rot == 45, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                 [rot_st] { rot_st = 45; }, 36.0F),
+      MiniToggle("90\xC2\xB0", pal, cur_rot == 90, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                 [rot_st] { rot_st = 90; }, 36.0F),
+      MiniToggle("-45\xC2\xB0", pal, cur_rot == -45, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                 [rot_st] { rot_st = -45; }, 40.0F),
+      MiniToggle("V", pal, cur_rot == 255, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                 [rot_st] { rot_st = 255; }, 28.0F),
+    }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
       Text(Tr(strings::dlg_cell_fill)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
       Row { std::move(fill_dots) }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
     }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
     Row {
       Row {
-        cur_wrap ? OfficeIcon(IconKind::Check, Color::White(), 11.0F)
-                 : View(Column {}.With(Frame{.width = 11.0F, .height = 11.0F})),
-      }.With(
-          Frame{.width = 16.0F, .height = 16.0F},
-          MainAlign(MainAxisAlignment::Center),
-          CrossAlign(CrossAxisAlignment::Center),
-          Background(cur_wrap ? pal.accent : pal.surface),
-          Border(cur_wrap ? pal.accent : pal.border_strong, 1.0F),
-          CornerRadius(3.0F)),
-      Text(Tr(strings::dlg_cell_wrap)).Style(TextStyle{Font::System(11.5F), pal.ink}),
-    }.With(Spacing(7.0F), Padding(EdgeInsets::Symmetric(2.0F, 2.0F)),
-           CrossAlign(CrossAxisAlignment::Center), PointerCursor(PointerCursorKind::Hand))
-        .OnClick([wrap_st, cur_wrap] { wrap_st = !cur_wrap; }),
+        Row {
+          cur_wrap ? OfficeIcon(IconKind::Check, Color::White(), 11.0F)
+                   : View(Column {}.With(Frame{.width = 11.0F, .height = 11.0F})),
+        }.With(
+            Frame{.width = 16.0F, .height = 16.0F},
+            MainAlign(MainAxisAlignment::Center),
+            CrossAlign(CrossAxisAlignment::Center),
+            Background(cur_wrap ? pal.accent : pal.surface),
+            Border(cur_wrap ? pal.accent : pal.border_strong, 1.0F),
+            CornerRadius(3.0F)),
+        Text(Tr(strings::dlg_cell_wrap)).Style(TextStyle{Font::System(11.5F), pal.ink}),
+      }.With(Spacing(6.0F), Padding(EdgeInsets::Symmetric(2.0F, 2.0F)),
+             CrossAlign(CrossAxisAlignment::Center), PointerCursor(PointerCursorKind::Hand))
+          .OnClick([wrap_st, cur_wrap] { wrap_st = !cur_wrap; }),
+      Spacer(),
+      Row {
+        Row {
+          cur_shrink ? OfficeIcon(IconKind::Check, Color::White(), 11.0F)
+                     : View(Column {}.With(Frame{.width = 11.0F, .height = 11.0F})),
+        }.With(
+            Frame{.width = 16.0F, .height = 16.0F},
+            MainAlign(MainAxisAlignment::Center),
+            CrossAlign(CrossAxisAlignment::Center),
+            Background(cur_shrink ? pal.accent : pal.surface),
+            Border(cur_shrink ? pal.accent : pal.border_strong, 1.0F),
+            CornerRadius(3.0F)),
+        Text(Tr(strings::dlg_cell_shrink)).Style(TextStyle{Font::System(11.5F), pal.ink}),
+      }.With(Spacing(6.0F), Padding(EdgeInsets::Symmetric(2.0F, 2.0F)),
+             CrossAlign(CrossAxisAlignment::Center), PointerCursor(PointerCursorKind::Hand))
+          .OnClick([shrink_st, cur_shrink] { shrink_st = !cur_shrink; }),
+    }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
     Row {
       Spacer(),
       MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
@@ -2521,19 +2605,32 @@ View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, Popup
           Background(pal.accent),
           CornerRadius(4.0F),
           PointerCursor(PointerCursorKind::Hand))
-          .OnClick([controller, num_st, ha_st, va_st, wrap_st, border_st, fill_st, init_wrap, ctx] {
+          .OnClick([controller, num_st, ha_st, va_st, wrap_st, shrink_st, rot_st, indent_st,
+                    border_st, bstyle_st, diag_dn_st, diag_up_st, fill_st, init_wrap, init_shrink, ctx] {
             const NumberFormatPreset n = num_st;
             const ParagraphAlign ha = ha_st;
             const TableVerticalAlign va = va_st;
             const bool wr = wrap_st;
+            const bool sh = shrink_st;
+            const int rt = rot_st;
+            const int ind = indent_st;
             const CellBorderPreset bd = border_st;
+            const CellBorderStyle bs = bstyle_st;
+            const bool ddn = diag_dn_st;
+            const bool dup = diag_up_st;
             const std::string fl = fill_st;
             controller.Spreadsheet().FormatNumber(n);
             controller.Spreadsheet().SetActiveCellAlign(ha);
             controller.Spreadsheet().SetActiveCellVerticalAlign(va);
-            controller.Spreadsheet().SetBorders(bd);
+            controller.Spreadsheet().SetBorderStyle(bd, bs);
+            controller.Spreadsheet().SetDiagonalBorders(
+                ddn ? bs : CellBorderStyle::None,
+                dup ? bs : CellBorderStyle::None);
+            controller.Spreadsheet().SetActiveCellTextRotation(rt);
+            controller.Spreadsheet().SetActiveCellIndent(static_cast<std::uint8_t>(std::clamp(ind, 0, 15)));
             controller.Spreadsheet().SetActiveCellFillColor(fl);
             if (wr != init_wrap) controller.Spreadsheet().ToggleActiveCellWrapText();
+            if (sh != init_shrink) controller.Spreadsheet().ToggleActiveCellShrinkToFit();
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),

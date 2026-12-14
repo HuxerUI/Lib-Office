@@ -851,9 +851,48 @@ public:
 
     struct CellText {
       Rect rect;
+      Rect clip_rect;
       std::string value;
       TextStyle style;
       TextLayoutOptions options;
+      int rotation_deg = 0;
+      std::vector<OfficeRun> rich_runs;
+      std::string default_family;
+      float base_font_px = 12.0F;
+      Color default_color = Color::Black();
+      float zoom = 1.0F;
+    };
+    auto draw_styled_border = [](PaintContext& pc, Point a, Point b, CellBorderStyle st, Color col) {
+      if (st == CellBorderStyle::None) return;
+      if (st == CellBorderStyle::Medium) {
+        pc.DrawLine(a, b, col, StrokeStyle{.width = 2.0F});
+      } else if (st == CellBorderStyle::Thick) {
+        pc.DrawLine(a, b, col, StrokeStyle{.width = 3.0F});
+      } else if (st == CellBorderStyle::Dashed) {
+        const float dx = b.x - a.x;
+        const float dy = b.y - a.y;
+        const float len = std::hypot(dx, dy);
+        if (len < 1.0F) return;
+        const float ux = dx / len;
+        const float uy = dy / len;
+        const StrokeStyle thin{.width = 1.25F};
+        for (float d = 0.0F; d < len; d += 7.0F) {
+          const float d2 = std::min(len, d + 4.0F);
+          pc.DrawLine({a.x + ux * d, a.y + uy * d}, {a.x + ux * d2, a.y + uy * d2}, col, thin);
+        }
+      } else if (st == CellBorderStyle::Double) {
+        const float dx = b.x - a.x;
+        const float dy = b.y - a.y;
+        const float len = std::hypot(dx, dy);
+        if (len < 1.0F) return;
+        const float nx = -dy / len * 1.15F;
+        const float ny = dx / len * 1.15F;
+        const StrokeStyle thin{.width = 1.0F};
+        pc.DrawLine({a.x - nx, a.y - ny}, {b.x - nx, b.y - ny}, col, thin);
+        pc.DrawLine({a.x + nx, a.y + ny}, {b.x + nx, b.y + ny}, col, thin);
+      } else {
+        pc.DrawLine(a, b, col, StrokeStyle{.width = 1.25F});
+      }
     };
     std::vector<CellText> cell_text;
     auto draw_cell_rect = [&](std::uint32_t r, std::uint32_t c, float x, float y, float w, float h, bool is_merged) {
@@ -963,9 +1002,20 @@ public:
           Color txt_c = is_err ? danger
                                : (!cell->text_rgb.empty() ? ParseHexColor(cell->text_rgb, ink) : ink);
           if (!is_err && cf_text_override.has_value()) txt_c = *cf_text_override;
-          const float csz = static_cast<float>(cell->font_size_pt.value_or(ws.normal_font_size_pt) / 0.75) * m.zoom;
-          Rect rect{x + 2.0F, y, std::max(0.0F, w - 2.0F - right_pad), h};
-          if (cell->type == CellValueType::String && !cell->wrap_text && !is_merged && !show_af_btn) {
+          float csz = static_cast<float>(cell->font_size_pt.value_or(ws.normal_font_size_pt) / 0.75) * m.zoom;
+          const float indent_px = static_cast<float>(cell->indent_level) * 10.0F * m.zoom;
+          const float pad_l = 2.0F + ((ta == TextAlign::Leading) ? indent_px : 0.0F);
+          const float pad_r = right_pad + ((ta == TextAlign::Trailing) ? indent_px : 0.0F);
+          Rect rect{x + pad_l, y, std::max(0.0F, w - pad_l - pad_r), h};
+          const Rect cell_clip{x + 1.0F, y + 1.0F, std::max(0.0F, w - 2.0F), std::max(0.0F, h - 2.0F)};
+          if (cell->shrink_to_fit && !cell->wrap_text && cell->text_rotation_deg == 0 && rect.width > 8.0F) {
+            const float approx_w = static_cast<float>(disp.size()) * csz * 0.56F;
+            if (approx_w > rect.width) {
+              csz = std::max(6.5F * m.zoom, csz * (rect.width / approx_w));
+            }
+          }
+          if (cell->type == CellValueType::String && !cell->wrap_text && !cell->shrink_to_fit &&
+              cell->text_rotation_deg == 0 && !is_merged && !show_af_btn) {
             auto available = [&](std::uint32_t col) {
               auto next = lookup_cell(r, col);
               return (!next || (next->DisplayText().empty() && next->formula.empty())) && !FindMergedRange(ws, r, col);
@@ -982,13 +1032,44 @@ public:
             rect.x -= left;
             rect.width += left + right;
           }
-          TextStyle style{MakeCellFont(cell->font_family.empty() ? ws.normal_font_family : cell->font_family, csz,
+          std::string render_text = disp;
+          if (cell->text_rotation_deg == 255) {
+            std::string stacked;
+            for (std::size_t i = 0; i < disp.size();) {
+              const unsigned char ch = static_cast<unsigned char>(disp[i]);
+              std::size_t clen = 1;
+              if ((ch & 0xE0) == 0xC0) clen = 2;
+              else if ((ch & 0xF0) == 0xE0) clen = 3;
+              else if ((ch & 0xF8) == 0xF0) clen = 4;
+              clen = std::min(clen, disp.size() - i);
+              if (!stacked.empty()) stacked.push_back('\n');
+              stacked.append(disp, i, clen);
+              i += clen;
+            }
+            render_text = std::move(stacked);
+          }
+          const std::string fam = cell->font_family.empty() ? ws.normal_font_family : cell->font_family;
+          TextStyle style{MakeCellFont(fam, csz,
                                        (cell->bold || styled_bold) ? FontWeight::Bold : FontWeight::Regular,
                                        cell->italic ? FontSlant::Italic : FontSlant::Normal),
                           txt_c, cell->underline ? TextDecoration::Underline : TextDecoration::None};
-          cell_text.push_back({rect, disp, style, {.align = ta,
-                                                  .vertical_align = ToTextVerticalAlign(cell->vertical_align),
-                                                  .wrap = cell->wrap_text ? TextWrap::Word : TextWrap::NoWrap}});
+          CellText ct;
+          ct.rect = rect;
+          ct.clip_rect = (cell->text_rotation_deg != 0 || cell->shrink_to_fit) ? cell_clip : rect;
+          ct.value = std::move(render_text);
+          ct.style = style;
+          ct.options = {.align = ta,
+                        .vertical_align = ToTextVerticalAlign(cell->vertical_align),
+                        .wrap = (cell->wrap_text || cell->text_rotation_deg == 255) ? TextWrap::Word : TextWrap::NoWrap};
+          ct.rotation_deg = cell->text_rotation_deg;
+          if (!show_formulas && !cell->rich_runs.empty() && cell->text_rotation_deg == 0) {
+            ct.rich_runs = cell->rich_runs;
+            ct.default_family = fam;
+            ct.base_font_px = csz;
+            ct.default_color = txt_c;
+            ct.zoom = m.zoom;
+          }
+          cell_text.push_back(std::move(ct));
         }
         // Excel-style top-left corner error triangle on formula errors (#SPILL!, #REF!, #DIV/0!, #VALUE!, etc.)
         if (cell->type == CellValueType::Error) {
@@ -1002,14 +1083,24 @@ public:
           tri.Close();
           paint.FillPath(tri, tri_col);
         }
-        // Explicit user cell borders drawn over gridlines
-        if (cell->border_top || cell->border_bottom || cell->border_left || cell->border_right) {
+        // Explicit user cell borders (thin/medium/thick/dashed/double + diagonal) drawn over gridlines
+        const CellBorderStyle bt = cell->EffectiveBorderTop();
+        const CellBorderStyle bb = cell->EffectiveBorderBottom();
+        const CellBorderStyle bl = cell->EffectiveBorderLeft();
+        const CellBorderStyle br = cell->EffectiveBorderRight();
+        const CellBorderStyle bdd = cell->border_diag_down_style;
+        const CellBorderStyle bdu = cell->border_diag_up_style;
+        if (bt != CellBorderStyle::None || bb != CellBorderStyle::None ||
+            bl != CellBorderStyle::None || br != CellBorderStyle::None ||
+            bdd != CellBorderStyle::None || bdu != CellBorderStyle::None) {
           const Color bc = cell->border_rgb.empty() ? cell_border_default
                                                     : ParseHexColor(cell->border_rgb, cell_border_default);
-          if (cell->border_top) paint.DrawLine({x, y + 0.5F}, {x + w, y + 0.5F}, bc, line125);
-          if (cell->border_bottom) paint.DrawLine({x, y + h - 0.5F}, {x + w, y + h - 0.5F}, bc, line125);
-          if (cell->border_left) paint.DrawLine({x + 0.5F, y}, {x + 0.5F, y + h}, bc, line125);
-          if (cell->border_right) paint.DrawLine({x + w - 0.5F, y}, {x + w - 0.5F, y + h}, bc, line125);
+          draw_styled_border(paint, {x, y + 0.5F}, {x + w, y + 0.5F}, bt, bc);
+          draw_styled_border(paint, {x, y + h - 0.5F}, {x + w, y + h - 0.5F}, bb, bc);
+          draw_styled_border(paint, {x + 0.5F, y}, {x + 0.5F, y + h}, bl, bc);
+          draw_styled_border(paint, {x + w - 0.5F, y}, {x + w - 0.5F, y + h}, br, bc);
+          draw_styled_border(paint, {x + 0.5F, y + 0.5F}, {x + w - 0.5F, y + h - 0.5F}, bdd, bc);
+          draw_styled_border(paint, {x + 0.5F, y + h - 0.5F}, {x + w - 0.5F, y + 0.5F}, bdu, bc);
         }
       }
       if (show_af_btn) {
@@ -1053,8 +1144,50 @@ public:
       }
       // Paint after cell backgrounds so neighbouring blank cells can carry overflowing text.
       for (auto& text : cell_text) {
-        paint.PushClip(text.rect);
-        paint.DrawText(text.rect, std::move(text.value), text.style, text.options);
+        paint.PushClip(text.clip_rect);
+        if (!text.rich_runs.empty()) {
+          float rx = text.rect.x;
+          for (const auto& run : text.rich_runs) {
+            if (run.text.empty()) continue;
+            const float rsz = run.font_size_pt.has_value()
+                                  ? static_cast<float>(*run.font_size_pt / 0.75) * text.zoom
+                                  : text.base_font_px;
+            const std::string rfam = run.font_family.empty() ? text.default_family : run.font_family;
+            const Color rcol = run.color_rgb.empty() ? text.default_color : ParseHexColor(run.color_rgb, text.default_color);
+            const TextStyle rst{
+                MakeCellFont(rfam, rsz, run.bold ? FontWeight::Bold : FontWeight::Regular,
+                             run.italic ? FontSlant::Italic : FontSlant::Normal),
+                rcol,
+                run.underline ? TextDecoration::Underline
+                              : (run.strikethrough ? TextDecoration::StrikeThrough : TextDecoration::None)};
+            const float avail = std::max(0.0F, (text.rect.x + text.rect.width) - rx);
+            paint.DrawText({rx, text.rect.y, avail, text.rect.height}, run.text, rst,
+                           TextLayoutOptions{.align = TextAlign::Leading,
+                                             .vertical_align = text.options.vertical_align,
+                                             .wrap = TextWrap::NoWrap});
+            float adv = 0.0F;
+            for (unsigned char ch : run.text) adv += (ch >= 0x80 ? 0.55F : 0.58F) * rsz;
+            rx += std::max(4.0F, adv);
+            if (rx >= text.rect.x + text.rect.width) break;
+          }
+        } else if (text.rotation_deg != 0 && text.rotation_deg != 255) {
+          const float rad = -static_cast<float>(text.rotation_deg) * 3.14159265F / 180.0F;
+          const float cs = std::cos(rad);
+          const float sn = std::sin(rad);
+          const float cx = text.rect.x + text.rect.width * 0.5F;
+          const float cy = text.rect.y + text.rect.height * 0.5F;
+          const Transform2D rot{
+              .m11 = cs, .m12 = sn,
+              .m21 = -sn, .m22 = cs,
+              .translate_x = cx - cx * cs + cy * sn,
+              .translate_y = cy - cx * sn - cy * cs,
+          };
+          paint.PushTransform(rot);
+          paint.DrawText(text.rect, std::move(text.value), text.style, text.options);
+          paint.PopTransform();
+        } else {
+          paint.DrawText(text.rect, std::move(text.value), text.style, text.options);
+        }
         paint.PopClip();
       }
       cell_text.clear();

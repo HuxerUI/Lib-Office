@@ -767,37 +767,144 @@ bool SpreadsheetController::ToggleMergeAndCenterSelection() const {
 }
 
 bool SpreadsheetController::SetBorders(CellBorderPreset preset, std::string border_rgb) const {
+  return SetBorderStyle(preset, preset == CellBorderPreset::None ? CellBorderStyle::None : CellBorderStyle::Thin,
+                        std::move(border_rgb));
+}
+
+bool SpreadsheetController::SetBorderStyle(CellBorderPreset preset, CellBorderStyle style,
+                                           std::string border_rgb) const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
+  const bool clearing = (preset == CellBorderPreset::None || style == CellBorderStyle::None);
 
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
-      OfficeCell* cell = (preset == CellBorderPreset::None) ? ws.MutableCellAt(r, c) : EnsureSheetCell(ws, r, c);
+      OfficeCell* cell = clearing ? ws.MutableCellAt(r, c) : EnsureSheetCell(ws, r, c);
       if (!cell) continue;
-      if (preset == CellBorderPreset::All) {
+      if (clearing) {
+        cell->border_top = cell->border_bottom = cell->border_left = cell->border_right = false;
+        cell->border_top_style = cell->border_bottom_style = CellBorderStyle::None;
+        cell->border_left_style = cell->border_right_style = CellBorderStyle::None;
+        cell->border_diag_down_style = cell->border_diag_up_style = CellBorderStyle::None;
+        cell->border_rgb.clear();
+      } else if (preset == CellBorderPreset::All) {
         cell->border_top = cell->border_bottom = cell->border_left = cell->border_right = true;
+        cell->border_top_style = cell->border_bottom_style = style;
+        cell->border_left_style = cell->border_right_style = style;
         if (!border_rgb.empty()) cell->border_rgb = border_rgb;
       } else if (preset == CellBorderPreset::Outer) {
-        if (r == r0) cell->border_top = true;
-        if (r == r1) cell->border_bottom = true;
-        if (c == c0) cell->border_left = true;
-        if (c == c1) cell->border_right = true;
+        if (r == r0) { cell->border_top = true; cell->border_top_style = style; }
+        if (r == r1) { cell->border_bottom = true; cell->border_bottom_style = style; }
+        if (c == c0) { cell->border_left = true; cell->border_left_style = style; }
+        if (c == c1) { cell->border_right = true; cell->border_right_style = style; }
         if (!border_rgb.empty()) cell->border_rgb = border_rgb;
       } else if (preset == CellBorderPreset::Bottom) {
-        if (r == r1) cell->border_bottom = true;
+        if (r == r1) { cell->border_bottom = true; cell->border_bottom_style = style; }
         if (!border_rgb.empty()) cell->border_rgb = border_rgb;
-      } else {
-        cell->border_top = cell->border_bottom = cell->border_left = cell->border_right = false;
-        cell->border_rgb.clear();
       }
     }
   }
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
+}
+
+bool SpreadsheetController::SetDiagonalBorders(CellBorderStyle diag_down, CellBorderStyle diag_up,
+                                               std::string border_rgb) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
+  const bool clearing = (diag_down == CellBorderStyle::None && diag_up == CellBorderStyle::None);
+  for (std::uint32_t r = r0; r <= r1; ++r) {
+    for (std::uint32_t c = c0; c <= c1; ++c) {
+      OfficeCell* cell = clearing ? ws.MutableCellAt(r, c) : EnsureSheetCell(ws, r, c);
+      if (!cell) continue;
+      cell->border_diag_down_style = diag_down;
+      cell->border_diag_up_style = diag_up;
+      if (!border_rgb.empty()) cell->border_rgb = border_rgb;
+    }
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::SetActiveCellRichRuns(std::vector<OfficeRun> runs) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const std::uint32_t r = impl_->active_cell.anchor_row;
+  const std::uint32_t c = impl_->active_cell.anchor_col;
+  OfficeCell* cell = EnsureSheetCell(ws, r, c);
+  if (!cell) {
+    impl_->RollbackUndoDetach();
+    return false;
+  }
+  std::string plain;
+  for (const auto& run : runs) plain.append(run.text);
+  cell->type = plain.empty() ? CellValueType::Empty : CellValueType::String;
+  cell->raw_value = plain;
+  cell->formatted_value = plain;
+  cell->formula.clear();
+  cell->numeric_value.reset();
+  cell->bool_value.reset();
+  cell->rich_runs = std::move(runs);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::SetActiveCellTextRotation(int degrees) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const int normalized = (degrees == 255) ? 255 : std::clamp(degrees, -90, 90);
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
+  for (std::uint32_t r = r0; r <= r1; ++r) {
+    for (std::uint32_t c = c0; c <= c1; ++c) {
+      if (OfficeCell* cell = EnsureSheetCell(ws, r, c)) cell->text_rotation_deg = normalized;
+    }
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::SetActiveCellIndent(std::uint8_t level) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const std::uint8_t clamped = std::min<std::uint8_t>(level, 15U);
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
+  for (std::uint32_t r = r0; r <= r1; ++r) {
+    for (std::uint32_t c = c0; c <= c1; ++c) {
+      if (OfficeCell* cell = EnsureSheetCell(ws, r, c)) cell->indent_level = clamped;
+    }
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::AdjustActiveCellIndent(int delta) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const auto* anchor = ws.CellAt(impl_->active_cell.anchor_row, impl_->active_cell.anchor_col);
+  const int cur = anchor ? static_cast<int>(anchor->indent_level) : 0;
+  return SetActiveCellIndent(static_cast<std::uint8_t>(std::clamp(cur + delta, 0, 15)));
+}
+
+bool SpreadsheetController::ToggleActiveCellShrinkToFit() const {
+  return ToggleCellStyle(*impl_, &OfficeCell::shrink_to_fit);
 }
 
 bool SpreadsheetController::SetActiveCellVerticalAlign(TableVerticalAlign valign) const {
@@ -1992,11 +2099,20 @@ void CopyCellFormatOnly(const OfficeCell& src, OfficeCell& dst) {
   dst.align = src.align;
   dst.vertical_align = src.vertical_align;
   dst.wrap_text = src.wrap_text;
+  dst.shrink_to_fit = src.shrink_to_fit;
+  dst.text_rotation_deg = src.text_rotation_deg;
+  dst.indent_level = src.indent_level;
   dst.number_format = src.number_format;
   dst.border_top = src.border_top;
   dst.border_bottom = src.border_bottom;
   dst.border_left = src.border_left;
   dst.border_right = src.border_right;
+  dst.border_top_style = src.border_top_style;
+  dst.border_bottom_style = src.border_bottom_style;
+  dst.border_left_style = src.border_left_style;
+  dst.border_right_style = src.border_right_style;
+  dst.border_diag_down_style = src.border_diag_down_style;
+  dst.border_diag_up_style = src.border_diag_up_style;
   dst.border_rgb = src.border_rgb;
 }
 

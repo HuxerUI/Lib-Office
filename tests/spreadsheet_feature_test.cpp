@@ -739,6 +739,76 @@ void TestCsvImportAndPasteSpecial() {
   EXPECT(Near(*ActiveSheet(ctrl).CellAt(10, 5)->numeric_value, 3.0));
 }
 
+void TestCellRichRunsRotationIndentShrinkAndBorderStyles() {
+  OfficeController ctrl(OfficeDocument::CreateWorkbook("RichCellStyles"));
+  auto s = ctrl.Spreadsheet();
+
+  // 1. Per-cell multi-style rich-text runs
+  s.SelectCell(1, 1);
+  EXPECT(s.SetActiveCellRichRuns({
+      OfficeRun{.text = "Total: ", .bold = true, .color_rgb = "1B5E20"},
+      OfficeRun{.text = "$12,500", .italic = true, .underline = true, .font_family = "Consolas", .font_size_pt = 13.0, .color_rgb = "B91C1C"},
+  }));
+  EXPECT(ActiveSheet(ctrl).CellAt(1, 1)->DisplayText() == "Total: $12,500");
+  EXPECT(ActiveSheet(ctrl).CellAt(1, 1)->rich_runs.size() == 2);
+
+  // 2. Text rotation (45, -45, 255 vertical), indent (0..15), shrink_to_fit
+  EXPECT(s.EditCell(1, 2, "Quarter Header"));
+  s.SelectCell(1, 2);
+  EXPECT(s.SetActiveCellTextRotation(45));
+  EXPECT(s.SetActiveCellIndent(3));
+  EXPECT(s.AdjustActiveCellIndent(-1));
+  EXPECT(s.ToggleActiveCellShrinkToFit());
+
+  EXPECT(s.EditCell(1, 3, "Clockwise"));
+  s.SelectCell(1, 3);
+  EXPECT(s.SetActiveCellTextRotation(-60));
+
+  EXPECT(s.EditCell(1, 4, "Vertical"));
+  s.SelectCell(1, 4);
+  EXPECT(s.SetActiveCellTextRotation(255));
+
+  // 3. Multi-style borders (Double bottom, Thick outer, Dashed + Diagonal)
+  EXPECT(s.EditCell(2, 1, "Accounting Total"));
+  s.SelectCell(2, 1);
+  EXPECT(s.SetBorderStyle(CellBorderPreset::Bottom, CellBorderStyle::Double, "111827"));
+
+  EXPECT(s.EditCell(2, 2, "Corner Header"));
+  s.SelectCell(2, 2);
+  EXPECT(s.SetBorderStyle(CellBorderPreset::All, CellBorderStyle::Dashed, "2563EB"));
+  EXPECT(s.SetDiagonalBorders(CellBorderStyle::Thick, CellBorderStyle::Thin, "DC2626"));
+
+  // Full XLSX OOXML round-trip verification!
+  auto saved = ctrl.SaveToBytes();
+  EXPECT(saved.Succeeded());
+  auto opened = OfficeDocument::Open(saved.Value());
+  EXPECT(opened.Succeeded() && opened.Value().AsWorkbook() != nullptr);
+  if (opened.Succeeded() && opened.Value().AsWorkbook()) {
+    const auto& ws = opened.Value().AsWorkbook()->sheets[0];
+    const auto* c11 = ws.CellAt(1, 1);
+    EXPECT(c11 != nullptr && c11->DisplayText() == "Total: $12,500");
+    EXPECT(c11 != nullptr && c11->rich_runs.size() == 2);
+    if (c11 && c11->rich_runs.size() == 2) {
+      EXPECT(c11->rich_runs[0].bold && c11->rich_runs[0].color_rgb == "1B5E20");
+      EXPECT(c11->rich_runs[1].italic && c11->rich_runs[1].underline &&
+             c11->rich_runs[1].font_family == "Consolas" && c11->rich_runs[1].color_rgb == "B91C1C");
+    }
+    const auto* c12 = ws.CellAt(1, 2);
+    EXPECT(c12 && c12->text_rotation_deg == 45 && c12->indent_level == 2 && c12->shrink_to_fit);
+    const auto* c13 = ws.CellAt(1, 3);
+    EXPECT(c13 && c13->text_rotation_deg == -60);
+    const auto* c14 = ws.CellAt(1, 4);
+    EXPECT(c14 && c14->text_rotation_deg == 255);
+
+    const auto* c21 = ws.CellAt(2, 1);
+    EXPECT(c21 && c21->EffectiveBorderBottom() == CellBorderStyle::Double && c21->border_rgb == "111827");
+    const auto* c22 = ws.CellAt(2, 2);
+    EXPECT(c22 && c22->EffectiveBorderTop() == CellBorderStyle::Dashed &&
+           c22->border_diag_down_style == CellBorderStyle::Thick &&
+           c22->border_diag_up_style == CellBorderStyle::Thick);
+  }
+}
+
 } // namespace
 
 void RunSpreadsheetFeatureTests() {
@@ -754,6 +824,7 @@ void RunSpreadsheetFeatureTests() {
   TestTsvPasteAutoFitRowValidationTextToColsNamesAndCf();
   TestXlsxChartPersistenceAndMultiSeries();
   TestCsvImportAndPasteSpecial();
+  TestCellRichRunsRotationIndentShrinkAndBorderStyles();
 }
 
 } // namespace office_test

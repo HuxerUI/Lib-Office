@@ -15,6 +15,7 @@ export namespace huxerui::office {
   using huxerui::office::BuildPrintableDocument;
   using huxerui::office::CellAddress;
   using huxerui::office::CellBorderPreset;
+  using huxerui::office::CellBorderStyle;
   using huxerui::office::CellPosition;
   using huxerui::office::CellRange;
   using huxerui::office::CellSelection;

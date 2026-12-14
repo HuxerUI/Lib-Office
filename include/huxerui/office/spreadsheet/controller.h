@@ -301,6 +301,44 @@ public:
   /// @return True if the selected cells were formatted on the active sheet.
   bool SetBorders(CellBorderPreset preset, std::string border_rgb = {}) const;
 
+  /// @brief Sets cell borders on the active selection with an explicit line style (thin, medium, thick, dashed, double).
+  /// @param preset Preset specifying which edges receive borders.
+  /// @param style Line style to apply to the enabled edges.
+  /// @param border_rgb Optional RGB hex color for the selected borders.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool SetBorderStyle(CellBorderPreset preset, CellBorderStyle style, std::string border_rgb = {}) const;
+
+  /// @brief Sets diagonal borders on all cells in the active selection.
+  /// @param diag_down Line style for the top-left to bottom-right diagonal.
+  /// @param diag_up Line style for the bottom-left to top-right diagonal.
+  /// @param border_rgb Optional RGB hex color for the diagonal borders.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool SetDiagonalBorders(CellBorderStyle diag_down, CellBorderStyle diag_up, std::string border_rgb = {}) const;
+
+  /// @brief Assigns inline multi-style rich-text runs to the active anchor cell and updates its plain text.
+  /// @param runs Styled text runs concatenated to form the cell display string.
+  /// @return True if the active cell was updated.
+  bool SetActiveCellRichRuns(std::vector<OfficeRun> runs) const;
+
+  /// @brief Sets text rotation angle on the active selection (-90..90 degrees, or 255 for vertical stacked text).
+  /// @param degrees Rotation angle in degrees.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool SetActiveCellTextRotation(int degrees) const;
+
+  /// @brief Sets horizontal text indentation level (0..15) on the active selection.
+  /// @param level Indentation level clamped to [0, 15].
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool SetActiveCellIndent(std::uint8_t level) const;
+
+  /// @brief Adjusts horizontal text indentation level on the active selection by delta (clamped to [0, 15]).
+  /// @param delta Signed indentation step (+1 or -1).
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool AdjustActiveCellIndent(int delta) const;
+
+  /// @brief Toggles shrink-to-fit text scaling on the active selection.
+  /// @return True if the selected cells were formatted on the active sheet.
+  bool ToggleActiveCellShrinkToFit() const;
+
   /// @brief Sets vertical text alignment on all cells in the active selection.
   /// @param valign Vertical position of the cell contents.
   /// @return True if the selected cells were formatted on the active sheet.

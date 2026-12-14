@@ -112,6 +112,14 @@ struct OfficeCell {
   TableVerticalAlign vertical_align = TableVerticalAlign::Center;
   /// Wrap long cell text across multiple lines when true.
   bool wrap_text = false;
+  /// Automatically shrink font size to fit cell width when wrap_text is false.
+  bool shrink_to_fit = false;
+  /// Text rotation angle in degrees (-90..90 counterclockwise, or 255 for vertical stacked text).
+  int text_rotation_deg = 0;
+  /// Horizontal text indentation level (0..15).
+  std::uint8_t indent_level = 0;
+  /// Optional inline multi-style rich-text runs for mixed formatting within a single cell.
+  std::vector<OfficeRun> rich_runs;
   /// Explicit top border drawn over the gridline.
   bool border_top = false;
   /// Explicit bottom border drawn over the gridline.
@@ -120,8 +128,41 @@ struct OfficeCell {
   bool border_left = false;
   /// Explicit right border drawn over the gridline.
   bool border_right = false;
+  /// Detailed line style for the top edge (defaults to Thin when border_top is true and this is None).
+  CellBorderStyle border_top_style = CellBorderStyle::None;
+  /// Detailed line style for the bottom edge (defaults to Thin when border_bottom is true and this is None).
+  CellBorderStyle border_bottom_style = CellBorderStyle::None;
+  /// Detailed line style for the left edge (defaults to Thin when border_left is true and this is None).
+  CellBorderStyle border_left_style = CellBorderStyle::None;
+  /// Detailed line style for the right edge (defaults to Thin when border_right is true and this is None).
+  CellBorderStyle border_right_style = CellBorderStyle::None;
+  /// Diagonal border from top-left to bottom-right.
+  CellBorderStyle border_diag_down_style = CellBorderStyle::None;
+  /// Diagonal border from bottom-left to top-right.
+  CellBorderStyle border_diag_up_style = CellBorderStyle::None;
   /// Six-digit uppercase RGB hex border color without '#', or empty for default slate.
   std::string border_rgb;
+
+  /// @brief Returns the effective top border style taking legacy bool border_top into account.
+  CellBorderStyle EffectiveBorderTop() const noexcept {
+    return (border_top_style != CellBorderStyle::None) ? border_top_style
+                                                       : (border_top ? CellBorderStyle::Thin : CellBorderStyle::None);
+  }
+  /// @brief Returns the effective bottom border style taking legacy bool border_bottom into account.
+  CellBorderStyle EffectiveBorderBottom() const noexcept {
+    return (border_bottom_style != CellBorderStyle::None) ? border_bottom_style
+                                                          : (border_bottom ? CellBorderStyle::Thin : CellBorderStyle::None);
+  }
+  /// @brief Returns the effective left border style taking legacy bool border_left into account.
+  CellBorderStyle EffectiveBorderLeft() const noexcept {
+    return (border_left_style != CellBorderStyle::None) ? border_left_style
+                                                        : (border_left ? CellBorderStyle::Thin : CellBorderStyle::None);
+  }
+  /// @brief Returns the effective right border style taking legacy bool border_right into account.
+  CellBorderStyle EffectiveBorderRight() const noexcept {
+    return (border_right_style != CellBorderStyle::None) ? border_right_style
+                                                         : (border_right ? CellBorderStyle::Thin : CellBorderStyle::None);
+  }
 
   /// @brief Returns formatted_value when nonempty, otherwise raw_value.
   /// @return Borrowed view of the display string.

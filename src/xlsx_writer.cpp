@@ -24,6 +24,18 @@ std::string ToArgb8(std::string_view rgb6) {
   return n.empty() ? std::string{} : ("FF" + n);
 }
 
+const char* BorderStyleXmlName(CellBorderStyle s) {
+  switch (s) {
+    case CellBorderStyle::Thin: return "thin";
+    case CellBorderStyle::Medium: return "medium";
+    case CellBorderStyle::Thick: return "thick";
+    case CellBorderStyle::Dashed: return "dashed";
+    case CellBorderStyle::Double: return "double";
+    case CellBorderStyle::None: break;
+  }
+  return nullptr;
+}
+
 } // namespace
 
 OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions& opts) {
@@ -33,13 +45,23 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         {OfficeErrorCode::InvalidArgument, "Document must contain at least one Worksheet", {}, std::nullopt});
   }
 
-  std::vector<std::string> sst;
+  struct SstEntry {
+    std::string plain;
+    std::vector<OfficeRun> runs;
+  };
+  std::vector<SstEntry> sst;
   std::unordered_map<std::string, std::size_t> sst_map;
   auto intern = [&](const std::string& s) -> std::size_t {
     if (auto it = sst_map.find(s); it != sst_map.end()) return it->second;
     const std::size_t id = sst.size();
-    sst.push_back(s);
+    sst.push_back(SstEntry{s, {}});
     sst_map.emplace(s, id);
+    return id;
+  };
+  auto intern_rich = [&](const std::string& plain, const std::vector<OfficeRun>& runs) -> std::size_t {
+    if (runs.empty()) return intern(plain);
+    const std::size_t id = sst.size();
+    sst.push_back(SstEntry{plain, runs});
     return id;
   };
 
@@ -53,10 +75,12 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     bool operator==(const FontDef&) const = default;
   };
   struct BorderDef {
-    bool top = false;
-    bool bottom = false;
-    bool left = false;
-    bool right = false;
+    CellBorderStyle top = CellBorderStyle::None;
+    CellBorderStyle bottom = CellBorderStyle::None;
+    CellBorderStyle left = CellBorderStyle::None;
+    CellBorderStyle right = CellBorderStyle::None;
+    CellBorderStyle diag_down = CellBorderStyle::None;
+    CellBorderStyle diag_up = CellBorderStyle::None;
     std::string color_rgb;
     bool operator==(const BorderDef&) const = default;
   };
@@ -68,6 +92,9 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     ParagraphAlign align = ParagraphAlign::Default;
     TableVerticalAlign valign = TableVerticalAlign::Center;
     bool wrap_text = false;
+    bool shrink_to_fit = false;
+    int text_rotation_deg = 0;
+    std::uint8_t indent_level = 0;
     bool operator==(const XfDef&) const = default;
   };
   struct DxfDef {
@@ -132,11 +159,15 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     fd.color_rgb = NormalizeRgb6(c.text_rgb);
 
     BorderDef bd;
-    bd.top = c.border_top;
-    bd.bottom = c.border_bottom;
-    bd.left = c.border_left;
-    bd.right = c.border_right;
-    if (bd.top || bd.bottom || bd.left || bd.right) {
+    bd.top = c.EffectiveBorderTop();
+    bd.bottom = c.EffectiveBorderBottom();
+    bd.left = c.EffectiveBorderLeft();
+    bd.right = c.EffectiveBorderRight();
+    bd.diag_down = c.border_diag_down_style;
+    bd.diag_up = c.border_diag_up_style;
+    if (bd.top != CellBorderStyle::None || bd.bottom != CellBorderStyle::None ||
+        bd.left != CellBorderStyle::None || bd.right != CellBorderStyle::None ||
+        bd.diag_down != CellBorderStyle::None || bd.diag_up != CellBorderStyle::None) {
       bd.color_rgb = NormalizeRgb6(c.border_rgb);
       if (bd.color_rgb.empty()) bd.color_rgb = "374151";
     }
@@ -149,6 +180,9 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     xf.align = c.align;
     xf.valign = c.vertical_align;
     xf.wrap_text = c.wrap_text;
+    xf.shrink_to_fit = c.shrink_to_fit;
+    xf.text_rotation_deg = c.text_rotation_deg;
+    xf.indent_level = c.indent_level;
 
     for (std::size_t i = 0; i < xfs.size(); ++i) {
       if (xfs[i] == xf) return static_cast<std::uint32_t>(i);
@@ -382,9 +416,10 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         } else if (c.type == CellValueType::Error) {
           cn.append_attribute("t") = "e";
           cn.append_child("v").text().set(c.raw_value.c_str());
-        } else if (!is_empty_val) {
+        } else if (!is_empty_val || !c.rich_runs.empty()) {
           cn.append_attribute("t") = "s";
-          cn.append_child("v").text().set(static_cast<unsigned long long>(intern(std::string(c.DisplayText()))));
+          cn.append_child("v").text().set(
+              static_cast<unsigned long long>(intern_rich(std::string(c.DisplayText()), c.rich_runs)));
         }
         if (!c.hyperlink.empty()) sheet_links.emplace_back(ref, c.hyperlink);
       }
@@ -922,10 +957,36 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
   sst_root.append_attribute("xmlns") = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
   sst_root.append_attribute("count") = static_cast<unsigned long long>(sst.size());
   sst_root.append_attribute("uniqueCount") = static_cast<unsigned long long>(sst.size());
-  for (const auto& s : sst) {
-    auto t = sst_root.append_child("si").append_child("t");
-    t.append_attribute("xml:space") = "preserve";
-    t.text().set(s.c_str());
+  for (const auto& entry : sst) {
+    auto si = sst_root.append_child("si");
+    if (entry.runs.empty()) {
+      auto t = si.append_child("t");
+      t.append_attribute("xml:space") = "preserve";
+      t.text().set(entry.plain.c_str());
+    } else {
+      for (const auto& run : entry.runs) {
+        auto rn = si.append_child("r");
+        auto rpr = rn.append_child("rPr");
+        if (run.bold) rpr.append_child("b");
+        if (run.italic) rpr.append_child("i");
+        if (run.underline) rpr.append_child("u");
+        if (run.strikethrough) rpr.append_child("strike");
+        if (run.font_size_pt.has_value()) {
+          char sbuf[32];
+          std::snprintf(sbuf, sizeof(sbuf), "%.4g", *run.font_size_pt);
+          rpr.append_child("sz").append_attribute("val") = sbuf;
+        }
+        if (const std::string rgb = NormalizeRgb6(run.color_rgb); !rgb.empty()) {
+          rpr.append_child("color").append_attribute("rgb") = ("FF" + rgb).c_str();
+        }
+        if (!run.font_family.empty()) {
+          rpr.append_child("rFont").append_attribute("val") = run.font_family.c_str();
+        }
+        auto t = rn.append_child("t");
+        t.append_attribute("xml:space") = "preserve";
+        t.text().set(run.text.c_str());
+      }
+    }
   }
 
   pugi::xml_document styles_doc;
@@ -974,10 +1035,12 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
   borders_node.append_attribute("count") = static_cast<unsigned long long>(borders.size());
   for (const auto& b : borders) {
     auto bn = borders_node.append_child("border");
-    auto emit_side = [&](const char* name, bool on) {
+    if (b.diag_down != CellBorderStyle::None) bn.append_attribute("diagonalDown") = "1";
+    if (b.diag_up != CellBorderStyle::None) bn.append_attribute("diagonalUp") = "1";
+    auto emit_side = [&](const char* name, CellBorderStyle st) {
       auto side = bn.append_child(name);
-      if (on) {
-        side.append_attribute("style") = "thin";
+      if (const char* sname = BorderStyleXmlName(st)) {
+        side.append_attribute("style") = sname;
         if (!b.color_rgb.empty()) {
           side.append_child("color").append_attribute("rgb") = ("FF" + b.color_rgb).c_str();
         }
@@ -987,7 +1050,8 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     emit_side("right", b.right);
     emit_side("top", b.top);
     emit_side("bottom", b.bottom);
-    bn.append_child("diagonal");
+    const CellBorderStyle diag_st = (b.diag_down != CellBorderStyle::None) ? b.diag_down : b.diag_up;
+    emit_side("diagonal", diag_st);
   }
 
   auto xfs_node = stroot.append_child("cellXfs");
@@ -1003,7 +1067,9 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     if (xf.font_id > 0) xn.append_attribute("applyFont") = "1";
     if (xf.fill_id > 0) xn.append_attribute("applyFill") = "1";
     if (xf.border_id > 0) xn.append_attribute("applyBorder") = "1";
-    if (xf.align != ParagraphAlign::Default || xf.valign != TableVerticalAlign::Center || xf.wrap_text) {
+    const bool has_align = (xf.align != ParagraphAlign::Default || xf.valign != TableVerticalAlign::Center ||
+                            xf.wrap_text || xf.shrink_to_fit || xf.text_rotation_deg != 0 || xf.indent_level > 0);
+    if (has_align) {
       xn.append_attribute("applyAlignment") = "1";
       auto al = xn.append_child("alignment");
       if (xf.align == ParagraphAlign::Left) al.append_attribute("horizontal") = "left";
@@ -1014,6 +1080,15 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
       else if (xf.valign == TableVerticalAlign::Bottom) al.append_attribute("vertical") = "bottom";
       else al.append_attribute("vertical") = "center";
       if (xf.wrap_text) al.append_attribute("wrapText") = "1";
+      if (xf.shrink_to_fit) al.append_attribute("shrinkToFit") = "1";
+      if (xf.indent_level > 0) al.append_attribute("indent") = static_cast<unsigned int>(xf.indent_level);
+      if (xf.text_rotation_deg != 0) {
+        unsigned int ooxml_rot = 0;
+        if (xf.text_rotation_deg == 255) ooxml_rot = 255;
+        else if (xf.text_rotation_deg > 0) ooxml_rot = static_cast<unsigned int>(std::clamp(xf.text_rotation_deg, 0, 90));
+        else ooxml_rot = static_cast<unsigned int>(90 + std::clamp(-xf.text_rotation_deg, 1, 90));
+        al.append_attribute("textRotation") = ooxml_rot;
+      }
     }
   }
 
