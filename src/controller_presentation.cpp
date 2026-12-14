@@ -1625,4 +1625,53 @@ bool PresentationController::SeekAnimationPreview(double elapsed_ms) const {
   return true;
 }
 
+bool PresentationController::ResetSlidePlaceholdersToMaster() const {
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
+  auto& pres = *impl_->doc->AsPresentation();
+  if (impl_->active_slide >= pres.slides.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& wpres = *impl_->doc->AsPresentation();
+  auto& sl = wpres.slides[impl_->active_slide];
+  const auto& master = wpres.master;
+  bool changed = false;
+  if (!sl.background_rgb.empty()) {
+    sl.background_rgb.clear();
+    changed = true;
+  }
+  for (auto& el : sl.elements) {
+    const bool is_ph = (el.kind == SlideElementKind::Title || el.kind == SlideElementKind::Subtitle ||
+                        el.kind == SlideElementKind::Body || !el.placeholder_type.empty());
+    if (!is_ph) continue;
+    const std::string role = !el.placeholder_type.empty()
+                                 ? el.placeholder_type
+                                 : (el.kind == SlideElementKind::Title ? "title" : "body");
+    if (const SlideElement* mph = master.FindPlaceholder(role)) {
+      if (mph->width_pt > 1.0 && mph->height_pt > 1.0) {
+        el.x_pt = mph->x_pt;
+        el.y_pt = mph->y_pt;
+        el.width_pt = mph->width_pt;
+        el.height_pt = mph->height_pt;
+      }
+    }
+    el.font_size_pt.reset();
+    el.text_rgb.clear();
+    for (auto& p : el.paragraphs) {
+      for (auto& r : p.runs) {
+        r.font_size_pt.reset();
+        r.color_rgb.clear();
+        if (!master.font_family.empty()) r.font_family = master.font_family;
+        else r.font_family.clear();
+      }
+    }
+    changed = true;
+  }
+  if (!changed) {
+    impl_->RollbackUndoDetach();
+    return false;
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
 } // namespace huxerui::office

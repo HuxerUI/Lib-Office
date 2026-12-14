@@ -603,14 +603,20 @@ pugi::xml_node MatchPlaceholder(pugi::xml_node tree, pugi::xml_node ph, bool mas
     if (kind == "dt" || kind == "ftr" || kind == "sldNum" || kind == "hdr") return kind;
     return "body";
   };
+  const bool has_idx = static_cast<bool>(ph.attribute("idx"));
+  const unsigned want_idx = ph.attribute("idx").as_uint();
+  pugi::xml_node role_fallback;
   for (auto shape : tree.children()) {
     auto other = Placeholder(shape);
     if (!other) continue;
-    if (master ? role(ph) == role(other) : ph.attribute("idx").as_uint() == other.attribute("idx").as_uint()) {
-      return shape;
+    if (master) {
+      if (role(ph) == role(other)) return shape;
+    } else {
+      if (has_idx && other.attribute("idx") && other.attribute("idx").as_uint() == want_idx) return shape;
+      if (!role_fallback && role(ph) == role(other)) role_fallback = shape;
     }
   }
-  return {};
+  return role_fallback;
 }
 
 void InheritProperties(pugi::xml_node target, pugi::xml_node source) {
@@ -695,6 +701,7 @@ void ApplySlideLayout(pugi::xml_node tree, pugi::xml_node layout, pugi::xml_node
         InheritProperties(ppr, FindChildLocal(list, "defPPr"));
       }
       InheritProperties(ppr, FindChildLocal(defaults, level));
+      InheritProperties(ppr, FindChildLocal(defaults, "defPPr"));
       for (auto run : p.children()) {
         if (NodeLocalName(run) != "r" && NodeLocalName(run) != "fld") continue;
         auto rpr = FindChildLocal(run, "rPr");
@@ -724,7 +731,8 @@ void ParseShapeTree(const PackageImpl& pkg,
                     pugi::xml_node tree,
                     const RelationshipMap& rels,
                     std::vector<SlideElement>& out, const DrawingTheme& theme,
-                    int depth = 0, std::vector<std::string>* visited_parts = nullptr) {
+                    int depth = 0, std::vector<std::string>* visited_parts = nullptr,
+                    bool keep_empty_placeholders = false) {
   if (depth > 16) return;
   for (pugi::xml_node c : tree.children()) {
     if (c.type() != pugi::node_element) continue;
@@ -802,7 +810,8 @@ void ParseShapeTree(const PackageImpl& pkg,
           }
         }
       }
-      if (!el.paragraphs.empty() || el.kind == SlideElementKind::Shape || el.kind == SlideElementKind::Audio || !el.fill_rgb.empty()) {
+      if (!el.paragraphs.empty() || el.kind == SlideElementKind::Shape || el.kind == SlideElementKind::Audio ||
+          !el.fill_rgb.empty() || (keep_empty_placeholders && !el.placeholder_type.empty())) {
         out.push_back(std::move(el));
       }
     } else if (ln == "pic") {
@@ -1161,9 +1170,42 @@ OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr
     if (auto cy = AttrLocal(sz, "cy")) if (auto v = ParseI64(*cy); v && *v > 0) ctx->height_pt = *v / kEmuPerPoint;
   }
 
-  if (ctx->pkg->Store().FindEntry("ppt/slideMasters/slideMaster1.xml", ctx->pkg->Options().wps_compatibility_mode)) {
-    if (auto mxml = ctx->pkg->ReadXmlPart("ppt/slideMasters/slideMaster1.xml"); mxml.Succeeded()) {
-      if (auto csld = FindChildLocal(mxml.Value().document_element(), "cSld")) {
+  std::string master_part;
+  for (const auto& [rid, rel] : pres_rels) {
+    if (!rel.is_external && ToLowerAscii(rel.type).ends_with("/slidemaster")) {
+      master_part = rel.resolved_target;
+      break;
+    }
+  }
+  if (master_part.empty() &&
+      ctx->pkg->Store().FindEntry("ppt/slideMasters/slideMaster1.xml", ctx->pkg->Options().wps_compatibility_mode)) {
+    master_part = "ppt/slideMasters/slideMaster1.xml";
+  }
+  if (!master_part.empty()) {
+    if (auto mxml = ctx->pkg->ReadXmlPart(master_part); mxml.Succeeded()) {
+      pugi::xml_node mroot = mxml.Value().document_element();
+      const RelationshipMap mrels = ctx->pkg->LoadRelationships(master_part);
+      DrawingTheme mtheme;
+      for (const auto& [rid, rel] : mrels) {
+        if (!rel.is_external && ToLowerAscii(rel.type).ends_with("/theme")) {
+          if (auto txml = ctx->pkg->ReadXmlPart(rel.resolved_target); txml.Succeeded()) {
+            mtheme.Load(txml.Value().document_element());
+          }
+          break;
+        }
+      }
+      if (auto cmap = FindChildLocal(mroot, "clrMap")) {
+        for (auto attr : cmap.attributes()) mtheme.mapping[attr.name()] = attr.value();
+      }
+      if (auto csld = FindChildLocal(mroot, "cSld")) {
+        if (auto bg = FindChildLocal(csld, "bg")) {
+          if (auto bgpr = FindChildLocal(bg, "bgPr")) {
+            if (auto sf = FindChildLocal(bgpr, "solidFill")) {
+              const std::string rgb = mtheme.Resolve(sf);
+              if (!rgb.empty() && rgb != "FFFFFF") ctx->master.background_rgb = rgb;
+            }
+          }
+        }
         if (auto tree = FindChildLocal(csld, "spTree")) {
           if (auto nv = FindChildLocal(tree, "nvGrpSpPr")) {
             if (auto cnv = FindChildLocal(nv, "cNvPr")) {
@@ -1181,18 +1223,65 @@ OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr
                   else if (tok.rfind("logo=", 0) == 0) ctx->master.logo_text = std::string(tok.substr(5));
                   else if (tok.rfind("header=", 0) == 0) ctx->master.header_text = std::string(tok.substr(7));
                   else if (tok.rfind("footer=", 0) == 0) ctx->master.footer_text = std::string(tok.substr(7));
+                  else if (tok.rfind("titleSz=", 0) == 0) {
+                    if (auto v = ParsePptDouble(tok.substr(8)); v && *v >= 8.0 && *v <= 144.0) ctx->master.title_font_size_pt = *v;
+                  } else if (tok.rfind("bodySz=", 0) == 0) {
+                    if (auto v = ParsePptDouble(tok.substr(7)); v && *v >= 6.0 && *v <= 144.0) ctx->master.body_font_size_pt = *v;
+                  } else if (tok.rfind("titleRgb=", 0) == 0) ctx->master.title_color_rgb = std::string(tok.substr(9));
+                  else if (tok.rfind("bodyRgb=", 0) == 0) ctx->master.body_color_rgb = std::string(tok.substr(8));
                   if (semi == std::string_view::npos) break;
                   pos = semi + 1;
                 }
               }
             }
           }
-          const RelationshipMap mrels = ctx->pkg->LoadRelationships("ppt/slideMasters/slideMaster1.xml");
-          DrawingTheme mtheme;
+          // Parse standard OOXML <p:txStyles> titleStyle / bodyStyle defaults when not overridden
+          if (auto txstyles = FindChildLocal(mroot, "txStyles")) {
+            auto read_txstyle = [&](std::string_view style_name, std::optional<double>& sz_out,
+                                    std::string& rgb_out, bool capture_font) {
+              pugi::xml_node st = FindChildLocal(txstyles, style_name);
+              if (!st) return;
+              pugi::xml_node ppr = FindChildLocal(st, "lvl1pPr");
+              if (!ppr) ppr = FindChildLocal(st, "defPPr");
+              pugi::xml_node rpr = FindChildLocal(ppr, "defRPr");
+              if (!rpr) return;
+              if (!sz_out.has_value()) {
+                if (auto sz = AttrLocal(rpr, "sz")) {
+                  if (auto v = ParsePptDouble(*sz); v && *v >= 600.0 && *v <= 14400.0) sz_out = *v / 100.0;
+                }
+              }
+              if (rgb_out.empty()) {
+                if (auto sf = FindChildLocal(rpr, "solidFill")) {
+                  const std::string rgb = mtheme.Resolve(sf);
+                  if (!rgb.empty()) rgb_out = rgb;
+                }
+              }
+              if (capture_font && ctx->master.font_family.empty()) {
+                if (auto lat = FindChildLocal(rpr, "latin")) {
+                  if (auto tf = AttrLocal(lat, "typeface"); tf && !tf->empty()) {
+                    std::string face(*tf);
+                    if (face.starts_with("+mj-")) face = mtheme.major_font;
+                    else if (face.starts_with("+mn-")) face = mtheme.minor_font;
+                    if (!face.empty()) ctx->master.font_family = std::move(face);
+                  }
+                }
+              }
+            };
+            read_txstyle("titleStyle", ctx->master.title_font_size_pt, ctx->master.title_color_rgb, true);
+            read_txstyle("bodyStyle", ctx->master.body_font_size_pt, ctx->master.body_color_rgb, true);
+          }
           std::vector<SlideElement> parsed_master_els;
-          ParseShapeTree(*ctx->pkg, nullptr, false, nullptr, tree, mrels, parsed_master_els, mtheme);
+          ParseShapeTree(*ctx->pkg, nullptr, false, nullptr, tree, mrels, parsed_master_els, mtheme, 0, nullptr, true);
           for (auto& mel : parsed_master_els) {
-            if (mel.placeholder_type.empty()) ctx->master.elements.push_back(std::move(mel));
+            if (mel.placeholder_type.empty()) {
+              ctx->master.elements.push_back(std::move(mel));
+            } else {
+              if (mel.placeholder_type == "ftr" && ctx->master.footer_text.empty()) {
+                const std::string ft = mel.PlainText();
+                if (!ft.empty()) ctx->master.footer_text = ft;
+              }
+              ctx->master.placeholders.push_back(std::move(mel));
+            }
           }
         }
       }

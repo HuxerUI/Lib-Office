@@ -443,10 +443,34 @@ struct SlideMaster {
   std::string background_rgb;
   /// Optional default font family applied across master text.
   std::string font_family;
+  /// Optional default title placeholder font size in points (inherited from <p:txStyles><p:titleStyle>).
+  std::optional<double> title_font_size_pt;
+  /// Optional default body placeholder font size in points (inherited from <p:txStyles><p:bodyStyle>).
+  std::optional<double> body_font_size_pt;
+  /// Optional six-digit uppercase RGB default title text color without '#'.
+  std::string title_color_rgb;
+  /// Optional six-digit uppercase RGB default body text color without '#'.
+  std::string body_color_rgb;
   /// Whether slide numbers are displayed in the footer.
   bool show_slide_number = true;
   /// Shared visual artwork elements (logos, accent bars, watermarks) rendered on every slide.
   std::vector<SlideElement> elements;
+  /// Master placeholder templates (title, body, ftr, sldNum, dt) parsed from slideMaster spTree.
+  std::vector<SlideElement> placeholders;
+
+  /// @brief Finds a master placeholder template by normalized role ("title", "body", "ftr", "sldNum", "dt").
+  const SlideElement* FindPlaceholder(std::string_view type) const noexcept {
+    auto norm = [](std::string_view t) -> std::string_view {
+      if (t == "title" || t == "ctrTitle") return "title";
+      if (t == "dt" || t == "ftr" || t == "sldNum" || t == "hdr") return t;
+      return "body";
+    };
+    const std::string_view want = norm(type);
+    for (const auto& ph : placeholders) {
+      if (!ph.placeholder_type.empty() && norm(ph.placeholder_type) == want) return &ph;
+    }
+    return nullptr;
+  }
 
   bool operator==(const SlideMaster&) const = default;
 };

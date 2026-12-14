@@ -59,6 +59,9 @@ struct StageTheme {
   Color body_ink;
   Color divider;
   Color footer_ink;
+  std::optional<float> master_title_size_pt;
+  std::optional<float> master_body_size_pt;
+  std::string master_font_family;
 };
 
 StageTheme ResolveStageTheme(SlideTheme id) {
@@ -93,10 +96,22 @@ struct RectPt {
   double h = 90.0;
 };
 
-RectPt ResolveElementRectPt(const Slide& slide, std::size_t idx, double slide_w, double slide_h) {
+RectPt ResolveElementRectPt(const Slide& slide, std::size_t idx, double slide_w, double slide_h,
+                            const SlideMaster* master = nullptr) {
   const SlideElement& el = slide.elements[idx];
   if (el.width_pt > 1.0 && el.height_pt > 1.0) {
     return {el.x_pt, el.y_pt, el.width_pt, el.height_pt};
+  }
+  if (master) {
+    const std::string_view ph_role = !el.placeholder_type.empty()
+                                         ? std::string_view(el.placeholder_type)
+                                         : (el.kind == SlideElementKind::Title ? std::string_view("title")
+                                            : (el.kind == SlideElementKind::Body ? std::string_view("body") : std::string_view{}));
+    if (!ph_role.empty()) {
+      if (const SlideElement* mph = master->FindPlaceholder(ph_role); mph && mph->width_pt > 1.0 && mph->height_pt > 1.0) {
+        return {mph->x_pt, mph->y_pt, mph->width_pt, mph->height_pt};
+      }
+    }
   }
   const bool is_title_layout = (slide.layout_name == "Title Slide" || slide.layout_name == "Section Header");
   const double pad = 56.0;
@@ -293,7 +308,7 @@ SlideText BuildSlideText(const Slide& slide, const SlideElement& el, Rect r, flo
   TextVerticalAlign tva = TextVerticalAlign::Top;
 
   if (el.kind == SlideElementKind::Title) {
-    fsize = is_title_layout ? 32.0F : 26.0F;
+    fsize = theme.master_title_size_pt.value_or(is_title_layout ? 32.0F : 26.0F);
     fw = FontWeight::Bold;
     ink = theme.title_ink;
     ta = is_title_layout ? TextAlign::Center : TextAlign::Leading;
@@ -303,6 +318,9 @@ SlideText BuildSlideText(const Slide& slide, const SlideElement& el, Rect r, flo
     ink = theme.footer_ink;
     ta = is_title_layout ? TextAlign::Center : TextAlign::Leading;
     tva = TextVerticalAlign::Center;
+  } else if (el.kind == SlideElementKind::Body) {
+    if (theme.master_body_size_pt.has_value()) fsize = *theme.master_body_size_pt;
+    if (is_title_layout) ta = TextAlign::Center;
   } else if (el.kind == SlideElementKind::TextBox || el.kind == SlideElementKind::Shape) {
     fsize = (el.shape_kind == SlideShapeKind::Badge) ? 12.0F : 13.5F;
     fw = (el.kind == SlideElementKind::Shape) ? FontWeight::SemiBold : FontWeight::Regular;
@@ -1764,6 +1782,19 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
   if (!pres.master.accent_rgb.empty()) {
     theme.stripe = ParseHexColor(pres.master.accent_rgb, theme.stripe);
   }
+  if (!pres.master.title_color_rgb.empty()) {
+    theme.title_ink = ParseHexColor(pres.master.title_color_rgb, theme.title_ink);
+  }
+  if (!pres.master.body_color_rgb.empty()) {
+    theme.body_ink = ParseHexColor(pres.master.body_color_rgb, theme.body_ink);
+  }
+  if (pres.master.title_font_size_pt.has_value()) {
+    theme.master_title_size_pt = static_cast<float>(*pres.master.title_font_size_pt);
+  }
+  if (pres.master.body_font_size_pt.has_value()) {
+    theme.master_body_size_pt = static_cast<float>(*pres.master.body_font_size_pt);
+  }
+  theme.master_font_family = pres.master.font_family;
   const Color master_bg = pres.master.background_rgb.empty()
                               ? theme.slide_bg
                               : ParseHexColor(pres.master.background_rgb, theme.slide_bg);
@@ -1836,7 +1867,7 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
   for (std::size_t i = 0; i < slide.elements.size(); ++i) {
     if (skip_element && *skip_element == i) continue;
     const auto& el = slide.elements[i];
-    RectPt rp = ResolveElementRectPt(slide, i, slide_w, slide_h);
+    RectPt rp = ResolveElementRectPt(slide, i, slide_w, slide_h, &pres.master);
     SlideElement temp_el;
     const SlideElement* draw_el = &el;
     if (revealed_anim_steps.has_value() && i < anim_plan.slot_by_element.size() && anim_plan.slot_by_element[i].step > 0) {

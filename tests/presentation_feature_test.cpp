@@ -981,6 +981,73 @@ void TestAnimationTimelinePlaybackPreview() {
   EXPECT(!ppt.IsAnimationPreviewPlaying());
 }
 
+void TestSlideMasterPlaceholderInheritanceAndReset() {
+  std::printf("Running TestSlideMasterPlaceholderInheritanceAndReset...\n");
+  OfficeDocument doc = OfficeDocument::CreatePresentation("MasterDeck");
+  OfficeController ctrl(std::move(doc));
+  auto ppt = ctrl.Presentation();
+  EXPECT(ppt.AddSlide("Hero Title", "Body Line").has_value());
+
+  SlideMaster m;
+  m.logo_text = "ACME";
+  m.footer_text = "Confidential 2026";
+  m.background_rgb = "F8FAFC";
+  m.accent_rgb = "1D4ED8";
+  m.font_family = "Segoe UI";
+  m.title_font_size_pt = 36.0;
+  m.body_font_size_pt = 18.0;
+  m.title_color_rgb = "0F172A";
+  m.body_color_rgb = "334155";
+  SlideElement title_ph;
+  title_ph.kind = SlideElementKind::Title;
+  title_ph.placeholder_type = "title";
+  title_ph.x_pt = 48.0;
+  title_ph.y_pt = 28.0;
+  title_ph.width_pt = 864.0;
+  title_ph.height_pt = 72.0;
+  m.placeholders.push_back(title_ph);
+  EXPECT(ppt.UpdateSlideMaster(m));
+
+  // Override slide background & title formatting, then ResetSlidePlaceholdersToMaster()
+  EXPECT(ppt.SetActiveSlideBackground("FEF3C7"));
+  EXPECT(ppt.StyleElement(0, SlideElementStyle{.text_rgb = "DC2626", .font_size_pt = 14.0}));
+  EXPECT(ppt.ResetSlidePlaceholdersToMaster());
+  {
+    const auto& sl = ctrl.Document()->AsPresentation()->slides[1];
+    EXPECT(!sl.elements.empty());
+    EXPECT(sl.background_rgb.empty());
+    EXPECT(!sl.elements[0].font_size_pt.has_value());
+    EXPECT(sl.elements[0].text_rgb.empty());
+    EXPECT(Near(sl.elements[0].x_pt, 48.0));
+    EXPECT(Near(sl.elements[0].width_pt, 864.0));
+  }
+
+  // Round-trip save & reopen verifies <p:txStyles> + master placeholders survive OOXML serialization
+  auto saved = ctrl.Document()->SaveToBytes();
+  EXPECT(saved.Succeeded());
+  auto pkg = OfficePackage::Open(saved.Value());
+  EXPECT(pkg.Succeeded());
+  auto mpart = pkg.Value().ReadPart("ppt/slideMasters/slideMaster1.xml");
+  EXPECT(mpart.Succeeded());
+  const std::string mxml(reinterpret_cast<const char*>(mpart.Value().data()), mpart.Value().size());
+  EXPECT(mxml.find("<p:txStyles>") != std::string::npos);
+  EXPECT(mxml.find("<p:titleStyle>") != std::string::npos);
+  EXPECT(mxml.find("<p:bodyStyle>") != std::string::npos);
+  EXPECT(mxml.find("type=\"title\"") != std::string::npos);
+
+  auto reopened = OfficeDocument::Open(saved.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& rm = reopened.Value().AsPresentation()->master;
+  EXPECT(rm.title_font_size_pt.has_value() && Near(*rm.title_font_size_pt, 36.0));
+  EXPECT(rm.body_font_size_pt.has_value() && Near(*rm.body_font_size_pt, 18.0));
+  EXPECT(rm.title_color_rgb == "0F172A");
+  EXPECT(rm.body_color_rgb == "334155");
+  EXPECT(rm.font_family == "Segoe UI");
+  const SlideElement* rtitle_ph = rm.FindPlaceholder("title");
+  EXPECT(rtitle_ph != nullptr);
+  if (rtitle_ph) EXPECT(Near(rtitle_ph->width_pt, 864.0));
+}
+
 } // namespace
 
 TEST_CASE("Presentation: Slide drawing styles", "[presentation]") { TestSlideDrawingStyles(); }
@@ -996,5 +1063,6 @@ TEST_CASE("Presentation: Safety and AddImage regressions", "[presentation][regre
 TEST_CASE("Presentation: Rich text, shapes, groups, tables, and charts round-trip", "[presentation]") { TestSlideRichTextShapesGroupTableChartsAndRoundTrip(); }
 TEST_CASE("Presentation: Animations, master, and presenter round-trip", "[presentation]") { TestSlideAnimationsMasterPresenterAndRoundTrip(); }
 TEST_CASE("Presentation: Animation timeline playback preview", "[presentation][animation]") { TestAnimationTimelinePlaybackPreview(); }
+TEST_CASE("Presentation: Slide master placeholder inheritance and reset", "[presentation][master]") { TestSlideMasterPlaceholderInheritanceAndReset(); }
 
 } // namespace office_test

@@ -456,6 +456,10 @@ public:
   /// @return True if the deck settings were applied to a loaded presentation.
   bool UpdateSlideMaster(SlideMaster master) const;
 
+  /// @brief Resets placeholder elements on the active slide to inherit typography and bounds from SlideMaster.
+  /// @return True if the active slide existed and at least one placeholder or background was reset.
+  bool ResetSlidePlaceholdersToMaster() const;
+
   /// @brief Returns whether slideshow Presenter View (next-slide preview, notes, timer) is enabled.
   /// @return True when presenter controls and previews are enabled.
   bool PresenterViewMode() const;

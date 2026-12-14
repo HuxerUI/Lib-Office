@@ -329,6 +329,18 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     if (!pres->master.logo_text.empty()) mmeta += "logo=" + pres->master.logo_text + ";";
     if (!pres->master.header_text.empty()) mmeta += "header=" + pres->master.header_text + ";";
     if (!pres->master.footer_text.empty()) mmeta += "footer=" + pres->master.footer_text + ";";
+    if (pres->master.title_font_size_pt.has_value()) {
+      char sbuf[32];
+      std::snprintf(sbuf, sizeof(sbuf), "%.4g", *pres->master.title_font_size_pt);
+      mmeta += std::string("titleSz=") + sbuf + ";";
+    }
+    if (pres->master.body_font_size_pt.has_value()) {
+      char sbuf[32];
+      std::snprintf(sbuf, sizeof(sbuf), "%.4g", *pres->master.body_font_size_pt);
+      mmeta += std::string("bodySz=") + sbuf + ";";
+    }
+    if (const std::string trgb = NormalizeRgb6(pres->master.title_color_rgb); !trgb.empty()) mmeta += "titleRgb=" + trgb + ";";
+    if (const std::string brgb = NormalizeRgb6(pres->master.body_color_rgb); !brgb.empty()) mmeta += "bodyRgb=" + brgb + ";";
     mcnv.append_attribute("descr") = mmeta.c_str();
     mnv.append_child("p:cNvGrpSpPr");
     mnv.append_child("p:nvPr");
@@ -369,6 +381,49 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         }
       }
     }
+    // Emit master placeholder templates (from SlideMaster::placeholders or standard title/body defaults)
+    auto emit_master_ph = [&](const char* ph_type, std::uint32_t ph_idx, const char* name, double x, double y,
+                              double w, double h, const std::string& sample_text) {
+      auto sp = mtree.append_child("p:sp");
+      auto nv = sp.append_child("p:nvSpPr");
+      auto cnv = nv.append_child("p:cNvPr");
+      cnv.append_attribute("id") = m_shape_id++;
+      cnv.append_attribute("name") = name;
+      nv.append_child("p:cNvSpPr").append_child("a:spLocks").append_attribute("noGrp") = "1";
+      auto ph = nv.append_child("p:nvPr").append_child("p:ph");
+      ph.append_attribute("type") = ph_type;
+      if (ph_idx > 0) ph.append_attribute("idx") = ph_idx;
+      auto sp_pr = sp.append_child("p:spPr");
+      EmitDrawingXfrm(sp_pr, x, y, w, h, 0.0, false, nullptr);
+      sp_pr.append_child("a:prstGeom").append_attribute("prst") = "rect";
+      auto txb = sp.append_child("p:txBody");
+      txb.append_child("a:bodyPr");
+      txb.append_child("a:lstStyle");
+      auto ap = txb.append_child("a:p");
+      if (!sample_text.empty()) ap.append_child("a:r").append_child("a:t").text().set(sample_text.c_str());
+    };
+    if (!pres->master.placeholders.empty()) {
+      for (const auto& mph : pres->master.placeholders) {
+        emit_master_ph(mph.placeholder_type.empty() ? "body" : mph.placeholder_type.c_str(),
+                       mph.placeholder_index.value_or(0),
+                       mph.name.empty() ? "MasterPlaceholder" : mph.name.c_str(),
+                       mph.x_pt, mph.y_pt,
+                       mph.width_pt > 1.0 ? mph.width_pt : 600.0,
+                       mph.height_pt > 1.0 ? mph.height_pt : 80.0,
+                       mph.PlainText());
+      }
+    } else {
+      const double sw = std::max(320.0, pres->slide_width_pt);
+      const double sh = std::max(240.0, pres->slide_height_pt);
+      emit_master_ph("title", 0, "Master Title Placeholder", 56.0, 34.0, sw - 112.0, 66.0, {});
+      emit_master_ph("body", 1, "Master Body Placeholder", 56.0, 122.0, sw - 112.0, std::max(140.0, sh - 180.0), {});
+      if (!pres->master.footer_text.empty()) {
+        emit_master_ph("ftr", 10, "Master Footer Placeholder", 24.0, sh - 28.0, sw * 0.65, 20.0, pres->master.footer_text);
+      }
+      if (pres->master.show_slide_number) {
+        emit_master_ph("sldNum", 11, "Master Slide Number Placeholder", sw - 96.0, sh - 28.0, 72.0, 20.0, {});
+      }
+    }
     auto cmap = mroot.append_child("p:clrMap");
     cmap.append_attribute("bg1") = "lt1"; cmap.append_attribute("tx1") = "dk1";
     cmap.append_attribute("bg2") = "lt2"; cmap.append_attribute("tx2") = "dk2";
@@ -379,6 +434,23 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     auto lid = mroot.append_child("p:sldLayoutIdLst").append_child("p:sldLayoutId");
     lid.append_attribute("id") = "2147483649";
     lid.append_attribute("r:id") = "rId1";
+    auto txstyles = mroot.append_child("p:txStyles");
+    auto emit_txstyle = [&](const char* tag, double def_sz, const std::string& def_rgb, bool bold_def) {
+      auto st = txstyles.append_child(tag);
+      auto lvl1 = st.append_child("a:lvl1pPr");
+      auto rpr = lvl1.append_child("a:defRPr");
+      rpr.append_attribute("sz") = static_cast<int>(std::llround(std::clamp(def_sz, 6.0, 144.0) * 100.0));
+      if (bold_def) rpr.append_attribute("b") = "1";
+      if (const std::string rgb = NormalizeRgb6(def_rgb); !rgb.empty()) {
+        rpr.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = rgb.c_str();
+      }
+      if (!pres->master.font_family.empty()) {
+        rpr.append_child("a:latin").append_attribute("typeface") = pres->master.font_family.c_str();
+      }
+    };
+    emit_txstyle("p:titleStyle", pres->master.title_font_size_pt.value_or(28.0), pres->master.title_color_rgb, true);
+    emit_txstyle("p:bodyStyle", pres->master.body_font_size_pt.value_or(16.0), pres->master.body_color_rgb, false);
+    emit_txstyle("p:otherStyle", pres->master.body_font_size_pt.value_or(14.0), pres->master.body_color_rgb, false);
     entries.push_back(MakeXmlEntry("ppt/slideMasters/slideMaster1.xml", mdoc, opts.compress));
 
     const char* kMasterRels =
