@@ -165,6 +165,7 @@ void OfficeController::Load(OfficeDocument doc, std::string display_name) const 
   }
   impl_->doc = std::make_shared<OfficeDocument>(std::move(doc));
   impl_->display_name = std::move(display_name);
+  impl_->document_password.clear();
   impl_->dirty = false;
   impl_->undo_stack.clear();
   impl_->redo_stack.clear();
@@ -207,6 +208,7 @@ void OfficeController::Clear() const {
   impl_->doc.reset();
   impl_->streaming_pkg.reset();
   impl_->display_name.clear();
+  impl_->document_password.clear();
   impl_->dirty = false;
   impl_->undo_stack.clear();
   impl_->redo_stack.clear();
@@ -264,6 +266,9 @@ OfficeResult<Bytes> OfficeController::SaveToBytes(WriteOptions options) const {
     return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::InvalidArgument, "No document loaded", {}, std::nullopt});
   }
+  if (options.password.empty() && !impl_->document_password.empty()) {
+    options.password = impl_->document_password;
+  }
   return impl_->doc->SaveToBytes(options);
 }
 
@@ -271,6 +276,9 @@ OfficeResult<void> OfficeController::Save(const File& destination, WriteOptions 
   if (!impl_->doc) {
     return OfficeResult<void>::Failure(
         {OfficeErrorCode::InvalidArgument, "No document loaded", {}, std::nullopt});
+  }
+  if (options.password.empty() && !impl_->document_password.empty()) {
+    options.password = impl_->document_password;
   }
   auto res = impl_->doc->Save(destination, options);
   if (res.Succeeded()) {
@@ -286,6 +294,9 @@ Task<OfficeResult<void>> OfficeController::SaveAsync(File destination,
     co_return OfficeResult<void>::Failure(
         {OfficeErrorCode::InvalidArgument, "No document loaded", {}, std::nullopt});
   }
+  if (options.password.empty() && !impl_->document_password.empty()) {
+    options.password = impl_->document_password;
+  }
   auto snap = impl_->doc;
   auto res = co_await snap->SaveAsync(std::move(destination), options);
   if (res.Succeeded()) {
@@ -293,6 +304,23 @@ Task<OfficeResult<void>> OfficeController::SaveAsync(File destination,
     impl_->NotifyDocChanged(false);
   }
   co_return res;
+}
+
+std::string OfficeController::DocumentPassword() const {
+  (void)impl_->ObserveUi();
+  return impl_->document_password;
+}
+
+bool OfficeController::IsPasswordProtected() const {
+  (void)impl_->ObserveUi();
+  return !impl_->document_password.empty();
+}
+
+void OfficeController::SetDocumentPassword(std::string password) const {
+  if (impl_->document_password == password) return;
+  impl_->document_password = std::move(password);
+  if (impl_->doc) impl_->dirty = true;
+  impl_->NotifyUiChanged();
 }
 
 std::string OfficeController::ExportMarkdown(MarkdownOptions options) const {

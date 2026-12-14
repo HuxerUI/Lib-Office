@@ -200,6 +200,39 @@ public:
     mbedtls_platform_zeroize(iv_buf, sizeof(iv_buf));
   }
 
+  void EncryptEcb(std::span<const std::uint8_t> in, std::vector<std::uint8_t>& out) const {
+    const std::size_t padded = ((in.size() + 15) / 16) * 16;
+    std::vector<std::uint8_t> src(padded, 0);
+    if (!in.empty()) std::memcpy(src.data(), in.data(), in.size());
+    out.assign(padded, 0);
+    if (padded == 0) return;
+
+    mbedtls_aes_context ctx;
+    mbedtls_aes_init(&ctx);
+    if (mbedtls_aes_setkey_enc(&ctx, key_.data(), static_cast<unsigned int>(key_.size() * 8)) == 0) {
+      for (std::size_t off = 0; off < padded; off += 16) {
+        mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_ENCRYPT, src.data() + off, out.data() + off);
+      }
+    }
+    mbedtls_aes_free(&ctx);
+    if (!src.empty()) mbedtls_platform_zeroize(src.data(), src.size());
+  }
+
+  void DecryptEcb(std::span<const std::uint8_t> in, std::vector<std::uint8_t>& out) const {
+    const std::size_t n = in.size() & ~std::size_t{15};
+    out.assign(n, 0);
+    if (n == 0) return;
+
+    mbedtls_aes_context ctx;
+    mbedtls_aes_init(&ctx);
+    if (mbedtls_aes_setkey_dec(&ctx, key_.data(), static_cast<unsigned int>(key_.size() * 8)) == 0) {
+      for (std::size_t off = 0; off < n; off += 16) {
+        mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_DECRYPT, in.data() + off, out.data() + off);
+      }
+    }
+    mbedtls_aes_free(&ctx);
+  }
+
 private:
   std::vector<std::uint8_t> key_;
 };
@@ -513,6 +546,143 @@ HashAlg ParseHashAlg(std::string_view name) {
   return HashAlg::Sha512;
 }
 
+// MS-OFFCRYPTO 2.3.4.7 Standard Encryption AES key derivation (50,000 SHA-1 spins + CryptDeriveKey).
+std::vector<std::uint8_t> DeriveStandardAesKey(std::string_view password,
+                                               std::span<const std::uint8_t> salt,
+                                               std::size_t key_bytes) {
+  const auto pw16 = Utf8ToUtf16LeBytes(password);
+  std::vector<std::uint8_t> init_buf;
+  init_buf.reserve(salt.size() + pw16.size());
+  init_buf.insert(init_buf.end(), salt.begin(), salt.end());
+  init_buf.insert(init_buf.end(), pw16.begin(), pw16.end());
+  std::vector<std::uint8_t> h = ComputeHash(HashAlg::Sha1, init_buf);
+
+  std::vector<std::uint8_t> iter_buf(4 + h.size());
+  for (std::uint32_t i = 0; i < 50000; ++i) {
+    PutLe32(iter_buf.data(), i);
+    std::memcpy(iter_buf.data() + 4, h.data(), h.size());
+    h = ComputeHash(HashAlg::Sha1, iter_buf);
+  }
+
+  std::vector<std::uint8_t> final_buf(h.size() + 4);
+  std::memcpy(final_buf.data(), h.data(), h.size());
+  PutLe32(final_buf.data() + h.size(), 0);
+  const auto h_final = ComputeHash(HashAlg::Sha1, final_buf);
+
+  std::array<std::uint8_t, 64> buf1{};
+  std::array<std::uint8_t, 64> buf2{};
+  buf1.fill(0x36);
+  buf2.fill(0x5C);
+  for (std::size_t i = 0; i < std::min<std::size_t>(h_final.size(), 64); ++i) {
+    buf1[i] ^= h_final[i];
+    buf2[i] ^= h_final[i];
+  }
+  const auto x1 = ComputeHash(HashAlg::Sha1, buf1);
+  const auto x2 = ComputeHash(HashAlg::Sha1, buf2);
+  std::vector<std::uint8_t> x3;
+  x3.reserve(x1.size() + x2.size());
+  x3.insert(x3.end(), x1.begin(), x1.end());
+  x3.insert(x3.end(), x2.begin(), x2.end());
+  if (x3.size() < key_bytes) return {};
+  x3.resize(key_bytes);
+  return x3;
+}
+
+OfficeResult<Bytes> DecryptStandardOoxmlPackage(const std::vector<std::uint8_t>& info,
+                                                const std::vector<std::uint8_t>& pkg,
+                                                std::string_view password) {
+  if (info.size() < 12) {
+    return OfficeResult<Bytes>::Failure(
+        {OfficeErrorCode::EncryptedDocument, "Truncated Standard EncryptionInfo header", {}, std::nullopt});
+  }
+  const std::uint32_t hdr_flags = Le32(info.data() + 4);
+  const std::uint32_t hdr_size = Le32(info.data() + 8);
+  if ((hdr_flags & 0x10U) != 0) {
+    return OfficeResult<Bytes>::Failure(
+        {OfficeErrorCode::EncryptedDocument, "External encryption providers are not supported", {}, std::nullopt});
+  }
+  if (hdr_size < 32 || 12 + static_cast<std::size_t>(hdr_size) + 72 > info.size()) {
+    return OfficeResult<Bytes>::Failure(
+        {OfficeErrorCode::EncryptedDocument, "Malformed Standard EncryptionInfo header or verifier", {}, std::nullopt});
+  }
+
+  const std::uint8_t* hdr = info.data() + 12;
+  const std::uint32_t inner_flags = Le32(hdr + 0);
+  const std::uint32_t alg_id = Le32(hdr + 8);
+  const std::uint32_t alg_hash = Le32(hdr + 12);
+  const std::uint32_t key_bits_raw = Le32(hdr + 16);
+
+  const bool is_aes = ((hdr_flags & 0x20U) != 0) || ((inner_flags & 0x20U) != 0) ||
+                      alg_id == 0x0000660EU || alg_id == 0x0000660FU || alg_id == 0x00006610U;
+  if (!is_aes) {
+    return OfficeResult<Bytes>::Failure(
+        {OfficeErrorCode::EncryptedDocument, "Only AES Standard Encryption is supported", {}, std::nullopt});
+  }
+  if (alg_hash != 0 && alg_hash != 0x00008004U) {
+    return OfficeResult<Bytes>::Failure(
+        {OfficeErrorCode::EncryptedDocument, "Unsupported Standard Encryption hash algorithm", {}, std::nullopt});
+  }
+
+  std::size_t key_bytes = 16;
+  if (key_bits_raw == 128 || key_bits_raw == 192 || key_bits_raw == 256) {
+    key_bytes = key_bits_raw / 8;
+  } else if (alg_id == 0x0000660FU) {
+    key_bytes = 24;
+  } else if (alg_id == 0x00006610U) {
+    key_bytes = 32;
+  }
+
+  const std::uint8_t* ver = info.data() + 12 + hdr_size;
+  const std::uint32_t salt_size = Le32(ver + 0);
+  if (salt_size != 16) {
+    return OfficeResult<Bytes>::Failure(
+        {OfficeErrorCode::EncryptedDocument, "Unsupported Standard Encryption salt size", {}, std::nullopt});
+  }
+  const std::span<const std::uint8_t> salt(ver + 4, 16);
+  const std::span<const std::uint8_t> enc_verifier(ver + 20, 16);
+  const std::uint32_t verifier_hash_size = Le32(ver + 36);
+  const std::span<const std::uint8_t> enc_verifier_hash(ver + 40, 32);
+
+  const auto key = DeriveStandardAesKey(password, salt, key_bytes);
+  AesCipher aes;
+  if (key.empty() || !aes.Init(key)) {
+    return OfficeResult<Bytes>::Failure(
+        {OfficeErrorCode::EncryptedDocument, "Failed deriving Standard Encryption AES key", {}, std::nullopt});
+  }
+
+  std::vector<std::uint8_t> dec_verifier, dec_verifier_hash;
+  aes.DecryptEcb(enc_verifier, dec_verifier);
+  aes.DecryptEcb(enc_verifier_hash, dec_verifier_hash);
+  const auto expected_hash = ComputeHash(HashAlg::Sha1, dec_verifier);
+  const std::size_t check_len = std::min<std::size_t>(
+      verifier_hash_size == 0 ? 20 : verifier_hash_size,
+      std::min<std::size_t>(expected_hash.size(), dec_verifier_hash.size()));
+  if (check_len < 20 || std::memcmp(dec_verifier_hash.data(), expected_hash.data(), check_len) != 0) {
+    return OfficeResult<Bytes>::Failure(
+        {OfficeErrorCode::EncryptedDocument, "Incorrect password for encrypted Office document", {}, std::nullopt});
+  }
+
+  const std::uint64_t orig_size = Le64(pkg.data());
+  const std::size_t enc_body_size = pkg.size() - 8;
+  if (orig_size > enc_body_size || orig_size > (256ULL << 20)) {
+    return OfficeResult<Bytes>::Failure(
+        {OfficeErrorCode::EncryptedDocument, "Corrupted EncryptedPackage size header", {}, std::nullopt});
+  }
+
+  std::vector<std::uint8_t> dec_body;
+  aes.DecryptEcb(std::span<const std::uint8_t>(pkg.data() + 8, enc_body_size), dec_body);
+  if (dec_body.size() < orig_size) {
+    return OfficeResult<Bytes>::Failure(
+        {OfficeErrorCode::EncryptedDocument, "Truncated Standard EncryptedPackage payload", {}, std::nullopt});
+  }
+
+  Bytes decrypted(static_cast<std::size_t>(orig_size));
+  if (orig_size > 0) {
+    std::memcpy(decrypted.data(), dec_body.data(), static_cast<std::size_t>(orig_size));
+  }
+  return OfficeResult<Bytes>::Success(std::move(decrypted));
+}
+
 } // namespace
 
 OfficeResult<Bytes> EncryptOoxmlPackage(std::span<const std::byte> zip_bytes,
@@ -606,6 +776,72 @@ OfficeResult<Bytes> EncryptOoxmlPackage(std::span<const std::byte> zip_bytes,
   return OfficeResult<Bytes>::Success(WriteCfbfEncryptedContainer(enc_info, enc_pkg));
 }
 
+OfficeResult<Bytes> EncryptOoxmlPackageStandard(std::span<const std::byte> zip_bytes,
+                                                std::string_view password,
+                                                std::uint32_t key_bits) {
+  if (password.empty()) {
+    return OfficeResult<Bytes>::Failure(
+        {OfficeErrorCode::InvalidArgument, "Encryption password cannot be empty", {}, std::nullopt});
+  }
+  if (key_bits != 128 && key_bits != 192 && key_bits != 256) {
+    return OfficeResult<Bytes>::Failure(
+        {OfficeErrorCode::InvalidArgument, "Standard Encryption key_bits must be 128, 192, or 256", {}, std::nullopt});
+  }
+  const std::size_t key_bytes = key_bits / 8;
+  const std::uint32_t alg_id = (key_bits == 256) ? 0x00006610U : ((key_bits == 192) ? 0x0000660FU : 0x0000660EU);
+
+  const auto salt = RandomBytes(16);
+  const auto verifier = RandomBytes(16);
+  const auto verifier_hash = ComputeHash(HashAlg::Sha1, verifier);
+  const auto key = DeriveStandardAesKey(password, salt, key_bytes);
+
+  AesCipher aes;
+  if (!aes.Init(key)) {
+    return OfficeResult<Bytes>::Failure(
+        {OfficeErrorCode::SerializationError, "Failed initializing Standard Encryption AES key", {}, std::nullopt});
+  }
+
+  std::vector<std::uint8_t> enc_verifier, enc_verifier_hash, enc_body;
+  aes.EncryptEcb(verifier, enc_verifier);
+  aes.EncryptEcb(verifier_hash, enc_verifier_hash);
+  const std::span<const std::uint8_t> src_zip(
+      reinterpret_cast<const std::uint8_t*>(zip_bytes.data()), zip_bytes.size());
+  aes.EncryptEcb(src_zip, enc_body);
+
+  std::vector<std::uint8_t> enc_pkg(8 + enc_body.size());
+  PutLe64(enc_pkg.data(), static_cast<std::uint64_t>(zip_bytes.size()));
+  if (!enc_body.empty()) std::memcpy(enc_pkg.data() + 8, enc_body.data(), enc_body.size());
+
+  auto csp_name = Utf8ToUtf16LeBytes("Microsoft Enhanced RSA and AES Cryptographic Provider");
+  csp_name.push_back(0);
+  csp_name.push_back(0);
+  const std::uint32_t hdr_size = static_cast<std::uint32_t>(32 + csp_name.size());
+
+  std::vector<std::uint8_t> enc_info(12 + hdr_size + 72, 0);
+  PutLe16(enc_info.data() + 0, 4);      // versionMajor = 4 (Office 2007 SP2 / WPS)
+  PutLe16(enc_info.data() + 2, 2);      // versionMinor = 2 (Standard Encryption)
+  PutLe32(enc_info.data() + 4, 0x24U);  // fCryptoAPI | fAES
+  PutLe32(enc_info.data() + 8, hdr_size);
+
+  std::uint8_t* hdr = enc_info.data() + 12;
+  PutLe32(hdr + 0, 0x24U);       // flags: fCryptoAPI | fAES
+  PutLe32(hdr + 4, 0);           // sizeExtra
+  PutLe32(hdr + 8, alg_id);      // CALG_AES_*
+  PutLe32(hdr + 12, 0x00008004U);// CALG_SHA1
+  PutLe32(hdr + 16, key_bits);   // keySize
+  PutLe32(hdr + 20, 0x00000018U);// PROV_RSA_AES
+  std::memcpy(hdr + 32, csp_name.data(), csp_name.size());
+
+  std::uint8_t* ver = enc_info.data() + 12 + hdr_size;
+  PutLe32(ver + 0, 16);
+  std::memcpy(ver + 4, salt.data(), 16);
+  std::memcpy(ver + 20, enc_verifier.data(), 16);
+  PutLe32(ver + 36, 20);
+  std::memcpy(ver + 40, enc_verifier_hash.data(), 32);
+
+  return OfficeResult<Bytes>::Success(WriteCfbfEncryptedContainer(enc_info, enc_pkg));
+}
+
 OfficeResult<Bytes> DecryptOoxmlPackage(std::span<const std::byte> ole2_bytes,
                                         std::string_view password) {
   if (password.empty()) {
@@ -629,9 +865,13 @@ OfficeResult<Bytes> DecryptOoxmlPackage(std::span<const std::byte> ole2_bytes,
 
   const std::uint16_t ver_major = Le16(info.data());
   const std::uint16_t ver_minor = Le16(info.data() + 2);
+  if (ver_minor == 2 && (ver_major == 2 || ver_major == 3 || ver_major == 4)) {
+    return DecryptStandardOoxmlPackage(info, pkg, password);
+  }
   if (ver_major != 4 || ver_minor != 4) {
     return OfficeResult<Bytes>::Failure(
-        {OfficeErrorCode::EncryptedDocument, "Only ECMA-376 Agile Encryption (4.4) is supported", {}, std::nullopt});
+        {OfficeErrorCode::EncryptedDocument,
+         "Only ECMA-376 Agile (4.4) and Standard (2.2/3.2/4.2) Encryption are supported", {}, std::nullopt});
   }
 
   pugi::xml_document xdoc;

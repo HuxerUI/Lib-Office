@@ -1,6 +1,7 @@
 #include <huxerui/office.h>
 
 #include "internal/number_format.h"
+#include "internal/ooxml_crypto.h"
 #include "internal/word_fields.h"
 #include "internal/zip.h"
 #include "test_support.h"
@@ -165,6 +166,40 @@ void TestOle2AndEncryptedProbe() {
     auto p_ok = OfficeDocument::Open(p_enc.Value(), ParseOptions{.open = {.password = secret_pw}});
     EXPECT(p_ok.Succeeded() && p_ok.Value().AsPresentation() != nullptr);
     EXPECT(OfficeExporter::ToPlainText(p_ok.Value()).find("Board Eyes Only") != std::string::npos);
+
+    // 4. ECMA-376 Standard Encryption (version 4.2 AES-128/192/256-ECB + SHA-1) decryption
+    auto raw_docx = wdoc.SaveToBytes();
+    EXPECT(raw_docx.Succeeded());
+    for (std::uint32_t bits : {128U, 192U, 256U}) {
+      auto std_enc = internal::EncryptOoxmlPackageStandard(raw_docx.Value(), secret_pw, bits);
+      EXPECT(std_enc.Succeeded());
+      const auto sp = OfficePackage::Probe(std_enc.Value());
+      EXPECT(sp.is_ole2_compound && sp.is_encrypted);
+      auto no_pw = OfficeDocument::Open(std_enc.Value());
+      EXPECT(!no_pw.Succeeded() && no_pw.Error().code == OfficeErrorCode::EncryptedDocument);
+      auto bad_pw = OfficeDocument::Open(std_enc.Value(), ParseOptions{.open = {.password = "wrong"}});
+      EXPECT(!bad_pw.Succeeded() && bad_pw.Error().code == OfficeErrorCode::EncryptedDocument);
+      auto ok = OfficeDocument::Open(std_enc.Value(), ParseOptions{.open = {.password = secret_pw}});
+      EXPECT(ok.Succeeded() && ok.Value().AsWord() != nullptr);
+      EXPECT(OfficeExporter::ToPlainText(ok.Value()).find("Top secret clause 42.") != std::string::npos);
+    }
+
+    // 5. Controller session password protection auto-encrypts on SaveToBytes
+    OfficeController pctrl(OfficeDocument::CreateWord("Session Secret"));
+    pctrl.Word().AddParagraph("Protected body line");
+    EXPECT(!pctrl.IsPasswordProtected() && pctrl.DocumentPassword().empty());
+    pctrl.SetDocumentPassword("Vault#2026");
+    EXPECT(pctrl.IsPasswordProtected() && pctrl.DocumentPassword() == "Vault#2026");
+    auto ctrl_enc = pctrl.SaveToBytes();
+    EXPECT(ctrl_enc.Succeeded());
+    EXPECT(OfficePackage::Probe(ctrl_enc.Value()).is_encrypted);
+    auto ctrl_open = OfficeDocument::Open(ctrl_enc.Value(), ParseOptions{.open = {.password = "Vault#2026"}});
+    EXPECT(ctrl_open.Succeeded() &&
+           OfficeExporter::ToPlainText(ctrl_open.Value()).find("Protected body line") != std::string::npos);
+    pctrl.SetDocumentPassword({});
+    EXPECT(!pctrl.IsPasswordProtected());
+    auto ctrl_plain = pctrl.SaveToBytes();
+    EXPECT(ctrl_plain.Succeeded() && !OfficePackage::Probe(ctrl_plain.Value()).is_encrypted);
   }
 }
 

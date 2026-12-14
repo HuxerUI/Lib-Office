@@ -190,7 +190,7 @@ struct OpenOptions {
   /// Normalize Windows backslashes, allow case-insensitive OPC part lookup, and tolerate missing
   /// [Content_Types].xml overrides commonly produced by WPS Office and third-party generators.
   bool wps_compatibility_mode = true;
-  /// Optional UTF-8 password used to decrypt ECMA-376 Agile Encrypted (.docx/.xlsx/.pptx) containers.
+  /// Optional UTF-8 password used to decrypt ECMA-376 Agile (4.4) or Standard (2.2/3.2/4.2) encrypted containers.
   std::string password;
 
   bool operator==(const OpenOptions&) const = default;

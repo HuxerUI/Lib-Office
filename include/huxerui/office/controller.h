@@ -185,6 +185,18 @@ public:
   /// @return Task yielding success or OfficeError on the application thread.
   Task<OfficeResult<void>> SaveAsync(File destination, WriteOptions options = {}) const;
 
+  /// @brief Returns the active session encryption password, or empty when unprotected.
+  /// @return Current UTF-8 password applied automatically when saving without an explicit WriteOptions::password.
+  std::string DocumentPassword() const;
+
+  /// @brief Checks whether the active session has a document encryption password configured.
+  /// @return True when a nonempty password is set for saving.
+  bool IsPasswordProtected() const;
+
+  /// @brief Configures or clears the session encryption password used on save.
+  /// @param password UTF-8 password to protect the saved container, or empty to remove protection.
+  void SetDocumentPassword(std::string password) const;
+
   /// @brief Exports the active document to GitHub-Flavored Markdown, or empty when unloaded.
   /// @param options Formatting and inclusion rules for Markdown.
   /// @return Markdown text, or an empty string if no document is loaded.

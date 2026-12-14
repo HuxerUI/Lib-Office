@@ -40,6 +40,7 @@ struct ControllerImpl {
   std::shared_ptr<OfficeDocument> doc;
   std::shared_ptr<OfficePackage> streaming_pkg;
   std::string display_name;
+  std::string document_password;
   bool dirty = false;
 
   struct HistoryEntry {

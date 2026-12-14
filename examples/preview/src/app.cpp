@@ -354,9 +354,21 @@ StatusToast PrintFailure(print::PrintErrorCode code) {
   return {failed, app::strings::error_print_system};
 }
 
+struct PendingUnlock {
+  FileReference file;
+  std::optional<File> source;
+  std::string name;
+  bool wrong_password = false;
+
+  bool operator==(const PendingUnlock& other) const {
+    return name == other.name && wrong_password == other.wrong_password && source == other.source;
+  }
+};
+
 Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController session_anchor,
                             State<DocumentTabs> tabs,
-                            State<std::size_t> active_tab, State<std::optional<StatusToast>> status) {
+                            State<std::size_t> active_tab, State<std::optional<StatusToast>> status,
+                            State<std::optional<PendingUnlock>> pending_unlock) {
   std::optional<StatusToast> first_error;
   while (!queue->files.empty()) {
     FileReference file = std::move(queue->files.front());
@@ -374,8 +386,13 @@ Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController s
     }
 
     status = StatusToast{app::strings::toast_opening, name};
-    auto loaded = co_await OfficeDocument::OpenAsync(std::move(file));
+    auto loaded = co_await OfficeDocument::OpenAsync(file);
     if (!loaded.Succeeded()) {
+      if (loaded.Error().code == OfficeErrorCode::EncryptedDocument) {
+        pending_unlock = PendingUnlock{std::move(file), source, name, false};
+        status = std::optional<StatusToast>{};
+        break;
+      }
       if (!first_error) {
         first_error = StatusToast{app::strings::toast_open_failed, name, OfficeErrorText(loaded.Error().code)};
       }
@@ -496,6 +513,8 @@ View App() {
   auto show_inspector = UseState(false);
   auto show_search = UseState(false);
   auto status_toast = UseState(std::optional<StatusToast>{});
+  auto pending_unlock = UseState(std::optional<PendingUnlock>{});
+  auto unlock_pw = UseState(TextEditingValue::FromText(""));
   const std::string toast = UseStatusText(status_toast);
 
   Lifecycle([open_queue, owner_win] {
@@ -503,9 +522,9 @@ View App() {
     return [open_queue] { open_queue->window.reset(); };
   }, owner_win);
 
-  Lifecycle([open_queue, tasks, session_anchor, doc_tabs, active_tab, status_toast] {
+  Lifecycle([open_queue, tasks, session_anchor, doc_tabs, active_tab, status_toast, pending_unlock] {
     if (open_queue->pending) {
-      tasks.Launch(OpenPendingFiles(open_queue, session_anchor, doc_tabs, active_tab, status_toast));
+      tasks.Launch(OpenPendingFiles(open_queue, session_anchor, doc_tabs, active_tab, status_toast, pending_unlock));
     }
   }, open_queue->pending);
 
@@ -784,7 +803,7 @@ View App() {
                    .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)));
   app_rows.Add(OfficeStatusBar(current).Key("status"));
 
-  return Column { std::move(app_rows) }.With(
+  View shell = Column { std::move(app_rows) }.With(
       Grow(),
       Background(Color::Rgb(234, 237, 242)),
       CrossAlign(CrossAxisAlignment::Stretch),
@@ -803,6 +822,97 @@ View App() {
         if (ev.key == Key::F) { show_search = !show_search; return true; }
         return false;
       });
+
+  const std::optional<PendingUnlock> unlock_snap = pending_unlock;
+  if (!unlock_snap.has_value()) return shell;
+
+  const std::string unlock_desc = UseString(app::strings::dlg_unlock_desc, unlock_snap->name);
+  const std::string unlock_placeholder = UseString(app::strings::dlg_unlock_placeholder);
+  const std::string unlock_title = UseString(app::strings::dlg_unlock_title);
+  const std::string unlock_btn = UseString(app::strings::dlg_unlock_btn);
+  const std::string unlock_cancel = UseString(app::strings::dlg_unlock_cancel);
+  const std::string unlock_wrong = UseString(app::strings::dlg_unlock_wrong);
+
+  auto submit_unlock = [tasks, session_anchor, doc_tabs, active_tab, status_toast, pending_unlock, unlock_pw, unlock_snap] {
+    const std::string pw = unlock_pw->text;
+    if (pw.empty() || !unlock_snap.has_value()) return;
+    const PendingUnlock req = *unlock_snap;
+    tasks.Launch([session_anchor, doc_tabs, active_tab, status_toast, pending_unlock, unlock_pw, req, pw]() -> Task<void> {
+      status_toast = StatusToast{app::strings::toast_opening, req.name};
+      ParseOptions opts;
+      opts.open.password = pw;
+      auto loaded = co_await OfficeDocument::OpenAsync(req.file, opts);
+      if (!loaded.Succeeded()) {
+        if (loaded.Error().code == OfficeErrorCode::EncryptedDocument) {
+          PendingUnlock retry = req;
+          retry.wrong_password = true;
+          pending_unlock = std::move(retry);
+          status_toast = std::optional<StatusToast>{};
+        } else {
+          pending_unlock = std::optional<PendingUnlock>{};
+          unlock_pw = TextEditingValue::FromText("");
+          status_toast = StatusToast{app::strings::toast_open_failed, req.name, OfficeErrorText(loaded.Error().code)};
+        }
+        co_return;
+      }
+      OfficeController controller = session_anchor.CreateSession();
+      controller.Load(std::move(loaded.Value()), req.name);
+      controller.SetDocumentPassword(pw);
+      doc_tabs.Update([&](DocumentTabs& list) { list.push_back({std::move(controller), req.source}); });
+      active_tab = doc_tabs->size() - 1;
+      pending_unlock = std::optional<PendingUnlock>{};
+      unlock_pw = TextEditingValue::FromText("");
+      status_toast = StatusToast{app::strings::toast_opened, req.name};
+    });
+  };
+
+  Views modal_items;
+  modal_items.Add(Text(unlock_title)
+                      .Style(TextStyle{Font::System(14.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(28, 33, 41)}));
+  modal_items.Add(Text(unlock_desc).Style(TextStyle{Font::System(12.0F), Color::Rgb(84, 93, 104)}));
+  modal_items.Add(TextField(unlock_pw)
+                      .Placeholder(unlock_placeholder)
+                      .OnChanged([unlock_pw](const TextEditingValue& v) { unlock_pw = v; })
+                      .OnSubmitted(submit_unlock));
+  if (unlock_snap->wrong_password) {
+    modal_items.Add(Text(unlock_wrong).Style(TextStyle{Font::System(11.5F), Color::Rgb(196, 43, 28)}));
+  }
+  modal_items.Add(
+      Row {
+        Spacer(),
+        Row {
+          Text(unlock_cancel).Style(TextStyle{Font::System(12.0F), Color::Rgb(68, 76, 86)}),
+        }.With(Padding(EdgeInsets::Symmetric(12.0F, 6.0F)), Background(Color::Rgb(240, 243, 247)),
+               Border(Color::Rgb(208, 215, 222), 1.0F), CornerRadius(5.0F), PointerCursor(PointerCursorKind::Hand))
+            .OnClick([pending_unlock, unlock_pw] {
+              pending_unlock = std::optional<PendingUnlock>{};
+              unlock_pw = TextEditingValue::FromText("");
+            }),
+        Row {
+          Text(unlock_btn).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
+        }.With(Padding(EdgeInsets::Symmetric(16.0F, 6.0F)), Background(accent), CornerRadius(5.0F),
+               PointerCursor(PointerCursorKind::Hand))
+            .OnClick(submit_unlock),
+      }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)));
+
+  View modal_card = Column { std::move(modal_items) }.With(
+      Frame{.width = 400.0F},
+      Spacing(10.0F),
+      Padding(20.0F),
+      Background(Color::White()),
+      Border(Color::Rgb(203, 210, 219), 1.0F),
+      CornerRadius(10.0F),
+      Shadow{.color = Color::Rgb(15, 23, 42, 0.24F), .blur_radius = 24.0F},
+      CrossAlign(CrossAxisAlignment::Stretch));
+
+  return Stack {
+    std::move(shell),
+    Column { std::move(modal_card) }.With(
+        Grow(),
+        MainAlign(MainAxisAlignment::Center),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background(Color::Rgb(15, 23, 42, 0.42F))),
+  }.With(Grow());
 }
 
 const Application application{

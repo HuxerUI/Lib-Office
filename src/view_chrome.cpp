@@ -3283,8 +3283,10 @@ View SlideMasterPopoverBody(OfficeController controller, OfficePalette pal, Popu
 [[huxerui::composable]]
 View OfficeBackstageView(OfficeController controller, OfficePalette pal) {
   auto nav_tab = UseState<int>(0);
+  auto pw_input = UseState(TextEditingValue::FromText(""));
   const int cur_nav = nav_tab;
   const OfficeThemeMode cur_theme = controller.ThemeMode();
+  const bool is_protected = controller.IsPasswordProtected();
   const DocumentStats st = controller.Stats();
   const OfficeDocument* doc = controller.Document();
   const auto recents = controller.RecentDocuments();
@@ -3413,6 +3415,59 @@ View OfficeBackstageView(OfficeController controller, OfficePalette pal) {
     }
     content.Add(info_row(Tr(strings::word_count_words), std::to_string(st.word_count)));
     content.Add(info_row(Tr(strings::word_count_paragraphs), std::to_string(st.paragraph_count)));
+
+    auto pw_theme = CompactInputTheme(pal.accent, false, 12.0F, FontWeight::Regular, pal.ink, 28.0F);
+    content.Add(
+        Column {
+          Row {
+            Text(Tr(strings::bs_protect_title))
+                .Style(TextStyle{Font::System(13.5F).WithWeight(FontWeight::SemiBold), pal.ink})
+                .With(Grow()),
+            Text(is_protected ? Tr(strings::bs_protect_active) : Tr(strings::bs_protect_none))
+                .Style(TextStyle{
+                    Font::System(11.0F).WithWeight(FontWeight::SemiBold),
+                    is_protected ? pal.accent_ink : pal.ink_muted})
+                .With(Padding(EdgeInsets::Symmetric(8.0F, 3.0F)),
+                      Background(is_protected ? pal.accent_soft : pal.chrome_bg),
+                      Border(is_protected ? pal.accent_border : pal.hairline, 1.0F),
+                      CornerRadius(4.0F)),
+          }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
+          Text(Tr(strings::bs_protect_hint))
+              .Style(TextStyle{Font::System(11.0F), pal.ink_muted}),
+          Row {
+            Theme(pw_theme,
+                  TextField(pw_input)
+                      .Placeholder(Tr(strings::bs_protect_placeholder))
+                      .OnChanged([pw_input](const TextEditingValue& v) { pw_input = v; })
+                      .OnSubmitted([controller, pw_input] {
+                        if (!pw_input->text.empty()) {
+                          controller.SetDocumentPassword(pw_input->text);
+                          pw_input = TextEditingValue::FromText("");
+                        }
+                      })
+                      .With(Grow())),
+            Row {
+              Text(Tr(strings::bs_protect_set))
+                  .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+            }.With(Padding(EdgeInsets::Symmetric(12.0F, 6.0F)), Background(pal.accent), CornerRadius(4.0F),
+                   PointerCursor(PointerCursorKind::Hand))
+                .OnClick([controller, pw_input] {
+                  if (!pw_input->text.empty()) {
+                    controller.SetDocumentPassword(pw_input->text);
+                    pw_input = TextEditingValue::FromText("");
+                  }
+                }),
+            is_protected
+                ? MiniToggle(Tr(strings::bs_protect_remove), pal, false, true, FontWeight::Medium,
+                             FontSlant::Normal, TextDecoration::None,
+                             [controller, pw_input] {
+                               controller.SetDocumentPassword({});
+                               pw_input = TextEditingValue::FromText("");
+                             }, 72.0F)
+                : View(Column {}.With(Frame{.width = 1.0F})),
+          }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+        }.With(Spacing(8.0F), Padding(14.0F), Background(pal.surface), Border(pal.hairline, 1.0F),
+               CornerRadius(6.0F), CrossAlign(CrossAxisAlignment::Stretch)));
   }
 
   return Row {
