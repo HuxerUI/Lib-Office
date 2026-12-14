@@ -95,7 +95,7 @@ struct SpreadsheetSharedState {
 };
 
 struct SheetChartLabels {
-  std::string chart, edit, line, area, scatter, pie, bar, series;
+  std::string chart, edit, line, area, scatter, pie, bar, combo, series;
   bool operator==(const SheetChartLabels&) const = default;
 };
 
@@ -326,7 +326,8 @@ public:
                 case ChartKind::Line: next = ChartKind::Area; break;
                 case ChartKind::Area: next = ChartKind::Scatter; break;
                 case ChartKind::Scatter: next = ChartKind::Pie; break;
-                case ChartKind::Pie: next = ChartKind::Bar; break;
+                case ChartKind::Pie: next = ChartKind::Combo; break;
+                case ChartKind::Combo: next = ChartKind::Bar; break;
               }
               shared_->controller.Spreadsheet().SetSheetChartKind(ci, next);
               dirty_paint_ = true;
@@ -1950,7 +1951,8 @@ private:
     const std::string& klabel = (ch.kind == ChartKind::Line) ? labels_.line
                               : (ch.kind == ChartKind::Area) ? labels_.area
                               : (ch.kind == ChartKind::Scatter) ? labels_.scatter
-                              : (ch.kind == ChartKind::Pie) ? labels_.pie : labels_.bar;
+                              : (ch.kind == ChartKind::Pie) ? labels_.pie
+                              : (ch.kind == ChartKind::Combo) ? labels_.combo : labels_.bar;
     paint.DrawText(kb, klabel, TextStyle{Font::System(9.0F).WithWeight(FontWeight::SemiBold), accent},
                    TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
     // Close "x" button
@@ -2433,7 +2435,8 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
       SpreadsheetGridModifier{shared, SheetChartLabels{
           UseString(strings::btn_chart), UseString(strings::btn_edit), UseString(strings::btn_line_chart),
           UseString(strings::btn_area_chart), UseString(strings::btn_scatter_chart),
-          UseString(strings::btn_pie_chart), UseString(strings::btn_bar_chart), UseString(strings::chart_series_fmt, "{0}")}, d_rev, u_rev, sx, sy, options})
+          UseString(strings::btn_pie_chart), UseString(strings::btn_bar_chart), UseString(strings::btn_combo_chart),
+          UseString(strings::chart_series_fmt, "{0}")}, d_rev, u_rev, sx, sy, options})
       .On<ViewEvents::ContextMenuRequested>([shared](Point window_pos) {
         if (shared->callbacks.on_context_menu) {
           shared->callbacks.on_context_menu(shared->last_ctx_target, shared->last_ctx_row,

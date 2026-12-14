@@ -1811,6 +1811,10 @@ bool SpreadsheetController::InsertChartFromSelection(ChartKind kind) const {
         const OfficeCell* vc = ws.CellAt(r, col);
         extra.values.push_back((vc && vc->numeric_value.has_value()) ? *vc->numeric_value : 0.0);
       }
+      if (kind == ChartKind::Combo) {
+        extra.kind_override = ChartKind::Line;
+        extra.secondary_axis = true;
+      }
       if (!extra.values.empty()) chart.extra_series.push_back(std::move(extra));
     }
   }
@@ -1818,6 +1822,16 @@ bool SpreadsheetController::InsertChartFromSelection(ChartKind kind) const {
     chart.categories = {DocumentText(strings::doc_apac, "APAC"), DocumentText(strings::doc_emea, "EMEA"),
                         DocumentText(strings::doc_americas, "Americas")};
     chart.values = {156000.0, 112000.0, 248500.0};
+    if (kind == ChartKind::Combo) {
+      chart.series_name = DefaultSeriesName(1);
+      chart.extra_series.push_back(ChartSeries{
+          .name = DefaultSeriesName(2),
+          .values = {18.5, 14.2, 26.8},
+          .color_rgb = "D24726",
+          .kind_override = ChartKind::Line,
+          .secondary_axis = true,
+      });
+    }
   }
   ws.charts.push_back(std::move(chart));
   impl_->dirty = true;
@@ -1953,6 +1967,11 @@ bool SpreadsheetController::RefreshSheetChartFromRange(std::size_t chart_index, 
 
   impl_->PushUndoAndDetach();
   auto& ch = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index];
+  for (std::size_t i = 0; i < extras.size() && i < ch.extra_series.size(); ++i) {
+    extras[i].color_rgb = ch.extra_series[i].color_rgb;
+    extras[i].kind_override = ch.extra_series[i].kind_override;
+    extras[i].secondary_axis = ch.extra_series[i].secondary_axis;
+  }
   ch.source_range = CellAddress::Format(r0, c0) + ":" + CellAddress::Format(r1, c1);
   if (!primary_name.empty()) ch.series_name = std::move(primary_name);
   ch.categories = std::move(cats);
@@ -1996,6 +2015,41 @@ bool SpreadsheetController::AddSheetChartSeries(std::size_t chart_index, ChartSe
   impl_->PushUndoAndDetach();
   impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index].extra_series.push_back(
       std::move(series));
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::SetSheetChartSeriesConfig(std::size_t chart_index, std::size_t extra_series_index,
+                                                      std::optional<ChartKind> kind_override,
+                                                      bool secondary_axis) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  auto& charts = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts;
+  if (chart_index >= charts.size()) return false;
+  if (extra_series_index >= charts[chart_index].extra_series.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ch = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index];
+  auto& ser = ch.extra_series[extra_series_index];
+  ser.kind_override = kind_override;
+  ser.secondary_axis = secondary_axis;
+  if (kind_override.has_value() && *kind_override != ch.EffectivePrimaryKind()) {
+    ch.kind = ChartKind::Combo;
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::SetSheetChartAxisTitles(std::size_t chart_index, std::string primary_title,
+                                                    std::string secondary_title) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (chart_index >= impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ch = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index];
+  ch.primary_axis_title = std::move(primary_title);
+  ch.secondary_axis_title = std::move(secondary_title);
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;

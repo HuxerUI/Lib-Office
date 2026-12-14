@@ -11,6 +11,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace huxerui::office::internal {
 
@@ -1598,114 +1599,152 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
 
         pugi::xml_node plot = FindChildLocal(croot, "plotArea");
         if (!plot) continue;
-        pugi::xml_node type_node;
+
+        std::unordered_set<std::string> secondary_val_ax_ids;
+        std::size_t val_ax_seen = 0;
+        for (pugi::xml_node child : plot.children()) {
+          if (child.type() != pugi::node_element || NodeLocalName(child) != "valAx") continue;
+          const std::string ax_id = std::string(AttrLocal(FindChildLocal(child, "axId"), "val").value_or(""));
+          const std::string_view ax_pos = AttrLocal(FindChildLocal(child, "axPos"), "val").value_or("");
+          const bool is_sec = (ax_pos == "r" || ax_pos == "t" || val_ax_seen > 0);
+          std::string ax_title;
+          if (auto tn = FindChildLocal(child, "title")) {
+            collect_text_local(collect_text_local, tn, "t", ax_title);
+            if (ax_title.empty()) collect_text_local(collect_text_local, tn, "v", ax_title);
+          }
+          if (is_sec) {
+            if (!ax_id.empty()) secondary_val_ax_ids.insert(ax_id);
+            if (!ax_title.empty() && ch.secondary_axis_title.empty()) ch.secondary_axis_title = std::move(ax_title);
+          } else {
+            if (!ax_title.empty() && ch.primary_axis_title.empty()) ch.primary_axis_title = std::move(ax_title);
+          }
+          ++val_ax_seen;
+        }
+
+        struct PlotChartNode {
+          ChartKind kind = ChartKind::Bar;
+          pugi::xml_node node;
+          bool secondary = false;
+        };
+        std::vector<PlotChartNode> plot_nodes;
         for (pugi::xml_node child : plot.children()) {
           if (child.type() != pugi::node_element) continue;
           const std::string_view cn = NodeLocalName(child);
-          if (cn == "pieChart" || cn == "pie3DChart" || cn == "doughnutChart") {
-            ch.kind = ChartKind::Pie;
-            type_node = child;
-            break;
+          std::optional<ChartKind> ck;
+          if (cn == "pieChart" || cn == "pie3DChart" || cn == "doughnutChart") ck = ChartKind::Pie;
+          else if (cn == "areaChart" || cn == "area3DChart") ck = ChartKind::Area;
+          else if (cn == "scatterChart" || cn == "bubbleChart") ck = ChartKind::Scatter;
+          else if (cn == "lineChart" || cn == "line3DChart") ck = ChartKind::Line;
+          else if (cn == "barChart" || cn == "bar3DChart") ck = ChartKind::Bar;
+          if (!ck) continue;
+          bool is_sec = false;
+          for (pugi::xml_node axref : child.children()) {
+            if (axref.type() == pugi::node_element && NodeLocalName(axref) == "axId") {
+              const auto aid = AttrLocal(axref, "val");
+              if (aid && secondary_val_ax_ids.contains(std::string(*aid))) is_sec = true;
+            }
           }
-          if (cn == "areaChart" || cn == "area3DChart") {
-            ch.kind = ChartKind::Area;
-            type_node = child;
-            break;
-          }
-          if (cn == "scatterChart" || cn == "bubbleChart") {
-            ch.kind = ChartKind::Scatter;
-            type_node = child;
-            break;
-          }
-          if (cn == "lineChart" || cn == "line3DChart") {
-            ch.kind = ChartKind::Line;
-            type_node = child;
-            break;
-          }
-          if (cn == "barChart" || cn == "bar3DChart") {
-            ch.kind = ChartKind::Bar;
-            type_node = child;
-            break;
-          }
+          plot_nodes.push_back(PlotChartNode{*ck, child, is_sec});
         }
-        if (!type_node) continue;
+        if (plot_nodes.empty()) continue;
 
-        if (auto dlbls = FindChildLocal(type_node, "dLbls")) {
-          if (auto sv = FindChildLocal(dlbls, "showVal")) {
-            auto val = AttrLocal(sv, "val").value_or("1");
-            ch.show_data_labels = (val != "0" && val != "false");
-          }
+        const ChartKind primary_kind = plot_nodes.front().kind;
+        ch.kind = primary_kind;
+        bool mixed_kinds = false;
+        for (const auto& pn : plot_nodes) {
+          if (pn.kind != primary_kind) mixed_kinds = true;
+        }
+        if (auto bd = FindChildLocal(plot_nodes.front().node, "barDir")) {
+          ch.horizontal_bars = (AttrLocal(bd, "val").value_or("col") == "bar");
+        }
+        if (auto gr = FindChildLocal(plot_nodes.front().node, "grouping")) {
+          const auto gv = AttrLocal(gr, "val").value_or("");
+          ch.stacked = (gv == "stacked" || gv == "percentStacked");
+          ch.percent_stacked = (gv == "percentStacked");
         }
 
         std::size_t ser_i = 0;
-        for (pugi::xml_node ser : type_node.children()) {
-          if (ser.type() != pugi::node_element || NodeLocalName(ser) != "ser") continue;
-          std::string sname;
-          if (auto tx = FindChildLocal(ser, "tx")) {
-            collect_text_local(collect_text_local, tx, "v", sname);
-          }
-          std::string srgb;
-          if (auto sp = FindChildLocal(ser, "spPr")) {
-            if (auto sf = FindChildLocal(sp, "solidFill")) {
-              if (auto clr = FindChildLocal(sf, "srgbClr")) {
-                if (auto v = AttrLocal(clr, "val")) srgb = std::string(*v);
-              }
+        for (const auto& pn : plot_nodes) {
+          if (auto dlbls = FindChildLocal(pn.node, "dLbls")) {
+            if (auto sv = FindChildLocal(dlbls, "showVal")) {
+              auto val = AttrLocal(sv, "val").value_or("1");
+              if (val != "0" && val != "false") ch.show_data_labels = true;
             }
           }
-          if (ser_i == 0) {
-            if (auto cat = FindChildLocal(ser, "cat")) {
-              pugi::xml_node str_ref = FindChildLocal(cat, "strRef");
-              if (str_ref) {
-                if (auto f = FindChildLocal(str_ref, "f")) ch.source_range = InnerText(f);
+          for (pugi::xml_node ser : pn.node.children()) {
+            if (ser.type() != pugi::node_element || NodeLocalName(ser) != "ser") continue;
+            std::string sname;
+            if (auto tx = FindChildLocal(ser, "tx")) {
+              collect_text_local(collect_text_local, tx, "v", sname);
+            }
+            std::string srgb;
+            if (auto sp = FindChildLocal(ser, "spPr")) {
+              if (auto sf = FindChildLocal(sp, "solidFill")) {
+                if (auto clr = FindChildLocal(sf, "srgbClr")) {
+                  if (auto v = AttrLocal(clr, "val")) srgb = std::string(*v);
+                }
               }
-              pugi::xml_node cache = str_ref ? FindChildLocal(str_ref, "strCache") : FindChildLocal(cat, "strLit");
-              if (auto multi = FindChildLocal(cat, "multiLvlStrRef")) {
-                ch.source_range = InnerText(FindChildLocal(multi, "f"));
-                cache = FindDescendantLocal(multi, "lvl");
+            }
+            if (ser_i == 0) {
+              if (auto cat = FindChildLocal(ser, "cat")) {
+                pugi::xml_node str_ref = FindChildLocal(cat, "strRef");
+                if (str_ref) {
+                  if (auto f = FindChildLocal(str_ref, "f")) ch.source_range = InnerText(f);
+                }
+                pugi::xml_node cache = str_ref ? FindChildLocal(str_ref, "strCache") : FindChildLocal(cat, "strLit");
+                if (auto multi = FindChildLocal(cat, "multiLvlStrRef")) {
+                  ch.source_range = InnerText(FindChildLocal(multi, "f"));
+                  cache = FindDescendantLocal(multi, "lvl");
+                }
+                if (!cache) {
+                  if (auto nr = FindChildLocal(cat, "numRef")) cache = FindChildLocal(nr, "numCache");
+                  else cache = FindChildLocal(cat, "numLit");
+                }
+                if (cache) {
+                  for (pugi::xml_node pt : cache.children()) {
+                    if (pt.type() == pugi::node_element && NodeLocalName(pt) == "pt") {
+                      if (auto v = FindChildLocal(pt, "v")) ch.categories.push_back(InnerText(v));
+                    }
+                  }
+                }
               }
+            }
+            std::vector<double> vals;
+            if (auto val = FindChildLocal(ser, "val")) {
+              ch.series_ranges.push_back(InnerText(FindDescendantLocal(val, "f")));
+              pugi::xml_node cache = FindChildLocal(val, "numLit");
               if (!cache) {
-                if (auto nr = FindChildLocal(cat, "numRef")) cache = FindChildLocal(nr, "numCache");
-                else cache = FindChildLocal(cat, "numLit");
+                if (auto nr = FindChildLocal(val, "numRef")) cache = FindChildLocal(nr, "numCache");
               }
               if (cache) {
                 for (pugi::xml_node pt : cache.children()) {
                   if (pt.type() == pugi::node_element && NodeLocalName(pt) == "pt") {
-                    if (auto v = FindChildLocal(pt, "v")) ch.categories.push_back(InnerText(v));
+                    if (auto v = FindChildLocal(pt, "v")) {
+                      vals.push_back(ParseDouble(InnerText(v)).value_or(0.0));
+                    }
                   }
                 }
               }
             }
-          }
-          std::vector<double> vals;
-          if (auto val = FindChildLocal(ser, "val")) {
-            ch.series_ranges.push_back(InnerText(FindDescendantLocal(val, "f")));
-            pugi::xml_node cache = FindChildLocal(val, "numLit");
-            if (!cache) {
-              if (auto nr = FindChildLocal(val, "numRef")) cache = FindChildLocal(nr, "numCache");
+            if (ser_i == 0) {
+              ch.series_name = std::move(sname);
+              ch.accent_rgb = std::move(srgb);
+              ch.values = std::move(vals);
+            } else if (!vals.empty()) {
+              std::optional<ChartKind> ov;
+              if (mixed_kinds || pn.kind != primary_kind) ov = pn.kind;
+              ch.extra_series.push_back(ChartSeries{
+                  .name = std::move(sname),
+                  .values = std::move(vals),
+                  .color_rgb = std::move(srgb),
+                  .kind_override = ov,
+                  .secondary_axis = pn.secondary,
+              });
             }
-            if (cache) {
-              for (pugi::xml_node pt : cache.children()) {
-                if (pt.type() == pugi::node_element && NodeLocalName(pt) == "pt") {
-                  if (auto v = FindChildLocal(pt, "v")) {
-                    vals.push_back(ParseDouble(InnerText(v)).value_or(0.0));
-                  }
-                }
-              }
-            }
+            ++ser_i;
           }
-          if (ser_i == 0) {
-            ch.series_name = std::move(sname);
-            ch.accent_rgb = std::move(srgb);
-            ch.values = std::move(vals);
-          } else if (!vals.empty()) {
-            ch.extra_series.push_back(ChartSeries{
-                .name = std::move(sname),
-                .values = std::move(vals),
-                .color_rgb = std::move(srgb),
-            });
-          }
-          ++ser_i;
         }
+        if (mixed_kinds) ch.kind = ChartKind::Combo;
         if (std::all_of(ch.series_ranges.begin(), ch.series_ranges.end(), [](const auto& ref) { return ref.empty(); })) {
           ch.series_ranges.clear();
         }

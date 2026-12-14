@@ -553,6 +553,23 @@ public:
   /// @return True if the chart exists and the new series contains values.
   bool AddSheetChartSeries(std::size_t chart_index, ChartSeries series) const;
 
+  /// @brief Configures an extra series' per-series chart kind override and secondary-axis assignment for combo charts.
+  /// @param chart_index Zero-based index in the active sheet's chart list.
+  /// @param extra_series_index Zero-based index in OfficeChart::extra_series.
+  /// @param kind_override Optional per-series visualization kind (std::nullopt inherits default).
+  /// @param secondary_axis True to bind the series to the right-side secondary value axis.
+  /// @return True if the chart and extra series exist and were updated.
+  bool SetSheetChartSeriesConfig(std::size_t chart_index, std::size_t extra_series_index,
+                                 std::optional<ChartKind> kind_override, bool secondary_axis) const;
+
+  /// @brief Sets optional primary (left) and secondary (right) value-axis titles on an embedded worksheet chart.
+  /// @param chart_index Zero-based index in the active sheet's chart list.
+  /// @param primary_title Primary vertical axis title (empty clears it).
+  /// @param secondary_title Secondary vertical axis title (empty clears it).
+  /// @return True if the chart exists on the active sheet and was updated.
+  bool SetSheetChartAxisTitles(std::size_t chart_index, std::string primary_title,
+                               std::string secondary_title) const;
+
   /// @brief Sorts rows below row 1 in the active worksheet by the active anchor column.
   /// @param ascending True for ascending order, false for descending order.
   /// @return True if the requested operation was applied to the active worksheet.

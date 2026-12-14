@@ -1441,6 +1441,8 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                         [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Scatter); }),
             FlatToolBtn(OfficeIcon(IconKind::Palette, Color::Rgb(210, 71, 38), 16.0F), Tr(strings::btn_pie_chart), pal, false, true,
                         [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Pie); }),
+            FlatToolBtn(OfficeIcon(IconKind::Chart, Color::Rgb(217, 119, 6), 16.0F), Tr(strings::btn_combo_chart), pal, false, true,
+                        [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Combo); }),
           }.With(Spacing(3.0F)),
           Tr(strings::grp_charts), pal, false));
     } else if (fmt == DocumentFormat::Pptx) {

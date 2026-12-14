@@ -1272,6 +1272,121 @@ void TestModernExcelFunctionsLetAndTextSplitBeforeAfter() {
   EXPECT(rws.CellAt(5, 6) && rws.CellAt(5, 6)->DisplayText() == "-");
 }
 
+void TestComboChartAndSecondaryAxisAcrossFormatsAndPdf() {
+  std::printf("Running TestComboChartAndSecondaryAxisAcrossFormatsAndPdf...\n");
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("ComboBook");
+  OfficeController ctrl(std::move(doc));
+  auto sh = ctrl.Spreadsheet();
+
+  // Revenue (thousands) vs Margin (%)
+  EXPECT(sh.EditCell(1, 1, "Quarter"));
+  EXPECT(sh.EditCell(1, 2, "Revenue"));
+  EXPECT(sh.EditCell(1, 3, "Margin"));
+  EXPECT(sh.EditCell(2, 1, "Q1")); EXPECT(sh.EditCell(2, 2, "1200")); EXPECT(sh.EditCell(2, 3, "18.5"));
+  EXPECT(sh.EditCell(3, 1, "Q2")); EXPECT(sh.EditCell(3, 2, "1650")); EXPECT(sh.EditCell(3, 3, "21.0"));
+  EXPECT(sh.EditCell(4, 1, "Q3")); EXPECT(sh.EditCell(4, 2, "1480")); EXPECT(sh.EditCell(4, 3, "19.2"));
+  EXPECT(sh.EditCell(5, 1, "Q4")); EXPECT(sh.EditCell(5, 2, "2100")); EXPECT(sh.EditCell(5, 3, "24.8"));
+
+  sh.SelectRange({{1, 1}, {5, 3}});
+  EXPECT(sh.InsertChartFromSelection(ChartKind::Combo));
+  EXPECT(sh.SetSheetChartAxisTitles(0, "Revenue ($K)", "Margin (%)"));
+
+  {
+    const auto& ch = ctrl.Document()->AsWorkbook()->sheets[0].charts[0];
+    EXPECT(ch.kind == ChartKind::Combo);
+    EXPECT(ch.IsComboOrDualAxis());
+    EXPECT(ch.HasSecondaryAxis());
+    EXPECT(ch.EffectivePrimaryKind() == ChartKind::Bar);
+    EXPECT(ch.extra_series.size() == 1);
+    EXPECT(ch.EffectiveExtraSeriesKind(0) == ChartKind::Line);
+    EXPECT(ch.extra_series[0].secondary_axis);
+    EXPECT(ch.primary_axis_title == "Revenue ($K)");
+    EXPECT(ch.secondary_axis_title == "Margin (%)");
+  }
+
+  // Reconfigure extra series to Area on secondary axis, then Undo back to Line
+  EXPECT(sh.SetSheetChartSeriesConfig(0, 0, ChartKind::Area, true));
+  EXPECT(ctrl.Document()->AsWorkbook()->sheets[0].charts[0].EffectiveExtraSeriesKind(0) == ChartKind::Area);
+  EXPECT(ctrl.Undo());
+  EXPECT(ctrl.Document()->AsWorkbook()->sheets[0].charts[0].EffectiveExtraSeriesKind(0) == ChartKind::Line);
+
+  // RefreshSheetChartFromRange preserves combo config
+  EXPECT(sh.EditCell(5, 2, "2250"));
+  EXPECT(sh.RefreshSheetChartFromRange(0, "A1:C5"));
+  {
+    const auto& ch = ctrl.Document()->AsWorkbook()->sheets[0].charts[0];
+    EXPECT(Near(ch.values[3], 2250.0));
+    EXPECT(ch.extra_series.size() == 1);
+    EXPECT(ch.extra_series[0].secondary_axis);
+    EXPECT(ch.EffectiveExtraSeriesKind(0) == ChartKind::Line);
+  }
+
+  // XLSX round-trip: verify ECMA-376 dual plotArea + dual valAx survive save & reopen
+  auto xbytes = ctrl.Document()->SaveToBytes();
+  EXPECT(xbytes.Succeeded());
+  auto xreopened = OfficeDocument::Open(xbytes.Value());
+  EXPECT(xreopened.Succeeded());
+  {
+    const auto& rch = xreopened.Value().AsWorkbook()->sheets[0].charts[0];
+    EXPECT(rch.kind == ChartKind::Combo);
+    EXPECT(rch.HasSecondaryAxis());
+    EXPECT(rch.extra_series.size() == 1);
+    EXPECT(rch.EffectiveExtraSeriesKind(0) == ChartKind::Line);
+    EXPECT(rch.extra_series[0].secondary_axis);
+    EXPECT(rch.primary_axis_title == "Revenue ($K)");
+    EXPECT(rch.secondary_axis_title == "Margin (%)");
+    EXPECT(Near(rch.values[3], 2250.0));
+    EXPECT(Near(rch.extra_series[0].values[3], 24.8));
+  }
+
+  // Vector PDF export with Combo / Dual-Axis chart
+  auto pdf = OfficeExporter::ToPdf(*ctrl.Document());
+  EXPECT(pdf.Succeeded());
+  EXPECT(pdf.Value().size() > 1000);
+
+  // DOCX & PPTX combo chart round-trip
+  OfficeChart combo_ch = ctrl.Document()->AsWorkbook()->sheets[0].charts[0];
+  {
+    OfficeDocument wdoc = OfficeDocument::CreateWord("ComboWord");
+    DocumentBlock blk;
+    blk.kind = BlockKind::Chart;
+    blk.chart = combo_ch;
+    wdoc.AsWord()->blocks.push_back(blk);
+    auto wb = wdoc.SaveToBytes();
+    EXPECT(wb.Succeeded());
+    auto wop = OfficeDocument::Open(wb.Value());
+    EXPECT(wop.Succeeded());
+    bool found_combo = false;
+    for (const auto& b : wop.Value().AsWord()->blocks) {
+      if (b.kind == BlockKind::Chart && b.chart.kind == ChartKind::Combo && b.chart.HasSecondaryAxis() &&
+          b.chart.primary_axis_title == "Revenue ($K)" && b.chart.secondary_axis_title == "Margin (%)") {
+        found_combo = true;
+      }
+    }
+    EXPECT(found_combo);
+  }
+  {
+    OfficeDocument pdoc = OfficeDocument::CreatePresentation("ComboDeck");
+    SlideElement el;
+    el.kind = SlideElementKind::Chart;
+    el.chart = combo_ch;
+    pdoc.AsPresentation()->slides[0].elements.push_back(el);
+    auto pb = pdoc.SaveToBytes();
+    EXPECT(pb.Succeeded());
+    auto pop = OfficeDocument::Open(pb.Value());
+    EXPECT(pop.Succeeded());
+    bool found_combo = false;
+    for (const auto& e : pop.Value().AsPresentation()->slides[0].elements) {
+      if (e.kind == SlideElementKind::Chart && e.chart.has_value() && e.chart->kind == ChartKind::Combo &&
+          e.chart->HasSecondaryAxis() && e.chart->primary_axis_title == "Revenue ($K)" &&
+          e.chart->secondary_axis_title == "Margin (%)") {
+        found_combo = true;
+      }
+    }
+    EXPECT(found_combo);
+  }
+}
+
 } // namespace
 
 TEST_CASE("Spreadsheet: Structured sheets", "[spreadsheet]") { TestStructuredSheets(); }
@@ -1292,5 +1407,6 @@ TEST_CASE("Spreadsheet: Icon sets, formula CF, validation, tracer, and page brea
 TEST_CASE("Spreadsheet: PivotTable engine, slicer filter, and round-trip", "[spreadsheet]") { TestPivotTableEngineSlicerFilterAndRoundTrip(); }
 TEST_CASE("Spreadsheet: Safety, formulas, sort, and PivotTable regressions", "[spreadsheet][regression]") { TestSpreadsheetSafetyFormulasSortAndPivotRegressions(); }
 TEST_CASE("Spreadsheet: Modern Excel functions LET, TEXTSPLIT, TEXTBEFORE, TEXTAFTER", "[spreadsheet][formula]") { TestModernExcelFunctionsLetAndTextSplitBeforeAfter(); }
+TEST_CASE("Spreadsheet: Combo charts and secondary axis across XLSX/DOCX/PPTX/PDF", "[spreadsheet][chart]") { TestComboChartAndSecondaryAxisAcrossFormatsAndPdf(); }
 
 } // namespace office_test

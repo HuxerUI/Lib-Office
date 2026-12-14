@@ -138,7 +138,7 @@ pugi::xml_document BuildRootRels(const char* main_target) {
   return doc;
 }
 
-pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch) {
+pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch, bool include_sheet_refs) {
   pugi::xml_document chdoc;
   AddXmlDecl(chdoc);
   auto cs = chdoc.append_child("c:chartSpace");
@@ -147,83 +147,191 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch) {
   cs.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
   if (ch.style_index) cs.append_child("c:style").append_attribute("val") = *ch.style_index;
   auto cnode = cs.append_child("c:chart");
-  if (!ch.title.empty()) {
-    auto title_p = cnode.append_child("c:title").append_child("c:tx").append_child("c:rich");
+  auto append_rich_title = [](pugi::xml_node parent, const std::string& text) {
+    if (text.empty()) return;
+    auto title_p = parent.append_child("c:title").append_child("c:tx").append_child("c:rich");
     title_p.append_child("a:bodyPr");
     title_p.append_child("a:lstStyle");
-    title_p.append_child("a:p").append_child("a:r").append_child("a:t").text().set(ch.title.c_str());
-  }
+    title_p.append_child("a:p").append_child("a:r").append_child("a:t").text().set(text.c_str());
+  };
+  append_rich_title(cnode, ch.title);
   auto plot = cnode.append_child("c:plotArea");
   plot.append_child("c:layout");
-  pugi::xml_node chart_type_node;
-  if (ch.kind == ChartKind::Pie) {
-    chart_type_node = plot.append_child("c:pieChart");
-    chart_type_node.append_child("c:varyColors").append_attribute("val") = "1";
-  } else if (ch.kind == ChartKind::Line) {
-    chart_type_node = plot.append_child("c:lineChart");
-    chart_type_node.append_child("c:grouping").append_attribute("val") = "standard";
-  } else if (ch.kind == ChartKind::Area) {
-    chart_type_node = plot.append_child("c:areaChart");
-    chart_type_node.append_child("c:grouping").append_attribute("val") =
-        ch.stacked ? (ch.percent_stacked ? "percentStacked" : "stacked") : "standard";
-  } else if (ch.kind == ChartKind::Scatter) {
-    chart_type_node = plot.append_child("c:scatterChart");
-    chart_type_node.append_child("c:scatterStyle").append_attribute("val") = "marker";
-  } else {
-    chart_type_node = plot.append_child("c:barChart");
-    chart_type_node.append_child("c:barDir").append_attribute("val") = ch.horizontal_bars ? "bar" : "col";
-    chart_type_node.append_child("c:grouping").append_attribute("val") =
-        ch.stacked ? (ch.percent_stacked ? "percentStacked" : "stacked") : "clustered";
+
+  struct SeriesRef {
+    std::size_t idx = 0;
+    ChartKind kind = ChartKind::Bar;
+    bool secondary = false;
+    const std::string* name = nullptr;
+    const std::vector<double>* vals = nullptr;
+    const std::string* rgb = nullptr;
+    bool write_source_ref = false;
+  };
+  std::vector<SeriesRef> all_series;
+  all_series.push_back(SeriesRef{
+      .idx = 0,
+      .kind = ch.EffectivePrimaryKind(),
+      .secondary = false,
+      .name = &ch.series_name,
+      .vals = &ch.values,
+      .rgb = &ch.accent_rgb,
+      .write_source_ref = include_sheet_refs,
+  });
+  for (std::size_t es = 0; es < ch.extra_series.size(); ++es) {
+    all_series.push_back(SeriesRef{
+        .idx = es + 1,
+        .kind = ch.EffectiveExtraSeriesKind(es),
+        .secondary = ch.extra_series[es].secondary_axis,
+        .name = &ch.extra_series[es].name,
+        .vals = &ch.extra_series[es].values,
+        .rgb = &ch.extra_series[es].color_rgb,
+        .write_source_ref = false,
+    });
   }
-  auto write_series = [&](std::size_t idx, const std::string& sname, const std::vector<double>& vals,
-                          const std::string& rgb) {
-    auto ser = chart_type_node.append_child("c:ser");
-    ser.append_child("c:idx").append_attribute("val") = static_cast<unsigned long long>(idx);
-    ser.append_child("c:order").append_attribute("val") = static_cast<unsigned long long>(idx);
-    if (!sname.empty()) ser.append_child("c:tx").append_child("c:v").text().set(sname.c_str());
-    const std::string norm_rgb = NormalizeRgb6(rgb);
-    if (norm_rgb.size() == 6) {
-      ser.append_child("c:spPr").append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") =
-          norm_rgb.c_str();
-    }
-    if (!ch.categories.empty()) {
-      auto cache = ser.append_child("c:cat").append_child("c:strLit");
-      cache.append_child("c:ptCount").append_attribute("val") = static_cast<unsigned long long>(ch.categories.size());
-      for (std::size_t k = 0; k < ch.categories.size(); ++k) {
-        auto pt = cache.append_child("c:pt");
-        pt.append_attribute("idx") = static_cast<unsigned long long>(k);
-        pt.append_child("c:v").text().set(ch.categories[k].c_str());
+
+  // Group series into ECMA-376 plotArea chart-type elements by (kind, secondary_axis)
+  struct PlotGroup {
+    ChartKind kind = ChartKind::Bar;
+    bool secondary = false;
+    std::vector<const SeriesRef*> items;
+  };
+  std::vector<PlotGroup> groups;
+  const bool is_pie_only = (ch.kind == ChartKind::Pie && !ch.IsComboOrDualAxis());
+  if (is_pie_only) {
+    PlotGroup g{.kind = ChartKind::Pie, .secondary = false};
+    for (const auto& s : all_series) g.items.push_back(&s);
+    groups.push_back(std::move(g));
+  } else {
+    for (const auto& s : all_series) {
+      ChartKind gk = (s.kind == ChartKind::Pie || s.kind == ChartKind::Combo) ? ChartKind::Bar : s.kind;
+      auto it = std::find_if(groups.begin(), groups.end(), [&](const PlotGroup& g) {
+        return g.kind == gk && g.secondary == s.secondary;
+      });
+      if (it == groups.end()) {
+        groups.push_back(PlotGroup{.kind = gk, .secondary = s.secondary, .items = {&s}});
+      } else {
+        it->items.push_back(&s);
       }
     }
-    auto val_cache = ser.append_child("c:val").append_child("c:numLit");
-    val_cache.append_child("c:ptCount").append_attribute("val") = static_cast<unsigned long long>(vals.size());
-    for (std::size_t k = 0; k < vals.size(); ++k) {
-      auto pt = val_cache.append_child("c:pt");
-      pt.append_attribute("idx") = static_cast<unsigned long long>(k);
-      char vbuf[64];
-      std::snprintf(vbuf, sizeof(vbuf), "%.12g", vals[k]);
-      pt.append_child("c:v").text().set(vbuf);
-    }
-  };
-  write_series(0, ch.series_name, ch.values, ch.accent_rgb);
-  for (std::size_t es = 0; es < ch.extra_series.size(); ++es) {
-    write_series(es + 1, ch.extra_series[es].name, ch.extra_series[es].values, ch.extra_series[es].color_rgb);
   }
-  chart_type_node.append_child("c:dLbls").append_child("c:showVal").append_attribute("val") =
-      ch.show_data_labels ? "1" : "0";
-  if (ch.kind != ChartKind::Pie) {
-    chart_type_node.append_child("c:axId").append_attribute("val") = "1";
-    chart_type_node.append_child("c:axId").append_attribute("val") = "2";
+
+  bool any_secondary = false;
+  for (const auto& g : groups) {
+    if (g.secondary) any_secondary = true;
+    pugi::xml_node chart_type_node;
+    if (g.kind == ChartKind::Pie) {
+      chart_type_node = plot.append_child("c:pieChart");
+      chart_type_node.append_child("c:varyColors").append_attribute("val") = "1";
+    } else if (g.kind == ChartKind::Line) {
+      chart_type_node = plot.append_child("c:lineChart");
+      chart_type_node.append_child("c:grouping").append_attribute("val") = "standard";
+    } else if (g.kind == ChartKind::Area) {
+      chart_type_node = plot.append_child("c:areaChart");
+      chart_type_node.append_child("c:grouping").append_attribute("val") =
+          ch.stacked ? (ch.percent_stacked ? "percentStacked" : "stacked") : "standard";
+    } else if (g.kind == ChartKind::Scatter) {
+      chart_type_node = plot.append_child("c:scatterChart");
+      chart_type_node.append_child("c:scatterStyle").append_attribute("val") = "marker";
+    } else {
+      chart_type_node = plot.append_child("c:barChart");
+      chart_type_node.append_child("c:barDir").append_attribute("val") = ch.horizontal_bars ? "bar" : "col";
+      chart_type_node.append_child("c:grouping").append_attribute("val") =
+          ch.stacked ? (ch.percent_stacked ? "percentStacked" : "stacked") : "clustered";
+    }
+
+    for (const SeriesRef* sr : g.items) {
+      auto ser = chart_type_node.append_child("c:ser");
+      ser.append_child("c:idx").append_attribute("val") = static_cast<unsigned long long>(sr->idx);
+      ser.append_child("c:order").append_attribute("val") = static_cast<unsigned long long>(sr->idx);
+      if (sr->name && !sr->name->empty()) ser.append_child("c:tx").append_child("c:v").text().set(sr->name->c_str());
+      const std::string norm_rgb = sr->rgb ? NormalizeRgb6(*sr->rgb) : std::string{};
+      if (norm_rgb.size() == 6) {
+        ser.append_child("c:spPr").append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") =
+            norm_rgb.c_str();
+      }
+      if (!ch.categories.empty()) {
+        auto cat = ser.append_child("c:cat");
+        pugi::xml_node cache;
+        if (sr->write_source_ref && !ch.source_range.empty()) {
+          auto sr_node = cat.append_child("c:strRef");
+          sr_node.append_child("c:f").text().set(ch.source_range.c_str());
+          cache = sr_node.append_child("c:strCache");
+        } else {
+          cache = cat.append_child("c:strLit");
+        }
+        cache.append_child("c:ptCount").append_attribute("val") = static_cast<unsigned long long>(ch.categories.size());
+        for (std::size_t k = 0; k < ch.categories.size(); ++k) {
+          auto pt = cache.append_child("c:pt");
+          pt.append_attribute("idx") = static_cast<unsigned long long>(k);
+          pt.append_child("c:v").text().set(ch.categories[k].c_str());
+        }
+      }
+      auto val = ser.append_child("c:val");
+      pugi::xml_node val_cache;
+      if (include_sheet_refs && sr->idx < ch.series_ranges.size() && !ch.series_ranges[sr->idx].empty()) {
+        auto ref = val.append_child("c:numRef");
+        ref.append_child("c:f").text().set(ch.series_ranges[sr->idx].c_str());
+        val_cache = ref.append_child("c:numCache");
+      } else {
+        val_cache = val.append_child("c:numLit");
+      }
+      const auto& vals = *sr->vals;
+      val_cache.append_child("c:ptCount").append_attribute("val") = static_cast<unsigned long long>(vals.size());
+      for (std::size_t k = 0; k < vals.size(); ++k) {
+        auto pt = val_cache.append_child("c:pt");
+        pt.append_attribute("idx") = static_cast<unsigned long long>(k);
+        char vbuf[64];
+        std::snprintf(vbuf, sizeof(vbuf), "%.12g", vals[k]);
+        pt.append_child("c:v").text().set(vbuf);
+      }
+    }
+
+    chart_type_node.append_child("c:dLbls").append_child("c:showVal").append_attribute("val") =
+        ch.show_data_labels ? "1" : "0";
+    if (!is_pie_only) {
+      if (g.secondary) {
+        chart_type_node.append_child("c:axId").append_attribute("val") = "3";
+        chart_type_node.append_child("c:axId").append_attribute("val") = "4";
+      } else {
+        chart_type_node.append_child("c:axId").append_attribute("val") = "1";
+        chart_type_node.append_child("c:axId").append_attribute("val") = "2";
+      }
+    }
+  }
+
+  if (!is_pie_only) {
     auto cax = plot.append_child("c:catAx");
     cax.append_child("c:axId").append_attribute("val") = "1";
     cax.append_child("c:scaling").append_child("c:orientation").append_attribute("val") = "minMax";
+    cax.append_child("c:delete").append_attribute("val") = "0";
     cax.append_child("c:axPos").append_attribute("val") = "b";
     cax.append_child("c:crossAx").append_attribute("val") = "2";
+
     auto vax = plot.append_child("c:valAx");
     vax.append_child("c:axId").append_attribute("val") = "2";
     vax.append_child("c:scaling").append_child("c:orientation").append_attribute("val") = "minMax";
+    vax.append_child("c:delete").append_attribute("val") = "0";
     vax.append_child("c:axPos").append_attribute("val") = "l";
+    append_rich_title(vax, ch.primary_axis_title);
     vax.append_child("c:crossAx").append_attribute("val") = "1";
+
+    if (any_secondary) {
+      auto cax2 = plot.append_child("c:catAx");
+      cax2.append_child("c:axId").append_attribute("val") = "3";
+      cax2.append_child("c:scaling").append_child("c:orientation").append_attribute("val") = "minMax";
+      cax2.append_child("c:delete").append_attribute("val") = "1";
+      cax2.append_child("c:axPos").append_attribute("val") = "t";
+      cax2.append_child("c:crossAx").append_attribute("val") = "4";
+
+      auto vax2 = plot.append_child("c:valAx");
+      vax2.append_child("c:axId").append_attribute("val") = "4";
+      vax2.append_child("c:scaling").append_child("c:orientation").append_attribute("val") = "minMax";
+      vax2.append_child("c:delete").append_attribute("val") = "0";
+      vax2.append_child("c:axPos").append_attribute("val") = "r";
+      append_rich_title(vax2, ch.secondary_axis_title);
+      vax2.append_child("c:crossAx").append_attribute("val") = "3";
+      vax2.append_child("c:crosses").append_attribute("val") = "max";
+    }
   }
   if (ch.show_legend) {
     cnode.append_child("c:legend").append_child("c:legendPos").append_attribute("val") = "b";

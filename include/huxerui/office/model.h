@@ -458,6 +458,8 @@ enum class ChartKind {
   Area,
   /// XY scatter / bubble marker chart.
   Scatter,
+  /// Mixed-series combo chart (for example, columns on the primary axis + line on the secondary axis).
+  Combo,
 };
 
 /// @brief Additional numeric data series plotted alongside OfficeChart::values.
@@ -468,6 +470,10 @@ struct ChartSeries {
   std::vector<double> values;
   /// Optional six-digit uppercase RGB hex color without '#'.
   std::string color_rgb;
+  /// Optional per-series visualization override for combo charts (std::nullopt inherits chart kind, or Line in Combo).
+  std::optional<ChartKind> kind_override;
+  /// When true, plots this series against the right-side secondary value axis.
+  bool secondary_axis = false;
 
   bool operator==(const ChartSeries&) const = default;
 };
@@ -484,7 +490,7 @@ struct OfficeChart {
   std::vector<double> values;
   /// Optional primary series display name for multi-series legends.
   std::string series_name;
-  /// Optional additional numeric series for clustered bar or multi-line charts.
+  /// Optional additional numeric series for clustered bar, multi-line, or combo charts.
   std::vector<ChartSeries> extra_series;
   /// Optional six-digit uppercase RGB accent color hex without '#'.
   std::string accent_rgb;
@@ -512,6 +518,42 @@ struct OfficeChart {
   bool stacked = false;
   /// Normalize the stack to percentages when stacking is enabled.
   bool percent_stacked = false;
+  /// Optional primary value axis title (left vertical axis).
+  std::string primary_axis_title;
+  /// Optional secondary value axis title (right vertical axis when any series uses secondary_axis).
+  std::string secondary_axis_title;
+
+  /// @brief Returns the effective plot kind for the primary series (Combo defaults primary to Bar).
+  ChartKind EffectivePrimaryKind() const noexcept {
+    return (kind == ChartKind::Combo) ? ChartKind::Bar : kind;
+  }
+
+  /// @brief Returns the effective plot kind for extra_series[extra_index].
+  ChartKind EffectiveExtraSeriesKind(std::size_t extra_index) const noexcept {
+    if (extra_index < extra_series.size() && extra_series[extra_index].kind_override.has_value()) {
+      const ChartKind ov = *extra_series[extra_index].kind_override;
+      return (ov == ChartKind::Combo) ? ChartKind::Line : ov;
+    }
+    return (kind == ChartKind::Combo) ? ChartKind::Line : kind;
+  }
+
+  /// @brief Returns true when this chart uses mixed series kinds or a secondary value axis.
+  bool IsComboOrDualAxis() const noexcept {
+    if (kind == ChartKind::Combo) return true;
+    const ChartKind base = EffectivePrimaryKind();
+    for (std::size_t i = 0; i < extra_series.size(); ++i) {
+      if (extra_series[i].secondary_axis || EffectiveExtraSeriesKind(i) != base) return true;
+    }
+    return false;
+  }
+
+  /// @brief Returns true when at least one series binds to the secondary value axis.
+  bool HasSecondaryAxis() const noexcept {
+    for (const auto& s : extra_series) {
+      if (s.secondary_axis) return true;
+    }
+    return false;
+  }
 
   bool operator==(const OfficeChart&) const = default;
 };
