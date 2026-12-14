@@ -257,9 +257,12 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     o.append_attribute("PartName") = part.c_str();
     o.append_attribute("ContentType") = mime;
   };
+  const bool has_vba = source && source->Store().FindEntry("xl/vbaProject.bin", true) != nullptr;
   add_def("rels", "application/vnd.openxmlformats-package.relationships+xml");
   add_def("xml", "application/xml");
-  add_ovr("/xl/workbook.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml");
+  add_ovr("/xl/workbook.xml",
+          has_vba ? "application/vnd.ms-excel.sheet.macroEnabled.main+xml"
+                  : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml");
   add_ovr("/xl/styles.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml");
   add_ovr("/xl/sharedStrings.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml");
   add_ovr("/docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");
@@ -284,6 +287,19 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     r.append_attribute("Type") = type;
     r.append_attribute("Target") = target.c_str();
   };
+  if (has_vba) {
+    add_def("bin", "application/vnd.ms-office.vbaProject");
+    add_wrel("rVbaProject", "http://schemas.microsoft.com/office/2006/relationships/vbaProject", "vbaProject.bin");
+    auto copy_vba_part = [&](const char* part_path) {
+      if (const ZipEntryMeta* ent = source->Store().FindEntry(part_path, true)) {
+        if (auto raw = source->Store().ReadEntry(*ent, source->Options().max_part_bytes); raw.Succeeded()) {
+          entries.push_back(ZipWriteEntry{.path = part_path, .data = std::move(raw.Value()), .compress = opts.compress});
+        }
+      }
+    };
+    copy_vba_part("xl/vbaProject.bin");
+    copy_vba_part("xl/_rels/vbaProject.bin.rels");
+  }
   if (theme.document_element()) {
     add_ovr("/xl/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml");
     add_wrel("rTheme", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme", "theme/theme1.xml");

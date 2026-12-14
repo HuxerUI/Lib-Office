@@ -281,9 +281,13 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     o.append_attribute("PartName") = part.c_str();
     o.append_attribute("ContentType") = mime;
   };
+  const PackageImpl* source_pkg = PackageImpl::Source(doc);
+  const bool has_vba = source_pkg && source_pkg->Store().FindEntry("word/vbaProject.bin", true) != nullptr;
   add_def("rels", "application/vnd.openxmlformats-package.relationships+xml");
   add_def("xml", "application/xml");
-  add_ovr("/word/document.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml");
+  add_ovr("/word/document.xml",
+          has_vba ? "application/vnd.ms-word.document.macroEnabled.main+xml"
+                  : "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml");
   add_ovr("/word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
   add_ovr("/word/numbering.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml");
   add_ovr("/docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");
@@ -302,6 +306,21 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
   };
   add_drel("rId1", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles", "styles.xml");
   add_drel("rId2", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering", "numbering.xml");
+  if (has_vba) {
+    add_def("bin", "application/vnd.ms-office.vbaProject");
+    add_drel("rVbaProject", "http://schemas.microsoft.com/office/2006/relationships/vbaProject", "vbaProject.bin");
+    auto copy_vba_part = [&](const char* part_path, const char* ovr_mime) {
+      if (const ZipEntryMeta* ent = source_pkg->Store().FindEntry(part_path, true)) {
+        if (auto raw = source_pkg->Store().ReadEntry(*ent, source_pkg->Options().max_part_bytes); raw.Succeeded()) {
+          entries.push_back(ZipWriteEntry{.path = part_path, .data = std::move(raw.Value()), .compress = opts.compress});
+          if (ovr_mime) add_ovr(std::string("/") + part_path, ovr_mime);
+        }
+      }
+    };
+    copy_vba_part("word/vbaProject.bin", nullptr);
+    copy_vba_part("word/vbaData.xml", "application/vnd.ms-word.vbaData+xml");
+    copy_vba_part("word/_rels/vbaProject.bin.rels", nullptr);
+  }
 
   std::unordered_map<std::string, std::string> img_rid_map;
   std::size_t next_img_idx = 1;

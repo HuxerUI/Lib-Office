@@ -2,8 +2,11 @@
 #include "internal/paint.h"
 #include "internal/video.h"
 #include "internal/view_chrome.h"
+#include "internal/zip.h"
 
 #include <cmath>
+#include <cstring>
+#include <filesystem>
 
 using namespace huxerui;
 using namespace huxerui::office;
@@ -236,6 +239,115 @@ void TestThemesPageModesRecentsBackstageAndTemplates() {
   }
 }
 
+void TestAutoRecoveryDraftAndMacroPackagePreservation() {
+  std::printf("Running TestAutoRecoveryDraftAndMacroPackagePreservation...\n");
+
+  // 1. Auto-Recovery Draft snapshot lifecycle
+  const std::filesystem::path draft_path =
+      std::filesystem::temp_directory_path() / "huxerui_office_test_recovery_draft.docx";
+  File draft_file(draft_path.string());
+  (void)OfficeController::ClearRecoveryDraft(draft_file);
+  EXPECT(!OfficeController::HasRecoveryDraft(draft_file));
+
+  {
+    OfficeDocument doc = OfficeDocument::CreateWord("UnsavedMemo");
+    OfficeController ctrl(std::move(doc));
+    EXPECT(ctrl.Word().AddParagraph("Critical unsaved paragraph").has_value());
+    EXPECT(ctrl.IsDirty());
+    EXPECT(ctrl.SaveRecoveryDraft(draft_file).Succeeded());
+    EXPECT(ctrl.IsDirty()); // saving a recovery draft must NOT clear dirty state
+    EXPECT(OfficeController::HasRecoveryDraft(draft_file));
+  }
+  {
+    OfficeController restored;
+    EXPECT(restored.RestoreRecoveryDraft(draft_file, "UnsavedMemo.docx").Succeeded());
+    EXPECT(restored.HasDocument() && restored.IsDirty());
+    EXPECT(restored.DisplayName() == "UnsavedMemo.docx");
+    bool found_text = false;
+    for (const auto& blk : restored.Document()->AsWord()->blocks) {
+      if (blk.kind == BlockKind::Paragraph && blk.paragraph.PlainText() == "Critical unsaved paragraph") {
+        found_text = true;
+      }
+    }
+    EXPECT(found_text);
+  }
+  EXPECT(OfficeController::ClearRecoveryDraft(draft_file));
+  EXPECT(!OfficeController::HasRecoveryDraft(draft_file));
+
+  // 2. Macro-enabled package preservation (.docm / .xlsm / .pptm) across edit + re-save
+  auto inject_vba = [](const OfficeDocument& base_doc, const std::string& vba_path, const std::string& payload) -> Bytes {
+    auto b = base_doc.SaveToBytes();
+    EXPECT(b.Succeeded());
+    auto pkg = OfficePackage::Open(b.Value());
+    EXPECT(pkg.Succeeded());
+    std::vector<internal::ZipWriteEntry> entries;
+    for (const auto& pn : pkg.Value().PartNames()) {
+      auto part = pkg.Value().ReadPart(pn);
+      EXPECT(part.Succeeded());
+      entries.push_back(internal::ZipWriteEntry{pn, std::move(part.Value()), true});
+    }
+    std::vector<std::byte> vba_bytes(payload.size());
+    std::memcpy(vba_bytes.data(), payload.data(), payload.size());
+    entries.push_back(internal::ZipWriteEntry{vba_path, std::move(vba_bytes), true});
+    auto zipped = internal::BuildZipArchive(entries);
+    EXPECT(zipped.Succeeded());
+    return std::move(zipped.Value());
+  };
+
+  auto verify_vba_preserved = [](const Bytes& saved, const std::string& vba_path,
+                                 const std::string& expected_payload, const std::string& expected_ct) {
+    auto pkg = OfficePackage::Open(saved);
+    EXPECT(pkg.Succeeded());
+    auto vba = pkg.Value().ReadPart(vba_path);
+    EXPECT(vba.Succeeded());
+    const std::string got(reinterpret_cast<const char*>(vba.Value().data()), vba.Value().size());
+    EXPECT(got == expected_payload);
+    auto ct = pkg.Value().ReadPart("[Content_Types].xml");
+    EXPECT(ct.Succeeded());
+    const std::string ct_str(reinterpret_cast<const char*>(ct.Value().data()), ct.Value().size());
+    EXPECT(ct_str.find(expected_ct) != std::string::npos);
+    auto reopened = OfficeDocument::Open(saved);
+    EXPECT(reopened.Succeeded());
+  };
+
+  // .docm
+  {
+    const Bytes docm_in = inject_vba(OfficeDocument::CreateWord("MacroDoc"), "word/vbaProject.bin", "VBA_WORD_BIN_1234");
+    auto opened = OfficeDocument::Open(docm_in);
+    EXPECT(opened.Succeeded());
+    OfficeController c(std::move(opened.Value()));
+    EXPECT(c.Word().AddParagraph("Edited inside .docm").has_value());
+    auto resaved = c.Document()->SaveToBytes();
+    EXPECT(resaved.Succeeded());
+    verify_vba_preserved(resaved.Value(), "word/vbaProject.bin", "VBA_WORD_BIN_1234",
+                         "application/vnd.ms-word.document.macroEnabled.main+xml");
+  }
+  // .xlsm
+  {
+    const Bytes xlsm_in = inject_vba(OfficeDocument::CreateWorkbook("MacroBook"), "xl/vbaProject.bin", "VBA_XL_BIN_5678");
+    auto opened = OfficeDocument::Open(xlsm_in);
+    EXPECT(opened.Succeeded());
+    OfficeController c(std::move(opened.Value()));
+    EXPECT(c.Spreadsheet().EditCell(1, 1, "42"));
+    auto resaved = c.Document()->SaveToBytes();
+    EXPECT(resaved.Succeeded());
+    verify_vba_preserved(resaved.Value(), "xl/vbaProject.bin", "VBA_XL_BIN_5678",
+                         "application/vnd.ms-excel.sheet.macroEnabled.main+xml");
+  }
+  // .pptm
+  {
+    const Bytes pptm_in = inject_vba(OfficeDocument::CreatePresentation("MacroDeck"), "ppt/vbaProject.bin", "VBA_PPT_BIN_9012");
+    auto opened = OfficeDocument::Open(pptm_in);
+    EXPECT(opened.Succeeded());
+    OfficeController c(std::move(opened.Value()));
+    EXPECT(c.Presentation().AddSlide("Macro Slide").has_value());
+    auto resaved = c.Document()->SaveToBytes();
+    EXPECT(resaved.Succeeded());
+    verify_vba_preserved(resaved.Value(), "ppt/vbaProject.bin", "VBA_PPT_BIN_9012",
+                         "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml");
+  }
+}
+
 } // namespace
 
 void RunShellFeatureTests() {
@@ -243,6 +355,7 @@ void RunShellFeatureTests() {
   TestVideoRoundTrip();
   std::printf("Running TestThemesPageModesRecentsBackstageAndTemplates...\n");
   TestThemesPageModesRecentsBackstageAndTemplates();
+  TestAutoRecoveryDraftAndMacroPackagePreservation();
 }
 
 } // namespace office_test

@@ -6,6 +6,7 @@
 #include "internal/text_util.h"
 
 #include <cmath>
+#include <filesystem>
 #include <utility>
 
 #include <huxerui/lifecycle.h>
@@ -1265,6 +1266,42 @@ OfficeResult<void> OfficeController::ExportPdf(const File& destination, PdfExpor
     });
   }
   return OfficeExporter::ExportPdf(*impl_->doc, destination, options);
+}
+
+OfficeResult<void> OfficeController::SaveRecoveryDraft(const File& draft_file) const {
+  if (!impl_->doc) {
+    return OfficeResult<void>::Failure(OfficeError{
+        .code = OfficeErrorCode::InvalidArgument,
+        .message = "No document loaded to save recovery draft",
+    });
+  }
+  WriteOptions opts;
+  if (!impl_->document_password.empty()) opts.password = impl_->document_password;
+  auto res = impl_->doc->Save(draft_file, opts);
+  // Intentionally preserve impl_->dirty so the real destination remains unsaved
+  return res;
+}
+
+OfficeResult<void> OfficeController::RestoreRecoveryDraft(const File& draft_file, std::string display_name) const {
+  ParseOptions popts;
+  if (!impl_->document_password.empty()) popts.open.password = impl_->document_password;
+  auto opened = OfficeDocument::Open(draft_file, popts);
+  if (!opened.Succeeded()) return OfficeResult<void>::Failure(opened.Error());
+  Load(std::move(opened.Value()), display_name.empty() ? "Recovered Document" : std::move(display_name));
+  impl_->dirty = true;
+  impl_->NotifyMetaChanged();
+  return OfficeResult<void>::Success();
+}
+
+bool OfficeController::HasRecoveryDraft(const File& draft_file) noexcept {
+  std::error_code ec;
+  return std::filesystem::is_regular_file(draft_file.Path(), ec) &&
+         std::filesystem::file_size(draft_file.Path(), ec) > 0;
+}
+
+bool OfficeController::ClearRecoveryDraft(const File& draft_file) noexcept {
+  std::error_code ec;
+  return std::filesystem::remove(draft_file.Path(), ec);
 }
 
 OfficeController UseOfficeController(const std::source_location& location) {

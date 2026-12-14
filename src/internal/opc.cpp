@@ -187,9 +187,15 @@ DocumentFormat PackageImpl::DetectFormat() const noexcept {
   for (const auto& [id, rel] : root_rels_) {
     if (IsMainDocumentRelationship(rel)) {
       const std::string ct = ToLowerAscii(ContentTypeForPart(rel.resolved_target));
-      if (ct.find("wordprocessingml") != std::string::npos) return DocumentFormat::Docx;
-      if (ct.find("spreadsheetml") != std::string::npos) return DocumentFormat::Xlsx;
-      if (ct.find("presentationml") != std::string::npos) return DocumentFormat::Pptx;
+      if (ct.find("wordprocessingml") != std::string::npos || ct.find("ms-word.document.macroenabled") != std::string::npos) {
+        return DocumentFormat::Docx;
+      }
+      if (ct.find("spreadsheetml") != std::string::npos || ct.find("ms-excel.sheet.macroenabled") != std::string::npos) {
+        return DocumentFormat::Xlsx;
+      }
+      if (ct.find("presentationml") != std::string::npos || ct.find("ms-powerpoint.presentation.macroenabled") != std::string::npos) {
+        return DocumentFormat::Pptx;
+      }
       const std::string lt = ToLowerAscii(rel.resolved_target);
       if (lt.starts_with("word/")) return DocumentFormat::Docx;
       if (lt.starts_with("xl/")) return DocumentFormat::Xlsx;

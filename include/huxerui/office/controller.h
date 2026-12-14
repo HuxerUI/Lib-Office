@@ -383,6 +383,27 @@ public:
   /// @return Success or OfficeError.
   OfficeResult<void> ExportPdf(const File& destination, PdfExportOptions options = {}) const;
 
+  /// @brief Saves an atomic auto-recovery draft snapshot to disk without clearing IsDirty().
+  /// @param draft_file Target recovery draft file path.
+  /// @return Success or OfficeError when no document is loaded or write fails.
+  OfficeResult<void> SaveRecoveryDraft(const File& draft_file) const;
+
+  /// @brief Restores a previously saved auto-recovery draft into this controller and marks the session dirty.
+  /// @param draft_file Recovery draft file to restore.
+  /// @param display_name Optional display title for the recovered document.
+  /// @return Success or OfficeError when opening fails.
+  OfficeResult<void> RestoreRecoveryDraft(const File& draft_file, std::string display_name = {}) const;
+
+  /// @brief Returns true when a non-empty auto-recovery draft file exists at draft_file.
+  /// @param draft_file Recovery draft file path to check.
+  /// @return True if a recoverable draft file exists.
+  static bool HasRecoveryDraft(const File& draft_file) noexcept;
+
+  /// @brief Deletes an auto-recovery draft file from disk if present.
+  /// @param draft_file Recovery draft file path to remove.
+  /// @return True if the file was removed.
+  static bool ClearRecoveryDraft(const File& draft_file) noexcept;
+
 private:
   friend OfficeController UseOfficeController(const std::source_location& location);
   friend struct internal::ControllerAccess;

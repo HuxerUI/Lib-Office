@@ -185,13 +185,15 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     o.append_attribute("PartName") = part.c_str();
     o.append_attribute("ContentType") = mime;
   };
+  const auto* source = PackageImpl::Source(doc);
+  const bool has_vba = source && source->Store().FindEntry("ppt/vbaProject.bin", true) != nullptr;
   add_def("rels", "application/vnd.openxmlformats-package.relationships+xml");
   add_def("xml", "application/xml");
-  add_ovr("/ppt/presentation.xml", "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml");
+  add_ovr("/ppt/presentation.xml",
+          has_vba ? "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml"
+                  : "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml");
   add_ovr("/docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");
   add_ovr("/docProps/app.xml", "application/vnd.openxmlformats-officedocument.extended-properties+xml");
-
-  const auto* source = PackageImpl::Source(doc);
   std::vector<std::string> masters;
   std::string notes_master;
   std::string handout_master;
@@ -1226,6 +1228,23 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       a.append_attribute("clrIdx") = static_cast<unsigned long long>(ai % 8);
     }
     entries.push_back(MakeXmlEntry("ppt/commentAuthors.xml", ca_doc, opts.compress));
+  }
+
+  if (has_vba) {
+    add_def("bin", "application/vnd.ms-office.vbaProject");
+    auto rel = pr.append_child("Relationship");
+    rel.append_attribute("Id") = "rVbaProject";
+    rel.append_attribute("Type") = "http://schemas.microsoft.com/office/2006/relationships/vbaProject";
+    rel.append_attribute("Target") = "vbaProject.bin";
+    auto copy_vba_part = [&](const char* part_path) {
+      if (const ZipEntryMeta* ent = source->Store().FindEntry(part_path, true)) {
+        if (auto raw = source->Store().ReadEntry(*ent, source->Options().max_part_bytes); raw.Succeeded()) {
+          entries.push_back(ZipWriteEntry{.path = part_path, .data = std::move(raw.Value()), .compress = opts.compress});
+        }
+      }
+    };
+    copy_vba_part("ppt/vbaProject.bin");
+    copy_vba_part("ppt/_rels/vbaProject.bin.rels");
   }
 
   auto sld_sz = proot.append_child("p:sldSz");
