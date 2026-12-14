@@ -128,6 +128,22 @@ pugi::xml_node AppendDocxParagraph(pugi::xml_node parent,
       container.append_attribute("w:dirty") = "true";
     }
     auto rnode = container.append_child("w:r");
+    if (!run.footnote_ref_id.empty() || !run.endnote_ref_id.empty()) {
+      auto rpr = rnode.append_child("w:rPr");
+      rpr.append_child("w:rStyle").append_attribute("w:val") =
+          run.endnote_ref_id.empty() ? "FootnoteReference" : "EndnoteReference";
+      rpr.append_child("w:vertAlign").append_attribute("w:val") = "superscript";
+      if (!run.color_rgb.empty()) {
+        const std::string cnorm = NormalizeRgb6(run.color_rgb);
+        if (!cnorm.empty()) rpr.append_child("w:color").append_attribute("w:val") = cnorm.c_str();
+      }
+      if (!run.footnote_ref_id.empty()) {
+        rnode.append_child("w:footnoteReference").append_attribute("w:id") = run.footnote_ref_id.c_str();
+      } else {
+        rnode.append_child("w:endnoteReference").append_attribute("w:id") = run.endnote_ref_id.c_str();
+      }
+      continue;
+    }
     if (run.bold || run.italic || run.underline || run.strikethrough || run.hidden ||
         run.superscript || run.subscript || !run.highlight.empty() ||
         run.font_size_pt.has_value() || !run.color_rgb.empty() || !run.font_family.empty() ||
@@ -1023,11 +1039,33 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     AddXmlDecl(fndoc);
     auto fnroot = fndoc.append_child("w:footnotes");
     fnroot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    {
+      auto sep = fnroot.append_child("w:footnote");
+      sep.append_attribute("w:type") = "separator";
+      sep.append_attribute("w:id") = "-1";
+      sep.append_child("w:p").append_child("w:r").append_child("w:separator");
+      auto csep = fnroot.append_child("w:footnote");
+      csep.append_attribute("w:type") = "continuationSeparator";
+      csep.append_attribute("w:id") = "0";
+      csep.append_child("w:p").append_child("w:r").append_child("w:continuationSeparator");
+    }
     for (std::size_t i = 0; i < w->footnotes.size(); ++i) {
       const auto& fn = w->footnotes[i];
       auto node = fnroot.append_child("w:footnote");
-      node.append_attribute("w:id") = fn.id.empty() ? std::to_string(i + 1).c_str() : fn.id.c_str();
-      for (const auto& p : fn.paragraphs) AppendDocxParagraph(node, p, ext_links);
+      const std::string fid = fn.id.empty() ? std::to_string(i + 1) : fn.id;
+      node.append_attribute("w:id") = fid.c_str();
+      for (std::size_t pi = 0; pi < fn.paragraphs.size(); ++pi) {
+        auto pn = AppendDocxParagraph(node, fn.paragraphs[pi], ext_links);
+        if (pi == 0) {
+          pugi::xml_node ins_before = pn.first_child();
+          if (ins_before && std::string_view(ins_before.name()) == "w:pPr") ins_before = ins_before.next_sibling();
+          auto ref_r = ins_before ? pn.insert_child_before("w:r", ins_before) : pn.append_child("w:r");
+          auto rpr = ref_r.append_child("w:rPr");
+          rpr.append_child("w:rStyle").append_attribute("w:val") = "FootnoteReference";
+          rpr.append_child("w:vertAlign").append_attribute("w:val") = "superscript";
+          ref_r.append_child("w:footnoteRef");
+        }
+      }
     }
     entries.push_back(MakeXmlEntry("word/footnotes.xml", fndoc, opts.compress));
   }
@@ -1039,11 +1077,33 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     AddXmlDecl(enddoc);
     auto enroot = enddoc.append_child("w:endnotes");
     enroot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    {
+      auto sep = enroot.append_child("w:endnote");
+      sep.append_attribute("w:type") = "separator";
+      sep.append_attribute("w:id") = "-1";
+      sep.append_child("w:p").append_child("w:r").append_child("w:separator");
+      auto csep = enroot.append_child("w:endnote");
+      csep.append_attribute("w:type") = "continuationSeparator";
+      csep.append_attribute("w:id") = "0";
+      csep.append_child("w:p").append_child("w:r").append_child("w:continuationSeparator");
+    }
     for (std::size_t i = 0; i < w->endnotes.size(); ++i) {
       const auto& en = w->endnotes[i];
       auto node = enroot.append_child("w:endnote");
-      node.append_attribute("w:id") = en.id.empty() ? std::to_string(i + 1).c_str() : en.id.c_str();
-      for (const auto& p : en.paragraphs) AppendDocxParagraph(node, p, ext_links);
+      const std::string eid = en.id.empty() ? std::to_string(i + 1) : en.id;
+      node.append_attribute("w:id") = eid.c_str();
+      for (std::size_t pi = 0; pi < en.paragraphs.size(); ++pi) {
+        auto pn = AppendDocxParagraph(node, en.paragraphs[pi], ext_links);
+        if (pi == 0) {
+          pugi::xml_node ins_before = pn.first_child();
+          if (ins_before && std::string_view(ins_before.name()) == "w:pPr") ins_before = ins_before.next_sibling();
+          auto ref_r = ins_before ? pn.insert_child_before("w:r", ins_before) : pn.append_child("w:r");
+          auto rpr = ref_r.append_child("w:rPr");
+          rpr.append_child("w:rStyle").append_attribute("w:val") = "EndnoteReference";
+          rpr.append_child("w:vertAlign").append_attribute("w:val") = "superscript";
+          ref_r.append_child("w:endnoteRef");
+        }
+      }
     }
     entries.push_back(MakeXmlEntry("word/endnotes.xml", enddoc, opts.compress));
   }

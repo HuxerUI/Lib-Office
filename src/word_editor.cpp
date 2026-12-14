@@ -281,6 +281,15 @@ struct LaidOutColumnBand {
   std::vector<float> sep_xs;
 };
 
+struct LaidOutPageNote {
+  std::size_t index = 0;
+  bool is_endnote = false;
+  std::string id;
+  Rect bounds{};
+  Point text_origin{};
+  std::optional<ParagraphLayout> layout;
+};
+
 struct LaidOutPage {
   std::size_t page_number = 1;
   Rect paper_rect{};
@@ -290,6 +299,10 @@ struct LaidOutPage {
   RunningText header;
   RunningText footer;
   std::vector<LaidOutColumnBand> column_bands;
+  float footnote_rule_y = 0.0F;
+  std::vector<LaidOutPageNote> footnotes;
+  float endnote_rule_y = 0.0F;
+  std::vector<LaidOutPageNote> endnotes;
 };
 
 struct LaidOutRepeatHeaderCell {
@@ -355,10 +368,6 @@ struct WordLayoutEngine {
 
     const float top_pad = page_mode ? 22.0F : 0.0F;
     const float page_gap = page_mode ? 22.0F * z : 0.0F;
-    const float footnote_reserve =
-        (page_mode && !word.footnotes.empty())
-            ? (std::min<float>(140.0F, 18.0F + static_cast<float>(word.footnotes.size()) * 15.0F) * z)
-            : 0.0F;
 
     float cur_paper_w = std::max(420.0F, canvas_width / std::max(0.5F, z)) * z;
     float cur_paper_h = 1'000'000.0F * z;
@@ -449,11 +458,11 @@ struct WordLayoutEngine {
       pg.paper_rect = {cur_page_x, py, cur_paper_w, cur_paper_h};
       pg.margins = margins;
       pg.section = section;
-      const float body_h = cur_paper_h - (margins.top + margins.bottom) * point_scale - footnote_reserve;
+      const float body_h = cur_paper_h - (margins.top + margins.bottom) * point_scale;
       pg.content_rect = {cur_page_x + margins.left * point_scale, py + margins.top * point_scale,
                          full_content_w, std::max(120.0F, body_h)};
       next_page_y = py + cur_paper_h + page_gap;
-      pages.push_back(pg);
+      pages.push_back(std::move(pg));
       band_top_y = pages.back().content_rect.y;
       band_max_y = band_top_y;
       return pages.back();
@@ -464,6 +473,93 @@ struct WordLayoutEngine {
     std::uint32_t cur_col = 0;
     float cursor_y = pages.back().content_rect.y;
     const Color ink = Color::Rgb(28, 33, 41);
+
+    // Map each Word block index to footnotes anchored there (via anchor_block or inline footnote_ref_id)
+    std::unordered_map<std::size_t, std::vector<std::size_t>> block_footnotes;
+    std::unordered_map<std::string, std::size_t> fn_id_to_index;
+    for (std::size_t fi = 0; fi < word.footnotes.size(); ++fi) {
+      const std::string fid = word.footnotes[fi].id.empty() ? std::to_string(fi + 1) : word.footnotes[fi].id;
+      fn_id_to_index.try_emplace(fid, fi);
+    }
+    std::vector<bool> fn_mapped(word.footnotes.size(), false);
+    for (std::size_t bi = 0; bi < word.blocks.size(); ++bi) {
+      if (word.blocks[bi].kind != BlockKind::Paragraph) continue;
+      for (const auto& r : word.blocks[bi].paragraph.runs) {
+        if (r.footnote_ref_id.empty()) continue;
+        if (auto it = fn_id_to_index.find(r.footnote_ref_id); it != fn_id_to_index.end() && !fn_mapped[it->second]) {
+          block_footnotes[bi].push_back(it->second);
+          fn_mapped[it->second] = true;
+        }
+      }
+    }
+    for (std::size_t fi = 0; fi < word.footnotes.size(); ++fi) {
+      if (fn_mapped[fi]) continue;
+      const std::size_t ab = word.blocks.empty() ? 0 : std::min(word.footnotes[fi].anchor_block, word.blocks.size() - 1);
+      block_footnotes[ab].push_back(fi);
+      fn_mapped[fi] = true;
+    }
+
+    auto build_note_layout = [&](const Footnote& note, std::size_t idx, bool is_end, float max_w) -> LaidOutPageNote {
+      const std::string nid = note.id.empty() ? std::to_string(idx + 1) : note.id;
+      const Color tag_col = is_end ? Color::Rgb(109, 40, 217) : Color::Rgb(43, 87, 154);
+      const Color body_col = is_end ? Color::Rgb(76, 68, 108) : Color::Rgb(74, 84, 98);
+      std::vector<TextSpan> spans;
+      {
+        TextSpanStyle st;
+        st.font = Font::System(8.5F * z).WithWeight(FontWeight::SemiBold);
+        st.foreground = tag_col;
+        spans.push_back(TextSpan("[" + nid + "] ").Style(std::move(st)));
+      }
+      {
+        TextSpanStyle st;
+        st.font = Font::System(9.5F * z);
+        st.foreground = body_col;
+        spans.push_back(TextSpan(note.PlainText()).Style(std::move(st)));
+      }
+      const TextStyle base_st{Font::System(9.5F * z), body_col};
+      TextLayout tl = measurer.CreateTextLayout(
+          AttributedText(std::move(spans)), base_st, std::max(80.0F, max_w),
+          TextLayoutOptions{.align = TextAlign::Leading, .wrap = TextWrap::Word});
+      const float nh = std::max(13.0F * z, tl.Metrics().size.height);
+      LaidOutPageNote ln;
+      ln.index = idx;
+      ln.is_endnote = is_end;
+      ln.id = nid;
+      ln.bounds = {0.0F, 0.0F, max_w, nh};
+      ln.layout = ParagraphLayout(std::move(tl));
+      return ln;
+    };
+
+    std::vector<bool> fn_placed(word.footnotes.size(), false);
+    auto attach_block_footnotes = [&](std::size_t bi) {
+      if (!page_mode || word.footnotes.empty()) return;
+      auto it = block_footnotes.find(bi);
+      if (it == block_footnotes.end()) return;
+      std::vector<LaidOutPageNote> pending;
+      float extra_h = 0.0F;
+      for (std::size_t fi : it->second) {
+        if (fi >= word.footnotes.size() || fn_placed[fi]) continue;
+        auto ln = build_note_layout(word.footnotes[fi], fi, false, full_content_w);
+        extra_h += ln.bounds.height + 3.0F * z;
+        pending.push_back(std::move(ln));
+        fn_placed[fi] = true;
+      }
+      if (pending.empty()) return;
+      auto& pg = pages.back();
+      const float rule_gap = pg.footnotes.empty() ? (14.0F * z) : 0.0F;
+      const float reserve = rule_gap + extra_h;
+      if (cursor_y > band_top_y + 4.0F && cursor_y + reserve > pg.content_rect.y + pg.content_rect.height) {
+        flush_col_band(cursor_y);
+        start_new_page();
+        cur_col = 0;
+        cursor_y = pages.back().content_rect.y;
+      }
+      auto& target_pg = pages.back();
+      const float t_rule = target_pg.footnotes.empty() ? (14.0F * z) : 0.0F;
+      const float max_shrink = std::max(0.0F, target_pg.content_rect.height - 90.0F * z);
+      target_pg.content_rect.height -= std::min(t_rule + extra_h, max_shrink);
+      for (auto& ln : pending) target_pg.footnotes.push_back(std::move(ln));
+    };
 
     auto active_col_x = [&]() -> float {
       const std::size_t ci = std::min<std::size_t>(cur_col, col_xs.size() - 1);
@@ -513,6 +609,7 @@ struct WordLayoutEngine {
     for (std::size_t bi = 0; bi < word.blocks.size(); ++bi) {
       const auto& blk = word.blocks[bi];
       if (blk.kind != BlockKind::Paragraph) clear_float();
+      attach_block_footnotes(bi);
 
       if (blk.kind == BlockKind::PageBreak) {
         LaidOutBlockVisual vis;
@@ -1372,6 +1469,51 @@ struct WordLayoutEngine {
     clear_float();
     flush_col_band(cursor_y);
 
+    // Finalize page-bottom footnote coordinates cleanly above each page's bottom margin
+    if (page_mode) {
+      for (auto& pg : pages) {
+        if (pg.footnotes.empty()) continue;
+        float total_fn_h = 10.0F * z;
+        for (const auto& fn : pg.footnotes) total_fn_h += fn.bounds.height + 3.0F * z;
+        const float bottom_edge = pg.paper_rect.y + pg.paper_rect.height - pg.margins.bottom * point_scale;
+        pg.footnote_rule_y = std::max(pg.content_rect.y + pg.content_rect.height + 4.0F * z,
+                                      bottom_edge - total_fn_h);
+        float ny = pg.footnote_rule_y + 6.0F * z;
+        for (auto& fn : pg.footnotes) {
+          fn.bounds.x = pg.content_rect.x;
+          fn.bounds.y = ny;
+          fn.text_origin = {pg.content_rect.x, ny};
+          ny += fn.bounds.height + 3.0F * z;
+        }
+      }
+
+      // Flow endnotes cleanly after the final body block (spilling onto new pages if needed; zero body overlap)
+      if (!word.endnotes.empty()) {
+        float en_y = std::max(cursor_y, band_max_y) + 14.0F * z;
+        const float min_rule_room = 24.0F * z;
+        if (en_y + min_rule_room > pages.back().content_rect.y + pages.back().content_rect.height) {
+          start_new_page();
+          en_y = pages.back().content_rect.y;
+        }
+        pages.back().endnote_rule_y = en_y;
+        en_y += 8.0F * z;
+        for (std::size_t ei = 0; ei < word.endnotes.size(); ++ei) {
+          auto ln = build_note_layout(word.endnotes[ei], ei, true, full_content_w);
+          const Rect& cr = pages.back().content_rect;
+          if (en_y + ln.bounds.height > cr.y + cr.height && en_y > cr.y + 4.0F) {
+            start_new_page();
+            en_y = pages.back().content_rect.y;
+          }
+          ln.bounds.x = pages.back().content_rect.x;
+          ln.bounds.y = en_y;
+          ln.text_origin = {pages.back().content_rect.x, en_y};
+          en_y += ln.bounds.height + 3.5F * z;
+          pages.back().endnotes.push_back(std::move(ln));
+        }
+        cursor_y = en_y;
+      }
+    }
+
     // Resolve exact live physical page numbers on all laid-out TOC blocks
     for (auto& vis : visuals) {
       if (vis.kind == BlockKind::Toc && vis.toc) {
@@ -1412,6 +1554,20 @@ struct WordLayoutEngine {
           band.top_y += d.y;
           band.bottom_y += d.y;
           for (float& sx : band.sep_xs) sx += d.x;
+        }
+        if (!pages[pi].footnotes.empty()) {
+          pages[pi].footnote_rule_y += d.y;
+          for (auto& fn : pages[pi].footnotes) {
+            fn.bounds.x += d.x; fn.bounds.y += d.y;
+            fn.text_origin.x += d.x; fn.text_origin.y += d.y;
+          }
+        }
+        if (!pages[pi].endnotes.empty()) {
+          pages[pi].endnote_rule_y += d.y;
+          for (auto& en : pages[pi].endnotes) {
+            en.bounds.x += d.x; en.bounds.y += d.y;
+            en.text_origin.x += d.x; en.text_origin.y += d.y;
+          }
         }
       }
       for (auto& sl : slots) {
@@ -3437,41 +3593,23 @@ public:
         if (pg.header.layout) pg.header.layout->Paint(paint, {pg.content_rect.x, hy});
       }
 
-      if (layout.page_mode && !word.footnotes.empty()) {
-        std::vector<const Footnote*> page_fns;
-        for (const auto& fn : word.footnotes) {
-          std::size_t fn_pg = 0;
-          if (auto ps = layout.FindParagraphSlot(fn.anchor_block)) {
-            fn_pg = layout.slots[*ps].page_index;
-          }
-          if (fn_pg + 1 == pg.page_number) page_fns.push_back(&fn);
-        }
-        if (!page_fns.empty()) {
-          const float fn_top = pg.content_rect.y + pg.content_rect.height + 6.0F * z;
-          paint.DrawLine({pg.content_rect.x, fn_top}, {pg.content_rect.x + pg.content_rect.width * 0.35F, fn_top},
-                         Color::Rgb(164, 174, 188), StrokeStyle{.width = 0.85F});
-          float fn_y = fn_top + 4.0F * z;
-          for (const Footnote* fn : page_fns) {
-            const std::string line = "[" + fn->id + "] " + fn->PlainText();
-            paint.DrawText({pg.content_rect.x, fn_y, pg.content_rect.width, 14.0F * z}, line,
-                           TextStyle{Font::System(9.5F * z), Color::Rgb(86, 96, 110)});
-            fn_y += 14.0F * z;
-          }
+      if (layout.page_mode && !pg.footnotes.empty()) {
+        paint.DrawLine({pg.content_rect.x, pg.footnote_rule_y},
+                       {pg.content_rect.x + pg.content_rect.width * 0.35F, pg.footnote_rule_y},
+                       Color::Rgb(164, 174, 188), StrokeStyle{.width = 0.85F});
+        for (const auto& fn : pg.footnotes) {
+          if (fn.layout) fn.layout->Paint(paint, fn.text_origin);
         }
       }
 
-      if (layout.page_mode && !word.endnotes.empty() && pg.page_number == layout.pages.size()) {
-        const float en_h = std::min<float>(120.0F, 22.0F + static_cast<float>(word.endnotes.size()) * 14.0F) * z;
-        const float en_top = pg.content_rect.y + pg.content_rect.height - en_h;
-        paint.DrawLine({pg.content_rect.x, en_top}, {pg.content_rect.x + pg.content_rect.width * 0.42F, en_top},
-                       Color::Rgb(148, 160, 178), StrokeStyle{.width = 0.9F});
-        float en_y = en_top + 4.0F * z;
-        for (std::size_t ei = 0; ei < word.endnotes.size(); ++ei) {
-          const auto& en = word.endnotes[ei];
-          const std::string line = "[" + (en.id.empty() ? std::to_string(ei + 1) : en.id) + "] " + en.PlainText();
-          paint.DrawText({pg.content_rect.x, en_y, pg.content_rect.width, 14.0F * z}, line,
-                         TextStyle{Font::System(9.5F * z), Color::Rgb(86, 76, 118)});
-          en_y += 14.0F * z;
+      if (layout.page_mode && !pg.endnotes.empty()) {
+        if (pg.endnote_rule_y > 0.0F) {
+          paint.DrawLine({pg.content_rect.x, pg.endnote_rule_y},
+                         {pg.content_rect.x + pg.content_rect.width * 0.42F, pg.endnote_rule_y},
+                         Color::Rgb(148, 160, 178), StrokeStyle{.width = 0.9F});
+        }
+        for (const auto& en : pg.endnotes) {
+          if (en.layout) en.layout->Paint(paint, en.text_origin);
         }
       }
 

@@ -88,6 +88,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
   auto equation_anchor = UseViewHandle();
   auto link_anchor = UseViewHandle();
   auto hf_anchor = UseViewHandle();
+  auto endnote_anchor = UseViewHandle();
   auto margin_anchor = UseViewHandle();
   auto page_size_anchor = UseViewHandle();
   auto columns_anchor = UseViewHandle();
@@ -1824,9 +1825,15 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
           FlatToolBtn(OfficeIcon(IconKind::Comment, pal.accent, 16.0F), Tr(strings::btn_footnote), pal, false, true,
                       [popup, hf_anchor, pal, controller] {
                         popup.Show(hf_anchor, [controller, pal](PopupContext ctx) -> View {
-                          return OfficePopoverShell(FootnotePopoverBody(controller, pal, ctx), 272.0F, pal);
+                          return OfficePopoverShell(FootnotePopoverBody(controller, pal, ctx, false), 272.0F, pal);
                         }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
                       }).With(hf_anchor),
+          FlatToolBtn(OfficeIcon(IconKind::Notes, Color::Rgb(109, 40, 217), 16.0F), Tr(strings::btn_endnote), pal, false, true,
+                      [popup, endnote_anchor, pal, controller] {
+                        popup.Show(endnote_anchor, [controller, pal](PopupContext ctx) -> View {
+                          return OfficePopoverShell(FootnotePopoverBody(controller, pal, ctx, true), 272.0F, pal);
+                        }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+                      }).With(endnote_anchor),
           FlatToolBtn(OfficeIcon(IconKind::HeaderFooter, pal.ink, 16.0F), Tr(strings::btn_edit_header), pal, false, true,
                       [controller] { controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::Header); }),
         }.With(Spacing(3.0F)),

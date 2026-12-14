@@ -938,6 +938,99 @@ void TestWordMultiColumnLayoutBreaksAndPdf() {
   EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
 }
 
+void TestWordFootnotesAndEndnotesPageBottomAndOoxmlRoundTrip() {
+  std::cout << "Running TestWordFootnotesAndEndnotesPageBottomAndOoxmlRoundTrip...\n";
+  OfficeDocument doc = OfficeDocument::CreateWord("NotesSpec");
+  doc.AppendParagraph("First page body paragraph with a citation.");
+  OfficeController ctrl(std::move(doc));
+  auto w = ctrl.Word();
+
+  w.SelectBlock(1);
+  auto fn1 = w.InsertFootnote("Page one bottom footnote explaining primary methodology in detail.");
+  EXPECT(fn1.has_value() && *fn1 == 0);
+  auto pb = w.InsertPageBreak();
+  EXPECT(pb.has_value());
+  auto p2 = w.AddParagraph("Second page body paragraph referencing both a footnote and an endnote.");
+  EXPECT(p2.has_value());
+  w.SelectBlock(*p2);
+  auto fn2 = w.InsertFootnote("Page two bottom footnote with secondary dataset reference.");
+  EXPECT(fn2.has_value() && *fn2 == 1);
+  auto en1 = w.InsertEndnote("Document endnote summarizing archival bibliographic sources.");
+  EXPECT(en1.has_value() && *en1 == 0);
+
+  // Save and inspect raw OOXML parts for native w:footnoteReference / w:endnoteReference / separators / w:footnoteRef
+  auto bytes = ctrl.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto pkg = OfficePackage::Open(bytes.Value());
+  EXPECT(pkg.Succeeded());
+  auto read_str = [&](std::string_view part) -> std::string {
+    auto r = pkg.Value().ReadPart(part);
+    EXPECT(r.Succeeded());
+    if (!r.Succeeded()) return {};
+    return std::string(reinterpret_cast<const char*>(r.Value().data()), r.Value().size());
+  };
+  const std::string doc_xml = read_str("word/document.xml");
+  const std::string fn_xml = read_str("word/footnotes.xml");
+  const std::string en_xml = read_str("word/endnotes.xml");
+  EXPECT(doc_xml.find("w:footnoteReference w:id=\"1\"") != std::string::npos);
+  EXPECT(doc_xml.find("w:footnoteReference w:id=\"2\"") != std::string::npos);
+  EXPECT(doc_xml.find("w:endnoteReference w:id=\"1\"") != std::string::npos);
+  EXPECT(fn_xml.find("w:type=\"separator\"") != std::string::npos);
+  EXPECT(fn_xml.find("w:footnoteRef") != std::string::npos);
+  EXPECT(en_xml.find("w:endnoteRef") != std::string::npos);
+
+  // Reopen and verify anchor_block & inline ref IDs survive OOXML round-trip
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto* rw = reopened.Value().AsWord();
+  EXPECT(rw != nullptr);
+  EXPECT(rw->footnotes.size() == 2);
+  EXPECT(rw->endnotes.size() == 1);
+  if (rw->footnotes.size() == 2) {
+    EXPECT(rw->footnotes[0].id == "1");
+    EXPECT(rw->footnotes[1].id == "2");
+    EXPECT(rw->footnotes[0].anchor_block < rw->footnotes[1].anchor_block);
+    EXPECT(rw->footnotes[0].PlainText().find("Page one") != std::string::npos);
+    EXPECT(rw->footnotes[1].PlainText().find("Page two") != std::string::npos);
+  }
+  if (!rw->endnotes.empty()) {
+    EXPECT(rw->endnotes[0].id == "1");
+    EXPECT(rw->endnotes[0].anchor_block == rw->footnotes[1].anchor_block);
+  }
+  bool saw_fn2_run = false;
+  bool saw_en1_run = false;
+  for (const auto& blk : rw->blocks) {
+    if (blk.kind != BlockKind::Paragraph) continue;
+    for (const auto& r : blk.paragraph.runs) {
+      if (r.footnote_ref_id == "2") saw_fn2_run = true;
+      if (r.endnote_ref_id == "1") saw_en1_run = true;
+    }
+  }
+  EXPECT(saw_fn2_run && saw_en1_run);
+
+  // Export multi-page PDF and confirm 2 pages are generated with page-bottom footnotes & endnotes
+  auto pdf = OfficeExporter::ToPdf(reopened.Value());
+  EXPECT(pdf.Succeeded() && pdf.Value().size() > 1000);
+  const std::string pdf_str(reinterpret_cast<const char*>(pdf.Value().data()), pdf.Value().size());
+  EXPECT(pdf_str.find("/Count 2") != std::string::npos);
+
+  // Delete footnote 0 and verify inline reference removal + renumbering of footnote 2 -> 1
+  OfficeController rctrl(std::move(reopened.Value()));
+  EXPECT(rctrl.Word().DeleteFootnote(0));
+  const auto* aw = rctrl.Document()->AsWord();
+  EXPECT(aw->footnotes.size() == 1 && aw->footnotes[0].id == "1");
+  bool found_renumbered = false;
+  bool found_stale_2 = false;
+  for (const auto& blk : aw->blocks) {
+    if (blk.kind != BlockKind::Paragraph) continue;
+    for (const auto& r : blk.paragraph.runs) {
+      if (r.footnote_ref_id == "1" && r.text == "[1]") found_renumbered = true;
+      if (r.footnote_ref_id == "2") found_stale_2 = true;
+    }
+  }
+  EXPECT(found_renumbered && !found_stale_2);
+}
+
 } // namespace
 
 TEST_CASE("Word: UTF-8 boundaries", "[word]") { TestUtf8Boundaries(); }
@@ -956,5 +1049,6 @@ TEST_CASE("Word: Repeating headers, nested tables, cell borders, and endnotes", 
 TEST_CASE("Word: Shapes, styles, captions, dtl compare, and split view", "[word]") { TestWordShapesStylesCaptionsDtlCompareAndSplitView(); }
 TEST_CASE("Word: Safety, equation, and format painter regressions", "[word][regression]") { TestWordSafetyFormulaAndFormatPainterRegressions(); }
 TEST_CASE("Word: Multi-column layout, column breaks, separator lines, and PDF export", "[word][columns]") { TestWordMultiColumnLayoutBreaksAndPdf(); }
+TEST_CASE("Word: Page-bottom footnotes, endnotes, OOXML references, and renumbering", "[word][footnotes]") { TestWordFootnotesAndEndnotesPageBottomAndOoxmlRoundTrip(); }
 
 } // namespace office_test

@@ -931,6 +931,68 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
   start_page();
   double cur_y = mt;
 
+  // Map each block index to footnotes anchored on it (inline footnote_ref_id takes precedence over anchor_block)
+  std::unordered_map<std::size_t, std::vector<std::size_t>> block_footnotes;
+  std::unordered_map<std::string, std::size_t> fn_id_to_idx;
+  for (std::size_t fi = 0; fi < word.footnotes.size(); ++fi) {
+    const std::string fid = word.footnotes[fi].id.empty() ? std::to_string(fi + 1) : word.footnotes[fi].id;
+    fn_id_to_idx.try_emplace(fid, fi);
+  }
+  std::vector<bool> fn_mapped(word.footnotes.size(), false);
+  for (std::size_t bi = 0; bi < word.blocks.size(); ++bi) {
+    if (word.blocks[bi].kind != BlockKind::Paragraph) continue;
+    for (const auto& r : word.blocks[bi].paragraph.runs) {
+      if (r.footnote_ref_id.empty()) continue;
+      if (auto it = fn_id_to_idx.find(r.footnote_ref_id); it != fn_id_to_idx.end() && !fn_mapped[it->second]) {
+        block_footnotes[bi].push_back(it->second);
+        fn_mapped[it->second] = true;
+      }
+    }
+  }
+  for (std::size_t fi = 0; fi < word.footnotes.size(); ++fi) {
+    if (fn_mapped[fi]) continue;
+    const std::size_t ab = word.blocks.empty() ? 0 : std::min(word.footnotes[fi].anchor_block, word.blocks.size() - 1);
+    block_footnotes[ab].push_back(fi);
+    fn_mapped[fi] = true;
+  }
+
+  std::vector<bool> fn_placed(word.footnotes.size(), false);
+  std::vector<std::vector<std::string>> cur_page_fn_lines;
+  double cur_page_fn_reserve = 0.0;
+
+  auto flush_page_footnotes = [&]() {
+    if (pages.empty() || cur_page_fn_lines.empty()) {
+      cur_page_fn_lines.clear();
+      cur_page_fn_reserve = 0.0;
+      return;
+    }
+    double total_h = 10.0;
+    for (const auto& lines : cur_page_fn_lines) {
+      total_h += static_cast<double>(std::max<std::size_t>(1, lines.size())) * 11.5 + 2.5;
+    }
+    const double rule_y = std::max(mt + 40.0, ph - mb - total_h);
+    pages.back().DrawLine(ml, rule_y, ml + full_content_w * 0.35, rule_y, {0.65, 0.70, 0.78}, 0.75);
+    double fy = rule_y + 11.0;
+    for (const auto& lines : cur_page_fn_lines) {
+      for (const auto& ln : lines) {
+        pages.back().DrawText(ctx, ml, fy, ln, 8.5, {0.26, 0.30, 0.36});
+        fy += 11.5;
+      }
+      fy += 2.5;
+    }
+    cur_page_fn_lines.clear();
+    cur_page_fn_reserve = 0.0;
+  };
+
+  auto flush_page_and_start_new = [&]() {
+    flush_col_seps(cur_y);
+    flush_page_footnotes();
+    start_page();
+    cur_col = 0;
+    sync_col();
+    cur_y = mt;
+  };
+
   auto advance_column = [&]() {
     band_max_y = std::max(band_max_y, cur_y);
     if (cur_col + 1 < col_n) {
@@ -938,27 +1000,47 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
       sync_col();
       cur_y = band_top_y;
     } else {
-      flush_col_seps(cur_y);
-      start_page();
-      cur_col = 0;
-      sync_col();
-      cur_y = mt;
+      flush_page_and_start_new();
     }
   };
 
   auto ensure_space = [&](double needed) {
-    if (cur_y + needed > ph - mb && cur_y > band_top_y + 4.0) {
+    const double limit_y = ph - mb - cur_page_fn_reserve;
+    if (cur_y + needed > limit_y && cur_y > band_top_y + 4.0) {
       advance_column();
     }
   };
 
-  for (const auto& blk : word.blocks) {
+  auto attach_block_footnotes = [&](std::size_t bi) {
+    auto it = block_footnotes.find(bi);
+    if (it == block_footnotes.end()) return;
+    std::vector<std::vector<std::string>> pending;
+    double extra_h = 0.0;
+    for (std::size_t fi : it->second) {
+      if (fi >= word.footnotes.size() || fn_placed[fi]) continue;
+      const auto& fn = word.footnotes[fi];
+      const std::string tag = "[" + (fn.id.empty() ? std::to_string(fi + 1) : fn.id) + "] ";
+      auto lines = WrapTextLines(ctx, tag + fn.PlainText(), full_content_w, 8.5);
+      if (lines.empty()) lines.push_back(tag);
+      extra_h += static_cast<double>(lines.size()) * 11.5 + 2.5;
+      pending.push_back(std::move(lines));
+      fn_placed[fi] = true;
+    }
+    if (pending.empty()) return;
+    const double rule_gap = cur_page_fn_lines.empty() ? 14.0 : 0.0;
+    if (cur_y > band_top_y + 4.0 && cur_y + rule_gap + extra_h > ph - mb - cur_page_fn_reserve) {
+      flush_page_and_start_new();
+    }
+    const double add_rule = cur_page_fn_lines.empty() ? 14.0 : 0.0;
+    cur_page_fn_reserve = std::min(cur_page_fn_reserve + add_rule + extra_h, std::max(0.0, ph - mt - mb - 80.0));
+    for (auto& ls : pending) cur_page_fn_lines.push_back(std::move(ls));
+  };
+
+  for (std::size_t bi = 0; bi < word.blocks.size(); ++bi) {
+    const auto& blk = word.blocks[bi];
+    attach_block_footnotes(bi);
     if (blk.kind == BlockKind::PageBreak) {
-      flush_col_seps(cur_y);
-      start_page();
-      cur_col = 0;
-      sync_col();
-      cur_y = mt;
+      flush_page_and_start_new();
       continue;
     }
     if (blk.kind == BlockKind::ColumnBreak) {
@@ -968,6 +1050,7 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
     if (blk.kind == BlockKind::SectionBreak) {
       const double break_y = std::max(cur_y, band_max_y);
       flush_col_seps(break_y);
+      if (!blk.section_continuous) flush_page_footnotes();
       apply_section(blk.section_index);
       if (!blk.section_continuous) {
         start_page();
@@ -1359,26 +1442,24 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
   col_sep = false;
   sync_col();
 
-  auto emit_note_section = [&](const char* heading, const std::vector<Footnote>& notes) {
-    if (notes.empty()) return;
+  if (!word.endnotes.empty()) {
     ensure_space(34.0);
     cur_y += 8.0;
-    pages.back().DrawLine(ml, cur_y, ml + content_w * 0.4, cur_y, {0.65, 0.70, 0.78}, 0.8);
+    pages.back().DrawLine(ml, cur_y, ml + full_content_w * 0.4, cur_y, {0.65, 0.70, 0.78}, 0.8);
     cur_y += 14.0;
-    pages.back().DrawText(ctx, ml, cur_y, heading, 10.5, {0.22, 0.28, 0.38}, true);
+    pages.back().DrawText(ctx, ml, cur_y, "Endnotes", 10.5, {0.22, 0.28, 0.38}, true);
     cur_y += 14.0;
-    for (std::size_t i = 0; i < notes.size(); ++i) {
-      const std::string tag = "[" + (notes[i].id.empty() ? std::to_string(i + 1) : notes[i].id) + "] ";
-      const auto lines = WrapTextLines(ctx, tag + notes[i].PlainText(), content_w, 9.0);
+    for (std::size_t i = 0; i < word.endnotes.size(); ++i) {
+      const std::string tag = "[" + (word.endnotes[i].id.empty() ? std::to_string(i + 1) : word.endnotes[i].id) + "] ";
+      const auto lines = WrapTextLines(ctx, tag + word.endnotes[i].PlainText(), full_content_w, 9.0);
       for (const auto& ln : lines) {
         ensure_space(13.0);
         pages.back().DrawText(ctx, ml, cur_y, ln, 9.0, {0.28, 0.32, 0.38});
         cur_y += 12.5;
       }
     }
-  };
-  emit_note_section("Footnotes", word.footnotes);
-  emit_note_section("Endnotes", word.endnotes);
+  }
+  flush_page_footnotes();
 
   if (opt.include_headers_footers) {
     const std::string& hdr_txt = word.header_text;

@@ -112,6 +112,10 @@ struct OfficeRun {
   std::string revision_date;
   /// Optional page value occupying this run in place of static text.
   std::optional<PageField> page_field;
+  /// Footnote identifier when this run represents a native w:footnoteReference.
+  std::string footnote_ref_id;
+  /// Endnote identifier when this run represents a native w:endnoteReference.
+  std::string endnote_ref_id;
 
   bool operator==(const OfficeRun&) const = default;
 };

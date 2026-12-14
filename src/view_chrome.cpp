@@ -2892,18 +2892,21 @@ View TocSettingsPopoverBody(OfficeController controller, OfficePalette pal, Popu
 }
 
 [[huxerui::composable]]
-View FootnotePopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx) {
+View FootnotePopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx, bool is_endnote) {
   auto val = UseState(TextEditingValue::FromText(""));
   auto input_theme = CompactInputTheme(pal.accent, false, 12.0F, FontWeight::Regular, pal.ink, 28.0F);
   return Column {
-    Text(Tr(strings::dlg_fn_title))
+    Text(Tr(is_endnote ? strings::btn_endnote : strings::dlg_fn_title))
         .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
     Theme(input_theme,
           TextField(val)
               .Placeholder(Tr(strings::dlg_fn_placeholder))
               .OnChanged([val](const TextEditingValue& v) { val = v; })
-              .OnSubmitted([controller, val, ctx] {
-                if (!val->text.empty()) controller.Word().InsertFootnote(val->text);
+              .OnSubmitted([controller, val, ctx, is_endnote] {
+                if (!val->text.empty()) {
+                  if (is_endnote) controller.Word().InsertEndnote(val->text);
+                  else controller.Word().InsertFootnote(val->text);
+                }
                 ctx.Dismiss();
               })),
     Row {
@@ -2918,8 +2921,11 @@ View FootnotePopoverBody(OfficeController controller, OfficePalette pal, PopupCo
           Background(pal.accent),
           CornerRadius(4.0F),
           PointerCursor(PointerCursorKind::Hand))
-          .OnClick([controller, val, ctx] {
-            if (!val->text.empty()) controller.Word().InsertFootnote(val->text);
+          .OnClick([controller, val, ctx, is_endnote] {
+            if (!val->text.empty()) {
+              if (is_endnote) controller.Word().InsertEndnote(val->text);
+              else controller.Word().InsertFootnote(val->text);
+            }
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),

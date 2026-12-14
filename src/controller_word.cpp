@@ -3021,6 +3021,7 @@ std::optional<std::size_t> WordController::InsertFootnote(std::string text) cons
         .text = "[" + std::to_string(num) + "]",
         .superscript = true,
         .color_rgb = "2B579A",
+        .footnote_ref_id = std::to_string(num),
     });
   }
   impl_->dirty = true;
@@ -3046,9 +3047,32 @@ bool WordController::DeleteFootnote(std::size_t footnote_index) const {
   if (!impl_->doc || !impl_->doc->AsWord()) return false;
   if (footnote_index >= impl_->doc->AsWord()->footnotes.size()) return false;
   impl_->PushUndoAndDetach();
-  auto& fns = impl_->doc->AsWord()->footnotes;
+  auto& w = *impl_->doc->AsWord();
+  auto& fns = w.footnotes;
+  const std::string removed_id = fns[footnote_index].id;
   fns.erase(fns.begin() + static_cast<std::ptrdiff_t>(footnote_index));
-  for (std::size_t i = 0; i < fns.size(); ++i) fns[i].id = std::to_string(i + 1);
+  std::unordered_map<std::string, std::string> remap;
+  for (std::size_t i = 0; i < fns.size(); ++i) {
+    const std::string new_id = std::to_string(i + 1);
+    remap[fns[i].id] = new_id;
+    fns[i].id = new_id;
+  }
+  for (auto& blk : w.blocks) {
+    if (blk.kind != BlockKind::Paragraph) continue;
+    auto& runs = blk.paragraph.runs;
+    runs.erase(std::remove_if(runs.begin(), runs.end(), [&](const OfficeRun& r) {
+                 return !r.footnote_ref_id.empty() && r.footnote_ref_id == removed_id;
+               }),
+               runs.end());
+    for (auto& r : runs) {
+      if (!r.footnote_ref_id.empty()) {
+        if (auto it = remap.find(r.footnote_ref_id); it != remap.end()) {
+          r.footnote_ref_id = it->second;
+          r.text = "[" + it->second + "]";
+        }
+      }
+    }
+  }
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
@@ -3072,6 +3096,7 @@ std::optional<std::size_t> WordController::InsertEndnote(std::string text) const
         .text = "[" + std::to_string(num) + "]",
         .superscript = true,
         .color_rgb = "6D28D9",
+        .endnote_ref_id = std::to_string(num),
     });
   }
   impl_->dirty = true;
@@ -3097,9 +3122,32 @@ bool WordController::DeleteEndnote(std::size_t endnote_index) const {
   if (!impl_->doc || !impl_->doc->AsWord()) return false;
   if (endnote_index >= impl_->doc->AsWord()->endnotes.size()) return false;
   impl_->PushUndoAndDetach();
-  auto& ens = impl_->doc->AsWord()->endnotes;
+  auto& w = *impl_->doc->AsWord();
+  auto& ens = w.endnotes;
+  const std::string removed_id = ens[endnote_index].id;
   ens.erase(ens.begin() + static_cast<std::ptrdiff_t>(endnote_index));
-  for (std::size_t i = 0; i < ens.size(); ++i) ens[i].id = std::to_string(i + 1);
+  std::unordered_map<std::string, std::string> remap;
+  for (std::size_t i = 0; i < ens.size(); ++i) {
+    const std::string new_id = std::to_string(i + 1);
+    remap[ens[i].id] = new_id;
+    ens[i].id = new_id;
+  }
+  for (auto& blk : w.blocks) {
+    if (blk.kind != BlockKind::Paragraph) continue;
+    auto& runs = blk.paragraph.runs;
+    runs.erase(std::remove_if(runs.begin(), runs.end(), [&](const OfficeRun& r) {
+                 return !r.endnote_ref_id.empty() && r.endnote_ref_id == removed_id;
+               }),
+               runs.end());
+    for (auto& r : runs) {
+      if (!r.endnote_ref_id.empty()) {
+        if (auto it = remap.find(r.endnote_ref_id); it != remap.end()) {
+          r.endnote_ref_id = it->second;
+          r.text = "[" + it->second + "]";
+        }
+      }
+    }
+  }
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;

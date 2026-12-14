@@ -559,6 +559,35 @@ View OfficeInspectorView(OfficeController controller) {
         }.With(Spacing(4.0F)));
         body.Add(section_card(Tr(strings::tab_picture_tools), std::move(img_rows)));
       }
+      if (const auto* wd = doc->AsWord(); wd && (!wd->footnotes.empty() || !wd->endnotes.empty())) {
+        Views note_rows;
+        for (std::size_t fi = 0; fi < wd->footnotes.size(); ++fi) {
+          const auto& fn = wd->footnotes[fi];
+          std::string lbl = "[" + (fn.id.empty() ? std::to_string(fi + 1) : fn.id) + "] " + fn.PlainText();
+          SafeTruncateUtf8(lbl, 28);
+          note_rows.Add(Row {
+            Text(std::move(lbl)).LineLimit(1)
+                .Style(TextStyle{Font::System(11.0F), pal.ink}).With(Grow(), PointerCursor(PointerCursorKind::Hand))
+                .OnClick([wctrl, ab = fn.anchor_block] { wctrl.SelectBlock(ab); }),
+            MiniToggle("\xC3\x97", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                       [wctrl, fi] { wctrl.DeleteFootnote(fi); }, 22.0F),
+          }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
+        }
+        for (std::size_t ei = 0; ei < wd->endnotes.size(); ++ei) {
+          const auto& en = wd->endnotes[ei];
+          std::string lbl = "E[" + (en.id.empty() ? std::to_string(ei + 1) : en.id) + "] " + en.PlainText();
+          SafeTruncateUtf8(lbl, 28);
+          note_rows.Add(Row {
+            Text(std::move(lbl)).LineLimit(1)
+                .Style(TextStyle{Font::System(11.0F), Color::Rgb(109, 40, 217)})
+                .With(Grow(), PointerCursor(PointerCursorKind::Hand))
+                .OnClick([wctrl, ab = en.anchor_block] { wctrl.SelectBlock(ab); }),
+            MiniToggle("\xC3\x97", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                       [wctrl, ei] { wctrl.DeleteEndnote(ei); }, 22.0F),
+          }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
+        }
+        body.Add(section_card(Tr(strings::pane_notes), std::move(note_rows)));
+      }
     } else if (doc->AsWorkbook()) {
       const auto sctrl = controller.Spreadsheet();
       const auto sel = sctrl.ActiveCellSelection();

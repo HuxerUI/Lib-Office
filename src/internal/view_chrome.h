@@ -192,7 +192,7 @@ View CellCommentPopoverBody(OfficeController controller, OfficePalette pal, Popu
 View TocSettingsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
                                      std::size_t block_index);
 
-View FootnotePopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);
+View FootnotePopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx, bool is_endnote = false);
 
 View EquationPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
                          std::optional<std::pair<std::size_t, std::size_t>> edit_target = std::nullopt,

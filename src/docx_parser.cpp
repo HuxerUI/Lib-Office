@@ -79,6 +79,8 @@ struct DocxCtx {
   std::size_t block_counter = 0;
   std::vector<std::pair<std::string, std::pair<bool, std::string>>> hf_refs;
   std::unordered_map<std::string, std::size_t> comment_blocks;
+  std::unordered_map<std::string, std::size_t> footnote_blocks;
+  std::unordered_map<std::string, std::size_t> endnote_blocks;
 
   pugi::xml_document style_sheet;
   pugi::xml_node paragraph_defaults;
@@ -90,6 +92,12 @@ struct DocxCtx {
   void RecordCommentAnchor(pugi::xml_node node) {
     if (!word || !opts.include_comments) return;
     if (auto id = AttrLocal(node, "id")) comment_blocks.try_emplace(std::string(*id), block_counter);
+  }
+
+  void RecordNoteAnchor(const std::string& id, bool is_endnote) {
+    if (!word || !opts.include_footnotes || id.empty()) return;
+    if (is_endnote) endnote_blocks.try_emplace(id, block_counter);
+    else footnote_blocks.try_emplace(id, block_counter);
   }
 };
 
@@ -682,6 +690,35 @@ void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para, const 
   if (tmpl.hidden && !ctx.opts.include_hidden_content) return;
 
   std::string text;
+  auto flush_text = [&]() {
+    if (text.empty()) return;
+    OfficeRun piece = tmpl;
+    piece.text = std::move(text);
+    text.clear();
+    if (!para.runs.empty()) {
+      auto& prev = para.runs.back();
+      const bool same = !prev.page_field && prev.footnote_ref_id.empty() && prev.endnote_ref_id.empty() &&
+                        piece.footnote_ref_id.empty() && piece.endnote_ref_id.empty() &&
+                        prev.bold == piece.bold && prev.italic == piece.italic &&
+                        prev.underline == piece.underline && prev.strikethrough == piece.strikethrough &&
+                        prev.superscript == piece.superscript && prev.subscript == piece.subscript &&
+                        std::fabs(prev.char_spacing_pt - piece.char_spacing_pt) < 0.01 &&
+                        prev.char_scale_percent == piece.char_scale_percent &&
+                        prev.monospace == piece.monospace && prev.hidden == piece.hidden &&
+                        prev.font_family == piece.font_family &&
+                        prev.east_asia_font == piece.east_asia_font &&
+                        prev.font_size_pt == piece.font_size_pt && prev.color_rgb == piece.color_rgb &&
+                        prev.highlight == piece.highlight && prev.hyperlink == piece.hyperlink &&
+                        prev.is_insertion == piece.is_insertion && prev.is_deletion == piece.is_deletion &&
+                        prev.revision_author == piece.revision_author;
+      if (same) {
+        prev.text.append(piece.text);
+        return;
+      }
+    }
+    para.runs.push_back(std::move(piece));
+  };
+
   for (pugi::xml_node c : r_node.children()) {
     if (c.type() != pugi::node_element) continue;
     const std::string_view ln = NodeLocalName(c);
@@ -696,6 +733,23 @@ void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para, const 
       else text.push_back('\n');
     } else if (ln == "commentReference") {
       ctx.RecordCommentAnchor(c);
+    } else if (ln == "footnoteReference" || ln == "endnoteReference") {
+      const bool is_end = (ln == "endnoteReference");
+      if (auto id_sv = AttrLocal(c, "id"); id_sv && !id_sv->empty()) {
+        const auto id_num = ParseInt(*id_sv);
+        if (!id_num || *id_num > 0) {
+          flush_text();
+          std::string nid(*id_sv);
+          ctx.RecordNoteAnchor(nid, is_end);
+          OfficeRun ref = tmpl;
+          ref.text = "[" + nid + "]";
+          ref.superscript = true;
+          if (ref.color_rgb.empty()) ref.color_rgb = is_end ? "6D28D9" : "2B579A";
+          if (is_end) ref.endnote_ref_id = std::move(nid);
+          else ref.footnote_ref_id = std::move(nid);
+          para.runs.push_back(std::move(ref));
+        }
+      }
     } else if (ln == "noBreakHyphen") {
       text.push_back('-');
     } else if (ln == "drawing" || ln == "pict" || ln == "AlternateContent") {
@@ -705,29 +759,7 @@ void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para, const 
     }
   }
 
-  if (!text.empty()) {
-    tmpl.text = std::move(text);
-    if (!para.runs.empty()) {
-      auto& prev = para.runs.back();
-      const bool same = !prev.page_field && prev.bold == tmpl.bold && prev.italic == tmpl.italic &&
-                        prev.underline == tmpl.underline && prev.strikethrough == tmpl.strikethrough &&
-                        prev.superscript == tmpl.superscript && prev.subscript == tmpl.subscript &&
-                        std::fabs(prev.char_spacing_pt - tmpl.char_spacing_pt) < 0.01 &&
-                        prev.char_scale_percent == tmpl.char_scale_percent &&
-                        prev.monospace == tmpl.monospace && prev.hidden == tmpl.hidden &&
-                        prev.font_family == tmpl.font_family &&
-                        prev.east_asia_font == tmpl.east_asia_font &&
-                        prev.font_size_pt == tmpl.font_size_pt && prev.color_rgb == tmpl.color_rgb &&
-                        prev.highlight == tmpl.highlight && prev.hyperlink == tmpl.hyperlink &&
-                        prev.is_insertion == tmpl.is_insertion && prev.is_deletion == tmpl.is_deletion &&
-                        prev.revision_author == tmpl.revision_author;
-      if (same) {
-        prev.text.append(tmpl.text);
-        return;
-      }
-    }
-    para.runs.push_back(std::move(tmpl));
-  }
+  flush_text();
 }
 
 // Resolve a field as one styled run. The displayed value cached by Word can be stale.
@@ -1489,6 +1521,10 @@ void LoadNotes(DocxCtx& ctx, const std::string& path, bool is_endnote) {
     Footnote fn;
     fn.is_endnote = is_endnote;
     if (auto id = AttrLocal(c, "id")) fn.id = std::string(*id);
+    const auto& amap = is_endnote ? ctx.endnote_blocks : ctx.footnote_blocks;
+    if (auto it = amap.find(fn.id); it != amap.end() && it->second < ctx.word->blocks.size()) {
+      fn.anchor_block = it->second;
+    }
     for (pugi::xml_node sub : c.children()) {
       if (sub.type() == pugi::node_element && NodeLocalName(sub) == "p") {
         auto p = ParseParagraph(ctx, sub, nullptr);

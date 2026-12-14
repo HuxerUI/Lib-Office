@@ -337,8 +337,36 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
         }
       }
 
+      float notes_bottom_y = a.y + a.height - 26.0F;
+      if (!w->footnotes.empty()) {
+        std::vector<const Footnote*> pg_fns;
+        for (const auto& fn : w->footnotes) {
+          bool on_this_page = false;
+          for (const auto& cmd : page.items) {
+            if (cmd.block_index == fn.anchor_block) {
+              on_this_page = true;
+              break;
+            }
+          }
+          if (on_this_page) pg_fns.push_back(&fn);
+        }
+        if (!pg_fns.empty()) {
+          const float fn_h = static_cast<float>(pg_fns.size()) * 13.0F + 10.0F;
+          float fy = std::max(a.y + 40.0F, notes_bottom_y - fn_h);
+          p.DrawLine({a.x, fy}, {a.x + a.width * 0.35F, fy}, Color::Rgb(164, 174, 188), StrokeStyle{.width = 0.8F});
+          fy += 4.0F;
+          for (std::size_t fi = 0; fi < pg_fns.size(); ++fi) {
+            const Footnote* fn = pg_fns[fi];
+            const std::string line = "[" + (fn->id.empty() ? std::to_string(fi + 1) : fn->id) + "] " + fn->PlainText();
+            p.DrawText({a.x, fy, a.width, 13.0F}, line, TextStyle{Font::System(8.5F), Color::Rgb(86, 96, 110)});
+            fy += 13.0F;
+          }
+          notes_bottom_y -= (fn_h + 6.0F);
+        }
+      }
+
       if (pi + 1 == total_pages && !w->endnotes.empty()) {
-        float ey = a.y + a.height - 26.0F - static_cast<float>(w->endnotes.size()) * 13.0F - 16.0F;
+        float ey = notes_bottom_y - static_cast<float>(w->endnotes.size()) * 13.0F - 16.0F;
         if (ey < a.y + 40.0F) ey = a.y + 40.0F;
         p.DrawLine({a.x, ey}, {a.x + a.width * 0.35F, ey}, Color::Rgb(164, 174, 188), StrokeStyle{.width = 0.8F});
         ey += 4.0F;

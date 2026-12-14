@@ -883,6 +883,50 @@ void TestPptSmartArtInspectorAndAnimationPreviewUi() {
   EXPECT(!ppt_phase3_ctrl.Presentation().IsAnimationPreviewPlaying());
 }
 
+OfficeController word_phase4_ctrl;
+
+[[huxerui::composable]]
+View WordPhase4Workspace() {
+  word_phase4_ctrl = UseOfficeController();
+  if (!word_phase4_ctrl.Document()) {
+    OfficeDocument doc = OfficeDocument::CreateWord("ColumnsAndNotesUI");
+    doc.AppendParagraph("Column one body text with a multi-line footnote anchor.");
+    doc.AppendParagraph("Column two body text after explicit column break.");
+    word_phase4_ctrl.Load(std::move(doc));
+    auto w = word_phase4_ctrl.Word();
+    w.SelectBlock(1);
+    w.SetColumnLayout(2, 20.0, true, {150.0, 240.0});
+    w.InsertFootnote("Footnote note one");
+    w.InsertColumnBreak();
+    w.SelectBlock(word_phase4_ctrl.Document()->AsWord()->blocks.size() - 1);
+    w.InsertEndnote("Endnote note one");
+    w.SelectBlock(0);
+  }
+  return Column {
+    OfficeRibbonView(word_phase4_ctrl),
+    Row {
+      OfficeView(word_phase4_ctrl),
+      OfficeInspectorView(word_phase4_ctrl),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+void TestWordMultiColumnAndFootnotesEndnotesUi() {
+  word_phase4_ctrl = OfficeController{};
+  Application app(WordPhase4Workspace);
+  UiTest ui(app, {.viewport = {1280, 860}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const std::string snap = ui.CaptureSnapshot().ToString();
+  EXPECT(snap.find("Footnotes & Endnotes") != std::string::npos);
+  EXPECT(snap.find("[1] Footnote note one") != std::string::npos);
+  EXPECT(snap.find("E[1] Endnote note one") != std::string::npos);
+
+  // Clicking footnote in Inspector jumps selection to its anchor block (1)
+  ui.Find(UiSelector::Text("[1] Footnote note one")).Tap();
+  ui.Pump();
+  EXPECT(word_phase4_ctrl.Word().SelectedBlockIndex() == 1);
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -906,3 +950,4 @@ TEST_CASE("UI: Word equation click, edit, and Ribbon stability", "[ui][word][reg
 TEST_CASE("UI: Excel formula pick, freeze panes, and Ribbon popups", "[ui][spreadsheet][regression]") { TestExcelFormulaPickFreezeAndRibbonPopups(); }
 TEST_CASE("UI: Excel PivotTable field panel and combo chart inspector", "[ui][spreadsheet][pivot]") { TestExcelPivotFieldPanelAndComboChartInspectorUi(); }
 TEST_CASE("UI: PPT SmartArt node inspector and animation preview", "[ui][presentation][smartart]") { TestPptSmartArtInspectorAndAnimationPreviewUi(); }
+TEST_CASE("UI: Word multi-column layout and footnotes/endnotes inspector", "[ui][word][footnotes]") { TestWordMultiColumnAndFootnotesEndnotesUi(); }
