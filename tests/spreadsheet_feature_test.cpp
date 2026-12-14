@@ -538,7 +538,7 @@ void TestPhase3DagFormulasDefinedNamesTablesAndProFeatures() {
   EXPECT(sheet.EditCell(11, 6, "=LARGE(D2:D4,2)"));
   EXPECT(sheet.EditCell(12, 6, "=RANK(250,D2:D4)"));
   EXPECT(sheet.EditCell(13, 6, "=ROW()"));
-  EXPECT(sheet.EditCell(14, 6, "=UNIQUE(C2:C4)"));
+  EXPECT(sheet.EditCell(14, 7, "=UNIQUE(C2:C4)"));
   EXPECT(sheet.EditCell(15, 6, "=PRODUCT(2,3,4)"));
   const auto& ws = ActiveSheet(ctrl);
   EXPECT(Near(*ws.CellAt(2, 6)->numeric_value, 2026.0));
@@ -553,7 +553,9 @@ void TestPhase3DagFormulasDefinedNamesTablesAndProFeatures() {
   EXPECT(Near(*ws.CellAt(11, 6)->numeric_value, 100.0));
   EXPECT(Near(*ws.CellAt(12, 6)->numeric_value, 1.0));
   EXPECT(Near(*ws.CellAt(13, 6)->numeric_value, 13.0));
-  EXPECT(ws.CellAt(14, 6)->DisplayText().find("Apple Pro") != std::string::npos);
+  EXPECT(ws.CellAt(14, 7)->DisplayText() == "Apple Pro");
+  EXPECT(ws.CellAt(15, 7) && ws.CellAt(15, 7)->DisplayText() == "Apple Air" && ws.CellAt(15, 7)->is_spilled);
+  EXPECT(ws.CellAt(16, 7) && ws.CellAt(16, 7)->DisplayText() == "Banana" && ws.CellAt(16, 7)->is_spilled);
   EXPECT(Near(*ws.CellAt(15, 6)->numeric_value, 24.0));
 
   // 5. Arbitrary Freeze Panes, MoveSheet & ValidateCellValue
@@ -570,6 +572,62 @@ void TestPhase3DagFormulasDefinedNamesTablesAndProFeatures() {
   EXPECT(sheet.ValidateCellValue(1, 1, "Yes"));
   EXPECT(!sheet.ValidateCellValue(1, 1, "Maybe"));
   EXPECT(sheet.ValidateCellValue(1, 1, "=SUM(B1:B2)"));
+
+  // Phase 6: Real dynamic array spill (SEQUENCE/TRANSPOSE/SORT/FILTER + #SPILL!) & incremental dirty-subgraph recalc
+  {
+    OfficeDocument d2 = OfficeDocument::CreateWorkbook("Phase 6 Arrays");
+    OfficeController c2(d2);
+    auto s2 = c2.Spreadsheet();
+    EXPECT(s2.EditCell(1, 1, "=SEQUENCE(3,2,10,5)"));
+    EXPECT(s2.EditCell(5, 1, "=SUM(A1:B3)"));
+    EXPECT(s2.EditCell(1, 4, "=TRANSPOSE(A1:B3)"));
+    const auto& w2 = ActiveSheet(c2);
+    EXPECT(Near(*w2.CellAt(1, 1)->numeric_value, 10.0) && !w2.CellAt(1, 1)->is_spilled);
+    EXPECT(Near(*w2.CellAt(1, 2)->numeric_value, 15.0) && w2.CellAt(1, 2)->is_spilled);
+    EXPECT(Near(*w2.CellAt(3, 2)->numeric_value, 35.0) && w2.CellAt(3, 2)->is_spilled);
+    EXPECT(Near(*w2.CellAt(5, 1)->numeric_value, 135.0));
+    EXPECT(Near(*w2.CellAt(1, 4)->numeric_value, 10.0));
+    EXPECT(Near(*w2.CellAt(1, 6)->numeric_value, 30.0) && w2.CellAt(1, 6)->is_spilled);
+    EXPECT(Near(*w2.CellAt(2, 6)->numeric_value, 35.0) && w2.CellAt(2, 6)->is_spilled);
+
+    // Block B2 -> triggers #SPILL! on A1 without overwriting B2; clearing B2 restores the spill
+    EXPECT(s2.EditCell(2, 2, "BLOCKER"));
+    EXPECT(ActiveSheet(c2).CellAt(1, 1)->raw_value == "#SPILL!");
+    EXPECT(ActiveSheet(c2).CellAt(2, 2)->DisplayText() == "BLOCKER");
+    EXPECT(s2.EditCell(2, 2, ""));
+    EXPECT(Near(*ActiveSheet(c2).CellAt(1, 1)->numeric_value, 10.0));
+    EXPECT(Near(*ActiveSheet(c2).CellAt(2, 2)->numeric_value, 25.0) && ActiveSheet(c2).CellAt(2, 2)->is_spilled);
+
+    // FILTER with inline comparison expression + SORT descending
+    EXPECT(s2.EditCell(8, 1, "Alpha")); EXPECT(s2.EditCell(8, 2, "50"));
+    EXPECT(s2.EditCell(9, 1, "Beta"));  EXPECT(s2.EditCell(9, 2, "200"));
+    EXPECT(s2.EditCell(10, 1, "Gamma")); EXPECT(s2.EditCell(10, 2, "150"));
+    EXPECT(s2.EditCell(8, 4, "=FILTER(A8:A10,B8:B10>100)"));
+    EXPECT(ActiveSheet(c2).CellAt(8, 4)->DisplayText() == "Beta");
+    EXPECT(ActiveSheet(c2).CellAt(9, 4) && ActiveSheet(c2).CellAt(9, 4)->DisplayText() == "Gamma");
+    EXPECT(s2.EditCell(8, 6, "=SORT(B8:B10,1,-1)"));
+    EXPECT(Near(*ActiveSheet(c2).CellAt(8, 6)->numeric_value, 200.0));
+    EXPECT(Near(*ActiveSheet(c2).CellAt(9, 6)->numeric_value, 150.0));
+    EXPECT(Near(*ActiveSheet(c2).CellAt(10, 6)->numeric_value, 50.0));
+
+    // Incremental dirty-subgraph recalculation: only dependent chain A1->A2->A3 is evaluated, NOT unrelated Z1->Z2->Z3
+    OfficeDocument inc = OfficeDocument::CreateWorkbook("IncDAG");
+    auto& iws = inc.AsWorkbook()->sheets[0];
+    iws.SetCellInput(1, 1, "5");
+    iws.SetCellInput(2, 1, "=A1*2");
+    iws.SetCellInput(3, 1, "=A2+1");
+    iws.SetCellInput(1, 26, "100");
+    iws.SetCellInput(2, 26, "=Z1*2");
+    iws.SetCellInput(3, 26, "=Z2+1");
+    iws.MutableCellAt(1, 1)->numeric_value = 20.0;
+    iws.MutableCellAt(1, 1)->raw_value = "20";
+    iws.MutableCellAt(1, 1)->formatted_value = "20";
+    const std::size_t evaluated = iws.RecalculateCellDependents(1, 1, inc.AsWorkbook());
+    EXPECT(evaluated == 2);
+    EXPECT(Near(*iws.CellAt(2, 1)->numeric_value, 40.0));
+    EXPECT(Near(*iws.CellAt(3, 1)->numeric_value, 41.0));
+    EXPECT(Near(*iws.CellAt(3, 26)->numeric_value, 201.0));
+  }
 }
 
 } // namespace

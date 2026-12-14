@@ -637,18 +637,176 @@ View OfficeInspectorView(OfficeController controller) {
           }.With(Spacing(4.0F)));
           prop_rows.Add(Row {
             MiniToggle("None", pal, el.entrance_animation == EntranceAnimation::None, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::None); }, 50.0F),
+                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::None); }, 56.0F),
+            MiniToggle("Appear", pal, el.entrance_animation == EntranceAnimation::Appear, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::Appear); }, 58.0F),
             MiniToggle("Fade", pal, el.entrance_animation == EntranceAnimation::Fade, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::Fade); }, 48.0F),
-            MiniToggle("FlyIn", pal, el.entrance_animation == EntranceAnimation::FlyIn, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::FlyIn); }, 50.0F),
-            MiniToggle("×", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                       [pctrl, ei] { pctrl.RemoveElement(ei); }, 34.0F),
+                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::Fade); }, 56.0F),
           }.With(Spacing(4.0F)));
+          prop_rows.Add(Row {
+            MiniToggle("FlyIn", pal, el.entrance_animation == EntranceAnimation::FlyIn, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::FlyIn); }, 46.0F),
+            MiniToggle("Pulse", pal, el.entrance_animation == EntranceAnimation::Pulse, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::Pulse); }, 46.0F),
+            MiniToggle("Exit", pal, el.entrance_animation == EntranceAnimation::FadeOut, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::FadeOut); }, 44.0F),
+            MiniToggle("×", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                       [pctrl, ei] { pctrl.RemoveElement(ei); }, 32.0F),
+          }.With(Spacing(4.0F)));
+          if (el.entrance_animation != EntranceAnimation::None) {
+            prop_rows.Add(Row {
+              MiniToggle(Tr(strings::anim_trig_click), pal, el.animation_trigger == AnimationTrigger::OnClick, true,
+                         FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                         [pctrl, d = el.animation_duration_ms, dl = el.animation_delay_ms] {
+                           pctrl.SetSelectedElementAnimationTiming(AnimationTrigger::OnClick, d, dl);
+                         }, 56.0F),
+              MiniToggle(Tr(strings::anim_trig_with), pal, el.animation_trigger == AnimationTrigger::WithPrevious, true,
+                         FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                         [pctrl, d = el.animation_duration_ms, dl = el.animation_delay_ms] {
+                           pctrl.SetSelectedElementAnimationTiming(AnimationTrigger::WithPrevious, d, dl);
+                         }, 64.0F),
+              MiniToggle(Tr(strings::anim_trig_after), pal, el.animation_trigger == AnimationTrigger::AfterPrevious, true,
+                         FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                         [pctrl, d = el.animation_duration_ms, dl = el.animation_delay_ms] {
+                           pctrl.SetSelectedElementAnimationTiming(AnimationTrigger::AfterPrevious, d, dl);
+                         }, 64.0F),
+            }.With(Spacing(4.0F)));
+            prop_rows.Add(Row {
+              MiniToggle("0.25s", pal, el.animation_duration_ms <= 300, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                         [pctrl, tr = el.animation_trigger, dl = el.animation_delay_ms] {
+                           pctrl.SetSelectedElementAnimationTiming(tr, 250, dl);
+                         }, 44.0F),
+              MiniToggle("0.5s", pal, el.animation_duration_ms > 300 && el.animation_duration_ms <= 750, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                         [pctrl, tr = el.animation_trigger, dl = el.animation_delay_ms] {
+                           pctrl.SetSelectedElementAnimationTiming(tr, 500, dl);
+                         }, 42.0F),
+              MiniToggle("1.0s", pal, el.animation_duration_ms > 750, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                         [pctrl, tr = el.animation_trigger, dl = el.animation_delay_ms] {
+                           pctrl.SetSelectedElementAnimationTiming(tr, 1000, dl);
+                         }, 42.0F),
+              MiniToggle("+0.25s", pal, el.animation_delay_ms > 0, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                         [pctrl, tr = el.animation_trigger, d = el.animation_duration_ms, dl = el.animation_delay_ms] {
+                           pctrl.SetSelectedElementAnimationTiming(tr, d, dl > 0 ? 0 : 250);
+                         }, 54.0F),
+            }.With(Spacing(4.0F)));
+          }
         } else {
           prop_rows.Add(Text(Tr(strings::pane_no_selection)).Style(TextStyle{Font::System(11.5F), pal.ink_muted}));
         }
         body.Add(section_card(Tr(strings::pane_element_props), std::move(prop_rows)));
+
+        // Dedicated Animation Timeline Pane (PowerPoint/WPS category color-coding + proportional timeline bars)
+        Views anim_rows;
+        std::vector<std::size_t> anim_order;
+        for (std::size_t ei = 0; ei < slide.elements.size(); ++ei) {
+          if (slide.elements[ei].entrance_animation != EntranceAnimation::None) anim_order.push_back(ei);
+        }
+        std::stable_sort(anim_order.begin(), anim_order.end(), [&](std::size_t a, std::size_t b) {
+          const std::uint32_t oa = slide.elements[a].animation_order ? slide.elements[a].animation_order : 1000000u + static_cast<std::uint32_t>(a);
+          const std::uint32_t ob = slide.elements[b].animation_order ? slide.elements[b].animation_order : 1000000u + static_cast<std::uint32_t>(b);
+          return oa < ob;
+        });
+        struct AnimTrackInfo {
+          std::size_t ei = 0;
+          std::size_t step_num = 1;
+          float start_ms = 0.0F;
+          float dur_ms = 400.0F;
+        };
+        std::vector<AnimTrackInfo> tracks;
+        tracks.reserve(anim_order.size());
+        std::size_t click_step_num = 0;
+        float prev_start_ms = 0.0F;
+        float prev_end_ms = 0.0F;
+        float max_track_end = 1000.0F;
+        for (std::size_t pos = 0; pos < anim_order.size(); ++pos) {
+          const std::size_t ei = anim_order[pos];
+          const auto& el = slide.elements[ei];
+          const float delay = static_cast<float>(el.animation_delay_ms);
+          const float dur = static_cast<float>(std::max<std::uint32_t>(120u, el.animation_duration_ms));
+          float st_ms = delay;
+          if (click_step_num == 0 || el.animation_trigger == AnimationTrigger::OnClick) {
+            ++click_step_num;
+            st_ms = delay;
+          } else if (el.animation_trigger == AnimationTrigger::WithPrevious) {
+            st_ms = prev_start_ms + delay;
+          } else {
+            st_ms = prev_end_ms + delay;
+          }
+          prev_start_ms = st_ms;
+          prev_end_ms = st_ms + dur;
+          max_track_end = std::max(max_track_end, prev_end_ms);
+          tracks.push_back({ei, click_step_num, st_ms, dur});
+        }
+        auto anim_cat_color = [](EntranceAnimation a) -> Color {
+          if (a == EntranceAnimation::Pulse) return Color::Rgb(217, 119, 6);    // Emphasis: Amber
+          if (a == EntranceAnimation::FadeOut) return Color::Rgb(220, 38, 38);  // Exit: Red
+          return Color::Rgb(22, 138, 72);                                       // Entrance: Green
+        };
+        for (std::size_t pos = 0; pos < tracks.size(); ++pos) {
+          const auto& trk = tracks[pos];
+          const std::size_t ei = trk.ei;
+          const auto& el = slide.elements[ei];
+          const bool selected = sel_el.has_value() && *sel_el == ei;
+          const Color cat_col = anim_cat_color(el.entrance_animation);
+          std::string ename = el.name.empty() ? ("Element " + std::to_string(ei + 1)) : el.name;
+          SafeTruncateUtf8(ename, 14);
+          const char* eff_lbl = (el.entrance_animation == EntranceAnimation::Appear) ? "Appear"
+                              : (el.entrance_animation == EntranceAnimation::Fade) ? "Fade"
+                              : (el.entrance_animation == EntranceAnimation::FlyIn) ? "FlyIn"
+                              : (el.entrance_animation == EntranceAnimation::Pulse) ? "Pulse" : "FadeOut";
+          const std::string trig_lbl = (el.animation_trigger == AnimationTrigger::WithPrevious) ? Tr(strings::anim_trig_with)
+                                     : (el.animation_trigger == AnimationTrigger::AfterPrevious) ? Tr(strings::anim_trig_after)
+                                     : Tr(strings::anim_trig_click);
+          std::string meta_sub = std::string(eff_lbl) + " · " + trig_lbl + " · " +
+                                 std::to_string(el.animation_duration_ms) + "ms";
+          if (el.animation_delay_ms > 0) meta_sub += " +" + std::to_string(el.animation_delay_ms) + "ms";
+
+          const float bar_start_ratio = std::clamp(trk.start_ms / max_track_end, 0.0F, 0.92F);
+          const float bar_len_ratio = std::clamp(trk.dur_ms / max_track_end, 0.08F, 1.0F - bar_start_ratio);
+          View timeline_bar = Canvas([bar_start_ratio, bar_len_ratio, cat_col, track_bg = pal.hairline](PaintContext& p, Size sz) {
+            p.DrawRect({0.0F, 1.0F, sz.width, std::max(3.0F, sz.height - 2.0F)}, track_bg, CornerRadii{2.0F});
+            const float bx = sz.width * bar_start_ratio;
+            const float bw = std::max(8.0F, sz.width * bar_len_ratio);
+            p.DrawRect({bx, 0.5F, std::min(bw, sz.width - bx), std::max(4.0F, sz.height - 1.0F)}, cat_col, CornerRadii{2.5F});
+          }).With(Frame{.height = 6.0F}, CrossAlign(CrossAxisAlignment::Stretch));
+
+          anim_rows.Add(Column {
+            Row {
+              Text(std::to_string(trk.step_num))
+                  .Style(TextStyle{Font::System(9.5F).WithWeight(FontWeight::Bold), Color::White()})
+                  .With(Padding(EdgeInsets::Symmetric(5.0F, 1.5F)), Background(cat_col), CornerRadius(8.0F)),
+              Column {
+                Text(std::move(ename)).LineLimit(1)
+                    .Style(TextStyle{Font::System(11.0F).WithWeight(selected ? FontWeight::SemiBold : FontWeight::Medium),
+                                     selected ? pal.accent_ink : pal.ink}),
+                Text(std::move(meta_sub)).LineLimit(1)
+                    .Style(TextStyle{Font::System(9.5F), pal.ink_muted}),
+              }.With(Spacing(1.0F), Grow()),
+              MiniToggle("↑", pal, false, pos > 0, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                         [pctrl, ei] { pctrl.MoveElementAnimationOrder(ei, -1); }, 18.0F),
+              MiniToggle("↓", pal, false, pos + 1 < tracks.size(), FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                         [pctrl, ei] { pctrl.MoveElementAnimationOrder(ei, +1); }, 18.0F),
+              MiniToggle("×", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                         [pctrl, ei] {
+                           pctrl.SelectElement(ei);
+                           pctrl.SetSelectedElementAnimation(EntranceAnimation::None);
+                         }, 18.0F),
+            }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+            std::move(timeline_bar),
+          }.With(
+              Spacing(4.0F),
+              Padding(EdgeInsets::Symmetric(6.0F, 5.0F)),
+              Background(selected ? pal.accent_soft : Color::Transparent()),
+              Border(selected ? pal.accent_border : pal.hairline, 1.0F),
+              CornerRadius(4.0F),
+              CrossAlign(CrossAxisAlignment::Stretch),
+              PointerCursor(PointerCursorKind::Hand))
+              .OnClick([pctrl, ei] { pctrl.SelectElement(ei); }));
+        }
+        if (anim_order.empty()) {
+          anim_rows.Add(Text(Tr(strings::pane_anim_empty)).Style(TextStyle{Font::System(11.0F), pal.ink_muted}));
+        }
+        body.Add(section_card(Tr(strings::pane_anim_timeline), std::move(anim_rows)));
 
         // Selection & Layer Pane (topmost element first)
         Views layer_rows;

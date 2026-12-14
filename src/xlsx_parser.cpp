@@ -1283,7 +1283,17 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
             type_node = child;
             break;
           }
-          if (cn == "lineChart" || cn == "line3DChart" || cn == "areaChart") {
+          if (cn == "areaChart" || cn == "area3DChart") {
+            ch.kind = ChartKind::Area;
+            type_node = child;
+            break;
+          }
+          if (cn == "scatterChart" || cn == "bubbleChart") {
+            ch.kind = ChartKind::Scatter;
+            type_node = child;
+            break;
+          }
+          if (cn == "lineChart" || cn == "line3DChart") {
             ch.kind = ChartKind::Line;
             type_node = child;
             break;

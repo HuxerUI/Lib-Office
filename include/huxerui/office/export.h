@@ -120,6 +120,10 @@ struct PdfExportOptions {
   bool include_headers_footers = true;
   /// Draw spreadsheet cell gridlines.
   bool include_gridlines = true;
+  /// Embed a subsetted TrueType/CIDFontType2 font for CJK and Unicode text when available.
+  bool embed_cjk_font = true;
+  /// Optional explicit path to a TrueType (.ttf/.ttc) font file; auto-detected when empty.
+  std::string font_path;
 
   bool operator==(const PdfExportOptions&) const = default;
 };

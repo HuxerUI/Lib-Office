@@ -510,28 +510,139 @@ void TestWordTableCutAndHighFidelityChartTextBoxBookmarks() {
   EXPECT(found_bm);
   EXPECT(rw->comments.size() == 1 && rw->comments[0].author == "Alice");
 
-  // Phase 4: OMML math round-trip (<m:oMath>)
+  // Phase 4 + Stage 8: Structured OMML math round-trip (<m:oMath>, <m:f>, <m:rad>, <m:sSup>)
   OfficeDocument mdoc = OfficeDocument::CreateWord("Math Spec");
   mdoc.AsWord()->blocks.push_back(DocumentBlock{
       .kind = BlockKind::Paragraph,
       .paragraph = OfficeParagraph{
           .runs = {OfficeRun{.text = "Quadratic:"}},
-          .math_expressions = {"x = (-b +/- sqrt(b^2 - 4ac)) / 2a", "E = mc^2"},
+          .math_expressions = {"x = (-b +/- sqrt(b^2 - 4ac)) / (2a)", "E = mc^2"},
       },
   });
   auto mbytes = mdoc.SaveToBytes();
   EXPECT(mbytes.Succeeded());
+  auto mpkg = OfficePackage::Open(mbytes.Value());
+  EXPECT(mpkg.Succeeded());
+  auto doc_xml = mpkg.Value().ReadPart("word/document.xml");
+  EXPECT(doc_xml.Succeeded());
+  std::string dxml(reinterpret_cast<const char*>(doc_xml.Value().data()), doc_xml.Value().size());
+  EXPECT(dxml.find("<m:oMath>") != std::string::npos);
+  EXPECT(dxml.find("<m:f>") != std::string::npos);
+  EXPECT(dxml.find("<m:rad>") != std::string::npos);
+  EXPECT(dxml.find("<m:sSup>") != std::string::npos);
+
   auto mreopened = OfficeDocument::Open(mbytes.Value());
   EXPECT(mreopened.Succeeded());
   bool found_math = false;
   for (const auto& b : mreopened.Value().AsWord()->blocks) {
     if (b.kind == BlockKind::Paragraph && b.paragraph.math_expressions.size() == 2 &&
-        b.paragraph.math_expressions[0] == "x = (-b +/- sqrt(b^2 - 4ac)) / 2a" &&
+        b.paragraph.math_expressions[0].find("sqrt(b^2") != std::string::npos &&
+        b.paragraph.math_expressions[0].find("2a") != std::string::npos &&
         b.paragraph.math_expressions[1] == "E = mc^2") {
       found_math = true;
     }
   }
   EXPECT(found_math);
+
+  // Stage 8: WordController::InsertEquation + Undo/Redo + <m:sSubSup> round-trip + 2D PDF export
+  OfficeController eq_ctrl(OfficeDocument::CreateWord("Equations"));
+  const auto eq_idx = eq_ctrl.Word().InsertEquation("sum_(i=1)^n x_i^2 = (n(n+1)(2n+1))/6");
+  EXPECT(eq_idx.has_value());
+  EXPECT(eq_ctrl.Document()->AsWord()->blocks[*eq_idx].kind == BlockKind::Paragraph);
+  EXPECT(eq_ctrl.Document()->AsWord()->blocks[*eq_idx].paragraph.math_expressions.size() == 1);
+  EXPECT(eq_ctrl.CanUndo());
+  EXPECT(eq_ctrl.Undo());
+  EXPECT(eq_ctrl.Redo());
+  auto eq_bytes = eq_ctrl.Document()->SaveToBytes();
+  EXPECT(eq_bytes.Succeeded());
+  auto eq_pkg = OfficePackage::Open(eq_bytes.Value());
+  EXPECT(eq_pkg.Succeeded());
+  auto eq_xml_b = eq_pkg.Value().ReadPart("word/document.xml");
+  EXPECT(eq_xml_b.Succeeded());
+  std::string eq_xml(reinterpret_cast<const char*>(eq_xml_b.Value().data()), eq_xml_b.Value().size());
+  EXPECT(eq_xml.find("<m:sSubSup>") != std::string::npos);
+  EXPECT(eq_xml.find("<m:f>") != std::string::npos);
+  auto eq_pdf = OfficeExporter::ToPdf(*eq_ctrl.Document());
+  EXPECT(eq_pdf.Succeeded());
+  EXPECT(eq_pdf.Value().size() > 500);
+  const std::string eq_pdf_str(reinterpret_cast<const char*>(eq_pdf.Value().data()), eq_pdf.Value().size());
+  EXPECT(eq_pdf_str.find("/HUXMTH+FM1") != std::string::npos);
+
+  // MicroTeX full LaTeX matrix + native OOXML <m:m><m:mr> round-trip
+  const auto mat_idx = eq_ctrl.Word().InsertEquation("A = \\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}");
+  EXPECT(mat_idx.has_value());
+  auto mat_bytes = eq_ctrl.Document()->SaveToBytes();
+  EXPECT(mat_bytes.Succeeded());
+  auto mat_pkg = OfficePackage::Open(mat_bytes.Value());
+  EXPECT(mat_pkg.Succeeded());
+  auto mat_xml_b = mat_pkg.Value().ReadPart("word/document.xml");
+  EXPECT(mat_xml_b.Succeeded());
+  const std::string mat_xml(reinterpret_cast<const char*>(mat_xml_b.Value().data()), mat_xml_b.Value().size());
+  EXPECT(mat_xml.find("<m:m>") != std::string::npos);
+  EXPECT(mat_xml.find("<m:mr>") != std::string::npos);
+  auto mat_reopened = OfficeDocument::Open(mat_bytes.Value());
+  EXPECT(mat_reopened.Succeeded());
+  bool found_matrix = false;
+  for (const auto& b : mat_reopened.Value().AsWord()->blocks) {
+    if (b.kind == BlockKind::Paragraph) {
+      for (const auto& m : b.paragraph.math_expressions) {
+        if (m.find("\\begin{pmatrix}") != std::string::npos) found_matrix = true;
+      }
+    }
+  }
+  EXPECT(found_matrix);
+
+  // EditEquation & DeleteEquation with Undo/Redo + deeply-nested linear math loop safety
+  EXPECT(eq_ctrl.Word().EditEquation(*mat_idx, 0, "E = mc^2"));
+  EXPECT(eq_ctrl.Document()->AsWord()->blocks[*mat_idx].paragraph.math_expressions[0] == "E = mc^2");
+  EXPECT(eq_ctrl.Undo());
+  EXPECT(eq_ctrl.Document()->AsWord()->blocks[*mat_idx].paragraph.math_expressions[0].find("\\begin{pmatrix}") != std::string::npos);
+  EXPECT(eq_ctrl.Redo());
+  EXPECT(eq_ctrl.Document()->AsWord()->blocks[*mat_idx].paragraph.math_expressions[0] == "E = mc^2");
+  const std::size_t blocks_before_del = eq_ctrl.Document()->AsWord()->blocks.size();
+  EXPECT(eq_ctrl.Word().DeleteEquation(*mat_idx, 0));
+  EXPECT(eq_ctrl.Document()->AsWord()->blocks.size() == blocks_before_del - 1);
+  EXPECT(eq_ctrl.Undo());
+  EXPECT(eq_ctrl.Document()->AsWord()->blocks.size() == blocks_before_del);
+  // Deeply nested expression (> 32 parens) must parse and export to PDF cleanly without hanging
+  std::string deep_expr;
+  for (int d = 0; d < 40; ++d) deep_expr += "(";
+  deep_expr += "x + 1";
+  for (int d = 0; d < 40; ++d) deep_expr += ")";
+  const auto deep_idx = eq_ctrl.Word().InsertEquation(deep_expr);
+  EXPECT(deep_idx.has_value());
+  auto deep_pdf = OfficeExporter::ToPdf(*eq_ctrl.Document());
+  EXPECT(deep_pdf.Succeeded() && deep_pdf.Value().size() > 500);
+
+  // PCRE2 Unicode/Chinese regex + ReDoS-bounded safety check + Area/Scatter chart round-trip & PDF
+  OfficeDocument pcre_doc = OfficeDocument::CreateWord("Regex & Charts");
+  pcre_doc.AppendParagraph("项目进度：2026年第4季度完成，编号 A123 与 B456");
+  pcre_doc.AppendParagraph("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!");
+  OfficeController pcre_ctrl(std::move(pcre_doc));
+  SearchOptions rx_opts;
+  rx_opts.use_regex = true;
+  EXPECT(pcre_ctrl.ReplaceAll("[A-Z]\\d{3}", "CODE", rx_opts) == 2);
+  pcre_ctrl.SetSearchQuery("第\\d季度", rx_opts);
+  EXPECT(pcre_ctrl.SearchMatches().size() == 1);
+  // Adversarial backtracking pattern must terminate immediately via PCRE2 match/depth limits
+  pcre_ctrl.SetSearchQuery("(a+)+$", rx_opts);
+  EXPECT(pcre_ctrl.SearchMatches().empty());
+
+  const auto area_blk = pcre_ctrl.Word().InsertChart(ChartKind::Area, "Area Trend", {"Q1", "Q2", "Q3"}, {10.0, 25.0, 40.0});
+  const auto scat_blk = pcre_ctrl.Word().InsertChart(ChartKind::Scatter, "Scatter Points", {"1", "2", "3"}, {5.0, 18.0, 12.0});
+  EXPECT(area_blk.has_value() && scat_blk.has_value());
+  auto ch_bytes = pcre_ctrl.Document()->SaveToBytes();
+  EXPECT(ch_bytes.Succeeded());
+  auto ch_reopened = OfficeDocument::Open(ch_bytes.Value());
+  EXPECT(ch_reopened.Succeeded());
+  bool found_area = false, found_scatter = false;
+  for (const auto& b : ch_reopened.Value().AsWord()->blocks) {
+    if (b.kind == BlockKind::Chart && b.chart.kind == ChartKind::Area) found_area = true;
+    if (b.kind == BlockKind::Chart && b.chart.kind == ChartKind::Scatter) found_scatter = true;
+  }
+  EXPECT(found_area && found_scatter);
+  auto ch_pdf = OfficeExporter::ToPdf(*pcre_ctrl.Document());
+  EXPECT(ch_pdf.Succeeded() && ch_pdf.Value().size() > 500);
 }
 
 } // namespace

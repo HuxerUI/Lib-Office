@@ -1,8 +1,13 @@
 #include "internal/text_util.h"
 
+#ifndef PCRE2_STATIC
+#define PCRE2_STATIC
+#endif
+#define PCRE2_CODE_UNIT_WIDTH 8
+#include <pcre2.h>
+
 #include <algorithm>
 #include <cctype>
-#include <regex>
 
 namespace huxerui::office::internal {
 namespace {
@@ -138,25 +143,50 @@ std::vector<std::pair<std::size_t, std::size_t>> FindQuerySpans(std::string_view
   if (query.empty()) return out;
 
   if (options.use_regex || options.use_wildcards) {
-    try {
-      const std::string pattern = options.use_regex ? std::string(query) : WildcardToRegex(query);
-      auto flags = std::regex::ECMAScript;
-      if (!options.case_sensitive) flags |= std::regex::icase;
-      std::regex re(pattern, flags);
-      const std::string s(text);
-      auto it = std::sregex_iterator(s.begin(), s.end(), re);
-      auto end = std::sregex_iterator();
-      for (; it != end; ++it) {
-        const std::size_t pos = static_cast<std::size_t>(it->position());
-        const std::size_t len = static_cast<std::size_t>(it->length());
-        if (len == 0) continue;
-        if (options.whole_word && !HasWordBoundaries(text, pos, pos + len)) continue;
-        out.emplace_back(pos, pos + len);
-        if (out.size() >= 10000) break;
-      }
-    } catch (...) {
+    const std::string pattern = options.use_regex ? std::string(query) : WildcardToRegex(query);
+    uint32_t compile_opts = PCRE2_UTF | PCRE2_UCP;
+    if (!options.case_sensitive) compile_opts |= PCRE2_CASELESS;
+    int errcode = 0;
+    PCRE2_SIZE erroffset = 0;
+    pcre2_code* re = pcre2_compile(reinterpret_cast<PCRE2_SPTR>(pattern.data()), pattern.size(),
+                                   compile_opts, &errcode, &erroffset, nullptr);
+    if (!re) return {};
+
+    pcre2_match_data* mdata = pcre2_match_data_create_from_pattern(re, nullptr);
+    pcre2_match_context* mctx = pcre2_match_context_create(nullptr);
+    if (!mdata || !mctx) {
+      if (mctx) pcre2_match_context_free(mctx);
+      if (mdata) pcre2_match_data_free(mdata);
+      pcre2_code_free(re);
       return {};
     }
+    // Bounded match & recursion limits guarantee ReDoS immunity on adversarial patterns
+    pcre2_set_match_limit(mctx, 50000);
+    pcre2_set_depth_limit(mctx, 500);
+
+    PCRE2_SIZE offset = 0;
+    const auto* subject = reinterpret_cast<PCRE2_SPTR>(text.data());
+    while (offset <= text.size() && out.size() < 10000) {
+      const int rc = pcre2_match(re, subject, text.size(), offset, 0, mdata, mctx);
+      if (rc < 0) break;
+      const PCRE2_SIZE* ovec = pcre2_get_ovector_pointer(mdata);
+      const std::size_t s = static_cast<std::size_t>(ovec[0]);
+      const std::size_t e = static_cast<std::size_t>(ovec[1]);
+      if (e > s) {
+        if (!options.whole_word || HasWordBoundaries(text, s, e)) {
+          out.emplace_back(s, e);
+        }
+        offset = e;
+      } else {
+        // Advance past zero-width match by one UTF-8 codepoint
+        if (offset >= text.size()) break;
+        offset += Utf8CharLen(static_cast<unsigned char>(text[offset]));
+      }
+    }
+
+    pcre2_match_context_free(mctx);
+    pcre2_match_data_free(mdata);
+    pcre2_code_free(re);
     return out;
   }
 

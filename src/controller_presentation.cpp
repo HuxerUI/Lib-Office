@@ -191,8 +191,75 @@ bool PresentationController::SetSelectedElementAnimation(EntranceAnimation anim)
   if (impl_->active_slide >= impl_->doc->AsPresentation()->slides.size()) return false;
   impl_->PushUndoAndDetach();
   auto& els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
+  std::uint32_t max_ord = 0;
+  for (const auto& e : els) {
+    if (e.entrance_animation != EntranceAnimation::None) max_ord = std::max(max_ord, e.animation_order);
+  }
   for (std::size_t idx : sel) {
-    if (idx < els.size()) els[idx].entrance_animation = anim;
+    if (idx < els.size()) {
+      els[idx].entrance_animation = anim;
+      if (anim == EntranceAnimation::None) {
+        els[idx].animation_order = 0;
+      } else if (els[idx].animation_order == 0) {
+        els[idx].animation_order = ++max_ord;
+      }
+    }
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool PresentationController::SetSelectedElementAnimationTiming(AnimationTrigger trigger, std::uint32_t duration_ms,
+                                                               std::uint32_t delay_ms) const {
+  const std::vector<std::size_t> sel = SelectedElements();
+  if (sel.empty() || !impl_->doc || !impl_->doc->AsPresentation()) return false;
+  if (impl_->active_slide >= impl_->doc->AsPresentation()->slides.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
+  bool changed = false;
+  for (std::size_t idx : sel) {
+    if (idx < els.size()) {
+      els[idx].animation_trigger = trigger;
+      els[idx].animation_duration_ms = std::clamp<std::uint32_t>(duration_ms, 100, 10000);
+      els[idx].animation_delay_ms = std::clamp<std::uint32_t>(delay_ms, 0, 10000);
+      changed = true;
+    }
+  }
+  if (!changed) return false;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool PresentationController::MoveElementAnimationOrder(std::size_t element_index, int delta) const {
+  if (delta == 0 || !impl_->doc || !impl_->doc->AsPresentation()) return false;
+  if (impl_->active_slide >= impl_->doc->AsPresentation()->slides.size()) return false;
+  auto& els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
+  if (element_index >= els.size() || els[element_index].entrance_animation == EntranceAnimation::None) return false;
+
+  std::vector<std::size_t> order;
+  for (std::size_t i = 0; i < els.size(); ++i) {
+    if (els[i].entrance_animation != EntranceAnimation::None) order.push_back(i);
+  }
+  std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+    const std::uint32_t oa = els[a].animation_order ? els[a].animation_order : 1000000u + static_cast<std::uint32_t>(a);
+    const std::uint32_t ob = els[b].animation_order ? els[b].animation_order : 1000000u + static_cast<std::uint32_t>(b);
+    return oa < ob;
+  });
+  auto it = std::find(order.begin(), order.end(), element_index);
+  if (it == order.end()) return false;
+  const std::ptrdiff_t cur_pos = it - order.begin();
+  const std::ptrdiff_t new_pos = std::clamp<std::ptrdiff_t>(cur_pos + delta, 0, static_cast<std::ptrdiff_t>(order.size()) - 1);
+  if (cur_pos == new_pos) return false;
+
+  impl_->PushUndoAndDetach();
+  auto& live_els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
+  const std::size_t moving = order[static_cast<std::size_t>(cur_pos)];
+  order.erase(order.begin() + cur_pos);
+  order.insert(order.begin() + new_pos, moving);
+  for (std::size_t k = 0; k < order.size(); ++k) {
+    live_els[order[k]].animation_order = static_cast<std::uint32_t>(k + 1);
   }
   impl_->dirty = true;
   impl_->NotifyDocChanged();

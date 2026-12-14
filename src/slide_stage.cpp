@@ -371,6 +371,60 @@ SlideText BuildSlideText(const Slide& slide, const SlideElement& el, Rect r, flo
           std::move(links)};
 }
 
+struct SlideAnimationSlot {
+  std::size_t step = 0;
+  float start_ms = 0.0F;
+  float duration_ms = 500.0F;
+};
+
+struct SlideAnimationPlan {
+  std::vector<SlideAnimationSlot> slot_by_element;
+  std::vector<float> step_total_ms; // 1-based indexed by click step
+  std::size_t total_click_steps = 0;
+};
+
+SlideAnimationPlan BuildSlideAnimationPlan(const Slide& sl) {
+  SlideAnimationPlan plan;
+  plan.slot_by_element.assign(sl.elements.size(), SlideAnimationSlot{});
+  plan.step_total_ms.push_back(0.0F); // step 0
+  std::vector<std::size_t> animated;
+  for (std::size_t i = 0; i < sl.elements.size(); ++i) {
+    if (sl.elements[i].entrance_animation != EntranceAnimation::None) animated.push_back(i);
+  }
+  std::stable_sort(animated.begin(), animated.end(), [&](std::size_t a, std::size_t b) {
+    const std::uint32_t oa = sl.elements[a].animation_order ? sl.elements[a].animation_order : 1000000u + static_cast<std::uint32_t>(a);
+    const std::uint32_t ob = sl.elements[b].animation_order ? sl.elements[b].animation_order : 1000000u + static_cast<std::uint32_t>(b);
+    return oa < ob;
+  });
+  std::size_t cur_step = 0;
+  float prev_start_ms = 0.0F;
+  float prev_end_ms = 0.0F;
+  for (std::size_t idx : animated) {
+    const auto& el = sl.elements[idx];
+    const float dur = static_cast<float>(std::clamp<std::uint32_t>(el.animation_duration_ms, 100, 10000));
+    const float delay = static_cast<float>(std::clamp<std::uint32_t>(el.animation_delay_ms, 0, 10000));
+    float start_ms = 0.0F;
+    if (cur_step == 0 || el.animation_trigger == AnimationTrigger::OnClick) {
+      ++cur_step;
+      plan.step_total_ms.push_back(0.0F);
+      start_ms = delay;
+      prev_start_ms = start_ms;
+      prev_end_ms = start_ms + dur;
+    } else if (el.animation_trigger == AnimationTrigger::WithPrevious) {
+      start_ms = prev_start_ms + delay;
+      prev_end_ms = std::max(prev_end_ms, start_ms + dur);
+    } else { // AfterPrevious
+      start_ms = prev_end_ms + delay;
+      prev_start_ms = start_ms;
+      prev_end_ms = start_ms + dur;
+    }
+    plan.slot_by_element[idx] = SlideAnimationSlot{.step = cur_step, .start_ms = start_ms, .duration_ms = dur};
+    plan.step_total_ms[cur_step] = std::max(plan.step_total_ms[cur_step], start_ms + dur);
+  }
+  plan.total_click_steps = cur_step;
+  return plan;
+}
+
 class SlideLinks {
 public:
   void Update(const OfficeController& controller, TextMeasurer& measurer, Rect stage,
@@ -389,10 +443,10 @@ public:
     const double width = std::max(100.0, pres->slide_width_pt);
     const double height = std::max(100.0, pres->slide_height_pt);
     const float scale = static_cast<float>(stage.width / width);
-    std::size_t step = 0;
+    const SlideAnimationPlan anim_plan = revealed ? BuildSlideAnimationPlan(slide) : SlideAnimationPlan{};
     for (std::size_t i = 0; i < slide.elements.size(); ++i) {
       const auto& element = slide.elements[i];
-      if (revealed && element.entrance_animation != EntranceAnimation::None && ++step > *revealed) continue;
+      if (revealed && i < anim_plan.slot_by_element.size() && anim_plan.slot_by_element[i].step > *revealed) continue;
       const bool linked = std::any_of(element.paragraphs.begin(), element.paragraphs.end(), [](const auto& p) {
         return std::any_of(p.runs.begin(), p.runs.end(), [](const auto& run) { return !run.hyperlink.empty(); });
       });
@@ -1572,7 +1626,7 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
                                const Presentation& pres, Rect stage_rect,
                                std::optional<std::size_t> skip_element,
                                std::optional<std::size_t> revealed_anim_steps,
-                               float active_anim_t) {
+                               float step_elapsed_ms) {
   StageTheme theme = ResolveStageTheme(pres.theme);
   if (!pres.master.accent_rgb.empty()) {
     theme.stripe = ParseHexColor(pres.master.accent_rgb, theme.stripe);
@@ -1639,26 +1693,32 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
     }
   }
 
-  std::size_t anim_ordinal = 0;
+  const SlideAnimationPlan anim_plan = revealed_anim_steps.has_value() ? BuildSlideAnimationPlan(slide) : SlideAnimationPlan{};
   for (std::size_t i = 0; i < slide.elements.size(); ++i) {
     if (skip_element && *skip_element == i) continue;
     const auto& el = slide.elements[i];
     RectPt rp = ResolveElementRectPt(slide, i, slide_w, slide_h);
     SlideElement temp_el;
     const SlideElement* draw_el = &el;
-    if (revealed_anim_steps.has_value() && el.entrance_animation != EntranceAnimation::None) {
-      ++anim_ordinal;
+    if (revealed_anim_steps.has_value() && i < anim_plan.slot_by_element.size() && anim_plan.slot_by_element[i].step > 0) {
+      const SlideAnimationSlot& slot = anim_plan.slot_by_element[i];
+      const std::size_t anim_ordinal = slot.step;
+      const bool completed_view = (step_elapsed_ms < 0.0F);
+      const float local_t = completed_view
+                                ? 1.0F
+                                : std::clamp((step_elapsed_ms - slot.start_ms) / std::max(1.0F, slot.duration_ms), 0.0F, 1.0F);
+      const bool not_started_yet = (!completed_view && step_elapsed_ms < slot.start_ms);
       if (el.entrance_animation == EntranceAnimation::FadeOut) {
         if (anim_ordinal < *revealed_anim_steps) continue;
-        if (anim_ordinal == *revealed_anim_steps) {
-          if (active_anim_t >= 0.999F) continue;
+        if (anim_ordinal == *revealed_anim_steps && !not_started_yet) {
+          if (local_t >= 0.999F) continue;
           temp_el = el;
-          temp_el.opacity = std::clamp(el.opacity * static_cast<double>(1.0F - active_anim_t), 0.1, 1.0);
+          temp_el.opacity = std::clamp(el.opacity * static_cast<double>(1.0F - local_t), 0.1, 1.0);
           draw_el = &temp_el;
         }
       } else if (el.entrance_animation == EntranceAnimation::Pulse) {
-        if (anim_ordinal == *revealed_anim_steps && active_anim_t < 0.999F) {
-          const double bump = 1.0 + 0.08 * std::sin(static_cast<double>(active_anim_t) * 3.14159265);
+        if (anim_ordinal == *revealed_anim_steps && !not_started_yet && local_t < 0.999F) {
+          const double bump = 1.0 + 0.08 * std::sin(static_cast<double>(local_t) * 3.14159265);
           const double nw = rp.w * bump, nh = rp.h * bump;
           rp.x -= (nw - rp.w) * 0.5;
           rp.y -= (nh - rp.h) * 0.5;
@@ -1667,16 +1727,19 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
         }
       } else {
         if (anim_ordinal > *revealed_anim_steps) continue;
-        if (anim_ordinal == *revealed_anim_steps && active_anim_t < 0.999F) {
-          const float inv = 1.0F - std::clamp(active_anim_t, 0.0F, 1.0F);
-          const float ease = 1.0F - inv * inv * inv;
-          if (el.entrance_animation == EntranceAnimation::FlyIn) {
-            rp.y += static_cast<double>((1.0F - ease) * 48.0F);
-          }
-          if (el.entrance_animation == EntranceAnimation::Fade || el.entrance_animation == EntranceAnimation::FlyIn) {
-            temp_el = el;
-            temp_el.opacity = std::clamp(el.opacity * static_cast<double>(ease), 0.1, 1.0);
-            draw_el = &temp_el;
+        if (anim_ordinal == *revealed_anim_steps) {
+          if (not_started_yet) continue;
+          if (local_t < 0.999F) {
+            const float inv = 1.0F - local_t;
+            const float ease = 1.0F - inv * inv * inv;
+            if (el.entrance_animation == EntranceAnimation::FlyIn) {
+              rp.y += static_cast<double>((1.0F - ease) * 48.0F);
+            }
+            if (el.entrance_animation == EntranceAnimation::Fade || el.entrance_animation == EntranceAnimation::FlyIn) {
+              temp_el = el;
+              temp_el.opacity = std::clamp(el.opacity * static_cast<double>(ease), 0.1, 1.0);
+              draw_el = &temp_el;
+            }
           }
         }
       }
@@ -1710,7 +1773,7 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
 void PaintSlideContent(const SlidePaintLabels& labels, PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
                        const Presentation& pres, Rect stage_rect,
                        std::optional<std::size_t> skip_element) {
-  PaintSlideContentWithAnim(labels, paint, doc, slide, pres, stage_rect, skip_element, std::nullopt, 1.0F);
+  PaintSlideContentWithAnim(labels, paint, doc, slide, pres, stage_rect, skip_element, std::nullopt, -1.0F);
 }
 
 struct SlideAutoFocusModifier;
@@ -2112,11 +2175,7 @@ struct SlideshowShared {
 };
 
 std::size_t CountSlideEntranceAnimations(const Slide& sl) {
-  std::size_t n = 0;
-  for (const auto& el : sl.elements) {
-    if (el.entrance_animation != EntranceAnimation::None) ++n;
-  }
-  return n;
+  return BuildSlideAnimationPlan(sl).total_click_steps;
 }
 
 struct SlideshowCanvasModifier;
@@ -2169,11 +2228,13 @@ public:
     if (doc && doc->AsPresentation() && !doc->AsPresentation()->slides.empty()) {
       const auto& slides = doc->AsPresentation()->slides;
       const std::size_t idx = std::min(shared_->controller.Presentation().ActiveSlideIndex(), slides.size() - 1);
-      const std::size_t total_anims = CountSlideEntranceAnimations(slides[idx]);
+      const auto plan = BuildSlideAnimationPlan(slides[idx]);
       const int cur_step = shared_->revealed_steps;
-      if (static_cast<std::size_t>(cur_step) < total_anims) {
-        shared_->revealed_steps = cur_step + 1;
-        anim_progress_ = 0.0F;
+      if (static_cast<std::size_t>(cur_step) < plan.total_click_steps) {
+        const std::size_t next_step = static_cast<std::size_t>(cur_step + 1);
+        shared_->revealed_steps = static_cast<int>(next_step);
+        step_elapsed_ms_ = 0.0F;
+        step_total_ms_ = (next_step < plan.step_total_ms.size()) ? plan.step_total_ms[next_step] : 500.0F;
         InvalidatePaint();
         return;
       }
@@ -2247,7 +2308,8 @@ public:
       prev_slide_ = last_slide_;
       trans_dir_ = (cur_s > last_slide_) ? 1.0F : -1.0F;
       trans_progress_ = 0.0F;
-      anim_progress_ = 1.0F;
+      step_elapsed_ms_ = 0.0F;
+      step_total_ms_ = 0.0F;
       last_slide_ = cur_s;
       last_revealed_step_ = 0;
       shared_->revealed_steps = 0;
@@ -2256,7 +2318,14 @@ public:
     }
     if (initialized_ && cur_step != last_revealed_step_) {
       last_revealed_step_ = cur_step;
-      anim_progress_ = 0.0F;
+      step_elapsed_ms_ = 0.0F;
+      step_total_ms_ = 0.0F;
+      if (doc && doc->AsPresentation() && cur_s < doc->AsPresentation()->slides.size() && cur_step > 0) {
+        const auto plan = BuildSlideAnimationPlan(doc->AsPresentation()->slides[cur_s]);
+        if (static_cast<std::size_t>(cur_step) < plan.step_total_ms.size()) {
+          step_total_ms_ = plan.step_total_ms[static_cast<std::size_t>(cur_step)];
+        }
+      }
       return PaintInvalidation::Foreground;
     }
     if (!initialized_) {
@@ -2265,7 +2334,8 @@ public:
       prev_slide_ = cur_s;
       last_revealed_step_ = cur_step;
       trans_progress_ = 1.0F;
-      anim_progress_ = 1.0F;
+      step_elapsed_ms_ = 0.0F;
+      step_total_ms_ = 0.0F;
       start_time_ = std::chrono::steady_clock::now();
     }
     if (d_rev != obs_doc_rev_) {
@@ -2286,15 +2356,19 @@ public:
     if (sec != cur_sec) {
       shared_->elapsed_seconds = sec;
     }
+    bool animating = false;
     if (trans_progress_ < 1.0F) {
       trans_progress_ = std::min(1.0F, trans_progress_ + static_cast<float>(frame.delta_time) / 0.42F);
       InvalidatePaint();
+      animating = true;
     }
-    if (anim_progress_ < 1.0F) {
-      anim_progress_ = std::min(1.0F, anim_progress_ + static_cast<float>(frame.delta_time) / 0.34F);
+    if (step_total_ms_ > 0.0F && step_elapsed_ms_ < step_total_ms_) {
+      step_elapsed_ms_ = std::min(step_total_ms_, step_elapsed_ms_ + static_cast<float>(frame.delta_time) * 1000.0F);
       InvalidatePaint();
+      animating = true;
     }
-    return {.needs_frame = true};
+    if (animating) return {.needs_frame = true};
+    return {.needs_frame = false, .wake_after = 1.0};
   }
 
   void PaintAboveContent(const ViewNode& node, PaintContext& paint) const override {
@@ -2333,16 +2407,17 @@ public:
     paint.DrawShadow(stage, Color::Rgb(0, 0, 0, 0.45F), {}, 28.0F, 0.0F);
     paint.PushClip(stage);
     if (!animating) {
-      PaintSlideContentWithAnim(labels_, paint, *doc, cur_slide, pres, stage, std::nullopt, step_count, anim_progress_);
+      const float elapsed_arg = (step_total_ms_ > 0.0F && step_elapsed_ms_ < step_total_ms_) ? step_elapsed_ms_ : -1.0F;
+      PaintSlideContentWithAnim(labels_, paint, *doc, cur_slide, pres, stage, std::nullopt, step_count, elapsed_arg);
     } else if (tr == SlideTransitionEffect::Push) {
       const float dx_out = -trans_dir_ * sw * t;
       const float dx_in = trans_dir_ * sw * (1.0F - t);
       PaintSlideContent(labels_, paint, *doc, pres.slides[prev_idx], pres, {stage.x + dx_out, stage.y, sw, sh});
-      PaintSlideContentWithAnim(labels_, paint, *doc, cur_slide, pres, {stage.x + dx_in, stage.y, sw, sh}, std::nullopt, step_count, 1.0F);
+      PaintSlideContentWithAnim(labels_, paint, *doc, cur_slide, pres, {stage.x + dx_in, stage.y, sw, sh}, std::nullopt, step_count, -1.0F);
     } else if (tr == SlideTransitionEffect::Wipe) {
       PaintSlideContent(labels_, paint, *doc, pres.slides[prev_idx], pres, stage);
       paint.PushClip({stage.x, stage.y, sw * t, sh});
-      PaintSlideContentWithAnim(labels_, paint, *doc, cur_slide, pres, stage, std::nullopt, step_count, 1.0F);
+      PaintSlideContentWithAnim(labels_, paint, *doc, cur_slide, pres, stage, std::nullopt, step_count, -1.0F);
       paint.PopClip();
     } else if (tr == SlideTransitionEffect::Zoom) {
       PaintSlideContent(labels_, paint, *doc, pres.slides[prev_idx], pres, stage);
@@ -2350,13 +2425,13 @@ public:
       const float zw = sw * s;
       const float zh = sh * s;
       const Rect zr{stage.x + (sw - zw) * 0.5F, stage.y + (sh - zh) * 0.5F, zw, zh};
-      PaintSlideContentWithAnim(labels_, paint, *doc, cur_slide, pres, zr, std::nullopt, step_count, 1.0F);
+      PaintSlideContentWithAnim(labels_, paint, *doc, cur_slide, pres, zr, std::nullopt, step_count, -1.0F);
     } else {
       if (t < 0.5F) {
         PaintSlideContent(labels_, paint, *doc, pres.slides[prev_idx], pres, stage);
         paint.DrawRect(stage, Color::Rgb(12, 15, 20, t * 2.0F));
       } else {
-        PaintSlideContentWithAnim(labels_, paint, *doc, cur_slide, pres, stage, std::nullopt, step_count, 1.0F);
+        PaintSlideContentWithAnim(labels_, paint, *doc, cur_slide, pres, stage, std::nullopt, step_count, -1.0F);
         paint.DrawRect(stage, Color::Rgb(12, 15, 20, (1.0F - t) * 2.0F));
       }
     }
@@ -2404,7 +2479,8 @@ private:
   SlideLinks links_;
   std::uint64_t obs_doc_rev_ = 0;
   float trans_progress_ = 1.0F;
-  float anim_progress_ = 1.0F;
+  float step_elapsed_ms_ = 0.0F;
+  float step_total_ms_ = 0.0F;
   float trans_dir_ = 1.0F;
   std::chrono::steady_clock::time_point start_time_{std::chrono::steady_clock::now()};
   std::optional<Point> hover_pos_;

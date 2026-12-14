@@ -1,6 +1,7 @@
 #include <huxerui/office/package.h>
 
 #include "internal/format_parsers.h"
+#include "internal/ooxml_crypto.h"
 #include "internal/opc.h"
 #include "internal/zip.h"
 
@@ -78,6 +79,17 @@ OfficeResult<OfficePackage> OfficePackage::Open(const File& file, OpenOptions op
   // Open via file path directly so huge 500MB+ files don't get copied into RAM!
   auto store = internal::ZipStore::OpenFilePath(file.Path(), options);
   if (!store.Succeeded()) {
+    if (store.Error().code == OfficeErrorCode::EncryptedDocument && !options.password.empty()) {
+      auto raw = file.ReadBytes();
+      if (!raw.Succeeded()) {
+        return OfficeResult<OfficePackage>::Failure(MapIoError(raw.Error()));
+      }
+      auto decrypted = internal::DecryptOoxmlPackage(raw.Value(), options.password);
+      if (!decrypted.Succeeded()) {
+        return OfficeResult<OfficePackage>::Failure(std::move(decrypted.Error()));
+      }
+      return Open(std::move(decrypted.Value()), options);
+    }
     return OfficeResult<OfficePackage>::Failure(std::move(store.Error()));
   }
   auto impl = internal::PackageImpl::Create(std::move(store.Value()), options);
@@ -88,6 +100,13 @@ OfficeResult<OfficePackage> OfficePackage::Open(const File& file, OpenOptions op
 }
 
 OfficeResult<OfficePackage> OfficePackage::Open(Bytes bytes, OpenOptions options) {
+  if (!options.password.empty() && internal::ProbeOle2Container(bytes).is_encrypted_ooxml) {
+    auto decrypted = internal::DecryptOoxmlPackage(bytes, options.password);
+    if (!decrypted.Succeeded()) {
+      return OfficeResult<OfficePackage>::Failure(std::move(decrypted.Error()));
+    }
+    bytes = std::move(decrypted.Value());
+  }
   auto store = internal::ZipStore::OpenMemory(std::move(bytes), options);
   if (!store.Succeeded()) {
     return OfficeResult<OfficePackage>::Failure(std::move(store.Error()));

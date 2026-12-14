@@ -283,8 +283,7 @@ void RunExportTests() {
     EXPECT(Has(wp_str, "%%EOF"));
     EXPECT(Has(wp_str, "/Type /Page"));
     EXPECT(Has(wp_str, "/Type /Outlines"));
-    EXPECT(Has(wp_str, "Executive Summary"));
-    EXPECT(Has(wp_str, "E = mc^2"));
+    EXPECT(Has(wp_str, "/Filter /FlateDecode"));
 
     // Verify controller ExportPdf atomic disk write
     OfficeController ctrl(pdf_word);
@@ -294,6 +293,52 @@ void RunExportTests() {
     EXPECT(std::filesystem::exists(tmp_pdf) && std::filesystem::file_size(tmp_pdf) == word_pdf.Value().size());
     std::error_code ec;
     std::filesystem::remove(tmp_pdf, ec);
+
+    // Phase 5: CJK TrueType/CIDFontType2 subsetting + real RGBA PNG & JPEG Image XObjects
+    {
+      auto cjk_word = OfficeDocument::CreateWord("季度工作汇报");
+      cjk_word.AsWord()->blocks.push_back(DocumentBlock{
+          .kind = BlockKind::Paragraph,
+          .paragraph = OfficeParagraph{.runs = {OfficeRun{.text = "一、核心指标汇总"}}, .heading_level = 1},
+      });
+      cjk_word.AsWord()->blocks.push_back(DocumentBlock{
+          .kind = BlockKind::Paragraph,
+          .paragraph = OfficeParagraph{.runs = {OfficeRun{.text = "支持中文与 English 混排矢量导出，并嵌入真图与透明通道。"}}},
+      });
+      // Minimal valid 1x1 RGBA semi-transparent red PNG (70 bytes)
+      static constexpr unsigned char kRgbaPng[] = {
+          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+          0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+          0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+          0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89,
+          0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54,
+          0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xD0, 0x00, 0x00, 0x04, 0x81, 0x01, 0x80,
+          0x2C, 0x55, 0xCE, 0xB0,
+          0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+      };
+      Bytes png_bytes(sizeof(kRgbaPng));
+      std::memcpy(png_bytes.data(), kRgbaPng, sizeof(kRgbaPng));
+      cjk_word.Media().push_back(MediaAsset{
+          .id = "img_rgba", .part_path = "word/media/rgba.png", .content_type = "image/png",
+          .byte_size = png_bytes.size(), .bytes = std::move(png_bytes),
+      });
+      cjk_word.AsWord()->blocks.push_back(DocumentBlock{
+          .kind = BlockKind::Image, .image_id = "img_rgba", .image_caption = "示意图",
+      });
+      auto cjk_pdf = OfficeExporter::ToPdf(cjk_word);
+      EXPECT(cjk_pdf.Succeeded());
+      std::string cp_str(reinterpret_cast<const char*>(cjk_pdf.Value().data()), cjk_pdf.Value().size());
+      EXPECT(cp_str.rfind("%PDF-1.4\n", 0) == 0 && Has(cp_str, "%%EOF"));
+      EXPECT(Has(cp_str, "/Subtype /Image") && Has(cp_str, "/XObject") && Has(cp_str, "/SMask"));
+      // On hosts with a system TrueType CJK font (macOS/Windows/Linux desktop), verify compact CIDFontType2 subset
+      if (Has(cp_str, "/Subtype /Type0")) {
+        EXPECT(Has(cp_str, "/Subtype /CIDFontType2"));
+        EXPECT(Has(cp_str, "/Encoding /Identity-H"));
+        EXPECT(Has(cp_str, "/ToUnicode"));
+        EXPECT(Has(cp_str, "/FontFile2"));
+        EXPECT(cjk_pdf.Value().size() < 250 * 1024);
+      }
+    }
 
     // Spreadsheet PDF export
     auto sheet_pdf = OfficeExporter::ToPdf(book);

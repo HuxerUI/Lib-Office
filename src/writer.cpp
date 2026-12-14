@@ -1,4 +1,5 @@
 #include "internal/format_writers.h"
+#include "internal/ooxml_crypto.h"
 #include "internal/video.h"
 
 #include <cstdio>
@@ -157,6 +158,13 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch) {
   } else if (ch.kind == ChartKind::Line) {
     chart_type_node = plot.append_child("c:lineChart");
     chart_type_node.append_child("c:grouping").append_attribute("val") = "standard";
+  } else if (ch.kind == ChartKind::Area) {
+    chart_type_node = plot.append_child("c:areaChart");
+    chart_type_node.append_child("c:grouping").append_attribute("val") =
+        ch.stacked ? (ch.percent_stacked ? "percentStacked" : "stacked") : "standard";
+  } else if (ch.kind == ChartKind::Scatter) {
+    chart_type_node = plot.append_child("c:scatterChart");
+    chart_type_node.append_child("c:scatterStyle").append_attribute("val") = "marker";
   } else {
     chart_type_node = plot.append_child("c:barChart");
     chart_type_node.append_child("c:barDir").append_attribute("val") = ch.horizontal_bars ? "bar" : "col";
@@ -279,16 +287,18 @@ OfficeResult<std::string> VideoParts::Add(const OfficeVideo& video, const std::s
 namespace huxerui::office {
 
 OfficeResult<Bytes> OfficeDocument::SaveToBytes(WriteOptions options) const {
+  OfficeResult<Bytes> zip = OfficeResult<Bytes>::Failure(
+      {OfficeErrorCode::UnsupportedFormat, "Unsupported format", {}, std::nullopt});
   switch (Format()) {
-    case DocumentFormat::Docx: return internal::SerializeDocx(*this, options);
-    case DocumentFormat::Xlsx: return internal::SerializeXlsx(*this, options);
-    case DocumentFormat::Pptx: return internal::SerializePptx(*this, options);
+    case DocumentFormat::Docx: zip = internal::SerializeDocx(*this, options); break;
+    case DocumentFormat::Xlsx: zip = internal::SerializeXlsx(*this, options); break;
+    case DocumentFormat::Pptx: zip = internal::SerializePptx(*this, options); break;
     case DocumentFormat::Unknown:
       return OfficeResult<Bytes>::Failure(
           {OfficeErrorCode::UnsupportedFormat, "Cannot save document with Unknown format", {}, std::nullopt});
   }
-  return OfficeResult<Bytes>::Failure(
-      {OfficeErrorCode::UnsupportedFormat, "Unsupported format", {}, std::nullopt});
+  if (!zip.Succeeded() || options.password.empty()) return zip;
+  return internal::EncryptOoxmlPackage(zip.Value(), options.password);
 }
 
 } // namespace huxerui::office

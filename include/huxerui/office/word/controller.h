@@ -946,6 +946,24 @@ public:
   /// @return Zero-based page break block index, or std::nullopt outside Word.
   std::optional<std::size_t> InsertPageBreak() const;
 
+  /// @brief Inserts a 2D mathematical OMML equation block (LaTeX or linearized syntax), recording an Undo snapshot.
+  /// @param expression LaTeX or linearized mathematical formula expression.
+  /// @return Zero-based paragraph block index containing the equation, or std::nullopt on empty input or outside Word.
+  std::optional<std::size_t> InsertEquation(std::string expression) const;
+
+  /// @brief Updates an existing mathematical equation inside a Word paragraph, recording an Undo snapshot.
+  /// @param block_index Zero-based paragraph block index.
+  /// @param expr_index Zero-based index inside paragraph.math_expressions.
+  /// @param expression Updated LaTeX or linearized mathematical expression (non-empty).
+  /// @return True when the equation was updated.
+  bool EditEquation(std::size_t block_index, std::size_t expr_index, std::string expression) const;
+
+  /// @brief Removes an existing mathematical equation from a Word paragraph (removing the block if empty), recording an Undo snapshot.
+  /// @param block_index Zero-based paragraph block index.
+  /// @param expr_index Zero-based index inside paragraph.math_expressions.
+  /// @return True when the equation was removed.
+  bool DeleteEquation(std::size_t block_index, std::size_t expr_index) const;
+
   /// @brief Appends a review comment to the active Word document.
   /// @param author Display name of the comment author.
   /// @param text UTF-8 comment body.

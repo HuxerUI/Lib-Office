@@ -107,6 +107,11 @@ set_target_properties(huxerui_office PROPERTIES
 )
 target_compile_features(huxerui_office PUBLIC cxx_std_20)
 target_link_libraries(huxerui_office PUBLIC HuxerUI::Print HuxerUI::Media PRIVATE HuxerUI::Charts HuxerUI::Markdown)
+if (TARGET zlibstatic)
+    target_link_libraries(huxerui_office PRIVATE zlibstatic)
+elseif (TARGET ZLIB::ZLIB)
+    target_link_libraries(huxerui_office PRIVATE ZLIB::ZLIB)
+endif ()
 target_include_directories(huxerui_office PUBLIC
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
         "$<INSTALL_INTERFACE:include>"

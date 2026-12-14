@@ -2065,6 +2065,12 @@ View ChartDataPopoverBody(OfficeController controller, OfficePalette pal, PopupC
       MiniToggle(Tr(strings::btn_pie_chart), pal, cur_kind == ChartKind::Pie, true, FontWeight::Medium,
                  FontSlant::Normal, TextDecoration::None, [kind_st] { kind_st = ChartKind::Pie; }, 82.0F),
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      MiniToggle(Tr(strings::btn_area_chart), pal, cur_kind == ChartKind::Area, true, FontWeight::Medium,
+                 FontSlant::Normal, TextDecoration::None, [kind_st] { kind_st = ChartKind::Area; }, 125.0F),
+      MiniToggle(Tr(strings::btn_scatter_chart), pal, cur_kind == ChartKind::Scatter, true, FontWeight::Medium,
+                 FontSlant::Normal, TextDecoration::None, [kind_st] { kind_st = ChartKind::Scatter; }, 125.0F),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
     Text(Tr(strings::dlg_chart_name)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
     Theme(input_theme,
           TextField(title_val)
@@ -2178,6 +2184,12 @@ View SheetChartPopoverBody(OfficeController controller, OfficePalette pal, Popup
                  FontSlant::Normal, TextDecoration::None, [kind_st] { kind_st = static_cast<int>(ChartKind::Line); }, 88.0F),
       MiniToggle(Tr(strings::btn_pie_chart), pal, cur_kind == ChartKind::Pie, true, FontWeight::Medium,
                  FontSlant::Normal, TextDecoration::None, [kind_st] { kind_st = static_cast<int>(ChartKind::Pie); }, 88.0F),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      MiniToggle(Tr(strings::btn_area_chart), pal, cur_kind == ChartKind::Area, true, FontWeight::Medium,
+                 FontSlant::Normal, TextDecoration::None, [kind_st] { kind_st = static_cast<int>(ChartKind::Area); }, 134.0F),
+      MiniToggle(Tr(strings::btn_scatter_chart), pal, cur_kind == ChartKind::Scatter, true, FontWeight::Medium,
+                 FontSlant::Normal, TextDecoration::None, [kind_st] { kind_st = static_cast<int>(ChartKind::Scatter); }, 134.0F),
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
     Text(Tr(strings::dlg_chart_name)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
     Theme(input_theme,
@@ -2810,6 +2822,76 @@ View FootnotePopoverBody(OfficeController controller, OfficePalette pal, PopupCo
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View EquationPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
+                         std::optional<std::pair<std::size_t, std::size_t>> edit_target,
+                         std::string initial_expr) {
+  const std::string seed = initial_expr.empty()
+                               ? std::string("x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}")
+                               : std::move(initial_expr);
+  auto val = UseState(TextEditingValue::FromText(seed));
+  auto input_theme = CompactInputTheme(pal.accent, false, 12.0F, FontWeight::Regular, pal.ink, 28.0F);
+  auto commit = [controller, val, ctx, edit_target] {
+    if (!val->text.empty()) {
+      if (edit_target.has_value()) {
+        controller.Word().EditEquation(edit_target->first, edit_target->second, val->text);
+      } else {
+        controller.Word().InsertEquation(val->text);
+      }
+    }
+    ctx.Dismiss();
+  };
+  auto preset_btn = [&](std::string label, std::string formula) {
+    return MiniToggle(std::move(label), pal, val->text == formula, true, FontWeight::Medium, FontSlant::Italic,
+                      TextDecoration::None, [val, f = std::move(formula)] {
+                        val = TextEditingValue::FromText(f);
+                      }, 86.0F);
+  };
+  Views footer_row;
+  if (edit_target.has_value()) {
+    footer_row.Add(MiniToggle(Tr(strings::btn_delete), pal, false, true, FontWeight::Medium, FontSlant::Normal,
+                              TextDecoration::None, [controller, edit_target, ctx] {
+                                controller.Word().DeleteEquation(edit_target->first, edit_target->second);
+                                ctx.Dismiss();
+                              }, 58.0F));
+  }
+  footer_row.Add(Spacer());
+  footer_row.Add(MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
+                            TextDecoration::None, [ctx] { ctx.Dismiss(); }, 62.0F));
+  footer_row.Add(Row {
+    Text(Tr(strings::link_apply))
+        .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+  }.With(
+      Padding(EdgeInsets::Symmetric(14.0F, 5.0F)),
+      Background(pal.accent),
+      CornerRadius(4.0F),
+      PointerCursor(PointerCursorKind::Hand))
+      .OnClick(commit));
+
+  return Column {
+    Text(Tr(strings::dlg_eq_title))
+        .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    Theme(input_theme,
+          TextField(val)
+              .Placeholder(Tr(strings::dlg_eq_placeholder))
+              .OnChanged([val](const TextEditingValue& v) { val = v; })
+              .OnSubmitted(commit)),
+    Text(Tr(strings::dlg_eq_presets))
+        .Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::Medium), pal.ink_muted}),
+    Row {
+      preset_btn("Quadratic", "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}"),
+      preset_btn("Matrix", "A = \\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}"),
+      preset_btn("E = mc²", "E = mc^2"),
+    }.With(Spacing(4.0F)),
+    Row {
+      preset_btn("∑ Series", "\\sum_{i=1}^{n} x_i^2"),
+      preset_btn("∫ Integral", "\\int_{0}^{1} x^2 \\, dx = \\frac{1}{3}"),
+      preset_btn("Euler", "e^{i\\pi} + 1 = 0"),
+    }.With(Spacing(4.0F)),
+    Row { std::move(footer_row) }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
   }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 

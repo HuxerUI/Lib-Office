@@ -90,6 +90,8 @@ struct OfficeCell {
   std::string comment;
   /// True when a formula cell carried or evaluated a cached result value.
   bool has_cached_value = false;
+  /// True when this cell's value was dynamically spilled from an array formula anchor cell.
+  bool is_spilled = false;
   /// Bold display override for spreadsheet cell text.
   bool bold = false;
   /// Italic display override for spreadsheet cell text.
@@ -402,6 +404,14 @@ struct Worksheet {
   /// @brief Re-evaluates all formula cells in this worksheet and updates formula_count and formula_error_count.
   /// @param workbook Optional enclosing workbook enabling cross-sheet references (e.g. Sheet2!A1).
   void RecalculateFormulas(const Workbook* workbook = nullptr);
+
+  /// @brief Incrementally recalculates only formula cells in the dirty dependent subgraph of (edited_row, edited_col).
+  /// @param edited_row 1-based edited row coordinate.
+  /// @param edited_col 1-based edited column coordinate.
+  /// @param workbook Optional enclosing workbook enabling cross-sheet references.
+  /// @return Number of dirty formula cells evaluated.
+  std::size_t RecalculateCellDependents(std::uint32_t edited_row, std::uint32_t edited_col,
+                                        const Workbook* workbook = nullptr);
 
   /// @brief Inserts a blank row at row_index and shifts existing rows at or below it down by one.
   /// @param row_index 1-based insertion row coordinate (0 is treated as 1).

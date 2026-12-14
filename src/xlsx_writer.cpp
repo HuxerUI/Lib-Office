@@ -688,6 +688,13 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         } else if (ch.kind == ChartKind::Line) {
           chart_type_node = plot.append_child("c:lineChart");
           chart_type_node.append_child("c:grouping").append_attribute("val") = "standard";
+        } else if (ch.kind == ChartKind::Area) {
+          chart_type_node = plot.append_child("c:areaChart");
+          chart_type_node.append_child("c:grouping").append_attribute("val") =
+              ch.stacked ? (ch.percent_stacked ? "percentStacked" : "stacked") : "standard";
+        } else if (ch.kind == ChartKind::Scatter) {
+          chart_type_node = plot.append_child("c:scatterChart");
+          chart_type_node.append_child("c:scatterStyle").append_attribute("val") = "marker";
         } else {
           chart_type_node = plot.append_child("c:barChart");
           chart_type_node.append_child("c:barDir").append_attribute("val") = "col";

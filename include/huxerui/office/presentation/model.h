@@ -150,6 +150,16 @@ enum class EntranceAnimation {
   FadeOut,
 };
 
+/// @brief Timing trigger mode for a slide element animation step.
+enum class AnimationTrigger : std::uint8_t {
+  /// Starts when the presenter advances to the next click step.
+  OnClick,
+  /// Plays simultaneously with the preceding animation step.
+  WithPrevious,
+  /// Plays automatically immediately after the preceding animation step finishes.
+  AfterPrevious,
+};
+
 /// @brief Fraction of the source picture removed at each edge. Negative values add space.
 struct SlidePictureCrop {
   /// Left edge relative to the original width.
@@ -188,6 +198,14 @@ struct SlideElement {
   SlideShapeKind shape_kind = SlideShapeKind::None;
   /// Click-step entrance animation played in slideshow mode.
   EntranceAnimation entrance_animation = EntranceAnimation::None;
+  /// Timing trigger mode when entrance_animation != EntranceAnimation::None.
+  AnimationTrigger animation_trigger = AnimationTrigger::OnClick;
+  /// Animation playback duration in milliseconds.
+  std::uint32_t animation_duration_ms = 500;
+  /// Delay before animation playback begins in milliseconds.
+  std::uint32_t animation_delay_ms = 0;
+  /// Explicit 1-based playback order on the slide timeline (0 = natural element order).
+  std::uint32_t animation_order = 0;
   /// Shape identifier (cNvPr/@id).
   std::string id;
   /// Shape display name (cNvPr/@name).

@@ -97,6 +97,7 @@ struct FormulaVal {
   double num = 0.0;
   std::string str;
   bool boolean = false;
+  std::vector<std::vector<FormulaVal>> matrix;
 
   static FormulaVal FromNum(double v) { return FormulaVal{.kind = Kind::Number, .num = v}; }
 
@@ -106,7 +107,15 @@ struct FormulaVal {
 
   static FormulaVal FromErr(std::string code) { return FormulaVal{.kind = Kind::Error, .str = std::move(code)}; }
 
+  static FormulaVal FromMatrix(std::vector<std::vector<FormulaVal>> m) {
+    if (m.empty() || m.front().empty()) return FormulaVal::FromStr({});
+    FormulaVal f = m[0][0];
+    if (m.size() > 1 || m[0].size() > 1) f.matrix = std::move(m);
+    return f;
+  }
+
   bool IsError() const { return kind == Kind::Error; }
+  bool IsArray() const { return !matrix.empty() && !matrix.front().empty(); }
 
   double AsNumber(bool& ok) const {
     if (kind == Kind::Number) { ok = true; return num; }
@@ -1102,55 +1111,152 @@ private:
       }
       return found ? FormulaVal::FromNum(static_cast<double>(rank)) : FormulaVal::FromErr("#N/A");
     }
-    // Dynamic list helpers: UNIQUE / SORT / FILTER (returns joined preview or first element)
+    // Dynamic array functions: SEQUENCE / TRANSPOSE / UNIQUE / SORT / FILTER (real multi-cell spill!)
+    if (fn == "sequence") {
+      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
+      bool ok = false;
+      const int rows_n = static_cast<int>(std::llround(EvalSub(raw_args[0]).AsNumber(ok)));
+      if (!ok || rows_n < 1 || rows_n > 500) return FormulaVal::FromErr("#VALUE!");
+      int cols_n = 1;
+      if (raw_args.size() >= 2 && !raw_args[1].empty()) {
+        cols_n = static_cast<int>(std::llround(EvalSub(raw_args[1]).AsNumber(ok)));
+        if (!ok || cols_n < 1 || cols_n > 100) return FormulaVal::FromErr("#VALUE!");
+      }
+      double start_v = 1.0, step_v = 1.0;
+      if (raw_args.size() >= 3 && !raw_args[2].empty()) {
+        start_v = EvalSub(raw_args[2]).AsNumber(ok);
+        if (!ok) return FormulaVal::FromErr("#VALUE!");
+      }
+      if (raw_args.size() >= 4 && !raw_args[3].empty()) {
+        step_v = EvalSub(raw_args[3]).AsNumber(ok);
+        if (!ok) return FormulaVal::FromErr("#VALUE!");
+      }
+      std::vector<std::vector<FormulaVal>> mat(static_cast<std::size_t>(rows_n),
+                                               std::vector<FormulaVal>(static_cast<std::size_t>(cols_n)));
+      double cur = start_v;
+      for (int r = 0; r < rows_n; ++r) {
+        for (int c = 0; c < cols_n; ++c) {
+          mat[static_cast<std::size_t>(r)][static_cast<std::size_t>(c)] = FormulaVal::FromNum(cur);
+          cur += step_v;
+        }
+      }
+      return FormulaVal::FromMatrix(std::move(mat));
+    }
+    if (fn == "transpose") {
+      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
+      const CellRangeSpec rng = ParseRangeSpec(raw_args[0]);
+      if (!rng.valid || !rng.sheet) return FormulaVal::FromErr("#REF!");
+      const std::size_t nr = static_cast<std::size_t>(rng.r2 - rng.r1 + 1);
+      const std::size_t nc = static_cast<std::size_t>(rng.c2 - rng.c1 + 1);
+      if (nr * nc > 5000) return FormulaVal::FromErr("#VALUE!");
+      std::vector<std::vector<FormulaVal>> mat(nc, std::vector<FormulaVal>(nr));
+      for (std::size_t r = 0; r < nr; ++r) {
+        for (std::size_t c = 0; c < nc; ++c) {
+          mat[c][r] = EvalCellRef(rng.sheet, rng.r1 + static_cast<std::uint32_t>(r),
+                                  rng.c1 + static_cast<std::uint32_t>(c));
+        }
+      }
+      return FormulaVal::FromMatrix(std::move(mat));
+    }
     if (fn == "unique" || fn == "sort" || fn == "filter") {
       if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
       const CellRangeSpec rng = ParseRangeSpec(raw_args[0]);
       if (!rng.valid || !rng.sheet) return FormulaVal::FromErr("#REF!");
-      std::vector<std::string> items;
+      const std::size_t nr = static_cast<std::size_t>(rng.r2 - rng.r1 + 1);
+      const std::size_t nc = static_cast<std::size_t>(rng.c2 - rng.c1 + 1);
+      std::vector<std::vector<FormulaVal>> rows_out;
       if (fn == "filter") {
         if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
-        const CellRangeSpec cond_rng = ParseRangeSpec(raw_args[1]);
-        if (!cond_rng.valid || !cond_rng.sheet) return FormulaVal::FromErr("#REF!");
-        for (std::uint32_t dr = 0; dr <= (rng.r2 - rng.r1); ++dr) {
-          const FormulaVal cv = EvalCellRef(cond_rng.sheet, cond_rng.r1 + dr, cond_rng.c1);
-          if (cv.AsBool()) {
-            const FormulaVal vv = EvalCellRef(rng.sheet, rng.r1 + dr, rng.c1);
-            items.push_back(vv.AsString());
+        const std::string_view cond_expr = TrimSv(raw_args[1]);
+        std::string_view cmp_op;
+        std::size_t op_pos = std::string_view::npos;
+        for (std::string_view op : {"<>", ">=", "<=", "=", ">", "<"}) {
+          const std::size_t p = cond_expr.find(op);
+          if (p != std::string_view::npos) { cmp_op = op; op_pos = p; break; }
+        }
+        CellRangeSpec cond_rng;
+        FormulaVal rhs_val;
+        bool has_inline_cmp = false;
+        if (op_pos != std::string_view::npos) {
+          cond_rng = ParseRangeSpec(cond_expr.substr(0, op_pos));
+          if (cond_rng.valid && cond_rng.sheet) {
+            rhs_val = EvalSub(cond_expr.substr(op_pos + cmp_op.size()));
+            has_inline_cmp = true;
           }
         }
-        if (items.empty()) {
+        if (!has_inline_cmp) {
+          cond_rng = ParseRangeSpec(cond_expr);
+          if (!cond_rng.valid || !cond_rng.sheet) return FormulaVal::FromErr("#REF!");
+        }
+        for (std::size_t dr = 0; dr < nr; ++dr) {
+          const FormulaVal cv = EvalCellRef(cond_rng.sheet, cond_rng.r1 + static_cast<std::uint32_t>(dr), cond_rng.c1);
+          bool keep = false;
+          if (has_inline_cmp) {
+            const int cmp = CompareVals(cv, rhs_val);
+            if (cmp_op == "=") keep = (cmp == 0);
+            else if (cmp_op == "<>") keep = (cmp != 0);
+            else if (cmp_op == ">") keep = (cmp > 0);
+            else if (cmp_op == "<") keep = (cmp < 0);
+            else if (cmp_op == ">=") keep = (cmp >= 0);
+            else if (cmp_op == "<=") keep = (cmp <= 0);
+          } else {
+            keep = cv.AsBool();
+          }
+          if (keep) {
+            std::vector<FormulaVal> row_v;
+            row_v.reserve(nc);
+            for (std::size_t dc = 0; dc < nc; ++dc) {
+              row_v.push_back(EvalCellRef(rng.sheet, rng.r1 + static_cast<std::uint32_t>(dr),
+                                          rng.c1 + static_cast<std::uint32_t>(dc)));
+            }
+            rows_out.push_back(std::move(row_v));
+          }
+        }
+        if (rows_out.empty()) {
           return raw_args.size() >= 3 ? EvalSub(raw_args[2]) : FormulaVal::FromErr("#CALC!");
         }
       } else {
-        for (std::uint32_t r = rng.r1; r <= rng.r2; ++r) {
-          for (std::uint32_t c = rng.c1; c <= rng.c2; ++c) {
-            const OfficeCell* cc = rng.sheet->CellAt(r, c);
-            if (!cc) continue;
-            const std::string s = EvalCellRef(rng.sheet, r, c).AsString();
-            if (s.empty()) continue;
-            if (fn == "unique" && std::find(items.begin(), items.end(), s) != items.end()) continue;
-            items.push_back(s);
+        std::vector<std::string> seen_keys;
+        for (std::size_t dr = 0; dr < nr; ++dr) {
+          std::vector<FormulaVal> row_v;
+          std::string key;
+          bool any_non_empty = false;
+          for (std::size_t dc = 0; dc < nc; ++dc) {
+            const FormulaVal v = EvalCellRef(rng.sheet, rng.r1 + static_cast<std::uint32_t>(dr),
+                                             rng.c1 + static_cast<std::uint32_t>(dc));
+            const std::string s = v.AsString();
+            if (!s.empty()) any_non_empty = true;
+            if (dc > 0) key.push_back('\x1F');
+            key += s;
+            row_v.push_back(v);
           }
+          if (!any_non_empty) continue;
+          if (fn == "unique") {
+            if (std::find(seen_keys.begin(), seen_keys.end(), key) != seen_keys.end()) continue;
+            seen_keys.push_back(std::move(key));
+          }
+          rows_out.push_back(std::move(row_v));
         }
-        if (fn == "sort") {
+        if (fn == "sort" && rows_out.size() > 1) {
+          std::size_t sort_col = 0;
+          if (raw_args.size() >= 2 && !raw_args[1].empty()) {
+            bool ok = false;
+            const int sc = static_cast<int>(std::llround(EvalSub(raw_args[1]).AsNumber(ok)));
+            if (ok && sc >= 1 && static_cast<std::size_t>(sc) <= nc) sort_col = static_cast<std::size_t>(sc - 1);
+          }
           bool desc = false;
           if (raw_args.size() >= 3 && !raw_args[2].empty()) {
             bool ok = false;
             desc = (EvalSub(raw_args[2]).AsNumber(ok) < 0.0);
           }
-          std::sort(items.begin(), items.end(), [&](const std::string& a, const std::string& b) {
-            return desc ? (a > b) : (a < b);
+          std::sort(rows_out.begin(), rows_out.end(), [&](const auto& a, const auto& b) {
+            const int c = CompareVals(a[sort_col], b[sort_col]);
+            return desc ? (c > 0) : (c < 0);
           });
         }
       }
-      if (items.empty()) return FormulaVal::FromStr({});
-      std::string joined;
-      for (std::size_t i = 0; i < items.size(); ++i) {
-        if (i > 0) joined += ", ";
-        joined += items[i];
-      }
-      return FormulaVal::FromStr(std::move(joined));
+      if (rows_out.empty()) return FormulaVal::FromStr({});
+      return FormulaVal::FromMatrix(std::move(rows_out));
     }
 
     if (fn == "today" || fn == "now") {
@@ -2234,6 +2340,7 @@ bool Worksheet::SetCellInput(std::uint32_t row, std::uint32_t col, std::string_v
   cell.numeric_value.reset();
   cell.bool_value.reset();
   cell.has_cached_value = false;
+  cell.is_spilled = false;
 
   if (input.front() == '=') {
     cell.type = CellValueType::Formula;
@@ -2251,9 +2358,50 @@ bool Worksheet::SetCellInput(std::uint32_t row, std::uint32_t col, std::string_v
   return true;
 }
 
+void ClearSpilledCells(Worksheet& ws) {
+  for (auto rit = ws.rows.begin(); rit != ws.rows.end();) {
+    auto& cells = rit->cells;
+    cells.erase(std::remove_if(cells.begin(), cells.end(), [](const OfficeCell& c) {
+                  return c.is_spilled && c.formula.empty();
+                }),
+                cells.end());
+    if (cells.empty()) rit = ws.rows.erase(rit);
+    else ++rit;
+  }
+}
+
+void WriteSpilledCell(Worksheet& ws, std::uint32_t row, std::uint32_t col, const FormulaVal& v) {
+  auto row_it = std::lower_bound(ws.rows.begin(), ws.rows.end(), row,
+                                 [](const SheetRow& r, std::uint32_t ri) { return r.row_index < ri; });
+  if (row_it == ws.rows.end() || row_it->row_index != row) {
+    row_it = ws.rows.insert(row_it, SheetRow{.row_index = row});
+  }
+  auto& cells = row_it->cells;
+  auto cell_it = std::lower_bound(cells.begin(), cells.end(), col,
+                                  [](const OfficeCell& c, std::uint32_t ci) { return c.col < ci; });
+  if (cell_it == cells.end() || cell_it->col != col) {
+    cell_it = cells.insert(cell_it, OfficeCell{.row = row, .col = col, .ref = CellAddress::Format(row, col)});
+  }
+  cell_it->formula.clear();
+  cell_it->is_spilled = true;
+  ApplyFormulaResult(*cell_it, v);
+  cell_it->has_cached_value = !v.IsError();
+  ws.max_row = std::max(ws.max_row, row);
+  ws.max_col = std::max(ws.max_col, col);
+}
+
 void RecalculateSheetWithCache(Worksheet& ws, const Workbook* workbook, FormulaEvalCache& cache) {
+  ClearSpilledCells(ws);
   ws.formula_count = 0;
   ws.formula_error_count = 0;
+
+  struct PendingSpill {
+    std::uint32_t anchor_r = 0;
+    std::uint32_t anchor_c = 0;
+    std::vector<std::vector<FormulaVal>> matrix;
+  };
+  std::vector<PendingSpill> pending_spills;
+
   for (auto& r : ws.rows) {
     for (auto& c : r.cells) {
       if (!c.formula.empty()) {
@@ -2269,6 +2417,9 @@ void RecalculateSheetWithCache(Worksheet& ws, const Workbook* workbook, FormulaE
           cache.values[key] = result;
           cache.state[key] = FormulaEvalCache::State::Done;
         }
+        if (result.IsArray()) {
+          pending_spills.push_back(PendingSpill{r.row_index, c.col, result.matrix});
+        }
         ApplyFormulaResult(c, result, c.number_format);
         if (result.IsError()) {
           ++ws.formula_error_count;
@@ -2281,7 +2432,86 @@ void RecalculateSheetWithCache(Worksheet& ws, const Workbook* workbook, FormulaE
     }
   }
 
-  // Refresh any range-bound charts live whenever cell values or formulas change
+  bool any_spilled = false;
+  for (const auto& sp : pending_spills) {
+    bool blocked = false;
+    for (std::size_t dr = 0; dr < sp.matrix.size() && !blocked; ++dr) {
+      for (std::size_t dc = 0; dc < sp.matrix[dr].size(); ++dc) {
+        if (dr == 0 && dc == 0) continue;
+        const std::uint32_t tr = sp.anchor_r + static_cast<std::uint32_t>(dr);
+        const std::uint32_t tc = sp.anchor_c + static_cast<std::uint32_t>(dc);
+        if (const OfficeCell* ex = ws.CellAt(tr, tc)) {
+          if (!ex->is_spilled && (!ex->formula.empty() || !ex->DisplayText().empty())) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+    }
+    if (blocked) {
+      if (OfficeCell* anchor = ws.MutableCellAt(sp.anchor_r, sp.anchor_c)) {
+        ApplyFormulaResult(*anchor, FormulaVal::FromErr("#SPILL!"), anchor->number_format);
+        ++ws.formula_error_count;
+      }
+      continue;
+    }
+    for (std::size_t dr = 0; dr < sp.matrix.size(); ++dr) {
+      for (std::size_t dc = 0; dc < sp.matrix[dr].size(); ++dc) {
+        if (dr == 0 && dc == 0) continue;
+        WriteSpilledCell(ws, sp.anchor_r + static_cast<std::uint32_t>(dr),
+                         sp.anchor_c + static_cast<std::uint32_t>(dc), sp.matrix[dr][dc]);
+        any_spilled = true;
+      }
+    }
+  }
+
+  if (any_spilled) {
+    // Second wave: refresh downstream formulas (including chained dynamic arrays like TRANSPOSE(SEQUENCE(...)))
+    FormulaEvalCache spill_cache;
+    std::vector<PendingSpill> wave2_spills;
+    for (auto& r : ws.rows) {
+      for (auto& c : r.cells) {
+        if (c.formula.empty()) continue;
+        FormulaEvaluator eval(ws, c.formula, workbook, &spill_cache, r.row_index, c.col, 0);
+        const FormulaVal res = eval.Run();
+        if (res.IsArray()) {
+          wave2_spills.push_back(PendingSpill{r.row_index, c.col, res.matrix});
+        }
+        ApplyFormulaResult(c, res, c.number_format);
+        c.has_cached_value = !res.IsError();
+      }
+    }
+    for (const auto& sp : wave2_spills) {
+      bool blocked = false;
+      for (std::size_t dr = 0; dr < sp.matrix.size() && !blocked; ++dr) {
+        for (std::size_t dc = 0; dc < sp.matrix[dr].size(); ++dc) {
+          if (dr == 0 && dc == 0) continue;
+          const std::uint32_t tr = sp.anchor_r + static_cast<std::uint32_t>(dr);
+          const std::uint32_t tc = sp.anchor_c + static_cast<std::uint32_t>(dc);
+          if (const OfficeCell* ex = ws.CellAt(tr, tc)) {
+            if (!ex->is_spilled && (!ex->formula.empty() || !ex->DisplayText().empty())) {
+              blocked = true;
+              break;
+            }
+          }
+        }
+      }
+      if (blocked) {
+        if (OfficeCell* anchor = ws.MutableCellAt(sp.anchor_r, sp.anchor_c)) {
+          ApplyFormulaResult(*anchor, FormulaVal::FromErr("#SPILL!"), anchor->number_format);
+        }
+        continue;
+      }
+      for (std::size_t dr = 0; dr < sp.matrix.size(); ++dr) {
+        for (std::size_t dc = 0; dc < sp.matrix[dr].size(); ++dc) {
+          if (dr == 0 && dc == 0) continue;
+          WriteSpilledCell(ws, sp.anchor_r + static_cast<std::uint32_t>(dr),
+                           sp.anchor_c + static_cast<std::uint32_t>(dc), sp.matrix[dr][dc]);
+        }
+      }
+    }
+  }
+
   for (auto& ch : ws.charts) {
     if (ch.source_range.empty()) continue;
     const std::size_t colon = ch.source_range.find(':');
@@ -2315,6 +2545,122 @@ void RecalculateSheetWithCache(Worksheet& ws, const Workbook* workbook, FormulaE
 void Worksheet::RecalculateFormulas(const Workbook* workbook) {
   FormulaEvalCache cache;
   RecalculateSheetWithCache(*this, workbook, cache);
+}
+
+std::size_t Worksheet::RecalculateCellDependents(std::uint32_t edited_row, std::uint32_t edited_col,
+                                                 const Workbook* workbook) {
+  auto pack_rc = [](std::uint32_t r, std::uint32_t c) -> std::uint64_t {
+    return (static_cast<std::uint64_t>(r) << 32) | static_cast<std::uint64_t>(c);
+  };
+  struct RangeDep {
+    std::uint32_t r1, c1, r2, c2;
+    std::uint64_t dependent;
+  };
+  std::unordered_map<std::uint64_t, std::vector<std::uint64_t>> cell_deps;
+  std::vector<RangeDep> range_deps;
+  std::vector<std::uint64_t> always_dirty;
+
+  auto scan_formula = [&](std::uint64_t dep_key, std::string_view formula) {
+    const std::string lo = ToLowerAscii(formula);
+    if (lo.find("today(") != std::string::npos || lo.find("now(") != std::string::npos ||
+        lo.find("indirect(") != std::string::npos || lo.find("sequence(") != std::string::npos ||
+        lo.find("transpose(") != std::string::npos || lo.find("unique(") != std::string::npos ||
+        lo.find("sort(") != std::string::npos || lo.find("filter(") != std::string::npos ||
+        formula.find('[') != std::string_view::npos) {
+      always_dirty.push_back(dep_key);
+      return;
+    }
+    std::size_t i = 0;
+    while (i < formula.size()) {
+      if (formula[i] == '"') {
+        ++i;
+        while (i < formula.size() && formula[i] != '"') ++i;
+        if (i < formula.size()) ++i;
+        continue;
+      }
+      if (std::isalpha(static_cast<unsigned char>(formula[i])) || formula[i] == '$') {
+        const std::size_t st = i;
+        while (i < formula.size() &&
+               (std::isalnum(static_cast<unsigned char>(formula[i])) || formula[i] == '$' || formula[i] == ':')) {
+          ++i;
+        }
+        const std::string_view tok = formula.substr(st, i - st);
+        if (i < formula.size() && formula[i] == '(') continue;
+        if (const std::size_t col_p = tok.find(':'); col_p != std::string_view::npos) {
+          auto a = CellAddress::Parse(tok.substr(0, col_p));
+          auto b = CellAddress::Parse(tok.substr(col_p + 1));
+          if (a && b) {
+            range_deps.push_back(RangeDep{
+                std::min(a->row, b->row), std::min(a->col, b->col),
+                std::max(a->row, b->row), std::max(a->col, b->col), dep_key});
+          }
+        } else if (auto rc = CellAddress::Parse(tok)) {
+          cell_deps[pack_rc(rc->row, rc->col)].push_back(dep_key);
+        } else if (workbook && !workbook->defined_names.empty()) {
+          always_dirty.push_back(dep_key);
+        }
+        continue;
+      }
+      ++i;
+    }
+  };
+
+  for (const auto& r : rows) {
+    for (const auto& c : r.cells) {
+      if (!c.formula.empty()) scan_formula(pack_rc(r.row_index, c.col), c.formula);
+    }
+  }
+
+  std::unordered_set<std::uint64_t> dirty;
+  std::vector<std::uint64_t> queue;
+  auto enqueue = [&](std::uint64_t k) {
+    if (dirty.insert(k).second) queue.push_back(k);
+  };
+  enqueue(pack_rc(edited_row, edited_col));
+  for (std::uint64_t k : always_dirty) enqueue(k);
+
+  for (std::size_t qi = 0; qi < queue.size(); ++qi) {
+    const std::uint64_t cur = queue[qi];
+    const std::uint32_t cr = static_cast<std::uint32_t>(cur >> 32);
+    const std::uint32_t cc = static_cast<std::uint32_t>(cur & 0xFFFFFFFFU);
+    if (auto it = cell_deps.find(cur); it != cell_deps.end()) {
+      for (std::uint64_t dep : it->second) enqueue(dep);
+    }
+    for (const auto& rd : range_deps) {
+      if (cr >= rd.r1 && cr <= rd.r2 && cc >= rd.c1 && cc <= rd.c2) {
+        enqueue(rd.dependent);
+      }
+    }
+  }
+
+  if (!always_dirty.empty()) {
+    RecalculateFormulas(workbook);
+    return dirty.size();
+  }
+
+  FormulaEvalCache cache;
+  std::size_t eval_count = 0;
+  for (std::uint64_t k : dirty) {
+    const std::uint32_t r = static_cast<std::uint32_t>(k >> 32);
+    const std::uint32_t c = static_cast<std::uint32_t>(k & 0xFFFFFFFFU);
+    OfficeCell* cell = MutableCellAt(r, c);
+    if (!cell || cell->formula.empty()) continue;
+    const FormulaEvalCache::Key ck{this, r, c};
+    FormulaVal result;
+    if (auto vit = cache.values.find(ck); vit != cache.values.end()) {
+      result = vit->second;
+    } else {
+      cache.state[ck] = FormulaEvalCache::State::Visiting;
+      FormulaEvaluator eval(*this, cell->formula, workbook, &cache, r, c, 0);
+      result = eval.Run();
+      cache.values[ck] = result;
+      cache.state[ck] = FormulaEvalCache::State::Done;
+    }
+    ApplyFormulaResult(*cell, result, cell->number_format);
+    cell->has_cached_value = !result.IsError();
+    ++eval_count;
+  }
+  return eval_count;
 }
 
 void Worksheet::InsertRow(std::uint32_t row_index) {

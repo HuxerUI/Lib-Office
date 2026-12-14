@@ -38,6 +38,7 @@ struct WordEditorCallbacks {
   std::function<void()> on_dismiss_selection_toolbar;
   std::function<void(std::string_view url)> on_link_activated;
   std::function<void(const OfficeVideo& video, Point window_pos)> on_play_video;
+  std::function<void(std::size_t block_idx, std::size_t expr_idx, std::string expr, Point window_pos)> on_edit_equation;
 };
 
 View WordRichDocumentSurface(OfficeController controller, WordViewOptions options,

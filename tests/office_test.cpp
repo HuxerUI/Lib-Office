@@ -121,6 +121,51 @@ void TestOle2AndEncryptedProbe() {
   doc_bin.resize(64, std::byte{0});
   auto opened_doc = OfficePackage::Open(doc_bin);
   EXPECT(!opened_doc.Succeeded() && opened_doc.Error().code == OfficeErrorCode::LegacyBinaryFormat);
+
+  // Stage 7: Full ECMA-376 Agile Encryption (AES-256-CBC + SHA-512 + OLE2 CFBF) round-trip
+  {
+    const std::string secret_pw = "Huxer!2026中文";
+    // 1. Encrypted Word (.docx)
+    auto wdoc = OfficeDocument::CreateWord("Encrypted Contract");
+    wdoc.AppendParagraph("Top secret clause 42.");
+    auto w_enc = wdoc.SaveToBytes(WriteOptions{.password = secret_pw});
+    EXPECT(w_enc.Succeeded());
+    const auto wp = OfficePackage::Probe(w_enc.Value());
+    EXPECT(wp.is_ole2_compound && wp.is_encrypted);
+    // Without password -> EncryptedDocument
+    auto w_no_pw = OfficeDocument::Open(w_enc.Value());
+    EXPECT(!w_no_pw.Succeeded() && w_no_pw.Error().code == OfficeErrorCode::EncryptedDocument);
+    // Wrong password -> EncryptedDocument
+    auto w_bad_pw = OfficeDocument::Open(w_enc.Value(), ParseOptions{.open = {.password = "wrong_password"}});
+    EXPECT(!w_bad_pw.Succeeded() && w_bad_pw.Error().code == OfficeErrorCode::EncryptedDocument);
+    // Correct password -> full DOM restored!
+    auto w_ok = OfficeDocument::Open(w_enc.Value(), ParseOptions{.open = {.password = secret_pw}});
+    EXPECT(w_ok.Succeeded() && w_ok.Value().AsWord() != nullptr);
+    EXPECT(OfficeExporter::ToPlainText(w_ok.Value()).find("Top secret clause 42.") != std::string::npos);
+
+    // 2. Encrypted Spreadsheet (.xlsx) saved to disk file & reopened via File path
+    auto sdoc = OfficeDocument::CreateWorkbook("Encrypted Budget");
+    sdoc.AsWorkbook()->sheets[0].SetCellInput(1, 1, "100");
+    sdoc.AsWorkbook()->sheets[0].SetCellInput(2, 1, "=A1*3");
+    const auto enc_path = std::filesystem::temp_directory_path() / "huxerui_office_stage7_enc.xlsx";
+    File enc_file(enc_path.string());
+    EXPECT(sdoc.Save(enc_file, WriteOptions{.password = secret_pw}).Succeeded());
+    auto s_ok = OfficeDocument::Open(enc_file, ParseOptions{.open = {.password = secret_pw}});
+    EXPECT(s_ok.Succeeded() && s_ok.Value().AsWorkbook() != nullptr);
+    EXPECT(s_ok.Value().AsWorkbook()->sheets[0].CellAt(2, 1) &&
+           std::fabs(*s_ok.Value().AsWorkbook()->sheets[0].CellAt(2, 1)->numeric_value - 300.0) < 1e-6);
+    std::error_code ec;
+    std::filesystem::remove(enc_path, ec);
+
+    // 3. Encrypted Presentation (.pptx)
+    auto pdoc = OfficeDocument::CreatePresentation("Confidential Deck");
+    pdoc.SetSlideBodyText(0, "Board Eyes Only");
+    auto p_enc = pdoc.SaveToBytes(WriteOptions{.password = secret_pw});
+    EXPECT(p_enc.Succeeded());
+    auto p_ok = OfficeDocument::Open(p_enc.Value(), ParseOptions{.open = {.password = secret_pw}});
+    EXPECT(p_ok.Succeeded() && p_ok.Value().AsPresentation() != nullptr);
+    EXPECT(OfficeExporter::ToPlainText(p_ok.Value()).find("Board Eyes Only") != std::string::npos);
+  }
 }
 
 void TestSlideLayoutInheritance() {
@@ -164,25 +209,25 @@ void TestSlideLayoutInheritance() {
     auto opened = OfficeDocument::Open(bytes.Value());
     EXPECT(opened.Succeeded());
     if (!opened.Succeeded()) return;
-    const auto& slide = opened->AsPresentation()->slides.front();
+    const auto& slide = opened.Value().AsPresentation()->slides.front();
     EXPECT(slide.layout_name == "Cover" && slide.inherited_background_rgb == "000000");
     EXPECT(slide.inherited_elements.size() == 1 && slide.inherited_elements.front().fill_rgb == "2266AA");
     EXPECT(slide.elements.size() == 2 && slide.elements.front().width_pt == 100);
     EXPECT(slide.elements.back().chart && slide.elements.back().chart->values == std::vector<double>{4});
     EXPECT(slide.elements.back().chart && slide.elements.back().chart->style_index == 7);
     auto package = OfficePackage::Open(bytes.Value());
-    EXPECT(package->ReadPart("ppt/embeddings/data.xlsx").Succeeded());
-    EXPECT(package->ReadPart("ppt/notesMasters/notesMaster1.xml").Succeeded());
-    EXPECT(package->ReadPart("ppt/handoutMasters/handoutMaster1.xml").Succeeded());
+    EXPECT(package.Value().ReadPart("ppt/embeddings/data.xlsx").Succeeded());
+    EXPECT(package.Value().ReadPart("ppt/notesMasters/notesMaster1.xml").Succeeded());
+    EXPECT(package.Value().ReadPart("ppt/handoutMasters/handoutMaster1.xml").Succeeded());
     if (i == 1 && slide.elements.back().chart) {
-      opened->AsPresentation()->slides.front().elements.back().chart->values = {7};
+      opened.Value().AsPresentation()->slides.front().elements.back().chart->values = {7};
     }
     EXPECT(slide.elements.front().text_rgb == "2266AA" && slide.elements.front().font_size_pt == 23);
-    bytes = opened->SaveToBytes();
+    bytes = opened.Value().SaveToBytes();
     EXPECT(bytes.Succeeded());
   }
   const auto edited = OfficeDocument::Open(bytes.Value());
-  EXPECT(edited.Succeeded() && edited->AsPresentation()->slides.front().elements.back().chart->values.front() == 7);
+  EXPECT(edited.Succeeded() && edited.Value().AsPresentation()->slides.front().elements.back().chart->values.front() == 7);
 }
 
 void TestSpreadsheetThemeAndStyles() {
@@ -206,20 +251,20 @@ void TestSpreadsheetThemeAndStyles() {
   };
   auto bytes = internal::BuildZipArchive(entries);
   auto package = OfficePackage::Open(bytes.Value());
-  auto reader = package->OpenWorkbookReader();
-  auto slice = reader->ReadSheet(0, {.max_rows = 2});
-  EXPECT(slice.Succeeded() && slice->CellAt(1, 2) && slice->CellAt(1, 2)->text_rgb == "2266AA");
-  EXPECT(slice.Succeeded() && slice->conditional_rules.size() == 1);
+  auto reader = package.Value().OpenWorkbookReader();
+  auto slice = reader.Value().ReadSheet(0, {.max_rows = 2});
+  EXPECT(slice.Succeeded() && slice.Value().CellAt(1, 2) && slice.Value().CellAt(1, 2)->text_rgb == "2266AA");
+  EXPECT(slice.Succeeded() && slice.Value().conditional_rules.size() == 1);
   for (int i = 0; i < 3; ++i) {
     auto opened = OfficeDocument::Open(bytes.Value());
     EXPECT(opened.Succeeded());
     if (!opened.Succeeded()) return;
-    const auto& sheet = opened->AsWorkbook()->sheets.front();
+    const auto& sheet = opened.Value().AsWorkbook()->sheets.front();
     const auto* c = sheet.CellAt(1, 2);
     EXPECT(c && c->bold && c->text_rgb == "2266AA");
     EXPECT(sheet.conditional_rules.size() == 1 && sheet.conditional_rules.front().bold &&
            sheet.conditional_rules.front().text_rgb == "FF0000");
-    bytes = opened->SaveToBytes();
+    bytes = opened.Value().SaveToBytes();
     EXPECT(bytes.Succeeded());
   }
 }
@@ -242,20 +287,20 @@ void TestSharedFormulas() {
   auto package = OfficePackage::Open(zip.Value());
   EXPECT(package.Succeeded());
   if (!package.Succeeded()) return;
-  auto reader = package->OpenWorkbookReader();
+  auto reader = package.Value().OpenWorkbookReader();
   EXPECT(reader.Succeeded());
   if (!reader.Succeeded()) return;
-  auto slice = reader->ReadSheet(0, {.start_row = 2, .max_rows = 1});
-  EXPECT(slice.Succeeded() && !slice->show_grid_lines && slice->hidden_cols.size() == 1);
-  EXPECT(slice.Succeeded() && slice->CellAt(2, 3) && slice->CellAt(2, 3)->formula == expected);
+  auto slice = reader.Value().ReadSheet(0, {.start_row = 2, .max_rows = 1});
+  EXPECT(slice.Succeeded() && !slice.Value().show_grid_lines && slice.Value().hidden_cols.size() == 1);
+  EXPECT(slice.Succeeded() && slice.Value().CellAt(2, 3) && slice.Value().CellAt(2, 3)->formula == expected);
   for (int pass = 0; pass < 2; ++pass) {
     auto doc = OfficeDocument::Open(zip.Value());
-    EXPECT(doc.Succeeded() && !doc->AsWorkbook()->sheets.empty());
-    if (!doc.Succeeded() || doc->AsWorkbook()->sheets.empty()) return;
-    const auto* c = doc->AsWorkbook()->sheets[0].CellAt(2, 3);
+    EXPECT(doc.Succeeded() && !doc.Value().AsWorkbook()->sheets.empty());
+    if (!doc.Succeeded() || doc.Value().AsWorkbook()->sheets.empty()) return;
+    const auto* c = doc.Value().AsWorkbook()->sheets[0].CellAt(2, 3);
     EXPECT(c && c->formula == expected && c->numeric_value == 6);
     if (pass) break;
-    zip = doc->SaveToBytes();
+    zip = doc.Value().SaveToBytes();
     EXPECT(zip.Succeeded());
     if (!zip.Succeeded()) return;
   }
@@ -284,7 +329,7 @@ void TestWordRunningFields() {
     auto doc = OfficeDocument::Open(bytes.Value());
     EXPECT(doc.Succeeded());
     if (!doc.Succeeded()) return;
-    auto& word = *doc->AsWord();
+    auto& word = *doc.Value().AsWord();
     EXPECT(word.show_page_numbers && word.footer_text == "Report\t/");
     EXPECT(!word.sections.empty() && word.sections[0].header_distance_pt == 26 &&
            word.sections[0].footer_distance_pt == 20.15);
@@ -303,7 +348,7 @@ void TestWordRunningFields() {
     }
     word.different_odd_even = true;
     word.even_page_header_text = "Even";
-    bytes = doc->SaveToBytes();
+    bytes = doc.Value().SaveToBytes();
     EXPECT(bytes.Succeeded());
     if (!bytes.Succeeded()) return;
   }
@@ -336,8 +381,8 @@ void TestWordParagraphAndTableGeometry() {
     auto doc = OfficeDocument::Open(bytes.Value());
     EXPECT(doc.Succeeded());
     if (!doc.Succeeded()) return;
-    const auto& blocks = doc->AsWord()->blocks;
-    EXPECT(!doc->AsWord()->show_page_numbers);
+    const auto& blocks = doc.Value().AsWord()->blocks;
+    EXPECT(!doc.Value().AsWord()->show_page_numbers);
     EXPECT(blocks.size() == 4);
     if (blocks.size() != 4) return;
     const auto exact = blocks[0].paragraph.line_height;
@@ -358,7 +403,7 @@ void TestWordParagraphAndTableGeometry() {
     EXPECT(cells[0].margins && cells[0].margins->left == 4.75 && cells[0].margins->right == 5);
     EXPECT(cells[0].PlainText() == "A\nB" && cells[0].paragraphs[0].line_height.points == 13.5);
     if (pass) break;
-    bytes = doc->SaveToBytes();
+    bytes = doc.Value().SaveToBytes();
     EXPECT(bytes.Succeeded());
     if (!bytes.Succeeded()) return;
   }
@@ -389,7 +434,7 @@ void TestWordStyleInheritance() {
   auto doc = OfficeDocument::Open(bytes.Value());
   EXPECT(doc.Succeeded());
   if (!doc.Succeeded()) return;
-  const auto& blocks = doc->AsWord()->blocks;
+  const auto& blocks = doc.Value().AsWord()->blocks;
   EXPECT(blocks.size() == 2);
   if (blocks.size() != 2) return;
   const auto& body = blocks.front().paragraph;
@@ -430,22 +475,22 @@ void TestDocxRoundTripStreamingAndWpsQuirks() {
 
   auto pkg_res = OfficePackage::Open(bytes.Value());
   EXPECT(pkg_res.Succeeded());
-  EXPECT(pkg_res->Format() == DocumentFormat::Docx);
+  EXPECT(pkg_res.Value().Format() == DocumentFormat::Docx);
 
   // Streaming WordReader
-  auto wr = pkg_res->OpenWordReader();
+  auto wr = pkg_res.Value().OpenWordReader();
   EXPECT(wr.Succeeded());
   std::size_t streamed_blocks = 0;
-  auto sres = wr->StreamBlocks([&](const DocumentBlock&) {
+  auto sres = wr.Value().StreamBlocks([&](const DocumentBlock&) {
     ++streamed_blocks;
     return true;
   });
   EXPECT(sres.Succeeded() && streamed_blocks == 4);
 
-  auto parsed = pkg_res->ReadDocument();
+  auto parsed = pkg_res.Value().ReadDocument();
   EXPECT(parsed.Succeeded());
-  EXPECT(parsed->AsWord()->blocks.size() == 4);
-  EXPECT(parsed->AsWord()->blocks[3].table.rows[1].cells[0].row_span == 2);
+  EXPECT(parsed.Value().AsWord()->blocks.size() == 4);
+  EXPECT(parsed.Value().AsWord()->blocks[3].table.rows[1].cells[0].row_span == 2);
 
   // Exporter & Chunker
   const std::string md = OfficeExporter::ToMarkdown(parsed.Value(), {.include_frontmatter = true});
@@ -495,17 +540,18 @@ void TestDocxRoundTripStreamingAndWpsQuirks() {
   EXPECT(wps_zip.Succeeded());
   // Simulate legacy WPS ZIP entry name using Windows backslash ("word\\document.xml") in headers
   {
+    auto& z = wps_zip.Value();
     const std::string_view needle = "word/document.xml";
-    for (std::size_t i = 0; i + needle.size() <= wps_zip->size(); ++i) {
-      if (std::memcmp(wps_zip->data() + i, needle.data(), needle.size()) == 0) {
-        wps_zip->at(i + 4) = std::byte{'\\'};
+    for (std::size_t i = 0; i + needle.size() <= z.size(); ++i) {
+      if (std::memcmp(z.data() + i, needle.data(), needle.size()) == 0) {
+        z[i + 4] = std::byte{'\\'};
       }
     }
   }
   auto wps_doc = OfficeDocument::Open(wps_zip.Value());
   EXPECT(wps_doc.Succeeded());
-  EXPECT(wps_doc->Producer().producer == DocumentProducer::WpsOffice);
-  EXPECT(wps_doc->AsWord()->blocks[0].paragraph.heading_level == 1);
+  EXPECT(wps_doc.Value().Producer().producer == DocumentProducer::WpsOffice);
+  EXPECT(wps_doc.Value().AsWord()->blocks[0].paragraph.heading_level == 1);
   const std::string plain = OfficeExporter::ToPlainText(wps_doc.Value());
   const std::size_t p1 = plain.find("去重文本框");
   EXPECT(p1 != std::string::npos && plain.find("去重文本框", p1 + 1) == std::string::npos);
@@ -562,14 +608,14 @@ void TestHugeXlsxStreamingAndFormulaEval() {
   // Open via file-backed OfficePackage (zero full-file RAM copy!)
   auto pkg_res = OfficePackage::Open(file);
   EXPECT(pkg_res.Succeeded());
-  auto wb_reader = pkg_res->OpenWorkbookReader();
+  auto wb_reader = pkg_res.Value().OpenWorkbookReader();
   EXPECT(wb_reader.Succeeded());
-  EXPECT(wb_reader->Sheets().size() == 1);
+  EXPECT(wb_reader.Value().Sheets().size() == 1);
 
   // Constant-memory streaming over all 5,001 rows
   std::size_t count = 0;
   double sum_col_b = 0.0;
-  auto sres = wb_reader->StreamRows(0, [&](const SheetRow& row) {
+  auto sres = wb_reader.Value().StreamRows(0, [&](const SheetRow& row) {
     ++count;
     if (row.row_index >= 2 && row.cells.size() >= 2 && row.cells[1].numeric_value) {
       sum_col_b += *row.cells[1].numeric_value;
@@ -582,11 +628,11 @@ void TestHugeXlsxStreamingAndFormulaEval() {
   EXPECT(std::fabs(sum_col_b - 12507500.0) < 1e-6);
 
   // Bounded slice read (rows 100..119)
-  auto slice = wb_reader->ReadSheet(0, SheetReadOptions{.start_row = 100, .max_rows = 20});
+  auto slice = wb_reader.Value().ReadSheet(0, SheetReadOptions{.start_row = 100, .max_rows = 20});
   EXPECT(slice.Succeeded());
-  EXPECT(slice->rows.size() == 20);
-  EXPECT(slice->rows.front().row_index == 100);
-  EXPECT(slice->rows.back().row_index == 119);
+  EXPECT(slice.Value().rows.size() == 20);
+  EXPECT(slice.Value().rows.front().row_index == 100);
+  EXPECT(slice.Value().rows.back().row_index == 119);
 
   // Streaming LLM chunks from OfficePackage (with early stop!)
   DocumentChunker chunker({.max_chars = 1500, .repeat_table_headers = true});
@@ -641,15 +687,15 @@ void TestPptxLazyReaderAndController() {
 
   auto pkg = OfficePackage::Open(bytes.Value());
   EXPECT(pkg.Succeeded());
-  auto reader = pkg->OpenPresentationReader();
+  auto reader = pkg.Value().OpenPresentationReader();
   EXPECT(reader.Succeeded());
-  EXPECT(reader->SlideCount() == 3);
+  EXPECT(reader.Value().SlideCount() == 3);
 
-  auto s2 = reader->ReadSlide(1);
-  EXPECT(s2.Succeeded() && s2->title == "Agenda");
+  auto s2 = reader.Value().ReadSlide(1);
+  EXPECT(s2.Succeeded() && s2.Value().title == "Agenda");
 
   // Controller slide operations + Search
-  OfficeController ctrl(pkg->ReadDocument().Value());
+  OfficeController ctrl(pkg.Value().ReadDocument().Value());
   ctrl.SetSearchQuery("Agenda");
   EXPECT(ctrl.SearchMatches().size() == 1);
   EXPECT(ctrl.Presentation().ActiveSlideIndex() == 1);
@@ -768,7 +814,7 @@ void TestInteractiveEditingAndFormatting() {
         .printable_area = {54.0F, 54.0F, 487.3F, 733.9F},
         .orientation = huxerui::print::Orientation::Portrait,
     });
-    EXPECT(pages.Succeeded() && !pages->empty());
+    EXPECT(pages.Succeeded() && !pages.Value().empty());
     auto popts = ctrl.DefaultPrintOptions();
     EXPECT(!popts.title.empty());
 
@@ -1375,7 +1421,7 @@ void TestXlsxHighFidelityRoundTrip() {
   EXPECT(saved.Succeeded());
   auto loaded = OfficeDocument::Open(saved.Value());
   EXPECT(loaded.Succeeded());
-  const auto* wb = loaded->AsWorkbook();
+  const auto* wb = loaded.Value().AsWorkbook();
   EXPECT(wb != nullptr && wb->sheets.size() == 1);
   const auto& ws = wb->sheets[0];
 
@@ -1467,27 +1513,27 @@ void TestPptxHighFidelityRoundTrip() {
   // Verify valid slideMaster, slideLayout, theme, and embedded media exist in package
   auto pkg = OfficePackage::Open(saved.Value());
   EXPECT(pkg.Succeeded());
-  EXPECT(pkg->ReadPart("ppt/slideMasters/slideMaster1.xml").Succeeded());
-  EXPECT(pkg->ReadPart("ppt/slideLayouts/slideLayout1.xml").Succeeded());
-  EXPECT(pkg->ReadPart("ppt/theme/theme1.xml").Succeeded());
-  EXPECT(pkg->ReadPart("ppt/media/image1.png").Succeeded());
+  EXPECT(pkg.Value().ReadPart("ppt/slideMasters/slideMaster1.xml").Succeeded());
+  EXPECT(pkg.Value().ReadPart("ppt/slideLayouts/slideLayout1.xml").Succeeded());
+  EXPECT(pkg.Value().ReadPart("ppt/theme/theme1.xml").Succeeded());
+  EXPECT(pkg.Value().ReadPart("ppt/media/image1.png").Succeeded());
 
   auto lazy = OfficeDocument::Open(saved.Value());
-  EXPECT(lazy.Succeeded() && lazy->Media().size() == 1);
-  EXPECT(lazy->Media().front().bytes.empty());
-  auto resaved = lazy->SaveToBytes();
+  EXPECT(lazy.Succeeded() && lazy.Value().Media().size() == 1);
+  EXPECT(lazy.Value().Media().front().bytes.empty());
+  auto resaved = lazy.Value().SaveToBytes();
   EXPECT(resaved.Succeeded());
   auto extracted = OfficeDocument::Open(resaved.Value(), {.extract_media_bytes = true});
-  EXPECT(extracted.Succeeded() && extracted->Media().size() == 1);
-  EXPECT(extracted->Media().front().bytes == doc.Media().back().bytes);
-  lazy->Media().clear();
-  EXPECT(!lazy->SaveToBytes().Succeeded());
+  EXPECT(extracted.Succeeded() && extracted.Value().Media().size() == 1);
+  EXPECT(extracted.Value().Media().front().bytes == doc.Media().back().bytes);
+  lazy.Value().Media().clear();
+  EXPECT(!lazy.Value().SaveToBytes().Succeeded());
 
   ParseOptions popts;
   popts.extract_media_bytes = true;
   auto loaded = OfficeDocument::Open(saved.Value(), popts);
   EXPECT(loaded.Succeeded());
-  const auto* pres = loaded->AsPresentation();
+  const auto* pres = loaded.Value().AsPresentation();
   EXPECT(pres != nullptr && pres->slides.size() == 2);
   const auto& s2 = pres->slides[1];
   EXPECT(s2.background_rgb == "F8FAFC");
@@ -1510,7 +1556,7 @@ void TestPptxHighFidelityRoundTrip() {
       found_pic = true;
       EXPECT(el.alt_text == "HuxerUI Logo");
       EXPECT(std::fabs(el.x_pt - 520.0) < 0.5 && std::fabs(el.width_pt - 240.0) < 0.5);
-      const MediaAsset* loaded_media = loaded->FindMedia(el.image_id);
+      const MediaAsset* loaded_media = loaded.Value().FindMedia(el.image_id);
       EXPECT(loaded_media != nullptr && loaded_media->bytes.size() == sizeof(kTinyPng));
     }
   }
@@ -1596,32 +1642,32 @@ void TestDocxHighFidelityRoundTrip() {
   EXPECT(saved.Succeeded());
   auto pkg = OfficePackage::Open(saved.Value());
   EXPECT(pkg.Succeeded());
-  EXPECT(pkg->ReadPart("word/media/image1.png").Succeeded());
+  EXPECT(pkg.Value().ReadPart("word/media/image1.png").Succeeded());
   auto lazy = OfficeDocument::Open(saved.Value());
   EXPECT(lazy.Succeeded());
   if (lazy.Succeeded()) {
-    EXPECT(!lazy->Media().empty() && lazy->Media().front().bytes.empty());
-    auto resaved = lazy->SaveToBytes();
+    EXPECT(!lazy.Value().Media().empty() && lazy.Value().Media().front().bytes.empty());
+    auto resaved = lazy.Value().SaveToBytes();
     EXPECT(resaved.Succeeded());
     if (resaved.Succeeded()) {
       auto reopened = OfficeDocument::Open(resaved.Value(), {.extract_media_bytes = true});
       EXPECT(reopened.Succeeded());
       if (reopened.Succeeded()) {
-        const auto& media = reopened->Media();
+        const auto& media = reopened.Value().Media();
         EXPECT(!media.empty() && media.front().bytes == doc.Media().front().bytes);
       }
     }
   }
-  EXPECT(pkg->ReadPart("word/header1.xml").Succeeded());
-  EXPECT(pkg->ReadPart("word/footer1.xml").Succeeded());
-  EXPECT(pkg->ReadPart("word/footnotes.xml").Succeeded());
-  EXPECT(pkg->ReadPart("word/endnotes.xml").Succeeded());
+  EXPECT(pkg.Value().ReadPart("word/header1.xml").Succeeded());
+  EXPECT(pkg.Value().ReadPart("word/footer1.xml").Succeeded());
+  EXPECT(pkg.Value().ReadPart("word/footnotes.xml").Succeeded());
+  EXPECT(pkg.Value().ReadPart("word/endnotes.xml").Succeeded());
 
   ParseOptions popts;
   popts.extract_media_bytes = true;
   auto loaded = OfficeDocument::Open(saved.Value(), popts);
   EXPECT(loaded.Succeeded());
-  const auto* lw = loaded->AsWord();
+  const auto* lw = loaded.Value().AsWord();
   EXPECT(lw != nullptr);
   EXPECT(lw->page_color_rgb == "F8FAFC");
   EXPECT(lw->header_text == "Confidential Engineering Spec");
@@ -1661,7 +1707,7 @@ void TestDocxHighFidelityRoundTrip() {
       EXPECT(blk.paragraph.space_before_pt == 2 && blk.paragraph.space_after_pt == 6);
       EXPECT(blk.image_wrap == ImageWrapMode::SquareRight);
       EXPECT(std::fabs(blk.image_width_percent - 57.0) < 0.01);
-      const MediaAsset* lm = loaded->FindMedia(blk.image_id);
+      const MediaAsset* lm = loaded.Value().FindMedia(blk.image_id);
       EXPECT(lm != nullptr && lm->bytes.size() == sizeof(kTinyPng));
     }
   }
@@ -1773,9 +1819,9 @@ void TestWordRulerMarginsImageWrapAndChartEdit() {
   auto saved = ctrl.SaveToBytes();
   EXPECT(saved.Succeeded());
   auto reopened = OfficeDocument::Open(saved.Value());
-  EXPECT(reopened.Succeeded() && reopened->AsWord() != nullptr);
+  EXPECT(reopened.Succeeded() && reopened.Value().AsWord() != nullptr);
   bool found_pbb = false;
-  for (const auto& b : reopened->AsWord()->blocks) {
+  for (const auto& b : reopened.Value().AsWord()->blocks) {
     if (b.kind == BlockKind::Paragraph && b.paragraph.PlainText() == "Chapter 2 Start") {
       found_pbb = (b.paragraph.page_break_before && b.paragraph.keep_with_next);
     }
@@ -1797,9 +1843,9 @@ void TestWordRulerMarginsImageWrapAndChartEdit() {
   auto toc_saved = ctrl.SaveToBytes();
   EXPECT(toc_saved.Succeeded());
   auto toc_reopened = OfficeDocument::Open(toc_saved.Value());
-  EXPECT(toc_reopened.Succeeded() && toc_reopened->AsWord() != nullptr);
+  EXPECT(toc_reopened.Succeeded() && toc_reopened.Value().AsWord() != nullptr);
   bool found_toc = false;
-  for (const auto& b : toc_reopened->AsWord()->blocks) {
+  for (const auto& b : toc_reopened.Value().AsWord()->blocks) {
     if (b.kind == BlockKind::Toc && b.toc.title == "Document TOC" && b.toc.max_level == 3 && !b.toc.entries.empty()) {
       found_toc = true;
     }
@@ -1817,10 +1863,10 @@ void TestWordRulerMarginsImageWrapAndChartEdit() {
   auto hf_saved = ctrl.SaveToBytes();
   EXPECT(hf_saved.Succeeded());
   auto hf_reopened = OfficeDocument::Open(hf_saved.Value());
-  EXPECT(hf_reopened.Succeeded() && hf_reopened->AsWord() != nullptr);
-  EXPECT(hf_reopened->AsWord()->different_first_page);
-  EXPECT(hf_reopened->AsWord()->page_number_format == PageNumberFormat::ChinesePageOf);
-  EXPECT(hf_reopened->AsWord()->first_page_header_text == "Cover Page Header");
+  EXPECT(hf_reopened.Succeeded() && hf_reopened.Value().AsWord() != nullptr);
+  EXPECT(hf_reopened.Value().AsWord()->different_first_page);
+  EXPECT(hf_reopened.Value().AsWord()->page_number_format == PageNumberFormat::ChinesePageOf);
+  EXPECT(hf_reopened.Value().AsWord()->first_page_header_text == "Cover Page Header");
 
   // SectionBreak (landscape 2-col section) + Formatting Marks toggle + Footnote edit/delete + DOCX round-trip
   ctrl.Word().SetShowFormattingMarks(true);
@@ -1836,9 +1882,9 @@ void TestWordRulerMarginsImageWrapAndChartEdit() {
   auto sb_saved = ctrl.SaveToBytes();
   EXPECT(sb_saved.Succeeded());
   auto sb_reopened = OfficeDocument::Open(sb_saved.Value());
-  EXPECT(sb_reopened.Succeeded() && sb_reopened->AsWord() != nullptr);
+  EXPECT(sb_reopened.Succeeded() && sb_reopened.Value().AsWord() != nullptr);
   bool found_sb = false;
-  for (const auto& b : sb_reopened->AsWord()->blocks) {
+  for (const auto& b : sb_reopened.Value().AsWord()->blocks) {
     if (b.kind == BlockKind::SectionBreak) found_sb = true;
   }
   EXPECT(found_sb);
@@ -1955,11 +2001,11 @@ void TestStressLargeXlsxAndResilience() {
   const auto t0 = std::chrono::steady_clock::now();
   auto pkg = OfficePackage::Open(big_zip.Value());
   EXPECT(pkg.Succeeded());
-  auto reader = pkg->OpenWorkbookReader();
+  auto reader = pkg.Value().OpenWorkbookReader();
   EXPECT(reader.Succeeded());
   std::size_t row_count = 0;
   std::uint32_t last_row_idx = 0;
-  auto sres = reader->StreamRows(0, [&](const SheetRow& row) -> bool {
+  auto sres = reader.Value().StreamRows(0, [&](const SheetRow& row) -> bool {
     ++row_count;
     last_row_idx = row.row_index;
     return true;
@@ -1989,8 +2035,8 @@ void TestStressLargeXlsxAndResilience() {
   EXPECT(cjk_saved.Succeeded());
   auto cjk_reloaded = OfficeDocument::Open(cjk_saved.Value());
   EXPECT(cjk_reloaded.Succeeded());
-  EXPECT(cjk_reloaded->AsWorkbook()->sheets[0].name == "华东区");
-  EXPECT(cjk_reloaded->AsWorkbook()->sheets[0].CellAt(2, 1)->DisplayText() == "研发中心");
+  EXPECT(cjk_reloaded.Value().AsWorkbook()->sheets[0].name == "华东区");
+  EXPECT(cjk_reloaded.Value().AsWorkbook()->sheets[0].CellAt(2, 1)->DisplayText() == "研发中心");
 
   EXPECT(OfficeExporter::ToMarkdown(cjk_reloaded.Value()).find("研发中心") != std::string::npos);
   EXPECT(OfficeExporter::ToJson(cjk_reloaded.Value()).find("华东区") != std::string::npos);
@@ -2005,6 +2051,38 @@ void TestStressLargeXlsxAndResilience() {
   auto broken_zip = internal::BuildZipArchive(broken_entries);
   EXPECT(broken_zip.Succeeded());
   EXPECT(!OfficeDocument::Open(broken_zip.Value()).Succeeded());
+
+  // 4. Large >7.2 MB encrypted OOXML round-trip exercising chained multi-sector OLE2 DIFAT (>109 FAT sectors)
+  OfficeDocument big_doc = OfficeDocument::CreateWord("Large Encrypted DIFAT");
+  big_doc.AppendParagraph("Verified multi-sector DIFAT encrypted payload");
+  OfficeController big_enc(std::move(big_doc));
+  huxerui::Bytes big_blob(7U * 1024U * 1024U + 300U * 1024U);
+  std::uint32_t rng = 0x12345678U;
+  for (std::size_t i = 0; i < big_blob.size(); ++i) {
+    rng ^= rng << 13;
+    rng ^= rng >> 17;
+    rng ^= rng << 5;
+    big_blob[i] = static_cast<std::byte>(rng & 0xFFU);
+  }
+  EXPECT(big_enc.Word().InsertImage(big_blob, "big.png", "Large Binary Asset").has_value());
+  WriteOptions big_wopts;
+  big_wopts.compress = false; // keep payload >7.2 MB so CFBF requires >115 FAT sectors -> chained DIFAT sector(s)
+  big_wopts.password = "BigDifat#2026";
+  auto big_enc_bytes = big_enc.Document()->SaveToBytes(big_wopts);
+  EXPECT(big_enc_bytes.Succeeded());
+  EXPECT(big_enc_bytes.Value().size() > 7U * 1024U * 1024U);
+  // Header num_difat (offset 72) must be >= 1
+  const auto* hdr = reinterpret_cast<const std::uint8_t*>(big_enc_bytes.Value().data());
+  const std::uint32_t num_difat = static_cast<std::uint32_t>(hdr[72]) |
+                                  (static_cast<std::uint32_t>(hdr[73]) << 8) |
+                                  (static_cast<std::uint32_t>(hdr[74]) << 16) |
+                                  (static_cast<std::uint32_t>(hdr[75]) << 24);
+  EXPECT(num_difat >= 1);
+  ParseOptions big_popts;
+  big_popts.open.password = "BigDifat#2026";
+  auto big_reopened = OfficeDocument::Open(big_enc_bytes.Value(), big_popts);
+  EXPECT(big_reopened.Succeeded());
+  EXPECT(OfficeExporter::ToPlainText(big_reopened.Value()).find("Verified multi-sector DIFAT encrypted payload") != std::string::npos);
 }
 
 int main() {

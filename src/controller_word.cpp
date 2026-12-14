@@ -1572,6 +1572,70 @@ std::optional<std::size_t> WordController::InsertPageBreak() const {
   return insert_pos;
 }
 
+std::optional<std::size_t> WordController::InsertEquation(std::string expression) const {
+  if (expression.empty() || !impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& blocks = impl_->doc->AsWord()->blocks;
+  std::size_t target_pos = 0;
+  if (impl_->selected_block < blocks.size() &&
+      blocks[impl_->selected_block].kind == BlockKind::Paragraph &&
+      blocks[impl_->selected_block].paragraph.PlainText().empty() &&
+      blocks[impl_->selected_block].paragraph.math_expressions.empty()) {
+    target_pos = impl_->selected_block;
+    blocks[target_pos].paragraph.align = ParagraphAlign::Center;
+    blocks[target_pos].paragraph.math_expressions.push_back(std::move(expression));
+  } else {
+    target_pos = std::min(impl_->selected_block + 1, blocks.size());
+    OfficeParagraph eq_para;
+    eq_para.align = ParagraphAlign::Center;
+    eq_para.space_before_pt = 6.0;
+    eq_para.space_after_pt = 6.0;
+    eq_para.math_expressions.push_back(std::move(expression));
+    blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(target_pos),
+                  DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(eq_para)});
+  }
+  impl_->selected_block = target_pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return target_pos;
+}
+
+bool WordController::EditEquation(std::size_t block_index, std::size_t expr_index, std::string expression) const {
+  if (expression.empty() || !impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
+  if (block_index >= cur_blocks.size() || cur_blocks[block_index].kind != BlockKind::Paragraph ||
+      expr_index >= cur_blocks[block_index].paragraph.math_expressions.size()) {
+    return false;
+  }
+  if (cur_blocks[block_index].paragraph.math_expressions[expr_index] == expression) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWord()->blocks[block_index].paragraph.math_expressions[expr_index] = std::move(expression);
+  impl_->selected_block = block_index;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool WordController::DeleteEquation(std::size_t block_index, std::size_t expr_index) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
+  if (block_index >= cur_blocks.size() || cur_blocks[block_index].kind != BlockKind::Paragraph ||
+      expr_index >= cur_blocks[block_index].paragraph.math_expressions.size()) {
+    return false;
+  }
+  impl_->PushUndoAndDetach();
+  auto& blocks = impl_->doc->AsWord()->blocks;
+  auto& para = blocks[block_index].paragraph;
+  para.math_expressions.erase(para.math_expressions.begin() + static_cast<std::ptrdiff_t>(expr_index));
+  if (para.math_expressions.empty() && para.PlainText().empty() && blocks.size() > 1) {
+    blocks.erase(blocks.begin() + static_cast<std::ptrdiff_t>(block_index));
+    if (impl_->selected_block >= blocks.size()) impl_->selected_block = blocks.size() - 1;
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
 bool WordController::DeleteSelectedBlock() const {
   if (!impl_->doc || !impl_->doc->AsWord()) return false;
   if (impl_->doc->AsWord()->blocks.size() <= 1 || impl_->selected_block >= impl_->doc->AsWord()->blocks.size()) return false;

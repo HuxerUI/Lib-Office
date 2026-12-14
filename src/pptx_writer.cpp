@@ -528,7 +528,16 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     tree.append_child("p:grpSpPr");
 
     std::size_t shape_id = 2;
-    std::vector<std::pair<unsigned long long, EntranceAnimation>> animated_shapes;
+    struct AnimatedShapeInfo {
+      unsigned long long spid = 0;
+      EntranceAnimation anim = EntranceAnimation::None;
+      AnimationTrigger trigger = AnimationTrigger::OnClick;
+      std::uint32_t duration_ms = 500;
+      std::uint32_t delay_ms = 0;
+      std::uint32_t order = 0;
+      std::size_t seq = 0;
+    };
+    std::vector<AnimatedShapeInfo> animated_shapes;
     bool has_title_el = false;
     for (const auto& el : slide.elements) {
       if (el.kind == SlideElementKind::Title) { has_title_el = true; break; }
@@ -818,7 +827,20 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         else if (el.entrance_animation == EntranceAnimation::Pulse) meta_descr += "anim=pulse;";
         else if (el.entrance_animation == EntranceAnimation::FadeOut) meta_descr += "anim=fade_out;";
         if (el.entrance_animation != EntranceAnimation::None) {
-          animated_shapes.emplace_back(this_sp_id, el.entrance_animation);
+          if (el.animation_trigger == AnimationTrigger::WithPrevious) meta_descr += "trig=with;";
+          else if (el.animation_trigger == AnimationTrigger::AfterPrevious) meta_descr += "trig=after;";
+          if (el.animation_duration_ms != 500) meta_descr += "dur=" + std::to_string(el.animation_duration_ms) + ";";
+          if (el.animation_delay_ms > 0) meta_descr += "delay=" + std::to_string(el.animation_delay_ms) + ";";
+          if (el.animation_order > 0) meta_descr += "ord=" + std::to_string(el.animation_order) + ";";
+          animated_shapes.push_back(AnimatedShapeInfo{
+              .spid = this_sp_id,
+              .anim = el.entrance_animation,
+              .trigger = el.animation_trigger,
+              .duration_ms = el.animation_duration_ms,
+              .delay_ms = el.animation_delay_ms,
+              .order = el.animation_order,
+              .seq = animated_shapes.size(),
+          });
         }
         if (!meta_descr.empty()) cnv.append_attribute("descr") = meta_descr.c_str();
         auto cnv_sp = nv.append_child("p:cNvSpPr");
@@ -894,6 +916,12 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
 
     // Native PresentationML <p:timing> click-step animation sequence
     if (!animated_shapes.empty()) {
+      std::stable_sort(animated_shapes.begin(), animated_shapes.end(),
+                       [](const AnimatedShapeInfo& a, const AnimatedShapeInfo& b) {
+                         const std::uint32_t oa = a.order ? a.order : 1000000u + static_cast<std::uint32_t>(a.seq);
+                         const std::uint32_t ob = b.order ? b.order : 1000000u + static_cast<std::uint32_t>(b.seq);
+                         return oa < ob;
+                       });
       auto t_root = sroot.append_child("p:timing").append_child("p:tnLst").append_child("p:par");
       auto root_ctn = t_root.append_child("p:cTn");
       root_ctn.append_attribute("id") = "1";
@@ -909,7 +937,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       seq_ctn.append_attribute("nodeType") = "mainSeq";
       auto main_lst = seq_ctn.append_child("p:childTnLst");
       unsigned long long tid = 3;
-      for (const auto& [spid, anim] : animated_shapes) {
+      for (const auto& info : animated_shapes) {
         auto click_par = main_lst.append_child("p:par");
         auto click_ctn = click_par.append_child("p:cTn");
         click_ctn.append_attribute("id") = tid++;
@@ -918,24 +946,29 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         auto eff_ctn = eff_par.append_child("p:cTn");
         eff_ctn.append_attribute("id") = tid++;
         eff_ctn.append_attribute("presetID") =
-            (anim == EntranceAnimation::FlyIn) ? "2"
-            : (anim == EntranceAnimation::Fade || anim == EntranceAnimation::FadeOut) ? "10"
-            : (anim == EntranceAnimation::Pulse) ? "26" : "1";
+            (info.anim == EntranceAnimation::FlyIn) ? "2"
+            : (info.anim == EntranceAnimation::Fade || info.anim == EntranceAnimation::FadeOut) ? "10"
+            : (info.anim == EntranceAnimation::Pulse) ? "26" : "1";
         eff_ctn.append_attribute("presetClass") =
-            (anim == EntranceAnimation::FadeOut) ? "exit"
-            : (anim == EntranceAnimation::Pulse) ? "emph" : "entr";
-        eff_ctn.append_attribute("nodeType") = "clickEffect";
+            (info.anim == EntranceAnimation::FadeOut) ? "exit"
+            : (info.anim == EntranceAnimation::Pulse) ? "emph" : "entr";
+        eff_ctn.append_attribute("nodeType") =
+            (info.trigger == AnimationTrigger::WithPrevious) ? "withEffect"
+            : (info.trigger == AnimationTrigger::AfterPrevious) ? "afterEffect" : "clickEffect";
+        eff_ctn.append_attribute("dur") = std::to_string(info.duration_ms).c_str();
         eff_ctn.append_attribute("fill") = "hold";
+        auto st_cond = eff_ctn.append_child("p:stCondLst").append_child("p:cond");
+        st_cond.append_attribute("delay") = std::to_string(info.delay_ms).c_str();
         auto set_node = eff_ctn.append_child("p:childTnLst").append_child("p:set");
         auto bhvr = set_node.append_child("p:cBhvr");
         auto bctn = bhvr.append_child("p:cTn");
         bctn.append_attribute("id") = tid++;
         bctn.append_attribute("dur") = "1";
         bctn.append_attribute("fill") = "hold";
-        bhvr.append_child("p:tgtEl").append_child("p:spTgt").append_attribute("spid") = spid;
+        bhvr.append_child("p:tgtEl").append_child("p:spTgt").append_attribute("spid") = info.spid;
         bhvr.append_child("p:attrNameLst").append_child("p:attrName").text().set("style.visibility");
         set_node.append_child("p:to").append_child("p:strVal").append_attribute("val") =
-            (anim == EntranceAnimation::FadeOut) ? "hidden" : "visible";
+            (info.anim == EntranceAnimation::FadeOut) ? "hidden" : "visible";
       }
     }
 

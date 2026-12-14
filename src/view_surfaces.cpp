@@ -218,7 +218,9 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
                              l_w_fr = Tr(strings::ctx_wrap_front),
                              l_ch_edit = Tr(strings::ctx_edit_chart_data),
                              l_ch_bar = Tr(strings::ctx_chart_bar), l_ch_line = Tr(strings::ctx_chart_line),
+                             l_ch_area = Tr(strings::btn_area_chart), l_ch_scatter = Tr(strings::btn_scatter_chart),
                              l_ch_pie = Tr(strings::ctx_chart_pie),
+                             l_eq_edit = Tr(strings::dlg_eq_title),
                              l_toc_upd = Tr(strings::ctx_update_toc),
                              l_toc_cfg = Tr(strings::ctx_edit_toc),
                              l_play_vid = Tr(strings::ctx_play_video)](std::size_t blk_idx, Point pos) {
@@ -293,9 +295,25 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
         opts.push_back({.label = l_ch_line, .icon = IconKind::Chart,
                         .checked = (ab.chart.kind == ChartKind::Line),
                         .on_select = [controller, active_blk] { controller.Word().SetChartKind(active_blk, ChartKind::Line); }});
+        opts.push_back({.label = l_ch_area, .icon = IconKind::Chart,
+                        .checked = (ab.chart.kind == ChartKind::Area),
+                        .on_select = [controller, active_blk] { controller.Word().SetChartKind(active_blk, ChartKind::Area); }});
+        opts.push_back({.label = l_ch_scatter, .icon = IconKind::Chart,
+                        .checked = (ab.chart.kind == ChartKind::Scatter),
+                        .on_select = [controller, active_blk] { controller.Word().SetChartKind(active_blk, ChartKind::Scatter); }});
         opts.push_back({.label = l_ch_pie, .icon = IconKind::Palette,
                         .checked = (ab.chart.kind == ChartKind::Pie),
                         .on_select = [controller, active_blk] { controller.Word().SetChartKind(active_blk, ChartKind::Pie); }});
+        opts.push_back({.is_divider = true});
+      } else if (ab.kind == BlockKind::Paragraph && !ab.paragraph.math_expressions.empty()) {
+        opts.push_back({.label = l_eq_edit, .icon = IconKind::FormulaFx,
+                        .on_select = [ctx_popup, pal, controller, active_blk, expr = ab.paragraph.math_expressions.front(), pos] {
+                          ctx_popup.ShowAt(pos, [controller, pal, active_blk, expr](PopupContext ctx) -> View {
+                            return OfficePopoverShell(
+                                EquationPopoverBody(controller, pal, ctx, std::make_pair(active_blk, std::size_t{0}), expr),
+                                300.0F, pal);
+                          }, PopupOptions{});
+                        }});
         opts.push_back({.is_divider = true});
       } else if (ab.kind == BlockKind::Video) {
         opts.push_back({.label = l_play_vid, .icon = IconKind::Play,
@@ -513,6 +531,15 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
           return OfficePopoverShell(OfficeVideoPlayerPopoverBody(doc, vid, pal, ctx), 442.0F, pal);
         }, PopupOptions{});
       },
+      .on_edit_equation = [controller, ctx_popup, pal, dismiss_mini](
+                              std::size_t blk_idx, std::size_t expr_idx, std::string expr, Point pos) {
+        dismiss_mini();
+        ctx_popup.ShowAt(pos, [controller, pal, blk_idx, expr_idx, expr = std::move(expr)](PopupContext ctx) -> View {
+          return OfficePopoverShell(
+              EquationPopoverBody(controller, pal, ctx, std::make_pair(blk_idx, expr_idx), expr),
+              300.0F, pal);
+        }, PopupOptions{});
+      },
   };
   if (page_mode && show_ruler) {
     editor_cbs.on_ruler_page = [ruler_page](WordRulerPage page) { ruler_page = page; };
@@ -619,7 +646,39 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
   const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx, controller.ThemeMode());
   const CellSelection sel = controller.Spreadsheet().ActiveCellSelection();
   const std::string addr = sel.Address();
-  const std::string formula_text = controller.Spreadsheet().ActiveFormulaBarText();
+  std::string formula_text = controller.Spreadsheet().ActiveFormulaBarText();
+  bool is_ghost_spill_formula = false;
+  if (const OfficeDocument* doc = controller.Document(); doc && doc->AsWorkbook()) {
+    const std::size_t si = controller.Spreadsheet().ActiveSheetIndex();
+    if (si < doc->AsWorkbook()->sheets.size()) {
+      const auto& ws = doc->AsWorkbook()->sheets[si];
+      if (const OfficeCell* ac = ws.CellAt(sel.anchor_row, sel.anchor_col); ac && ac->is_spilled && ac->formula.empty()) {
+        // Locate dynamic-array spill anchor cell (Excel shows its formula in muted gray italic in the formula bar)
+        std::uint32_t ar = sel.anchor_row;
+        std::uint32_t ac_col = sel.anchor_col;
+        while (ar > 1) {
+          const OfficeCell* up = ws.CellAt(ar - 1, ac_col);
+          if (!up) break;
+          --ar;
+          if (!up->formula.empty()) break;
+          if (!up->is_spilled) { ++ar; break; }
+        }
+        if (const OfficeCell* cand = ws.CellAt(ar, ac_col); !cand || cand->formula.empty()) {
+          while (ac_col > 1) {
+            const OfficeCell* lf = ws.CellAt(ar, ac_col - 1);
+            if (!lf) break;
+            --ac_col;
+            if (!lf->formula.empty()) break;
+            if (!lf->is_spilled) { ++ac_col; break; }
+          }
+        }
+        if (const OfficeCell* anchor_cell = ws.CellAt(ar, ac_col); anchor_cell && !anchor_cell->formula.empty()) {
+          formula_text = "=" + anchor_cell->formula;
+          is_ghost_spill_formula = true;
+        }
+      }
+    }
+  }
   const std::string active_draft = controller.Spreadsheet().ActiveFormulaDraft();
   const std::uint64_t doc_rev = internal::ControllerAccess::DocRevision(controller);
 
@@ -642,7 +701,8 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
     synced_draft = std::string{};
   }
 
-  auto fx_theme = CompactInputTheme(pal.accent, true, 12.5F, FontWeight::Regular, pal.ink, 24.0F);
+  auto fx_theme = CompactInputTheme(pal.accent, true, 12.5F, FontWeight::Regular,
+                                    is_ghost_spill_formula ? pal.ink_muted : pal.ink, 24.0F);
   auto nb_theme = CompactInputTheme(pal.accent, true, 12.0F, FontWeight::Medium, pal.ink, 24.0F);
 
   // Live Formula Function Autocomplete & Signature Strip when typing a function prefix after '='
@@ -811,7 +871,8 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
                          l_unall = Tr(strings::ctx_unhide_all), l_unr = Tr(strings::ctx_unhide_rows),
                          l_unc = Tr(strings::ctx_unhide_cols),
                          l_cedit = Tr(strings::ctx_edit_chart_data), l_cbar = Tr(strings::ctx_chart_bar),
-                         l_cline = Tr(strings::ctx_chart_line), l_cpie = Tr(strings::ctx_chart_pie),
+                         l_cline = Tr(strings::ctx_chart_line), l_carea = Tr(strings::btn_area_chart),
+                         l_cscatter = Tr(strings::btn_scatter_chart), l_cpie = Tr(strings::ctx_chart_pie),
                          l_cref = Tr(strings::ctx_refresh_chart), l_cdel = Tr(strings::ctx_delete_chart)](
                             internal::SpreadsheetContextTarget target, std::uint32_t row, std::uint32_t col, Point pos) {
     if (target == internal::SpreadsheetContextTarget::Chart) {
@@ -835,6 +896,10 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
            .on_select = [controller, ci] { controller.Spreadsheet().SetSheetChartKind(ci, ChartKind::Bar); }},
           {.label = l_cline, .icon = IconKind::Chart, .checked = (cur_k == ChartKind::Line),
            .on_select = [controller, ci] { controller.Spreadsheet().SetSheetChartKind(ci, ChartKind::Line); }},
+          {.label = l_carea, .icon = IconKind::Chart, .checked = (cur_k == ChartKind::Area),
+           .on_select = [controller, ci] { controller.Spreadsheet().SetSheetChartKind(ci, ChartKind::Area); }},
+          {.label = l_cscatter, .icon = IconKind::Chart, .checked = (cur_k == ChartKind::Scatter),
+           .on_select = [controller, ci] { controller.Spreadsheet().SetSheetChartKind(ci, ChartKind::Scatter); }},
           {.label = l_cpie, .icon = IconKind::Chart, .checked = (cur_k == ChartKind::Pie),
            .on_select = [controller, ci] { controller.Spreadsheet().SetSheetChartKind(ci, ChartKind::Pie); }},
           {.is_divider = true},
@@ -1050,6 +1115,8 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
 
   const std::size_t active = controller.Spreadsheet().ActiveSheetIndex();
   auto tab_popup = UsePopup();
+  auto drag_from = UseState<std::optional<std::size_t>>(std::nullopt);
+  auto drag_hover = UseState<std::optional<std::size_t>>(std::nullopt);
   Views tabs;
   tabs.Add(
       Row {
@@ -1058,13 +1125,22 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
       }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(6.0F, 0.0F)), CrossAlign(CrossAxisAlignment::Center)));
 
   const auto& sheets = doc->AsWorkbook()->sheets;
+  const std::optional<std::size_t> cur_drag = drag_from;
+  const std::optional<std::size_t> cur_hover = drag_hover;
   for (std::size_t i = 0; i < sheets.size(); ++i) {
     const bool is_cur = (i == active);
+    const bool is_dragging = (cur_drag.has_value() && *cur_drag == i);
+    const bool show_drop_before = (cur_drag.has_value() && cur_hover.has_value() && *cur_hover == i && *cur_drag > i);
+    const bool show_drop_after = (cur_drag.has_value() && cur_hover.has_value() && *cur_hover == i && *cur_drag < i);
     const std::string tab_hex = sheets[i].tab_color_rgb;
     const Color bar_color = !tab_hex.empty() ? ParseHexColor(tab_hex, pal.accent)
                                              : (is_cur ? pal.accent : Color::Transparent());
     const std::string sname = sheets[i].name;
-    tabs.Add(
+    Views tab_row_parts;
+    if (show_drop_before) {
+      tab_row_parts.Add(Column {}.With(Frame{.width = 2.5F, .height = 24.0F}, Background(pal.accent), CornerRadius(1.25F)));
+    }
+    tab_row_parts.Add(
         Column {
           Row {
             Text(sname)
@@ -1079,11 +1155,51 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
               Frame{.height = !tab_hex.empty() ? 3.0F : 2.0F},
               Background(bar_color)),
         }.With(
-            Background(is_cur ? pal.surface : Color::Transparent()),
+            Background(is_dragging ? pal.accent_soft : (is_cur ? pal.surface : Color::Transparent())),
+            Border(is_dragging ? pal.accent_border : Color::Transparent(), 1.0F),
             CornerRadius(CornerRadii{0.0F, 0.0F, 3.0F, 3.0F}),
-            CrossAlign(CrossAxisAlignment::Stretch),
+            CrossAlign(CrossAxisAlignment::Stretch)));
+    if (show_drop_after) {
+      tab_row_parts.Add(Column {}.With(Frame{.width = 2.5F, .height = 24.0F}, Background(pal.accent), CornerRadius(1.25F)));
+    }
+    tabs.Add(
+        Row { std::move(tab_row_parts) }.Key(i).With(
+            CrossAlign(CrossAxisAlignment::Center),
             PointerCursor(PointerCursorKind::Hand))
-            .OnClick([controller, i] { controller.Spreadsheet().SetActiveSheet(i); })
+            .On<ViewEvents::Hover>([i, drag_from, drag_hover](const HoverEvent& hev) {
+              const std::optional<std::size_t> from = drag_from;
+              if (!from.has_value()) return;
+              if (hev.type == HoverEventType::Leave) {
+                const std::optional<std::size_t> hov = drag_hover;
+                if (hov.has_value() && *hov == i) drag_hover = std::nullopt;
+              } else {
+                drag_hover = i;
+              }
+            })
+            .On<ViewEvents::Pointer>([controller, i, drag_from, drag_hover](const PointerEvent& ev) {
+              if (ev.changed_button == PointerButton::Secondary) return;
+              if (ev.type == PointerEventType::Cancel ||
+                  (ev.type == PointerEventType::Move && !ev.IsButtonPressed(PointerButton::Primary))) {
+                drag_from = std::nullopt;
+                drag_hover = std::nullopt;
+                return;
+              }
+              if (ev.type == PointerEventType::Down) {
+                controller.Spreadsheet().SetActiveSheet(i);
+                drag_from = i;
+                drag_hover = i;
+              } else if (ev.type == PointerEventType::Move && ev.IsButtonPressed(PointerButton::Primary)) {
+                const std::optional<std::size_t> from = drag_from;
+                if (from.has_value()) drag_hover = i;
+              } else if (ev.type == PointerEventType::Up) {
+                const std::optional<std::size_t> from = drag_from;
+                drag_from = std::nullopt;
+                drag_hover = std::nullopt;
+                if (from.has_value() && *from != i) {
+                  controller.Spreadsheet().MoveSheet(*from, i);
+                }
+              }
+            })
             .On<ViewEvents::ContextMenuRequested>(
                 [tab_popup, pal, controller, i, sname, sheet_count = sheets.size(),
                  l_new = Tr(strings::btn_new_sheet), l_dup = Tr(strings::btn_dup_sheet),
@@ -1166,7 +1282,13 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
       Padding(EdgeInsets::Symmetric(4.0F, 0.0F)),
       Background(pal.chrome_bg),
       Border(pal.hairline, 1.0F),
-      CrossAlign(CrossAxisAlignment::Center));
+      CrossAlign(CrossAxisAlignment::Center))
+      .On<ViewEvents::Hover>([drag_from, drag_hover](const HoverEvent& hev) {
+        if (hev.type == HoverEventType::Leave) {
+          drag_from = std::nullopt;
+          drag_hover = std::nullopt;
+        }
+      });
 }
 
 [[huxerui::composable]]

@@ -168,6 +168,16 @@ void ParseDescrMeta(std::string_view descr, SlideElement& el) {
     else if (tok == "anim=fly_in") el.entrance_animation = EntranceAnimation::FlyIn;
     else if (tok == "anim=pulse") el.entrance_animation = EntranceAnimation::Pulse;
     else if (tok == "anim=fade_out") el.entrance_animation = EntranceAnimation::FadeOut;
+    else if (tok == "trig=with") el.animation_trigger = AnimationTrigger::WithPrevious;
+    else if (tok == "trig=after") el.animation_trigger = AnimationTrigger::AfterPrevious;
+    else if (tok == "trig=click") el.animation_trigger = AnimationTrigger::OnClick;
+    else if (tok.rfind("dur=", 0) == 0) {
+      if (auto v = ParsePptDouble(tok.substr(4))) el.animation_duration_ms = static_cast<std::uint32_t>(std::clamp(*v, 100.0, 10000.0));
+    } else if (tok.rfind("delay=", 0) == 0) {
+      if (auto v = ParsePptDouble(tok.substr(6))) el.animation_delay_ms = static_cast<std::uint32_t>(std::clamp(*v, 0.0, 10000.0));
+    } else if (tok.rfind("ord=", 0) == 0) {
+      if (auto v = ParsePptDouble(tok.substr(4))) el.animation_order = static_cast<std::uint32_t>(std::max(0.0, *v));
+    }
     if (semi == std::string_view::npos) break;
     pos = semi + 1;
   }
@@ -281,7 +291,9 @@ std::optional<OfficeChart> ParsePptChartPart(const PackageImpl& pkg, const std::
     if (child.type() != pugi::node_element) continue;
     const std::string_view cn = NodeLocalName(child);
     if (cn == "pieChart" || cn == "pie3DChart" || cn == "doughnutChart") { ch.kind = ChartKind::Pie; type_node = child; break; }
-    if (cn == "lineChart" || cn == "line3DChart" || cn == "areaChart") { ch.kind = ChartKind::Line; type_node = child; break; }
+    if (cn == "areaChart" || cn == "area3DChart") { ch.kind = ChartKind::Area; type_node = child; break; }
+    if (cn == "scatterChart" || cn == "bubbleChart") { ch.kind = ChartKind::Scatter; type_node = child; break; }
+    if (cn == "lineChart" || cn == "line3DChart") { ch.kind = ChartKind::Line; type_node = child; break; }
     if (cn == "barChart" || cn == "bar3DChart") { ch.kind = ChartKind::Bar; type_node = child; break; }
   }
   if (!type_node) return std::nullopt;
@@ -944,34 +956,66 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
     }
   }
   if (auto timing = FindChildLocal(root, "timing")) {
-    auto walk_timing = [&](auto&& self, pugi::xml_node node, EntranceAnimation inherited_anim) -> void {
+    struct TimingInherited {
+      EntranceAnimation anim = EntranceAnimation::None;
+      AnimationTrigger trigger = AnimationTrigger::OnClick;
+      std::uint32_t duration_ms = 500;
+      std::uint32_t delay_ms = 0;
+    };
+    std::uint32_t next_ord = 1;
+    auto walk_timing = [&](auto&& self, pugi::xml_node node, TimingInherited inh) -> void {
       if (node.type() != pugi::node_element) return;
       const std::string_view ln = NodeLocalName(node);
-      EntranceAnimation cur_anim = inherited_anim;
+      TimingInherited cur = inh;
       if (ln == "cTn") {
         const auto pcls = AttrLocal(node, "presetClass");
         const auto pid = AttrLocal(node, "presetID");
         if (pcls) {
-          if (*pcls == "exit") cur_anim = EntranceAnimation::FadeOut;
-          else if (*pcls == "emph") cur_anim = EntranceAnimation::Pulse;
+          if (*pcls == "exit") cur.anim = EntranceAnimation::FadeOut;
+          else if (*pcls == "emph") cur.anim = EntranceAnimation::Pulse;
           else if (*pcls == "entr") {
-            if (pid && *pid == "2") cur_anim = EntranceAnimation::FlyIn;
-            else if (pid && *pid == "10") cur_anim = EntranceAnimation::Fade;
-            else cur_anim = EntranceAnimation::Appear;
+            if (pid && *pid == "2") cur.anim = EntranceAnimation::FlyIn;
+            else if (pid && *pid == "10") cur.anim = EntranceAnimation::Fade;
+            else cur.anim = EntranceAnimation::Appear;
+          }
+          if (auto nt = AttrLocal(node, "nodeType")) {
+            if (*nt == "withEffect") cur.trigger = AnimationTrigger::WithPrevious;
+            else if (*nt == "afterEffect") cur.trigger = AnimationTrigger::AfterPrevious;
+            else cur.trigger = AnimationTrigger::OnClick;
+          }
+          if (auto dur = AttrLocal(node, "dur")) {
+            if (auto v = ParsePptDouble(*dur); v && *v >= 100.0) {
+              cur.duration_ms = static_cast<std::uint32_t>(std::clamp(*v, 100.0, 10000.0));
+            }
+          }
+          if (auto st = FindChildLocal(node, "stCondLst")) {
+            if (auto cond = FindChildLocal(st, "cond")) {
+              if (auto dly = AttrLocal(cond, "delay")) {
+                if (auto v = ParsePptDouble(*dly); v && *v >= 0.0) {
+                  cur.delay_ms = static_cast<std::uint32_t>(std::clamp(*v, 0.0, 10000.0));
+                }
+              }
+            }
           }
         }
-      } else if (ln == "spTgt" && cur_anim != EntranceAnimation::None) {
+      } else if (ln == "spTgt" && cur.anim != EntranceAnimation::None) {
         if (auto spid = AttrLocal(node, "spid")) {
           for (auto& el : slide.elements) {
-            if (el.id == *spid && el.entrance_animation == EntranceAnimation::None) {
-              el.entrance_animation = cur_anim;
+            if (el.id == *spid) {
+              if (el.entrance_animation == EntranceAnimation::None) {
+                el.entrance_animation = cur.anim;
+                el.animation_trigger = cur.trigger;
+                el.animation_duration_ms = cur.duration_ms;
+                el.animation_delay_ms = cur.delay_ms;
+              }
+              if (el.animation_order == 0) el.animation_order = next_ord++;
             }
           }
         }
       }
-      for (pugi::xml_node ch : node.children()) self(self, ch, cur_anim);
+      for (pugi::xml_node ch : node.children()) self(self, ch, cur);
     };
-    walk_timing(walk_timing, timing, EntranceAnimation::None);
+    walk_timing(walk_timing, timing, TimingInherited{});
   }
   for (const auto& el : slide.elements) {
     if (el.kind == SlideElementKind::Title) {

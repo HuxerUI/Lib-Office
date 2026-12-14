@@ -207,22 +207,89 @@ std::string ExtractOmmlMath(pugi::xml_node node) {
     if (auto d = FindChildLocal(node, "den")) den = ExtractOmmlMath(d);
     return "(" + num + ")/(" + den + ")";
   }
+  auto simple_script = [](const std::string& s) {
+    return s.size() == 1 && ((s[0] >= '0' && s[0] <= '9') || (s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z'));
+  };
   if (ln == "sSup") {
     std::string b, s;
     if (auto e = FindChildLocal(node, "e")) b = ExtractOmmlMath(e);
     if (auto sp = FindChildLocal(node, "sup")) s = ExtractOmmlMath(sp);
-    return b + "^(" + s + ")";
+    return b + (simple_script(s) ? ("^" + s) : ("^(" + s + ")"));
   }
   if (ln == "sSub") {
     std::string b, s;
     if (auto e = FindChildLocal(node, "e")) b = ExtractOmmlMath(e);
     if (auto sb = FindChildLocal(node, "sub")) s = ExtractOmmlMath(sb);
-    return b + "_(" + s + ")";
+    return b + (simple_script(s) ? ("_" + s) : ("_(" + s + ")"));
+  }
+  if (ln == "sSubSup") {
+    std::string b, sb_s, sp_s;
+    if (auto e = FindChildLocal(node, "e")) b = ExtractOmmlMath(e);
+    if (auto sb = FindChildLocal(node, "sub")) sb_s = ExtractOmmlMath(sb);
+    if (auto sp = FindChildLocal(node, "sup")) sp_s = ExtractOmmlMath(sp);
+    return b + (simple_script(sb_s) ? ("_" + sb_s) : ("_(" + sb_s + ")")) +
+           (simple_script(sp_s) ? ("^" + sp_s) : ("^(" + sp_s + ")"));
   }
   if (ln == "rad") {
     std::string e;
     if (auto en = FindChildLocal(node, "e")) e = ExtractOmmlMath(en);
     return "sqrt(" + e + ")";
+  }
+  if (ln == "m") {
+    // OMML matrix -> LaTeX \begin{pmatrix} ... \end{pmatrix}
+    std::string out = "\\begin{pmatrix}";
+    bool first_row = true;
+    for (pugi::xml_node ch : node.children()) {
+      if (ch.type() != pugi::node_element || NodeLocalName(ch) != "mr") continue;
+      if (!first_row) out += " \\\\ ";
+      first_row = false;
+      bool first_col = true;
+      for (pugi::xml_node cell : ch.children()) {
+        if (cell.type() != pugi::node_element || NodeLocalName(cell) != "e") continue;
+        if (!first_col) out += " & ";
+        first_col = false;
+        out += ExtractOmmlMath(cell);
+      }
+    }
+    out += "\\end{pmatrix}";
+    return out;
+  }
+  if (ln == "nary") {
+    std::string sym = "\\sum";
+    if (auto pr = FindChildLocal(node, "naryPr")) {
+      if (auto chr = FindChildLocal(pr, "chr")) {
+        if (auto v = AttrLocal(chr, "val")) {
+          if (*v == "\xE2\x88\xAB") sym = "\\int";
+          else if (*v == "\xE2\x88\x8F") sym = "\\prod";
+        }
+      }
+    }
+    std::string sub, sup, body;
+    if (auto sb = FindChildLocal(node, "sub")) sub = ExtractOmmlMath(sb);
+    if (auto sp = FindChildLocal(node, "sup")) sup = ExtractOmmlMath(sp);
+    if (auto en = FindChildLocal(node, "e")) body = ExtractOmmlMath(en);
+    std::string out = sym;
+    if (!sub.empty()) out += "_{" + sub + "}";
+    if (!sup.empty()) out += "^{" + sup + "}";
+    if (!body.empty()) out += " " + body;
+    return out;
+  }
+  if (ln == "d") {
+    std::string beg = "(", end = ")";
+    if (auto pr = FindChildLocal(node, "dPr")) {
+      if (auto bc = FindChildLocal(pr, "begChr")) if (auto v = AttrLocal(bc, "val")) beg = std::string(*v);
+      if (auto ec = FindChildLocal(pr, "endChr")) if (auto v = AttrLocal(ec, "val")) end = std::string(*v);
+    }
+    std::string inner;
+    bool first = true;
+    for (pugi::xml_node ch : node.children()) {
+      if (ch.type() != pugi::node_element || NodeLocalName(ch) != "e") continue;
+      if (!first) inner += ", ";
+      first = false;
+      inner += ExtractOmmlMath(ch);
+    }
+    if (inner.find("\\begin{pmatrix}") != std::string::npos) return inner;
+    return beg + inner + end;
   }
   std::string out;
   for (pugi::xml_node c : node.children()) {
@@ -329,7 +396,22 @@ void InspectDrawing(DocxCtx& ctx, pugi::xml_node node, OfficeParagraph& para,
                     ct_node = child;
                     break;
                   }
-                  if (cname == "lineChart" || cname == "line3DChart" || cname == "areaChart") {
+                  if (cname == "areaChart" || cname == "area3DChart") {
+                    ch.kind = ChartKind::Area;
+                    ct_node = child;
+                    if (auto gr = FindChildLocal(child, "grouping")) {
+                      const auto gv = AttrLocal(gr, "val").value_or("");
+                      ch.stacked = (gv == "stacked" || gv == "percentStacked");
+                      ch.percent_stacked = (gv == "percentStacked");
+                    }
+                    break;
+                  }
+                  if (cname == "scatterChart" || cname == "bubbleChart") {
+                    ch.kind = ChartKind::Scatter;
+                    ct_node = child;
+                    break;
+                  }
+                  if (cname == "lineChart" || cname == "line3DChart") {
                     ch.kind = ChartKind::Line;
                     ct_node = child;
                     break;

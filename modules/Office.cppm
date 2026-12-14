@@ -10,6 +10,7 @@ export module Office;
 export import huxerui;
 
 export namespace huxerui::office {
+  using huxerui::office::AnimationTrigger;
   using huxerui::office::BlockKind;
   using huxerui::office::BuildPrintableDocument;
   using huxerui::office::CellAddress;

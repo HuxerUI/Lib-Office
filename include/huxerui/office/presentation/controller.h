@@ -437,6 +437,20 @@ public:
   /// @return True if the selected elements support this operation and it was applied.
   bool SetSelectedElementAnimation(EntranceAnimation anim) const;
 
+  /// @brief Sets the animation trigger, duration, and delay on all currently selected animated elements.
+  /// @param trigger Start condition (OnClick, WithPrevious, or AfterPrevious).
+  /// @param duration_ms Playback duration in milliseconds (clamped to 100..10000).
+  /// @param delay_ms Start delay in milliseconds (clamped to 0..10000).
+  /// @return True if at least one selected element was updated.
+  bool SetSelectedElementAnimationTiming(AnimationTrigger trigger, std::uint32_t duration_ms,
+                                         std::uint32_t delay_ms) const;
+
+  /// @brief Moves an animated element earlier (delta < 0) or later (delta > 0) in the slide animation timeline.
+  /// @param element_index Zero-based element index on the active slide.
+  /// @param delta Signed shift in the animation timeline (-1 for earlier, +1 for later).
+  /// @return True if the timeline order changed.
+  bool MoveElementAnimationOrder(std::size_t element_index, int delta) const;
+
   /// @brief Updates presentation-wide Slide Master settings (logo, header, footer, colors, slide numbers).
   /// @param master Presentation-wide settings for shared slide decorations.
   /// @return True if the deck settings were applied to a loaded presentation.

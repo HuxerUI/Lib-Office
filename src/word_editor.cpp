@@ -1,6 +1,7 @@
 #include "internal/view_surfaces.h"
 #include "internal/comments.h"
 #include "internal/controller_access.h"
+#include "internal/microtex_backend.h"
 #include "internal/paint.h"
 #include "internal/para_layout.h"
 #include "internal/opc.h"
@@ -286,12 +287,24 @@ struct LaidOutRepeatHeaderCell {
   std::optional<ParagraphLayout> layout;
 };
 
+struct LaidOutEquation {
+  std::size_t block_index = 0;
+  std::size_t expr_index = 0;
+  std::size_t page_index = 0;
+  Rect bounds{};          // outer hit/selection frame
+  Rect dropdown_rect{};   // right-side Word-style equation dropdown chevron button
+  Point content_origin{}; // top-left origin for MicroTeXLayoutBatch::Paint
+  std::string expression;
+  MicroTeXLayoutBatch batch;
+};
+
 struct WordLayoutEngine {
   std::vector<LaidOutPage> pages;
   std::vector<WordSlot> slots;
   std::vector<LaidOutTableMeta> tables;
   std::vector<LaidOutRepeatHeaderCell> repeat_headers;
   std::vector<LaidOutBlockVisual> visuals;
+  std::vector<LaidOutEquation> equations;
   TextOffset total_length = 0;
   float total_height = 600.0F;
   float canvas_width = 800.0F;
@@ -313,6 +326,7 @@ struct WordLayoutEngine {
     tables.clear();
     repeat_headers.clear();
     visuals.clear();
+    equations.clear();
     total_length = 0;
     zoom = z;
     point_scale = WordPointScale(opts) * z;
@@ -572,16 +586,50 @@ struct WordLayoutEngine {
             keep_extra = bot_gap + std::max(base_sz, static_cast<float>(next.table.rows.front().min_height_pt) * point_scale);
           }
         }
+        // Pre-build cached MicroTeX TextLayout batches once during layout (ZERO MicroTeX / CoreText work during Paint!)
+        struct BuiltEquation {
+          std::size_t expr_index = 0;
+          std::string expression;
+          MicroTeXLayoutBatch batch;
+          float box_h = 0.0F;
+        };
+        std::vector<BuiltEquation> built_eqs;
+        float math_extra_h = 0.0F;
+        const float eq_avail_w = std::max(80.0F, content_w - left_indent - right_indent);
+        const float eq_pad_v = 10.0F * z;
+        const float eq_gap = 8.0F * z;
+        if (!para.math_expressions.empty()) {
+          const float mfs = std::max(12.0F, 15.5F * z);
+          const float max_mw = std::max(80.0F, eq_avail_w - 44.0F * z);
+          const Color math_ink = Color::Rgb(28, 33, 41);
+          built_eqs.reserve(para.math_expressions.size());
+          for (std::size_t mi = 0; mi < para.math_expressions.size(); ++mi) {
+            const auto& me = para.math_expressions[mi];
+            MicroTeXLayoutBatch batch = BuildMicroTeXLayoutBatch(measurer, me, mfs, max_mw, math_ink);
+            const float bh = batch.ok ? std::max(30.0F * z, batch.height + eq_pad_v * 2.0F) : (30.0F * z);
+            math_extra_h += bh + eq_gap;
+            built_eqs.push_back(BuiltEquation{
+                .expr_index = mi,
+                .expression = me,
+                .batch = std::move(batch),
+                .box_h = bh,
+            });
+          }
+        }
+        const bool eq_only_para = !built_eqs.empty() && slot.plain_text.empty();
+
         std::size_t first = 0;
         while (first < count) {
           const auto cr = pages.back().content_rect;
           const bool automatic_break = page_mode && !para.page_break_before && cursor_y <= cr.y + 0.01F;
           const float before = first || automatic_break ? 0.0F : top_gap;
           auto height = [&](std::size_t n) {
-            return before + line_y(first + n) - line_y(first) + (first + n == count ? keep_extra : 0.0F);
+            const float text_span = eq_only_para ? 0.0F : (line_y(first + n) - line_y(first));
+            return before + text_span + (first + n == count ? (math_extra_h + keep_extra) : 0.0F);
           };
           const auto n = page_mode ? FitWordLines(count - first, cr.y + cr.height - cursor_y, cr.height,
-              cursor_y <= cr.y + 0.01F, para.keep_lines_together || para.keep_with_next, para.widow_control, height)
+              cursor_y <= cr.y + 0.01F, para.keep_lines_together || para.keep_with_next || eq_only_para,
+              para.widow_control, height)
               : count;
           if (!n) {
             advance_column();
@@ -589,18 +637,51 @@ struct WordLayoutEngine {
           }
           const float cx = active_col_x();
           const float y = cursor_y + before;
-          const float h = line_y(first + n) - line_y(first);
+          const float h = eq_only_para ? 0.0F : (line_y(first + n) - line_y(first));
           WordFragment& part = first ? slot.continuations.emplace_back() : static_cast<WordFragment&>(slot);
           part.page_index = pages.size() - 1;
           part.text_origin = {cx + text_x_rel, y - line_y(first)};
           const float pad_top = first ? 0.0F : 2.0F;
           const float pad_bottom = first + n == count ? 2.0F : 0.0F;
-          part.box_rect = {cx + left_indent, y - pad_top, std::max(80.0F, content_w - left_indent - right_indent),
-                           h + pad_top + pad_bottom};
+          const float tail_math_h = (first + n == count) ? math_extra_h : 0.0F;
+          part.box_rect = {cx + left_indent, y - pad_top, eq_avail_w,
+                           h + pad_top + pad_bottom + tail_math_h};
+          if (first + n == count && !built_eqs.empty()) {
+            const float handle_l = 13.0F * z;
+            const float handle_r = 18.0F * z;
+            const float inner_pad_x = 12.0F * z;
+            float my = y + (eq_only_para ? 0.0F : (h + 4.0F * z));
+            for (auto& beq : built_eqs) {
+              const float content_w_eq = beq.batch.ok ? beq.batch.width : (120.0F * z);
+              const float bw = std::min(eq_avail_w,
+                                        std::max(108.0F * z, content_w_eq + handle_l + handle_r + inner_pad_x * 2.0F));
+              float bx = cx + left_indent;
+              if (para.align == ParagraphAlign::Right) {
+                bx = cx + left_indent + std::max(0.0F, eq_avail_w - bw);
+              } else if (para.align == ParagraphAlign::Center || eq_only_para) {
+                bx = cx + left_indent + std::max(0.0F, (eq_avail_w - bw) * 0.5F);
+              }
+              const Rect mb{bx, my, bw, beq.box_h};
+              const float inner_w = std::max(0.0F, bw - handle_l - handle_r);
+              const float rx = mb.x + handle_l + std::max(0.0F, (inner_w - content_w_eq) * 0.5F);
+              const float ry = mb.y + std::max(2.0F * z, (mb.height - (beq.batch.ok ? beq.batch.height : 16.0F * z)) * 0.5F);
+              equations.push_back(LaidOutEquation{
+                  .block_index = bi,
+                  .expr_index = beq.expr_index,
+                  .page_index = part.page_index,
+                  .bounds = mb,
+                  .dropdown_rect = Rect{mb.x + mb.width - handle_r, mb.y, handle_r, mb.height},
+                  .content_origin = Point{rx, ry},
+                  .expression = std::move(beq.expression),
+                  .batch = std::move(beq.batch),
+              });
+              my += beq.box_h + eq_gap;
+            }
+          }
           if (!first) {
             slot.marker_rect = {cx + left_indent + ig.first_offset, y, std::max(0.0F, marker_w - 4.0F * z), base_sz * 1.4F};
           }
-          cursor_y = y + h + bot_gap;
+          cursor_y = y + h + tail_math_h + bot_gap;
           first += n;
           if (first < count) advance_column();
         }
@@ -1352,6 +1433,7 @@ struct WordEditorState {
   std::size_t last_ctx_block = 0;
   std::size_t last_ctx_row = 0;
   std::size_t last_ctx_col = 0;
+  std::optional<std::pair<std::size_t, std::size_t>> selected_equation;
 };
 
 class WordRichClient final : public TextInputClient, public TextSelectionClient {
@@ -1762,8 +1844,17 @@ public:
       }
       return TextInputKeyResult::Handled;
     }
-    // Delete/Backspace removes a selected visual object (Image / Chart / Video)
+    // Delete/Backspace removes a selected equation or visual object (Image / Chart / Video)
     if ((event.key == Key::Delete || event.key == Key::Backspace) && shared_->options.editable) {
+      if (shared_->selected_equation.has_value()) {
+        const auto [eq_blk, eq_idx] = *shared_->selected_equation;
+        shared_->selected_equation.reset();
+        if (shared_->controller.Word().DeleteEquation(eq_blk, eq_idx)) {
+          has_doc_selection_ = false;
+          ++content_bump_;
+          return TextInputKeyResult::Handled;
+        }
+      }
       auto doc = ControllerAccess::SharedDoc(shared_->controller);
       const std::size_t sb = shared_->controller.Word().SelectedBlockIndex();
       if (doc && doc->AsWord() && sb < doc->AsWord()->blocks.size()) {
@@ -2366,6 +2457,7 @@ private:
     if (b0 < sl.plain_text.size() && IsWordChar(static_cast<unsigned char>(sl.plain_text[b0]))) {
       while (s > 0) {
         const TextOffset p = sl.layout->PreviousCaretOffset(s);
+        if (p >= s) break;
         const std::size_t bp = Utf16OffsetToUtf8Byte(sl.plain_text, static_cast<std::size_t>(p));
         if (bp >= sl.plain_text.size() || !IsWordChar(static_cast<unsigned char>(sl.plain_text[bp]))) break;
         s = p;
@@ -2373,7 +2465,9 @@ private:
       while (e < sl.Length()) {
         const std::size_t be = Utf16OffsetToUtf8Byte(sl.plain_text, static_cast<std::size_t>(e));
         if (be >= sl.plain_text.size() || !IsWordChar(static_cast<unsigned char>(sl.plain_text[be]))) break;
-        e = sl.layout->NextCaretOffset(e);
+        const TextOffset nxt = sl.layout->NextCaretOffset(e);
+        if (nxt <= e) break;
+        e = nxt;
       }
     }
     return {sl.doc_start + s, sl.doc_start + e};
@@ -2613,12 +2707,30 @@ public:
   void OnHover(ViewNode&, const HoverEvent& event) override {
     if (event.type == HoverEventType::Leave) {
       last_hover_pos_.reset();
+      if (hovered_equation_.has_value()) {
+        hovered_equation_.reset();
+        InvalidatePaint();
+      }
       if (!resize_drag_ && !visual_resize_drag_ && !drag_pointer_id_) {
         SetCursor(PointerCursorKind::Default);
       }
       return;
     }
     last_hover_pos_ = event.position;
+    if (client_ && client_->Layout().valid) {
+      const Point doc_pt = client_->NodeToDoc(event.position);
+      std::optional<std::pair<std::size_t, std::size_t>> hit_eq;
+      for (const auto& eq : client_->Layout().equations) {
+        if (eq.bounds.Contains(doc_pt)) {
+          hit_eq = {eq.block_index, eq.expr_index};
+          break;
+        }
+      }
+      if (hit_eq != hovered_equation_) {
+        hovered_equation_ = hit_eq;
+        InvalidatePaint();
+      }
+    }
     if (resize_drag_) {
       SetCursor(resize_drag_->is_col ? PointerCursorKind::ResizeHorizontal : PointerCursorKind::ResizeVertical);
       return;
@@ -2743,6 +2855,25 @@ public:
         }
         if (client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None) {
           return PointerResult::Handled;
+        }
+
+        // Hit-test Word Equations (single-click selects Word Content Control frame; double-click or chevron opens editor)
+        for (const auto& eq : client_->Layout().equations) {
+          if (!eq.bounds.Contains(doc_pt)) continue;
+          shared_->selected_equation = {eq.block_index, eq.expr_index};
+          shared_->controller.Word().SelectBlock(eq.block_index);
+          const bool hit_dropdown = eq.dropdown_rect.Contains(doc_pt);
+          if (shared_->options.editable && shared_->callbacks.on_edit_equation &&
+              (click_count_ >= 2 || hit_dropdown)) {
+            const Point anchor_local = client_->DocToNode(Point{eq.bounds.x, eq.bounds.y + eq.bounds.height + 4.0F});
+            shared_->callbacks.on_edit_equation(eq.block_index, eq.expr_index, eq.expression,
+                                                node.LocalToWindow(anchor_local));
+          }
+          InvalidatePaint();
+          return PointerResult::Handled;
+        }
+        if (shared_->selected_equation.has_value()) {
+          shared_->selected_equation.reset();
         }
 
         // Hit-test 8 resize handles and body of visual blocks (Images / Charts / Videos)
@@ -3397,24 +3528,6 @@ public:
                          accent, CornerRadii{1.5F});
         }
       });
-      if (doc && doc->AsWord() && sl.block_index < doc->AsWord()->blocks.size()) {
-        const auto& blk = doc->AsWord()->blocks[sl.block_index];
-        if (blk.kind == BlockKind::Paragraph && !blk.paragraph.math_expressions.empty()) {
-          std::string mtext = "fx  ";
-          for (std::size_t mi = 0; mi < blk.paragraph.math_expressions.size(); ++mi) {
-            if (mi > 0) mtext += "  ;  ";
-            mtext += blk.paragraph.math_expressions[mi];
-          }
-          const Rect mb{sl.box_rect.x + 2.0F, sl.box_rect.y + std::max(0.0F, sl.box_rect.height - 20.0F * z),
-                        std::min(sl.box_rect.width - 4.0F, std::max(120.0F * z, static_cast<float>(mtext.size()) * 7.0F * z)),
-                        19.0F * z};
-          paint.DrawRect(mb, Color::Rgb(239, 246, 255, 0.92F), CornerRadii{4.0F});
-          paint.DrawBorder(mb, Color::Rgb(147, 197, 253), StrokeStyle{.width = 0.85F}, CornerRadii{4.0F});
-          paint.DrawText({mb.x + 6.0F * z, mb.y, mb.width - 12.0F * z, mb.height}, mtext,
-                         TextStyle{Font::System(10.5F * z).WithSlant(FontSlant::Italic), Color::Rgb(30, 58, 138)},
-                         TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
-        }
-      }
       if (!sl.marker_text.empty()) {
         paint.DrawText(sl.marker_rect, sl.marker_text,
                        TextStyle{Font::System(12.5F * z).WithWeight(FontWeight::SemiBold),
@@ -3487,6 +3600,46 @@ public:
       }
     }
 
+    // 5b. Paint pre-shaped MicroTeX Equations (O(1) cached TextLayout replay; mainstream Word visual states)
+    for (const auto& eq : layout.equations) {
+      if (!eq.bounds.Intersects(visible)) continue;
+      const auto key = std::make_pair(eq.block_index, eq.expr_index);
+      const bool is_selected = shared_->selected_equation.has_value() && *shared_->selected_equation == key;
+      const bool is_hovered = !is_selected && hovered_equation_.has_value() && *hovered_equation_ == key;
+      const Rect& mb = eq.bounds;
+      if (is_selected) {
+        // Mainstream Word Equation Content Control Frame: subtle accent wash + crisp thin border + left grip + right chevron
+        paint.DrawRect(mb, Color::Rgb(43, 87, 154, 0.045F), CornerRadii{3.0F});
+        paint.DrawBorder(mb, Color::Rgb(43, 87, 154, 0.72F), StrokeStyle{.width = 1.0F}, CornerRadii{3.0F});
+        const float lw = 13.0F * z;
+        const Rect grip{mb.x + 0.5F, mb.y + 0.5F, lw, std::max(0.0F, mb.height - 1.0F)};
+        paint.DrawRect(grip, Color::Rgb(219, 231, 248, 0.92F), CornerRadii{2.5F, 0.0F, 0.0F, 2.5F});
+        const float gx = grip.x + grip.width * 0.5F;
+        const float gy_mid = grip.y + grip.height * 0.5F;
+        for (int di = -1; di <= 1; ++di) {
+          paint.DrawRect({gx - 1.1F, gy_mid + static_cast<float>(di) * 3.6F * z - 1.1F, 2.2F, 2.2F},
+                         Color::Rgb(86, 118, 168), CornerRadii{1.1F});
+        }
+        const Rect dd{eq.dropdown_rect.x, mb.y + 0.5F, std::max(0.0F, eq.dropdown_rect.width - 0.5F),
+                      std::max(0.0F, mb.height - 1.0F)};
+        paint.DrawRect(dd, Color::Rgb(233, 241, 252, 0.92F), CornerRadii{0.0F, 2.5F, 2.5F, 0.0F});
+        paint.DrawLine({dd.x, mb.y}, {dd.x, mb.y + mb.height}, Color::Rgb(168, 196, 236), StrokeStyle{.width = 0.85F});
+        paint.DrawText(dd, "\xE2\x96\xBE",
+                       TextStyle{Font::System(9.5F * z), Color::Rgb(43, 87, 154)},
+                       TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+      } else if (is_hovered) {
+        paint.DrawRect(mb, Color::Rgb(15, 23, 42, 0.038F), CornerRadii{3.0F});
+        paint.DrawBorder(mb, Color::Rgb(203, 213, 225, 0.9F), StrokeStyle{.width = 0.85F}, CornerRadii{3.0F});
+      }
+      if (eq.batch.ok) {
+        eq.batch.Paint(paint, eq.content_origin.x, eq.content_origin.y);
+      } else {
+        paint.DrawText({mb.x + 16.0F * z, mb.y, std::max(20.0F, mb.width - 36.0F * z), mb.height}, eq.expression,
+                       TextStyle{Font::System(11.5F * z).WithSlant(FontSlant::Italic), Color::Rgb(28, 33, 41)},
+                       TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+      }
+    }
+
     // 6. Paint IME composition underline
     if (const auto comp = client_->CompositionRange()) {
       for (const Rect& cr : layout.RangeRects(*comp)) {
@@ -3494,8 +3647,9 @@ public:
       }
     }
 
-    // 7. Paint live blinking rich-text caret!
+    // 7. Paint live blinking rich-text caret! (Suppressed while a Word Equation Content Control is selected)
     if (shared_->options.editable && node.IsFocused() && sel.IsCollapsed() &&
+        !shared_->selected_equation.has_value() &&
         client_->HeaderFooterMode() == WordRichClient::HeaderFooterEditMode::None &&
         (caret_visible_ || client_->CompositionRange().has_value())) {
       Rect caret = layout.CaretRect({sel.active, sel.affinity});
@@ -3620,6 +3774,13 @@ private:
         }
       }
 
+      // 2b. Word Equation frames
+      for (const auto& eq : layout.equations) {
+        if (eq.bounds.Contains(doc_pt)) {
+          return PointerCursorKind::Hand;
+        }
+      }
+
       // 3. Visual object (Image / Chart / Video / TOC / Break markers) 8 resize handles & body
       for (const auto& vis : layout.visuals) {
         if (vis.kind == BlockKind::Toc) {
@@ -3715,6 +3876,7 @@ private:
   std::optional<TableResizeDrag> resize_drag_;
   std::optional<std::int64_t> drag_pointer_id_;
   std::optional<Point> last_hover_pos_;
+  std::optional<std::pair<std::size_t, std::size_t>> hovered_equation_;
   Point drag_pos_{};
   std::chrono::steady_clock::time_point last_click_time_{};
   Point last_click_pos_{};

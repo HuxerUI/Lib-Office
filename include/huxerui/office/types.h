@@ -190,6 +190,8 @@ struct OpenOptions {
   /// Normalize Windows backslashes, allow case-insensitive OPC part lookup, and tolerate missing
   /// [Content_Types].xml overrides commonly produced by WPS Office and third-party generators.
   bool wps_compatibility_mode = true;
+  /// Optional UTF-8 password used to decrypt ECMA-376 Agile Encrypted (.docx/.xlsx/.pptx) containers.
+  std::string password;
 
   bool operator==(const OpenOptions&) const = default;
 };
@@ -240,6 +242,8 @@ struct WriteOptions {
   bool compress = true;
   /// Populate docProps/app.xml with "HuxerUI Lib-Office" when DocumentMetadata::application is empty.
   bool set_default_producer = true;
+  /// Optional UTF-8 password to encrypt the saved OOXML container using ECMA-376 Agile Encryption (AES-256-CBC + SHA-512).
+  std::string password;
 
   bool operator==(const WriteOptions&) const = default;
 };

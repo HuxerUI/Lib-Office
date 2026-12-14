@@ -83,6 +83,8 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
   auto picture_anchor = UseViewHandle();
   auto video_anchor = UseViewHandle();
   auto chart_anchor = UseViewHandle();
+  auto footnote_anchor = UseViewHandle();
+  auto equation_anchor = UseViewHandle();
   auto link_anchor = UseViewHandle();
   auto hf_anchor = UseViewHandle();
   auto margin_anchor = UseViewHandle();
@@ -523,6 +525,12 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
           FlatToolBtn(OfficeIcon(IconKind::Chart, Color::Rgb(33, 115, 70), 16.0F), Tr(strings::btn_line_chart), pal,
                       cb.kind == ChartKind::Line, true,
                       [controller, sel_block] { controller.Word().SetChartKind(sel_block, ChartKind::Line); }),
+          FlatToolBtn(OfficeIcon(IconKind::Chart, Color::Rgb(14, 165, 233), 16.0F), Tr(strings::btn_area_chart), pal,
+                      cb.kind == ChartKind::Area, true,
+                      [controller, sel_block] { controller.Word().SetChartKind(sel_block, ChartKind::Area); }),
+          FlatToolBtn(OfficeIcon(IconKind::Chart, Color::Rgb(124, 58, 237), 16.0F), Tr(strings::btn_scatter_chart), pal,
+                      cb.kind == ChartKind::Scatter, true,
+                      [controller, sel_block] { controller.Word().SetChartKind(sel_block, ChartKind::Scatter); }),
           FlatToolBtn(OfficeIcon(IconKind::Palette, Color::Rgb(210, 71, 38), 16.0F), Tr(strings::btn_pie_chart), pal,
                       cb.kind == ChartKind::Pie, true,
                       [controller, sel_block] { controller.Word().SetChartKind(sel_block, ChartKind::Pie); }),
@@ -1283,6 +1291,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             FlatToolBtn(OfficeIcon(IconKind::Chart, pal.accent, 16.0F), Tr(strings::btn_chart), pal, false, true,
                         [popup, chart_anchor, pal, controller,
                          l_bar = Tr(strings::btn_bar_chart), l_line = Tr(strings::btn_line_chart),
+                         l_area = Tr(strings::btn_area_chart), l_scatter = Tr(strings::btn_scatter_chart),
                          l_pie = Tr(strings::btn_pie_chart)] {
                           ShowOfficeMenuPopup(popup, chart_anchor, pal, {
                               {.label = l_bar, .icon = IconKind::Chart, .on_select = [controller] {
@@ -1294,23 +1303,38 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                                     {ActionText(strings::doc_jan), ActionText(strings::doc_feb), ActionText(strings::doc_mar),
                                      ActionText(strings::doc_apr), ActionText(strings::doc_may)}, {42, 55, 63, 78, 95});
                               }},
+                              {.label = l_area, .icon = IconKind::Chart, .on_select = [controller] {
+                                controller.Word().InsertChart(ChartKind::Area, ActionText(strings::doc_trend),
+                                    {ActionText(strings::doc_jan), ActionText(strings::doc_feb), ActionText(strings::doc_mar),
+                                     ActionText(strings::doc_apr), ActionText(strings::doc_may)}, {36, 52, 68, 84, 102});
+                              }},
+                              {.label = l_scatter, .icon = IconKind::Chart, .on_select = [controller] {
+                                controller.Word().InsertChart(ChartKind::Scatter, ActionText(strings::doc_trend),
+                                                              {"1", "2", "3", "4", "5"}, {24, 48, 39, 72, 91});
+                              }},
                               {.label = l_pie, .icon = IconKind::Palette, .on_select = [controller] {
                                 controller.Word().InsertChart(ChartKind::Pie, ActionText(strings::doc_mix),
                                     {ActionText(strings::doc_apac), ActionText(strings::doc_emea), ActionText(strings::doc_americas)},
                                     {156, 112, 248});
                               }},
-                          }, 148.0F);
+                          }, 160.0F);
                         }, true).With(chart_anchor),
             FlatToolBtn(OfficeIcon(IconKind::TextBox, pal.accent, 16.0F), Tr(strings::btn_textbox), pal, false, true,
                         [controller] { controller.Word().InsertTextBox(ActionText(strings::doc_callout)); }),
             FlatToolBtn(OfficeIcon(IconKind::NumberList, pal.accent, 16.0F), Tr(strings::btn_toc), pal, false, true,
                         [controller] { controller.Word().InsertTableOfContents(); }),
             FlatToolBtn(OfficeIcon(IconKind::Comment, pal.accent, 16.0F), Tr(strings::btn_footnote), pal, false, true,
-                        [popup, link_anchor, pal, controller] {
-                          popup.Show(link_anchor, [controller, pal](PopupContext ctx) -> View {
+                        [popup, footnote_anchor, pal, controller] {
+                          popup.Show(footnote_anchor, [controller, pal](PopupContext ctx) -> View {
                             return OfficePopoverShell(FootnotePopoverBody(controller, pal, ctx), 272.0F, pal);
                           }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
-                        }),
+                        }).With(footnote_anchor),
+            FlatToolBtn(OfficeIcon(IconKind::FormulaFx, pal.accent, 16.0F), Tr(strings::btn_equation), pal, false, true,
+                        [popup, equation_anchor, pal, controller] {
+                          popup.Show(equation_anchor, [controller, pal](PopupContext ctx) -> View {
+                            return OfficePopoverShell(EquationPopoverBody(controller, pal, ctx), 300.0F, pal);
+                          }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+                        }).With(equation_anchor),
           }.With(Spacing(2.0F)),
           Tr(strings::grp_media), pal));
 
@@ -1373,6 +1397,10 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                         [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Bar); }),
             FlatToolBtn(OfficeIcon(IconKind::Chart, Color::Rgb(43, 87, 154), 16.0F), Tr(strings::btn_line_chart), pal, false, true,
                         [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Line); }),
+            FlatToolBtn(OfficeIcon(IconKind::Chart, Color::Rgb(14, 165, 233), 16.0F), Tr(strings::btn_area_chart), pal, false, true,
+                        [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Area); }),
+            FlatToolBtn(OfficeIcon(IconKind::Chart, Color::Rgb(124, 58, 237), 16.0F), Tr(strings::btn_scatter_chart), pal, false, true,
+                        [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Scatter); }),
             FlatToolBtn(OfficeIcon(IconKind::Palette, Color::Rgb(210, 71, 38), 16.0F), Tr(strings::btn_pie_chart), pal, false, true,
                         [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Pie); }),
           }.With(Spacing(3.0F)),
@@ -1389,6 +1417,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             FlatToolBtn(OfficeIcon(IconKind::Chart, pal.accent, 16.0F), Tr(strings::btn_chart), pal, false, true,
                         [popup, chart_anchor, pal, controller,
                          l_bar = Tr(strings::btn_bar_chart), l_line = Tr(strings::btn_line_chart),
+                         l_area = Tr(strings::btn_area_chart), l_scatter = Tr(strings::btn_scatter_chart),
                          l_pie = Tr(strings::btn_pie_chart)] {
                           ShowOfficeMenuPopup(popup, chart_anchor, pal, {
                               {.label = l_bar, .icon = IconKind::Chart, .on_select = [controller] {
@@ -1397,10 +1426,16 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                               {.label = l_line, .icon = IconKind::Chart, .on_select = [controller] {
                                 controller.Presentation().AddChart(ChartKind::Line, ActionText(strings::doc_trend));
                               }},
+                              {.label = l_area, .icon = IconKind::Chart, .on_select = [controller] {
+                                controller.Presentation().AddChart(ChartKind::Area, ActionText(strings::doc_trend));
+                              }},
+                              {.label = l_scatter, .icon = IconKind::Chart, .on_select = [controller] {
+                                controller.Presentation().AddChart(ChartKind::Scatter, ActionText(strings::doc_trend));
+                              }},
                               {.label = l_pie, .icon = IconKind::Palette, .on_select = [controller] {
                                 controller.Presentation().AddChart(ChartKind::Pie, ActionText(strings::doc_share));
                               }},
-                          }, 144.0F);
+                          }, 156.0F);
                         }, true).With(chart_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Table, pal.accent, 16.0F), Tr(strings::btn_table), pal, false, true,
                         [popup, table_anchor, pal, controller] {

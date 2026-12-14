@@ -1,5 +1,6 @@
 #include "internal/format_writers.h"
 #include "internal/comments.h"
+#include "internal/math_layout.h"
 #include "internal/opc.h"
 #include "internal/word_fields.h"
 
@@ -193,8 +194,49 @@ pugi::xml_node AppendDocxParagraph(pugi::xml_node parent,
     for (const auto& expr : p.math_expressions) {
       if (expr.empty()) continue;
       auto om = pnode.append_child("m:oMath");
-      auto mr = om.append_child("m:r");
-      mr.append_child("m:t").text().set(expr.c_str());
+      // Native OOXML matrix serialization for LaTeX \begin{pmatrix|bmatrix|matrix} ... \end{...}
+      const std::size_t mat_beg = expr.find("\\begin{");
+      const std::size_t mat_end = (mat_beg != std::string::npos) ? expr.find("\\end{", mat_beg) : std::string::npos;
+      if (mat_beg != std::string::npos && mat_end != std::string::npos) {
+        const std::size_t env_end = expr.find('}', mat_beg + 7);
+        const std::string env = (env_end != std::string::npos) ? expr.substr(mat_beg + 7, env_end - (mat_beg + 7)) : "";
+        if ((env == "pmatrix" || env == "bmatrix" || env == "matrix") && env_end != std::string::npos && env_end < mat_end) {
+          if (mat_beg > 0) EmitOmmlNode(om, ParseMathExpression(expr.substr(0, mat_beg)));
+          pugi::xml_node mat_parent = om;
+          if (env == "pmatrix" || env == "bmatrix") {
+            auto d = om.append_child("m:d");
+            auto dpr = d.append_child("m:dPr");
+            dpr.append_child("m:begChr").append_attribute("m:val") = (env == "bmatrix") ? "[" : "(";
+            dpr.append_child("m:endChr").append_attribute("m:val") = (env == "bmatrix") ? "]" : ")";
+            mat_parent = d.append_child("m:e");
+          }
+          auto mnode = mat_parent.append_child("m:m");
+          const std::string body = expr.substr(env_end + 1, mat_end - (env_end + 1));
+          std::size_t rpos = 0;
+          while (rpos <= body.size()) {
+            const std::size_t rsep = body.find("\\\\", rpos);
+            const std::string row_s = (rsep == std::string::npos) ? body.substr(rpos) : body.substr(rpos, rsep - rpos);
+            auto mr = mnode.append_child("m:mr");
+            std::size_t cpos = 0;
+            while (cpos <= row_s.size()) {
+              const std::size_t csep = row_s.find('&', cpos);
+              const std::string cell_s = (csep == std::string::npos) ? row_s.substr(cpos) : row_s.substr(cpos, csep - cpos);
+              auto ce = mr.append_child("m:e");
+              EmitOmmlNode(ce, ParseMathExpression(cell_s));
+              if (csep == std::string::npos) break;
+              cpos = csep + 1;
+            }
+            if (rsep == std::string::npos) break;
+            rpos = rsep + 2;
+          }
+          const std::size_t tail_start = expr.find('}', mat_end);
+          if (tail_start != std::string::npos && tail_start + 1 < expr.size()) {
+            EmitOmmlNode(om, ParseMathExpression(expr.substr(tail_start + 1)));
+          }
+          continue;
+        }
+      }
+      EmitOmmlNode(om, ParseMathExpression(expr));
     }
   }
   if (!p.bookmarks.empty()) {

@@ -194,6 +194,10 @@ View TocSettingsPopoverBody(OfficeController controller, OfficePalette pal, Popu
 
 View FootnotePopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);
 
+View EquationPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
+                         std::optional<std::pair<std::size_t, std::size_t>> edit_target = std::nullopt,
+                         std::string initial_expr = {});
+
 View CustomMarginsPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);
 
 View CustomWatermarkPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx);

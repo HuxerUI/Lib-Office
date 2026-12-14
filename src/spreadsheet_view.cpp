@@ -93,7 +93,7 @@ struct SpreadsheetSharedState {
 };
 
 struct SheetChartLabels {
-  std::string chart, edit, line, pie, bar, series;
+  std::string chart, edit, line, area, scatter, pie, bar, series;
   bool operator==(const SheetChartLabels&) const = default;
 };
 
@@ -315,18 +315,23 @@ public:
               InvalidatePaint();
               return PointerResult::Handled;
             }
-            const Rect kind_btn{cr.x + cr.width - 66.0F, cr.y + 5.0F, 38.0F, 18.0F};
+            const Rect kind_btn{cr.x + cr.width - 74.0F, cr.y + 5.0F, 46.0F, 18.0F};
             if (shared_->options.editable && kind_btn.Contains(event.position)) {
               const ChartKind cur = ws.charts[ci].kind;
-              const ChartKind next = (cur == ChartKind::Bar)
-                                         ? ChartKind::Line
-                                         : (cur == ChartKind::Line ? ChartKind::Pie : ChartKind::Bar);
+              ChartKind next = ChartKind::Bar;
+              switch (cur) {
+                case ChartKind::Bar: next = ChartKind::Line; break;
+                case ChartKind::Line: next = ChartKind::Area; break;
+                case ChartKind::Area: next = ChartKind::Scatter; break;
+                case ChartKind::Scatter: next = ChartKind::Pie; break;
+                case ChartKind::Pie: next = ChartKind::Bar; break;
+              }
               shared_->controller.Spreadsheet().SetSheetChartKind(ci, next);
               dirty_paint_ = true;
               InvalidatePaint();
               return PointerResult::Handled;
             }
-            const Rect edit_btn{cr.x + cr.width - 108.0F, cr.y + 5.0F, 38.0F, 18.0F};
+            const Rect edit_btn{cr.x + cr.width - 116.0F, cr.y + 5.0F, 38.0F, 18.0F};
             if (shared_->options.editable && edit_btn.Contains(event.position)) {
               if (shared_->callbacks.on_edit_chart) {
                 shared_->callbacks.on_edit_chart(ci, node.LocalToWindow(Point{std::max(m.row_hdr_w, cr.x), std::max(m.col_hdr_h, cr.y + 30.0F)}));
@@ -985,6 +990,18 @@ public:
                                                   .vertical_align = ToTextVerticalAlign(cell->vertical_align),
                                                   .wrap = cell->wrap_text ? TextWrap::Word : TextWrap::NoWrap}});
         }
+        // Excel-style top-left corner error triangle on formula errors (#SPILL!, #REF!, #DIV/0!, #VALUE!, etc.)
+        if (cell->type == CellValueType::Error) {
+          const Color tri_col = (cell->DisplayText() == "#SPILL!")
+                                    ? Color::Rgb(217, 119, 6)
+                                    : Color::Rgb(33, 115, 70);
+          Path tri;
+          tri.MoveTo({x + 0.5F, y + 0.5F});
+          tri.LineTo({x + 7.5F, y + 0.5F});
+          tri.LineTo({x + 0.5F, y + 7.5F});
+          tri.Close();
+          paint.FillPath(tri, tri_col);
+        }
         // Explicit user cell borders drawn over gridlines
         if (cell->border_top || cell->border_bottom || cell->border_left || cell->border_right) {
           const Color bc = cell->border_rgb.empty() ? cell_border_default
@@ -1063,6 +1080,40 @@ public:
           paint.DrawRect(mr, is_active ? Color::Rgb(249, 115, 22, 0.28F) : Color::Rgb(250, 204, 21, 0.26F));
           if (is_active) {
             paint.DrawBorder(mr, Color::Rgb(234, 88, 12), line2);
+          }
+        }
+      }
+      // Excel-style thin blue outer bounding frame around an active dynamic-array spill region
+      if (const OfficeCell* ac = lookup_cell(sel.anchor_row, sel.anchor_col)) {
+        const auto is_spill_member = [&](std::uint32_t rr, std::uint32_t cc) {
+          const OfficeCell* c = lookup_cell(rr, cc);
+          return c && c->is_spilled;
+        };
+        const bool in_spill = ac->is_spilled ||
+                              (!ac->formula.empty() &&
+                               (is_spill_member(sel.anchor_row + 1, sel.anchor_col) ||
+                                is_spill_member(sel.anchor_row, sel.anchor_col + 1)));
+        if (in_spill) {
+          std::uint32_t sp_r0 = sel.anchor_row;
+          std::uint32_t sp_c0 = sel.anchor_col;
+          while (sp_r0 > 1 && is_spill_member(sp_r0, sp_c0)) --sp_r0;
+          if (!lookup_cell(sp_r0, sp_c0) || lookup_cell(sp_r0, sp_c0)->formula.empty()) {
+            while (sp_c0 > 1 && is_spill_member(sp_r0, sp_c0)) --sp_c0;
+          }
+          std::uint32_t sp_r1 = sp_r0;
+          std::uint32_t sp_c1 = sp_c0;
+          while (sp_r1 < m.total_rows && is_spill_member(sp_r1 + 1, sp_c0)) ++sp_r1;
+          while (sp_c1 < m.total_cols && is_spill_member(sp_r0, sp_c1 + 1)) ++sp_c1;
+          if (sp_r1 > sp_r0 || sp_c1 > sp_c0) {
+            const Rect sp_rect{CellLeftX(sp_c0, m, sx, is_frozen_c), CellTopY(sp_r0, m, sy, is_frozen_r),
+                               CellRightX(sp_c1, m, sx, is_frozen_c) - CellLeftX(sp_c0, m, sx, is_frozen_c),
+                               CellBottomY(sp_r1, m, sy, is_frozen_r) - CellTopY(sp_r0, m, sy, is_frozen_r)};
+            if (sp_rect.Intersects(clip_rect)) {
+              paint.DrawRect(sp_rect, Color::Rgb(59, 130, 246, 0.045F));
+              paint.DrawBorder({sp_rect.x + 0.5F, sp_rect.y + 0.5F,
+                                std::max(0.0F, sp_rect.width - 1.0F), std::max(0.0F, sp_rect.height - 1.0F)},
+                               Color::Rgb(59, 130, 246, 0.88F), StrokeStyle{.width = 1.5F});
+            }
           }
         }
       }
@@ -1585,19 +1636,22 @@ private:
     paint.DrawRect({r.x + 1.0F, r.y + 1.0F, r.width - 2.0F, 28.0F}, Color::Rgb(248, 250, 252), CornerRadii{5.0F});
     paint.DrawLine({r.x, r.y + 29.0F}, {r.x + r.width, r.y + 29.0F}, Color::Rgb(226, 232, 240), StrokeStyle{.width = 1.0F});
     const std::string title = ch.title.empty() ? labels_.chart : ch.title;
-    paint.DrawText({r.x + 10.0F, r.y + 4.0F, std::max(0.0F, r.width - 122.0F), 22.0F}, title,
+    paint.DrawText({r.x + 10.0F, r.y + 4.0F, std::max(0.0F, r.width - 130.0F), 22.0F}, title,
                    TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(30, 41, 59)},
                    TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
     // Edit button
-    const Rect eb{r.x + r.width - 108.0F, r.y + 5.0F, 38.0F, 18.0F};
+    const Rect eb{r.x + r.width - 116.0F, r.y + 5.0F, 38.0F, 18.0F};
     paint.DrawRect(eb, Color::Rgb(239, 246, 255), CornerRadii{4.0F});
     paint.DrawText(eb, labels_.edit, TextStyle{Font::System(9.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(37, 99, 235)},
                    TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
     // Chart kind switcher badge
-    const Rect kb{r.x + r.width - 66.0F, r.y + 5.0F, 38.0F, 18.0F};
+    const Rect kb{r.x + r.width - 74.0F, r.y + 5.0F, 46.0F, 18.0F};
     paint.DrawRect(kb, Color::Rgb(232, 244, 238), CornerRadii{4.0F});
-    const auto& klabel = ch.kind == ChartKind::Line ? labels_.line : (ch.kind == ChartKind::Pie ? labels_.pie : labels_.bar);
-    paint.DrawText(kb, klabel, TextStyle{Font::System(9.5F).WithWeight(FontWeight::SemiBold), accent},
+    const std::string& klabel = (ch.kind == ChartKind::Line) ? labels_.line
+                              : (ch.kind == ChartKind::Area) ? labels_.area
+                              : (ch.kind == ChartKind::Scatter) ? labels_.scatter
+                              : (ch.kind == ChartKind::Pie) ? labels_.pie : labels_.bar;
+    paint.DrawText(kb, klabel, TextStyle{Font::System(9.0F).WithWeight(FontWeight::SemiBold), accent},
                    TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
     // Close "x" button
     const Rect cb{r.x + r.width - 24.0F, r.y + 5.0F, 18.0F, 18.0F};
@@ -1653,8 +1707,8 @@ private:
         const Rect cr = ChartCardRect(ws.charts[ci], m, sx, sy);
         if (!cr.Contains(pt)) continue;
         const Rect close_btn{cr.x + cr.width - 24.0F, cr.y + 5.0F, 18.0F, 18.0F};
-        const Rect kind_btn{cr.x + cr.width - 66.0F, cr.y + 5.0F, 38.0F, 18.0F};
-        const Rect edit_btn{cr.x + cr.width - 108.0F, cr.y + 5.0F, 38.0F, 18.0F};
+        const Rect kind_btn{cr.x + cr.width - 74.0F, cr.y + 5.0F, 46.0F, 18.0F};
+        const Rect edit_btn{cr.x + cr.width - 116.0F, cr.y + 5.0F, 38.0F, 18.0F};
         if (close_btn.Contains(pt) || kind_btn.Contains(pt) || edit_btn.Contains(pt)) return PointerCursorKind::Hand;
         if (shared_->options.editable) {
           const bool near_r = (cr.x + cr.width - pt.x) <= 9.0F;
@@ -2064,6 +2118,7 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
       PointerCursor(cur_cursor),
       SpreadsheetGridModifier{shared, SheetChartLabels{
           UseString(strings::btn_chart), UseString(strings::btn_edit), UseString(strings::btn_line_chart),
+          UseString(strings::btn_area_chart), UseString(strings::btn_scatter_chart),
           UseString(strings::btn_pie_chart), UseString(strings::btn_bar_chart), UseString(strings::chart_series_fmt, "{0}")}, d_rev, u_rev, sx, sy, options})
       .On<ViewEvents::ContextMenuRequested>([shared](Point window_pos) {
         if (shared->callbacks.on_context_menu) {

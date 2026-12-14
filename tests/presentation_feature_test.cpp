@@ -484,6 +484,76 @@ void TestPhase4ExpandedShapesRichTextGridAndTimingRoundTrip() {
   EXPECT(has_tri && has_dia && has_star && has_callout && has_cloud);
 }
 
+void TestStage8AnimationTimelineAndTimingRoundTrip() {
+  OfficeController c(OfficeDocument::CreatePresentation("Timeline Deck"));
+  auto ppt = c.Presentation();
+  EXPECT(ppt.AddShape(SlideShapeKind::RoundedRect, "Step A"));
+  const std::size_t idx_a = ActiveSlide(c).elements.size() - 1;
+  ppt.SelectElement(idx_a);
+  EXPECT(ppt.SetSelectedElementAnimation(EntranceAnimation::Fade));
+  EXPECT(ppt.SetSelectedElementAnimationTiming(AnimationTrigger::OnClick, 500, 0));
+
+  EXPECT(ppt.AddShape(SlideShapeKind::Ellipse, "Step B"));
+  const std::size_t idx_b = ActiveSlide(c).elements.size() - 1;
+  ppt.SelectElement(idx_b);
+  EXPECT(ppt.SetSelectedElementAnimation(EntranceAnimation::FlyIn));
+  EXPECT(ppt.SetSelectedElementAnimationTiming(AnimationTrigger::WithPrevious, 750, 250));
+
+  EXPECT(ppt.AddShape(SlideShapeKind::Diamond, "Step C"));
+  const std::size_t idx_c = ActiveSlide(c).elements.size() - 1;
+  ppt.SelectElement(idx_c);
+  EXPECT(ppt.SetSelectedElementAnimation(EntranceAnimation::Pulse));
+  EXPECT(ppt.SetSelectedElementAnimationTiming(AnimationTrigger::AfterPrevious, 1000, 100));
+
+  // Reorder Step C earlier twice so playback order becomes C(1), A(2), B(3)
+  EXPECT(ppt.MoveElementAnimationOrder(idx_c, -1));
+  EXPECT(ppt.MoveElementAnimationOrder(idx_c, -1));
+  EXPECT(ActiveSlide(c).elements[idx_c].animation_order == 1);
+  EXPECT(ActiveSlide(c).elements[idx_a].animation_order == 2);
+  EXPECT(ActiveSlide(c).elements[idx_b].animation_order == 3);
+
+  // Undo restores previous order
+  EXPECT(c.Undo());
+  EXPECT(ActiveSlide(c).elements[idx_c].animation_order == 2);
+  EXPECT(c.Redo());
+  EXPECT(ActiveSlide(c).elements[idx_c].animation_order == 1);
+
+  // Round-trip through native <p:timing> + descr metadata
+  auto bytes = c.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto pkg = OfficePackage::Open(bytes.Value());
+  EXPECT(pkg.Succeeded());
+  auto sxml_b = pkg.Value().ReadPart("ppt/slides/slide1.xml");
+  EXPECT(sxml_b.Succeeded());
+  std::string sxml(reinterpret_cast<const char*>(sxml_b.Value().data()), sxml_b.Value().size());
+  EXPECT(sxml.find("nodeType=\"withEffect\"") != std::string::npos);
+  EXPECT(sxml.find("nodeType=\"afterEffect\"") != std::string::npos);
+  EXPECT(sxml.find("dur=\"750\"") != std::string::npos);
+  EXPECT(sxml.find("delay=\"250\"") != std::string::npos);
+
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& els = reopened.Value().AsPresentation()->slides.front().elements;
+  bool ok_a = false, ok_b = false, ok_c = false;
+  for (const auto& el : els) {
+    if (el.shape_kind == SlideShapeKind::RoundedRect && el.animation_order == 2 &&
+        el.animation_trigger == AnimationTrigger::OnClick && el.animation_duration_ms == 500) {
+      ok_a = true;
+    }
+    if (el.shape_kind == SlideShapeKind::Ellipse && el.animation_order == 3 &&
+        el.animation_trigger == AnimationTrigger::WithPrevious &&
+        el.animation_duration_ms == 750 && el.animation_delay_ms == 250) {
+      ok_b = true;
+    }
+    if (el.shape_kind == SlideShapeKind::Diamond && el.animation_order == 1 &&
+        el.animation_trigger == AnimationTrigger::AfterPrevious &&
+        el.animation_duration_ms == 1000 && el.animation_delay_ms == 100) {
+      ok_c = true;
+    }
+  }
+  EXPECT(ok_a && ok_b && ok_c);
+}
+
 } // namespace
 
 void RunPresentationFeatureTests() {
@@ -493,6 +563,7 @@ void RunPresentationFeatureTests() {
   TestMixedRunStyles();
   TestSlideHyperlinkEastAsiaAndCommentAuthorsRoundTrip();
   TestPhase4ExpandedShapesRichTextGridAndTimingRoundTrip();
+  TestStage8AnimationTimelineAndTimingRoundTrip();
   std::printf("Running TestSlideRichTextShapesGroupTableChartsAndRoundTrip...\n");
   TestSlideRichTextShapesGroupTableChartsAndRoundTrip();
   std::printf("Running TestSlideAnimationsMasterPresenterAndRoundTrip...\n");

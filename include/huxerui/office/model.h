@@ -420,6 +420,10 @@ enum class ChartKind {
   Line,
   /// Proportional pie chart.
   Pie,
+  /// Shaded area chart (supports stacked and percent-stacked modes).
+  Area,
+  /// XY scatter / bubble marker chart.
+  Scatter,
 };
 
 /// @brief Additional numeric data series plotted alongside OfficeChart::values.

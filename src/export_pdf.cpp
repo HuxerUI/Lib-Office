@@ -1,5 +1,9 @@
 #include <huxerui/office/export.h>
 
+#include "internal/microtex_backend.h"
+#include "internal/opc.h"
+#include "internal/pdf_assets.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -12,6 +16,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace huxerui::office {
@@ -59,7 +64,6 @@ std::string FmtNum(double v) {
   return s;
 }
 
-// Decodes one UTF-8 codepoint starting at pos and advances pos.
 std::uint32_t NextUtf8Codepoint(std::string_view s, std::size_t& pos) {
   const unsigned char b0 = static_cast<unsigned char>(s[pos++]);
   if (b0 < 0x80) return b0;
@@ -86,7 +90,13 @@ std::uint32_t NextUtf8Codepoint(std::string_view s, std::size_t& pos) {
   return '?';
 }
 
-// Encodes UTF-8 text as a PDF UTF-16BE hex string (<FEFF...>) for /Outlines and /Info metadata.
+bool HasNonAscii(std::string_view s) {
+  for (unsigned char c : s) {
+    if (c >= 0x80) return true;
+  }
+  return false;
+}
+
 std::string PdfUtf16BeHex(std::string_view utf8) {
   static constexpr char kHex[] = "0123456789ABCDEF";
   std::string out = "<FEFF";
@@ -111,7 +121,6 @@ std::string PdfUtf16BeHex(std::string_view utf8) {
   return out;
 }
 
-// Escapes UTF-8 text into a PDF WinAnsi Type1 literal string (...) for Standard 14 fonts.
 std::string PdfWinAnsiLiteral(std::string_view utf8) {
   std::string out;
   out.reserve(utf8.size() + 8);
@@ -136,23 +145,22 @@ std::string PdfWinAnsiLiteral(std::string_view utf8) {
     } else if (cp == '\t') {
       out += "    ";
     } else if (cp == 0x2022) {
-      emit_byte(0x95); // bullet in WinAnsi
+      emit_byte(0x95);
     } else if (cp == 0x2013) {
-      emit_byte(0x96); // en-dash
+      emit_byte(0x96);
     } else if (cp == 0x2014) {
-      emit_byte(0x97); // em-dash
+      emit_byte(0x97);
     } else if (cp == 0x2018 || cp == 0x2019) {
       emit_byte('\'');
     } else if (cp == 0x201C || cp == 0x201D) {
       emit_byte('"');
     } else if (cp == 0x00A5 || cp == 0xFFE5) {
-      emit_byte(0xA5); // Yen/CNY symbol
+      emit_byte(0xA5);
     } else if (cp == 0x20AC) {
-      emit_byte(0x80); // Euro
+      emit_byte(0x80);
     } else if (cp >= 0xA0 && cp <= 0xFF) {
       emit_byte(static_cast<unsigned char>(cp));
     } else if (cp >= 0x20) {
-      // Safe visible placeholder for CJK/extended glyphs when using Standard 14 Latin fonts
       out.push_back('?');
     }
   }
@@ -160,27 +168,68 @@ std::string PdfWinAnsiLiteral(std::string_view utf8) {
   return out;
 }
 
-double ApproxTextWidthPt(std::string_view text, double font_pt, bool bold = false) {
-  std::size_t count = 0;
-  std::size_t pos = 0;
-  double units = 0.0;
-  while (pos < text.size()) {
-    const std::uint32_t cp = NextUtf8Codepoint(text, pos);
-    ++count;
-    if (cp == ' ' || cp == 'i' || cp == 'l' || cp == '!' || cp == '.' || cp == ',') {
-      units += 0.30;
-    } else if (cp == 'W' || cp == 'M' || cp == 'm' || cp == 'w' || cp > 0xFF) {
-      units += 0.72;
-    } else {
-      units += 0.54;
-    }
-  }
-  (void)count;
-  return units * font_pt * (bold ? 1.05 : 1.0);
-}
+struct PdfRenderContext {
+  const OfficeDocument& doc;
+  internal::PdfTrueTypeFont cjk_font;
+  std::map<std::string, std::pair<std::string, internal::PdfTrueTypeFont>> math_fonts;
+  std::vector<internal::PdfImageAsset> images;
+  std::unordered_map<std::string, std::size_t> media_to_index;
 
-std::vector<std::string> WrapTextLines(std::string_view text, double max_width_pt,
-                                       double font_pt, bool bold = false) {
+  std::pair<std::string, internal::PdfTrueTypeFont>* RegisterMathFont(
+      std::string_view font_key, std::span<const std::uint8_t> font_bytes) {
+    if (font_key.empty() || font_bytes.empty()) return nullptr;
+    const std::string key(font_key);
+    if (auto it = math_fonts.find(key); it != math_fonts.end()) {
+      return it->second.second.Loaded() ? &it->second : nullptr;
+    }
+    internal::PdfTrueTypeFont ttf;
+    if (!ttf.LoadFromBytes(font_bytes, 0)) return nullptr;
+    const std::string alias = "FM" + std::to_string(math_fonts.size() + 1);
+    auto [it, _] = math_fonts.emplace(key, std::make_pair(alias, std::move(ttf)));
+    return &it->second;
+  }
+
+  const internal::PdfImageAsset* RegisterImage(std::string_view media_id) {
+    if (media_id.empty()) return nullptr;
+    const std::string key(media_id);
+    if (auto it = media_to_index.find(key); it != media_to_index.end()) {
+      return it->second < images.size() ? &images[it->second] : nullptr;
+    }
+    auto bytes = internal::PackageImpl::ReadMedia(doc, media_id);
+    if (!bytes.Succeeded() || bytes.Value().empty()) {
+      media_to_index[key] = static_cast<std::size_t>(-1);
+      return nullptr;
+    }
+    const std::string xname = "Im" + std::to_string(images.size() + 1);
+    auto decoded = internal::DecodeImageForPdf(bytes.Value(), xname);
+    if (!decoded) {
+      media_to_index[key] = static_cast<std::size_t>(-1);
+      return nullptr;
+    }
+    const std::size_t idx = images.size();
+    images.push_back(std::move(*decoded));
+    media_to_index[key] = idx;
+    return &images[idx];
+  }
+
+  double MeasureTextWidthPt(std::string_view text, double font_pt, bool bold = false) const {
+    if (cjk_font.Loaded() && HasNonAscii(text)) {
+      return cjk_font.MeasureTextPt(text, font_pt) * (bold ? 1.03 : 1.0);
+    }
+    std::size_t pos = 0;
+    double units = 0.0;
+    while (pos < text.size()) {
+      const std::uint32_t cp = NextUtf8Codepoint(text, pos);
+      if (cp == ' ' || cp == 'i' || cp == 'l' || cp == '!' || cp == '.' || cp == ',') units += 0.30;
+      else if (cp == 'W' || cp == 'M' || cp == 'm' || cp == 'w' || cp > 0xFF) units += 0.88;
+      else units += 0.54;
+    }
+    return units * font_pt * (bold ? 1.05 : 1.0);
+  }
+};
+
+std::vector<std::string> WrapTextLines(const PdfRenderContext& ctx, std::string_view text,
+                                       double max_width_pt, double font_pt, bool bold = false) {
   std::vector<std::string> lines;
   if (text.empty()) return lines;
   const double limit = std::max(36.0, max_width_pt);
@@ -194,7 +243,7 @@ std::vector<std::string> WrapTextLines(std::string_view text, double max_width_p
     auto flush_word = [&]() {
       if (word.empty()) return;
       const std::string candidate = cur.empty() ? word : (cur + " " + word);
-      if (!cur.empty() && ApproxTextWidthPt(candidate, font_pt, bold) > limit) {
+      if (!cur.empty() && ctx.MeasureTextWidthPt(candidate, font_pt, bold) > limit) {
         lines.push_back(std::move(cur));
         cur = word;
       } else {
@@ -210,11 +259,24 @@ std::vector<std::string> WrapTextLines(std::string_view text, double max_width_p
         ++p;
       } else {
         const std::size_t prev = p;
-        (void)NextUtf8Codepoint(para, p);
-        word.append(para.substr(prev, p - prev));
-        if (ApproxTextWidthPt(word, font_pt, bold) > limit && cur.empty()) {
-          lines.push_back(std::move(word));
-          word.clear();
+        const std::uint32_t cp = NextUtf8Codepoint(para, p);
+        const std::string_view glyph_sv = para.substr(prev, p - prev);
+        if (cp >= 0x2E80) {
+          // CJK characters break cleanly per glyph boundary without inserting ASCII spaces
+          flush_word();
+          const std::string cand = cur + std::string(glyph_sv);
+          if (!cur.empty() && ctx.MeasureTextWidthPt(cand, font_pt, bold) > limit) {
+            lines.push_back(std::move(cur));
+            cur.assign(glyph_sv);
+          } else {
+            cur = cand;
+          }
+        } else {
+          word.append(glyph_sv);
+          if (ctx.MeasureTextWidthPt(word, font_pt, bold) > limit && cur.empty()) {
+            lines.push_back(std::move(word));
+            word.clear();
+          }
         }
       }
     }
@@ -237,7 +299,6 @@ struct PdfPage {
   double height_pt = 841.9;
   std::ostringstream stream;
 
-  // Top-down Y coordinate helper: converts top-down y_td to PDF bottom-up y.
   double Y(double y_td) const { return height_pt - y_td; }
 
   void SetFill(PdfRgb c) {
@@ -278,15 +339,25 @@ struct PdfPage {
     stream << "Q\n";
   }
 
+  void DrawMathGlyph(std::string_view font_alias, std::uint16_t gid, double x, double baseline_y_td,
+                     double font_pt, double scale_x, double scale_y, PdfRgb c) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    char hex[7] = {'<', kHex[(gid >> 12) & 0xF], kHex[(gid >> 8) & 0xF],
+                   kHex[(gid >> 4) & 0xF], kHex[gid & 0xF], '>', '\0'};
+    stream << "q\n";
+    SetFill(c);
+    stream << "BT /" << font_alias << ' ' << FmtNum(font_pt) << " Tf ";
+    stream << FmtNum(scale_x) << " 0 0 " << FmtNum(scale_y) << ' '
+           << FmtNum(x) << ' ' << FmtNum(Y(baseline_y_td)) << " Tm "
+           << hex << " Tj ET\nQ\n";
+  }
+
   void FillAndStrokePolygon(const std::vector<std::pair<double, double>>& pts,
                             std::optional<PdfRgb> fill, std::optional<PdfRgb> stroke, double lw = 1.0) {
     if (pts.size() < 3) return;
     stream << "q\n";
     if (fill) SetFill(*fill);
-    if (stroke) {
-      SetStroke(*stroke);
-      SetLineWidth(lw);
-    }
+    if (stroke) { SetStroke(*stroke); SetLineWidth(lw); }
     stream << FmtNum(pts[0].first) << ' ' << FmtNum(Y(pts[0].second)) << " m\n";
     for (std::size_t i = 1; i < pts.size(); ++i) {
       stream << FmtNum(pts[i].first) << ' ' << FmtNum(Y(pts[i].second)) << " l\n";
@@ -329,9 +400,39 @@ struct PdfPage {
     stream << "Q\n";
   }
 
-  void DrawText(double x, double baseline_td, std::string_view text, double font_pt,
+  void DrawImage(const internal::PdfImageAsset& img, double x, double y_td, double box_w, double box_h) {
+    if (img.width == 0 || img.height == 0 || box_w <= 1.0 || box_h <= 1.0) return;
+    const double aspect = static_cast<double>(img.width) / static_cast<double>(img.height);
+    double dw = box_w;
+    double dh = dw / aspect;
+    if (dh > box_h) {
+      dh = box_h;
+      dw = dh * aspect;
+    }
+    const double dx = x + (box_w - dw) * 0.5;
+    const double dy_td = y_td + (box_h - dh) * 0.5;
+    stream << "q " << FmtNum(dw) << " 0 0 " << FmtNum(dh) << ' '
+           << FmtNum(dx) << ' ' << FmtNum(Y(dy_td + dh)) << " cm /"
+           << img.name << " Do Q\n";
+  }
+
+  void DrawText(PdfRenderContext& ctx, double x, double baseline_td, std::string_view text, double font_pt,
                 PdfRgb color, bool bold = false, bool italic = false, bool mono = false) {
     if (text.empty()) return;
+    if (ctx.cjk_font.Loaded() && HasNonAscii(text)) {
+      const std::string hex = ctx.cjk_font.EncodeHexString(text);
+      stream << "q\n";
+      SetFill(color);
+      if (bold) {
+        SetStroke(color);
+        SetLineWidth(std::max(0.18, font_pt * 0.022));
+      }
+      stream << "BT /F5 " << FmtNum(font_pt) << " Tf "
+             << (bold ? "2 Tr " : "0 Tr ")
+             << FmtNum(x) << ' ' << FmtNum(Y(baseline_td)) << " Td "
+             << hex << " Tj ET\nQ\n";
+      return;
+    }
     const char* font_ref = mono ? "/F4" : (bold ? "/F2" : (italic ? "/F3" : "/F1"));
     SetFill(color);
     stream << "BT " << font_ref << ' ' << FmtNum(font_pt) << " Tf "
@@ -340,7 +441,8 @@ struct PdfPage {
   }
 };
 
-void DrawVectorChart(PdfPage& page, const OfficeChart& ch, double x, double y, double w, double h) {
+void DrawVectorChart(PdfRenderContext& ctx, PdfPage& page, const OfficeChart& ch,
+                     double x, double y, double w, double h) {
   static constexpr PdfRgb kSeriesPalette[6] = {
       {0.17, 0.34, 0.60}, {0.82, 0.28, 0.15}, {0.13, 0.45, 0.27},
       {0.85, 0.47, 0.02}, {0.49, 0.23, 0.93}, {0.08, 0.72, 0.65},
@@ -348,7 +450,7 @@ void DrawVectorChart(PdfPage& page, const OfficeChart& ch, double x, double y, d
   page.FillRect(x, y, w, h, {0.985, 0.99, 0.995});
   page.StrokeRect(x, y, w, h, {0.82, 0.85, 0.89}, 0.75);
   const std::string title = ch.title.empty() ? "Chart" : ch.title;
-  page.DrawText(x + 12.0, y + 18.0, title, 11.0, {0.12, 0.14, 0.16}, true);
+  page.DrawText(ctx, x + 12.0, y + 18.0, title, 11.0, {0.12, 0.14, 0.16}, true);
 
   std::vector<const std::vector<double>*> all_series;
   if (!ch.values.empty()) all_series.push_back(&ch.values);
@@ -384,7 +486,7 @@ void DrawVectorChart(PdfPage& page, const OfficeChart& ch, double x, double y, d
       if (i < ch.categories.size() && i < 6) {
         const double ly = plot_y + 12.0 + static_cast<double>(i) * 14.0;
         page.FillRect(cx + r + 16.0, ly - 7.0, 8.0, 8.0, kSeriesPalette[i % 6]);
-        page.DrawText(cx + r + 28.0, ly, ch.categories[i], 8.5, {0.25, 0.28, 0.32});
+        page.DrawText(ctx, cx + r + 28.0, ly, ch.categories[i], 8.5, {0.25, 0.28, 0.32});
       }
       angle += span;
     }
@@ -399,7 +501,6 @@ void DrawVectorChart(PdfPage& page, const OfficeChart& ch, double x, double y, d
   }
   if (cat_count == 0) return;
 
-  // Gridlines & axes
   for (int g = 0; g <= 4; ++g) {
     const double gy = plot_y + plot_h * (static_cast<double>(g) / 4.0);
     page.DrawLine(plot_x, gy, plot_x + plot_w, gy, {0.88, 0.90, 0.93}, 0.5);
@@ -408,16 +509,39 @@ void DrawVectorChart(PdfPage& page, const OfficeChart& ch, double x, double y, d
   page.DrawLine(plot_x, plot_y + plot_h, plot_x + plot_w, plot_y + plot_h, {0.55, 0.60, 0.66}, 0.8);
 
   const double slot_w = plot_w / static_cast<double>(cat_count);
-  if (ch.kind == ChartKind::Line) {
+  if (ch.kind == ChartKind::Line || ch.kind == ChartKind::Area) {
     for (std::size_t si = 0; si < all_series.size(); ++si) {
       const auto& vals = *all_series[si];
       const PdfRgb col = kSeriesPalette[si % 6];
+      if (ch.kind == ChartKind::Area && vals.size() >= 2) {
+        std::vector<std::pair<double, double>> poly;
+        poly.reserve(vals.size() + 2);
+        poly.emplace_back(plot_x + 0.5 * slot_w, plot_y + plot_h);
+        for (std::size_t i = 0; i < vals.size(); ++i) {
+          const double px = plot_x + (static_cast<double>(i) + 0.5) * slot_w;
+          const double py = plot_y + plot_h * (1.0 - std::clamp(vals[i] / max_val, 0.0, 1.0));
+          poly.emplace_back(px, py);
+        }
+        poly.emplace_back(plot_x + (static_cast<double>(vals.size() - 1) + 0.5) * slot_w, plot_y + plot_h);
+        const PdfRgb tint{col.r * 0.25 + 0.75, col.g * 0.25 + 0.75, col.b * 0.25 + 0.75};
+        page.FillAndStrokePolygon(poly, tint, std::nullopt);
+      }
       for (std::size_t i = 0; i + 1 < vals.size(); ++i) {
         const double x1 = plot_x + (static_cast<double>(i) + 0.5) * slot_w;
         const double y1 = plot_y + plot_h * (1.0 - std::clamp(vals[i] / max_val, 0.0, 1.0));
         const double x2 = plot_x + (static_cast<double>(i + 1) + 0.5) * slot_w;
         const double y2 = plot_y + plot_h * (1.0 - std::clamp(vals[i + 1] / max_val, 0.0, 1.0));
         page.DrawLine(x1, y1, x2, y2, col, 1.8);
+      }
+    }
+  } else if (ch.kind == ChartKind::Scatter) {
+    for (std::size_t si = 0; si < all_series.size(); ++si) {
+      const auto& vals = *all_series[si];
+      const PdfRgb col = kSeriesPalette[si % 6];
+      for (std::size_t i = 0; i < vals.size(); ++i) {
+        const double px = plot_x + (static_cast<double>(i) + 0.5) * slot_w;
+        const double py = plot_y + plot_h * (1.0 - std::clamp(vals[i] / max_val, 0.0, 1.0));
+        page.DrawEllipse(px - 3.0, py - 3.0, 6.0, 6.0, col, PdfRgb{1.0, 1.0, 1.0}, 0.6);
       }
     }
   } else {
@@ -435,7 +559,7 @@ void DrawVectorChart(PdfPage& page, const OfficeChart& ch, double x, double y, d
   }
   for (std::size_t i = 0; i < ch.categories.size(); ++i) {
     const double lx = plot_x + static_cast<double>(i) * slot_w + 2.0;
-    page.DrawText(lx, plot_y + plot_h + 12.0, ch.categories[i].substr(0, 10), 8.0, {0.35, 0.40, 0.46});
+    page.DrawText(ctx, lx, plot_y + plot_h + 12.0, ch.categories[i], 8.0, {0.35, 0.40, 0.46});
   }
 }
 
@@ -520,7 +644,7 @@ void DrawSlideShapeToPdf(PdfPage& page, const SlideElement& el, double x, double
   }
 }
 
-void RenderWordToPdfPages(const WordDocument& word, const PdfExportOptions& opt,
+void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const PdfExportOptions& opt,
                           std::vector<PdfPage>& pages, std::vector<PdfBookmark>& bookmarks) {
   double pw = opt.page_width_pt;
   double ph = opt.page_height_pt;
@@ -548,7 +672,7 @@ void RenderWordToPdfPages(const WordDocument& word, const PdfExportOptions& opt,
       p.FillRect(0.0, 0.0, pw, ph, ParseRgbHex(word.page_color_rgb, {1.0, 1.0, 1.0}));
     }
     if (!word.watermark_text.empty()) {
-      p.DrawText(pw * 0.22, ph * 0.52, word.watermark_text, 44.0, {0.88, 0.90, 0.93}, true);
+      p.DrawText(ctx, pw * 0.22, ph * 0.52, word.watermark_text, 44.0, {0.88, 0.90, 0.93}, true);
     }
     return p;
   };
@@ -607,8 +731,8 @@ void RenderWordToPdfPages(const WordDocument& word, const PdfExportOptions& opt,
         ensure_space(font_pt * 1.5);
         bookmarks.push_back(PdfBookmark{.title = text, .page_index = pages.size() - 1, .y_top_pt = cur_y});
       }
-      const double line_h = font_pt * 1.38;
-      auto lines = WrapTextLines(text, content_w - indent, font_pt, bold);
+      const double line_h = font_pt * 1.42;
+      auto lines = WrapTextLines(ctx, text, content_w - indent, font_pt, bold);
       if (lines.empty() && p.math_expressions.empty()) {
         cur_y += line_h * 0.6;
         continue;
@@ -622,17 +746,59 @@ void RenderWordToPdfPages(const WordDocument& word, const PdfExportOptions& opt,
       for (const auto& line : lines) {
         ensure_space(line_h);
         double tx = ml + indent;
-        const double lw = ApproxTextWidthPt(line, font_pt, bold);
+        const double lw = ctx.MeasureTextWidthPt(line, font_pt, bold);
         if (p.align == ParagraphAlign::Center) tx = ml + (content_w - lw) * 0.5;
         else if (p.align == ParagraphAlign::Right) tx = ml + content_w - lw;
-        pages.back().DrawText(tx, cur_y + font_pt, line, font_pt, col, bold, italic);
+        pages.back().DrawText(ctx, tx, cur_y + font_pt, line, font_pt, col, bold, italic);
         cur_y += line_h;
       }
       for (const auto& math_expr : p.math_expressions) {
+        const float mfs = 13.5F;
+        const double bx = ml + indent;
+        const double bw = content_w - indent;
+        // Mainstream Word/WPS PDF export: clean transparent paper background + crisp black math ink (no card box).
+        const PdfRgb math_col{0.08, 0.10, 0.12};
+        const auto mt_metrics = internal::MeasureMicroTeX(math_expr, mfs, static_cast<float>(bw - 12.0));
+        if (mt_metrics.ok && mt_metrics.height > 1.0F) {
+          const double pad_v = 8.0;
+          const double box_h = std::max(24.0, static_cast<double>(mt_metrics.height) + pad_v * 2.0);
+          ensure_space(box_h + 4.0);
+          const double draw_x_d = (p.align == ParagraphAlign::Left)
+                                      ? (bx + 4.0)
+                                      : (p.align == ParagraphAlign::Right
+                                             ? std::max(bx + 4.0, bx + bw - static_cast<double>(mt_metrics.width) - 4.0)
+                                             : (bx + std::max(4.0, (bw - static_cast<double>(mt_metrics.width)) * 0.5)));
+          const float draw_x = static_cast<float>(draw_x_d);
+          const float draw_y = static_cast<float>(cur_y + pad_v);
+          internal::MicroTeXVectorCallbacks mt_cb{
+              .draw_glyph = [&](std::string_view font_key, std::span<const std::uint8_t> font_bytes,
+                                std::uint32_t cp, float gx, float gy, float fpt, float sx, float sy) {
+                if (auto* reg = ctx.RegisterMathFont(font_key, font_bytes)) {
+                  const std::uint16_t gid = reg->second.MapCodepoint(cp);
+                  pages.back().DrawMathGlyph(reg->first, gid, gx, gy, fpt, sx, sy, math_col);
+                }
+              },
+              .draw_text = [&](std::string_view utf8, bool b, bool it, float tx, float ty, float fpt) {
+                pages.back().DrawText(ctx, static_cast<double>(tx), static_cast<double>(ty), utf8,
+                                      static_cast<double>(fpt), math_col, b, it);
+              },
+              .draw_line = [&](float x1, float y1, float x2, float y2, float th) {
+                pages.back().DrawLine(x1, y1, x2, y2, math_col, th);
+              },
+              .fill_rect = [&](float rx, float ry, float rw, float rh) {
+                pages.back().FillRect(rx, ry, rw, rh, math_col);
+              },
+              .stroke_rect = [&](float rx, float ry, float rw, float rh, float th) {
+                pages.back().StrokeRect(rx, ry, rw, rh, math_col, th);
+              },
+          };
+          internal::RenderMicroTeXVector(math_expr, mfs, static_cast<float>(bw - 12.0), draw_x, draw_y, mt_cb);
+          cur_y += box_h + 2.0;
+          continue;
+        }
+        // Clean plain-text fallback if user entered malformed/incomplete LaTeX
         ensure_space(24.0);
-        pages.back().FillRect(ml + indent, cur_y + 2.0, content_w - indent, 20.0, {0.96, 0.97, 0.99});
-        pages.back().StrokeRect(ml + indent, cur_y + 2.0, content_w - indent, 20.0, {0.80, 0.85, 0.92}, 0.6);
-        pages.back().DrawText(ml + indent + 8.0, cur_y + 15.0, math_expr, 10.5, {0.12, 0.22, 0.42}, false, true);
+        pages.back().DrawText(ctx, bx + 8.0, cur_y + 15.0, math_expr, 11.0, math_col, false, true);
         cur_y += 24.0;
       }
       cur_y += after_pt;
@@ -651,7 +817,7 @@ void RenderWordToPdfPages(const WordDocument& word, const PdfExportOptions& opt,
         double row_h = 22.0;
         std::vector<std::vector<std::string>> cell_lines(row.cells.size());
         for (std::size_t ci = 0; ci < row.cells.size(); ++ci) {
-          cell_lines[ci] = WrapTextLines(row.cells[ci].PlainText(), col_w - 10.0, 9.5, is_hdr);
+          cell_lines[ci] = WrapTextLines(ctx, row.cells[ci].PlainText(), col_w - 10.0, 9.5, is_hdr);
           row_h = std::max(row_h, static_cast<double>(std::max<std::size_t>(1, cell_lines[ci].size())) * 13.0 + 8.0);
         }
         ensure_space(row_h);
@@ -665,7 +831,7 @@ void RenderWordToPdfPages(const WordDocument& word, const PdfExportOptions& opt,
           pages.back().StrokeRect(cx, cur_y, col_w, row_h, {0.75, 0.79, 0.84}, 0.6);
           double ly = cur_y + 13.0;
           for (const auto& cl : cell_lines[ci]) {
-            pages.back().DrawText(cx + 5.0, ly, cl, 9.5, {0.14, 0.16, 0.19}, is_hdr);
+            pages.back().DrawText(ctx, cx + 5.0, ly, cl, 9.5, {0.14, 0.16, 0.19}, is_hdr);
             ly += 13.0;
           }
         }
@@ -677,7 +843,7 @@ void RenderWordToPdfPages(const WordDocument& word, const PdfExportOptions& opt,
     if (blk.kind == BlockKind::Chart) {
       const double ch_h = std::clamp(blk.chart.height_pt, 140.0, 240.0);
       ensure_space(ch_h + 10.0);
-      DrawVectorChart(pages.back(), blk.chart, ml, cur_y, content_w, ch_h);
+      DrawVectorChart(ctx, pages.back(), blk.chart, ml, cur_y, content_w, ch_h);
       cur_y += ch_h + 10.0;
       continue;
     }
@@ -687,50 +853,64 @@ void RenderWordToPdfPages(const WordDocument& word, const PdfExportOptions& opt,
         if (i > 0) txt.push_back('\n');
         txt += blk.textbox_paragraphs[i].PlainText();
       }
-      auto lines = WrapTextLines(txt, content_w - 20.0, 10.0);
+      auto lines = WrapTextLines(ctx, txt, content_w - 20.0, 10.0);
       const double bh = static_cast<double>(std::max<std::size_t>(1, lines.size())) * 14.0 + 16.0;
       ensure_space(bh + 8.0);
       pages.back().FillRect(ml, cur_y, content_w, bh, {0.96, 0.97, 0.99});
       pages.back().StrokeRect(ml, cur_y, content_w, bh, {0.20, 0.42, 0.72}, 1.0);
       double ly = cur_y + 18.0;
       for (const auto& l : lines) {
-        pages.back().DrawText(ml + 10.0, ly, l, 10.0, {0.14, 0.16, 0.19});
+        pages.back().DrawText(ctx, ml + 10.0, ly, l, 10.0, {0.14, 0.16, 0.19});
         ly += 14.0;
       }
       cur_y += bh + 8.0;
       continue;
     }
     if (blk.kind == BlockKind::Image) {
-      const double ih = 140.0;
       const double iw = content_w * std::clamp(blk.image_width_percent, 25.0, 100.0) / 100.0;
-      ensure_space(ih + 10.0);
-      pages.back().FillRect(ml, cur_y, iw, ih, {0.95, 0.96, 0.98});
-      pages.back().StrokeRect(ml, cur_y, iw, ih, {0.75, 0.80, 0.86}, 0.8);
-      const std::string cap = blk.image_caption.empty() ? "[Embedded Image]" : ("[Image: " + blk.image_caption + "]");
-      pages.back().DrawText(ml + 10.0, cur_y + ih * 0.5, cap, 9.5, {0.40, 0.45, 0.52});
-      cur_y += ih + 10.0;
+      const auto* img = ctx.RegisterImage(blk.image_id);
+      double ih = 150.0;
+      if (img && img->width > 0 && img->height > 0) {
+        ih = std::clamp(iw * (static_cast<double>(img->height) / static_cast<double>(img->width)), 60.0, 320.0);
+      }
+      const double cap_h = blk.image_caption.empty() ? 0.0 : 16.0;
+      ensure_space(ih + cap_h + 10.0);
+      const double ix = ml + (content_w - iw) * 0.5;
+      if (img) {
+        pages.back().DrawImage(*img, ix, cur_y, iw, ih);
+      } else {
+        pages.back().FillRect(ix, cur_y, iw, ih, {0.95, 0.96, 0.98});
+        pages.back().StrokeRect(ix, cur_y, iw, ih, {0.75, 0.80, 0.86}, 0.8);
+        const std::string cap = blk.image_caption.empty() ? "[Embedded Image]" : ("[Image: " + blk.image_caption + "]");
+        pages.back().DrawText(ctx, ix + 10.0, cur_y + ih * 0.5, cap, 9.5, {0.40, 0.45, 0.52});
+      }
+      if (!blk.image_caption.empty()) {
+        const double cw = ctx.MeasureTextWidthPt(blk.image_caption, 9.0);
+        pages.back().DrawText(ctx, ml + (content_w - cw) * 0.5, cur_y + ih + 12.0,
+                              blk.image_caption, 9.0, {0.40, 0.45, 0.52}, false, true);
+      }
+      cur_y += ih + cap_h + 10.0;
     }
   }
 
-  // Running headers, footers & page numbers across all Word pages
   if (opt.include_headers_footers) {
     const std::string& hdr_txt = word.header_text;
     const std::string& ftr_txt = word.footer_text;
     for (std::size_t pi = 0; pi < pages.size(); ++pi) {
       auto& p = pages[pi];
       if (!hdr_txt.empty()) {
-        p.DrawText(ml, std::max(24.0, mt * 0.55), hdr_txt, 8.5, {0.45, 0.50, 0.56});
+        p.DrawText(ctx, ml, std::max(24.0, mt * 0.55), hdr_txt, 8.5, {0.45, 0.50, 0.56});
       }
       const std::string pg_num = "Page " + std::to_string(pi + 1) + " / " + std::to_string(pages.size());
-      const double num_w = ApproxTextWidthPt(pg_num, 8.5);
+      const double num_w = ctx.MeasureTextWidthPt(pg_num, 8.5);
       const double fy = ph - std::max(20.0, mb * 0.45);
-      if (!ftr_txt.empty()) p.DrawText(ml, fy, ftr_txt, 8.5, {0.45, 0.50, 0.56});
-      if (word.show_page_numbers) p.DrawText(pw - mr - num_w, fy, pg_num, 8.5, {0.45, 0.50, 0.56});
+      if (!ftr_txt.empty()) p.DrawText(ctx, ml, fy, ftr_txt, 8.5, {0.45, 0.50, 0.56});
+      if (word.show_page_numbers) p.DrawText(ctx, pw - mr - num_w, fy, pg_num, 8.5, {0.45, 0.50, 0.56});
     }
   }
 }
 
-void RenderWorkbookToPdfPages(const Workbook& wb, const PdfExportOptions& opt,
+void RenderWorkbookToPdfPages(PdfRenderContext& ctx, const Workbook& wb, const PdfExportOptions& opt,
                               std::vector<PdfPage>& pages, std::vector<PdfBookmark>& bookmarks) {
   double pw = opt.page_width_pt;
   double ph = opt.page_height_pt;
@@ -761,10 +941,9 @@ void RenderWorkbookToPdfPages(const Workbook& wb, const PdfExportOptions& opt,
           bookmarks.push_back(PdfBookmark{.title = ws.name, .page_index = pages.size() - 1, .y_top_pt = m});
           bookmarked_sheet = true;
         }
-        p.DrawText(m, m + 12.0, ws.name, 12.0, {0.13, 0.45, 0.27}, true);
+        p.DrawText(ctx, m, m + 12.0, ws.name, 12.0, {0.13, 0.45, 0.27}, true);
         const double grid_top = m + 22.0;
 
-        // Column headers
         p.FillRect(m, grid_top, hdr_col_w, row_h, {0.93, 0.95, 0.97});
         if (opt.include_gridlines) p.StrokeRect(m, grid_top, hdr_col_w, row_h, {0.78, 0.82, 0.86}, 0.5);
         for (std::uint32_t c = c0; c <= c1; ++c) {
@@ -772,15 +951,15 @@ void RenderWorkbookToPdfPages(const Workbook& wb, const PdfExportOptions& opt,
           p.FillRect(cx, grid_top, col_w, row_h, {0.93, 0.95, 0.97});
           if (opt.include_gridlines) p.StrokeRect(cx, grid_top, col_w, row_h, {0.78, 0.82, 0.86}, 0.5);
           const std::string cl = CellAddress::ColumnToLetters(c);
-          p.DrawText(cx + (col_w - ApproxTextWidthPt(cl, 8.5, true)) * 0.5, grid_top + 12.5, cl, 8.5, {0.25, 0.30, 0.36}, true);
+          p.DrawText(ctx, cx + (col_w - ctx.MeasureTextWidthPt(cl, 8.5, true)) * 0.5, grid_top + 12.5,
+                     cl, 8.5, {0.25, 0.30, 0.36}, true);
         }
 
-        // Data rows
         for (std::uint32_t r = r0; r <= r1; ++r) {
           const double ry = grid_top + static_cast<double>(r - r0 + 1) * row_h;
           p.FillRect(m, ry, hdr_col_w, row_h, {0.96, 0.97, 0.98});
           if (opt.include_gridlines) p.StrokeRect(m, ry, hdr_col_w, row_h, {0.82, 0.85, 0.89}, 0.5);
-          p.DrawText(m + 6.0, ry + 12.5, std::to_string(r), 8.0, {0.40, 0.45, 0.50});
+          p.DrawText(ctx, m + 6.0, ry + 12.5, std::to_string(r), 8.0, {0.40, 0.45, 0.50});
           for (std::uint32_t c = c0; c <= c1; ++c) {
             const double cx = m + hdr_col_w + static_cast<double>(c - c0) * col_w;
             const OfficeCell* cell = ws.CellAt(r, c);
@@ -791,23 +970,20 @@ void RenderWorkbookToPdfPages(const Workbook& wb, const PdfExportOptions& opt,
             if (cell) {
               std::string txt(cell->DisplayText());
               if (!txt.empty()) {
-                const std::size_t max_chars = std::max<std::size_t>(4, static_cast<std::size_t>(col_w / 5.2));
-                if (txt.size() > max_chars) txt = txt.substr(0, max_chars - 1) + ".";
                 const PdfRgb fg = !cell->text_rgb.empty() ? ParseRgbHex(cell->text_rgb) : PdfRgb{0.12, 0.14, 0.16};
                 const bool right_align = (cell->align == ParagraphAlign::Right) ||
                                          (cell->align == ParagraphAlign::Default && cell->numeric_value.has_value());
-                const double tw = ApproxTextWidthPt(txt, 8.5, cell->bold);
+                const double tw = ctx.MeasureTextWidthPt(txt, 8.5, cell->bold);
                 const double tx = right_align ? std::max(cx + 3.0, cx + col_w - tw - 4.0) : (cx + 4.0);
-                p.DrawText(tx, ry + 12.5, txt, 8.5, fg, cell->bold, cell->italic);
+                p.DrawText(ctx, tx, ry + 12.5, txt, 8.5, fg, cell->bold, cell->italic);
               }
             }
           }
         }
-        // Render first chart below table if space permits
         if (r1 == max_r && c0 == 1 && !ws.charts.empty()) {
           const double ch_y = grid_top + static_cast<double>(r1 - r0 + 2) * row_h + 12.0;
           if (ch_y + 150.0 < ph - m) {
-            DrawVectorChart(p, ws.charts.front(), m, ch_y, std::min(420.0, pw - m * 2.0), 150.0);
+            DrawVectorChart(ctx, p, ws.charts.front(), m, ch_y, std::min(420.0, pw - m * 2.0), 150.0);
           }
         }
       }
@@ -815,7 +991,7 @@ void RenderWorkbookToPdfPages(const Workbook& wb, const PdfExportOptions& opt,
   }
 }
 
-void RenderPresentationToPdfPages(const Presentation& pres, const PdfExportOptions& opt,
+void RenderPresentationToPdfPages(PdfRenderContext& ctx, const Presentation& pres, const PdfExportOptions& opt,
                                   std::vector<PdfPage>& pages, std::vector<PdfBookmark>& bookmarks) {
   const double sw = pres.slide_width_pt > 100.0 ? pres.slide_width_pt : 960.0;
   const double sh = pres.slide_height_pt > 100.0 ? pres.slide_height_pt : 540.0;
@@ -854,7 +1030,7 @@ void RenderPresentationToPdfPages(const Presentation& pres, const PdfExportOptio
       const double eh = el.height_pt > 1.0 ? el.height_pt : 80.0;
 
       if (el.kind == SlideElementKind::Chart && el.chart) {
-        DrawVectorChart(p, *el.chart, ex, ey, ew, eh);
+        DrawVectorChart(ctx, p, *el.chart, ex, ey, ew, eh);
         continue;
       }
       if (el.kind == SlideElementKind::Table && el.table) {
@@ -872,9 +1048,21 @@ void RenderPresentationToPdfPages(const Presentation& pres, const PdfExportOptio
               if (!cell.background_rgb.empty()) p.FillRect(cx, cy, cw, rh, ParseRgbHex(cell.background_rgb));
               else if (ri == 0) p.FillRect(cx, cy, cw, rh, {0.92, 0.94, 0.97});
               p.StrokeRect(cx, cy, cw, rh, {0.72, 0.76, 0.82}, 0.6);
-              p.DrawText(cx + 6.0, cy + rh * 0.62, cell.PlainText(), 10.5, default_ink, ri == 0);
+              p.DrawText(ctx, cx + 6.0, cy + rh * 0.62, cell.PlainText(), 10.5, default_ink, ri == 0);
             }
           }
+        }
+        continue;
+      }
+      if (el.kind == SlideElementKind::Picture) {
+        if (const auto* img = ctx.RegisterImage(el.image_id)) {
+          p.DrawImage(*img, ex, ey, ew, eh);
+          if (!el.stroke_rgb.empty()) p.StrokeRect(ex, ey, ew, eh, ParseRgbHex(el.stroke_rgb), 1.5);
+        } else {
+          p.FillRect(ex, ey, ew, eh, {0.94, 0.96, 0.98});
+          p.StrokeRect(ex, ey, ew, eh, {0.76, 0.80, 0.86}, 0.8);
+          p.DrawText(ctx, ex + 10.0, ey + eh * 0.5,
+                     el.alt_text.empty() ? "[Slide Picture]" : el.alt_text, 10.0, {0.42, 0.46, 0.52});
         }
         continue;
       }
@@ -882,12 +1070,6 @@ void RenderPresentationToPdfPages(const Presentation& pres, const PdfExportOptio
         DrawSlideShapeToPdf(p, el, ex, ey, ew, eh);
       } else if (!el.fill_rgb.empty()) {
         p.FillRect(ex, ey, ew, eh, ParseRgbHex(el.fill_rgb));
-      }
-      if (el.kind == SlideElementKind::Picture) {
-        p.FillRect(ex, ey, ew, eh, {0.94, 0.96, 0.98});
-        p.StrokeRect(ex, ey, ew, eh, {0.76, 0.80, 0.86}, 0.8);
-        p.DrawText(ex + 10.0, ey + eh * 0.5, el.alt_text.empty() ? "[Slide Picture]" : el.alt_text, 10.0, {0.42, 0.46, 0.52});
-        continue;
       }
       if (!el.paragraphs.empty()) {
         const bool is_title = (el.kind == SlideElementKind::Title);
@@ -899,15 +1081,15 @@ void RenderPresentationToPdfPages(const Presentation& pres, const PdfExportOptio
           if (para.list.has_value()) t = "\xE2\x80\xA2 " + t;
           const bool b = is_title || (!para.runs.empty() && para.runs.front().bold);
           const bool it = !para.runs.empty() && para.runs.front().italic;
-          for (const auto& line : WrapTextLines(t, ew - 16.0, base_pt, b)) {
+          for (const auto& line : WrapTextLines(ctx, t, ew - 16.0, base_pt, b)) {
             if (ty > ey + eh) break;
             double lx = ex + 8.0;
             const ParagraphAlign al = (para.align != ParagraphAlign::Default) ? para.align : el.align;
-            const double lw = ApproxTextWidthPt(line, base_pt, b);
+            const double lw = ctx.MeasureTextWidthPt(line, base_pt, b);
             if (al == ParagraphAlign::Center) lx = ex + (ew - lw) * 0.5;
             else if (al == ParagraphAlign::Right) lx = ex + ew - lw - 8.0;
-            p.DrawText(lx, ty, line, base_pt, fg, b, it);
-            ty += base_pt * 1.35;
+            p.DrawText(ctx, lx, ty, line, base_pt, fg, b, it);
+            ty += base_pt * 1.38;
           }
         }
       }
@@ -915,28 +1097,27 @@ void RenderPresentationToPdfPages(const Presentation& pres, const PdfExportOptio
 
     if (opt.include_headers_footers) {
       if (!pres.master.logo_text.empty()) {
-        p.DrawText(sw - 140.0, 26.0, pres.master.logo_text, 10.0, accent, true);
+        p.DrawText(ctx, sw - 140.0, 26.0, pres.master.logo_text, 10.0, accent, true);
       }
       if (!pres.master.footer_text.empty()) {
-        p.DrawText(32.0, sh - 16.0, pres.master.footer_text, 9.5, {0.48, 0.52, 0.58});
+        p.DrawText(ctx, 32.0, sh - 16.0, pres.master.footer_text, 9.5, {0.48, 0.52, 0.58});
       }
       if (pres.master.show_slide_number) {
-        p.DrawText(sw - 48.0, sh - 16.0, std::to_string(si + 1), 9.5, {0.48, 0.52, 0.58}, true);
+        p.DrawText(ctx, sw - 48.0, sh - 16.0, std::to_string(si + 1), 9.5, {0.48, 0.52, 0.58}, true);
       }
     }
   }
 }
 
-Bytes SerializePdfDocument(const OfficeDocument& doc,
+Bytes SerializePdfDocument(PdfRenderContext& ctx,
                            const std::vector<PdfPage>& pages,
                            const std::vector<PdfBookmark>& bookmarks) {
   std::vector<std::string> objects;
   auto add_obj = [&](std::string body) -> std::size_t {
     objects.push_back(std::move(body));
-    return objects.size(); // 1-based PDF object ID
+    return objects.size();
   };
 
-  // Reserve IDs 1 (Catalog) and 2 (Pages), 3..6 (Standard 14 Fonts)
   const std::size_t catalog_id = add_obj("");
   const std::size_t pages_id = add_obj("");
   const std::size_t f1_id = add_obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
@@ -944,24 +1125,116 @@ Bytes SerializePdfDocument(const OfficeDocument& doc,
   const std::size_t f3_id = add_obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>");
   const std::size_t f4_id = add_obj("<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>");
 
+  // Helper to emit a HarfBuzz-subsetted Type0 CIDFontType2 font object
+  auto emit_subset_cid_font = [&](const internal::PdfTrueTypeFont& ttf, std::string_view ps_name) -> std::size_t {
+    if (!ttf.HasUsedGlyphs()) return 0;
+    auto subset = ttf.BuildSubset();
+    if (!subset) return 0;
+    const auto comp_ttf = internal::FlateCompress(subset->ttf_binary);
+    const std::string& ttf_payload = comp_ttf ? *comp_ttf : subset->ttf_binary;
+    std::ostringstream ff2;
+    ff2 << "<< /Length " << ttf_payload.size()
+        << " /Length1 " << subset->ttf_binary.size()
+        << (comp_ttf ? " /Filter /FlateDecode" : "")
+        << " >>\nstream\n" << ttf_payload << "\nendstream";
+    const std::size_t ff2_id = add_obj(ff2.str());
+
+    const auto comp_cmap = internal::FlateCompress(subset->tounicode_cmap);
+    const std::string& cmap_payload = comp_cmap ? *comp_cmap : subset->tounicode_cmap;
+    std::ostringstream tu;
+    tu << "<< /Length " << cmap_payload.size()
+       << (comp_cmap ? " /Filter /FlateDecode" : "")
+       << " >>\nstream\n" << cmap_payload << "\nendstream";
+    const std::size_t tu_id = add_obj(tu.str());
+
+    std::ostringstream fd;
+    fd << "<< /Type /FontDescriptor /FontName /" << ps_name << " /Flags 32"
+       << " /FontBBox [" << subset->bbox[0] << ' ' << subset->bbox[1] << ' '
+       << subset->bbox[2] << ' ' << subset->bbox[3] << "]"
+       << " /ItalicAngle 0 /Ascent " << subset->ascent << " /Descent " << subset->descent
+       << " /CapHeight " << subset->cap_height << " /StemV 80"
+       << " /FontFile2 " << ff2_id << " 0 R >>";
+    const std::size_t fd_id = add_obj(fd.str());
+
+    std::ostringstream cid;
+    cid << "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /" << ps_name
+        << " /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>"
+        << " /FontDescriptor " << fd_id << " 0 R"
+        << " /CIDToGIDMap /Identity /DW 1000 /W " << subset->widths_array << " >>";
+    const std::size_t cid_id = add_obj(cid.str());
+
+    std::ostringstream t0;
+    t0 << "<< /Type /Font /Subtype /Type0 /BaseFont /" << ps_name
+       << " /Encoding /Identity-H /DescendantFonts [" << cid_id << " 0 R]"
+       << " /ToUnicode " << tu_id << " 0 R >>";
+    return add_obj(t0.str());
+  };
+
+  // Optional /F5 CJK Type0 CIDFontType2 + /FM1..N MicroTeX Computer Modern Math CIDFontType2 subsets
+  const std::size_t f5_id = emit_subset_cid_font(ctx.cjk_font, "HUXCJK+UnicodeSans");
+  std::vector<std::pair<std::string, std::size_t>> math_font_ids;
+  for (const auto& [fkey, entry] : ctx.math_fonts) {
+    const std::size_t oid = emit_subset_cid_font(entry.second, "HUXMTH+" + entry.first);
+    if (oid > 0) math_font_ids.emplace_back(entry.first, oid);
+  }
+
+  // Embedded Image XObjects (JPEG /DCTDecode & PNG /FlateDecode + optional /SMask)
+  std::vector<std::pair<std::string, std::size_t>> xobj_entries;
+  for (const auto& img : ctx.images) {
+    std::size_t smask_id = 0;
+    if (img.smask_stream) {
+      std::ostringstream sm;
+      sm << "<< /Type /XObject /Subtype /Image /Width " << img.width << " /Height " << img.height
+         << " /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode"
+         << " /Length " << img.smask_stream->size() << " >>\nstream\n"
+         << *img.smask_stream << "\nendstream";
+      smask_id = add_obj(sm.str());
+    }
+    std::ostringstream im;
+    im << "<< /Type /XObject /Subtype /Image /Width " << img.width << " /Height " << img.height
+       << " /ColorSpace " << img.color_space << " /BitsPerComponent " << img.bits_per_component
+       << " /Filter " << img.filter;
+    if (!img.decode_parms.empty()) im << " /DecodeParms " << img.decode_parms;
+    if (smask_id > 0) im << " /SMask " << smask_id << " 0 R";
+    im << " /Length " << img.stream_data.size() << " >>\nstream\n"
+       << img.stream_data << "\nendstream";
+    xobj_entries.emplace_back(img.name, add_obj(im.str()));
+  }
+
+  std::ostringstream res_dict;
+  res_dict << "<< /Font << /F1 " << f1_id << " 0 R /F2 " << f2_id
+           << " 0 R /F3 " << f3_id << " 0 R /F4 " << f4_id << " 0 R";
+  if (f5_id > 0) res_dict << " /F5 " << f5_id << " 0 R";
+  for (const auto& [alias, oid] : math_font_ids) res_dict << " /" << alias << ' ' << oid << " 0 R";
+  res_dict << " >>";
+  if (!xobj_entries.empty()) {
+    res_dict << " /XObject <<";
+    for (const auto& [name, oid] : xobj_entries) res_dict << " /" << name << ' ' << oid << " 0 R";
+    res_dict << " >>";
+  }
+  res_dict << " >>";
+  const std::string shared_resources = res_dict.str();
+
   std::vector<std::size_t> page_ids;
   page_ids.reserve(pages.size());
   for (const auto& pg : pages) {
-    const std::string content = pg.stream.str();
+    const std::string raw_content = pg.stream.str();
+    const auto comp = (raw_content.size() > 128) ? internal::FlateCompress(raw_content) : std::nullopt;
+    const bool use_comp = comp.has_value() && comp->size() < raw_content.size();
+    const std::string& payload = use_comp ? *comp : raw_content;
     std::ostringstream cs;
-    cs << "<< /Length " << content.size() << " >>\nstream\n" << content << "endstream";
+    cs << "<< /Length " << payload.size() << (use_comp ? " /Filter /FlateDecode" : "")
+       << " >>\nstream\n" << payload << (use_comp ? "\nendstream" : "endstream");
     const std::size_t content_id = add_obj(cs.str());
 
     std::ostringstream po;
     po << "<< /Type /Page /Parent " << pages_id << " 0 R"
        << " /MediaBox [0 0 " << FmtNum(pg.width_pt) << ' ' << FmtNum(pg.height_pt) << "]"
-       << " /Resources << /Font << /F1 " << f1_id << " 0 R /F2 " << f2_id
-       << " 0 R /F3 " << f3_id << " 0 R /F4 " << f4_id << " 0 R >> >>"
+       << " /Resources " << shared_resources
        << " /Contents " << content_id << " 0 R >>";
     page_ids.push_back(add_obj(po.str()));
   }
 
-  // Pages tree object
   {
     std::ostringstream ps;
     ps << "<< /Type /Pages /Count " << page_ids.size() << " /Kids [";
@@ -970,7 +1243,6 @@ Bytes SerializePdfDocument(const OfficeDocument& doc,
     objects[pages_id - 1] = ps.str();
   }
 
-  // Optional /Outlines bookmarks
   std::size_t outlines_id = 0;
   if (!bookmarks.empty() && !page_ids.empty()) {
     outlines_id = add_obj("");
@@ -997,17 +1269,15 @@ Bytes SerializePdfDocument(const OfficeDocument& doc,
     objects[outlines_id - 1] = ol.str();
   }
 
-  // Info dictionary
   std::ostringstream info;
   info << "<< /Producer " << PdfUtf16BeHex("HuxerUI::Office Vector PDF Engine")
-       << " /Title " << PdfUtf16BeHex(doc.Metadata().title.empty() ? "Untitled" : doc.Metadata().title);
-  if (!doc.Metadata().creator.empty()) {
-    info << " /Author " << PdfUtf16BeHex(doc.Metadata().creator);
+       << " /Title " << PdfUtf16BeHex(ctx.doc.Metadata().title.empty() ? "Untitled" : ctx.doc.Metadata().title);
+  if (!ctx.doc.Metadata().creator.empty()) {
+    info << " /Author " << PdfUtf16BeHex(ctx.doc.Metadata().creator);
   }
   info << " >>";
   const std::size_t info_id = add_obj(info.str());
 
-  // Catalog
   {
     std::ostringstream cat;
     cat << "<< /Type /Catalog /Pages " << pages_id << " 0 R";
@@ -1046,15 +1316,19 @@ Bytes SerializePdfDocument(const OfficeDocument& doc,
 } // namespace
 
 OfficeResult<Bytes> OfficeExporter::ToPdf(const OfficeDocument& doc, PdfExportOptions options) {
+  PdfRenderContext ctx{.doc = doc};
+  if (options.embed_cjk_font) {
+    (void)ctx.cjk_font.Load(options.font_path);
+  }
   std::vector<PdfPage> pages;
   std::vector<PdfBookmark> bookmarks;
 
   if (const WordDocument* w = doc.AsWord()) {
-    RenderWordToPdfPages(*w, options, pages, bookmarks);
+    RenderWordToPdfPages(ctx, *w, options, pages, bookmarks);
   } else if (const Workbook* wb = doc.AsWorkbook()) {
-    RenderWorkbookToPdfPages(*wb, options, pages, bookmarks);
+    RenderWorkbookToPdfPages(ctx, *wb, options, pages, bookmarks);
   } else if (const Presentation* pres = doc.AsPresentation()) {
-    RenderPresentationToPdfPages(*pres, options, pages, bookmarks);
+    RenderPresentationToPdfPages(ctx, *pres, options, pages, bookmarks);
   } else {
     return OfficeResult<Bytes>::Failure(OfficeError{
         .code = OfficeErrorCode::InvalidArgument,
@@ -1067,7 +1341,7 @@ OfficeResult<Bytes> OfficeExporter::ToPdf(const OfficeDocument& doc, PdfExportOp
     pages.back().width_pt = options.landscape ? options.page_height_pt : options.page_width_pt;
     pages.back().height_pt = options.landscape ? options.page_width_pt : options.page_height_pt;
   }
-  return OfficeResult<Bytes>::Success(SerializePdfDocument(doc, pages, bookmarks));
+  return OfficeResult<Bytes>::Success(SerializePdfDocument(ctx, pages, bookmarks));
 }
 
 OfficeResult<void> OfficeExporter::ExportPdf(const OfficeDocument& doc,
