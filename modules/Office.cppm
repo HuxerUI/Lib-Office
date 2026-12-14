@@ -157,6 +157,8 @@ export namespace huxerui::office {
   using huxerui::office::TextCase;
   using huxerui::office::TrackedChange;
   using huxerui::office::UseOfficeController;
+  using huxerui::office::ValidationKind;
+  using huxerui::office::ValidationOperator;
   using huxerui::office::WordCanvasView;
   using huxerui::office::WordController;
   using huxerui::office::WordDocument;

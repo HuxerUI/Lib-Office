@@ -633,16 +633,6 @@ std::vector<std::string> SpreadsheetController::CellValidationOptions(std::uint3
   return {};
 }
 
-bool SpreadsheetController::ValidateCellValue(std::uint32_t row, std::uint32_t col, std::string_view input) const {
-  if (input.empty() || input.front() == '=') return true;
-  const auto opts = CellValidationOptions(row, col);
-  if (opts.empty()) return true;
-  for (const auto& allowed : opts) {
-    if (allowed == input) return true;
-  }
-  return false;
-}
-
 bool SpreadsheetController::DefineNamedRange(std::string name, std::string reference) const {
   if (name.empty() || reference.empty() || !impl_->doc || !impl_->doc->AsWorkbook()) return false;
   impl_->PushUndoAndDetach();
@@ -2630,6 +2620,292 @@ bool SpreadsheetController::SetPrintTitles(std::string repeat_rows, std::string 
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
+}
+
+bool SpreadsheetController::AddFormulaConditionalRule(std::string formula_expr, std::string fill_rgb,
+                                                      std::string text_rgb, bool bold) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook() || formula_expr.empty()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
+  ConditionalRule rule;
+  rule.kind = ConditionalRuleKind::Formula;
+  rule.start_row = r0;
+  rule.start_col = c0;
+  rule.end_row = r1;
+  rule.end_col = c1;
+  rule.fill_rgb = std::move(fill_rgb);
+  rule.text_rgb = std::move(text_rgb);
+  rule.bold = bold;
+  rule.formula_expr = std::move(formula_expr);
+  ws.conditional_rules.push_back(std::move(rule));
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::SetDataValidationRule(DataValidationRule rule) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (rule.start_row == 0 || rule.start_col == 0) return false;
+  if (rule.end_row < rule.start_row) rule.end_row = rule.start_row;
+  if (rule.end_col < rule.start_col) rule.end_col = rule.start_col;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  std::erase_if(ws.validations, [&](const DataValidationRule& existing) {
+    return existing.start_row == rule.start_row && existing.start_col == rule.start_col &&
+           existing.end_row == rule.end_row && existing.end_col == rule.end_col;
+  });
+  ws.validations.push_back(std::move(rule));
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+namespace {
+
+std::optional<double> TryParseNumberStrict(std::string_view sv) {
+  while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
+  while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
+  if (sv.empty()) return std::nullopt;
+  try {
+    std::size_t idx = 0;
+    const std::string s(sv);
+    const double v = std::stod(s, &idx);
+    if (idx != s.size() || !std::isfinite(v)) return std::nullopt;
+    return v;
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
+std::optional<double> TryParseDateOrdinal(std::string_view sv) {
+  // Accept YYYY-MM-DD (or Excel numeric serial)
+  if (auto num = TryParseNumberStrict(sv)) return num;
+  if (sv.size() == 10 && sv[4] == '-' && sv[7] == '-') {
+    try {
+      const int y = std::stoi(std::string(sv.substr(0, 4)));
+      const int m = std::stoi(std::string(sv.substr(5, 2)));
+      const int d = std::stoi(std::string(sv.substr(8, 2)));
+      if (m < 1 || m > 12 || d < 1 || d > 31) return std::nullopt;
+      return static_cast<double>(y * 10000 + m * 100 + d);
+    } catch (...) {
+      return std::nullopt;
+    }
+  }
+  return std::nullopt;
+}
+
+bool CompareWithOperator(ValidationOperator op, double v, double a, std::optional<double> b) {
+  switch (op) {
+    case ValidationOperator::Between: return b.has_value() && v >= std::min(a, *b) && v <= std::max(a, *b);
+    case ValidationOperator::NotBetween: return b.has_value() && (v < std::min(a, *b) || v > std::max(a, *b));
+    case ValidationOperator::Equal: return std::fabs(v - a) <= 1e-9;
+    case ValidationOperator::NotEqual: return std::fabs(v - a) > 1e-9;
+    case ValidationOperator::GreaterThan: return v > a;
+    case ValidationOperator::LessThan: return v < a;
+    case ValidationOperator::GreaterOrEqual: return v >= a;
+    case ValidationOperator::LessOrEqual: return v <= a;
+  }
+  return true;
+}
+
+std::vector<CellPosition> ExtractFormulaCellRefs(std::string_view formula) {
+  std::vector<CellPosition> out;
+  std::unordered_set<std::uint64_t> seen;
+  auto push_pos = [&](std::uint32_t r, std::uint32_t c) {
+    if (r == 0 || c == 0) return;
+    const std::uint64_t k = (static_cast<std::uint64_t>(r) << 32) | c;
+    if (seen.insert(k).second) out.push_back(CellPosition{r, c});
+  };
+  bool in_str = false;
+  std::size_t i = 0;
+  while (i < formula.size()) {
+    const char ch = formula[i];
+    if (ch == '"') {
+      in_str = !in_str;
+      ++i;
+      continue;
+    }
+    if (in_str) {
+      ++i;
+      continue;
+    }
+    // Skip function names / identifiers followed by '(' or alphanumeric prefixes
+    const bool prev_ok = (i == 0) || !(std::isalnum(static_cast<unsigned char>(formula[i - 1])) || formula[i - 1] == '_');
+    if (prev_ok && (ch == '$' || std::isalpha(static_cast<unsigned char>(ch)))) {
+      std::size_t j = i;
+      while (j < formula.size() && (std::isalnum(static_cast<unsigned char>(formula[j])) ||
+                                    formula[j] == '$' || formula[j] == ':')) {
+        ++j;
+      }
+      if (j < formula.size() && formula[j] == '(') {
+        i = j + 1;
+        continue;
+      }
+      const std::string_view tok = formula.substr(i, j - i);
+      const std::size_t colon = tok.find(':');
+      if (colon != std::string_view::npos) {
+        if (auto rng = CellAddress::ParseRange(tok)) {
+          const std::uint32_t r0 = std::min(rng->start.row, rng->end.row);
+          const std::uint32_t r1 = std::min<std::uint32_t>(std::max(rng->start.row, rng->end.row), r0 + 500);
+          const std::uint32_t c0 = std::min(rng->start.col, rng->end.col);
+          const std::uint32_t c1 = std::min<std::uint32_t>(std::max(rng->start.col, rng->end.col), c0 + 100);
+          for (std::uint32_t r = r0; r <= r1; ++r) {
+            for (std::uint32_t c = c0; c <= c1; ++c) push_pos(r, c);
+          }
+        }
+      } else if (auto pos = CellAddress::Parse(tok)) {
+        push_pos(pos->row, pos->col);
+      }
+      i = j;
+      continue;
+    }
+    ++i;
+  }
+  return out;
+}
+
+} // namespace
+
+bool SpreadsheetController::ValidateCellValue(std::uint32_t row, std::uint32_t col,
+                                              std::string_view candidate_value) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return true;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return true;
+  const auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  if (candidate_value.empty() || candidate_value.front() == '=') return true; // allowBlank & formula default
+  for (const auto& dv : ws.validations) {
+    if (row < dv.start_row || row > dv.end_row || col < dv.start_col || col > dv.end_col) continue;
+    switch (dv.kind) {
+      case ValidationKind::List: {
+        if (!dv.allowed_values.empty()) {
+          const bool ok = std::find(dv.allowed_values.begin(), dv.allowed_values.end(), candidate_value) !=
+                          dv.allowed_values.end();
+          if (!ok) return false;
+        }
+        break;
+      }
+      case ValidationKind::WholeNumber: {
+        auto v = TryParseNumberStrict(candidate_value);
+        if (!v || std::fabs(*v - std::round(*v)) > 1e-9) return false;
+        auto a = TryParseNumberStrict(dv.formula1);
+        auto b = TryParseNumberStrict(dv.formula2);
+        if (a && !CompareWithOperator(dv.op, *v, *a, b)) return false;
+        break;
+      }
+      case ValidationKind::Decimal: {
+        auto v = TryParseNumberStrict(candidate_value);
+        if (!v) return false;
+        auto a = TryParseNumberStrict(dv.formula1);
+        auto b = TryParseNumberStrict(dv.formula2);
+        if (a && !CompareWithOperator(dv.op, *v, *a, b)) return false;
+        break;
+      }
+      case ValidationKind::Date: {
+        auto v = TryParseDateOrdinal(candidate_value);
+        if (!v) return false;
+        auto a = TryParseDateOrdinal(dv.formula1);
+        auto b = TryParseDateOrdinal(dv.formula2);
+        if (a && !CompareWithOperator(dv.op, *v, *a, b)) return false;
+        break;
+      }
+      case ValidationKind::TextLength: {
+        // Count UTF-8 codepoints
+        std::size_t len = 0;
+        for (unsigned char ch : candidate_value) {
+          if ((ch & 0xC0) != 0x80) ++len;
+        }
+        auto a = TryParseNumberStrict(dv.formula1);
+        auto b = TryParseNumberStrict(dv.formula2);
+        if (a && !CompareWithOperator(dv.op, static_cast<double>(len), *a, b)) return false;
+        break;
+      }
+      case ValidationKind::CustomFormula: {
+        // Evaluate custom formula on a temporary scratch clone with candidate_value in (row, col)
+        if (!dv.formula1.empty()) {
+          OfficeDocument scratch = *impl_->doc;
+          scratch.SetCellInput(impl_->active_sheet, row, col, candidate_value);
+          const std::string expr = (!dv.formula1.empty() && dv.formula1.front() == '=')
+                                       ? dv.formula1
+                                       : ("=" + dv.formula1);
+          const std::uint32_t probe_r = ws.max_row + 5;
+          const std::uint32_t probe_c = ws.max_col + 5;
+          scratch.SetCellInput(impl_->active_sheet, probe_r, probe_c, expr);
+          const OfficeCell* res = scratch.AsWorkbook()->sheets[impl_->active_sheet].CellAt(probe_r, probe_c);
+          if (!res) return false;
+          if (res->bool_value.has_value()) {
+            if (!*res->bool_value) return false;
+          } else if (res->numeric_value.has_value()) {
+            if (std::fabs(*res->numeric_value) <= 1e-9) return false;
+          } else {
+            const std::string_view dt = res->DisplayText();
+            if (dt == "FALSE" || dt == "0" || res->type == CellValueType::Error) return false;
+          }
+        }
+        break;
+      }
+    }
+  }
+  return true;
+}
+
+std::vector<CellPosition> SpreadsheetController::TraceFormulaPrecedents(std::uint32_t row, std::uint32_t col) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return {};
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return {};
+  const OfficeCell* cell = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].CellAt(row, col);
+  if (!cell || cell->formula.empty()) return {};
+  return ExtractFormulaCellRefs(cell->formula);
+}
+
+std::vector<CellPosition> SpreadsheetController::TraceFormulaDependents(std::uint32_t row, std::uint32_t col) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook() || row == 0 || col == 0) return {};
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return {};
+  const auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  std::vector<CellPosition> deps;
+  for (const auto& sr : ws.rows) {
+    for (const auto& c : sr.cells) {
+      if (c.formula.empty()) continue;
+      if (c.row == row && c.col == col) continue;
+      const auto refs = ExtractFormulaCellRefs(c.formula);
+      for (const auto& p : refs) {
+        if (p.row == row && p.col == col) {
+          deps.push_back(CellPosition{c.row, c.col});
+          break;
+        }
+      }
+    }
+  }
+  return deps;
+}
+
+void SpreadsheetController::SetFormulaTraceCell(std::uint32_t row, std::uint32_t col) const {
+  if (row == 0 || col == 0) {
+    ClearFormulaTrace();
+    return;
+  }
+  impl_->formula_trace_cell = CellPosition{row, col};
+  impl_->NotifyUiChanged();
+}
+
+void SpreadsheetController::ClearFormulaTrace() const {
+  if (!impl_->formula_trace_cell.has_value()) return;
+  impl_->formula_trace_cell.reset();
+  impl_->NotifyUiChanged();
+}
+
+std::optional<CellPosition> SpreadsheetController::FormulaTraceCell() const {
+  return impl_->formula_trace_cell;
+}
+
+bool SpreadsheetController::PageBreakPreviewMode() const {
+  return impl_->page_break_preview;
+}
+
+void SpreadsheetController::SetPageBreakPreviewMode(bool enabled) const {
+  if (impl_->page_break_preview == enabled) return;
+  impl_->page_break_preview = enabled;
+  impl_->NotifyUiChanged();
 }
 
 } // namespace huxerui::office

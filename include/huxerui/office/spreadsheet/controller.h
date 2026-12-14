@@ -691,6 +691,52 @@ public:
   /// @return True when print titles were updated.
   bool SetPrintTitles(std::string repeat_rows, std::string repeat_cols = {}) const;
 
+  /// @brief Adds a custom formula conditional formatting rule covering the active selection.
+  /// @param formula_expr Formula condition (for example, "=A1>100" or ">50").
+  /// @param fill_rgb Fill color as six RGB hex digits.
+  /// @param text_rgb Foreground color as six RGB hex digits.
+  /// @param bold Bold font emphasis for matching cells.
+  /// @return True when the rule was added.
+  bool AddFormulaConditionalRule(std::string formula_expr, std::string fill_rgb = "DCFCE7",
+                                 std::string text_rgb = "166534", bool bold = false) const;
+
+  /// @brief Adds or replaces a full-featured DataValidationRule on the active worksheet.
+  /// @param rule Validation rule covering WholeNumber, Decimal, Date, TextLength, List, or CustomFormula.
+  /// @return True when the rule was attached.
+  bool SetDataValidationRule(DataValidationRule rule) const;
+
+  /// @brief Returns all 1-based cell positions referenced by the formula in (row, col).
+  /// @param row 1-based row coordinate.
+  /// @param col 1-based column coordinate.
+  /// @return Unique precedent cells in appearance order (empty if the cell has no formula).
+  std::vector<CellPosition> TraceFormulaPrecedents(std::uint32_t row, std::uint32_t col) const;
+
+  /// @brief Returns all 1-based formula cell positions on the active sheet that reference (row, col).
+  /// @param row 1-based row coordinate.
+  /// @param col 1-based column coordinate.
+  /// @return Dependent formula cells in row-major order.
+  std::vector<CellPosition> TraceFormulaDependents(std::uint32_t row, std::uint32_t col) const;
+
+  /// @brief Sets the active cell for visual formula precedent/dependent tracer arrows in SpreadsheetGridView.
+  /// @param row 1-based row coordinate.
+  /// @param col 1-based column coordinate.
+  void SetFormulaTraceCell(std::uint32_t row, std::uint32_t col) const;
+
+  /// @brief Clears visual formula tracer arrows in SpreadsheetGridView.
+  void ClearFormulaTrace() const;
+
+  /// @brief Returns the currently traced cell for formula auditing arrows, if active.
+  /// @return Traced 1-based cell position, or std::nullopt when tracing is off.
+  std::optional<CellPosition> FormulaTraceCell() const;
+
+  /// @brief Returns whether SpreadsheetGridView renders dashed print page-break overlays.
+  /// @return True when Page Break Preview mode is enabled.
+  bool PageBreakPreviewMode() const;
+
+  /// @brief Enables or disables dashed print page-break overlays in SpreadsheetGridView.
+  /// @param enabled True to display page-break preview lines and page badges.
+  void SetPageBreakPreviewMode(bool enabled) const;
+
 private:
   friend class OfficeController;
 

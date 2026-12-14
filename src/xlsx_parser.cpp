@@ -1214,6 +1214,24 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
           }
         }
         sheet.conditional_rules.push_back(std::move(rule));
+      } else if (rtype == "iconSet") {
+        ConditionalRule rule;
+        rule.kind = ConditionalRuleKind::IconSet;
+        rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
+        sheet.conditional_rules.push_back(std::move(rule));
+      } else if (rtype == "expression") {
+        ConditionalRule rule;
+        rule.kind = ConditionalRuleKind::Formula;
+        rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
+        if (auto fm = FindChildLocal(cfr, "formula")) rule.formula_expr = InnerText(fm);
+        if (auto did_s = AttrLocal(cfr, "dxfId")) {
+          if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
+            rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
+            rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
+            rule.bold = ctx.styles.dxfs[*did].bold;
+          }
+        }
+        if (!rule.formula_expr.empty()) sheet.conditional_rules.push_back(std::move(rule));
       } else if (rtype == "cellIs") {
         const std::string_view op = AttrLocal(cfr, "operator").value_or("");
         if (op != "greaterThan" && op != "lessThan") continue;
@@ -1258,42 +1276,73 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
   }
 
   if (auto dvs = FindChildLocal(root, "dataValidations")) {
+    auto parse_dv_op = [](std::string_view op_sv) -> ValidationOperator {
+      if (op_sv == "notBetween") return ValidationOperator::NotBetween;
+      if (op_sv == "equal") return ValidationOperator::Equal;
+      if (op_sv == "notEqual") return ValidationOperator::NotEqual;
+      if (op_sv == "greaterThan") return ValidationOperator::GreaterThan;
+      if (op_sv == "lessThan") return ValidationOperator::LessThan;
+      if (op_sv == "greaterThanOrEqual") return ValidationOperator::GreaterOrEqual;
+      if (op_sv == "lessThanOrEqual") return ValidationOperator::LessOrEqual;
+      return ValidationOperator::Between;
+    };
     for (pugi::xml_node dv : dvs.children()) {
       if (dv.type() != pugi::node_element || NodeLocalName(dv) != "dataValidation") continue;
-      if (AttrLocal(dv, "type").value_or("") != "list") continue;
+      const std::string_view dv_type = AttrLocal(dv, "type").value_or("list");
+      ValidationKind vkind = ValidationKind::List;
+      if (dv_type == "list") vkind = ValidationKind::List;
+      else if (dv_type == "whole") vkind = ValidationKind::WholeNumber;
+      else if (dv_type == "decimal") vkind = ValidationKind::Decimal;
+      else if (dv_type == "date") vkind = ValidationKind::Date;
+      else if (dv_type == "textLength") vkind = ValidationKind::TextLength;
+      else if (dv_type == "custom") vkind = ValidationKind::CustomFormula;
+      else continue;
+
       auto sqref_opt = AttrLocal(dv, "sqref");
       auto f1_node = FindChildLocal(dv, "formula1");
       if (!sqref_opt || !f1_node) continue;
       std::string f1 = InnerText(f1_node);
       while (!f1.empty() && (f1.front() == ' ' || f1.front() == '\t')) f1.erase(f1.begin());
       while (!f1.empty() && (f1.back() == ' ' || f1.back() == '\t')) f1.pop_back();
+      std::string f2;
+      if (auto f2_node = FindChildLocal(dv, "formula2")) f2 = InnerText(f2_node);
+
       std::vector<std::string> allowed;
-      if (f1.size() >= 2 && f1.front() == '"' && f1.back() == '"') {
-        const std::string inner = f1.substr(1, f1.size() - 2);
-        std::size_t pos = 0;
-        while (pos <= inner.size()) {
-          const std::size_t comma = inner.find(',', pos);
-          std::string item = (comma == std::string::npos) ? inner.substr(pos) : inner.substr(pos, comma - pos);
-          while (!item.empty() && item.front() == ' ') item.erase(item.begin());
-          while (!item.empty() && item.back() == ' ') item.pop_back();
-          if (!item.empty()) allowed.push_back(std::move(item));
-          if (comma == std::string::npos) break;
-          pos = comma + 1;
-        }
-      } else if (auto rng = CellAddress::ParseRange(f1)) {
-        const std::uint32_t r0 = std::min(rng->start.row, rng->end.row);
-        const std::uint32_t r1 = std::max(rng->start.row, rng->end.row);
-        const std::uint32_t c0 = std::min(rng->start.col, rng->end.col);
-        const std::uint32_t c1 = std::max(rng->start.col, rng->end.col);
-        for (std::uint32_t r = r0; r <= r1; ++r) {
-          for (std::uint32_t c = c0; c <= c1; ++c) {
-            if (const OfficeCell* cc = sheet.CellAt(r, c); cc && !cc->DisplayText().empty()) {
-              allowed.emplace_back(cc->DisplayText());
+      if (vkind == ValidationKind::List) {
+        if (f1.size() >= 2 && f1.front() == '"' && f1.back() == '"') {
+          const std::string inner = f1.substr(1, f1.size() - 2);
+          std::size_t pos = 0;
+          while (pos <= inner.size()) {
+            const std::size_t comma = inner.find(',', pos);
+            std::string item = (comma == std::string::npos) ? inner.substr(pos) : inner.substr(pos, comma - pos);
+            while (!item.empty() && item.front() == ' ') item.erase(item.begin());
+            while (!item.empty() && item.back() == ' ') item.pop_back();
+            if (!item.empty()) allowed.push_back(std::move(item));
+            if (comma == std::string::npos) break;
+            pos = comma + 1;
+          }
+        } else if (auto rng = CellAddress::ParseRange(f1)) {
+          const std::uint32_t r0 = std::min(rng->start.row, rng->end.row);
+          const std::uint32_t r1 = std::max(rng->start.row, rng->end.row);
+          const std::uint32_t c0 = std::min(rng->start.col, rng->end.col);
+          const std::uint32_t c1 = std::max(rng->start.col, rng->end.col);
+          for (std::uint32_t r = r0; r <= r1; ++r) {
+            for (std::uint32_t c = c0; c <= c1; ++c) {
+              if (const OfficeCell* cc = sheet.CellAt(r, c); cc && !cc->DisplayText().empty()) {
+                allowed.emplace_back(cc->DisplayText());
+              }
             }
           }
         }
+        if (allowed.empty()) continue;
       }
-      if (allowed.empty()) continue;
+
+      const ValidationOperator vop = parse_dv_op(AttrLocal(dv, "operator").value_or("between"));
+      const std::string prompt_title(AttrLocal(dv, "promptTitle").value_or(""));
+      const std::string prompt_msg(AttrLocal(dv, "prompt").value_or(""));
+      const std::string err_title(AttrLocal(dv, "errorTitle").value_or(""));
+      const std::string err_msg(AttrLocal(dv, "error").value_or(""));
+
       std::string_view sv = *sqref_opt;
       while (!sv.empty()) {
         while (!sv.empty() && sv.front() == ' ') sv.remove_prefix(1);
@@ -1301,9 +1350,21 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
         const std::size_t sp = sv.find(' ');
         const std::string_view token = (sp == std::string_view::npos) ? sv : sv.substr(0, sp);
         if (auto rr = CellAddress::ParseRange(token)) {
-          sheet.validations.push_back(DataValidationRule{
-              std::min(rr->start.row, rr->end.row), std::min(rr->start.col, rr->end.col),
-              std::max(rr->start.row, rr->end.row), std::max(rr->start.col, rr->end.col), allowed});
+          DataValidationRule rule;
+          rule.start_row = std::min(rr->start.row, rr->end.row);
+          rule.start_col = std::min(rr->start.col, rr->end.col);
+          rule.end_row = std::max(rr->start.row, rr->end.row);
+          rule.end_col = std::max(rr->start.col, rr->end.col);
+          rule.allowed_values = allowed;
+          rule.kind = vkind;
+          rule.op = vop;
+          rule.formula1 = f1;
+          rule.formula2 = f2;
+          rule.input_title = prompt_title;
+          rule.input_prompt = prompt_msg;
+          rule.error_title = err_title;
+          rule.error_message = err_msg;
+          sheet.validations.push_back(std::move(rule));
         }
         if (sp == std::string_view::npos) break;
         sv.remove_prefix(sp + 1);

@@ -903,6 +903,109 @@ void TestOutlinesProtectionSparklinesAndPrintTitles() {
   EXPECT(pdf.Succeeded() && pdf.Value().size() > 500);
 }
 
+void TestIconSetsFormulaCfValidationTracerAndPageBreakPreview() {
+  std::printf("Running TestIconSetsFormulaCfValidationTracerAndPageBreakPreview...\n");
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("AuditSheet");
+  OfficeController ctrl(std::move(doc));
+  auto sh = ctrl.Spreadsheet();
+
+  EXPECT(sh.EditCell(1, 1, "10"));
+  EXPECT(sh.EditCell(2, 1, "50"));
+  EXPECT(sh.EditCell(3, 1, "90"));
+  EXPECT(sh.EditCell(4, 1, "=SUM(A1:A3)"));
+  EXPECT(sh.EditCell(5, 1, "=A4*2"));
+
+  // 1. IconSet + Formula conditional formatting rules
+  sh.SelectRange(CellRange{{1, 1}, {3, 1}});
+  EXPECT(sh.AddConditionalFormatRule(ConditionalRuleKind::IconSet));
+  EXPECT(sh.AddFormulaConditionalRule("=A1>40", "DCFCE7", "166534", true));
+
+  // 2. Full Data Validation kinds (WholeNumber, Decimal, Date, TextLength, CustomFormula)
+  {
+    DataValidationRule dv_whole;
+    dv_whole.start_row = dv_whole.end_row = 1;
+    dv_whole.start_col = dv_whole.end_col = 2;
+    dv_whole.kind = ValidationKind::WholeNumber;
+    dv_whole.op = ValidationOperator::Between;
+    dv_whole.formula1 = "1";
+    dv_whole.formula2 = "100";
+    dv_whole.input_title = "Quantity";
+    dv_whole.input_prompt = "Enter 1..100";
+    dv_whole.error_title = "Invalid Qty";
+    dv_whole.error_message = "Must be an integer in [1, 100]";
+    EXPECT(sh.SetDataValidationRule(dv_whole));
+    EXPECT(sh.ValidateCellValue(1, 2, "42"));
+    EXPECT(!sh.ValidateCellValue(1, 2, "42.5"));
+    EXPECT(!sh.ValidateCellValue(1, 2, "105"));
+
+    DataValidationRule dv_date;
+    dv_date.start_row = dv_date.end_row = 2;
+    dv_date.start_col = dv_date.end_col = 2;
+    dv_date.kind = ValidationKind::Date;
+    dv_date.op = ValidationOperator::GreaterOrEqual;
+    dv_date.formula1 = "2026-01-01";
+    EXPECT(sh.SetDataValidationRule(dv_date));
+    EXPECT(sh.ValidateCellValue(2, 2, "2026-06-15"));
+    EXPECT(!sh.ValidateCellValue(2, 2, "2025-12-31"));
+
+    DataValidationRule dv_len;
+    dv_len.start_row = dv_len.end_row = 3;
+    dv_len.start_col = dv_len.end_col = 2;
+    dv_len.kind = ValidationKind::TextLength;
+    dv_len.op = ValidationOperator::LessOrEqual;
+    dv_len.formula1 = "5";
+    EXPECT(sh.SetDataValidationRule(dv_len));
+    EXPECT(sh.ValidateCellValue(3, 2, "ABCDE"));
+    EXPECT(!sh.ValidateCellValue(3, 2, "ABCDEF"));
+
+    DataValidationRule dv_custom;
+    dv_custom.start_row = dv_custom.end_row = 4;
+    dv_custom.start_col = dv_custom.end_col = 2;
+    dv_custom.kind = ValidationKind::CustomFormula;
+    dv_custom.formula1 = "=B4>A1";
+    EXPECT(sh.SetDataValidationRule(dv_custom));
+    EXPECT(sh.ValidateCellValue(4, 2, "25"));
+    EXPECT(!sh.ValidateCellValue(4, 2, "5"));
+  }
+
+  // 3. Formula Precedents & Dependents Tracing + UI toggle state
+  const auto prec_a4 = sh.TraceFormulaPrecedents(4, 1);
+  EXPECT(prec_a4.size() == 3);
+  EXPECT(prec_a4[0].row == 1 && prec_a4[0].col == 1);
+  EXPECT(prec_a4[2].row == 3 && prec_a4[2].col == 1);
+  const auto dep_a4 = sh.TraceFormulaDependents(4, 1);
+  EXPECT(dep_a4.size() == 1 && dep_a4[0].row == 5 && dep_a4[0].col == 1);
+  const auto dep_a2 = sh.TraceFormulaDependents(2, 1);
+  EXPECT(dep_a2.size() == 1 && dep_a2[0].row == 4 && dep_a2[0].col == 1);
+
+  sh.SetFormulaTraceCell(4, 1);
+  EXPECT(sh.FormulaTraceCell().has_value() && sh.FormulaTraceCell()->row == 4 && sh.FormulaTraceCell()->col == 1);
+  sh.ClearFormulaTrace();
+  EXPECT(!sh.FormulaTraceCell().has_value());
+
+  // 4. Page Break Preview toggle
+  EXPECT(!sh.PageBreakPreviewMode());
+  sh.SetPageBreakPreviewMode(true);
+  EXPECT(sh.PageBreakPreviewMode());
+
+  // 5. Full OOXML round-trip of IconSet, Formula CF, and all DataValidation types + prompts/errors
+  auto bytes = ctrl.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& rws = reopened.Value().AsWorkbook()->sheets[0];
+  EXPECT(rws.conditional_rules.size() == 2);
+  EXPECT(rws.conditional_rules[0].kind == ConditionalRuleKind::IconSet);
+  EXPECT(rws.conditional_rules[1].kind == ConditionalRuleKind::Formula);
+  EXPECT(rws.conditional_rules[1].formula_expr == "=A1>40");
+  EXPECT(rws.validations.size() == 4);
+  EXPECT(rws.validations[0].kind == ValidationKind::WholeNumber && rws.validations[0].op == ValidationOperator::Between &&
+         rws.validations[0].input_title == "Quantity" && rws.validations[0].error_title == "Invalid Qty");
+  EXPECT(rws.validations[1].kind == ValidationKind::Date && rws.validations[1].op == ValidationOperator::GreaterOrEqual);
+  EXPECT(rws.validations[2].kind == ValidationKind::TextLength && rws.validations[2].op == ValidationOperator::LessOrEqual);
+  EXPECT(rws.validations[3].kind == ValidationKind::CustomFormula && rws.validations[3].formula1 == "=B4>A1");
+}
+
 } // namespace
 
 void RunSpreadsheetFeatureTests() {
@@ -920,6 +1023,7 @@ void RunSpreadsheetFeatureTests() {
   TestCsvImportAndPasteSpecial();
   TestCellRichRunsRotationIndentShrinkAndBorderStyles();
   TestOutlinesProtectionSparklinesAndPrintTitles();
+  TestIconSetsFormulaCfValidationTracerAndPageBreakPreview();
 }
 
 } // namespace office_test

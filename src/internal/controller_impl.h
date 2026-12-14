@@ -100,6 +100,8 @@ struct ControllerImpl {
   bool show_formulas = false;
   bool formula_pick_active = false;
   std::string formula_draft;
+  std::optional<CellPosition> formula_trace_cell;
+  bool page_break_preview = false;
 
   std::size_t active_slide = 0;
   std::optional<std::size_t> selected_slide_element;

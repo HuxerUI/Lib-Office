@@ -525,6 +525,19 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         const std::uint32_t dxf_id = intern_dxf(rule.fill_rgb.empty() ? "FFDDE0" : rule.fill_rgb,
                                                 rule.text_rgb.empty() ? "9C0006" : rule.text_rgb, rule.bold);
         cfr.append_attribute("dxfId") = dxf_id;
+      } else if (rule.kind == ConditionalRuleKind::IconSet) {
+        cfr.append_attribute("type") = "iconSet";
+        auto iset = cfr.append_child("iconSet");
+        iset.append_attribute("iconSet") = "3TrafficLights1";
+        auto v0 = iset.append_child("cfvo"); v0.append_attribute("type") = "percent"; v0.append_attribute("val") = "0";
+        auto v1 = iset.append_child("cfvo"); v1.append_attribute("type") = "percent"; v1.append_attribute("val") = "33";
+        auto v2 = iset.append_child("cfvo"); v2.append_attribute("type") = "percent"; v2.append_attribute("val") = "67";
+      } else if (rule.kind == ConditionalRuleKind::Formula) {
+        cfr.append_attribute("type") = "expression";
+        const std::uint32_t dxf_id = intern_dxf(rule.fill_rgb.empty() ? "DCFCE7" : rule.fill_rgb,
+                                                rule.text_rgb.empty() ? "166534" : rule.text_rgb, rule.bold);
+        cfr.append_attribute("dxfId") = dxf_id;
+        cfr.append_child("formula").text().set(rule.formula_expr.c_str());
       } else {
         cfr.append_attribute("type") = "cellIs";
         cfr.append_attribute("operator") =
@@ -540,28 +553,73 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     if (!sheet.validations.empty()) {
       std::vector<const DataValidationRule*> valid_rules;
       for (const auto& dv : sheet.validations) {
-        if (!dv.allowed_values.empty()) valid_rules.push_back(&dv);
+        if (dv.kind != ValidationKind::List || !dv.allowed_values.empty() || !dv.formula1.empty()) {
+          valid_rules.push_back(&dv);
+        }
       }
       if (!valid_rules.empty()) {
         auto dvs = sroot.append_child("dataValidations");
         dvs.append_attribute("count") = static_cast<unsigned long long>(valid_rules.size());
+        auto op_name = [](ValidationOperator op) -> const char* {
+          switch (op) {
+            case ValidationOperator::Between: return "between";
+            case ValidationOperator::NotBetween: return "notBetween";
+            case ValidationOperator::Equal: return "equal";
+            case ValidationOperator::NotEqual: return "notEqual";
+            case ValidationOperator::GreaterThan: return "greaterThan";
+            case ValidationOperator::LessThan: return "lessThan";
+            case ValidationOperator::GreaterOrEqual: return "greaterThanOrEqual";
+            case ValidationOperator::LessOrEqual: return "lessThanOrEqual";
+          }
+          return "between";
+        };
         for (const auto* dv : valid_rules) {
           auto dvn = dvs.append_child("dataValidation");
-          dvn.append_attribute("type") = "list";
+          const char* tp = "list";
+          if (dv->kind == ValidationKind::WholeNumber) tp = "whole";
+          else if (dv->kind == ValidationKind::Decimal) tp = "decimal";
+          else if (dv->kind == ValidationKind::Date) tp = "date";
+          else if (dv->kind == ValidationKind::TextLength) tp = "textLength";
+          else if (dv->kind == ValidationKind::CustomFormula) tp = "custom";
+          dvn.append_attribute("type") = tp;
+          if (dv->kind != ValidationKind::List && dv->kind != ValidationKind::CustomFormula) {
+            dvn.append_attribute("operator") = op_name(dv->op);
+          }
           dvn.append_attribute("allowBlank") = "1";
+          if (!dv->input_title.empty()) {
+            dvn.append_attribute("showInputMessage") = "1";
+            dvn.append_attribute("promptTitle") = dv->input_title.c_str();
+          }
+          if (!dv->input_prompt.empty()) {
+            dvn.append_attribute("showInputMessage") = "1";
+            dvn.append_attribute("prompt") = dv->input_prompt.c_str();
+          }
+          if (!dv->error_title.empty()) {
+            dvn.append_attribute("showErrorMessage") = "1";
+            dvn.append_attribute("errorTitle") = dv->error_title.c_str();
+          }
+          if (!dv->error_message.empty()) {
+            dvn.append_attribute("showErrorMessage") = "1";
+            dvn.append_attribute("error") = dv->error_message.c_str();
+          }
           const std::string sqref =
               (dv->start_row == dv->end_row && dv->start_col == dv->end_col)
                   ? CellAddress::Format(dv->start_row, dv->start_col)
                   : (CellAddress::Format(dv->start_row, dv->start_col) + ":" +
                      CellAddress::Format(dv->end_row, dv->end_col));
           dvn.append_attribute("sqref") = sqref.c_str();
-          std::string csv = "\"";
-          for (std::size_t vi = 0; vi < dv->allowed_values.size(); ++vi) {
-            if (vi > 0) csv += ',';
-            csv += dv->allowed_values[vi];
+          if (dv->kind == ValidationKind::List && !dv->allowed_values.empty()) {
+            std::string csv = "\"";
+            for (std::size_t vi = 0; vi < dv->allowed_values.size(); ++vi) {
+              if (vi > 0) csv += ',';
+              csv += dv->allowed_values[vi];
+            }
+            csv += "\"";
+            dvn.append_child("formula1").text().set(csv.c_str());
+          } else {
+            if (!dv->formula1.empty()) dvn.append_child("formula1").text().set(dv->formula1.c_str());
+            if (!dv->formula2.empty()) dvn.append_child("formula2").text().set(dv->formula2.c_str());
           }
-          csv += "\"";
-          dvn.append_child("formula1").text().set(csv.c_str());
         }
       }
     }

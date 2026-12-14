@@ -842,7 +842,8 @@ public:
         }
         continue;
       }
-      if (rule.kind != ConditionalRuleKind::DataBar && rule.kind != ConditionalRuleKind::ColorScale) continue;
+      if (rule.kind != ConditionalRuleKind::DataBar && rule.kind != ConditionalRuleKind::ColorScale &&
+          rule.kind != ConditionalRuleKind::IconSet) continue;
       double mn = 0.0;
       double mx = 0.0;
       bool any = false;
@@ -937,6 +938,7 @@ public:
         break;
       }
       std::optional<std::pair<float, Color>> cf_databar;
+      std::optional<Color> cf_icon_col;
 
       if (cell && cell->numeric_value.has_value()) {
         const double v = *cell->numeric_value;
@@ -949,6 +951,13 @@ public:
             const float frac = static_cast<float>(std::clamp((v - lo) / std::max(1e-6, hi - lo), 0.0, 1.0));
             const Color bar_c = ParseHexColor(rule.fill_rgb, Color::Rgb(99, 195, 132));
             cf_databar = std::make_pair(frac, Color{bar_c.red, bar_c.green, bar_c.blue, 0.34F});
+          } else if (rule.kind == ConditionalRuleKind::IconSet) {
+            const double lo = rule_minmax[ri].first;
+            const double hi = rule_minmax[ri].second;
+            const double t = std::clamp((v - lo) / std::max(1e-6, hi - lo), 0.0, 1.0);
+            if (t >= 0.67) cf_icon_col = Color::Rgb(22, 163, 74);       // green
+            else if (t >= 0.33) cf_icon_col = Color::Rgb(217, 119, 6);  // amber
+            else cf_icon_col = Color::Rgb(220, 38, 38);                 // red
           } else if (rule.kind == ConditionalRuleKind::ColorScale) {
             const double lo = rule_minmax[ri].first;
             const double hi = rule_minmax[ri].second;
@@ -990,6 +999,10 @@ public:
       if (cf_databar && cf_databar->first > 0.005F && w > 6.0F && h > 6.0F) {
         const float bw = (w - 4.0F) * cf_databar->first;
         paint.DrawRect({x + 2.0F, y + 3.0F, bw, h - 6.0F}, cf_databar->second, CornerRadii{2.0F});
+      }
+      if (cf_icon_col && w > 14.0F && h > 10.0F) {
+        const float d = std::min(8.0F, h - 6.0F);
+        paint.DrawRect({x + 4.0F, y + (h - d) * 0.5F, d, d}, *cf_icon_col, CornerRadii{d * 0.5F});
       }
       if (grid_col.alpha > 0.01F) {
         paint.DrawLine({x + w - 0.5F, y}, {x + w - 0.5F, y + h}, grid_col, line1);
@@ -1448,6 +1461,57 @@ public:
     }
     if (m.frozen_cols > 0) {
       paint.DrawLine({body_x - 0.5F, 0.0F}, {body_x - 0.5F, bounds.height}, accent, StrokeStyle{.width = 1.6F});
+    }
+
+    // Page Break Preview overlay (dashed blue page boundaries)
+    if (shared_->controller.Spreadsheet().PageBreakPreviewMode()) {
+      const Color pb_col = Color::Rgb(37, 99, 235, 0.78F);
+      const Rect grid_clip{body_x, body_y, std::max(0.0F, bounds.width - body_x), std::max(0.0F, bounds.height - body_y)};
+      paint.PushClip(grid_clip);
+      constexpr std::uint32_t kColsPerPage = 8;
+      constexpr std::uint32_t kRowsPerPage = 38;
+      for (std::uint32_t c = kColsPerPage + 1; c <= last_vis_c; c += kColsPerPage) {
+        const float px = CellLeftX(c, m, sx, false);
+        for (float dy = body_y; dy < bounds.height; dy += 10.0F) {
+          paint.DrawLine({px, dy}, {px, std::min(dy + 6.0F, bounds.height)}, pb_col, StrokeStyle{.width = 1.4F});
+        }
+      }
+      for (std::uint32_t r = kRowsPerPage + 1; r <= last_vis_r; r += kRowsPerPage) {
+        const float py = CellTopY(r, m, sy, false);
+        for (float dx = body_x; dx < bounds.width; dx += 10.0F) {
+          paint.DrawLine({dx, py}, {std::min(dx + 6.0F, bounds.width), py}, pb_col, StrokeStyle{.width = 1.4F});
+        }
+      }
+      paint.PopClip();
+    }
+
+    // Formula Precedents / Dependents Tracer Arrows overlay
+    if (auto trace_cell = shared_->controller.Spreadsheet().FormulaTraceCell()) {
+      const Rect grid_clip{m.row_hdr_w, m.col_hdr_h, std::max(0.0F, bounds.width - m.row_hdr_w),
+                           std::max(0.0F, bounds.height - m.col_hdr_h)};
+      paint.PushClip(grid_clip);
+      auto cell_center = [&](CellPosition p) -> Point {
+        const bool fr = (p.row <= m.frozen_rows);
+        const bool fc = (p.col <= m.frozen_cols);
+        return {CellLeftX(p.col, m, sx, fc) + m.ColWidth(p.col) * 0.5F,
+                CellTopY(p.row, m, sy, fr) + m.RowHeight(p.row) * 0.5F};
+      };
+      const Point target_pt = cell_center(*trace_cell);
+      const Color prec_col = Color::Rgb(37, 99, 235);
+      const Color dep_col = Color::Rgb(124, 58, 237);
+      for (const auto& prec : shared_->controller.Spreadsheet().TraceFormulaPrecedents(trace_cell->row, trace_cell->col)) {
+        const Point src = cell_center(prec);
+        paint.DrawLine(src, target_pt, prec_col, StrokeStyle{.width = 1.6F});
+        paint.DrawRect({src.x - 3.0F, src.y - 3.0F, 6.0F, 6.0F}, prec_col, CornerRadii{3.0F});
+      }
+      for (const auto& dep : shared_->controller.Spreadsheet().TraceFormulaDependents(trace_cell->row, trace_cell->col)) {
+        const Point dst = cell_center(dep);
+        paint.DrawLine(target_pt, dst, dep_col, StrokeStyle{.width = 1.6F});
+        paint.DrawRect({dst.x - 3.0F, dst.y - 3.0F, 6.0F, 6.0F}, dep_col, CornerRadii{3.0F});
+      }
+      paint.DrawRect({target_pt.x - 3.5F, target_pt.y - 3.5F, 7.0F, 7.0F}, Color::White(), CornerRadii{3.5F});
+      paint.DrawBorder({target_pt.x - 3.5F, target_pt.y - 3.5F, 7.0F, 7.0F}, prec_col, StrokeStyle{.width = 1.6F}, CornerRadii{3.5F});
+      paint.PopClip();
     }
 
     // 5. Sticky Column Headers (A, B, ..., Z, AA...)

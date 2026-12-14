@@ -263,9 +263,49 @@ enum class ConditionalRuleKind {
   ColorScale,
   /// Highlight cells whose display value appears more than once in the rule's range.
   DuplicateValues,
+  /// Three-tier traffic-light / directional icon set across the rule's numeric range.
+  IconSet,
+  /// Custom formula conditional formatting rule (for example, "=A1>100" or "=MOD(ROW(),2)=0").
+  Formula,
 };
 
-/// @brief List-based data validation rule attached to a rectangular cell range.
+/// @brief Validation constraint category for a worksheet cell range (<dataValidation type="...">).
+enum class ValidationKind : std::uint8_t {
+  /// Dropdown list of allowed text values.
+  List = 0,
+  /// Integer numeric constraint.
+  WholeNumber,
+  /// Floating-point numeric constraint.
+  Decimal,
+  /// Calendar date (ISO YYYY-MM-DD or Excel serial) constraint.
+  Date,
+  /// UTF-8 character length constraint.
+  TextLength,
+  /// Custom boolean formula constraint.
+  CustomFormula,
+};
+
+/// @brief Comparison operator for numeric, date, and text-length data validation rules.
+enum class ValidationOperator : std::uint8_t {
+  /// Value lies inclusively between formula1 and formula2.
+  Between = 0,
+  /// Value lies outside [formula1, formula2].
+  NotBetween,
+  /// Value equals formula1.
+  Equal,
+  /// Value does not equal formula1.
+  NotEqual,
+  /// Value is strictly greater than formula1.
+  GreaterThan,
+  /// Value is strictly less than formula1.
+  LessThan,
+  /// Value is greater than or equal to formula1.
+  GreaterOrEqual,
+  /// Value is less than or equal to formula1.
+  LessOrEqual,
+};
+
+/// @brief Data validation rule attached to a rectangular cell range (List, Numeric, Date, TextLength, CustomFormula).
 struct DataValidationRule {
   /// First applicable row, one-based.
   std::uint32_t start_row = 1;
@@ -275,8 +315,24 @@ struct DataValidationRule {
   std::uint32_t end_row = 1;
   /// Last applicable column, inclusive.
   std::uint32_t end_col = 1;
-  /// Values available in the cell dropdown.
+  /// Values available in the cell dropdown when kind == ValidationKind::List.
   std::vector<std::string> allowed_values;
+  /// Validation category (List, WholeNumber, Decimal, Date, TextLength, CustomFormula).
+  ValidationKind kind = ValidationKind::List;
+  /// Comparison operator for numeric, date, and text-length rules.
+  ValidationOperator op = ValidationOperator::Between;
+  /// Lower bound, single comparison operand, or custom formula expression.
+  std::string formula1;
+  /// Upper bound for Between / NotBetween rules.
+  std::string formula2;
+  /// Optional input prompt title shown when selecting a validated cell.
+  std::string input_title;
+  /// Optional input prompt message.
+  std::string input_prompt;
+  /// Optional error alert title shown when invalid input is entered.
+  std::string error_title;
+  /// Optional error alert message.
+  std::string error_message;
 
   bool operator==(const DataValidationRule&) const = default;
 };
@@ -302,6 +358,8 @@ struct ConditionalRule {
 
   /// Apply a bold font to cells matching this condition.
   bool bold = false;
+  /// Formula expression evaluated when kind == ConditionalRuleKind::Formula.
+  std::string formula_expr;
 
   bool operator==(const ConditionalRule&) const = default;
 };
