@@ -1,7 +1,9 @@
 #include "internal/view_surfaces.h"
 #include "internal/paint.h"
 #include "internal/opc.h"
+#include "internal/text_util.h"
 
+#include <huxerui/file_drop.h>
 #include <huxerui_office_resources.h>
 
 #include <algorithm>
@@ -648,6 +650,95 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
           .LineTo({r.x + r.width - 2.0F * scale - ah, y1 + ah * 0.55F})
           .Close();
       paint.FillPath(head, stroke_c);
+    } else if (el.shape_kind == SlideShapeKind::Triangle) {
+      Path p;
+      p.MoveTo({r.x + r.width * 0.5F, r.y}).LineTo({r.x + r.width, r.y + r.height}).LineTo({r.x, r.y + r.height}).Close();
+      if (el.has_shadow) paint.DrawPathShadow(p, shadow_col, {}, 5.0F * scale);
+      paint.FillPath(p, shape_brush);
+      paint.StrokePath(p, stroke_c, shape_stroke);
+    } else if (el.shape_kind == SlideShapeKind::Diamond) {
+      const float cx = r.x + r.width * 0.5F, cy = r.y + r.height * 0.5F;
+      Path p;
+      p.MoveTo({cx, r.y}).LineTo({r.x + r.width, cy}).LineTo({cx, r.y + r.height}).LineTo({r.x, cy}).Close();
+      if (el.has_shadow) paint.DrawPathShadow(p, shadow_col, {}, 5.0F * scale);
+      paint.FillPath(p, shape_brush);
+      paint.StrokePath(p, stroke_c, shape_stroke);
+    } else if (el.shape_kind == SlideShapeKind::Pentagon) {
+      Path p;
+      p.MoveTo({r.x + r.width * 0.5F, r.y})
+          .LineTo({r.x + r.width, r.y + r.height * 0.38F})
+          .LineTo({r.x + r.width * 0.82F, r.y + r.height})
+          .LineTo({r.x + r.width * 0.18F, r.y + r.height})
+          .LineTo({r.x, r.y + r.height * 0.38F}).Close();
+      if (el.has_shadow) paint.DrawPathShadow(p, shadow_col, {}, 5.0F * scale);
+      paint.FillPath(p, shape_brush);
+      paint.StrokePath(p, stroke_c, shape_stroke);
+    } else if (el.shape_kind == SlideShapeKind::Hexagon) {
+      const float cy = r.y + r.height * 0.5F;
+      Path p;
+      p.MoveTo({r.x + r.width * 0.25F, r.y})
+          .LineTo({r.x + r.width * 0.75F, r.y})
+          .LineTo({r.x + r.width, cy})
+          .LineTo({r.x + r.width * 0.75F, r.y + r.height})
+          .LineTo({r.x + r.width * 0.25F, r.y + r.height})
+          .LineTo({r.x, cy}).Close();
+      if (el.has_shadow) paint.DrawPathShadow(p, shadow_col, {}, 5.0F * scale);
+      paint.FillPath(p, shape_brush);
+      paint.StrokePath(p, stroke_c, shape_stroke);
+    } else if (el.shape_kind == SlideShapeKind::Star5) {
+      const float cx = r.x + r.width * 0.5F, cy = r.y + r.height * 0.5F;
+      const float rx = r.width * 0.5F, ry = r.height * 0.5F;
+      Path p;
+      for (int i = 0; i < 10; ++i) {
+        const float a = -1.5707963F + static_cast<float>(i) * 0.6283185F;
+        const float sc = (i % 2 == 0) ? 1.0F : 0.42F;
+        const Point pt{cx + std::cos(a) * rx * sc, cy + std::sin(a) * ry * sc};
+        if (i == 0) p.MoveTo(pt); else p.LineTo(pt);
+      }
+      p.Close();
+      if (el.has_shadow) paint.DrawPathShadow(p, shadow_col, {}, 5.0F * scale);
+      paint.FillPath(p, shape_brush);
+      paint.StrokePath(p, stroke_c, shape_stroke);
+    } else if (el.shape_kind == SlideShapeKind::CalloutRect) {
+      Path p;
+      p.MoveTo({r.x, r.y}).LineTo({r.x + r.width, r.y}).LineTo({r.x + r.width, r.y + r.height * 0.80F})
+          .LineTo({r.x + r.width * 0.42F, r.y + r.height * 0.80F})
+          .LineTo({r.x + r.width * 0.22F, r.y + r.height})
+          .LineTo({r.x + r.width * 0.24F, r.y + r.height * 0.80F})
+          .LineTo({r.x, r.y + r.height * 0.80F}).Close();
+      if (el.has_shadow) paint.DrawPathShadow(p, shadow_col, {}, 5.0F * scale);
+      paint.FillPath(p, shape_brush);
+      paint.StrokePath(p, stroke_c, shape_stroke);
+    } else if (el.shape_kind == SlideShapeKind::ArrowLeft) {
+      const float st = r.y + r.height * 0.24F, sb = r.y + r.height * 0.76F, hx = r.x + r.width * 0.36F;
+      Path p;
+      p.MoveTo({r.x + r.width, st}).LineTo({hx, st}).LineTo({hx, r.y})
+          .LineTo({r.x, r.y + r.height * 0.5F}).LineTo({hx, r.y + r.height})
+          .LineTo({hx, sb}).LineTo({r.x + r.width, sb}).Close();
+      if (el.has_shadow) paint.DrawPathShadow(p, shadow_col, {}, 5.0F * scale);
+      paint.FillPath(p, shape_brush);
+      paint.StrokePath(p, stroke_c, shape_stroke);
+    } else if (el.shape_kind == SlideShapeKind::ArrowUp) {
+      const float sl = r.x + r.width * 0.24F, sr = r.x + r.width * 0.76F, hy = r.y + r.height * 0.36F;
+      Path p;
+      p.MoveTo({r.x + r.width * 0.5F, r.y}).LineTo({r.x + r.width, hy}).LineTo({sr, hy})
+          .LineTo({sr, r.y + r.height}).LineTo({sl, r.y + r.height}).LineTo({sl, hy}).LineTo({r.x, hy}).Close();
+      if (el.has_shadow) paint.DrawPathShadow(p, shadow_col, {}, 5.0F * scale);
+      paint.FillPath(p, shape_brush);
+      paint.StrokePath(p, stroke_c, shape_stroke);
+    } else if (el.shape_kind == SlideShapeKind::ArrowDown) {
+      const float sl = r.x + r.width * 0.24F, sr = r.x + r.width * 0.76F, hy = r.y + r.height * 0.64F;
+      Path p;
+      p.MoveTo({sl, r.y}).LineTo({sr, r.y}).LineTo({sr, hy}).LineTo({r.x + r.width, hy})
+          .LineTo({r.x + r.width * 0.5F, r.y + r.height}).LineTo({r.x, hy}).LineTo({sl, hy}).Close();
+      if (el.has_shadow) paint.DrawPathShadow(p, shadow_col, {}, 5.0F * scale);
+      paint.FillPath(p, shape_brush);
+      paint.StrokePath(p, stroke_c, shape_stroke);
+    } else if (el.shape_kind == SlideShapeKind::Cloud) {
+      const CornerRadii cr{std::min(r.width, r.height) * 0.36F};
+      if (el.has_shadow) paint.DrawShadow(r, shadow_col, {}, 6.0F * scale, 0.0F, cr);
+      paint.FillPath(Path::RoundedRect(r, cr), shape_brush);
+      paint.DrawBorder(r, stroke_c, shape_stroke, cr);
     }
   } else if ((el.kind == SlideElementKind::TextBox || el.kind == SlideElementKind::Shape) && !el.borderless) {
     const CornerRadii cr{6.0F * scale};
@@ -743,8 +834,6 @@ struct StageSharedState {
   State<PointerCursorKind> cursor_kind;
   Point window_origin{};
   float stage_width = 0.0F;
-  std::weak_ptr<const OfficeDocument> stage_document;
-  std::size_t stage_slide = 0;
   std::optional<LayerId> active_edit_layer;
   bool inline_edit_active = false;
   std::function<void(std::size_t, std::size_t, std::string, Rect, float, TextAlign)> open_inline_editor;
@@ -1181,6 +1270,24 @@ public:
     paint.PushClip(bounds);
     paint.PushTransform({.translate_x = bounds.x, .translate_y = bounds.y});
 
+    // Optional alignment gridlines & center crosshairs when ShowSlideGrid() is enabled
+    if (shared_->controller.Presentation().ShowSlideGrid()) {
+      const float step_px = std::max(16.0F, 48.0F * scale);
+      const Color grid_col = Color::Rgb(100, 116, 139, 0.16F);
+      const StrokeStyle gs{.width = 0.75F};
+      for (float gx = step_px; gx < bounds.width; gx += step_px) {
+        paint.DrawLine({gx, 0.0F}, {gx, bounds.height}, grid_col, gs);
+      }
+      for (float gy = step_px; gy < bounds.height; gy += step_px) {
+        paint.DrawLine({0.0F, gy}, {bounds.width, gy}, grid_col, gs);
+      }
+      const Color center_col = Color::Rgb(26, 115, 232, 0.30F);
+      StrokeStyle cs{.width = 1.0F};
+      cs.dash_pattern = {5.0F, 4.0F};
+      paint.DrawLine({bounds.width * 0.5F, 0.0F}, {bounds.width * 0.5F, bounds.height}, center_col, cs);
+      paint.DrawLine({0.0F, bounds.height * 0.5F}, {bounds.width, bounds.height * 0.5F}, center_col, cs);
+    }
+
     // Paint the actively dragged/resized/rotated element at its live coordinates
     if (active_el_drag && drag_el_ < slide.elements.size()) {
       const StageTheme theme = ResolveStageTheme(pres.theme);
@@ -1249,8 +1356,31 @@ public:
       }
     }
 
+    // Highlight slide elements matching active search query
+    const std::string sq = shared_->controller.SearchQuery();
+    if (!sq.empty()) {
+      const auto sopts = shared_->controller.ActiveSearchOptions();
+      for (std::size_t ei = 0; ei < slide.elements.size(); ++ei) {
+        if (!MatchesQuery(slide.elements[ei].PlainText(), sq, sopts)) continue;
+        const RectPt rp = ResolveElementRectPt(slide, ei, slide_w, slide_h);
+        const Rect hr{static_cast<float>(rp.x) * scale, static_cast<float>(rp.y) * scale,
+                      static_cast<float>(rp.w) * scale, static_cast<float>(rp.h) * scale};
+        paint.DrawRect(hr, Color::Rgb(250, 204, 21, 0.24F));
+        paint.DrawBorder(hr, Color::Rgb(234, 88, 12), StrokeStyle{.width = 2.0F});
+      }
+    }
+
     paint.PopTransform();
     paint.PopClip();
+  }
+
+  void BuildSemantics(SemanticBuilder& builder) const override {
+    if (!shared_) return;
+    const std::size_t idx = shared_->controller.Presentation().ActiveSlideIndex();
+    builder.SetOwner(Semantics{
+        .role = SemanticRole::Generic,
+        .label = "Slide " + std::to_string(idx + 1),
+    });
   }
 
 private:
@@ -1518,17 +1648,36 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
     const SlideElement* draw_el = &el;
     if (revealed_anim_steps.has_value() && el.entrance_animation != EntranceAnimation::None) {
       ++anim_ordinal;
-      if (anim_ordinal > *revealed_anim_steps) continue;
-      if (anim_ordinal == *revealed_anim_steps && active_anim_t < 0.999F) {
-        const float inv = 1.0F - std::clamp(active_anim_t, 0.0F, 1.0F);
-        const float ease = 1.0F - inv * inv * inv;
-        if (el.entrance_animation == EntranceAnimation::FlyIn) {
-          rp.y += static_cast<double>((1.0F - ease) * 48.0F);
-        }
-        if (el.entrance_animation == EntranceAnimation::Fade || el.entrance_animation == EntranceAnimation::FlyIn) {
+      if (el.entrance_animation == EntranceAnimation::FadeOut) {
+        if (anim_ordinal < *revealed_anim_steps) continue;
+        if (anim_ordinal == *revealed_anim_steps) {
+          if (active_anim_t >= 0.999F) continue;
           temp_el = el;
-          temp_el.opacity = std::clamp(el.opacity * static_cast<double>(ease), 0.1, 1.0);
+          temp_el.opacity = std::clamp(el.opacity * static_cast<double>(1.0F - active_anim_t), 0.1, 1.0);
           draw_el = &temp_el;
+        }
+      } else if (el.entrance_animation == EntranceAnimation::Pulse) {
+        if (anim_ordinal == *revealed_anim_steps && active_anim_t < 0.999F) {
+          const double bump = 1.0 + 0.08 * std::sin(static_cast<double>(active_anim_t) * 3.14159265);
+          const double nw = rp.w * bump, nh = rp.h * bump;
+          rp.x -= (nw - rp.w) * 0.5;
+          rp.y -= (nh - rp.h) * 0.5;
+          rp.w = nw;
+          rp.h = nh;
+        }
+      } else {
+        if (anim_ordinal > *revealed_anim_steps) continue;
+        if (anim_ordinal == *revealed_anim_steps && active_anim_t < 0.999F) {
+          const float inv = 1.0F - std::clamp(active_anim_t, 0.0F, 1.0F);
+          const float ease = 1.0F - inv * inv * inv;
+          if (el.entrance_animation == EntranceAnimation::FlyIn) {
+            rp.y += static_cast<double>((1.0F - ease) * 48.0F);
+          }
+          if (el.entrance_animation == EntranceAnimation::Fade || el.entrance_animation == EntranceAnimation::FlyIn) {
+            temp_el = el;
+            temp_el.opacity = std::clamp(el.opacity * static_cast<double>(ease), 0.1, 1.0);
+            draw_el = &temp_el;
+          }
         }
       }
     }
@@ -1636,11 +1785,8 @@ View PopupSlideTextEditor(PopupContext ctx, std::shared_ptr<StageSharedState> sh
                    .Align(align)
                    .LineLimits(TextFieldLineLimits::MultiLine(1, 8))
                    .OnChanged([shared, element_index, val](const TextEditingValue& v) {
-                     const bool text_changed = val->text != v.text;
                      val = v;
-                     if (text_changed && shared->controller.Presentation().EditElementText(element_index, v.text)) {
-                       shared->stage_document = ControllerAccess::SharedDoc(shared->controller);
-                     }
+                     shared->controller.Presentation().EditElementText(element_index, v.text);
                    })
                    .With(Frame{.width = std::max(96.0F, rect.width),
                                .height = std::max(32.0F, rect.height)},
@@ -1701,11 +1847,8 @@ View PopupSlideTableCellEditor(PopupContext ctx, std::shared_ptr<StageSharedStat
   return Theme(def,
                TextField(val)
                    .OnChanged([shared, element_index, row, col, val](const TextEditingValue& v) {
-                     const bool text_changed = val->text != v.text;
                      val = v;
-                     if (text_changed && shared->controller.Presentation().EditActiveTableCell(element_index, row, col, v.text)) {
-                       shared->stage_document = ControllerAccess::SharedDoc(shared->controller);
-                     }
+                     shared->controller.Presentation().EditActiveTableCell(element_index, row, col, v.text);
                    })
                    .OnSubmitted(done)
                    .With(Frame{.width = std::max(72.0F, rect.width), .height = std::max(24.0F, rect.height)},
@@ -1839,15 +1982,20 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
     };
   }
 
-  // Inline edits advance the document snapshot without leaving the current slide.
+  const std::uintptr_t doc_ptr = reinterpret_cast<std::uintptr_t>(doc.get());
   const std::size_t active_slide = std::min(controller.Presentation().ActiveSlideIndex(), pres.slides.size() - 1);
-  if (shared->inline_edit_active && (shared->stage_document.lock() != doc || shared->stage_slide != active_slide)) {
-    shared->close_inline_editor();
+  auto last_doc_ptr = UseState<std::uintptr_t>(std::uintptr_t{doc_ptr});
+  auto last_slide_idx = UseState<std::size_t>(std::size_t{active_slide});
+  if (last_doc_ptr != doc_ptr || last_slide_idx != active_slide) {
+    last_doc_ptr = doc_ptr;
+    last_slide_idx = active_slide;
+    if (shared->inline_edit_active && shared->close_inline_editor) {
+      shared->close_inline_editor();
+    }
   }
-  shared->stage_document = doc;
-  shared->stage_slide = active_slide;
 
   const PointerCursorKind cur_cursor = cursor_kind;
+  auto drop_tasks = UseTaskScope();
 
   View stage = Column {}.Key("office.slide.stage").With(
       Border(Color::Rgb(203, 210, 220), 1.0F),
@@ -1855,7 +2003,19 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
       Focusable{},
       stage_handle,
       PointerCursor(cur_cursor),
+      FileDropTarget::Accepts(FileDropOptions{.extensions = {"png", "jpg", "jpeg"}, .allows_multiple = false}),
       SlideStageModifier{shared, UseSlidePaintLabels(), d_rev, u_rev})
+      .On<FileDropEvents::Dropped>([controller, drop_tasks, editable](const std::vector<FileReference>& files, const FileDropEvent&) {
+        if (!editable || files.empty()) return;
+        FileReference ref = files.front();
+        drop_tasks.Launch([controller, ref = std::move(ref)]() -> Task<void> {
+          auto bytes = co_await ref.ReadBytesAsync();
+          if (!bytes.Succeeded() || bytes.Value().empty()) co_return;
+          const std::string name = ref.Name();
+          const std::string mime = name.ends_with(".jpg") || name.ends_with(".jpeg") ? "image/jpeg" : "image/png";
+          controller.Presentation().AddImage(std::move(bytes.Value()), name, name, mime);
+        });
+      })
       .On<ViewEvents::ContextMenuRequested>([shared](Point window_pos) {
         if (shared->callbacks.on_context_menu) {
           shared->callbacks.on_context_menu(shared->controller.Presentation().SelectedElementIndex(), window_pos);

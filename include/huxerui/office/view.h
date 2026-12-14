@@ -24,6 +24,8 @@ struct OfficeRibbonCallbacks {
   std::function<void(DocumentFormat)> on_new_document;
   /// Triggered when the user selects Print (falls back to built-in PrintService when empty).
   std::function<void()> on_print;
+  /// Triggered when the user selects Export PDF from the File menu (falls back to built-in PDF save picker when empty).
+  std::function<void()> on_export_pdf;
 };
 
 /// @brief Events shared by the mounted Office views of a controller session.

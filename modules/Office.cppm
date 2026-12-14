@@ -48,6 +48,7 @@ export namespace huxerui::office {
   using huxerui::office::ImageWrapMode;
   using huxerui::office::Install;
   using huxerui::office::JsonOptions;
+  using huxerui::office::LineHeightRule;
   using huxerui::office::ListInfo;
   using huxerui::office::MarkdownOptions;
   using huxerui::office::MediaAsset;
@@ -82,12 +83,15 @@ export namespace huxerui::office {
   using huxerui::office::OfficeViewOptions;
   using huxerui::office::OpenOptions;
   using huxerui::office::OutlineItem;
+  using huxerui::office::PageField;
   using huxerui::office::PageNumberFormat;
   using huxerui::office::PageSetup;
   using huxerui::office::ParagraphAlign;
+  using huxerui::office::ParagraphLineHeight;
   using huxerui::office::ParagraphSettings;
   using huxerui::office::ParseOptions;
   using huxerui::office::PasteMode;
+  using huxerui::office::PdfExportOptions;
   using huxerui::office::PlainTextOptions;
   using huxerui::office::Presentation;
   using huxerui::office::PresentationController;
@@ -101,9 +105,11 @@ export namespace huxerui::office {
   using huxerui::office::SearchMatchKind;
   using huxerui::office::SearchOptions;
   using huxerui::office::SelectionMetrics;
+  using huxerui::office::SheetDrawing;
   using huxerui::office::SheetReadOptions;
   using huxerui::office::SheetRow;
   using huxerui::office::SheetSummary;
+  using huxerui::office::SheetTable;
   using huxerui::office::SheetVisibility;
   using huxerui::office::Slide;
   using huxerui::office::SlideAlignment;
@@ -116,9 +122,11 @@ export namespace huxerui::office {
   using huxerui::office::SlideLayoutName;
   using huxerui::office::SlideMaster;
   using huxerui::office::SlideNotesView;
+  using huxerui::office::SlidePictureCrop;
   using huxerui::office::SlideShapeKind;
   using huxerui::office::SlideStageView;
   using huxerui::office::SlideSummary;
+  using huxerui::office::SlideTextFrame;
   using huxerui::office::SlideTheme;
   using huxerui::office::SlideThumbnailListView;
   using huxerui::office::SlideTransitionEffect;
@@ -132,6 +140,7 @@ export namespace huxerui::office {
   using huxerui::office::TabStop;
   using huxerui::office::TableBorderPreset;
   using huxerui::office::TableBorderSides;
+  using huxerui::office::TableCellMargins;
   using huxerui::office::TableCellRange;
   using huxerui::office::TableProperties;
   using huxerui::office::TableTextPosition;

@@ -1045,6 +1045,27 @@ public:
 
     auto draw_selection_overlay = [&](const Rect& clip_rect, bool is_frozen_r, bool is_frozen_c) {
       paint.PushClip(clip_rect);
+      // Highlight all search matches on the active worksheet
+      const auto search_matches = shared_->controller.SearchMatches();
+      if (!search_matches.empty()) {
+        const std::size_t active_idx = shared_->controller.ActiveSearchMatchIndex();
+        const std::size_t active_sh = shared_->controller.Spreadsheet().ActiveSheetIndex();
+        for (std::size_t mi = 0; mi < search_matches.size(); ++mi) {
+          const auto& sm = search_matches[mi];
+          if (sm.sheet_index != active_sh || sm.row == 0 || sm.col == 0) continue;
+          const float mx0 = CellLeftX(sm.col, m, sx, is_frozen_c);
+          const float mx1 = CellRightX(sm.col, m, sx, is_frozen_c);
+          const float my0 = CellTopY(sm.row, m, sy, is_frozen_r);
+          const float my1 = CellBottomY(sm.row, m, sy, is_frozen_r);
+          const Rect mr{mx0, my0, mx1 - mx0, my1 - my0};
+          if (!mr.Intersects(clip_rect)) continue;
+          const bool is_active = (mi == active_idx);
+          paint.DrawRect(mr, is_active ? Color::Rgb(249, 115, 22, 0.28F) : Color::Rgb(250, 204, 21, 0.26F));
+          if (is_active) {
+            paint.DrawBorder(mr, Color::Rgb(234, 88, 12), line2);
+          }
+        }
+      }
       const float x0 = CellLeftX(sel_c0, m, sx, is_frozen_c);
       const float x1 = CellRightX(sel_c1, m, sx, is_frozen_c);
       const float y0 = CellTopY(sel_r0, m, sy, is_frozen_r);
@@ -1296,6 +1317,17 @@ public:
     paint.PopClip();
   }
 
+  void BuildSemantics(SemanticBuilder& builder) const override {
+    if (!shared_) return;
+    const auto sel = shared_->controller.Spreadsheet().ActiveCellSelection();
+    const std::string formula = shared_->controller.Spreadsheet().ActiveFormulaBarText();
+    builder.SetOwner(Semantics{
+        .role = SemanticRole::Grid,
+        .label = "Spreadsheet " + sel.Address(),
+        .value = formula,
+    });
+  }
+
 private:
   struct GridMetrics {
     float zoom = 1.0F;
@@ -1353,8 +1385,8 @@ private:
     m.col_hdr_h = base.row_height;
     m.total_rows = std::max(shared_->options.min_display_rows, ws.max_row + 30);
     m.total_cols = std::max<std::uint32_t>({shared_->options.min_display_cols, ws.max_col + 12, 36U});
-    m.frozen_rows = std::min<std::uint32_t>(ws.frozen_rows, 4U);
-    m.frozen_cols = std::min<std::uint32_t>(ws.frozen_cols, 4U);
+    m.frozen_rows = std::min<std::uint32_t>(ws.frozen_rows, 64U);
+    m.frozen_cols = std::min<std::uint32_t>(ws.frozen_cols, 64U);
 
     m.col_x.resize(m.total_cols + 1, 0.0F);
     for (std::uint32_t c = 1; c <= m.total_cols; ++c) {
@@ -1824,9 +1856,12 @@ View PopupCellEditor(PopupContext ctx, std::shared_ptr<SpreadsheetSharedState> s
   tf.border_width = 2.0F;
   tf.focused_border_width = 2.0F;
   tf.padding = EdgeInsets::Symmetric(5.0F, 1.0F);
+  const TextEditingValue cur_val = val;
+  const bool valid_ok = shared->controller.Spreadsheet().ValidateCellValue(row, col, cur_val.text);
+  const Color edit_border = valid_ok ? Color::Rgb(33, 115, 70) : Color::Rgb(217, 48, 37);
   tf.outlined.background = Color::White();
-  tf.outlined.border = Color::Rgb(33, 115, 70);
-  tf.outlined.focused_border = Color::Rgb(33, 115, 70);
+  tf.outlined.border = edit_border;
+  tf.outlined.focused_border = edit_border;
   tf.outlined.corner_radii = CornerRadii{0.0F};
   tf.outlined.minimum_height = std::max(22.0F, rect.height);
   ThemeDefinition def;
@@ -2155,8 +2190,8 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
           const auto [rh, cw, hw] = BaseGridDimensions(shared->options, z);
           const float cur_sx = shared->scroll_x;
           const float cur_sy = shared->scroll_y;
-          const std::uint32_t fr = std::min<std::uint32_t>(ws.frozen_rows, 4U);
-          const std::uint32_t fc = std::min<std::uint32_t>(ws.frozen_cols, 4U);
+          const std::uint32_t fr = std::min<std::uint32_t>(ws.frozen_rows, 64U);
+          const std::uint32_t fc = std::min<std::uint32_t>(ws.frozen_cols, 64U);
           const auto col_x = [&](std::uint32_t n) {
             return static_cast<float>(ColumnOffsetPx(ws, n, cw / z)) * z;
           };

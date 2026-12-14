@@ -450,6 +450,14 @@ public:
   /// @param enabled True to enable this mode, false to turn it off.
   void SetPresenterViewMode(bool enabled) const;
 
+  /// @brief Returns whether slide canvas alignment gridlines and center guides are visible.
+  /// @return True when canvas gridlines are displayed.
+  bool ShowSlideGrid() const;
+
+  /// @brief Toggles slide canvas alignment gridlines and center guides.
+  /// @param show True to display alignment gridlines on the slide stage.
+  void SetShowSlideGrid(bool show) const;
+
 private:
   friend class OfficeController;
 

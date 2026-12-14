@@ -1,5 +1,7 @@
 #include "test_support.h"
 
+#include <filesystem>
+
 using namespace huxerui;
 using namespace huxerui::office;
 
@@ -21,7 +23,7 @@ void CheckComments(const OfficeDocument& doc) {
   auto opened = OfficePackage::Open(std::move(saved.Value()));
   EXPECT(opened.Succeeded());
   if (!opened.Succeeded()) return;
-  auto parsed = opened->ReadDocument();
+  auto parsed = opened.Value().ReadDocument();
   EXPECT(parsed.Succeeded());
   if (!parsed.Succeeded()) return;
   const auto& imported = parsed.Value();
@@ -123,7 +125,7 @@ std::vector<DocumentChunk> CheckChunkPaths(const OfficeDocument& doc, bool inclu
   auto opened = OfficePackage::Open(std::move(saved.Value()));
   EXPECT(opened.Succeeded());
   if (!opened.Succeeded()) return {};
-  auto parsed = opened->ReadDocument();
+  auto parsed = opened.Value().ReadDocument();
   EXPECT(parsed.Succeeded());
   if (!parsed.Succeeded()) return {};
   DocumentChunker chunker({.max_chars = 128, .overlap_chars = include ? 4u : 0u,
@@ -222,9 +224,29 @@ void RunExportTests() {
   TestMediaOptions();
   auto book = OfficeDocument::CreateWorkbook();
   book.SetCellInput(0, 1, 1, "First");
+  book.SetCellInput(0, 1, 2, "Hello, \"World\"");
+  book.SetCellInput(0, 2, 1, "Line1\nLine2");
+  book.SetCellInput(0, 2, 2, "42");
   book.AsWorkbook()->sheets.front().MutableCellAt(1, 1)->comment = "Review marker";
   EXPECT(Has(OfficeExporter::ToPlainText(book, {.include_comments = true}), "Review marker"));
   CheckComments(book);
+
+  // Verify RFC 4180 SheetToCsv and StreamCsv parity
+  const std::string csv = OfficeExporter::SheetToCsv(book.AsWorkbook()->sheets.front());
+  EXPECT(csv == "First,\"Hello, \"\"World\"\"\"\n\"Line1\nLine2\",42\n");
+  auto xlsx_bytes = book.SaveToBytes();
+  EXPECT(xlsx_bytes.Succeeded());
+  auto pkg = OfficePackage::Open(xlsx_bytes.Value());
+  EXPECT(pkg.Succeeded());
+  auto wb_reader = pkg.Value().OpenWorkbookReader();
+  EXPECT(wb_reader.Succeeded());
+  std::string streamed_csv;
+  auto out_stream = OutputStream::FromWriter([&](std::span<const std::byte> data) -> IoResult<void> {
+    streamed_csv.append(reinterpret_cast<const char*>(data.data()), data.size());
+    return IoResult<void>::Success();
+  });
+  auto csv_res = OfficeExporter::StreamCsv(wb_reader.Value(), 0, out_stream);
+  EXPECT(csv_res.Succeeded() && streamed_csv == csv);
 
   auto deck = OfficeDocument::CreatePresentation("Summary");
   auto& slide = deck.AsPresentation()->slides.front();
@@ -233,6 +255,63 @@ void RunExportTests() {
   slide.elements.push_back(SlideElement{.kind = SlideElementKind::Picture, .image_id = "photo", .alt_text = "Travel"});
   EXPECT(Has(OfficeExporter::ToMarkdown(deck), "![Travel](photo)"));
   EXPECT(!Has(OfficeExporter::ToMarkdown(deck, {.include_image_placeholders = false}), "!["));
+
+  // Phase 4: Native Vector PDF 1.4 export across Word, Spreadsheet, and Presentation
+  {
+    auto pdf_word = OfficeDocument::CreateWord("Quarterly Report");
+    pdf_word.Metadata().creator = "Harven";
+    pdf_word.AsWord()->header_text = "Confidential Header";
+    pdf_word.AsWord()->footer_text = "HuxerUI Office";
+    pdf_word.AsWord()->blocks.push_back(DocumentBlock{
+        .kind = BlockKind::Paragraph,
+        .paragraph = OfficeParagraph{.runs = {OfficeRun{.text = "Executive Summary"}}, .heading_level = 1},
+    });
+    pdf_word.AsWord()->blocks.push_back(DocumentBlock{
+        .kind = BlockKind::Paragraph,
+        .paragraph = OfficeParagraph{
+            .runs = {OfficeRun{.text = "Energy formula:"}},
+            .math_expressions = {"E = mc^2"},
+        },
+    });
+    OfficeChart wch{.kind = ChartKind::Bar, .title = "Growth", .categories = {"Q1", "Q2"}, .values = {10.0, 25.0}};
+    pdf_word.AsWord()->blocks.push_back(DocumentBlock{.kind = BlockKind::Chart, .chart = wch});
+
+    auto word_pdf = OfficeExporter::ToPdf(pdf_word);
+    EXPECT(word_pdf.Succeeded() && word_pdf.Value().size() > 300);
+    std::string wp_str(reinterpret_cast<const char*>(word_pdf.Value().data()), word_pdf.Value().size());
+    EXPECT(wp_str.rfind("%PDF-1.4\n", 0) == 0);
+    EXPECT(Has(wp_str, "%%EOF"));
+    EXPECT(Has(wp_str, "/Type /Page"));
+    EXPECT(Has(wp_str, "/Type /Outlines"));
+    EXPECT(Has(wp_str, "Executive Summary"));
+    EXPECT(Has(wp_str, "E = mc^2"));
+
+    // Verify controller ExportPdf atomic disk write
+    OfficeController ctrl(pdf_word);
+    auto tmp_pdf = std::filesystem::temp_directory_path() / "huxerui_office_test_phase4.pdf";
+    File pdf_file(tmp_pdf.string());
+    EXPECT(ctrl.ExportPdf(pdf_file).Succeeded());
+    EXPECT(std::filesystem::exists(tmp_pdf) && std::filesystem::file_size(tmp_pdf) == word_pdf.Value().size());
+    std::error_code ec;
+    std::filesystem::remove(tmp_pdf, ec);
+
+    // Spreadsheet PDF export
+    auto sheet_pdf = OfficeExporter::ToPdf(book);
+    EXPECT(sheet_pdf.Succeeded());
+    std::string sp_str(reinterpret_cast<const char*>(sheet_pdf.Value().data()), sheet_pdf.Value().size());
+    EXPECT(sp_str.rfind("%PDF-1.4\n", 0) == 0 && Has(sp_str, "%%EOF") && Has(sp_str, "/Type /Outlines"));
+
+    // Presentation PDF export (16:9 slide geometry + expanded vector shapes)
+    deck.AsPresentation()->slides.front().elements.push_back(SlideElement{
+        .kind = SlideElementKind::Shape, .shape_kind = SlideShapeKind::Star5,
+        .x_pt = 120.0, .y_pt = 140.0, .width_pt = 120.0, .height_pt = 120.0,
+        .fill_rgb = "FDE68A", .stroke_rgb = "D97706",
+    });
+    auto deck_pdf = OfficeExporter::ToPdf(deck);
+    EXPECT(deck_pdf.Succeeded());
+    std::string dp_str(reinterpret_cast<const char*>(deck_pdf.Value().data()), deck_pdf.Value().size());
+    EXPECT(dp_str.rfind("%PDF-1.4\n", 0) == 0 && Has(dp_str, "%%EOF") && Has(dp_str, "/MediaBox [0 0 960 540]"));
+  }
 }
 
 } // namespace office_test

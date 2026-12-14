@@ -391,7 +391,29 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     }
 
     if (!sheet.auto_filter_ref.empty()) {
-      sroot.append_child("autoFilter").append_attribute("ref") = sheet.auto_filter_ref.c_str();
+      auto af = sroot.append_child("autoFilter");
+      af.append_attribute("ref") = sheet.auto_filter_ref.c_str();
+      if (!sheet.active_column_filters.empty()) {
+        std::uint32_t af_start_col = 1;
+        if (auto rng = CellAddress::ParseRange(sheet.auto_filter_ref)) {
+          af_start_col = std::min(rng->start.col, rng->end.col);
+        }
+        std::vector<std::uint32_t> fcols;
+        fcols.reserve(sheet.active_column_filters.size());
+        for (const auto& [col, vals] : sheet.active_column_filters) {
+          if (!vals.empty() && col >= af_start_col) fcols.push_back(col);
+        }
+        std::sort(fcols.begin(), fcols.end());
+        for (std::uint32_t col : fcols) {
+          const auto& vals = sheet.active_column_filters.at(col);
+          auto fc = af.append_child("filterColumn");
+          fc.append_attribute("colId") = col - af_start_col;
+          auto flts = fc.append_child("filters");
+          for (const auto& v : vals) {
+            flts.append_child("filter").append_attribute("val") = v.c_str();
+          }
+        }
+      }
     }
 
     if (!sheet.merged_ranges.empty()) {
@@ -446,6 +468,35 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         char tbuf[64];
         std::snprintf(tbuf, sizeof(tbuf), "%.12g", rule.threshold);
         cfr.append_child("formula").text().set(tbuf);
+      }
+    }
+
+    if (!sheet.validations.empty()) {
+      std::vector<const DataValidationRule*> valid_rules;
+      for (const auto& dv : sheet.validations) {
+        if (!dv.allowed_values.empty()) valid_rules.push_back(&dv);
+      }
+      if (!valid_rules.empty()) {
+        auto dvs = sroot.append_child("dataValidations");
+        dvs.append_attribute("count") = static_cast<unsigned long long>(valid_rules.size());
+        for (const auto* dv : valid_rules) {
+          auto dvn = dvs.append_child("dataValidation");
+          dvn.append_attribute("type") = "list";
+          dvn.append_attribute("allowBlank") = "1";
+          const std::string sqref =
+              (dv->start_row == dv->end_row && dv->start_col == dv->end_col)
+                  ? CellAddress::Format(dv->start_row, dv->start_col)
+                  : (CellAddress::Format(dv->start_row, dv->start_col) + ":" +
+                     CellAddress::Format(dv->end_row, dv->end_col));
+          dvn.append_attribute("sqref") = sqref.c_str();
+          std::string csv = "\"";
+          for (std::size_t vi = 0; vi < dv->allowed_values.size(); ++vi) {
+            if (vi > 0) csv += ',';
+            csv += dv->allowed_values[vi];
+          }
+          csv += "\"";
+          dvn.append_child("formula1").text().set(csv.c_str());
+        }
       }
     }
 
@@ -507,12 +558,12 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         tn.append_attribute("xml:space") = "preserve";
         tn.text().set(comment.text.c_str());
         if (comment.replies.empty() && !comment.resolved) continue;
-        auto message = [&](const std::string& text, const std::string& parent) {
+        auto message = [&](const std::string& author_name, const std::string& text, const std::string& parent) {
           const auto id = CommentGuid();
           auto node = threads.append_child("threadedComment");
           node.append_attribute("ref") = ref.c_str();
           node.append_attribute("id") = id.c_str();
-          node.append_attribute("personId") = people.Id(comment.author).c_str();
+          node.append_attribute("personId") = people.Id(author_name).c_str();
           if (!parent.empty()) node.append_attribute("parentId") = parent.c_str();
           else {
             if (!comment.date.empty()) node.append_attribute("dT") = comment.date.c_str();
@@ -521,8 +572,17 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
           node.append_child("text").text().set(text.c_str());
           return id;
         };
-        const auto parent = message(comment.text, {});
-        for (const auto& reply : comment.replies) message(reply, parent);
+        const auto parent = message(comment.author, comment.text, {});
+        for (const auto& reply : comment.replies) {
+          std::string reply_author = comment.author;
+          std::string reply_text = reply;
+          const auto sep = reply.find(": ");
+          if (sep != std::string::npos && sep > 0 && reply.substr(0, sep) != comment.author) {
+            reply_author = reply.substr(0, sep);
+            reply_text = reply.substr(sep + 2);
+          }
+          message(reply_author, reply_text, parent);
+        }
       }
       if (threads.first_child()) {
         const auto part = "threadedComments/threadedComment" + num + ".xml";
@@ -775,7 +835,7 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         pugi::xml_document xml;
         if (source && !table.source_part.empty()) {
           auto orig = source->ReadXmlPart(table.source_part);
-          if (orig.Succeeded() && NodeLocalName(orig->document_element()) == "table") xml = std::move(orig.Value());
+          if (orig.Succeeded() && NodeLocalName(orig.Value().document_element()) == "table") xml = std::move(orig.Value());
         }
         auto t = xml.document_element();
         if (!t) {

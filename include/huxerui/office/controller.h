@@ -152,6 +152,14 @@ public:
   /// @return True when the redo stack is nonempty.
   bool CanRedo() const;
 
+  /// @brief Returns the number of available undo snapshots.
+  /// @return Current undo stack depth.
+  std::size_t UndoCount() const;
+
+  /// @brief Returns the number of available redo snapshots.
+  /// @return Current redo stack depth.
+  std::size_t RedoCount() const;
+
   /// @brief Restores the previous document snapshot.
   /// @return True when an undo step was applied.
   bool Undo() const;
@@ -232,6 +240,30 @@ public:
   /// @brief Opens or closes the Backstage File overlay.
   /// @param open True to show the File overlay, false to return to the document.
   void SetBackstageOpen(bool open) const;
+
+  /// @brief Returns whether the interactive vector Print Preview surface is open.
+  /// @return True when Print Preview is displayed.
+  bool PrintPreviewOpen() const;
+
+  /// @brief Opens or closes the interactive vector Print Preview surface.
+  /// @param open True to display Print Preview, false to return to editing.
+  void SetPrintPreviewOpen(bool open) const;
+
+  /// @brief Returns whether the Ribbon command tray is collapsed to maximize canvas space.
+  /// @return True when only the Ribbon tab strip is shown.
+  bool RibbonCollapsed() const;
+
+  /// @brief Collapses or expands the Ribbon command tray.
+  /// @param collapsed True to collapse the command tray.
+  void SetRibbonCollapsed(bool collapsed) const;
+
+  /// @brief Returns whether Format Painter is locked for continuous multi-application.
+  /// @return True when Format Painter remains active after applying once.
+  bool FormatPainterLocked() const;
+
+  /// @brief Enables or disables continuous sticky Format Painter lock.
+  /// @param locked True to keep Format Painter active across multiple applications.
+  void SetFormatPainterLocked(bool locked) const;
 
   /// @brief Returns the list of recently opened or created documents (most recent first).
   /// @return Most recent entries first, limited to twelve.
@@ -327,6 +359,17 @@ public:
   /// @brief Returns true when Format Painter currently holds a copied format style.
   /// @return True if the format painter contains a style.
   bool HasCopiedFormat() const;
+
+  /// @brief Exports the currently loaded document to a vector PDF 1.4 byte buffer.
+  /// @param options Page geometry and PDF export options.
+  /// @return Encoded PDF bytes or OfficeError when no document is loaded.
+  OfficeResult<Bytes> ExportPdfToBytes(PdfExportOptions options = {}) const;
+
+  /// @brief Exports the currently loaded document directly to a PDF file.
+  /// @param destination Target PDF file.
+  /// @param options Page geometry and PDF export options.
+  /// @return Success or OfficeError.
+  OfficeResult<void> ExportPdf(const File& destination, PdfExportOptions options = {}) const;
 
 private:
   friend OfficeController UseOfficeController(const std::source_location& location);

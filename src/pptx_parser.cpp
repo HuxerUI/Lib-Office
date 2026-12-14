@@ -166,6 +166,8 @@ void ParseDescrMeta(std::string_view descr, SlideElement& el) {
     else if (tok == "anim=appear") el.entrance_animation = EntranceAnimation::Appear;
     else if (tok == "anim=fade") el.entrance_animation = EntranceAnimation::Fade;
     else if (tok == "anim=fly_in") el.entrance_animation = EntranceAnimation::FlyIn;
+    else if (tok == "anim=pulse") el.entrance_animation = EntranceAnimation::Pulse;
+    else if (tok == "anim=fade_out") el.entrance_animation = EntranceAnimation::FadeOut;
     if (semi == std::string_view::npos) break;
     pos = semi + 1;
   }
@@ -224,6 +226,17 @@ void ParseShapeStyle(pugi::xml_node sp_pr, bool is_placeholder, bool is_txbox, S
         if (*prst == "roundRect") el.shape_kind = SlideShapeKind::RoundedRect;
         else if (*prst == "ellipse") el.shape_kind = SlideShapeKind::Ellipse;
         else if (*prst == "rightArrow") el.shape_kind = SlideShapeKind::ArrowRight;
+        else if (*prst == "leftArrow") el.shape_kind = SlideShapeKind::ArrowLeft;
+        else if (*prst == "upArrow") el.shape_kind = SlideShapeKind::ArrowUp;
+        else if (*prst == "downArrow") el.shape_kind = SlideShapeKind::ArrowDown;
+        else if (*prst == "triangle" || *prst == "rtTriangle") el.shape_kind = SlideShapeKind::Triangle;
+        else if (*prst == "diamond") el.shape_kind = SlideShapeKind::Diamond;
+        else if (*prst == "pentagon" || *prst == "homePlate") el.shape_kind = SlideShapeKind::Pentagon;
+        else if (*prst == "hexagon") el.shape_kind = SlideShapeKind::Hexagon;
+        else if (*prst == "star5" || *prst == "star4" || *prst == "star6") el.shape_kind = SlideShapeKind::Star5;
+        else if (*prst == "wedgeRectCallout" || *prst == "wedgeRoundRectCallout" || *prst == "callout1") {
+          el.shape_kind = SlideShapeKind::CalloutRect;
+        } else if (*prst == "cloud" || *prst == "cloudCallout") el.shape_kind = SlideShapeKind::Cloud;
         else if (*prst == "snipRoundRect" || *prst == "round2SameRect") el.shape_kind = SlideShapeKind::Badge;
         else if (*prst == "line") el.shape_kind = SlideShapeKind::Line;
         else if (*prst == "leftRightArrow") el.shape_kind = SlideShapeKind::DoubleArrow;
@@ -243,10 +256,10 @@ std::optional<OfficeChart> ParsePptChartPart(const PackageImpl& pkg, const std::
                                                     const DrawingTheme& theme) {
   auto cxml = pkg.ReadXmlPart(chart_path);
   if (!cxml.Succeeded()) return std::nullopt;
-  pugi::xml_node croot = FindChildLocal(cxml->document_element(), "chart");
+  pugi::xml_node croot = FindChildLocal(cxml.Value().document_element(), "chart");
   if (!croot) return std::nullopt;
   OfficeChart ch;
-  if (auto style = FindDescendantLocal(cxml->document_element(), "style")) {
+  if (auto style = FindDescendantLocal(cxml.Value().document_element(), "style")) {
     const auto index = style.attribute("val").as_uint();
     if (index > 0) ch.style_index = index > 100 && index <= 148 ? index - 100 : index;
   }
@@ -802,7 +815,7 @@ void ReadSlideLayers(const PackageImpl& pkg, pugi::xml_node root, const Relation
     auto styles_xml = pkg.ReadXmlPart("ppt/tableStyles.xml");
     if (styles_xml.Succeeded()) {
       auto apply = [&](auto&& self, SlideElement& el) -> void {
-        if (el.table) ApplyTableStyle(*el.table, styles_xml->document_element(), theme);
+        if (el.table) ApplyTableStyle(*el.table, styles_xml.Value().document_element(), theme);
         for (auto& child : el.children) self(self, child);
       };
       for (auto& el : slide.elements) apply(apply, el);
@@ -829,7 +842,7 @@ OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr
   auto ctx = std::make_shared<PptxSharedContext>();
   ctx->pkg = std::move(pkg);
   const RelationshipMap pres_rels = ctx->pkg->LoadRelationships(main_path);
-  pugi::xml_node root = xml->document_element();
+  pugi::xml_node root = xml.Value().document_element();
 
   if (auto sz = FindChildLocal(root, "sldSz")) {
     if (auto cx = AttrLocal(sz, "cx")) if (auto v = ParseI64(*cx); v && *v > 0) ctx->width_pt = *v / kEmuPerPoint;
@@ -838,7 +851,7 @@ OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr
 
   if (ctx->pkg->Store().FindEntry("ppt/slideMasters/slideMaster1.xml", ctx->pkg->Options().wps_compatibility_mode)) {
     if (auto mxml = ctx->pkg->ReadXmlPart("ppt/slideMasters/slideMaster1.xml"); mxml.Succeeded()) {
-      if (auto csld = FindChildLocal(mxml->document_element(), "cSld")) {
+      if (auto csld = FindChildLocal(mxml.Value().document_element(), "cSld")) {
         if (auto tree = FindChildLocal(csld, "spTree")) {
           if (auto nv = FindChildLocal(tree, "nvGrpSpPr")) {
             if (auto cnv = FindChildLocal(nv, "cNvPr")) {
@@ -911,7 +924,7 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
   Slide slide;
   slide.index = static_cast<std::uint32_t>(slide_index + 1);
   slide.slide_id = sum.slide_id;
-  pugi::xml_node root = xml->document_element();
+  pugi::xml_node root = xml.Value().document_element();
   if (auto show = AttrLocal(root, "show"); show && (*show == "0" || *show == "false")) {
     slide.hidden = true;
   }
@@ -930,6 +943,36 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
       break;
     }
   }
+  if (auto timing = FindChildLocal(root, "timing")) {
+    auto walk_timing = [&](auto&& self, pugi::xml_node node, EntranceAnimation inherited_anim) -> void {
+      if (node.type() != pugi::node_element) return;
+      const std::string_view ln = NodeLocalName(node);
+      EntranceAnimation cur_anim = inherited_anim;
+      if (ln == "cTn") {
+        const auto pcls = AttrLocal(node, "presetClass");
+        const auto pid = AttrLocal(node, "presetID");
+        if (pcls) {
+          if (*pcls == "exit") cur_anim = EntranceAnimation::FadeOut;
+          else if (*pcls == "emph") cur_anim = EntranceAnimation::Pulse;
+          else if (*pcls == "entr") {
+            if (pid && *pid == "2") cur_anim = EntranceAnimation::FlyIn;
+            else if (pid && *pid == "10") cur_anim = EntranceAnimation::Fade;
+            else cur_anim = EntranceAnimation::Appear;
+          }
+        }
+      } else if (ln == "spTgt" && cur_anim != EntranceAnimation::None) {
+        if (auto spid = AttrLocal(node, "spid")) {
+          for (auto& el : slide.elements) {
+            if (el.id == *spid && el.entrance_animation == EntranceAnimation::None) {
+              el.entrance_animation = cur_anim;
+            }
+          }
+        }
+      }
+      for (pugi::xml_node ch : node.children()) self(self, ch, cur_anim);
+    };
+    walk_timing(walk_timing, timing, EntranceAnimation::None);
+  }
   for (const auto& el : slide.elements) {
     if (el.kind == SlideElementKind::Title) {
       slide.title = el.PlainText();
@@ -943,7 +986,7 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
     if (lt.ends_with("/notesslide")) {
       if (auto nxml = ctx.pkg->ReadXmlPart(rel.resolved_target); nxml.Succeeded()) {
         const RelationshipMap nrels = ctx.pkg->LoadRelationships(rel.resolved_target);
-        if (auto ncsld = FindChildLocal(nxml->document_element(), "cSld")) {
+        if (auto ncsld = FindChildLocal(nxml.Value().document_element(), "cSld")) {
           if (auto ntree = FindChildLocal(ncsld, "spTree")) {
             for (pugi::xml_node sp : ntree.children()) {
               if (sp.type() != pugi::node_element || NodeLocalName(sp) != "sp") continue;
@@ -969,7 +1012,7 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
       }
     } else if (include_comments && lt.ends_with("/comments")) {
       if (auto cxml = ctx.pkg->ReadXmlPart(rel.resolved_target); cxml.Succeeded()) {
-        for (pugi::xml_node cm : cxml->document_element().children()) {
+        for (pugi::xml_node cm : cxml.Value().document_element().children()) {
           if (cm.type() != pugi::node_element || NodeLocalName(cm) != "cm") continue;
           OfficeComment c;
           c.anchor = "slide:" + std::to_string(slide.index);
@@ -1038,7 +1081,7 @@ OfficeResult<void> ParsePptxPackage(const PackageImpl& pkg,
     auto s = ReadSingleSlide(ctx, i, &doc.Media(), options.extract_media_bytes, &pres.fonts_used,
                              options.include_comments);
     if (!s.Succeeded()) continue;
-    if (s->hidden && !options.include_hidden_content) continue;
+    if (s.Value().hidden && !options.include_hidden_content) continue;
     pres.slides.push_back(std::move(s.Value()));
   }
   return OfficeResult<void>::Success();
@@ -1080,8 +1123,8 @@ OfficeResult<Slide> PresentationReader::ReadSlide(std::size_t slide_index) const
   if (result.Succeeded()) {
     std::lock_guard lock(impl_->summary_mutex);
     auto& summary = impl_->ctx->summaries[slide_index];
-    summary.title_preview = result->title;
-    summary.hidden = result->hidden;
+    summary.title_preview = result.Value().title;
+    summary.hidden = result.Value().hidden;
   }
   return result;
 }

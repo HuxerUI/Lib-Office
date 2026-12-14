@@ -7,6 +7,7 @@
 #include "internal/word_fields.h"
 #include "internal/text_util.h"
 
+#include <huxerui/file_drop.h>
 #include <huxerui/huxerui.h>
 #include <huxerui_office_resources.h>
 
@@ -950,7 +951,7 @@ struct WordLayoutEngine {
           decoded = it->second;
         } else if (asset) {
           auto bytes = PackageImpl::ReadMedia(doc, blk.image_id);
-          if (bytes.Succeeded() && !bytes->empty()) {
+          if (bytes.Succeeded() && !bytes.Value().empty()) {
             try {
               decoded = ImageAsset::CopyEncoded(bytes.Value());
               image_cache.emplace(blk.image_id, *decoded);
@@ -3359,8 +3360,22 @@ public:
     const auto* active = active_match_idx < search_matches.size() ? &search_matches[active_match_idx] : nullptr;
     const auto active_match_blk = active && active->kind == SearchMatchKind::Content ? active->block_index : std::nullopt;
 
+    // Collect unresolved comment anchor block indices for in-body comment highlighting
+    std::unordered_set<std::size_t> commented_blocks;
+    if (shared_->controller.Word().ShowComments() && doc && doc->AsWord()) {
+      for (const auto& cm : doc->AsWord()->comments) {
+        if (cm.resolved) continue;
+        if (cm.anchor.rfind("docx:block=", 0) == 0) {
+          try {
+            commented_blocks.insert(static_cast<std::size_t>(std::stoull(cm.anchor.substr(11))));
+          } catch (...) {}
+        }
+      }
+    }
+
     for (const auto& sl : layout.slots) {
       if (sl.is_table_cell || !sl.Intersects(visible)) continue;
+      const bool has_comment = commented_blocks.contains(sl.block_index);
       sl.ForEachFragment([&](const WordFragment& part) {
         if (!part.box_rect.Intersects(visible)) return;
         if (sl.is_textbox) {
@@ -3371,11 +3386,35 @@ public:
         } else if (sl.shading.alpha > 0.01F) {
           paint.DrawRect(part.box_rect, sl.shading, CornerRadii{2.0F});
         }
+        if (has_comment) {
+          paint.DrawRect(part.box_rect, Color::Rgb(254, 243, 199, 0.52F), CornerRadii{2.0F});
+          paint.DrawRect({part.box_rect.x + part.box_rect.width - 3.0F * z, part.box_rect.y + 1.0F,
+                          3.0F * z, std::max(10.0F, part.box_rect.height - 2.0F)},
+                         Color::Rgb(217, 119, 6), CornerRadii{1.5F});
+        }
         if (sl.is_quote) {
           paint.DrawRect({part.box_rect.x, part.box_rect.y + 2.0F, 3.5F * z, std::max(12.0F, part.box_rect.height - 4.0F)},
                          accent, CornerRadii{1.5F});
         }
       });
+      if (doc && doc->AsWord() && sl.block_index < doc->AsWord()->blocks.size()) {
+        const auto& blk = doc->AsWord()->blocks[sl.block_index];
+        if (blk.kind == BlockKind::Paragraph && !blk.paragraph.math_expressions.empty()) {
+          std::string mtext = "fx  ";
+          for (std::size_t mi = 0; mi < blk.paragraph.math_expressions.size(); ++mi) {
+            if (mi > 0) mtext += "  ;  ";
+            mtext += blk.paragraph.math_expressions[mi];
+          }
+          const Rect mb{sl.box_rect.x + 2.0F, sl.box_rect.y + std::max(0.0F, sl.box_rect.height - 20.0F * z),
+                        std::min(sl.box_rect.width - 4.0F, std::max(120.0F * z, static_cast<float>(mtext.size()) * 7.0F * z)),
+                        19.0F * z};
+          paint.DrawRect(mb, Color::Rgb(239, 246, 255, 0.92F), CornerRadii{4.0F});
+          paint.DrawBorder(mb, Color::Rgb(147, 197, 253), StrokeStyle{.width = 0.85F}, CornerRadii{4.0F});
+          paint.DrawText({mb.x + 6.0F * z, mb.y, mb.width - 12.0F * z, mb.height}, mtext,
+                         TextStyle{Font::System(10.5F * z).WithSlant(FontSlant::Italic), Color::Rgb(30, 58, 138)},
+                         TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+        }
+      }
       if (!sl.marker_text.empty()) {
         paint.DrawText(sl.marker_rect, sl.marker_text,
                        TextStyle{Font::System(12.5F * z).WithWeight(FontWeight::SemiBold),
@@ -3663,6 +3702,15 @@ private:
     Rect orig_bounds{};
     Rect cur_bounds{};
   };
+  void BuildSemantics(SemanticBuilder& builder) const override {
+    if (!shared_) return;
+    const auto w = shared_->controller.Word();
+    builder.SetOwner(Semantics{
+        .role = SemanticRole::TextField,
+        .label = "Word Document Page " + std::to_string(w.ActivePage()) + " of " + std::to_string(w.PageCount()),
+    });
+  }
+
   std::optional<VisualResizeDrag> visual_resize_drag_;
   std::optional<TableResizeDrag> resize_drag_;
   std::optional<std::int64_t> drag_pointer_id_;
@@ -3734,6 +3782,7 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
 
   const float h_val = content_h;
   const PointerCursorKind cur_cursor = cursor_kind;
+  auto drop_tasks = UseTaskScope();
   View scroll_body = ScrollView(
                          Canvas([](PaintContext&, Size) {}).With(Frame{.height = std::max(600.0F, h_val)}))
                          .Controller(scroll)
@@ -3747,12 +3796,25 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
       CrossAlign(CrossAxisAlignment::Stretch),
       Focusable{},
       PointerCursor(cur_cursor),
+      FileDropTarget::Accepts(FileDropOptions{.extensions = {"png", "jpg", "jpeg"}, .allows_multiple = false}),
       WordRichSurfaceModifier{shared, WordPaintLabels{
           UseString(strings::hf_header_label), UseString(strings::hf_header_first), UseString(strings::hf_header_even),
           UseString(strings::hf_footer_label), UseString(strings::hf_footer_first), UseString(strings::hf_footer_even),
           UseString(strings::btn_page_break), UseString(strings::break_continuous), UseString(strings::break_next),
           UseString(strings::toc_title), UseString(strings::toc_update), UseString(strings::reviewer),
           UseString(strings::comment_resolved, "{0}"), UseString(strings::chart_series_fmt, "{0}")}, d_rev, u_rev})
+      .On<FileDropEvents::Dropped>([controller, drop_tasks, editable = options.editable](
+                                       const std::vector<FileReference>& files, const FileDropEvent&) {
+        if (!editable || files.empty()) return;
+        FileReference ref = files.front();
+        drop_tasks.Launch([controller, ref = std::move(ref)]() -> Task<void> {
+          auto bytes = co_await ref.ReadBytesAsync();
+          if (!bytes.Succeeded() || bytes.Value().empty()) co_return;
+          const std::string name = ref.Name();
+          const std::string mime = name.ends_with(".jpg") || name.ends_with(".jpeg") ? "image/jpeg" : "image/png";
+          controller.Word().InsertImage(std::move(bytes.Value()), name, name, mime);
+        });
+      })
       .On<ViewEvents::ContextMenuRequested>([shared](Point window_pos) {
         if (shared->last_ctx_is_table) {
           if (shared->callbacks.on_table_context_menu) {

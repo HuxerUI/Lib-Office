@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -172,7 +173,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
       if (auto sys = cb->ReadText(); sys && !sys->empty()) text = *sys;
     }
     if (text.empty()) text = clipboard_buf;
-    if (!text.empty()) controller.PasteTextAtSelection(text);
+    if (!text.empty() || controller.HasRichClipboard()) controller.PasteRichAtSelection(text);
   };
 
   auto open_picture_popup = [popup, picture_anchor, pal, file_picker, tasks, controller, fmt,
@@ -186,7 +187,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             auto picked = co_await file_picker->OpenFileAsync(f);
             if (!picked) co_return;
             auto bytes = co_await picked->ReadBytesAsync();
-            if (!bytes.Succeeded() || bytes->empty()) co_return;
+            if (!bytes.Succeeded() || bytes.Value().empty()) co_return;
             const std::string name = picked->Name();
             if (fmt == DocumentFormat::Pptx) controller.Presentation().AddImage(std::move(bytes.Value()), name, name);
             else controller.Word().InsertImage(std::move(bytes.Value()), name, name);
@@ -214,7 +215,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             auto picked = co_await file_picker->OpenFileAsync(f);
             if (!picked) co_return;
             auto bytes = co_await picked->ReadBytesAsync();
-            if (!bytes.Succeeded() || bytes->empty() || controller.Format() != fmt) co_return;
+            if (!bytes.Succeeded() || bytes.Value().empty() || controller.Format() != fmt) co_return;
             OfficeVideo video{.title = picked->Name(), .duration_text = {}};
             if (auto mime = VideoAccess::MimeForFilename(video.title); !mime.empty()) video.mime_type = mime;
             if (fmt == DocumentFormat::Pptx) controller.Presentation().AddVideo(std::move(video), std::move(bytes.Value()));
@@ -244,6 +245,28 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
     });
   };
 
+  auto trigger_export_pdf = [callbacks, file_picker, tasks, controller] {
+    if (callbacks.on_export_pdf) {
+      callbacks.on_export_pdf();
+      return;
+    }
+    if (!file_picker || !file_picker->CanSaveFiles()) return;
+    tasks.Launch([file_picker, controller]() -> Task<void> {
+      std::string base = controller.DisplayName().empty() ? std::string("document") : controller.DisplayName();
+      if (const std::size_t dot = base.find_last_of('.'); dot != std::string::npos) base = base.substr(0, dot);
+      const std::string pdf_name = base + ".pdf";
+      std::error_code ec;
+      const auto tmp_path = std::filesystem::temp_directory_path(ec) / ("huxerui_office_pdf_" + pdf_name);
+      File tmp_file(tmp_path.string());
+      if (!controller.ExportPdf(tmp_file).Succeeded()) co_return;
+      SaveFileOptions opts{
+          .suggested_name = pdf_name,
+          .filter = FilePickerFilter{.name = "PDF", .extensions = {"pdf"}},
+      };
+      (void)co_await file_picker->SaveFileAsync(tmp_file, opts);
+    });
+  };
+
   Views tab_row;
   tab_row.Add(
       Row {
@@ -259,10 +282,11 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
           Background(pal.accent),
           CornerRadius(5.0F),
           PointerCursor(PointerCursorKind::Hand))
-          .OnClick([popup, file_anchor, pal, controller, fmt, callbacks, trigger_print,
+          .OnClick([popup, file_anchor, pal, controller, fmt, callbacks, trigger_print, trigger_export_pdf,
                     l_new_w = Tr(strings::menu_file_new_word), l_new_x = Tr(strings::menu_file_new_sheet),
                     l_new_p = Tr(strings::menu_file_new_slide), l_open = Tr(strings::menu_file_open),
                     l_save = Tr(strings::menu_file_save_as), l_print = Tr(strings::menu_file_print),
+                    l_pp = Tr(strings::menu_print_preview), l_pdf = Tr(strings::btn_export_pdf),
                     l_para = Tr(strings::menu_file_new_para), l_clr = Tr(strings::menu_file_clear_fmt),
                     l_recalc = Tr(strings::menu_file_recalc), l_pres = Tr(strings::menu_file_present),
                     l_zoom = Tr(strings::menu_file_reset_zoom), l_bs_new = Tr(strings::bs_new)] {
@@ -289,6 +313,10 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             if (callbacks.on_save_as) {
               items.push_back({.label = l_save, .shortcut = "Ctrl+S", .icon = IconKind::Paste, .on_select = callbacks.on_save_as});
             }
+            items.push_back({.label = l_pp, .icon = IconKind::PageLayout, .on_select = [controller] {
+              controller.SetPrintPreviewOpen(true);
+            }});
+            items.push_back({.label = l_pdf, .icon = IconKind::FileMenu, .on_select = trigger_export_pdf});
             items.push_back({.label = l_print, .shortcut = "Ctrl+P", .icon = IconKind::Printer, .on_select = trigger_print});
             items.push_back({.is_divider = true});
             if (fmt == DocumentFormat::Docx) {
@@ -344,6 +372,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
               if (word_hf_active && !is_contextual) {
                 controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::None);
               }
+              if (controller.RibbonCollapsed()) controller.SetRibbonCollapsed(false);
               active_tab = i;
             }));
   }
@@ -1398,7 +1427,16 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                               {.label = s5, .icon = IconKind::Borders, .on_select = [controller] { controller.Presentation().AddShape(SlideShapeKind::Line); }},
                               {.label = s6, .icon = IconKind::ChevronRight, .on_select = [controller] { controller.Presentation().AddShape(SlideShapeKind::DoubleArrow); }},
                               {.label = s7, .icon = IconKind::Link, .on_select = [controller] { controller.Presentation().AddShape(SlideShapeKind::Connector); }},
-                          }, 186.0F);
+                              {.is_divider = true},
+                              {.label = "Triangle", .icon = IconKind::Sparkle, .on_select = [controller] { controller.Presentation().AddShape(SlideShapeKind::Triangle); }},
+                              {.label = "Diamond", .icon = IconKind::Sparkle, .on_select = [controller] { controller.Presentation().AddShape(SlideShapeKind::Diamond); }},
+                              {.label = "Pentagon", .icon = IconKind::Sparkle, .on_select = [controller] { controller.Presentation().AddShape(SlideShapeKind::Pentagon); }},
+                              {.label = "Hexagon", .icon = IconKind::Sparkle, .on_select = [controller] { controller.Presentation().AddShape(SlideShapeKind::Hexagon); }},
+                              {.label = "5-Point Star", .icon = IconKind::Sparkle, .on_select = [controller] { controller.Presentation().AddShape(SlideShapeKind::Star5); }},
+                              {.label = "Callout", .icon = IconKind::Comment, .on_select = [controller] { controller.Presentation().AddShape(SlideShapeKind::CalloutRect); }},
+                              {.label = "Left / Up / Down Arrow", .icon = IconKind::ArrowUp, .on_select = [controller] { controller.Presentation().AddShape(SlideShapeKind::ArrowUp); }},
+                              {.label = "Cloud", .icon = IconKind::Sparkle, .on_select = [controller] { controller.Presentation().AddShape(SlideShapeKind::Cloud); }},
+                          }, 212.0F);
                         }, true).With(shape_anchor),
           }.With(Spacing(2.0F)),
           Tr(strings::grp_slide_insert), pal, false));
@@ -1710,7 +1748,20 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                               ActionText(strings::validation_done), ActionText(strings::validation_blocked)});
                         }),
             FlatToolBtn(OfficeIcon(IconKind::Freeze, pal.accent, 16.0F), Tr(strings::btn_freeze), pal,
-                        controller.Spreadsheet().IsTopRowFrozen(), true, [controller] { controller.Spreadsheet().ToggleFreezeTopRow(); }),
+                        controller.Spreadsheet().IsTopRowFrozen(), true,
+                        [popup, cf_anchor, pal, controller, l_frz = Tr(strings::btn_freeze)] {
+                          ShowOfficeMenuPopup(popup, cf_anchor, pal, {
+                              {.label = l_frz + " (Row 1)", .icon = IconKind::Freeze, .on_select = [controller] {
+                                controller.Spreadsheet().ToggleFreezeTopRow();
+                              }},
+                              {.label = "Freeze at Active Cell", .icon = IconKind::Freeze, .on_select = [controller] {
+                                controller.Spreadsheet().FreezeAtActiveCell();
+                              }},
+                              {.label = "Unfreeze Panes", .icon = IconKind::Close, .on_select = [controller] {
+                                controller.Spreadsheet().UnfreezePanes();
+                              }},
+                          }, 188.0F);
+                        }, true),
           }.With(Spacing(3.0F)),
           Tr(strings::grp_sort_data), pal, false));
     } else if (fmt == DocumentFormat::Pptx) {
@@ -1747,6 +1798,12 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             FlatToolBtn(OfficeIcon(IconKind::ArrowUp, cur_anim == EntranceAnimation::FlyIn ? pal.accent : pal.ink_secondary, 15.0F),
                         Tr(strings::anim_fly_in), pal, has_el && cur_anim == EntranceAnimation::FlyIn, has_el,
                         [controller] { controller.Presentation().SetSelectedElementAnimation(EntranceAnimation::FlyIn); }),
+            FlatToolBtn(OfficeIcon(IconKind::Sparkle, cur_anim == EntranceAnimation::Pulse ? pal.accent : pal.ink_secondary, 15.0F),
+                        "Pulse", pal, has_el && cur_anim == EntranceAnimation::Pulse, has_el,
+                        [controller] { controller.Presentation().SetSelectedElementAnimation(EntranceAnimation::Pulse); }),
+            FlatToolBtn(OfficeIcon(IconKind::Close, cur_anim == EntranceAnimation::FadeOut ? pal.danger : pal.ink_secondary, 15.0F),
+                        "Fade Out", pal, has_el && cur_anim == EntranceAnimation::FadeOut, has_el,
+                        [controller] { controller.Presentation().SetSelectedElementAnimation(EntranceAnimation::FadeOut); }),
           }.With(Spacing(3.0F)),
           Tr(strings::grp_animations), pal, false));
     }
@@ -1838,6 +1895,8 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                         [controller] { controller.Presentation().SetSlideSorterMode(true); }),
             FlatToolBtn(OfficeIcon(IconKind::Notes, pal.accent, 16.0F), Tr(strings::btn_notes), pal, controller.Presentation().ShowSpeakerNotes(), true,
                         [controller] { controller.Presentation().SetShowSpeakerNotes(!controller.Presentation().ShowSpeakerNotes()); }),
+            FlatToolBtn(OfficeIcon(IconKind::Grid, pal.accent, 16.0F), Tr(strings::btn_gridlines), pal, controller.Presentation().ShowSlideGrid(), true,
+                        [controller] { controller.Presentation().SetShowSlideGrid(!controller.Presentation().ShowSlideGrid()); }),
           }.With(Spacing(3.0F)),
           Tr(strings::grp_presentation_views), pal));
     }
@@ -1856,14 +1915,41 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
         Tr(strings::bs_theme), pal, false));
   }
 
-  return Column {
-    Row { std::move(tab_row) }.With(
-        Frame{.height = 36.0F},
-        Spacing(4.0F),
-        Padding(EdgeInsets::Symmetric(10.0F, 4.0F)),
-        Background(pal.tab_strip),
-        CrossAlign(CrossAxisAlignment::Center)),
-    Column {
+  const bool collapsed = controller.RibbonCollapsed();
+  const std::size_t undo_depth = controller.UndoCount();
+  const bool fp_locked = controller.FormatPainterLocked();
+  tab_row.Add(Spacer());
+  // Quick Access Toolbar (QAT) & Ribbon Collapse Toggle
+  tab_row.Add(Row {
+    MiniIconToggle(IconKind::Undo, pal, false, can_undo, [controller] { controller.Undo(); }),
+    MiniIconToggle(IconKind::Redo, pal, false, can_redo, [controller] { controller.Redo(); }),
+    MiniToggle(undo_depth > 0 ? std::to_string(undo_depth) : std::string("0"), pal, false, undo_depth > 0,
+               FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+               [controller] { controller.Undo(); }, 26.0F),
+    MiniIconToggle(IconKind::Brush, pal, fp_locked || has_fmt_copied, true,
+                   [controller, fp_locked, has_fmt_copied] {
+                     if (!has_fmt_copied) {
+                       controller.CopyFormatFromSelection();
+                       controller.SetFormatPainterLocked(true);
+                     } else {
+                       controller.SetFormatPainterLocked(!fp_locked);
+                     }
+                   }),
+    MiniIconToggle(IconKind::Printer, pal, controller.PrintPreviewOpen(), true,
+                   [controller] { controller.SetPrintPreviewOpen(!controller.PrintPreviewOpen()); }),
+    MiniToggle(collapsed ? "v" : "^", pal, collapsed, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+               [controller, collapsed] { controller.SetRibbonCollapsed(!collapsed); }, 24.0F),
+  }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)));
+
+  Views ribbon_col;
+  ribbon_col.Add(Row { std::move(tab_row) }.With(
+      Frame{.height = 36.0F},
+      Spacing(4.0F),
+      Padding(EdgeInsets::Symmetric(10.0F, 4.0F)),
+      Background(pal.tab_strip),
+      CrossAlign(CrossAxisAlignment::Center)));
+  if (!collapsed) {
+    ribbon_col.Add(Column {
       ScrollView(
           Row { std::move(groups) }.With(
               Frame{.height = 78.0F},
@@ -1879,8 +1965,9 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
     }.With(
         Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 7.0F, .left = 8.0F}),
         Background(pal.ribbon_tray),
-        CrossAlign(CrossAxisAlignment::Stretch)),
-  }.With(CrossAlign(CrossAxisAlignment::Stretch));
+        CrossAlign(CrossAxisAlignment::Stretch)));
+  }
+  return Column { std::move(ribbon_col) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 

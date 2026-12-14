@@ -832,6 +832,96 @@ bool PresentationController::AddShape(SlideShapeKind kind, std::string text,
       el.stroke_rgb = stroke_rgb.empty() ? "D24726" : std::move(stroke_rgb);
       el.text_rgb = "7C2D12";
       break;
+    case SlideShapeKind::Triangle:
+      el.name = "Triangle";
+      el.width_pt = 160.0;
+      el.height_pt = 140.0;
+      el.fill_rgb = fill_rgb.empty() ? "FEF3C7" : std::move(fill_rgb);
+      el.stroke_rgb = stroke_rgb.empty() ? "D97706" : std::move(stroke_rgb);
+      el.text_rgb = "78350F";
+      if (text.empty()) text = "Triangle";
+      break;
+    case SlideShapeKind::Diamond:
+      el.name = "Diamond";
+      el.width_pt = 170.0;
+      el.height_pt = 130.0;
+      el.fill_rgb = fill_rgb.empty() ? "EDE9FE" : std::move(fill_rgb);
+      el.stroke_rgb = stroke_rgb.empty() ? "7C3AED" : std::move(stroke_rgb);
+      el.text_rgb = "4C1D95";
+      if (text.empty()) text = "Decision";
+      break;
+    case SlideShapeKind::Pentagon:
+      el.name = "Pentagon";
+      el.width_pt = 160.0;
+      el.height_pt = 148.0;
+      el.fill_rgb = fill_rgb.empty() ? "DBEAFE" : std::move(fill_rgb);
+      el.stroke_rgb = stroke_rgb.empty() ? "2563EB" : std::move(stroke_rgb);
+      el.text_rgb = "1E3A8A";
+      if (text.empty()) text = "Stage";
+      break;
+    case SlideShapeKind::Hexagon:
+      el.name = "Hexagon";
+      el.width_pt = 176.0;
+      el.height_pt = 140.0;
+      el.fill_rgb = fill_rgb.empty() ? "CCFBF1" : std::move(fill_rgb);
+      el.stroke_rgb = stroke_rgb.empty() ? "0D9488" : std::move(stroke_rgb);
+      el.text_rgb = "134E4A";
+      if (text.empty()) text = "Module";
+      break;
+    case SlideShapeKind::Star5:
+      el.name = "Star";
+      el.width_pt = 148.0;
+      el.height_pt = 148.0;
+      el.fill_rgb = fill_rgb.empty() ? "FDE68A" : std::move(fill_rgb);
+      el.stroke_rgb = stroke_rgb.empty() ? "D97706" : std::move(stroke_rgb);
+      el.text_rgb = "78350F";
+      if (text.empty()) text = "Key";
+      break;
+    case SlideShapeKind::CalloutRect:
+      el.name = "Callout";
+      el.width_pt = 220.0;
+      el.height_pt = 112.0;
+      el.fill_rgb = fill_rgb.empty() ? "EFF6FF" : std::move(fill_rgb);
+      el.stroke_rgb = stroke_rgb.empty() ? "2563EB" : std::move(stroke_rgb);
+      el.text_rgb = "1E3A5F";
+      if (text.empty()) text = "Callout Note";
+      break;
+    case SlideShapeKind::ArrowLeft:
+      el.name = "Left Arrow";
+      el.width_pt = 190.0;
+      el.height_pt = 76.0;
+      el.fill_rgb = fill_rgb.empty() ? "2B579A" : std::move(fill_rgb);
+      el.stroke_rgb = stroke_rgb.empty() ? "1E3A5F" : std::move(stroke_rgb);
+      el.text_rgb = "FFFFFF";
+      if (text.empty()) text = "Back";
+      break;
+    case SlideShapeKind::ArrowUp:
+      el.name = "Up Arrow";
+      el.width_pt = 88.0;
+      el.height_pt = 160.0;
+      el.fill_rgb = fill_rgb.empty() ? "217346" : std::move(fill_rgb);
+      el.stroke_rgb = stroke_rgb.empty() ? "14532D" : std::move(stroke_rgb);
+      el.text_rgb = "FFFFFF";
+      if (text.empty()) text = "Up";
+      break;
+    case SlideShapeKind::ArrowDown:
+      el.name = "Down Arrow";
+      el.width_pt = 88.0;
+      el.height_pt = 160.0;
+      el.fill_rgb = fill_rgb.empty() ? "D24726" : std::move(fill_rgb);
+      el.stroke_rgb = stroke_rgb.empty() ? "9A3412" : std::move(stroke_rgb);
+      el.text_rgb = "FFFFFF";
+      if (text.empty()) text = "Down";
+      break;
+    case SlideShapeKind::Cloud:
+      el.name = "Cloud";
+      el.width_pt = 210.0;
+      el.height_pt = 128.0;
+      el.fill_rgb = fill_rgb.empty() ? "F1F5F9" : std::move(fill_rgb);
+      el.stroke_rgb = stroke_rgb.empty() ? "64748B" : std::move(stroke_rgb);
+      el.text_rgb = "1E293B";
+      if (text.empty()) text = "Cloud";
+      break;
     case SlideShapeKind::Badge:
     default:
       el.name = DocumentText(strings::shape_badge, "Badge");
@@ -862,20 +952,31 @@ bool PresentationController::EditElementText(std::size_t element_index, std::str
   if (el.kind == SlideElementKind::Title) {
     sl.title = text;
   }
-  const bool was_bold = !el.paragraphs.empty() && !el.paragraphs.front().runs.empty() && el.paragraphs.front().runs.front().bold;
-  const bool was_italic = !el.paragraphs.empty() && !el.paragraphs.front().runs.empty() && el.paragraphs.front().runs.front().italic;
-  const bool was_under = !el.paragraphs.empty() && !el.paragraphs.front().runs.empty() && el.paragraphs.front().runs.front().underline;
-  const auto prev_list = !el.paragraphs.empty() ? el.paragraphs.front().list : std::nullopt;
+  const std::vector<OfficeParagraph> prev_paras = std::move(el.paragraphs);
+  const OfficeRun fallback_run = (!prev_paras.empty() && !prev_paras.front().runs.empty())
+      ? prev_paras.front().runs.front()
+      : OfficeRun{};
+  const auto prev_list = !prev_paras.empty() ? prev_paras.front().list : std::nullopt;
   el.paragraphs.clear();
   std::size_t p = 0;
+  std::size_t line_idx = 0;
   while (p <= text.size()) {
     const std::size_t nl = text.find('\n', p);
     std::string line = (nl == std::string::npos) ? text.substr(p) : text.substr(p, nl - p);
     if (!line.empty() && line.back() == '\r') line.pop_back();
-    OfficeParagraph para;
-    para.list = prev_list;
-    para.runs.push_back(OfficeRun{.text = std::move(line), .bold = was_bold, .italic = was_italic, .underline = was_under});
-    el.paragraphs.push_back(std::move(para));
+    if (line_idx < prev_paras.size()) {
+      OfficeParagraph para = prev_paras[line_idx];
+      internal::ApplyDeltaEditPreservingRuns(para, line);
+      el.paragraphs.push_back(std::move(para));
+    } else {
+      OfficeParagraph para;
+      para.list = prev_list;
+      OfficeRun nr = fallback_run;
+      nr.text = std::move(line);
+      para.runs.push_back(std::move(nr));
+      el.paragraphs.push_back(std::move(para));
+    }
+    ++line_idx;
     if (nl == std::string::npos) break;
     p = nl + 1;
   }
@@ -1225,6 +1326,18 @@ bool PresentationController::UngroupSelectedElements() const {
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
+}
+
+bool PresentationController::ShowSlideGrid() const {
+  (void)impl_->ObserveUi();
+  return impl_->show_slide_grid;
+}
+
+void PresentationController::SetShowSlideGrid(bool show) const {
+  if (impl_->show_slide_grid != show) {
+    impl_->show_slide_grid = show;
+    impl_->NotifyUiChanged();
+  }
 }
 
 } // namespace huxerui::office

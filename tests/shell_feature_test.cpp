@@ -74,19 +74,20 @@ void TestVideoRoundTrip() {
       auto opened = OfficeDocument::Open(saved.Value(), {.extract_media_bytes = extract});
       EXPECT(opened.Succeeded());
       if (!opened.Succeeded()) return;
-      EXPECT(opened->Media().size() == 1);
-      if (opened->Media().size() != 1) return;
-      const auto& asset = opened->Media().front();
+      auto& doc = opened.Value();
+      EXPECT(doc.Media().size() == 1);
+      if (doc.Media().size() != 1) return;
+      const auto& asset = doc.Media().front();
       EXPECT(asset.bytes.empty() != extract);
       EXPECT(asset.content_type == "video/webm" && asset.filename.ends_with(".webm"));
       if (extract) EXPECT(asset.bytes == payload);
       std::vector<OfficeVideo> videos;
-      if (auto* w = opened->AsWord()) {
+      if (auto* w = doc.AsWord()) {
         for (auto& block : w->blocks) {
           if (block.kind == BlockKind::Video) videos.push_back(block.video);
         }
       } else {
-        for (auto& el : opened->AsPresentation()->slides.front().elements) {
+        for (auto& el : doc.AsPresentation()->slides.front().elements) {
           if (el.kind == SlideElementKind::Video && el.video) videos.push_back(*el.video);
         }
       }
@@ -96,16 +97,16 @@ void TestVideoRoundTrip() {
       EXPECT(videos[0].title == "Demo" && videos[0].duration_text == "00:08");
       EXPECT(videos[0].mime_type == "video/webm" && videos[0].source_path.empty());
       EXPECT(videos[1].source_path == linked.source_path && videos[1].media_id.empty());
-      auto prepared = internal::VideoAccess::PlaybackFile(opened.Value(), videos[0], File("."));
+      auto prepared = internal::VideoAccess::PlaybackFile(doc, videos[0], File("."));
       EXPECT(prepared.Succeeded());
       if (!prepared.Succeeded()) return;
       const File temp = *prepared.Value();
       EXPECT(temp.Path().ends_with(".webm"));
       auto data = temp.ReadBytes();
       EXPECT(data.Succeeded() && data.Value() == payload);
-      prepared->reset();
+      prepared.Value().reset();
       EXPECT(!temp.Exists());
-      saved = opened->SaveToBytes();
+      saved = doc.SaveToBytes();
       EXPECT(saved.Succeeded());
       if (!saved.Succeeded()) return;
     }
@@ -170,18 +171,18 @@ void TestThemesPageModesRecentsBackstageAndTemplates() {
     EXPECT(bytes.Succeeded());
     auto opened = OfficeDocument::Open(bytes.Value());
     EXPECT(opened.Succeeded());
-    EXPECT(opened->Format() == tdoc.Format());
+    EXPECT(opened.Value().Format() == tdoc.Format());
     if (tid == DocumentTemplate::BudgetSheet) {
-      const auto* wb = opened->AsWorkbook();
+      const auto* wb = opened.Value().AsWorkbook();
       EXPECT(wb != nullptr && !wb->sheets.empty());
       const auto* tot = wb->sheets[0].CellAt(5, 2);
       EXPECT(tot != nullptr && tot->numeric_value.has_value() && std::fabs(*tot->numeric_value - 340000.0) < 0.01);
     } else if (tid == DocumentTemplate::PitchDeck) {
-      const auto* pr = opened->AsPresentation();
+      const auto* pr = opened.Value().AsPresentation();
       EXPECT(pr != nullptr && pr->slides.size() == 4);
       EXPECT(pr->master.logo_text == "HUXERUI");
     } else if (tid == DocumentTemplate::BusinessReport) {
-      const auto* w = opened->AsWord();
+      const auto* w = opened.Value().AsWord();
       EXPECT(w != nullptr && w->blocks.size() >= 5);
       EXPECT(w->header_text == "Quarterly Business Report");
     }
@@ -201,6 +202,37 @@ void TestThemesPageModesRecentsBackstageAndTemplates() {
     const auto& els = pc.Document()->AsPresentation()->slides[pc.Presentation().ActiveSlideIndex()].elements;
     EXPECT(!els.empty() && els.back().kind == SlideElementKind::Video && els.back().video.has_value());
     EXPECT(els.back().video->source_path == "https://example.com/walkthrough.mp4");
+  }
+  // 6. Phase 2 shell features: Ribbon collapse, Print Preview, sticky Format Painter, and typing coalescing
+  {
+    OfficeController ctrl(OfficeDocument::CreateWord("Coalesce"));
+    auto word = ctrl.Word();
+    EXPECT(!ctrl.RibbonCollapsed());
+    ctrl.SetRibbonCollapsed(true);
+    EXPECT(ctrl.RibbonCollapsed());
+    EXPECT(!ctrl.PrintPreviewOpen());
+    ctrl.SetPrintPreviewOpen(true);
+    EXPECT(ctrl.PrintPreviewOpen() && !ctrl.BackstageOpen());
+    ctrl.SetBackstageOpen(true);
+    EXPECT(ctrl.BackstageOpen() && !ctrl.PrintPreviewOpen());
+    ctrl.SetBackstageOpen(false);
+    ctrl.SetFormatPainterLocked(true);
+    EXPECT(ctrl.FormatPainterLocked());
+
+    // Rapid sequential single-character typing coalesces into one undo step
+    auto b = word.AddParagraph("");
+    EXPECT(b.has_value());
+    const std::size_t base_undo = ctrl.UndoCount();
+    word.SetSelection(*b, 0, 0);
+    EXPECT(word.ReplaceSelection("h"));
+    EXPECT(word.ReplaceSelection("e"));
+    EXPECT(word.ReplaceSelection("l"));
+    EXPECT(word.ReplaceSelection("l"));
+    EXPECT(word.ReplaceSelection("o"));
+    EXPECT(ctrl.Document()->AsWord()->blocks[*b].paragraph.PlainText() == "hello");
+    EXPECT(ctrl.UndoCount() == base_undo + 1);
+    EXPECT(ctrl.Undo());
+    EXPECT(ctrl.Document()->AsWord()->blocks[*b].paragraph.PlainText().empty());
   }
 }
 

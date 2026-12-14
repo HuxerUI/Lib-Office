@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <filesystem>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -3232,6 +3233,17 @@ View OfficeBackstageView(OfficeController controller, OfficePalette pal) {
     nav_item(0, Tr(strings::bs_new)),
     nav_item(1, Tr(strings::bs_recent)),
     nav_item(2, Tr(strings::bs_info)),
+    Row {
+      OfficeIcon(IconKind::Printer, Color::White(), 13.0F),
+      Text(Tr(strings::menu_print_preview))
+          .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::Regular), Color::White()}),
+    }.With(
+        Spacing(8.0F),
+        Padding(EdgeInsets::Symmetric(14.0F, 9.0F)),
+        CrossAlign(CrossAxisAlignment::Center),
+        CornerRadius(6.0F),
+        PointerCursor(PointerCursorKind::Hand))
+        .OnClick([controller] { controller.SetPrintPreviewOpen(true); }),
     Spacer(),
     Text(Tr(strings::bs_theme)).Style(TextStyle{Font::System(10.5F), Color::Rgb(255, 255, 255, 0.72F)}),
     Row {
@@ -3325,6 +3337,189 @@ View OfficeBackstageView(OfficeController controller, OfficePalette pal) {
     std::move(sidebar),
     ScrollView(Column { std::move(content) }.With(Spacing(12.0F), Padding(24.0F), CrossAlign(CrossAxisAlignment::Stretch)))
         .With(Grow(), Background(pal.chrome_bg), ScrollBar()),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View OfficePrintPreviewView(OfficeController controller, OfficePalette pal) {
+  auto paper_idx = UseState<int>(0);    // 0: A4, 1: Letter, 2: A3
+  auto landscape = UseState<bool>(controller.Format() == DocumentFormat::Pptx);
+  auto margin_idx = UseState<int>(0);   // 0: Normal (72), 1: Narrow (36), 2: Wide (96)
+  auto page_idx = UseState<std::size_t>(0);
+  auto preview_zoom = UseState<float>(0.85F);
+  auto tasks = UseTaskScope();
+  auto owner_win = UseWindow();
+  std::shared_ptr<FilePicker> file_picker;
+  try {
+    file_picker = UseService<FilePicker>();
+  } catch (...) {
+  }
+  std::shared_ptr<print::PrintService> print_service;
+  try {
+    print_service = UseService<print::PrintService>();
+  } catch (...) {
+  }
+
+  const int cur_paper = paper_idx;
+  const bool cur_land = landscape;
+  const int cur_margin = margin_idx;
+  const float cur_zoom = preview_zoom;
+
+  Size portrait_sz{595.3F, 841.9F};
+  if (cur_paper == 1) portrait_sz = {612.0F, 792.0F};
+  else if (cur_paper == 2) portrait_sz = {841.9F, 1190.6F};
+  const Size oriented_sz = cur_land ? Size{portrait_sz.height, portrait_sz.width} : portrait_sz;
+  const float m_pt = (cur_margin == 1) ? 36.0F : ((cur_margin == 2) ? 96.0F : 72.0F);
+  const float eff_m = (controller.Format() == DocumentFormat::Pptx) ? 24.0F : m_pt;
+  const print::PageGeometry geom{
+      .paper_size = oriented_sz,
+      .printable_area = Rect{eff_m, eff_m, std::max(40.0F, oriented_sz.width - 2.0F * eff_m),
+                             std::max(40.0F, oriented_sz.height - 2.0F * eff_m)},
+      .orientation = cur_land ? print::Orientation::Landscape : print::Orientation::Portrait,
+  };
+
+  auto printable = controller.BuildPrintableDocument();
+  std::vector<print::PagePainter> painters;
+  if (printable.paginate) {
+    auto res = printable.paginate(geom);
+    if (res.Succeeded()) painters = std::move(res.Value());
+  }
+  const std::size_t total_pages = std::max<std::size_t>(1, painters.size());
+  const std::size_t cur_page = std::min<std::size_t>(page_idx, total_pages - 1);
+  if (page_idx != cur_page) page_idx = cur_page;
+
+  const auto page_of_label = UseString(StringVariant::Format(strings::pp_page_of, cur_page + 1, total_pages));
+  const float canvas_w = std::max(120.0F, oriented_sz.width * cur_zoom);
+  const float canvas_h = std::max(120.0F, oriented_sz.height * cur_zoom);
+
+  print::PagePainter active_painter = cur_page < painters.size() ? painters[cur_page] : print::PagePainter{};
+
+  View controls = Column {
+    Row {
+      OfficeIcon(IconKind::ChevronLeft, pal.ink, 14.0F),
+      Text(Tr(strings::pp_close)).Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+    }.With(Spacing(6.0F), Padding(EdgeInsets::Symmetric(10.0F, 8.0F)), Background(pal.surface),
+           Border(pal.hairline, 1.0F), CornerRadius(6.0F), CrossAlign(CrossAxisAlignment::Center),
+           PointerCursor(PointerCursorKind::Hand))
+        .OnClick([controller] { controller.SetPrintPreviewOpen(false); }),
+    Row {
+      OfficeIcon(IconKind::Printer, Color::White(), 14.0F),
+      Text(Tr(strings::pp_print_now)).Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+    }.With(Spacing(8.0F), Padding(EdgeInsets::Symmetric(12.0F, 9.0F)), Background(pal.accent), CornerRadius(6.0F),
+           MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center),
+           PointerCursor(PointerCursorKind::Hand))
+        .OnClick([controller, print_service, tasks, owner_win, portrait_sz, cur_land, eff_m] {
+          if (!print_service) return;
+          print::PrintOptions opts = controller.DefaultPrintOptions();
+          opts.settings.paper_size = portrait_sz;
+          opts.settings.orientation = cur_land ? print::Orientation::Landscape : print::Orientation::Portrait;
+          opts.settings.margins = print::Margins{eff_m, eff_m, eff_m, eff_m};
+          tasks.Launch([print_service, owner_win, controller, opts]() -> Task<void> {
+            try {
+              (void)co_await print_service->ShowDialogAsync(owner_win, controller.BuildPrintableDocument(), opts);
+            } catch (...) {
+            }
+          });
+        }),
+    Row {
+      OfficeIcon(IconKind::FileMenu, pal.accent, 14.0F),
+      Text(Tr(strings::btn_export_pdf)).Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.accent_ink}),
+    }.With(Spacing(8.0F), Padding(EdgeInsets::Symmetric(12.0F, 8.0F)), Background(pal.accent_soft),
+           Border(pal.accent, 1.0F), CornerRadius(6.0F),
+           MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center),
+           PointerCursor(PointerCursorKind::Hand))
+        .OnClick([controller, file_picker, tasks, portrait_sz, cur_land, eff_m] {
+          if (!file_picker || !file_picker->CanSaveFiles()) return;
+          PdfExportOptions pdf_opts{
+              .landscape = cur_land,
+              .page_width_pt = static_cast<double>(portrait_sz.width),
+              .page_height_pt = static_cast<double>(portrait_sz.height),
+              .margin_pt = static_cast<double>(eff_m),
+          };
+          tasks.Launch([file_picker, controller, pdf_opts]() -> Task<void> {
+            std::string base = controller.DisplayName().empty() ? std::string("document") : controller.DisplayName();
+            if (const std::size_t dot = base.find_last_of('.'); dot != std::string::npos) base = base.substr(0, dot);
+            const std::string pdf_name = base + ".pdf";
+            std::error_code ec;
+            const auto tmp_path = std::filesystem::temp_directory_path(ec) / ("huxerui_office_pdf_" + pdf_name);
+            File tmp_file(tmp_path.string());
+            if (!controller.ExportPdf(tmp_file, pdf_opts).Succeeded()) co_return;
+            SaveFileOptions opts{
+                .suggested_name = pdf_name,
+                .filter = FilePickerFilter{.name = "PDF", .extensions = {"pdf"}},
+            };
+            (void)co_await file_picker->SaveFileAsync(tmp_file, opts);
+          });
+        }),
+    Text(Tr(strings::pp_paper)).Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::SemiBold), pal.ink_secondary}),
+    Row {
+      MiniToggle("A4", pal, cur_paper == 0, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [paper_idx] { paper_idx = 0; }, 62.0F),
+      MiniToggle("Letter", pal, cur_paper == 1, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [paper_idx] { paper_idx = 1; }, 64.0F),
+      MiniToggle("A3", pal, cur_paper == 2, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [paper_idx] { paper_idx = 2; }, 62.0F),
+    }.With(Spacing(4.0F)),
+    Text(Tr(strings::pp_orient)).Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::SemiBold), pal.ink_secondary}),
+    Row {
+      MiniToggle(Tr(strings::menu_portrait), pal, !cur_land, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [landscape] { landscape = false; }, 96.0F),
+      MiniToggle(Tr(strings::menu_landscape), pal, cur_land, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [landscape] { landscape = true; }, 96.0F),
+    }.With(Spacing(4.0F)),
+    Text(Tr(strings::pp_margins)).Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::SemiBold), pal.ink_secondary}),
+    Row {
+      MiniToggle(Tr(strings::pp_margin_normal), pal, cur_margin == 0, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [margin_idx] { margin_idx = 0; }, 62.0F),
+      MiniToggle(Tr(strings::pp_margin_narrow), pal, cur_margin == 1, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [margin_idx] { margin_idx = 1; }, 64.0F),
+      MiniToggle(Tr(strings::pp_margin_wide), pal, cur_margin == 2, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [margin_idx] { margin_idx = 2; }, 62.0F),
+    }.With(Spacing(4.0F)),
+    Row {
+      MiniToggle("<", pal, false, cur_page > 0, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                 [page_idx, cur_page] { if (cur_page > 0) page_idx = cur_page - 1; }, 32.0F),
+      Text(page_of_label).Align(TextAlign::Center)
+          .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::Medium), pal.ink}).With(Grow()),
+      MiniToggle(">", pal, false, cur_page + 1 < total_pages, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                 [page_idx, cur_page, total_pages] { if (cur_page + 1 < total_pages) page_idx = cur_page + 1; }, 32.0F),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      MiniToggle("60%", pal, std::fabs(cur_zoom - 0.60F) < 0.02F, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [preview_zoom] { preview_zoom = 0.60F; }, 46.0F),
+      MiniToggle("85%", pal, std::fabs(cur_zoom - 0.85F) < 0.02F, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [preview_zoom] { preview_zoom = 0.85F; }, 46.0F),
+      MiniToggle("100%", pal, std::fabs(cur_zoom - 1.00F) < 0.02F, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [preview_zoom] { preview_zoom = 1.00F; }, 48.0F),
+      MiniToggle("125%", pal, std::fabs(cur_zoom - 1.25F) < 0.02F, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [preview_zoom] { preview_zoom = 1.25F; }, 48.0F),
+    }.With(Spacing(4.0F)),
+    Spacer(),
+  }.With(Frame{.width = 232.0F}, Spacing(10.0F), Padding(16.0F), Background(pal.chrome_bg),
+         Border(pal.hairline, 1.0F), CrossAlign(CrossAxisAlignment::Stretch));
+
+  View page_stage = ScrollView(
+      Column {
+        Canvas([active_painter = std::move(active_painter), cur_zoom, geom](PaintContext& paint, Size sz) {
+          const Rect b{0.0F, 0.0F, sz.width, sz.height};
+          paint.DrawRect(b, Color::White());
+          if (active_painter) {
+            paint.PushTransform(Transform2D{.m11 = cur_zoom, .m22 = cur_zoom});
+            paint.PushClip(geom.printable_area);
+            active_painter(paint);
+            paint.PopClip();
+            paint.PopTransform();
+          }
+          paint.DrawBorder(b, Color::Rgb(186, 194, 206), StrokeStyle{.width = 1.0F});
+        }).With(
+            Frame{.width = canvas_w, .height = canvas_h},
+            Shadow{.color = Color::Rgb(15, 23, 42, 0.16F), .blur_radius = 16.0F}),
+      }.With(Padding(28.0F), MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center)))
+      .With(Grow(), Background(Color::Rgb(220, 225, 234)), ScrollBar());
+
+  return Row {
+    std::move(controls),
+    std::move(page_stage),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
 }
 

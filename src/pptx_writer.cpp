@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <optional>
 #include <set>
 #include <unordered_map>
@@ -34,6 +35,16 @@ const char* PptPrstGeomForShape(SlideShapeKind kind) {
     case SlideShapeKind::RoundedRect: return "roundRect";
     case SlideShapeKind::Ellipse: return "ellipse";
     case SlideShapeKind::ArrowRight: return "rightArrow";
+    case SlideShapeKind::ArrowLeft: return "leftArrow";
+    case SlideShapeKind::ArrowUp: return "upArrow";
+    case SlideShapeKind::ArrowDown: return "downArrow";
+    case SlideShapeKind::Triangle: return "triangle";
+    case SlideShapeKind::Diamond: return "diamond";
+    case SlideShapeKind::Pentagon: return "pentagon";
+    case SlideShapeKind::Hexagon: return "hexagon";
+    case SlideShapeKind::Star5: return "star5";
+    case SlideShapeKind::CalloutRect: return "wedgeRectCallout";
+    case SlideShapeKind::Cloud: return "cloud";
     case SlideShapeKind::Badge: return "snipRoundRect";
     case SlideShapeKind::Line: return "line";
     case SlideShapeKind::DoubleArrow: return "leftRightArrow";
@@ -42,91 +53,6 @@ const char* PptPrstGeomForShape(SlideShapeKind kind) {
     case SlideShapeKind::None:
     default: return "rect";
   }
-}
-
-pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch) {
-  pugi::xml_document chdoc;
-  AddXmlDecl(chdoc);
-  auto cs = chdoc.append_child("c:chartSpace");
-  cs.append_attribute("xmlns:c") = "http://schemas.openxmlformats.org/drawingml/2006/chart";
-  cs.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
-  cs.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-  if (ch.style_index) cs.append_child("c:style").append_attribute("val") = *ch.style_index;
-  auto cnode = cs.append_child("c:chart");
-  if (!ch.title.empty()) {
-    auto title_p = cnode.append_child("c:title").append_child("c:tx").append_child("c:rich");
-    title_p.append_child("a:bodyPr");
-    title_p.append_child("a:lstStyle");
-    title_p.append_child("a:p").append_child("a:r").append_child("a:t").text().set(ch.title.c_str());
-  }
-  auto plot = cnode.append_child("c:plotArea");
-  plot.append_child("c:layout");
-  pugi::xml_node chart_type_node;
-  if (ch.kind == ChartKind::Pie) {
-    chart_type_node = plot.append_child("c:pieChart");
-    chart_type_node.append_child("c:varyColors").append_attribute("val") = "1";
-  } else if (ch.kind == ChartKind::Line) {
-    chart_type_node = plot.append_child("c:lineChart");
-    chart_type_node.append_child("c:grouping").append_attribute("val") = "standard";
-  } else {
-    chart_type_node = plot.append_child("c:barChart");
-    chart_type_node.append_child("c:barDir").append_attribute("val") = ch.horizontal_bars ? "bar" : "col";
-    chart_type_node.append_child("c:grouping").append_attribute("val") =
-        ch.stacked ? (ch.percent_stacked ? "percentStacked" : "stacked") : "clustered";
-  }
-  auto write_series = [&](std::size_t idx, const std::string& sname, const std::vector<double>& vals,
-                          const std::string& rgb) {
-    auto ser = chart_type_node.append_child("c:ser");
-    ser.append_child("c:idx").append_attribute("val") = static_cast<unsigned long long>(idx);
-    ser.append_child("c:order").append_attribute("val") = static_cast<unsigned long long>(idx);
-    if (!sname.empty()) ser.append_child("c:tx").append_child("c:v").text().set(sname.c_str());
-    if (rgb.size() == 6) {
-      ser.append_child("c:spPr").append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") =
-          rgb.c_str();
-    }
-    if (!ch.categories.empty()) {
-      auto cache = ser.append_child("c:cat").append_child("c:strLit");
-      cache.append_child("c:ptCount").append_attribute("val") = static_cast<unsigned long long>(ch.categories.size());
-      for (std::size_t k = 0; k < ch.categories.size(); ++k) {
-        auto pt = cache.append_child("c:pt");
-        pt.append_attribute("idx") = static_cast<unsigned long long>(k);
-        pt.append_child("c:v").text().set(ch.categories[k].c_str());
-      }
-    }
-    auto val_cache = ser.append_child("c:val").append_child("c:numLit");
-    val_cache.append_child("c:ptCount").append_attribute("val") = static_cast<unsigned long long>(vals.size());
-    for (std::size_t k = 0; k < vals.size(); ++k) {
-      auto pt = val_cache.append_child("c:pt");
-      pt.append_attribute("idx") = static_cast<unsigned long long>(k);
-      char vbuf[64];
-      std::snprintf(vbuf, sizeof(vbuf), "%.12g", vals[k]);
-      pt.append_child("c:v").text().set(vbuf);
-    }
-  };
-  write_series(0, ch.series_name, ch.values, ch.accent_rgb);
-  for (std::size_t es = 0; es < ch.extra_series.size(); ++es) {
-    write_series(es + 1, ch.extra_series[es].name, ch.extra_series[es].values, ch.extra_series[es].color_rgb);
-  }
-  chart_type_node.append_child("c:dLbls").append_child("c:showVal").append_attribute("val") =
-      ch.show_data_labels ? "1" : "0";
-  if (ch.kind != ChartKind::Pie) {
-    chart_type_node.append_child("c:axId").append_attribute("val") = "1";
-    chart_type_node.append_child("c:axId").append_attribute("val") = "2";
-    auto cax = plot.append_child("c:catAx");
-    cax.append_child("c:axId").append_attribute("val") = "1";
-    cax.append_child("c:scaling").append_child("c:orientation").append_attribute("val") = "minMax";
-    cax.append_child("c:axPos").append_attribute("val") = "b";
-    cax.append_child("c:crossAx").append_attribute("val") = "2";
-    auto vax = plot.append_child("c:valAx");
-    vax.append_child("c:axId").append_attribute("val") = "2";
-    vax.append_child("c:scaling").append_child("c:orientation").append_attribute("val") = "minMax";
-    vax.append_child("c:axPos").append_attribute("val") = "l";
-    vax.append_child("c:crossAx").append_attribute("val") = "1";
-  }
-  if (ch.show_legend) {
-    cnode.append_child("c:legend").append_child("c:legendPos").append_attribute("val") = "b";
-  }
-  return chdoc;
 }
 
 void EmitDrawingXfrm(pugi::xml_node parent, double x_pt, double y_pt, double w_pt, double h_pt,
@@ -145,7 +71,8 @@ void EmitDrawingXfrm(pugi::xml_node parent, double x_pt, double y_pt, double w_p
   ext.append_attribute("cy") = static_cast<long long>(std::llround(std::max(0.0, h_pt) * 12700.0));
 }
 
-void EmitDrawingParagraphs(pugi::xml_node tx_body, const SlideElement& el) {
+void EmitDrawingParagraphs(pugi::xml_node tx_body, const SlideElement& el,
+                           const std::function<std::string(const std::string&)>& add_hyperlink = {}) {
   auto body = tx_body.append_child("a:bodyPr");
   if (el.text_frame) {
     const auto& frame = *el.text_frame;
@@ -216,6 +143,15 @@ void EmitDrawingParagraphs(pugi::xml_node tx_body, const SlideElement& el) {
       }
       if (!run.font_family.empty()) {
         rpr.append_child("a:latin").append_attribute("typeface") = run.font_family.c_str();
+      }
+      if (!run.east_asia_font.empty()) {
+        rpr.append_child("a:ea").append_attribute("typeface") = run.east_asia_font.c_str();
+      }
+      if (!run.hyperlink.empty() && add_hyperlink) {
+        const std::string hl_rid = add_hyperlink(run.hyperlink);
+        if (!hl_rid.empty()) {
+          rpr.append_child("a:hlinkClick").append_attribute("r:id") = hl_rid.c_str();
+        }
       }
       ar.append_child("a:t").text().set(run.text.c_str());
     }
@@ -528,6 +464,14 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
   VideoParts videos{doc, entries, troot};
   CommentAuthors authors(true);
   bool any_comments = false;
+  std::unordered_map<std::string, unsigned> legacy_author_ids;
+  std::vector<std::string> legacy_author_order;
+  auto ensure_legacy_author = [&](const std::string& name) -> unsigned {
+    const std::string key = name.empty() ? "Reviewer" : name;
+    auto [it, added] = legacy_author_ids.emplace(key, static_cast<unsigned>(legacy_author_order.size()));
+    if (added) legacy_author_order.push_back(key);
+    return it->second;
+  };
   std::size_t next_ppt_chart = 1;
 
   for (std::size_t i = 0; i < pres->slides.size(); ++i) {
@@ -584,6 +528,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     tree.append_child("p:grpSpPr");
 
     std::size_t shape_id = 2;
+    std::vector<std::pair<unsigned long long, EntranceAnimation>> animated_shapes;
     bool has_title_el = false;
     for (const auto& el : slide.elements) {
       if (el.kind == SlideElementKind::Title) { has_title_el = true; break; }
@@ -670,20 +615,53 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
           if (w <= 0) w = ew / col_cnt;
           tgrid.append_child("a:gridCol").append_attribute("w") = std::llround(w * 12700);
         }
-        for (const auto& row : table.rows) {
+        std::vector<std::vector<bool>> vmerge_covered(table.rows.size(), std::vector<bool>(col_cnt, false));
+        std::vector<std::vector<bool>> hmerge_covered(table.rows.size(), std::vector<bool>(col_cnt, false));
+        for (std::size_t ri = 0; ri < table.rows.size(); ++ri) {
+          for (std::size_t ci = 0; ci < table.rows[ri].cells.size() && ci < col_cnt; ++ci) {
+            const auto& cell = table.rows[ri].cells[ci];
+            if (cell.is_merged_continuation) continue;
+            const std::size_t rs = std::max<std::uint32_t>(1, cell.row_span);
+            const std::size_t cs = std::max<std::uint32_t>(1, cell.col_span);
+            for (std::size_t r2 = ri; r2 < std::min(table.rows.size(), ri + rs); ++r2) {
+              for (std::size_t c2 = ci; c2 < std::min(col_cnt, ci + cs); ++c2) {
+                if (r2 == ri && c2 == ci) continue;
+                if (r2 > ri) vmerge_covered[r2][c2] = true;
+                if (c2 > ci) hmerge_covered[r2][c2] = true;
+              }
+            }
+          }
+        }
+        auto add_slide_hlink = [&](const std::string& url) -> std::string {
+          const std::string hrid = "rHl" + std::to_string(next_srel++);
+          auto hr = sr.append_child("Relationship");
+          hr.append_attribute("Id") = hrid.c_str();
+          hr.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+          hr.append_attribute("Target") = url.c_str();
+          hr.append_attribute("TargetMode") = "External";
+          return hrid;
+        };
+        for (std::size_t ri = 0; ri < table.rows.size(); ++ri) {
+          const auto& row = table.rows[ri];
           auto tr = tbl.append_child("a:tr");
           double h = row.min_height_pt > 0 || native ? row.min_height_pt : eh / table.rows.size();
           tr.append_attribute("h") = std::llround(h * 12700);
-          for (const auto& cell : row.cells) {
+          for (std::size_t ci = 0; ci < row.cells.size(); ++ci) {
+            const auto& cell = row.cells[ci];
             auto tc = tr.append_child("a:tc");
             if (cell.col_span > 1) tc.append_attribute("gridSpan") = cell.col_span;
             if (cell.row_span > 1) tc.append_attribute("rowSpan") = cell.row_span;
-            if (cell.is_merged_continuation) tc.append_attribute("hMerge") = "1";
+            if (cell.is_merged_continuation) {
+              const bool is_vm = ci < col_cnt && vmerge_covered[ri][ci];
+              const bool is_hm = ci < col_cnt && hmerge_covered[ri][ci];
+              if (is_vm) tc.append_attribute("vMerge") = "1";
+              if (is_hm || !is_vm) tc.append_attribute("hMerge") = "1";
+            }
             auto txb = tc.append_child("a:txBody");
             SlideElement contents;
             contents.paragraphs = cell.paragraphs;
             contents.align = cell.align;
-            EmitDrawingParagraphs(txb, contents);
+            EmitDrawingParagraphs(txb, contents, add_slide_hlink);
             auto tc_pr = tc.append_child("a:tcPr");
             tc_pr.append_attribute("anchor") = cell.vertical_align == TableVerticalAlign::Center ? "ctr" :
                                                cell.vertical_align == TableVerticalAlign::Bottom ? "b" : "t";
@@ -779,9 +757,10 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       } else if (el.kind == SlideElementKind::Picture && !el.image_id.empty()) {
         auto media = ensure_ppt_media(el.image_id);
         if (!media.Succeeded()) return OfficeResult<void>::Failure(std::move(media.Error()));
-        if (!media->empty()) {
+        const auto& mpart = media.Value();
+        if (!mpart.empty()) {
           const std::string img_rid = "rImg" + std::to_string(next_srel++);
-          const std::string fname = media->substr(media->find_last_of('/') + 1);
+          const std::string fname = mpart.substr(mpart.find_last_of('/') + 1);
           auto ir = sr.append_child("Relationship");
           ir.append_attribute("Id") = img_rid.c_str();
           ir.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -827,7 +806,8 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         auto sp = parent.append_child("p:sp");
         auto nv = sp.append_child("p:nvSpPr");
         auto cnv = nv.append_child("p:cNvPr");
-        cnv.append_attribute("id") = static_cast<unsigned long long>(shape_id++);
+        const unsigned long long this_sp_id = static_cast<unsigned long long>(shape_id++);
+        cnv.append_attribute("id") = this_sp_id;
         cnv.append_attribute("name") = el.name.empty() ? "Shape" : el.name.c_str();
         std::string meta_descr;
         if (!el.group_id.empty()) meta_descr += "group=" + el.group_id + ";";
@@ -835,6 +815,11 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         if (el.entrance_animation == EntranceAnimation::Appear) meta_descr += "anim=appear;";
         else if (el.entrance_animation == EntranceAnimation::Fade) meta_descr += "anim=fade;";
         else if (el.entrance_animation == EntranceAnimation::FlyIn) meta_descr += "anim=fly_in;";
+        else if (el.entrance_animation == EntranceAnimation::Pulse) meta_descr += "anim=pulse;";
+        else if (el.entrance_animation == EntranceAnimation::FadeOut) meta_descr += "anim=fade_out;";
+        if (el.entrance_animation != EntranceAnimation::None) {
+          animated_shapes.emplace_back(this_sp_id, el.entrance_animation);
+        }
         if (!meta_descr.empty()) cnv.append_attribute("descr") = meta_descr.c_str();
         auto cnv_sp = nv.append_child("p:cNvSpPr");
         if (el.kind == SlideElementKind::TextBox) cnv_sp.append_attribute("txBox") = "1";
@@ -880,7 +865,15 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
           sh.append_attribute("dir") = "2700000";
         }
         auto txb = sp.append_child("p:txBody");
-        EmitDrawingParagraphs(txb, el);
+        EmitDrawingParagraphs(txb, el, [&](const std::string& url) -> std::string {
+          const std::string hrid = "rHl" + std::to_string(next_srel++);
+          auto hr = sr.append_child("Relationship");
+          hr.append_attribute("Id") = hrid.c_str();
+          hr.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+          hr.append_attribute("Target") = url.c_str();
+          hr.append_attribute("TargetMode") = "External";
+          return hrid;
+        });
       }
       return OfficeResult<void>::Success();
     };
@@ -897,6 +890,53 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       else if (slide.transition == SlideTransitionEffect::Push) tr.append_child("p:push").append_attribute("dir") = "l";
       else if (slide.transition == SlideTransitionEffect::Wipe) tr.append_child("p:wipe").append_attribute("dir") = "l";
       else if (slide.transition == SlideTransitionEffect::Zoom) tr.append_child("p:zoom").append_attribute("dir") = "in";
+    }
+
+    // Native PresentationML <p:timing> click-step animation sequence
+    if (!animated_shapes.empty()) {
+      auto t_root = sroot.append_child("p:timing").append_child("p:tnLst").append_child("p:par");
+      auto root_ctn = t_root.append_child("p:cTn");
+      root_ctn.append_attribute("id") = "1";
+      root_ctn.append_attribute("dur") = "indefinite";
+      root_ctn.append_attribute("restart") = "never";
+      root_ctn.append_attribute("nodeType") = "tmRoot";
+      auto seq = root_ctn.append_child("p:childTnLst").append_child("p:seq");
+      seq.append_attribute("concurrent") = "1";
+      seq.append_attribute("nextAc") = "seek";
+      auto seq_ctn = seq.append_child("p:cTn");
+      seq_ctn.append_attribute("id") = "2";
+      seq_ctn.append_attribute("dur") = "indefinite";
+      seq_ctn.append_attribute("nodeType") = "mainSeq";
+      auto main_lst = seq_ctn.append_child("p:childTnLst");
+      unsigned long long tid = 3;
+      for (const auto& [spid, anim] : animated_shapes) {
+        auto click_par = main_lst.append_child("p:par");
+        auto click_ctn = click_par.append_child("p:cTn");
+        click_ctn.append_attribute("id") = tid++;
+        click_ctn.append_attribute("fill") = "hold";
+        auto eff_par = click_ctn.append_child("p:childTnLst").append_child("p:par");
+        auto eff_ctn = eff_par.append_child("p:cTn");
+        eff_ctn.append_attribute("id") = tid++;
+        eff_ctn.append_attribute("presetID") =
+            (anim == EntranceAnimation::FlyIn) ? "2"
+            : (anim == EntranceAnimation::Fade || anim == EntranceAnimation::FadeOut) ? "10"
+            : (anim == EntranceAnimation::Pulse) ? "26" : "1";
+        eff_ctn.append_attribute("presetClass") =
+            (anim == EntranceAnimation::FadeOut) ? "exit"
+            : (anim == EntranceAnimation::Pulse) ? "emph" : "entr";
+        eff_ctn.append_attribute("nodeType") = "clickEffect";
+        eff_ctn.append_attribute("fill") = "hold";
+        auto set_node = eff_ctn.append_child("p:childTnLst").append_child("p:set");
+        auto bhvr = set_node.append_child("p:cBhvr");
+        auto bctn = bhvr.append_child("p:cTn");
+        bctn.append_attribute("id") = tid++;
+        bctn.append_attribute("dur") = "1";
+        bctn.append_attribute("fill") = "hold";
+        bhvr.append_child("p:tgtEl").append_child("p:spTgt").append_attribute("spid") = spid;
+        bhvr.append_child("p:attrNameLst").append_child("p:attrName").text().set("style.visibility");
+        set_node.append_child("p:to").append_child("p:strVal").append_attribute("val") =
+            (anim == EntranceAnimation::FadeOut) ? "hidden" : "visible";
+      }
     }
 
     if (threaded && !slide.comments.empty()) {
@@ -964,11 +1004,10 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       root.append_attribute("xmlns") = kSlideCommentsNs;
       root.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
       for (const auto& comment : slide.comments) {
-        const auto& author = authors.Id(comment.author);
         const auto date = comment.date.empty() ? CommentTimestamp() : comment.date;
-        auto write = [&](pugi::xml_node node, const std::string& text) {
+        auto write = [&](pugi::xml_node node, const std::string& author_name, const std::string& text) {
           node.append_attribute("id") = CommentGuid().c_str();
-          node.append_attribute("authorId") = author.c_str();
+          node.append_attribute("authorId") = authors.Id(author_name).c_str();
           node.append_attribute("created") = date.c_str();
           auto body = node.append_child("txBody");
           body.append_child("a:bodyPr");
@@ -979,9 +1018,18 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         cm.append_child("unknownAnchor");
         if (!comment.replies.empty()) {
           auto replies = cm.append_child("replyLst");
-          for (const auto& reply : comment.replies) write(replies.append_child("reply"), reply);
+          for (const auto& reply : comment.replies) {
+            std::string reply_author = comment.author;
+            std::string reply_text = reply;
+            const auto sep = reply.find(": ");
+            if (sep != std::string::npos && sep > 0 && reply.substr(0, sep) != comment.author) {
+              reply_author = reply.substr(0, sep);
+              reply_text = reply.substr(sep + 2);
+            }
+            write(replies.append_child("reply"), reply_author, reply_text);
+          }
         }
-        write(cm, comment.text);
+        write(cm, comment.author, comment.text);
       }
       entries.push_back(MakeXmlEntry("ppt/" + part, cdoc, opts.compress));
     } else if (!slide.comments.empty()) {
@@ -999,7 +1047,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       croot.append_attribute("xmlns:p") = "http://schemas.openxmlformats.org/presentationml/2006/main";
       for (std::size_t ci = 0; ci < slide.comments.size(); ++ci) {
         auto cm = croot.append_child("p:cm");
-        cm.append_attribute("authorId") = "0";
+        cm.append_attribute("authorId") = ensure_legacy_author(slide.comments[ci].author);
         cm.append_attribute("idx") = static_cast<unsigned long long>(ci + 1);
         if (!slide.comments[ci].date.empty()) cm.append_attribute("dt") = slide.comments[ci].date.c_str();
         cm.append_child("p:text").text().set(slide.comments[ci].text.c_str());
@@ -1020,16 +1068,24 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
   }
   if (any_comments) {
     add_ovr("/ppt/commentAuthors.xml", "application/vnd.openxmlformats-officedocument.presentationml.commentAuthors+xml");
-    const char* kAuthorsXml =
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
-        "<p:cmAuthorLst xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\">"
-        "<p:cmAuthor id=\"0\" name=\"Reviewer\" initials=\"RV\" lastIdx=\"1\" clrIdx=\"0\"/>"
-        "</p:cmAuthorLst>";
-    entries.push_back(ZipWriteEntry{
-        .path = "ppt/commentAuthors.xml",
-        .data = StrToBytes(kAuthorsXml),
-        .compress = opts.compress,
-    });
+    auto rel = pr.append_child("Relationship");
+    rel.append_attribute("Id") = "rCommentAuthors";
+    rel.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/commentAuthors";
+    rel.append_attribute("Target") = "commentAuthors.xml";
+    pugi::xml_document ca_doc;
+    AddXmlDecl(ca_doc);
+    auto ca_root = ca_doc.append_child("p:cmAuthorLst");
+    ca_root.append_attribute("xmlns:p") = "http://schemas.openxmlformats.org/presentationml/2006/main";
+    for (std::size_t ai = 0; ai < legacy_author_order.size(); ++ai) {
+      const std::string& aname = legacy_author_order[ai];
+      auto a = ca_root.append_child("p:cmAuthor");
+      a.append_attribute("id") = static_cast<unsigned long long>(ai);
+      a.append_attribute("name") = aname.c_str();
+      a.append_attribute("initials") = aname.substr(0, std::min<std::size_t>(2, aname.size())).c_str();
+      a.append_attribute("lastIdx") = "1";
+      a.append_attribute("clrIdx") = static_cast<unsigned long long>(ai % 8);
+    }
+    entries.push_back(MakeXmlEntry("ppt/commentAuthors.xml", ca_doc, opts.compress));
   }
 
   auto sld_sz = proot.append_child("p:sldSz");

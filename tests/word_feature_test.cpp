@@ -60,7 +60,7 @@ void TestParagraphSettingsApplyAndRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rp = reopened->AsWord()->blocks[1].paragraph;
+  const auto& rp = reopened.Value().AsWord()->blocks[1].paragraph;
   EXPECT(Near(rp.indent_right_pt, 12.0));
   EXPECT(Near(rp.first_line_indent_pt, -24.0));
   EXPECT(rp.keep_lines_together);
@@ -167,7 +167,7 @@ void TestTabStopsResolveParseAndRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rts = reopened->AsWord()->blocks[2].paragraph.tab_stops;
+  const auto& rts = reopened.Value().AsWord()->blocks[2].paragraph.tab_stops;
   EXPECT(rts.size() == 2);
   EXPECT(Near(rts[1].position_pt, 432.0) && rts[1].align == TabAlign::Decimal);
 
@@ -221,7 +221,7 @@ void TestSquareImageWrapLineBoxAndCustomTableProps() {
   EXPECT(saved.Succeeded());
   auto reopened = OfficeDocument::Open(saved.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rt = reopened->AsWord()->blocks[ti].table;
+  const auto& rt = reopened.Value().AsWord()->blocks[ti].table;
   EXPECT(rt.border_preset == TableBorderPreset::Custom);
   EXPECT(rt.EffectiveBorders() == tp.custom_borders);
   EXPECT(rt.table_align == ParagraphAlign::Center);
@@ -258,7 +258,7 @@ void TestFontSettingsAndAdvancedSearchReplace() {
   EXPECT(saved.Succeeded());
   auto reopened = OfficeDocument::Open(saved.Value());
   EXPECT(reopened.Succeeded());
-  const OfficeRun& rr = reopened->AsWord()->blocks[1].paragraph.runs.front();
+  const OfficeRun& rr = reopened.Value().AsWord()->blocks[1].paragraph.runs.front();
   EXPECT(Near(rr.char_spacing_pt, 2.5));
   EXPECT(rr.char_scale_percent == 120);
 
@@ -420,7 +420,7 @@ void TestWordPagination() {
     auto result = OfficeController(doc).BuildPrintableDocument().paginate(
         {.paper_size = {320, 140}, .printable_area = {10, 20, 300, 100}});
     EXPECT(result.Succeeded());
-    return result.Succeeded() ? result->size() : 0u;
+    return result.Succeeded() ? result.Value().size() : 0u;
   };
   doc.AppendParagraph(lines(4));
   doc.AppendParagraph(lines(6));
@@ -449,6 +449,91 @@ void TestWordPagination() {
   EXPECT(pages() >= 6);
 }
 
+void TestWordTableCutAndHighFidelityChartTextBoxBookmarks() {
+  OfficeController ctrl(OfficeDocument::CreateWord("Phase 1 Spec"));
+  auto word = ctrl.Word();
+  auto t_idx = word.InsertTable(2, 2);
+  EXPECT(t_idx.has_value());
+  EXPECT(word.EditTableCellText(*t_idx, 0, 0, "Alpha Beta"));
+  EXPECT(word.EditTableCellText(*t_idx, 0, 1, "Gamma"));
+  word.SetTableCellSelection(*t_idx, {0, 0, 0}, {0, 0, 5});
+  const std::string cut_single = ctrl.CutSelectionText();
+  EXPECT(cut_single == "Alpha");
+  EXPECT(ctrl.Document()->AsWord()->blocks[*t_idx].table.rows[0].cells[0].PlainText() == " Beta");
+  EXPECT(ctrl.Undo());
+  EXPECT(ctrl.Document()->AsWord()->blocks[*t_idx].table.rows[0].cells[0].PlainText() == "Alpha Beta");
+
+  // Multi-cell cut removes range atomically
+  word.SetTableCellSelection(*t_idx, {0, 0, 6}, {0, 1, 3});
+  const std::string cut_multi = ctrl.CutSelectionText();
+  EXPECT(cut_multi == "Beta\tGam");
+  EXPECT(ctrl.Document()->AsWord()->blocks[*t_idx].table.rows[0].cells[0].PlainText() == "Alpha ");
+  EXPECT(ctrl.Document()->AsWord()->blocks[*t_idx].table.rows[0].cells[1].PlainText() == "ma");
+
+  // Round-trip Word Chart, TextBox, Bookmark, and CommentRange
+  auto c_idx = word.InsertChart(ChartKind::Line, "Monthly ARR", {"Jan", "Feb", "Mar"}, {10.0, 22.5, 35.0});
+  EXPECT(c_idx.has_value());
+  auto tb_idx = word.InsertTextBox("Important Callout");
+  EXPECT(tb_idx.has_value());
+  auto p_idx = word.AddParagraph("Anchored text");
+  EXPECT(p_idx.has_value());
+  word.SelectBlock(*p_idx);
+  EXPECT(word.AddComment("Alice", "Check bookmark"));
+
+  OfficeDocument doc = *ctrl.Document();
+  doc.AsWord()->blocks[*p_idx].paragraph.bookmarks.push_back("sec_intro");
+  auto bytes = doc.SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const WordDocument* rw = reopened.Value().AsWord();
+  EXPECT(rw != nullptr);
+  bool found_chart = false;
+  bool found_tb = false;
+  bool found_bm = false;
+  for (const auto& b : rw->blocks) {
+    if (b.kind == BlockKind::Chart && b.chart.title == "Monthly ARR" && b.chart.kind == ChartKind::Line &&
+        b.chart.values.size() == 3 && Near(b.chart.values[1], 22.5)) {
+      found_chart = true;
+    }
+    if (b.kind == BlockKind::TextBox && !b.textbox_paragraphs.empty() &&
+        b.textbox_paragraphs.front().PlainText() == "Important Callout") {
+      found_tb = true;
+    }
+    if (b.kind == BlockKind::Paragraph && !b.paragraph.bookmarks.empty() &&
+        b.paragraph.bookmarks.front() == "sec_intro") {
+      found_bm = true;
+    }
+  }
+  EXPECT(found_chart);
+  EXPECT(found_tb);
+  EXPECT(found_bm);
+  EXPECT(rw->comments.size() == 1 && rw->comments[0].author == "Alice");
+
+  // Phase 4: OMML math round-trip (<m:oMath>)
+  OfficeDocument mdoc = OfficeDocument::CreateWord("Math Spec");
+  mdoc.AsWord()->blocks.push_back(DocumentBlock{
+      .kind = BlockKind::Paragraph,
+      .paragraph = OfficeParagraph{
+          .runs = {OfficeRun{.text = "Quadratic:"}},
+          .math_expressions = {"x = (-b +/- sqrt(b^2 - 4ac)) / 2a", "E = mc^2"},
+      },
+  });
+  auto mbytes = mdoc.SaveToBytes();
+  EXPECT(mbytes.Succeeded());
+  auto mreopened = OfficeDocument::Open(mbytes.Value());
+  EXPECT(mreopened.Succeeded());
+  bool found_math = false;
+  for (const auto& b : mreopened.Value().AsWord()->blocks) {
+    if (b.kind == BlockKind::Paragraph && b.paragraph.math_expressions.size() == 2 &&
+        b.paragraph.math_expressions[0] == "x = (-b +/- sqrt(b^2 - 4ac)) / 2a" &&
+        b.paragraph.math_expressions[1] == "E = mc^2") {
+      found_math = true;
+    }
+  }
+  EXPECT(found_math);
+}
+
 } // namespace
 
 void RunWordFeatureTests() {
@@ -457,6 +542,7 @@ void RunWordFeatureTests() {
   TestNestedRangeReplacement();
   TestUndoRestoresWordSelection();
   TestWordPagination();
+  TestWordTableCutAndHighFidelityChartTextBoxBookmarks();
   TestParagraphSettingsApplyAndRoundTrip();
   TestParagraphSettingsClampAndBodyLevel();
   TestParagraphIndentGeometryAndSpacing();

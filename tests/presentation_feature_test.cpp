@@ -45,7 +45,7 @@ void TestSlideDrawingStyles() {
   auto opened = OfficeDocument::Open(bytes.Value());
   EXPECT(opened.Succeeded());
   if (!opened.Succeeded()) return;
-  const auto& out = opened->AsPresentation()->slides.front().elements;
+  const auto& out = opened.Value().AsPresentation()->slides.front().elements;
   EXPECT(out.size() >= 3);
   if (out.size() < 3) return;
   auto i = out.size() - 3;
@@ -83,13 +83,13 @@ void TestNestedSlideGroups() {
   EXPECT(saved.Succeeded());
   auto opened = OfficeDocument::Open(saved.Value());
   EXPECT(opened.Succeeded());
-  const auto& outer = opened->AsPresentation()->slides.front().elements.back();
+  const auto& outer = opened.Value().AsPresentation()->slides.front().elements.back();
   EXPECT(outer.child_x_pt == -10 && outer.child_height_pt == 120 && outer.flip_vertical);
   EXPECT(outer.children.size() == 1 && outer.children.front().children.size() == 1);
   const auto& pic = outer.children.front().children.front();
   EXPECT(pic.x_pt == -5 && pic.y_pt == 0 && pic.width_pt == 6 && pic.height_pt == 5);
   EXPECT(pic.crop == picture.crop && pic.stroke_rgb == picture.stroke_rgb && pic.has_shadow);
-  EXPECT(!pic.image_id.empty() && opened->SaveToBytes().Succeeded());
+  EXPECT(!pic.image_id.empty() && opened.Value().SaveToBytes().Succeeded());
 }
 
 void TestPrintedSlideCharts() {
@@ -123,13 +123,13 @@ void TestPrintedSlideCharts() {
   auto printable = BuildPrintableDocument(doc);
   pres.slides.clear();
   auto pages = printable.paginate({.paper_size = {260, 260}, .printable_area = {20, 40, 200, 180}});
-  EXPECT(pages.Succeeded() && pages->size() == 2);
-  if (!pages.Succeeded() || pages->size() != 2) return;
+  EXPECT(pages.Succeeded() && pages.Value().size() == 2);
+  if (!pages.Succeeded() || pages.Value().size() != 2) return;
 
-  for (std::size_t i = 0; i < pages->size(); ++i) {
+  for (std::size_t i = 0; i < pages.Value().size(); ++i) {
     Drawing drawing;
     PaintContext paint(drawing, {0, 0, 260, 260});
-    pages->at(i)(paint);
+    pages.Value()[i](paint);
     paint.Finish();
 
     std::vector<Rect> bars;
@@ -258,7 +258,7 @@ void TestSlideRichTextShapesGroupTableChartsAndRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const Presentation* pres = reopened->AsPresentation();
+  const Presentation* pres = reopened.Value().AsPresentation();
   EXPECT(pres != nullptr && !pres->slides.empty());
   const auto& els = pres->slides[0].elements;
 
@@ -332,7 +332,7 @@ void TestSlideAnimationsMasterPresenterAndRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const Presentation* pres = reopened->AsPresentation();
+  const Presentation* pres = reopened.Value().AsPresentation();
   EXPECT(pres != nullptr && pres->slides.size() == 2);
   EXPECT(pres->master.logo_text == "HUXERUI");
   EXPECT(pres->master.header_text == "Confidential");
@@ -351,6 +351,139 @@ void TestSlideAnimationsMasterPresenterAndRoundTrip() {
   EXPECT(saw_fly && saw_fade);
 }
 
+void TestSlideHyperlinkEastAsiaAndCommentAuthorsRoundTrip() {
+  OfficeDocument doc = OfficeDocument::CreatePresentation("Fidelity Deck");
+  auto* pres = doc.AsPresentation();
+  EXPECT(pres != nullptr && !pres->slides.empty());
+  auto& slide = pres->slides.front();
+
+  SlideElement link_box;
+  link_box.kind = SlideElementKind::TextBox;
+  link_box.x_pt = 60.0;
+  link_box.y_pt = 160.0;
+  link_box.width_pt = 420.0;
+  link_box.height_pt = 80.0;
+  link_box.paragraphs.push_back(OfficeParagraph{
+      .runs = {OfficeRun{.text = "HuxerUI 文档",
+                         .font_family = "Calibri",
+                         .east_asia_font = "Microsoft YaHei",
+                         .hyperlink = "https://huxerui.dev/docs"}}});
+  slide.elements.push_back(std::move(link_box));
+
+  // Table with vertical merge
+  OfficeTable tbl;
+  tbl.rows.resize(2);
+  tbl.rows[0].cells.resize(2);
+  tbl.rows[1].cells.resize(2);
+  tbl.rows[0].cells[0].row_span = 2;
+  tbl.rows[0].cells[0].paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "MergedV"}}});
+  tbl.rows[0].cells[1].paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "R0C1"}}});
+  tbl.rows[1].cells[0].is_merged_continuation = true;
+  tbl.rows[1].cells[1].paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "R1C1"}}});
+  slide.elements.push_back(SlideElement{
+      .kind = SlideElementKind::Table, .x_pt = 60.0, .y_pt = 260.0, .width_pt = 420.0, .height_pt = 120.0, .table = tbl});
+
+  slide.comments.push_back(OfficeComment{.author = "Alice", .text = "First note"});
+  slide.comments.push_back(OfficeComment{.author = "Bob", .text = "Second note"});
+
+  auto bytes = doc.SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& rs = reopened.Value().AsPresentation()->slides.front();
+  bool found_link = false;
+  bool found_vmerge = false;
+  for (const auto& el : rs.elements) {
+    for (const auto& p : el.paragraphs) {
+      for (const auto& r : p.runs) {
+        if (r.hyperlink == "https://huxerui.dev/docs" && r.east_asia_font == "Microsoft YaHei") {
+          found_link = true;
+        }
+      }
+    }
+    if (el.kind == SlideElementKind::Table && el.table && el.table->rows.size() == 2) {
+      if (el.table->rows[0].cells[0].row_span == 2 && el.table->rows[1].cells[0].is_merged_continuation) {
+        found_vmerge = true;
+      }
+    }
+  }
+  EXPECT(found_link);
+  EXPECT(found_vmerge);
+  EXPECT(rs.comments.size() == 2 && rs.comments[0].author == "Alice" && rs.comments[1].author == "Bob");
+}
+
+void TestPhase4ExpandedShapesRichTextGridAndTimingRoundTrip() {
+  OfficeDocument doc = OfficeDocument::CreatePresentation("Phase 4 Deck");
+  OfficeController c(doc);
+  auto ppt = c.Presentation();
+
+  // 1. Slide alignment gridlines toggle
+  EXPECT(!ppt.ShowSlideGrid());
+  ppt.SetShowSlideGrid(true);
+  EXPECT(ppt.ShowSlideGrid());
+
+  // 2. Expanded vector shapes + Pulse/FadeOut animations
+  EXPECT(ppt.AddShape(SlideShapeKind::Triangle, "Peak"));
+  EXPECT(ppt.SetSelectedElementAnimation(EntranceAnimation::Pulse));
+  EXPECT(ppt.AddShape(SlideShapeKind::Diamond, "Gate"));
+  EXPECT(ppt.SetSelectedElementAnimation(EntranceAnimation::FadeOut));
+  EXPECT(ppt.AddShape(SlideShapeKind::Star5, "Star"));
+  EXPECT(ppt.AddShape(SlideShapeKind::CalloutRect, "Note"));
+  EXPECT(ppt.AddShape(SlideShapeKind::Cloud, "Cloud"));
+
+  // 3. Mixed-run preservation inside EditElementText
+  {
+    OfficeDocument d = *c.Document();
+    auto& els = d.AsPresentation()->slides[0].elements;
+    SlideElement rich_box{
+        .kind = SlideElementKind::TextBox, .name = "RichBox",
+        .x_pt = 80.0, .y_pt = 120.0, .width_pt = 360.0, .height_pt = 80.0,
+        .paragraphs = {OfficeParagraph{.runs = {
+            OfficeRun{.text = "Hello ", .bold = true, .color_rgb = "D24726"},
+            OfficeRun{.text = "World", .italic = true, .hyperlink = "https://huxerui.dev"},
+        }}},
+    };
+    els.push_back(std::move(rich_box));
+    c.Load(std::move(d));
+  }
+  const std::size_t rich_idx = ActiveSlide(c).elements.size() - 1;
+  EXPECT(ppt.EditElementText(rich_idx, "Hello HuxerUI World"));
+  const auto& edited_runs = ActiveSlide(c).elements[rich_idx].paragraphs.front().runs;
+  EXPECT(edited_runs.size() >= 2);
+  bool kept_bold_red = false;
+  bool kept_link = false;
+  for (const auto& r : edited_runs) {
+    if (r.bold && r.color_rgb == "D24726") kept_bold_red = true;
+    if (r.hyperlink == "https://huxerui.dev") kept_link = true;
+  }
+  EXPECT(kept_bold_red && kept_link);
+
+  // 4. Round-trip expanded shapes + native <p:timing> animation XML
+  auto bytes = c.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto pkg = OfficePackage::Open(bytes.Value());
+  EXPECT(pkg.Succeeded());
+  auto slide_xml_bytes = pkg.Value().ReadPart("ppt/slides/slide1.xml");
+  EXPECT(slide_xml_bytes.Succeeded());
+  std::string sxml(reinterpret_cast<const char*>(slide_xml_bytes.Value().data()), slide_xml_bytes.Value().size());
+  EXPECT(sxml.find("<p:timing>") != std::string::npos);
+  EXPECT(sxml.find("presetClass=\"emph\"") != std::string::npos);
+  EXPECT(sxml.find("presetClass=\"exit\"") != std::string::npos);
+
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& els = reopened.Value().AsPresentation()->slides.front().elements;
+  bool has_tri = false, has_dia = false, has_star = false, has_callout = false, has_cloud = false;
+  for (const auto& el : els) {
+    if (el.shape_kind == SlideShapeKind::Triangle && el.entrance_animation == EntranceAnimation::Pulse) has_tri = true;
+    if (el.shape_kind == SlideShapeKind::Diamond && el.entrance_animation == EntranceAnimation::FadeOut) has_dia = true;
+    if (el.shape_kind == SlideShapeKind::Star5) has_star = true;
+    if (el.shape_kind == SlideShapeKind::CalloutRect) has_callout = true;
+    if (el.shape_kind == SlideShapeKind::Cloud) has_cloud = true;
+  }
+  EXPECT(has_tri && has_dia && has_star && has_callout && has_cloud);
+}
+
 } // namespace
 
 void RunPresentationFeatureTests() {
@@ -358,6 +491,8 @@ void RunPresentationFeatureTests() {
   TestNestedSlideGroups();
   TestPrintedSlideCharts();
   TestMixedRunStyles();
+  TestSlideHyperlinkEastAsiaAndCommentAuthorsRoundTrip();
+  TestPhase4ExpandedShapesRichTextGridAndTimingRoundTrip();
   std::printf("Running TestSlideRichTextShapesGroupTableChartsAndRoundTrip...\n");
   TestSlideRichTextShapesGroupTableChartsAndRoundTrip();
   std::printf("Running TestSlideAnimationsMasterPresenterAndRoundTrip...\n");

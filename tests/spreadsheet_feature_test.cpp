@@ -54,7 +54,7 @@ void TestStructuredSheets() {
   auto opened = OfficeDocument::Open(bytes.Value());
   EXPECT(opened.Succeeded());
   if (!opened.Succeeded()) return;
-  const auto& tabs = opened->AsWorkbook()->sheets;
+  const auto& tabs = opened.Value().AsWorkbook()->sheets;
   EXPECT(tabs.size() == 2);
   if (tabs.size() != 2) return;
   EXPECT(tabs[0].default_row_height_pt == 13 && tabs[0].rows.size() == 1 && tabs[0].rows.front().height_pt == 6);
@@ -356,7 +356,7 @@ void TestXlsxChartPersistenceAndMultiSeries() {
   EXPECT(saved.Succeeded());
   auto opened = OfficeDocument::Open(saved.Value());
   EXPECT(opened.Succeeded());
-  const Workbook* wb = opened->AsWorkbook();
+  const Workbook* wb = opened.Value().AsWorkbook();
   EXPECT(wb != nullptr && !wb->sheets.empty());
   const Worksheet& ws = wb->sheets[0];
   EXPECT(ws.charts.size() == 2);
@@ -399,7 +399,7 @@ void TestWorksheetPrintArea() {
       .printable_area = {30, 20, 540, 251},
   };
   auto pages = ctrl.BuildPrintableDocument().paginate(geometry);
-  EXPECT(pages.Succeeded() && pages->size() == 42);
+  EXPECT(pages.Succeeded() && pages.Value().size() == 42);
   EXPECT(!grid.SetActiveSheetPrintArea("A0:B1"));
   EXPECT(!grid.SetActiveSheetPrintArea("$$A$1:B1"));
   EXPECT(!grid.SetActiveSheetPrintArea("A1:XFD1048577"));
@@ -411,7 +411,7 @@ void TestWorksheetPrintArea() {
   EXPECT(ctrl.Undo() && ActiveSheet(ctrl).print_area_ref.empty());
   EXPECT(ctrl.Redo());
   pages = snapshot.paginate(geometry);
-  EXPECT(pages.Succeeded() && pages->size() == 1);
+  EXPECT(pages.Succeeded() && pages.Value().size() == 1);
 
   auto bytes = ctrl.SaveToBytes();
   EXPECT(bytes.Succeeded());
@@ -419,17 +419,157 @@ void TestWorksheetPrintArea() {
   auto parsed = OfficeDocument::Open(bytes.Value());
   EXPECT(parsed.Succeeded());
   if (!parsed.Succeeded()) return;
-  const auto& sheets = parsed->AsWorkbook()->sheets;
+  const auto& sheets = parsed.Value().AsWorkbook()->sheets;
   EXPECT(sheets.size() == 2 && sheets[0].print_area_ref.empty() && sheets[1].print_area_ref == "L201:M210");
   ctrl.Load(std::move(parsed.Value()));
   grid.SetActiveSheet(1);
   EXPECT(grid.SetActiveSheetPrintArea(""));
   pages = ctrl.BuildPrintableDocument().paginate(geometry);
-  EXPECT(pages.Succeeded() && pages->size() == 42);
+  EXPECT(pages.Succeeded() && pages.Value().size() == 42);
   EXPECT(!snapshot.paginate({.paper_size = {40, 40}, .printable_area = {0, 0, 40, 40}}).Succeeded());
   EXPECT(grid.SetActiveSheetPrintArea("A1:XFD1048576"));
   pages = ctrl.BuildPrintableDocument().paginate(geometry);
   EXPECT(!pages.Succeeded() && pages.Error().code == print::PrintErrorCode::InvalidPageRange);
+}
+
+void TestUtf8TextFormulasAndValidationFilterRoundTrip() {
+  OfficeController ctrl(OfficeDocument::CreateWorkbook("Phase 1 Sheet"));
+  auto sheet = ctrl.Spreadsheet();
+  EXPECT(sheet.EditCell(1, 1, "产品名称"));
+  EXPECT(sheet.EditCell(1, 2, "状态"));
+  EXPECT(sheet.EditCell(2, 1, "中文测试ABC"));
+  EXPECT(sheet.EditCell(2, 2, "Open"));
+  EXPECT(sheet.EditCell(3, 1, "测试二"));
+  EXPECT(sheet.EditCell(3, 2, "Closed"));
+
+  // UTF-8 codepoint-aware text formulas
+  EXPECT(sheet.EditCell(2, 3, "=LEN(A2)"));
+  EXPECT(sheet.EditCell(2, 4, "=LEFT(A2,2)"));
+  EXPECT(sheet.EditCell(2, 5, "=RIGHT(A2,4)"));
+  EXPECT(sheet.EditCell(2, 6, "=MID(A2,2,3)"));
+  EXPECT(sheet.EditCell(2, 7, "=FIND(\"测\",A2)"));
+  EXPECT(sheet.EditCell(2, 8, "=SEARCH(\"abc\",A2)"));
+  const auto& ws = ActiveSheet(ctrl);
+  EXPECT(ws.CellAt(2, 3) && ws.CellAt(2, 3)->DisplayText() == "7");
+  EXPECT(ws.CellAt(2, 4) && ws.CellAt(2, 4)->DisplayText() == "中文");
+  EXPECT(ws.CellAt(2, 5) && ws.CellAt(2, 5)->DisplayText() == "试ABC");
+  EXPECT(ws.CellAt(2, 6) && ws.CellAt(2, 6)->DisplayText() == "文测试");
+  EXPECT(ws.CellAt(2, 7) && ws.CellAt(2, 7)->DisplayText() == "3");
+  EXPECT(ws.CellAt(2, 8) && ws.CellAt(2, 8)->DisplayText() == "5");
+
+  // Data validation + active AutoFilter round-trip
+  sheet.SelectRange({{2, 2}, {5, 2}});
+  EXPECT(sheet.SetSelectionDataValidation({"Open", "Pending", "Closed"}));
+  EXPECT(sheet.ToggleAutoFilter());
+  EXPECT(sheet.ApplyColumnFilter(2, {"Open"}));
+
+  auto bytes = ctrl.SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& rws = reopened.Value().AsWorkbook()->sheets.front();
+  EXPECT(rws.validations.size() == 1);
+  if (!rws.validations.empty()) {
+    EXPECT(rws.validations[0].start_row == 2 && rws.validations[0].end_row == 5 &&
+           rws.validations[0].start_col == 2 && rws.validations[0].allowed_values.size() == 3 &&
+           rws.validations[0].allowed_values[1] == "Pending");
+  }
+  EXPECT(rws.active_column_filters.count(2) == 1 && rws.active_column_filters.at(2).size() == 1 &&
+         rws.active_column_filters.at(2)[0] == "Open");
+}
+
+void TestPhase3DagFormulasDefinedNamesTablesAndProFeatures() {
+  OfficeController ctrl(OfficeDocument::CreateWorkbook("Phase 3 Pro"));
+  auto sheet = ctrl.Spreadsheet();
+
+  // 1. 6-hop reverse-order formula chain (converges in a SINGLE DAG pass!)
+  EXPECT(sheet.EditCell(1, 1, "=A2+1"));
+  EXPECT(sheet.EditCell(2, 1, "=A3+1"));
+  EXPECT(sheet.EditCell(3, 1, "=A4+1"));
+  EXPECT(sheet.EditCell(4, 1, "=A5+1"));
+  EXPECT(sheet.EditCell(5, 1, "=A6+1"));
+  EXPECT(sheet.EditCell(6, 1, "10"));
+  EXPECT(ActiveSheet(ctrl).CellAt(1, 1) && Near(*ActiveSheet(ctrl).CellAt(1, 1)->numeric_value, 15.0));
+
+  // 2. Exact circular reference detection (#CIRC!)
+  EXPECT(sheet.EditCell(1, 2, "=B2+1"));
+  EXPECT(sheet.EditCell(2, 2, "=B1+1"));
+  EXPECT(ActiveSheet(ctrl).CellAt(1, 2) && ActiveSheet(ctrl).CellAt(1, 2)->type == CellValueType::Error &&
+         ActiveSheet(ctrl).CellAt(1, 2)->raw_value == "#CIRC!");
+
+  // 3. DefinedName + Wildcard SUMIF/COUNTIF + Structured Table[Col] references
+  EXPECT(sheet.EditCell(1, 3, "Item"));
+  EXPECT(sheet.EditCell(1, 4, "Amount"));
+  EXPECT(sheet.EditCell(2, 3, "Apple Pro"));
+  EXPECT(sheet.EditCell(2, 4, "100"));
+  EXPECT(sheet.EditCell(3, 3, "Apple Air"));
+  EXPECT(sheet.EditCell(3, 4, "250"));
+  EXPECT(sheet.EditCell(4, 3, "Banana"));
+  EXPECT(sheet.EditCell(4, 4, "50"));
+  EXPECT(sheet.DefineNamedRange("TaxRate", "0.1"));
+  EXPECT(sheet.DefineNamedRange("Amounts", "D2:D4"));
+  EXPECT(sheet.EditCell(5, 4, "=SUM(Amounts)*(1+TaxRate)"));
+  EXPECT(Near(*ActiveSheet(ctrl).CellAt(5, 4)->numeric_value, 440.0));
+  EXPECT(sheet.EditCell(6, 4, "=SUMIF(C2:C4,\"Apple*\",D2:D4)"));
+  EXPECT(Near(*ActiveSheet(ctrl).CellAt(6, 4)->numeric_value, 350.0));
+
+  // Structured Table reference Sales[Amount]
+  {
+    OfficeDocument doc = *ctrl.Document();
+    doc.AsWorkbook()->sheets[0].tables.push_back(SheetTable{
+        .name = "Sales", .display_name = "Sales",
+        .range = CellRange{{1, 3}, {4, 4}}, .columns = {"Item", "Amount"}, .header = true});
+    ctrl.Load(std::move(doc));
+  }
+  EXPECT(sheet.EditCell(7, 4, "=SUM(Sales[Amount])"));
+  EXPECT(Near(*ActiveSheet(ctrl).CellAt(7, 4)->numeric_value, 400.0));
+
+  // 4. Expanded functions: DATE/YEAR/MONTH/DAY/EDATE/EOMONTH/DATEDIF/NETWORKDAYS/IFS/SWITCH/TEXT/REPT/PROPER/LARGE/RANK/UNIQUE/SORT/IRR/PI/ROW
+  EXPECT(sheet.EditCell(1, 6, "=DATE(2026,1,15)"));
+  EXPECT(sheet.EditCell(2, 6, "=YEAR(F1)"));
+  EXPECT(sheet.EditCell(3, 6, "=MONTH(EDATE(F1,2))"));
+  EXPECT(sheet.EditCell(4, 6, "=DAY(EOMONTH(F1,1))"));
+  EXPECT(sheet.EditCell(5, 6, "=DATEDIF(DATE(2020,1,1),DATE(2026,1,15),\"Y\")"));
+  EXPECT(sheet.EditCell(6, 6, "=NETWORKDAYS(DATE(2026,1,5),DATE(2026,1,9))"));
+  EXPECT(sheet.EditCell(7, 6, "=IFS(1>2,\"No\",5>3,\"Yes\")"));
+  EXPECT(sheet.EditCell(8, 6, "=SWITCH(\"B\",\"A\",1,\"B\",2,0)"));
+  EXPECT(sheet.EditCell(9, 6, "=PROPER(\"hello world\")"));
+  EXPECT(sheet.EditCell(10, 6, "=REPT(\"ab\",3)"));
+  EXPECT(sheet.EditCell(11, 6, "=LARGE(D2:D4,2)"));
+  EXPECT(sheet.EditCell(12, 6, "=RANK(250,D2:D4)"));
+  EXPECT(sheet.EditCell(13, 6, "=ROW()"));
+  EXPECT(sheet.EditCell(14, 6, "=UNIQUE(C2:C4)"));
+  EXPECT(sheet.EditCell(15, 6, "=PRODUCT(2,3,4)"));
+  const auto& ws = ActiveSheet(ctrl);
+  EXPECT(Near(*ws.CellAt(2, 6)->numeric_value, 2026.0));
+  EXPECT(Near(*ws.CellAt(3, 6)->numeric_value, 3.0));
+  EXPECT(Near(*ws.CellAt(4, 6)->numeric_value, 28.0));
+  EXPECT(Near(*ws.CellAt(5, 6)->numeric_value, 6.0));
+  EXPECT(Near(*ws.CellAt(6, 6)->numeric_value, 5.0));
+  EXPECT(ws.CellAt(7, 6)->DisplayText() == "Yes");
+  EXPECT(Near(*ws.CellAt(8, 6)->numeric_value, 2.0));
+  EXPECT(ws.CellAt(9, 6)->DisplayText() == "Hello World");
+  EXPECT(ws.CellAt(10, 6)->DisplayText() == "ababab");
+  EXPECT(Near(*ws.CellAt(11, 6)->numeric_value, 100.0));
+  EXPECT(Near(*ws.CellAt(12, 6)->numeric_value, 1.0));
+  EXPECT(Near(*ws.CellAt(13, 6)->numeric_value, 13.0));
+  EXPECT(ws.CellAt(14, 6)->DisplayText().find("Apple Pro") != std::string::npos);
+  EXPECT(Near(*ws.CellAt(15, 6)->numeric_value, 24.0));
+
+  // 5. Arbitrary Freeze Panes, MoveSheet & ValidateCellValue
+  sheet.SelectCell(8, 6);
+  EXPECT(sheet.FreezeAtActiveCell());
+  EXPECT(ActiveSheet(ctrl).frozen_rows == 7 && ActiveSheet(ctrl).frozen_cols == 5);
+  EXPECT(sheet.UnfreezePanes());
+  EXPECT(ActiveSheet(ctrl).frozen_rows == 0 && ActiveSheet(ctrl).frozen_cols == 0);
+  EXPECT(sheet.AddSheet("Second").has_value());
+  EXPECT(sheet.MoveSheet(1, 0));
+  EXPECT(ctrl.Document()->AsWorkbook()->sheets[0].name == "Second" && sheet.ActiveSheetIndex() == 0);
+  sheet.SelectRange({{1, 1}, {2, 1}});
+  EXPECT(sheet.SetSelectionDataValidation({"Yes", "No"}));
+  EXPECT(sheet.ValidateCellValue(1, 1, "Yes"));
+  EXPECT(!sheet.ValidateCellValue(1, 1, "Maybe"));
+  EXPECT(sheet.ValidateCellValue(1, 1, "=SUM(B1:B2)"));
 }
 
 } // namespace
@@ -439,6 +579,8 @@ void RunSpreadsheetFeatureTests() {
   TestReversedSparseSelection();
   TestLiteralFormatting();
   TestWorksheetPrintArea();
+  TestUtf8TextFormulasAndValidationFilterRoundTrip();
+  TestPhase3DagFormulasDefinedNamesTablesAndProFeatures();
   TestSheetChartEditResizeMoveRefresh();
   TestFormulaResultTransitions();
   TestExpandedFormulaEngineAndAbsoluteFill();

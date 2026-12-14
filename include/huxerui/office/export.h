@@ -14,6 +14,7 @@
 #include <string_view>
 #include <vector>
 
+#include <huxerui/file.h>
 #include <huxerui/stream.h>
 
 #include <huxerui/office/document.h>
@@ -101,6 +102,26 @@ struct CsvOptions {
   bool use_crlf = false;
 
   bool operator==(const CsvOptions&) const = default;
+};
+
+/// @brief Options controlling native vector PDF 1.4 export in OfficeExporter::ToPdf() and ExportPdf().
+struct PdfExportOptions {
+  /// Use landscape orientation (swapping page_width_pt and page_height_pt for Word/Spreadsheet).
+  bool landscape = false;
+  /// Portrait page width in typographic points (default A4: 595.3 pt).
+  double page_width_pt = 595.3;
+  /// Portrait page height in typographic points (default A4: 841.9 pt).
+  double page_height_pt = 841.9;
+  /// Uniform page margin in typographic points (default 54 pt = 0.75 in).
+  double margin_pt = 54.0;
+  /// Emit clickable PDF /Outlines bookmarks for Word headings, worksheets, and slides.
+  bool include_bookmarks = true;
+  /// Render running headers, footers, and page numbers.
+  bool include_headers_footers = true;
+  /// Draw spreadsheet cell gridlines.
+  bool include_gridlines = true;
+
+  bool operator==(const PdfExportOptions&) const = default;
 };
 
 /// @brief Structure-aware chunking parameters for DocumentChunker.
@@ -193,6 +214,21 @@ public:
                                       std::size_t sheet_index,
                                       OutputStream& out,
                                       CsvOptions options = {});
+
+  /// @brief Renders an OfficeDocument into a standards-compliant multi-page vector PDF 1.4 byte buffer.
+  /// @param doc Source Word, Spreadsheet, or Presentation document.
+  /// @param options Page geometry, bookmarks, and visual rendering options.
+  /// @return Encoded PDF bytes or OfficeError.
+  static OfficeResult<Bytes> ToPdf(const OfficeDocument& doc, PdfExportOptions options = {});
+
+  /// @brief Exports an OfficeDocument directly to a PDF file on disk using atomic replacement.
+  /// @param doc Source Word, Spreadsheet, or Presentation document.
+  /// @param destination Target PDF file.
+  /// @param options Page geometry, bookmarks, and visual rendering options.
+  /// @return Success or OfficeError on render or filesystem write failure.
+  static OfficeResult<void> ExportPdf(const OfficeDocument& doc,
+                                      const File& destination,
+                                      PdfExportOptions options = {});
 };
 
 /// @brief Structure-aware chunker for RAG indexing, citations, and Agent/LLM tool outputs.

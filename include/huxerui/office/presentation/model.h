@@ -112,9 +112,29 @@ enum class SlideShapeKind {
   DoubleArrow,
   /// Elbow or straight connector line with end arrowhead.
   Connector,
+  /// Isosceles triangle.
+  Triangle,
+  /// Diamond / rhombus flowchart decision shape.
+  Diamond,
+  /// Regular pentagon.
+  Pentagon,
+  /// Regular hexagon.
+  Hexagon,
+  /// Five-pointed star.
+  Star5,
+  /// Rectangular speech callout bubble.
+  CalloutRect,
+  /// Block left-pointing arrow.
+  ArrowLeft,
+  /// Block upward arrow.
+  ArrowUp,
+  /// Block downward arrow.
+  ArrowDown,
+  /// Soft cloud shape.
+  Cloud,
 };
 
-/// @brief Click-step entrance animation effect played on a SlideElement during slideshow mode.
+/// @brief Click-step animation effect played on a SlideElement during slideshow mode.
 enum class EntranceAnimation {
   /// Always visible immediately when the slide enters.
   None,
@@ -124,6 +144,10 @@ enum class EntranceAnimation {
   Fade,
   /// Slides upward into place while fading in on click step.
   FlyIn,
+  /// Emphasis pulse highlight on click step.
+  Pulse,
+  /// Exit fade-out on click step.
+  FadeOut,
 };
 
 /// @brief Fraction of the source picture removed at each edge. Negative values add space.

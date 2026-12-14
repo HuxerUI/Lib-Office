@@ -226,6 +226,61 @@ bool SpreadsheetController::ToggleFreezeFirstColumn() const {
   return true;
 }
 
+bool SpreadsheetController::FreezeAtActiveCell() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const std::uint32_t want_r = impl_->active_cell.anchor_row > 1 ? impl_->active_cell.anchor_row - 1 : 0;
+  const std::uint32_t want_c = impl_->active_cell.anchor_col > 1 ? impl_->active_cell.anchor_col - 1 : 0;
+  if (want_r == 0 && want_c == 0) return UnfreezePanes();
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  if (ws.frozen_rows == want_r && ws.frozen_cols == want_c) {
+    ws.frozen_rows = 0;
+    ws.frozen_cols = 0;
+  } else {
+    ws.frozen_rows = want_r;
+    ws.frozen_cols = want_c;
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::UnfreezePanes() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const auto& cur = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  if (cur.frozen_rows == 0 && cur.frozen_cols == 0) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  ws.frozen_rows = 0;
+  ws.frozen_cols = 0;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::MoveSheet(std::size_t from_index, std::size_t to_index) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  const std::size_t count = impl_->doc->AsWorkbook()->sheets.size();
+  if (from_index >= count || to_index >= count || from_index == to_index) return false;
+  impl_->PushUndoAndDetach();
+  auto& sheets = impl_->doc->AsWorkbook()->sheets;
+  Worksheet moved = std::move(sheets[from_index]);
+  sheets.erase(sheets.begin() + static_cast<std::ptrdiff_t>(from_index));
+  sheets.insert(sheets.begin() + static_cast<std::ptrdiff_t>(to_index), std::move(moved));
+  if (impl_->active_sheet == from_index) {
+    impl_->active_sheet = to_index;
+  } else if (from_index < impl_->active_sheet && impl_->active_sheet <= to_index) {
+    --impl_->active_sheet;
+  } else if (to_index <= impl_->active_sheet && impl_->active_sheet < from_index) {
+    ++impl_->active_sheet;
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
 namespace {
 
 void ReindexRows(Worksheet& sheet, std::vector<SheetRow>& rows, std::uint32_t first_row) {
@@ -574,6 +629,16 @@ std::vector<std::string> SpreadsheetController::CellValidationOptions(std::uint3
     }
   }
   return {};
+}
+
+bool SpreadsheetController::ValidateCellValue(std::uint32_t row, std::uint32_t col, std::string_view input) const {
+  if (input.empty() || input.front() == '=') return true;
+  const auto opts = CellValidationOptions(row, col);
+  if (opts.empty()) return true;
+  for (const auto& allowed : opts) {
+    if (allowed == input) return true;
+  }
+  return false;
 }
 
 bool SpreadsheetController::DefineNamedRange(std::string name, std::string reference) const {

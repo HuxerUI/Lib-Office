@@ -4,6 +4,7 @@
 #include <huxerui/state.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -51,7 +52,11 @@ struct ControllerImpl {
 
   std::vector<HistoryEntry> undo_stack;
   std::vector<HistoryEntry> redo_stack;
-  static constexpr std::size_t kMaxHistory = 50;
+  static constexpr std::size_t kMaxHistory = 200;
+  bool typing_coalesce_active = false;
+  std::size_t typing_coalesce_block = 0;
+  std::size_t typing_coalesce_utf16 = 0;
+  std::chrono::steady_clock::time_point typing_coalesce_time{};
 
   float zoom = 1.0F;
 
@@ -90,12 +95,16 @@ struct ControllerImpl {
   std::optional<std::size_t> selected_slide_element;
   std::vector<std::size_t> selected_slide_elements;
   bool show_speaker_notes = true;
+  bool show_slide_grid = false;
   bool is_presenting = false;
   bool presenter_view_mode = false;
   bool slide_sorter_mode = false;
   OfficeThemeMode theme_mode = OfficeThemeMode::Light;
   WordPageViewMode word_page_view = WordPageViewMode::SinglePage;
   bool backstage_open = false;
+  bool print_preview_open = false;
+  bool ribbon_collapsed = false;
+  bool format_painter_locked = false;
   std::vector<RecentDocumentEntry> recent_docs;
 
   struct CopiedFormat {
@@ -223,6 +232,7 @@ struct ControllerImpl {
 
   bool RestoreHistory(std::vector<HistoryEntry>& source, std::vector<HistoryEntry>& destination) {
     if (source.empty() || !doc) return false;
+    typing_coalesce_active = false;
     destination.push_back(Snapshot());
     auto entry = std::move(source.back());
     source.pop_back();
@@ -238,8 +248,32 @@ struct ControllerImpl {
     return true;
   }
 
+  bool CanCoalesceWordTyping(std::size_t block, std::size_t utf16) const {
+    if (!typing_coalesce_active || undo_stack.empty()) return false;
+    if (block != typing_coalesce_block || utf16 != typing_coalesce_utf16) return false;
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - typing_coalesce_time);
+    return elapsed.count() >= 0 && elapsed.count() <= 650;
+  }
+
+  void MarkWordTyping(std::size_t block, std::size_t utf16) {
+    typing_coalesce_active = true;
+    typing_coalesce_block = block;
+    typing_coalesce_utf16 = utf16;
+    typing_coalesce_time = std::chrono::steady_clock::now();
+  }
+
+  void DetachForCoalescedTyping() {
+    if (!doc) return;
+    redo_stack.clear();
+    if (doc.use_count() > 1) {
+      doc = std::make_shared<OfficeDocument>(*doc);
+    }
+  }
+
   void PushUndoAndDetach() {
     if (!doc) return;
+    typing_coalesce_active = false;
     undo_stack.push_back(Snapshot());
     if (undo_stack.size() > kMaxHistory) {
       undo_stack.erase(undo_stack.begin());

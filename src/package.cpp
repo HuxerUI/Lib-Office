@@ -49,7 +49,7 @@ ProbeResult OfficePackage::Probe(std::span<const std::byte> bytes) {
     return res;
   }
   res.is_zip_container = true;
-  res.format = pkg->Format();
+  res.format = pkg.Value().Format();
   res.detail = std::string(FormatName(res.format));
   return res;
 }
@@ -59,7 +59,7 @@ OfficeResult<ProbeResult> OfficePackage::Probe(const File& file) {
   if (pkg.Succeeded()) {
     ProbeResult res;
     res.is_zip_container = true;
-    res.format = pkg->Format();
+    res.format = pkg.Value().Format();
     res.detail = std::string(FormatName(res.format));
     return OfficeResult<ProbeResult>::Success(std::move(res));
   }
@@ -171,17 +171,7 @@ OfficeResult<OfficeDocument> OfficePackage::ReadDocument(ParseOptions options) c
           {OfficeErrorCode::UnsupportedFormat, "Unknown document format", {}, std::nullopt});
   }
   if (!res.Succeeded()) return OfficeResult<OfficeDocument>::Failure(std::move(res.Error()));
-  if (doc.AsWorkbook() || doc.AsPresentation()) {
-    doc.media_source_ = impl_;
-  } else if (!options.extract_media_bytes) {
-    for (const auto& asset : doc.Media()) {
-      if (asset.content_type.starts_with("video/") ||
-          (doc.AsWord() && asset.content_type.starts_with("image/"))) {
-        doc.media_source_ = impl_;
-        break;
-      }
-    }
-  }
+  doc.media_source_ = impl_;
   return OfficeResult<OfficeDocument>::Success(std::move(doc));
 }
 

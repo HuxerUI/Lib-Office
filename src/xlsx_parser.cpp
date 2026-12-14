@@ -123,7 +123,7 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
   ctx->pkg = std::move(pkg);
   const RelationshipMap wb_rels = ctx->pkg->LoadRelationships(main_path);
 
-  pugi::xml_node root = wb_xml->document_element();
+  pugi::xml_node root = wb_xml.Value().document_element();
   if (auto pr = FindChildLocal(root, "workbookPr")) {
     if (auto d = AttrLocal(pr, "date1904")) ctx->date_system_1904 = (*d == "1" || *d == "true");
   }
@@ -136,7 +136,7 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
     if (lt.ends_with("/sharedstrings")) sst_path = rel.resolved_target;
     else if (lt.ends_with("/theme")) {
       auto theme = ctx->pkg->ReadXmlPart(rel.resolved_target);
-      if (theme.Succeeded()) ctx->palette.theme.Load(theme->document_element());
+      if (theme.Succeeded()) ctx->palette.theme.Load(theme.Value().document_element());
     } else if (lt.ends_with("/styles")) styles_path = rel.resolved_target;
     else if (lt.ends_with("/person")) ReadCommentAuthors(*ctx->pkg, rel.resolved_target, "displayName", ctx->people);
   }
@@ -145,7 +145,7 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
   if (const ZipEntryMeta* sst_entry =
           ctx->pkg->Store().FindEntry(sst_path, ctx->pkg->Options().wps_compatibility_mode)) {
     if (auto xml = ctx->pkg->ReadXmlPart(sst_path); xml.Succeeded()) {
-      for (pugi::xml_node si : xml->document_element().children()) {
+      for (pugi::xml_node si : xml.Value().document_element().children()) {
         if (si.type() == pugi::node_element && NodeLocalName(si) == "si") {
           ctx->shared_strings.push_back(ExtractSharedString(si));
         }
@@ -157,7 +157,7 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
   // Load styles.xml
   if (ctx->pkg->Store().FindEntry(styles_path, ctx->pkg->Options().wps_compatibility_mode)) {
     if (auto xml = ctx->pkg->ReadXmlPart(styles_path); xml.Succeeded()) {
-      pugi::xml_node sroot = xml->document_element();
+      pugi::xml_node sroot = xml.Value().document_element();
       ctx->palette.LoadIndexed(sroot);
       if (auto nfs = FindChildLocal(sroot, "numFmts")) {
         for (pugi::xml_node nf : nfs.children()) {
@@ -725,14 +725,14 @@ std::unordered_map<std::string, OfficeComment> LoadSheetComments(const PackageIm
   auto xml = pkg.ReadXmlPart(path);
   if (!xml.Succeeded()) return map;
   std::vector<std::string> authors;
-  if (auto al = FindChildLocal(xml->document_element(), "authors")) {
+  if (auto al = FindChildLocal(xml.Value().document_element(), "authors")) {
     for (pugi::xml_node a : al.children()) {
       if (a.type() == pugi::node_element && NodeLocalName(a) == "author") {
         authors.push_back(InnerText(a));
       }
     }
   }
-  if (auto cl = FindChildLocal(xml->document_element(), "commentList")) {
+  if (auto cl = FindChildLocal(xml.Value().document_element(), "commentList")) {
     for (pugi::xml_node c : cl.children()) {
       if (c.type() != pugi::node_element || NodeLocalName(c) != "comment") continue;
       auto ref = AttrLocal(c, "ref");
@@ -761,7 +761,7 @@ std::unordered_map<std::string, OfficeComment> SheetCommentMap(const XlsxSharedC
     if (!type.ends_with("/threadedcomment")) continue;
     auto xml = ctx.pkg->ReadXmlPart(rel.resolved_target);
     if (!xml.Succeeded()) continue;
-    for (auto node : xml->document_element().children()) {
+    for (auto node : xml.Value().document_element().children()) {
       if (NodeLocalName(node) != "threadedComment") continue;
       auto& message = messages.emplace_back();
       auto& cm = message.comment;
@@ -866,7 +866,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
     if (rel == sheet_rels.end() || rel->second.is_external || !rel->second.type.ends_with("/table")) continue;
     auto xml = ctx.pkg->ReadXmlPart(rel->second.resolved_target);
     if (!xml.Succeeded()) continue;
-    const auto table = xml->document_element();
+    const auto table = xml.Value().document_element();
     auto range = PrintAreaRange(AttrLocal(table, "ref").value_or(""));
     if (!range) continue;
     SheetTable t;
@@ -968,6 +968,28 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
   }
   if (auto af = FindChildLocal(root, "autoFilter")) {
     if (auto ref = AttrLocal(af, "ref")) sheet.auto_filter_ref = std::string(*ref);
+    std::uint32_t af_start_col = 1;
+    if (!sheet.auto_filter_ref.empty()) {
+      if (auto rng = CellAddress::ParseRange(sheet.auto_filter_ref)) {
+        af_start_col = std::min(rng->start.col, rng->end.col);
+      }
+    }
+    for (pugi::xml_node fc : af.children()) {
+      if (fc.type() != pugi::node_element || NodeLocalName(fc) != "filterColumn") continue;
+      auto cid_s = AttrLocal(fc, "colId");
+      if (!cid_s) continue;
+      auto cid = ParseU32(*cid_s);
+      if (!cid) continue;
+      const std::uint32_t target_col = af_start_col + *cid;
+      if (auto flts = FindChildLocal(fc, "filters")) {
+        std::vector<std::string> vals;
+        for (pugi::xml_node flt : flts.children()) {
+          if (flt.type() != pugi::node_element || NodeLocalName(flt) != "filter") continue;
+          if (auto v = AttrLocal(flt, "val")) vals.emplace_back(*v);
+        }
+        if (!vals.empty()) sheet.active_column_filters[target_col] = std::move(vals);
+      }
+    }
   }
   if (auto mcs = FindChildLocal(root, "mergeCells")) {
     for (pugi::xml_node mc : mcs.children()) {
@@ -1081,6 +1103,60 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
     }
   }
 
+  if (auto dvs = FindChildLocal(root, "dataValidations")) {
+    for (pugi::xml_node dv : dvs.children()) {
+      if (dv.type() != pugi::node_element || NodeLocalName(dv) != "dataValidation") continue;
+      if (AttrLocal(dv, "type").value_or("") != "list") continue;
+      auto sqref_opt = AttrLocal(dv, "sqref");
+      auto f1_node = FindChildLocal(dv, "formula1");
+      if (!sqref_opt || !f1_node) continue;
+      std::string f1 = InnerText(f1_node);
+      while (!f1.empty() && (f1.front() == ' ' || f1.front() == '\t')) f1.erase(f1.begin());
+      while (!f1.empty() && (f1.back() == ' ' || f1.back() == '\t')) f1.pop_back();
+      std::vector<std::string> allowed;
+      if (f1.size() >= 2 && f1.front() == '"' && f1.back() == '"') {
+        const std::string inner = f1.substr(1, f1.size() - 2);
+        std::size_t pos = 0;
+        while (pos <= inner.size()) {
+          const std::size_t comma = inner.find(',', pos);
+          std::string item = (comma == std::string::npos) ? inner.substr(pos) : inner.substr(pos, comma - pos);
+          while (!item.empty() && item.front() == ' ') item.erase(item.begin());
+          while (!item.empty() && item.back() == ' ') item.pop_back();
+          if (!item.empty()) allowed.push_back(std::move(item));
+          if (comma == std::string::npos) break;
+          pos = comma + 1;
+        }
+      } else if (auto rng = CellAddress::ParseRange(f1)) {
+        const std::uint32_t r0 = std::min(rng->start.row, rng->end.row);
+        const std::uint32_t r1 = std::max(rng->start.row, rng->end.row);
+        const std::uint32_t c0 = std::min(rng->start.col, rng->end.col);
+        const std::uint32_t c1 = std::max(rng->start.col, rng->end.col);
+        for (std::uint32_t r = r0; r <= r1; ++r) {
+          for (std::uint32_t c = c0; c <= c1; ++c) {
+            if (const OfficeCell* cc = sheet.CellAt(r, c); cc && !cc->DisplayText().empty()) {
+              allowed.emplace_back(cc->DisplayText());
+            }
+          }
+        }
+      }
+      if (allowed.empty()) continue;
+      std::string_view sv = *sqref_opt;
+      while (!sv.empty()) {
+        while (!sv.empty() && sv.front() == ' ') sv.remove_prefix(1);
+        if (sv.empty()) break;
+        const std::size_t sp = sv.find(' ');
+        const std::string_view token = (sp == std::string_view::npos) ? sv : sv.substr(0, sp);
+        if (auto rr = CellAddress::ParseRange(token)) {
+          sheet.validations.push_back(DataValidationRule{
+              std::min(rr->start.row, rr->end.row), std::min(rr->start.col, rr->end.col),
+              std::max(rr->start.row, rr->end.row), std::max(rr->start.col, rr->end.col), allowed});
+        }
+        if (sp == std::string_view::npos) break;
+        sv.remove_prefix(sp + 1);
+      }
+    }
+  }
+
   // Parse embedded charts linked via <drawing r:id="..."/> -> xl/drawings/drawing*.xml -> xl/charts/chart*.xml
   std::string drawing_path;
   if (auto draw_node = FindChildLocal(root, "drawing")) {
@@ -1121,7 +1197,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
         return dv.value_or(0.0);
       };
 
-      for (pugi::xml_node anch : dxml->document_element().children()) {
+      for (pugi::xml_node anch : dxml.Value().document_element().children()) {
         if (anch.type() != pugi::node_element) continue;
         const std::string_view aname = NodeLocalName(anch);
         if (aname != "oneCellAnchor" && aname != "twoCellAnchor" && aname != "absoluteAnchor") continue;
@@ -1186,7 +1262,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
         auto cxml = ctx.pkg->ReadXmlPart(rel_it->second.resolved_target);
         if (!cxml.Succeeded()) continue;
 
-        pugi::xml_node croot = FindChildLocal(cxml->document_element(), "chart");
+        pugi::xml_node croot = FindChildLocal(cxml.Value().document_element(), "chart");
         if (!croot) continue;
         if (auto title_node = FindChildLocal(croot, "title")) {
           std::string t;

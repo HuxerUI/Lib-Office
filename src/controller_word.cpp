@@ -551,8 +551,16 @@ bool ReplaceParagraphRange(internal::ControllerImpl& impl, const WordSelection& 
   if (cur_blocks[sb].kind != BlockKind::Paragraph) return false;
 
   const auto lines = internal::SplitWordLines(replacement);
-
-  impl.PushUndoAndDetach();
+  const bool is_single_word_char =
+      (sb == eb && so_raw == eo_raw && lines.size() == 1 && !replacement.empty() && replacement.size() <= 4 &&
+       !impl.track_changes_recording &&
+       (static_cast<unsigned char>(replacement[0]) >= 0x80 ||
+        std::isalnum(static_cast<unsigned char>(replacement[0])) != 0));
+  if (is_single_word_char && impl.CanCoalesceWordTyping(sb, so_raw)) {
+    impl.DetachForCoalescedTyping();
+  } else {
+    impl.PushUndoAndDetach();
+  }
   if (range != impl.word_selection) impl.pending_typing_style.reset();
   auto& blocks = impl.doc->AsWord()->blocks;
   auto& p_start = blocks[sb].paragraph;
@@ -663,6 +671,9 @@ bool ReplaceParagraphRange(internal::ControllerImpl& impl, const WordSelection& 
   impl.selected_block = final_block;
   impl.word_selection = WordSelection{final_block, final_u16, final_u16, final_block, final_u16, final_block, final_u16};
   impl.dirty = true;
+  if (is_single_word_char) {
+    impl.MarkWordTyping(final_block, final_u16);
+  }
   impl.NotifyDocChanged();
   return true;
 }

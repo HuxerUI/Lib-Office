@@ -82,7 +82,20 @@ pugi::xml_document BuildCoreXml(const DocumentMetadata& m) {
   add_text("dc:creator", m.creator);
   add_text("dc:description", m.description);
   add_text("cp:keywords", m.keywords);
+  add_text("cp:category", m.category);
+  add_text("dc:language", m.language);
   add_text("cp:lastModifiedBy", m.last_modified_by);
+  add_text("cp:revision", m.revision);
+  if (!m.created.empty()) {
+    auto n = root.append_child("dcterms:created");
+    n.append_attribute("xsi:type") = "dcterms:W3CDTF";
+    n.text().set(m.created.c_str());
+  }
+  if (!m.modified.empty()) {
+    auto n = root.append_child("dcterms:modified");
+    n.append_attribute("xsi:type") = "dcterms:W3CDTF";
+    n.text().set(m.modified.c_str());
+  }
   return doc;
 }
 
@@ -118,6 +131,92 @@ pugi::xml_document BuildRootRels(const char* main_target) {
   add_rel("rId2", "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties", "docProps/core.xml");
   add_rel("rId3", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties", "docProps/app.xml");
   return doc;
+}
+
+pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch) {
+  pugi::xml_document chdoc;
+  AddXmlDecl(chdoc);
+  auto cs = chdoc.append_child("c:chartSpace");
+  cs.append_attribute("xmlns:c") = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+  cs.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  cs.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  if (ch.style_index) cs.append_child("c:style").append_attribute("val") = *ch.style_index;
+  auto cnode = cs.append_child("c:chart");
+  if (!ch.title.empty()) {
+    auto title_p = cnode.append_child("c:title").append_child("c:tx").append_child("c:rich");
+    title_p.append_child("a:bodyPr");
+    title_p.append_child("a:lstStyle");
+    title_p.append_child("a:p").append_child("a:r").append_child("a:t").text().set(ch.title.c_str());
+  }
+  auto plot = cnode.append_child("c:plotArea");
+  plot.append_child("c:layout");
+  pugi::xml_node chart_type_node;
+  if (ch.kind == ChartKind::Pie) {
+    chart_type_node = plot.append_child("c:pieChart");
+    chart_type_node.append_child("c:varyColors").append_attribute("val") = "1";
+  } else if (ch.kind == ChartKind::Line) {
+    chart_type_node = plot.append_child("c:lineChart");
+    chart_type_node.append_child("c:grouping").append_attribute("val") = "standard";
+  } else {
+    chart_type_node = plot.append_child("c:barChart");
+    chart_type_node.append_child("c:barDir").append_attribute("val") = ch.horizontal_bars ? "bar" : "col";
+    chart_type_node.append_child("c:grouping").append_attribute("val") =
+        ch.stacked ? (ch.percent_stacked ? "percentStacked" : "stacked") : "clustered";
+  }
+  auto write_series = [&](std::size_t idx, const std::string& sname, const std::vector<double>& vals,
+                          const std::string& rgb) {
+    auto ser = chart_type_node.append_child("c:ser");
+    ser.append_child("c:idx").append_attribute("val") = static_cast<unsigned long long>(idx);
+    ser.append_child("c:order").append_attribute("val") = static_cast<unsigned long long>(idx);
+    if (!sname.empty()) ser.append_child("c:tx").append_child("c:v").text().set(sname.c_str());
+    const std::string norm_rgb = NormalizeRgb6(rgb);
+    if (norm_rgb.size() == 6) {
+      ser.append_child("c:spPr").append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") =
+          norm_rgb.c_str();
+    }
+    if (!ch.categories.empty()) {
+      auto cache = ser.append_child("c:cat").append_child("c:strLit");
+      cache.append_child("c:ptCount").append_attribute("val") = static_cast<unsigned long long>(ch.categories.size());
+      for (std::size_t k = 0; k < ch.categories.size(); ++k) {
+        auto pt = cache.append_child("c:pt");
+        pt.append_attribute("idx") = static_cast<unsigned long long>(k);
+        pt.append_child("c:v").text().set(ch.categories[k].c_str());
+      }
+    }
+    auto val_cache = ser.append_child("c:val").append_child("c:numLit");
+    val_cache.append_child("c:ptCount").append_attribute("val") = static_cast<unsigned long long>(vals.size());
+    for (std::size_t k = 0; k < vals.size(); ++k) {
+      auto pt = val_cache.append_child("c:pt");
+      pt.append_attribute("idx") = static_cast<unsigned long long>(k);
+      char vbuf[64];
+      std::snprintf(vbuf, sizeof(vbuf), "%.12g", vals[k]);
+      pt.append_child("c:v").text().set(vbuf);
+    }
+  };
+  write_series(0, ch.series_name, ch.values, ch.accent_rgb);
+  for (std::size_t es = 0; es < ch.extra_series.size(); ++es) {
+    write_series(es + 1, ch.extra_series[es].name, ch.extra_series[es].values, ch.extra_series[es].color_rgb);
+  }
+  chart_type_node.append_child("c:dLbls").append_child("c:showVal").append_attribute("val") =
+      ch.show_data_labels ? "1" : "0";
+  if (ch.kind != ChartKind::Pie) {
+    chart_type_node.append_child("c:axId").append_attribute("val") = "1";
+    chart_type_node.append_child("c:axId").append_attribute("val") = "2";
+    auto cax = plot.append_child("c:catAx");
+    cax.append_child("c:axId").append_attribute("val") = "1";
+    cax.append_child("c:scaling").append_child("c:orientation").append_attribute("val") = "minMax";
+    cax.append_child("c:axPos").append_attribute("val") = "b";
+    cax.append_child("c:crossAx").append_attribute("val") = "2";
+    auto vax = plot.append_child("c:valAx");
+    vax.append_child("c:axId").append_attribute("val") = "2";
+    vax.append_child("c:scaling").append_child("c:orientation").append_attribute("val") = "minMax";
+    vax.append_child("c:axPos").append_attribute("val") = "l";
+    vax.append_child("c:crossAx").append_attribute("val") = "1";
+  }
+  if (ch.show_legend) {
+    cnode.append_child("c:legend").append_child("c:legendPos").append_attribute("val") = "b";
+  }
+  return chdoc;
 }
 
 std::string NormalizeRgb6(std::string_view hex) {
@@ -160,7 +259,7 @@ OfficeResult<std::string> VideoParts::Add(const OfficeVideo& video, const std::s
   auto data = VideoAccess::Read(doc, video);
   if (!data.Succeeded()) return Result::Failure(std::move(data.Error()));
   const auto mime = VideoAccess::Mime(doc, video);
-  if (!mime.starts_with("video/") || data->empty()) {
+  if (!mime.starts_with("video/") || data.Value().empty()) {
     return Result::Failure({OfficeErrorCode::InvalidArgument, "Invalid embedded video", video.media_id});
   }
   auto suffix = VideoAccess::Extension(mime);

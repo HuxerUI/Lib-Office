@@ -2,6 +2,7 @@
 
 #include "internal/controller_access.h"
 #include "internal/document_text.h"
+#include "internal/paint.h"
 #include "internal/text_util.h"
 #include "internal/view_chrome.h"
 #include "internal/view_surfaces.h"
@@ -410,12 +411,12 @@ View OfficeInspectorView(OfficeController controller) {
     reply_val = TextEditingValue::FromText("");
   }
 
-  if (doc && cur_tab != 0 && (cached_doc_ptr != doc_key || cached_rev != doc_rev || cached_tab != cur_tab ||
+  if (doc && cur_tab >= 2 && (cached_doc_ptr != doc_key || cached_rev != doc_rev || cached_tab != cur_tab ||
                               cached_truncation->compare(truncation) != 0)) {
     std::string rendered;
-    if (cur_tab == 1) {
+    if (cur_tab == 2) {
       rendered = controller.ExportMarkdown({.include_frontmatter = true, .max_rows_per_sheet = 60});
-    } else if (cur_tab == 2) {
+    } else if (cur_tab == 3) {
       std::vector<DocumentChunk> chunks;
       if (const Workbook* wb = doc->AsWorkbook()) {
         OfficeDocument preview_doc = OfficeDocument::CreateWorkbook(doc->Metadata().title);
@@ -453,6 +454,240 @@ View OfficeInspectorView(OfficeController controller) {
   if (!doc) {
     body.Add(Text(strings::insp_empty).Style(TextStyle{Font::System(12.0F), pal.ink_muted}));
   } else if (cur_tab == 0) {
+    // Live WPS-style Format & Selection/Layer Task Pane
+    auto section_card = [&](std::string heading, Views rows) -> View {
+      return Column {
+        Text(std::move(heading))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), pal.ink_secondary}),
+        Column { std::move(rows) }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+      }.With(Spacing(6.0F), Padding(10.0F), Background(pal.surface), Border(pal.hairline, 1.0F),
+             CornerRadius(6.0F), CrossAlign(CrossAxisAlignment::Stretch));
+    };
+    auto swatch_row = [&](std::function<void(std::string)> on_pick) -> View {
+      static constexpr const char* kSwatches[7] = {"1F2328", "2B579A", "217346", "D24726", "D97706", "7C3AED", "F3F4F6"};
+      Views dots;
+      for (const char* hex : kSwatches) {
+        std::string h(hex);
+        dots.Add(Column {}.With(
+            Frame{.width = 22.0F, .height = 22.0F}, Background(internal::ParseHexColor(h, pal.accent)),
+            Border(pal.hairline, 1.0F), CornerRadius(4.0F), PointerCursor(PointerCursorKind::Hand))
+            .OnClick([on_pick, h] { on_pick(h); }));
+      }
+      dots.Add(MiniToggle("×", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                          [on_pick] { on_pick(""); }, 24.0F));
+      return Row { std::move(dots) }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center));
+    };
+
+    if (const WordDocument* word = doc->AsWord()) {
+      const auto wctrl = controller.Word();
+      const auto blk_idx = wctrl.SelectedBlockIndex();
+      const auto run = wctrl.ActiveRunStyle();
+      Views style_rows;
+      style_rows.Add(Row {
+        MiniToggle("H1", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.SetHeading(1); }, 36.0F),
+        MiniToggle("H2", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.SetHeading(2); }, 36.0F),
+        MiniToggle("H3", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.SetHeading(3); }, 36.0F),
+        MiniToggle("P", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.SetHeading(0); }, 34.0F),
+        MiniToggle("Q", pal, false, true, FontWeight::Medium, FontSlant::Italic, TextDecoration::None,
+                   [wctrl] { wctrl.SetQuoteStyle(); }, 34.0F),
+        MiniToggle("</>", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.SetCodeStyle(); }, 40.0F),
+      }.With(Spacing(4.0F)));
+      style_rows.Add(Row {
+        MiniToggle("B", pal, run.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.ToggleBold(); }, 32.0F),
+        MiniToggle("I", pal, run.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
+                   [wctrl] { wctrl.ToggleItalic(); }, 32.0F),
+        MiniToggle("U", pal, run.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
+                   [wctrl] { wctrl.ToggleUnderline(); }, 32.0F),
+        MiniToggle("S", pal, run.strikethrough, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::StrikeThrough,
+                   [wctrl] { wctrl.ToggleStrike(); }, 32.0F),
+        MiniToggle("A-", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.AdjustFontSize(-1.0); }, 34.0F),
+        MiniToggle("A+", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.AdjustFontSize(1.0); }, 34.0F),
+      }.With(Spacing(4.0F)));
+      style_rows.Add(swatch_row([wctrl](std::string rgb) { wctrl.SetColor(std::move(rgb)); }));
+      style_rows.Add(Row {
+        MiniToggle("L", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.SetAlign(ParagraphAlign::Left); }, 34.0F),
+        MiniToggle("C", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.SetAlign(ParagraphAlign::Center); }, 34.0F),
+        MiniToggle("R", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.SetAlign(ParagraphAlign::Right); }, 34.0F),
+        MiniToggle("J", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.SetAlign(ParagraphAlign::Justify); }, 34.0F),
+        MiniToggle("1.0", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.SetLineSpacing(1.0); }, 34.0F),
+        MiniToggle("1.5", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.SetLineSpacing(1.5); }, 34.0F),
+      }.With(Spacing(4.0F)));
+      body.Add(section_card(Tr(strings::pane_word_style), std::move(style_rows)));
+
+      Views page_rows;
+      page_rows.Add(Row {
+        MiniToggle("1C", pal, word->columns <= 1, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.SetColumns(1); }, 36.0F),
+        MiniToggle("2C", pal, word->columns == 2, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.SetColumns(2); }, 36.0F),
+        MiniToggle("3C", pal, word->columns == 3, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.SetColumns(3); }, 36.0F),
+        MiniToggle(Tr(strings::btn_orientation), pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [wctrl] { wctrl.TogglePageOrientation(); }, 96.0F),
+      }.With(Spacing(4.0F)));
+      body.Add(section_card(Tr(strings::tab_layout), std::move(page_rows)));
+
+      if (blk_idx < word->blocks.size() && word->blocks[blk_idx].kind == BlockKind::Image) {
+        Views img_rows;
+        img_rows.Add(Row {
+          MiniToggle("40%", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                     [wctrl, blk_idx] { wctrl.ResizeImageBlock(blk_idx, 40.0); }, 50.0F),
+          MiniToggle("65%", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                     [wctrl, blk_idx] { wctrl.ResizeImageBlock(blk_idx, 65.0); }, 50.0F),
+          MiniToggle("85%", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                     [wctrl, blk_idx] { wctrl.ResizeImageBlock(blk_idx, 85.0); }, 50.0F),
+          MiniToggle("100%", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                     [wctrl, blk_idx] { wctrl.ResizeImageBlock(blk_idx, 100.0); }, 52.0F),
+        }.With(Spacing(4.0F)));
+        body.Add(section_card(Tr(strings::tab_picture_tools), std::move(img_rows)));
+      }
+    } else if (doc->AsWorkbook()) {
+      const auto sctrl = controller.Spreadsheet();
+      const auto sel = sctrl.ActiveCellSelection();
+      Views cell_rows;
+      cell_rows.Add(Text(sel.Address()).Style(TextStyle{Font::Monospace(12.0F).WithWeight(FontWeight::SemiBold), pal.accent_ink}));
+      cell_rows.Add(Row {
+        MiniToggle("B", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                   [sctrl] { sctrl.ToggleActiveCellBold(); }, 34.0F),
+        MiniToggle("I", pal, false, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
+                   [sctrl] { sctrl.ToggleActiveCellItalic(); }, 34.0F),
+        MiniToggle("U", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
+                   [sctrl] { sctrl.ToggleActiveCellUnderline(); }, 34.0F),
+        MiniToggle("Wrap", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [sctrl] { sctrl.ToggleActiveCellWrapText(); }, 52.0F),
+        MiniToggle("Merge", pal, sctrl.IsActiveSelectionMerged(), true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [sctrl] { sctrl.ToggleMergeAndCenterSelection(); }, 56.0F),
+      }.With(Spacing(4.0F)));
+      cell_rows.Add(Row {
+        MiniToggle("Gen", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [sctrl] { sctrl.FormatNumber(NumberFormatPreset::General); }, 42.0F),
+        MiniToggle("$", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [sctrl] { sctrl.FormatNumber(NumberFormatPreset::Currency); }, 34.0F),
+        MiniToggle("¥", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [sctrl] { sctrl.FormatNumber(NumberFormatPreset::Cny); }, 34.0F),
+        MiniToggle("%", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [sctrl] { sctrl.FormatNumber(NumberFormatPreset::Percent); }, 34.0F),
+        MiniToggle(".0+", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [sctrl] { sctrl.AdjustActiveCellDecimals(1); }, 34.0F),
+        MiniToggle(".0-", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [sctrl] { sctrl.AdjustActiveCellDecimals(-1); }, 34.0F),
+      }.With(Spacing(4.0F)));
+      cell_rows.Add(swatch_row([sctrl](std::string rgb) { sctrl.SetActiveCellFillColor(std::move(rgb)); }));
+      cell_rows.Add(Row {
+        MiniToggle("All", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [sctrl] { sctrl.SetBorders(CellBorderPreset::All); }, 48.0F),
+        MiniToggle("Outer", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [sctrl] { sctrl.SetBorders(CellBorderPreset::Outer); }, 54.0F),
+        MiniToggle("None", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [sctrl] { sctrl.SetBorders(CellBorderPreset::None); }, 54.0F),
+        MiniToggle("CF", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                   [sctrl] { sctrl.AddConditionalFormatRule(ConditionalRuleKind::DataBar); }, 48.0F),
+      }.With(Spacing(4.0F)));
+      body.Add(section_card(Tr(strings::pane_sheet_cell), std::move(cell_rows)));
+    } else if (const Presentation* pres = doc->AsPresentation()) {
+      const auto pctrl = controller.Presentation();
+      const std::size_t sidx = pctrl.ActiveSlideIndex();
+      if (sidx < pres->slides.size()) {
+        const auto& slide = pres->slides[sidx];
+        const auto sel_el = pctrl.SelectedElementIndex();
+        Views prop_rows;
+        if (sel_el && *sel_el < slide.elements.size()) {
+          const auto& el = slide.elements[*sel_el];
+          const std::size_t ei = *sel_el;
+          prop_rows.Add(Row {
+            MiniToggle("B", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                       [pctrl] { pctrl.ToggleSelectedElementBold(); }, 32.0F),
+            MiniToggle("I", pal, false, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
+                       [pctrl] { pctrl.ToggleSelectedElementItalic(); }, 32.0F),
+            MiniToggle("U", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
+                       [pctrl] { pctrl.ToggleSelectedElementUnderline(); }, 32.0F),
+            MiniToggle("-15°", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [pctrl] { pctrl.RotateSelectedElementsBy(-15.0); }, 42.0F),
+            MiniToggle("+15°", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [pctrl] { pctrl.RotateSelectedElementsBy(15.0); }, 42.0F),
+            MiniToggle("0°", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [pctrl, ei] { pctrl.RotateElement(ei, 0.0); }, 32.0F),
+          }.With(Spacing(4.0F)));
+          prop_rows.Add(swatch_row([pctrl, ei](std::string rgb) {
+            pctrl.StyleElement(ei, SlideElementStyle{.fill_rgb = std::move(rgb)});
+          }));
+          prop_rows.Add(Row {
+            MiniToggle("100%", pal, el.opacity > 0.9, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [pctrl] { pctrl.SetSelectedElementAppearance({.opacity = 1.0}); }, 46.0F),
+            MiniToggle("70%", pal, el.opacity <= 0.9 && el.opacity > 0.55, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [pctrl] { pctrl.SetSelectedElementAppearance({.opacity = 0.7}); }, 44.0F),
+            MiniToggle("Shdw", pal, el.has_shadow, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [pctrl, sh = !el.has_shadow] { pctrl.SetSelectedElementAppearance({.has_shadow = sh}); }, 48.0F),
+            MiniToggle("Dash", pal, el.dashed_stroke, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [pctrl, ds = !el.dashed_stroke] { pctrl.SetSelectedElementAppearance({.dashed_stroke = ds}); }, 48.0F),
+          }.With(Spacing(4.0F)));
+          prop_rows.Add(Row {
+            MiniToggle("None", pal, el.entrance_animation == EntranceAnimation::None, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::None); }, 50.0F),
+            MiniToggle("Fade", pal, el.entrance_animation == EntranceAnimation::Fade, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::Fade); }, 48.0F),
+            MiniToggle("FlyIn", pal, el.entrance_animation == EntranceAnimation::FlyIn, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::FlyIn); }, 50.0F),
+            MiniToggle("×", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                       [pctrl, ei] { pctrl.RemoveElement(ei); }, 34.0F),
+          }.With(Spacing(4.0F)));
+        } else {
+          prop_rows.Add(Text(Tr(strings::pane_no_selection)).Style(TextStyle{Font::System(11.5F), pal.ink_muted}));
+        }
+        body.Add(section_card(Tr(strings::pane_element_props), std::move(prop_rows)));
+
+        // Selection & Layer Pane (topmost element first)
+        Views layer_rows;
+        for (std::size_t rev = slide.elements.size(); rev > 0; --rev) {
+          const std::size_t ei = rev - 1;
+          const auto& el = slide.elements[ei];
+          const bool selected = sel_el.has_value() && *sel_el == ei;
+          std::string lbl = el.name.empty() ? ("Element " + std::to_string(ei + 1)) : el.name;
+          if (const std::string txt = el.PlainText(); !txt.empty()) {
+            std::string clip = txt;
+            SafeTruncateUtf8(clip, 18);
+            lbl += ": " + clip;
+          }
+          layer_rows.Add(Row {
+            Text(std::move(lbl)).LineLimit(1)
+                .Style(TextStyle{Font::System(11.5F).WithWeight(selected ? FontWeight::SemiBold : FontWeight::Regular),
+                                 selected ? pal.accent_ink : pal.ink})
+                .With(Grow()),
+            MiniToggle("↑", pal, false, ei + 1 < slide.elements.size(), FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                       [pctrl, ei] { pctrl.StepElementZ(ei, true); }, 22.0F),
+            MiniToggle("↓", pal, false, ei > 0, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                       [pctrl, ei] { pctrl.StepElementZ(ei, false); }, 22.0F),
+          }.With(
+              Spacing(4.0F),
+              Padding(EdgeInsets::Symmetric(6.0F, 4.0F)),
+              Background(selected ? pal.accent_soft : Color::Transparent()),
+              Border(selected ? pal.accent_border : Color::Transparent(), 1.0F),
+              CornerRadius(4.0F),
+              CrossAlign(CrossAxisAlignment::Center),
+              PointerCursor(PointerCursorKind::Hand))
+              .OnClick([pctrl, ei] { pctrl.SelectElement(ei); }));
+        }
+        if (slide.elements.empty()) {
+          layer_rows.Add(Text("-").Style(TextStyle{Font::System(11.5F), pal.ink_muted}));
+        }
+        body.Add(section_card(Tr(strings::pane_layers), std::move(layer_rows)));
+      }
+    }
+  } else if (cur_tab == 1) {
     const auto& meta = doc->Metadata();
     auto prop_row = [&](std::string k, const std::string& v) {
       return Row {
@@ -623,7 +858,7 @@ View OfficeInspectorView(OfficeController controller) {
                 CrossAlign(CrossAxisAlignment::Stretch)));
       }
     }
-  } else if (cur_tab == 1) {
+  } else if (cur_tab == 2) {
     const std::string& text = cached_text;
     markdown::MarkdownStyle md_style;
     md_style.body = TextStyle{Font::System(12.0F), pal.ink};
@@ -659,21 +894,21 @@ View OfficeInspectorView(OfficeController controller) {
             .With(Padding(10.0F), Background(pal.surface), Border(pal.hairline, 1.0F), CornerRadius(6.0F)));
   }
 
-  const std::array<std::string, 4> tab_labels = {
-      Tr(strings::insp_info), Tr(strings::insp_markdown),
+  const std::array<std::string, 5> tab_labels = {
+      Tr(strings::tab_format_pane), Tr(strings::insp_info), Tr(strings::insp_markdown),
       Tr(strings::insp_llm), Tr(strings::insp_json),
   };
   Views tab_bar;
-  for (std::size_t i = 0; i < 4; ++i) {
+  for (std::size_t i = 0; i < 5; ++i) {
     const bool active = (cur_tab == i);
     tab_bar.Add(
         Column {
           Text(tab_labels[i])
               .Align(TextAlign::Center)
               .Style(TextStyle{
-                  Font::System(11.5F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Regular),
+                  Font::System(11.0F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Regular),
                   active ? pal.accent_ink : pal.ink_secondary})
-              .With(Padding(EdgeInsets::Symmetric(7.0F, 8.0F))),
+              .With(Padding(EdgeInsets::Symmetric(6.0F, 8.0F))),
           Column {}.With(Frame{.height = 2.0F}, Background(active ? pal.accent : Color::Transparent())),
         }.With(CrossAlign(CrossAxisAlignment::Stretch), PointerCursor(PointerCursorKind::Hand))
             .OnClick([tab, i] { tab = i; }));
@@ -699,6 +934,9 @@ View OfficeInspectorView(OfficeController controller) {
 View OfficeView(OfficeController controller, OfficeViewOptions options) {
   ControllerAccess::BindEvents(controller, UseEvents());
   const DocumentFormat fmt = controller.Format();
+  if (controller.PrintPreviewOpen()) {
+    return OfficePrintPreviewView(controller, PaletteFor(fmt, controller.ThemeMode()));
+  }
   if (controller.BackstageOpen()) {
     return OfficeBackstageView(controller, PaletteFor(fmt, controller.ThemeMode()));
   }

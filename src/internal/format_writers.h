@@ -31,6 +31,8 @@ pugi::xml_document BuildAppXml(const DocumentMetadata& m, const WriteOptions& op
 
 pugi::xml_document BuildRootRels(const char* main_target);
 
+pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch);
+
 std::string NormalizeRgb6(std::string_view hex);
 
 std::string MediaExtFromMimeOrPath(const MediaAsset& asset);

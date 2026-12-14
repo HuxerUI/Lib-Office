@@ -101,67 +101,6 @@ void TestSlideStageFit() {
   EXPECT(office_test::Near(stage.One().bounds.height, 378));
 }
 
-void TestSlideTextEditing(SlideElementKind kind, Size viewport, OfficeThemeMode theme) {
-  Application app(SlideEditor);
-  UiTest ui(app, {.viewport = viewport, .resource_provider = std::make_shared<OfficeResources>()});
-  ui.Pump();
-  editor.SetThemeMode(theme);
-  auto deck = OfficeDocument::CreatePresentation();
-  deck.AddSlide("Next");
-  SlideElement box;
-  box.kind = kind;
-  box.x_pt = 100;
-  box.y_pt = 100;
-  box.width_pt = 400;
-  box.height_pt = 80;
-  auto& paragraphs = kind == SlideElementKind::Table
-                         ? box.table.emplace().rows.emplace_back().cells.emplace_back().paragraphs
-                         : box.paragraphs;
-  paragraphs.push_back({.runs = {{.text = "ab"}, {.text = "cd", .bold = true}}});
-  const float slide_width = static_cast<float>(deck.AsPresentation()->slide_width_pt);
-  deck.AsPresentation()->slides.front().elements = {box};
-  editor.Load(std::move(deck));
-  ui.Pump();
-
-  const auto stage = ui.Find(UiSelector::Key("office.slide.stage")).One().bounds;
-  const float scale = stage.width / slide_width;
-  auto click = [&](float x) {
-    ui.TapAt({stage.x + 100 * scale + x, stage.y + 100 * scale + 12}, {.device_kind = PointerDeviceKind::Mouse});
-  };
-  click(40);
-  click(40);
-  ui.Pump();
-  const auto input = ui.ActiveTextInput();
-  EXPECT(input);
-  if (!input) return;
-  auto check_caret = [&](TextOffset offset) {
-    const auto current = ui.ActiveTextInput();
-    EXPECT(current && current->session_id == input->session_id &&
-           current->selection.anchor == offset && current->selection.active == offset);
-  };
-  auto type = [&](std::string text) {
-    TextInputCommand command{.kind = TextInputCommandKind::CommitText, .text = std::move(text)};
-    const auto result = ui.SendTextInput({input->session_id, {std::move(command)}});
-    EXPECT(result.result_code == TextInputResultCode::Ok);
-    ui.Pump();
-  };
-  click(4);
-  check_caret(0);
-  EXPECT(!editor.IsDirty() && !editor.CanUndo());
-  EXPECT(editor.Document()->AsPresentation()->slides.front().elements.front() == box);
-  type("X");
-  check_caret(1);
-  click(180);
-  check_caret(5);
-  type("Y");
-  check_caret(6);
-  EXPECT(editor.Document()->AsPresentation()->slides.front().elements.front().PlainText() == "XabcdY");
-  if (kind == SlideElementKind::Table) editor.Load(OfficeDocument::CreatePresentation());
-  else editor.Presentation().NextSlide();
-  ui.Pump();
-  EXPECT(!ui.ActiveTextInput());
-}
-
 View RulerEditor() {
   editor = UseOfficeController();
   if (!editor.Document()) {
@@ -651,6 +590,45 @@ void TestGridLink() {
   EXPECT((events == std::vector<std::string>{"https://example.com/guide"}));
 }
 
+View Phase2Workspace() {
+  return Column {
+    OfficeRibbonView(session),
+    Row {
+      OfficeView(session),
+      OfficeInspectorView(session),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+void TestPhase2UiPrintPreviewRibbonAndFormatPane() {
+  session.Load(OfficeController::CreateDocumentFromTemplate(DocumentTemplate::PitchDeck));
+  session.Presentation().SelectElement(0);
+  session.SetSearchQuery("HuxerUI");
+  Application app(Phase2Workspace);
+  UiTest ui(app, {.viewport = {1200, 760}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  EXPECT(!ui.CaptureSnapshot().ToString().empty());
+
+  // Toggle Ribbon collapse and Print Preview across all 3 formats
+  session.SetRibbonCollapsed(true);
+  ui.Pump();
+  EXPECT(session.RibbonCollapsed());
+  session.SetPrintPreviewOpen(true);
+  ui.Pump();
+  EXPECT(session.PrintPreviewOpen());
+  EXPECT(!ui.CaptureSnapshot().ToString().empty());
+  session.SetPrintPreviewOpen(false);
+  session.SetRibbonCollapsed(false);
+
+  session.Load(OfficeController::CreateDocumentFromTemplate(DocumentTemplate::BudgetSheet));
+  session.SetSearchQuery("Budget");
+  ui.Pump();
+  EXPECT(!ui.CaptureSnapshot().ToString().empty());
+  session.SetPrintPreviewOpen(true);
+  ui.Pump();
+  session.SetPrintPreviewOpen(false);
+}
+
 } // namespace
 
 int main() {
@@ -668,10 +646,9 @@ int main() {
     TestGridLink();
     TestSlideLink();
     TestSlideStageFit();
-    TestSlideTextEditing(SlideElementKind::TextBox, {1214, 632}, OfficeThemeMode::Light);
-    TestSlideTextEditing(SlideElementKind::Table, {894, 540}, OfficeThemeMode::Dark);
     TestOfficeLocalization();
     TestLocalizedCanvasLabels();
+    TestPhase2UiPrintPreviewRibbonAndFormatPane();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

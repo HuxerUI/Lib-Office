@@ -47,7 +47,7 @@ namespace strings = huxerui_office::strings;
 [[huxerui::composable]]
 View WordOutlineView(OfficeController controller) {
   ControllerAccess::BindEvents(controller, UseEvents());
-  const OfficePalette pal = PaletteFor(DocumentFormat::Docx);
+  const OfficePalette pal = PaletteFor(DocumentFormat::Docx, controller.ThemeMode());
   const auto outline = controller.Word().Outline();
   const std::size_t selected = controller.Word().SelectedBlockIndex();
 
@@ -114,7 +114,7 @@ View WordOutlineView(OfficeController controller) {
 [[huxerui::composable]]
 View WordCanvasView(OfficeController controller, WordViewOptions options) {
   ControllerAccess::BindEvents(controller, UseEvents());
-  const OfficePalette pal = PaletteFor(DocumentFormat::Docx);
+  const OfficePalette pal = PaletteFor(DocumentFormat::Docx, controller.ThemeMode());
   auto doc = internal::ControllerAccess::SharedDoc(controller);
   if (!doc || !doc->AsWord()) {
     return Column { Text(strings::empty_word).Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
@@ -616,7 +616,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
 [[huxerui::composable]]
 View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
   ControllerAccess::BindEvents(controller, UseEvents());
-  const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx);
+  const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx, controller.ThemeMode());
   const CellSelection sel = controller.Spreadsheet().ActiveCellSelection();
   const std::string addr = sel.Address();
   const std::string formula_text = controller.Spreadsheet().ActiveFormulaBarText();
@@ -645,7 +645,76 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
   auto fx_theme = CompactInputTheme(pal.accent, true, 12.5F, FontWeight::Regular, pal.ink, 24.0F);
   auto nb_theme = CompactInputTheme(pal.accent, true, 12.0F, FontWeight::Medium, pal.ink, 24.0F);
 
-  return Row {
+  // Live Formula Function Autocomplete & Signature Strip when typing a function prefix after '='
+  struct FnHint {
+    const char* name;
+    const char* sig;
+  };
+  static constexpr FnHint kFnHints[] = {
+      {"SUM", "SUM(num1, [num2], ...)"},
+      {"AVERAGE", "AVERAGE(num1, [num2], ...)"},
+      {"IF", "IF(cond, true_val, [false_val])"},
+      {"IFS", "IFS(cond1, val1, ...)"},
+      {"IFERROR", "IFERROR(value, fallback)"},
+      {"SUMIF", "SUMIF(range, criteria, [sum_range])"},
+      {"SUMIFS", "SUMIFS(sum_range, crit_rng1, crit1, ...)"},
+      {"COUNTIF", "COUNTIF(range, criteria)"},
+      {"COUNTIFS", "COUNTIFS(crit_rng1, crit1, ...)"},
+      {"VLOOKUP", "VLOOKUP(lookup, table, col, [approx])"},
+      {"XLOOKUP", "XLOOKUP(lookup, lookup_arr, return_arr, [if_not_found])"},
+      {"INDEX", "INDEX(range, row_num, [col_num])"},
+      {"MATCH", "MATCH(lookup, range, [match_type])"},
+      {"DATE", "DATE(year, month, day)"},
+      {"DATEDIF", "DATEDIF(start, end, unit)"},
+      {"EDATE", "EDATE(start_date, months)"},
+      {"EOMONTH", "EOMONTH(start_date, months)"},
+      {"NETWORKDAYS", "NETWORKDAYS(start_date, end_date)"},
+      {"TEXT", "TEXT(value, format_text)"},
+      {"TEXTJOIN", "TEXTJOIN(delim, ignore_empty, text1, ...)"},
+      {"FILTER", "FILTER(array, include, [if_empty])"},
+      {"UNIQUE", "UNIQUE(range)"},
+      {"SORT", "SORT(range, [idx], [order])"},
+      {"PMT", "PMT(rate, nper, pv, [fv])"},
+      {"NPV", "NPV(rate, val1, ...)"},
+      {"IRR", "IRR(values)"},
+      {"ROUND", "ROUND(number, digits)"},
+      {"LARGE", "LARGE(range, k)"},
+      {"SMALL", "SMALL(range, k)"},
+      {"RANK", "RANK(number, ref, [order])"},
+  };
+  Views hints_row;
+  std::string cur_fx = input_val->text;
+  if (editable && cur_fx.size() >= 2 && cur_fx.front() == '=') {
+    std::size_t tok_start = cur_fx.size();
+    while (tok_start > 1 && std::isalpha(static_cast<unsigned char>(cur_fx[tok_start - 1]))) --tok_start;
+    std::string prefix = cur_fx.substr(tok_start);
+    for (char& ch : prefix) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    if (!prefix.empty()) {
+      int shown = 0;
+      for (const auto& h : kFnHints) {
+        if (std::string_view(h.name).starts_with(prefix)) {
+          std::string completed = cur_fx.substr(0, tok_start) + std::string(h.name) + "(";
+          hints_row.Add(
+              Row {
+                Text(h.sig).Style(TextStyle{Font::Monospace(10.5F), pal.accent_ink}),
+              }.With(
+                  Padding(EdgeInsets::Symmetric(7.0F, 3.0F)),
+                  Background(pal.accent_soft),
+                  Border(pal.accent_border, 1.0F),
+                  CornerRadius(4.0F),
+                  PointerCursor(PointerCursorKind::Hand))
+                  .OnClick([controller, input_val, synced_draft, completed] {
+                    input_val = TextEditingValue::FromText(completed);
+                    synced_draft = completed;
+                    controller.Spreadsheet().SetFormulaEditingDraft(true, completed);
+                  }));
+          if (++shown >= 5) break;
+        }
+      }
+    }
+  }
+
+  View bar = Row {
     Theme(nb_theme,
           TextField(name_box_val)
               .Align(TextAlign::Center)
@@ -693,12 +762,23 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
       Background(pal.surface),
       Border(pal.hairline, 1.0F),
       CrossAlign(CrossAxisAlignment::Center));
+
+  if (hints_row.Size() == 0) return bar;
+  return Column {
+    std::move(bar),
+    Row { std::move(hints_row) }.With(
+        Spacing(6.0F),
+        Padding(EdgeInsets::Symmetric(10.0F, 4.0F)),
+        Background(pal.chrome_bg),
+        Border(pal.hairline, 1.0F),
+        CrossAlign(CrossAxisAlignment::Center)),
+  }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
 View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions options) {
   ControllerAccess::BindEvents(controller, UseEvents());
-  const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx);
+  const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx, controller.ThemeMode());
   auto doc = internal::ControllerAccess::SharedDoc(controller);
   if (!doc || !doc->AsWorkbook() || doc->AsWorkbook()->sheets.empty()) {
     return Column { Text(strings::empty_sheet).Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
@@ -964,7 +1044,7 @@ View SheetRenamePopoverBody(OfficeController controller, OfficePalette pal, Popu
 [[huxerui::composable]]
 View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
   ControllerAccess::BindEvents(controller, UseEvents());
-  const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx);
+  const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx, controller.ThemeMode());
   const OfficeDocument* doc = controller.Document();
   if (!doc || !doc->AsWorkbook()) return Row {}.With(Frame{.height = 30.0F});
 
@@ -1005,7 +1085,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
             PointerCursor(PointerCursorKind::Hand))
             .OnClick([controller, i] { controller.Spreadsheet().SetActiveSheet(i); })
             .On<ViewEvents::ContextMenuRequested>(
-                [tab_popup, pal, controller, i, sname,
+                [tab_popup, pal, controller, i, sname, sheet_count = sheets.size(),
                  l_new = Tr(strings::btn_new_sheet), l_dup = Tr(strings::btn_dup_sheet),
                  l_ren = Tr(strings::menu_rename_sheet), l_del = Tr(strings::btn_del_sheet),
                  l_clr = Tr(strings::menu_tab_color)](Point pos) {
@@ -1029,7 +1109,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
                     return Row { std::move(dots) }.With(Spacing(5.0F), Padding(EdgeInsets::Symmetric(6.0F, 4.0F)),
                                                         CrossAlign(CrossAxisAlignment::Center));
                   };
-                  ShowOfficeContextMenuAt(tab_popup, pos, pal, std::move(color_row), {
+                  std::vector<OfficeMenuOption> tab_opts{
                       {.label = l_new, .icon = IconKind::SheetPlus, .on_select = [controller] {
                         controller.Spreadsheet().AddSheet({});
                       }},
@@ -1042,11 +1122,22 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
                                            return OfficePopoverShell(SheetRenamePopoverBody(controller, pal, ctx, sname), 228.0F, pal);
                                          }, PopupOptions{});
                       }},
-                      {.is_divider = true},
-                      {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] {
-                        controller.Spreadsheet().DeleteActiveSheet();
-                      }},
-                  }, 192.0F);
+                  };
+                  if (i > 0) {
+                    tab_opts.push_back({.label = "←", .icon = IconKind::ChevronLeft, .on_select = [controller, i] {
+                      controller.Spreadsheet().MoveSheet(i, i - 1);
+                    }});
+                  }
+                  if (i + 1 < sheet_count) {
+                    tab_opts.push_back({.label = "→", .icon = IconKind::ChevronRight, .on_select = [controller, i] {
+                      controller.Spreadsheet().MoveSheet(i, i + 1);
+                    }});
+                  }
+                  tab_opts.push_back({.is_divider = true});
+                  tab_opts.push_back({.label = l_del, .icon = IconKind::Trash, .on_select = [controller] {
+                    controller.Spreadsheet().DeleteActiveSheet();
+                  }});
+                  ShowOfficeContextMenuAt(tab_popup, pos, pal, std::move(color_row), std::move(tab_opts), 192.0F);
                   (void)l_clr;
                 }));
   }
@@ -1081,7 +1172,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
 [[huxerui::composable]]
 View SlideThumbnailListView(OfficeController controller, bool editable) {
   ControllerAccess::BindEvents(controller, UseEvents());
-  const OfficePalette pal = PaletteFor(DocumentFormat::Pptx);
+  const OfficePalette pal = PaletteFor(DocumentFormat::Pptx, controller.ThemeMode());
   const OfficeDocument* doc = controller.Document();
   if (!doc || !doc->AsPresentation()) return Column {}.With(Frame{.width = 192.0F});
 
@@ -1255,7 +1346,7 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
 [[huxerui::composable]]
 View SlideStageView(OfficeController controller, bool editable) {
   ControllerAccess::BindEvents(controller, UseEvents());
-  const OfficePalette pal = PaletteFor(DocumentFormat::Pptx);
+  const OfficePalette pal = PaletteFor(DocumentFormat::Pptx, controller.ThemeMode());
   const OfficeDocument* doc = controller.Document();
   if (!doc || !doc->AsPresentation() || doc->AsPresentation()->slides.empty()) {
     return Column { Text(strings::empty_slides).Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
@@ -1521,7 +1612,7 @@ View SlideStageView(OfficeController controller, bool editable) {
 [[huxerui::composable]]
 View SlideNotesView(OfficeController controller, bool editable) {
   ControllerAccess::BindEvents(controller, UseEvents());
-  const OfficePalette pal = PaletteFor(DocumentFormat::Pptx);
+  const OfficePalette pal = PaletteFor(DocumentFormat::Pptx, controller.ThemeMode());
   const OfficeDocument* doc = controller.Document();
   if (!doc || !doc->AsPresentation() || doc->AsPresentation()->slides.empty()) {
     return Column {}.With(Frame{.height = 0.0F});

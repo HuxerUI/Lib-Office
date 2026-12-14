@@ -197,6 +197,14 @@ public:
   /// @return True if the active sheet exists and its freeze setting was toggled.
   bool ToggleFreezeFirstColumn() const;
 
+  /// @brief Freezes all rows above and columns left of the active anchor cell (or unfreezes if already frozen there).
+  /// @return True if the active sheet freeze panes were updated.
+  bool FreezeAtActiveCell() const;
+
+  /// @brief Clears all frozen rows and columns on the active worksheet.
+  /// @return True if frozen panes were cleared.
+  bool UnfreezePanes() const;
+
   /// @brief Auto-fills target range from source range with arithmetic series, suffix patterns, or shifted formulas.
   /// @param source Source cells whose values or formulas supply the fill pattern.
   /// @param destination Inclusive range to fill on the active worksheet.
@@ -246,6 +254,14 @@ public:
   /// @param col One-based worksheet column.
   /// @return Allowed values in dropdown order, or an empty vector for an unrestricted cell.
   std::vector<std::string> CellValidationOptions(std::uint32_t row, std::uint32_t col) const;
+
+  /// @brief Checks whether candidate input satisfies any DataValidationRule covering (row, col).
+  /// Empty inputs and formula inputs starting with '=' are always permitted.
+  /// @param row One-based worksheet row.
+  /// @param col One-based worksheet column.
+  /// @param input Candidate cell text.
+  /// @return True when valid or unconstrained; false when rejected by a list validation rule.
+  bool ValidateCellValue(std::uint32_t row, std::uint32_t col, std::string_view input) const;
 
   /// @brief Defines or updates a named range in Workbook::defined_names.
   /// @param name Workbook name to create or replace.
@@ -404,6 +420,12 @@ public:
   /// @param new_name New worksheet name.
   /// @return True if an active sheet was renamed. An empty name is rejected.
   bool RenameActiveSheet(std::string new_name) const;
+
+  /// @brief Moves a worksheet tab from from_index to to_index (0-based), updating the active sheet index.
+  /// @param from_index Source 0-based worksheet index.
+  /// @param to_index Destination 0-based worksheet index.
+  /// @return True if both indices were valid and distinct.
+  bool MoveSheet(std::size_t from_index, std::size_t to_index) const;
 
   /// @brief Inserts a blank row at the active anchor row, recording an Undo snapshot.
   /// @return True if the requested operation was applied to the active worksheet.

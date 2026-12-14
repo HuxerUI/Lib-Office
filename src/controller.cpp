@@ -247,6 +247,10 @@ bool OfficeController::CanUndo() const { (void)impl_->ObserveDoc(); return !impl
 
 bool OfficeController::CanRedo() const { (void)impl_->ObserveDoc(); return !impl_->redo_stack.empty(); }
 
+std::size_t OfficeController::UndoCount() const { (void)impl_->ObserveDoc(); return impl_->undo_stack.size(); }
+
+std::size_t OfficeController::RedoCount() const { (void)impl_->ObserveDoc(); return impl_->redo_stack.size(); }
+
 bool OfficeController::Undo() const {
   return impl_->RestoreHistory(impl_->undo_stack, impl_->redo_stack);
 }
@@ -375,7 +379,45 @@ bool OfficeController::BackstageOpen() const {
 void OfficeController::SetBackstageOpen(bool open) const {
   if (impl_->backstage_open != open) {
     impl_->backstage_open = open;
+    if (open) impl_->print_preview_open = false;
     impl_->NotifyMetaChanged();
+  }
+}
+
+bool OfficeController::PrintPreviewOpen() const {
+  (void)impl_->ObserveMeta();
+  return impl_->print_preview_open;
+}
+
+void OfficeController::SetPrintPreviewOpen(bool open) const {
+  if (impl_->print_preview_open != open) {
+    impl_->print_preview_open = open;
+    if (open) impl_->backstage_open = false;
+    impl_->NotifyMetaChanged();
+  }
+}
+
+bool OfficeController::RibbonCollapsed() const {
+  (void)impl_->ObserveUi();
+  return impl_->ribbon_collapsed;
+}
+
+void OfficeController::SetRibbonCollapsed(bool collapsed) const {
+  if (impl_->ribbon_collapsed != collapsed) {
+    impl_->ribbon_collapsed = collapsed;
+    impl_->NotifyUiChanged();
+  }
+}
+
+bool OfficeController::FormatPainterLocked() const {
+  (void)impl_->ObserveUi();
+  return impl_->format_painter_locked;
+}
+
+void OfficeController::SetFormatPainterLocked(bool locked) const {
+  if (impl_->format_painter_locked != locked) {
+    impl_->format_painter_locked = locked;
+    impl_->NotifyUiChanged();
   }
 }
 
@@ -865,30 +907,42 @@ std::string OfficeController::CutSelectionText() const {
         impl_->word_selection.anchor_block == impl_->word_selection.focus_block &&
         impl_->word_selection.focus_block < w->blocks.size() &&
         w->blocks[impl_->word_selection.focus_block].kind == BlockKind::Table) {
-      const auto& tbl = w->blocks[impl_->word_selection.focus_block].table;
+      const std::size_t blk_idx = impl_->word_selection.focus_block;
       const auto [sr, sc, su] = impl_->word_selection.OrderedTableStart();
       const auto [er, ec, eu] = impl_->word_selection.OrderedTableEnd();
-      if (sr == er && sc == ec && sr < tbl.rows.size() && sc < tbl.rows[sr].cells.size()) {
-        const std::string full = tbl.rows[sr].cells[sc].PlainText();
-        const std::size_t b0 = Utf16OffsetToUtf8Byte(full, su);
-        const std::size_t b1 = Utf16OffsetToUtf8Byte(full, eu);
-        if (b1 > b0) return full.substr(b0, b1 - b0);
+      if (sr == er && sc == ec) {
+        Word().ReplaceTableCellRange(blk_idx, sr, sc, su, eu, "");
       } else {
-        std::string out;
+        impl_->PushUndoAndDetach();
+        auto& tbl = impl_->doc->AsWord()->blocks[blk_idx].table;
         for (std::size_t r = sr; r <= er && r < tbl.rows.size(); ++r) {
-          if (r > sr) out += '\n';
           const std::size_t cs = (r == sr) ? sc : 0;
           const std::size_t ce = (r == er) ? ec : (tbl.rows[r].cells.empty() ? 0 : tbl.rows[r].cells.size() - 1);
           for (std::size_t c = cs; c <= ce && c < tbl.rows[r].cells.size(); ++c) {
-            if (c > cs) out += '\t';
-            const std::string full = tbl.rows[r].cells[c].PlainText();
+            auto& cell = tbl.rows[r].cells[c];
+            const std::string full = cell.PlainText();
             const std::size_t b0 = (r == sr && c == sc) ? Utf16OffsetToUtf8Byte(full, su) : 0;
             const std::size_t b1 = (r == er && c == ec) ? Utf16OffsetToUtf8Byte(full, eu) : full.size();
-            if (b1 > b0) out.append(full, b0, b1 - b0);
+            const std::string remaining = full.substr(0, b0) + full.substr(std::min(b1, full.size()));
+            OfficeRun tmpl;
+            if (!cell.paragraphs.empty() && !cell.paragraphs.front().runs.empty()) {
+              tmpl = cell.paragraphs.front().runs.front();
+            }
+            tmpl.text = remaining;
+            cell.paragraphs.clear();
+            cell.paragraphs.push_back(OfficeParagraph{.runs = {std::move(tmpl)}, .align = cell.align});
           }
         }
-        if (!out.empty()) return out;
+        impl_->word_selection.anchor_row = impl_->word_selection.focus_row = sr;
+        impl_->word_selection.anchor_col = impl_->word_selection.focus_col = sc;
+        impl_->word_selection.anchor_utf16 = impl_->word_selection.focus_utf16 = su;
+        impl_->word_selection.utf16_start = impl_->word_selection.utf16_end = su;
+        impl_->selected_table_row = sr;
+        impl_->selected_table_col = sc;
+        impl_->dirty = true;
+        impl_->NotifyDocChanged();
       }
+      return copied;
     }
     if (impl_->word_selection.HasRange()) {
       Word().ReplaceSelection("");
@@ -1146,6 +1200,26 @@ bool OfficeController::PasteRichAtSelection(std::string_view fallback_plain_text
     return true;
   }
   return PasteTextAtSelection(fallback_plain_text);
+}
+
+OfficeResult<Bytes> OfficeController::ExportPdfToBytes(PdfExportOptions options) const {
+  if (!impl_->doc) {
+    return OfficeResult<Bytes>::Failure(OfficeError{
+        .code = OfficeErrorCode::InvalidArgument,
+        .message = "No document loaded to export as PDF",
+    });
+  }
+  return OfficeExporter::ToPdf(*impl_->doc, options);
+}
+
+OfficeResult<void> OfficeController::ExportPdf(const File& destination, PdfExportOptions options) const {
+  if (!impl_->doc) {
+    return OfficeResult<void>::Failure(OfficeError{
+        .code = OfficeErrorCode::InvalidArgument,
+        .message = "No document loaded to export as PDF",
+    });
+  }
+  return OfficeExporter::ExportPdf(*impl_->doc, destination, options);
 }
 
 OfficeController UseOfficeController(const std::source_location& location) {

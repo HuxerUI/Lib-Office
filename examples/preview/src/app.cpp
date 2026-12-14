@@ -1,4 +1,5 @@
 #include <app_resources.h>
+#include <huxerui/file_drop.h>
 #include <huxerui/huxerui.h>
 #include <huxerui/office.h>
 #include <huxerui/print.h>
@@ -594,7 +595,7 @@ View App() {
     } else {
       auto bytes = current.SaveToBytes();
       if (bytes.Succeeded()) {
-        status_toast = StatusToast{app::strings::toast_exported, current.DisplayName(), std::to_string(bytes->size())};
+        status_toast = StatusToast{app::strings::toast_exported, current.DisplayName(), std::to_string(bytes.Value().size())};
       } else {
         status_toast = StatusToast{app::strings::toast_export_failed, OfficeErrorText(bytes.Error().code)};
       }
@@ -613,7 +614,7 @@ View App() {
             owner_win, current.BuildPrintableDocument(), current.DefaultPrintOptions());
         if (!result.Succeeded()) {
           status_toast = PrintFailure(result.Error().code);
-        } else if (result->outcome == print::SubmissionOutcome::Cancelled) {
+        } else if (result.Value().outcome == print::SubmissionOutcome::Cancelled) {
           status_toast = StatusToast{app::strings::toast_print_cancelled};
         } else {
           status_toast = StatusToast{app::strings::toast_printed};
@@ -622,6 +623,38 @@ View App() {
         status_toast = PrintFailure(print::PrintErrorCode::PlatformFailure);
       }
     });
+  };
+
+  auto export_pdf_current = [file_picker, tasks, current, status_toast] {
+    std::string base = current.DisplayName().empty() ? std::string("document") : current.DisplayName();
+    if (const std::size_t dot = base.find_last_of('.'); dot != std::string::npos) base = base.substr(0, dot);
+    const std::string pdf_name = base + ".pdf";
+    if (file_picker && file_picker->CanSaveFiles()) {
+      tasks.Launch([file_picker, current, status_toast, pdf_name]() -> Task<void> {
+        std::error_code ec;
+        const auto tmp_path = std::filesystem::temp_directory_path(ec) / ("huxerui_office_pdf_" + pdf_name);
+        File tmp_file(tmp_path.string());
+        auto res = current.ExportPdf(tmp_file);
+        if (!res.Succeeded()) {
+          status_toast = StatusToast{app::strings::toast_export_failed, OfficeErrorText(res.Error().code)};
+          co_return;
+        }
+        SaveFileOptions opts{
+            .suggested_name = pdf_name,
+            .filter = FilePickerFilter{.name = "PDF Document", .extensions = {"pdf"}},
+        };
+        const bool ok = co_await file_picker->SaveFileAsync(tmp_file, opts);
+        status_toast = ok ? StatusToast{app::strings::toast_saved, pdf_name}
+                          : StatusToast{app::strings::toast_save_cancelled};
+      });
+    } else {
+      auto bytes = current.ExportPdfToBytes();
+      if (bytes.Succeeded()) {
+        status_toast = StatusToast{app::strings::toast_exported, pdf_name, std::to_string(bytes.Value().size())};
+      } else {
+        status_toast = StatusToast{app::strings::toast_export_failed, OfficeErrorText(bytes.Error().code)};
+      }
+    }
   };
 
   auto tab_scroll = UseScrollController();
@@ -726,6 +759,7 @@ View App() {
       .on_save_as = save_current,
       .on_new_document = create_blank_tab,
       .on_print = print_current,
+      .on_export_pdf = export_pdf_current,
   };
 
   Views workspace_cols;
@@ -753,7 +787,14 @@ View App() {
   return Column { std::move(app_rows) }.With(
       Grow(),
       Background(Color::Rgb(234, 237, 242)),
-      CrossAlign(CrossAxisAlignment::Stretch))
+      CrossAlign(CrossAxisAlignment::Stretch),
+      FileDropTarget::Accepts(FileDropOptions{.extensions = {"docx", "xlsx", "pptx"}, .allows_multiple = true}))
+      .On<FileDropEvents::Dropped>([open_queue](const std::vector<FileReference>& files, const FileDropEvent&) {
+        if (!open_queue || files.empty()) return;
+        for (const auto& f : files) {
+          if (IsOfficeFile(f)) open_queue->Add(f);
+        }
+      })
       .On<ViewEvents::KeyIntercept>([open_file_in_new_tab, save_current, print_current, show_search, current](const KeyEvent& ev) {
         if (ev.type != KeyEventType::Down || !ev.modifiers.control || ev.modifiers.alt) return false;
         if (ev.key == Key::O) { open_file_in_new_tab(); return true; }
