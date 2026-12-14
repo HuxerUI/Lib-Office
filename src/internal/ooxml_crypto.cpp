@@ -272,8 +272,12 @@ bool ReadCfbfStreams(std::span<const std::uint8_t> raw,
     if (s == kFreeSect || s == kEndOfChain) break;
     fat_sectors.push_back(s);
   }
+  const std::size_t max_sectors = (raw.size() / sec_size) + 1;
   std::uint32_t cur_difat = first_difat;
-  for (std::uint32_t d = 0; d < num_difat && cur_difat < 0xFFFFFFFAU; ++d) {
+  std::vector<bool> visited_difat(std::min<std::size_t>(max_sectors, 1'000'000), false);
+  for (std::uint32_t d = 0; d < num_difat && cur_difat < 0xFFFFFFFAU && d < visited_difat.size(); ++d) {
+    if (cur_difat >= visited_difat.size() || visited_difat[cur_difat]) break;
+    visited_difat[cur_difat] = true;
     const std::uint8_t* p = sector_ptr(cur_difat);
     if (!p) break;
     const std::size_t per_sec = sec_size / 4 - 1;
@@ -294,10 +298,12 @@ bool ReadCfbfStreams(std::span<const std::uint8_t> raw,
 
   auto read_chain = [&](std::uint32_t start, std::size_t max_bytes) -> std::vector<std::uint8_t> {
     std::vector<std::uint8_t> out;
-    if (max_bytes > 0) out.reserve(std::min<std::size_t>(max_bytes, raw.size()));
+    const std::size_t hard_cap = (max_bytes > 0) ? std::min<std::size_t>(max_bytes, raw.size()) : raw.size();
+    out.reserve(std::min<std::size_t>(hard_cap, 1024 * 1024));
+    std::vector<bool> visited(fat.size(), false);
     std::uint32_t cur = start;
-    std::size_t guard = 0;
-    while (cur < fat.size() && guard++ < 4'000'000) {
+    while (cur < fat.size() && !visited[cur] && out.size() < hard_cap) {
+      visited[cur] = true;
       const std::uint8_t* p = sector_ptr(cur);
       if (!p) break;
       out.insert(out.end(), p, p + sec_size);
@@ -340,11 +346,14 @@ bool ReadCfbfStreams(std::span<const std::uint8_t> raw,
     }
     const std::uint32_t start_sec = Le32(ent + 116);
     const std::uint64_t sz = (sec_shift == 12) ? Le64(ent + 120) : static_cast<std::uint64_t>(Le32(ent + 120));
-    if (sz < mini_cutoff && !mini_stream.empty() && !minifat.empty()) {
+    if (sz == 0) {
+      streams[name] = {};
+    } else if (sz < mini_cutoff && !mini_stream.empty() && !minifat.empty()) {
       std::vector<std::uint8_t> out;
+      std::vector<bool> visited_mini(minifat.size(), false);
       std::uint32_t cur = start_sec;
-      std::size_t guard = 0;
-      while (cur < minifat.size() && out.size() < sz && guard++ < 4'000'000) {
+      while (cur < minifat.size() && !visited_mini[cur] && out.size() < sz) {
+        visited_mini[cur] = true;
         const std::size_t moff = static_cast<std::size_t>(cur) * 64;
         if (moff + 64 > mini_stream.size()) break;
         out.insert(out.end(), mini_stream.data() + moff, mini_stream.data() + moff + 64);
@@ -355,7 +364,7 @@ bool ReadCfbfStreams(std::span<const std::uint8_t> raw,
       if (out.size() > sz) out.resize(static_cast<std::size_t>(sz));
       streams[name] = std::move(out);
     } else {
-      streams[name] = read_chain(start_sec, static_cast<std::size_t>(sz));
+      streams[name] = read_chain(start_sec, static_cast<std::size_t>(std::min<std::uint64_t>(sz, raw.size())));
     }
   }
   return true;
@@ -901,7 +910,10 @@ OfficeResult<Bytes> DecryptOoxmlPackage(std::span<const std::byte> ole2_bytes,
   const auto enc_vv = Base64Decode(ek.attribute("encryptedVerifierHashValue").as_string());
   const auto enc_sk = Base64Decode(ek.attribute("encryptedKeyValue").as_string());
 
-  if (kd_block != 16 || kd_salt.size() < 16 || ek_salt.size() < 16 || spin_count > 2'000'000) {
+  const auto valid_aes_key_bytes = [](std::size_t b) { return b == 16 || b == 24 || b == 32; };
+  if (kd_block != 16 || !valid_aes_key_bytes(kd_key_bytes) || !valid_aes_key_bytes(ek_key_bytes) ||
+      ek_hash_size == 0 || ek_hash_size > 64 || kd_salt.size() < 16 || ek_salt.size() < 16 ||
+      spin_count > 2'000'000) {
     return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::EncryptedDocument, "Unsupported Agile encryption parameters", {}, std::nullopt});
   }

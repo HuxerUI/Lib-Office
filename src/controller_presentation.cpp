@@ -226,7 +226,7 @@ bool PresentationController::SetSelectedElementAnimationTiming(AnimationTrigger 
       changed = true;
     }
   }
-  if (!changed) return false;
+  if (!changed) { impl_->RollbackUndoDetach(); return false; }
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
@@ -428,11 +428,12 @@ bool PresentationController::AddImage(Bytes encoded_bytes, std::string filename,
   asset.alt_text = caption.empty() ? asset.filename : caption;
   asset.byte_size = encoded_bytes.size();
   asset.bytes = std::move(encoded_bytes);
+  const std::string el_name = asset.alt_text;
   media.push_back(std::move(asset));
 
   SlideElement el;
   el.kind = SlideElementKind::Picture;
-  el.name = asset.alt_text;
+  el.name = el_name;
   el.x_pt = 520.0;
   el.y_pt = 150.0;
   el.width_pt = 340.0;
@@ -649,7 +650,7 @@ bool PresentationController::MoveElementsBy(const std::vector<std::size_t>& indi
     el.y_pt = std::clamp(el.y_pt + dy_pt, -el.height_pt * 0.5, std::max(-el.height_pt * 0.5, pres.slide_height_pt - 24.0));
     any = true;
   }
-  if (!any) return false;
+  if (!any) { impl_->RollbackUndoDetach(); return false; }
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;

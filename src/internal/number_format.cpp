@@ -280,6 +280,9 @@ std::string FormatExcelNumber(double value,
 
   if (IsDateTimeFormat(num_fmt_id, effective_code)) {
     const double serial_days = std::floor(value);
+    if (!std::isfinite(serial_days) || serial_days < -1000000.0 || serial_days > 10000000.0) {
+      return FormatCleanDouble(value);
+    }
     const double frac_day = value - serial_days;
     // Excel 1900 date system: serial 1 = 1900-01-01, serial 60 = fictitious 1900-02-29 (Lotus bug)
     // Unix epoch 1970-01-01 = serial 25569 (1900 system) or 24107 (1904 system)

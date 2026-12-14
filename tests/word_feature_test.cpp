@@ -840,6 +840,44 @@ void TestWordShapesStylesCaptionsDtlCompareAndSplitView() {
   EXPECT(saw_ins && saw_del);
 }
 
+void TestWordSafetyFormulaAndFormatPainterRegressions() {
+  std::printf("Running TestWordSafetyFormulaAndFormatPainterRegressions...\n");
+  OfficeDocument doc = OfficeDocument::CreateWord("SafetyDoc");
+  doc.AppendParagraph("Intro paragraph");
+  OfficeController ctrl(std::move(doc));
+  auto w = ctrl.Word();
+
+  // 1. Insert equations, edit, and verify Unicode / oversized / recursive macro LaTeX stay safe
+  EXPECT(w.InsertEquation(R"(\frac{-b \pm \sqrt{b^2 - 4ac}}{2a})").has_value());
+  EXPECT(w.InsertEquation(std::string(5000, 'x')).has_value());
+  EXPECT(w.InsertEquation(R"(\def\a{\a}\a)").has_value());
+  EXPECT(w.InsertEquation("f(x) = \xF0\x9D\x91\xA5^2 + 1").has_value());
+  auto pdf = OfficeExporter::ToPdf(*ctrl.Document());
+  EXPECT(pdf.Succeeded() && pdf.Value().size() > 200);
+
+  // 2. Format Painter across COW detach (previously dereferenced stale blocks reference)
+  w.SelectBlock(1);
+  EXPECT(w.ToggleBold());
+  EXPECT(ctrl.CopyFormatFromSelection());
+  w.InsertParagraphAfter(1, "Target paragraph");
+  w.SelectBlock(2);
+  EXPECT(ctrl.ApplyCopiedFormatToSelection());
+  const auto* wd = ctrl.Document()->AsWord();
+  EXPECT(wd != nullptr && wd->blocks.size() > 2);
+  EXPECT(wd->blocks[2].kind == BlockKind::Paragraph && !wd->blocks[2].paragraph.runs.empty());
+  EXPECT(wd->blocks[2].paragraph.runs[0].bold);
+
+  // 3. Table OOB Merge / Split / PasteRichAtSelection safety
+  EXPECT(w.InsertTable(2, 2));
+  const std::size_t tbl_idx = w.SelectedBlockIndex();
+  EXPECT(!w.MergeTableCells(tbl_idx, TableCellRange{99, 99, 100, 100}));
+  EXPECT(!w.MergeTableCells(tbl_idx, TableCellRange{0, 99, 0, 100}));
+  EXPECT(w.SplitTableCell(tbl_idx, 0, 0));
+  w.SelectTableCell(tbl_idx, 1, 1);
+  EXPECT(ctrl.PasteRichAtSelection("A\tB\tC\nD\tE\tF"));
+  EXPECT(ctrl.Undo());
+}
+
 } // namespace
 
 void RunWordFeatureTests() {
@@ -857,6 +895,7 @@ void RunWordFeatureTests() {
   TestFontSettingsAndAdvancedSearchReplace();
   TestWordRepeatingHeadersNestedTablesCellBordersAndEndnotes();
   TestWordShapesStylesCaptionsDtlCompareAndSplitView();
+  TestWordSafetyFormulaAndFormatPainterRegressions();
 }
 
 } // namespace office_test

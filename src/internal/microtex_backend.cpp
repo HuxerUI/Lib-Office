@@ -48,9 +48,21 @@ std::string CodepointToUtf8(std::uint32_t cp) {
 std::string WideToUtf8(const std::wstring& ws) {
   std::string out;
   out.reserve(ws.size() * 2);
-  for (wchar_t wc : ws) {
+  for (std::size_t i = 0; i < ws.size(); ++i) {
+    const auto wc = static_cast<std::uint32_t>(ws[i]);
     if (wc == 0) break;
-    out.append(CodepointToUtf8(static_cast<std::uint32_t>(wc)));
+    if constexpr (sizeof(wchar_t) == 2) {
+      if (wc >= 0xD800u && wc <= 0xDBFFu && i + 1 < ws.size()) {
+        const auto lo = static_cast<std::uint32_t>(ws[i + 1]);
+        if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+          const std::uint32_t cp = 0x10000u + (((wc - 0xD800u) << 10) | (lo - 0xDC00u));
+          out.append(CodepointToUtf8(cp));
+          ++i;
+          continue;
+        }
+      }
+    }
+    out.append(CodepointToUtf8(wc));
   }
   return out;
 }
@@ -73,6 +85,16 @@ std::wstring Utf8ToWide(std::string_view s) {
       const unsigned char b2 = static_cast<unsigned char>(s[i++]);
       const unsigned char b3 = static_cast<unsigned char>(s[i++]);
       cp = ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+    }
+    if (cp == 0) continue;
+    if constexpr (sizeof(wchar_t) == 2) {
+      if (cp >= 0x10000u && cp <= 0x10FFFFu) {
+        const std::uint32_t v = cp - 0x10000u;
+        out.push_back(static_cast<wchar_t>(0xD800u + (v >> 10)));
+        out.push_back(static_cast<wchar_t>(0xDC00u + (v & 0x3FFu)));
+        continue;
+      }
+      if (cp > 0x10FFFFu) cp = 0xFFFDu;
     }
     out.push_back(static_cast<wchar_t>(cp));
   }
@@ -105,8 +127,14 @@ const CachedHbFont* GetCachedHbFont(std::string_view font_key, std::span<const s
   entry->blob = hb_blob_create(reinterpret_cast<const char*>(bytes.data()),
                                static_cast<unsigned int>(bytes.size()),
                                HB_MEMORY_MODE_READONLY, nullptr, nullptr);
-  if (entry->blob) entry->face = hb_face_create(entry->blob, 0);
-  if (entry->face) entry->font = hb_font_create(entry->face);
+  if (entry->blob) {
+    hb_blob_make_immutable(entry->blob);
+    entry->face = hb_face_create(entry->blob, 0);
+  }
+  if (entry->face) {
+    hb_face_make_immutable(entry->face);
+    entry->font = hb_font_create(entry->face);
+  }
   if (entry->font) {
     const unsigned int u = std::max<unsigned int>(1, hb_face_get_upem(entry->face));
     entry->upem = static_cast<float>(u);
@@ -115,6 +143,7 @@ const CachedHbFont* GetCachedHbFont(std::string_view font_key, std::span<const s
     if (hb_font_get_h_extents(entry->font, &ext) && ext.ascender > 0) {
       entry->ascender_ratio = static_cast<float>(ext.ascender) / entry->upem;
     }
+    hb_font_make_immutable(entry->font);
   }
   const CachedHbFont* ptr = entry.get();
   cache.emplace(key, std::move(entry));
@@ -125,17 +154,25 @@ const huxerui::FontFamily* GetCachedHuxerFontFamily(std::string_view font_key,
                                                     std::span<const std::uint8_t> bytes) {
   if (bytes.empty()) return nullptr;
   static std::mutex mu;
-  static std::unordered_map<std::string, huxerui::FontFamily> cache;
+  static std::unordered_map<std::string, std::optional<huxerui::FontFamily>> cache;
   std::lock_guard<std::mutex> lock(mu);
   const std::string key(font_key);
-  if (auto it = cache.find(key); it != cache.end()) return &it->second;
+  if (auto it = cache.find(key); it != cache.end()) {
+    return it->second ? &*it->second : nullptr;
+  }
 
   huxerui::Bytes owned(bytes.size());
   std::memcpy(owned.data(), bytes.data(), bytes.size());
   std::vector<huxerui::Bytes> list;
   list.push_back(std::move(owned));
-  auto [it, _] = cache.emplace(key, huxerui::FontFamily::FromBytes(std::move(list)));
-  return &it->second;
+  std::optional<huxerui::FontFamily> loaded;
+  try {
+    loaded = huxerui::FontFamily::FromBytes(std::move(list));
+  } catch (...) {
+    loaded.reset();
+  }
+  auto [it, _] = cache.emplace(key, std::move(loaded));
+  return it->second ? &*it->second : nullptr;
 }
 
 // 2D affine matrix: [a c tx; b d ty; 0 0 1]
@@ -260,7 +297,7 @@ public:
     const tex::Font* prev = g2.getFont();
     if (font_) g2.setFont(font_.get());
     g2.drawText(text_, x, y);
-    if (prev) g2.setFont(prev);
+    g2.setFont(prev);
   }
 
 private:
@@ -276,7 +313,7 @@ public:
   const tex::Stroke& getStroke() const override { return stroke_; }
   void setStrokeWidth(float w) override { stroke_.lineWidth = w; }
   const tex::Font* getFont() const override { return font_; }
-  void setFont(const tex::Font* font) override { font_ = static_cast<const OfficeTexFont*>(font); }
+  void setFont(const tex::Font* font) override { font_ = dynamic_cast<const OfficeTexFont*>(font); }
 
   void translate(float dx, float dy) override { mat_.Translate(dx, dy); }
   void scale(float sx, float sy) override {
@@ -463,18 +500,25 @@ std::mutex& MicroTeXMutex() {
 }
 
 void EnsureMicroTeXInitializedLocked() {
-  static bool initialized = false;
-  if (initialized) return;
+  static bool attempted = false;
+  if (attempted) return;
+  attempted = true;
   // Initialize MicroTeX built-in compiled tables directly (no filesystem/env probing -> 100% iOS/Android/WASM safe)
   tex::NewCommandMacro::_init_();
   tex::DefaultTeXFont::_init_();
   tex::Formula::_init_();
   tex::TextRenderingBox::_init_();
-  initialized = true;
+}
+
+bool IsUnsafeLaTeXMacroInput(std::string_view latex) noexcept {
+  return latex.size() > 4096 ||
+         latex.find("\\newcommand") != std::string_view::npos ||
+         latex.find("\\renewcommand") != std::string_view::npos ||
+         latex.find("\\def") != std::string_view::npos;
 }
 
 std::shared_ptr<const MicroTeXDisplayList> GetCachedDisplayList(std::string_view expr, float text_size) {
-  if (expr.empty()) return nullptr;
+  if (expr.empty() || expr.size() > 4096) return nullptr;
   const int size_q = std::max(24, static_cast<int>(std::lround(std::clamp(text_size, 6.0F, 96.0F) * 4.0F)));
   const float quant_size = static_cast<float>(size_q) * 0.25F;
   std::string cache_key;
@@ -492,7 +536,7 @@ std::shared_ptr<const MicroTeXDisplayList> GetCachedDisplayList(std::string_view
   EnsureMicroTeXInitializedLocked();
   auto dl = std::make_shared<MicroTeXDisplayList>();
   const std::string latex_str = ConvertExpressionToLaTeX(expr);
-  if (!latex_str.empty()) {
+  if (!latex_str.empty() && !IsUnsafeLaTeXMacroInput(latex_str)) {
     try {
       tex::Formula formula(Utf8ToWide(latex_str));
       tex::TeXRenderBuilder builder;

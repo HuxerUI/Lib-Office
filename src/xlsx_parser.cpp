@@ -233,7 +233,11 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
             fi.underline = (!v || *v != "none");
           }
           if (auto sz = FindChildLocal(f, "sz")) {
-            if (auto v = AttrLocal(sz, "val")) fi.size_pt = ParseDouble(*v);
+            if (auto v = AttrLocal(sz, "val")) {
+              if (auto d = ParseDouble(*v); d && std::isfinite(*d) && *d > 0.0) {
+                fi.size_pt = std::clamp(*d, 1.0, 409.0);
+              }
+            }
           }
           if (auto col = FindChildLocal(f, "color")) {
             fi.color_rgb = ctx->palette.Resolve(col);
@@ -607,8 +611,11 @@ SheetRow ParseRowNode(const XlsxSharedContext& ctx, SharedFormulas& formulas,
             formulas[*id] = {cell.row, cell.col, cell.formula};
           } else if (auto it = formulas.find(*id); it != formulas.end()) {
             const auto& master = it->second;
-            cell.formula = ShiftFormulaReferences(master.formula, static_cast<int>(cell.row) - static_cast<int>(master.row),
-                                                  static_cast<int>(cell.col) - static_cast<int>(master.col));
+            const std::int64_t dr64 = static_cast<std::int64_t>(cell.row) - static_cast<std::int64_t>(master.row);
+            const std::int64_t dc64 = static_cast<std::int64_t>(cell.col) - static_cast<std::int64_t>(master.col);
+            const int dr = static_cast<int>(std::clamp<std::int64_t>(dr64, -1048576, 1048576));
+            const int dc = static_cast<int>(std::clamp<std::int64_t>(dc64, -16384, 16384));
+            cell.formula = ShiftFormulaReferences(master.formula, dr, dc);
           } else {
             cell.formula = "#REF!";
           }
@@ -1078,12 +1085,16 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
     sheet.normal_font_size_pt = font.size_pt.value_or(11.0);
   }
   auto column_styles = stream ? ColumnStyles{} : ReadColumnStyles(root);
-  const double digit = DigitWidthPx(sheet);
+  const double raw_digit = DigitWidthPx(sheet);
+  const double digit = (std::isfinite(raw_digit) && raw_digit > 0.5) ? std::clamp(raw_digit, 1.0, 64.0) : 7.0;
   const auto format = FindChildLocal(root, "sheetFormatPr");
-  sheet.default_row_height_pt = std::clamp(format.attribute("defaultRowHeight").as_double(15), 1.0, 409.5);
+  const double raw_rh = format.attribute("defaultRowHeight").as_double(15);
+  sheet.default_row_height_pt = std::isfinite(raw_rh) ? std::clamp(raw_rh, 1.0, 409.5) : 15.0;
+  const double raw_dcw = format.attribute("defaultColWidth").as_double(8.0);
+  const double raw_bcw = format.attribute("baseColWidth").as_double(8.0);
   sheet.default_col_width_px = format.attribute("defaultColWidth")
-      ? std::clamp(format.attribute("defaultColWidth").as_double() * digit, 1.0, 255 * digit)
-      : std::round(format.attribute("baseColWidth").as_double(8) * digit + 5);
+      ? (std::isfinite(raw_dcw) ? std::clamp(raw_dcw * digit, 1.0, 255.0 * digit) : 64.0)
+      : (std::isfinite(raw_bcw) ? std::clamp(std::round(raw_bcw * digit + 5.0), 1.0, 255.0 * digit) : 64.0);
   if (auto cols = FindChildLocal(root, "cols")) {
     for (pugi::xml_node cn : cols.children()) {
       if (NodeLocalName(cn) != "col") continue;
@@ -1326,8 +1337,9 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
           const std::uint32_t r1 = std::max(rng->start.row, rng->end.row);
           const std::uint32_t c0 = std::min(rng->start.col, rng->end.col);
           const std::uint32_t c1 = std::max(rng->start.col, rng->end.col);
-          for (std::uint32_t r = r0; r <= r1; ++r) {
-            for (std::uint32_t c = c0; c <= c1; ++c) {
+          std::size_t scanned = 0;
+          for (std::uint32_t r = r0; r <= r1 && scanned < 10000; ++r) {
+            for (std::uint32_t c = c0; c <= c1 && scanned < 10000; ++c, ++scanned) {
               if (const OfficeCell* cc = sheet.CellAt(r, c); cc && !cc->DisplayText().empty()) {
                 allowed.emplace_back(cc->DisplayText());
               }

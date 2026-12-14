@@ -1093,6 +1093,73 @@ void TestPivotTableEngineSlicerFilterAndRoundTrip() {
   EXPECT(ctrl.Document()->AsWorkbook()->sheets[1].pivot_tables.empty());
 }
 
+void TestSpreadsheetSafetyFormulasSortAndPivotRegressions() {
+  std::printf("Running TestSpreadsheetSafetyFormulasSortAndPivotRegressions...\n");
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("SafetyBook");
+  OfficeController ctrl(std::move(doc));
+  auto sh = ctrl.Spreadsheet();
+
+  // 1. Mixed numeric + text + empty sort (previously violated strict weak ordering)
+  EXPECT(sh.EditCell(1, 1, "Key"));
+  EXPECT(sh.EditCell(2, 1, "10"));
+  EXPECT(sh.EditCell(3, 1, "2text"));
+  EXPECT(sh.EditCell(4, 1, "3"));
+  EXPECT(sh.EditCell(5, 1, ""));
+  EXPECT(sh.EditCell(6, 1, "100"));
+  EXPECT(sh.EditCell(7, 1, "alpha"));
+  sh.SelectCell(2, 1);
+  EXPECT(sh.SortActiveSheetByColumn(true));
+  EXPECT(sh.SortActiveSheetByColumn(false));
+  EXPECT(sh.SortActiveSheetMultiColumn(1, true, 2, false));
+
+  // 2. Dynamic =SORT() on mixed types + recursion / OOM / O(1) NETWORKDAYS formula guards
+  EXPECT(sh.EditCell(1, 3, "=SORT(A2:A7)"));
+  const auto* ws = &ctrl.Document()->AsWorkbook()->sheets[0];
+  EXPECT(ws->CellAt(1, 3) && ws->CellAt(1, 3)->type != CellValueType::Error);
+
+  const std::string deep_parens = "=" + std::string(80, '(') + "1" + std::string(80, ')');
+  EXPECT(sh.EditCell(1, 5, deep_parens));
+  ws = &ctrl.Document()->AsWorkbook()->sheets[0];
+  EXPECT(ws->CellAt(1, 5) && ws->CellAt(1, 5)->raw_value == "#VALUE!");
+
+  const std::string deep_unary = "=" + std::string(80, '-') + "1";
+  EXPECT(sh.EditCell(2, 5, deep_unary));
+  ws = &ctrl.Document()->AsWorkbook()->sheets[0];
+  EXPECT(ws->CellAt(2, 5) && ws->CellAt(2, 5)->raw_value == "#VALUE!");
+
+  EXPECT(sh.EditCell(3, 5, "=COUNTBLANK(A1:Z100000)"));
+  EXPECT(sh.EditCell(4, 5, "=REPT(\"ABCDEF\",100000)"));
+  EXPECT(sh.EditCell(5, 5, "=NETWORKDAYS(1,500000)"));
+  ws = &ctrl.Document()->AsWorkbook()->sheets[0];
+  EXPECT(ws->CellAt(3, 5) && ws->CellAt(3, 5)->raw_value == "#VALUE!");
+  EXPECT(ws->CellAt(4, 5) && ws->CellAt(4, 5)->raw_value == "#VALUE!");
+  EXPECT(ws->CellAt(5, 5) && ws->CellAt(5, 5)->numeric_value.has_value() && *ws->CellAt(5, 5)->numeric_value > 350000.0);
+
+  // 3. HideActiveRow preserves sorted ws.rows invariant for CellAt binary search
+  EXPECT(sh.EditCell(20, 1, "Row20"));
+  sh.SelectCell(12, 1);
+  EXPECT(sh.HideActiveRow());
+  ws = &ctrl.Document()->AsWorkbook()->sheets[0];
+  EXPECT(ws->CellAt(20, 1) && ws->CellAt(20, 1)->DisplayText() == "Row20");
+
+  // 4. Failed CreatePivotTable with on_new_sheet must not leave active_sheet out of bounds
+  PivotTable bad_pt;
+  bad_pt.source_range = "InvalidRange";
+  bad_pt.value_fields = {PivotValueField{.field_name = "Sales", .aggregation = PivotAggregation::Sum}};
+  EXPECT(!sh.CreatePivotTable(bad_pt, true).has_value());
+  EXPECT(sh.ActiveSheetIndex() < ctrl.Document()->AsWorkbook()->sheets.size());
+
+  // 5. SelectCell clears stale formula draft when formula pick is inactive
+  sh.SetFormulaEditingDraft(false, "=SUM(A1");
+  sh.SelectCell(3, 3);
+  EXPECT(sh.ActiveFormulaDraft().empty());
+
+  // 6. Huge selection copy stays bounded (no OOM)
+  sh.SelectRange({{1, 1}, {50000, 20}});
+  const std::string tsv = ctrl.CopySelectionText();
+  EXPECT(!tsv.empty() && tsv.size() < 200'000);
+}
+
 } // namespace
 
 void RunSpreadsheetFeatureTests() {
@@ -1112,6 +1179,7 @@ void RunSpreadsheetFeatureTests() {
   TestOutlinesProtectionSparklinesAndPrintTitles();
   TestIconSetsFormulaCfValidationTracerAndPageBreakPreview();
   TestPivotTableEngineSlicerFilterAndRoundTrip();
+  TestSpreadsheetSafetyFormulasSortAndPivotRegressions();
 }
 
 } // namespace office_test

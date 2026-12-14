@@ -87,8 +87,10 @@ CellSelection SpreadsheetController::ActiveCellSelection() const { (void)impl_->
 void SpreadsheetController::SelectCell(std::uint32_t row, std::uint32_t col) const {
   const CellSelection next{std::max<std::uint32_t>(1, row), std::max<std::uint32_t>(1, col),
                            std::max<std::uint32_t>(1, row), std::max<std::uint32_t>(1, col)};
-  if (impl_->active_cell != next) {
+  const bool clear_formula_draft = !impl_->formula_pick_active && !impl_->formula_draft.empty();
+  if (impl_->active_cell != next || clear_formula_draft) {
     impl_->active_cell = next;
+    if (clear_formula_draft) impl_->formula_draft.clear();
     impl_->NotifyUiChanged();
   }
 }
@@ -98,8 +100,10 @@ void SpreadsheetController::SelectRange(CellRange range) const {
   const auto [end_row, end_col] = range.end;
   const CellSelection next{std::max<std::uint32_t>(1, start_row), std::max<std::uint32_t>(1, start_col),
                            std::max<std::uint32_t>(1, end_row), std::max<std::uint32_t>(1, end_col)};
-  if (impl_->active_cell != next) {
+  const bool clear_formula_draft = !impl_->formula_pick_active && !impl_->formula_draft.empty();
+  if (impl_->active_cell != next || clear_formula_draft) {
     impl_->active_cell = next;
+    if (clear_formula_draft) impl_->formula_draft.clear();
     impl_->NotifyUiChanged();
   }
 }
@@ -176,8 +180,9 @@ bool SpreadsheetController::ShowGridLines() const { (void)impl_->ObserveUi(); re
 void SpreadsheetController::SetShowGridLines(bool show) const {
   if (impl_->show_grid_lines == show) return;
   impl_->show_grid_lines = show;
-  if (auto* wb = impl_->doc ? impl_->doc->AsWorkbook() : nullptr; wb && impl_->active_sheet < wb->sheets.size()) {
-    wb->sheets[impl_->active_sheet].show_grid_lines = show;
+  if (impl_->doc && impl_->doc->AsWorkbook() && impl_->active_sheet < impl_->doc->AsWorkbook()->sheets.size()) {
+    impl_->DetachForCoalescedTyping();
+    impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].show_grid_lines = show;
   }
   impl_->NotifyUiChanged();
 }
@@ -1390,18 +1395,34 @@ bool SpreadsheetController::SortActiveSheetByColumn(bool ascending) const {
     for (const auto& c : r.cells) if (c.col == sort_col) return &c;
     return nullptr;
   };
-  std::stable_sort(data_rows.begin(), data_rows.end(), [&](const SheetRow& a, const SheetRow& b) {
-    const OfficeCell* ca = cell_of(a);
-    const OfficeCell* cb = cell_of(b);
-    if (!ca && !cb) return false;
-    if (!ca) return false;
-    if (!cb) return true;
-    if (ca->numeric_value.has_value() && cb->numeric_value.has_value()) {
-      return ascending ? (*ca->numeric_value < *cb->numeric_value)
-                       : (*ca->numeric_value > *cb->numeric_value);
+  auto compare_cells = [](const OfficeCell* ca, const OfficeCell* cb, bool asc) -> int {
+    const auto cell_rank = [](const OfficeCell* c) -> int {
+      if (!c) return 3;
+      if (c->numeric_value.has_value()) return std::isnan(*c->numeric_value) ? 2 : 0;
+      if (c->DisplayText().empty()) return 3;
+      return 1;
+    };
+    const int ra = cell_rank(ca);
+    const int rb = cell_rank(cb);
+    if (ra != rb) {
+      if (ra == 3) return 1;
+      if (rb == 3) return -1;
+      return asc ? (ra < rb ? -1 : 1) : (ra < rb ? 1 : -1);
     }
-    return ascending ? (ca->DisplayText() < cb->DisplayText())
-                     : (ca->DisplayText() > cb->DisplayText());
+    if (ra == 3 || ra == 2) return 0;
+    if (ra == 0) {
+      if (*ca->numeric_value < *cb->numeric_value) return asc ? -1 : 1;
+      if (*ca->numeric_value > *cb->numeric_value) return asc ? 1 : -1;
+      return 0;
+    }
+    const std::string_view sa = ca->DisplayText();
+    const std::string_view sb = cb->DisplayText();
+    if (sa < sb) return asc ? -1 : 1;
+    if (sa > sb) return asc ? 1 : -1;
+    return 0;
+  };
+  std::stable_sort(data_rows.begin(), data_rows.end(), [&](const SheetRow& a, const SheetRow& b) {
+    return compare_cells(cell_of(a), cell_of(b), ascending) < 0;
   });
   ReindexRows(ws, data_rows, 2);
   ws.rows.clear();
@@ -1431,10 +1452,21 @@ bool SpreadsheetController::SortActiveSheetMultiColumn(std::uint32_t primary_col
     const OfficeCell* cb = nullptr;
     for (const auto& c : a.cells) if (c.col == col) { ca = &c; break; }
     for (const auto& c : b.cells) if (c.col == col) { cb = &c; break; }
-    if (!ca && !cb) return 0;
-    if (!ca) return 1;
-    if (!cb) return -1;
-    if (ca->numeric_value.has_value() && cb->numeric_value.has_value()) {
+    const auto cell_rank = [](const OfficeCell* c) -> int {
+      if (!c) return 3;
+      if (c->numeric_value.has_value()) return std::isnan(*c->numeric_value) ? 2 : 0;
+      if (c->DisplayText().empty()) return 3;
+      return 1;
+    };
+    const int ra = cell_rank(ca);
+    const int rb = cell_rank(cb);
+    if (ra != rb) {
+      if (ra == 3) return 1;
+      if (rb == 3) return -1;
+      return asc ? (ra < rb ? -1 : 1) : (ra < rb ? 1 : -1);
+    }
+    if (ra == 3 || ra == 2) return 0;
+    if (ra == 0) {
       if (*ca->numeric_value < *cb->numeric_value) return asc ? -1 : 1;
       if (*ca->numeric_value > *cb->numeric_value) return asc ? 1 : -1;
       return 0;
@@ -1470,12 +1502,12 @@ bool SpreadsheetController::HideActiveRow() const {
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   const auto bounds = BoundsOf(impl_->active_cell);
   for (std::uint32_t r = bounds.first_row; r <= bounds.last_row; ++r) {
-    bool found = false;
-    for (auto& sr : ws.rows) {
-      if (sr.row_index == r) { sr.hidden = true; found = true; break; }
-    }
-    if (!found) {
-      ws.rows.push_back(SheetRow{.row_index = r, .hidden = true});
+    auto it = std::lower_bound(ws.rows.begin(), ws.rows.end(), r,
+                               [](const SheetRow& sr, std::uint32_t idx) { return sr.row_index < idx; });
+    if (it != ws.rows.end() && it->row_index == r) {
+      it->hidden = true;
+    } else {
+      ws.rows.insert(it, SheetRow{.row_index = r, .hidden = true});
     }
   }
   impl_->dirty = true;
@@ -1634,6 +1666,7 @@ std::optional<std::size_t> SpreadsheetController::DuplicateActiveSheet() const {
 bool SpreadsheetController::DeleteActiveSheet() const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->doc->AsWorkbook()->sheets.size() <= 1) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   impl_->PushUndoAndDetach();
   auto& sheets = impl_->doc->AsWorkbook()->sheets;
   sheets.erase(sheets.begin() + static_cast<std::ptrdiff_t>(impl_->active_sheet));
@@ -2895,10 +2928,12 @@ void SpreadsheetController::ClearFormulaTrace() const {
 }
 
 std::optional<CellPosition> SpreadsheetController::FormulaTraceCell() const {
+  (void)impl_->ObserveUi();
   return impl_->formula_trace_cell;
 }
 
 bool SpreadsheetController::PageBreakPreviewMode() const {
+  (void)impl_->ObserveUi();
   return impl_->page_break_preview;
 }
 
@@ -3175,7 +3210,6 @@ std::optional<std::size_t> SpreadsheetController::CreatePivotTable(PivotTable sp
     ns.sheet_id = std::to_string(wb.sheets.size() + 1);
     wb.sheets.push_back(std::move(ns));
     dst_idx = wb.sheets.size() - 1;
-    impl_->active_sheet = dst_idx;
   }
   if (spec.name.empty()) {
     spec.name = "PivotTable" + std::to_string(wb.sheets[dst_idx].pivot_tables.size() + 1);
@@ -3183,6 +3217,9 @@ std::optional<std::size_t> SpreadsheetController::CreatePivotTable(PivotTable sp
   if (!MaterializePivotTable(wb, dst_idx, spec)) {
     impl_->RollbackUndoDetach();
     return std::nullopt;
+  }
+  if (on_new_sheet) {
+    impl_->active_sheet = dst_idx;
   }
   wb.sheets[dst_idx].pivot_tables.push_back(std::move(spec));
   const std::size_t pidx = wb.sheets[dst_idx].pivot_tables.size() - 1;
@@ -3243,6 +3280,8 @@ std::size_t SpreadsheetController::RefreshAllPivotTables() const {
   if (refreshed > 0) {
     impl_->dirty = true;
     impl_->NotifyDocChanged();
+  } else {
+    impl_->RollbackUndoDetach();
   }
   return refreshed;
 }

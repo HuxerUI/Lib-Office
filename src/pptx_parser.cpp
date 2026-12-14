@@ -58,7 +58,7 @@ OfficeParagraph ParseDrawingParagraph(pugi::xml_node p_node,
     }
     std::uint32_t lvl = 0;
     if (auto l = AttrLocal(ppr, "lvl")) {
-      if (auto n = ParseInt(*l); n && *n >= 0) lvl = static_cast<std::uint32_t>(*n);
+      if (auto n = ParseInt(*l); n && *n >= 0) lvl = static_cast<std::uint32_t>(std::min<std::int64_t>(*n, 16));
     }
     const bool no_bu = static_cast<bool>(FindChildLocal(ppr, "buNone"));
     const bool auto_bu = static_cast<bool>(FindChildLocal(ppr, "buAutoNum"));
@@ -202,11 +202,17 @@ void ParseDescrMeta(std::string_view descr, SlideElement& el) {
     else if (tok == "trig=after") el.animation_trigger = AnimationTrigger::AfterPrevious;
     else if (tok == "trig=click") el.animation_trigger = AnimationTrigger::OnClick;
     else if (tok.rfind("dur=", 0) == 0) {
-      if (auto v = ParsePptDouble(tok.substr(4))) el.animation_duration_ms = static_cast<std::uint32_t>(std::clamp(*v, 100.0, 10000.0));
+      if (auto v = ParsePptDouble(tok.substr(4)); v && std::isfinite(*v)) {
+        el.animation_duration_ms = static_cast<std::uint32_t>(std::clamp(*v, 100.0, 10000.0));
+      }
     } else if (tok.rfind("delay=", 0) == 0) {
-      if (auto v = ParsePptDouble(tok.substr(6))) el.animation_delay_ms = static_cast<std::uint32_t>(std::clamp(*v, 0.0, 10000.0));
+      if (auto v = ParsePptDouble(tok.substr(6)); v && std::isfinite(*v)) {
+        el.animation_delay_ms = static_cast<std::uint32_t>(std::clamp(*v, 0.0, 10000.0));
+      }
     } else if (tok.rfind("ord=", 0) == 0) {
-      if (auto v = ParsePptDouble(tok.substr(4))) el.animation_order = static_cast<std::uint32_t>(std::max(0.0, *v));
+      if (auto v = ParsePptDouble(tok.substr(4)); v && std::isfinite(*v)) {
+        el.animation_order = static_cast<std::uint32_t>(std::clamp(*v, 0.0, 100000.0));
+      }
     }
     if (semi == std::string_view::npos) break;
     pos = semi + 1;
@@ -500,8 +506,12 @@ OfficeTable ParseDrawingTable(pugi::xml_node tbl_node,
       if (tc.type() != pugi::node_element || NodeLocalName(tc) != "tc") continue;
       OfficeTableCell cell;
       cell.is_header = first;
-      if (auto gs = AttrLocal(tc, "gridSpan")) if (auto n = ParseInt(*gs); n && *n >= 1) cell.col_span = static_cast<std::uint32_t>(*n);
-      if (auto rs = AttrLocal(tc, "rowSpan")) if (auto n = ParseInt(*rs); n && *n >= 1) cell.row_span = static_cast<std::uint32_t>(*n);
+      if (auto gs = AttrLocal(tc, "gridSpan")) {
+        if (auto n = ParseInt(*gs); n && *n >= 1) cell.col_span = static_cast<std::uint32_t>(std::min<std::int64_t>(*n, 1024));
+      }
+      if (auto rs = AttrLocal(tc, "rowSpan")) {
+        if (auto n = ParseInt(*rs); n && *n >= 1) cell.row_span = static_cast<std::uint32_t>(std::min<std::int64_t>(*n, 1024));
+      }
       if (auto hm = AttrLocal(tc, "hMerge"); hm && (*hm == "1" || *hm == "true")) cell.is_merged_continuation = true;
       if (auto vm = AttrLocal(tc, "vMerge"); vm && (*vm == "1" || *vm == "true")) cell.is_merged_continuation = true;
       if (auto txb = FindChildLocal(tc, "txBody")) cell.paragraphs = ParseTextBody(txb, rels, fonts_used);
@@ -659,15 +669,17 @@ void ParseShapeTree(const PackageImpl& pkg,
                     std::vector<std::string>* fonts_used,
                     pugi::xml_node tree,
                     const RelationshipMap& rels,
-                    std::vector<SlideElement>& out, const DrawingTheme& theme) {
+                    std::vector<SlideElement>& out, const DrawingTheme& theme,
+                    int depth = 0, std::vector<std::string>* visited_parts = nullptr) {
+  if (depth > 16) return;
   for (pugi::xml_node c : tree.children()) {
     if (c.type() != pugi::node_element) continue;
     const std::string_view ln = NodeLocalName(c);
     if (ln == "AlternateContent") {
       if (auto ch = FindChildLocal(c, "Choice")) {
-        ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, ch, rels, out, theme);
+        ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, ch, rels, out, theme, depth + 1, visited_parts);
       } else if (auto fb = FindChildLocal(c, "Fallback")) {
-        ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, fb, rels, out, theme);
+        ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, fb, rels, out, theme, depth + 1, visited_parts);
       }
       continue;
     }
@@ -845,13 +857,19 @@ void ParseShapeTree(const PackageImpl& pkg,
             }
           }
         }
-        if (!drawing_part.empty()) {
-          if (auto dr_xml = pkg.ReadXmlPart(drawing_part); dr_xml.Succeeded()) {
-            const RelationshipMap dr_rels = pkg.LoadRelationships(drawing_part);
-            pugi::xml_node dr_root = dr_xml.Value().document_element();
-            ResolveSlideTheme(dr_root, theme);
-            if (auto dsp_tree = FindChildLocal(dr_root, "spTree")) {
-              ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, dsp_tree, dr_rels, el.children, theme);
+        if (!drawing_part.empty() && depth < 8) {
+          std::vector<std::string> local_visited;
+          std::vector<std::string>* vp = visited_parts ? visited_parts : &local_visited;
+          if (std::find(vp->begin(), vp->end(), drawing_part) == vp->end()) {
+            vp->push_back(drawing_part);
+            if (auto dr_xml = pkg.ReadXmlPart(drawing_part); dr_xml.Succeeded()) {
+              const RelationshipMap dr_rels = pkg.LoadRelationships(drawing_part);
+              pugi::xml_node dr_root = dr_xml.Value().document_element();
+              ResolveSlideTheme(dr_root, theme);
+              if (auto dsp_tree = FindChildLocal(dr_root, "spTree")) {
+                ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, dsp_tree, dr_rels, el.children, theme,
+                               depth + 1, vp);
+              }
             }
           }
         }
@@ -939,7 +957,7 @@ void ParseShapeTree(const PackageImpl& pkg,
       grp.child_y_pt = origin.attribute("y").as_double() / kEmuPerPoint;
       grp.child_width_pt = extent.attribute("cx").as_double() / kEmuPerPoint;
       grp.child_height_pt = extent.attribute("cy").as_double() / kEmuPerPoint;
-      ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, c, rels, grp.children, theme);
+      ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, c, rels, grp.children, theme, depth + 1, visited_parts);
       if (!grp.children.empty()) out.push_back(std::move(grp));
     }
   }

@@ -2023,16 +2023,17 @@ bool WordController::MergeTableCells(std::size_t block_index, TableCellRange ran
   if (cur_tbl.rows.empty()) return false;
   if (r0 > r1) std::swap(r0, r1);
   if (c0 > c1) std::swap(c0, c1);
+  if (r0 >= cur_tbl.rows.size()) return false;
   if (r1 >= cur_tbl.rows.size()) r1 = cur_tbl.rows.size() - 1;
+  std::size_t max_c = 0;
+  for (const auto& row : cur_tbl.rows) max_c = std::max(max_c, row.cells.size());
+  if (max_c == 0 || c0 >= max_c) return false;
+  if (c1 >= max_c) c1 = max_c - 1;
   if (r0 == r1 && c0 == c1) return false;
 
   impl_->PushUndoAndDetach();
   auto& tbl = impl_->doc->AsWord()->blocks[block_index].table;
   // Normalize row lengths to rectangular grid
-  std::size_t max_c = 0;
-  for (const auto& row : tbl.rows) max_c = std::max(max_c, row.cells.size());
-  if (c1 >= max_c) c1 = (max_c > 0) ? max_c - 1 : 0;
-  if (r0 == r1 && c0 == c1) { impl_->RollbackUndoDetach(); return false; }
   for (auto& row : tbl.rows) {
     while (row.cells.size() < max_c) row.cells.emplace_back();
   }
@@ -2128,10 +2129,12 @@ bool WordController::SplitTableCell(std::size_t block_index, std::size_t row, st
       } else {
         nc.is_merged_continuation = true;
         // Find the owning anchor cell covering (r, col) and widen its col_span
-        std::size_t owner_c = std::min(col, cells.size() - 1);
-        while (owner_c > 0 && cells[owner_c].is_merged_continuation) --owner_c;
-        if (owner_c < cells.size() && !cells[owner_c].is_merged_continuation) {
-          cells[owner_c].col_span += 1;
+        if (!cells.empty()) {
+          std::size_t owner_c = std::min(col, cells.size() - 1);
+          while (owner_c > 0 && cells[owner_c].is_merged_continuation) --owner_c;
+          if (owner_c < cells.size() && !cells[owner_c].is_merged_continuation) {
+            cells[owner_c].col_span += 1;
+          }
         }
       }
       cells.insert(cells.begin() + static_cast<std::ptrdiff_t>(ins_c), std::move(nc));
@@ -2775,14 +2778,15 @@ bool OfficeController::ApplyCopiedFormatToSelection() const {
   if (!impl_->doc || !impl_->copied_format.valid) return false;
   const auto& f = impl_->copied_format;
   if (impl_->doc->AsWord()) {
-    auto& cur = impl_->doc->AsWord()->blocks;
+    const auto& cur = impl_->doc->AsWord()->blocks;
     if (impl_->selected_block >= cur.size()) return false;
     if (cur[impl_->selected_block].kind != BlockKind::Paragraph && cur[impl_->selected_block].kind != BlockKind::Table) {
       return false;
     }
     impl_->PushUndoAndDetach();
-    if (cur[impl_->selected_block].kind == BlockKind::Paragraph && !impl_->word_selection.HasRange()) {
-      auto& p = impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph;
+    auto& blocks = impl_->doc->AsWord()->blocks;
+    if (blocks[impl_->selected_block].kind == BlockKind::Paragraph && !impl_->word_selection.HasRange()) {
+      auto& p = blocks[impl_->selected_block].paragraph;
       p.shading_rgb = f.shading_rgb;
       p.align = f.align;
       p.line_spacing = f.line_spacing;
@@ -3313,6 +3317,8 @@ std::size_t WordController::UpdateCrossReferences() const {
   if (updated > 0) {
     impl_->dirty = true;
     impl_->NotifyDocChanged();
+  } else {
+    impl_->RollbackUndoDetach();
   }
   return updated;
 }

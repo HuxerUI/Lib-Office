@@ -78,7 +78,8 @@ float ResolveLineAdvance(float natural_height, double line_spacing, ParagraphLin
   const float distance = std::max(0.1F, static_cast<float>(height.points) * point_scale);
   if (height.rule == LineHeightRule::Exact) return distance;
   if (height.rule == LineHeightRule::AtLeast) return std::max(natural_height, distance);
-  return natural_height * static_cast<float>(std::clamp(line_spacing, 0.1, 20.0));
+  const double safe_ls = std::isfinite(line_spacing) ? std::clamp(line_spacing, 0.1, 20.0) : 1.0;
+  return natural_height * static_cast<float>(safe_ls);
 }
 
 std::vector<float> DistributeJustifyGaps(float extra_width, std::size_t gap_count) {
@@ -435,9 +436,11 @@ std::size_t ParagraphLayout::SegmentFor(TextOffset offset, TextAffinity affinity
 }
 
 std::size_t ParagraphLayout::LineIndex(TextPosition position) const {
+  if (segments_.empty()) return 0;
   if (segments_.size() == 1) {
     const auto& s = segments_.front();
-    return s.layout.LineIndex({std::clamp<TextOffset>(position.offset, 0, s.range.end), position.affinity});
+    const TextOffset local = std::clamp<TextOffset>(position.offset - s.range.start, 0, s.range.end - s.range.start);
+    return s.layout.LineIndex({local, position.affinity});
   }
   return segments_[SegmentFor(position.offset, position.affinity)].line;
 }
@@ -449,6 +452,7 @@ TextPosition ParagraphLayout::HitTest(Point point) const {
     const TextPosition p = s.layout.HitTest({point.x - s.offset.x, point.y - s.offset.y});
     return {p.offset + s.range.start, p.affinity};
   }
+  if (lines_.empty()) return {};
   std::size_t li = lines_.size() - 1;
   for (std::size_t i = 0; i < lines_.size(); ++i) {
     if (point.y < lines_[i].bounds.y + lines_[i].bounds.height) {

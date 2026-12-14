@@ -893,6 +893,37 @@ void TestSlideMasterMorphMotionPathAudioAndPngHandoutExport() {
   EXPECT(ctrl.Document()->AsPresentation()->master.elements.empty());
 }
 
+void TestPresentationSafetyAndAddImageRegressions() {
+  std::printf("Running TestPresentationSafetyAndAddImageRegressions...\n");
+  OfficeDocument doc = OfficeDocument::CreatePresentation("SafetyDeck");
+  OfficeController ctrl(std::move(doc));
+  auto ppt = ctrl.Presentation();
+
+  // 1. AddImage preserves element name (no use-after-move on asset.alt_text)
+  Bytes fake_png = {std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47}};
+  EXPECT(ppt.AddImage(fake_png, "hero.png", "Hero Banner"));
+  const auto& els = ctrl.Document()->AsPresentation()->slides[0].elements;
+  EXPECT(!els.empty() && els.back().name == "Hero Banner");
+
+  // 2. OOB MoveElementsBy rolls back undo cleanly
+  const bool can_undo_before = ctrl.CanUndo();
+  EXPECT(!ppt.MoveElementsBy({999}, 10.0, 10.0));
+  EXPECT(ctrl.CanUndo() == can_undo_before);
+
+  // 3. SlideToPng handles NaN / extreme element coordinates safely
+  OfficeDocument nan_deck = OfficeDocument::CreatePresentation("NaNDeck");
+  SlideElement bad;
+  bad.kind = SlideElementKind::Shape;
+  bad.x_pt = std::numeric_limits<double>::quiet_NaN();
+  bad.y_pt = 1e12;
+  bad.width_pt = 1e12;
+  bad.height_pt = -50.0;
+  bad.fill_rgb = "2563EB";
+  nan_deck.AsPresentation()->slides[0].elements.push_back(std::move(bad));
+  auto png = OfficeExporter::SlideToPng(nan_deck, 0, 320, 180);
+  EXPECT(png.Succeeded() && png.Value().size() > 64);
+}
+
 } // namespace
 
 void RunPresentationFeatureTests() {
@@ -905,6 +936,7 @@ void RunPresentationFeatureTests() {
   TestStage8AnimationTimelineAndTimingRoundTrip();
   TestCustomGeometryAndSmartArtRoundTrip();
   TestSlideMasterMorphMotionPathAudioAndPngHandoutExport();
+  TestPresentationSafetyAndAddImageRegressions();
   std::printf("Running TestSlideRichTextShapesGroupTableChartsAndRoundTrip...\n");
   TestSlideRichTextShapesGroupTableChartsAndRoundTrip();
   std::printf("Running TestSlideAnimationsMasterPresenterAndRoundTrip...\n");

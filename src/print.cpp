@@ -270,7 +270,7 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
           }
 
           if (!para.shading_rgb.empty()) {
-            p.DrawRect({a.x + indent, cmd.y, a.width - indent, cmd.height - 4.0F},
+            p.DrawRect({a.x + indent, cmd.y, std::max(0.0F, a.width - indent), std::max(0.0F, cmd.height - 4.0F)},
                        internal::ParseHexColor(para.shading_rgb, Color::Rgb(244, 247, 252)), CornerRadii{2.0F});
           }
 
@@ -314,9 +314,9 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
           p.DrawLine({a.x, cmd.y + 7.0F}, {a.x + a.width, cmd.y + 7.0F}, Color::Rgb(196, 204, 216),
                      StrokeStyle{.width = 0.8F});
         } else if (blk.kind == BlockKind::Chart) {
-          p.DrawBorder({a.x, cmd.y + 4.0F, a.width, cmd.height - 10.0F}, Color::Rgb(200, 208, 220),
+          p.DrawBorder({a.x, cmd.y + 4.0F, a.width, std::max(0.0F, cmd.height - 10.0F)}, Color::Rgb(200, 208, 220),
                        StrokeStyle{.width = 0.8F}, CornerRadii{4.0F});
-          p.DrawText({a.x + 12.0F, cmd.y + 12.0F, a.width - 24.0F, 20.0F}, blk.chart.title,
+          p.DrawText({a.x + 12.0F, cmd.y + 12.0F, std::max(0.0F, a.width - 24.0F), 20.0F}, blk.chart.title,
                      TextStyle{Font::System(11.0F).WithWeight(FontWeight::Bold), Color::Rgb(30, 36, 46)});
         } else if (blk.kind == BlockKind::Toc) {
           p.DrawText({a.x, cmd.y + 2.0F, a.width, 18.0F},
@@ -325,7 +325,7 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
           float ey = cmd.y + 24.0F;
           for (const auto& e : blk.toc.entries) {
             const float ind = static_cast<float>(e.level > 1 ? (e.level - 1) * 14 : 0);
-            p.DrawText({a.x + ind, ey, a.width - ind - 36.0F, 14.0F}, e.title,
+            p.DrawText({a.x + ind, ey, std::max(0.0F, a.width - ind - 36.0F), 14.0F}, e.title,
                        TextStyle{Font::System(9.5F), Color::Rgb(42, 52, 66)});
             if (blk.toc.show_page_numbers) {
               p.DrawText({a.x + a.width - 32.0F, ey, 32.0F, 14.0F}, std::to_string(e.page_number),
@@ -533,10 +533,16 @@ print::PrintResult<std::vector<print::PagePainter>> PaginatePresentation(
         {print::PrintErrorCode::InvalidDocument, "Presentation has no slides."});
   }
   const Rect area = geom.printable_area;
+  if (!std::isfinite(area.width) || !std::isfinite(area.height) || area.width <= 0.0F || area.height <= 0.0F) {
+    return print::PrintResult<std::vector<print::PagePainter>>::Failure(
+        {print::PrintErrorCode::InvalidDocument, "Printable area is empty."});
+  }
   // Lay out at slide size so a small print area does not trigger thumbnail detail limits.
+  const double raw_sw = std::isfinite(pres->slide_width_pt) ? pres->slide_width_pt : 960.0;
+  const double raw_sh = std::isfinite(pres->slide_height_pt) ? pres->slide_height_pt : 540.0;
   const Rect stage{0, 0,
-                   static_cast<float>(std::max(100.0, pres->slide_width_pt)),
-                   static_cast<float>(std::max(100.0, pres->slide_height_pt))};
+                   static_cast<float>(std::max(100.0, raw_sw)),
+                   static_cast<float>(std::max(100.0, raw_sh))};
   const float scale = std::min(area.width / stage.width, area.height / stage.height);
   const Transform2D fit{
       .m11 = scale, .m22 = scale,

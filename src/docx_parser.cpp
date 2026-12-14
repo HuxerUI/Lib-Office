@@ -924,7 +924,9 @@ void ApplyParagraphProperties(DocxCtx& ctx, pugi::xml_node ppr, OfficeParagraph&
     std::uint32_t ilvl = 0;
     std::string nid;
     if (auto lv = FindChildLocal(np, "ilvl")) {
-      if (auto v = AttrLocal(lv, "val")) if (auto n = ParseInt(*v); n && *n >= 0) ilvl = static_cast<std::uint32_t>(*n);
+      if (auto v = AttrLocal(lv, "val")) {
+        if (auto n = ParseInt(*v); n && *n >= 0) ilvl = static_cast<std::uint32_t>(std::min<std::int64_t>(*n, 16));
+      }
     }
     if (auto ni = FindChildLocal(np, "numId")) {
       if (auto v = AttrLocal(ni, "val")) nid = std::string(*v);
@@ -1181,7 +1183,9 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
         active_vmerge.erase(logical_col);
       }
       // Store every covered grid position so editing and saving use the same column indices.
-      const auto extra = std::min<std::size_t>({cell.col_span - 1, 16383, ctx.opts.max_cells - ctx.cell_counter});
+      const std::size_t remaining = (ctx.cell_counter < ctx.opts.max_cells)
+                                        ? (ctx.opts.max_cells - ctx.cell_counter) : 0;
+      const auto extra = std::min<std::size_t>({cell.col_span > 0 ? cell.col_span - 1 : 0, 16383, remaining});
       cell.col_span = static_cast<std::uint32_t>(extra + 1);
       logical_col += cell.col_span;
       row.cells.push_back(std::move(cell));

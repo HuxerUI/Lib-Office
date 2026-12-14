@@ -417,6 +417,26 @@ void RunExportTests() {
       EXPECT(Has(ep_str, "/P -3904 "));
       // Plaintext URI must be encrypted, not exposed raw inside the encrypted PDF
       EXPECT(!Has(ep_str, "https://huxerui.dev/docs"));
+
+      // Malformed UTF-8 bytes must not throw during JSON / Chunk JSON export
+      auto bad_utf8_doc = OfficeDocument::CreateWord("Bad\xFFUtf8");
+      bad_utf8_doc.AppendParagraph("Valid prefix \xFE\xFF suffix");
+      const std::string safe_json = OfficeExporter::ToJson(bad_utf8_doc);
+      EXPECT(!safe_json.empty() && Has(safe_json, "Valid prefix"));
+      const auto safe_chunks = DocumentChunker().Chunk(bad_utf8_doc);
+      const std::string safe_chunk_json = DocumentChunker::ToJson(safe_chunks);
+      EXPECT(!safe_chunk_json.empty());
+
+      // Malformed CFBF container with cyclic FAT must fail gracefully (no hang/OOM)
+      Bytes bad_cfbf(1536, std::byte{0});
+      const std::uint8_t sig[8] = {0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1};
+      for (std::size_t i = 0; i < 8; ++i) bad_cfbf[i] = std::byte{sig[i]};
+      bad_cfbf[30] = std::byte{9}; // sector shift = 9 (512B)
+      // DIFAT[0] = 0 -> FAT at sector 0 -> sector 0 points to 0 (self-loop!)
+      ParseOptions bad_opts;
+      bad_opts.open.password = "test";
+      auto bad_res = OfficeDocument::Open(bad_cfbf, bad_opts);
+      EXPECT(!bad_res.Succeeded());
     }
   }
 }

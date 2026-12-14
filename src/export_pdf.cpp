@@ -523,18 +523,19 @@ void DrawVectorChart(PdfRenderContext& ctx, PdfPage& page, const OfficeChart& ch
   if (ch.kind == ChartKind::Pie) {
     const auto& vals = *all_series.front();
     double sum = 0.0;
-    for (double v : vals) sum += std::max(0.0, v);
-    if (sum <= 1e-9) return;
+    for (double v : vals) if (std::isfinite(v) && v > 0.0) sum += v;
+    if (!std::isfinite(sum) || sum <= 1e-9) return;
     const double r = std::min(plot_w, plot_h) * 0.42;
     const double cx = plot_x + plot_w * 0.38;
     const double cy = plot_y + plot_h * 0.5;
     double angle = -kPi * 0.5;
     for (std::size_t i = 0; i < vals.size(); ++i) {
-      const double frac = std::max(0.0, vals[i]) / sum;
+      const double safe_v = (std::isfinite(vals[i]) && vals[i] > 0.0) ? vals[i] : 0.0;
+      const double frac = std::clamp(safe_v / sum, 0.0, 1.0);
       const double span = frac * 2.0 * kPi;
       std::vector<std::pair<double, double>> poly;
       poly.emplace_back(cx, cy);
-      const int steps = std::max(6, static_cast<int>(std::ceil(span / 0.2)));
+      const int steps = std::clamp(static_cast<int>(std::ceil(span / 0.2)), 6, 96);
       for (int s = 0; s <= steps; ++s) {
         const double a = angle + span * (static_cast<double>(s) / static_cast<double>(steps));
         poly.emplace_back(cx + std::cos(a) * r, cy + std::sin(a) * r);
@@ -675,13 +676,15 @@ void DrawCustomPathsToPdf(PdfPage& page, const SlideElement& el, double x, doubl
           break;
         }
         case CustomPathOp::ArcTo: {
+          if (!std::isfinite(cmd.x) || !std::isfinite(cmd.y) || !std::isfinite(cmd.x1) || !std::isfinite(cmd.y1)) break;
           const double rx = std::max(0.5, cmd.x * sx);
           const double ry = std::max(0.5, cmd.y * sy);
+          const double sweep_deg = std::clamp(cmd.y1, -720.0, 720.0);
           const double st = cmd.x1 * kPi / 180.0;
-          const double sw = cmd.y1 * kPi / 180.0;
+          const double sw = sweep_deg * kPi / 180.0;
           const double acx = cur_x - rx * std::cos(st);
           const double acy = cur_y - ry * std::sin(st);
-          const int segs = std::max(6, static_cast<int>(std::ceil(std::fabs(cmd.y1) / 15.0)));
+          const int segs = std::clamp(static_cast<int>(std::ceil(std::fabs(sweep_deg) / 15.0)), 6, 96);
           for (int si = 1; si <= segs; ++si) {
             const double a = st + sw * (static_cast<double>(si) / static_cast<double>(segs));
             cur_x = acx + rx * std::cos(a);
@@ -1250,11 +1253,12 @@ void RenderWorkbookToPdfPages(PdfRenderContext& ctx, const Workbook& wb, const P
 
   for (const auto& ws : wb.sheets) {
     if (ws.visibility != SheetVisibility::Visible) continue;
-    const std::uint32_t max_r = std::max<std::uint32_t>(ws.max_row, 1);
+    const std::uint32_t max_r = std::clamp<std::uint32_t>(std::max<std::uint32_t>(ws.max_row, 1), 1, 20000);
     const std::uint32_t max_c = std::clamp<std::uint32_t>(std::max<std::uint32_t>(ws.max_col, 1), 1, 20);
     const double usable_w = std::max(120.0, pw - m * 2.0 - hdr_col_w);
+    const double usable_h = std::max(row_h, ph - m * 2.0 - 44.0);
     const std::uint32_t cols_per_page = std::max<std::uint32_t>(1, std::min<std::uint32_t>(max_c, 8));
-    const std::uint32_t rows_per_page = std::max<std::uint32_t>(1, static_cast<std::uint32_t>((ph - m * 2.0 - 44.0) / row_h));
+    const std::uint32_t rows_per_page = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(usable_h / row_h));
 
     // Parse optional _xlnm.Print_Titles repeating rows ("1:2") and columns ("A:B")
     std::uint32_t title_r0 = 0, title_r1 = 0, title_c0 = 0, title_c1 = 0;
@@ -1266,6 +1270,7 @@ void RenderWorkbookToPdfPages(PdfRenderContext& ctx, const Workbook& wb, const P
         title_r0 = static_cast<std::uint32_t>(std::stoul(col == std::string::npos ? cleaned : cleaned.substr(0, col)));
         title_r1 = static_cast<std::uint32_t>(std::stoul(col == std::string::npos ? cleaned : cleaned.substr(col + 1)));
         if (title_r0 > title_r1) std::swap(title_r0, title_r1);
+        title_r1 = std::min(title_r1, title_r0 + 16);
       } catch (...) {
         title_r0 = title_r1 = 0;
       }
@@ -1595,6 +1600,7 @@ struct PdfEncryptorV5R6 {
 
   static std::vector<std::uint8_t> HashMd(mbedtls_md_type_t type, std::span<const std::uint8_t> data) {
     const mbedtls_md_info_t* info = mbedtls_md_info_from_type(type);
+    if (!info) return std::vector<std::uint8_t>(32, 0);
     std::vector<std::uint8_t> out(mbedtls_md_get_size(info), 0);
     (void)mbedtls_md(info, data.data(), data.size(), out.data());
     return out;
@@ -1635,10 +1641,11 @@ struct PdfEncryptorV5R6 {
       const mbedtls_md_type_t md = (rem == 0) ? MBEDTLS_MD_SHA256
                                               : ((rem == 1) ? MBEDTLS_MD_SHA384 : MBEDTLS_MD_SHA512);
       K = HashMd(md, E);
-      if (round >= 63 && E.back() <= static_cast<std::uint8_t>(round - 31)) break;
+      if (K.size() < 32) K.resize(32, 0);
+      if (round >= 256 || (round >= 63 && !E.empty() && E.back() <= static_cast<std::uint8_t>(round - 31))) break;
     }
     std::array<std::uint8_t, 32> res{};
-    std::memcpy(res.data(), K.data(), 32);
+    if (K.size() >= 32) std::memcpy(res.data(), K.data(), 32);
     return res;
   }
 
@@ -2154,13 +2161,15 @@ OfficeResult<Bytes> OfficeExporter::SlideToPng(const OfficeDocument& doc,
 
   std::vector<std::uint8_t> rgba(static_cast<std::size_t>(W) * H * 4, 255);
   auto to_u8 = [](double v) -> std::uint8_t {
-    return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(v * 255.0)), 0, 255));
+    if (!std::isfinite(v)) return 0;
+    return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0)), 0, 255));
   };
   auto fill_rect = [&](int x0, int y0, int rw, int rh, PdfRgb c, double alpha = 1.0) {
+    if (rw <= 0 || rh <= 0) return;
     const int rx0 = std::clamp(x0, 0, static_cast<int>(W));
     const int ry0 = std::clamp(y0, 0, static_cast<int>(H));
-    const int rx1 = std::clamp(x0 + rw, 0, static_cast<int>(W));
-    const int ry1 = std::clamp(y0 + rh, 0, static_cast<int>(H));
+    const int rx1 = std::clamp(static_cast<int>(std::min<std::int64_t>(static_cast<std::int64_t>(x0) + rw, W)), 0, static_cast<int>(W));
+    const int ry1 = std::clamp(static_cast<int>(std::min<std::int64_t>(static_cast<std::int64_t>(y0) + rh, H)), 0, static_cast<int>(H));
     const std::uint8_t cr = to_u8(c.r), cg = to_u8(c.g), cb = to_u8(c.b);
     for (int y = ry0; y < ry1; ++y) {
       std::uint8_t* row = rgba.data() + static_cast<std::size_t>(y) * W * 4;
@@ -2196,10 +2205,14 @@ OfficeResult<Bytes> OfficeExporter::SlideToPng(const OfficeDocument& doc,
   fill_rect(0, 0, static_cast<int>(W), std::max(4, static_cast<int>(std::lround(6.0 * sy))), accent);
 
   auto draw_el = [&](const SlideElement& el) {
-    const int ex = static_cast<int>(std::lround(el.x_pt * sx));
-    const int ey = static_cast<int>(std::lround(el.y_pt * sy));
-    const int ew = std::max(8, static_cast<int>(std::lround((el.width_pt > 1.0 ? el.width_pt : 240.0) * sx)));
-    const int eh = std::max(8, static_cast<int>(std::lround((el.height_pt > 1.0 ? el.height_pt : 64.0) * sy)));
+    const auto safe_px = [](double v) -> int {
+      if (!std::isfinite(v)) return 0;
+      return static_cast<int>(std::lround(std::clamp(v, -100000.0, 100000.0)));
+    };
+    const int ex = safe_px(el.x_pt * sx);
+    const int ey = safe_px(el.y_pt * sy);
+    const int ew = std::max(8, safe_px((el.width_pt > 1.0 ? el.width_pt : 240.0) * sx));
+    const int eh = std::max(8, safe_px((el.height_pt > 1.0 ? el.height_pt : 64.0) * sy));
     if (!el.fill_rgb.empty()) {
       fill_rect(ex, ey, ew, eh, ParseRgbHex(el.fill_rgb), std::clamp(el.opacity, 0.1, 1.0));
     } else if (el.kind == SlideElementKind::Audio) {

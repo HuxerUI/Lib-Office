@@ -80,7 +80,7 @@ std::string RenderParagraphMd(const OfficeParagraph& p,
     return std::string(p.heading_level, '#') + " " + Trim(body);
   }
   if (p.list.has_value()) {
-    const std::string indent(static_cast<std::size_t>(p.list->level) * 2, ' ');
+    const std::string indent(static_cast<std::size_t>(std::min<std::uint32_t>(p.list->level, 32U)) * 2, ' ');
     return indent + (p.list->is_ordered ? "1. " : "- ") + Trim(body);
   }
   return body;
@@ -124,6 +124,7 @@ std::string FormatCsvRow(const SheetRow& row, const CsvOptions& opts) {
   std::string out;
   std::uint32_t max_c = 0;
   for (const auto& c : row.cells) max_c = std::max(max_c, c.col);
+  max_c = std::min<std::uint32_t>(max_c, 16384U);
   std::vector<std::string_view> dense(max_c);
   for (const auto& c : row.cells) {
     if (c.col >= 1 && c.col <= max_c) dense[c.col - 1] = c.DisplayText();
@@ -821,7 +822,9 @@ std::string OfficeExporter::ToJson(const OfficeDocument& doc, JsonOptions option
     root["presentation"] = {{"slides", std::move(slides)}};
   }
 
-  return options.pretty ? root.dump(static_cast<int>(options.indent_spaces)) : root.dump();
+  return options.pretty
+             ? root.dump(static_cast<int>(options.indent_spaces), ' ', false, nlohmann::json::error_handler_t::replace)
+             : root.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 std::string OfficeExporter::SheetToCsv(const Worksheet& sheet, CsvOptions options) {
@@ -994,7 +997,9 @@ std::string DocumentChunker::ToJson(std::span<const DocumentChunk> chunks, bool 
     });
   }
   json root = {{"total_chunks", chunks.size()}, {"chunks", std::move(arr)}};
-  return pretty ? root.dump(2) : root.dump();
+  return pretty
+             ? root.dump(2, ' ', false, nlohmann::json::error_handler_t::replace)
+             : root.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 } // namespace huxerui::office
