@@ -779,10 +779,9 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       } else if (el.kind == SlideElementKind::Picture && !el.image_id.empty()) {
         auto media = ensure_ppt_media(el.image_id);
         if (!media.Succeeded()) return OfficeResult<void>::Failure(std::move(media.Error()));
-        const auto& mpart = media.Value();
-        if (!mpart.empty()) {
+        if (!media->empty()) {
           const std::string img_rid = "rImg" + std::to_string(next_srel++);
-          const std::string fname = mpart.substr(mpart.find_last_of('/') + 1);
+          const std::string fname = media->substr(media->find_last_of('/') + 1);
           auto ir = sr.append_child("Relationship");
           ir.append_attribute("Id") = img_rid.c_str();
           ir.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";

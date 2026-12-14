@@ -113,16 +113,15 @@ struct ZipStore::Impl {
     if (!listed.Succeeded()) {
       return OfficeResult<void>::Failure(MapArchiveError(listed.Error()));
     }
-    const auto& raw_entries = listed.Value();
-    if (raw_entries.size() > options.max_entries) {
+    if (listed->size() > options.max_entries) {
       return OfficeResult<void>::Failure(
           {OfficeErrorCode::LimitExceeded, "ZIP entry count exceeds OpenOptions::max_entries",
            {}, std::nullopt});
     }
 
-    entries.reserve(raw_entries.size());
-    for (std::size_t i = 0; i < raw_entries.size(); ++i) {
-      const auto& ae = raw_entries[i];
+    entries.reserve(listed->size());
+    for (std::size_t i = 0; i < listed->size(); ++i) {
+      const auto& ae = listed->at(i);
       ZipEntryMeta meta;
       meta.archive_index = static_cast<std::uint32_t>(i);
       meta.raw_name = ae.path;
@@ -333,19 +332,18 @@ OfficeResult<std::string> ZipStore::ReadEntryAsString(std::string_view path,
 OfficeResult<void> ZipStore::StreamEntry(const ZipEntryMeta& entry,
                                          std::function<bool(std::string_view chunk)> on_chunk) const {
   // OpenEntryStreamAt retains the underlying archive source and streams incrementally in O(1)
-  auto stream_res = [&]() {
+  auto stream = [&]() {
     std::lock_guard<std::mutex> lock(impl_->io_mutex);
     return impl_->reader.OpenEntryStreamAt(entry.archive_index);
   }();
-  if (!stream_res.Succeeded()) {
+  if (!stream.Succeeded()) {
     return OfficeResult<void>::Failure(
-        MapArchiveError(stream_res.Error(), entry.normalized_name));
+        MapArchiveError(stream.Error(), entry.normalized_name));
   }
 
-  huxerui::InputStream& stream = stream_res.Value();
   std::array<std::byte, 65536> buf{};
   while (true) {
-    auto n = stream.Read(buf);
+    auto n = stream->Read(buf);
     if (!n.Succeeded()) {
       const auto& ioe = n.Error();
       const OfficeErrorCode code = (ioe.code == huxerui::IoErrorCode::TooLarge)
@@ -374,20 +372,19 @@ OfficeResult<huxerui::Bytes> BuildZipArchive(std::span<const ZipWriteEntry> entr
         return huxerui::IoResult<void>::Success();
       });
 
-  auto writer_res = arch::ArchiveWriter::Create(std::move(out_stream), arch::ArchiveFormat::Zip);
-  if (!writer_res.Succeeded()) {
-    return OfficeResult<huxerui::Bytes>::Failure(MapArchiveError(writer_res.Error()));
+  auto writer = arch::ArchiveWriter::Create(std::move(out_stream), arch::ArchiveFormat::Zip);
+  if (!writer.Succeeded()) {
+    return OfficeResult<huxerui::Bytes>::Failure(MapArchiveError(writer.Error()));
   }
 
-  arch::ArchiveWriter& writer = writer_res.Value();
   for (const auto& e : entries) {
-    auto added = writer.AddEntry(e.path, e.data);
+    auto added = writer->AddEntry(e.path, e.data);
     if (!added.Succeeded()) {
       return OfficeResult<huxerui::Bytes>::Failure(MapArchiveError(added.Error(), e.path));
     }
   }
 
-  auto finished = writer.Finish();
+  auto finished = writer->Finish();
   if (!finished.Succeeded()) {
     return OfficeResult<huxerui::Bytes>::Failure(MapArchiveError(finished.Error()));
   }

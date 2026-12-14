@@ -495,11 +495,10 @@ void TestDocxRoundTripStreamingAndWpsQuirks() {
   EXPECT(wps_zip.Succeeded());
   // Simulate legacy WPS ZIP entry name using Windows backslash ("word\\document.xml") in headers
   {
-    auto& z = wps_zip.Value();
     const std::string_view needle = "word/document.xml";
-    for (std::size_t i = 0; i + needle.size() <= z.size(); ++i) {
-      if (std::memcmp(z.data() + i, needle.data(), needle.size()) == 0) {
-        z[i + 4] = std::byte{'\\'};
+    for (std::size_t i = 0; i + needle.size() <= wps_zip->size(); ++i) {
+      if (std::memcmp(wps_zip->data() + i, needle.data(), needle.size()) == 0) {
+        wps_zip->at(i + 4) = std::byte{'\\'};
       }
     }
   }

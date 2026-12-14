@@ -129,7 +129,7 @@ void TestPrintedSlideCharts() {
   for (std::size_t i = 0; i < pages->size(); ++i) {
     Drawing drawing;
     PaintContext paint(drawing, {0, 0, 260, 260});
-    pages.Value()[i](paint);
+    pages->at(i)(paint);
     paint.Finish();
 
     std::vector<Rect> bars;

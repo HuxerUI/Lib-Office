@@ -920,20 +920,19 @@ OfficeResult<void> DocumentChunker::StreamChunks(const OfficePackage& package,
   };
 
   if (package.Format() == DocumentFormat::Xlsx) {
-    auto wb_res = package.OpenWorkbookReader();
-    if (!wb_res.Succeeded()) return OfficeResult<void>::Failure(std::move(wb_res.Error()));
-    const auto& reader = wb_res.Value();
-    const auto sheets = reader.Sheets();
+    auto reader = package.OpenWorkbookReader();
+    if (!reader.Succeeded()) return OfficeResult<void>::Failure(std::move(reader.Error()));
+    const auto sheets = reader->Sheets();
 
     for (const auto& sum : sheets) {
       if (sum.visibility != SheetVisibility::Visible && !options_.include_hidden_content) continue;
       if (options_.include_comments &&
-          !EmitComments(reader.ReadComments(sum), "xlsx:sheet=" + sum.name + ",", "Sheet: " + sum.name, emit)) {
+          !EmitComments(reader->ReadComments(sum), "xlsx:sheet=" + sum.name + ",", "Sheet: " + sum.name, emit)) {
         break;
       }
       SheetChunkBuilder builder(options_, sum.name, 0, emit);
       bool stopped = false;
-      auto result = reader.StreamRows(sum.index, [&](const SheetRow& row) {
+      auto result = reader->StreamRows(sum.index, [&](const SheetRow& row) {
         stopped = !builder.Append(row);
         return !stopped;
       });
@@ -944,18 +943,17 @@ OfficeResult<void> DocumentChunker::StreamChunks(const OfficePackage& package,
   }
 
   if (package.Format() == DocumentFormat::Pptx) {
-    auto pr_res = package.OpenPresentationReader();
-    if (!pr_res.Succeeded()) return OfficeResult<void>::Failure(std::move(pr_res.Error()));
-    const auto& reader = pr_res.Value();
-    for (std::size_t i = 0; i < reader.SlideCount(); ++i) {
-      auto sres = reader.ReadSlide(i);
-      if (!sres.Succeeded()) continue;
-      const auto& sl = sres.Value();
-      if (sl.hidden && !options_.include_hidden_content) continue;
-      auto chunk = SlideChunk(sl, nullptr, options_);
+    auto reader = package.OpenPresentationReader();
+    if (!reader.Succeeded()) return OfficeResult<void>::Failure(std::move(reader.Error()));
+    for (std::size_t i = 0; i < reader->SlideCount(); ++i) {
+      auto slide = reader->ReadSlide(i);
+      if (!slide.Succeeded()) continue;
+      if (slide->hidden && !options_.include_hidden_content) continue;
+      auto chunk = SlideChunk(slide.Value(), nullptr, options_);
       if ((!chunk.markdown.empty() || !chunk.text.empty()) && !emit(std::move(chunk))) break;
       if (options_.include_comments &&
-          !EmitComments(sl.comments, "pptx:slide=" + std::to_string(sl.index) + ",", "Slide " + std::to_string(sl.index), emit)) {
+          !EmitComments(slide->comments, "pptx:slide=" + std::to_string(slide->index) + ",",
+                        "Slide " + std::to_string(slide->index), emit)) {
         break;
       }
     }
@@ -963,17 +961,17 @@ OfficeResult<void> DocumentChunker::StreamChunks(const OfficePackage& package,
   }
 
   // DOCX streaming path via WordReader
-  auto wr_res = package.OpenWordReader();
-  if (!wr_res.Succeeded()) return OfficeResult<void>::Failure(std::move(wr_res.Error()));
+  auto reader = package.OpenWordReader();
+  if (!reader.Succeeded()) return OfficeResult<void>::Failure(std::move(reader.Error()));
   WordChunkBuilder builder(options_, nullptr, emit);
   bool stopped = false;
-  auto result = wr_res->StreamBlocks([&](const DocumentBlock& block) {
+  auto result = reader->StreamBlocks([&](const DocumentBlock& block) {
     stopped = !builder.Append(block);
     return !stopped;
   });
   if (!result.Succeeded()) return result;
   if (!stopped && builder.Flush() && options_.include_comments) {
-    EmitComments(wr_res->ReadComments(), "docx:", {}, emit);
+    EmitComments(reader->ReadComments(), "docx:", {}, emit);
   }
   return OfficeResult<void>::Success();
 }

@@ -74,20 +74,19 @@ void TestVideoRoundTrip() {
       auto opened = OfficeDocument::Open(saved.Value(), {.extract_media_bytes = extract});
       EXPECT(opened.Succeeded());
       if (!opened.Succeeded()) return;
-      auto& doc = opened.Value();
-      EXPECT(doc.Media().size() == 1);
-      if (doc.Media().size() != 1) return;
-      const auto& asset = doc.Media().front();
+      EXPECT(opened->Media().size() == 1);
+      if (opened->Media().size() != 1) return;
+      const auto& asset = opened->Media().front();
       EXPECT(asset.bytes.empty() != extract);
       EXPECT(asset.content_type == "video/webm" && asset.filename.ends_with(".webm"));
       if (extract) EXPECT(asset.bytes == payload);
       std::vector<OfficeVideo> videos;
-      if (auto* w = doc.AsWord()) {
+      if (auto* w = opened->AsWord()) {
         for (auto& block : w->blocks) {
           if (block.kind == BlockKind::Video) videos.push_back(block.video);
         }
       } else {
-        for (auto& el : doc.AsPresentation()->slides.front().elements) {
+        for (auto& el : opened->AsPresentation()->slides.front().elements) {
           if (el.kind == SlideElementKind::Video && el.video) videos.push_back(*el.video);
         }
       }
@@ -97,7 +96,7 @@ void TestVideoRoundTrip() {
       EXPECT(videos[0].title == "Demo" && videos[0].duration_text == "00:08");
       EXPECT(videos[0].mime_type == "video/webm" && videos[0].source_path.empty());
       EXPECT(videos[1].source_path == linked.source_path && videos[1].media_id.empty());
-      auto prepared = internal::VideoAccess::PlaybackFile(doc, videos[0], File("."));
+      auto prepared = internal::VideoAccess::PlaybackFile(opened.Value(), videos[0], File("."));
       EXPECT(prepared.Succeeded());
       if (!prepared.Succeeded()) return;
       const File temp = *prepared.Value();
@@ -106,7 +105,7 @@ void TestVideoRoundTrip() {
       EXPECT(data.Succeeded() && data.Value() == payload);
       prepared->reset();
       EXPECT(!temp.Exists());
-      saved = doc.SaveToBytes();
+      saved = opened->SaveToBytes();
       EXPECT(saved.Succeeded());
       if (!saved.Succeeded()) return;
     }

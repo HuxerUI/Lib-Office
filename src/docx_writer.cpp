@@ -429,7 +429,6 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     } else if (blk.kind == BlockKind::Image && !blk.image_id.empty()) {
       const auto relation = ensure_word_image(blk.image_id);
       if (!relation.Succeeded()) return OfficeResult<Bytes>::Failure(relation.Error());
-      const auto& img_rid = relation.Value();
       const auto* asset = doc.FindMedia(blk.image_id);
       const PageSetup setup = section_index < w->sections.size() ? w->sections[section_index] : PageSetup{};
       const double printable = std::max(1.0, setup.width_pt - setup.margin_left_pt - setup.margin_right_pt);
@@ -485,7 +484,7 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
       if (!blk.image_caption.empty()) cnv.append_attribute("descr") = blk.image_caption.c_str();
       nv.append_child("pic:cNvPicPr");
       auto bf = pic.append_child("pic:blipFill");
-      bf.append_child("a:blip").append_attribute("r:embed") = img_rid.c_str();
+      bf.append_child("a:blip").append_attribute("r:embed") = relation->c_str();
       bf.append_child("a:stretch").append_child("a:fillRect");
       auto sppr = pic.append_child("pic:spPr");
       auto xfrm = sppr.append_child("a:xfrm");
