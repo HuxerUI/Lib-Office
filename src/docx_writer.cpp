@@ -642,6 +642,8 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
       sppr.append_child("a:prstGeom").append_attribute("prst") = "rect";
     } else if (blk.kind == BlockKind::PageBreak) {
       body.append_child("w:p").append_child("w:r").append_child("w:br").append_attribute("w:type") = "page";
+    } else if (blk.kind == BlockKind::ColumnBreak) {
+      body.append_child("w:p").append_child("w:r").append_child("w:br").append_attribute("w:type") = "column";
     } else if (blk.kind == BlockKind::SectionBreak) {
       const PageSetup sps = (blk.section_index > 0 && blk.section_index - 1 < w->sections.size())
                                 ? w->sections[blk.section_index - 1]
@@ -660,7 +662,22 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
       pgmar.append_attribute("w:right") = static_cast<int>(std::llround(sps.margin_right_pt * 20.0));
       pgmar.append_attribute("w:bottom") = static_cast<int>(std::llround(sps.margin_bottom_pt * 20.0));
       pgmar.append_attribute("w:left") = static_cast<int>(std::llround(sps.margin_left_pt * 20.0));
-      if (sps.columns > 1) sp_sect.append_child("w:cols").append_attribute("w:num") = sps.columns;
+      const std::uint32_t sp_cols = std::clamp<std::uint32_t>(sps.columns, 1, 4);
+      if (sp_cols > 1 || sps.column_separator || !sps.column_widths_pt.empty()) {
+        auto cols_n = sp_sect.append_child("w:cols");
+        cols_n.append_attribute("w:num") = sp_cols;
+        const int sp_twips = static_cast<int>(std::llround(std::clamp(sps.column_spacing_pt, 0.0, 144.0) * 20.0));
+        cols_n.append_attribute("w:space") = sp_twips;
+        if (sps.column_separator) cols_n.append_attribute("w:sep") = "1";
+        if (sps.column_widths_pt.size() == sp_cols && sp_cols > 1) {
+          cols_n.append_attribute("w:equalWidth") = "0";
+          for (std::size_t ci = 0; ci < sp_cols; ++ci) {
+            auto cn = cols_n.append_child("w:col");
+            cn.append_attribute("w:w") = static_cast<int>(std::llround(std::max(36.0, sps.column_widths_pt[ci]) * 20.0));
+            if (ci + 1 < sp_cols) cn.append_attribute("w:space") = sp_twips;
+          }
+        }
+      }
     } else if (blk.kind == BlockKind::HorizontalRule) {
       auto ppr = body.append_child("w:p").append_child("w:pPr");
       auto btm = ppr.append_child("w:pBdr").append_child("w:bottom");
@@ -815,9 +832,22 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
   pgmar.append_attribute("w:right") = static_cast<int>(std::llround(ps.margin_right_pt * 20.0));
   pgmar.append_attribute("w:bottom") = static_cast<int>(std::llround(ps.margin_bottom_pt * 20.0));
   pgmar.append_attribute("w:left") = static_cast<int>(std::llround(ps.margin_left_pt * 20.0));
-  const std::uint32_t final_cols = (ps.columns > 1) ? ps.columns : w->columns;
-  if (final_cols > 1) {
-    sect.append_child("w:cols").append_attribute("w:num") = final_cols;
+  const std::uint32_t final_cols = std::clamp<std::uint32_t>(
+      (ps.columns > 1 || w->sections.size() > 1) ? ps.columns : w->columns, 1, 4);
+  if (final_cols > 1 || ps.column_separator || !ps.column_widths_pt.empty()) {
+    auto cols_n = sect.append_child("w:cols");
+    cols_n.append_attribute("w:num") = final_cols;
+    const int sp_twips = static_cast<int>(std::llround(std::clamp(ps.column_spacing_pt, 0.0, 144.0) * 20.0));
+    cols_n.append_attribute("w:space") = sp_twips;
+    if (ps.column_separator) cols_n.append_attribute("w:sep") = "1";
+    if (ps.column_widths_pt.size() == final_cols && final_cols > 1) {
+      cols_n.append_attribute("w:equalWidth") = "0";
+      for (std::size_t ci = 0; ci < final_cols; ++ci) {
+        auto cn = cols_n.append_child("w:col");
+        cn.append_attribute("w:w") = static_cast<int>(std::llround(std::max(36.0, ps.column_widths_pt[ci]) * 20.0));
+        if (ci + 1 < final_cols) cn.append_attribute("w:space") = sp_twips;
+      }
+    }
   }
 
   pugi::xml_document styles_doc;

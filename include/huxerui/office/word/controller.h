@@ -660,10 +660,23 @@ public:
   /// @return True if the settings were applied to a Word document.
   bool SetVariantHeaderFooter(HeaderFooterVariant variant, std::string header_text, std::string footer_text) const;
 
-  /// @brief Sets the Word page column count hint (1, 2, or 3).
+  /// @brief Sets the Word page column count (1..4) for the active section.
   /// @param columns Requested number of text columns.
   /// @return True if the settings were applied to a Word document.
   bool SetColumns(std::uint32_t columns) const;
+
+  /// @brief Configures full multi-column layout for the active section (count, gutter spacing, separator line, unequal widths).
+  /// @param columns Requested number of text columns (1..4).
+  /// @param spacing_pt Horizontal gutter between adjacent columns in points.
+  /// @param separator Draw a vertical divider rule between columns when true.
+  /// @param custom_widths_pt Optional per-column widths in points (empty uses equal widths).
+  /// @return True if the settings were applied to a Word document.
+  bool SetColumnLayout(std::uint32_t columns, double spacing_pt = 18.0, bool separator = false,
+                       std::vector<double> custom_widths_pt = {}) const;
+
+  /// @brief Inserts a column break after the selected Word block, recording an Undo snapshot.
+  /// @return Zero-based column break block index, or std::nullopt outside Word.
+  std::optional<std::size_t> InsertColumnBreak() const;
 
   /// @brief Adds a numbered footnote at the active block.
   /// @param text UTF-8 content to insert.

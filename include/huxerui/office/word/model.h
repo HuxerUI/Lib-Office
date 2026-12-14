@@ -98,8 +98,14 @@ struct PageSetup {
   double margin_left_pt = 90.0;
   /// Right margin in points.
   double margin_right_pt = 90.0;
-  /// Column count for this section (1..3).
+  /// Column count for this section (1..4).
   std::uint32_t columns = 1;
+  /// Horizontal gutter spacing between adjacent columns in typographic points (w:cols/@w:space).
+  double column_spacing_pt = 18.0;
+  /// Draw a vertical divider rule between columns when true (w:cols/@w:sep).
+  bool column_separator = false;
+  /// Optional unequal column widths in points when equalWidth="0" (empty means equal-width columns).
+  std::vector<double> column_widths_pt;
   /// Distance in points from the top of the paper to the top of the header.
   double header_distance_pt = 36.0;
   /// Distance in points from the bottom of the paper to the bottom of the footer.
@@ -118,6 +124,8 @@ enum class BlockKind {
   TextBox,
   /// An explicit hard page break.
   PageBreak,
+  /// An explicit column break advancing flow to the next column (w:br w:type="column").
+  ColumnBreak,
   /// A section break.
   SectionBreak,
   /// An embedded picture referencing OfficeDocument::Media() by image_id.

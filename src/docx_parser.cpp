@@ -658,10 +658,15 @@ void ApplyRunStyle(const DocxCtx& ctx, pugi::xml_node rpr, OfficeRun& tmpl) {
   tmpl.monospace = IsMonospaceFont(tmpl.font_family);
 }
 
+struct ParaBreaks {
+  bool page = false;
+  bool column = false;
+};
+
 void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para, const OfficeRun& base,
               std::vector<DocumentBlock>* extras, const std::string& hyperlink,
               bool is_ins, bool is_del, const std::string& author, const std::string& date,
-              bool& saw_page_break) {
+              ParaBreaks& breaks) {
   OfficeRun tmpl = base;
   tmpl.hyperlink = hyperlink;
   tmpl.is_insertion = is_ins;
@@ -686,7 +691,8 @@ void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para, const 
       text.push_back('\t');
     } else if (ln == "br" || ln == "cr") {
       auto t = AttrLocal(c, "type");
-      if (t && *t == "page") saw_page_break = true;
+      if (t && *t == "page") breaks.page = true;
+      else if (t && *t == "column") breaks.column = true;
       else text.push_back('\n');
     } else if (ln == "commentReference") {
       ctx.RecordCommentAnchor(c);
@@ -768,15 +774,15 @@ bool ReadPageField(DocxCtx& ctx, pugi::xml_node& node, const OfficeRun& base, Of
 void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagraph& para, const OfficeRun& base,
                             std::vector<DocumentBlock>* extras, const std::string& hyperlink,
                             bool is_ins, bool is_del, const std::string& author,
-                            const std::string& date, bool& saw_page_break) {
+                            const std::string& date, ParaBreaks& breaks) {
   for (auto c = container.first_child(); c; c = c.next_sibling()) {
     if (c.type() != pugi::node_element) continue;
     const std::string_view ln = NodeLocalName(c);
     if (ctx.running_text && (ln == "r" || ln == "fldSimple") && ReadPageField(ctx, c, base, para)) continue;
     if (ln == "fldSimple") {
-      ParseParagraphChildren(ctx, c, para, base, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
+      ParseParagraphChildren(ctx, c, para, base, extras, hyperlink, is_ins, is_del, author, date, breaks);
     } else if (ln == "r") {
-      ParseRun(ctx, c, para, base, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
+      ParseRun(ctx, c, para, base, extras, hyperlink, is_ins, is_del, author, date, breaks);
     } else if (ln == "commentRangeStart") {
       ctx.RecordCommentAnchor(c);
     } else if (ln == "hyperlink") {
@@ -788,7 +794,7 @@ void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagr
       } else if (auto anchor = AttrLocal(c, "anchor")) {
         url = "#" + std::string(*anchor);
       }
-      ParseParagraphChildren(ctx, c, para, base, extras, url, is_ins, is_del, author, date, saw_page_break);
+      ParseParagraphChildren(ctx, c, para, base, extras, url, is_ins, is_del, author, date, breaks);
     } else if (ln == "ins" || ln == "del") {
       if (!ctx.opts.include_tracked_changes) continue;
       const bool ci = (ln == "ins");
@@ -797,7 +803,7 @@ void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagr
       const std::string dt = AttrLocal(c, "date") ? std::string(*AttrLocal(c, "date")) : std::string{};
       const std::string id = AttrLocal(c, "id") ? std::string(*AttrLocal(c, "id")) : std::string{};
       const std::size_t before = para.runs.size();
-      ParseParagraphChildren(ctx, c, para, base, extras, hyperlink, ci, cd, au, dt, saw_page_break);
+      ParseParagraphChildren(ctx, c, para, base, extras, hyperlink, ci, cd, au, dt, breaks);
       if (ctx.word) {
         std::string changed;
         for (std::size_t i = before; i < para.runs.size(); ++i) changed.append(para.runs[i].text);
@@ -810,10 +816,10 @@ void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagr
     } else if (ln == "sdt") {
       if (auto content = FindChildLocal(c, "sdtContent")) {
         ParseParagraphChildren(ctx, content, para, base, extras, hyperlink, is_ins, is_del, author, date,
-                               saw_page_break);
+                               breaks);
       }
     } else if (ln == "smartTag") {
-      ParseParagraphChildren(ctx, c, para, base, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
+      ParseParagraphChildren(ctx, c, para, base, extras, hyperlink, is_ins, is_del, author, date, breaks);
     } else if (ln == "bookmarkStart") {
       if (auto nm = AttrLocal(c, "name"); nm && !nm->empty() && *nm != "_GoBack") {
         para.bookmarks.emplace_back(*nm);
@@ -823,9 +829,9 @@ void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagr
       if (!expr.empty()) para.math_expressions.push_back(expr);
     } else if (ln == "AlternateContent") {
       if (auto ch = FindChildLocal(c, "Choice")) {
-        ParseParagraphChildren(ctx, ch, para, base, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
+        ParseParagraphChildren(ctx, ch, para, base, extras, hyperlink, is_ins, is_del, author, date, breaks);
       } else if (auto fb = FindChildLocal(c, "Fallback")) {
-        ParseParagraphChildren(ctx, fb, para, base, extras, hyperlink, is_ins, is_del, author, date, saw_page_break);
+        ParseParagraphChildren(ctx, fb, para, base, extras, hyperlink, is_ins, is_del, author, date, breaks);
       }
     }
   }
@@ -855,9 +861,43 @@ void ParseSectPr(DocxCtx& ctx, pugi::xml_node sect) {
     if (auto num = AttrLocal(cols, "num")) {
       if (auto n = ParseInt(*num); n && *n >= 1 && *n <= 4) {
         ps.columns = static_cast<std::uint32_t>(*n);
-        if (ctx.word->sections.empty()) ctx.word->columns = ps.columns;
       }
     }
+    if (auto sp = AttrLocal(cols, "space")) {
+      if (auto n = ParseInt(*sp); n && *n >= 0) {
+        ps.column_spacing_pt = std::clamp(static_cast<double>(*n) / kTwipsPerPoint, 0.0, 144.0);
+      }
+    }
+    if (auto sep = AttrLocal(cols, "sep")) {
+      ps.column_separator = (*sep == "1" || *sep == "true" || *sep == "on");
+    }
+    const bool equal_w = AttrLocal(cols, "equalWidth").value_or("1") != "0" &&
+                         AttrLocal(cols, "equalWidth").value_or("true") != "false";
+    if (!equal_w) {
+      std::vector<double> widths;
+      double first_gap = -1.0;
+      for (pugi::xml_node cc : cols.children()) {
+        if (cc.type() != pugi::node_element || NodeLocalName(cc) != "col") continue;
+        if (auto wv = AttrLocal(cc, "w")) {
+          if (auto n = ParseInt(*wv); n && *n > 0) {
+            widths.push_back(static_cast<double>(*n) / kTwipsPerPoint);
+          }
+        }
+        if (first_gap < 0.0) {
+          if (auto sp = AttrLocal(cc, "space")) {
+            if (auto n = ParseInt(*sp); n && *n >= 0) {
+              first_gap = std::clamp(static_cast<double>(*n) / kTwipsPerPoint, 0.0, 144.0);
+            }
+          }
+        }
+      }
+      if (widths.size() >= 2 && widths.size() <= 4) {
+        ps.columns = static_cast<std::uint32_t>(widths.size());
+        ps.column_widths_pt = std::move(widths);
+        if (first_gap >= 0.0) ps.column_spacing_pt = first_gap;
+      }
+    }
+    if (ctx.word->sections.empty()) ctx.word->columns = ps.columns;
   }
   if (FindChildLocal(sect, "titlePg")) {
     ctx.word->different_first_page = true;
@@ -1000,10 +1040,13 @@ OfficeParagraph ParseParagraph(DocxCtx& ctx, pugi::xml_node p_node, std::vector<
   });
   if (!para.heading_level) para.heading_level = DetectHeadingLevel(style, para.style_name);
   ApplyParagraphProperties(ctx, ppr, para);
-  bool saw_page_break = false;
-  ParseParagraphChildren(ctx, p_node, para, base, extras, {}, false, false, {}, {}, saw_page_break);
-  if (saw_page_break && extras) {
+  ParaBreaks breaks;
+  ParseParagraphChildren(ctx, p_node, para, base, extras, {}, false, false, {}, {}, breaks);
+  if (breaks.page && extras) {
     extras->push_back(DocumentBlock{.kind = BlockKind::PageBreak});
+  }
+  if (breaks.column && extras) {
+    extras->push_back(DocumentBlock{.kind = BlockKind::ColumnBreak});
   }
   return para;
 }

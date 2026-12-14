@@ -2951,11 +2951,56 @@ bool WordController::SetVariantHeaderFooter(HeaderFooterVariant variant, std::st
 
 bool WordController::SetColumns(std::uint32_t columns) const {
   if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& w_ro = *impl_->doc->AsWord();
+  std::size_t active_sec = 0;
+  for (std::size_t i = 0; i < w_ro.blocks.size() && i <= impl_->selected_block; ++i) {
+    if (w_ro.blocks[i].kind == BlockKind::SectionBreak) active_sec = w_ro.blocks[i].section_index;
+  }
+  const double cur_sp = (active_sec < w_ro.sections.size()) ? w_ro.sections[active_sec].column_spacing_pt : 18.0;
+  const bool cur_sep = (active_sec < w_ro.sections.size()) ? w_ro.sections[active_sec].column_separator : false;
+  return SetColumnLayout(columns, cur_sp, cur_sep, {});
+}
+
+bool WordController::SetColumnLayout(std::uint32_t columns, double spacing_pt, bool separator,
+                                     std::vector<double> custom_widths_pt) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
   impl_->PushUndoAndDetach();
-  impl_->doc->AsWord()->columns = std::clamp<std::uint32_t>(columns, 1, 3);
+  auto& w = *impl_->doc->AsWord();
+  if (w.sections.empty()) w.sections.push_back(PageSetup{});
+  std::size_t active_sec = 0;
+  for (std::size_t i = 0; i < w.blocks.size() && i <= impl_->selected_block; ++i) {
+    if (w.blocks[i].kind == BlockKind::SectionBreak) active_sec = w.blocks[i].section_index;
+  }
+  if (active_sec >= w.sections.size()) active_sec = w.sections.size() - 1;
+  const std::uint32_t cols = std::clamp<std::uint32_t>(columns, 1, 4);
+  auto& sec = w.sections[active_sec];
+  sec.columns = cols;
+  sec.column_spacing_pt = std::clamp(spacing_pt, 0.0, 144.0);
+  sec.column_separator = (cols > 1) && separator;
+  if (cols > 1 && custom_widths_pt.size() == cols) {
+    for (double& cw : custom_widths_pt) cw = std::clamp(cw, 36.0, 1440.0);
+    sec.column_widths_pt = std::move(custom_widths_pt);
+  } else {
+    sec.column_widths_pt.clear();
+  }
+  if (active_sec == 0) w.columns = cols;
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
+}
+
+std::optional<std::size_t> WordController::InsertColumnBreak() const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& blocks = impl_->doc->AsWord()->blocks;
+  const std::size_t pos = std::min(blocks.size(), impl_->selected_block + 1);
+  DocumentBlock cb;
+  cb.kind = BlockKind::ColumnBreak;
+  blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(pos), std::move(cb));
+  impl_->selected_block = pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return pos;
 }
 
 std::optional<std::size_t> WordController::InsertFootnote(std::string text) const {
@@ -3469,7 +3514,7 @@ std::optional<std::size_t> WordController::InsertSectionBreak(bool next_page, bo
     std::swap(next_sec.width_pt, next_sec.height_pt);
     next_sec.landscape = landscape;
   }
-  next_sec.columns = std::clamp<std::uint32_t>(columns, 1, 3);
+  next_sec.columns = std::clamp<std::uint32_t>(columns, 1, 4);
   w.sections.push_back(next_sec);
   const std::size_t sec_idx = w.sections.size() - 1;
   DocumentBlock sb;

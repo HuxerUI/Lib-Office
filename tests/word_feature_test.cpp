@@ -878,6 +878,66 @@ void TestWordSafetyFormulaAndFormatPainterRegressions() {
   EXPECT(ctrl.Undo());
 }
 
+void TestWordMultiColumnLayoutBreaksAndPdf() {
+  std::cout << "Running TestWordMultiColumnLayoutBreaksAndPdf...\n";
+  OfficeDocument doc = OfficeDocument::CreateWord("MultiColumnSpec");
+  doc.AppendParagraph("Left narrow column text block.");
+  doc.AppendParagraph("Right wider column text block after explicit column break.");
+  OfficeController ctrl(std::move(doc));
+  auto w = ctrl.Word();
+
+  // Configure asymmetric 2-column layout with custom gutter & separator rule
+  w.SelectBlock(1);
+  EXPECT(w.SetColumnLayout(2, 24.0, true, {140.0, 250.0}));
+  auto cb = w.InsertColumnBreak();
+  EXPECT(cb.has_value());
+  EXPECT(ctrl.Document()->AsWord()->blocks[*cb].kind == BlockKind::ColumnBreak);
+
+  // Add a continuous 3-column section break and trailing text
+  w.SelectBlock(ctrl.Document()->AsWord()->blocks.size() - 1);
+  auto sb = w.InsertSectionBreak(false, false, 3);
+  EXPECT(sb.has_value());
+  EXPECT(ctrl.Document()->AsWord()->blocks[*sb].section_continuous);
+  auto p_after = w.AddParagraph("Three-column continuous section content.");
+  EXPECT(p_after.has_value());
+  w.SelectBlock(*p_after);
+  EXPECT(w.SetColumnLayout(3, 14.0, true, {}));
+
+  // Verify DOCX OOXML round-trip preserves w:cols (equalWidth=0, w:col, w:space, w:sep) and w:br type="column"
+  auto bytes = ctrl.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto* rw = reopened.Value().AsWord();
+  EXPECT(rw != nullptr);
+  EXPECT(rw->sections.size() == 2);
+  if (rw->sections.size() >= 2) {
+    EXPECT(rw->sections[0].columns == 2);
+    EXPECT(std::fabs(rw->sections[0].column_spacing_pt - 24.0) < 0.6);
+    EXPECT(rw->sections[0].column_separator);
+    EXPECT(rw->sections[0].column_widths_pt.size() == 2);
+    if (rw->sections[0].column_widths_pt.size() == 2) {
+      EXPECT(std::fabs(rw->sections[0].column_widths_pt[0] - 140.0) < 1.0);
+      EXPECT(std::fabs(rw->sections[0].column_widths_pt[1] - 250.0) < 1.0);
+    }
+    EXPECT(rw->sections[1].columns == 3);
+    EXPECT(std::fabs(rw->sections[1].column_spacing_pt - 14.0) < 0.6);
+    EXPECT(rw->sections[1].column_separator);
+  }
+  bool found_col_break = false;
+  bool found_cont_sec = false;
+  for (const auto& blk : rw->blocks) {
+    if (blk.kind == BlockKind::ColumnBreak) found_col_break = true;
+    if (blk.kind == BlockKind::SectionBreak && blk.section_continuous) found_cont_sec = true;
+  }
+  EXPECT(found_col_break);
+  EXPECT(found_cont_sec);
+
+  // Verify PDF export renders multi-column document with separator rules cleanly
+  auto pdf = OfficeExporter::ToPdf(reopened.Value());
+  EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
+}
+
 } // namespace
 
 TEST_CASE("Word: UTF-8 boundaries", "[word]") { TestUtf8Boundaries(); }
@@ -895,5 +955,6 @@ TEST_CASE("Word: Font settings and advanced search/replace", "[word]") { TestFon
 TEST_CASE("Word: Repeating headers, nested tables, cell borders, and endnotes", "[word]") { TestWordRepeatingHeadersNestedTablesCellBordersAndEndnotes(); }
 TEST_CASE("Word: Shapes, styles, captions, dtl compare, and split view", "[word]") { TestWordShapesStylesCaptionsDtlCompareAndSplitView(); }
 TEST_CASE("Word: Safety, equation, and format painter regressions", "[word][regression]") { TestWordSafetyFormulaAndFormatPainterRegressions(); }
+TEST_CASE("Word: Multi-column layout, column breaks, separator lines, and PDF export", "[word][columns]") { TestWordMultiColumnLayoutBreaksAndPdf(); }
 
 } // namespace office_test

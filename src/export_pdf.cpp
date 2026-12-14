@@ -831,19 +831,85 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
   double pw = opt.page_width_pt;
   double ph = opt.page_height_pt;
   double ml = opt.margin_pt, mr = opt.margin_pt, mt = opt.margin_pt, mb = opt.margin_pt;
-  if (!word.sections.empty()) {
-    const auto& sec = word.sections.front();
-    if (sec.width_pt > 100.0 && sec.height_pt > 100.0) {
-      pw = sec.width_pt;
-      ph = sec.height_pt;
+  double full_content_w = std::max(120.0, pw - ml - mr);
+  std::uint32_t col_n = 1;
+  bool col_sep = false;
+  std::vector<double> col_xs{0.0};
+  std::vector<double> col_ws{full_content_w};
+  std::vector<double> col_sep_rel_xs;
+  std::uint32_t cur_col = 0;
+  double col_x = ml;
+  double content_w = full_content_w;
+  double band_top_y = mt;
+  double band_max_y = mt;
+
+  auto sync_col = [&]() {
+    const std::size_t ci = std::min<std::size_t>(cur_col, col_xs.size() - 1);
+    col_x = ml + col_xs[ci];
+    content_w = col_ws[ci];
+  };
+
+  auto apply_section = [&](std::size_t sec_idx) {
+    pw = opt.page_width_pt;
+    ph = opt.page_height_pt;
+    ml = mr = mt = mb = opt.margin_pt;
+    PageSetup sec{};
+    if (!word.sections.empty()) {
+      sec = word.sections[std::min(sec_idx, word.sections.size() - 1)];
+      if (sec.width_pt > 100.0 && sec.height_pt > 100.0) {
+        pw = sec.width_pt;
+        ph = sec.height_pt;
+      }
+      if (sec.margin_left_pt > 0.0) ml = sec.margin_left_pt;
+      if (sec.margin_right_pt > 0.0) mr = sec.margin_right_pt;
+      if (sec.margin_top_pt > 0.0) mt = sec.margin_top_pt;
+      if (sec.margin_bottom_pt > 0.0) mb = sec.margin_bottom_pt;
     }
-    if (sec.margin_left_pt > 0.0) ml = sec.margin_left_pt;
-    if (sec.margin_right_pt > 0.0) mr = sec.margin_right_pt;
-    if (sec.margin_top_pt > 0.0) mt = sec.margin_top_pt;
-    if (sec.margin_bottom_pt > 0.0) mb = sec.margin_bottom_pt;
-  }
-  if (opt.landscape && ph > pw) std::swap(pw, ph);
-  const double content_w = std::max(120.0, pw - ml - mr);
+    if ((opt.landscape || sec.landscape) && ph > pw) std::swap(pw, ph);
+    full_content_w = std::max(120.0, pw - ml - mr);
+    const std::uint32_t sc = (sec_idx == 0 && word.sections.size() <= 1 && sec.columns <= 1)
+                                 ? std::max(sec.columns, word.columns)
+                                 : sec.columns;
+    col_n = std::clamp<std::uint32_t>(sc, 1, 4);
+    const double gutter = (col_n > 1) ? std::clamp(sec.column_spacing_pt, 4.0, full_content_w * 0.25) : 0.0;
+    col_sep = (col_n > 1) && sec.column_separator;
+    col_xs.clear();
+    col_ws.clear();
+    col_sep_rel_xs.clear();
+    const double avail_w = std::max(80.0, full_content_w - gutter * static_cast<double>(col_n - 1));
+    if (col_n > 1 && sec.column_widths_pt.size() == col_n) {
+      double sum_w = 0.0;
+      for (double wv : sec.column_widths_pt) sum_w += std::max(18.0, wv);
+      double rx = 0.0;
+      for (std::uint32_t ci = 0; ci < col_n; ++ci) {
+        const double cw = std::max(40.0, avail_w * (std::max(18.0, sec.column_widths_pt[ci]) / sum_w));
+        col_xs.push_back(rx);
+        col_ws.push_back(cw);
+        if (ci + 1 < col_n) col_sep_rel_xs.push_back(rx + cw + gutter * 0.5);
+        rx += cw + gutter;
+      }
+    } else {
+      const double each_w = std::max(40.0, avail_w / static_cast<double>(col_n));
+      double rx = 0.0;
+      for (std::uint32_t ci = 0; ci < col_n; ++ci) {
+        col_xs.push_back(rx);
+        col_ws.push_back(each_w);
+        if (ci + 1 < col_n) col_sep_rel_xs.push_back(rx + each_w + gutter * 0.5);
+        rx += each_w + gutter;
+      }
+    }
+    cur_col = 0;
+    sync_col();
+  };
+
+  auto flush_col_seps = [&](double cur_y_val) {
+    if (pages.empty() || !col_sep || col_sep_rel_xs.empty()) return;
+    const double bot = std::min(std::max(band_max_y, cur_y_val), ph - mb);
+    if (bot <= band_top_y + 4.0) return;
+    for (double rx : col_sep_rel_xs) {
+      pages.back().DrawLine(ml + rx, band_top_y, ml + rx, bot, {0.77, 0.80, 0.85}, 0.6);
+    }
+  };
 
   auto start_page = [&]() -> PdfPage& {
     pages.emplace_back();
@@ -856,29 +922,68 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
     if (!word.watermark_text.empty()) {
       p.DrawText(ctx, pw * 0.22, ph * 0.52, word.watermark_text, 44.0, {0.88, 0.90, 0.93}, true);
     }
+    band_top_y = mt;
+    band_max_y = mt;
     return p;
   };
 
+  apply_section(0);
   start_page();
   double cur_y = mt;
 
-  auto ensure_space = [&](double needed) {
-    if (cur_y + needed > ph - mb && cur_y > mt + 4.0) {
+  auto advance_column = [&]() {
+    band_max_y = std::max(band_max_y, cur_y);
+    if (cur_col + 1 < col_n) {
+      ++cur_col;
+      sync_col();
+      cur_y = band_top_y;
+    } else {
+      flush_col_seps(cur_y);
       start_page();
+      cur_col = 0;
+      sync_col();
       cur_y = mt;
+    }
+  };
+
+  auto ensure_space = [&](double needed) {
+    if (cur_y + needed > ph - mb && cur_y > band_top_y + 4.0) {
+      advance_column();
     }
   };
 
   for (const auto& blk : word.blocks) {
     if (blk.kind == BlockKind::PageBreak) {
+      flush_col_seps(cur_y);
       start_page();
+      cur_col = 0;
+      sync_col();
       cur_y = mt;
+      continue;
+    }
+    if (blk.kind == BlockKind::ColumnBreak) {
+      advance_column();
+      continue;
+    }
+    if (blk.kind == BlockKind::SectionBreak) {
+      const double break_y = std::max(cur_y, band_max_y);
+      flush_col_seps(break_y);
+      apply_section(blk.section_index);
+      if (!blk.section_continuous) {
+        start_page();
+        cur_y = mt;
+      } else {
+        cur_y = break_y + 10.0;
+        band_top_y = cur_y;
+        band_max_y = cur_y;
+      }
       continue;
     }
     if (blk.kind == BlockKind::HorizontalRule) {
       ensure_space(16.0);
-      pages.back().DrawLine(ml, cur_y + 6.0, ml + content_w, cur_y + 6.0, {0.78, 0.82, 0.86}, 0.8);
+      pages.back().DrawLine(col_x, cur_y + 6.0, col_x + content_w, cur_y + 6.0, {0.78, 0.82, 0.86}, 0.8);
       cur_y += 14.0;
+      band_max_y = std::max(band_max_y, cur_y);
       continue;
     }
     if (blk.kind == BlockKind::Paragraph) {
@@ -922,7 +1027,7 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
       if (!p.shading_rgb.empty() && !lines.empty()) {
         const double box_h = static_cast<double>(lines.size()) * line_h + 6.0;
         ensure_space(box_h);
-        pages.back().FillRect(ml + indent - 4.0, cur_y - 2.0, content_w - indent + 8.0, box_h,
+        pages.back().FillRect(col_x + indent - 4.0, cur_y - 2.0, content_w - indent + 8.0, box_h,
                               ParseRgbHex(p.shading_rgb, {0.95, 0.96, 0.98}));
       }
       std::string para_link;
@@ -932,10 +1037,10 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
       const PdfRgb draw_col = (!para_link.empty() && opt.include_hyperlinks) ? PdfRgb{0.05, 0.35, 0.72} : col;
       for (const auto& line : lines) {
         ensure_space(line_h);
-        double tx = ml + indent;
+        double tx = col_x + indent;
         const double lw = ctx.MeasureTextWidthPt(line, font_pt, bold);
-        if (p.align == ParagraphAlign::Center) tx = ml + (content_w - lw) * 0.5;
-        else if (p.align == ParagraphAlign::Right) tx = ml + content_w - lw;
+        if (p.align == ParagraphAlign::Center) tx = col_x + (content_w - lw) * 0.5;
+        else if (p.align == ParagraphAlign::Right) tx = col_x + content_w - lw;
         pages.back().DrawText(ctx, tx, cur_y + font_pt, line, font_pt, draw_col, bold, italic);
         if (!para_link.empty() && opt.include_hyperlinks) {
           pages.back().DrawLine(tx, cur_y + font_pt + 1.5, tx + lw, cur_y + font_pt + 1.5, draw_col, 0.6);
@@ -949,7 +1054,7 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
       }
       for (const auto& math_expr : p.math_expressions) {
         const float mfs = 13.5F;
-        const double bx = ml + indent;
+        const double bx = col_x + indent;
         const double bw = content_w - indent;
         // Mainstream Word/WPS PDF export: clean transparent paper background + crisp black math ink (no card box).
         const PdfRgb math_col{0.08, 0.10, 0.12};
@@ -997,6 +1102,7 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
         cur_y += 24.0;
       }
       cur_y += after_pt;
+      band_max_y = std::max(band_max_y, cur_y);
       continue;
     }
     if (blk.kind == BlockKind::Table) {
@@ -1084,7 +1190,7 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
                                     ? PdfRgb{0.75, 0.79, 0.84}
                                     : ParseRgbHex(tbl.border_color_rgb, PdfRgb{0.75, 0.79, 0.84});
         for (std::size_t ci = 0; ci < row.cells.size(); ++ci) {
-          const double cx = ml + static_cast<double>(ci) * col_w;
+          const double cx = col_x + static_cast<double>(ci) * col_w;
           const auto& cell = row.cells[ci];
           if (!cell.background_rgb.empty()) {
             pages.back().FillRect(cx, cur_y, col_w, row_h, ParseRgbHex(cell.background_rgb));
@@ -1130,13 +1236,15 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
         paint_row(ri, row_h, cell_lines);
       }
       cur_y += 8.0;
+      band_max_y = std::max(band_max_y, cur_y);
       continue;
     }
     if (blk.kind == BlockKind::Chart) {
       const double ch_h = std::clamp(blk.chart.height_pt, 140.0, 240.0);
       ensure_space(ch_h + 10.0);
-      DrawVectorChart(ctx, pages.back(), blk.chart, ml, cur_y, content_w, ch_h);
+      DrawVectorChart(ctx, pages.back(), blk.chart, col_x, cur_y, content_w, ch_h);
       cur_y += ch_h + 10.0;
+      band_max_y = std::max(band_max_y, cur_y);
       continue;
     }
     if (blk.kind == BlockKind::Shape) {
@@ -1144,7 +1252,7 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
       const double sw = std::clamp(sh.width_pt, 24.0, content_w);
       const double sh_h = std::clamp(sh.height_pt, 16.0, 380.0);
       ensure_space(sh_h + 10.0);
-      const double sx = ml + (content_w - sw) * 0.5;
+      const double sx = col_x + (content_w - sw) * 0.5;
       SlideElement proxy;
       proxy.kind = SlideElementKind::Shape;
       proxy.fill_rgb = sh.fill_rgb;
@@ -1176,14 +1284,15 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
       auto lines = WrapTextLines(ctx, txt, content_w - 20.0, 10.0);
       const double bh = static_cast<double>(std::max<std::size_t>(1, lines.size())) * 14.0 + 16.0;
       ensure_space(bh + 8.0);
-      pages.back().FillRect(ml, cur_y, content_w, bh, {0.96, 0.97, 0.99});
-      pages.back().StrokeRect(ml, cur_y, content_w, bh, {0.20, 0.42, 0.72}, 1.0);
+      pages.back().FillRect(col_x, cur_y, content_w, bh, {0.96, 0.97, 0.99});
+      pages.back().StrokeRect(col_x, cur_y, content_w, bh, {0.20, 0.42, 0.72}, 1.0);
       double ly = cur_y + 18.0;
       for (const auto& l : lines) {
-        pages.back().DrawText(ctx, ml + 10.0, ly, l, 10.0, {0.14, 0.16, 0.19});
+        pages.back().DrawText(ctx, col_x + 10.0, ly, l, 10.0, {0.14, 0.16, 0.19});
         ly += 14.0;
       }
       cur_y += bh + 8.0;
+      band_max_y = std::max(band_max_y, cur_y);
       continue;
     }
     if (blk.kind == BlockKind::Toc) {
@@ -1191,26 +1300,27 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
       const double title_h = 22.0;
       ensure_space(title_h + 18.0);
       const std::string toc_hdr = toc.title.empty() ? std::string("Table of Contents") : toc.title;
-      pages.back().DrawText(ctx, ml, cur_y + 14.0, toc_hdr, 14.0, {0.10, 0.24, 0.45}, true);
+      pages.back().DrawText(ctx, col_x, cur_y + 14.0, toc_hdr, 14.0, {0.10, 0.24, 0.45}, true);
       cur_y += title_h;
-      pages.back().DrawLine(ml, cur_y - 4.0, ml + content_w, cur_y - 4.0, {0.78, 0.82, 0.88}, 0.6);
+      pages.back().DrawLine(col_x, cur_y - 4.0, col_x + content_w, cur_y - 4.0, {0.78, 0.82, 0.88}, 0.6);
       for (const auto& entry : toc.entries) {
         const double eh = 16.0;
         ensure_space(eh);
         const double ein = static_cast<double>(entry.level > 0 ? entry.level - 1 : 0) * 14.0;
         const PdfRgb link_col = opt.include_hyperlinks ? PdfRgb{0.08, 0.32, 0.66} : PdfRgb{0.16, 0.19, 0.23};
-        pages.back().DrawText(ctx, ml + ein, cur_y + 11.0, entry.title, 10.0, link_col, entry.level <= 1);
+        pages.back().DrawText(ctx, col_x + ein, cur_y + 11.0, entry.title, 10.0, link_col, entry.level <= 1);
         if (toc.show_page_numbers && entry.page_number > 0) {
           const std::string pn = std::to_string(entry.page_number);
           const double pw_num = ctx.MeasureTextWidthPt(pn, 9.5);
-          pages.back().DrawText(ctx, ml + content_w - pw_num, cur_y + 11.0, pn, 9.5, {0.42, 0.46, 0.52});
+          pages.back().DrawText(ctx, col_x + content_w - pw_num, cur_y + 11.0, pn, 9.5, {0.42, 0.46, 0.52});
         }
         if (opt.include_hyperlinks && !entry.title.empty()) {
-          pages.back().AddInternalLink(ml + ein, cur_y, std::max(24.0, content_w - ein), eh, entry.title);
+          pages.back().AddInternalLink(col_x + ein, cur_y, std::max(24.0, content_w - ein), eh, entry.title);
         }
         cur_y += eh;
       }
       cur_y += 8.0;
+      band_max_y = std::max(band_max_y, cur_y);
       continue;
     }
     if (blk.kind == BlockKind::Image) {
@@ -1222,7 +1332,7 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
       }
       const double cap_h = blk.image_caption.empty() ? 0.0 : 16.0;
       ensure_space(ih + cap_h + 10.0);
-      const double ix = ml + (content_w - iw) * 0.5;
+      const double ix = col_x + (content_w - iw) * 0.5;
       if (img) {
         pages.back().DrawImage(*img, ix, cur_y, iw, ih);
       } else {
@@ -1233,12 +1343,21 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
       }
       if (!blk.image_caption.empty()) {
         const double cw = ctx.MeasureTextWidthPt(blk.image_caption, 9.0);
-        pages.back().DrawText(ctx, ml + (content_w - cw) * 0.5, cur_y + ih + 12.0,
+        pages.back().DrawText(ctx, col_x + (content_w - cw) * 0.5, cur_y + ih + 12.0,
                               blk.image_caption, 9.0, {0.40, 0.45, 0.52}, false, true);
       }
       cur_y += ih + cap_h + 10.0;
+      band_max_y = std::max(band_max_y, cur_y);
     }
   }
+  flush_col_seps(cur_y);
+  cur_y = std::max(cur_y, band_max_y);
+  col_n = 1;
+  cur_col = 0;
+  col_xs = {0.0};
+  col_ws = {full_content_w};
+  col_sep = false;
+  sync_col();
 
   auto emit_note_section = [&](const char* heading, const std::vector<Footnote>& notes) {
     if (notes.empty()) return;

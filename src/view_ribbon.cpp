@@ -90,6 +90,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
   auto hf_anchor = UseViewHandle();
   auto margin_anchor = UseViewHandle();
   auto page_size_anchor = UseViewHandle();
+  auto columns_anchor = UseViewHandle();
   auto orient_anchor = UseViewHandle();
   auto watermark_anchor = UseViewHandle();
   auto page_color_anchor = UseViewHandle();
@@ -1601,19 +1602,79 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                                .on_select = [controller] { controller.Word().SetPageSize(841.9, 1190.6); }},
                           }, 200.0F);
                         }, true).With(page_size_anchor),
-            Column {
-              Row {
-                MiniToggle("1C", pal, (doc && doc->AsWord() && doc->AsWord()->columns <= 1), true,
-                           FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                           [controller] { controller.Word().SetColumns(1); }, 30.0F),
-                MiniToggle("2C", pal, (doc && doc->AsWord() && doc->AsWord()->columns == 2), true,
-                           FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                           [controller] { controller.Word().SetColumns(2); }, 30.0F),
-                MiniToggle("3C", pal, (doc && doc->AsWord() && doc->AsWord()->columns == 3), true,
-                           FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                           [controller] { controller.Word().SetColumns(3); }, 30.0F),
-              }.With(Spacing(2.0F)),
-            }.With(MainAlign(MainAxisAlignment::Center)),
+            [&]() -> View {
+              std::uint32_t cur_cols = 1;
+              bool cur_sep = false;
+              double cur_sp = 18.0;
+              bool is_left_preset = false;
+              bool is_right_preset = false;
+              double printable_w = 415.0;
+              if (doc && doc->AsWord()) {
+                const auto& wd = *doc->AsWord();
+                std::size_t asec = 0;
+                const std::size_t sb = controller.Word().SelectedBlockIndex();
+                for (std::size_t bi = 0; bi < wd.blocks.size() && bi <= sb; ++bi) {
+                  if (wd.blocks[bi].kind == BlockKind::SectionBreak) asec = wd.blocks[bi].section_index;
+                }
+                if (!wd.sections.empty()) {
+                  const auto& sec = wd.sections[std::min(asec, wd.sections.size() - 1)];
+                  cur_cols = std::clamp<std::uint32_t>((asec == 0 && wd.sections.size() <= 1 && sec.columns <= 1)
+                                                           ? std::max(sec.columns, wd.columns)
+                                                           : sec.columns, 1, 4);
+                  cur_sep = sec.column_separator;
+                  cur_sp = sec.column_spacing_pt;
+                  printable_w = std::max(200.0, sec.width_pt - sec.margin_left_pt - sec.margin_right_pt);
+                  if (cur_cols == 2 && sec.column_widths_pt.size() == 2) {
+                    is_left_preset = sec.column_widths_pt[0] < sec.column_widths_pt[1] * 0.75;
+                    is_right_preset = sec.column_widths_pt[1] < sec.column_widths_pt[0] * 0.75;
+                  }
+                } else {
+                  cur_cols = std::clamp<std::uint32_t>(wd.columns, 1, 4);
+                }
+              }
+              return FlatToolBtn(
+                  OfficeIcon(IconKind::Grid, cur_cols > 1 ? pal.accent : pal.ink, 16.0F), Tr(strings::btn_columns),
+                  pal, cur_cols > 1, true,
+                  [popup, columns_anchor, pal, controller, cur_cols, cur_sep, cur_sp, is_left_preset,
+                   is_right_preset, printable_w,
+                   l_one = Tr(strings::col_one), l_two = Tr(strings::col_two), l_three = Tr(strings::col_three),
+                   l_left = Tr(strings::col_left), l_right = Tr(strings::col_right),
+                   l_sep = Tr(strings::col_separator_line), l_cb = Tr(strings::btn_column_break)] {
+                    const double avail = std::max(160.0, printable_w - cur_sp);
+                    ShowOfficeMenuPopup(popup, columns_anchor, pal, {
+                        {.label = l_one, .icon = IconKind::PageLayout, .checked = cur_cols <= 1,
+                         .on_select = [controller] { controller.Word().SetColumnLayout(1, 18.0, false, {}); }},
+                        {.label = l_two, .icon = IconKind::Grid,
+                         .checked = cur_cols == 2 && !is_left_preset && !is_right_preset,
+                         .on_select = [controller, cur_sp, cur_sep] {
+                           controller.Word().SetColumnLayout(2, cur_sp, cur_sep, {});
+                         }},
+                        {.label = l_three, .icon = IconKind::Grid, .checked = cur_cols == 3,
+                         .on_select = [controller, cur_sp, cur_sep] {
+                           controller.Word().SetColumnLayout(3, cur_sp, cur_sep, {});
+                         }},
+                        {.label = l_left, .icon = IconKind::Grid, .checked = is_left_preset,
+                         .on_select = [controller, cur_sp, cur_sep, avail] {
+                           controller.Word().SetColumnLayout(2, cur_sp, cur_sep, {avail * 0.33, avail * 0.67});
+                         }},
+                        {.label = l_right, .icon = IconKind::Grid, .checked = is_right_preset,
+                         .on_select = [controller, cur_sp, cur_sep, avail] {
+                           controller.Word().SetColumnLayout(2, cur_sp, cur_sep, {avail * 0.67, avail * 0.33});
+                         }},
+                        {.is_divider = true},
+                        {.label = l_sep, .checked = cur_sep,
+                         .on_select = [controller, cur_cols, cur_sp, cur_sep, is_left_preset, is_right_preset, avail] {
+                           const std::uint32_t target_cols = (cur_cols <= 1 && !cur_sep) ? 2 : cur_cols;
+                           std::vector<double> ws;
+                           if (is_left_preset) ws = {avail * 0.33, avail * 0.67};
+                           else if (is_right_preset) ws = {avail * 0.67, avail * 0.33};
+                           controller.Word().SetColumnLayout(target_cols, cur_sp, !cur_sep, std::move(ws));
+                         }},
+                        {.label = l_cb, .icon = IconKind::PageBreak,
+                         .on_select = [controller] { controller.Word().InsertColumnBreak(); }},
+                    }, 206.0F);
+                  }, true).With(columns_anchor);
+            }(),
           }.With(Spacing(3.0F)),
           Tr(strings::grp_page_setup), pal));
 
