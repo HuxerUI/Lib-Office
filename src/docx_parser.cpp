@@ -64,6 +64,8 @@ struct StyleDef {
 
 struct NumLevelDef {
   std::string fmt;
+  std::string lvl_text;
+  std::uint32_t start = 1;
   bool is_ordered = false;
 };
 
@@ -81,6 +83,7 @@ struct DocxCtx {
   std::unordered_map<std::string, std::size_t> comment_blocks;
   std::unordered_map<std::string, std::size_t> footnote_blocks;
   std::unordered_map<std::string, std::size_t> endnote_blocks;
+  ListCounterTracker list_tracker;
 
   pugi::xml_document style_sheet;
   pugi::xml_node paragraph_defaults;
@@ -223,6 +226,14 @@ void LoadNumbering(DocxCtx& ctx, const std::string& path) {
       if (auto nf = FindChildLocal(sub, "numFmt")) {
         if (auto v = AttrLocal(nf, "val")) def.fmt = std::string(*v);
       }
+      if (auto lt = FindChildLocal(sub, "lvlText")) {
+        if (auto v = AttrLocal(lt, "val")) def.lvl_text = std::string(*v);
+      }
+      if (auto st = FindChildLocal(sub, "start")) {
+        if (auto v = AttrLocal(st, "val")) {
+          if (auto n = ParseInt(*v); n && *n >= 1) def.start = static_cast<std::uint32_t>(*n);
+        }
+      }
       def.is_ordered = (!def.fmt.empty() && def.fmt != "bullet" && def.fmt != "none");
       lvls[lv_idx] = std::move(def);
     }
@@ -234,7 +245,22 @@ void LoadNumbering(DocxCtx& ctx, const std::string& path) {
     if (auto aref = FindChildLocal(child, "abstractNumId")) {
       if (auto aid = AttrLocal(aref, "val")) {
         if (auto it = abstracts.find(std::string(*aid)); it != abstracts.end()) {
-          ctx.numbering[std::string(*nid)] = it->second;
+          auto copy = it->second;
+          for (pugi::xml_node ov : child.children()) {
+            if (ov.type() != pugi::node_element || NodeLocalName(ov) != "lvlOverride") continue;
+            if (auto il = AttrLocal(ov, "ilvl")) {
+              if (auto lv = ParseInt(*il); lv && *lv >= 0) {
+                if (auto so = FindChildLocal(ov, "startOverride")) {
+                  if (auto sv = AttrLocal(so, "val")) {
+                    if (auto n = ParseInt(*sv); n && *n >= 1) {
+                      copy[static_cast<std::uint32_t>(*lv)].start = static_cast<std::uint32_t>(*n);
+                    }
+                  }
+                }
+              }
+            }
+          }
+          ctx.numbering[std::string(*nid)] = std::move(copy);
         }
       }
     }
@@ -1046,6 +1072,8 @@ void ApplyParagraphProperties(DocxCtx& ctx, pugi::xml_node ppr, OfficeParagraph&
         if (auto lit = it->second.find(ilvl); lit != it->second.end()) {
           info.is_ordered = lit->second.is_ordered;
           info.format = lit->second.fmt;
+          info.level_text = lit->second.lvl_text;
+          info.start = lit->second.start;
         }
       }
       info.marker = info.is_ordered ? "1." : "-";
@@ -1079,6 +1107,9 @@ OfficeParagraph ParseParagraph(DocxCtx& ctx, pugi::xml_node p_node, std::vector<
   }
   if (breaks.column && extras) {
     extras->push_back(DocumentBlock{.kind = BlockKind::ColumnBreak});
+  }
+  if (para.list.has_value() && !ctx.running_text) {
+    para.list->marker = ctx.list_tracker.NextMarker(*para.list);
   }
   return para;
 }

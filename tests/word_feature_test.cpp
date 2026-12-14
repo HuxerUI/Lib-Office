@@ -1031,6 +1031,59 @@ void TestWordFootnotesAndEndnotesPageBottomAndOoxmlRoundTrip() {
   EXPECT(found_renumbered && !found_stale_2);
 }
 
+void TestWordMultiLevelNumberingLvlTextAndChineseFormats() {
+  std::cout << "Running TestWordMultiLevelNumberingLvlTextAndChineseFormats...\n";
+  OfficeDocument doc = OfficeDocument::CreateWord("ChineseNumberingDoc");
+  auto* wd = doc.AsWord();
+  EXPECT(wd != nullptr);
+
+  auto add_item = [&](std::string text, std::string num_id, std::uint32_t lvl,
+                      std::string fmt, std::string lvl_text, std::uint32_t start = 1) {
+    DocumentBlock b;
+    b.kind = BlockKind::Paragraph;
+    b.paragraph.runs.push_back(OfficeRun{.text = std::move(text)});
+    b.paragraph.list = ListInfo{
+        .is_ordered = true,
+        .level = lvl,
+        .num_id = std::move(num_id),
+        .format = std::move(fmt),
+        .level_text = std::move(lvl_text),
+        .start = start,
+    };
+    wd->blocks.push_back(std::move(b));
+  };
+
+  // Chinese official numbering: 第一章 -> (一) -> (二) -> 第二章
+  add_item("Overview", "cn_doc", 0, "chineseCounting", "\xE7\xAC\xAC%1\xE7\xAB\xA0", 1);
+  add_item("Scope", "cn_doc", 1, "chineseCounting", "\xEF\xBC\x88%2\xEF\xBC\x89", 1);
+  add_item("Goals", "cn_doc", 1, "chineseCounting", "\xEF\xBC\x88%2\xEF\xBC\x89", 1);
+  add_item("Architecture", "cn_doc", 0, "chineseCounting", "\xE7\xAC\xAC%1\xE7\xAB\xA0", 1);
+  // Multi-level Roman + Letter + Decimal with custom start=3
+  add_item("Section III", "rom_doc", 0, "upperRoman", "%1.", 3);
+  add_item("Sub A", "rom_doc", 1, "upperLetter", "%1.%2)", 1);
+
+  auto bytes = doc.SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto* rw = reopened.Value().AsWord();
+  EXPECT(rw != nullptr && rw->blocks.size() >= 7);
+  if (rw && rw->blocks.size() >= 7) {
+    EXPECT(rw->blocks[1].paragraph.list.has_value());
+    EXPECT(rw->blocks[1].paragraph.list->format == "chineseCounting");
+    EXPECT(rw->blocks[1].paragraph.list->level_text == "\xE7\xAC\xAC%1\xE7\xAB\xA0");
+    EXPECT(rw->blocks[1].paragraph.list->marker == "\xE7\xAC\xAC\xE4\xB8\x80\xE7\xAB\xA0");
+    EXPECT(rw->blocks[2].paragraph.list->marker == "\xEF\xBC\x88\xE4\xB8\x80\xEF\xBC\x89");
+    EXPECT(rw->blocks[3].paragraph.list->marker == "\xEF\xBC\x88\xE4\xBA\x8C\xEF\xBC\x89");
+    EXPECT(rw->blocks[4].paragraph.list->marker == "\xE7\xAC\xAC\xE4\xBA\x8C\xE7\xAB\xA0");
+    EXPECT(rw->blocks[5].paragraph.list->marker == "III.");
+    EXPECT(rw->blocks[6].paragraph.list->marker == "III.A)");
+  }
+
+  auto pdf = OfficeExporter::ToPdf(reopened.Value());
+  EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
+}
+
 } // namespace
 
 TEST_CASE("Word: UTF-8 boundaries", "[word]") { TestUtf8Boundaries(); }
@@ -1050,5 +1103,6 @@ TEST_CASE("Word: Shapes, styles, captions, dtl compare, and split view", "[word]
 TEST_CASE("Word: Safety, equation, and format painter regressions", "[word][regression]") { TestWordSafetyFormulaAndFormatPainterRegressions(); }
 TEST_CASE("Word: Multi-column layout, column breaks, separator lines, and PDF export", "[word][columns]") { TestWordMultiColumnLayoutBreaksAndPdf(); }
 TEST_CASE("Word: Page-bottom footnotes, endnotes, OOXML references, and renumbering", "[word][footnotes]") { TestWordFootnotesAndEndnotesPageBottomAndOoxmlRoundTrip(); }
+TEST_CASE("Word: Multi-level lvlText numbering and Chinese/Roman/Alpha formats", "[word][numbering]") { TestWordMultiLevelNumberingLvlTextAndChineseFormats(); }
 
 } // namespace office_test

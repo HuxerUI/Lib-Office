@@ -3,6 +3,7 @@
 #include "internal/microtex_backend.h"
 #include "internal/opc.h"
 #include "internal/pdf_assets.h"
+#include "internal/text_util.h"
 
 #include <mbedtls/aes.h>
 #include <mbedtls/md.h>
@@ -1036,6 +1037,7 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
     for (auto& ls : pending) cur_page_fn_lines.push_back(std::move(ls));
   };
 
+  internal::ListCounterTracker pdf_list_tracker;
   for (std::size_t bi = 0; bi < word.blocks.size(); ++bi) {
     const auto& blk = word.blocks[bi];
     attach_block_footnotes(bi);
@@ -1095,7 +1097,9 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
       const double indent = std::clamp(p.indent_left_pt + list_ind, 0.0, content_w * 0.5);
       std::string text = p.PlainText();
       if (p.list.has_value()) {
-        text = (p.list->marker.empty() ? std::string("\xE2\x80\xA2 ") : (p.list->marker + " ")) + text;
+        text = pdf_list_tracker.NextMarker(*p.list) + " " + text;
+      } else {
+        pdf_list_tracker.ResetAnonymous();
       }
       if (p.heading_level > 0 && opt.include_bookmarks && !text.empty()) {
         ensure_space(font_pt * 1.5);

@@ -248,4 +248,164 @@ std::size_t ReplaceAllMatches(std::string& text, std::string_view query, std::st
   return spans.size();
 }
 
+namespace {
+
+std::string FormatRoman(std::size_t v, bool upper) {
+  if (v == 0 || v > 3999) return std::to_string(v);
+  static constexpr std::pair<std::size_t, const char*> kTbl[] = {
+      {1000, "M"}, {900, "CM"}, {500, "D"}, {400, "CD"}, {100, "C"}, {90, "XC"},
+      {50, "L"},   {40, "XL"},  {10, "X"},  {9, "IX"},   {5, "V"},   {4, "IV"}, {1, "I"},
+  };
+  std::string r;
+  for (const auto& [num, sym] : kTbl) {
+    while (v >= num) {
+      r += sym;
+      v -= num;
+    }
+  }
+  if (!upper) {
+    for (char& ch : r) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  }
+  return r;
+}
+
+std::string FormatLetters(std::size_t v, bool upper) {
+  if (v == 0) return "0";
+  std::string r;
+  const char base = upper ? 'A' : 'a';
+  while (v > 0) {
+    --v;
+    r.push_back(static_cast<char>(base + static_cast<char>(v % 26)));
+    v /= 26;
+  }
+  std::reverse(r.begin(), r.end());
+  return r;
+}
+
+std::string FormatChinese(std::size_t v, bool legal) {
+  if (v == 0) return legal ? "\xE9\x9B\xB6" : "\xE3\x80\x87";
+  if (v > 9999) return std::to_string(v);
+  static constexpr const char* kSimp[10] = {
+      "\xE9\x9B\xB6", "\xE4\xB8\x80", "\xE4\xBA\x8C", "\xE4\xB8\x89", "\xE5\x9B\x9B",
+      "\xE4\xBA\x94", "\xE5\x85\xAD", "\xE4\xB8\x83", "\xE5\x85\xAB", "\xE4\xB9\x9D"};
+  static constexpr const char* kLegal[10] = {
+      "\xE9\x9B\xB6", "\xE5\xA3\xB9", "\xE8\xB4\xB0", "\xE5\x8F\x81", "\xE8\x82\x86",
+      "\xE4\xBC\x8D", "\xE9\x99\x86", "\xE6\x9F\x92", "\xE6\x8D\x8C", "\xE7\x8E\x96"};
+  static constexpr const char* kUnitSimp[4] = {"", "\xE5\x8D\x81", "\xE7\x99\xBE", "\xE5\x8D\x83"};
+  static constexpr const char* kUnitLegal[4] = {"", "\xE6\x8B\xBE", "\xE4\xBD\xB0", "\xE4\xBB\x9F"};
+  const auto* dig = legal ? kLegal : kSimp;
+  const auto* unit = legal ? kUnitLegal : kUnitSimp;
+  if (!legal && v >= 10 && v < 20) {
+    return std::string(unit[1]) + (v > 10 ? dig[v % 10] : "");
+  }
+  std::size_t d[4] = {(v / 1000) % 10, (v / 100) % 10, (v / 10) % 10, v % 10};
+  std::string out;
+  bool need_zero = false;
+  for (int i = 0; i < 4; ++i) {
+    if (d[i] == 0) {
+      if (!out.empty()) need_zero = true;
+      continue;
+    }
+    if (need_zero) {
+      out += dig[0];
+      need_zero = false;
+    }
+    out += dig[d[i]];
+    out += unit[3 - i];
+  }
+  return out;
+}
+
+} // namespace
+
+std::string FormatListNumber(std::size_t value, std::string_view fmt) {
+  if (fmt == "upperRoman") return FormatRoman(value, true);
+  if (fmt == "lowerRoman") return FormatRoman(value, false);
+  if (fmt == "upperLetter") return FormatLetters(value, true);
+  if (fmt == "lowerLetter") return FormatLetters(value, false);
+  if (fmt == "decimalZero") return (value < 10 ? "0" : "") + std::to_string(value);
+  if (fmt == "chineseCounting" || fmt == "chineseCountingThousand" ||
+      fmt == "japaneseCounting" || fmt == "ideographTraditional" || fmt == "ideographDigital") {
+    return FormatChinese(value, false);
+  }
+  if (fmt == "chineseLegalSimplified" || fmt == "chineseLegalTraditional") {
+    return FormatChinese(value, true);
+  }
+  if (fmt == "decimalEnclosedCircle" || fmt == "decimalEnclosedCircleChinese") {
+    if (value >= 1 && value <= 20) {
+      // U+2460..U+2473 (①..⑳)
+      const std::uint32_t cp = 0x2460U + static_cast<std::uint32_t>(value - 1);
+      std::string s;
+      s.push_back(static_cast<char>(0xE0U | ((cp >> 12) & 0x0FU)));
+      s.push_back(static_cast<char>(0x80U | ((cp >> 6) & 0x3FU)));
+      s.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+      return s;
+    }
+  }
+  return std::to_string(value);
+}
+
+void ListCounterTracker::ResetAnonymous() {
+  series.erase("__anon_ordered__");
+}
+
+std::string ListCounterTracker::NextMarker(const ListInfo& info) {
+  if (info.marker == "[ ]") return "\xE2\x98\x90";
+  if (info.marker == "[x]") return "\xE2\x98\x91";
+  const std::size_t lvl = std::min<std::size_t>(info.level, 8);
+  if (!info.is_ordered) {
+    static constexpr std::array<const char*, 4> kBullets = {
+        "\xE2\x80\xA2", "\xE2\x97\xA6", "\xE2\x96\xAA", "\xE2\x80\x93"};
+    if (!info.level_text.empty() && info.level_text.find('%') == std::string::npos) {
+      return info.level_text;
+    }
+    return kBullets[lvl % 4];
+  }
+  const std::string key = info.num_id.empty() ? std::string("__anon_ordered__") : info.num_id;
+  auto& st = series[key];
+  if (!st.initialized[lvl]) {
+    st.counters[lvl] = std::max<std::uint32_t>(1, info.start);
+    st.initialized[lvl] = true;
+  } else {
+    st.counters[lvl] += 1;
+  }
+  for (std::size_t k = lvl + 1; k < 9; ++k) {
+    st.counters[k] = 0;
+    st.initialized[k] = false;
+  }
+  st.formats[lvl] = info.format.empty() ? std::string("decimal") : info.format;
+
+  std::string tpl = info.level_text;
+  if (tpl.empty()) {
+    if (lvl == 0) {
+      tpl = "%1.";
+    } else {
+      for (std::size_t k = 0; k <= lvl; ++k) {
+        if (k > 0) tpl.push_back('.');
+        tpl.push_back('%');
+        tpl.push_back(static_cast<char>('1' + k));
+      }
+      tpl.push_back('.');
+    }
+  }
+
+  std::string out;
+  out.reserve(tpl.size() + 12);
+  for (std::size_t i = 0; i < tpl.size(); ++i) {
+    if (tpl[i] == '%' && i + 1 < tpl.size() && tpl[i + 1] >= '1' && tpl[i + 1] <= '9') {
+      const std::size_t ref_lvl = static_cast<std::size_t>(tpl[i + 1] - '1');
+      const std::size_t val = st.counters[ref_lvl] > 0 ? st.counters[ref_lvl] : 1;
+      const std::string_view f = !st.formats[ref_lvl].empty()
+                                     ? std::string_view(st.formats[ref_lvl])
+                                     : (info.format.empty() ? std::string_view("decimal")
+                                                            : std::string_view(info.format));
+      out += FormatListNumber(val, f);
+      ++i;
+    } else {
+      out.push_back(tpl[i]);
+    }
+  }
+  return out;
+}
+
 } // namespace huxerui::office::internal

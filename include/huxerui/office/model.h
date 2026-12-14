@@ -130,6 +130,10 @@ struct ListInfo {
   std::string num_id;
   /// OOXML numbering format name (for example, "decimal", "bullet", or "chineseCounting").
   std::string format;
+  /// OOXML level text template (for example, "%1.", "%1.%2.", or "第%1章").
+  std::string level_text;
+  /// Initial counter value for this numbering level (w:start, default 1).
+  std::uint32_t start = 1;
   /// Short display marker hint ("1." or "-").
   std::string marker;
 

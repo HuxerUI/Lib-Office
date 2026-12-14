@@ -590,7 +590,7 @@ struct WordLayoutEngine {
       if (cursor_y > band_top_y + 4.0F && cursor_y + needed_h > cr.y + cr.height) advance_column();
     };
 
-    std::array<std::size_t, 4> ordered_levels{0, 0, 0, 0};
+    ListCounterTracker list_tracker;
 
     struct FloatWrap {
       bool active = false;
@@ -626,7 +626,7 @@ struct WordLayoutEngine {
         } else {
           cursor_y += 26.0F * z;
         }
-        ordered_levels.fill(0);
+        list_tracker.ResetAnonymous();
         continue;
       }
 
@@ -642,7 +642,7 @@ struct WordLayoutEngine {
         } else {
           cursor_y += 22.0F * z;
         }
-        ordered_levels.fill(0);
+        list_tracker.ResetAnonymous();
         continue;
       }
 
@@ -667,7 +667,7 @@ struct WordLayoutEngine {
           band_top_y = cursor_y;
           band_max_y = cursor_y;
         }
-        ordered_levels.fill(0);
+        list_tracker.ResetAnonymous();
         continue;
       }
 
@@ -691,32 +691,13 @@ struct WordLayoutEngine {
         bool is_checklist = false;
         float marker_w = 0.0F;
         if (para.list.has_value()) {
-          if (para.list->marker == "[ ]") {
-            marker = "\xE2\x98\x90";
-            is_checklist = true;
-            ordered_levels.fill(0);
-          } else if (para.list->marker == "[x]") {
-            marker = "\xE2\x98\x91";
-            is_checklist = true;
-            ordered_levels.fill(0);
-          } else if (para.list->is_ordered) {
-            const std::size_t lvl = std::min<std::size_t>(para.list->level, 3);
-            ordered_levels[lvl] += 1;
-            for (std::size_t k = lvl + 1; k < 4; ++k) ordered_levels[k] = 0;
-            for (std::size_t k = 0; k <= lvl; ++k) {
-              if (k > 0) marker += '.';
-              marker += std::to_string(std::max<std::size_t>(1, ordered_levels[k]));
-            }
-            if (lvl == 0) marker += '.';
-          } else {
-            static constexpr std::array<const char*, 4> kBullets = {
-                "\xE2\x80\xA2", "\xE2\x97\xA6", "\xE2\x96\xAA", "\xE2\x80\x93"};
-            marker = kBullets[std::min<std::size_t>(para.list->level, 3)];
-            ordered_levels.fill(0);
-          }
-          marker_w = (22.0F + static_cast<float>(para.list->level) * 18.0F) * z;
+          is_checklist = (para.list->marker == "[ ]" || para.list->marker == "[x]");
+          marker = list_tracker.NextMarker(*para.list);
+          const float glyph_w = static_cast<float>(Utf8ToUtf16Len(marker)) * base_sz * 0.62F + 10.0F * z;
+          marker_w = std::max((22.0F + static_cast<float>(std::min<std::uint32_t>(para.list->level, 6)) * 18.0F) * z,
+                              glyph_w + static_cast<float>(std::min<std::uint32_t>(para.list->level, 6)) * 14.0F * z);
         } else {
-          ordered_levels.fill(0);
+          list_tracker.ResetAnonymous();
         }
 
         const bool is_quote = (para.style_id == "Quote");
@@ -892,7 +873,7 @@ struct WordLayoutEngine {
         continue;
       }
 
-      ordered_levels.fill(0);
+      list_tracker.ResetAnonymous();
 
       if (blk.kind == BlockKind::Table) {
         const auto& tbl = blk.table;

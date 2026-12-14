@@ -3,6 +3,7 @@
 #include "internal/document_text.h"
 #include "internal/paint.h"
 #include "internal/para_layout.h"
+#include "internal/text_util.h"
 #include "internal/print_area.h"
 #include "internal/view_surfaces.h"
 
@@ -132,6 +133,7 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
     }
   };
 
+  internal::ListCounterTracker print_list_tracker;
   for (std::size_t bi = 0; bi < word->blocks.size(); ++bi) {
     const auto& blk = word->blocks[bi];
     if (blk.kind == BlockKind::PageBreak) {
@@ -160,7 +162,8 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
       const auto& para = blk.paragraph;
       if (para.page_break_before) new_page();
       auto text = para.PlainText();
-      if (para.list) text.insert(0, para.list->is_ordered ? "1. " : "• ");
+      if (para.list) text.insert(0, print_list_tracker.NextMarker(*para.list) + " ");
+      else print_list_tracker.ResetAnonymous();
       flow(bi, 0, {PrintLines(text, body_w - indent, fsz)}, advance,
            para.heading_level > 0 ? 14.0F : 10.0F, 0.0F, para.keep_lines_together, para.widow_control);
       continue;

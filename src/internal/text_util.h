@@ -1,10 +1,13 @@
 #pragma once
 
+#include <huxerui/office/model.h>
 #include <huxerui/office/types.h>
 
+#include <array>
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -44,5 +47,21 @@ bool ReplaceFirstMatch(std::string& text, std::string_view query, std::string_vi
 /// Replaces all non-overlapping matches of query in text; returns replacement count.
 std::size_t ReplaceAllMatches(std::string& text, std::string_view query, std::string_view replacement,
                               const SearchOptions& options);
+
+/// Formats a 1-based counter according to an OOXML w:numFmt value (decimal, roman, letter, chineseCounting, circled, etc.).
+std::string FormatListNumber(std::size_t value, std::string_view fmt);
+
+/// Tracks per-numId 9-level numbering counters and resolves OOXML w:lvlText templates (%1..%9).
+struct ListCounterTracker {
+  struct SeriesState {
+    std::array<std::size_t, 9> counters{};
+    std::array<bool, 9> initialized{};
+    std::array<std::string, 9> formats{};
+  };
+  std::unordered_map<std::string, SeriesState> series;
+
+  void ResetAnonymous();
+  std::string NextMarker(const ListInfo& info);
+};
 
 } // namespace huxerui::office::internal

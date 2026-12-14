@@ -18,10 +18,56 @@ namespace huxerui::office::internal {
 
 namespace {
 
+struct CustomNumRegistry {
+  struct LevelSpec {
+    std::string fmt;
+    std::string lvl_text;
+    std::uint32_t start = 1;
+    bool is_ordered = true;
+  };
+  struct SeriesSpec {
+    std::string emitted_id;
+    std::unordered_map<std::uint32_t, LevelSpec> levels;
+  };
+  std::unordered_map<std::string, std::size_t> key_to_idx;
+  std::vector<SeriesSpec> series;
+  std::uint32_t next_id = 3;
+
+  std::string ResolveNumId(const ListInfo& info) {
+    const bool is_default = info.level_text.empty() && info.start <= 1 &&
+                            (info.format.empty() || info.format == "decimal" || info.format == "bullet") &&
+                            (info.num_id.empty() || info.num_id == "1" || info.num_id == "2");
+    if (is_default) return info.is_ordered ? "2" : "1";
+    const std::string key = !info.num_id.empty()
+                                ? ("id:" + info.num_id)
+                                : ("spec:" + std::string(info.is_ordered ? "O|" : "B|") + info.format + "|" +
+                                   info.level_text + "|" + std::to_string(info.start));
+    std::size_t idx = 0;
+    if (auto it = key_to_idx.find(key); it != key_to_idx.end()) {
+      idx = it->second;
+    } else {
+      idx = series.size();
+      key_to_idx.emplace(key, idx);
+      SeriesSpec s;
+      s.emitted_id = std::to_string(next_id++);
+      series.push_back(std::move(s));
+    }
+    const std::uint32_t lv = std::min<std::uint32_t>(info.level, 8);
+    series[idx].levels.try_emplace(lv, LevelSpec{
+        .fmt = info.format.empty() ? (info.is_ordered ? std::string("decimal") : std::string("bullet")) : info.format,
+        .lvl_text = info.level_text,
+        .start = std::max<std::uint32_t>(1, info.start),
+        .is_ordered = info.is_ordered,
+    });
+    return series[idx].emitted_id;
+  }
+};
+
 pugi::xml_node AppendDocxParagraph(pugi::xml_node parent,
                          const OfficeParagraph& p,
                          std::vector<std::pair<std::string, std::string>>& ext_links,
-                         PageNumberFormat format = PageNumberFormat::SimpleNumber) {
+                         PageNumberFormat format = PageNumberFormat::SimpleNumber,
+                         CustomNumRegistry* num_reg = nullptr) {
   const auto height = p.line_height;
   auto pnode = parent.append_child("w:p");
   const bool has_spacing = (p.space_before_pt > 0.01 || p.space_after_pt > 0.01 ||
@@ -48,7 +94,8 @@ pugi::xml_node AppendDocxParagraph(pugi::xml_node parent,
     if (p.list.has_value()) {
       auto np = ppr.append_child("w:numPr");
       np.append_child("w:ilvl").append_attribute("w:val") = p.list->level;
-      np.append_child("w:numId").append_attribute("w:val") = p.list->is_ordered ? "2" : "1";
+      const std::string nid = num_reg ? num_reg->ResolveNumId(*p.list) : (p.list->is_ordered ? "2" : "1");
+      np.append_child("w:numId").append_attribute("w:val") = nid.c_str();
     }
     if (!shd_rgb.empty()) {
       auto shd = ppr.append_child("w:shd");
@@ -395,13 +442,14 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     comment_ids.push_back(std::move(id));
   }
 
+  CustomNumRegistry custom_nums;
   std::size_t section_index = 0;
   for (std::size_t i = 0; i < w->blocks.size(); ++i) {
     const auto& blk = w->blocks[i];
     if (blk.kind == BlockKind::SectionBreak) section_index = blk.section_index;
     const auto previous = body.last_child();
     if (blk.kind == BlockKind::Paragraph) {
-      AppendDocxParagraph(body, blk.paragraph, ext_links);
+      AppendDocxParagraph(body, blk.paragraph, ext_links, PageNumberFormat::SimpleNumber, &custom_nums);
     } else if (blk.kind == BlockKind::Table) {
       auto write_docx_table = [&](auto&& self, pugi::xml_node parent_node, const OfficeTable& table_data) -> void {
         auto tbl = parent_node.append_child("w:tbl");
@@ -950,6 +998,36 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
   auto n2 = nroot.append_child("w:num");
   n2.append_attribute("w:numId") = "2";
   n2.append_child("w:abstractNumId").append_attribute("w:val") = "2";
+
+  for (const auto& cs : custom_nums.series) {
+    auto a = nroot.append_child("w:abstractNum");
+    a.append_attribute("w:abstractNumId") = cs.emitted_id.c_str();
+    for (std::uint32_t ilvl = 0; ilvl < 9; ++ilvl) {
+      auto it = cs.levels.find(ilvl);
+      if (it == cs.levels.end() && ilvl >= 4) continue;
+      auto lv = a.append_child("w:lvl");
+      lv.append_attribute("w:ilvl") = ilvl;
+      const std::uint32_t st = (it != cs.levels.end()) ? it->second.start : 1U;
+      const std::string fmt = (it != cs.levels.end() && !it->second.fmt.empty())
+                                  ? it->second.fmt
+                                  : std::string("decimal");
+      std::string lt = (it != cs.levels.end()) ? it->second.lvl_text : std::string{};
+      if (lt.empty()) {
+        if (fmt == "bullet") lt = "\xE2\x80\xA2";
+        else lt = "%" + std::to_string(ilvl + 1) + ".";
+      }
+      lv.append_child("w:start").append_attribute("w:val") = st;
+      lv.append_child("w:numFmt").append_attribute("w:val") = fmt.c_str();
+      lv.append_child("w:lvlText").append_attribute("w:val") = lt.c_str();
+      auto ppr = lv.append_child("w:pPr");
+      auto ind = ppr.append_child("w:ind");
+      ind.append_attribute("w:left") = (ilvl + 1) * 720;
+      ind.append_attribute("w:hanging") = 360;
+    }
+    auto nm = nroot.append_child("w:num");
+    nm.append_attribute("w:numId") = cs.emitted_id.c_str();
+    nm.append_child("w:abstractNumId").append_attribute("w:val") = cs.emitted_id.c_str();
+  }
 
   if (const auto* source = PackageImpl::Source(doc)) {
     auto copy_if_present = [&](const std::string& path, const char* rid, const char* rel_type, const char* mime) {
