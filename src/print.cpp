@@ -235,10 +235,14 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
                    TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
       }
 
-      if (!w->header_text.empty()) {
-        p.DrawText({a.x, a.y, a.width, 16.0F}, w->header_text,
+      const bool is_first_pg = (pi == 0 && w->different_first_page);
+      const bool is_even_pg = (!is_first_pg && ((pi + 1) % 2 == 0) && w->different_odd_even);
+      const std::string& active_hdr = is_first_pg ? w->first_page_header_text
+                                                  : (is_even_pg ? w->even_page_header_text : w->header_text);
+      if (!active_hdr.empty()) {
+        p.DrawText({a.x, a.y, a.width, 16.0F}, active_hdr,
                    TextStyle{Font::System(8.5F), Color::Rgb(110, 120, 134)},
-                   TextLayoutOptions{.align = TextAlign::Center});
+                   TextLayoutOptions{.align = internal::ToTextAlign(w->header_align)});
         p.DrawLine({a.x, a.y + 18.0F}, {a.x + a.width, a.y + 18.0F}, Color::Rgb(220, 226, 234),
                    StrokeStyle{.width = 0.6F});
       }
@@ -277,11 +281,38 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
                        internal::ParseHexColor(para.shading_rgb, Color::Rgb(244, 247, 252)), CornerRadii{2.0F});
           }
 
-          for (std::size_t i = 0; i < cmd.columns.front().size(); ++i) {
-            p.DrawText({a.x + indent, cmd.y + 2.0F + static_cast<float>(i) * cmd.advance,
-                        std::max(40.0F, a.width - indent), cmd.advance + 2.0F},
-                       cmd.columns.front()[i], TextStyle{MakePrintFont(fam, fsz, bold, italic), fg},
-                       TextLayoutOptions{.align = internal::ToTextAlign(para.align), .wrap = TextWrap::NoWrap});
+          if (para.runs.size() > 1 && cmd.columns.front().size() == 1) {
+            std::vector<TextSpan> spans;
+            for (const auto& run : para.runs) {
+              if (run.hidden || run.text.empty()) continue;
+              const float rsz = (run.font_size_pt.value_or(0.0) > 0.0 && para.heading_level == 0)
+                                    ? static_cast<float>(*run.font_size_pt)
+                                    : fsz;
+              TextSpanStyle sst;
+              sst.font = MakePrintFont(run.font_family.empty() ? fam : run.font_family,
+                                       (run.superscript || run.subscript) ? std::max(6.5F, rsz * 0.72F) : rsz,
+                                       bold || run.bold, run.italic);
+              sst.foreground = !run.color_rgb.empty() ? internal::ParseHexColor(run.color_rgb, fg) : fg;
+              if (run.is_deletion) sst.foreground = Color::Rgb(185, 28, 28);
+              if (!run.highlight.empty()) sst.background = internal::ParseHexColor(run.highlight, Color::Rgb(255, 245, 157));
+              TextDecoration deco = TextDecoration::None;
+              if (run.underline || !run.hyperlink.empty() || run.is_insertion) deco = deco | TextDecoration::Underline;
+              if (run.strikethrough || run.is_deletion) deco = deco | TextDecoration::StrikeThrough;
+              if (deco != TextDecoration::None) sst.decoration = deco;
+              spans.push_back(TextSpan(run.text).Style(std::move(sst)));
+            }
+            if (!spans.empty()) {
+              p.DrawText({a.x + indent, cmd.y + 2.0F, std::max(40.0F, a.width - indent), cmd.height},
+                         AttributedText(std::move(spans)), TextStyle{MakePrintFont(fam, fsz, bold, italic), fg},
+                         TextLayoutOptions{.align = internal::ToTextAlign(para.align), .wrap = TextWrap::Word});
+            }
+          } else {
+            for (std::size_t i = 0; i < cmd.columns.front().size(); ++i) {
+              p.DrawText({a.x + indent, cmd.y + 2.0F + static_cast<float>(i) * cmd.advance,
+                          std::max(40.0F, a.width - indent), cmd.advance + 2.0F},
+                         cmd.columns.front()[i], TextStyle{MakePrintFont(fam, fsz, bold, italic), fg},
+                         TextLayoutOptions{.align = internal::ToTextAlign(para.align), .wrap = TextWrap::NoWrap});
+            }
           }
         } else if (blk.kind == BlockKind::Table) {
           const auto& tbl = blk.table;
@@ -381,19 +412,34 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
         }
       }
 
-      if (!w->footer_text.empty() || w->show_page_numbers) {
+      const std::string& active_ftr = is_first_pg ? w->first_page_footer_text
+                                                  : (is_even_pg ? w->even_page_footer_text : w->footer_text);
+      if (!active_ftr.empty() || w->show_page_numbers) {
         const float fy = a.y + a.height - 16.0F;
         p.DrawLine({a.x, fy - 4.0F}, {a.x + a.width, fy - 4.0F}, Color::Rgb(220, 226, 234),
                    StrokeStyle{.width = 0.6F});
-        if (!w->footer_text.empty()) {
-          p.DrawText({a.x, fy, a.width * 0.7F, 14.0F}, w->footer_text,
-                     TextStyle{Font::System(8.5F), Color::Rgb(110, 120, 134)});
+        if (!active_ftr.empty()) {
+          p.DrawText({a.x, fy, a.width, 14.0F}, active_ftr,
+                     TextStyle{Font::System(8.5F), Color::Rgb(110, 120, 134)},
+                     TextLayoutOptions{.align = internal::ToTextAlign(w->footer_align)});
         }
         if (w->show_page_numbers) {
-          p.DrawText({a.x, fy, a.width, 14.0F},
-                     std::to_string(pi + 1) + " / " + std::to_string(total_pages),
+          std::string pn;
+          switch (w->page_number_format) {
+            case PageNumberFormat::SimpleNumber: pn = std::to_string(pi + 1); break;
+            case PageNumberFormat::PageOfTotal:
+              pn = "Page " + std::to_string(pi + 1) + " of " + std::to_string(total_pages); break;
+            case PageNumberFormat::ChinesePageOf:
+              pn = "\xE7\xAC\xAC " + std::to_string(pi + 1) + " \xE9\xA1\xB5 \xE5\x85\xB1 " +
+                   std::to_string(total_pages) + " \xE9\xA1\xB5"; break;
+            case PageNumberFormat::RomanLower:
+              pn = internal::FormatListNumber(pi + 1, "lowerRoman"); break;
+            case PageNumberFormat::SlashTotal:
+            default: pn = std::to_string(pi + 1) + " / " + std::to_string(total_pages); break;
+          }
+          p.DrawText({a.x, fy, a.width, 14.0F}, pn,
                      TextStyle{Font::System(8.5F), Color::Rgb(110, 120, 134)},
-                     TextLayoutOptions{.align = TextAlign::Trailing});
+                     TextLayoutOptions{.align = internal::ToTextAlign(w->page_number_align)});
         }
       }
     });

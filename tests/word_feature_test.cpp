@@ -1084,6 +1084,66 @@ void TestWordMultiLevelNumberingLvlTextAndChineseFormats() {
   EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
 }
 
+void TestWordPdfRichRunsAndVariantRichHeadersFooters() {
+  std::cout << "Running TestWordPdfRichRunsAndVariantRichHeadersFooters...\n";
+  OfficeDocument doc = OfficeDocument::CreateWord("RichPdfSpec");
+  auto* wd = doc.AsWord();
+  EXPECT(wd != nullptr);
+  wd->different_first_page = true;
+  wd->different_odd_even = true;
+  wd->first_page_header_text = "CoverHeader";
+  wd->header_text = "OddHeader";
+  wd->even_page_header_text = "EvenHeader";
+  wd->footer_text = "DefaultFooter";
+  wd->page_number_format = PageNumberFormat::RomanLower;
+
+  // Add a rich header table
+  HeaderFooter rich_hdr;
+  rich_hdr.is_footer = false;
+  rich_hdr.kind = HeaderFooterVariant::Default;
+  OfficeTable htbl;
+  OfficeTableRow hrow;
+  OfficeTableCell hc1, hc2;
+  hc1.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "LeftColHdr"}}});
+  hc2.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "RightColHdr"}}});
+  hrow.cells = {hc1, hc2};
+  htbl.rows.push_back(std::move(hrow));
+  rich_hdr.tables.push_back(std::move(htbl));
+  wd->headers_footers.push_back(std::move(rich_hdr));
+
+  // Add mixed-run paragraph: bold + red italic + yellow highlight + underline + strikethrough + superscript + link
+  DocumentBlock p1;
+  p1.kind = BlockKind::Paragraph;
+  p1.paragraph.runs = {
+      OfficeRun{.text = "Normal "},
+      OfficeRun{.text = "BoldRed", .bold = true, .color_rgb = "DC2626"},
+      OfficeRun{.text = " "},
+      OfficeRun{.text = "Highlighted", .italic = true, .underline = true, .highlight = "yellow"},
+      OfficeRun{.text = " H"},
+      OfficeRun{.text = "2", .subscript = true},
+      OfficeRun{.text = "O x"},
+      OfficeRun{.text = "2", .superscript = true},
+      OfficeRun{.text = " "},
+      OfficeRun{.text = "Strike", .strikethrough = true},
+      OfficeRun{.text = " "},
+      OfficeRun{.text = "Link", .hyperlink = "https://example.com"},
+  };
+  wd->blocks.push_back(std::move(p1));
+  wd->blocks.push_back(DocumentBlock{.kind = BlockKind::PageBreak});
+  wd->blocks.push_back(DocumentBlock{.kind = BlockKind::Paragraph,
+                                     .paragraph = OfficeParagraph{.runs = {OfficeRun{.text = "Second page body"}}}});
+  wd->blocks.push_back(DocumentBlock{.kind = BlockKind::PageBreak});
+  wd->blocks.push_back(DocumentBlock{.kind = BlockKind::Paragraph,
+                                     .paragraph = OfficeParagraph{.runs = {OfficeRun{.text = "Third page body"}}}});
+
+  auto pdf = OfficeExporter::ToPdf(doc);
+  EXPECT(pdf.Succeeded() && pdf.Value().size() > 1400);
+  const std::string pdf_str(reinterpret_cast<const char*>(pdf.Value().data()), pdf.Value().size());
+  EXPECT(pdf_str.find("/Count 3") != std::string::npos);
+  EXPECT(pdf_str.find("https://example.com") != std::string::npos);
+  EXPECT(pdf_str.find("/Subtype /Link") != std::string::npos);
+}
+
 } // namespace
 
 TEST_CASE("Word: UTF-8 boundaries", "[word]") { TestUtf8Boundaries(); }
@@ -1104,5 +1164,6 @@ TEST_CASE("Word: Safety, equation, and format painter regressions", "[word][regr
 TEST_CASE("Word: Multi-column layout, column breaks, separator lines, and PDF export", "[word][columns]") { TestWordMultiColumnLayoutBreaksAndPdf(); }
 TEST_CASE("Word: Page-bottom footnotes, endnotes, OOXML references, and renumbering", "[word][footnotes]") { TestWordFootnotesAndEndnotesPageBottomAndOoxmlRoundTrip(); }
 TEST_CASE("Word: Multi-level lvlText numbering and Chinese/Roman/Alpha formats", "[word][numbering]") { TestWordMultiLevelNumberingLvlTextAndChineseFormats(); }
+TEST_CASE("Word: PDF per-run rich text layout and variant rich headers/footers", "[word][pdf]") { TestWordPdfRichRunsAndVariantRichHeadersFooters(); }
 
 } // namespace office_test

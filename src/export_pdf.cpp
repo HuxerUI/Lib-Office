@@ -827,6 +827,181 @@ void DrawSlideShapeToPdf(PdfPage& page, const SlideElement& el, double x, double
   }
 }
 
+struct PdfRichSeg {
+  std::string text;
+  double font_pt = 11.0;
+  bool bold = false;
+  bool italic = false;
+  bool underline = false;
+  bool strike = false;
+  bool sup = false;
+  bool sub = false;
+  PdfRgb color{0.12, 0.14, 0.16};
+  std::optional<PdfRgb> highlight;
+  std::string hyperlink;
+  double width_pt = 0.0;
+};
+
+struct PdfRichLine {
+  std::vector<PdfRichSeg> segs;
+  double width_pt = 0.0;
+  double max_font_pt = 11.0;
+};
+
+std::optional<PdfRgb> ParseHighlightColor(std::string_view hl) {
+  if (hl.empty()) return std::nullopt;
+  const std::string low = internal::ToLowerAscii(hl);
+  if (low == "yellow") return PdfRgb{1.0, 0.96, 0.62};
+  if (low == "green") return PdfRgb{0.78, 0.96, 0.80};
+  if (low == "cyan") return PdfRgb{0.78, 0.95, 0.99};
+  if (low == "magenta" || low == "pink") return PdfRgb{0.99, 0.82, 0.92};
+  if (low == "blue") return PdfRgb{0.80, 0.89, 1.0};
+  if (low == "red") return PdfRgb{1.0, 0.82, 0.82};
+  if (low == "lightgray" || low == "gray") return PdfRgb{0.90, 0.91, 0.93};
+  return ParseRgbHex(hl, PdfRgb{1.0, 0.96, 0.62});
+}
+
+std::vector<PdfRichLine> LayoutRichParagraphLines(PdfRenderContext& ctx, const OfficeParagraph& p,
+                                                  const std::string& list_marker,
+                                                  double base_font_pt, bool base_bold, PdfRgb base_col,
+                                                  double max_w, double first_line_delta,
+                                                  bool include_links) {
+  std::vector<PdfRichSeg> tokens;
+  auto push_run_tokens = [&](const OfficeRun& r, std::string_view txt) {
+    double fpt = (r.font_size_pt.has_value() && *r.font_size_pt > 4.0 && p.heading_level == 0)
+                     ? *r.font_size_pt
+                     : base_font_pt;
+    const bool is_sup = r.superscript;
+    const bool is_sub = r.subscript && !is_sup;
+    if (is_sup || is_sub) fpt = std::max(6.5, fpt * 0.72);
+    const bool rb = base_bold || r.bold;
+    const bool ri = r.italic;
+    const bool has_link = include_links && !r.hyperlink.empty();
+    PdfRgb rc = has_link ? PdfRgb{0.05, 0.35, 0.72}
+                         : (!r.color_rgb.empty() ? ParseRgbHex(r.color_rgb, base_col) : base_col);
+    std::optional<PdfRgb> hl = ParseHighlightColor(r.highlight);
+    if (r.is_insertion && !hl) hl = PdfRgb{0.85, 0.95, 0.88};
+    if (r.is_deletion) {
+      rc = {0.72, 0.16, 0.18};
+      if (!hl) hl = PdfRgb{0.99, 0.89, 0.89};
+    }
+
+    std::size_t i = 0;
+    while (i < txt.size()) {
+      if (txt[i] == '\n') {
+        tokens.push_back(PdfRichSeg{.text = "\n", .font_pt = fpt});
+        ++i;
+        continue;
+      }
+      std::size_t start = i;
+      const unsigned char ch = static_cast<unsigned char>(txt[i]);
+      if (ch == ' ' || ch == '\t') {
+        ++i;
+      } else if (ch >= 0x80) {
+        i += internal::Utf8CharLen(ch);
+        if (i > txt.size()) i = txt.size();
+      } else {
+        while (i < txt.size() && txt[i] != ' ' && txt[i] != '\t' && txt[i] != '\n' &&
+               static_cast<unsigned char>(txt[i]) < 0x80) {
+          ++i;
+        }
+      }
+      std::string piece(txt.substr(start, i - start));
+      if (piece == "\t") piece = "    ";
+      const double w = ctx.MeasureTextWidthPt(piece, fpt, rb);
+      tokens.push_back(PdfRichSeg{
+          .text = std::move(piece),
+          .font_pt = fpt,
+          .bold = rb,
+          .italic = ri,
+          .underline = r.underline || has_link || r.is_insertion,
+          .strike = r.strikethrough || r.is_deletion,
+          .sup = is_sup,
+          .sub = is_sub,
+          .color = rc,
+          .highlight = hl,
+          .hyperlink = has_link ? r.hyperlink : std::string{},
+          .width_pt = w,
+      });
+    }
+  };
+
+  if (!list_marker.empty()) {
+    OfficeRun mr;
+    mr.bold = base_bold;
+    push_run_tokens(mr, list_marker + " ");
+  }
+  for (const auto& r : p.runs) {
+    if (r.hidden || r.text.empty()) continue;
+    push_run_tokens(r, r.text);
+  }
+
+  std::vector<PdfRichLine> lines;
+  if (tokens.empty()) return lines;
+  lines.emplace_back();
+  lines.back().max_font_pt = base_font_pt;
+  double cur_limit = std::max(40.0, max_w - std::max(0.0, first_line_delta));
+
+  auto append_seg_coalesced = [](PdfRichLine& line, PdfRichSeg&& seg) {
+    if (!line.segs.empty()) {
+      auto& prev = line.segs.back();
+      const bool same = std::fabs(prev.font_pt - seg.font_pt) < 0.05 &&
+                        prev.bold == seg.bold && prev.italic == seg.italic &&
+                        prev.underline == seg.underline && prev.strike == seg.strike &&
+                        prev.sup == seg.sup && prev.sub == seg.sub &&
+                        prev.hyperlink == seg.hyperlink &&
+                        std::fabs(prev.color.r - seg.color.r) < 0.005 &&
+                        std::fabs(prev.color.g - seg.color.g) < 0.005 &&
+                        std::fabs(prev.color.b - seg.color.b) < 0.005 &&
+                        prev.highlight.has_value() == seg.highlight.has_value() &&
+                        (!prev.highlight || (std::fabs(prev.highlight->r - seg.highlight->r) < 0.005 &&
+                                             std::fabs(prev.highlight->g - seg.highlight->g) < 0.005 &&
+                                             std::fabs(prev.highlight->b - seg.highlight->b) < 0.005));
+      if (same) {
+        prev.text += seg.text;
+        prev.width_pt += seg.width_pt;
+        line.width_pt += seg.width_pt;
+        return;
+      }
+    }
+    line.width_pt += seg.width_pt;
+    line.max_font_pt = std::max(line.max_font_pt, seg.font_pt);
+    line.segs.push_back(std::move(seg));
+  };
+
+  for (auto& tok : tokens) {
+    if (tok.text == "\n") {
+      lines.emplace_back();
+      lines.back().max_font_pt = base_font_pt;
+      cur_limit = std::max(40.0, max_w);
+      continue;
+    }
+    auto& cur = lines.back();
+    if (!cur.segs.empty() && cur.width_pt + tok.width_pt > cur_limit) {
+      if (tok.text == " ") continue;
+      lines.emplace_back();
+      lines.back().max_font_pt = base_font_pt;
+      cur_limit = std::max(40.0, max_w);
+    }
+    append_seg_coalesced(lines.back(), std::move(tok));
+  }
+  return lines;
+}
+
+std::string FormatPdfPageNumber(PageNumberFormat fmt, std::size_t page_num, std::size_t total_pages) {
+  switch (fmt) {
+    case PageNumberFormat::SimpleNumber: return std::to_string(page_num);
+    case PageNumberFormat::PageOfTotal:
+      return "Page " + std::to_string(page_num) + " of " + std::to_string(total_pages);
+    case PageNumberFormat::ChinesePageOf:
+      return "\xE7\xAC\xAC " + std::to_string(page_num) + " \xE9\xA1\xB5 \xE5\x85\xB1 " +
+             std::to_string(total_pages) + " \xE9\xA1\xB5";
+    case PageNumberFormat::RomanLower: return internal::FormatListNumber(page_num, "lowerRoman");
+    case PageNumberFormat::SlashTotal:
+    default: return std::to_string(page_num) + " / " + std::to_string(total_pages);
+  }
+}
+
 void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const PdfExportOptions& opt,
                           std::vector<PdfPage>& pages, std::vector<PdfBookmark>& bookmarks) {
   double pw = opt.page_width_pt;
@@ -1095,47 +1270,64 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
       cur_y += before_pt;
       const double list_ind = p.list.has_value() ? (18.0 * static_cast<double>(p.list->level + 1)) : 0.0;
       const double indent = std::clamp(p.indent_left_pt + list_ind, 0.0, content_w * 0.5);
-      std::string text = p.PlainText();
+      const double r_indent = std::clamp(p.indent_right_pt, 0.0, std::max(0.0, content_w - indent - 40.0));
+      const double avail_line_w = std::max(40.0, content_w - indent - r_indent);
+      std::string list_marker;
       if (p.list.has_value()) {
-        text = pdf_list_tracker.NextMarker(*p.list) + " " + text;
+        list_marker = pdf_list_tracker.NextMarker(*p.list);
       } else {
         pdf_list_tracker.ResetAnonymous();
       }
-      if (p.heading_level > 0 && opt.include_bookmarks && !text.empty()) {
+      const std::string plain = p.PlainText();
+      const std::string bm_title = list_marker.empty() ? plain : (list_marker + " " + plain);
+      if (p.heading_level > 0 && opt.include_bookmarks && !bm_title.empty()) {
         ensure_space(font_pt * 1.5);
-        bookmarks.push_back(PdfBookmark{.title = text, .page_index = pages.size() - 1, .y_top_pt = cur_y});
+        bookmarks.push_back(PdfBookmark{.title = bm_title, .page_index = pages.size() - 1, .y_top_pt = cur_y});
       }
-      const double line_h = font_pt * 1.42;
-      auto lines = WrapTextLines(ctx, text, content_w - indent, font_pt, bold);
-      if (lines.empty() && p.math_expressions.empty()) {
-        cur_y += line_h * 0.6;
+      const double spacing_mult = std::clamp(p.line_spacing, 0.85, 3.0);
+      auto rich_lines = LayoutRichParagraphLines(ctx, p, list_marker, font_pt, bold, col, avail_line_w,
+                                                 p.first_line_indent_pt, opt.include_hyperlinks);
+      if (rich_lines.empty() && p.math_expressions.empty()) {
+        cur_y += font_pt * 0.85;
         continue;
       }
-      if (!p.shading_rgb.empty() && !lines.empty()) {
-        const double box_h = static_cast<double>(lines.size()) * line_h + 6.0;
+      if (!p.shading_rgb.empty() && !rich_lines.empty()) {
+        double box_h = 6.0;
+        for (const auto& rl : rich_lines) box_h += rl.max_font_pt * 1.24 * spacing_mult;
         ensure_space(box_h);
-        pages.back().FillRect(col_x + indent - 4.0, cur_y - 2.0, content_w - indent + 8.0, box_h,
+        pages.back().FillRect(col_x + indent - 4.0, cur_y - 2.0, avail_line_w + 8.0, box_h,
                               ParseRgbHex(p.shading_rgb, {0.95, 0.96, 0.98}));
       }
-      std::string para_link;
-      for (const auto& r : p.runs) {
-        if (!r.hyperlink.empty()) { para_link = r.hyperlink; break; }
-      }
-      const PdfRgb draw_col = (!para_link.empty() && opt.include_hyperlinks) ? PdfRgb{0.05, 0.35, 0.72} : col;
-      for (const auto& line : lines) {
+      for (std::size_t li = 0; li < rich_lines.size(); ++li) {
+        const auto& rl = rich_lines[li];
+        const double line_h = rl.max_font_pt * 1.24 * spacing_mult;
         ensure_space(line_h);
-        double tx = col_x + indent;
-        const double lw = ctx.MeasureTextWidthPt(line, font_pt, bold);
-        if (p.align == ParagraphAlign::Center) tx = col_x + (content_w - lw) * 0.5;
-        else if (p.align == ParagraphAlign::Right) tx = col_x + content_w - lw;
-        pages.back().DrawText(ctx, tx, cur_y + font_pt, line, font_pt, draw_col, bold, italic);
-        if (!para_link.empty() && opt.include_hyperlinks) {
-          pages.back().DrawLine(tx, cur_y + font_pt + 1.5, tx + lw, cur_y + font_pt + 1.5, draw_col, 0.6);
-          if (para_link.front() == '#') {
-            pages.back().AddInternalLink(tx, cur_y, std::max(12.0, lw), line_h, para_link.substr(1));
-          } else {
-            pages.back().AddUriLink(tx, cur_y, std::max(12.0, lw), line_h, para_link);
+        const double first_off = (li == 0) ? std::clamp(p.first_line_indent_pt, -indent, avail_line_w * 0.4) : 0.0;
+        double tx = col_x + indent + first_off;
+        if (p.align == ParagraphAlign::Center) tx = col_x + indent + std::max(0.0, (avail_line_w - rl.width_pt) * 0.5);
+        else if (p.align == ParagraphAlign::Right) tx = col_x + indent + std::max(0.0, avail_line_w - rl.width_pt);
+        const double baseline_y = cur_y + rl.max_font_pt;
+        for (const auto& seg : rl.segs) {
+          const double seg_y = baseline_y + (seg.sup ? (-rl.max_font_pt * 0.30) : (seg.sub ? (rl.max_font_pt * 0.18) : 0.0));
+          if (seg.highlight) {
+            pages.back().FillRect(tx, cur_y + 1.0, seg.width_pt, line_h - 1.5, *seg.highlight);
           }
+          pages.back().DrawText(ctx, tx, seg_y, seg.text, seg.font_pt, seg.color, seg.bold, seg.italic);
+          if (seg.underline) {
+            pages.back().DrawLine(tx, seg_y + 1.4, tx + seg.width_pt, seg_y + 1.4, seg.color, 0.55);
+          }
+          if (seg.strike) {
+            pages.back().DrawLine(tx, seg_y - seg.font_pt * 0.30, tx + seg.width_pt, seg_y - seg.font_pt * 0.30,
+                                  seg.color, 0.55);
+          }
+          if (!seg.hyperlink.empty() && opt.include_hyperlinks) {
+            if (seg.hyperlink.front() == '#') {
+              pages.back().AddInternalLink(tx, cur_y, std::max(8.0, seg.width_pt), line_h, seg.hyperlink.substr(1));
+            } else {
+              pages.back().AddUriLink(tx, cur_y, std::max(8.0, seg.width_pt), line_h, seg.hyperlink);
+            }
+          }
+          tx += seg.width_pt;
         }
         cur_y += line_h;
       }
@@ -1466,18 +1658,78 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
   flush_page_footnotes();
 
   if (opt.include_headers_footers) {
-    const std::string& hdr_txt = word.header_text;
-    const std::string& ftr_txt = word.footer_text;
+    auto find_hf = [&](bool is_footer, HeaderFooterVariant v) -> const HeaderFooter* {
+      const HeaderFooter* fallback = nullptr;
+      for (const auto& hf : word.headers_footers) {
+        if (hf.is_footer != is_footer) continue;
+        if (hf.kind == v) return &hf;
+        if (hf.kind == HeaderFooterVariant::Default) fallback = &hf;
+      }
+      return (v == HeaderFooterVariant::Default) ? fallback : nullptr;
+    };
+    auto draw_aligned = [&](PdfPage& p, double y_base, const std::string& txt, ParagraphAlign align) {
+      if (txt.empty()) return;
+      const double tw = ctx.MeasureTextWidthPt(txt, 8.5);
+      double tx = ml;
+      if (align == ParagraphAlign::Center) tx = ml + std::max(0.0, (full_content_w - tw) * 0.5);
+      else if (align == ParagraphAlign::Right) tx = ml + std::max(0.0, full_content_w - tw);
+      p.DrawText(ctx, tx, y_base, txt, 8.5, {0.45, 0.50, 0.56});
+    };
+    auto draw_hf_tables_and_images = [&](PdfPage& p, const HeaderFooter* hf, double top_y) {
+      if (!hf) return;
+      for (const auto& para : hf->paragraphs) {
+        for (const auto& img_id : para.image_ids) {
+          if (const auto* img = ctx.RegisterImage(img_id)) {
+            const double ih = std::min(22.0, std::max(12.0, mt * 0.45));
+            const double iw = (img->height > 0) ? ih * (static_cast<double>(img->width) / static_cast<double>(img->height)) : ih;
+            p.DrawImage(*img, ml, std::max(6.0, top_y - ih + 4.0), std::min(iw, full_content_w * 0.35), ih);
+            break;
+          }
+        }
+      }
+      for (const auto& tbl : hf->tables) {
+        std::size_t tcols = 0;
+        for (const auto& r : tbl.rows) tcols = std::max(tcols, r.cells.size());
+        if (tcols == 0 || tbl.rows.empty()) continue;
+        const double cw = full_content_w / static_cast<double>(tcols);
+        const auto& r0 = tbl.rows.front();
+        for (std::size_t ci = 0; ci < r0.cells.size(); ++ci) {
+          const std::string ct = r0.cells[ci].PlainText();
+          if (ct.empty()) continue;
+          const double tw = ctx.MeasureTextWidthPt(ct, 8.0);
+          double cx = ml + static_cast<double>(ci) * cw;
+          if (ci + 1 == tcols && tcols > 1) cx = ml + static_cast<double>(ci + 1) * cw - tw;
+          else if (ci > 0 && ci + 1 < tcols) cx += std::max(0.0, (cw - tw) * 0.5);
+          p.DrawText(ctx, cx, top_y, ct, 8.0, {0.45, 0.50, 0.56});
+        }
+      }
+    };
+
     for (std::size_t pi = 0; pi < pages.size(); ++pi) {
       auto& p = pages[pi];
-      if (!hdr_txt.empty()) {
-        p.DrawText(ctx, ml, std::max(24.0, mt * 0.55), hdr_txt, 8.5, {0.45, 0.50, 0.56});
+      const bool is_first = (pi == 0 && word.different_first_page);
+      const bool is_even = (!is_first && ((pi + 1) % 2 == 0) && word.different_odd_even);
+      const HeaderFooterVariant hv = is_first ? HeaderFooterVariant::First
+                                              : (is_even ? HeaderFooterVariant::Even : HeaderFooterVariant::Default);
+      const HeaderFooter* rich_hdr = find_hf(false, hv);
+      const HeaderFooter* rich_ftr = find_hf(true, hv);
+      std::string hdr_txt = is_first ? word.first_page_header_text
+                                     : (is_even ? word.even_page_header_text : word.header_text);
+      if (hdr_txt.empty() && rich_hdr) hdr_txt = rich_hdr->PlainText();
+      std::string ftr_txt = is_first ? word.first_page_footer_text
+                                     : (is_even ? word.even_page_footer_text : word.footer_text);
+      if (ftr_txt.empty() && rich_ftr) ftr_txt = rich_ftr->PlainText();
+
+      const double hy = std::max(24.0, mt * 0.55);
+      const double fy = p.height_pt - std::max(20.0, mb * 0.45);
+      draw_hf_tables_and_images(p, rich_hdr, hy);
+      draw_aligned(p, hy, hdr_txt, word.header_align);
+      draw_hf_tables_and_images(p, rich_ftr, fy);
+      draw_aligned(p, fy, ftr_txt, word.footer_align);
+      if (word.show_page_numbers) {
+        const std::string pg_num = FormatPdfPageNumber(word.page_number_format, pi + 1, pages.size());
+        draw_aligned(p, fy, pg_num, word.page_number_align);
       }
-      const std::string pg_num = "Page " + std::to_string(pi + 1) + " / " + std::to_string(pages.size());
-      const double num_w = ctx.MeasureTextWidthPt(pg_num, 8.5);
-      const double fy = ph - std::max(20.0, mb * 0.45);
-      if (!ftr_txt.empty()) p.DrawText(ctx, ml, fy, ftr_txt, 8.5, {0.45, 0.50, 0.56});
-      if (word.show_page_numbers) p.DrawText(ctx, pw - mr - num_w, fy, pg_num, 8.5, {0.45, 0.50, 0.56});
     }
   }
 }
