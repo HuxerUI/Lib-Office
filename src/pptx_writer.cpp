@@ -1254,8 +1254,12 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
   notes_sz.append_attribute("cx") = "6858000";
   notes_sz.append_attribute("cy") = "9144000";
 
+  pugi::xml_document root_rels = BuildRootRels("ppt/presentation.xml");
+  PreserveUnknownSourceParts(source, DocumentFormat::Pptx, "ppt/presentation.xml",
+                             entries, ct, root_rels, prels, opts.compress);
+
   entries.push_back(MakeXmlEntry("[Content_Types].xml", ct, opts.compress));
-  entries.push_back(MakeXmlEntry("_rels/.rels", BuildRootRels("ppt/presentation.xml"), opts.compress));
+  entries.push_back(MakeXmlEntry("_rels/.rels", root_rels, opts.compress));
   entries.push_back(MakeXmlEntry("docProps/core.xml", BuildCoreXml(doc.Metadata()), opts.compress));
   entries.push_back(MakeXmlEntry("docProps/app.xml", BuildAppXml(doc.Metadata(), opts), opts.compress));
   entries.push_back(MakeXmlEntry("ppt/presentation.xml", pdoc, opts.compress));

@@ -304,55 +304,186 @@ void TestHighChurnUndoRedoAndPrintStress() {
 }
 
 void TestRoundTripPreservationReadinessProbe() {
-  std::cout << "  [PROBE] OOXML Round-Trip Unknown-Part Preservation Readiness Report...\n";
-  // Build an external DOCX containing customXml/item1.xml + word/vbaProject.bin + custom props
-  ZipBuilder z;
-  z.AddText("[Content_Types].xml",
-            R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+  // 1. DOCX: customXml + itemProps + theme + vbaProject + docProps/custom.xml
+  {
+    ZipBuilder z;
+    z.AddText("[Content_Types].xml",
+              R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.ms-word.document.macroEnabled.main+xml"/>
+  <Override PartName="/word/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>
   <Override PartName="/customXml/item1.xml" ContentType="application/xml"/>
+  <Override PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/>
+  <Override PartName="/docProps/custom.xml" ContentType="application/vnd.openxmlformats-officedocument.custom-properties+xml"/>
 </Types>)");
-  z.AddText("_rels/.rels",
-            R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    z.AddText("_rels/.rels",
+              R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+  <Relationship Id="rIdCustProp" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties" Target="docProps/custom.xml"/>
 </Relationships>)");
-  z.AddText("word/_rels/document.xml.rels",
-            R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    z.AddText("word/_rels/document.xml.rels",
+              R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rIdVba" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/>
   <Relationship Id="rIdCust" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/>
+  <Relationship Id="rIdTheme" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>
 </Relationships>)");
-  z.AddText("word/document.xml",
-            R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    z.AddText("word/document.xml",
+              R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body><w:p><w:r><w:t>Macro + CustomXML preservation baseline</w:t></w:r></w:p></w:body>
 </w:document>)");
-  z.AddBytes("word/vbaProject.bin", StrToBytes("VBA_PROJECT_BINARY_STUB_1234"), false);
-  z.AddText("customXml/item1.xml", R"(<enterpriseMeta><docId>ENT-2026-001</docId></enterpriseMeta>)");
+    z.AddBytes("word/vbaProject.bin", StrToBytes("VBA_PROJECT_BINARY_STUB_1234"), false);
+    z.AddText("word/theme/theme1.xml", R"(<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="KeepMe"/>)");
+    z.AddText("customXml/item1.xml", R"(<enterpriseMeta><docId>ENT-2026-001</docId></enterpriseMeta>)");
+    z.AddText("customXml/_rels/item1.xml.rels",
+              R"(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps" Target="itemProps1.xml"/></Relationships>)");
+    z.AddText("customXml/itemProps1.xml", R"(<ds:datastoreItem xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml" ds:itemID="{1234}"/>)");
+    z.AddText("docProps/custom.xml",
+              R"(<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="Dept"><vt:lpwstr>Platform</vt:lpwstr></property></Properties>)");
 
-  auto opened = OfficeDocument::Open(z.Build());
-  EXPECT(opened.Succeeded());
-  if (!opened.Succeeded()) return;
+    auto opened = OfficeDocument::Open(z.Build());
+    REQUIRE(opened.Succeeded());
 
-  OfficeController ctrl(std::move(opened.Value()));
-  EXPECT(ctrl.Word().InsertParagraphAfter(0, "Local edit").has_value());
-  auto saved = ctrl.Document()->SaveToBytes();
-  EXPECT(saved.Succeeded());
+    OfficeController ctrl(std::move(opened.Value()));
+    CHECK(ctrl.Word().InsertParagraphAfter(0, "Local edit").has_value());
+    auto saved = ctrl.Document()->SaveToBytes();
+    REQUIRE(saved.Succeeded());
 
-  auto store = huxerui::office::internal::ZipStore::OpenMemorySpan(saved.Value());
-  EXPECT(store.Succeeded());
-  if (!store.Succeeded()) return;
+    auto store = internal::ZipStore::OpenMemorySpan(saved.Value());
+    REQUIRE(store.Succeeded());
+    CHECK(store.Value().FindEntry("word/vbaProject.bin") != nullptr);
+    CHECK(store.Value().FindEntry("word/theme/theme1.xml") != nullptr);
+    CHECK(store.Value().FindEntry("customXml/item1.xml") != nullptr);
+    CHECK(store.Value().FindEntry("customXml/_rels/item1.xml.rels") != nullptr);
+    CHECK(store.Value().FindEntry("customXml/itemProps1.xml") != nullptr);
+    CHECK(store.Value().FindEntry("docProps/custom.xml") != nullptr);
 
-  const bool has_vba = store.Value().FindEntry("word/vbaProject.bin") != nullptr;
-  const bool has_custom_xml = store.Value().FindEntry("customXml/item1.xml") != nullptr;
-  EXPECT(has_vba);
-  std::cout << "    - word/vbaProject.bin preserved : " << (has_vba ? "[PASS]" : "[GAP]") << "\n";
-  std::cout << "    - customXml/item1.xml preserved : " << (has_custom_xml ? "[PASS]" : "[GAP - planned for lossless round-trip]") << "\n";
+    auto ct_s = store.Value().ReadEntryAsString("[Content_Types].xml", 1 << 20);
+    REQUIRE(ct_s.Succeeded());
+    CHECK(Contains(ct_s.Value(), "/customXml/itemProps1.xml"));
+    CHECK(Contains(ct_s.Value(), "/docProps/custom.xml"));
+
+    auto drels_s = store.Value().ReadEntryAsString("word/_rels/document.xml.rels", 1 << 20);
+    REQUIRE(drels_s.Succeeded());
+    CHECK(Contains(drels_s.Value(), "../customXml/item1.xml"));
+    CHECK(Contains(drels_s.Value(), "theme/theme1.xml"));
+
+    auto rrels_s = store.Value().ReadEntryAsString("_rels/.rels", 1 << 20);
+    REQUIRE(rrels_s.Succeeded());
+    CHECK(Contains(rrels_s.Value(), "docProps/custom.xml"));
+
+    // Reopen must preserve custom_properties cleanly
+    auto reopened = OfficeDocument::Open(saved.Value());
+    REQUIRE(reopened.Succeeded());
+    bool found_dept = false;
+    for (const auto& [k, v] : reopened.Value().Metadata().custom_properties) {
+      if (k == "Dept" && v == "Platform") found_dept = true;
+    }
+    CHECK(found_dept);
+  }
+
+  // 2. XLSX: customXml + embeddings preserved, stale calcChain dropped cleanly
+  {
+    ZipBuilder z;
+    z.AddText("[Content_Types].xml",
+              R"(<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                   <Default Extension="xml" ContentType="application/xml"/>
+                   <Default Extension="bin" ContentType="application/octet-stream"/>
+                   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+                   <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                   <Override PartName="/xl/calcChain.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.calcChain+xml"/>
+                   <Override PartName="/customXml/item1.xml" ContentType="application/xml"/>
+                 </Types>)");
+    z.AddText("_rels/.rels",
+              R"(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+                 </Relationships>)");
+    z.AddText("xl/_rels/workbook.xml.rels",
+              R"(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+                   <Relationship Id="rIdCalc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/calcChain" Target="calcChain.xml"/>
+                   <Relationship Id="rIdCust" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/>
+                 </Relationships>)");
+    z.AddText("xl/workbook.xml",
+              R"(<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S1" sheetId="1" r:id="rId1"/></sheets></workbook>)");
+    z.AddText("xl/worksheets/sheet1.xml",
+              R"(<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>10</v></c></row></sheetData></worksheet>)");
+    z.AddText("xl/calcChain.xml", R"(<calcChain xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>)");
+    z.AddText("customXml/item1.xml", R"(<sheetMeta id="XLSX-99"/>)");
+    z.AddBytes("xl/embeddings/oleObject1.bin", StrToBytes("OLE_STUB"), false);
+
+    auto opened = OfficeDocument::Open(z.Build());
+    REQUIRE(opened.Succeeded());
+    OfficeController ctrl(std::move(opened.Value()));
+    CHECK(ctrl.Spreadsheet().EditCell(1, 2, "=A1*3"));
+    auto saved = ctrl.Document()->SaveToBytes();
+    REQUIRE(saved.Succeeded());
+
+    auto store = internal::ZipStore::OpenMemorySpan(saved.Value());
+    REQUIRE(store.Succeeded());
+    CHECK(store.Value().FindEntry("customXml/item1.xml") != nullptr);
+    CHECK(store.Value().FindEntry("xl/embeddings/oleObject1.bin") != nullptr);
+    CHECK(store.Value().FindEntry("xl/calcChain.xml") == nullptr);
+  }
+
+  // 3. PPTX: presProps + viewProps + tableStyles + customXml preserved
+  {
+    ZipBuilder z;
+    z.AddText("[Content_Types].xml",
+              R"(<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                   <Default Extension="xml" ContentType="application/xml"/>
+                   <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
+                   <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+                   <Override PartName="/ppt/presProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presProps+xml"/>
+                   <Override PartName="/ppt/viewProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.viewProps+xml"/>
+                   <Override PartName="/ppt/tableStyles.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml"/>
+                 </Types>)");
+    z.AddText("_rels/.rels",
+              R"(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+                 </Relationships>)");
+    z.AddText("ppt/_rels/presentation.xml.rels",
+              R"(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+                   <Relationship Id="rIdPP" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/presProps" Target="presProps.xml"/>
+                   <Relationship Id="rIdVP" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/viewProps" Target="viewProps.xml"/>
+                   <Relationship Id="rIdTS" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles" Target="tableStyles.xml"/>
+                 </Relationships>)");
+    z.AddText("ppt/presentation.xml",
+              R"(<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>)");
+    z.AddText("ppt/slides/slide1.xml",
+              R"(<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld></p:sld>)");
+    z.AddText("ppt/presProps.xml", R"(<p:presentationPr xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>)");
+    z.AddText("ppt/viewProps.xml", R"(<p:viewPr xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>)");
+    z.AddText("ppt/tableStyles.xml", R"(<a:tblStyleLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" def="{5C22544A}"/>)");
+    z.AddText("customXml/item1.xml", R"(<deckMeta id="PPTX-42"/>)");
+
+    auto opened = OfficeDocument::Open(z.Build());
+    REQUIRE(opened.Succeeded());
+    OfficeController ctrl(std::move(opened.Value()));
+    CHECK(ctrl.Presentation().AddShape(SlideShapeKind::Ellipse, "Preserved"));
+    auto saved = ctrl.Document()->SaveToBytes();
+    REQUIRE(saved.Succeeded());
+
+    auto store = internal::ZipStore::OpenMemorySpan(saved.Value());
+    REQUIRE(store.Succeeded());
+    CHECK(store.Value().FindEntry("ppt/presProps.xml") != nullptr);
+    CHECK(store.Value().FindEntry("ppt/viewProps.xml") != nullptr);
+    CHECK(store.Value().FindEntry("ppt/tableStyles.xml") != nullptr);
+    CHECK(store.Value().FindEntry("customXml/item1.xml") != nullptr);
+    auto prels_s = store.Value().ReadEntryAsString("ppt/_rels/presentation.xml.rels", 1 << 20);
+    REQUIRE(prels_s.Succeeded());
+    CHECK(Contains(prels_s.Value(), "presProps.xml"));
+    CHECK(Contains(prels_s.Value(), "viewProps.xml"));
+    CHECK(Contains(prels_s.Value(), "tableStyles.xml"));
+  }
 }
 
 } // namespace

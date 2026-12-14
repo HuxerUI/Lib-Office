@@ -1022,8 +1022,12 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     add_drel(rid, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink", url, true);
   }
 
+  pugi::xml_document root_rels = BuildRootRels("word/document.xml");
+  PreserveUnknownSourceParts(source_pkg, DocumentFormat::Docx, "word/document.xml",
+                             entries, ct, root_rels, drels, opts.compress);
+
   entries.push_back(MakeXmlEntry("[Content_Types].xml", ct, opts.compress));
-  entries.push_back(MakeXmlEntry("_rels/.rels", BuildRootRels("word/document.xml"), opts.compress));
+  entries.push_back(MakeXmlEntry("_rels/.rels", root_rels, opts.compress));
   entries.push_back(MakeXmlEntry("docProps/core.xml", BuildCoreXml(doc.Metadata()), opts.compress));
   entries.push_back(MakeXmlEntry("docProps/app.xml", BuildAppXml(doc.Metadata(), opts), opts.compress));
   entries.push_back(MakeXmlEntry("word/document.xml", body_doc, opts.compress));

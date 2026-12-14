@@ -43,6 +43,10 @@ public:
 
   std::string ContentTypeForPart(std::string_view part_path) const;
 
+  const std::unordered_map<std::string, std::string>& DefaultContentTypes() const noexcept { return default_types_; }
+
+  const std::unordered_map<std::string, std::string>& OverrideContentTypes() const noexcept { return override_types_; }
+
   RelationshipMap LoadRelationships(std::string_view part_path) const;
 
   OfficeResult<pugi::xml_document> ReadXmlPart(std::string_view part_path) const;

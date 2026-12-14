@@ -1,11 +1,15 @@
 #include "internal/format_writers.h"
+#include "internal/opc.h"
 #include "internal/ooxml_crypto.h"
+#include "internal/text_util.h"
 #include "internal/video.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <random>
 #include <sstream>
+#include <unordered_set>
 #include <utility>
 
 namespace huxerui::office::internal {
@@ -280,6 +284,242 @@ OfficeResult<std::string> VideoParts::Add(const OfficeVideo& video, const std::s
   entries.push_back({part, std::move(data.Value()), false});
   names.emplace(video.media_id, name);
   return Result::Success(name);
+}
+
+namespace {
+
+bool IsWriterOwnedPart(std::string_view lower_path, DocumentFormat format) {
+  if (lower_path == "[content_types].xml" || lower_path == "_rels/.rels" ||
+      lower_path == "docprops/core.xml" || lower_path == "docprops/app.xml") {
+    return true;
+  }
+  if (format == DocumentFormat::Docx) {
+    if (lower_path == "word/document.xml" || lower_path == "word/_rels/document.xml.rels" ||
+        lower_path == "word/styles.xml" || lower_path == "word/numbering.xml" ||
+        lower_path == "word/comments.xml" || lower_path == "word/commentsextended.xml" ||
+        lower_path == "word/footnotes.xml" || lower_path == "word/endnotes.xml" ||
+        lower_path == "word/_rels/comments.xml.rels" || lower_path == "word/_rels/footnotes.xml.rels" ||
+        lower_path == "word/_rels/endnotes.xml.rels") {
+      return true;
+    }
+    return lower_path.starts_with("word/header") || lower_path.starts_with("word/footer") ||
+           lower_path.starts_with("word/_rels/header") || lower_path.starts_with("word/_rels/footer") ||
+           lower_path.starts_with("word/media/") || lower_path.starts_with("word/charts/");
+  }
+  if (format == DocumentFormat::Xlsx) {
+    if (lower_path == "xl/workbook.xml" || lower_path == "xl/_rels/workbook.xml.rels" ||
+        lower_path == "xl/styles.xml" || lower_path == "xl/sharedstrings.xml" ||
+        lower_path == "xl/calcchain.xml") {
+      return true;
+    }
+    return lower_path.starts_with("xl/worksheets/") || lower_path.starts_with("xl/drawings/") ||
+           lower_path.starts_with("xl/charts/") || lower_path.starts_with("xl/tables/") ||
+           lower_path.starts_with("xl/comments") || lower_path.starts_with("xl/threadedcomments/") ||
+           lower_path.starts_with("xl/persons/") || lower_path.starts_with("xl/pivottables/") ||
+           lower_path.starts_with("xl/pivotcache/") || lower_path.starts_with("xl/media/");
+  }
+  if (format == DocumentFormat::Pptx) {
+    if (lower_path == "ppt/presentation.xml" || lower_path == "ppt/_rels/presentation.xml.rels" ||
+        lower_path == "ppt/commentauthors.xml" || lower_path == "ppt/authors.xml") {
+      return true;
+    }
+    return lower_path.starts_with("ppt/slides/") || lower_path.starts_with("ppt/notesslides/") ||
+           lower_path.starts_with("ppt/comments/") || lower_path.starts_with("ppt/slidemasters/") ||
+           lower_path.starts_with("ppt/slidelayouts/") || lower_path.starts_with("ppt/charts/") ||
+           lower_path.starts_with("ppt/media/");
+  }
+  return false;
+}
+
+std::optional<std::string> RelsOwnerPathLower(std::string_view lower_path) {
+  if (!lower_path.ends_with(".rels")) return std::nullopt;
+  const std::size_t pos = lower_path.rfind("/_rels/");
+  if (pos != std::string_view::npos) {
+    const std::string_view dir = lower_path.substr(0, pos);
+    const std::string_view fname = lower_path.substr(pos + 7, lower_path.size() - (pos + 7) - 5);
+    if (fname.empty()) return std::string{};
+    return std::string(dir) + "/" + std::string(fname);
+  }
+  if (lower_path.starts_with("_rels/")) {
+    const std::string_view fname = lower_path.substr(6, lower_path.size() - 6 - 5);
+    return std::string(fname);
+  }
+  return std::nullopt;
+}
+
+std::string ExtensionLowerOf(std::string_view path) {
+  const std::size_t dot = path.rfind('.');
+  const std::size_t slash = path.rfind('/');
+  if (dot == std::string_view::npos || (slash != std::string_view::npos && dot < slash)) return {};
+  return ToLowerAscii(path.substr(dot + 1));
+}
+
+std::string RelativeTargetFromPart(std::string_view owner_part, std::string_view target_part) {
+  auto split_dirs = [](std::string_view p) {
+    std::vector<std::string_view> segs;
+    std::size_t pos = 0;
+    while (pos < p.size()) {
+      const std::size_t slash = p.find('/', pos);
+      if (slash == std::string_view::npos) {
+        segs.push_back(p.substr(pos));
+        break;
+      }
+      if (slash > pos) segs.push_back(p.substr(pos, slash - pos));
+      pos = slash + 1;
+    }
+    return segs;
+  };
+  std::vector<std::string_view> src_dirs = split_dirs(owner_part);
+  if (!src_dirs.empty()) src_dirs.pop_back(); // drop filename
+  const std::vector<std::string_view> dst_segs = split_dirs(target_part);
+  std::size_t common = 0;
+  while (common < src_dirs.size() && common < dst_segs.size() &&
+         ToLowerAscii(src_dirs[common]) == ToLowerAscii(dst_segs[common])) {
+    ++common;
+  }
+  std::string out;
+  for (std::size_t i = common; i < src_dirs.size(); ++i) {
+    if (!out.empty()) out.push_back('/');
+    out.append("..");
+  }
+  for (std::size_t i = common; i < dst_segs.size(); ++i) {
+    if (!out.empty()) out.push_back('/');
+    out.append(dst_segs[i]);
+  }
+  return out;
+}
+
+} // namespace
+
+void PreserveUnknownSourceParts(const PackageImpl* source,
+                                DocumentFormat format,
+                                std::string_view main_part_path,
+                                std::vector<ZipWriteEntry>& entries,
+                                pugi::xml_document& content_types,
+                                pugi::xml_document& root_rels,
+                                pugi::xml_document& main_rels,
+                                bool compress) {
+  if (!source || source->Format() != format) return;
+
+  std::unordered_set<std::string> emitted_lower;
+  emitted_lower.reserve(entries.size() + 16);
+  for (const auto& e : entries) {
+    emitted_lower.insert(ToLowerAscii(ZipStore::NormalizePath(e.path)));
+  }
+  emitted_lower.insert("[content_types].xml");
+  emitted_lower.insert("_rels/.rels");
+  emitted_lower.insert("docprops/core.xml");
+  emitted_lower.insert("docprops/app.xml");
+  emitted_lower.insert(ToLowerAscii(ZipStore::NormalizePath(main_part_path)));
+
+  std::vector<std::string> preserved_paths;
+  std::unordered_set<std::string> preserved_lower;
+
+  for (const auto& ent : source->Store().Entries()) {
+    if (ent.is_directory) continue;
+    const std::string& norm = ent.normalized_name;
+    if (norm.empty() || norm.front() == '/' || norm.find("..") != std::string::npos) continue;
+    const std::string lp = ToLowerAscii(norm);
+    if (emitted_lower.contains(lp)) continue;
+    if (IsWriterOwnedPart(lp, format)) continue;
+    if (auto owner = RelsOwnerPathLower(lp); owner.has_value()) {
+      if (owner->empty() || IsWriterOwnedPart(*owner, format)) continue;
+    }
+    auto raw = source->Store().ReadEntry(ent, source->Options().max_part_bytes);
+    if (!raw.Succeeded()) continue;
+    entries.push_back(ZipWriteEntry{
+        .path = norm,
+        .data = std::move(raw.Value()),
+        .compress = compress,
+    });
+    emitted_lower.insert(lp);
+    preserved_lower.insert(lp);
+    preserved_paths.push_back(norm);
+  }
+
+  // Merge Content-Types cleanly (deduplicating any pre-existing Default entries too).
+  if (pugi::xml_node troot = content_types.document_element()) {
+    std::unordered_set<std::string> existing_def;
+    std::unordered_set<std::string> existing_ovr;
+    std::vector<pugi::xml_node> dup_nodes;
+    for (pugi::xml_node ch : troot.children()) {
+      if (ch.type() != pugi::node_element) continue;
+      const std::string_view n = NodeLocalName(ch);
+      if (n == "Default") {
+        const std::string ext = ToLowerAscii(ch.attribute("Extension").as_string());
+        if (!ext.empty() && !existing_def.insert(ext).second) dup_nodes.push_back(ch);
+      } else if (n == "Override") {
+        const std::string pn = ToLowerAscii(ZipStore::NormalizePath(ch.attribute("PartName").as_string()));
+        if (!pn.empty() && !existing_ovr.insert(pn).second) dup_nodes.push_back(ch);
+      }
+    }
+    for (pugi::xml_node d : dup_nodes) troot.remove_child(d);
+
+    const auto& src_ovr = source->OverrideContentTypes();
+    const auto& src_def = source->DefaultContentTypes();
+    for (const std::string& p : preserved_paths) {
+      const std::string lp = ToLowerAscii(p);
+      if (auto oit = src_ovr.find(lp); oit != src_ovr.end()) {
+        if (existing_ovr.insert(lp).second) {
+          auto o = troot.append_child("Override");
+          o.append_attribute("PartName") = ("/" + p).c_str();
+          o.append_attribute("ContentType") = oit->second.c_str();
+        }
+      } else if (const std::string ext = ExtensionLowerOf(p); !ext.empty()) {
+        if (auto dit = src_def.find(ext); dit != src_def.end() && existing_def.insert(ext).second) {
+          auto d = troot.append_child("Default");
+          d.append_attribute("Extension") = ext.c_str();
+          d.append_attribute("ContentType") = dit->second.c_str();
+        }
+      }
+    }
+  }
+
+  // Merge relationships pointing to preserved parts for both _rels/.rels and the main part .rels.
+  auto merge_rels = [&](std::string_view src_owner, pugi::xml_document& dst_doc, std::string_view dst_owner) {
+    pugi::xml_node rroot = dst_doc.document_element();
+    if (!rroot) return;
+    std::unordered_set<std::string> used_ids;
+    std::unordered_set<std::string> used_keys;
+    for (pugi::xml_node ch : rroot.children()) {
+      if (ch.type() != pugi::node_element || NodeLocalName(ch) != "Relationship") continue;
+      used_ids.insert(ch.attribute("Id").as_string());
+      const std::string tp = ToLowerAscii(ch.attribute("Type").as_string());
+      const std::string tgt = ToLowerAscii(PackageImpl::ResolveTarget(dst_owner, ch.attribute("Target").as_string()));
+      used_keys.insert(tp + "\n" + tgt);
+    }
+
+    const RelationshipMap src_rels = source->LoadRelationships(src_owner);
+    std::vector<const OpcRelationship*> sorted;
+    sorted.reserve(src_rels.size());
+    for (const auto& [id, rel] : src_rels) sorted.push_back(&rel);
+    std::sort(sorted.begin(), sorted.end(),
+              [](const OpcRelationship* a, const OpcRelationship* b) { return a->id < b->id; });
+
+    std::size_t next_gen = 1;
+    for (const OpcRelationship* rel : sorted) {
+      if (rel->is_external || rel->resolved_target.empty()) continue;
+      const std::string resolved_lower = ToLowerAscii(rel->resolved_target);
+      if (!preserved_lower.contains(resolved_lower)) continue;
+      const std::string key = ToLowerAscii(rel->type) + "\n" + resolved_lower;
+      if (!used_keys.insert(key).second) continue;
+
+      std::string rid = rel->id;
+      if (rid.empty() || !used_ids.insert(rid).second) {
+        do {
+          rid = "rPreserved" + std::to_string(next_gen++);
+        } while (!used_ids.insert(rid).second);
+      }
+      const std::string rel_target = RelativeTargetFromPart(dst_owner, rel->resolved_target);
+      auto node = rroot.append_child("Relationship");
+      node.append_attribute("Id") = rid.c_str();
+      node.append_attribute("Type") = rel->type.c_str();
+      node.append_attribute("Target") = rel_target.c_str();
+    }
+  };
+
+  merge_rels("", root_rels, "");
+  merge_rels(source->MainPartPath(), main_rels, main_part_path);
 }
 
 } // namespace huxerui::office::internal

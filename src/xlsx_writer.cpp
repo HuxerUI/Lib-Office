@@ -1305,8 +1305,12 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
   for (auto attr : original_root.attributes()) {
     if (std::string_view(attr.name()).starts_with("xmlns:") && !stroot.attribute(attr.name())) stroot.append_copy(attr);
   }
+  pugi::xml_document root_rels = BuildRootRels("xl/workbook.xml");
+  PreserveUnknownSourceParts(source, DocumentFormat::Xlsx, "xl/workbook.xml",
+                             entries, ct, root_rels, wrels, opts.compress);
+
   entries.push_back(MakeXmlEntry("[Content_Types].xml", ct, opts.compress));
-  entries.push_back(MakeXmlEntry("_rels/.rels", BuildRootRels("xl/workbook.xml"), opts.compress));
+  entries.push_back(MakeXmlEntry("_rels/.rels", root_rels, opts.compress));
   entries.push_back(MakeXmlEntry("docProps/core.xml", BuildCoreXml(doc.Metadata()), opts.compress));
   entries.push_back(MakeXmlEntry("docProps/app.xml", BuildAppXml(doc.Metadata(), opts), opts.compress));
   entries.push_back(MakeXmlEntry("xl/workbook.xml", wb_doc, opts.compress));

@@ -13,6 +13,8 @@
 
 namespace huxerui::office::internal {
 
+class PackageImpl;
+
 OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions& opts);
 
 OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions& opts);
@@ -65,5 +67,17 @@ struct VideoParts {
 
   OfficeResult<std::string> Add(const OfficeVideo& video, const std::string& directory);
 };
+
+/// Copies unmodeled source OOXML parts (customXml, themes, embeddings, activeX, presProps,
+/// custom.xml, thumbnails, VBA parts, etc.) and merges their Content-Types and relationships
+/// without overwriting regenerated parts or introducing duplicate IDs / dangling targets.
+void PreserveUnknownSourceParts(const PackageImpl* source,
+                                DocumentFormat format,
+                                std::string_view main_part_path,
+                                std::vector<ZipWriteEntry>& entries,
+                                pugi::xml_document& content_types,
+                                pugi::xml_document& root_rels,
+                                pugi::xml_document& main_rels,
+                                bool compress);
 
 } // namespace huxerui::office::internal

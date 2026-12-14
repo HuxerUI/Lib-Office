@@ -95,7 +95,7 @@ void RunGoldenFixture(const std::filesystem::path& path) {
   auto pages = printable.paginate(a4);
   EXPECT(pages.Succeeded() && !pages.Value().empty());
 
-  // 4. Save -> Reopen round-trip
+  // 4. Save -> Reopen round-trip + unknown-part preservation & XML uniqueness check
   auto saved = doc.SaveToBytes();
   EXPECT(saved.Succeeded());
   if (saved.Succeeded()) {
@@ -103,6 +103,25 @@ void RunGoldenFixture(const std::filesystem::path& path) {
     EXPECT(reopened.Succeeded());
     if (reopened.Succeeded()) {
       EXPECT(reopened.Value().Format() == doc.Format());
+    }
+    auto src_store = internal::ZipStore::OpenMemorySpan(raw);
+    auto dst_store = internal::ZipStore::OpenMemorySpan(saved.Value());
+    EXPECT(src_store.Succeeded() && dst_store.Succeeded());
+    if (src_store.Succeeded() && dst_store.Succeeded()) {
+      // Every customXml/* part present in a real Microsoft fixture must survive round-trip
+      for (const auto& ent : src_store.Value().Entries()) {
+        if (!ent.is_directory && ent.lower_name.starts_with("customxml/")) {
+          CHECK(dst_store.Value().FindEntry(ent.normalized_name, true) != nullptr);
+        }
+      }
+      // Every PPTX presProps / viewProps / tableStyles must survive round-trip
+      if (doc.Format() == DocumentFormat::Pptx) {
+        for (const char* p : {"ppt/presProps.xml", "ppt/viewProps.xml", "ppt/tableStyles.xml"}) {
+          if (src_store.Value().FindEntry(p, true) != nullptr) {
+            CHECK(dst_store.Value().FindEntry(p, true) != nullptr);
+          }
+        }
+      }
     }
   }
 }
