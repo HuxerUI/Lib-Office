@@ -154,10 +154,10 @@ private:
 /// @code{.cpp}
 /// auto pkg = huxerui::office::OfficePackage::Open(huxerui::File("large.xlsx"));
 /// if (pkg.Succeeded()) {
-///   auto wb = pkg.Value().OpenWorkbookReader();
-///   if (wb.Succeeded() && !wb.Value().Sheets().empty()) {
+///   auto wb = pkg->OpenWorkbookReader();
+///   if (wb.Succeeded() && !wb->Sheets().empty()) {
 ///     std::size_t populated = 0;
-///     auto result = wb.Value().StreamRows(0, [&](const huxerui::office::SheetRow& row) {
+///     auto result = wb->StreamRows(0, [&](const huxerui::office::SheetRow& row) {
 ///       populated += row.cells.size();
 ///       return true;
 ///     });

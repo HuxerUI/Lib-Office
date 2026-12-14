@@ -1,72 +1,33 @@
 # Lib-Office
 
-Lib-Office provides C++20 OOXML (DOCX, XLSX, and PPTX) high-fidelity parsing,
-streaming worksheet access, structured export, round-trip package generation,
-vector printing, and interactive WPS/Office-grade document views for
-[HuxerUI](https://github.com/HuxerUI/HuxerUI) applications and Agent/LLM pipelines.
+Lib-Office is a C++20 library for reading, editing, and writing DOCX, XLSX, and PPTX files in
+[HuxerUI](https://github.com/HuxerUI/HuxerUI) applications. You can process documents without a window,
+stream rows from a large workbook, or embed an editor with undo, search, and printing.
 
-## Download HuxerUI Office
+Applications link `HuxerUI::Office`, include [`<huxerui/office.h>`](include/huxerui/office.h), and use the
+`huxerui::office` namespace.
 
-[Download the desktop preview from GitHub Releases](https://github.com/HuxerUI/Lib-Office/releases)
-to try Word, Spreadsheet, and Presentation without building the library.
+[Download the desktop preview](https://github.com/HuxerUI/Lib-Office/releases/latest) ·
+[Browse the sample application](examples/preview/src/app.cpp) ·
+[Explore the public API](include/huxerui/office)
 
-| Platform | Package |
-| --- | --- |
-| Windows x64 | Setup `.exe` |
-| macOS | `.dmg` for Apple silicon (`arm64`) or Intel (`x86_64`) |
-| Linux x64 | `.AppImage` or `.deb` (GTK 4.14 or newer) |
+## Integration
 
-Each release includes `SHA256SUMS.txt`. For the AppImage, make the downloaded file
-executable before launching it. The Windows installer is unsigned. The macOS app
-uses an ad hoc signature and is not notarized.
-
-## Formats
-
-| Format | Capabilities |
-| --- | --- |
-| Word (`.docx`) | High-fidelity DOM & round-trip writer (character/paragraph styling, superscript/subscript, shading, borders, column widths, row heights, headers/footers, footnotes/endnotes, page setup, multi-column layout, embedded media, comments, tracked changes), streaming block reader, rich interactive page/web canvas with IME, ruler margin/indent drag, table cell editing/merge/resize, image wrap modes, embedded charts, and outline sync |
-| Spreadsheet (`.xlsx`) | High-fidelity DOM & round-trip writer (`styles.xml` fonts/fills/borders/numFmts/dxfs, column widths, row heights, tab colors, merged cells, AutoFilter, conditional formatting, comments, hyperlinks, defined names), constant-memory 100k+ row streaming reader, cross-sheet formula engine (`SUM`, `AVERAGE`, `IF`, `SUMIF`, `COUNTIF`, `VLOOKUP`, `XLOOKUP`, `INDEX/MATCH`, etc.), canvas-virtualized grid with draggable scrollbars, fill handle, frozen panes, hide/unhide rows/cols, multi-column sort, formula click-to-insert references, and live floating range charts |
-| Presentation (`.pptx`) | High-fidelity DOM & round-trip writer (`slideMaster1`, `slideLayout1`, `theme1`, `<a:xfrm>` rotation, `<a:prstGeom>` shapes, solid fills/strokes, slide backgrounds, transitions, embedded media pictures, tables, speaker notes, slide comments), lazy slide reader, freeform stage with marquee & Shift+Click multi-select, smart snap guides, align/distribute, top rotation handle, in-place text/table editing, drag-to-reorder thumbnails, Slide Sorter, and fullscreen slideshow |
-
-Support covers unencrypted OpenXML (ECMA-376) packages, including documents authored
-by Microsoft Office, WPS Office, LibreOffice, and Google Docs. Password-protected
-OOXML containers (`OLE2 EncryptedPackage`) and legacy binary Office formats
-(`.doc`, `.xls`, `.ppt`) are identified during probing and opening and reported
-explicitly as `OfficeErrorCode::EncryptedDocument` or
-`OfficeErrorCode::LegacyBinaryFormat`.
-
-## Installation
-
-Use the HuxerUI SDK, CMake 3.20 or newer, and a toolchain with C and C++20 support.
-Add one of the following `huxerui_use_library()` calls after `huxerui_add_app()` in
-your application's `CMakeLists.txt`. Replace `my_app` with your application target.
-
-### Pin a commit
-
-Set `LIB_OFFICE_COMMIT` to the full 40-character Git SHA of the Lib-Office revision
-you want to build.
+Use the HuxerUI SDK, CMake 3.20 or later, and a toolchain with C and C++20 support. Add the following
+after `huxerui_add_app()` in your application's `CMakeLists.txt`. Replace `my_app` with your application target.
 
 ```cmake
 huxerui_use_library(my_app
     TARGET HuxerUI::Office
     URL "https://github.com/HuxerUI/Lib-Office.git"
-    COMMIT "${LIB_OFFICE_COMMIT}"
+    TAG "v0.1.1"
 )
 ```
 
-### Pin a tag
+Choose an existing [release tag](https://github.com/HuxerUI/Lib-Office/releases) or replace `TAG "v0.1.1"`
+with `COMMIT "${LIB_OFFICE_COMMIT}"` and set `LIB_OFFICE_COMMIT` to a full 40-character Git SHA.
 
-Pass the plain tag name (such as `v0.2.0`) without the `refs/tags/` prefix.
-
-```cmake
-huxerui_use_library(my_app
-    TARGET HuxerUI::Office
-    URL "https://github.com/HuxerUI/Lib-Office.git"
-    TAG "${LIB_OFFICE_TAG}"
-)
-```
-
-### Use a local checkout
+For a local checkout beside your application, use this call instead.
 
 ```cmake
 huxerui_use_library(my_app
@@ -75,217 +36,16 @@ huxerui_use_library(my_app
 )
 ```
 
-Include `<huxerui/office.h>` to use the `huxerui::office` namespace. All public
-types avoid naming collisions with `huxerui::*` so both namespaces may be imported
-together without ambiguity. The first CMake configure downloads the pinned private
-third-party dependencies via `FetchContent`. If your application already provides
-`HuxerUI::Charts`, use a revision with `ChartPainter` support such as `d975e26`.
+CMake reuses compatible HuxerUI targets already provided by the application and fetches missing dependencies
+at pinned revisions. See [Dependencies](#dependencies) for the required components.
 
 ## Quick start
 
-Open and parse a local OOXML document synchronously or asynchronously from a
-HuxerUI `Task`. Check `Succeeded()` before accessing `Value()` or `Error()` on an
-`OfficeResult`.
+### Embed an editor
 
-```cpp
-#include <huxerui/office.h>
-
-using namespace huxerui;
-using namespace huxerui::office;
-
-Task<OfficeResult<std::string>> LoadDocumentMarkdownAsync(File path) {
-  auto opened = co_await OfficeDocument::OpenAsync(std::move(path));
-  if (!opened.Succeeded()) {
-    co_return OfficeResult<std::string>::Failure(opened.Error());
-  }
-  co_return OfficeResult<std::string>::Success(
-      OfficeExporter::ToMarkdown(opened.Value(), {.include_frontmatter = true}));
-}
-```
-
-Create, edit, recalculate formulas, and write a standards-compliant `.xlsx` file:
-
-```cpp
-OfficeResult<void> BuildRevenueWorkbook(const File& destination) {
-  OfficeDocument doc = OfficeDocument::CreateWorkbook("Q4 Revenue");
-  doc.SetCellInput(0, 1, 1, "Region");
-  doc.SetCellInput(0, 1, 2, "Amount");
-  doc.SetCellInput(0, 2, 1, "APAC");
-  doc.SetCellInput(0, 2, 2, "128000");
-  doc.SetCellInput(0, 3, 1, "EMEA");
-  doc.SetCellInput(0, 3, 2, "94500");
-  doc.SetCellInput(0, 4, 1, "Total");
-  doc.SetCellInput(0, 4, 2, "=SUM(B2:B3)");
-  return doc.Save(destination);
-}
-```
-
-Use `OfficePackage::Probe()` to inspect format, encryption, or legacy OLE2 status
-without loading document XML parts.
-
-## Streaming large documents
-
-Use `OfficePackage` to read individual parts, worksheet rows, Word blocks or slides.
-Opening a local
-`File` indexes the ZIP Central Directory directly from disk.
-
-```cpp
-OfficeResult<double> SumLargeWorksheetColumn(const File& path) {
-  auto pkg = OfficePackage::Open(path);
-  if (!pkg.Succeeded()) {
-    return OfficeResult<double>::Failure(pkg.Error());
-  }
-  auto wb = pkg.Value().OpenWorkbookReader();
-  if (!wb.Succeeded()) {
-    return OfficeResult<double>::Failure(wb.Error());
-  }
-
-  double total = 0.0;
-  auto streamed = wb.Value().StreamRows(0, [&](const SheetRow& row) {
-    if (row.row_index >= 2) {
-      for (const auto& cell : row.cells) {
-        if (cell.col == 2 && cell.numeric_value.has_value()) {
-          total += *cell.numeric_value;
-        }
-      }
-    }
-    return true; // Return false to stop early.
-  });
-  if (!streamed.Succeeded()) {
-    return OfficeResult<double>::Failure(streamed.Error());
-  }
-  return OfficeResult<double>::Success(total);
-}
-```
-
-- `WorkbookReader::Sheets()` lists worksheet names and visibility without parsing cell XML.
-- `WorkbookReader::ReadSheet(index, SheetReadOptions)` reads a bounded row slice (`start_row`, `max_rows`).
-- `WorkbookReader::StreamRows()` uses chunked ZIP inflation and incremental `<row>` parsing for constant-memory traversal.
-- `WordReader::StreamBlocks()` parses the main XML part and then visits paragraphs and tables in document order.
-- `PresentationReader::SlideSummaries()` and `ReadSlide(index)` load slides on demand.
-
-## Structured export, LLM chunking, and printing
-
-`OfficeExporter` converts documents into GitHub-Flavored Markdown, normalized UTF-8
-plain text, RFC 8259 JSON, and RFC 4180 CSV:
-
-```cpp
-const std::string md = OfficeExporter::ToMarkdown(doc, {.include_frontmatter = true});
-const std::string text = OfficeExporter::ToPlainText(doc);
-const std::string json = OfficeExporter::ToJson(doc, {.pretty = true});
-if (const auto* workbook = doc.AsWorkbook(); workbook && !workbook->sheets.empty()) {
-  const std::string csv = OfficeExporter::SheetToCsv(workbook->sheets.front());
-}
-```
-
-For Word documents, set `include_headers_footers` to include running content in
-Markdown or plain text. Both formats include footnotes and endnotes by default.
-`include_comments` controls review threads in Word, Excel and PowerPoint. It
-defaults to true for Markdown and false for plain text and chunking. When enabled,
-`Chunk()` and `StreamChunks()` emit one additional chunk per comment thread with
-a source locator such as `xlsx:sheet=Revenue,comment=1`.
-
-JSON includes a `media_manifest` array of asset metadata by default. Set
-`JsonOptions::include_media_manifest` to false to omit it. The manifest never
-contains the binary media payloads.
-
-For large spreadsheets, `OfficeExporter::StreamCsv(reader, sheet_index, output_stream)`
-streams rows directly to a HuxerUI `OutputStream`.
-
-`DocumentChunker` produces structure-aware chunks for RAG, search indexing, and
-Agent/LLM tool responses. Chunks preserve heading breadcrumbs (`H1 > H2`), repeat
-table and worksheet column headers when splitting large tables, attach stable
-`source_locator` references (`docx:blocks=1..4`, `xlsx:sheet=Revenue,rows=2..40`,
-`pptx:slide=2`), and estimate mixed Latin/CJK token counts.
-
-```cpp
-DocumentChunker chunker({
-    .max_chars = 2000,
-    .overlap_chars = 160,
-    .include_context_header = true,
-    .repeat_table_headers = true,
-});
-
-// In-memory document chunking:
-const std::vector<DocumentChunk> chunks = chunker.Chunk(doc);
-const std::string payload = DocumentChunker::ToJson(chunks);
-
-// Estimate the token count without storing all chunks.
-std::size_t estimated_tokens = 0;
-auto streamed = chunker.StreamChunks(package, [&](DocumentChunk chunk) {
-  estimated_tokens += chunk.estimated_tokens;
-  return true;
-});
-```
-
-Native vector printing integrates directly with [HuxerUI::Print](https://github.com/HuxerUI/Lib-Print):
-call `controller.BuildPrintableDocument()` / `BuildPrintableDocument(doc)` and
-`controller.DefaultPrintOptions()` to submit paginated Word pages, spreadsheet grids,
-or presentation slides to `huxerui::print::PrintService`. Each printed slide uses the
-same drawing code as the slide canvas and fits within the printable area.
-
-Word, Spreadsheet, and Presentation views render embedded bar, line, and pie charts
-with [HuxerUI::Charts](https://github.com/HuxerUI/Lib-Charts). The Office document
-model retains the chart data and editing state.
-
-## Editing a document
-
-`OfficeDocument` holds at most one Word document, workbook or presentation.
-`AsWord()`, `AsWorkbook()` and `AsPresentation()` return borrowed pointers.
-A format mismatch returns `nullptr`. To switch formats, create or open another
-document and pass it to `OfficeController::Load()`.
-
-Use `Word()`, `Spreadsheet()` and `Presentation()` for format-specific commands.
-These handles share the session's document and history. A retained handle follows
-the current document when the session loads another file.
-
-```cpp
-using namespace huxerui::office;
-
-OfficeController session(OfficeDocument::CreateWord("Meeting notes"));
-auto word = session.Word();
-if (auto block = word.AddParagraph("Review budget")) {
-  word.SetSelection(*block, 0, 6);
-  word.ToggleBold();
-  word.AddComment("Ada", "Check the latest estimate");
-}
-
-session.SetSearchQuery("estimate", {.search_comments = true});
-const auto matches = session.SearchMatches();
-if (!matches.empty() && matches.front().kind == SearchMatchKind::Comment) {
-  session.ReplaceCurrentSearchMatch("forecast");
-}
-
-session.Load(OfficeDocument::CreateWorkbook("Budget"));
-auto sheet = session.Spreadsheet();
-sheet.EditCell(1, 1, "1200");
-sheet.SelectRange({{1, 1}, {4, 1}});
-sheet.FormatNumber(NumberFormatPreset::Currency);
-
-session.Load(OfficeDocument::CreatePresentation("Review"));
-auto slides = session.Presentation();
-slides.SetTheme(SlideTheme::OfficeBlue);
-slides.SetTransition(SlideTransitionEffect::Fade);
-```
-
-- Block, table cell, worksheet, slide and element indices start at zero. Worksheet rows and columns start at one. Both endpoints of a `CellRange` are inclusive.
-- Word text is UTF-8. Selection offsets count UTF-16 code units, with an exclusive end offset.
-- Commands that create and return an index use `std::optional<std::size_t>`. Check for `std::nullopt` before using the index. Index zero is valid.
-- Commands returning `bool` report whether the edit was accepted. File and package operations use `OfficeResult<T>` for error details.
-
-Search skips comments by default. Set `SearchOptions::search_comments` when
-calling `Search()`, `SetSearchQuery()` or `ReplaceAll()` to include comment
-bodies and individual replies present in the model. The search bar offers the
-same toggle. A comment hit targets the message itself. If a Word comment has no
-valid anchor, `SearchMatch::block_index` is empty and navigation leaves the
-selection unchanged. Worksheet comments mirrored on cells are counted once.
-
-## Interactive controller and views
-
-Create a retained `OfficeController` inside composition with `UseOfficeController()`
-and bind it to `OfficeView()` or individual modular components. `OfficeController` is
-a copyable handle whose mutations automatically notify subscribed views and record
-Undo/Redo snapshots.
+Use `UseOfficeController()` inside composition to retain a session across UI updates. Register
+`huxerui::office::Install` once in `AppOptions::application_hooks` for printing and media playback.
+This application opens an editable Word document.
 
 ```cpp
 #include <huxerui/huxerui.h>
@@ -294,160 +54,248 @@ Undo/Redo snapshots.
 using namespace huxerui;
 using namespace huxerui::office;
 
-[[huxerui::composable]]
-View DocumentWorkspace() {
-  auto ctrl = UseOfficeController();
+View App() {
+  auto session = UseOfficeController();
+  if (!session.HasDocument()) {
+    session.Load(OfficeDocument::CreateWord("Meeting notes"));
+  }
+
   return Column {
-    OfficeRibbonView(ctrl),
-    OfficeSearchBar(ctrl),
-    Row {
-      WordOutlineView(ctrl),
-      OfficeView(ctrl),
-      OfficeInspectorView(ctrl),
-    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)),
-    OfficeStatusBar(ctrl),
+    OfficeRibbonView(session),
+    OfficeView(session),
+    OfficeStatusBar(session),
   }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+const Application application{
+    App,
+    {.application_hooks = {huxerui::office::Install}},
+};
+```
+
+`OfficeView` selects the workspace from the loaded document. Try `CreateWorkbook("Budget")` or
+`CreatePresentation("Review")` in the same example. Pass `OfficeRibbonCallbacks` to `OfficeRibbonView`
+to connect the File menu to your application's Open, Save As, New, and Print actions.
+
+### Create and save a workbook
+
+Use [`OfficeDocument`](include/huxerui/office/document.h) directly for file processing. These operations
+do not require a view or an application hook. The first argument to `SetCellInput` is the zero-based
+sheet index. Rows and columns start at one.
+
+```cpp
+#include <huxerui/office.h>
+
+using namespace huxerui::office;
+
+OfficeResult<void> WriteBudget(const huxerui::File& destination) {
+  auto book = OfficeDocument::CreateWorkbook("Budget");
+  book.SetCellInput(0, 1, 1, "Item");
+  book.SetCellInput(0, 1, 2, "Amount");
+  book.SetCellInput(0, 2, 1, "Travel");
+  book.SetCellInput(0, 2, 2, "1200");
+  book.SetCellInput(0, 3, 1, "Supplies");
+  book.SetCellInput(0, 3, 2, "300");
+  book.SetCellInput(0, 4, 1, "Total");
+  book.SetCellInput(0, 4, 2, "=SUM(B2:B3)");
+  return book.Save(destination);
 }
 ```
 
+Save to a file such as `budget.xlsx` or call `SaveToBytes()` to obtain the OOXML package in memory.
+`Save()` writes the document's current format. Changing the file extension does not convert formats.
+
+### Open an existing document
+
+Call `OpenAsync()` from a HuxerUI task with a local `File` or a `FileReference` from a file picker.
+Use the reference directly for provider-owned files on Android, iOS, and the web. The following
+example keeps the current document open if reading or parsing the new file fails.
+
+```cpp
+#include <huxerui/office.h>
+
+#include <utility>
+
+using namespace huxerui;
+using namespace huxerui::office;
+
+Task<OfficeResult<void>> OpenInEditor(OfficeController session, FileReference file) {
+  auto result = co_await OfficeDocument::OpenAsync(std::move(file));
+  if (!result.Succeeded()) {
+    co_return OfficeResult<void>::Failure(std::move(result).Error());
+  }
+  session.Load(std::move(result).Value());
+  co_return OfficeResult<void>::Success();
+}
+```
+
+For synchronous processing, `OfficeDocument::Open()` accepts a `File` or a byte span. After checking
+`Succeeded()`, use `result->Format()` to inspect a member or `std::move(result).Value()` to transfer
+the whole document. On failure, `Error()` provides an `OfficeErrorCode`, a message, and the affected
+package part or underlying I/O error when available.
+
+## Editing sessions
+
+[`OfficeController`](include/huxerui/office/controller.h) owns the active document, edit history, search
+results, and view state. Copies share a session. Use `CreateSession()` for independent tabs. `Load()`
+replaces the document and clears undo and redo history. Reacquire the borrowed pointer from `Document()`
+after edits, undo, redo, or loading another file. Update sessions attached to views on the application
+thread. Use `session.SaveAsync(destination)` to save on a worker thread.
+
+| Format | Editing commands | Views |
+| --- | --- | --- |
+| Word (`.docx`) | [`Word()`](include/huxerui/office/word/controller.h) for paragraphs, styles, tables, comments, and tracked changes | `WordCanvasView`, `WordOutlineView` |
+| Excel (`.xlsx`) | [`Spreadsheet()`](include/huxerui/office/spreadsheet/controller.h) for formulas, ranges, filters, sorting, and charts | `SpreadsheetGridView`, `SpreadsheetFormulaBar`, `SpreadsheetTabBar` |
+| PowerPoint (`.pptx`) | [`Presentation()`](include/huxerui/office/presentation/controller.h) for slides, shapes, tables, notes, and transitions | `SlideStageView`, `SlideThumbnailListView`, `SlideNotesView` |
+
+The three command handles follow the session when a new document is loaded. Use `AsWord()`,
+`AsWorkbook()`, or `AsPresentation()` on the document to inspect its model. Each returns `nullptr`
+when the format does not match.
+
+- Block, table cell, sheet, slide, and element indices start at zero. Spreadsheet ranges include both endpoints.
+- Word text uses UTF-8. Selection offsets count UTF-16 code units and exclude the end position.
+- Commands that return `std::optional<std::size_t>` can return index zero. Check the optional before dereferencing it.
+- Set `SearchOptions::search_comments` to include comment bodies and replies in search and replace.
+  `OfficeSearchBar` exposes the same option.
+
 ### View events
 
-Subscribe with `.On<OfficeEvents::CellEdited>(handler)` on `OfficeView` or another
-Office component. Mounted components observe events for their shared controller
-session. Register once per listener to avoid processing the same edit twice.
-Selection and navigation events report changes. `CellEdited` carries one-based
-coordinates and the original input of a single-cell edit. `DocumentChanged`
-covers both single and bulk edits, including undo and redo.
+Attach a handler to one mounted view per session with `.On<OfficeEvents::DocumentChanged>(handler)`.
+`DocumentChanged` covers edits, undo, and redo. `CellEdited` reports the row, column, and original input
+for a single-cell edit. `LinkActivated` passes the destination to the host application for handling.
 
-`LinkActivated` passes the destination to the host on Ctrl/Command-click in the
-editor or a link click during a slideshow. Validate the destination before opening
-it. `OutlineSelected` carries the zero-based Word block index. Sheet and slide
-indices are also zero-based.
+Use `CellSelected`, `SheetChanged`, `SlideChanged`, and `OutlineSelected` to follow selection and navigation.
+Handlers run on the application thread. Copy borrowed strings and selections if you keep them after the
+callback. See [`OfficeEvents` and view options](include/huxerui/office/view.h) for signatures and examples.
 
-### Composable view catalog
+## Reading large files
 
-| Component | Purpose |
+[`OfficePackage`](include/huxerui/office/package.h) indexes the ZIP directory of a local file and reads
+package metadata. Use a format-specific reader to access only the content you need.
+
+| Reader | Access pattern |
 | --- | --- |
-| `OfficeRibbonView(ctrl, callbacks)` | WPS/Office-style tabbed Ribbon adapting to Word, Spreadsheet, or Presentation (Home, Insert, Layout, Review, View, contextual Table/Shape tools, File menu, Print) |
-| `OfficeView(ctrl, options)` | Dispatches to Word, Spreadsheet, or Presentation workspace based on loaded format |
-| `WordCanvasView(ctrl, options)` | Rich Word canvas supporting `PageLayout` (A4 cards) and `WebFlow` modes, IME & run-level editing, draggable left/right margin & indent ruler, table cell editing/merge/resize, image wrap modes, editable embedded charts, tracked changes, and context menus |
-| `WordOutlineView(ctrl)` | Clickable heading outline sidebar synchronized with `WordCanvasView` |
-| `SpreadsheetFormulaBar(ctrl)` | Active cell coordinate box and editable `fx` formula bar with live cross-sheet recalculation and click-to-insert cell reference picking |
-| `SpreadsheetGridView(ctrl, options)` | Canvas-virtualized spreadsheet grid with draggable V/H scrollbars, fill handle, frozen panes, merged cells, conditional formatting, AutoFilter, hide/unhide rows/cols, multi-column sort, wrap-text auto row height, and live floating range charts |
-| `SpreadsheetTabBar(ctrl)` | Worksheet switcher with tab color, rename, duplicate, delete, and add-sheet actions |
-| `SlideThumbnailListView(ctrl)` | Slide navigator with drag-to-reorder, add, duplicate, and delete controls |
-| `SlideStageView(ctrl)` | Freeform slide stage with marquee & Shift+Click multi-select, smart alignment guides, align/distribute, top rotation handle, vector shapes, media, charts, in-place text & table cell editing, Slide Sorter, and presentation slideshow mode |
-| `SlideNotesView(ctrl)` | Editable speaker notes pane |
-| `OfficeSearchBar(ctrl)` | Live Find & Replace bar with match counter, Previous/Next jump, and Replace / Replace All |
-| `OfficeStatusBar(ctrl)` | Format/dirty status, word/sheet/slide stats, spreadsheet selection `SUM`/`AVG`/`COUNT`, and zoom controls (`50%`–`300%`) |
-| `OfficeInspectorView(ctrl)` | Tabbed inspector showing metadata, comments/replies, tracked-change accept/reject controls, Markdown, JSON, and LLM Chunks |
+| `OpenWordReader()` | `StreamBlocks()` parses the main XML part, then visits paragraphs and tables in document order. |
+| `OpenWorkbookReader()` | `Sheets()` lists worksheets. `ReadSheet()` reads a row range. `StreamRows()` decompresses worksheet XML incrementally. |
+| `OpenPresentationReader()` | `SlideSummaries()` lists slides. `ReadSlide(index)` loads a slide with its notes and comments on demand. |
 
-See the public headers under [include/huxerui/office](include/huxerui/office) for
-complete type and option definitions.
+The following function sums the numeric inputs in column B of the first sheet. It skips the header
+and formula cells so the total in the budget example is counted only once.
 
-## Architecture
+```cpp
+#include <huxerui/office.h>
 
-The [public headers](include/huxerui/office) separate shared value types (`model.h`),
-document ownership (`document.h`), session control (`controller.h`), printing (`print.h`)
-and UI components (`view.h`). Each of `word/`, `spreadsheet/` and `presentation/`
-provides its own `model.h` and `controller.h`.
+using namespace huxerui::office;
 
-Source files under [src](src) are organized by domain:
+OfficeResult<double> SumAmounts(const huxerui::File& path) {
+  auto package = OfficePackage::Open(path);
+  if (!package.Succeeded()) return OfficeResult<double>::Failure(package.Error());
 
-- **Core, Package & Parsers**: `types.cpp`, `model.cpp`, `package.cpp`, `docx_parser.cpp`, `xlsx_parser.cpp`, `pptx_parser.cpp`
-- **OOXML Writers**: `writer.cpp` (shared package helpers and save dispatch), `docx_writer.cpp`, `xlsx_writer.cpp`, `pptx_writer.cpp`
-- **Export, Chunking & Printing**: `export.cpp`, `print.cpp`
-- **Session Controllers**: `controller.cpp` (lifecycle/undo/search/clipboard), `controller_word.cpp`, `controller_spreadsheet.cpp`, `controller_presentation.cpp`
-- **Interactive Views & Surfaces**: `view.cpp`, `view_chrome.cpp`, `view_ribbon.cpp`, `view_surfaces.cpp`, `word_editor.cpp`, `spreadsheet_view.cpp`, `slide_stage.cpp`
+  auto reader = package->OpenWorkbookReader();
+  if (!reader.Succeeded()) return OfficeResult<double>::Failure(reader.Error());
 
-## Limits, compatibility, and error handling
+  double total = 0;
+  auto result = reader->StreamRows(0, [&](const SheetRow& row) {
+    if (row.row_index == 1) return true;
+    for (const auto& cell : row.cells) {
+      if (cell.col == 2 && cell.formula.empty() && cell.numeric_value) {
+        total += *cell.numeric_value;
+      }
+    }
+    return true;
+  });
+  if (!result.Succeeded()) return OfficeResult<double>::Failure(result.Error());
+  return OfficeResult<double>::Success(total);
+}
+```
 
-- `OpenOptions` defaults to `max_entries = 200,000` and `max_part_bytes = 128 MiB` for random-access part reads; `WorkbookReader::StreamRows()` bypasses `max_part_bytes` through chunked inflation.
-- `ParseOptions::max_cells` defaults to 1,000,000 cells per worksheet or across all Word tables. Use `WorkbookReader` for larger sheets.
-- `OpenOptions::wps_compatibility_mode` (enabled by default) normalizes Windows backslash ZIP/relationship paths, enables case-insensitive OPC part fallback, deduplicates `<mc:AlternateContent>` (`Choice` vs. `Fallback`), supports Chinese heading styles (`标题 1..6`) and CJK date formats (`yyyy"年"m"月"d"日"`), filters `<rPh>` phonetic runs in shared strings, and tolerates omitted row/cell `r` coordinate attributes.
-- Operational failures return `OfficeResult<T>` carrying `OfficeErrorCode`, a diagnostic `message`, an optional `part_path`, and the underlying `huxerui::IoError` when an SDK I/O call fails.
-- Async methods (`OpenAsync`, `ReadDocumentAsync`, `SaveAsync`) execute parsing and serialization on HuxerUI worker threads and resume on the application thread. `OfficeController` mutations should be invoked on the application thread when attached to live views.
+Return `false` from the callback to stop early. Copy any row data you need after the callback returns.
+The reader retains shared strings and formatting data in memory. Keep the source file unchanged while
+the package or its readers are in use.
 
-## Platform support
+For interactive previews, `OfficeController::LoadStreamingPackage()` builds a working snapshot with a
+250,000-cell limit per sheet or across Word tables. Use `StreamRows()` to process the entire worksheet
+when it exceeds that limit.
 
-| Platform | Status | Notes |
+## Export and printing
+
+| Task | Public API |
+| --- | --- |
+| Extract text or structured data | [`OfficeExporter`](include/huxerui/office/export.h) provides `ToMarkdown()`, `ToPlainText()`, and `ToJson()`. |
+| Export a worksheet | `SheetToCsv()` accepts a worksheet. `StreamCsv()` writes rows from a `WorkbookReader` to an `OutputStream`. |
+| Index document content | [`DocumentChunker`](include/huxerui/office/export.h) splits a document with `Chunk()` or visits package content with `StreamChunks()`. Chunks carry source locations and estimated token counts. |
+| Print a document | Pass [`BuildPrintableDocument()` and `DefaultPrintOptions()`](include/huxerui/office/print.h) to `PrintService::ShowDialogAsync()`. The controller methods use the active sheet. |
+
+Markdown includes review comments by default. Plain text and chunking omit them unless you set
+`include_comments`. JSON includes media metadata by default and omits binary payloads. Review the
+[export options](include/huxerui/office/export.h) for row limits, hidden content, and speaker notes.
+
+## Compatibility and limits
+
+Lib-Office reads and writes unencrypted Office Open XML packages. Use `OfficePackage::Probe()` to identify
+the container before parsing. Opening encrypted OOXML or legacy binary files (`.doc`, `.xls`, `.ppt`)
+returns `EncryptedDocument` or `LegacyBinaryFormat`, respectively.
+
+Saving rebuilds the package from the document model. Features outside the model may change or be omitted.
+When editing files from other producers, check representative documents before overwriting the originals.
+
+| [Option](include/huxerui/office/types.h) | Default | Scope |
 | --- | --- | --- |
-| Windows | Supported | Verified with MSVC C++20 and HuxerUI desktop preview |
-| macOS | Supported | Standard C/C++20, no platform-specific runtime dependencies |
-| Linux | Supported | Tested on Ubuntu 24.04 with GCC 14 and GTK 4.14 |
-| Android | Supported | Use `OfficePackage::OpenAsync(FileReference)` for picker documents |
-| iOS | Supported | Use `OfficePackage::OpenAsync(FileReference)` for picker documents |
-| Web | Supported | Use `OpenAsync(FileReference)` or in-memory `Bytes`; local paths refer to the Emscripten VFS |
+| `OpenOptions::max_entries` | 200,000 | ZIP entries per package |
+| `OpenOptions::max_part_bytes` | 128 MiB | Uncompressed size of one random-access part. `StreamRows()` bypasses this limit for worksheet XML. |
+| `ParseOptions::max_cells` | 1,000,000 | Per worksheet or across Word tables. Exceeding the limit can produce a partial model. |
+| `OpenOptions::wps_compatibility_mode` | `true` | Tolerates path separators and part name casing used by some OOXML producers. |
+
+## Dependencies
+
+[CMakeLists.txt](CMakeLists.txt) pins [Archive](https://github.com/HuxerUI/Lib-Archive) for ZIP I/O,
+[Charts](https://github.com/HuxerUI/Lib-Charts) for chart rendering,
+[Markdown](https://github.com/HuxerUI/Lib-Markdown) for the inspector,
+[Media](https://github.com/HuxerUI/Lib-Media) for embedded video, and
+[Print](https://github.com/HuxerUI/Lib-Print) for system printing. If you supply your own targets,
+enable ZIP support in Archive and the Markdown view, and use a Charts revision that provides `ChartPainter`.
+
+The [private dependencies](cmake/OfficeDependencies.cmake) are
+[pugixml 1.15](https://github.com/zeux/pugixml/tree/v1.15) and
+[nlohmann/json 3.12.0](https://github.com/nlohmann/json/tree/v3.12.0).
+
+## Desktop preview
+
+[HuxerUI Office](examples/preview) is a sample application with multiple document tabs, a ribbon,
+search, printing, and an inspector. [GitHub Releases](https://github.com/HuxerUI/Lib-Office/releases)
+provides the installers and [`SHA256SUMS.txt`](https://github.com/HuxerUI/Lib-Office/releases/latest/download/SHA256SUMS.txt).
+
+| Platform | Download | Notes |
+| --- | --- | --- |
+| Windows x64 | [Setup](https://github.com/HuxerUI/Lib-Office/releases/latest/download/HuxerUI-Office-windows-x86_64.exe) | The installer is unsigned. |
+| macOS | [Apple silicon](https://github.com/HuxerUI/Lib-Office/releases/latest/download/HuxerUI-Office-macos-arm64.dmg) · [Intel](https://github.com/HuxerUI/Lib-Office/releases/latest/download/HuxerUI-Office-macos-x86_64.dmg) | The app uses an ad hoc signature and is not notarized. |
+| Linux x64 | [AppImage](https://github.com/HuxerUI/Lib-Office/releases/latest/download/HuxerUI-Office-linux-x86_64.AppImage) · [Debian package](https://github.com/HuxerUI/Lib-Office/releases/latest/download/HuxerUI-Office-linux-x86_64.deb) | Requires GTK 4.14 or later. Make the AppImage executable before launching it. |
+
+To run the sample from source, replace `windows` with `macos` or `linux` for your host.
+
+```sh
+cd examples/preview
+huxerui run windows --build-system cmake --config debug
+```
 
 ## Build and test
 
-With a configured HuxerUI SDK and matching C/C++20 toolchain, build and run CTest:
+Run these commands from the repository root with the HuxerUI SDK and Ninja available.
+The [desktop toolchain setup](.github/actions/setup-desktop/action.yml) lists the SDK version
+and Linux development packages used in CI.
 
 ```sh
-cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Run [Desktop tests](https://github.com/HuxerUI/Lib-Office/actions/workflows/tests.yml)
-manually to check the library and UI events on Windows, both macOS architectures,
-and Linux. This workflow runs independently of packaging and releases.
-
-The test suite in [tests/office_test.cpp](tests/office_test.cpp) verifies OLE2
-encryption/legacy format probing, high-fidelity DOCX/XLSX/PPTX OOXML round-trip
-preservation, WPS quirks handling, 100,000-row (400,000-cell) streaming XLSX
-reading/slicing/chunking, CJK cross-sheet formula recalculation, circular reference
-safety, Undo/Redo history, Word/Spreadsheet/Presentation controller workflows,
-malformed archive resilience, and structured exporters.
-
-### Preview
-
-The [preview application](examples/preview) builds a multi-tab WPS-style workstation
-combining a rich Word specification, a 5,000-row virtualized financial workbook, and
-a multi-slide presentation deck with Ribbon controls, outline/thumbnail sidebars,
-formula bar, search bar, inspector drawer, printing, and status bar.
-
-```sh
-cd examples/preview
-huxerui build windows --config debug
-huxerui run windows --config debug
-```
-
-### Desktop builds and releases
-
-The [Desktop workflow](https://github.com/HuxerUI/Lib-Office/actions/workflows/desktop.yml)
-builds five installers with `huxerui package`. Run it manually to download them as
-workflow artifacts without publishing a release.
-
-Use a `vMAJOR.MINOR.PATCH` tag (for example, `v0.1.0`) to set the installer version.
-
-- **GitHub Releases** — Publish a release or prerelease, including one saved as a
-  draft. Once all four targets finish, the workflow attaches the five installers
-  and `SHA256SUMS.txt` to that release. Saving a draft alone does not start a build.
-- **Git** — Push a version tag to create a release automatically after packaging.
-  If the release already exists, the workflow uploads the files to it instead.
-
-Rerunning a release build replaces assets with the same filenames and preserves
-the release title, notes, and prerelease status.
-
-## Dependencies
-
-ZIP container reading, O(1) Central Directory random access, streaming entry
-decompression, and in-memory ZIP writing are provided by
-[HuxerUI::Archive](https://github.com/HuxerUI/Lib-Archive) (configured for ZIP
-support by default unless the consuming application already configured `Lib-Archive`),
-and native vector printing is provided by [HuxerUI::Print](https://github.com/HuxerUI/Lib-Print).
-
-Private XML and JSON dependencies are downloaded automatically via CMake
-`FetchContent` with SHA256 verification and retain their upstream MIT notices.
-No GPL, AGPL, or LGPL code is used.
-
-- [HuxerUI::Archive](https://github.com/HuxerUI/Lib-Archive) (`libarchive` BSD + `zlib`)
-- [HuxerUI::Charts](https://github.com/HuxerUI/Lib-Charts) (MIT)
-- [HuxerUI::Print](https://github.com/HuxerUI/Lib-Print) (MIT)
-- [pugixml 1.15](https://github.com/zeux/pugixml/blob/v1.15/LICENSE.md) (MIT)
-- [nlohmann/json 3.12.0](https://github.com/nlohmann/json/blob/v3.12.0/LICENSE.MIT) (MIT)
+The [test suite](tests) covers document I/O, editing, and export. CMake adds UI event tests when
+`HuxerUI::testing` is available. Run [Desktop tests](https://github.com/HuxerUI/Lib-Office/actions/workflows/tests.yml)
+manually to check Windows, macOS, and Linux. The separate [Desktop workflow](https://github.com/HuxerUI/Lib-Office/actions/workflows/desktop.yml)
+packages the preview on manual runs and publishes installers when you push a `vMAJOR.MINOR.PATCH` tag
+or publish a GitHub release.
 
 ## License
 
-MIT License. See [LICENSE](LICENSE).
+[MIT](LICENSE).
