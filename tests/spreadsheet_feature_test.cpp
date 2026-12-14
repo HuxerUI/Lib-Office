@@ -1160,6 +1160,118 @@ void TestSpreadsheetSafetyFormulasSortAndPivotRegressions() {
   EXPECT(!tsv.empty() && tsv.size() < 200'000);
 }
 
+void TestModernExcelFunctionsLetAndTextSplitBeforeAfter() {
+  std::printf("Running TestModernExcelFunctionsLetAndTextSplitBeforeAfter...\n");
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("ModernFn");
+  OfficeController ctrl(std::move(doc));
+  auto sh = ctrl.Spreadsheet();
+
+  // Source data for LET + range + UTF-8 text tests
+  EXPECT(sh.EditCell(1, 1, "10"));
+  EXPECT(sh.EditCell(2, 1, "20"));
+  EXPECT(sh.EditCell(3, 1, "30"));
+  EXPECT(sh.EditCell(4, 1, "40"));
+  EXPECT(sh.EditCell(5, 1, "华东-上海-浦东新区"));
+  EXPECT(sh.EditCell(6, 1, "Alpha::Beta::Gamma"));
+
+  // 1. LET: chained variables, nested shadowing, range binding, IFERROR on bound error, invalid names
+  EXPECT(sh.EditCell(1, 2, "=LET(x, 5, y, x * 3, x + y)"));
+  EXPECT(sh.EditCell(2, 2, "=LET(x, 10, LET(x, 4, x * 2) + x)"));
+  EXPECT(sh.EditCell(3, 2, "=LET(rng, A1:A4, SUM(rng) + AVERAGE(rng))"));
+  EXPECT(sh.EditCell(4, 2, "=LET(bad, 1/0, IFERROR(bad, 99))"));
+  EXPECT(sh.EditCell(5, 2, "=LET(A1, 5, A1)"));
+  EXPECT(sh.EditCell(6, 2, "=LET(x, 5)"));
+  EXPECT(sh.EditCell(7, 2, "=_xlfn.LET(a, 7, a * 6)"));
+
+  {
+    const auto& ws = ctrl.Document()->AsWorkbook()->sheets[0];
+    EXPECT(ws.CellAt(1, 2) && Near(ws.CellAt(1, 2)->numeric_value.value_or(0.0), 20.0));
+    EXPECT(ws.CellAt(2, 2) && Near(ws.CellAt(2, 2)->numeric_value.value_or(0.0), 18.0));
+    EXPECT(ws.CellAt(3, 2) && Near(ws.CellAt(3, 2)->numeric_value.value_or(0.0), 125.0));
+    EXPECT(ws.CellAt(4, 2) && Near(ws.CellAt(4, 2)->numeric_value.value_or(0.0), 99.0));
+    EXPECT(ws.CellAt(5, 2) && ws.CellAt(5, 2)->raw_value == "#NAME?");
+    EXPECT(ws.CellAt(6, 2) && ws.CellAt(6, 2)->raw_value == "#VALUE!");
+    EXPECT(ws.CellAt(7, 2) && Near(ws.CellAt(7, 2)->numeric_value.value_or(0.0), 42.0));
+  }
+
+  // 2. TEXTBEFORE & TEXTAFTER (UTF-8, negative instance, match_mode, match_end, if_not_found, empty delim, _xlfn.)
+  EXPECT(sh.EditCell(1, 3, "=TEXTBEFORE(A5, \"-\")"));
+  EXPECT(sh.EditCell(2, 3, "=TEXTBEFORE(A5, \"-\", 2)"));
+  EXPECT(sh.EditCell(3, 3, "=TEXTBEFORE(A5, \"-\", -1)"));
+  EXPECT(sh.EditCell(4, 3, "=TEXTAFTER(A5, \"-\")"));
+  EXPECT(sh.EditCell(5, 3, "=TEXTAFTER(A5, \"-\", -1)"));
+  EXPECT(sh.EditCell(6, 3, "=TEXTBEFORE(A6, \"beta\", 1, 1)"));
+  EXPECT(sh.EditCell(7, 3, "=TEXTAFTER(A6, \"BETA\", 1, 1)"));
+  EXPECT(sh.EditCell(8, 3, "=TEXTBEFORE(\"NoDelim\", \",\", 1, 0, 1)"));
+  EXPECT(sh.EditCell(9, 3, "=TEXTAFTER(\"NoDelim\", \",\", 1, 0, 1)"));
+  EXPECT(sh.EditCell(10, 3, "=TEXTBEFORE(\"NoDelim\", \",\", 1, 0, 0, \"MISSING\")"));
+  EXPECT(sh.EditCell(11, 3, "=TEXTBEFORE(\"NoDelim\", \",\")"));
+  EXPECT(sh.EditCell(12, 3, "=TEXTBEFORE(\"abc\", \"-\", 0)"));
+  EXPECT(sh.EditCell(13, 3, "=_xlfn.TEXTAFTER(\"A/B/C\", \"/\", -1)"));
+  EXPECT(sh.EditCell(14, 3, "=TEXTBEFORE(\"Hello\", \"\", -1)"));
+
+  {
+    const auto& ws = ctrl.Document()->AsWorkbook()->sheets[0];
+    EXPECT(ws.CellAt(1, 3) && ws.CellAt(1, 3)->DisplayText() == "华东");
+    EXPECT(ws.CellAt(2, 3) && ws.CellAt(2, 3)->DisplayText() == "华东-上海");
+    EXPECT(ws.CellAt(3, 3) && ws.CellAt(3, 3)->DisplayText() == "华东-上海");
+    EXPECT(ws.CellAt(4, 3) && ws.CellAt(4, 3)->DisplayText() == "上海-浦东新区");
+    EXPECT(ws.CellAt(5, 3) && ws.CellAt(5, 3)->DisplayText() == "浦东新区");
+    EXPECT(ws.CellAt(6, 3) && ws.CellAt(6, 3)->DisplayText() == "Alpha::");
+    EXPECT(ws.CellAt(7, 3) && ws.CellAt(7, 3)->DisplayText() == "::Gamma");
+    EXPECT(ws.CellAt(8, 3) && ws.CellAt(8, 3)->DisplayText() == "NoDelim");
+    EXPECT(ws.CellAt(9, 3) && ws.CellAt(9, 3)->DisplayText().empty());
+    EXPECT(ws.CellAt(10, 3) && ws.CellAt(10, 3)->DisplayText() == "MISSING");
+    EXPECT(ws.CellAt(11, 3) && ws.CellAt(11, 3)->raw_value == "#N/A");
+    EXPECT(ws.CellAt(12, 3) && ws.CellAt(12, 3)->raw_value == "#VALUE!");
+    EXPECT(ws.CellAt(13, 3) && ws.CellAt(13, 3)->DisplayText() == "C");
+    EXPECT(ws.CellAt(14, 3) && ws.CellAt(14, 3)->DisplayText() == "Hello");
+  }
+
+  // 3. TEXTSPLIT: horizontal spill, vertical-only spill, 2D ragged split with pad_with, ignore_empty, and LET+SUM
+  EXPECT(sh.EditCell(1, 5, "=TEXTSPLIT(\"Red,,Green,Blue\", \",\", , TRUE)"));
+  EXPECT(sh.EditCell(3, 5, "=TEXTSPLIT(\"K1=10;K2=20;K3\", \"=\", \";\", FALSE, 0, \"-\")"));
+  EXPECT(sh.EditCell(7, 5, "=_xlfn.TEXTSPLIT(\"Row1|Row2|Row3\", , \"|\")"));
+  EXPECT(sh.EditCell(11, 5, "=SUM(TEXTSPLIT(\"10,20,30\", \",\"))"));
+  EXPECT(sh.EditCell(12, 5, "=LET(parts, TEXTSPLIT(\"a,b,c\", \",\"), TEXTJOIN(\"-\", TRUE, parts))"));
+
+  {
+    const auto& ws = ctrl.Document()->AsWorkbook()->sheets[0];
+    // Horizontal spill at E1:G1
+    EXPECT(ws.CellAt(1, 5) && ws.CellAt(1, 5)->DisplayText() == "Red");
+    EXPECT(ws.CellAt(1, 6) && ws.CellAt(1, 6)->DisplayText() == "Green" && ws.CellAt(1, 6)->is_spilled);
+    EXPECT(ws.CellAt(1, 7) && ws.CellAt(1, 7)->DisplayText() == "Blue" && ws.CellAt(1, 7)->is_spilled);
+
+    // 2D ragged spill at E3:F5
+    EXPECT(ws.CellAt(3, 5) && ws.CellAt(3, 5)->DisplayText() == "K1");
+    EXPECT(ws.CellAt(3, 6) && ws.CellAt(3, 6)->DisplayText() == "10");
+    EXPECT(ws.CellAt(4, 5) && ws.CellAt(4, 5)->DisplayText() == "K2");
+    EXPECT(ws.CellAt(4, 6) && ws.CellAt(4, 6)->DisplayText() == "20");
+    EXPECT(ws.CellAt(5, 5) && ws.CellAt(5, 5)->DisplayText() == "K3");
+    EXPECT(ws.CellAt(5, 6) && ws.CellAt(5, 6)->DisplayText() == "-");
+
+    // Vertical-only spill at E7:E9
+    EXPECT(ws.CellAt(7, 5) && ws.CellAt(7, 5)->DisplayText() == "Row1");
+    EXPECT(ws.CellAt(8, 5) && ws.CellAt(8, 5)->DisplayText() == "Row2");
+    EXPECT(ws.CellAt(9, 5) && ws.CellAt(9, 5)->DisplayText() == "Row3");
+
+    // Composition with SUM and LET+TEXTJOIN
+    EXPECT(ws.CellAt(11, 5) && Near(ws.CellAt(11, 5)->numeric_value.value_or(0.0), 60.0));
+    EXPECT(ws.CellAt(12, 5) && ws.CellAt(12, 5)->DisplayText() == "a-b-c");
+  }
+
+  // Round-trip save & reopen
+  auto bytes = ctrl.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  auto& rws = reopened.Value().AsWorkbook()->sheets[0];
+  rws.RecalculateFormulas(reopened.Value().AsWorkbook());
+  EXPECT(rws.CellAt(3, 2) && Near(rws.CellAt(3, 2)->numeric_value.value_or(0.0), 125.0));
+  EXPECT(rws.CellAt(5, 3) && rws.CellAt(5, 3)->DisplayText() == "浦东新区");
+  EXPECT(rws.CellAt(5, 6) && rws.CellAt(5, 6)->DisplayText() == "-");
+}
+
 } // namespace
 
 TEST_CASE("Spreadsheet: Structured sheets", "[spreadsheet]") { TestStructuredSheets(); }
@@ -1179,5 +1291,6 @@ TEST_CASE("Spreadsheet: Outlines, protection, sparklines, and print titles", "[s
 TEST_CASE("Spreadsheet: Icon sets, formula CF, validation, tracer, and page breaks", "[spreadsheet]") { TestIconSetsFormulaCfValidationTracerAndPageBreakPreview(); }
 TEST_CASE("Spreadsheet: PivotTable engine, slicer filter, and round-trip", "[spreadsheet]") { TestPivotTableEngineSlicerFilterAndRoundTrip(); }
 TEST_CASE("Spreadsheet: Safety, formulas, sort, and PivotTable regressions", "[spreadsheet][regression]") { TestSpreadsheetSafetyFormulasSortAndPivotRegressions(); }
+TEST_CASE("Spreadsheet: Modern Excel functions LET, TEXTSPLIT, TEXTBEFORE, TEXTAFTER", "[spreadsheet][formula]") { TestModernExcelFunctionsLetAndTextSplitBeforeAfter(); }
 
 } // namespace office_test
