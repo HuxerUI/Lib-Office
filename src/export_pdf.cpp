@@ -4,7 +4,12 @@
 #include "internal/opc.h"
 #include "internal/pdf_assets.h"
 
+#include <mbedtls/aes.h>
+#include <mbedtls/md.h>
+#include <mbedtls/platform_util.h>
+
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -13,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <random>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -171,9 +177,21 @@ std::string PdfWinAnsiLiteral(std::string_view utf8) {
 struct PdfRenderContext {
   const OfficeDocument& doc;
   internal::PdfTrueTypeFont cjk_font;
+  internal::PdfTrueTypeFont latin_regular;
+  internal::PdfTrueTypeFont latin_bold;
+  internal::PdfTrueTypeFont latin_italic;
+  internal::PdfTrueTypeFont latin_mono;
   std::map<std::string, std::pair<std::string, internal::PdfTrueTypeFont>> math_fonts;
   std::vector<internal::PdfImageAsset> images;
   std::unordered_map<std::string, std::size_t> media_to_index;
+
+  internal::PdfTrueTypeFont* LatinFontFor(bool bold, bool italic, bool mono, const char*& out_alias) {
+    if (mono && latin_mono.Loaded()) { out_alias = "/F9"; return &latin_mono; }
+    if (bold && latin_bold.Loaded()) { out_alias = "/F7"; return &latin_bold; }
+    if (italic && latin_italic.Loaded()) { out_alias = "/F8"; return &latin_italic; }
+    if (latin_regular.Loaded()) { out_alias = "/F6"; return &latin_regular; }
+    return nullptr;
+  }
 
   std::pair<std::string, internal::PdfTrueTypeFont>* RegisterMathFont(
       std::string_view font_key, std::span<const std::uint8_t> font_bytes) {
@@ -294,12 +312,32 @@ struct PdfBookmark {
   double y_top_pt = 0.0;
 };
 
+struct PdfLinkAnnot {
+  double x1 = 0.0;
+  double y1 = 0.0; // PDF bottom-up y
+  double x2 = 0.0;
+  double y2 = 0.0; // PDF bottom-up y
+  std::string uri;
+  std::string dest_title; // internal GoTo target matched against bookmarks
+};
+
 struct PdfPage {
   double width_pt = 595.3;
   double height_pt = 841.9;
   std::ostringstream stream;
+  std::vector<PdfLinkAnnot> links;
 
   double Y(double y_td) const { return height_pt - y_td; }
+
+  void AddUriLink(double x, double y_td, double w, double h, std::string uri) {
+    if (uri.empty() || w <= 0.5 || h <= 0.5) return;
+    links.push_back(PdfLinkAnnot{x, Y(y_td + h), x + w, Y(y_td), std::move(uri), {}});
+  }
+
+  void AddInternalLink(double x, double y_td, double w, double h, std::string dest_title) {
+    if (dest_title.empty() || w <= 0.5 || h <= 0.5) return;
+    links.push_back(PdfLinkAnnot{x, Y(y_td + h), x + w, Y(y_td), {}, std::move(dest_title)});
+  }
 
   void SetFill(PdfRgb c) {
     stream << FmtNum(c.r) << ' ' << FmtNum(c.g) << ' ' << FmtNum(c.b) << " rg\n";
@@ -431,6 +469,15 @@ struct PdfPage {
              << (bold ? "2 Tr " : "0 Tr ")
              << FmtNum(x) << ' ' << FmtNum(Y(baseline_td)) << " Td "
              << hex << " Tj ET\nQ\n";
+      return;
+    }
+    const char* latin_alias = nullptr;
+    if (auto* lttf = ctx.LatinFontFor(bold, italic, mono, latin_alias)) {
+      const std::string hex = lttf->EncodeHexString(text);
+      SetFill(color);
+      stream << "BT " << latin_alias << ' ' << FmtNum(font_pt) << " Tf "
+             << FmtNum(x) << ' ' << FmtNum(Y(baseline_td)) << " Td "
+             << hex << " Tj ET\n";
       return;
     }
     const char* font_ref = mono ? "/F4" : (bold ? "/F2" : (italic ? "/F3" : "/F1"));
@@ -743,13 +790,26 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
         pages.back().FillRect(ml + indent - 4.0, cur_y - 2.0, content_w - indent + 8.0, box_h,
                               ParseRgbHex(p.shading_rgb, {0.95, 0.96, 0.98}));
       }
+      std::string para_link;
+      for (const auto& r : p.runs) {
+        if (!r.hyperlink.empty()) { para_link = r.hyperlink; break; }
+      }
+      const PdfRgb draw_col = (!para_link.empty() && opt.include_hyperlinks) ? PdfRgb{0.05, 0.35, 0.72} : col;
       for (const auto& line : lines) {
         ensure_space(line_h);
         double tx = ml + indent;
         const double lw = ctx.MeasureTextWidthPt(line, font_pt, bold);
         if (p.align == ParagraphAlign::Center) tx = ml + (content_w - lw) * 0.5;
         else if (p.align == ParagraphAlign::Right) tx = ml + content_w - lw;
-        pages.back().DrawText(ctx, tx, cur_y + font_pt, line, font_pt, col, bold, italic);
+        pages.back().DrawText(ctx, tx, cur_y + font_pt, line, font_pt, draw_col, bold, italic);
+        if (!para_link.empty() && opt.include_hyperlinks) {
+          pages.back().DrawLine(tx, cur_y + font_pt + 1.5, tx + lw, cur_y + font_pt + 1.5, draw_col, 0.6);
+          if (para_link.front() == '#') {
+            pages.back().AddInternalLink(tx, cur_y, std::max(12.0, lw), line_h, para_link.substr(1));
+          } else {
+            pages.back().AddUriLink(tx, cur_y, std::max(12.0, lw), line_h, para_link);
+          }
+        }
         cur_y += line_h;
       }
       for (const auto& math_expr : p.math_expressions) {
@@ -866,6 +926,33 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
       cur_y += bh + 8.0;
       continue;
     }
+    if (blk.kind == BlockKind::Toc) {
+      const auto& toc = blk.toc;
+      const double title_h = 22.0;
+      ensure_space(title_h + 18.0);
+      const std::string toc_hdr = toc.title.empty() ? std::string("Table of Contents") : toc.title;
+      pages.back().DrawText(ctx, ml, cur_y + 14.0, toc_hdr, 14.0, {0.10, 0.24, 0.45}, true);
+      cur_y += title_h;
+      pages.back().DrawLine(ml, cur_y - 4.0, ml + content_w, cur_y - 4.0, {0.78, 0.82, 0.88}, 0.6);
+      for (const auto& entry : toc.entries) {
+        const double eh = 16.0;
+        ensure_space(eh);
+        const double ein = static_cast<double>(entry.level > 0 ? entry.level - 1 : 0) * 14.0;
+        const PdfRgb link_col = opt.include_hyperlinks ? PdfRgb{0.08, 0.32, 0.66} : PdfRgb{0.16, 0.19, 0.23};
+        pages.back().DrawText(ctx, ml + ein, cur_y + 11.0, entry.title, 10.0, link_col, entry.level <= 1);
+        if (toc.show_page_numbers && entry.page_number > 0) {
+          const std::string pn = std::to_string(entry.page_number);
+          const double pw_num = ctx.MeasureTextWidthPt(pn, 9.5);
+          pages.back().DrawText(ctx, ml + content_w - pw_num, cur_y + 11.0, pn, 9.5, {0.42, 0.46, 0.52});
+        }
+        if (opt.include_hyperlinks && !entry.title.empty()) {
+          pages.back().AddInternalLink(ml + ein, cur_y, std::max(24.0, content_w - ein), eh, entry.title);
+        }
+        cur_y += eh;
+      }
+      cur_y += 8.0;
+      continue;
+    }
     if (blk.kind == BlockKind::Image) {
       const double iw = content_w * std::clamp(blk.image_width_percent, 25.0, 100.0) / 100.0;
       const auto* img = ctx.RegisterImage(blk.image_id);
@@ -970,12 +1057,18 @@ void RenderWorkbookToPdfPages(PdfRenderContext& ctx, const Workbook& wb, const P
             if (cell) {
               std::string txt(cell->DisplayText());
               if (!txt.empty()) {
-                const PdfRgb fg = !cell->text_rgb.empty() ? ParseRgbHex(cell->text_rgb) : PdfRgb{0.12, 0.14, 0.16};
+                const bool has_link = (!cell->hyperlink.empty() && opt.include_hyperlinks);
+                const PdfRgb fg = has_link ? PdfRgb{0.05, 0.35, 0.72}
+                                           : (!cell->text_rgb.empty() ? ParseRgbHex(cell->text_rgb) : PdfRgb{0.12, 0.14, 0.16});
                 const bool right_align = (cell->align == ParagraphAlign::Right) ||
                                          (cell->align == ParagraphAlign::Default && cell->numeric_value.has_value());
                 const double tw = ctx.MeasureTextWidthPt(txt, 8.5, cell->bold);
                 const double tx = right_align ? std::max(cx + 3.0, cx + col_w - tw - 4.0) : (cx + 4.0);
                 p.DrawText(ctx, tx, ry + 12.5, txt, 8.5, fg, cell->bold, cell->italic);
+                if (has_link) {
+                  p.DrawLine(tx, ry + 14.0, std::min(cx + col_w - 2.0, tx + tw), ry + 14.0, fg, 0.5);
+                  p.AddUriLink(cx, ry, col_w, row_h, cell->hyperlink);
+                }
               }
             }
           }
@@ -1081,6 +1174,10 @@ void RenderPresentationToPdfPages(PdfRenderContext& ctx, const Presentation& pre
           if (para.list.has_value()) t = "\xE2\x80\xA2 " + t;
           const bool b = is_title || (!para.runs.empty() && para.runs.front().bold);
           const bool it = !para.runs.empty() && para.runs.front().italic;
+          std::string run_link;
+          for (const auto& r : para.runs) {
+            if (!r.hyperlink.empty()) { run_link = r.hyperlink; break; }
+          }
           for (const auto& line : WrapTextLines(ctx, t, ew - 16.0, base_pt, b)) {
             if (ty > ey + eh) break;
             double lx = ex + 8.0;
@@ -1088,10 +1185,18 @@ void RenderPresentationToPdfPages(PdfRenderContext& ctx, const Presentation& pre
             const double lw = ctx.MeasureTextWidthPt(line, base_pt, b);
             if (al == ParagraphAlign::Center) lx = ex + (ew - lw) * 0.5;
             else if (al == ParagraphAlign::Right) lx = ex + ew - lw - 8.0;
-            p.DrawText(ctx, lx, ty, line, base_pt, fg, b, it);
+            const PdfRgb line_col = (!run_link.empty() && opt.include_hyperlinks) ? PdfRgb{0.05, 0.35, 0.72} : fg;
+            p.DrawText(ctx, lx, ty, line, base_pt, line_col, b, it);
+            if (!run_link.empty() && opt.include_hyperlinks) {
+              p.DrawLine(lx, ty + 2.0, lx + lw, ty + 2.0, line_col, 0.7);
+              p.AddUriLink(lx, ty - base_pt, std::max(12.0, lw), base_pt * 1.25, run_link);
+            }
             ty += base_pt * 1.38;
           }
         }
+      }
+      if (!el.hyperlink.empty() && opt.include_hyperlinks) {
+        p.AddUriLink(ex, ey, ew, eh, el.hyperlink);
       }
     }
 
@@ -1109,9 +1214,212 @@ void RenderPresentationToPdfPages(PdfRenderContext& ctx, const Presentation& pre
   }
 }
 
+// ISO 32000-2 V=5 R=6 AES-256-CBC PDF Standard Security Handler powered by mbedTLS 3.6.8.
+struct PdfEncryptorV5R6 {
+  bool enabled = false;
+  std::array<std::uint8_t, 32> file_key{};
+  std::array<std::uint8_t, 16> file_id{};
+  std::array<std::uint8_t, 48> U{};
+  std::array<std::uint8_t, 32> UE{};
+  std::array<std::uint8_t, 48> O{};
+  std::array<std::uint8_t, 32> OE{};
+  std::array<std::uint8_t, 16> Perms{};
+  std::int32_t P = -3904;
+
+  static std::vector<std::uint8_t> RandBytes(std::size_t n) {
+    std::random_device rd;
+    std::mt19937_64 gen((static_cast<std::uint64_t>(rd()) << 32) ^ rd());
+    std::vector<std::uint8_t> out(n);
+    for (std::size_t i = 0; i < n; ++i) out[i] = static_cast<std::uint8_t>(gen() & 0xFF);
+    return out;
+  }
+
+  static std::vector<std::uint8_t> HashMd(mbedtls_md_type_t type, std::span<const std::uint8_t> data) {
+    const mbedtls_md_info_t* info = mbedtls_md_info_from_type(type);
+    std::vector<std::uint8_t> out(mbedtls_md_get_size(info), 0);
+    (void)mbedtls_md(info, data.data(), data.size(), out.data());
+    return out;
+  }
+
+  // ISO 32000-2 Algorithm 2.B (R=6 iterative SHA-256/384/512 + AES-128-CBC hardening)
+  static std::array<std::uint8_t, 32> ComputeHash2B(std::string_view password,
+                                                    std::span<const std::uint8_t> salt,
+                                                    std::span<const std::uint8_t> udata) {
+    const std::size_t pw_len = std::min<std::size_t>(password.size(), 127);
+    std::vector<std::uint8_t> init;
+    init.reserve(pw_len + salt.size() + udata.size());
+    init.insert(init.end(), password.begin(), password.begin() + static_cast<std::ptrdiff_t>(pw_len));
+    init.insert(init.end(), salt.begin(), salt.end());
+    init.insert(init.end(), udata.begin(), udata.end());
+    std::vector<std::uint8_t> K = HashMd(MBEDTLS_MD_SHA256, init);
+
+    for (std::size_t round = 0;; ++round) {
+      std::vector<std::uint8_t> K1;
+      const std::size_t unit_len = pw_len + K.size() + udata.size();
+      K1.reserve(unit_len * 64);
+      for (int rep = 0; rep < 64; ++rep) {
+        K1.insert(K1.end(), password.begin(), password.begin() + static_cast<std::ptrdiff_t>(pw_len));
+        K1.insert(K1.end(), K.begin(), K.end());
+        K1.insert(K1.end(), udata.begin(), udata.end());
+      }
+      std::vector<std::uint8_t> E(K1.size(), 0);
+      mbedtls_aes_context aes;
+      mbedtls_aes_init(&aes);
+      unsigned char iv[16];
+      std::memcpy(iv, K.data() + 16, 16);
+      (void)mbedtls_aes_setkey_enc(&aes, K.data(), 128);
+      (void)mbedtls_aes_crypt_cbc(&aes, MBEDTLS_AES_ENCRYPT, K1.size(), iv, K1.data(), E.data());
+      mbedtls_aes_free(&aes);
+
+      unsigned int rem = 0;
+      for (int i = 0; i < 16; ++i) rem = (rem * 256U + E[static_cast<std::size_t>(i)]) % 3U;
+      const mbedtls_md_type_t md = (rem == 0) ? MBEDTLS_MD_SHA256
+                                              : ((rem == 1) ? MBEDTLS_MD_SHA384 : MBEDTLS_MD_SHA512);
+      K = HashMd(md, E);
+      if (round >= 63 && E.back() <= static_cast<std::uint8_t>(round - 31)) break;
+    }
+    std::array<std::uint8_t, 32> res{};
+    std::memcpy(res.data(), K.data(), 32);
+    return res;
+  }
+
+  static void Aes256CbcNoPad(std::span<const std::uint8_t> key32,
+                             std::span<const std::uint8_t> iv16,
+                             std::span<const std::uint8_t> in,
+                             std::uint8_t* out) {
+    mbedtls_aes_context aes;
+    mbedtls_aes_init(&aes);
+    unsigned char iv[16];
+    std::memcpy(iv, iv16.data(), 16);
+    (void)mbedtls_aes_setkey_enc(&aes, key32.data(), 256);
+    (void)mbedtls_aes_crypt_cbc(&aes, MBEDTLS_AES_ENCRYPT, in.size(), iv, in.data(), out);
+    mbedtls_aes_free(&aes);
+  }
+
+  void Init(const PdfExportOptions& opt) {
+    if (opt.user_password.empty() && opt.owner_password.empty()) return;
+    enabled = true;
+    const std::string& upw = opt.user_password;
+    const std::string& opw = opt.owner_password.empty() ? opt.user_password : opt.owner_password;
+
+    auto fk = RandBytes(32);
+    std::memcpy(file_key.data(), fk.data(), 32);
+    auto fid = RandBytes(16);
+    std::memcpy(file_id.data(), fid.data(), 16);
+
+    std::uint32_t perms = 0xFFFFF0C0U;
+    if (opt.allow_print) perms |= (0x0004U | 0x0800U);
+    if (opt.allow_modify) perms |= 0x0008U;
+    if (opt.allow_copy) perms |= (0x0010U | 0x0200U);
+    P = static_cast<std::int32_t>(perms);
+
+    // Algorithm 8: U & UE
+    const auto u_salts = RandBytes(16);
+    const std::span<const std::uint8_t> u_val_salt(u_salts.data(), 8);
+    const std::span<const std::uint8_t> u_key_salt(u_salts.data() + 8, 8);
+    const auto u_hash = ComputeHash2B(upw, u_val_salt, {});
+    std::memcpy(U.data(), u_hash.data(), 32);
+    std::memcpy(U.data() + 32, u_val_salt.data(), 8);
+    std::memcpy(U.data() + 40, u_key_salt.data(), 8);
+    const auto u_enc_key = ComputeHash2B(upw, u_key_salt, {});
+    const std::array<std::uint8_t, 16> zero_iv{};
+    Aes256CbcNoPad(u_enc_key, zero_iv, file_key, UE.data());
+
+    // Algorithm 9: O & OE
+    const auto o_salts = RandBytes(16);
+    const std::span<const std::uint8_t> o_val_salt(o_salts.data(), 8);
+    const std::span<const std::uint8_t> o_key_salt(o_salts.data() + 8, 8);
+    const auto o_hash = ComputeHash2B(opw, o_val_salt, U);
+    std::memcpy(O.data(), o_hash.data(), 32);
+    std::memcpy(O.data() + 32, o_val_salt.data(), 8);
+    std::memcpy(O.data() + 40, o_key_salt.data(), 8);
+    const auto o_enc_key = ComputeHash2B(opw, o_key_salt, U);
+    Aes256CbcNoPad(o_enc_key, zero_iv, file_key, OE.data());
+
+    // Algorithm 10: Perms (16 bytes encrypted with AES-256-ECB)
+    std::array<std::uint8_t, 16> pblk{};
+    pblk[0] = static_cast<std::uint8_t>(perms & 0xFFU);
+    pblk[1] = static_cast<std::uint8_t>((perms >> 8) & 0xFFU);
+    pblk[2] = static_cast<std::uint8_t>((perms >> 16) & 0xFFU);
+    pblk[3] = static_cast<std::uint8_t>((perms >> 24) & 0xFFU);
+    pblk[4] = pblk[5] = pblk[6] = pblk[7] = 0xFFU;
+    pblk[8] = 'T';
+    pblk[9] = 'a';
+    pblk[10] = 'd';
+    pblk[11] = 'b';
+    const auto p_pad = RandBytes(4);
+    std::memcpy(pblk.data() + 12, p_pad.data(), 4);
+    mbedtls_aes_context aes;
+    mbedtls_aes_init(&aes);
+    (void)mbedtls_aes_setkey_enc(&aes, file_key.data(), 256);
+    (void)mbedtls_aes_crypt_ecb(&aes, MBEDTLS_AES_ENCRYPT, pblk.data(), Perms.data());
+    mbedtls_aes_free(&aes);
+  }
+
+  std::string EncryptBytes(std::string_view plain) const {
+    if (!enabled) return std::string(plain);
+    const auto iv = RandBytes(16);
+    const std::size_t pad = 16 - (plain.size() % 16);
+    std::vector<std::uint8_t> src(plain.size() + pad, static_cast<std::uint8_t>(pad));
+    if (!plain.empty()) std::memcpy(src.data(), plain.data(), plain.size());
+    std::string out(16 + src.size(), '\0');
+    std::memcpy(out.data(), iv.data(), 16);
+    Aes256CbcNoPad(file_key, iv, src, reinterpret_cast<std::uint8_t*>(out.data() + 16));
+    return out;
+  }
+
+  static std::string ToHexStr(std::span<const std::uint8_t> data) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(data.size() * 2 + 2);
+    out.push_back('<');
+    for (std::uint8_t b : data) {
+      out.push_back(kHex[(b >> 4) & 0xF]);
+      out.push_back(kHex[b & 0xF]);
+    }
+    out.push_back('>');
+    return out;
+  }
+
+  std::string EncryptUtf16BeHex(std::string_view utf8) const {
+    if (!enabled) return PdfUtf16BeHex(utf8);
+    std::string raw;
+    raw.push_back(static_cast<char>(0xFE));
+    raw.push_back(static_cast<char>(0xFF));
+    std::size_t pos = 0;
+    while (pos < utf8.size()) {
+      const std::uint32_t cp = NextUtf8Codepoint(utf8, pos);
+      if (cp <= 0xFFFF) {
+        raw.push_back(static_cast<char>((cp >> 8) & 0xFF));
+        raw.push_back(static_cast<char>(cp & 0xFF));
+      } else if (cp <= 0x10FFFF) {
+        const std::uint32_t adj = cp - 0x10000;
+        const std::uint16_t hi = static_cast<std::uint16_t>(0xD800 + (adj >> 10));
+        const std::uint16_t lo = static_cast<std::uint16_t>(0xDC00 + (adj & 0x3FF));
+        raw.push_back(static_cast<char>((hi >> 8) & 0xFF));
+        raw.push_back(static_cast<char>(hi & 0xFF));
+        raw.push_back(static_cast<char>((lo >> 8) & 0xFF));
+        raw.push_back(static_cast<char>(lo & 0xFF));
+      }
+    }
+    const std::string enc = EncryptBytes(raw);
+    return ToHexStr(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(enc.data()), enc.size()));
+  }
+
+  std::string EncryptAsciiStr(std::string_view ascii) const {
+    if (!enabled) return PdfWinAnsiLiteral(ascii);
+    const std::string enc = EncryptBytes(ascii);
+    return ToHexStr(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(enc.data()), enc.size()));
+  }
+};
+
 Bytes SerializePdfDocument(PdfRenderContext& ctx,
                            const std::vector<PdfPage>& pages,
-                           const std::vector<PdfBookmark>& bookmarks) {
+                           const std::vector<PdfBookmark>& bookmarks,
+                           const PdfExportOptions& options) {
+  PdfEncryptorV5R6 crypto;
+  crypto.Init(options);
+
   std::vector<std::string> objects;
   auto add_obj = [&](std::string body) -> std::size_t {
     objects.push_back(std::move(body));
@@ -1131,7 +1439,8 @@ Bytes SerializePdfDocument(PdfRenderContext& ctx,
     auto subset = ttf.BuildSubset();
     if (!subset) return 0;
     const auto comp_ttf = internal::FlateCompress(subset->ttf_binary);
-    const std::string& ttf_payload = comp_ttf ? *comp_ttf : subset->ttf_binary;
+    const std::string ttf_raw = comp_ttf ? *comp_ttf : subset->ttf_binary;
+    const std::string ttf_payload = crypto.EncryptBytes(ttf_raw);
     std::ostringstream ff2;
     ff2 << "<< /Length " << ttf_payload.size()
         << " /Length1 " << subset->ttf_binary.size()
@@ -1140,7 +1449,8 @@ Bytes SerializePdfDocument(PdfRenderContext& ctx,
     const std::size_t ff2_id = add_obj(ff2.str());
 
     const auto comp_cmap = internal::FlateCompress(subset->tounicode_cmap);
-    const std::string& cmap_payload = comp_cmap ? *comp_cmap : subset->tounicode_cmap;
+    const std::string cmap_raw = comp_cmap ? *comp_cmap : subset->tounicode_cmap;
+    const std::string cmap_payload = crypto.EncryptBytes(cmap_raw);
     std::ostringstream tu;
     tu << "<< /Length " << cmap_payload.size()
        << (comp_cmap ? " /Filter /FlateDecode" : "")
@@ -1158,7 +1468,8 @@ Bytes SerializePdfDocument(PdfRenderContext& ctx,
 
     std::ostringstream cid;
     cid << "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /" << ps_name
-        << " /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>"
+        << " /CIDSystemInfo << /Registry " << crypto.EncryptAsciiStr("Adobe")
+        << " /Ordering " << crypto.EncryptAsciiStr("Identity") << " /Supplement 0 >>"
         << " /FontDescriptor " << fd_id << " 0 R"
         << " /CIDToGIDMap /Identity /DW 1000 /W " << subset->widths_array << " >>";
     const std::size_t cid_id = add_obj(cid.str());
@@ -1170,8 +1481,12 @@ Bytes SerializePdfDocument(PdfRenderContext& ctx,
     return add_obj(t0.str());
   };
 
-  // Optional /F5 CJK Type0 CIDFontType2 + /FM1..N MicroTeX Computer Modern Math CIDFontType2 subsets
+  // Optional /F5 CJK + /F6../F9 Latin TrueType + /FM1..N MicroTeX Math CIDFontType2 subsets
   const std::size_t f5_id = emit_subset_cid_font(ctx.cjk_font, "HUXCJK+UnicodeSans");
+  const std::size_t f6_id = emit_subset_cid_font(ctx.latin_regular, "HUXLAT+SansRegular");
+  const std::size_t f7_id = emit_subset_cid_font(ctx.latin_bold, "HUXLAT+SansBold");
+  const std::size_t f8_id = emit_subset_cid_font(ctx.latin_italic, "HUXLAT+SansItalic");
+  const std::size_t f9_id = emit_subset_cid_font(ctx.latin_mono, "HUXLAT+MonoRegular");
   std::vector<std::pair<std::string, std::size_t>> math_font_ids;
   for (const auto& [fkey, entry] : ctx.math_fonts) {
     const std::size_t oid = emit_subset_cid_font(entry.second, "HUXMTH+" + entry.first);
@@ -1183,21 +1498,23 @@ Bytes SerializePdfDocument(PdfRenderContext& ctx,
   for (const auto& img : ctx.images) {
     std::size_t smask_id = 0;
     if (img.smask_stream) {
+      const std::string sm_data = crypto.EncryptBytes(*img.smask_stream);
       std::ostringstream sm;
       sm << "<< /Type /XObject /Subtype /Image /Width " << img.width << " /Height " << img.height
          << " /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode"
-         << " /Length " << img.smask_stream->size() << " >>\nstream\n"
-         << *img.smask_stream << "\nendstream";
+         << " /Length " << sm_data.size() << " >>\nstream\n"
+         << sm_data << "\nendstream";
       smask_id = add_obj(sm.str());
     }
+    const std::string im_data = crypto.EncryptBytes(img.stream_data);
     std::ostringstream im;
     im << "<< /Type /XObject /Subtype /Image /Width " << img.width << " /Height " << img.height
        << " /ColorSpace " << img.color_space << " /BitsPerComponent " << img.bits_per_component
        << " /Filter " << img.filter;
     if (!img.decode_parms.empty()) im << " /DecodeParms " << img.decode_parms;
     if (smask_id > 0) im << " /SMask " << smask_id << " 0 R";
-    im << " /Length " << img.stream_data.size() << " >>\nstream\n"
-       << img.stream_data << "\nendstream";
+    im << " /Length " << im_data.size() << " >>\nstream\n"
+       << im_data << "\nendstream";
     xobj_entries.emplace_back(img.name, add_obj(im.str()));
   }
 
@@ -1205,6 +1522,10 @@ Bytes SerializePdfDocument(PdfRenderContext& ctx,
   res_dict << "<< /Font << /F1 " << f1_id << " 0 R /F2 " << f2_id
            << " 0 R /F3 " << f3_id << " 0 R /F4 " << f4_id << " 0 R";
   if (f5_id > 0) res_dict << " /F5 " << f5_id << " 0 R";
+  if (f6_id > 0) res_dict << " /F6 " << f6_id << " 0 R";
+  if (f7_id > 0) res_dict << " /F7 " << f7_id << " 0 R";
+  if (f8_id > 0) res_dict << " /F8 " << f8_id << " 0 R";
+  if (f9_id > 0) res_dict << " /F9 " << f9_id << " 0 R";
   for (const auto& [alias, oid] : math_font_ids) res_dict << " /" << alias << ' ' << oid << " 0 R";
   res_dict << " >>";
   if (!xobj_entries.empty()) {
@@ -1215,24 +1536,59 @@ Bytes SerializePdfDocument(PdfRenderContext& ctx,
   res_dict << " >>";
   const std::string shared_resources = res_dict.str();
 
+  // Pre-allocate page object IDs so internal /GoTo link annotations can reference any destination page
   std::vector<std::size_t> page_ids;
   page_ids.reserve(pages.size());
-  for (const auto& pg : pages) {
+  for (std::size_t pi = 0; pi < pages.size(); ++pi) page_ids.push_back(add_obj(""));
+
+  for (std::size_t pi = 0; pi < pages.size(); ++pi) {
+    const auto& pg = pages[pi];
     const std::string raw_content = pg.stream.str();
     const auto comp = (raw_content.size() > 128) ? internal::FlateCompress(raw_content) : std::nullopt;
     const bool use_comp = comp.has_value() && comp->size() < raw_content.size();
-    const std::string& payload = use_comp ? *comp : raw_content;
+    const std::string unenc = use_comp ? *comp : raw_content;
+    const std::string payload = crypto.EncryptBytes(unenc);
     std::ostringstream cs;
     cs << "<< /Length " << payload.size() << (use_comp ? " /Filter /FlateDecode" : "")
-       << " >>\nstream\n" << payload << (use_comp ? "\nendstream" : "endstream");
+       << " >>\nstream\n" << payload << ((use_comp || crypto.enabled) ? "\nendstream" : "endstream");
     const std::size_t content_id = add_obj(cs.str());
+
+    std::vector<std::size_t> annot_ids;
+    for (const auto& lnk : pg.links) {
+      std::ostringstream ao;
+      ao << "<< /Type /Annot /Subtype /Link /Rect ["
+         << FmtNum(lnk.x1) << ' ' << FmtNum(lnk.y1) << ' '
+         << FmtNum(lnk.x2) << ' ' << FmtNum(lnk.y2) << "] /Border [0 0 0]";
+      if (!lnk.uri.empty()) {
+        ao << " /A << /S /URI /URI " << crypto.EncryptAsciiStr(lnk.uri) << " >>";
+      } else if (!lnk.dest_title.empty()) {
+        std::size_t dst_page = 0;
+        double dst_y = pages.front().height_pt;
+        for (const auto& bm : bookmarks) {
+          if (bm.title == lnk.dest_title) {
+            dst_page = std::min(bm.page_index, page_ids.size() - 1);
+            dst_y = pages[dst_page].Y(bm.y_top_pt);
+            break;
+          }
+        }
+        ao << " /A << /S /GoTo /D [" << page_ids[dst_page] << " 0 R /XYZ 0 " << FmtNum(dst_y) << " null] >>";
+      }
+      ao << " >>";
+      annot_ids.push_back(add_obj(ao.str()));
+    }
 
     std::ostringstream po;
     po << "<< /Type /Page /Parent " << pages_id << " 0 R"
        << " /MediaBox [0 0 " << FmtNum(pg.width_pt) << ' ' << FmtNum(pg.height_pt) << "]"
        << " /Resources " << shared_resources
-       << " /Contents " << content_id << " 0 R >>";
-    page_ids.push_back(add_obj(po.str()));
+       << " /Contents " << content_id << " 0 R";
+    if (!annot_ids.empty()) {
+      po << " /Annots [";
+      for (std::size_t aid : annot_ids) po << aid << " 0 R ";
+      po << "]";
+    }
+    po << " >>";
+    objects[page_ids[pi] - 1] = po.str();
   }
 
   {
@@ -1255,7 +1611,7 @@ Bytes SerializePdfDocument(PdfRenderContext& ctx,
       const std::size_t pid = page_ids[std::min(bm.page_index, page_ids.size() - 1)];
       const double y_pdf = pages[std::min(bm.page_index, pages.size() - 1)].Y(bm.y_top_pt);
       std::ostringstream bo;
-      bo << "<< /Title " << PdfUtf16BeHex(bm.title)
+      bo << "<< /Title " << crypto.EncryptUtf16BeHex(bm.title)
          << " /Parent " << outlines_id << " 0 R"
          << " /Dest [" << pid << " 0 R /XYZ 0 " << FmtNum(y_pdf) << " null]";
       if (i > 0) bo << " /Prev " << item_ids[i - 1] << " 0 R";
@@ -1270,13 +1626,29 @@ Bytes SerializePdfDocument(PdfRenderContext& ctx,
   }
 
   std::ostringstream info;
-  info << "<< /Producer " << PdfUtf16BeHex("HuxerUI::Office Vector PDF Engine")
-       << " /Title " << PdfUtf16BeHex(ctx.doc.Metadata().title.empty() ? "Untitled" : ctx.doc.Metadata().title);
+  info << "<< /Producer " << crypto.EncryptUtf16BeHex("HuxerUI::Office Vector PDF Engine")
+       << " /Title " << crypto.EncryptUtf16BeHex(ctx.doc.Metadata().title.empty() ? "Untitled" : ctx.doc.Metadata().title);
   if (!ctx.doc.Metadata().creator.empty()) {
-    info << " /Author " << PdfUtf16BeHex(ctx.doc.Metadata().creator);
+    info << " /Author " << crypto.EncryptUtf16BeHex(ctx.doc.Metadata().creator);
   }
   info << " >>";
   const std::size_t info_id = add_obj(info.str());
+
+  std::size_t encrypt_id = 0;
+  if (crypto.enabled) {
+    std::ostringstream enc;
+    enc << "<< /Filter /Standard /V 5 /R 6 /Length 256"
+        << " /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV3 /Length 32 >> >>"
+        << " /StmF /StdCF /StrF /StdCF"
+        << " /P " << crypto.P
+        << " /O " << PdfEncryptorV5R6::ToHexStr(crypto.O)
+        << " /OE " << PdfEncryptorV5R6::ToHexStr(crypto.OE)
+        << " /U " << PdfEncryptorV5R6::ToHexStr(crypto.U)
+        << " /UE " << PdfEncryptorV5R6::ToHexStr(crypto.UE)
+        << " /Perms " << PdfEncryptorV5R6::ToHexStr(crypto.Perms)
+        << " /EncryptMetadata true >>";
+    encrypt_id = add_obj(enc.str());
+  }
 
   {
     std::ostringstream cat;
@@ -1286,7 +1658,7 @@ Bytes SerializePdfDocument(PdfRenderContext& ctx,
     objects[catalog_id - 1] = cat.str();
   }
 
-  std::string out = "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
+  std::string out = crypto.enabled ? "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n" : "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
   std::vector<std::size_t> offsets;
   offsets.reserve(objects.size() + 1);
   offsets.push_back(0);
@@ -1305,8 +1677,12 @@ Bytes SerializePdfDocument(PdfRenderContext& ctx,
   }
   out += "trailer\n<< /Size " + std::to_string(objects.size() + 1) +
          " /Root " + std::to_string(catalog_id) + " 0 R" +
-         " /Info " + std::to_string(info_id) + " 0 R >>\n" +
-         "startxref\n" + std::to_string(xref_offset) + "\n%%EOF\n";
+         " /Info " + std::to_string(info_id) + " 0 R";
+  if (encrypt_id > 0) {
+    const std::string id_hex = PdfEncryptorV5R6::ToHexStr(crypto.file_id);
+    out += " /Encrypt " + std::to_string(encrypt_id) + " 0 R /ID [" + id_hex + " " + id_hex + "]";
+  }
+  out += " >>\nstartxref\n" + std::to_string(xref_offset) + "\n%%EOF\n";
 
   Bytes bytes(out.size());
   std::memcpy(bytes.data(), out.data(), out.size());
@@ -1319,6 +1695,12 @@ OfficeResult<Bytes> OfficeExporter::ToPdf(const OfficeDocument& doc, PdfExportOp
   PdfRenderContext ctx{.doc = doc};
   if (options.embed_cjk_font) {
     (void)ctx.cjk_font.Load(options.font_path);
+  }
+  if (options.embed_latin_font) {
+    (void)ctx.latin_regular.LoadLatin(false, false, false, options.font_path);
+    (void)ctx.latin_bold.LoadLatin(true, false, false);
+    (void)ctx.latin_italic.LoadLatin(false, true, false);
+    (void)ctx.latin_mono.LoadLatin(false, false, true);
   }
   std::vector<PdfPage> pages;
   std::vector<PdfBookmark> bookmarks;
@@ -1341,7 +1723,7 @@ OfficeResult<Bytes> OfficeExporter::ToPdf(const OfficeDocument& doc, PdfExportOp
     pages.back().width_pt = options.landscape ? options.page_height_pt : options.page_width_pt;
     pages.back().height_pt = options.landscape ? options.page_width_pt : options.page_height_pt;
   }
-  return OfficeResult<Bytes>::Success(SerializePdfDocument(ctx, pages, bookmarks));
+  return OfficeResult<Bytes>::Success(SerializePdfDocument(ctx, pages, bookmarks, options));
 }
 
 OfficeResult<void> OfficeExporter::ExportPdf(const OfficeDocument& doc,

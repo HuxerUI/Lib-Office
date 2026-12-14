@@ -351,11 +351,73 @@ void RunExportTests() {
         .kind = SlideElementKind::Shape, .shape_kind = SlideShapeKind::Star5,
         .x_pt = 120.0, .y_pt = 140.0, .width_pt = 120.0, .height_pt = 120.0,
         .fill_rgb = "FDE68A", .stroke_rgb = "D97706",
+        .hyperlink = "https://huxerui.dev/slides",
     });
     auto deck_pdf = OfficeExporter::ToPdf(deck);
     EXPECT(deck_pdf.Succeeded());
     std::string dp_str(reinterpret_cast<const char*>(deck_pdf.Value().data()), deck_pdf.Value().size());
     EXPECT(dp_str.rfind("%PDF-1.4\n", 0) == 0 && Has(dp_str, "%%EOF") && Has(dp_str, "/MediaBox [0 0 960 540]"));
+    EXPECT(Has(dp_str, "/Subtype /Link") && Has(dp_str, "https://huxerui.dev/slides"));
+
+    // Milestone 4: Clickable Word URI + TOC internal GoTo annotations, Latin TTF subsetting, and AES-256 PDF encryption
+    {
+      auto link_word = OfficeDocument::CreateWord("Interactive Spec");
+      link_word.AsWord()->blocks.push_back(DocumentBlock{
+          .kind = BlockKind::Toc,
+          .toc = OfficeToc{
+              .title = "Contents",
+              .show_page_numbers = true,
+              .entries = {OfficeTocEntry{.level = 1, .title = "Architecture", .page_number = 1}},
+          },
+      });
+      link_word.AsWord()->blocks.push_back(DocumentBlock{
+          .kind = BlockKind::Paragraph,
+          .paragraph = OfficeParagraph{.runs = {OfficeRun{.text = "Architecture"}}, .heading_level = 1},
+      });
+      link_word.AsWord()->blocks.push_back(DocumentBlock{
+          .kind = BlockKind::Paragraph,
+          .paragraph = OfficeParagraph{
+              .runs = {OfficeRun{.text = "Visit HuxerUI Docs", .hyperlink = "https://huxerui.dev/docs"}},
+          },
+      });
+      auto link_pdf = OfficeExporter::ToPdf(link_word, PdfExportOptions{.embed_latin_font = true});
+      EXPECT(link_pdf.Succeeded());
+      std::string lp_str(reinterpret_cast<const char*>(link_pdf.Value().data()), link_pdf.Value().size());
+      EXPECT(Has(lp_str, "/Annots ["));
+      EXPECT(Has(lp_str, "/Subtype /Link"));
+      EXPECT(Has(lp_str, "/S /URI /URI (https://huxerui.dev/docs)"));
+      EXPECT(Has(lp_str, "/S /GoTo /D ["));
+      if (Has(lp_str, "HUXLAT+")) {
+        EXPECT(Has(lp_str, "/Subtype /CIDFontType2") && Has(lp_str, "/FontFile2"));
+      }
+
+      // Spreadsheet clickable hyperlink annotation
+      auto link_book = OfficeDocument::CreateWorkbook("Links");
+      link_book.SetCellInput(0, 1, 1, "Open Portal");
+      link_book.AsWorkbook()->sheets[0].MutableCellAt(1, 1)->hyperlink = "https://huxerui.dev/sheet";
+      auto sb_pdf = OfficeExporter::ToPdf(link_book);
+      EXPECT(sb_pdf.Succeeded());
+      std::string sb_str(reinterpret_cast<const char*>(sb_pdf.Value().data()), sb_pdf.Value().size());
+      EXPECT(Has(sb_str, "/Subtype /Link") && Has(sb_str, "https://huxerui.dev/sheet"));
+
+      // ISO 32000-2 V=5 R=6 AES-256-CBC PDF encryption & restricted permissions
+      PdfExportOptions enc_opts;
+      enc_opts.user_password = "User#2026";
+      enc_opts.owner_password = "Owner#2026";
+      enc_opts.allow_print = false;
+      enc_opts.allow_copy = false;
+      enc_opts.allow_modify = false;
+      auto enc_pdf = OfficeExporter::ToPdf(link_word, enc_opts);
+      EXPECT(enc_pdf.Succeeded());
+      std::string ep_str(reinterpret_cast<const char*>(enc_pdf.Value().data()), enc_pdf.Value().size());
+      EXPECT(ep_str.rfind("%PDF-1.7\n", 0) == 0);
+      EXPECT(Has(ep_str, "/Filter /Standard /V 5 /R 6 /Length 256"));
+      EXPECT(Has(ep_str, "/CFM /AESV3 /Length 32"));
+      EXPECT(Has(ep_str, "/Encrypt ") && Has(ep_str, "/ID [") && Has(ep_str, "/Perms <"));
+      EXPECT(Has(ep_str, "/P -3904 "));
+      // Plaintext URI must be encrypted, not exposed raw inside the encrypted PDF
+      EXPECT(!Has(ep_str, "https://huxerui.dev/docs"));
+    }
   }
 }
 

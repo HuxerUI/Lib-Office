@@ -64,6 +64,7 @@ public:
   PdfTrueTypeFont& operator=(PdfTrueTypeFont&& other) noexcept;
 
   bool Load(std::string_view preferred_path = {});
+  bool LoadLatin(bool bold, bool italic, bool mono, std::string_view preferred_path = {});
   bool LoadFromFile(const std::string& path);
   bool LoadFromBytes(std::span<const std::uint8_t> bytes, unsigned int face_index = 0);
 

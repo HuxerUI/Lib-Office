@@ -284,6 +284,58 @@ bool PdfTrueTypeFont::Load(std::string_view preferred_path) {
   return false;
 }
 
+bool PdfTrueTypeFont::LoadLatin(bool bold, bool italic, bool mono, std::string_view preferred_path) {
+  std::vector<std::string> candidates;
+  if (!preferred_path.empty() && !bold && !italic && !mono) candidates.emplace_back(preferred_path);
+#if defined(_WIN32)
+  if (mono) {
+    candidates.emplace_back("C:\\Windows\\Fonts\\consola.ttf");
+    candidates.emplace_back("C:\\Windows\\Fonts\\cour.ttf");
+  } else if (bold) {
+    candidates.emplace_back("C:\\Windows\\Fonts\\arialbd.ttf");
+    candidates.emplace_back("C:\\Windows\\Fonts\\segoeuib.ttf");
+    candidates.emplace_back("C:\\Windows\\Fonts\\calibrib.ttf");
+  } else if (italic) {
+    candidates.emplace_back("C:\\Windows\\Fonts\\ariali.ttf");
+    candidates.emplace_back("C:\\Windows\\Fonts\\segoeuii.ttf");
+    candidates.emplace_back("C:\\Windows\\Fonts\\calibrii.ttf");
+  } else {
+    candidates.emplace_back("C:\\Windows\\Fonts\\arial.ttf");
+    candidates.emplace_back("C:\\Windows\\Fonts\\segoeui.ttf");
+    candidates.emplace_back("C:\\Windows\\Fonts\\calibri.ttf");
+  }
+#elif defined(__APPLE__)
+  if (mono) {
+    candidates.emplace_back("/System/Library/Fonts/Supplemental/Courier New.ttf");
+    candidates.emplace_back("/System/Library/Fonts/Menlo.ttc");
+  } else if (bold) {
+    candidates.emplace_back("/System/Library/Fonts/Supplemental/Arial Bold.ttf");
+  } else if (italic) {
+    candidates.emplace_back("/System/Library/Fonts/Supplemental/Arial Italic.ttf");
+  } else {
+    candidates.emplace_back("/System/Library/Fonts/Supplemental/Arial.ttf");
+  }
+#else
+  if (mono) {
+    candidates.emplace_back("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf");
+    candidates.emplace_back("/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf");
+  } else if (bold) {
+    candidates.emplace_back("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf");
+    candidates.emplace_back("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf");
+  } else if (italic) {
+    candidates.emplace_back("/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf");
+    candidates.emplace_back("/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf");
+  } else {
+    candidates.emplace_back("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+    candidates.emplace_back("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf");
+  }
+#endif
+  for (const auto& path : candidates) {
+    if (LoadFromFile(path)) return true;
+  }
+  return false;
+}
+
 bool PdfTrueTypeFont::LoadFromFile(const std::string& path) {
   std::ifstream ifs(path, std::ios::binary | std::ios::ate);
   if (!ifs) return false;

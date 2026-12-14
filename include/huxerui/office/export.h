@@ -122,8 +122,22 @@ struct PdfExportOptions {
   bool include_gridlines = true;
   /// Embed a subsetted TrueType/CIDFontType2 font for CJK and Unicode text when available.
   bool embed_cjk_font = true;
+  /// Embed subsetted TrueType/CIDFontType2 fonts for Latin text (Regular/Bold/Italic/Mono) when available.
+  bool embed_latin_font = false;
+  /// Emit clickable PDF /Annots link annotations for external URLs and internal TOC links.
+  bool include_hyperlinks = true;
   /// Optional explicit path to a TrueType (.ttf/.ttc) font file; auto-detected when empty.
   std::string font_path;
+  /// Optional user password required to open the exported PDF (enables ISO 32000-2 AES-256-CBC V=5 R=6 encryption).
+  std::string user_password;
+  /// Optional owner password for unrestricted permissions (defaults to user_password when empty).
+  std::string owner_password;
+  /// Permission flag allowing high-resolution printing when PDF encryption is enabled.
+  bool allow_print = true;
+  /// Permission flag allowing text and graphics extraction/copying when PDF encryption is enabled.
+  bool allow_copy = true;
+  /// Permission flag allowing document modification when PDF encryption is enabled.
+  bool allow_modify = true;
 
   bool operator==(const PdfExportOptions&) const = default;
 };

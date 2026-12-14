@@ -250,6 +250,8 @@ struct SlideElement {
   std::string image_id;
   /// Alternative description text for images.
   std::string alt_text;
+  /// Optional external URL or internal slide hyperlink attached to this element.
+  std::string hyperlink;
   /// Populated when kind == SlideElementKind::Video.
   std::optional<OfficeVideo> video;
   /// Populated when kind == SlideElementKind::Chart.
