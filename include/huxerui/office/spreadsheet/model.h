@@ -461,6 +461,62 @@ struct SheetProtection {
   bool operator==(const SheetProtection&) const = default;
 };
 
+/// @brief Aggregation function used by a PivotTable value field.
+enum class PivotAggregation : std::uint8_t {
+  /// Arithmetic sum of numeric values.
+  Sum = 0,
+  /// Count of non-empty records.
+  Count,
+  /// Arithmetic mean of numeric values.
+  Average,
+  /// Minimum numeric value.
+  Min,
+  /// Maximum numeric value.
+  Max,
+};
+
+/// @brief One aggregated metric column inside a PivotTable.
+struct PivotValueField {
+  /// Source header column name.
+  std::string field_name;
+  /// Aggregation function applied to matching rows.
+  PivotAggregation aggregation = PivotAggregation::Sum;
+  /// Optional custom column display header (auto-generated when empty).
+  std::string display_name;
+
+  bool operator==(const PivotValueField&) const = default;
+};
+
+/// @brief Interactive PivotTable definition and slicer filter state anchored on a worksheet.
+struct PivotTable {
+  /// Unique PivotTable name within the worksheet.
+  std::string name;
+  /// 0-based index of the source worksheet containing source_range.
+  std::size_t source_sheet_index = 0;
+  /// Inclusive A1 source table range including header row (for example, "A1:E20").
+  std::string source_range;
+  /// 1-based top-left destination row on this worksheet where the PivotTable is materialized.
+  std::uint32_t target_row = 1;
+  /// 1-based top-left destination column on this worksheet where the PivotTable is materialized.
+  std::uint32_t target_col = 1;
+  /// Source header names used to group rows.
+  std::vector<std::string> row_fields;
+  /// Optional source header names used to pivot columns.
+  std::vector<std::string> col_fields;
+  /// Value fields aggregated into the body of the PivotTable.
+  std::vector<PivotValueField> value_fields;
+  /// Active slicer filter selections (source field name -> allowed text values; empty means all).
+  std::unordered_map<std::string, std::vector<std::string>> filter_selections;
+  /// Show bottom Grand Total row and rightmost Grand Total column when true.
+  bool show_grand_totals = true;
+  /// Cached materialized row count from the most recent refresh (used when clearing/updating).
+  std::uint32_t last_row_count = 0;
+  /// Cached materialized column count from the most recent refresh.
+  std::uint32_t last_col_count = 0;
+
+  bool operator==(const PivotTable&) const = default;
+};
+
 /// @brief One parsed and editable worksheet inside a Workbook.
 struct Worksheet {
   /// Worksheet tab display name.
@@ -539,6 +595,8 @@ struct Worksheet {
   std::string print_title_rows;
   /// Repeating print title column range (for example, "A:B" from _xlnm.Print_Titles).
   std::string print_title_cols;
+  /// PivotTables anchored on this worksheet.
+  std::vector<PivotTable> pivot_tables;
 
   /// @brief Looks up a cell by 1-based coordinates.
   /// @param row 1-based row coordinate.

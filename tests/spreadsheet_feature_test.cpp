@@ -1006,6 +1006,93 @@ void TestIconSetsFormulaCfValidationTracerAndPageBreakPreview() {
   EXPECT(rws.validations[3].kind == ValidationKind::CustomFormula && rws.validations[3].formula1 == "=B4>A1");
 }
 
+void TestPivotTableEngineSlicerFilterAndRoundTrip() {
+  std::printf("Running TestPivotTableEngineSlicerFilterAndRoundTrip...\n");
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("SalesData");
+  OfficeController ctrl(std::move(doc));
+  auto sh = ctrl.Spreadsheet();
+
+  // Source table A1:E7
+  const char* headers[5] = {"Region", "Product", "Quarter", "Revenue", "Units"};
+  for (std::uint32_t c = 0; c < 5; ++c) EXPECT(sh.EditCell(1, c + 1, headers[c]));
+  const char* rows[6][5] = {
+      {"East", "Pro", "Q1", "100", "2"},
+      {"East", "Basic", "Q1", "40", "4"},
+      {"East", "Pro", "Q2", "150", "3"},
+      {"West", "Pro", "Q1", "200", "5"},
+      {"West", "Basic", "Q2", "60", "6"},
+      {"West", "Pro", "Q2", "300", "10"},
+  };
+  for (std::uint32_t r = 0; r < 6; ++r) {
+    for (std::uint32_t c = 0; c < 5; ++c) {
+      EXPECT(sh.EditCell(r + 2, c + 1, rows[r][c]));
+    }
+  }
+
+  // Create PivotTable on a dedicated sheet: rows=Region, cols=Quarter, values=Sum(Revenue)
+  PivotTable spec;
+  spec.name = "RegionalSales";
+  spec.source_sheet_index = 0;
+  spec.source_range = "A1:E7";
+  spec.target_row = 1;
+  spec.target_col = 1;
+  spec.row_fields = {"Region"};
+  spec.col_fields = {"Quarter"};
+  spec.value_fields = {PivotValueField{.field_name = "Revenue", .aggregation = PivotAggregation::Sum}};
+  spec.show_grand_totals = true;
+
+  auto pidx = sh.CreatePivotTable(spec, true);
+  EXPECT(pidx.has_value() && *pidx == 0);
+  EXPECT(sh.ActiveSheetIndex() == 1);
+  {
+    const auto& pws = ctrl.Document()->AsWorkbook()->sheets[1];
+    // Headers: Region | Q1 - Sum of Revenue | Q2 - Sum of Revenue | Grand Total - Sum of Revenue
+    // Rows: East (140, 150, 290), West (200, 360, 560), Grand Total (340, 510, 850)
+    EXPECT(pws.CellAt(2, 1) && pws.CellAt(2, 1)->DisplayText() == "East");
+    EXPECT(pws.CellAt(2, 2) && Near(pws.CellAt(2, 2)->numeric_value.value_or(0.0), 140.0));
+    EXPECT(pws.CellAt(2, 3) && Near(pws.CellAt(2, 3)->numeric_value.value_or(0.0), 150.0));
+    EXPECT(pws.CellAt(2, 4) && Near(pws.CellAt(2, 4)->numeric_value.value_or(0.0), 290.0));
+    EXPECT(pws.CellAt(3, 1) && pws.CellAt(3, 1)->DisplayText() == "West");
+    EXPECT(pws.CellAt(3, 4) && Near(pws.CellAt(3, 4)->numeric_value.value_or(0.0), 560.0));
+    EXPECT(pws.CellAt(4, 1) && pws.CellAt(4, 1)->DisplayText() == "Grand Total");
+    EXPECT(pws.CellAt(4, 4) && Near(pws.CellAt(4, 4)->numeric_value.value_or(0.0), 850.0));
+  }
+
+  // Apply Slicer filter Product = {"Pro"} -> East Q1=100, Q2=150 (250); West Q1=200, Q2=300 (500); Total=750
+  EXPECT(sh.SetPivotSlicerFilter(0, "Product", {"Pro"}));
+  {
+    const auto& pws = ctrl.Document()->AsWorkbook()->sheets[1];
+    EXPECT(pws.CellAt(2, 2) && Near(pws.CellAt(2, 2)->numeric_value.value_or(0.0), 100.0));
+    EXPECT(pws.CellAt(4, 4) && Near(pws.CellAt(4, 4)->numeric_value.value_or(0.0), 750.0));
+  }
+
+  // Edit source sheet cell D2 (100 -> 150) and RefreshAllPivotTables() -> Grand Total becomes 800
+  sh.SetActiveSheet(0);
+  EXPECT(sh.EditCell(2, 4, "150"));
+  EXPECT(sh.RefreshAllPivotTables() == 1);
+  sh.SetActiveSheet(1);
+  {
+    const auto& pws = ctrl.Document()->AsWorkbook()->sheets[1];
+    EXPECT(pws.CellAt(4, 4) && Near(pws.CellAt(4, 4)->numeric_value.value_or(0.0), 800.0));
+  }
+
+  // Round-trip save & reopen
+  auto bytes = ctrl.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& rpws = reopened.Value().AsWorkbook()->sheets[1];
+  EXPECT(rpws.pivot_tables.size() == 1);
+  EXPECT(rpws.pivot_tables[0].name == "RegionalSales");
+  EXPECT(rpws.pivot_tables[0].filter_selections.at("Product").size() == 1);
+  EXPECT(rpws.pivot_tables[0].filter_selections.at("Product")[0] == "Pro");
+  EXPECT(rpws.CellAt(4, 4) && Near(rpws.CellAt(4, 4)->numeric_value.value_or(0.0), 800.0));
+
+  // Delete PivotTable clears output & metadata
+  EXPECT(sh.DeletePivotTable(0));
+  EXPECT(ctrl.Document()->AsWorkbook()->sheets[1].pivot_tables.empty());
+}
+
 } // namespace
 
 void RunSpreadsheetFeatureTests() {
@@ -1024,6 +1111,7 @@ void RunSpreadsheetFeatureTests() {
   TestCellRichRunsRotationIndentShrinkAndBorderStyles();
   TestOutlinesProtectionSparklinesAndPrintTitles();
   TestIconSetsFormulaCfValidationTracerAndPageBreakPreview();
+  TestPivotTableEngineSlicerFilterAndRoundTrip();
 }
 
 } // namespace office_test

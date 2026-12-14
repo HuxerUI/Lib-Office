@@ -98,6 +98,9 @@ export namespace huxerui::office {
   using huxerui::office::ParseOptions;
   using huxerui::office::PasteMode;
   using huxerui::office::PdfExportOptions;
+  using huxerui::office::PivotAggregation;
+  using huxerui::office::PivotTable;
+  using huxerui::office::PivotValueField;
   using huxerui::office::PlainTextOptions;
   using huxerui::office::Presentation;
   using huxerui::office::PresentationController;

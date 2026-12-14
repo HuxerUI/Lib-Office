@@ -624,27 +624,65 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
       }
     }
 
-    if (!sheet.sparklines.empty()) {
+    if (!sheet.sparklines.empty() || !sheet.pivot_tables.empty()) {
       auto ext_lst = sroot.append_child("extLst");
-      auto ext = ext_lst.append_child("ext");
-      ext.append_attribute("uri") = "{05C60535-1F16-4fd2-B633-F4F36F0B64E0}";
-      ext.append_attribute("xmlns:x14") = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
-      auto sgs = ext.append_child("x14:sparklineGroups");
-      sgs.append_attribute("xmlns:xm") = "http://schemas.microsoft.com/office/excel/2006/main";
-      for (const auto& sg : sheet.sparklines) {
-        auto g = sgs.append_child("x14:sparklineGroup");
-        if (sg.kind == SparklineKind::Column) g.append_attribute("type") = "column";
-        else if (sg.kind == SparklineKind::WinLoss) g.append_attribute("type") = "stacked";
-        else g.append_attribute("type") = "line";
-        if (sg.show_markers) g.append_attribute("markers") = "1";
-        g.append_child("x14:colorSeries").append_attribute("rgb") =
-            ("FF" + (NormalizeRgb6(sg.color_rgb).empty() ? std::string("2563EB") : NormalizeRgb6(sg.color_rgb))).c_str();
-        g.append_child("x14:colorNegative").append_attribute("rgb") =
-            ("FF" + (NormalizeRgb6(sg.negative_color_rgb).empty() ? std::string("DC2626") : NormalizeRgb6(sg.negative_color_rgb))).c_str();
-        auto spks = g.append_child("x14:sparklines");
-        auto spk = spks.append_child("x14:sparkline");
-        spk.append_child("xm:f").text().set((sheet.name + "!" + sg.data_range).c_str());
-        spk.append_child("xm:sqref").text().set(sg.target_cell.c_str());
+      if (!sheet.sparklines.empty()) {
+        auto ext = ext_lst.append_child("ext");
+        ext.append_attribute("uri") = "{05C60535-1F16-4fd2-B633-F4F36F0B64E0}";
+        ext.append_attribute("xmlns:x14") = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+        auto sgs = ext.append_child("x14:sparklineGroups");
+        sgs.append_attribute("xmlns:xm") = "http://schemas.microsoft.com/office/excel/2006/main";
+        for (const auto& sg : sheet.sparklines) {
+          auto g = sgs.append_child("x14:sparklineGroup");
+          if (sg.kind == SparklineKind::Column) g.append_attribute("type") = "column";
+          else if (sg.kind == SparklineKind::WinLoss) g.append_attribute("type") = "stacked";
+          else g.append_attribute("type") = "line";
+          if (sg.show_markers) g.append_attribute("markers") = "1";
+          g.append_child("x14:colorSeries").append_attribute("rgb") =
+              ("FF" + (NormalizeRgb6(sg.color_rgb).empty() ? std::string("2563EB") : NormalizeRgb6(sg.color_rgb))).c_str();
+          g.append_child("x14:colorNegative").append_attribute("rgb") =
+              ("FF" + (NormalizeRgb6(sg.negative_color_rgb).empty() ? std::string("DC2626") : NormalizeRgb6(sg.negative_color_rgb))).c_str();
+          auto spks = g.append_child("x14:sparklines");
+          auto spk = spks.append_child("x14:sparkline");
+          spk.append_child("xm:f").text().set((sheet.name + "!" + sg.data_range).c_str());
+          spk.append_child("xm:sqref").text().set(sg.target_cell.c_str());
+        }
+      }
+      if (!sheet.pivot_tables.empty()) {
+        auto ext = ext_lst.append_child("ext");
+        ext.append_attribute("uri") = "{8F4E2B6C-5C9A-4E12-B14B-3D9D68A7C4F1}";
+        ext.append_attribute("xmlns:hxp") = "http://huxerui.dev/office/spreadsheet/pivot/2026";
+        auto pts = ext.append_child("hxp:pivotTables");
+        for (const auto& pt : sheet.pivot_tables) {
+          auto pn = pts.append_child("hxp:pivotTable");
+          pn.append_attribute("name") = pt.name.c_str();
+          pn.append_attribute("sourceSheet") = static_cast<unsigned long long>(pt.source_sheet_index);
+          pn.append_attribute("sourceRange") = pt.source_range.c_str();
+          pn.append_attribute("targetRow") = pt.target_row;
+          pn.append_attribute("targetCol") = pt.target_col;
+          pn.append_attribute("grandTotals") = pt.show_grand_totals ? "1" : "0";
+          pn.append_attribute("lastRows") = pt.last_row_count;
+          pn.append_attribute("lastCols") = pt.last_col_count;
+          for (const auto& rf : pt.row_fields) pn.append_child("hxp:rowField").append_attribute("name") = rf.c_str();
+          for (const auto& cf : pt.col_fields) pn.append_child("hxp:colField").append_attribute("name") = cf.c_str();
+          for (const auto& vf : pt.value_fields) {
+            auto vn = pn.append_child("hxp:valueField");
+            vn.append_attribute("name") = vf.field_name.c_str();
+            if (!vf.display_name.empty()) vn.append_attribute("displayName") = vf.display_name.c_str();
+            const char* ag = "sum";
+            if (vf.aggregation == PivotAggregation::Count) ag = "count";
+            else if (vf.aggregation == PivotAggregation::Average) ag = "average";
+            else if (vf.aggregation == PivotAggregation::Min) ag = "min";
+            else if (vf.aggregation == PivotAggregation::Max) ag = "max";
+            vn.append_attribute("agg") = ag;
+          }
+          for (const auto& [field, vals] : pt.filter_selections) {
+            if (vals.empty()) continue;
+            auto sf = pn.append_child("hxp:slicerFilter");
+            sf.append_attribute("field") = field.c_str();
+            for (const auto& v : vals) sf.append_child("hxp:val").text().set(v.c_str());
+          }
+        }
       }
     }
 

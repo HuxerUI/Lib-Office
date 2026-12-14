@@ -737,6 +737,35 @@ public:
   /// @param enabled True to display page-break preview lines and page badges.
   void SetPageBreakPreviewMode(bool enabled) const;
 
+  /// @brief Creates and materializes a PivotTable from source data on the active sheet or a new worksheet.
+  /// @param spec PivotTable specification (source_range, row/col/value fields, target cell, slicer filters).
+  /// @param on_new_sheet Create a dedicated worksheet for the PivotTable when true.
+  /// @return Zero-based index of the created PivotTable on its destination worksheet, or std::nullopt on invalid spec.
+  std::optional<std::size_t> CreatePivotTable(PivotTable spec, bool on_new_sheet = false) const;
+
+  /// @brief Updates an existing PivotTable's specification and immediately recomputes its output cells.
+  /// @param pivot_index Zero-based index in the active worksheet's pivot_tables vector.
+  /// @param spec Updated PivotTable specification.
+  /// @return True when updated and refreshed.
+  bool UpdatePivotTable(std::size_t pivot_index, PivotTable spec) const;
+
+  /// @brief Applies or clears a slicer filter for one source field on a PivotTable and refreshes it immediately.
+  /// @param pivot_index Zero-based index in the active worksheet's pivot_tables vector.
+  /// @param field_name Source column header name to filter.
+  /// @param allowed_values Allowed display values (empty clears the slicer filter for this field).
+  /// @return True when the filter was applied and the PivotTable refreshed.
+  bool SetPivotSlicerFilter(std::size_t pivot_index, std::string field_name,
+                            std::vector<std::string> allowed_values) const;
+
+  /// @brief Recomputes all PivotTables across the workbook from current source cell values.
+  /// @return Number of PivotTables refreshed.
+  std::size_t RefreshAllPivotTables() const;
+
+  /// @brief Removes a PivotTable and clears its materialized output cells on the active worksheet.
+  /// @param pivot_index Zero-based index in the active worksheet's pivot_tables vector.
+  /// @return True when removed.
+  bool DeletePivotTable(std::size_t pivot_index) const;
+
 private:
   friend class OfficeController;
 

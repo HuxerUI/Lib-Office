@@ -1418,6 +1418,54 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
           }
         }
       }
+      if (auto pts_node = FindChildLocal(ext, "pivotTables")) {
+        for (pugi::xml_node ptn : pts_node.children()) {
+          if (ptn.type() != pugi::node_element || NodeLocalName(ptn) != "pivotTable") continue;
+          PivotTable pt;
+          pt.name = std::string(AttrLocal(ptn, "name").value_or(""));
+          pt.source_sheet_index = ptn.attribute("sourceSheet").as_uint(0);
+          pt.source_range = std::string(AttrLocal(ptn, "sourceRange").value_or(""));
+          pt.target_row = ptn.attribute("targetRow").as_uint(1);
+          pt.target_col = ptn.attribute("targetCol").as_uint(1);
+          pt.show_grand_totals = ptn.attribute("grandTotals").as_bool(true);
+          pt.last_row_count = ptn.attribute("lastRows").as_uint(0);
+          pt.last_col_count = ptn.attribute("lastCols").as_uint(0);
+          for (pugi::xml_node ch : ptn.children()) {
+            if (ch.type() != pugi::node_element) continue;
+            const std::string_view cn = NodeLocalName(ch);
+            if (cn == "rowField") {
+              if (auto nm = AttrLocal(ch, "name")) pt.row_fields.emplace_back(*nm);
+            } else if (cn == "colField") {
+              if (auto nm = AttrLocal(ch, "name")) pt.col_fields.emplace_back(*nm);
+            } else if (cn == "valueField") {
+              PivotValueField vf;
+              vf.field_name = std::string(AttrLocal(ch, "name").value_or(""));
+              vf.display_name = std::string(AttrLocal(ch, "displayName").value_or(""));
+              const std::string_view ag = AttrLocal(ch, "agg").value_or("sum");
+              if (ag == "count") vf.aggregation = PivotAggregation::Count;
+              else if (ag == "average") vf.aggregation = PivotAggregation::Average;
+              else if (ag == "min") vf.aggregation = PivotAggregation::Min;
+              else if (ag == "max") vf.aggregation = PivotAggregation::Max;
+              else vf.aggregation = PivotAggregation::Sum;
+              if (!vf.field_name.empty()) pt.value_fields.push_back(std::move(vf));
+            } else if (cn == "slicerFilter") {
+              const std::string fname(AttrLocal(ch, "field").value_or(""));
+              if (!fname.empty()) {
+                std::vector<std::string> vals;
+                for (pugi::xml_node vn : ch.children()) {
+                  if (vn.type() == pugi::node_element && NodeLocalName(vn) == "val") {
+                    vals.push_back(InnerText(vn));
+                  }
+                }
+                if (!vals.empty()) pt.filter_selections[fname] = std::move(vals);
+              }
+            }
+          }
+          if (!pt.source_range.empty() && !pt.value_fields.empty()) {
+            sheet.pivot_tables.push_back(std::move(pt));
+          }
+        }
+      }
     }
   }
 

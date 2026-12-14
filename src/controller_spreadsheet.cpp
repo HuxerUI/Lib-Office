@@ -2908,4 +2908,356 @@ void SpreadsheetController::SetPageBreakPreviewMode(bool enabled) const {
   impl_->NotifyUiChanged();
 }
 
+namespace {
+
+struct PivotAccum {
+  double sum = 0.0;
+  std::size_t count = 0;
+  std::size_t num_count = 0;
+  double min_v = std::numeric_limits<double>::infinity();
+  double max_v = -std::numeric_limits<double>::infinity();
+
+  void Add(const OfficeCell* cell) {
+    if (!cell) return;
+    if (cell->DisplayText().empty() && !cell->numeric_value.has_value()) return;
+    ++count;
+    if (cell->numeric_value.has_value()) {
+      const double v = *cell->numeric_value;
+      sum += v;
+      ++num_count;
+      min_v = std::min(min_v, v);
+      max_v = std::max(max_v, v);
+    } else if (auto parsed = TryParseNumberStrict(cell->DisplayText())) {
+      sum += *parsed;
+      ++num_count;
+      min_v = std::min(min_v, *parsed);
+      max_v = std::max(max_v, *parsed);
+    }
+  }
+
+  double Result(PivotAggregation agg) const {
+    switch (agg) {
+      case PivotAggregation::Sum: return sum;
+      case PivotAggregation::Count: return static_cast<double>(count);
+      case PivotAggregation::Average: return num_count > 0 ? (sum / static_cast<double>(num_count)) : 0.0;
+      case PivotAggregation::Min: return num_count > 0 ? min_v : 0.0;
+      case PivotAggregation::Max: return num_count > 0 ? max_v : 0.0;
+    }
+    return sum;
+  }
+};
+
+const char* PivotAggLabel(PivotAggregation agg) {
+  switch (agg) {
+    case PivotAggregation::Sum: return "Sum of ";
+    case PivotAggregation::Count: return "Count of ";
+    case PivotAggregation::Average: return "Average of ";
+    case PivotAggregation::Min: return "Min of ";
+    case PivotAggregation::Max: return "Max of ";
+  }
+  return "Sum of ";
+}
+
+void ClearPivotRegion(Worksheet& dst, const PivotTable& pt) {
+  if (pt.last_row_count == 0 || pt.last_col_count == 0) return;
+  for (std::uint32_t r = 0; r < pt.last_row_count; ++r) {
+    for (std::uint32_t c = 0; c < pt.last_col_count; ++c) {
+      dst.SetCellInput(pt.target_row + r, pt.target_col + c, "");
+    }
+  }
+}
+
+bool MaterializePivotTable(Workbook& wb, std::size_t dst_sheet_idx, PivotTable& pt) {
+  if (dst_sheet_idx >= wb.sheets.size() || pt.source_sheet_index >= wb.sheets.size()) return false;
+  auto rng = CellAddress::ParseRange(pt.source_range);
+  if (!rng) return false;
+  const std::uint32_t sr0 = std::min(rng->start.row, rng->end.row);
+  const std::uint32_t sr1 = std::max(rng->start.row, rng->end.row);
+  const std::uint32_t sc0 = std::min(rng->start.col, rng->end.col);
+  const std::uint32_t sc1 = std::max(rng->start.col, rng->end.col);
+  if (sr1 <= sr0) return false;
+
+  // Snapshot source sheet pointers safely (in case dst_sheet_idx == source_sheet_index)
+  const Worksheet src_snapshot = wb.sheets[pt.source_sheet_index];
+  std::unordered_map<std::string, std::uint32_t> header_col;
+  for (std::uint32_t c = sc0; c <= sc1; ++c) {
+    if (const OfficeCell* hc = src_snapshot.CellAt(sr0, c); hc && !hc->DisplayText().empty()) {
+      header_col[std::string(hc->DisplayText())] = c;
+    }
+  }
+  if (header_col.empty()) return false;
+
+  std::vector<std::uint32_t> row_cols;
+  for (const auto& rf : pt.row_fields) {
+    if (auto it = header_col.find(rf); it != header_col.end()) row_cols.push_back(it->second);
+  }
+  std::vector<std::uint32_t> col_cols;
+  for (const auto& cf : pt.col_fields) {
+    if (auto it = header_col.find(cf); it != header_col.end()) col_cols.push_back(it->second);
+  }
+  struct ResolvedValField {
+    std::uint32_t col = 0;
+    PivotAggregation agg = PivotAggregation::Sum;
+    std::string label;
+  };
+  std::vector<ResolvedValField> val_fields;
+  for (const auto& vf : pt.value_fields) {
+    if (auto it = header_col.find(vf.field_name); it != header_col.end()) {
+      std::string lbl = vf.display_name.empty() ? (std::string(PivotAggLabel(vf.aggregation)) + vf.field_name)
+                                                : vf.display_name;
+      val_fields.push_back(ResolvedValField{it->second, vf.aggregation, std::move(lbl)});
+    }
+  }
+  if (val_fields.empty()) return false;
+
+  std::vector<std::string> row_keys;
+  std::unordered_set<std::string> row_key_set;
+  std::vector<std::string> col_keys;
+  std::unordered_set<std::string> col_key_set;
+  // (row_key, col_key, val_field_idx) -> PivotAccum
+  std::map<std::tuple<std::string, std::string, std::size_t>, PivotAccum> buckets;
+  std::map<std::pair<std::string, std::size_t>, PivotAccum> row_totals;
+  std::map<std::pair<std::string, std::size_t>, PivotAccum> col_totals;
+  std::vector<PivotAccum> grand_totals(val_fields.size());
+
+  auto make_key = [&](std::uint32_t r, const std::vector<std::uint32_t>& cols) -> std::string {
+    if (cols.empty()) return "All";
+    std::string k;
+    for (std::size_t i = 0; i < cols.size(); ++i) {
+      if (i > 0) k += " / ";
+      const OfficeCell* cc = src_snapshot.CellAt(r, cols[i]);
+      k += (cc && !cc->DisplayText().empty()) ? std::string(cc->DisplayText()) : "(blank)";
+    }
+    return k;
+  };
+
+  for (std::uint32_t r = sr0 + 1; r <= sr1; ++r) {
+    // Apply slicer filters
+    bool excluded = false;
+    for (const auto& [fname, allowed] : pt.filter_selections) {
+      if (allowed.empty()) continue;
+      auto hit = header_col.find(fname);
+      if (hit == header_col.end()) continue;
+      const OfficeCell* fc = src_snapshot.CellAt(r, hit->second);
+      const std::string fval = fc ? std::string(fc->DisplayText()) : std::string{};
+      if (std::find(allowed.begin(), allowed.end(), fval) == allowed.end()) {
+        excluded = true;
+        break;
+      }
+    }
+    if (excluded) continue;
+
+    const std::string rk = make_key(r, row_cols);
+    const std::string ck = make_key(r, col_cols);
+    if (row_key_set.insert(rk).second) row_keys.push_back(rk);
+    if (col_key_set.insert(ck).second) col_keys.push_back(ck);
+
+    for (std::size_t vi = 0; vi < val_fields.size(); ++vi) {
+      const OfficeCell* vc = src_snapshot.CellAt(r, val_fields[vi].col);
+      buckets[{rk, ck, vi}].Add(vc);
+      row_totals[{rk, vi}].Add(vc);
+      col_totals[{ck, vi}].Add(vc);
+      grand_totals[vi].Add(vc);
+    }
+  }
+  std::sort(row_keys.begin(), row_keys.end());
+  std::sort(col_keys.begin(), col_keys.end());
+  if (col_keys.empty()) col_keys.push_back("All");
+
+  Worksheet& dst = wb.sheets[dst_sheet_idx];
+  ClearPivotRegion(dst, pt);
+
+  const std::uint32_t tr = std::max<std::uint32_t>(1, pt.target_row);
+  const std::uint32_t tc = std::max<std::uint32_t>(1, pt.target_col);
+
+  auto set_styled = [&](std::uint32_t r, std::uint32_t c, const std::string& text,
+                        bool bold, const std::string& fill_rgb, bool is_num = false, double num_val = 0.0) {
+    if (is_num) {
+      char buf[64];
+      std::snprintf(buf, sizeof(buf), "%.12g", num_val);
+      dst.SetCellInput(r, c, buf);
+    } else {
+      dst.SetCellInput(r, c, text.empty() ? " " : text);
+    }
+    if (OfficeCell* cell = dst.MutableCellAt(r, c)) {
+      if (!is_num && text.empty()) {
+        cell->raw_value.clear();
+        cell->formatted_value.clear();
+      }
+      cell->bold = bold;
+      cell->fill_rgb = fill_rgb;
+      cell->border_bottom = true;
+      cell->border_bottom_style = CellBorderStyle::Thin;
+      cell->border_rgb = "CBD5E1";
+    }
+  };
+
+  // Header row
+  std::string row_hdr = pt.row_fields.empty() ? "Row Labels" : pt.row_fields.front();
+  for (std::size_t i = 1; i < pt.row_fields.size(); ++i) row_hdr += " / " + pt.row_fields[i];
+  set_styled(tr, tc, row_hdr, true, "E8EEF7");
+
+  std::uint32_t cur_c = tc + 1;
+  const bool has_col_pivot = !col_cols.empty();
+  for (const auto& ck : col_keys) {
+    for (std::size_t vi = 0; vi < val_fields.size(); ++vi) {
+      const std::string hdr = has_col_pivot ? (ck + " - " + val_fields[vi].label) : val_fields[vi].label;
+      set_styled(tr, cur_c++, hdr, true, "E8EEF7");
+    }
+  }
+  if (pt.show_grand_totals && has_col_pivot) {
+    for (std::size_t vi = 0; vi < val_fields.size(); ++vi) {
+      set_styled(tr, cur_c++, "Grand Total - " + val_fields[vi].label, true, "DCE6F4");
+    }
+  }
+  const std::uint32_t total_cols = cur_c - tc;
+
+  // Body rows
+  std::uint32_t cur_r = tr + 1;
+  for (std::size_t ri = 0; ri < row_keys.size(); ++ri) {
+    const std::string& rk = row_keys[ri];
+    const std::string row_bg = (ri % 2 == 1) ? "F8FAFC" : "";
+    set_styled(cur_r, tc, rk, false, row_bg);
+    std::uint32_t cc = tc + 1;
+    for (const auto& ck : col_keys) {
+      for (std::size_t vi = 0; vi < val_fields.size(); ++vi) {
+        const auto it = buckets.find({rk, ck, vi});
+        const double val = (it != buckets.end()) ? it->second.Result(val_fields[vi].agg) : 0.0;
+        set_styled(cur_r, cc++, {}, false, row_bg, true, val);
+      }
+    }
+    if (pt.show_grand_totals && has_col_pivot) {
+      for (std::size_t vi = 0; vi < val_fields.size(); ++vi) {
+        const auto it = row_totals.find({rk, vi});
+        const double val = (it != row_totals.end()) ? it->second.Result(val_fields[vi].agg) : 0.0;
+        set_styled(cur_r, cc++, {}, true, "F1F5F9", true, val);
+      }
+    }
+    ++cur_r;
+  }
+
+  // Bottom Grand Total row
+  if (pt.show_grand_totals) {
+    set_styled(cur_r, tc, "Grand Total", true, "E8EEF7");
+    std::uint32_t cc = tc + 1;
+    for (const auto& ck : col_keys) {
+      for (std::size_t vi = 0; vi < val_fields.size(); ++vi) {
+        const auto it = col_totals.find({ck, vi});
+        const double val = (it != col_totals.end()) ? it->second.Result(val_fields[vi].agg) : 0.0;
+        set_styled(cur_r, cc++, {}, true, "E8EEF7", true, val);
+      }
+    }
+    if (has_col_pivot) {
+      for (std::size_t vi = 0; vi < val_fields.size(); ++vi) {
+        set_styled(cur_r, cc++, {}, true, "DCE6F4", true, grand_totals[vi].Result(val_fields[vi].agg));
+      }
+    }
+    ++cur_r;
+  }
+
+  pt.last_row_count = cur_r - tr;
+  pt.last_col_count = total_cols;
+  return true;
+}
+
+} // namespace
+
+std::optional<std::size_t> SpreadsheetController::CreatePivotTable(PivotTable spec, bool on_new_sheet) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return std::nullopt;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return std::nullopt;
+  if (spec.source_range.empty() || spec.value_fields.empty()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& wb = *impl_->doc->AsWorkbook();
+  std::size_t dst_idx = impl_->active_sheet;
+  if (on_new_sheet) {
+    Worksheet ns;
+    ns.name = "PivotTable " + std::to_string(wb.sheets.size() + 1);
+    ns.sheet_id = std::to_string(wb.sheets.size() + 1);
+    wb.sheets.push_back(std::move(ns));
+    dst_idx = wb.sheets.size() - 1;
+    impl_->active_sheet = dst_idx;
+  }
+  if (spec.name.empty()) {
+    spec.name = "PivotTable" + std::to_string(wb.sheets[dst_idx].pivot_tables.size() + 1);
+  }
+  if (!MaterializePivotTable(wb, dst_idx, spec)) {
+    impl_->RollbackUndoDetach();
+    return std::nullopt;
+  }
+  wb.sheets[dst_idx].pivot_tables.push_back(std::move(spec));
+  const std::size_t pidx = wb.sheets[dst_idx].pivot_tables.size() - 1;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return pidx;
+}
+
+bool SpreadsheetController::UpdatePivotTable(std::size_t pivot_index, PivotTable spec) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  auto& pts0 = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].pivot_tables;
+  if (pivot_index >= pts0.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& wb = *impl_->doc->AsWorkbook();
+  auto& existing = wb.sheets[impl_->active_sheet].pivot_tables[pivot_index];
+  spec.last_row_count = existing.last_row_count;
+  spec.last_col_count = existing.last_col_count;
+  if (!MaterializePivotTable(wb, impl_->active_sheet, spec)) {
+    impl_->RollbackUndoDetach();
+    return false;
+  }
+  existing = std::move(spec);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::SetPivotSlicerFilter(std::size_t pivot_index, std::string field_name,
+                                                 std::vector<std::string> allowed_values) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook() || field_name.empty()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (pivot_index >= impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].pivot_tables.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& wb = *impl_->doc->AsWorkbook();
+  auto& pt = wb.sheets[impl_->active_sheet].pivot_tables[pivot_index];
+  if (allowed_values.empty()) pt.filter_selections.erase(field_name);
+  else pt.filter_selections[std::move(field_name)] = std::move(allowed_values);
+  MaterializePivotTable(wb, impl_->active_sheet, pt);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+std::size_t SpreadsheetController::RefreshAllPivotTables() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return 0;
+  std::size_t total_pts = 0;
+  for (const auto& ws : impl_->doc->AsWorkbook()->sheets) total_pts += ws.pivot_tables.size();
+  if (total_pts == 0) return 0;
+  impl_->PushUndoAndDetach();
+  auto& wb = *impl_->doc->AsWorkbook();
+  std::size_t refreshed = 0;
+  for (std::size_t si = 0; si < wb.sheets.size(); ++si) {
+    for (auto& pt : wb.sheets[si].pivot_tables) {
+      if (MaterializePivotTable(wb, si, pt)) ++refreshed;
+    }
+  }
+  if (refreshed > 0) {
+    impl_->dirty = true;
+    impl_->NotifyDocChanged();
+  }
+  return refreshed;
+}
+
+bool SpreadsheetController::DeletePivotTable(std::size_t pivot_index) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (pivot_index >= impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].pivot_tables.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  ClearPivotRegion(ws, ws.pivot_tables[pivot_index]);
+  ws.pivot_tables.erase(ws.pivot_tables.begin() + static_cast<std::ptrdiff_t>(pivot_index));
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
 } // namespace huxerui::office
