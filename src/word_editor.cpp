@@ -1548,6 +1548,8 @@ public:
     const bool need_init = !has_doc_selection_;
     const bool ext_sel_changed = (ws != synced_ctrl_word_sel_ || sb != synced_sel_block_ || tc != synced_table_cell_);
 
+    const TextSelection prev_sel = doc_selection_;
+    const bool had_sel = has_doc_selection_;
     if (need_init || ((u_rev != synced_ui_rev_ || d_rev != synced_doc_rev_) && ext_sel_changed)) {
       doc_selection_ = ComputeSelectionFromController(ws, sb, tc);
       has_doc_selection_ = true;
@@ -1555,10 +1557,16 @@ public:
       active_slot_index_ = layout_.SlotIndexForDocOffset(doc_selection_.active);
       table_slot_active_ = layout_.slots[active_slot_index_].is_table_cell &&
                            layout_.SlotIndexForDocOffset(doc_selection_.anchor) == active_slot_index_;
+      if (had_sel && doc_selection_ != prev_sel) {
+        ++local_rev_;
+      }
     } else if (d_rev != synced_doc_rev_) {
       doc_selection_.anchor = std::clamp<TextOffset>(doc_selection_.anchor, 0, layout_.total_length);
       doc_selection_.active = std::clamp<TextOffset>(doc_selection_.active, 0, layout_.total_length);
       active_slot_index_ = layout_.SlotIndexForDocOffset(doc_selection_.active);
+      if (had_sel && doc_selection_ != prev_sel) {
+        ++local_rev_;
+      }
     }
 
     synced_doc_rev_ = d_rev;
@@ -1777,11 +1785,22 @@ public:
   }
 
   TextInputState State() const override {
-    const std::uint64_t content_rev = shared_->controller.Revision();
+    if (!shared_) {
+      return TextInputState{
+          .session_id = session_id_,
+          .revision = content_bump_ + local_rev_ + geometry_rev_,
+          .content_revision = content_bump_,
+          .selection = TextSelection{0, 0},
+          .composition = std::nullopt,
+      };
+    }
+    const std::uint64_t doc_rev = ControllerAccess::DocRevision(shared_->controller);
+    const std::uint64_t ui_rev = ControllerAccess::UiRevision(shared_->controller);
+    const std::uint64_t content_rev = doc_rev + content_bump_;
     return TextInputState{
         .session_id = session_id_,
-        .revision = content_rev + local_rev_ + geometry_rev_,
-        .content_revision = content_rev + content_bump_,
+        .revision = content_rev + ui_rev + local_rev_ + geometry_rev_,
+        .content_revision = content_rev,
         .selection = CurrentDocSelection(),
         .composition = composition_,
     };
