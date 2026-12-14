@@ -386,7 +386,7 @@ View OfficeInspectorView(OfficeController controller) {
   ControllerAccess::BindEvents(controller, UseEvents());
   const OfficePalette pal = PaletteFor(controller.Format(), controller.ThemeMode());
   auto tab = UseState<std::size_t>(0);
-  auto cached_doc_ptr = UseState<std::uintptr_t>(0);
+  auto cached_meta_rev = UseState<std::uint64_t>(static_cast<std::uint64_t>(-1));
   auto cached_rev = UseState<std::uint64_t>(static_cast<std::uint64_t>(-1));
   auto cached_tab = UseState<std::size_t>(static_cast<std::size_t>(-1));
   auto cached_truncation = UseState<std::string>("");
@@ -395,14 +395,14 @@ View OfficeInspectorView(OfficeController controller) {
   auto new_comment_val = UseState(TextEditingValue::FromText(""));
   auto reply_open_idx = UseState<std::optional<std::size_t>>(std::nullopt);
   auto reply_val = UseState(TextEditingValue::FromText(""));
-  auto reply_doc_ptr = UseState<std::uintptr_t>(0);
+  auto reply_meta_rev = UseState<std::uint64_t>(static_cast<std::uint64_t>(-1));
 
   const OfficeDocument* doc = controller.Document();
+  const std::uint64_t meta_rev = internal::ControllerAccess::MetaRevision(controller);
   const std::uint64_t doc_rev = internal::ControllerAccess::DocRevision(controller);
-  const std::uintptr_t doc_key = reinterpret_cast<std::uintptr_t>(doc);
   const std::size_t cur_tab = tab;
-  if (reply_doc_ptr != doc_key) {
-    reply_doc_ptr = doc_key;
+  if (reply_meta_rev != meta_rev) {
+    reply_meta_rev = meta_rev;
     reply_open_idx = std::nullopt;
     reply_val = TextEditingValue::FromText("");
   } else if (const std::optional<std::size_t> open_r = reply_open_idx;
@@ -411,7 +411,7 @@ View OfficeInspectorView(OfficeController controller) {
     reply_val = TextEditingValue::FromText("");
   }
 
-  if (doc && cur_tab >= 2 && (cached_doc_ptr != doc_key || cached_rev != doc_rev || cached_tab != cur_tab ||
+  if (doc && cur_tab >= 2 && (cached_meta_rev != meta_rev || cached_rev != doc_rev || cached_tab != cur_tab ||
                               cached_truncation->compare(truncation) != 0)) {
     std::string rendered;
     if (cur_tab == 2) {
@@ -444,7 +444,7 @@ View OfficeInspectorView(OfficeController controller) {
       rendered += "\n" + truncation;
     }
     cached_text = std::move(rendered);
-    cached_doc_ptr = doc_key;
+    cached_meta_rev = meta_rev;
     cached_rev = doc_rev;
     cached_tab = cur_tab;
     cached_truncation = truncation;
@@ -762,7 +762,7 @@ View OfficeInspectorView(OfficeController controller) {
           if (el.animation_delay_ms > 0) meta_sub += " +" + std::to_string(el.animation_delay_ms) + "ms";
 
           const float bar_start_ratio = std::clamp(trk.start_ms / max_track_end, 0.0F, 0.92F);
-          const float bar_len_ratio = std::clamp(trk.dur_ms / max_track_end, 0.08F, 1.0F - bar_start_ratio);
+          const float bar_len_ratio = std::clamp(trk.dur_ms / max_track_end, 0.08F, std::max(0.08F, 1.0F - bar_start_ratio));
           View timeline_bar = Canvas([bar_start_ratio, bar_len_ratio, cat_col, track_bg = pal.hairline](PaintContext& p, Size sz) {
             p.DrawRect({0.0F, 1.0F, sz.width, std::max(3.0F, sz.height - 2.0F)}, track_bg, CornerRadii{2.0F});
             const float bx = sz.width * bar_start_ratio;

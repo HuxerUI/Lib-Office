@@ -414,7 +414,7 @@ Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController s
     status = StatusToast{app::strings::toast_opened, name};
   }
   if (first_error) status = std::move(first_error);
-  queue->pending = false;
+  queue->pending = !queue->files.empty();
 }
 
 ImageResource BadgeForFormat(DocumentFormat fmt) {

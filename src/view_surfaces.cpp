@@ -555,14 +555,14 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
 
   Views root;
   const HeaderFooterEditTarget hf_mode = controller.Word().HeaderFooterEditMode();
-  const std::uintptr_t cur_doc_ptr = reinterpret_cast<std::uintptr_t>(doc.get());
-  auto last_doc_ptr = UseState<std::uintptr_t>(std::uintptr_t{cur_doc_ptr});
+  const std::uint64_t cur_meta_rev = internal::ControllerAccess::MetaRevision(controller);
+  auto last_meta_rev = UseState<std::uint64_t>(std::uint64_t{cur_meta_rev});
   auto hf_variant = UseState(HeaderFooterVariant::Default);
   auto hf_hdr_val = UseState(TextEditingValue::FromText(word.header_text));
   auto hf_ftr_val = UseState(TextEditingValue::FromText(word.footer_text));
   auto hf_synced_key = UseState<std::string>("");
-  if (last_doc_ptr != cur_doc_ptr) {
-    last_doc_ptr = cur_doc_ptr;
+  if (last_meta_rev != cur_meta_rev) {
+    last_meta_rev = cur_meta_rev;
     hf_variant = HeaderFooterVariant::Default;
     dismiss_mini();
   } else if (hf_mode != HeaderFooterEditTarget::None) {
@@ -578,7 +578,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
                                                    : (cur_var == HeaderFooterVariant::Even ? word.even_page_header_text : word.header_text);
     const std::string cur_f = (cur_var == HeaderFooterVariant::First) ? word.first_page_footer_text
                                                    : (cur_var == HeaderFooterVariant::Even ? word.even_page_footer_text : word.footer_text);
-    const std::string doc_tag = std::to_string(cur_doc_ptr) + "|";
+    const std::string doc_tag = std::to_string(cur_meta_rev) + "|";
     const std::string sync_k = doc_tag + std::to_string(static_cast<int>(cur_var)) + "|" + cur_h + "|" + cur_f;
     const std::string prev_sk = hf_synced_key;
     if (prev_sk != sync_k) {
@@ -794,12 +794,14 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
               .With(Frame{.width = 86.0F, .height = 26.0F})),
     Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(pal.hairline)),
     Row {
-      MiniIconToggle(IconKind::Close, pal, false, editable, [controller, input_val, formula_text] {
+      MiniIconToggle(IconKind::Close, pal, false, editable, [controller, input_val, synced_draft, formula_text] {
         controller.Spreadsheet().SetFormulaEditingDraft(false, {});
+        synced_draft = std::string{};
         input_val = TextEditingValue::FromText(formula_text);
       }, 22.0F),
-      MiniIconToggle(IconKind::Check, pal, false, editable, [controller, input_val] {
+      MiniIconToggle(IconKind::Check, pal, false, editable, [controller, input_val, synced_draft] {
         controller.Spreadsheet().SetFormulaEditingDraft(false, {});
+        synced_draft = std::string{};
         controller.Spreadsheet().CommitFormulaBar(input_val->text);
       }, 22.0F),
       Text("fx")
@@ -1408,11 +1410,11 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
 
   auto doc_sp = internal::ControllerAccess::SharedDoc(controller);
   const auto labels = UseSlidePaintLabels();
-  const std::uintptr_t cur_doc_ptr = reinterpret_cast<std::uintptr_t>(doc_sp.get());
-  auto last_doc_ptr = UseState<std::uintptr_t>(std::uintptr_t{cur_doc_ptr});
+  const std::uint64_t cur_meta_rev = internal::ControllerAccess::MetaRevision(controller);
+  auto last_meta_rev = UseState<std::uint64_t>(std::uint64_t{cur_meta_rev});
   auto drag_from = UseState<std::optional<std::size_t>>(std::nullopt);
-  if (last_doc_ptr != cur_doc_ptr) {
-    last_doc_ptr = cur_doc_ptr;
+  if (last_meta_rev != cur_meta_rev) {
+    last_meta_rev = cur_meta_rev;
     drag_from = std::nullopt;
   }
   const float thumb_w = 154.0F;
@@ -1766,18 +1768,18 @@ View SlideNotesView(OfficeController controller, bool editable) {
   }
   const std::size_t idx = std::min(controller.Presentation().ActiveSlideIndex(), doc->AsPresentation()->slides.size() - 1);
   const std::string cur_notes = doc->AsPresentation()->slides[idx].NotesText();
-  const std::uintptr_t cur_doc_ptr = reinterpret_cast<std::uintptr_t>(doc);
+  const std::uint64_t cur_meta_rev = internal::ControllerAccess::MetaRevision(controller);
   const std::uint64_t doc_rev = internal::ControllerAccess::DocRevision(controller);
 
   auto notes_val = UseState(TextEditingValue::FromText(cur_notes));
   auto synced_idx = UseState(std::size_t{idx});
-  auto synced_doc_ptr = UseState<std::uintptr_t>(std::uintptr_t{cur_doc_ptr});
+  auto synced_meta_rev = UseState<std::uint64_t>(std::uint64_t{cur_meta_rev});
   auto synced_doc_rev = UseState<std::uint64_t>(std::uint64_t{doc_rev});
-  if (synced_idx != idx || synced_doc_ptr != cur_doc_ptr ||
+  if (synced_idx != idx || synced_meta_rev != cur_meta_rev ||
       (synced_doc_rev != doc_rev && notes_val->text != cur_notes)) {
     notes_val = TextEditingValue::FromText(cur_notes);
     synced_idx = idx;
-    synced_doc_ptr = cur_doc_ptr;
+    synced_meta_rev = cur_meta_rev;
     synced_doc_rev = doc_rev;
   }
 
@@ -1791,8 +1793,11 @@ View SlideNotesView(OfficeController controller, bool editable) {
           TextField(notes_val)
               .Placeholder(Tr(strings::ppt_notes_placeholder))
               .OnChanged([controller, notes_val](const TextEditingValue& v) {
+                const bool text_changed = notes_val->text != v.text;
                 notes_val = v;
-                controller.Presentation().EditActiveSlideNotes(v.text);
+                if (text_changed) {
+                  controller.Presentation().EditActiveSlideNotes(v.text);
+                }
               })
               .With(Grow(), Padding(EdgeInsets::Symmetric(8.0F, 0.0F)), Enabled{editable})),
   }.With(

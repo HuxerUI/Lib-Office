@@ -344,7 +344,7 @@ SlideText BuildSlideText(const Slide& slide, const SlideElement& el, Rect r, flo
     std::size_t offset = text.size();
     text += p.PlainText();
     for (const auto& run : p.runs) {
-      if (run.is_deletion) continue;
+      if (run.is_deletion || run.hidden) continue;
       if (!run.hyperlink.empty() && !run.text.empty()) {
         const auto start = AttributedText(text.substr(0, offset)).Length();
         links.push_back({{start, start + AttributedText(run.text).Length()}, run.hyperlink});
@@ -666,13 +666,15 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
             break;
           }
           case CustomPathOp::ArcTo: {
+            if (!std::isfinite(cmd.x) || !std::isfinite(cmd.y) || !std::isfinite(cmd.x1) || !std::isfinite(cmd.y1)) break;
             const float rx = std::max(0.5F, static_cast<float>(cmd.x) * sx);
             const float ry = std::max(0.5F, static_cast<float>(cmd.y) * sy);
+            const double clamped_sweep = std::clamp(cmd.y1, -720.0, 720.0);
             const float st_rad = static_cast<float>(cmd.x1 * 3.14159265358979323846 / 180.0);
-            const float sw_rad = static_cast<float>(cmd.y1 * 3.14159265358979323846 / 180.0);
+            const float sw_rad = static_cast<float>(clamped_sweep * 3.14159265358979323846 / 180.0);
             const float acx = cur.x - rx * std::cos(st_rad);
             const float acy = cur.y - ry * std::sin(st_rad);
-            const int segs = std::max(6, static_cast<int>(std::ceil(std::fabs(cmd.y1) / 15.0)));
+            const int segs = std::clamp(static_cast<int>(std::ceil(std::fabs(clamped_sweep) / 15.0)), 6, 96);
             for (int si = 1; si <= segs; ++si) {
               const float a = st_rad + sw_rad * (static_cast<float>(si) / static_cast<float>(segs));
               cur = {acx + rx * std::cos(a), acy + ry * std::sin(a)};
@@ -902,10 +904,10 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
   }
   auto text = BuildSlideText(slide, el, r, scale, theme);
   if (text.text.Length() && text.bounds.width > 0 && text.bounds.height > 0) {
-    if (!slide.layout_part.empty() && el.paragraphs.size() > 1 && !std::any_of(el.paragraphs.begin(), el.paragraphs.end(), [](const auto& p) {
+    auto measurer = TextMeasurer::Create();
+    if (measurer && !slide.layout_part.empty() && el.paragraphs.size() > 1 && !std::any_of(el.paragraphs.begin(), el.paragraphs.end(), [](const auto& p) {
           return std::any_of(p.runs.begin(), p.runs.end(), [](const auto& run) { return !run.hyperlink.empty(); });
         })) {
-      auto measurer = TextMeasurer::Create();
       struct ParagraphBox {
         Rect rect;
         AttributedText value;
@@ -970,6 +972,8 @@ struct StageSharedState {
   State<PointerCursorKind> cursor_kind;
   Point window_origin{};
   float stage_width = 0.0F;
+  std::weak_ptr<const OfficeDocument> stage_document;
+  std::size_t stage_slide = 0;
   std::optional<LayerId> active_edit_layer;
   bool inline_edit_active = false;
   std::function<void(std::size_t, std::size_t, std::string, Rect, float, TextAlign)> open_inline_editor;
@@ -1945,9 +1949,14 @@ View PopupSlideTextEditor(PopupContext ctx, std::shared_ptr<StageSharedState> sh
                TextField(val)
                    .Align(align)
                    .LineLimits(TextFieldLineLimits::MultiLine(1, 8))
-                   .OnChanged([shared, element_index, val](const TextEditingValue& v) {
+                   .OnChanged([shared, slide_index, element_index, val](const TextEditingValue& v) {
+                     const bool text_changed = val->text != v.text;
                      val = v;
-                     shared->controller.Presentation().EditElementText(element_index, v.text);
+                     if (text_changed &&
+                         shared->controller.Presentation().ActiveSlideIndex() == slide_index &&
+                         shared->controller.Presentation().EditElementText(element_index, v.text)) {
+                       shared->stage_document = ControllerAccess::SharedDoc(shared->controller);
+                     }
                    })
                    .With(Frame{.width = std::max(96.0F, rect.width),
                                .height = std::max(32.0F, rect.height)},
@@ -2007,9 +2016,14 @@ View PopupSlideTableCellEditor(PopupContext ctx, std::shared_ptr<StageSharedStat
 
   return Theme(def,
                TextField(val)
-                   .OnChanged([shared, element_index, row, col, val](const TextEditingValue& v) {
+                   .OnChanged([shared, slide_index, element_index, row, col, val](const TextEditingValue& v) {
+                     const bool text_changed = val->text != v.text;
                      val = v;
-                     shared->controller.Presentation().EditActiveTableCell(element_index, row, col, v.text);
+                     if (text_changed &&
+                         shared->controller.Presentation().ActiveSlideIndex() == slide_index &&
+                         shared->controller.Presentation().EditActiveTableCell(element_index, row, col, v.text)) {
+                       shared->stage_document = ControllerAccess::SharedDoc(shared->controller);
+                     }
                    })
                    .OnSubmitted(done)
                    .With(Frame{.width = std::max(72.0F, rect.width), .height = std::max(24.0F, rect.height)},
@@ -2051,23 +2065,27 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
   shared->edit_popup = edit_popup;
   shared->cursor_kind = cursor_kind;
 
+  std::weak_ptr<StageSharedState> weak_shared(shared);
   if (!shared->close_inline_editor) {
-    shared->close_inline_editor = [shared] {
-      if (shared->active_edit_layer) {
-        const LayerId lid = *shared->active_edit_layer;
-        shared->active_edit_layer.reset();
-        shared->inline_edit_active = false;
-        (void)shared->edit_popup.Dismiss(lid);
+    shared->close_inline_editor = [weak_shared] {
+      auto s = weak_shared.lock();
+      if (!s) return;
+      if (s->active_edit_layer) {
+        const LayerId lid = *s->active_edit_layer;
+        s->active_edit_layer.reset();
+        s->inline_edit_active = false;
+        (void)s->edit_popup.Dismiss(lid);
       } else {
-        shared->inline_edit_active = false;
+        s->inline_edit_active = false;
       }
     };
   }
   if (!shared->open_inline_editor) {
-    shared->open_inline_editor = [shared](std::size_t si, std::size_t ei, std::string init_txt,
-                                          Rect rect, float fs, TextAlign ta) {
-      if (!shared->editable) return;
-      if (shared->close_inline_editor) shared->close_inline_editor();
+    shared->open_inline_editor = [weak_shared](std::size_t si, std::size_t ei, std::string init_txt,
+                                               Rect rect, float fs, TextAlign ta) {
+      auto s = weak_shared.lock();
+      if (!s || !s->editable) return;
+      if (s->close_inline_editor) s->close_inline_editor();
 
       auto finalized = std::make_shared<bool>(false);
       auto layer_box = std::make_shared<std::optional<LayerId>>();
@@ -2078,38 +2096,43 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
       pop_opts.viewport_margin = 4.0F;
       pop_opts.dismiss_on_outside_press = true;
       pop_opts.dismiss_on_cancel = true;
-      pop_opts.on_dismiss_request = [shared, finalized, layer_box] {
+      pop_opts.on_dismiss_request = [weak_shared, finalized, layer_box] {
+        auto st = weak_shared.lock();
+        if (!st) return;
         if (!*finalized) {
           *finalized = true;
-          shared->inline_edit_active = false;
-          shared->active_edit_layer.reset();
+          st->inline_edit_active = false;
+          st->active_edit_layer.reset();
         }
         if (*layer_box) {
-          (void)shared->edit_popup.Dismiss(**layer_box);
+          (void)st->edit_popup.Dismiss(**layer_box);
         }
-        (void)shared->stage_handle.RequestFocus(false);
+        (void)st->stage_handle.RequestFocus(false);
       };
 
       const Point win_pt{
-          std::max(4.0F, shared->window_origin.x + rect.x),
-          std::max(4.0F, shared->window_origin.y + rect.y),
+          std::max(4.0F, s->window_origin.x + rect.x),
+          std::max(4.0F, s->window_origin.y + rect.y),
       };
-      const LayerId lid = shared->edit_popup.ShowAt(
+      s->stage_document = ControllerAccess::SharedDoc(s->controller);
+      s->stage_slide = si;
+      const LayerId lid = s->edit_popup.ShowAt(
           win_pt,
-          [shared, si, ei, init_txt = std::move(init_txt), rect, fs, ta, finalized](PopupContext ctx) -> View {
-            return PopupSlideTextEditor(ctx, shared, si, ei, init_txt, rect, fs, ta, finalized);
+          [s, si, ei, init_txt = std::move(init_txt), rect, fs, ta, finalized](PopupContext ctx) -> View {
+            return PopupSlideTextEditor(ctx, s, si, ei, init_txt, rect, fs, ta, finalized);
           },
           std::move(pop_opts));
       *layer_box = lid;
-      shared->active_edit_layer = lid;
-      shared->inline_edit_active = true;
+      s->active_edit_layer = lid;
+      s->inline_edit_active = true;
     };
   }
   if (!shared->open_table_cell_editor) {
-    shared->open_table_cell_editor = [shared](std::size_t si, std::size_t ei, std::size_t r, std::size_t c,
-                                              std::string init_txt, Rect rect) {
-      if (!shared->editable) return;
-      if (shared->close_inline_editor) shared->close_inline_editor();
+    shared->open_table_cell_editor = [weak_shared](std::size_t si, std::size_t ei, std::size_t r, std::size_t c,
+                                                   std::string init_txt, Rect rect) {
+      auto s = weak_shared.lock();
+      if (!s || !s->editable) return;
+      if (s->close_inline_editor) s->close_inline_editor();
       auto finalized = std::make_shared<bool>(false);
       auto layer_box = std::make_shared<std::optional<LayerId>>();
       PopupOptions pop_opts;
@@ -2118,42 +2141,42 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
       pop_opts.viewport_margin = 4.0F;
       pop_opts.dismiss_on_outside_press = true;
       pop_opts.dismiss_on_cancel = true;
-      pop_opts.on_dismiss_request = [shared, finalized, layer_box] {
+      pop_opts.on_dismiss_request = [weak_shared, finalized, layer_box] {
+        auto st = weak_shared.lock();
+        if (!st) return;
         if (!*finalized) {
           *finalized = true;
-          shared->inline_edit_active = false;
-          shared->active_edit_layer.reset();
+          st->inline_edit_active = false;
+          st->active_edit_layer.reset();
         }
-        if (*layer_box) (void)shared->edit_popup.Dismiss(**layer_box);
-        (void)shared->stage_handle.RequestFocus(false);
+        if (*layer_box) (void)st->edit_popup.Dismiss(**layer_box);
+        (void)st->stage_handle.RequestFocus(false);
       };
       const Point win_pt{
-          std::max(4.0F, shared->window_origin.x + rect.x),
-          std::max(4.0F, shared->window_origin.y + rect.y),
+          std::max(4.0F, s->window_origin.x + rect.x),
+          std::max(4.0F, s->window_origin.y + rect.y),
       };
-      const LayerId lid = shared->edit_popup.ShowAt(
+      s->stage_document = ControllerAccess::SharedDoc(s->controller);
+      s->stage_slide = si;
+      const LayerId lid = s->edit_popup.ShowAt(
           win_pt,
-          [shared, si, ei, r, c, init_txt = std::move(init_txt), rect, finalized](PopupContext ctx) -> View {
-            return PopupSlideTableCellEditor(ctx, shared, si, ei, r, c, init_txt, rect, finalized);
+          [s, si, ei, r, c, init_txt = std::move(init_txt), rect, finalized](PopupContext ctx) -> View {
+            return PopupSlideTableCellEditor(ctx, s, si, ei, r, c, init_txt, rect, finalized);
           },
           std::move(pop_opts));
       *layer_box = lid;
-      shared->active_edit_layer = lid;
-      shared->inline_edit_active = true;
+      s->active_edit_layer = lid;
+      s->inline_edit_active = true;
     };
   }
 
-  const std::uintptr_t doc_ptr = reinterpret_cast<std::uintptr_t>(doc.get());
+  // Inline edits advance the document snapshot without leaving the current slide.
   const std::size_t active_slide = std::min(controller.Presentation().ActiveSlideIndex(), pres.slides.size() - 1);
-  auto last_doc_ptr = UseState<std::uintptr_t>(std::uintptr_t{doc_ptr});
-  auto last_slide_idx = UseState<std::size_t>(std::size_t{active_slide});
-  if (last_doc_ptr != doc_ptr || last_slide_idx != active_slide) {
-    last_doc_ptr = doc_ptr;
-    last_slide_idx = active_slide;
-    if (shared->inline_edit_active && shared->close_inline_editor) {
-      shared->close_inline_editor();
-    }
+  if (shared->inline_edit_active && (shared->stage_document.lock() != doc || shared->stage_slide != active_slide)) {
+    if (shared->close_inline_editor) shared->close_inline_editor();
   }
+  shared->stage_document = doc;
+  shared->stage_slide = active_slide;
 
   const PointerCursorKind cur_cursor = cursor_kind;
   auto drop_tasks = UseTaskScope();
@@ -2356,7 +2379,7 @@ public:
         drawing_ink_ = true;
         (*shared_->strokes_by_slide)[idx].push_back(InkStroke{.highlighter = (tool == 2), .norm_points = {to_norm(ev.position)}});
         InvalidatePaint();
-        return PointerResult::Handled;
+        return PointerResult::Capture;
       }
       if (ev.type == PointerEventType::Move && drawing_ink_) {
         auto& vec = (*shared_->strokes_by_slide)[idx];

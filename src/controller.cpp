@@ -92,6 +92,10 @@ ControllerAccess::SheetRowLookup(const OfficeController& ctrl, std::size_t sheet
   return st.sheet_row_maps[sheet_index];
 }
 
+std::uint64_t ControllerAccess::MetaRevision(const OfficeController& ctrl) {
+  return ctrl.impl_->ObserveMeta();
+}
+
 std::uint64_t ControllerAccess::DocRevision(const OfficeController& ctrl) {
   return ctrl.impl_->ObserveDoc();
 }
@@ -107,7 +111,10 @@ void ControllerAccess::SetWordPageMetrics(const OfficeController& ctrl, std::siz
   if (ctrl.impl_->word_active_page != ap || ctrl.impl_->word_page_count != tp) {
     ctrl.impl_->word_active_page = ap;
     ctrl.impl_->word_page_count = tp;
-    ctrl.impl_->NotifyUiChanged();
+    ++ctrl.impl_->plain_ui_rev;
+    if (ctrl.impl_->ui_rev_state.has_value()) {
+      *ctrl.impl_->ui_rev_state = UiRev{ctrl.impl_->plain_ui_rev};
+    }
   }
 }
 
@@ -291,18 +298,19 @@ OfficeResult<void> OfficeController::Save(const File& destination, WriteOptions 
 
 Task<OfficeResult<void>> OfficeController::SaveAsync(File destination,
                                                      WriteOptions options) const {
-  if (!impl_->doc) {
+  auto impl = impl_;
+  if (!impl || !impl->doc) {
     co_return OfficeResult<void>::Failure(
         {OfficeErrorCode::InvalidArgument, "No document loaded", {}, std::nullopt});
   }
-  if (options.password.empty() && !impl_->document_password.empty()) {
-    options.password = impl_->document_password;
+  if (options.password.empty() && !impl->document_password.empty()) {
+    options.password = impl->document_password;
   }
-  auto snap = impl_->doc;
+  auto snap = impl->doc;
   auto res = co_await snap->SaveAsync(std::move(destination), options);
-  if (res.Succeeded()) {
-    impl_->dirty = false;
-    impl_->NotifyDocChanged(false);
+  if (res.Succeeded() && impl->doc == snap) {
+    impl->dirty = false;
+    impl->NotifyDocChanged(false);
   }
   co_return res;
 }
@@ -363,8 +371,10 @@ void OfficeController::SetZoom(float scale) const {
   const float clamped = std::clamp(scale, 0.5F, 3.0F);
   if (std::fabs(clamped - impl_->zoom) > 0.001F) {
     impl_->zoom = clamped;
-    if (auto* wb = impl_->doc ? impl_->doc->AsWorkbook() : nullptr; wb && impl_->active_sheet < wb->sheets.size()) {
-      wb->sheets[impl_->active_sheet].zoom_percent = static_cast<std::uint32_t>(std::round(clamped * 100));
+    if (impl_->doc && impl_->doc->AsWorkbook() && impl_->active_sheet < impl_->doc->AsWorkbook()->sheets.size()) {
+      impl_->DetachForCoalescedTyping();
+      impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].zoom_percent =
+          static_cast<std::uint32_t>(std::round(clamped * 100));
     }
     impl_->NotifyUiChanged();
   }
@@ -906,19 +916,30 @@ std::string OfficeController::CopySelectionText() const {
       const std::uint32_t r1 = std::max(sel.anchor_row, sel.end_row);
       const std::uint32_t c0 = std::min(sel.anchor_col, sel.end_col);
       const std::uint32_t c1 = std::max(sel.anchor_col, sel.end_col);
+      const std::uint32_t eff_r1 = std::min(r1, std::max(r0, std::max(sh.max_row, r0)));
+      const std::uint32_t eff_c1 = std::min(c1, std::max(c0, std::max(sh.max_col, c0)));
+      const std::uint64_t total_cells =
+          static_cast<std::uint64_t>(eff_r1 - r0 + 1) * static_cast<std::uint64_t>(eff_c1 - c0 + 1);
+      constexpr std::uint64_t kMaxCopyCells = 100'000;
 
       auto& clip = impl_->copied_sheet_range;
       clip.src_row = r0;
       clip.src_col = c0;
-      clip.row_count = r1 - r0 + 1;
-      clip.col_count = c1 - c0 + 1;
-      clip.cells.assign(clip.row_count, std::vector<std::optional<OfficeCell>>(clip.col_count));
-      for (std::uint32_t r = r0; r <= r1; ++r) {
-        for (std::uint32_t c = c0; c <= c1; ++c) {
-          if (const OfficeCell* cell = sh.CellAt(r, c)) {
-            clip.cells[r - r0][c - c0] = *cell;
+      if (total_cells <= kMaxCopyCells) {
+        clip.row_count = eff_r1 - r0 + 1;
+        clip.col_count = eff_c1 - c0 + 1;
+        clip.cells.assign(clip.row_count, std::vector<std::optional<OfficeCell>>(clip.col_count));
+        for (std::uint32_t r = r0; r <= eff_r1; ++r) {
+          for (std::uint32_t c = c0; c <= eff_c1; ++c) {
+            if (const OfficeCell* cell = sh.CellAt(r, c)) {
+              clip.cells[r - r0][c - c0] = *cell;
+            }
           }
         }
+      } else {
+        clip.row_count = 0;
+        clip.col_count = 0;
+        clip.cells.clear();
       }
 
       if (r0 == r1 && c0 == c1) {
@@ -926,10 +947,14 @@ std::string OfficeController::CopySelectionText() const {
         clip.plain_tsv = c ? c->FormulaBarText() : std::string{};
         return clip.plain_tsv;
       }
+      if (total_cells > kMaxCopyCells) {
+        clip.plain_tsv.clear();
+        return {};
+      }
       std::string tsv;
-      for (std::uint32_t r = r0; r <= r1; ++r) {
+      for (std::uint32_t r = r0; r <= eff_r1; ++r) {
         if (r > r0) tsv += '\n';
-        for (std::uint32_t c = c0; c <= c1; ++c) {
+        for (std::uint32_t c = c0; c <= eff_c1; ++c) {
           if (c > c0) tsv += '\t';
           if (const OfficeCell* cell = sh.CellAt(r, c)) tsv += cell->DisplayText();
         }
@@ -1169,15 +1194,33 @@ bool OfficeController::PasteRichAtSelection(std::string_view fallback_plain_text
   }
 
   if (cur_blocks[impl_->selected_block].kind == BlockKind::Table) {
-    const std::size_t r = impl_->word_selection.in_table_cell ? impl_->word_selection.focus_row : impl_->selected_table_row;
-    const std::size_t c = impl_->word_selection.in_table_cell ? impl_->word_selection.focus_col : impl_->selected_table_col;
-    const std::size_t su = impl_->word_selection.in_table_cell ? std::get<2>(impl_->word_selection.OrderedTableStart()) : 0;
-    const std::size_t eu = impl_->word_selection.in_table_cell ? std::get<2>(impl_->word_selection.OrderedTableEnd()) : 0;
+    const auto& ro_tbl = cur_blocks[impl_->selected_block].table;
+    if (ro_tbl.rows.empty()) return false;
+    const std::size_t raw_r = impl_->word_selection.in_table_cell ? impl_->word_selection.focus_row : impl_->selected_table_row;
+    const std::size_t raw_c = impl_->word_selection.in_table_cell ? impl_->word_selection.focus_col : impl_->selected_table_col;
+    if (raw_r >= ro_tbl.rows.size() || ro_tbl.rows[raw_r].cells.empty() || raw_c >= ro_tbl.rows[raw_r].cells.size()) {
+      return false;
+    }
+    const std::size_t r = raw_r;
+    const std::size_t c = raw_c;
+    const bool same_cell_sel = impl_->word_selection.in_table_cell &&
+                               impl_->word_selection.anchor_row == impl_->word_selection.focus_row &&
+                               impl_->word_selection.anchor_col == impl_->word_selection.focus_col;
+    const std::size_t su = same_cell_sel ? std::get<2>(impl_->word_selection.OrderedTableStart()) : 0;
+    const std::size_t eu = same_cell_sel ? std::get<2>(impl_->word_selection.OrderedTableEnd()) : 0;
     if (eu > su) {
       Word().ReplaceTableCellRange(impl_->selected_block, r, c, su, eu, "");
+      impl_->DetachForCoalescedTyping();
+    } else {
+      impl_->PushUndoAndDetach();
     }
-    impl_->PushUndoAndDetach();
-    auto& cell = impl_->doc->AsWord()->blocks[impl_->selected_block].table.rows[r].cells[c];
+    auto& det_blocks = impl_->doc->AsWord()->blocks;
+    if (impl_->selected_block >= det_blocks.size() || det_blocks[impl_->selected_block].kind != BlockKind::Table) {
+      return false;
+    }
+    auto& det_tbl = det_blocks[impl_->selected_block].table;
+    if (r >= det_tbl.rows.size() || c >= det_tbl.rows[r].cells.size()) return false;
+    auto& cell = det_tbl.rows[r].cells[c];
     if (cell.paragraphs.empty()) cell.paragraphs.emplace_back();
     std::size_t target_p = 0;
     std::size_t local_u16 = su;

@@ -3303,7 +3303,8 @@ View FontSettingsPopoverBody(OfficeController controller, OfficePalette pal, Pop
             fs.font_family = fam_val->text;
             fs.font_size_pt = ParseDoubleSafe(sz_val->text, 11.0);
             fs.char_spacing_pt = ParseDoubleSafe(sp_val->text, 0.0);
-            fs.char_scale_percent = static_cast<int>(std::llround(ParseDoubleSafe(sc_val->text, 100.0)));
+            fs.char_scale_percent = static_cast<int>(
+                std::llround(std::clamp(ParseDoubleSafe(sc_val->text, 100.0), 1.0, 600.0)));
             fs.bold = static_cast<bool>(b_st);
             fs.italic = static_cast<bool>(i_st);
             fs.underline = static_cast<bool>(u_st);

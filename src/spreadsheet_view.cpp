@@ -3,6 +3,7 @@
 #include "internal/controller_access.h"
 #include "internal/paint.h"
 #include "internal/opc.h"
+#include "internal/text_util.h"
 
 #include <huxerui_office_resources.h>
 
@@ -84,6 +85,7 @@ struct SpreadsheetSharedState {
   Point window_origin{};
   Size scroll_extent{};
   std::optional<LayerId> active_edit_layer;
+  std::shared_ptr<bool> active_edit_finalized;
   bool inline_edit_active = false;
   SpreadsheetContextTarget last_ctx_target = SpreadsheetContextTarget::Cell;
   std::uint32_t last_ctx_row = 1;
@@ -806,6 +808,7 @@ public:
     const StrokeStyle line2{.width = 2.0F};
 
     auto lookup_cell = [&](std::uint32_t r, std::uint32_t c) -> const OfficeCell* {
+      if (!row_lookup) return nullptr;
       if (auto it = row_lookup->find(r); it != row_lookup->end() && it->second < ws.rows.size()) {
         for (const auto& cc : ws.rows[it->second].cells) {
           if (cc.col == c) return &cc;
@@ -1318,9 +1321,17 @@ public:
         if (in_spill) {
           std::uint32_t sp_r0 = sel.anchor_row;
           std::uint32_t sp_c0 = sel.anchor_col;
-          while (sp_r0 > 1 && is_spill_member(sp_r0, sp_c0)) --sp_r0;
+          while (sp_r0 > 1 && is_spill_member(sp_r0, sp_c0) &&
+                 (is_spill_member(sp_r0 - 1, sp_c0) ||
+                  (lookup_cell(sp_r0 - 1, sp_c0) && !lookup_cell(sp_r0 - 1, sp_c0)->formula.empty()))) {
+            --sp_r0;
+          }
           if (!lookup_cell(sp_r0, sp_c0) || lookup_cell(sp_r0, sp_c0)->formula.empty()) {
-            while (sp_c0 > 1 && is_spill_member(sp_r0, sp_c0)) --sp_c0;
+            while (sp_c0 > 1 && is_spill_member(sp_r0, sp_c0) &&
+                   (is_spill_member(sp_r0, sp_c0 - 1) ||
+                    (lookup_cell(sp_r0, sp_c0 - 1) && !lookup_cell(sp_r0, sp_c0 - 1)->formula.empty()))) {
+              --sp_c0;
+            }
           }
           std::uint32_t sp_r1 = sp_r0;
           std::uint32_t sp_c1 = sp_c0;
@@ -1602,7 +1613,11 @@ public:
         if (!rect.Intersects({0, 0, bounds.width, bounds.height})) continue;
         if (!drawing.image_id.empty()) {
           auto bytes = PackageImpl::ReadMedia(*doc, drawing.image_id);
-          if (bytes.Succeeded()) paint.DrawImage(ImageAsset::CopyEncoded(bytes.Value()), rect);
+          if (bytes.Succeeded() && !bytes.Value().empty()) {
+            try {
+              paint.DrawImage(ImageAsset::CopyEncoded(bytes.Value()), rect);
+            } catch (...) {}
+          }
         } else {
           if (!drawing.fill_rgb.empty()) paint.DrawRect(rect, ParseHexColor(drawing.fill_rgb, Color::White()));
           paint.DrawText(rect, drawing.text, TextStyle{Font::System(11 * scale), ink});
@@ -1711,14 +1726,18 @@ private:
     GridMetrics m;
     m.zoom = shared_->controller.Zoom();
     const auto base = BaseGridDimensions(shared_->options, m.zoom);
-    m.default_row_h = ws.default_row_height_pt ? static_cast<float>(*ws.default_row_height_pt / 0.75) * m.zoom : base.row_height;
-    m.default_col_w = ws.default_col_width_px ? static_cast<float>(*ws.default_col_width_px) * m.zoom : base.column_width;
+    m.default_row_h = ws.default_row_height_pt
+                          ? std::max(1.0F, static_cast<float>(*ws.default_row_height_pt / 0.75) * m.zoom)
+                          : base.row_height;
+    m.default_col_w = ws.default_col_width_px
+                          ? std::max(1.0F, static_cast<float>(*ws.default_col_width_px) * m.zoom)
+                          : base.column_width;
     m.row_hdr_w = base.row_header_width;
     m.col_hdr_h = base.row_height;
     m.total_rows = std::max(shared_->options.min_display_rows, ws.max_row + 30);
     m.total_cols = std::max<std::uint32_t>({shared_->options.min_display_cols, ws.max_col + 12, 36U});
-    m.frozen_rows = std::min<std::uint32_t>(ws.frozen_rows, 64U);
-    m.frozen_cols = std::min<std::uint32_t>(ws.frozen_cols, 64U);
+    m.frozen_rows = std::min<std::uint32_t>({ws.frozen_rows, 64U, m.total_rows});
+    m.frozen_cols = std::min<std::uint32_t>({ws.frozen_cols, 64U, m.total_cols});
 
     m.col_x.resize(m.total_cols + 1, 0.0F);
     for (std::uint32_t c = 1; c <= m.total_cols; ++c) {
@@ -1740,7 +1759,7 @@ private:
       if (sr.hidden) {
         m.custom_rows.push_back({sr.row_index, 0.0F});
       } else if (sr.height_pt.has_value()) {
-        m.custom_rows.push_back({sr.row_index, static_cast<float>(*sr.height_pt / 0.75) * m.zoom});
+        m.custom_rows.push_back({sr.row_index, std::max(1.0F, static_cast<float>(*sr.height_pt / 0.75) * m.zoom)});
       }
     }
     if (m.custom_rows.size() > 1) {
@@ -2243,8 +2262,8 @@ View PopupCellEditor(PopupContext ctx, std::shared_ptr<SpreadsheetSharedState> s
                       if (ev.key == Key::Enter && ev.modifiers.alt) {
                         TextEditingValue next = val;
                         next.text.push_back('\n');
-                        next.selection = {static_cast<TextOffset>(next.text.size()),
-                                          static_cast<TextOffset>(next.text.size())};
+                        const auto u16_end = static_cast<TextOffset>(Utf8ToUtf16Len(next.text));
+                        next.selection = {u16_end, u16_end};
                         val = next;
                         *draft = next.text;
                         return true;
@@ -2317,22 +2336,31 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
   shared->scroll_y = scroll_y;
   shared->cursor_kind = cursor_kind;
 
+  std::weak_ptr<SpreadsheetSharedState> weak_shared(shared);
   if (!shared->close_inline_editor) {
-    shared->close_inline_editor = [shared] {
-      if (shared->active_edit_layer) {
-        const LayerId lid = *shared->active_edit_layer;
-        shared->active_edit_layer.reset();
-        shared->inline_edit_active = false;
-        (void)shared->edit_popup.Dismiss(lid);
+    shared->close_inline_editor = [weak_shared] {
+      auto s = weak_shared.lock();
+      if (!s) return;
+      if (s->active_edit_finalized) {
+        *s->active_edit_finalized = true;
+        s->active_edit_finalized.reset();
+      }
+      s->controller.Spreadsheet().SetFormulaEditingDraft(false, {});
+      if (s->active_edit_layer) {
+        const LayerId lid = *s->active_edit_layer;
+        s->active_edit_layer.reset();
+        s->inline_edit_active = false;
+        (void)s->edit_popup.Dismiss(lid);
       } else {
-        shared->inline_edit_active = false;
+        s->inline_edit_active = false;
       }
     };
   }
   if (!shared->open_inline_editor) {
-    shared->open_inline_editor = [shared](std::uint32_t r, std::uint32_t c, std::string init_txt, Rect rect) {
-      if (!shared->options.editable) return;
-      if (shared->close_inline_editor) shared->close_inline_editor();
+    shared->open_inline_editor = [weak_shared](std::uint32_t r, std::uint32_t c, std::string init_txt, Rect rect) {
+      auto s = weak_shared.lock();
+      if (!s || !s->options.editable) return;
+      if (s->close_inline_editor) s->close_inline_editor();
 
       auto draft = std::make_shared<std::string>(init_txt);
       auto finalized = std::make_shared<bool>(false);
@@ -2344,44 +2372,49 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
       pop_opts.viewport_margin = 2.0F;
       pop_opts.dismiss_on_outside_press = true;
       pop_opts.dismiss_on_cancel = true;
-      pop_opts.on_dismiss_request = [shared, r, c, orig = init_txt, draft, finalized, layer_box] {
+      pop_opts.on_dismiss_request = [weak_shared, r, c, orig = init_txt, draft, finalized, layer_box] {
+        auto st = weak_shared.lock();
+        if (!st) return;
         if (!*finalized) {
           *finalized = true;
-          shared->inline_edit_active = false;
-          shared->active_edit_layer.reset();
+          st->inline_edit_active = false;
+          st->active_edit_layer.reset();
+          st->active_edit_finalized.reset();
+          st->controller.Spreadsheet().SetFormulaEditingDraft(false, {});
           if (*draft != orig) {
-            shared->controller.Spreadsheet().EditCell(r, c, *draft);
+            st->controller.Spreadsheet().EditCell(r, c, *draft);
           }
         }
         if (*layer_box) {
-          (void)shared->edit_popup.Dismiss(**layer_box);
+          (void)st->edit_popup.Dismiss(**layer_box);
         }
-        (void)shared->grid_handle.RequestFocus(false);
+        (void)st->grid_handle.RequestFocus(false);
       };
 
       const Point win_pt{
-          std::max(2.0F, shared->window_origin.x + rect.x),
-          std::max(2.0F, shared->window_origin.y + rect.y),
+          std::max(2.0F, s->window_origin.x + rect.x),
+          std::max(2.0F, s->window_origin.y + rect.y),
       };
-      const LayerId lid = shared->edit_popup.ShowAt(
+      const LayerId lid = s->edit_popup.ShowAt(
           win_pt,
-          [shared, r, c, init_txt = std::move(init_txt), rect, draft, finalized](PopupContext ctx) -> View {
-            return PopupCellEditor(ctx, shared, r, c, init_txt, rect, draft, finalized);
+          [s, r, c, init_txt = std::move(init_txt), rect, draft, finalized](PopupContext ctx) -> View {
+            return PopupCellEditor(ctx, s, r, c, init_txt, rect, draft, finalized);
           },
           std::move(pop_opts));
       *layer_box = lid;
-      shared->active_edit_layer = lid;
-      shared->inline_edit_active = true;
+      s->active_edit_layer = lid;
+      s->active_edit_finalized = finalized;
+      s->inline_edit_active = true;
     };
   }
 
-  const std::uintptr_t doc_ptr = reinterpret_cast<std::uintptr_t>(controller.Document());
-  auto last_doc_ptr = UseState<std::uintptr_t>(std::uintptr_t{doc_ptr});
-  if (last_sheet != active_sheet || last_doc_ptr != doc_ptr) {
+  const std::uint64_t meta_rev = ControllerAccess::MetaRevision(controller);
+  auto last_meta_rev = UseState<std::uint64_t>(std::uint64_t{meta_rev});
+  if (last_sheet != active_sheet || last_meta_rev != meta_rev) {
     scroll_x = 0.0F;
     scroll_y = 0.0F;
     last_sheet = active_sheet;
-    last_doc_ptr = doc_ptr;
+    last_meta_rev = meta_rev;
     if (shared->inline_edit_active && shared->close_inline_editor) {
       shared->close_inline_editor();
     }

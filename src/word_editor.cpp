@@ -960,28 +960,32 @@ struct WordLayoutEngine {
                 continue_table(r, minimum);
                 continue;
               }
-              // Break at a line boundary shared by the cells whenever the row can be split.
-              float cut = used + room;
-              float last_cut;
-              do {
-                last_cut = cut;
-                for (const auto& cell : grid[r]) {
-                  if (!cell.layout || cell.skip || cell.row_span > 1) continue;
-                  const float inset = cell.Inset(rh);
-                  const auto lines = cell.layout->Lines();
-                  const auto next = std::lower_bound(lines.begin(), lines.end(), cut - inset - 0.01F,
-                      [](const auto& line, float y) { return line.bounds.y < y; });
-                  if (next == lines.begin()) continue;
-                  const auto& line = (next - 1)->bounds;
-                  if (inset + line.y + line.height > cut + 0.01F) cut = inset + line.y;
+              if (room <= 0.05F) {
+                part_h = rh - used;
+              } else {
+                // Break at a line boundary shared by the cells whenever the row can be split.
+                float cut = used + room;
+                float last_cut;
+                do {
+                  last_cut = cut;
+                  for (const auto& cell : grid[r]) {
+                    if (!cell.layout || cell.skip || cell.row_span > 1) continue;
+                    const float inset = cell.Inset(rh);
+                    const auto lines = cell.layout->Lines();
+                    const auto next = std::lower_bound(lines.begin(), lines.end(), cut - inset - 0.01F,
+                        [](const auto& line, float y) { return line.bounds.y < y; });
+                    if (next == lines.begin()) continue;
+                    const auto& line = (next - 1)->bounds;
+                    if (inset + line.y + line.height > cut + 0.01F) cut = inset + line.y;
+                  }
+                } while (cut < last_cut && cut > used + 0.01F);
+                if (cut <= used + 0.01F && !fresh) {
+                  fresh = true;
+                  continue_table(r, std::min(capacity, rh));
+                  continue;
                 }
-              } while (cut < last_cut && cut > used + 0.01F);
-              if (cut <= used + 0.01F && !fresh) {
-                fresh = true;
-                continue_table(r, std::min(capacity, rh));
-                continue;
+                part_h = cut > used + 0.01F ? cut - used : std::max(0.5F, room);
               }
-              part_h = cut > used + 0.01F ? cut - used : room;
             }
             row_parts[r].push_back({seg_page_idx, seg_tx, cur_row_y, part_h});
             cur_row_y += part_h;
@@ -1346,6 +1350,14 @@ struct WordLayoutEngine {
           vis.bounds.x += d.x; vis.bounds.y += d.y;
         }
       }
+      for (auto& eq : equations) {
+        if (eq.page_index < page_deltas.size()) {
+          const Point d = page_deltas[eq.page_index];
+          eq.bounds.x += d.x; eq.bounds.y += d.y;
+          eq.dropdown_rect.x += d.x; eq.dropdown_rect.y += d.y;
+          eq.content_origin.x += d.x; eq.content_origin.y += d.y;
+        }
+      }
       next_page_y = row_y;
     }
 
@@ -1437,7 +1449,8 @@ struct WordLayoutEngine {
     const auto& sl = slots[best];
     if (!sl.layout) return TextPosition{sl.doc_start, TextAffinity::Downstream};
     const auto origin = nearest->text_origin;
-    const auto y = std::clamp(doc_point.y, nearest->box_rect.y, nearest->box_rect.y + nearest->box_rect.height - 0.01F);
+    const float max_y = std::max(nearest->box_rect.y, nearest->box_rect.y + nearest->box_rect.height - 0.01F);
+    const auto y = std::clamp(doc_point.y, nearest->box_rect.y, max_y);
     const TextPosition local = sl.layout->HitTest({doc_point.x - origin.x, y - origin.y});
     return TextPosition{sl.doc_start + std::clamp<TextOffset>(local.offset, 0, sl.Length()), local.affinity};
   }
@@ -1497,6 +1510,8 @@ public:
   void Detach() { node_ = nullptr; }
 
   void AttachNode(ViewNode& node) { node_ = &node; }
+
+  bool IsAttached() const noexcept { return node_ != nullptr && shared_ != nullptr; }
 
   WordLayoutEngine& Layout() { return layout_; }
 
@@ -1785,12 +1800,16 @@ public:
   }
 
   TextInputApplyResult ApplyTextInput(const TextInputCommandBatch& batch) override {
+    if (!IsAttached()) {
+      return {TextInputResultCode::Rejected};
+    }
     if (batch.session_id == 0 || batch.session_id != session_id_) {
       return {TextInputResultCode::SessionMismatch};
     }
     if (!shared_->options.editable) {
       return {TextInputResultCode::ReadOnly};
     }
+    shared_->selected_equation.reset();
     preferred_x_.reset();
     for (const auto& cmd : batch.commands) {
       if (!ApplyOneCommand(cmd)) {
@@ -1801,6 +1820,9 @@ public:
   }
 
   TextInputContext QueryTextInputContext(TextInputSessionId id, TextOffset start, TextOffset length) const override {
+    if (!IsAttached()) {
+      return {TextInputResultCode::Rejected, id};
+    }
     if (id == 0 || id != session_id_) {
       return {TextInputResultCode::SessionMismatch, id};
     }
@@ -1822,6 +1844,9 @@ public:
   }
 
   TextInputGeometry QueryTextInputGeometry(TextInputSessionId id, TextRange range) const override {
+    if (!IsAttached()) {
+      return {TextInputResultCode::Rejected, id, {}, {}};
+    }
     if (id == 0 || id != session_id_) {
       return {TextInputResultCode::SessionMismatch, id, {}, {}};
     }
@@ -1837,6 +1862,9 @@ public:
   }
 
   TextInputPositionResult QueryTextInputPosition(TextInputSessionId id, Point point) const override {
+    if (!IsAttached()) {
+      return {TextInputResultCode::Rejected, id};
+    }
     if (id == 0 || id != session_id_) {
       return {TextInputResultCode::SessionMismatch, id};
     }
@@ -1879,7 +1907,7 @@ public:
   }
 
   TextInputKeyResult HandleTextKey(const KeyEvent& event) override {
-    if (event.type != KeyEventType::Down || !layout_.valid || layout_.slots.empty()) {
+    if (!IsAttached() || event.type != KeyEventType::Down || !layout_.valid || layout_.slots.empty()) {
       return TextInputKeyResult::Unhandled;
     }
     if (shared_->callbacks.on_dismiss_selection_toolbar) {
@@ -1954,6 +1982,7 @@ public:
     const TextSelection sel = CurrentDocSelection();
     switch (event.key) {
       case Key::ArrowLeft: {
+        shared_->selected_equation.reset();
         preferred_x_.reset();
         TextOffset next = sel.active;
         if (!mods.shift && !sel.IsCollapsed()) {
@@ -1965,6 +1994,7 @@ public:
         return TextInputKeyResult::Handled;
       }
       case Key::ArrowRight: {
+        shared_->selected_equation.reset();
         preferred_x_.reset();
         TextOffset next = sel.active;
         if (!mods.shift && !sel.IsCollapsed()) {
@@ -1977,6 +2007,7 @@ public:
       }
       case Key::ArrowUp:
       case Key::ArrowDown: {
+        shared_->selected_equation.reset();
         const bool down = (event.key == Key::ArrowDown);
         const TextPosition next = MoveVertical({sel.active, sel.affinity}, down);
         SetDocSelection(TextSelection{mods.shift ? sel.anchor : next.offset, next.offset, next.affinity});
@@ -1984,6 +2015,7 @@ public:
       }
       case Key::Home:
       case Key::End: {
+        shared_->selected_equation.reset();
         preferred_x_.reset();
         const bool is_end = (event.key == Key::End);
         TextPosition next{};
@@ -1993,9 +2025,10 @@ public:
           const std::size_t si = layout_.SlotIndexForDocOffset(sel.active);
           const auto& sl = layout_.slots[si];
           if (sl.layout && !sl.layout->Lines().empty()) {
+            const auto lines = sl.layout->Lines();
             const TextOffset local = std::clamp<TextOffset>(sel.active - sl.doc_start, 0, sl.Length());
-            const std::size_t li = sl.layout->LineIndex({local, sel.affinity});
-            const TextRange lr = sl.layout->Lines()[li].range;
+            const std::size_t li = std::min(sl.layout->LineIndex({local, sel.affinity}), lines.size() - 1);
+            const TextRange lr = lines[li].range;
             next = {sl.doc_start + (is_end ? lr.end : lr.start),
                     is_end ? TextAffinity::Upstream : TextAffinity::Downstream};
           } else {
@@ -2007,6 +2040,7 @@ public:
       }
       case Key::Tab: {
         if (!shared_->options.editable) return TextInputKeyResult::Unhandled;
+        shared_->selected_equation.reset();
         const std::size_t si = layout_.SlotIndexForDocOffset(sel.active);
         if (si < layout_.slots.size() && layout_.slots[si].is_table_cell) {
           const auto& cur_sl = layout_.slots[si];
@@ -2044,6 +2078,7 @@ public:
       }
       case Key::Enter: {
         if (!shared_->options.editable) return TextInputKeyResult::Unhandled;
+        shared_->selected_equation.reset();
         preferred_x_.reset();
         composition_.reset();
         const std::size_t si = layout_.SlotIndexForDocOffset(sel.active);
@@ -2071,7 +2106,7 @@ public:
         }
         const std::size_t si = layout_.SlotIndexForDocOffset(sel.active);
         const auto& sl = layout_.slots[si];
-        if (!sl.is_table_cell && sel.active == sl.doc_start) {
+        if (!sl.is_table_cell && !sl.is_textbox && sel.active == sl.doc_start) {
           if (sl.block_index > 0) {
             if (shared_->controller.Word().MergeParagraphWithPrevious(sl.block_index).has_value()) {
               has_doc_selection_ = false;
@@ -2096,8 +2131,9 @@ public:
         }
         const std::size_t si = layout_.SlotIndexForDocOffset(sel.active);
         const auto& sl = layout_.slots[si];
-        if (!sl.is_table_cell && sel.active == sl.doc_end) {
+        if (!sl.is_table_cell && !sl.is_textbox && sel.active == sl.doc_end) {
           if (si + 1 < layout_.slots.size() && !layout_.slots[si + 1].is_table_cell &&
+              !layout_.slots[si + 1].is_textbox &&
               layout_.slots[si + 1].block_index == sl.block_index + 1) {
             if (shared_->controller.Word().MergeParagraphWithPrevious(sl.block_index + 1).has_value()) {
               has_doc_selection_ = false;
@@ -2137,6 +2173,7 @@ public:
   }
 
   void PerformTextEditingAction(TextEditingAction action, const Clipboard& cb) override {
+    if (!IsAttached()) return;
     const TextSelection sel = CurrentDocSelection();
     switch (action) {
       case TextEditingAction::SelectAll:
@@ -2168,6 +2205,7 @@ public:
   }
 
   bool ClearSelection() override {
+    if (!IsAttached()) return false;
     const TextSelection sel = CurrentDocSelection();
     if (sel.IsCollapsed()) return false;
     SetDocSelection(TextSelection{sel.active, sel.active, sel.affinity}, false);
@@ -2175,7 +2213,7 @@ public:
   }
 
   bool SelectWord(Point position) override {
-    if (!layout_.valid || layout_.slots.empty()) return false;
+    if (!IsAttached() || !layout_.valid || layout_.slots.empty()) return false;
     const TextPosition hit = layout_.HitTest(NodeToDoc(position));
     const TextRange wr = WordRangeAt(hit.offset);
     SetDocSelection(TextSelection{wr.start, wr.end, TextAffinity::Downstream});
@@ -2183,7 +2221,7 @@ public:
   }
 
   bool ExtendSelection(Point position, bool start_handle) override {
-    if (!layout_.valid || layout_.slots.empty()) return false;
+    if (!IsAttached() || !layout_.valid || layout_.slots.empty()) return false;
     const TextSelection cur = CurrentDocSelection();
     const TextRange ordered = cur.Range();
     const TextPosition hit = layout_.HitTest(NodeToDoc(position));
@@ -2198,7 +2236,7 @@ public:
   }
 
   std::optional<TextSelectionGeometry> QuerySelectionGeometry() const override {
-    if (!layout_.valid || layout_.slots.empty()) return std::nullopt;
+    if (!IsAttached() || !layout_.valid || layout_.slots.empty()) return std::nullopt;
     const TextSelection sel = CurrentDocSelection();
     if (sel.IsCollapsed()) return std::nullopt;
     const TextRange r = sel.Range();
@@ -2365,7 +2403,7 @@ private:
       return finish(range.start + static_cast<TextOffset>(WordReplacementUtf16Length(text)));
     }
 
-    if (!sl_s.is_table_cell && !sl_e.is_table_cell) {
+    if (!sl_s.is_table_cell && !sl_e.is_table_cell && !sl_s.is_textbox && !sl_e.is_textbox) {
       const std::size_t ls = static_cast<std::size_t>(std::clamp<TextOffset>(range.start - sl_s.doc_start, 0, sl_s.Length()));
       const std::size_t le = static_cast<std::size_t>(std::clamp<TextOffset>(range.end - sl_e.doc_start, 0, sl_e.Length()));
       const bool ok = ControllerAccess::ReplaceWordRange(shared_->controller, {sl_s.block_index, ls},
@@ -2463,8 +2501,12 @@ private:
         const TextRange r = cur.Range();
         const TextOffset del_start = std::max<TextOffset>(0, r.start - cmd.delete_before);
         const TextOffset del_end = std::min<TextOffset>(layout_.total_length, r.end + cmd.delete_after);
-        if (del_start < r.start) ReplaceDocRange({del_start, r.start}, "");
-        if (del_end > r.end) ReplaceDocRange({r.end - (r.start - del_start), del_end - (r.start - del_start)}, "");
+        if (r.IsCollapsed()) {
+          if (del_start < del_end) ReplaceDocRange({del_start, del_end}, "");
+        } else if (del_start < r.start || del_end > r.end) {
+          const std::string preserved = ExtractDocSlice(r);
+          ReplaceDocRange({del_start, del_end}, preserved);
+        }
         return true;
       }
     }
@@ -2546,7 +2588,7 @@ private:
     if (sl.layout && !sl.layout->Lines().empty()) {
       const auto lines = sl.layout->Lines();
       const TextOffset local = std::clamp<TextOffset>(pos.offset - sl.doc_start, 0, sl.Length());
-      const std::size_t li = sl.layout->LineIndex({local, pos.affinity});
+      const std::size_t li = std::min(sl.layout->LineIndex({local, pos.affinity}), lines.size() - 1);
       if (down && li + 1 < lines.size()) {
         const Rect& nb = lines[li + 1].bounds;
         const TextPosition hit = sl.layout->HitTest({*preferred_x_ - sl.FragmentAt(nb.y).text_origin.x, nb.y + nb.height * 0.5F});
@@ -2687,6 +2729,20 @@ public:
       }
       layout.Rebuild(measurer, *doc, *doc->AsWord(), bounds.width, zoom, page_mode, show_tracked,
                      shared_->options, hit_set, d_rev, u_rev);
+      if (shared_->selected_equation.has_value()) {
+        const bool still_exists = std::any_of(layout.equations.begin(), layout.equations.end(), [&](const LaidOutEquation& eq) {
+          return eq.block_index == shared_->selected_equation->first &&
+                 eq.expr_index == shared_->selected_equation->second;
+        });
+        if (!still_exists) shared_->selected_equation.reset();
+      }
+      if (hovered_equation_.has_value()) {
+        const bool still_exists = std::any_of(layout.equations.begin(), layout.equations.end(), [&](const LaidOutEquation& eq) {
+          return eq.block_index == hovered_equation_->first &&
+                 eq.expr_index == hovered_equation_->second;
+        });
+        if (!still_exists) hovered_equation_.reset();
+      }
       const float cur_h = shared_->content_height;
       if (std::fabs(cur_h - layout.total_height) > 1.0F) {
         shared_->content_height = layout.total_height;
@@ -2912,14 +2968,17 @@ public:
         // Hit-test Word Equations (single-click selects Word Content Control frame; double-click or chevron opens editor)
         for (const auto& eq : client_->Layout().equations) {
           if (!eq.bounds.Contains(doc_pt)) continue;
-          shared_->selected_equation = {eq.block_index, eq.expr_index};
-          shared_->controller.Word().SelectBlock(eq.block_index);
+          const std::size_t eq_blk = eq.block_index;
+          const std::size_t eq_idx = eq.expr_index;
+          const Rect eq_bounds = eq.bounds;
           const bool hit_dropdown = eq.dropdown_rect.Contains(doc_pt);
+          const std::string eq_expr = eq.expression;
+          shared_->selected_equation = {eq_blk, eq_idx};
+          shared_->controller.Word().SelectBlock(eq_blk);
           if (shared_->options.editable && shared_->callbacks.on_edit_equation &&
               (click_count_ >= 2 || hit_dropdown)) {
-            const Point anchor_local = client_->DocToNode(Point{eq.bounds.x, eq.bounds.y + eq.bounds.height + 4.0F});
-            shared_->callbacks.on_edit_equation(eq.block_index, eq.expr_index, eq.expression,
-                                                node.LocalToWindow(anchor_local));
+            const Point anchor_local = client_->DocToNode(Point{eq_bounds.x, eq_bounds.y + eq_bounds.height + 4.0F});
+            shared_->callbacks.on_edit_equation(eq_blk, eq_idx, eq_expr, node.LocalToWindow(anchor_local));
           }
           InvalidatePaint();
           return PointerResult::Handled;
@@ -2928,12 +2987,13 @@ public:
           shared_->selected_equation.reset();
         }
 
-        // Hit-test 8 resize handles and body of visual blocks (Images / Charts / Videos)
+        // Hit-test 8 resize handles and body of visual blocks (Images / Charts / Videos / TOC)
         if (shared_->options.editable) {
           const std::size_t sel_blk = shared_->controller.Word().SelectedBlockIndex();
           for (const auto& vis : client_->Layout().visuals) {
-            if (vis.kind != BlockKind::Image && vis.kind != BlockKind::Chart && vis.kind != BlockKind::Video) continue;
-            if (vis.block_index == sel_blk) {
+            if (vis.kind != BlockKind::Image && vis.kind != BlockKind::Chart &&
+                vis.kind != BlockKind::Video && vis.kind != BlockKind::Toc) continue;
+            if (vis.block_index == sel_blk && vis.kind != BlockKind::Toc) {
               const Rect& b = vis.bounds;
               const std::array<Point, 8> handles = {{
                   {b.x, b.y}, {b.x + b.width * 0.5F, b.y}, {b.x + b.width, b.y},
