@@ -194,6 +194,8 @@ View TocSettingsPopoverBody(OfficeController controller, OfficePalette pal, Popu
 
 View FootnotePopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx, bool is_endnote = false);
 
+View ColumnFilterPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx, std::uint32_t col);
+
 View EquationPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx,
                          std::optional<std::pair<std::size_t, std::size_t>> edit_target = std::nullopt,
                          std::string initial_expr = {});

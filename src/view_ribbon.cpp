@@ -112,6 +112,9 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
   auto sec_break_anchor = UseViewHandle();
   auto multi_sort_anchor = UseViewHandle();
   auto freeze_anchor = UseViewHandle();
+  auto filter_val_anchor = UseViewHandle();
+  auto outline_grp_anchor = UseViewHandle();
+  auto outline_ungrp_anchor = UseViewHandle();
 
   const OfficeDocument* doc = controller.Document();
   const std::size_t sel_block = controller.Word().SelectedBlockIndex();
@@ -1882,6 +1885,14 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             FlatToolBtn(OfficeIcon(IconKind::Grid, pal.accent, 16.0F), Tr(strings::btn_autofilter), pal,
                         controller.Spreadsheet().IsAutoFilterEnabled(), true,
                         [controller] { controller.Spreadsheet().ToggleAutoFilter(); }),
+            FlatToolBtn(OfficeIcon(IconKind::CheckList, pal.accent, 16.0F), Tr(strings::btn_filter_values), pal,
+                        false, true,
+                        [popup, filter_val_anchor, pal, controller] {
+                          const std::uint32_t c = std::max<std::uint32_t>(1, controller.Spreadsheet().ActiveCellSelection().anchor_col);
+                          popup.Show(filter_val_anchor, [controller, pal, c](PopupContext ctx) -> View {
+                            return OfficePopoverShell(ColumnFilterPopoverBody(controller, pal, ctx, c), 248.0F, pal);
+                          }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+                        }, true).With(filter_val_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Palette, pal.accent, 16.0F), Tr(strings::btn_cond_fmt), pal, false, true,
                         [popup, cf_anchor, pal, controller,
                          l_bar = Tr(strings::menu_cf_databars), l_gt = Tr(strings::menu_cf_gt_avg),
@@ -1936,7 +1947,53 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                           }, 188.0F);
                         }, true).With(freeze_anchor),
           }.With(Spacing(3.0F)),
-          Tr(strings::grp_sort_data), pal, false));
+          Tr(strings::grp_sort_data), pal));
+      groups.Add(RibbonGroup(
+          Row {
+            FlatToolBtn(OfficeIcon(IconKind::RowPlus, pal.accent, 16.0F), Tr(strings::btn_group), pal, false, true,
+                        [popup, outline_grp_anchor, pal, controller,
+                         l_gr = Tr(strings::menu_group_rows), l_gc = Tr(strings::menu_group_cols)] {
+                          const auto sel = controller.Spreadsheet().ActiveCellSelection();
+                          const std::uint32_t r1 = std::min(sel.anchor_row, sel.end_row);
+                          const std::uint32_t r2 = std::max(sel.anchor_row, sel.end_row);
+                          const std::uint32_t c1 = std::min(sel.anchor_col, sel.end_col);
+                          const std::uint32_t c2 = std::max(sel.anchor_col, sel.end_col);
+                          ShowOfficeMenuPopup(popup, outline_grp_anchor, pal, {
+                              {.label = l_gr, .icon = IconKind::RowPlus, .on_select = [controller, r1, r2] {
+                                controller.Spreadsheet().GroupRows(r1, r2);
+                              }},
+                              {.label = l_gc, .icon = IconKind::ColPlus, .on_select = [controller, c1, c2] {
+                                controller.Spreadsheet().GroupColumns(c1, c2);
+                              }},
+                          }, 200.0F);
+                        }, true).With(outline_grp_anchor),
+            FlatToolBtn(OfficeIcon(IconKind::Close, pal.ink, 16.0F), Tr(strings::btn_ungroup), pal, false, true,
+                        [popup, outline_ungrp_anchor, pal, controller,
+                         l_ur = Tr(strings::menu_ungroup_rows), l_uc = Tr(strings::menu_ungroup_cols),
+                         l_tr = Tr(strings::menu_toggle_rows), l_tc = Tr(strings::menu_toggle_cols)] {
+                          const auto sel = controller.Spreadsheet().ActiveCellSelection();
+                          const std::uint32_t r1 = std::min(sel.anchor_row, sel.end_row);
+                          const std::uint32_t r2 = std::max(sel.anchor_row, sel.end_row);
+                          const std::uint32_t c1 = std::min(sel.anchor_col, sel.end_col);
+                          const std::uint32_t c2 = std::max(sel.anchor_col, sel.end_col);
+                          ShowOfficeMenuPopup(popup, outline_ungrp_anchor, pal, {
+                              {.label = l_tr, .icon = IconKind::ChevronDown, .on_select = [controller, r1, r2] {
+                                controller.Spreadsheet().ToggleRowGroupCollapsed(r1, r2);
+                              }},
+                              {.label = l_tc, .icon = IconKind::ChevronRight, .on_select = [controller, c1, c2] {
+                                controller.Spreadsheet().ToggleColGroupCollapsed(c1, c2);
+                              }},
+                              {.is_divider = true},
+                              {.label = l_ur, .icon = IconKind::Close, .on_select = [controller, r1, r2] {
+                                controller.Spreadsheet().UngroupRows(r1, r2);
+                              }},
+                              {.label = l_uc, .icon = IconKind::Close, .on_select = [controller, c1, c2] {
+                                controller.Spreadsheet().UngroupColumns(c1, c2);
+                              }},
+                          }, 212.0F);
+                        }, true).With(outline_ungrp_anchor),
+          }.With(Spacing(3.0F)),
+          Tr(strings::grp_outline), pal, false));
     } else if (fmt == DocumentFormat::Pptx) {
       auto cur_tr = SlideTransitionEffect::None;
       if (doc && doc->AsPresentation() && controller.Presentation().ActiveSlideIndex() < doc->AsPresentation()->slides.size()) {

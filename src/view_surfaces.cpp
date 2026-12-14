@@ -1069,31 +1069,10 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
     }, 256.0F);
   };
 
-  auto open_filter_popup = [ctx_popup, pal, controller,
-                            l_asc = Tr(strings::ctx_sort_asc), l_desc = Tr(strings::ctx_sort_desc),
-                            l_all = Tr(strings::menu_filter_all)](std::uint32_t col, Point pos) {
-    const auto vals = controller.Spreadsheet().DistinctColumnValues(col);
-    std::vector<OfficeMenuOption> items;
-    items.push_back({.label = l_asc, .icon = IconKind::SortAsc, .on_select = [controller, col] {
-      controller.Spreadsheet().SelectCell(1, col);
-      controller.Spreadsheet().SortActiveSheetByColumn(true);
-    }});
-    items.push_back({.label = l_desc, .icon = IconKind::SortDesc, .on_select = [controller, col] {
-      controller.Spreadsheet().SelectCell(1, col);
-      controller.Spreadsheet().SortActiveSheetByColumn(false);
-    }});
-    items.push_back({.is_divider = true});
-    items.push_back({.label = l_all, .icon = IconKind::Check, .on_select = [controller, col] {
-      controller.Spreadsheet().ApplyColumnFilter(col, {});
-    }});
-    const std::size_t limit = std::min<std::size_t>(vals.size(), 12);
-    for (std::size_t vi = 0; vi < limit; ++vi) {
-      const std::string& v = vals[vi];
-      items.push_back({.label = v, .on_select = [controller, col, v] {
-        controller.Spreadsheet().ApplyColumnFilter(col, {v});
-      }});
-    }
-    ShowOfficeContextMenuAt(ctx_popup, pos, pal, {}, std::move(items), 210.0F);
+  auto open_filter_popup = [ctx_popup, pal, controller](std::uint32_t col, Point pos) {
+    ctx_popup.ShowAt(pos, [controller, pal, col](PopupContext ctx) -> View {
+      return OfficePopoverShell(ColumnFilterPopoverBody(controller, pal, ctx, col), 248.0F, pal);
+    }, PopupOptions{});
   };
 
   return internal::SpreadsheetGridSurface(

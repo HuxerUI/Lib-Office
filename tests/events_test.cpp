@@ -927,6 +927,60 @@ void TestWordMultiColumnAndFootnotesEndnotesUi() {
   EXPECT(word_phase4_ctrl.Word().SelectedBlockIndex() == 1);
 }
 
+OfficeController excel_phase6_ctrl;
+
+[[huxerui::composable]]
+View ExcelPhase6Workspace() {
+  excel_phase6_ctrl = UseOfficeController();
+  if (!excel_phase6_ctrl.Document()) {
+    OfficeDocument doc = OfficeDocument::CreateWorkbook("OutlineFilterUI");
+    excel_phase6_ctrl.Load(std::move(doc));
+    auto sh = excel_phase6_ctrl.Spreadsheet();
+    sh.EditCell(1, 1, "Region"); sh.EditCell(1, 2, "Sales");
+    sh.EditCell(2, 1, "East");   sh.EditCell(2, 2, "100");
+    sh.EditCell(3, 1, "West");   sh.EditCell(3, 2, "200");
+    sh.EditCell(4, 1, "North");  sh.EditCell(4, 2, "300");
+    sh.SelectCell(2, 1);
+  }
+  return Column {
+    OfficeRibbonView(excel_phase6_ctrl),
+    OfficeView(excel_phase6_ctrl),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+void TestExcelOutlineGroupingAndMultiValueFilterUi() {
+  excel_phase6_ctrl = OfficeController{};
+  Application app(ExcelPhase6Workspace);
+  UiTest ui(app, {.viewport = {1280, 860}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  ui.Find(UiSelector::Text("Data")).Tap();
+  ui.Pump();
+  const std::string snap1 = ui.CaptureSnapshot().ToString();
+  EXPECT(snap1.find("Filter Values") != std::string::npos);
+  EXPECT(snap1.find("Outline") != std::string::npos);
+
+  // Open multi-value column filter checklist popover, uncheck "West", and Apply
+  ui.Find(UiSelector::Text("Filter Values")).Tap();
+  ui.Pump();
+  const std::string snap2 = ui.CaptureSnapshot().ToString();
+  EXPECT(snap2.find("East") != std::string::npos);
+  EXPECT(snap2.find("West") != std::string::npos);
+  EXPECT(snap2.find("North") != std::string::npos);
+  ui.Find(UiSelector::Text("West")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Apply")).Tap();
+  ui.Pump();
+
+  const auto& ws = excel_phase6_ctrl.Document()->AsWorkbook()->sheets[0];
+  EXPECT(ws.active_column_filters.contains(1));
+  EXPECT(ws.active_column_filters.at(1).size() == 2);
+  bool west_hidden = false;
+  for (const auto& r : ws.rows) {
+    if (r.row_index == 3) west_hidden = r.hidden;
+  }
+  EXPECT(west_hidden);
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -951,3 +1005,4 @@ TEST_CASE("UI: Excel formula pick, freeze panes, and Ribbon popups", "[ui][sprea
 TEST_CASE("UI: Excel PivotTable field panel and combo chart inspector", "[ui][spreadsheet][pivot]") { TestExcelPivotFieldPanelAndComboChartInspectorUi(); }
 TEST_CASE("UI: PPT SmartArt node inspector and animation preview", "[ui][presentation][smartart]") { TestPptSmartArtInspectorAndAnimationPreviewUi(); }
 TEST_CASE("UI: Word multi-column layout and footnotes/endnotes inspector", "[ui][word][footnotes]") { TestWordMultiColumnAndFootnotesEndnotesUi(); }
+TEST_CASE("UI: Excel outline grouping and multi-value filter checklist", "[ui][spreadsheet][filter]") { TestExcelOutlineGroupingAndMultiValueFilterUi(); }

@@ -4,6 +4,7 @@
 #include "internal/controller_access.h"
 #include "internal/document_text.h"
 #include "internal/paint.h"
+#include "internal/text_util.h"
 #include "internal/para_layout.h"
 #include "internal/view_chrome.h"
 #include "internal/view_surfaces.h"
@@ -2930,6 +2931,107 @@ View FootnotePopoverBody(OfficeController controller, OfficePalette pal, PopupCo
           }),
     }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
   }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View ColumnFilterPopoverBody(OfficeController controller, OfficePalette pal, PopupContext ctx, std::uint32_t col) {
+  const auto vals = controller.Spreadsheet().DistinctColumnValues(col);
+  auto query = UseState(TextEditingValue::FromText(""));
+  auto init_selected = [&]() {
+    std::vector<std::string> initial;
+    if (const auto* doc = controller.Document(); doc && doc->AsWorkbook()) {
+      const auto si = controller.Spreadsheet().ActiveSheetIndex();
+      if (si < doc->AsWorkbook()->sheets.size()) {
+        const auto& af = doc->AsWorkbook()->sheets[si].active_column_filters;
+        if (auto it = af.find(col); it != af.end() && !it->second.empty()) {
+          return it->second;
+        }
+      }
+    }
+    return vals;
+  };
+  auto selected = UseState<std::vector<std::string>>(init_selected());
+  auto input_theme = CompactInputTheme(pal.accent, false, 11.5F, FontWeight::Regular, pal.ink, 26.0F);
+  const std::string q_low = ToLowerAscii(query->text);
+
+  Views check_rows;
+  const std::size_t limit = std::min<std::size_t>(vals.size(), 150);
+  for (std::size_t i = 0; i < limit; ++i) {
+    const std::string& v = vals[i];
+    if (!q_low.empty() && ToLowerAscii(v).find(q_low) == std::string::npos) continue;
+    const bool checked = std::find(selected->begin(), selected->end(), v) != selected->end();
+    check_rows.Add(Row {
+      Text(checked ? "\xE2\x98\x91" : "\xE2\x98\x90")
+          .Style(TextStyle{Font::System(12.0F), checked ? pal.accent : pal.ink_muted}),
+      Text(v.empty() ? "(Blanks)" : v).LineLimit(1)
+          .Style(TextStyle{Font::System(11.5F), pal.ink}).With(Grow()),
+    }.With(
+        Spacing(6.0F),
+        Padding(EdgeInsets::Symmetric(6.0F, 3.0F)),
+        Background(checked ? pal.accent_soft : Color::Transparent()),
+        CornerRadius(3.0F),
+        CrossAlign(CrossAxisAlignment::Center),
+        PointerCursor(PointerCursorKind::Hand))
+        .OnClick([selected, v] {
+          std::vector<std::string> next = selected;
+          auto it = std::find(next.begin(), next.end(), v);
+          if (it != next.end()) next.erase(it);
+          else next.push_back(v);
+          selected = std::move(next);
+        }));
+  }
+
+  return Column {
+    Row {
+      MiniToggle(Tr(strings::btn_sort_az), pal, false, true, FontWeight::Medium, FontSlant::Normal,
+                 TextDecoration::None, [controller, col, ctx] {
+                   controller.Spreadsheet().SelectCell(1, col);
+                   controller.Spreadsheet().SortActiveSheetByColumn(true);
+                   ctx.Dismiss();
+                 }, 102.0F),
+      MiniToggle(Tr(strings::btn_sort_za), pal, false, true, FontWeight::Medium, FontSlant::Normal,
+                 TextDecoration::None, [controller, col, ctx] {
+                   controller.Spreadsheet().SelectCell(1, col);
+                   controller.Spreadsheet().SortActiveSheetByColumn(false);
+                   ctx.Dismiss();
+                 }, 102.0F),
+    }.With(Spacing(6.0F)),
+    Theme(input_theme,
+          TextField(query)
+              .Placeholder(Tr(strings::filter_search_ph))
+              .OnChanged([query](const TextEditingValue& v) { query = v; })),
+    Row {
+      MiniToggle(Tr(strings::filter_select_all), pal, selected->size() == vals.size(), true, FontWeight::Medium,
+                 FontSlant::Normal, TextDecoration::None, [selected, vals] { selected = vals; }, 96.0F),
+      MiniToggle(Tr(strings::filter_clear_all), pal, selected->empty(), true, FontWeight::Medium,
+                 FontSlant::Normal, TextDecoration::None, [selected] { selected = std::vector<std::string>{}; }, 74.0F),
+    }.With(Spacing(6.0F)),
+    ScrollView(Column { std::move(check_rows) }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+        .With(Frame{.height = 148.0F}, Padding(2.0F), Background(pal.surface), Border(pal.hairline, 1.0F),
+              CornerRadius(4.0F)),
+    Row {
+      Spacer(),
+      MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
+                 TextDecoration::None, [ctx] { ctx.Dismiss(); }, 62.0F),
+      Row {
+        Text(Tr(strings::link_apply))
+            .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+      }.With(
+          Padding(EdgeInsets::Symmetric(14.0F, 5.0F)),
+          Background(pal.accent),
+          CornerRadius(4.0F),
+          PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, col, selected, vals, ctx] {
+            std::vector<std::string> chosen = selected;
+            if (chosen.size() >= vals.size()) {
+              controller.Spreadsheet().ApplyColumnFilter(col, {});
+            } else if (!chosen.empty()) {
+              controller.Spreadsheet().ApplyColumnFilter(col, std::move(chosen));
+            }
+            ctx.Dismiss();
+          }),
+    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+  }.With(Spacing(7.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
