@@ -3256,6 +3256,62 @@ bool WordController::EditShape(std::size_t block_index, WordShape shape) const {
   return true;
 }
 
+bool WordController::SetShapeWrap(std::size_t block_index, ImageWrapMode wrap, double offset_x_pt,
+                                  double offset_y_pt) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  auto& blks = impl_->doc->AsWord()->blocks;
+  if (block_index >= blks.size() || blks[block_index].kind != BlockKind::Shape) return false;
+  impl_->PushUndoAndDetach();
+  auto& sh = impl_->doc->AsWord()->blocks[block_index].shape;
+  sh.wrap = wrap;
+  sh.offset_x_pt = std::clamp(offset_x_pt, -720.0, 720.0);
+  sh.offset_y_pt = std::clamp(offset_y_pt, -720.0, 720.0);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+std::optional<std::size_t> WordController::InsertContentControl(WordContentControl control) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& blocks = impl_->doc->AsWord()->blocks;
+  const std::size_t pos = std::min(blocks.size(), impl_->selected_block + 1);
+  DocumentBlock b;
+  b.kind = BlockKind::ContentControl;
+  b.content_control = std::move(control);
+  blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(pos), std::move(b));
+  impl_->selected_block = pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return pos;
+}
+
+bool WordController::ToggleContentControlCheck(std::size_t block_index) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  auto& blks = impl_->doc->AsWord()->blocks;
+  if (block_index >= blks.size() || blks[block_index].kind != BlockKind::ContentControl ||
+      blks[block_index].content_control.kind != ContentControlKind::CheckBox) {
+    return false;
+  }
+  impl_->PushUndoAndDetach();
+  auto& cc = impl_->doc->AsWord()->blocks[block_index].content_control;
+  cc.checked = !cc.checked;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool WordController::SetContentControlValue(std::size_t block_index, std::string value) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  auto& blks = impl_->doc->AsWord()->blocks;
+  if (block_index >= blks.size() || blks[block_index].kind != BlockKind::ContentControl) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWord()->blocks[block_index].content_control.value = std::move(value);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
 bool WordController::UpdateWordStyle(WordStyleDef style_def) const {
   if (!impl_->doc || !impl_->doc->AsWord() || style_def.style_id.empty()) return false;
   impl_->PushUndoAndDetach();

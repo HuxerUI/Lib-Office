@@ -1360,6 +1360,16 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
         block.shape.stroke_rgb = std::string(AttrLocal(c, "stroke").value_or("2563EB"));
         block.shape.text_rgb = std::string(AttrLocal(c, "textColor").value_or("1E3A8A"));
         block.shape.rotation_deg = c.attribute("hvo:rotation").as_double(0.0);
+        block.shape.offset_x_pt = c.attribute("hvo:offsetX").as_double(0.0);
+        block.shape.offset_y_pt = c.attribute("hvo:offsetY").as_double(0.0);
+        if (auto wm = AttrLocal(c, "wrap")) {
+          if (*wm == "squareLeft") block.shape.wrap = ImageWrapMode::SquareLeft;
+          else if (*wm == "squareRight") block.shape.wrap = ImageWrapMode::SquareRight;
+          else if (*wm == "behindText") block.shape.wrap = ImageWrapMode::BehindText;
+          else if (*wm == "inFrontOfText") block.shape.wrap = ImageWrapMode::InFrontOfText;
+          else if (*wm == "tight") block.shape.wrap = ImageWrapMode::Tight;
+          else if (*wm == "topAndBottom") block.shape.wrap = ImageWrapMode::TopAndBottom;
+        }
         block.shape.text = para.PlainText();
         ++ctx.block_counter;
         if (!emit(std::move(block))) return false;
@@ -1423,14 +1433,88 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
       bool is_toc = false;
       std::uint32_t toc_max_lvl = 3;
       bool toc_show_pn = true;
+      std::optional<WordContentControl> form_cc;
       if (auto spr = FindChildLocal(c, "sdtPr")) {
         if (auto dpo = FindChildLocal(spr, "docPartObj")) {
           if (auto gal = FindChildLocal(dpo, "docPartGallery")) {
             if (auto v = AttrLocal(gal, "val"); v && *v == "Table of Contents") is_toc = true;
           }
         }
+        if (!is_toc) {
+          WordContentControl cc;
+          bool recognized = false;
+          if (auto al = FindChildLocal(spr, "alias")) {
+            if (auto v = AttrLocal(al, "val")) cc.alias = std::string(*v);
+          }
+          if (auto tg = FindChildLocal(spr, "tag")) {
+            if (auto v = AttrLocal(tg, "val")) cc.tag = std::string(*v);
+          }
+          if (auto cb = FindChildLocal(spr, "checkbox")) {
+            recognized = true;
+            cc.kind = ContentControlKind::CheckBox;
+            if (auto ck = FindChildLocal(cb, "checked")) {
+              const auto v = AttrLocal(ck, "val").value_or("0");
+              cc.checked = (v == "1" || v == "true");
+            }
+          } else if (auto dd = FindChildLocal(spr, "dropDownList")) {
+            recognized = true;
+            cc.kind = ContentControlKind::DropDownList;
+            for (pugi::xml_node li : dd.children()) {
+              if (li.type() != pugi::node_element || NodeLocalName(li) != "listItem") continue;
+              if (auto dt = AttrLocal(li, "displayText"); dt && !dt->empty()) cc.options.emplace_back(*dt);
+              else if (auto vv = AttrLocal(li, "value"); vv && !vv->empty()) cc.options.emplace_back(*vv);
+            }
+          } else if (auto cb2 = FindChildLocal(spr, "comboBox")) {
+            recognized = true;
+            cc.kind = ContentControlKind::DropDownList;
+            for (pugi::xml_node li : cb2.children()) {
+              if (li.type() != pugi::node_element || NodeLocalName(li) != "listItem") continue;
+              if (auto dt = AttrLocal(li, "displayText"); dt && !dt->empty()) cc.options.emplace_back(*dt);
+              else if (auto vv = AttrLocal(li, "value"); vv && !vv->empty()) cc.options.emplace_back(*vv);
+            }
+          } else if (auto dt = FindChildLocal(spr, "date")) {
+            recognized = true;
+            cc.kind = ContentControlKind::DatePicker;
+            if (auto fd = AttrLocal(dt, "fullDate"); fd && !fd->empty()) {
+              cc.value = std::string(fd->substr(0, std::min<std::size_t>(10, fd->size())));
+            }
+            if (auto df = FindChildLocal(dt, "dateFormat")) {
+              if (auto v = AttrLocal(df, "val"); v && !v->empty()) cc.date_format = std::string(*v);
+            }
+          } else if (FindChildLocal(spr, "text") || !cc.alias.empty() || !cc.tag.empty()) {
+            recognized = true;
+            cc.kind = ContentControlKind::PlainText;
+          }
+          if (recognized) form_cc = std::move(cc);
+        }
       }
       if (auto content = FindChildLocal(c, "sdtContent")) {
+        if (!is_toc && form_cc.has_value()) {
+          std::string content_text;
+          for (pugi::xml_node sub : content.children()) {
+            if (sub.type() != pugi::node_element || NodeLocalName(sub) != "p") continue;
+            const std::string t = ParseParagraph(ctx, sub, nullptr).PlainText();
+            if (!t.empty()) {
+              if (!content_text.empty()) content_text.push_back(' ');
+              content_text += t;
+            }
+          }
+          if (form_cc->kind == ContentControlKind::CheckBox) {
+            if (content_text == "\xE2\x98\x92" || content_text == "\xE2\x98\x91") form_cc->checked = true;
+            if (form_cc->value.empty() && content_text != "\xE2\x98\x90" && content_text != "\xE2\x98\x91" &&
+                content_text != "\xE2\x98\x92") {
+              form_cc->value = content_text;
+            }
+          } else if (form_cc->value.empty()) {
+            form_cc->value = content_text;
+          }
+          DocumentBlock cc_blk;
+          cc_blk.kind = BlockKind::ContentControl;
+          cc_blk.content_control = std::move(*form_cc);
+          ++ctx.block_counter;
+          if (!emit(std::move(cc_blk))) return false;
+          continue;
+        }
         if (is_toc) {
           DocumentBlock toc_blk;
           toc_blk.kind = BlockKind::Toc;

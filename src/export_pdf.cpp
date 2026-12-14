@@ -1664,6 +1664,28 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
         pages.back().DrawText(ctx, sx + std::max(6.0, (sw - tw) * 0.5), cur_y + sh_h * 0.5 + 3.5, sh.text, 10.5, tc, true);
       }
       cur_y += sh_h + 10.0;
+      band_max_y = std::max(band_max_y, cur_y);
+      continue;
+    }
+    if (blk.kind == BlockKind::ContentControl) {
+      const auto& cc = blk.content_control;
+      const double ch = 22.0;
+      ensure_space(ch + 6.0);
+      pages.back().FillRect(col_x, cur_y, content_w, ch, {0.97, 0.98, 1.0});
+      pages.back().StrokeRect(col_x, cur_y, content_w, ch, {0.72, 0.78, 0.88}, 0.75);
+      std::string label;
+      if (!cc.alias.empty()) label = cc.alias + ": ";
+      if (cc.kind == ContentControlKind::CheckBox) {
+        label += cc.checked ? "[X] " : "[ ] ";
+        label += cc.value;
+      } else if (cc.kind == ContentControlKind::DropDownList) {
+        label += cc.value.empty() ? (cc.options.empty() ? "" : cc.options.front()) : cc.value;
+      } else {
+        label += cc.value;
+      }
+      pages.back().DrawText(ctx, col_x + 8.0, cur_y + 14.5, label, 9.5, {0.14, 0.18, 0.25});
+      cur_y += ch + 6.0;
+      band_max_y = std::max(band_max_y, cur_y);
       continue;
     }
     if (blk.kind == BlockKind::TextBox) {

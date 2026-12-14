@@ -605,6 +605,15 @@ std::string OfficeExporter::ToMarkdown(const OfficeDocument& doc, MarkdownOption
         out.append("[Video: ").append(blk.video.title).append("](").append(blk.video.source_path).append(")\n\n");
       } else if (blk.kind == BlockKind::Chart) {
         out.append("**Chart: ").append(blk.chart.title).append("**\n\n");
+      } else if (blk.kind == BlockKind::ContentControl) {
+        const auto& cc = blk.content_control;
+        if (!cc.alias.empty()) out.append("**").append(cc.alias).append("**: ");
+        if (cc.kind == ContentControlKind::CheckBox) {
+          out.append(cc.checked ? "[x] " : "[ ] ").append(cc.value);
+        } else {
+          out.append(cc.value);
+        }
+        out.append("\n\n");
       } else if (blk.kind == BlockKind::Toc) {
         out.append("## ").append(blk.toc.title.empty() ? "Table of Contents" : blk.toc.title).append("\n\n");
         for (const auto& e : blk.toc.entries) {
@@ -780,6 +789,10 @@ std::string OfficeExporter::ToJson(const OfficeDocument& doc, JsonOptions option
         blocks.push_back({{"type", "video"}, {"title", blk.video.title}, {"source", blk.video.source_path}});
       } else if (blk.kind == BlockKind::Chart) {
         blocks.push_back({{"type", "chart"}, {"title", blk.chart.title}});
+      } else if (blk.kind == BlockKind::ContentControl) {
+        const auto& cc = blk.content_control;
+        blocks.push_back({{"type", "content_control"}, {"tag", cc.tag}, {"alias", cc.alias},
+                          {"value", cc.value}, {"checked", cc.checked}, {"options", cc.options}});
       } else if (blk.kind == BlockKind::Toc) {
         json entries = json::array();
         for (const auto& e : blk.toc.entries) {

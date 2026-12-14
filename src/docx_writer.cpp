@@ -603,9 +603,56 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
       if (!sh.stroke_rgb.empty()) p.append_attribute("hvo:stroke") = sh.stroke_rgb.c_str();
       if (!sh.text_rgb.empty()) p.append_attribute("hvo:textColor") = sh.text_rgb.c_str();
       if (std::fabs(sh.rotation_deg) > 0.01) p.append_attribute("hvo:rotation") = sh.rotation_deg;
+      if (std::fabs(sh.offset_x_pt) > 0.01) p.append_attribute("hvo:offsetX") = sh.offset_x_pt;
+      if (std::fabs(sh.offset_y_pt) > 0.01) p.append_attribute("hvo:offsetY") = sh.offset_y_pt;
+      if (sh.wrap != ImageWrapMode::Inline) {
+        const char* wname = "inline";
+        switch (sh.wrap) {
+          case ImageWrapMode::SquareLeft: wname = "squareLeft"; break;
+          case ImageWrapMode::SquareRight: wname = "squareRight"; break;
+          case ImageWrapMode::BehindText: wname = "behindText"; break;
+          case ImageWrapMode::InFrontOfText: wname = "inFrontOfText"; break;
+          case ImageWrapMode::Tight: wname = "tight"; break;
+          case ImageWrapMode::TopAndBottom: wname = "topAndBottom"; break;
+          default: break;
+        }
+        p.append_attribute("hvo:wrap") = wname;
+      }
       if (!sh.text.empty()) {
         p.append_child("w:r").append_child("w:t").text().set(sh.text.c_str());
       }
+    } else if (blk.kind == BlockKind::ContentControl) {
+      const auto& cc = blk.content_control;
+      auto sdt = body.append_child("w:sdt");
+      auto spr = sdt.append_child("w:sdtPr");
+      if (!cc.alias.empty()) spr.append_child("w:alias").append_attribute("w:val") = cc.alias.c_str();
+      if (!cc.tag.empty()) spr.append_child("w:tag").append_attribute("w:val") = cc.tag.c_str();
+      if (cc.kind == ContentControlKind::CheckBox) {
+        auto cb = spr.append_child("w14:checkbox");
+        cb.append_attribute("xmlns:w14") = "http://schemas.microsoft.com/office/word/2010/wordml";
+        cb.append_child("w14:checked").append_attribute("w14:val") = cc.checked ? "1" : "0";
+      } else if (cc.kind == ContentControlKind::DropDownList) {
+        auto dd = spr.append_child("w:dropDownList");
+        for (const auto& opt_s : cc.options) {
+          auto li = dd.append_child("w:listItem");
+          li.append_attribute("w:displayText") = opt_s.c_str();
+          li.append_attribute("w:value") = opt_s.c_str();
+        }
+      } else if (cc.kind == ContentControlKind::DatePicker) {
+        auto dt = spr.append_child("w:date");
+        if (!cc.value.empty()) dt.append_attribute("w:fullDate") = (cc.value + "T00:00:00Z").c_str();
+        dt.append_child("w:dateFormat").append_attribute("w:val") =
+            cc.date_format.empty() ? "yyyy-MM-dd" : cc.date_format.c_str();
+      } else {
+        spr.append_child("w:text");
+      }
+      auto sc = sdt.append_child("w:sdtContent");
+      auto cp = sc.append_child("w:p");
+      std::string disp = cc.value;
+      if (cc.kind == ContentControlKind::CheckBox) {
+        disp = cc.checked ? "\xE2\x98\x91" : "\xE2\x98\x90";
+      }
+      cp.append_child("w:r").append_child("w:t").text().set(disp.c_str());
     } else if (blk.kind == BlockKind::Video) {
       const auto& video = blk.video;
       // Word readers without the Lib-Office extension still display the title as ordinary text.

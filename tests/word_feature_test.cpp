@@ -1144,6 +1144,72 @@ void TestWordPdfRichRunsAndVariantRichHeadersFooters() {
   EXPECT(pdf_str.find("/Subtype /Link") != std::string::npos);
 }
 
+void TestWordContentControlsAndFloatingShapeWrapRoundTrip() {
+  std::cout << "Running TestWordContentControlsAndFloatingShapeWrapRoundTrip...\n";
+  OfficeDocument doc = OfficeDocument::CreateWord("FormContract");
+  OfficeController ctrl(std::move(doc));
+  auto w = ctrl.Word();
+
+  auto cb = w.InsertContentControl(WordContentControl{
+      .kind = ContentControlKind::CheckBox,
+      .tag = "agree_terms",
+      .alias = "Agree Terms",
+      .value = "I accept the contract terms",
+      .checked = false,
+  });
+  EXPECT(cb.has_value());
+  EXPECT(w.ToggleContentControlCheck(*cb));
+
+  auto dd = w.InsertContentControl(WordContentControl{
+      .kind = ContentControlKind::DropDownList,
+      .tag = "region",
+      .alias = "Region",
+      .value = "APAC",
+      .options = {"NA", "EMEA", "APAC"},
+  });
+  EXPECT(dd.has_value());
+  EXPECT(w.SetContentControlValue(*dd, "EMEA"));
+
+  auto dt = w.InsertContentControl(WordContentControl{
+      .kind = ContentControlKind::DatePicker,
+      .tag = "effective_date",
+      .alias = "Effective Date",
+      .value = "2026-12-15",
+      .date_format = "yyyy-MM-dd",
+  });
+  EXPECT(dt.has_value());
+
+  auto sh = w.InsertShape("roundRect", "Floating Callout", 150.0, 64.0, "DBEAFE", "2563EB");
+  EXPECT(sh.has_value());
+  EXPECT(w.SetShapeWrap(*sh, ImageWrapMode::SquareLeft, 12.0, 8.0));
+
+  auto bytes = ctrl.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto* rw = reopened.Value().AsWord();
+  EXPECT(rw != nullptr);
+  int found_cb = 0, found_dd = 0, found_dt = 0, found_sh = 0;
+  for (const auto& blk : rw->blocks) {
+    if (blk.kind == BlockKind::ContentControl) {
+      const auto& cc = blk.content_control;
+      if (cc.kind == ContentControlKind::CheckBox && cc.tag == "agree_terms" && cc.checked) ++found_cb;
+      if (cc.kind == ContentControlKind::DropDownList && cc.tag == "region" && cc.value == "EMEA" &&
+          cc.options.size() == 3) ++found_dd;
+      if (cc.kind == ContentControlKind::DatePicker && cc.tag == "effective_date" &&
+          cc.value == "2026-12-15") ++found_dt;
+    } else if (blk.kind == BlockKind::Shape) {
+      if (blk.shape.wrap == ImageWrapMode::SquareLeft && std::fabs(blk.shape.offset_x_pt - 12.0) < 0.5) ++found_sh;
+    }
+  }
+  EXPECT(found_cb == 1 && found_dd == 1 && found_dt == 1 && found_sh == 1);
+
+  const std::string md = OfficeExporter::ToMarkdown(reopened.Value());
+  EXPECT(md.find("Agree Terms") != std::string::npos && md.find("EMEA") != std::string::npos);
+  auto pdf = OfficeExporter::ToPdf(reopened.Value());
+  EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
+}
+
 } // namespace
 
 TEST_CASE("Word: UTF-8 boundaries", "[word]") { TestUtf8Boundaries(); }
@@ -1165,5 +1231,6 @@ TEST_CASE("Word: Multi-column layout, column breaks, separator lines, and PDF ex
 TEST_CASE("Word: Page-bottom footnotes, endnotes, OOXML references, and renumbering", "[word][footnotes]") { TestWordFootnotesAndEndnotesPageBottomAndOoxmlRoundTrip(); }
 TEST_CASE("Word: Multi-level lvlText numbering and Chinese/Roman/Alpha formats", "[word][numbering]") { TestWordMultiLevelNumberingLvlTextAndChineseFormats(); }
 TEST_CASE("Word: PDF per-run rich text layout and variant rich headers/footers", "[word][pdf]") { TestWordPdfRichRunsAndVariantRichHeadersFooters(); }
+TEST_CASE("Word: Interactive SDT content controls and floating shape wrap", "[word][sdt]") { TestWordContentControlsAndFloatingShapeWrapRoundTrip(); }
 
 } // namespace office_test

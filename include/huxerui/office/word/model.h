@@ -140,6 +140,8 @@ enum class BlockKind {
   Toc,
   /// A DrawingML vector shape block (rectangle, rounded rectangle, ellipse, arrow, star, callout, line).
   Shape,
+  /// An interactive OOXML Structured Document Tag (w:sdt) form control (checkbox, dropdown, date picker, text field).
+  ContentControl,
 };
 
 /// @brief One resolved heading entry inside a structured Word Table of Contents block.
@@ -210,8 +212,42 @@ struct WordShape {
   std::string text_rgb = "1E3A8A";
   /// Clockwise rotation in degrees.
   double rotation_deg = 0.0;
+  /// Text wrapping / floating anchor mode for this shape block.
+  ImageWrapMode wrap = ImageWrapMode::Inline;
 
   bool operator==(const WordShape&) const = default;
+};
+
+/// @brief Kind of interactive Word Content Control (w:sdt).
+enum class ContentControlKind : std::uint8_t {
+  /// Editable plain-text or rich-text form field.
+  PlainText = 0,
+  /// Interactive toggleable checkbox (w14:checkbox).
+  CheckBox,
+  /// Dropdown or combo-box selection list (w:dropDownList).
+  DropDownList,
+  /// Date picker form field (w:date).
+  DatePicker,
+};
+
+/// @brief Interactive OOXML Structured Document Tag (w:sdt) form control.
+struct WordContentControl {
+  /// Form control widget kind.
+  ContentControlKind kind = ContentControlKind::PlainText;
+  /// Programmatic control identifier (w:tag).
+  std::string tag;
+  /// Human-readable control label/title (w:alias).
+  std::string alias;
+  /// Current text, selected dropdown item, or ISO date string.
+  std::string value;
+  /// Checked state when kind == ContentControlKind::CheckBox.
+  bool checked = false;
+  /// Allowed options when kind == ContentControlKind::DropDownList.
+  std::vector<std::string> options;
+  /// Display date format pattern when kind == ContentControlKind::DatePicker.
+  std::string date_format = "yyyy-MM-dd";
+
+  bool operator==(const WordContentControl&) const = default;
 };
 
 /// @brief Editable paragraph style definition persisted in word/styles.xml.
@@ -268,6 +304,8 @@ struct DocumentBlock {
   OfficeToc toc;
   /// Populated when kind == BlockKind::Shape.
   WordShape shape;
+  /// Populated when kind == BlockKind::ContentControl.
+  WordContentControl content_control;
   /// Caption sequence label when this paragraph is an auto-numbered caption (for example, "Figure" or "Table").
   std::string caption_label;
   /// 1-based sequence number assigned to this caption block (0 when not a caption).

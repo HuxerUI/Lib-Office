@@ -244,6 +244,7 @@ struct LaidOutBlockVisual {
   std::optional<OfficeVideo> video;
   std::optional<OfficeToc> toc;
   std::optional<WordShape> shape;
+  std::optional<WordContentControl> content_control;
   std::string textbox_text;
   bool section_continuous = false;
   ImageWrapMode wrap = ImageWrapMode::Inline;
@@ -1309,15 +1310,50 @@ struct WordLayoutEngine {
         const float cw = active_col_w();
         const float sw = std::min(cw, std::max(28.0F, static_cast<float>(blk.shape.width_pt) * point_scale));
         const float sh_h = std::max(20.0F, static_cast<float>(blk.shape.height_pt) * point_scale);
-        ensure_fits(sh_h + 14.0F * z);
+        const bool overlay = (blk.shape.wrap == ImageWrapMode::BehindText ||
+                              blk.shape.wrap == ImageWrapMode::InFrontOfText);
+        if (!overlay) ensure_fits(sh_h + 14.0F * z);
         LaidOutBlockVisual vis;
         vis.kind = BlockKind::Shape;
         vis.block_index = bi;
         vis.page_index = pages.size() - 1;
-        vis.bounds = {active_col_x() + (active_col_w() - sw) * 0.5F, cursor_y + 4.0F * z, sw, sh_h};
+        float sx = active_col_x() + (active_col_w() - sw) * 0.5F;
+        if (blk.shape.wrap == ImageWrapMode::SquareLeft) sx = active_col_x();
+        else if (blk.shape.wrap == ImageWrapMode::SquareRight) sx = active_col_x() + std::max(0.0F, active_col_w() - sw);
+        else if (overlay) sx = active_col_x() + static_cast<float>(blk.shape.offset_x_pt) * point_scale;
+        const float sy = overlay ? (cursor_y + static_cast<float>(blk.shape.offset_y_pt) * point_scale) : (cursor_y + 4.0F * z);
+        vis.bounds = {sx, sy, sw, sh_h};
         vis.shape = blk.shape;
+        vis.wrap = blk.shape.wrap;
+        const bool square = (blk.shape.wrap == ImageWrapMode::SquareLeft || blk.shape.wrap == ImageWrapMode::SquareRight);
+        const Rect placed = vis.bounds;
         visuals.push_back(std::move(vis));
+        if (square && sw < active_col_w() - 90.0F * z) {
+          float_wrap.active = true;
+          float_wrap.on_left = (blk.shape.wrap == ImageWrapMode::SquareLeft);
+          float_wrap.page = pages.size() - 1;
+          float_wrap.bottom = placed.y + placed.height + 8.0F * z;
+          float_wrap.left_edge = placed.x;
+          float_wrap.right_edge = placed.x + placed.width;
+          continue;
+        }
+        if (overlay) continue;
         cursor_y += sh_h + 14.0F * z;
+        band_max_y = std::max(band_max_y, cursor_y);
+        continue;
+      }
+
+      if (blk.kind == BlockKind::ContentControl) {
+        const float cc_h = 28.0F * z;
+        ensure_fits(cc_h + 8.0F * z);
+        LaidOutBlockVisual vis;
+        vis.kind = BlockKind::ContentControl;
+        vis.block_index = bi;
+        vis.page_index = pages.size() - 1;
+        vis.bounds = {active_col_x(), cursor_y + 2.0F * z, active_col_w(), cc_h};
+        vis.content_control = blk.content_control;
+        visuals.push_back(std::move(vis));
+        cursor_y += cc_h + 8.0F * z;
         band_max_y = std::max(band_max_y, cursor_y);
         continue;
       }
@@ -3670,6 +3706,28 @@ public:
           paint.DrawText(pill, tag, TextStyle{Font::System(9.0F * z).WithWeight(FontWeight::Medium), line_c},
                          TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
         }
+      } else if (vis.kind == BlockKind::ContentControl && vis.content_control) {
+        const auto& cc = *vis.content_control;
+        const Rect& r = vis.bounds;
+        const bool is_sel = (vis.block_index == cur_sel_blk);
+        paint.DrawRect(r, Color::Rgb(248, 250, 254), CornerRadii{4.0F * z});
+        paint.DrawBorder(r, is_sel ? accent : Color::Rgb(186, 198, 218), StrokeStyle{.width = is_sel ? 1.4F : 0.9F},
+                         CornerRadii{4.0F * z});
+        std::string text;
+        if (!cc.alias.empty()) text = cc.alias + ": ";
+        if (cc.kind == ContentControlKind::CheckBox) {
+          text += cc.checked ? "\xE2\x98\x91 " : "\xE2\x98\x90 ";
+          text += cc.value;
+        } else if (cc.kind == ContentControlKind::DropDownList) {
+          text += (cc.value.empty() ? (cc.options.empty() ? "Select..." : cc.options.front()) : cc.value) + " \xE2\x96\xBE";
+        } else if (cc.kind == ContentControlKind::DatePicker) {
+          text += cc.value.empty() ? cc.date_format : cc.value;
+        } else {
+          text += cc.value.empty() ? "[Click to enter text]" : cc.value;
+        }
+        paint.DrawText({r.x + 10.0F * z, r.y, std::max(20.0F, r.width - 20.0F * z), r.height}, text,
+                       TextStyle{Font::System(11.0F * z), Color::Rgb(30, 41, 59)},
+                       TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
       } else if (vis.kind == BlockKind::Shape && vis.shape) {
         const auto& sh = *vis.shape;
         const Color fill_c = ParseHexColor(sh.fill_rgb, Color::Rgb(219, 234, 254));

@@ -1093,6 +1093,31 @@ public:
   /// @return True when the shape block existed and was updated.
   bool EditShape(std::size_t block_index, WordShape shape) const;
 
+  /// @brief Configures text wrapping and floating offsets on an existing Word shape block.
+  /// @param block_index Zero-based index in WordDocument::blocks.
+  /// @param wrap Wrapping / floating anchor mode.
+  /// @param offset_x_pt Horizontal floating offset in points.
+  /// @param offset_y_pt Vertical floating offset in points.
+  /// @return True when the shape block existed and was updated.
+  bool SetShapeWrap(std::size_t block_index, ImageWrapMode wrap, double offset_x_pt = 0.0,
+                    double offset_y_pt = 0.0) const;
+
+  /// @brief Inserts an interactive Word Content Control (checkbox, dropdown, date picker, or text field).
+  /// @param control Content control definition.
+  /// @return Zero-based block index of the inserted control, or std::nullopt outside Word.
+  std::optional<std::size_t> InsertContentControl(WordContentControl control) const;
+
+  /// @brief Toggles the checked state of a CheckBox Content Control block.
+  /// @param block_index Zero-based index in WordDocument::blocks.
+  /// @return True when the checkbox state was toggled.
+  bool ToggleContentControlCheck(std::size_t block_index) const;
+
+  /// @brief Updates the text, selected dropdown item, or date value of a Content Control block.
+  /// @param block_index Zero-based index in WordDocument::blocks.
+  /// @param value New UTF-8 value.
+  /// @return True when the control existed and was updated.
+  bool SetContentControlValue(std::size_t block_index, std::string value) const;
+
   /// @brief Creates or updates a named Word paragraph style and propagates it to matching paragraphs.
   /// @param style_def Style definition (style_id, font, size, color, alignment, spacing).
   /// @return True when the style was registered and applied.
