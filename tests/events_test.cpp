@@ -836,6 +836,53 @@ void TestExcelPivotFieldPanelAndComboChartInspectorUi() {
   EXPECT(snap3.find("CNT") != std::string::npos);
 }
 
+OfficeController ppt_phase3_ctrl;
+
+View PptPhase3Workspace() {
+  ppt_phase3_ctrl = UseOfficeController();
+  if (!ppt_phase3_ctrl.Document()) {
+    auto deck = OfficeDocument::CreatePresentation("SmartArtAnim");
+    ppt_phase3_ctrl.Load(std::move(deck));
+    auto sa = ppt_phase3_ctrl.Presentation().AddSmartArt(SmartArtLayout::Process, {"Ideate", "Build"});
+    if (sa) {
+      ppt_phase3_ctrl.Presentation().SelectElement(*sa);
+      ppt_phase3_ctrl.Presentation().SetSelectedElementAnimation(EntranceAnimation::Fade);
+    }
+  }
+  return Column {
+    OfficeRibbonView(ppt_phase3_ctrl),
+    Row {
+      OfficeView(ppt_phase3_ctrl),
+      OfficeInspectorView(ppt_phase3_ctrl),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+void TestPptSmartArtInspectorAndAnimationPreviewUi() {
+  ppt_phase3_ctrl = OfficeController{};
+  Application app(PptPhase3Workspace);
+  UiTest ui(app, {.viewport = {1280, 860}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const std::string snap1 = ui.CaptureSnapshot().ToString();
+  EXPECT(snap1.find("SmartArt Nodes") != std::string::npos);
+  EXPECT(snap1.find("Ideate") != std::string::npos);
+  EXPECT(snap1.find("Preview") != std::string::npos);
+
+  // Add a SmartArt node interactively via Inspector button
+  ui.Find(UiSelector::Text("+ Add Node")).Tap();
+  ui.Pump();
+  const auto& els = ppt_phase3_ctrl.Document()->AsPresentation()->slides[0].elements;
+  EXPECT(!els.empty() && els[0].smart_art.has_value() && els[0].smart_art->nodes.size() == 3);
+
+  // Start & stop animation preview directly from the Animation Timeline Pane
+  ui.Find(UiSelector::Text("Preview")).Tap();
+  ui.Pump();
+  EXPECT(ppt_phase3_ctrl.Presentation().IsAnimationPreviewPlaying());
+  ui.Find(UiSelector::Text("Stop")).Tap();
+  ui.Pump();
+  EXPECT(!ppt_phase3_ctrl.Presentation().IsAnimationPreviewPlaying());
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -858,3 +905,4 @@ TEST_CASE("UI: PPT inline edit caret click and typing regression", "[ui][present
 TEST_CASE("UI: Word equation click, edit, and Ribbon stability", "[ui][word][regression]") { TestWordEquationClickEditAndRibbonStability(); }
 TEST_CASE("UI: Excel formula pick, freeze panes, and Ribbon popups", "[ui][spreadsheet][regression]") { TestExcelFormulaPickFreezeAndRibbonPopups(); }
 TEST_CASE("UI: Excel PivotTable field panel and combo chart inspector", "[ui][spreadsheet][pivot]") { TestExcelPivotFieldPanelAndComboChartInspectorUi(); }
+TEST_CASE("UI: PPT SmartArt node inspector and animation preview", "[ui][presentation][smartart]") { TestPptSmartArtInspectorAndAnimationPreviewUi(); }

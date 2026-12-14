@@ -103,6 +103,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
   auto slide_layout_anchor = UseViewHandle();
   auto slide_bg_anchor = UseViewHandle();
   auto shape_anchor = UseViewHandle();
+  auto smartart_anchor = UseViewHandle();
   auto shape_fill_anchor = UseViewHandle();
   auto shape_stroke_anchor = UseViewHandle();
   auto tbl_fill_anchor = UseViewHandle();
@@ -1460,7 +1461,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                         [popup, chart_anchor, pal, controller,
                          l_bar = Tr(strings::btn_bar_chart), l_line = Tr(strings::btn_line_chart),
                          l_area = Tr(strings::btn_area_chart), l_scatter = Tr(strings::btn_scatter_chart),
-                         l_pie = Tr(strings::btn_pie_chart)] {
+                         l_pie = Tr(strings::btn_pie_chart), l_combo = Tr(strings::btn_combo_chart)] {
                           ShowOfficeMenuPopup(popup, chart_anchor, pal, {
                               {.label = l_bar, .icon = IconKind::Chart, .on_select = [controller] {
                                 controller.Presentation().AddChart(ChartKind::Bar, ActionText(strings::doc_growth));
@@ -1477,8 +1478,34 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                               {.label = l_pie, .icon = IconKind::Palette, .on_select = [controller] {
                                 controller.Presentation().AddChart(ChartKind::Pie, ActionText(strings::doc_share));
                               }},
+                              {.label = l_combo, .icon = IconKind::Chart, .on_select = [controller] {
+                                controller.Presentation().AddChart(ChartKind::Combo, ActionText(strings::doc_growth));
+                              }},
                           }, 156.0F);
                         }, true).With(chart_anchor),
+            FlatToolBtn(OfficeIcon(IconKind::Grid, Color::Rgb(14, 165, 233), 16.0F), Tr(strings::btn_smartart), pal, false, true,
+                        [popup, smartart_anchor, pal, controller,
+                         l_proc = Tr(strings::smartart_process), l_list = Tr(strings::smartart_list),
+                         l_cyc = Tr(strings::smartart_cycle), l_hier = Tr(strings::smartart_hierarchy),
+                         l_pyr = Tr(strings::smartart_pyramid)] {
+                          ShowOfficeMenuPopup(popup, smartart_anchor, pal, {
+                              {.label = l_proc, .icon = IconKind::ChevronRight, .on_select = [controller] {
+                                controller.Presentation().AddSmartArt(SmartArtLayout::Process);
+                              }},
+                              {.label = l_list, .icon = IconKind::BulletList, .on_select = [controller] {
+                                controller.Presentation().AddSmartArt(SmartArtLayout::List);
+                              }},
+                              {.label = l_cyc, .icon = IconKind::Sparkle, .on_select = [controller] {
+                                controller.Presentation().AddSmartArt(SmartArtLayout::Cycle);
+                              }},
+                              {.label = l_hier, .icon = IconKind::Sorter, .on_select = [controller] {
+                                controller.Presentation().AddSmartArt(SmartArtLayout::Hierarchy);
+                              }},
+                              {.label = l_pyr, .icon = IconKind::ArrowUp, .on_select = [controller] {
+                                controller.Presentation().AddSmartArt(SmartArtLayout::Pyramid);
+                              }},
+                          }, 156.0F);
+                        }, true).With(smartart_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Table, pal.accent, 16.0F), Tr(strings::btn_table), pal, false, true,
                         [popup, table_anchor, pal, controller] {
                           popup.Show(table_anchor, [pal, controller](PopupContext ctx) {

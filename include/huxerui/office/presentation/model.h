@@ -270,6 +270,40 @@ struct CustomGeometryPath {
   bool operator==(const CustomGeometryPath&) const = default;
 };
 
+/// @brief Layout preset for an editable SmartArt diagram element.
+enum class SmartArtLayout : std::uint8_t {
+  /// Horizontal sequential process steps connected by directional arrows.
+  Process = 0,
+  /// Vertical stacked accent cards.
+  List,
+  /// Nodes arranged evenly around a circular cycle.
+  Cycle,
+  /// Top-down root-to-children hierarchy diagram.
+  Hierarchy,
+  /// Stacked pyramid tiers widening from apex to base.
+  Pyramid,
+};
+
+/// @brief One editable text node inside a SmartArtDiagram.
+struct SmartArtNode {
+  /// Display text rendered inside the diagram node.
+  std::string text;
+  /// Optional six-digit uppercase RGB fill color without '#' (empty uses default palette).
+  std::string fill_rgb;
+
+  bool operator==(const SmartArtNode&) const = default;
+};
+
+/// @brief Structured editable SmartArt diagram definition synchronized with SlideElement::children.
+struct SmartArtDiagram {
+  /// Visual layout geometry family.
+  SmartArtLayout layout = SmartArtLayout::Process;
+  /// Ordered list of editable diagram nodes.
+  std::vector<SmartArtNode> nodes;
+
+  bool operator==(const SmartArtDiagram&) const = default;
+};
+
 /// @brief One positioned element on a PowerPoint slide.
 struct SlideElement {
   /// Semantic element category.
@@ -344,7 +378,9 @@ struct SlideElement {
   std::optional<OfficeAudio> audio;
   /// Populated when kind == SlideElementKind::Chart.
   std::optional<OfficeChart> chart;
-  /// Nested elements when kind == SlideElementKind::Group.
+  /// Populated when kind == SlideElementKind::Diagram with structured editable SmartArt nodes.
+  std::optional<SmartArtDiagram> smart_art;
+  /// Nested elements when kind == SlideElementKind::Group or SlideElementKind::Diagram.
   std::vector<SlideElement> children;
   /// Origin of the child coordinate system in points, before group scaling.
   double child_x_pt = 0.0;
@@ -372,6 +408,9 @@ struct SlideElement {
   /// @brief Flattens paragraph, table, and child-group text into plain UTF-8 text.
   /// @return Plain UTF-8 element text.
   std::string PlainText() const;
+
+  /// @brief Recomputes SlideElement::children geometry from SlideElement::smart_art for the current bounds.
+  void RebuildSmartArtChildren();
 
   bool operator==(const SlideElement&) const = default;
 };

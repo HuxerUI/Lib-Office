@@ -999,16 +999,28 @@ void ParseShapeTree(const PackageImpl& pkg,
           el.child_y_pt = min_y;
           el.child_width_pt = std::max(1.0, max_x - min_x);
           el.child_height_pt = std::max(1.0, max_y - min_y);
+          SmartArtDiagram sa;
+          sa.layout = SmartArtLayout::Process;
+          for (const auto& ch : el.children) {
+            if (ch.name.rfind("SmartArtConn", 0) == 0) continue;
+            const std::string txt = ch.PlainText();
+            if (!txt.empty()) {
+              sa.nodes.push_back(SmartArtNode{.text = txt, .fill_rgb = ch.fill_rgb});
+            }
+          }
+          if (!sa.nodes.empty()) el.smart_art = std::move(sa);
         }
         out.push_back(std::move(el));
       }
     } else if (ln == "grpSp") {
       SlideElement grp;
       grp.kind = SlideElementKind::Group;
+      std::string grp_descr;
       if (auto nv = FindChildLocal(c, "nvGrpSpPr")) {
         if (auto cnv = FindChildLocal(nv, "cNvPr")) {
           if (auto id = AttrLocal(cnv, "id")) grp.id = std::string(*id);
           if (auto nm = AttrLocal(cnv, "name")) grp.name = std::string(*nm);
+          if (auto ds = AttrLocal(cnv, "descr")) grp_descr = std::string(*ds);
         }
       }
       const auto props = FindChildLocal(c, "grpSpPr");
@@ -1021,6 +1033,23 @@ void ParseShapeTree(const PackageImpl& pkg,
       grp.child_width_pt = extent.attribute("cx").as_double() / kEmuPerPoint;
       grp.child_height_pt = extent.attribute("cy").as_double() / kEmuPerPoint;
       ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, c, rels, grp.children, theme, depth + 1, visited_parts);
+      if (grp_descr.rfind("smartart=", 0) == 0) {
+        grp.kind = SlideElementKind::Diagram;
+        SmartArtDiagram sa;
+        if (grp_descr.find("smartart=list") != std::string::npos) sa.layout = SmartArtLayout::List;
+        else if (grp_descr.find("smartart=cycle") != std::string::npos) sa.layout = SmartArtLayout::Cycle;
+        else if (grp_descr.find("smartart=hierarchy") != std::string::npos) sa.layout = SmartArtLayout::Hierarchy;
+        else if (grp_descr.find("smartart=pyramid") != std::string::npos) sa.layout = SmartArtLayout::Pyramid;
+        else sa.layout = SmartArtLayout::Process;
+        for (const auto& ch : grp.children) {
+          if (ch.name.rfind("SmartArtConn", 0) == 0) continue;
+          const std::string txt = ch.PlainText();
+          if (!txt.empty()) {
+            sa.nodes.push_back(SmartArtNode{.text = txt, .fill_rgb = ch.fill_rgb});
+          }
+        }
+        if (!sa.nodes.empty()) grp.smart_art = std::move(sa);
+      }
       if (!grp.children.empty()) out.push_back(std::move(grp));
     }
   }

@@ -696,6 +696,18 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         auto cnv = nv.append_child("p:cNvPr");
         cnv.append_attribute("id") = static_cast<unsigned long long>(shape_id++);
         cnv.append_attribute("name") = el.name.empty() ? "Group" : el.name.c_str();
+        if (el.kind == SlideElementKind::Diagram && el.smart_art.has_value()) {
+          const char* lname = "process";
+          switch (el.smart_art->layout) {
+            case SmartArtLayout::Process: lname = "process"; break;
+            case SmartArtLayout::List: lname = "list"; break;
+            case SmartArtLayout::Cycle: lname = "cycle"; break;
+            case SmartArtLayout::Hierarchy: lname = "hierarchy"; break;
+            case SmartArtLayout::Pyramid: lname = "pyramid"; break;
+          }
+          const std::string sa_descr = std::string("smartart=") + lname + ";";
+          cnv.append_attribute("descr") = sa_descr.c_str();
+        }
         nv.append_child("p:cNvGrpSpPr");
         emit_placeholder(nv, el);
         auto props = group.append_child("p:grpSpPr");

@@ -1048,6 +1048,90 @@ void TestSlideMasterPlaceholderInheritanceAndReset() {
   if (rtitle_ph) EXPECT(Near(rtitle_ph->width_pt, 864.0));
 }
 
+void TestEditableSmartArtLayoutsNodesAndRoundTrip() {
+  std::printf("Running TestEditableSmartArtLayoutsNodesAndRoundTrip...\n");
+  OfficeDocument doc = OfficeDocument::CreatePresentation("SmartArtDeck");
+  OfficeController ctrl(std::move(doc));
+  auto ppt = ctrl.Presentation();
+
+  auto idx = ppt.AddSmartArt(SmartArtLayout::Process, {"Research", "Design", "Ship"});
+  EXPECT(idx.has_value());
+  {
+    const auto& el = ctrl.Document()->AsPresentation()->slides[0].elements[*idx];
+    EXPECT(el.kind == SlideElementKind::Diagram);
+    EXPECT(el.smart_art.has_value());
+    EXPECT(el.smart_art->layout == SmartArtLayout::Process);
+    EXPECT(el.smart_art->nodes.size() == 3);
+    // Process layout has 3 nodes + 2 arrow connectors = 5 children
+    EXPECT(el.children.size() == 5);
+  }
+
+  // Add, Edit, Move, Remove nodes and cycle all 5 layouts
+  EXPECT(ppt.AddSmartArtNode(*idx, "Scale", "059669"));
+  EXPECT(ppt.EditSmartArtNode(*idx, 1, "Prototype", std::string("7C3AED")));
+  EXPECT(ppt.MoveSmartArtNode(*idx, 3, -1));
+  {
+    const auto& sa = *ctrl.Document()->AsPresentation()->slides[0].elements[*idx].smart_art;
+    EXPECT(sa.nodes.size() == 4);
+    EXPECT(sa.nodes[1].text == "Prototype" && sa.nodes[1].fill_rgb == "7C3AED");
+    EXPECT(sa.nodes[2].text == "Scale" && sa.nodes[2].fill_rgb == "059669");
+    EXPECT(sa.nodes[3].text == "Ship");
+  }
+
+  EXPECT(ppt.SetSmartArtLayout(*idx, SmartArtLayout::List));
+  EXPECT(ctrl.Document()->AsPresentation()->slides[0].elements[*idx].children.size() == 4);
+  EXPECT(ppt.SetSmartArtLayout(*idx, SmartArtLayout::Cycle));
+  EXPECT(ctrl.Document()->AsPresentation()->slides[0].elements[*idx].children.size() == 4);
+  EXPECT(ppt.SetSmartArtLayout(*idx, SmartArtLayout::Pyramid));
+  EXPECT(ctrl.Document()->AsPresentation()->slides[0].elements[*idx].children.size() == 4);
+  EXPECT(ppt.SetSmartArtLayout(*idx, SmartArtLayout::Hierarchy));
+  EXPECT(ctrl.Document()->AsPresentation()->slides[0].elements[*idx].children.size() >= 4);
+
+  EXPECT(ppt.RemoveSmartArtNode(*idx, 3));
+  EXPECT(ctrl.Document()->AsPresentation()->slides[0].elements[*idx].smart_art->nodes.size() == 3);
+
+  // Multi-line EditElementText updates SmartArt nodes & reflows
+  EXPECT(ppt.EditElementText(*idx, "Alpha\nBeta"));
+  EXPECT(ctrl.Document()->AsPresentation()->slides[0].elements[*idx].smart_art->nodes.size() == 2);
+  EXPECT(ctrl.Document()->AsPresentation()->slides[0].elements[*idx].smart_art->nodes[0].text == "Alpha");
+  // Cannot delete down to 0 nodes
+  EXPECT(ppt.RemoveSmartArtNode(*idx, 1));
+  EXPECT(!ppt.RemoveSmartArtNode(*idx, 0));
+  EXPECT(ctrl.Undo()); // restores Beta
+
+  // Round-trip save & reopen preserves Diagram kind, SmartArtLayout::Hierarchy, and all editable nodes
+  auto bytes = ctrl.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& rels = reopened.Value().AsPresentation()->slides[0].elements;
+  const SlideElement* rdiag = nullptr;
+  for (const auto& el : rels) {
+    if (el.kind == SlideElementKind::Diagram) {
+      rdiag = &el;
+      break;
+    }
+  }
+  EXPECT(rdiag != nullptr);
+  if (rdiag != nullptr) {
+    EXPECT(rdiag->smart_art.has_value());
+    if (rdiag->smart_art.has_value()) {
+      EXPECT(rdiag->smart_art->layout == SmartArtLayout::Hierarchy);
+      EXPECT(rdiag->smart_art->nodes.size() == 2);
+      if (rdiag->smart_art->nodes.size() >= 2) {
+        EXPECT(rdiag->smart_art->nodes[0].text == "Alpha");
+        EXPECT(rdiag->smart_art->nodes[1].text == "Beta");
+      }
+    }
+  }
+
+  // Export to PDF & Markdown both include SmartArt node text cleanly
+  const std::string md = OfficeExporter::ToMarkdown(reopened.Value());
+  EXPECT(md.find("Alpha") != std::string::npos && md.find("Beta") != std::string::npos);
+  auto pdf = OfficeExporter::ToPdf(reopened.Value());
+  EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
+}
+
 } // namespace
 
 TEST_CASE("Presentation: Slide drawing styles", "[presentation]") { TestSlideDrawingStyles(); }
@@ -1064,5 +1148,6 @@ TEST_CASE("Presentation: Rich text, shapes, groups, tables, and charts round-tri
 TEST_CASE("Presentation: Animations, master, and presenter round-trip", "[presentation]") { TestSlideAnimationsMasterPresenterAndRoundTrip(); }
 TEST_CASE("Presentation: Animation timeline playback preview", "[presentation][animation]") { TestAnimationTimelinePlaybackPreview(); }
 TEST_CASE("Presentation: Slide master placeholder inheritance and reset", "[presentation][master]") { TestSlideMasterPlaceholderInheritanceAndReset(); }
+TEST_CASE("Presentation: Editable SmartArt layouts, nodes, and OOXML round-trip", "[presentation][smartart]") { TestEditableSmartArtLayoutsNodesAndRoundTrip(); }
 
 } // namespace office_test

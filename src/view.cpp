@@ -395,6 +395,8 @@ View OfficeInspectorView(OfficeController controller) {
   auto new_comment_val = UseState(TextEditingValue::FromText(""));
   auto pivot_idx_st = UseState<std::size_t>(0);
   auto pivot_slicer_field_st = UseState<std::string>("");
+  auto smartart_edit_idx = UseState<std::optional<std::size_t>>(std::nullopt);
+  auto smartart_edit_val = UseState(TextEditingValue::FromText(""));
   auto reply_open_idx = UseState<std::optional<std::size_t>>(std::nullopt);
   auto reply_val = UseState(TextEditingValue::FromText(""));
   auto reply_meta_rev = UseState<std::uint64_t>(static_cast<std::uint64_t>(-1));
@@ -926,6 +928,79 @@ View OfficeInspectorView(OfficeController controller) {
           prop_rows.Add(Text(Tr(strings::pane_no_selection)).Style(TextStyle{Font::System(11.5F), pal.ink_muted}));
         }
         body.Add(section_card(Tr(strings::pane_element_props), std::move(prop_rows)));
+
+        // Interactive SmartArt Node Editor when a SmartArt diagram is selected
+        if (sel_el && *sel_el < slide.elements.size() && slide.elements[*sel_el].smart_art.has_value()) {
+          const std::size_t ei = *sel_el;
+          const auto& sa = *slide.elements[ei].smart_art;
+          Views sa_rows;
+          sa_rows.Add(Row {
+            MiniToggle(Tr(strings::smartart_process), pal, sa.layout == SmartArtLayout::Process, true, FontWeight::Medium,
+                       FontSlant::Normal, TextDecoration::None,
+                       [pctrl, ei] { pctrl.SetSmartArtLayout(ei, SmartArtLayout::Process); }, 56.0F),
+            MiniToggle(Tr(strings::smartart_list), pal, sa.layout == SmartArtLayout::List, true, FontWeight::Medium,
+                       FontSlant::Normal, TextDecoration::None,
+                       [pctrl, ei] { pctrl.SetSmartArtLayout(ei, SmartArtLayout::List); }, 44.0F),
+            MiniToggle(Tr(strings::smartart_cycle), pal, sa.layout == SmartArtLayout::Cycle, true, FontWeight::Medium,
+                       FontSlant::Normal, TextDecoration::None,
+                       [pctrl, ei] { pctrl.SetSmartArtLayout(ei, SmartArtLayout::Cycle); }, 48.0F),
+          }.With(Spacing(4.0F)));
+          sa_rows.Add(Row {
+            MiniToggle(Tr(strings::smartart_hierarchy), pal, sa.layout == SmartArtLayout::Hierarchy, true, FontWeight::Medium,
+                       FontSlant::Normal, TextDecoration::None,
+                       [pctrl, ei] { pctrl.SetSmartArtLayout(ei, SmartArtLayout::Hierarchy); }, 72.0F),
+            MiniToggle(Tr(strings::smartart_pyramid), pal, sa.layout == SmartArtLayout::Pyramid, true, FontWeight::Medium,
+                       FontSlant::Normal, TextDecoration::None,
+                       [pctrl, ei] { pctrl.SetSmartArtLayout(ei, SmartArtLayout::Pyramid); }, 64.0F),
+            MiniToggle(Tr(strings::btn_smartart_add_node), pal, true, true, FontWeight::SemiBold,
+                       FontSlant::Normal, TextDecoration::None,
+                       [pctrl, ei, n = sa.nodes.size()] { pctrl.AddSmartArtNode(ei, "Step " + std::to_string(n + 1)); }, 72.0F),
+          }.With(Spacing(4.0F)));
+
+          const std::optional<std::size_t> cur_edit_ni = smartart_edit_idx;
+          auto sa_theme = CompactInputTheme(pal.accent, false, 11.0F, FontWeight::Regular, pal.ink, 22.0F, {}, pal.surface);
+          for (std::size_t ni = 0; ni < sa.nodes.size(); ++ni) {
+            const auto& node = sa.nodes[ni];
+            const bool editing_this = (cur_edit_ni.has_value() && *cur_edit_ni == ni);
+            if (editing_this) {
+              sa_rows.Add(Row {
+                Theme(sa_theme,
+                      TextField(smartart_edit_val)
+                          .OnChanged([smartart_edit_val](const TextEditingValue& v) { smartart_edit_val = v; })
+                          .OnSubmitted([pctrl, ei, ni, smartart_edit_val, smartart_edit_idx] {
+                            pctrl.EditSmartArtNode(ei, ni, smartart_edit_val->text);
+                            smartart_edit_idx = std::nullopt;
+                          })
+                          .With(Grow())),
+                MiniToggle("OK", pal, true, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                           [pctrl, ei, ni, smartart_edit_val, smartart_edit_idx] {
+                             pctrl.EditSmartArtNode(ei, ni, smartart_edit_val->text);
+                             smartart_edit_idx = std::nullopt;
+                           }, 30.0F),
+              }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
+            } else {
+              std::string nlbl = node.text;
+              SafeTruncateUtf8(nlbl, 16);
+              sa_rows.Add(Row {
+                Text(std::move(nlbl)).LineLimit(1)
+                    .Style(TextStyle{Font::System(11.0F), pal.ink})
+                    .With(Grow(), PointerCursor(PointerCursorKind::Hand))
+                    .OnClick([smartart_edit_idx, smartart_edit_val, ni, txt = node.text] {
+                      smartart_edit_idx = ni;
+                      smartart_edit_val = TextEditingValue::FromText(txt);
+                    }),
+                MiniToggle("↑", pal, false, ni > 0, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                           [pctrl, ei, ni] { pctrl.MoveSmartArtNode(ei, ni, -1); }, 18.0F),
+                MiniToggle("↓", pal, false, ni + 1 < sa.nodes.size(), FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                           [pctrl, ei, ni] { pctrl.MoveSmartArtNode(ei, ni, +1); }, 18.0F),
+                MiniToggle("×", pal, false, sa.nodes.size() > 1, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                           [pctrl, ei, ni] { pctrl.RemoveSmartArtNode(ei, ni); }, 18.0F),
+              }.With(Spacing(3.0F), Padding(EdgeInsets::Symmetric(6.0F, 3.0F)), Background(pal.surface),
+                     Border(pal.hairline, 1.0F), CornerRadius(4.0F), CrossAlign(CrossAxisAlignment::Center)));
+            }
+          }
+          body.Add(section_card(Tr(strings::pane_smartart), std::move(sa_rows)));
+        }
 
         // Dedicated Animation Timeline Pane (PowerPoint/WPS category color-coding + proportional timeline bars + live playback preview)
         Views anim_rows;

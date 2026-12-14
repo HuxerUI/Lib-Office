@@ -779,6 +779,7 @@ bool PresentationController::SetElementBounds(std::size_t element_index, SlideBo
   el.height_pt = std::clamp(height_pt, 28.0, std::max(28.0, pres.slide_height_pt));
   el.x_pt = std::clamp(x_pt, -el.width_pt * 0.5, std::max(-el.width_pt * 0.5, pres.slide_width_pt - 24.0));
   el.y_pt = std::clamp(y_pt, -el.height_pt * 0.5, std::max(-el.height_pt * 0.5, pres.slide_height_pt - 24.0));
+  if (el.smart_art.has_value()) el.RebuildSmartArtChildren();
   impl_->selected_slide_element = element_index;
   impl_->dirty = true;
   impl_->NotifyDocChanged();
@@ -1020,6 +1021,29 @@ bool PresentationController::EditElementText(std::size_t element_index, std::str
   impl_->PushUndoAndDetach();
   auto& sl = impl_->doc->AsPresentation()->slides[impl_->active_slide];
   auto& el = sl.elements[element_index];
+  if (el.kind == SlideElementKind::Diagram && el.smart_art.has_value()) {
+    std::vector<SmartArtNode> next_nodes;
+    std::size_t p = 0;
+    std::size_t idx = 0;
+    while (p <= text.size()) {
+      const std::size_t nl = text.find('\n', p);
+      std::string line = (nl == std::string::npos) ? text.substr(p) : text.substr(p, nl - p);
+      if (!line.empty()) {
+        std::string prev_fill = (idx < el.smart_art->nodes.size()) ? el.smart_art->nodes[idx].fill_rgb : std::string{};
+        next_nodes.push_back(SmartArtNode{.text = std::move(line), .fill_rgb = std::move(prev_fill)});
+        ++idx;
+      }
+      if (nl == std::string::npos) break;
+      p = nl + 1;
+    }
+    if (!next_nodes.empty()) {
+      el.smart_art->nodes = std::move(next_nodes);
+      el.RebuildSmartArtChildren();
+      impl_->dirty = true;
+      impl_->NotifyDocChanged();
+      return true;
+    }
+  }
   if (el.kind == SlideElementKind::Title) {
     sl.title = text;
   }
@@ -1669,6 +1693,119 @@ bool PresentationController::ResetSlidePlaceholdersToMaster() const {
     impl_->RollbackUndoDetach();
     return false;
   }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+std::optional<std::size_t> PresentationController::AddSmartArt(SmartArtLayout layout,
+                                                               std::vector<std::string> items) const {
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return std::nullopt;
+  if (impl_->active_slide >= impl_->doc->AsPresentation()->slides.size()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& pres = *impl_->doc->AsPresentation();
+  auto& els = pres.slides[impl_->active_slide].elements;
+  SlideElement el;
+  el.kind = SlideElementKind::Diagram;
+  el.name = "SmartArt " + std::to_string(els.size() + 1);
+  el.x_pt = 90.0;
+  el.y_pt = 150.0;
+  el.width_pt = std::max(360.0, pres.slide_width_pt - 180.0);
+  el.height_pt = 240.0;
+  SmartArtDiagram sa;
+  sa.layout = layout;
+  if (items.empty()) {
+    items = {"Plan", "Build", "Launch"};
+  }
+  for (std::string& item : items) {
+    sa.nodes.push_back(SmartArtNode{.text = std::move(item)});
+  }
+  el.smart_art = std::move(sa);
+  el.RebuildSmartArtChildren();
+  els.push_back(std::move(el));
+  const std::size_t idx = els.size() - 1;
+  impl_->selected_slide_element = idx;
+  impl_->selected_slide_elements = {idx};
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return idx;
+}
+
+bool PresentationController::SetSmartArtLayout(std::size_t element_index, SmartArtLayout layout) const {
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
+  const auto& slides = impl_->doc->AsPresentation()->slides;
+  if (impl_->active_slide >= slides.size() || element_index >= slides[impl_->active_slide].elements.size()) return false;
+  if (!slides[impl_->active_slide].elements[element_index].smart_art.has_value()) return false;
+  impl_->PushUndoAndDetach();
+  auto& el = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index];
+  el.smart_art->layout = layout;
+  el.RebuildSmartArtChildren();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool PresentationController::AddSmartArtNode(std::size_t element_index, std::string text, std::string fill_rgb) const {
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
+  const auto& slides = impl_->doc->AsPresentation()->slides;
+  if (impl_->active_slide >= slides.size() || element_index >= slides[impl_->active_slide].elements.size()) return false;
+  if (!slides[impl_->active_slide].elements[element_index].smart_art.has_value()) return false;
+  if (text.empty()) text = "Step";
+  impl_->PushUndoAndDetach();
+  auto& el = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index];
+  el.smart_art->nodes.push_back(SmartArtNode{.text = std::move(text), .fill_rgb = std::move(fill_rgb)});
+  el.RebuildSmartArtChildren();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool PresentationController::EditSmartArtNode(std::size_t element_index, std::size_t node_index, std::string text,
+                                              std::optional<std::string> fill_rgb) const {
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
+  const auto& slides = impl_->doc->AsPresentation()->slides;
+  if (impl_->active_slide >= slides.size() || element_index >= slides[impl_->active_slide].elements.size()) return false;
+  const auto& cur = slides[impl_->active_slide].elements[element_index];
+  if (!cur.smart_art.has_value() || node_index >= cur.smart_art->nodes.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& el = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index];
+  el.smart_art->nodes[node_index].text = std::move(text);
+  if (fill_rgb.has_value()) el.smart_art->nodes[node_index].fill_rgb = std::move(*fill_rgb);
+  el.RebuildSmartArtChildren();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool PresentationController::RemoveSmartArtNode(std::size_t element_index, std::size_t node_index) const {
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
+  const auto& slides = impl_->doc->AsPresentation()->slides;
+  if (impl_->active_slide >= slides.size() || element_index >= slides[impl_->active_slide].elements.size()) return false;
+  const auto& cur = slides[impl_->active_slide].elements[element_index];
+  if (!cur.smart_art.has_value() || cur.smart_art->nodes.size() <= 1 || node_index >= cur.smart_art->nodes.size()) {
+    return false;
+  }
+  impl_->PushUndoAndDetach();
+  auto& el = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index];
+  el.smart_art->nodes.erase(el.smart_art->nodes.begin() + static_cast<std::ptrdiff_t>(node_index));
+  el.RebuildSmartArtChildren();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool PresentationController::MoveSmartArtNode(std::size_t element_index, std::size_t node_index, int delta) const {
+  if (!impl_->doc || !impl_->doc->AsPresentation() || delta == 0) return false;
+  const auto& slides = impl_->doc->AsPresentation()->slides;
+  if (impl_->active_slide >= slides.size() || element_index >= slides[impl_->active_slide].elements.size()) return false;
+  const auto& cur = slides[impl_->active_slide].elements[element_index];
+  if (!cur.smart_art.has_value() || node_index >= cur.smart_art->nodes.size()) return false;
+  const std::ptrdiff_t target = static_cast<std::ptrdiff_t>(node_index) + (delta < 0 ? -1 : 1);
+  if (target < 0 || static_cast<std::size_t>(target) >= cur.smart_art->nodes.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& el = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index];
+  std::swap(el.smart_art->nodes[node_index], el.smart_art->nodes[static_cast<std::size_t>(target)]);
+  el.RebuildSmartArtChildren();
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;

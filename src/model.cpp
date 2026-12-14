@@ -3167,6 +3167,142 @@ std::string SlideElement::PlainText() const {
   return out;
 }
 
+void SlideElement::RebuildSmartArtChildren() {
+  if (!smart_art.has_value()) return;
+  children.clear();
+  const auto& nodes = smart_art->nodes;
+  if (nodes.empty()) return;
+
+  const double ew = (width_pt > 10.0) ? width_pt : 680.0;
+  const double eh = (height_pt > 10.0) ? height_pt : 220.0;
+  child_x_pt = 0.0;
+  child_y_pt = 0.0;
+  child_width_pt = ew;
+  child_height_pt = eh;
+
+  static constexpr const char* kPalette[6] = {"2B579A", "217346", "D24726", "7C3AED", "0284C7", "D97706"};
+  const std::size_t n = nodes.size();
+  auto make_node = [&](std::size_t idx, SlideShapeKind sk, double x, double y, double w, double h) {
+    SlideElement el;
+    el.kind = SlideElementKind::Shape;
+    el.shape_kind = sk;
+    el.name = "SmartArtNode" + std::to_string(idx + 1);
+    el.x_pt = x;
+    el.y_pt = y;
+    el.width_pt = std::max(24.0, w);
+    el.height_pt = std::max(20.0, h);
+    el.fill_rgb = nodes[idx].fill_rgb.empty() ? std::string(kPalette[idx % 6]) : nodes[idx].fill_rgb;
+    el.text_rgb = "FFFFFF";
+    el.align = ParagraphAlign::Center;
+    el.font_size_pt = std::clamp(std::min(el.height_pt * 0.28, 15.0), 10.0, 15.0);
+    el.paragraphs.push_back(OfficeParagraph{
+        .runs = {OfficeRun{.text = nodes[idx].text, .bold = true, .color_rgb = "FFFFFF"}},
+        .align = ParagraphAlign::Center,
+    });
+    return el;
+  };
+  auto make_conn = [&](std::size_t idx, SlideShapeKind sk, double x, double y, double w, double h) {
+    SlideElement el;
+    el.kind = SlideElementKind::Shape;
+    el.shape_kind = sk;
+    el.name = "SmartArtConn" + std::to_string(idx + 1);
+    el.x_pt = x;
+    el.y_pt = y;
+    el.width_pt = std::max(6.0, w);
+    el.height_pt = std::max(6.0, h);
+    el.fill_rgb = "94A3B8";
+    el.stroke_rgb = "94A3B8";
+    return el;
+  };
+
+  if (smart_art->layout == SmartArtLayout::List) {
+    const double gap = 10.0;
+    const double rh = std::max(24.0, (eh - gap * static_cast<double>(n - 1)) / static_cast<double>(n));
+    for (std::size_t i = 0; i < n; ++i) {
+      children.push_back(make_node(i, SlideShapeKind::RoundedRect, 0.0, static_cast<double>(i) * (rh + gap), ew, rh));
+    }
+    return;
+  }
+
+  if (smart_art->layout == SmartArtLayout::Pyramid) {
+    const double gap = 6.0;
+    const double rh = std::max(24.0, (eh - gap * static_cast<double>(n - 1)) / static_cast<double>(n));
+    for (std::size_t i = 0; i < n; ++i) {
+      const double frac = 0.34 + 0.66 * (static_cast<double>(i + 1) / static_cast<double>(n));
+      const double w = ew * frac;
+      children.push_back(make_node(i, SlideShapeKind::RoundedRect, (ew - w) * 0.5, static_cast<double>(i) * (rh + gap), w, rh));
+    }
+    return;
+  }
+
+  if (smart_art->layout == SmartArtLayout::Hierarchy) {
+    if (n == 1) {
+      children.push_back(make_node(0, SlideShapeKind::RoundedRect, ew * 0.25, eh * 0.25, ew * 0.5, eh * 0.5));
+      return;
+    }
+    const double top_w = std::min(ew * 0.44, 240.0);
+    const double top_h = std::max(36.0, eh * 0.34);
+    const double top_x = (ew - top_w) * 0.5;
+    const double bot_y = top_h + std::max(28.0, eh * 0.26);
+    const double bot_h = std::max(36.0, eh - bot_y);
+    const std::size_t child_cnt = n - 1;
+    const double gap = 12.0;
+    const double cw = std::max(44.0, (ew - gap * static_cast<double>(child_cnt - 1)) / static_cast<double>(child_cnt));
+    const double mid_y = top_h + (bot_y - top_h) * 0.5;
+    // Vertical trunk + horizontal bar connecting root to children
+    children.push_back(make_conn(0, SlideShapeKind::Rectangle, ew * 0.5 - 1.5, top_h, 3.0, mid_y - top_h));
+    if (child_cnt > 1) {
+      const double first_cx = cw * 0.5;
+      const double last_cx = static_cast<double>(child_cnt - 1) * (cw + gap) + cw * 0.5;
+      children.push_back(make_conn(1, SlideShapeKind::Rectangle, first_cx, mid_y - 1.5, last_cx - first_cx, 3.0));
+    }
+    for (std::size_t ci = 0; ci < child_cnt; ++ci) {
+      const double cx = static_cast<double>(ci) * (cw + gap) + cw * 0.5;
+      children.push_back(make_conn(ci + 2, SlideShapeKind::Rectangle, cx - 1.5, mid_y, 3.0, bot_y - mid_y));
+    }
+    children.push_back(make_node(0, SlideShapeKind::RoundedRect, top_x, 0.0, top_w, top_h));
+    for (std::size_t ci = 0; ci < child_cnt; ++ci) {
+      children.push_back(make_node(ci + 1, SlideShapeKind::RoundedRect, static_cast<double>(ci) * (cw + gap), bot_y, cw, bot_h));
+    }
+    return;
+  }
+
+  if (smart_art->layout == SmartArtLayout::Cycle) {
+    const double cx = ew * 0.5;
+    const double cy = eh * 0.5;
+    const double nw = std::clamp(ew / (static_cast<double>(n) * 0.85 + 1.2), 72.0, 148.0);
+    const double nh = std::clamp(eh * 0.28, 36.0, 66.0);
+    const double rx = std::max(24.0, ew * 0.5 - nw * 0.56);
+    const double ry = std::max(18.0, eh * 0.5 - nh * 0.56);
+    constexpr double kPi = 3.14159265358979323846;
+    for (std::size_t i = 0; i < n; ++i) {
+      const double ang = -kPi * 0.5 + (2.0 * kPi * static_cast<double>(i)) / static_cast<double>(n);
+      const double nx = cx + std::cos(ang) * rx - nw * 0.5;
+      const double ny = cy + std::sin(ang) * ry - nh * 0.5;
+      children.push_back(make_node(i, SlideShapeKind::Ellipse, nx, ny, nw, nh));
+    }
+    return;
+  }
+
+  // Default: Process (horizontal rounded cards with ArrowRight connectors between steps)
+  const double arrow_w = (n > 1) ? std::clamp(ew * 0.035, 14.0, 26.0) : 0.0;
+  const double gap = (n > 1) ? 8.0 : 0.0;
+  const double total_conns = (n > 1) ? static_cast<double>(n - 1) * (arrow_w + gap * 2.0) : 0.0;
+  const double nw = std::max(44.0, (ew - total_conns) / static_cast<double>(n));
+  const double nh = eh * 0.68;
+  const double ny = (eh - nh) * 0.5;
+  double cursor = 0.0;
+  for (std::size_t i = 0; i < n; ++i) {
+    children.push_back(make_node(i, SlideShapeKind::RoundedRect, cursor, ny, nw, nh));
+    cursor += nw;
+    if (i + 1 < n) {
+      cursor += gap;
+      children.push_back(make_conn(i, SlideShapeKind::ArrowRight, cursor, eh * 0.5 - 10.0, arrow_w, 20.0));
+      cursor += arrow_w + gap;
+    }
+  }
+}
+
 std::string Slide::NotesText() const {
   std::string out;
   for (std::size_t i = 0; i < notes.size(); ++i) {

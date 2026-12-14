@@ -541,6 +541,48 @@ public:
   /// @return True if the active slide has animations and the playhead was positioned.
   bool SeekAnimationPreview(double elapsed_ms) const;
 
+  /// @brief Inserts an editable SmartArt diagram element onto the active slide.
+  /// @param layout Visual SmartArt diagram layout (Process, List, Cycle, Hierarchy, Pyramid).
+  /// @param items Initial node labels (uses 3 default steps when empty).
+  /// @return Zero-based index of the created element, or std::nullopt outside a presentation.
+  std::optional<std::size_t> AddSmartArt(SmartArtLayout layout = SmartArtLayout::Process,
+                                         std::vector<std::string> items = {}) const;
+
+  /// @brief Changes the layout family of an editable SmartArt element and reflows its nodes.
+  /// @param element_index Zero-based element index on the active slide.
+  /// @param layout New SmartArt layout preset.
+  /// @return True when updated.
+  bool SetSmartArtLayout(std::size_t element_index, SmartArtLayout layout) const;
+
+  /// @brief Appends a new editable node to a SmartArt diagram and reflows its layout.
+  /// @param element_index Zero-based element index on the active slide.
+  /// @param text Node display text.
+  /// @param fill_rgb Optional six-digit RGB fill color (empty uses palette default).
+  /// @return True when added.
+  bool AddSmartArtNode(std::size_t element_index, std::string text, std::string fill_rgb = {}) const;
+
+  /// @brief Updates text and optional color on a node inside a SmartArt diagram and reflows it.
+  /// @param element_index Zero-based element index on the active slide.
+  /// @param node_index Zero-based index in SmartArtDiagram::nodes.
+  /// @param text Replacement display text.
+  /// @param fill_rgb Optional replacement six-digit RGB fill color (std::nullopt keeps existing).
+  /// @return True when updated.
+  bool EditSmartArtNode(std::size_t element_index, std::size_t node_index, std::string text,
+                        std::optional<std::string> fill_rgb = std::nullopt) const;
+
+  /// @brief Removes a node from a SmartArt diagram (keeping at least one node) and reflows it.
+  /// @param element_index Zero-based element index on the active slide.
+  /// @param node_index Zero-based index in SmartArtDiagram::nodes.
+  /// @return True when removed.
+  bool RemoveSmartArtNode(std::size_t element_index, std::size_t node_index) const;
+
+  /// @brief Reorders a node inside a SmartArt diagram by delta (-1 earlier, +1 later) and reflows it.
+  /// @param element_index Zero-based element index on the active slide.
+  /// @param node_index Zero-based index in SmartArtDiagram::nodes.
+  /// @param delta Signed shift (-1 or +1).
+  /// @return True when the node moved.
+  bool MoveSmartArtNode(std::size_t element_index, std::size_t node_index, int delta) const;
+
 private:
   friend class OfficeController;
 
