@@ -252,6 +252,15 @@ void ParseShapeStyle(pugi::xml_node sp_pr, bool is_placeholder, bool is_txbox, S
         ++stop_i;
       }
     }
+    if (auto lin = FindChildLocal(gf, "lin")) {
+      if (auto ang = AttrLocal(lin, "ang")) {
+        if (auto n = ParsePptDouble(*ang); n && std::isfinite(*n)) {
+          double deg = std::fmod(*n / 60000.0, 360.0);
+          if (deg < 0.0) deg += 360.0;
+          el.gradient_angle_deg = deg;
+        }
+      }
+    }
   }
   if (auto ln = FindChildLocal(sp_pr, "ln")) {
     if (auto sf = FindChildLocal(ln, "solidFill")) {
@@ -737,6 +746,14 @@ void ParseShapeTree(const PackageImpl& pkg,
                     int depth = 0, std::vector<std::string>* visited_parts = nullptr,
                     bool keep_empty_placeholders = false) {
   if (depth > 16) return;
+  struct PendingCxnRef {
+    std::size_t elem_idx = 0;
+    std::string st_id;
+    std::uint8_t st_site = 1;
+    std::string end_id;
+    std::uint8_t end_site = 3;
+  };
+  std::vector<PendingCxnRef> pending_cxns;
   for (pugi::xml_node c : tree.children()) {
     if (c.type() != pugi::node_element) continue;
     const std::string_view ln = NodeLocalName(c);
@@ -751,10 +768,15 @@ void ParseShapeTree(const PackageImpl& pkg,
     if (ln == "sp" || ln == "cxnSp") {
       SlideElement el;
       ReadPlaceholder(c, el);
-      el.kind = SlideElementKind::TextBox;
+      el.kind = (ln == "cxnSp") ? SlideElementKind::Shape : SlideElementKind::TextBox;
+      if (ln == "cxnSp") el.shape_kind = SlideShapeKind::Connector;
       bool is_placeholder = false;
       bool is_txbox = false;
-      if (auto nv = FindChildLocal(c, "nvSpPr")) {
+      std::string cxn_st_id;
+      std::uint8_t cxn_st_site = 1;
+      std::string cxn_end_id;
+      std::uint8_t cxn_end_site = 3;
+      if (auto nv = FindChildLocal(c, ln == "cxnSp" ? "nvCxnSpPr" : "nvSpPr")) {
         if (auto cnv = FindChildLocal(nv, "cNvPr")) {
           if (auto id = AttrLocal(cnv, "id")) el.id = std::string(*id);
           if (auto nm = AttrLocal(cnv, "name")) el.name = std::string(*nm);
@@ -769,6 +791,16 @@ void ParseShapeTree(const PackageImpl& pkg,
         }
         if (auto cnv_sp = FindChildLocal(nv, "cNvSpPr")) {
           if (auto tb = AttrLocal(cnv_sp, "txBox"); tb && (*tb == "1" || *tb == "true")) is_txbox = true;
+        }
+        if (auto cnv_cxn = FindChildLocal(nv, "cNvCxnSpPr")) {
+          if (auto st = FindChildLocal(cnv_cxn, "stCxn")) {
+            if (auto sid = AttrLocal(st, "id")) cxn_st_id = std::string(*sid);
+            cxn_st_site = static_cast<std::uint8_t>(st.attribute("idx").as_uint(1) % 4);
+          }
+          if (auto en = FindChildLocal(cnv_cxn, "endCxn")) {
+            if (auto eid = AttrLocal(en, "id")) cxn_end_id = std::string(*eid);
+            cxn_end_site = static_cast<std::uint8_t>(en.attribute("idx").as_uint(3) % 4);
+          }
         }
         if (auto nvpr = FindChildLocal(nv, "nvPr")) {
           if (auto ph = FindChildLocal(nvpr, "ph")) {
@@ -785,6 +817,10 @@ void ParseShapeTree(const PackageImpl& pkg,
       ParseTransform(sp_pr, el);
       ParseShapeStyle(sp_pr, is_placeholder, is_txbox, el);
       if (is_audio_el) el.kind = SlideElementKind::Audio;
+      if (ln == "cxnSp") {
+        el.kind = SlideElementKind::Shape;
+        el.shape_kind = SlideShapeKind::Connector;
+      }
       if (auto txb = FindChildLocal(c, "txBody")) {
         if (auto body = FindChildLocal(txb, "bodyPr")) {
           auto& frame = el.text_frame.emplace();
@@ -815,7 +851,17 @@ void ParseShapeTree(const PackageImpl& pkg,
       }
       if (!el.paragraphs.empty() || el.kind == SlideElementKind::Shape || el.kind == SlideElementKind::Audio ||
           !el.fill_rgb.empty() || (keep_empty_placeholders && !el.placeholder_type.empty())) {
+        const std::size_t pushed_idx = out.size();
         out.push_back(std::move(el));
+        if (!cxn_st_id.empty() || !cxn_end_id.empty()) {
+          pending_cxns.push_back(PendingCxnRef{
+              .elem_idx = pushed_idx,
+              .st_id = std::move(cxn_st_id),
+              .st_site = cxn_st_site,
+              .end_id = std::move(cxn_end_id),
+              .end_site = cxn_end_site,
+          });
+        }
       }
     } else if (ln == "pic") {
       SlideElement el;
@@ -1054,6 +1100,27 @@ void ParseShapeTree(const PackageImpl& pkg,
         if (!sa.nodes.empty()) grp.smart_art = std::move(sa);
       }
       if (!grp.children.empty()) out.push_back(std::move(grp));
+    }
+  }
+  if (!pending_cxns.empty()) {
+    std::unordered_map<std::string, std::size_t> id_to_idx;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      if (!out[i].id.empty()) id_to_idx[out[i].id] = i;
+    }
+    for (const auto& pc : pending_cxns) {
+      if (pc.elem_idx >= out.size()) continue;
+      if (!pc.st_id.empty()) {
+        if (auto it = id_to_idx.find(pc.st_id); it != id_to_idx.end() && it->second != pc.elem_idx) {
+          out[pc.elem_idx].connect_start_element = it->second;
+          out[pc.elem_idx].connect_start_site = pc.st_site;
+        }
+      }
+      if (!pc.end_id.empty()) {
+        if (auto it = id_to_idx.find(pc.end_id); it != id_to_idx.end() && it->second != pc.elem_idx) {
+          out[pc.elem_idx].connect_end_element = it->second;
+          out[pc.elem_idx].connect_end_site = pc.end_site;
+        }
+      }
     }
   }
 }

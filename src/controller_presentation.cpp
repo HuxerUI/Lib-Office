@@ -539,13 +539,68 @@ bool PresentationController::SetChartKind(std::size_t element_index, ChartKind k
   return true;
 }
 
+namespace {
+
+std::pair<double, double> ElementConnectionSitePt(const SlideElement& el, std::uint8_t site) {
+  const double w = el.width_pt > 1.0 ? el.width_pt : 200.0;
+  const double h = el.height_pt > 1.0 ? el.height_pt : 80.0;
+  switch (site % 4) {
+    case 0: return {el.x_pt + w * 0.5, el.y_pt};
+    case 1: return {el.x_pt + w, el.y_pt + h * 0.5};
+    case 2: return {el.x_pt + w * 0.5, el.y_pt + h};
+    case 3: return {el.x_pt, el.y_pt + h * 0.5};
+    default: return {el.x_pt + w * 0.5, el.y_pt + h * 0.5};
+  }
+}
+
+void ReflowAttachedConnectors(Slide& slide) {
+  auto& els = slide.elements;
+  for (std::size_t i = 0; i < els.size(); ++i) {
+    auto& conn = els[i];
+    if (!conn.connect_start_element && !conn.connect_end_element) continue;
+    const bool valid_s = conn.connect_start_element && *conn.connect_start_element < els.size() && *conn.connect_start_element != i;
+    const bool valid_e = conn.connect_end_element && *conn.connect_end_element < els.size() && *conn.connect_end_element != i;
+    if (!valid_s && !valid_e) continue;
+    std::pair<double, double> p0{conn.x_pt, conn.y_pt + conn.height_pt * 0.5};
+    std::pair<double, double> p1{conn.x_pt + conn.width_pt, conn.y_pt + conn.height_pt * 0.5};
+    if (valid_s) p0 = ElementConnectionSitePt(els[*conn.connect_start_element], conn.connect_start_site);
+    if (valid_e) p1 = ElementConnectionSitePt(els[*conn.connect_end_element], conn.connect_end_site);
+    const double min_x = std::min(p0.first, p1.first);
+    const double max_x = std::max(p0.first, p1.first);
+    const double min_y = std::min(p0.second, p1.second);
+    const double max_y = std::max(p0.second, p1.second);
+    conn.x_pt = min_x;
+    conn.y_pt = min_y;
+    conn.width_pt = std::max(12.0, max_x - min_x);
+    conn.height_pt = std::max(12.0, max_y - min_y);
+    conn.flip_horizontal = (p1.first < p0.first);
+    conn.flip_vertical = (p1.second < p0.second);
+  }
+}
+
+void AdjustConnectorsAfterErase(Slide& slide, std::size_t removed_idx) {
+  auto fix = [removed_idx](std::optional<std::size_t>& ref) {
+    if (!ref) return;
+    if (*ref == removed_idx) ref.reset();
+    else if (*ref > removed_idx) *ref -= 1;
+  };
+  for (auto& el : slide.elements) {
+    fix(el.connect_start_element);
+    fix(el.connect_end_element);
+  }
+}
+
+} // namespace
+
 bool PresentationController::RemoveElement(std::size_t element_index) const {
   if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
   const auto& slides = impl_->doc->AsPresentation()->slides;
   if (impl_->active_slide >= slides.size() || element_index >= slides[impl_->active_slide].elements.size()) return false;
   impl_->PushUndoAndDetach();
-  auto& els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
-  els.erase(els.begin() + static_cast<std::ptrdiff_t>(element_index));
+  auto& slide = impl_->doc->AsPresentation()->slides[impl_->active_slide];
+  slide.elements.erase(slide.elements.begin() + static_cast<std::ptrdiff_t>(element_index));
+  AdjustConnectorsAfterErase(slide, element_index);
+  ReflowAttachedConnectors(slide);
   if (impl_->selected_slide_element) {
     if (*impl_->selected_slide_element == element_index) impl_->selected_slide_element.reset();
     else if (*impl_->selected_slide_element > element_index) *impl_->selected_slide_element -= 1;
@@ -654,6 +709,7 @@ bool PresentationController::MoveElementsBy(const std::vector<std::size_t>& indi
     any = true;
   }
   if (!any) { impl_->RollbackUndoDetach(); return false; }
+  ReflowAttachedConnectors(impl_->doc->AsPresentation()->slides[impl_->active_slide]);
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
@@ -665,12 +721,14 @@ bool PresentationController::RemoveSelectedElements() const {
   if (impl_->active_slide >= impl_->doc->AsPresentation()->slides.size()) return false;
   std::sort(sel.begin(), sel.end(), std::greater<std::size_t>());
   impl_->PushUndoAndDetach();
-  auto& els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
+  auto& slide = impl_->doc->AsPresentation()->slides[impl_->active_slide];
   for (std::size_t idx : sel) {
-    if (idx < els.size()) {
-      els.erase(els.begin() + static_cast<std::ptrdiff_t>(idx));
+    if (idx < slide.elements.size()) {
+      slide.elements.erase(slide.elements.begin() + static_cast<std::ptrdiff_t>(idx));
+      AdjustConnectorsAfterErase(slide, idx);
     }
   }
+  ReflowAttachedConnectors(slide);
   impl_->selected_slide_element.reset();
   impl_->selected_slide_elements.clear();
   impl_->dirty = true;
@@ -749,6 +807,7 @@ bool PresentationController::AlignElements(SlideAlignment mode) const {
       }
     }
   }
+  ReflowAttachedConnectors(impl_->doc->AsPresentation()->slides[impl_->active_slide]);
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
@@ -780,6 +839,7 @@ bool PresentationController::SetElementBounds(std::size_t element_index, SlideBo
   el.x_pt = std::clamp(x_pt, -el.width_pt * 0.5, std::max(-el.width_pt * 0.5, pres.slide_width_pt - 24.0));
   el.y_pt = std::clamp(y_pt, -el.height_pt * 0.5, std::max(-el.height_pt * 0.5, pres.slide_height_pt - 24.0));
   if (el.smart_art.has_value()) el.RebuildSmartArtChildren();
+  ReflowAttachedConnectors(impl_->doc->AsPresentation()->slides[impl_->active_slide]);
   impl_->selected_slide_element = element_index;
   impl_->dirty = true;
   impl_->NotifyDocChanged();
@@ -1273,7 +1333,7 @@ bool PresentationController::ToggleActiveSlideHidden() const {
 }
 
 bool PresentationController::SetSelectedElementAppearance(const SlideElementAppearance& appearance) const {
-  const auto& [opacity, has_shadow, dashed_stroke, gradient_end_rgb, borderless] = appearance;
+  const auto& [opacity, has_shadow, dashed_stroke, gradient_end_rgb, gradient_angle_deg, borderless] = appearance;
   const std::vector<std::size_t> sel = SelectedElements();
   if (sel.empty() || !impl_->doc || !impl_->doc->AsPresentation()) return false;
   if (impl_->active_slide >= impl_->doc->AsPresentation()->slides.size()) return false;
@@ -1286,11 +1346,65 @@ bool PresentationController::SetSelectedElementAppearance(const SlideElementAppe
     if (has_shadow.has_value()) el.has_shadow = *has_shadow;
     if (dashed_stroke.has_value()) el.dashed_stroke = *dashed_stroke;
     if (gradient_end_rgb.has_value()) el.gradient_end_rgb = *gradient_end_rgb;
+    if (gradient_angle_deg.has_value() && std::isfinite(*gradient_angle_deg)) {
+      double deg = std::fmod(*gradient_angle_deg, 360.0);
+      if (deg < 0.0) deg += 360.0;
+      el.gradient_angle_deg = deg;
+    }
     if (borderless.has_value()) el.borderless = *borderless;
   }
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
+}
+
+bool PresentationController::SetElementGradient(std::size_t element_index, std::string start_rgb,
+                                                std::string end_rgb, double angle_deg) const {
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
+  const auto& slides = impl_->doc->AsPresentation()->slides;
+  if (impl_->active_slide >= slides.size() || element_index >= slides[impl_->active_slide].elements.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& el = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index];
+  el.fill_rgb = std::move(start_rgb);
+  el.gradient_end_rgb = std::move(end_rgb);
+  if (std::isfinite(angle_deg)) {
+    double deg = std::fmod(angle_deg, 360.0);
+    if (deg < 0.0) deg += 360.0;
+    el.gradient_angle_deg = deg;
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+std::optional<std::size_t> PresentationController::ConnectElements(std::size_t from_index, std::size_t to_index,
+                                                                   std::uint8_t from_site, std::uint8_t to_site,
+                                                                   std::string stroke_rgb) const {
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return std::nullopt;
+  const auto& slides = impl_->doc->AsPresentation()->slides;
+  if (impl_->active_slide >= slides.size()) return std::nullopt;
+  const std::size_t count = slides[impl_->active_slide].elements.size();
+  if (from_index >= count || to_index >= count || from_index == to_index) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& slide = impl_->doc->AsPresentation()->slides[impl_->active_slide];
+  SlideElement conn;
+  conn.kind = SlideElementKind::Shape;
+  conn.shape_kind = SlideShapeKind::Connector;
+  conn.id = std::to_string(slide.elements.size() + 120);
+  conn.name = DocumentText(strings::shape_connector, "Connector");
+  conn.stroke_rgb = stroke_rgb.empty() ? "D24726" : std::move(stroke_rgb);
+  conn.connect_start_element = from_index;
+  conn.connect_start_site = static_cast<std::uint8_t>(from_site % 4);
+  conn.connect_end_element = to_index;
+  conn.connect_end_site = static_cast<std::uint8_t>(to_site % 4);
+  slide.elements.push_back(std::move(conn));
+  ReflowAttachedConnectors(slide);
+  const std::size_t idx = slide.elements.size() - 1;
+  impl_->selected_slide_element = idx;
+  impl_->selected_slide_elements = {idx};
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return idx;
 }
 
 namespace {

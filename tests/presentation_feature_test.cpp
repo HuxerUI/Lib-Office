@@ -1132,6 +1132,113 @@ void TestEditableSmartArtLayoutsNodesAndRoundTrip() {
   EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
 }
 
+void TestPptGradientAngleConnectorSnappingAndMediaRoundTrip() {
+  std::printf("Running TestPptGradientAngleConnectorSnappingAndMediaRoundTrip...\n");
+  OfficeDocument doc = OfficeDocument::CreatePresentation("GradCxnDeck");
+  OfficeController ctrl(std::move(doc));
+  auto ppt = ctrl.Presentation();
+
+  // 1. Add two shapes and apply an angled two-stop linear gradient to the first shape
+  EXPECT(ppt.AddShape(SlideShapeKind::Rectangle, "Source Node"));
+  const std::size_t idx_a = ctrl.Document()->AsPresentation()->slides[0].elements.size() - 1;
+  EXPECT(ppt.SetElementBounds(idx_a, {80.0, 120.0, 180.0, 90.0}));
+  EXPECT(ppt.SetElementGradient(idx_a, "1D4ED8", "9333EA", 135.0));
+
+  EXPECT(ppt.AddShape(SlideShapeKind::RoundedRect, "Target Node"));
+  const std::size_t idx_b = ctrl.Document()->AsPresentation()->slides[0].elements.size() - 1;
+  EXPECT(ppt.SetElementBounds(idx_b, {440.0, 260.0, 200.0, 100.0}));
+
+  // 2. Snap a connector from Source right site (1) to Target left site (3)
+  auto conn_idx = ppt.ConnectElements(idx_a, idx_b, 1, 3, "D24726");
+  EXPECT(conn_idx.has_value());
+  if (!conn_idx) return;
+  {
+    const auto& conn = ctrl.Document()->AsPresentation()->slides[0].elements[*conn_idx];
+    // Source right = (260, 165), Target left = (440, 310)
+    EXPECT(Near(conn.x_pt, 260.0));
+    EXPECT(Near(conn.y_pt, 165.0));
+    EXPECT(Near(conn.width_pt, 180.0));
+    EXPECT(Near(conn.height_pt, 145.0));
+    EXPECT(!conn.flip_horizontal && !conn.flip_vertical);
+  }
+
+  // 3. Move Target shape above-left of Source -> connector auto-reroutes and sets flip flags!
+  EXPECT(ppt.SetElementBounds(idx_b, {40.0, 40.0, 120.0, 60.0}));
+  {
+    const auto& conn = ctrl.Document()->AsPresentation()->slides[0].elements[*conn_idx];
+    // Source right = (260, 165), Target left = (40, 70)
+    EXPECT(Near(conn.x_pt, 40.0));
+    EXPECT(Near(conn.y_pt, 70.0));
+    EXPECT(Near(conn.width_pt, 220.0));
+    EXPECT(Near(conn.height_pt, 95.0));
+    EXPECT(conn.flip_horizontal && conn.flip_vertical);
+  }
+
+  // Move Target back to bottom-right via MoveElementsBy and verify reflow again
+  EXPECT(ppt.MoveElementsBy({idx_b}, 400.0, 220.0));
+  {
+    const auto& conn = ctrl.Document()->AsPresentation()->slides[0].elements[*conn_idx];
+    // Target is now at (440, 260), left site = (440, 290)
+    EXPECT(Near(conn.x_pt, 260.0));
+    EXPECT(Near(conn.y_pt, 165.0));
+    EXPECT(Near(conn.width_pt, 180.0));
+    EXPECT(Near(conn.height_pt, 125.0));
+    EXPECT(!conn.flip_horizontal && !conn.flip_vertical);
+  }
+
+  // 4. Add a video element on the same slide so PDF & round-trip exercise all three features together
+  EXPECT(ppt.AddVideo("Product Demo", "demo.mp4", "01:45"));
+
+  // 5. Save to PPTX, inspect native XML (<a:lin ang="8100000"/> and <p:cxnSp>/<a:stCxn>/<a:endCxn>), and reopen
+  auto bytes = ctrl.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto pkg = OfficePackage::Open(bytes.Value());
+  EXPECT(pkg.Succeeded());
+  auto slide_part = pkg.Value().ReadPart("ppt/slides/slide1.xml");
+  EXPECT(slide_part.Succeeded());
+  const std::string sxml(reinterpret_cast<const char*>(slide_part.Value().data()), slide_part.Value().size());
+  EXPECT(sxml.find("<a:gradFill>") != std::string::npos);
+  EXPECT(sxml.find("ang=\"8100000\"") != std::string::npos);
+  EXPECT(sxml.find("<p:cxnSp>") != std::string::npos);
+  EXPECT(sxml.find("<a:stCxn ") != std::string::npos);
+  EXPECT(sxml.find("<a:endCxn ") != std::string::npos);
+
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& rels = reopened.Value().AsPresentation()->slides[0].elements;
+  bool found_grad = false;
+  bool found_cxn = false;
+  for (const auto& el : rels) {
+    if (el.fill_rgb == "1D4ED8" && el.gradient_end_rgb == "9333EA" && Near(el.gradient_angle_deg, 135.0)) {
+      found_grad = true;
+    }
+    if (el.shape_kind == SlideShapeKind::Connector &&
+        el.connect_start_element.has_value() && el.connect_end_element.has_value() &&
+        el.connect_start_site == 1 && el.connect_end_site == 3) {
+      found_cxn = true;
+    }
+  }
+  EXPECT(found_grad);
+  EXPECT(found_cxn);
+
+  // 6. Export to PDF (exercises angled gradient bands + flipped elbow connector)
+  auto pdf = OfficeExporter::ToPdf(reopened.Value());
+  EXPECT(pdf.Succeeded() && pdf.Value().size() > 1000);
+
+  // 7. Deleting a connected shape safely detaches the connector endpoint without dangling indices
+  EXPECT(ppt.RemoveElement(idx_a));
+  const auto& after_del = ctrl.Document()->AsPresentation()->slides[0].elements;
+  bool conn_detached_cleanly = false;
+  for (const auto& el : after_del) {
+    if (el.shape_kind == SlideShapeKind::Connector) {
+      EXPECT(!el.connect_start_element.has_value());
+      EXPECT(el.connect_end_element.has_value() && *el.connect_end_element < after_del.size());
+      conn_detached_cleanly = true;
+    }
+  }
+  EXPECT(conn_detached_cleanly);
+}
+
 } // namespace
 
 TEST_CASE("Presentation: Slide drawing styles", "[presentation]") { TestSlideDrawingStyles(); }
@@ -1149,5 +1256,6 @@ TEST_CASE("Presentation: Animations, master, and presenter round-trip", "[presen
 TEST_CASE("Presentation: Animation timeline playback preview", "[presentation][animation]") { TestAnimationTimelinePlaybackPreview(); }
 TEST_CASE("Presentation: Slide master placeholder inheritance and reset", "[presentation][master]") { TestSlideMasterPlaceholderInheritanceAndReset(); }
 TEST_CASE("Presentation: Editable SmartArt layouts, nodes, and OOXML round-trip", "[presentation][smartart]") { TestEditableSmartArtLayoutsNodesAndRoundTrip(); }
+TEST_CASE("Presentation: Gradient angle, snapping connectors, and media round-trip", "[presentation][gradient][connector]") { TestPptGradientAngleConnectorSnappingAndMediaRoundTrip(); }
 
 } // namespace office_test

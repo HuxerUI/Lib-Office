@@ -648,6 +648,15 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       std::size_t seq = 0;
     };
     std::vector<AnimatedShapeInfo> animated_shapes;
+    std::vector<unsigned long long> top_elem_sp_ids(slide.elements.size(), 0);
+    struct PendingCxnLink {
+      pugi::xml_node cxn_pr;
+      std::optional<std::size_t> st_idx;
+      std::uint8_t st_site = 1;
+      std::optional<std::size_t> end_idx;
+      std::uint8_t end_site = 3;
+    };
+    std::vector<PendingCxnLink> pending_cxns;
     bool has_title_el = false;
     for (const auto& el : slide.elements) {
       if (el.kind == SlideElementKind::Title) { has_title_el = true; break; }
@@ -934,6 +943,35 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
             shadow.append_child("a:srgbClr").append_attribute("val") = "000000";
           }
         }
+      } else if (el.kind == SlideElementKind::Shape && el.shape_kind == SlideShapeKind::Connector &&
+                 (el.connect_start_element || el.connect_end_element)) {
+        auto cxn = parent.append_child("p:cxnSp");
+        auto nv = cxn.append_child("p:nvCxnSpPr");
+        auto cnv = nv.append_child("p:cNvPr");
+        const unsigned long long this_sp_id = static_cast<unsigned long long>(shape_id++);
+        cnv.append_attribute("id") = this_sp_id;
+        cnv.append_attribute("name") = el.name.empty() ? "Connector" : el.name.c_str();
+        auto cnv_cxn = nv.append_child("p:cNvCxnSpPr");
+        pending_cxns.push_back(PendingCxnLink{
+            .cxn_pr = cnv_cxn,
+            .st_idx = el.connect_start_element,
+            .st_site = el.connect_start_site,
+            .end_idx = el.connect_end_element,
+            .end_site = el.connect_end_site,
+        });
+        nv.append_child("p:nvPr");
+        auto sp_pr = cxn.append_child("p:spPr");
+        EmitDrawingXfrm(sp_pr, ex, ey, ew, eh, el.rotation_deg, false, &el);
+        auto pg = sp_pr.append_child("a:prstGeom");
+        pg.append_attribute("prst") = "bentConnector3";
+        pg.append_child("a:avLst");
+        auto ln = sp_pr.append_child("a:ln");
+        ln.append_attribute("w") = "19050";
+        const std::string srgb = NormalizeRgb6(el.stroke_rgb);
+        ln.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") =
+            srgb.empty() ? "D24726" : srgb.c_str();
+        if (el.dashed_stroke) ln.append_child("a:prstDash").append_attribute("val") = "dash";
+        ln.append_child("a:tailEnd").append_attribute("type") = "triangle";
       } else if (!el.paragraphs.empty() || el.kind == SlideElementKind::Shape || el.kind == SlideElementKind::Audio) {
         auto sp = parent.append_child("p:sp");
         auto nv = sp.append_child("p:nvSpPr");
@@ -1047,7 +1085,8 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         const std::string grgb = NormalizeRgb6(el.gradient_end_rgb);
         const int alpha_val = static_cast<int>(std::llround(std::clamp(el.opacity, 0.1, 1.0) * 100000.0));
         if (!frgb.empty() && !grgb.empty()) {
-          auto gslst = sp_pr.append_child("a:gradFill").append_child("a:gsLst");
+          auto gf = sp_pr.append_child("a:gradFill");
+          auto gslst = gf.append_child("a:gsLst");
           auto gs0 = gslst.append_child("a:gs");
           gs0.append_attribute("pos") = "0";
           auto c0 = gs0.append_child("a:srgbClr");
@@ -1058,6 +1097,11 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
           auto c1 = gs1.append_child("a:srgbClr");
           c1.append_attribute("val") = grgb.c_str();
           if (alpha_val < 99500) c1.append_child("a:alpha").append_attribute("val") = alpha_val;
+          auto lin = gf.append_child("a:lin");
+          double norm_ang = std::fmod(el.gradient_angle_deg, 360.0);
+          if (norm_ang < 0.0) norm_ang += 360.0;
+          lin.append_attribute("ang") = static_cast<long long>(std::llround(norm_ang * 60000.0));
+          lin.append_attribute("scaled") = "1";
         } else if (!frgb.empty()) {
           auto c0 = sp_pr.append_child("a:solidFill").append_child("a:srgbClr");
           c0.append_attribute("val") = frgb.c_str();
@@ -1090,9 +1134,23 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       }
       return OfficeResult<void>::Success();
     };
-    for (const auto& element : slide.elements) {
-      auto result = emit_element(emit_element, tree, element);
+    for (std::size_t ei = 0; ei < slide.elements.size(); ++ei) {
+      const unsigned long long before_id = static_cast<unsigned long long>(shape_id);
+      auto result = emit_element(emit_element, tree, slide.elements[ei]);
       if (!result.Succeeded()) return OfficeResult<Bytes>::Failure(std::move(result.Error()));
+      if (shape_id > before_id) top_elem_sp_ids[ei] = before_id;
+    }
+    for (auto& pc : pending_cxns) {
+      if (pc.st_idx && *pc.st_idx < top_elem_sp_ids.size() && top_elem_sp_ids[*pc.st_idx] > 0) {
+        auto st = pc.cxn_pr.append_child("a:stCxn");
+        st.append_attribute("id") = top_elem_sp_ids[*pc.st_idx];
+        st.append_attribute("idx") = static_cast<unsigned int>(pc.st_site % 4);
+      }
+      if (pc.end_idx && *pc.end_idx < top_elem_sp_ids.size() && top_elem_sp_ids[*pc.end_idx] > 0) {
+        auto en = pc.cxn_pr.append_child("a:endCxn");
+        en.append_attribute("id") = top_elem_sp_ids[*pc.end_idx];
+        en.append_attribute("idx") = static_cast<unsigned int>(pc.end_site % 4);
+      }
     }
 
     // Slide transition

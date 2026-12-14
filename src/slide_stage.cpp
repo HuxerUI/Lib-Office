@@ -1,4 +1,5 @@
 #include "internal/view_surfaces.h"
+#include "internal/view_chrome.h"
 #include "internal/paint.h"
 #include "internal/opc.h"
 #include "internal/text_util.h"
@@ -639,8 +640,15 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
                                       : Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.12F});
   const bool has_grad = !el.fill_rgb.empty() && !el.gradient_end_rgb.empty();
   const Color grad_end_c = has_grad ? with_alpha(ParseHexColor(el.gradient_end_rgb, fill_c)) : fill_c;
+  const float grad_rad = static_cast<float>(el.gradient_angle_deg * (3.14159265358979323846 / 180.0));
+  const float grad_dx = 0.5F * std::cos(grad_rad);
+  const float grad_dy = 0.5F * std::sin(grad_rad);
   const Brush shape_brush = has_grad
-                                ? Brush(LinearGradient{.stops = {{0.0F, fill_c}, {1.0F, grad_end_c}}})
+                                ? Brush(LinearGradient{
+                                      .start = Point{0.5F - grad_dx, 0.5F - grad_dy},
+                                      .end = Point{0.5F + grad_dx, 0.5F + grad_dy},
+                                      .stops = {{0.0F, fill_c}, {1.0F, grad_end_c}},
+                                  })
                                 : Brush(fill_c);
   const Color stroke_c = !slide.layout_part.empty() && el.stroke_rgb.empty() ? Color::Transparent() : with_alpha(!el.stroke_rgb.empty() ? ParseHexColor(el.stroke_rgb, theme.stripe) : theme.stripe);
   StrokeStyle shape_stroke{.width = std::max(0.75F, 1.5F * scale)};
@@ -789,21 +797,22 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
       paint.StrokePath(lp, stroke_c, ls);
     } else if (el.shape_kind == SlideShapeKind::Connector) {
       const float mx = r.x + r.width * 0.5F;
-      const float y0 = r.y + 8.0F * scale;
-      const float y1 = r.y + r.height - 8.0F * scale;
+      const float v_inset = std::min(8.0F * scale, r.height * 0.25F);
+      const float y0 = r.y + v_inset;
+      const float y1 = r.y + r.height - v_inset;
       StrokeStyle ls = shape_stroke;
       ls.width = std::max(1.4F, 2.2F * scale);
       Path cp;
-      cp.MoveTo({r.x + 4.0F * scale, y0})
+      cp.MoveTo({r.x + 2.0F * scale, y0})
           .LineTo({mx, y0})
           .LineTo({mx, y1})
-          .LineTo({r.x + r.width - 10.0F * scale, y1});
+          .LineTo({r.x + r.width - 8.0F * scale, y1});
       paint.StrokePath(cp, stroke_c, ls);
       const float ah = std::max(5.0F, 8.0F * scale);
       Path head;
-      head.MoveTo({r.x + r.width - 2.0F * scale, y1})
-          .LineTo({r.x + r.width - 2.0F * scale - ah, y1 - ah * 0.55F})
-          .LineTo({r.x + r.width - 2.0F * scale - ah, y1 + ah * 0.55F})
+      head.MoveTo({r.x + r.width - 1.0F * scale, y1})
+          .LineTo({r.x + r.width - 1.0F * scale - ah, y1 - ah * 0.55F})
+          .LineTo({r.x + r.width - 1.0F * scale - ah, y1 + ah * 0.55F})
           .Close();
       paint.FillPath(head, stroke_c);
     } else if (el.shape_kind == SlideShapeKind::Triangle) {
@@ -2371,6 +2380,7 @@ struct SlideshowShared {
   State<int> elapsed_seconds;
   State<int> ink_version;
   std::shared_ptr<std::unordered_map<std::size_t, std::vector<InkStroke>>> strokes_by_slide;
+  std::function<void(std::shared_ptr<const OfficeDocument>, OfficeVideo, Point)> open_media_player;
 };
 
 std::size_t CountSlideEntranceAnimations(const Slide& sl) {
@@ -2483,6 +2493,42 @@ public:
     if (ev.type == PointerEventType::Down) {
       (void)shared_->player_handle.RequestFocus(false);
       if (ev.changed_button == PointerButton::Primary || ev.changed_button == PointerButton::None) {
+        if (shared_->screen_blank == 0 && shared_->open_media_player) {
+          auto doc = ControllerAccess::SharedDoc(shared_->controller);
+          if (doc && doc->AsPresentation() && !doc->AsPresentation()->slides.empty()) {
+            const auto& pres = *doc->AsPresentation();
+            const std::size_t idx = std::min(shared_->controller.Presentation().ActiveSlideIndex(), pres.slides.size() - 1);
+            const Slide& slide = pres.slides[idx];
+            const Rect stage = ComputeStageRect(node.ContentBounds(), pres);
+            const double sw = std::max(100.0, pres.slide_width_pt);
+            const double sh = std::max(100.0, pres.slide_height_pt);
+            const float scale = static_cast<float>(stage.width / sw);
+            for (std::size_t i = slide.elements.size(); i-- > 0;) {
+              const auto& el = slide.elements[i];
+              if (el.kind != SlideElementKind::Video && el.kind != SlideElementKind::Audio) continue;
+              const RectPt rp = ResolveElementRectPt(slide, i, sw, sh);
+              const Rect r{stage.x + static_cast<float>(rp.x) * scale,
+                           stage.y + static_cast<float>(rp.y) * scale,
+                           static_cast<float>(rp.w) * scale,
+                           static_cast<float>(rp.h) * scale};
+              if (!r.Contains(ev.position)) continue;
+              OfficeVideo media_desc;
+              if (el.kind == SlideElementKind::Video && el.video) {
+                media_desc = *el.video;
+              } else if (el.kind == SlideElementKind::Audio && el.audio) {
+                media_desc.title = el.audio->title.empty() ? "Audio" : el.audio->title;
+                media_desc.source_path = el.audio->source_path;
+                media_desc.duration_text = el.audio->duration_text;
+                media_desc.mime_type = el.audio->mime_type;
+                media_desc.media_id = el.audio->media_id;
+              } else {
+                continue;
+              }
+              shared_->open_media_player(doc, std::move(media_desc), node.LocalToWindow(ev.position));
+              return PointerResult::Handled;
+            }
+          }
+        }
         if (shared_->screen_blank != 0 || !links_.Activate(shared_->controller, ev.position)) AdvanceStepOrSlide();
         return PointerResult::Handled;
       }
@@ -2735,6 +2781,10 @@ View SlideshowPlayerSurface(OfficeController controller) {
   auto ink_version = UseState(0);
   auto strokes_holder = UseState(std::make_shared<std::unordered_map<std::size_t, std::vector<InkStroke>>>());
   auto player_handle = UseViewHandle();
+  auto media_popup = UsePopup();
+  auto media_layer_state = UseState(std::make_shared<std::optional<LayerId>>());
+  std::shared_ptr<std::optional<LayerId>> media_layer = media_layer_state;
+  const OfficePalette media_pal = PaletteFor(DocumentFormat::Pptx, OfficeThemeMode::Dark);
 
   std::shared_ptr<std::unordered_map<std::size_t, std::vector<InkStroke>>> strokes_map = strokes_holder;
 
@@ -2748,6 +2798,32 @@ View SlideshowPlayerSurface(OfficeController controller) {
       .elapsed_seconds = elapsed_sec,
       .ink_version = ink_version,
       .strokes_by_slide = strokes_map,
+      .open_media_player = [media_popup, media_pal, player_handle, media_layer](std::shared_ptr<const OfficeDocument> d, OfficeVideo vid, Point win_pos) {
+        if (*media_layer) {
+          (void)media_popup.Dismiss(**media_layer);
+          media_layer->reset();
+        }
+        PopupOptions opts;
+        opts.placement = {AnchorSide::Below, AnchorAlignment::Center};
+        opts.gap = 8.0F;
+        opts.viewport_margin = 16.0F;
+        opts.dismiss_on_outside_press = true;
+        opts.dismiss_on_cancel = true;
+        opts.on_dismiss_request = [media_popup, player_handle, media_layer] {
+          if (*media_layer) {
+            (void)media_popup.Dismiss(**media_layer);
+            media_layer->reset();
+          }
+          (void)player_handle.RequestFocus(false);
+        };
+        const LayerId lid = media_popup.ShowAt(
+            win_pos,
+            [d = std::move(d), vid = std::move(vid), media_pal](PopupContext ctx) -> View {
+              return OfficePopoverShell(OfficeVideoPlayerPopoverBody(d, vid, media_pal, ctx), 444.0F, media_pal);
+            },
+            std::move(opts));
+        *media_layer = lid;
+      },
   });
 
   const bool laser_on = laser_enabled;
@@ -2775,9 +2851,14 @@ View SlideshowPlayerSurface(OfficeController controller) {
       player_handle,
       PointerCursor((laser_on || cur_ink != 0) ? PointerCursorKind::Crosshair : PointerCursorKind::Hand),
       SlideshowCanvasModifier{shared, UseSlidePaintLabels(), idx, laser_on, cur_ink, cur_blank, cur_steps, cur_ink_v})
-      .On<ViewEvents::KeyDown>([controller, laser_enabled, ink_tool, screen_blank, ink_version, strokes_map, idx, advance_fn](const KeyEvent& ev) {
+      .On<ViewEvents::KeyDown>([controller, laser_enabled, ink_tool, screen_blank, ink_version, strokes_map, idx, advance_fn, media_popup, media_layer](const KeyEvent& ev) {
         switch (ev.key) {
           case Key::Escape:
+            if (*media_layer) {
+              (void)media_popup.Dismiss(**media_layer);
+              media_layer->reset();
+              return true;
+            }
             if (static_cast<int>(screen_blank) != 0) { screen_blank = 0; return true; }
             controller.Presentation().SetPresenting(false);
             return true;

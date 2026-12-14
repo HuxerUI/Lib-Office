@@ -354,10 +354,20 @@ struct SlideElement {
   std::string fill_rgb;
   /// Optional six-digit uppercase RGB hex second stop for a linear gradient fill.
   std::string gradient_end_rgb;
+  /// Linear gradient angle in degrees clockwise from left-to-right (0 = horizontal, 90 = top-to-bottom).
+  double gradient_angle_deg = 90.0;
   /// Optional six-digit uppercase RGB hex shape outline color without '#'.
   std::string stroke_rgb;
   /// Optional six-digit uppercase RGB hex text foreground color without '#'.
   std::string text_rgb;
+  /// Optional 0-based sibling element index anchored to a connector's start endpoint (`stCxn`).
+  std::optional<std::size_t> connect_start_element;
+  /// Connection site index on connect_start_element (0 = top, 1 = right, 2 = bottom, 3 = left).
+  std::uint8_t connect_start_site = 1;
+  /// Optional 0-based sibling element index anchored to a connector's end endpoint (`endCxn`).
+  std::optional<std::size_t> connect_end_element;
+  /// Connection site index on connect_end_element (0 = top, 1 = right, 2 = bottom, 3 = left).
+  std::uint8_t connect_end_site = 3;
   /// Optional explicit font size in typographic points.
   std::optional<double> font_size_pt;
   /// Optional horizontal text alignment override inside the element.

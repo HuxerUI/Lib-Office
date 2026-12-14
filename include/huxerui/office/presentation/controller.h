@@ -73,6 +73,8 @@ struct SlideElementAppearance {
   std::optional<bool> dashed_stroke;
   /// End color of the gradient as RGB hex digits.
   std::optional<std::string> gradient_end_rgb;
+  /// Linear gradient angle in degrees clockwise from left-to-right (0..360).
+  std::optional<double> gradient_angle_deg;
   /// Suppress the element outline.
   std::optional<bool> borderless;
 };
@@ -345,6 +347,26 @@ public:
   /// @param appearance Changes to apply to each selected element.
   /// @return True if the selected elements support this operation and it was applied.
   bool SetSelectedElementAppearance(const SlideElementAppearance& appearance) const;
+
+  /// @brief Applies a two-stop linear gradient fill with an explicit angle to an element on the active slide.
+  /// @param element_index Zero-based index in the active slide's element list.
+  /// @param start_rgb Start stop color as six RGB hex digits.
+  /// @param end_rgb End stop color as six RGB hex digits (empty clears the gradient to solid fill).
+  /// @param angle_deg Clockwise gradient angle in degrees (0 = left-to-right, 90 = top-to-bottom).
+  /// @return True if the target element exists and was updated.
+  bool SetElementGradient(std::size_t element_index, std::string start_rgb,
+                          std::string end_rgb, double angle_deg = 90.0) const;
+
+  /// @brief Adds a snapping elbow connector anchored between two sibling elements on the active slide.
+  /// @param from_index Zero-based index of the start shape.
+  /// @param to_index Zero-based index of the destination shape.
+  /// @param from_site Connection site on the start shape (0 = top, 1 = right, 2 = bottom, 3 = left).
+  /// @param to_site Connection site on the destination shape (0 = top, 1 = right, 2 = bottom, 3 = left).
+  /// @param stroke_rgb Optional outline color as six RGB hex digits.
+  /// @return Zero-based index of the newly added connector element, or std::nullopt on invalid endpoints.
+  std::optional<std::size_t> ConnectElements(std::size_t from_index, std::size_t to_index,
+                                             std::uint8_t from_site = 1, std::uint8_t to_site = 3,
+                                             std::string stroke_rgb = {}) const;
 
   /// @brief Toggles bold text formatting across paragraphs of the currently selected slide elements.
   /// @return True if the selection contained a text run to format.

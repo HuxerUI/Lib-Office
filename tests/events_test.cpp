@@ -981,6 +981,48 @@ void TestExcelOutlineGroupingAndMultiValueFilterUi() {
   EXPECT(west_hidden);
 }
 
+OfficeController ppt_media_ctrl;
+
+[[huxerui::composable]]
+View PptSlideshowMediaWorkspace() {
+  ppt_media_ctrl = UseOfficeController();
+  if (!ppt_media_ctrl.Document()) {
+    OfficeDocument doc = OfficeDocument::CreatePresentation("SlideshowMediaUI");
+    ppt_media_ctrl.Load(std::move(doc));
+    auto ppt = ppt_media_ctrl.Presentation();
+    ppt.AddVideo("Live Keynote Clip", "keynote_demo.mp4", "01:20");
+    const std::size_t vid_idx = ppt_media_ctrl.Document()->AsPresentation()->slides[0].elements.size() - 1;
+    ppt.SetElementBounds(vid_idx, {220.0, 120.0, 520.0, 300.0});
+    ppt.AddSlide("Slide 2", "After video");
+    ppt.SetActiveSlide(0);
+    ppt.SetPresenting(true);
+  }
+  return OfficeView(ppt_media_ctrl);
+}
+
+void TestPptSlideshowLiveMediaPlaybackUi() {
+  ppt_media_ctrl = OfficeController{};
+  Application app(PptSlideshowMediaWorkspace, {.application_hooks = {huxerui::office::Install}});
+  UiTest ui(app, {.viewport = {1200, 760}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  EXPECT(ppt_media_ctrl.Presentation().IsPresenting());
+  EXPECT(ppt_media_ctrl.Presentation().ActiveSlideIndex() == 0);
+
+  // Tapping directly on the video region in slideshow opens the Lib-Media player popover without advancing slides
+  ui.TapAt({600.0F, 340.0F});
+  ui.Pump();
+  EXPECT(ppt_media_ctrl.Presentation().ActiveSlideIndex() == 0);
+  const std::string snap = ui.CaptureSnapshot().ToString();
+  EXPECT(snap.find("Live Keynote Clip") != std::string::npos);
+
+  // Dismiss popover with Escape, then tap an empty corner -> advances to slide 2
+  ui.PressKey(Key::Escape);
+  ui.Pump();
+  ui.TapAt({80.0F, 80.0F});
+  ui.Pump();
+  EXPECT(ppt_media_ctrl.Presentation().ActiveSlideIndex() == 1);
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -1006,3 +1048,4 @@ TEST_CASE("UI: Excel PivotTable field panel and combo chart inspector", "[ui][sp
 TEST_CASE("UI: PPT SmartArt node inspector and animation preview", "[ui][presentation][smartart]") { TestPptSmartArtInspectorAndAnimationPreviewUi(); }
 TEST_CASE("UI: Word multi-column layout and footnotes/endnotes inspector", "[ui][word][footnotes]") { TestWordMultiColumnAndFootnotesEndnotesUi(); }
 TEST_CASE("UI: Excel outline grouping and multi-value filter checklist", "[ui][spreadsheet][filter]") { TestExcelOutlineGroupingAndMultiValueFilterUi(); }
+TEST_CASE("UI: PPT slideshow live media playback popover", "[ui][presentation][media]") { TestPptSlideshowLiveMediaPlaybackUi(); }

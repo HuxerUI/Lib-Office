@@ -854,6 +854,49 @@ void DrawCustomPathsToPdf(PdfPage& page, const SlideElement& el, double x, doubl
   }
 }
 
+void DrawLinearGradientRectToPdf(PdfPage& page, double x, double y, double w, double h,
+                                 const PdfRgb& c0, const PdfRgb& c1, double angle_deg) {
+  if (w <= 0.1 || h <= 0.1) return;
+  const double rad = angle_deg * (kPi / 180.0);
+  const double dx = std::cos(rad);
+  const double dy = std::sin(rad);
+  const double cx = x + w * 0.5;
+  const double cy = y + h * 0.5;
+  const double diag = std::hypot(w, h);
+  constexpr int kSteps = 24;
+  page.stream << "q\n"
+              << FmtNum(x) << ' ' << FmtNum(page.Y(y + h)) << ' ' << FmtNum(w) << ' ' << FmtNum(h) << " re W n\n";
+  // Project along the gradient axis by sweeping perpendicular bands across the bounding diagonal
+  const double px = -dy;
+  const double py = dx;
+  const double step_len = diag / static_cast<double>(kSteps);
+  for (int i = 0; i < kSteps; ++i) {
+    const double t = (static_cast<double>(i) + 0.5) / static_cast<double>(kSteps);
+    const PdfRgb c{
+        c0.r + (c1.r - c0.r) * t,
+        c0.g + (c1.g - c0.g) * t,
+        c0.b + (c1.b - c0.b) * t,
+    };
+    const double s0 = -diag * 0.5 + static_cast<double>(i) * step_len - 0.5;
+    const double s1 = -diag * 0.5 + static_cast<double>(i + 1) * step_len + 0.5;
+    const double half_p = diag * 0.6;
+    const double x00 = cx + dx * s0 - px * half_p;
+    const double y00 = cy + dy * s0 - py * half_p;
+    const double x01 = cx + dx * s0 + px * half_p;
+    const double y01 = cy + dy * s0 + py * half_p;
+    const double x11 = cx + dx * s1 + px * half_p;
+    const double y11 = cy + dy * s1 + py * half_p;
+    const double x10 = cx + dx * s1 - px * half_p;
+    const double y10 = cy + dy * s1 - py * half_p;
+    page.stream << FmtNum(c.r) << ' ' << FmtNum(c.g) << ' ' << FmtNum(c.b) << " rg\n"
+                << FmtNum(x00) << ' ' << FmtNum(page.Y(y00)) << " m "
+                << FmtNum(x01) << ' ' << FmtNum(page.Y(y01)) << " l "
+                << FmtNum(x11) << ' ' << FmtNum(page.Y(y11)) << " l "
+                << FmtNum(x10) << ' ' << FmtNum(page.Y(y10)) << " l h f\n";
+  }
+  page.stream << "Q\n";
+}
+
 void DrawSlideShapeToPdf(PdfPage& page, const SlideElement& el, double x, double y, double w, double h) {
   if (!el.custom_paths.empty()) {
     DrawCustomPathsToPdf(page, el, x, y, w, h);
@@ -861,6 +904,9 @@ void DrawSlideShapeToPdf(PdfPage& page, const SlideElement& el, double x, double
   }
   const std::optional<PdfRgb> fill = !el.fill_rgb.empty()
       ? std::optional<PdfRgb>(ParseRgbHex(el.fill_rgb))
+      : std::nullopt;
+  const std::optional<PdfRgb> grad_end = (!el.fill_rgb.empty() && !el.gradient_end_rgb.empty())
+      ? std::optional<PdfRgb>(ParseRgbHex(el.gradient_end_rgb))
       : std::nullopt;
   const std::optional<PdfRgb> stroke = !el.stroke_rgb.empty()
       ? std::optional<PdfRgb>(ParseRgbHex(el.stroke_rgb))
@@ -873,9 +919,24 @@ void DrawSlideShapeToPdf(PdfPage& page, const SlideElement& el, double x, double
       page.DrawEllipse(x, y, w, h, fill, stroke, 1.2);
       return;
     case SlideShapeKind::Line:
-    case SlideShapeKind::Connector:
       page.DrawLine(x, cy, x + w, cy, stroke.value_or(PdfRgb{0.2, 0.25, 0.32}), 1.5, el.dashed_stroke);
       return;
+    case SlideShapeKind::Connector: {
+      const PdfRgb col = stroke.value_or(PdfRgb{0.2, 0.25, 0.32});
+      const double sx0 = el.flip_horizontal ? (x + w) : x;
+      const double sx1 = el.flip_horizontal ? x : (x + w);
+      const double sy0 = el.flip_vertical ? (y + h) : y;
+      const double sy1 = el.flip_vertical ? y : (y + h);
+      const double mx = (sx0 + sx1) * 0.5;
+      page.DrawLine(sx0, sy0, mx, sy0, col, 1.6, el.dashed_stroke);
+      page.DrawLine(mx, sy0, mx, sy1, col, 1.6, el.dashed_stroke);
+      page.DrawLine(mx, sy1, sx1, sy1, col, 1.6, el.dashed_stroke);
+      const double dir = el.flip_horizontal ? -1.0 : 1.0;
+      const double ah = 6.0;
+      page.FillAndStrokePolygon({{sx1, sy1}, {sx1 - dir * ah, sy1 - ah * 0.55}, {sx1 - dir * ah, sy1 + ah * 0.55}},
+                                col, std::nullopt, 0.5);
+      return;
+    }
     case SlideShapeKind::Triangle:
       page.FillAndStrokePolygon({{cx, y}, {x + w, y + h}, {x, y + h}}, fill, stroke, 1.2);
       return;
@@ -933,7 +994,11 @@ void DrawSlideShapeToPdf(PdfPage& page, const SlideElement& el, double x, double
                                 fill, stroke, 1.2);
       return;
     default:
-      if (fill) page.FillRect(x, y, w, h, *fill);
+      if (fill && grad_end) {
+        DrawLinearGradientRectToPdf(page, x, y, w, h, *fill, *grad_end, el.gradient_angle_deg);
+      } else if (fill) {
+        page.FillRect(x, y, w, h, *fill);
+      }
       if (stroke) page.StrokeRect(x, y, w, h, *stroke, 1.0, el.dashed_stroke);
       return;
   }
