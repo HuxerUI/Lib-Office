@@ -1552,9 +1552,12 @@ private:
       const FormulaVal sv = EvalSub(raw_args[0]);
       if (sv.IsError()) return sv;
       bool ok1 = false, ok2 = false;
-      const int st = static_cast<int>(std::llround(EvalSub(raw_args[1]).AsNumber(ok1)));
-      const int ln = static_cast<int>(std::llround(EvalSub(raw_args[2]).AsNumber(ok2)));
-      if (!ok1 || !ok2 || st < 1 || ln < 0) return FormulaVal::FromErr("#VALUE!");
+      const double st_d = EvalSub(raw_args[1]).AsNumber(ok1);
+      const double ln_d = EvalSub(raw_args[2]).AsNumber(ok2);
+      if (!ok1 || !ok2) return FormulaVal::FromErr("#VALUE!");
+      const int st = SafeDoubleToInt(std::round(st_d), 1, 10000000, ok1);
+      const int ln = SafeDoubleToInt(std::round(ln_d), 0, 10000000, ok2);
+      if (!ok1 || !ok2) return FormulaVal::FromErr("#VALUE!");
       const std::string s = sv.AsString();
       return FormulaVal::FromStr(Utf8CodepointSubstr(s, static_cast<std::size_t>(st - 1),
                                                      static_cast<std::size_t>(ln)));

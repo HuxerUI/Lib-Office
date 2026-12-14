@@ -518,7 +518,7 @@ DocumentChunk SlideChunk(const Slide& slide, const OfficeDocument* doc, const Ch
     return el.kind == SlideElementKind::Title && !el.paragraphs.empty();
   });
   if (!has_title && !slide.title.empty()) chunk.markdown = chunk.text = slide.title + "\n";
-  for (const auto& el : slide.elements) {
+  auto emit_chunk_el = [&](auto&& self, const SlideElement& el) -> void {
     chunk.has_image |= el.kind == SlideElementKind::Picture;
     if (el.table) {
       chunk.has_table = true;
@@ -526,6 +526,10 @@ DocumentChunk SlideChunk(const Slide& slide, const OfficeDocument* doc, const Ch
     } else {
       for (const auto& p : el.paragraphs) chunk.markdown.append(RenderParagraphMd(p, doc, {})).push_back('\n');
     }
+    for (const auto& child : el.children) self(self, child);
+  };
+  for (const auto& el : slide.elements) {
+    emit_chunk_el(emit_chunk_el, el);
     chunk.text.append(el.PlainText()).push_back('\n');
   }
   if (options.include_speaker_notes && !slide.notes.empty()) {
@@ -645,8 +649,8 @@ std::string OfficeExporter::ToMarkdown(const OfficeDocument& doc, MarkdownOption
       out.append("## Slide ").append(std::to_string(slide.index));
       if (!slide.title.empty()) out.append(": ").append(Trim(slide.title));
       out.append("\n\n");
-      for (const auto& el : slide.elements) {
-        if (el.kind == SlideElementKind::Title) continue;
+      auto emit_slide_el = [&](auto&& self, const SlideElement& el) -> void {
+        if (el.kind == SlideElementKind::Title) return;
         if (el.kind == SlideElementKind::Picture) image(el.image_id, el.alt_text);
         if (el.kind == SlideElementKind::Table && el.table) {
           out.append(RenderTableMd(*el.table, false)).push_back('\n');
@@ -657,7 +661,9 @@ std::string OfficeExporter::ToMarkdown(const OfficeDocument& doc, MarkdownOption
           }
           if (!el.paragraphs.empty()) out.push_back('\n');
         }
-      }
+        for (const auto& child : el.children) self(self, child);
+      };
+      for (const auto& el : slide.elements) emit_slide_el(emit_slide_el, el);
       if (options.include_comments) AppendComments(out, slide.comments, true);
       if (options.include_speaker_notes && !slide.notes.empty()) {
         out.append("> **Speaker Notes:** ").append(slide.NotesText()).append("\n\n");
