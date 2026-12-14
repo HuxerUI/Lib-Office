@@ -1427,6 +1427,8 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                         [controller] { controller.Spreadsheet().DuplicateActiveSheet(); }),
             FlatToolBtn(OfficeIcon(IconKind::Trash, pal.danger, 15.0F), Tr(strings::btn_del_sheet), pal, false, true,
                         [controller] { controller.Spreadsheet().DeleteActiveSheet(); }),
+            FlatToolBtn(OfficeIcon(IconKind::Table, pal.accent, 16.0F), Tr(strings::btn_pivot_table), pal, false, true,
+                        [controller] { controller.Spreadsheet().CreatePivotTableFromSelection(true); }),
           }.With(Spacing(2.0F)),
           Tr(strings::grp_sheets), pal));
       groups.Add(RibbonGroup(

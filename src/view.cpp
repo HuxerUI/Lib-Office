@@ -393,6 +393,8 @@ View OfficeInspectorView(OfficeController controller) {
   const auto truncation = Tr(strings::insp_truncated);
   auto cached_text = UseState<std::string>("");
   auto new_comment_val = UseState(TextEditingValue::FromText(""));
+  auto pivot_idx_st = UseState<std::size_t>(0);
+  auto pivot_slicer_field_st = UseState<std::string>("");
   auto reply_open_idx = UseState<std::optional<std::size_t>>(std::nullopt);
   auto reply_val = UseState(TextEditingValue::FromText(""));
   auto reply_meta_rev = UseState<std::uint64_t>(static_cast<std::uint64_t>(-1));
@@ -597,7 +599,237 @@ View OfficeInspectorView(OfficeController controller) {
         MiniToggle("CF", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
                    [sctrl] { sctrl.AddConditionalFormatRule(ConditionalRuleKind::DataBar); }, 48.0F),
       }.With(Spacing(4.0F)));
-      body.Add(section_card(Tr(strings::pane_sheet_cell), std::move(cell_rows)));
+      const auto* wb = doc->AsWorkbook();
+      const std::size_t active_si = sctrl.ActiveSheetIndex();
+      const bool has_pivots = (wb && active_si < wb->sheets.size() && !wb->sheets[active_si].pivot_tables.empty());
+      if (!has_pivots) {
+        body.Add(section_card(Tr(strings::pane_sheet_cell), std::move(cell_rows)));
+      }
+      if (wb && active_si < wb->sheets.size()) {
+        const auto& ws = wb->sheets[active_si];
+
+        // Chart Series & Secondary Axis Quick Controls
+        if (!ws.charts.empty()) {
+          Views chart_rows;
+          for (std::size_t ci = 0; ci < ws.charts.size(); ++ci) {
+            const auto& ch = ws.charts[ci];
+            std::string ctitle = ch.title.empty() ? ("Chart " + std::to_string(ci + 1)) : ch.title;
+            SafeTruncateUtf8(ctitle, 22);
+            chart_rows.Add(Row {
+              Text(std::move(ctitle)).LineLimit(1)
+                  .Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::SemiBold), pal.ink}).With(Grow()),
+              MiniToggle(Tr(strings::btn_combo_chart), pal, ch.kind == ChartKind::Combo, true, FontWeight::Medium,
+                         FontSlant::Normal, TextDecoration::None,
+                         [sctrl, ci, cur = ch.kind] {
+                           sctrl.SetSheetChartKind(ci, cur == ChartKind::Combo ? ChartKind::Bar : ChartKind::Combo);
+                         }, 64.0F),
+            }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
+            for (std::size_t ei = 0; ei < ch.extra_series.size(); ++ei) {
+              const auto& ser = ch.extra_series[ei];
+              const ChartKind eff_k = ch.EffectiveExtraSeriesKind(ei);
+              std::string sname = ser.name.empty() ? ("Series " + std::to_string(ei + 2)) : ser.name;
+              SafeTruncateUtf8(sname, 12);
+              chart_rows.Add(Row {
+                Text(std::move(sname)).LineLimit(1).Style(TextStyle{Font::System(10.5F), pal.ink_secondary}).With(Grow()),
+                MiniToggle(eff_k == ChartKind::Line ? "Line" : (eff_k == ChartKind::Area ? "Area" : "Bar"),
+                           pal, eff_k == ChartKind::Line, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                           [sctrl, ci, ei, eff_k, sec = ser.secondary_axis] {
+                             const ChartKind nxt = (eff_k == ChartKind::Bar) ? ChartKind::Line
+                                                 : (eff_k == ChartKind::Line) ? ChartKind::Area : ChartKind::Bar;
+                             sctrl.SetSheetChartSeriesConfig(ci, ei, nxt, sec);
+                           }, 40.0F),
+                MiniToggle(Tr(strings::btn_secondary_axis), pal, ser.secondary_axis, true, FontWeight::Medium,
+                           FontSlant::Normal, TextDecoration::None,
+                           [sctrl, ci, ei, ov = ser.kind_override, sec = ser.secondary_axis] {
+                             sctrl.SetSheetChartSeriesConfig(ci, ei, ov, !sec);
+                           }, 58.0F),
+              }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
+            }
+          }
+          body.Add(section_card(Tr(strings::pane_chart_series), std::move(chart_rows)));
+        }
+
+        // Interactive PivotTable Fields & Slicer Panel
+        Views pivot_rows;
+        if (ws.pivot_tables.empty()) {
+          pivot_rows.Add(Text(Tr(strings::pane_pivot_empty))
+                             .Style(TextStyle{Font::System(11.0F), pal.ink_muted}));
+          pivot_rows.Add(Row {
+            MiniToggle(Tr(strings::pane_pivot_create), pal, true, true, FontWeight::SemiBold,
+                       FontSlant::Normal, TextDecoration::None,
+                       [sctrl] { sctrl.CreatePivotTableFromSelection(true); }, 148.0F),
+          });
+        } else {
+          const std::size_t raw_pidx = pivot_idx_st;
+          const std::size_t pidx = std::min(raw_pidx, ws.pivot_tables.size() - 1);
+          const auto& pt = ws.pivot_tables[pidx];
+
+          if (ws.pivot_tables.size() > 1) {
+            Views pt_tabs;
+            for (std::size_t i = 0; i < ws.pivot_tables.size(); ++i) {
+              std::string pname = ws.pivot_tables[i].name.empty() ? ("PT" + std::to_string(i + 1)) : ws.pivot_tables[i].name;
+              SafeTruncateUtf8(pname, 12);
+              pt_tabs.Add(MiniToggle(std::move(pname), pal, i == pidx, true, FontWeight::Medium,
+                                     FontSlant::Normal, TextDecoration::None,
+                                     [pivot_idx_st, i] { pivot_idx_st = i; }, 68.0F));
+            }
+            pivot_rows.Add(Row(std::move(pt_tabs)).With(Spacing(4.0F)));
+          }
+
+          // Top toolbar: name + Refresh + Totals + Delete
+          std::string pt_title = pt.name.empty() ? "PivotTable" : pt.name;
+          SafeTruncateUtf8(pt_title, 14);
+          pivot_rows.Add(Row {
+            Text(std::move(pt_title)).LineLimit(1)
+                .Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::SemiBold), pal.accent_ink}).With(Grow()),
+            MiniToggle(Tr(strings::btn_pivot_refresh), pal, false, true, FontWeight::Medium,
+                       FontSlant::Normal, TextDecoration::None,
+                       [sctrl] { sctrl.RefreshAllPivotTables(); }, 46.0F),
+            MiniToggle(Tr(strings::btn_pivot_totals), pal, pt.show_grand_totals, true, FontWeight::Medium,
+                       FontSlant::Normal, TextDecoration::None,
+                       [sctrl, pidx, cur = pt.show_grand_totals] { sctrl.SetPivotShowGrandTotals(pidx, !cur); }, 44.0F),
+            MiniToggle("×", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                       [sctrl, pidx] { sctrl.DeletePivotTable(pidx); }, 22.0F),
+          }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)));
+
+          // Source Fields checklist with one-click R / C / Σ assignment toggles
+          const auto avail_fields = sctrl.PivotTableAvailableFields(pidx);
+          pivot_rows.Add(Text(Tr(strings::pane_pivot_source_fields))
+                             .Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::SemiBold), pal.ink_secondary}));
+          for (const auto& fname : avail_fields) {
+            const bool in_row = std::find(pt.row_fields.begin(), pt.row_fields.end(), fname) != pt.row_fields.end();
+            const bool in_col = std::find(pt.col_fields.begin(), pt.col_fields.end(), fname) != pt.col_fields.end();
+            const bool in_val = std::any_of(pt.value_fields.begin(), pt.value_fields.end(),
+                                            [&](const PivotValueField& vf) { return vf.field_name == fname; });
+            std::string flbl = fname;
+            SafeTruncateUtf8(flbl, 14);
+            pivot_rows.Add(Row {
+              Text(std::move(flbl)).LineLimit(1)
+                  .Style(TextStyle{Font::System(11.0F).WithWeight((in_row || in_col || in_val) ? FontWeight::SemiBold : FontWeight::Regular),
+                                   (in_row || in_col || in_val) ? pal.ink : pal.ink_secondary})
+                  .With(Grow()),
+              MiniToggle("R", pal, in_row, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                         [sctrl, pidx, fname] { sctrl.TogglePivotField(pidx, fname, PivotFieldArea::Rows); }, 22.0F),
+              MiniToggle("C", pal, in_col, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                         [sctrl, pidx, fname] { sctrl.TogglePivotField(pidx, fname, PivotFieldArea::Columns); }, 22.0F),
+              MiniToggle("Σ", pal, in_val, !in_val || pt.value_fields.size() > 1, FontWeight::SemiBold,
+                         FontSlant::Normal, TextDecoration::None,
+                         [sctrl, pidx, fname] { sctrl.TogglePivotField(pidx, fname, PivotFieldArea::Values); }, 22.0F),
+            }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)));
+          }
+
+          // Active Zones: Rows, Columns, Values (with aggregation cycler)
+          pivot_rows.Add(Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)));
+          auto zone_chips = [&](std::string label, const std::vector<std::string>& fields, PivotFieldArea area) {
+            Views rows;
+            rows.Add(Text(std::move(label))
+                         .Style(TextStyle{Font::System(10.0F).WithWeight(FontWeight::SemiBold), pal.ink_muted}));
+            if (fields.empty()) {
+              rows.Add(Text("-").Style(TextStyle{Font::System(10.5F), pal.ink_muted}));
+            } else {
+              for (const auto& f : fields) {
+                std::string fclip = f;
+                SafeTruncateUtf8(fclip, 18);
+                rows.Add(Row {
+                  Text(std::move(fclip)).LineLimit(1).Style(TextStyle{Font::System(10.5F), pal.ink}).With(Grow()),
+                  MiniToggle("×", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                             [sctrl, pidx, f, area] { sctrl.TogglePivotField(pidx, f, area); }, 20.0F),
+                }.With(Spacing(4.0F), Padding(EdgeInsets::Symmetric(6.0F, 2.0F)), Background(pal.accent_soft),
+                       Border(pal.accent_border, 1.0F), CornerRadius(4.0F), CrossAlign(CrossAxisAlignment::Center)));
+              }
+            }
+            return Column(std::move(rows)).With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Stretch));
+          };
+          pivot_rows.Add(zone_chips(Tr(strings::pane_pivot_rows), pt.row_fields, PivotFieldArea::Rows));
+          pivot_rows.Add(zone_chips(Tr(strings::pane_pivot_cols), pt.col_fields, PivotFieldArea::Columns));
+
+          // Values zone with interactive aggregation cycler (SUM / CNT / AVG / MIN / MAX)
+          Views val_zone_rows;
+          val_zone_rows.Add(Text(Tr(strings::pane_pivot_values))
+                                .Style(TextStyle{Font::System(10.0F).WithWeight(FontWeight::SemiBold), pal.ink_muted}));
+          auto agg_short = [](PivotAggregation a) -> const char* {
+            switch (a) {
+              case PivotAggregation::Sum: return "SUM";
+              case PivotAggregation::Count: return "CNT";
+              case PivotAggregation::Average: return "AVG";
+              case PivotAggregation::Min: return "MIN";
+              case PivotAggregation::Max: return "MAX";
+            }
+            return "SUM";
+          };
+          for (std::size_t vi = 0; vi < pt.value_fields.size(); ++vi) {
+            const auto& vf = pt.value_fields[vi];
+            std::string vclip = vf.field_name;
+            SafeTruncateUtf8(vclip, 13);
+            val_zone_rows.Add(Row {
+              MiniToggle(agg_short(vf.aggregation), pal, true, true, FontWeight::Bold, FontSlant::Normal,
+                         TextDecoration::None,
+                         [sctrl, pidx, vi] { sctrl.CyclePivotValueAggregation(pidx, vi); }, 36.0F),
+              Text(std::move(vclip)).LineLimit(1).Style(TextStyle{Font::System(10.5F), pal.ink}).With(Grow()),
+              MiniToggle("×", pal, false, pt.value_fields.size() > 1, FontWeight::Bold, FontSlant::Normal,
+                         TextDecoration::None,
+                         [sctrl, pidx, fn = vf.field_name] { sctrl.TogglePivotField(pidx, fn, PivotFieldArea::Values); }, 20.0F),
+            }.With(Spacing(4.0F), Padding(EdgeInsets::Symmetric(5.0F, 2.0F)), Background(pal.surface),
+                   Border(pal.hairline, 1.0F), CornerRadius(4.0F), CrossAlign(CrossAxisAlignment::Center)));
+          }
+          pivot_rows.Add(Column(std::move(val_zone_rows)).With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Stretch)));
+
+          // Interactive Slicer Filter zone
+          if (!avail_fields.empty()) {
+            pivot_rows.Add(Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)));
+            std::string active_sf = pivot_slicer_field_st;
+            if (active_sf.empty() ||
+                std::find(avail_fields.begin(), avail_fields.end(), active_sf) == avail_fields.end()) {
+              active_sf = avail_fields.front();
+            }
+            pivot_rows.Add(Row {
+              Text(Tr(strings::pane_pivot_slicer))
+                  .Style(TextStyle{Font::System(10.0F).WithWeight(FontWeight::SemiBold), pal.ink_muted}).With(Grow()),
+              MiniToggle(Tr(strings::btn_pivot_all), pal, !pt.filter_selections.contains(active_sf), true,
+                         FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                         [sctrl, pidx, active_sf] { sctrl.SetPivotSlicerFilter(pidx, active_sf, {}); }, 36.0F),
+            }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
+
+            Views sf_pills;
+            for (std::size_t fi = 0; fi < avail_fields.size() && fi < 4; ++fi) {
+              std::string sl = avail_fields[fi];
+              SafeTruncateUtf8(sl, 8);
+              sf_pills.Add(MiniToggle(std::move(sl), pal, avail_fields[fi] == active_sf, true, FontWeight::Medium,
+                                      FontSlant::Normal, TextDecoration::None,
+                                      [pivot_slicer_field_st, f = avail_fields[fi]] { pivot_slicer_field_st = f; }, 52.0F));
+            }
+            pivot_rows.Add(Row(std::move(sf_pills)).With(Spacing(3.0F)));
+
+            const auto vals = sctrl.PivotTableFieldValues(pidx, active_sf);
+            const auto fit = pt.filter_selections.find(active_sf);
+            const bool filtered = (fit != pt.filter_selections.end() && !fit->second.empty());
+            Views val_pills;
+            for (std::size_t i = 0; i < vals.size() && i < 8; ++i) {
+              const std::string& v = vals[i];
+              const bool on = !filtered || std::find(fit->second.begin(), fit->second.end(), v) != fit->second.end();
+              std::string vl = v;
+              SafeTruncateUtf8(vl, 14);
+              val_pills.Add(MiniToggle(
+                  std::move(vl), pal, on, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                  [sctrl, pidx, active_sf, vals, v, filtered, cur = filtered ? fit->second : std::vector<std::string>{}] {
+                    std::vector<std::string> next = filtered ? cur : vals;
+                    const auto it = std::find(next.begin(), next.end(), v);
+                    if (it != next.end()) next.erase(it);
+                    else next.push_back(v);
+                    if (next.empty() || next.size() >= vals.size()) next.clear();
+                    sctrl.SetPivotSlicerFilter(pidx, active_sf, std::move(next));
+                  }, 102.0F));
+            }
+            if (!vals.empty()) {
+              pivot_rows.Add(Column(std::move(val_pills)).With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Stretch)));
+            }
+          }
+        }
+        body.Add(section_card(Tr(strings::pane_pivot_fields), std::move(pivot_rows)));
+        if (has_pivots) {
+          body.Add(section_card(Tr(strings::pane_sheet_cell), std::move(cell_rows)));
+        }
+      }
     } else if (const Presentation* pres = doc->AsPresentation()) {
       const auto pctrl = controller.Presentation();
       const std::size_t sidx = pctrl.ActiveSlideIndex();

@@ -1387,6 +1387,88 @@ void TestComboChartAndSecondaryAxisAcrossFormatsAndPdf() {
   }
 }
 
+void TestInteractivePivotFieldPanelControllerWorkflow() {
+  std::printf("Running TestInteractivePivotFieldPanelControllerWorkflow...\n");
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("PivotPanel");
+  OfficeController ctrl(std::move(doc));
+  auto sh = ctrl.Spreadsheet();
+
+  EXPECT(sh.EditCell(1, 1, "Region"));
+  EXPECT(sh.EditCell(1, 2, "Quarter"));
+  EXPECT(sh.EditCell(1, 3, "Product"));
+  EXPECT(sh.EditCell(1, 4, "Revenue"));
+  EXPECT(sh.EditCell(2, 1, "East")); EXPECT(sh.EditCell(2, 2, "Q1")); EXPECT(sh.EditCell(2, 3, "Pro")); EXPECT(sh.EditCell(2, 4, "100"));
+  EXPECT(sh.EditCell(3, 1, "East")); EXPECT(sh.EditCell(3, 2, "Q2")); EXPECT(sh.EditCell(3, 3, "Pro")); EXPECT(sh.EditCell(3, 4, "200"));
+  EXPECT(sh.EditCell(4, 1, "West")); EXPECT(sh.EditCell(4, 2, "Q1")); EXPECT(sh.EditCell(4, 3, "Lite")); EXPECT(sh.EditCell(4, 4, "50"));
+  EXPECT(sh.EditCell(5, 1, "West")); EXPECT(sh.EditCell(5, 2, "Q2")); EXPECT(sh.EditCell(5, 3, "Pro")); EXPECT(sh.EditCell(5, 4, "150"));
+
+  // Auto-detect table from single active cell A1 and create PivotTable on new sheet
+  sh.SelectCell(1, 1);
+  auto pidx = sh.CreatePivotTableFromSelection(true);
+  EXPECT(pidx.has_value() && *pidx == 0);
+  EXPECT(sh.ActiveSheetIndex() == 1);
+
+  // Verify available fields and unique slicer values
+  const auto fields = sh.PivotTableAvailableFields(0);
+  EXPECT((fields == std::vector<std::string>{"Region", "Quarter", "Product", "Revenue"}));
+  const auto regions = sh.PivotTableFieldValues(0, "Region");
+  EXPECT((regions == std::vector<std::string>{"East", "West"}));
+
+  // Initial Pivot: Row=Region, Value=Sum(Revenue) -> East=300, West=200, Grand Total=500
+  {
+    const auto& pws = ctrl.Document()->AsWorkbook()->sheets[1];
+    EXPECT(pws.CellAt(2, 2) && Near(pws.CellAt(2, 2)->numeric_value.value_or(0.0), 300.0));
+    EXPECT(pws.CellAt(3, 2) && Near(pws.CellAt(3, 2)->numeric_value.value_or(0.0), 200.0));
+    EXPECT(pws.CellAt(4, 2) && Near(pws.CellAt(4, 2)->numeric_value.value_or(0.0), 500.0));
+  }
+
+  // Cannot remove the only value field
+  EXPECT(!sh.TogglePivotField(0, "Revenue", PivotFieldArea::Values));
+
+  // Add Quarter to Columns -> East Q1=100, Q2=200, Grand Total=300
+  EXPECT(sh.TogglePivotField(0, "Quarter", PivotFieldArea::Columns));
+  {
+    const auto& pws = ctrl.Document()->AsWorkbook()->sheets[1];
+    EXPECT(pws.pivot_tables[0].col_fields == std::vector<std::string>{"Quarter"});
+    EXPECT(pws.CellAt(2, 2) && Near(pws.CellAt(2, 2)->numeric_value.value_or(0.0), 100.0));
+    EXPECT(pws.CellAt(2, 3) && Near(pws.CellAt(2, 3)->numeric_value.value_or(0.0), 200.0));
+    EXPECT(pws.CellAt(2, 4) && Near(pws.CellAt(2, 4)->numeric_value.value_or(0.0), 300.0));
+  }
+
+  // Move Quarter from Columns to Rows (automatically removes from Columns)
+  EXPECT(sh.TogglePivotField(0, "Quarter", PivotFieldArea::Rows));
+  {
+    const auto& pt = ctrl.Document()->AsWorkbook()->sheets[1].pivot_tables[0];
+    EXPECT(pt.col_fields.empty());
+    EXPECT((pt.row_fields == std::vector<std::string>{"Region", "Quarter"}));
+  }
+  // Remove Quarter from Rows so we're back to Region rows
+  EXPECT(sh.TogglePivotField(0, "Quarter", PivotFieldArea::Rows));
+
+  // Cycle aggregation: Sum -> Count -> Average -> Min -> Max -> Sum
+  EXPECT(sh.CyclePivotValueAggregation(0, 0));
+  EXPECT(ctrl.Document()->AsWorkbook()->sheets[1].pivot_tables[0].value_fields[0].aggregation == PivotAggregation::Count);
+  EXPECT(Near(ctrl.Document()->AsWorkbook()->sheets[1].CellAt(2, 2)->numeric_value.value_or(0.0), 2.0));
+
+  EXPECT(sh.CyclePivotValueAggregation(0, 0));
+  EXPECT(ctrl.Document()->AsWorkbook()->sheets[1].pivot_tables[0].value_fields[0].aggregation == PivotAggregation::Average);
+  EXPECT(Near(ctrl.Document()->AsWorkbook()->sheets[1].CellAt(2, 2)->numeric_value.value_or(0.0), 150.0));
+
+  EXPECT(sh.CyclePivotValueAggregation(0, 0));
+  EXPECT(ctrl.Document()->AsWorkbook()->sheets[1].pivot_tables[0].value_fields[0].aggregation == PivotAggregation::Min);
+  EXPECT(Near(ctrl.Document()->AsWorkbook()->sheets[1].CellAt(2, 2)->numeric_value.value_or(0.0), 100.0));
+
+  EXPECT(sh.CyclePivotValueAggregation(0, 0));
+  EXPECT(ctrl.Document()->AsWorkbook()->sheets[1].pivot_tables[0].value_fields[0].aggregation == PivotAggregation::Max);
+  EXPECT(Near(ctrl.Document()->AsWorkbook()->sheets[1].CellAt(2, 2)->numeric_value.value_or(0.0), 200.0));
+
+  // Toggle Grand Totals off, then Undo restores it
+  EXPECT(sh.SetPivotShowGrandTotals(0, false));
+  EXPECT(!ctrl.Document()->AsWorkbook()->sheets[1].pivot_tables[0].show_grand_totals);
+  EXPECT(ctrl.Undo());
+  EXPECT(ctrl.Document()->AsWorkbook()->sheets[1].pivot_tables[0].show_grand_totals);
+}
+
 } // namespace
 
 TEST_CASE("Spreadsheet: Structured sheets", "[spreadsheet]") { TestStructuredSheets(); }
@@ -1408,5 +1490,6 @@ TEST_CASE("Spreadsheet: PivotTable engine, slicer filter, and round-trip", "[spr
 TEST_CASE("Spreadsheet: Safety, formulas, sort, and PivotTable regressions", "[spreadsheet][regression]") { TestSpreadsheetSafetyFormulasSortAndPivotRegressions(); }
 TEST_CASE("Spreadsheet: Modern Excel functions LET, TEXTSPLIT, TEXTBEFORE, TEXTAFTER", "[spreadsheet][formula]") { TestModernExcelFunctionsLetAndTextSplitBeforeAfter(); }
 TEST_CASE("Spreadsheet: Combo charts and secondary axis across XLSX/DOCX/PPTX/PDF", "[spreadsheet][chart]") { TestComboChartAndSecondaryAxisAcrossFormatsAndPdf(); }
+TEST_CASE("Spreadsheet: Interactive PivotTable field panel workflow", "[spreadsheet][pivot]") { TestInteractivePivotFieldPanelControllerWorkflow(); }
 
 } // namespace office_test

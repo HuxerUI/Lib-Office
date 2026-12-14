@@ -475,6 +475,16 @@ enum class PivotAggregation : std::uint8_t {
   Max,
 };
 
+/// @brief Target drop zone inside an interactive PivotTable field panel.
+enum class PivotFieldArea : std::uint8_t {
+  /// Row grouping axis.
+  Rows = 0,
+  /// Column pivot axis.
+  Columns,
+  /// Aggregated numeric/count metric values.
+  Values,
+};
+
 /// @brief One aggregated metric column inside a PivotTable.
 struct PivotValueField {
   /// Source header column name.

@@ -785,6 +785,57 @@ void TestExcelFormulaPickFreezeAndRibbonPopups() {
   EXPECT(session.Spreadsheet().ActiveFormulaDraft().empty());
 }
 
+OfficeController pivot_ctrl;
+
+View PivotWorkspace() {
+  pivot_ctrl = UseOfficeController();
+  if (!pivot_ctrl.Document()) {
+    auto wb = OfficeDocument::CreateWorkbook("Analytics");
+    wb.SetCellInput(0, 1, 1, "Region");
+    wb.SetCellInput(0, 1, 2, "Revenue");
+    wb.SetCellInput(0, 1, 3, "Margin");
+    wb.SetCellInput(0, 2, 1, "APAC"); wb.SetCellInput(0, 2, 2, "1200"); wb.SetCellInput(0, 2, 3, "22.5");
+    wb.SetCellInput(0, 3, 1, "EMEA"); wb.SetCellInput(0, 3, 2, "950");  wb.SetCellInput(0, 3, 3, "19.0");
+    wb.SetCellInput(0, 4, 1, "APAC"); wb.SetCellInput(0, 4, 2, "800");  wb.SetCellInput(0, 4, 3, "24.0");
+    pivot_ctrl.Load(std::move(wb));
+    pivot_ctrl.Spreadsheet().SelectRange({{1, 1}, {4, 3}});
+    pivot_ctrl.Spreadsheet().InsertChartFromSelection(ChartKind::Combo);
+  }
+  return Column {
+    OfficeRibbonView(pivot_ctrl),
+    Row {
+      OfficeView(pivot_ctrl),
+      OfficeInspectorView(pivot_ctrl),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+void TestExcelPivotFieldPanelAndComboChartInspectorUi() {
+  pivot_ctrl = OfficeController{};
+  Application app(PivotWorkspace);
+  UiTest ui(app, {.viewport = {1280, 820}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const std::string snap1 = ui.CaptureSnapshot().ToString();
+  EXPECT(snap1.find("PivotTable Fields") != std::string::npos);
+  EXPECT(snap1.find("2nd Axis") != std::string::npos);
+
+  // Click Insert PivotTable button in Inspector and verify Field Panel renders live controls
+  ui.Find(UiSelector::Text("Insert PivotTable")).Tap();
+  ui.Pump();
+  EXPECT(pivot_ctrl.Spreadsheet().ActiveSheetIndex() == 1);
+  const std::string snap2 = ui.CaptureSnapshot().ToString();
+  EXPECT(snap2.find("SUM") != std::string::npos);
+  EXPECT(snap2.find("Slicer Filter") != std::string::npos);
+
+  // Tap SUM aggregation pill in PivotTable Field Panel -> cycles to CNT
+  ui.Find(UiSelector::Text("SUM")).Tap();
+  ui.Pump();
+  EXPECT(pivot_ctrl.Document()->AsWorkbook()->sheets[1].pivot_tables[0].value_fields[0].aggregation ==
+         PivotAggregation::Count);
+  const std::string snap3 = ui.CaptureSnapshot().ToString();
+  EXPECT(snap3.find("CNT") != std::string::npos);
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -806,3 +857,4 @@ TEST_CASE("UI: Ribbon collapse, print preview, and inspector across formats", "[
 TEST_CASE("UI: PPT inline edit caret click and typing regression", "[ui][presentation][regression]") { TestPptInlineEditCaretClickAndTypingRegression(); }
 TEST_CASE("UI: Word equation click, edit, and Ribbon stability", "[ui][word][regression]") { TestWordEquationClickEditAndRibbonStability(); }
 TEST_CASE("UI: Excel formula pick, freeze panes, and Ribbon popups", "[ui][spreadsheet][regression]") { TestExcelFormulaPickFreezeAndRibbonPopups(); }
+TEST_CASE("UI: Excel PivotTable field panel and combo chart inspector", "[ui][spreadsheet][pivot]") { TestExcelPivotFieldPanelAndComboChartInspectorUi(); }

@@ -783,6 +783,49 @@ public:
   /// @return True when removed.
   bool DeletePivotTable(std::size_t pivot_index) const;
 
+  /// @brief Auto-detects the active table or selection and creates a ready-to-edit PivotTable.
+  /// @param on_new_sheet Create a dedicated worksheet for the PivotTable when true (Excel default).
+  /// @return Zero-based index of the created PivotTable on its destination worksheet, or std::nullopt on failure.
+  std::optional<std::size_t> CreatePivotTableFromSelection(bool on_new_sheet = true) const;
+
+  /// @brief Returns source header column names available to a PivotTable on the active worksheet.
+  /// @param pivot_index Zero-based index in the active worksheet's pivot_tables vector.
+  /// @return Header names in source column order, or empty when invalid.
+  std::vector<std::string> PivotTableAvailableFields(std::size_t pivot_index) const;
+
+  /// @brief Returns sorted distinct text values for one source field of a PivotTable (for slicer filters).
+  /// @param pivot_index Zero-based index in the active worksheet's pivot_tables vector.
+  /// @param field_name Source header column name.
+  /// @return Sorted unique display values in the source data range.
+  std::vector<std::string> PivotTableFieldValues(std::size_t pivot_index, std::string_view field_name) const;
+
+  /// @brief Toggles a source field in or out of a PivotTable's Rows, Columns, or Values area and refreshes it.
+  /// @param pivot_index Zero-based index in the active worksheet's pivot_tables vector.
+  /// @param field_name Source header column name.
+  /// @param area Target PivotTable zone (Rows, Columns, or Values).
+  /// @return True if the PivotTable was updated and recomputed.
+  bool TogglePivotField(std::size_t pivot_index, std::string field_name, PivotFieldArea area) const;
+
+  /// @brief Sets the aggregation function (SUM, COUNT, AVERAGE, MIN, MAX) on a PivotTable value field.
+  /// @param pivot_index Zero-based index in the active worksheet's pivot_tables vector.
+  /// @param value_field_index Zero-based index in PivotTable::value_fields.
+  /// @param aggregation New aggregation function.
+  /// @return True if updated and refreshed.
+  bool SetPivotValueAggregation(std::size_t pivot_index, std::size_t value_field_index,
+                                PivotAggregation aggregation) const;
+
+  /// @brief Cycles a PivotTable value field's aggregation function (Sum -> Count -> Average -> Min -> Max).
+  /// @param pivot_index Zero-based index in the active worksheet's pivot_tables vector.
+  /// @param value_field_index Zero-based index in PivotTable::value_fields.
+  /// @return True if updated and refreshed.
+  bool CyclePivotValueAggregation(std::size_t pivot_index, std::size_t value_field_index) const;
+
+  /// @brief Toggles Grand Totals rows and columns on a PivotTable and refreshes its materialized cells.
+  /// @param pivot_index Zero-based index in the active worksheet's pivot_tables vector.
+  /// @param show_grand_totals True to display Grand Totals.
+  /// @return True if updated and refreshed.
+  bool SetPivotShowGrandTotals(std::size_t pivot_index, bool show_grand_totals) const;
+
 private:
   friend class OfficeController;
 
