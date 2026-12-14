@@ -738,6 +738,108 @@ void TestWordRepeatingHeadersNestedTablesCellBordersAndEndnotes() {
   EXPECT(pdf_str.find("/Count 2") != std::string::npos || pdf_str.find("/Count 3") != std::string::npos);
 }
 
+void TestWordShapesStylesCaptionsDtlCompareAndSplitView() {
+  std::printf("Running TestWordShapesStylesCaptionsDtlCompareAndSplitView...\n");
+  OfficeDocument doc = OfficeDocument::CreateWord("DesignSpec");
+  OfficeController ctrl(std::move(doc));
+  auto w = ctrl.Word();
+
+  // 1. Vector Shapes insert + edit + SplitView toggle
+  auto sb = w.InsertShape("ellipse", "Core Engine", 200.0, 80.0, "DCFCE7", "15803D");
+  EXPECT(sb.has_value());
+  WordShape edited = ctrl.Document()->AsWord()->blocks[*sb].shape;
+  edited.preset = "rightArrow";
+  edited.text = "Data Flow";
+  EXPECT(w.EditShape(*sb, edited));
+  EXPECT(!w.SplitView());
+  w.SetSplitView(true);
+  EXPECT(w.SplitView());
+
+  // 2. Style Manager: update Heading1 and verify propagation + styles.xml round-trip
+  auto h1 = w.AddParagraph("Architecture");
+  EXPECT(h1.has_value());
+  w.SelectBlock(*h1);
+  EXPECT(w.SetHeading(1));
+  WordStyleDef h1_style;
+  h1_style.style_id = "Heading1";
+  h1_style.name = "heading 1";
+  h1_style.font_family = "Georgia";
+  h1_style.font_size_pt = 22.0;
+  h1_style.bold = true;
+  h1_style.color_rgb = "1E3A8A";
+  h1_style.space_after_pt = 10.0;
+  EXPECT(w.UpdateWordStyle(h1_style));
+  EXPECT(ctrl.Document()->AsWord()->blocks[*h1].paragraph.runs[0].font_family == "Georgia");
+  EXPECT(ctrl.Document()->AsWord()->blocks[*h1].paragraph.runs[0].color_rgb == "1E3A8A");
+
+  // 3. Captions & Cross-References + dynamic renumbering
+  w.SelectBlock(*h1);
+  auto cap1 = w.InsertCaption("Figure", "System Diagram");
+  EXPECT(cap1.has_value());
+  EXPECT(ctrl.Document()->AsWord()->blocks[*cap1].paragraph.PlainText() == "Figure 1: System Diagram");
+  auto xref = w.InsertCrossReference("_Ref_Figure_1", "See ");
+  EXPECT(xref.has_value());
+  EXPECT(ctrl.Document()->AsWord()->blocks[*xref].paragraph.PlainText() == "See Figure 1");
+  // Insert a new Figure caption BEFORE cap1 and renumber via UpdateCrossReferences()
+  w.SelectBlock(0);
+  auto cap0 = w.InsertCaption("Figure", "Overview Banner");
+  EXPECT(cap0.has_value());
+  EXPECT(w.UpdateCrossReferences() >= 2);
+  // Original cap1 (now shifted by +1) became Figure 2 and xref updated to "See Figure 2"!
+  bool found_xref_fig2 = false;
+  for (const auto& blk : ctrl.Document()->AsWord()->blocks) {
+    if (blk.cross_ref_target == "_Ref_Figure_1" && blk.paragraph.PlainText() == "See Figure 2") {
+      found_xref_fig2 = true;
+    }
+  }
+  EXPECT(found_xref_fig2);
+
+  // 4. DOCX round-trip of WordShape + WordStyleDef + PDF export
+  auto bytes = ctrl.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  bool found_shape = false;
+  for (const auto& blk : reopened.Value().AsWord()->blocks) {
+    if (blk.kind == BlockKind::Shape && blk.shape.preset == "rightArrow" && blk.shape.text == "Data Flow") {
+      found_shape = true;
+    }
+  }
+  EXPECT(found_shape);
+  bool found_h1_style = false;
+  for (const auto& st : reopened.Value().AsWord()->styles) {
+    if (st.style_id == "Heading1" && st.font_family == "Georgia" && st.color_rgb == "1E3A8A") {
+      found_h1_style = true;
+    }
+  }
+  EXPECT(found_h1_style);
+  auto pdf = OfficeExporter::ToPdf(*ctrl.Document());
+  EXPECT(pdf.Succeeded() && pdf.Value().size() > 500);
+
+  // 5. Document Compare powered by dtl (BSD-3 Myers O(ND) diff)
+  OfficeDocument base = OfficeDocument::CreateWord("Base");
+  base.AppendParagraph("Keep this introductory sentence.");
+  base.AppendParagraph("The budget is 100k dollars.");
+  base.AppendParagraph("Obsolete paragraph to remove.");
+
+  OfficeDocument rev = OfficeDocument::CreateWord("Revised");
+  rev.AppendParagraph("Keep this introductory sentence.");
+  rev.AppendParagraph("The budget is 150k euros.");
+  rev.AppendParagraph("Brand new concluding paragraph.");
+
+  OfficeDocument redline = WordController::CompareDocuments(base, rev, "LegalBot");
+  const auto* rdw = redline.AsWord();
+  EXPECT(rdw != nullptr);
+  EXPECT(!rdw->tracked_changes.empty());
+  bool saw_ins = false, saw_del = false;
+  for (const auto& tc : rdw->tracked_changes) {
+    EXPECT(tc.author == "LegalBot");
+    if (tc.kind == TrackedChange::Kind::Insertion && tc.text.find("150k") != std::string::npos) saw_ins = true;
+    if (tc.kind == TrackedChange::Kind::Deletion && tc.text.find("100k") != std::string::npos) saw_del = true;
+  }
+  EXPECT(saw_ins && saw_del);
+}
+
 } // namespace
 
 void RunWordFeatureTests() {
@@ -754,6 +856,7 @@ void RunWordFeatureTests() {
   TestSquareImageWrapLineBoxAndCustomTableProps();
   TestFontSettingsAndAdvancedSearchReplace();
   TestWordRepeatingHeadersNestedTablesCellBordersAndEndnotes();
+  TestWordShapesStylesCaptionsDtlCompareAndSplitView();
 }
 
 } // namespace office_test

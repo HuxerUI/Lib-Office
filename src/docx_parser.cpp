@@ -141,6 +141,40 @@ void LoadStyles(DocxCtx& ctx, const std::string& path) {
       if (type == "paragraph") ctx.default_paragraph_style = *id;
       if (type == "character") ctx.default_character_style = *id;
     }
+    if (ctx.word && AttrLocal(child, "type").value_or("paragraph") == "paragraph") {
+      WordStyleDef ws;
+      ws.style_id = std::string(*id);
+      ws.name = def.name.empty() ? ws.style_id : def.name;
+      if (auto rpr = FindChildLocal(child, "rPr")) {
+        if (auto rfonts = FindChildLocal(rpr, "rFonts")) {
+          if (auto f = AttrLocal(rfonts, "ascii"); f && !f->empty()) ws.font_family = std::string(*f);
+          else if (auto fe = AttrLocal(rfonts, "eastAsia"); fe && !fe->empty()) ws.font_family = std::string(*fe);
+        }
+        if (auto sz = FindChildLocal(rpr, "sz")) {
+          if (auto n = ParseInt(AttrLocal(sz, "val").value_or("")); n && *n > 0) ws.font_size_pt = *n / 2.0;
+        }
+        if (auto b = FindChildLocal(rpr, "b")) ws.bold = IsOnOffTrue(b);
+        if (auto it = FindChildLocal(rpr, "i")) ws.italic = IsOnOffTrue(it);
+        if (auto col = FindChildLocal(rpr, "color")) {
+          if (auto cv = AttrLocal(col, "val"); cv && *cv != "auto" && cv->size() == 6) ws.color_rgb = std::string(*cv);
+        }
+      }
+      if (auto ppr = FindChildLocal(child, "pPr")) {
+        if (auto jc = FindChildLocal(ppr, "jc")) {
+          const std::string_view jv = AttrLocal(jc, "val").value_or("");
+          if (jv == "center") ws.align = ParagraphAlign::Center;
+          else if (jv == "right" || jv == "end") ws.align = ParagraphAlign::Right;
+          else if (jv == "both" || jv == "distribute") ws.align = ParagraphAlign::Justify;
+          else if (jv == "left" || jv == "start") ws.align = ParagraphAlign::Left;
+        }
+        if (auto sp = FindChildLocal(ppr, "spacing")) {
+          if (auto sb = ParseInt(AttrLocal(sp, "before").value_or(""))) ws.space_before_pt = *sb / 20.0;
+          if (auto sa = ParseInt(AttrLocal(sp, "after").value_or(""))) ws.space_after_pt = *sa / 20.0;
+          if (auto ln = ParseInt(AttrLocal(sp, "line").value_or("")); ln && *ln > 0) ws.line_spacing = *ln / 240.0;
+        }
+      }
+      ctx.word->styles.push_back(std::move(ws));
+    }
   }
 }
 
@@ -347,7 +381,9 @@ void InspectDrawing(DocxCtx& ctx, pugi::xml_node node, OfficeParagraph& para,
               const auto behind = AttrLocal(parent, "behindDoc");
               if (behind == "1" || behind == "true") image.image_wrap = ImageWrapMode::BehindText;
               else if (FindChildLocal(parent, "wrapNone")) image.image_wrap = ImageWrapMode::InFrontOfText;
-              else if (FindChildLocal(parent, "wrapSquare") || FindChildLocal(parent, "wrapTight")) {
+              else if (FindChildLocal(parent, "wrapTight")) image.image_wrap = ImageWrapMode::Tight;
+              else if (FindChildLocal(parent, "wrapTopAndBottom")) image.image_wrap = ImageWrapMode::TopAndBottom;
+              else if (FindChildLocal(parent, "wrapSquare")) {
                 const auto pos = FindChildLocal(parent, "positionH");
                 const auto align = InnerText(FindChildLocal(pos, "align"));
                 image.image_wrap = align == "right" ? ImageWrapMode::SquareRight : ImageWrapMode::SquareLeft;
@@ -1168,6 +1204,20 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
       std::vector<DocumentBlock> extras;
       const auto anchors_before = ctx.comment_blocks.size();
       auto para = ParseParagraph(ctx, c, &extras);
+      if (auto sp_preset = AttrLocal(c, "shapePreset")) {
+        DocumentBlock block{.kind = BlockKind::Shape};
+        block.shape.preset = std::string(*sp_preset);
+        block.shape.width_pt = c.attribute("hvo:width").as_double(block.shape.width_pt);
+        block.shape.height_pt = c.attribute("hvo:height").as_double(block.shape.height_pt);
+        block.shape.fill_rgb = std::string(AttrLocal(c, "fill").value_or("DBEAFE"));
+        block.shape.stroke_rgb = std::string(AttrLocal(c, "stroke").value_or("2563EB"));
+        block.shape.text_rgb = std::string(AttrLocal(c, "textColor").value_or("1E3A8A"));
+        block.shape.rotation_deg = c.attribute("hvo:rotation").as_double(0.0);
+        block.shape.text = para.PlainText();
+        ++ctx.block_counter;
+        if (!emit(std::move(block))) return false;
+        continue;
+      }
       if (auto title = AttrLocal(c, "videoTitle")) {
         DocumentBlock block{.kind = BlockKind::Video};
         auto& video = block.video;

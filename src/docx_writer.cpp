@@ -507,6 +507,22 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
         }
       };
       write_docx_table(write_docx_table, body, blk.table);
+    } else if (blk.kind == BlockKind::Shape) {
+      const auto& sh = blk.shape;
+      auto p = body.append_child("w:p");
+      p.append_attribute("xmlns:mc") = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+      p.append_attribute("xmlns:hvo") = kVideoMetadata;
+      p.append_attribute("mc:Ignorable") = "hvo";
+      p.append_attribute("hvo:shapePreset") = sh.preset.c_str();
+      p.append_attribute("hvo:width") = sh.width_pt;
+      p.append_attribute("hvo:height") = sh.height_pt;
+      if (!sh.fill_rgb.empty()) p.append_attribute("hvo:fill") = sh.fill_rgb.c_str();
+      if (!sh.stroke_rgb.empty()) p.append_attribute("hvo:stroke") = sh.stroke_rgb.c_str();
+      if (!sh.text_rgb.empty()) p.append_attribute("hvo:textColor") = sh.text_rgb.c_str();
+      if (std::fabs(sh.rotation_deg) > 0.01) p.append_attribute("hvo:rotation") = sh.rotation_deg;
+      if (!sh.text.empty()) {
+        p.append_child("w:r").append_child("w:t").text().set(sh.text.c_str());
+      }
     } else if (blk.kind == BlockKind::Video) {
       const auto& video = blk.video;
       // Word readers without the Lib-Office extension still display the title as ordinary text.
@@ -572,6 +588,10 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
       if (floating) {
         if (blk.image_wrap == ImageWrapMode::SquareLeft || blk.image_wrap == ImageWrapMode::SquareRight) {
           inl.append_child("wp:wrapSquare").append_attribute("wrapText") = "bothSides";
+        } else if (blk.image_wrap == ImageWrapMode::Tight) {
+          inl.append_child("wp:wrapTight").append_attribute("wrapText") = "bothSides";
+        } else if (blk.image_wrap == ImageWrapMode::TopAndBottom) {
+          inl.append_child("wp:wrapTopAndBottom");
         } else {
           inl.append_child("wp:wrapNone");
         }
@@ -785,10 +805,52 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
   AddXmlDecl(styles_doc);
   auto sroot = styles_doc.append_child("w:styles");
   sroot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-  for (int h = 1; h <= 6; ++h) {
+  std::unordered_set<std::string> written_styles;
+  for (const auto& sd : w->styles) {
+    if (sd.style_id.empty() || !written_styles.insert(sd.style_id).second) continue;
     auto st = sroot.append_child("w:style");
     st.append_attribute("w:type") = "paragraph";
-    st.append_attribute("w:styleId") = ("Heading" + std::to_string(h)).c_str();
+    st.append_attribute("w:styleId") = sd.style_id.c_str();
+    st.append_child("w:name").append_attribute("w:val") = (sd.name.empty() ? sd.style_id : sd.name).c_str();
+    auto ppr = st.append_child("w:pPr");
+    if (sd.style_id.size() == 8 && sd.style_id.rfind("Heading", 0) == 0 && sd.style_id[7] >= '1' && sd.style_id[7] <= '6') {
+      ppr.append_child("w:outlineLvl").append_attribute("w:val") = static_cast<int>(sd.style_id[7] - '1');
+    }
+    if (sd.align != ParagraphAlign::Default) {
+      const char* jv = "left";
+      if (sd.align == ParagraphAlign::Center) jv = "center";
+      else if (sd.align == ParagraphAlign::Right) jv = "right";
+      else if (sd.align == ParagraphAlign::Justify) jv = "both";
+      ppr.append_child("w:jc").append_attribute("w:val") = jv;
+    }
+    auto sp = ppr.append_child("w:spacing");
+    sp.append_attribute("w:before") = static_cast<int>(std::llround(sd.space_before_pt * 20.0));
+    sp.append_attribute("w:after") = static_cast<int>(std::llround(sd.space_after_pt * 20.0));
+    sp.append_attribute("w:line") = static_cast<int>(std::llround(sd.line_spacing * 240.0));
+    auto rpr = st.append_child("w:rPr");
+    if (!sd.font_family.empty()) {
+      auto rf = rpr.append_child("w:rFonts");
+      rf.append_attribute("w:ascii") = sd.font_family.c_str();
+      rf.append_attribute("w:hAnsi") = sd.font_family.c_str();
+      rf.append_attribute("w:eastAsia") = sd.font_family.c_str();
+    }
+    if (sd.font_size_pt.has_value() && *sd.font_size_pt > 0.0) {
+      const int hpt = static_cast<int>(std::llround(*sd.font_size_pt * 2.0));
+      rpr.append_child("w:sz").append_attribute("w:val") = hpt;
+      rpr.append_child("w:szCs").append_attribute("w:val") = hpt;
+    }
+    if (sd.bold) rpr.append_child("w:b");
+    if (sd.italic) rpr.append_child("w:i");
+    if (const std::string c = NormalizeRgb6(sd.color_rgb); !c.empty()) {
+      rpr.append_child("w:color").append_attribute("w:val") = c.c_str();
+    }
+  }
+  for (int h = 1; h <= 6; ++h) {
+    const std::string hid = "Heading" + std::to_string(h);
+    if (written_styles.contains(hid)) continue;
+    auto st = sroot.append_child("w:style");
+    st.append_attribute("w:type") = "paragraph";
+    st.append_attribute("w:styleId") = hid.c_str();
     st.append_child("w:name").append_attribute("w:val") = ("heading " + std::to_string(h)).c_str();
     st.append_child("w:pPr").append_child("w:outlineLvl").append_attribute("w:val") = h - 1;
   }

@@ -1090,6 +1090,34 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
       cur_y += ch_h + 10.0;
       continue;
     }
+    if (blk.kind == BlockKind::Shape) {
+      const auto& sh = blk.shape;
+      const double sw = std::clamp(sh.width_pt, 24.0, content_w);
+      const double sh_h = std::clamp(sh.height_pt, 16.0, 380.0);
+      ensure_space(sh_h + 10.0);
+      const double sx = ml + (content_w - sw) * 0.5;
+      SlideElement proxy;
+      proxy.kind = SlideElementKind::Shape;
+      proxy.fill_rgb = sh.fill_rgb;
+      proxy.stroke_rgb = sh.stroke_rgb;
+      if (sh.preset == "ellipse") proxy.shape_kind = SlideShapeKind::Ellipse;
+      else if (sh.preset == "triangle") proxy.shape_kind = SlideShapeKind::Triangle;
+      else if (sh.preset == "diamond") proxy.shape_kind = SlideShapeKind::Diamond;
+      else if (sh.preset == "rightArrow") proxy.shape_kind = SlideShapeKind::ArrowRight;
+      else if (sh.preset == "star5") proxy.shape_kind = SlideShapeKind::Star5;
+      else if (sh.preset == "callout") proxy.shape_kind = SlideShapeKind::CalloutRect;
+      else if (sh.preset == "line") proxy.shape_kind = SlideShapeKind::Line;
+      else if (sh.preset == "rect") proxy.shape_kind = SlideShapeKind::Rectangle;
+      else proxy.shape_kind = SlideShapeKind::RoundedRect;
+      DrawSlideShapeToPdf(pages.back(), proxy, sx, cur_y, sw, sh_h);
+      if (!sh.text.empty()) {
+        const PdfRgb tc = ParseRgbHex(sh.text_rgb, PdfRgb{0.12, 0.23, 0.54});
+        const double tw = ctx.MeasureTextWidthPt(sh.text, 10.5, true);
+        pages.back().DrawText(ctx, sx + std::max(6.0, (sw - tw) * 0.5), cur_y + sh_h * 0.5 + 3.5, sh.text, 10.5, tc, true);
+      }
+      cur_y += sh_h + 10.0;
+      continue;
+    }
     if (blk.kind == BlockKind::TextBox) {
       std::string txt;
       for (std::size_t i = 0; i < blk.textbox_paragraphs.size(); ++i) {

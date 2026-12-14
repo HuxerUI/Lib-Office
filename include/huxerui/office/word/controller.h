@@ -1061,6 +1061,64 @@ public:
   /// @return True when at least one change was rejected.
   bool RejectAllTrackedChanges() const;
 
+  /// @brief Inserts a DrawingML vector shape block after the selected Word block.
+  /// @param preset Preset geometry name ("rect", "roundRect", "ellipse", "triangle", "diamond", "rightArrow", "star5", "callout", "line").
+  /// @param text Optional centered label text inside the shape.
+  /// @param width_pt Shape width in typographic points.
+  /// @param height_pt Shape height in typographic points.
+  /// @param fill_rgb Six-digit RGB fill hex without '#'.
+  /// @param stroke_rgb Six-digit RGB stroke hex without '#'.
+  /// @return Zero-based block index of the inserted shape, or std::nullopt outside Word.
+  std::optional<std::size_t> InsertShape(std::string preset, std::string text = {},
+                                         double width_pt = 180.0, double height_pt = 72.0,
+                                         std::string fill_rgb = "DBEAFE",
+                                         std::string stroke_rgb = "2563EB") const;
+
+  /// @brief Updates geometry, colors, or label text of an existing Word shape block.
+  /// @param block_index Zero-based index in WordDocument::blocks.
+  /// @param shape Updated WordShape definition.
+  /// @return True when the shape block existed and was updated.
+  bool EditShape(std::size_t block_index, WordShape shape) const;
+
+  /// @brief Creates or updates a named Word paragraph style and propagates it to matching paragraphs.
+  /// @param style_def Style definition (style_id, font, size, color, alignment, spacing).
+  /// @return True when the style was registered and applied.
+  bool UpdateWordStyle(WordStyleDef style_def) const;
+
+  /// @brief Inserts an auto-numbered caption paragraph (for example, "Figure 1: ...") with a cross-reference bookmark.
+  /// @param label Sequence label such as "Figure" or "Table".
+  /// @param description Descriptive text appended after the number.
+  /// @return Zero-based block index of the inserted caption, or std::nullopt outside Word.
+  std::optional<std::size_t> InsertCaption(std::string label, std::string description) const;
+
+  /// @brief Inserts a dynamic cross-reference paragraph targeting a caption bookmark (for example, "_Ref_Figure_1").
+  /// @param target_bookmark Bookmark anchor name to reference.
+  /// @param display_prefix Optional leading text such as "See ".
+  /// @return Zero-based block index of the inserted cross-reference, or std::nullopt on failure.
+  std::optional<std::size_t> InsertCrossReference(std::string target_bookmark,
+                                                  std::string display_prefix = "See ") const;
+
+  /// @brief Renumbers all captions by label and refreshes all cross-reference labels across the document.
+  /// @return Number of caption/cross-reference blocks updated.
+  std::size_t UpdateCrossReferences() const;
+
+  /// @brief Compares two Word documents using the Myers O(ND) diff algorithm (dtl) and returns a redline document
+  /// containing tracked insertions and deletions.
+  /// @param base_doc Original baseline Word document.
+  /// @param revised_doc Revised Word document.
+  /// @param author Author name recorded on generated tracked changes.
+  /// @return Redline OfficeDocument with inline tracked runs and WordDocument::tracked_changes populated.
+  static OfficeDocument CompareDocuments(const OfficeDocument& base_doc, const OfficeDocument& revised_doc,
+                                         std::string author = "Compare");
+
+  /// @brief Returns whether the Word editor is currently split into dual independent scrolled panes.
+  /// @return True when split-window view is enabled.
+  bool SplitView() const;
+
+  /// @brief Enables or disables split-window view for the Word editor.
+  /// @param enabled True to display two independent scrollable panes of the same Word document.
+  void SetSplitView(bool enabled) const;
+
 private:
   friend class OfficeController;
 

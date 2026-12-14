@@ -130,6 +130,8 @@ enum class BlockKind {
   HorizontalRule,
   /// A structured, updatable Table of Contents block with dynamic page numbers.
   Toc,
+  /// A DrawingML vector shape block (rectangle, rounded rectangle, ellipse, arrow, star, callout, line).
+  Shape,
 };
 
 /// @brief One resolved heading entry inside a structured Word Table of Contents block.
@@ -172,6 +174,64 @@ enum class ImageWrapMode : std::uint8_t {
   BehindText,
   /// Elevated floating layer above text.
   InFrontOfText,
+  /// Tight text wrap around the shape/image contour.
+  Tight,
+  /// Text flows above and below without wrapping alongside.
+  TopAndBottom,
+};
+
+/// @brief A DrawingML vector shape embedded in a Word document.
+struct WordShape {
+  /// DrawingML preset geometry name ("rect", "roundRect", "ellipse", "triangle", "diamond", "rightArrow", "star5", "callout", "line").
+  std::string preset = "roundRect";
+  /// Width in typographic points.
+  double width_pt = 180.0;
+  /// Height in typographic points.
+  double height_pt = 72.0;
+  /// Optional horizontal floating offset in points when wrap != Inline.
+  double offset_x_pt = 0.0;
+  /// Optional vertical floating offset in points when wrap != Inline.
+  double offset_y_pt = 0.0;
+  /// Six-digit uppercase RGB fill hex without '#'.
+  std::string fill_rgb = "DBEAFE";
+  /// Six-digit uppercase RGB stroke hex without '#'.
+  std::string stroke_rgb = "2563EB";
+  /// Optional centered label text inside the shape.
+  std::string text;
+  /// Six-digit uppercase RGB text hex without '#'.
+  std::string text_rgb = "1E3A8A";
+  /// Clockwise rotation in degrees.
+  double rotation_deg = 0.0;
+
+  bool operator==(const WordShape&) const = default;
+};
+
+/// @brief Editable paragraph style definition persisted in word/styles.xml.
+struct WordStyleDef {
+  /// OOXML style identifier (for example, "Normal", "Heading1", "Heading2", "Quote").
+  std::string style_id;
+  /// Human-readable display name.
+  std::string name;
+  /// Font family override (empty inherits document default).
+  std::string font_family;
+  /// Font size override in points.
+  std::optional<double> font_size_pt;
+  /// Bold emphasis.
+  bool bold = false;
+  /// Italic emphasis.
+  bool italic = false;
+  /// Six-digit uppercase RGB text hex without '#'.
+  std::string color_rgb;
+  /// Paragraph alignment override.
+  ParagraphAlign align = ParagraphAlign::Default;
+  /// Spacing before paragraph in points.
+  double space_before_pt = 0.0;
+  /// Spacing after paragraph in points.
+  double space_after_pt = 6.0;
+  /// Line spacing multiplier.
+  double line_spacing = 1.15;
+
+  bool operator==(const WordStyleDef&) const = default;
 };
 
 /// @brief One top-level content block in reading order within a WordDocument.
@@ -198,6 +258,14 @@ struct DocumentBlock {
   OfficeChart chart;
   /// Populated when kind == BlockKind::Toc.
   OfficeToc toc;
+  /// Populated when kind == BlockKind::Shape.
+  WordShape shape;
+  /// Caption sequence label when this paragraph is an auto-numbered caption (for example, "Figure" or "Table").
+  std::string caption_label;
+  /// 1-based sequence number assigned to this caption block (0 when not a caption).
+  std::uint32_t caption_number = 0;
+  /// Target bookmark name when this paragraph contains an updatable cross-reference.
+  std::string cross_ref_target;
   /// Target 0-based index into WordDocument::sections when kind == BlockKind::SectionBreak.
   std::size_t section_index = 0;
   /// True when a SectionBreak starts a new section continuously on the same page instead of a new page.
@@ -284,6 +352,8 @@ struct WordDocument {
   ParagraphAlign page_number_align = ParagraphAlign::Right;
   /// Multi-column page layout hint (1..3).
   std::uint32_t columns = 1;
+  /// Editable named paragraph style definitions synchronized with word/styles.xml.
+  std::vector<WordStyleDef> styles;
 
   /// @brief Extracts all heading blocks (heading_level 1..6) in document order.
   /// @return Ordered outline items for navigation panels.

@@ -113,6 +113,7 @@ struct ControllerImpl {
   bool slide_sorter_mode = false;
   OfficeThemeMode theme_mode = OfficeThemeMode::Light;
   WordPageViewMode word_page_view = WordPageViewMode::SinglePage;
+  bool word_split_view = false;
   bool backstage_open = false;
   bool print_preview_open = false;
   bool ribbon_collapsed = false;

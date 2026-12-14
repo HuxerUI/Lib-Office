@@ -16,6 +16,7 @@ endif ()
 # - MicroTeX (MIT): TeXBox 2D mathematical formula layout engine (platform-agnostic core, custom HuxerUI/PDF backends)
 # - PCRE2 v10.49 (BSD-3): UTF-8/UCP regex engine with match/depth ReDoS limits replacing std::regex
 # - rapidcsv v9.09 (BSD-3): RFC 4180 CSV/TSV parser with multiline quoted fields and custom delimiters
+# - dtl v1.21 (BSD-3): Myers O(ND) diff algorithm for Word document comparison & redlining
 
 FetchContent_Declare(huxerui_office_pugixml
     URL https://github.com/zeux/pugixml/releases/download/v1.15/pugixml-1.15.tar.gz
@@ -66,6 +67,12 @@ FetchContent_Declare(huxerui_office_rapidcsv
     DOWNLOAD_NO_EXTRACT TRUE
 )
 
+FetchContent_Declare(huxerui_office_dtl
+    URL https://github.com/cubicdaiya/dtl/archive/refs/tags/v1.21.tar.gz
+    URL_HASH SHA256=90ed2dbf4e6d687737fe25f118bbcb6aed778cecc3f2115d191a032bf8643dbd
+    SOURCE_SUBDIR headers_only
+)
+
 function(huxerui_office_attach_dependencies target_name)
     set(PUGIXML_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
     set(PUGIXML_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -109,6 +116,7 @@ function(huxerui_office_attach_dependencies target_name)
 
     FetchContent_MakeAvailable(huxerui_office_stb)
     FetchContent_MakeAvailable(huxerui_office_rapidcsv)
+    FetchContent_MakeAvailable(huxerui_office_dtl)
     FetchContent_MakeAvailable(huxerui_office_harfbuzz)
     FetchContent_MakeAvailable(huxerui_office_microtex)
 
@@ -246,6 +254,7 @@ function(huxerui_office_attach_dependencies target_name)
     target_include_directories(${target_name} SYSTEM PRIVATE
         "${huxerui_office_stb_SOURCE_DIR}"
         "${huxerui_office_rapidcsv_SOURCE_DIR}"
+        "${huxerui_office_dtl_SOURCE_DIR}"
     )
     target_link_libraries(${target_name} PRIVATE
         pugixml::static

@@ -544,7 +544,14 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
   if (page_mode && show_ruler) {
     editor_cbs.on_ruler_page = [ruler_page](WordRulerPage page) { ruler_page = page; };
   }
-  View document_surface = internal::WordRichDocumentSurface(controller, options, std::move(editor_cbs));
+  const bool split_view = controller.Word().SplitView();
+  View document_surface = split_view
+                              ? View(Column {
+                                    internal::WordRichDocumentSurface(controller, options, editor_cbs),
+                                    Row {}.With(Frame{.height = 2.0F}, Background(pal.hairline)),
+                                    internal::WordRichDocumentSurface(controller, options, std::move(editor_cbs)),
+                                }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)))
+                              : internal::WordRichDocumentSurface(controller, options, std::move(editor_cbs));
 
   Views root;
   const HeaderFooterEditTarget hf_mode = controller.Word().HeaderFooterEditMode();

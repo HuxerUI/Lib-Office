@@ -243,6 +243,7 @@ struct LaidOutBlockVisual {
   std::optional<OfficeChart> chart;
   std::optional<OfficeVideo> video;
   std::optional<OfficeToc> toc;
+  std::optional<WordShape> shape;
   std::string textbox_text;
   bool section_continuous = false;
   ImageWrapMode wrap = ImageWrapMode::Inline;
@@ -1131,6 +1132,21 @@ struct WordLayoutEngine {
         }
         cursor_y += card_h;
         if (inline_image) cursor_y += static_cast<float>(std::max(0.0, p.space_after_pt)) * point_scale;
+        continue;
+      }
+
+      if (blk.kind == BlockKind::Shape) {
+        const float sw = std::min(content_w, std::max(28.0F, static_cast<float>(blk.shape.width_pt) * point_scale));
+        const float sh_h = std::max(20.0F, static_cast<float>(blk.shape.height_pt) * point_scale);
+        ensure_fits(sh_h + 14.0F * z);
+        LaidOutBlockVisual vis;
+        vis.kind = BlockKind::Shape;
+        vis.block_index = bi;
+        vis.page_index = pages.size() - 1;
+        vis.bounds = {active_col_x() + (content_w - sw) * 0.5F, cursor_y + 4.0F * z, sw, sh_h};
+        vis.shape = blk.shape;
+        visuals.push_back(std::move(vis));
+        cursor_y += sh_h + 14.0F * z;
         continue;
       }
 
@@ -3339,6 +3355,28 @@ public:
           paint.DrawRect(pill, is_sel ? Color::Rgb(233, 241, 252) : Color::White(), CornerRadii{4.0F});
           paint.DrawBorder(pill, line_c, StrokeStyle{.width = 0.8F}, CornerRadii{4.0F});
           paint.DrawText(pill, tag, TextStyle{Font::System(9.0F * z).WithWeight(FontWeight::Medium), line_c},
+                         TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+        }
+      } else if (vis.kind == BlockKind::Shape && vis.shape) {
+        const auto& sh = *vis.shape;
+        const Color fill_c = ParseHexColor(sh.fill_rgb, Color::Rgb(219, 234, 254));
+        const Color stroke_c = ParseHexColor(sh.stroke_rgb, Color::Rgb(37, 99, 235));
+        const Color text_c = ParseHexColor(sh.text_rgb, Color::Rgb(30, 58, 138));
+        const Rect& r = vis.bounds;
+        if (sh.preset == "line") {
+          paint.DrawLine({r.x, r.y + r.height * 0.5F}, {r.x + r.width, r.y + r.height * 0.5F},
+                         stroke_c, StrokeStyle{.width = 2.0F * z});
+        } else if (sh.preset == "ellipse") {
+          const float rad = std::min(r.width, r.height) * 0.5F;
+          paint.DrawRect(r, fill_c, CornerRadii{rad});
+          paint.DrawBorder(r, stroke_c, StrokeStyle{.width = 1.4F * z}, CornerRadii{rad});
+        } else {
+          const float rad = (sh.preset == "rect") ? 0.0F : 8.0F * z;
+          paint.DrawRect(r, fill_c, CornerRadii{rad});
+          paint.DrawBorder(r, stroke_c, StrokeStyle{.width = 1.4F * z}, CornerRadii{rad});
+        }
+        if (!sh.text.empty()) {
+          paint.DrawText(r, sh.text, TextStyle{Font::System(11.0F * z).WithWeight(FontWeight::SemiBold), text_c},
                          TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
         }
       } else if (vis.kind == BlockKind::Toc && vis.toc) {

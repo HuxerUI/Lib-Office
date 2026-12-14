@@ -171,6 +171,8 @@ export namespace huxerui::office {
   using huxerui::office::WordPosition;
   using huxerui::office::WordReader;
   using huxerui::office::WordSelection;
+  using huxerui::office::WordShape;
+  using huxerui::office::WordStyleDef;
   using huxerui::office::WordViewOptions;
   using huxerui::office::Workbook;
   using huxerui::office::WorkbookReader;

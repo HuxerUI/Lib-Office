@@ -4,6 +4,8 @@
 #include "internal/text_util.h"
 #include "internal/video.h"
 
+#include <dtl/dtl.hpp>
+
 #include <cctype>
 #include <cmath>
 
@@ -3120,6 +3122,335 @@ bool WordController::InsertNestedTable(std::size_t block_index, std::size_t row,
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
+}
+
+std::optional<std::size_t> WordController::InsertShape(std::string preset, std::string text,
+                                                       double width_pt, double height_pt,
+                                                       std::string fill_rgb, std::string stroke_rgb) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& blks = impl_->doc->AsWord()->blocks;
+  DocumentBlock sb;
+  sb.kind = BlockKind::Shape;
+  sb.shape.preset = preset.empty() ? std::string("roundRect") : std::move(preset);
+  sb.shape.text = std::move(text);
+  sb.shape.width_pt = std::clamp(width_pt, 24.0, 520.0);
+  sb.shape.height_pt = std::clamp(height_pt, 16.0, 400.0);
+  sb.shape.fill_rgb = fill_rgb.empty() ? std::string("DBEAFE") : std::move(fill_rgb);
+  sb.shape.stroke_rgb = stroke_rgb.empty() ? std::string("2563EB") : std::move(stroke_rgb);
+  const std::size_t pos = std::min(impl_->selected_block + 1, blks.size());
+  blks.insert(blks.begin() + static_cast<std::ptrdiff_t>(pos), std::move(sb));
+  impl_->selected_block = pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return pos;
+}
+
+bool WordController::EditShape(std::size_t block_index, WordShape shape) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  auto& blks = impl_->doc->AsWord()->blocks;
+  if (block_index >= blks.size() || blks[block_index].kind != BlockKind::Shape) return false;
+  impl_->PushUndoAndDetach();
+  shape.width_pt = std::clamp(shape.width_pt, 24.0, 520.0);
+  shape.height_pt = std::clamp(shape.height_pt, 16.0, 400.0);
+  impl_->doc->AsWord()->blocks[block_index].shape = std::move(shape);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool WordController::UpdateWordStyle(WordStyleDef style_def) const {
+  if (!impl_->doc || !impl_->doc->AsWord() || style_def.style_id.empty()) return false;
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
+  if (style_def.name.empty()) style_def.name = style_def.style_id;
+  bool replaced = false;
+  for (auto& s : w.styles) {
+    if (s.style_id == style_def.style_id) {
+      s = style_def;
+      replaced = true;
+      break;
+    }
+  }
+  if (!replaced) w.styles.push_back(style_def);
+
+  std::uint32_t match_heading = 0;
+  if (style_def.style_id.size() == 8 && style_def.style_id.rfind("Heading", 0) == 0 &&
+      style_def.style_id[7] >= '1' && style_def.style_id[7] <= '6') {
+    match_heading = static_cast<std::uint32_t>(style_def.style_id[7] - '0');
+  }
+  for (auto& blk : w.blocks) {
+    if (blk.kind != BlockKind::Paragraph) continue;
+    const bool matches = (blk.paragraph.style_id == style_def.style_id) ||
+                         (style_def.style_id == "Normal" && blk.paragraph.style_id.empty() && blk.paragraph.heading_level == 0) ||
+                         (match_heading > 0 && blk.paragraph.heading_level == match_heading);
+    if (!matches) continue;
+    if (style_def.align != ParagraphAlign::Default) blk.paragraph.align = style_def.align;
+    blk.paragraph.space_before_pt = style_def.space_before_pt;
+    blk.paragraph.space_after_pt = style_def.space_after_pt;
+    blk.paragraph.line_spacing = style_def.line_spacing;
+    for (auto& r : blk.paragraph.runs) {
+      if (!style_def.font_family.empty()) r.font_family = style_def.font_family;
+      if (style_def.font_size_pt.has_value()) r.font_size_pt = style_def.font_size_pt;
+      r.bold = style_def.bold;
+      r.italic = style_def.italic;
+      if (!style_def.color_rgb.empty()) r.color_rgb = style_def.color_rgb;
+    }
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+std::optional<std::size_t> WordController::InsertCaption(std::string label, std::string description) const {
+  if (!impl_->doc || !impl_->doc->AsWord() || label.empty()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
+  std::uint32_t count = 0;
+  for (const auto& b : w.blocks) {
+    if (b.caption_label == label) ++count;
+  }
+  const std::uint32_t next_num = count + 1;
+  const std::string bm = "_Ref_" + label + "_" + std::to_string(next_num);
+
+  DocumentBlock cap;
+  cap.kind = BlockKind::Paragraph;
+  cap.caption_label = label;
+  cap.caption_number = next_num;
+  cap.paragraph.style_id = "Caption";
+  cap.paragraph.align = ParagraphAlign::Center;
+  cap.paragraph.bookmarks.push_back(bm);
+  std::string text = label + " " + std::to_string(next_num);
+  if (!description.empty()) text += ": " + description;
+  cap.paragraph.runs.push_back(OfficeRun{
+      .text = std::move(text),
+      .italic = true,
+      .font_size_pt = 9.5,
+      .color_rgb = "475569",
+  });
+  const std::size_t pos = std::min(impl_->selected_block + 1, w.blocks.size());
+  w.blocks.insert(w.blocks.begin() + static_cast<std::ptrdiff_t>(pos), std::move(cap));
+  impl_->selected_block = pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return pos;
+}
+
+std::optional<std::size_t> WordController::InsertCrossReference(std::string target_bookmark,
+                                                                std::string display_prefix) const {
+  if (!impl_->doc || !impl_->doc->AsWord() || target_bookmark.empty()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
+  std::string ref_label = target_bookmark;
+  for (const auto& b : w.blocks) {
+    if (!b.caption_label.empty() &&
+        std::find(b.paragraph.bookmarks.begin(), b.paragraph.bookmarks.end(), target_bookmark) != b.paragraph.bookmarks.end()) {
+      ref_label = b.caption_label + " " + std::to_string(b.caption_number);
+      break;
+    }
+  }
+  DocumentBlock xref;
+  xref.kind = BlockKind::Paragraph;
+  xref.cross_ref_target = target_bookmark;
+  if (!display_prefix.empty()) {
+    xref.paragraph.runs.push_back(OfficeRun{.text = std::move(display_prefix)});
+  }
+  xref.paragraph.runs.push_back(OfficeRun{
+      .text = ref_label,
+      .underline = true,
+      .color_rgb = "1D4ED8",
+      .hyperlink = "#" + target_bookmark,
+  });
+  const std::size_t pos = std::min(impl_->selected_block + 1, w.blocks.size());
+  w.blocks.insert(w.blocks.begin() + static_cast<std::ptrdiff_t>(pos), std::move(xref));
+  impl_->selected_block = pos;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return pos;
+}
+
+std::size_t WordController::UpdateCrossReferences() const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return 0;
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
+  std::unordered_map<std::string, std::uint32_t> label_counters;
+  std::unordered_map<std::string, std::string> bm_to_label;
+  std::size_t updated = 0;
+
+  for (auto& b : w.blocks) {
+    if (b.caption_label.empty()) continue;
+    const std::uint32_t n = ++label_counters[b.caption_label];
+    const std::string new_prefix = b.caption_label + " " + std::to_string(n);
+    if (b.caption_number != n) {
+      b.caption_number = n;
+      const std::string old_txt = b.paragraph.PlainText();
+      const std::size_t colon = old_txt.find(':');
+      const std::string suffix = (colon != std::string::npos) ? old_txt.substr(colon) : std::string{};
+      b.paragraph.runs.clear();
+      b.paragraph.runs.push_back(OfficeRun{
+          .text = new_prefix + suffix,
+          .italic = true,
+          .font_size_pt = 9.5,
+          .color_rgb = "475569",
+      });
+      ++updated;
+    }
+    for (const auto& bm : b.paragraph.bookmarks) {
+      bm_to_label[bm] = new_prefix;
+    }
+  }
+  for (auto& b : w.blocks) {
+    if (b.cross_ref_target.empty()) continue;
+    if (auto it = bm_to_label.find(b.cross_ref_target); it != bm_to_label.end()) {
+      for (auto& r : b.paragraph.runs) {
+        if (r.hyperlink == "#" + b.cross_ref_target && r.text != it->second) {
+          r.text = it->second;
+          ++updated;
+        }
+      }
+    }
+  }
+  if (updated > 0) {
+    impl_->dirty = true;
+    impl_->NotifyDocChanged();
+  }
+  return updated;
+}
+
+OfficeDocument WordController::CompareDocuments(const OfficeDocument& base_doc, const OfficeDocument& revised_doc,
+                                                std::string author) {
+  OfficeDocument out = OfficeDocument::CreateWord("Comparison");
+  auto* ow = out.AsWord();
+  if (!ow) return out;
+  ow->blocks.clear();
+
+  const WordDocument* bw = base_doc.AsWord();
+  const WordDocument* rw = revised_doc.AsWord();
+  std::vector<std::string> base_lines;
+  std::vector<std::string> rev_lines;
+  if (bw) {
+    for (const auto& b : bw->blocks) {
+      if (b.kind == BlockKind::Paragraph) base_lines.push_back(b.paragraph.PlainText());
+    }
+  }
+  if (rw) {
+    for (const auto& b : rw->blocks) {
+      if (b.kind == BlockKind::Paragraph) rev_lines.push_back(b.paragraph.PlainText());
+    }
+  }
+
+  // Run Myers O(ND) diff via dtl (BSD-3-Clause)
+  dtl::Diff<std::string> diff(base_lines, rev_lines);
+  diff.compose();
+  const auto& ses = diff.getSes().getSequence();
+
+  std::size_t change_id = 1;
+  auto push_tracked = [&](TrackedChange::Kind kind, const std::string& txt) {
+    TrackedChange tc;
+    tc.kind = kind;
+    tc.id = std::to_string(change_id++);
+    tc.author = author.empty() ? std::string("Compare") : author;
+    tc.text = txt;
+    tc.locator = "docx:block=" + std::to_string(ow->blocks.size());
+    ow->tracked_changes.push_back(std::move(tc));
+  };
+
+  auto tokenize_words = [](const std::string& s) {
+    std::vector<std::string> toks;
+    std::size_t i = 0;
+    while (i < s.size()) {
+      const bool sp = (s[i] == ' ' || s[i] == '\t');
+      std::size_t j = i + 1;
+      while (j < s.size() && ((s[j] == ' ' || s[j] == '\t') == sp)) ++j;
+      toks.push_back(s.substr(i, j - i));
+      i = j;
+    }
+    return toks;
+  };
+
+  std::size_t idx = 0;
+  while (idx < ses.size()) {
+    const auto edit_type = ses[idx].second.type;
+    if (edit_type == dtl::SES_COMMON) {
+      DocumentBlock blk;
+      blk.kind = BlockKind::Paragraph;
+      blk.paragraph.runs.push_back(OfficeRun{.text = ses[idx].first});
+      ow->blocks.push_back(std::move(blk));
+      ++idx;
+    } else if (edit_type == dtl::SES_DELETE && idx + 1 < ses.size() && ses[idx + 1].second.type == dtl::SES_ADD) {
+      const auto a_toks = tokenize_words(ses[idx].first);
+      const auto b_toks = tokenize_words(ses[idx + 1].first);
+      dtl::Diff<std::string> wdiff(a_toks, b_toks);
+      wdiff.compose();
+      DocumentBlock blk;
+      blk.kind = BlockKind::Paragraph;
+      for (const auto& we : wdiff.getSes().getSequence()) {
+        if (we.second.type == dtl::SES_COMMON) {
+          blk.paragraph.runs.push_back(OfficeRun{.text = we.first});
+        } else if (we.second.type == dtl::SES_DELETE) {
+          push_tracked(TrackedChange::Kind::Deletion, we.first);
+          blk.paragraph.runs.push_back(OfficeRun{
+              .text = we.first,
+              .strikethrough = true,
+              .color_rgb = "DC2626",
+              .is_deletion = true,
+              .revision_author = author,
+          });
+        } else if (we.second.type == dtl::SES_ADD) {
+          push_tracked(TrackedChange::Kind::Insertion, we.first);
+          blk.paragraph.runs.push_back(OfficeRun{
+              .text = we.first,
+              .underline = true,
+              .color_rgb = "15803D",
+              .is_insertion = true,
+              .revision_author = author,
+          });
+        }
+      }
+      ow->blocks.push_back(std::move(blk));
+      idx += 2;
+    } else if (edit_type == dtl::SES_DELETE) {
+      push_tracked(TrackedChange::Kind::Deletion, ses[idx].first);
+      DocumentBlock blk;
+      blk.kind = BlockKind::Paragraph;
+      blk.paragraph.runs.push_back(OfficeRun{
+          .text = ses[idx].first,
+          .strikethrough = true,
+          .color_rgb = "DC2626",
+          .is_deletion = true,
+          .revision_author = author,
+      });
+      ow->blocks.push_back(std::move(blk));
+      ++idx;
+    } else {
+      push_tracked(TrackedChange::Kind::Insertion, ses[idx].first);
+      DocumentBlock blk;
+      blk.kind = BlockKind::Paragraph;
+      blk.paragraph.runs.push_back(OfficeRun{
+          .text = ses[idx].first,
+          .underline = true,
+          .color_rgb = "15803D",
+          .is_insertion = true,
+          .revision_author = author,
+      });
+      ow->blocks.push_back(std::move(blk));
+      ++idx;
+    }
+  }
+  if (ow->blocks.empty()) {
+    ow->blocks.push_back(DocumentBlock{.kind = BlockKind::Paragraph});
+  }
+  return out;
+}
+
+bool WordController::SplitView() const {
+  return impl_->word_split_view;
+}
+
+void WordController::SetSplitView(bool enabled) const {
+  if (impl_->word_split_view == enabled) return;
+  impl_->word_split_view = enabled;
+  impl_->NotifyUiChanged();
 }
 
 std::optional<std::size_t> WordController::InsertSectionBreak(bool next_page, bool landscape, std::uint32_t columns) const {
