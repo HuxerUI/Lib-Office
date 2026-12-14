@@ -84,6 +84,15 @@ struct ControllerImpl {
   std::vector<std::vector<OfficeRun>> rich_clipboard_lines;
   std::string rich_clipboard_plain;
 
+  struct CopiedSheetRange {
+    std::uint32_t src_row = 1;
+    std::uint32_t src_col = 1;
+    std::uint32_t row_count = 0;
+    std::uint32_t col_count = 0;
+    std::vector<std::vector<std::optional<OfficeCell>>> cells;
+    std::string plain_tsv;
+  } copied_sheet_range;
+
   std::size_t active_sheet = 0;
   CellSelection active_cell{1, 1, 1, 1};
   bool show_grid_lines = true;

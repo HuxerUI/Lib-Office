@@ -254,7 +254,7 @@ OfficeDocument BuildDemoDeck(const Resources& res) {
   return doc;
 }
 
-const std::vector<std::string> kOfficeExtensions{"docx", "xlsx", "pptx"};
+const std::vector<std::string> kOfficeExtensions{"docx", "xlsx", "pptx", "csv", "tsv"};
 
 struct DocumentTab {
   OfficeController controller;
@@ -386,7 +386,15 @@ Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController s
     }
 
     status = StatusToast{app::strings::toast_opening, name};
-    auto loaded = co_await OfficeDocument::OpenAsync(file);
+    std::string lower_ext;
+    if (const auto dot = name.rfind('.'); dot != std::string::npos) {
+      lower_ext = name.substr(dot + 1);
+      std::ranges::transform(lower_ext, lower_ext.begin(),
+                             [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    }
+    auto loaded = (lower_ext == "csv" || lower_ext == "tsv")
+                      ? (co_await OfficeDocument::OpenCsvAsync(file))
+                      : (co_await OfficeDocument::OpenAsync(file));
     if (!loaded.Succeeded()) {
       if (loaded.Error().code == OfficeErrorCode::EncryptedDocument) {
         pending_unlock = PendingUnlock{std::move(file), source, name, false};
@@ -807,7 +815,7 @@ View App() {
       Grow(),
       Background(Color::Rgb(234, 237, 242)),
       CrossAlign(CrossAxisAlignment::Stretch),
-      FileDropTarget::Accepts(FileDropOptions{.extensions = {"docx", "xlsx", "pptx"}, .allows_multiple = true}))
+      FileDropTarget::Accepts(FileDropOptions{.extensions = {"docx", "xlsx", "pptx", "csv", "tsv"}, .allows_multiple = true}))
       .On<FileDropEvents::Dropped>([open_queue](const std::vector<FileReference>& files, const FileDropEvent&) {
         if (!open_queue || files.empty()) return;
         for (const auto& f : files) {

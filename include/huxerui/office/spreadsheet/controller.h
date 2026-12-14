@@ -19,12 +19,14 @@ struct ControllerImpl;
 
 /// @brief How the clipboard is applied to the active selection.
 enum class PasteMode : std::uint8_t {
-  /// Paste text with leading formula markers removed.
+  /// Paste evaluated display values without formulas.
   Values,
-  /// Interpret formula input as formulas.
+  /// Paste formulas (with relative reference adjustment) and literals.
   Formulas,
-  /// Apply the format previously copied within the session.
+  /// Apply cell formatting previously copied within the session.
   Format,
+  /// Swap rows and columns when pasting the copied range or TSV clipboard text.
+  Transpose,
 };
 
 /// @brief Borders applied to a worksheet selection.
@@ -135,10 +137,16 @@ public:
   bool SetActiveCellComment(std::string author, std::string comment_text) const;
 
   /// @brief Pastes clipboard content into the active spreadsheet selection using mode.
-  /// @param clipboard_text Tab-separated cell text with newlines between rows. Ignored in format mode.
+  /// @param clipboard_text Tab-separated cell text with newlines between rows. Optional when pasting internal session copy.
   /// @param mode How to interpret the pasted content.
   /// @return True if the requested content or style could be pasted.
   bool PasteSpecial(std::string_view clipboard_text, PasteMode mode) const;
+
+  /// @brief Imports UTF-8 CSV or TSV text into a new worksheet (or replaces the active sheet if empty) and activates it.
+  /// @param csv_text Raw UTF-8 CSV or TSV text.
+  /// @param options Delimiter, sheet name, trimming, and formula options.
+  /// @return Zero-based index of the imported worksheet, or std::nullopt outside a workbook.
+  std::optional<std::size_t> ImportCsv(std::string_view csv_text, CsvImportOptions options = {}) const;
 
   /// @brief Selects a rectangular range by 1-based inclusive coordinates.
   /// @param range One-based anchor and focus cells, both inclusive.

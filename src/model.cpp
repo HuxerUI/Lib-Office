@@ -16,6 +16,9 @@
 #include <ctime>
 #include <filesystem>
 #include <limits>
+#include <sstream>
+
+#include <rapidcsv.h>
 
 namespace huxerui::office {
 
@@ -2753,6 +2756,148 @@ Task<OfficeResult<OfficeDocument>> OfficeDocument::OpenAsync(FileReference file,
   auto pkg = co_await OfficePackage::OpenAsync(std::move(file), options.open);
   if (!pkg.Succeeded()) co_return OfficeResult<OfficeDocument>::Failure(std::move(pkg.Error()));
   co_return co_await pkg.Value().ReadDocumentAsync(std::move(options));
+}
+
+namespace {
+
+char DetectCsvDelimiter(std::string_view text) {
+  bool in_quotes = false;
+  std::size_t commas = 0, tabs = 0, semis = 0;
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    const char ch = text[i];
+    if (ch == '"') {
+      if (in_quotes && i + 1 < text.size() && text[i + 1] == '"') {
+        ++i;
+      } else {
+        in_quotes = !in_quotes;
+      }
+      continue;
+    }
+    if (!in_quotes) {
+      if (ch == '\n' || ch == '\r') {
+        if (commas > 0 || tabs > 0 || semis > 0) break;
+        continue;
+      }
+      if (ch == ',') ++commas;
+      else if (ch == '\t') ++tabs;
+      else if (ch == ';') ++semis;
+    }
+  }
+  if (tabs > commas && tabs >= semis) return '\t';
+  if (semis > commas && semis > tabs) return ';';
+  return ',';
+}
+
+std::string NormalizeCsvText(std::string_view raw) {
+  if (raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF &&
+      static_cast<unsigned char>(raw[1]) == 0xBB && static_cast<unsigned char>(raw[2]) == 0xBF) {
+    raw.remove_prefix(3);
+  }
+  std::string out;
+  out.reserve(raw.size());
+  for (std::size_t i = 0; i < raw.size(); ++i) {
+    if (raw[i] == '\r') {
+      if (i + 1 < raw.size() && raw[i + 1] == '\n') continue;
+      out.push_back('\n');
+    } else {
+      out.push_back(raw[i]);
+    }
+  }
+  return out;
+}
+
+} // namespace
+
+OfficeResult<OfficeDocument> OfficeDocument::OpenCsv(std::string_view csv_text, CsvImportOptions options) {
+  const std::string normalized = NormalizeCsvText(csv_text);
+  const char delim = (options.delimiter != '\0') ? options.delimiter : DetectCsvDelimiter(normalized);
+
+  OfficeDocument doc = OfficeDocument::CreateWorkbook(
+      options.sheet_name.empty() ? std::string("CSV Import") : options.sheet_name);
+  auto& wb = *doc.AsWorkbook();
+  auto& ws = wb.sheets[0];
+  if (!options.sheet_name.empty()) ws.name = options.sheet_name;
+
+  if (normalized.empty()) {
+    return OfficeResult<OfficeDocument>::Success(std::move(doc));
+  }
+
+  try {
+    std::istringstream iss(normalized);
+    const rapidcsv::Document rdoc(
+        iss,
+        rapidcsv::LabelParams(-1, -1),
+        rapidcsv::SeparatorParams(delim, options.trim_whitespace, false, true, true));
+
+    const std::size_t row_count = rdoc.GetRowCount();
+    ws.rows.reserve(row_count);
+    bool has_formulas = false;
+    for (std::size_t ri = 0; ri < row_count; ++ri) {
+      const std::vector<std::string> fields = rdoc.GetRow<std::string>(ri);
+      const std::uint32_t row_idx = static_cast<std::uint32_t>(ri + 1);
+      for (std::size_t ci = 0; ci < fields.size(); ++ci) {
+        const std::string& val = fields[ci];
+        if (val.empty()) continue;
+        const std::uint32_t col_idx = static_cast<std::uint32_t>(ci + 1);
+        if (!options.interpret_formulas && val.front() == '=') {
+          ws.SetCellInput(row_idx, col_idx, " ");
+          if (OfficeCell* cell = ws.MutableCellAt(row_idx, col_idx)) {
+            cell->type = CellValueType::String;
+            cell->raw_value = val;
+            cell->formatted_value = val;
+            cell->formula.clear();
+            cell->numeric_value.reset();
+          }
+        } else {
+          if (val.front() == '=') has_formulas = true;
+          ws.SetCellInput(row_idx, col_idx, val);
+        }
+      }
+    }
+    if (has_formulas) ws.RecalculateFormulas(&wb);
+  } catch (const std::exception& ex) {
+    return OfficeResult<OfficeDocument>::Failure(
+        {OfficeErrorCode::InvalidArchive, std::string("Failed to parse CSV: ") + ex.what(), {}, std::nullopt});
+  }
+
+  return OfficeResult<OfficeDocument>::Success(std::move(doc));
+}
+
+OfficeResult<OfficeDocument> OfficeDocument::OpenCsv(const File& file, CsvImportOptions options) {
+  auto raw = file.ReadBytes();
+  if (!raw.Succeeded()) {
+    OfficeErrorCode code = OfficeErrorCode::IoError;
+    if (raw.Error().code == IoErrorCode::NotFound) code = OfficeErrorCode::FileNotFound;
+    else if (raw.Error().code == IoErrorCode::TooLarge) code = OfficeErrorCode::LimitExceeded;
+    return OfficeResult<OfficeDocument>::Failure({code, raw.Error().message, {}, raw.Error()});
+  }
+  const std::string_view sv(reinterpret_cast<const char*>(raw.Value().data()), raw.Value().size());
+  if (options.sheet_name.empty()) {
+    const std::filesystem::path p = Utf8ToFsPath(file.Path());
+    const auto stem = p.stem().u8string();
+    if (!stem.empty()) options.sheet_name.assign(reinterpret_cast<const char*>(stem.data()), stem.size());
+  }
+  return OpenCsv(sv, std::move(options));
+}
+
+Task<OfficeResult<OfficeDocument>> OfficeDocument::OpenCsvAsync(FileReference file,
+                                                                CsvImportOptions options) {
+  if (options.sheet_name.empty()) {
+    std::string name = file.Name();
+    if (const std::size_t dot = name.find_last_of('.'); dot != std::string::npos) name = name.substr(0, dot);
+    if (!name.empty()) options.sheet_name = std::move(name);
+  }
+  auto bytes = co_await file.ReadBytesAsync();
+  if (!bytes.Succeeded()) {
+    OfficeErrorCode code = OfficeErrorCode::IoError;
+    if (bytes.Error().code == IoErrorCode::NotFound) code = OfficeErrorCode::FileNotFound;
+    else if (bytes.Error().code == IoErrorCode::TooLarge) code = OfficeErrorCode::LimitExceeded;
+    co_return OfficeResult<OfficeDocument>::Failure({code, bytes.Error().message, {}, bytes.Error()});
+  }
+  co_return co_await RunWorker([b = std::move(bytes.Value()), opts = std::move(options)]() mutable {
+    const std::string_view sv(reinterpret_cast<const char*>(b.data()), b.size());
+    return OfficeDocument::OpenCsv(sv, std::move(opts));
+  });
 }
 
 OfficeDocument OfficeDocument::CreateWord(std::string title) {

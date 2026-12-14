@@ -64,6 +64,25 @@ public:
   static Task<OfficeResult<OfficeDocument>> OpenAsync(FileReference file,
                                                       ParseOptions options = {});
 
+  /// @brief Imports a local RFC 4180 CSV or TSV file into a single-sheet XLSX OfficeDocument.
+  /// @param file Existing local .csv or .tsv file.
+  /// @param options Delimiter, trimming, and formula interpretation options.
+  /// @return Parsed workbook OfficeDocument or OfficeError.
+  static OfficeResult<OfficeDocument> OpenCsv(const File& file, CsvImportOptions options = {});
+
+  /// @brief Parses UTF-8 RFC 4180 CSV or TSV text into a single-sheet XLSX OfficeDocument.
+  /// @param csv_text Raw UTF-8 CSV or TSV text (optional UTF-8 BOM supported).
+  /// @param options Delimiter, trimming, and formula interpretation options.
+  /// @return Parsed workbook OfficeDocument or OfficeError.
+  static OfficeResult<OfficeDocument> OpenCsv(std::string_view csv_text, CsvImportOptions options = {});
+
+  /// @brief Reads and imports a picker- or provider-owned CSV/TSV FileReference asynchronously.
+  /// @param file Retained FileReference with read permission.
+  /// @param options Delimiter, trimming, and formula interpretation options.
+  /// @return Task yielding the imported workbook OfficeDocument or OfficeError on the application thread.
+  static Task<OfficeResult<OfficeDocument>> OpenCsvAsync(FileReference file,
+                                                         CsvImportOptions options = {});
+
   /// @brief Creates a new empty Word document seeded with a level-1 title heading.
   /// @param title Initial document title stored in metadata and the first heading block.
   /// @return New OfficeDocument with DocumentFormat::Docx.

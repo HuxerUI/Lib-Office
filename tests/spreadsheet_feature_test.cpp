@@ -630,6 +630,115 @@ void TestPhase3DagFormulasDefinedNamesTablesAndProFeatures() {
   }
 }
 
+void TestCsvImportAndPasteSpecial() {
+  // 1. UTF-8 BOM + RFC 4180 quoted multiline + escaped quotes + safe formula literal default
+  const std::string csv_bom =
+      "\xEF\xBB\xBF"
+      "Region,Notes,Amount,Tag\r\n"
+      "APAC,\"Line 1\nLine \"\"2\"\"\",12500,=SUM(C2:C2)\r\n"
+      "EMEA,\"Paris, France\",8400,Active\r\n";
+  auto parsed = OfficeDocument::OpenCsv(csv_bom, CsvImportOptions{.sheet_name = "Sales"});
+  EXPECT(parsed.Succeeded() && parsed.Value().AsWorkbook() != nullptr);
+  if (parsed.Succeeded() && parsed.Value().AsWorkbook()) {
+    const auto& ws = parsed.Value().AsWorkbook()->sheets[0];
+    EXPECT(ws.name == "Sales");
+    EXPECT(ws.CellAt(1, 1) && ws.CellAt(1, 1)->DisplayText() == "Region");
+    EXPECT(ws.CellAt(2, 2) && ws.CellAt(2, 2)->DisplayText() == "Line 1\nLine \"2\"");
+    EXPECT(ws.CellAt(2, 3) && ws.CellAt(2, 3)->numeric_value && Near(*ws.CellAt(2, 3)->numeric_value, 12500.0));
+    EXPECT(ws.CellAt(2, 4) && ws.CellAt(2, 4)->formula.empty() && ws.CellAt(2, 4)->DisplayText() == "=SUM(C2:C2)");
+    EXPECT(ws.CellAt(3, 2) && ws.CellAt(3, 2)->DisplayText() == "Paris, France");
+  }
+
+  // 2. Formula evaluation opt-in + TSV & semicolon auto-detection
+  auto parsed_fml = OfficeDocument::OpenCsv("A;B;Total\n10;25;=A2+B2\n",
+                                            CsvImportOptions{.interpret_formulas = true});
+  EXPECT(parsed_fml.Succeeded() && parsed_fml.Value().AsWorkbook() != nullptr);
+  if (parsed_fml.Succeeded() && parsed_fml.Value().AsWorkbook()) {
+    const auto& ws = parsed_fml.Value().AsWorkbook()->sheets[0];
+    EXPECT(ws.CellAt(2, 3) && ws.CellAt(2, 3)->numeric_value && Near(*ws.CellAt(2, 3)->numeric_value, 35.0));
+  }
+  auto parsed_tsv = OfficeDocument::OpenCsv("Item\tQty\tPrice\nPen\t4\t2.5\n");
+  EXPECT(parsed_tsv.Succeeded() && parsed_tsv.Value().AsWorkbook() != nullptr);
+  if (parsed_tsv.Succeeded() && parsed_tsv.Value().AsWorkbook()) {
+    const auto& ws = parsed_tsv.Value().AsWorkbook()->sheets[0];
+    EXPECT(ws.CellAt(2, 1) && ws.CellAt(2, 1)->DisplayText() == "Pen");
+    EXPECT(ws.CellAt(2, 3) && ws.CellAt(2, 3)->numeric_value && Near(*ws.CellAt(2, 3)->numeric_value, 2.5));
+  }
+
+  // 3. Controller ImportCsv (replaces empty sheet, then adds a second sheet)
+  OfficeController imp_ctrl(OfficeDocument::CreateWorkbook("ImportHost"));
+  auto sh_idx0 = imp_ctrl.Spreadsheet().ImportCsv("K,V\nAlpha,10\n", CsvImportOptions{.sheet_name = "First"});
+  EXPECT(sh_idx0.has_value() && *sh_idx0 == 0);
+  EXPECT(imp_ctrl.Document()->AsWorkbook()->sheets.size() == 1);
+  EXPECT(ActiveSheet(imp_ctrl).name == "First");
+  auto sh_idx1 = imp_ctrl.Spreadsheet().ImportCsv("X,Y\n1,2\n", CsvImportOptions{.sheet_name = "Second"});
+  EXPECT(sh_idx1.has_value() && *sh_idx1 == 1);
+  EXPECT(imp_ctrl.Document()->AsWorkbook()->sheets.size() == 2);
+  EXPECT(imp_ctrl.Undo() && imp_ctrl.Document()->AsWorkbook()->sheets.size() == 1);
+
+  // 4. Paste Special: Values, Formulas (with relative/absolute ref shift), Formats (2D), Transpose
+  OfficeController ctrl(OfficeDocument::CreateWorkbook("PasteSpecial"));
+  auto s = ctrl.Spreadsheet();
+  EXPECT(s.EditCell(1, 1, "10"));
+  EXPECT(s.EditCell(1, 2, "=A1*2+$A$1"));
+  EXPECT(s.EditCell(2, 1, "20"));
+  EXPECT(s.EditCell(2, 2, "=A2*2+$A$1"));
+  s.SelectCell(1, 1);
+  EXPECT(s.ToggleActiveCellBold());
+  EXPECT(s.SetActiveCellFillColor("D9E1F2"));
+  s.SelectCell(2, 2);
+  EXPECT(s.SetActiveCellTextColor("217346"));
+
+  // Copy A1:B2
+  s.SelectRange({{1, 1}, {2, 2}});
+  const std::string copied_tsv = ctrl.CopySelectionText();
+  EXPECT(!copied_tsv.empty());
+
+  // 4a. Paste Values at D1 -> D1=10, E1=30 (no formula), D2=20, E2=50 (no formula)
+  s.SelectCell(1, 4);
+  EXPECT(s.PasteSpecial(copied_tsv, PasteMode::Values));
+  EXPECT(ActiveSheet(ctrl).CellAt(1, 5) && ActiveSheet(ctrl).CellAt(1, 5)->formula.empty());
+  EXPECT(Near(*ActiveSheet(ctrl).CellAt(1, 5)->numeric_value, 30.0));
+  EXPECT(ActiveSheet(ctrl).CellAt(2, 5) && ActiveSheet(ctrl).CellAt(2, 5)->formula.empty());
+  EXPECT(Near(*ActiveSheet(ctrl).CellAt(2, 5)->numeric_value, 50.0));
+
+  // 4b. Paste Formulas at D4 -> shifts A1 -> D4, keeps $A$1!
+  EXPECT(s.EditCell(4, 4, "100"));
+  EXPECT(s.EditCell(5, 4, "200"));
+  s.SelectCell(4, 4);
+  EXPECT(s.PasteSpecial(copied_tsv, PasteMode::Formulas));
+  EXPECT(ActiveSheet(ctrl).CellAt(4, 5) && ActiveSheet(ctrl).CellAt(4, 5)->formula == "D4*2+$A$1");
+  EXPECT(Near(*ActiveSheet(ctrl).CellAt(4, 5)->numeric_value, 30.0));
+  EXPECT(s.EditCell(4, 4, "100"));
+  EXPECT(Near(*ActiveSheet(ctrl).CellAt(4, 5)->numeric_value, 210.0));
+
+  // 4c. Paste Formats at G1:H2 preserves target values while transferring 2D styling
+  EXPECT(s.EditCell(1, 7, "KeepMe"));
+  EXPECT(s.EditCell(2, 8, "KeepMe2"));
+  s.SelectCell(1, 7);
+  EXPECT(s.PasteSpecial(copied_tsv, PasteMode::Format));
+  EXPECT(ActiveSheet(ctrl).CellAt(1, 7)->DisplayText() == "KeepMe");
+  EXPECT(ActiveSheet(ctrl).CellAt(1, 7)->bold && ActiveSheet(ctrl).CellAt(1, 7)->fill_rgb == "D9E1F2");
+  EXPECT(ActiveSheet(ctrl).CellAt(2, 8)->DisplayText() == "KeepMe2");
+  EXPECT(ActiveSheet(ctrl).CellAt(2, 8)->text_rgb == "217346");
+
+  // 4d. Paste Transpose (internal 2x2 -> transposed 2x2 at A8)
+  s.SelectCell(8, 1);
+  EXPECT(s.PasteSpecial(copied_tsv, PasteMode::Transpose));
+  EXPECT(Near(*ActiveSheet(ctrl).CellAt(8, 1)->numeric_value, 10.0));
+  EXPECT(ActiveSheet(ctrl).CellAt(8, 1)->bold && ActiveSheet(ctrl).CellAt(8, 1)->fill_rgb == "D9E1F2");
+  EXPECT(Near(*ActiveSheet(ctrl).CellAt(8, 2)->numeric_value, 20.0));
+  EXPECT(!ActiveSheet(ctrl).CellAt(9, 1)->formula.empty());
+
+  // 4e. Paste Transpose from external TSV (2x3 -> 3x2 at D8)
+  s.SelectCell(8, 4);
+  EXPECT(s.PasteSpecial("H1\tH2\tH3\n1\t2\t3", PasteMode::Transpose));
+  EXPECT(ActiveSheet(ctrl).CellAt(8, 4)->DisplayText() == "H1");
+  EXPECT(ActiveSheet(ctrl).CellAt(9, 4)->DisplayText() == "H2");
+  EXPECT(ActiveSheet(ctrl).CellAt(10, 4)->DisplayText() == "H3");
+  EXPECT(Near(*ActiveSheet(ctrl).CellAt(10, 5)->numeric_value, 3.0));
+}
+
 } // namespace
 
 void RunSpreadsheetFeatureTests() {
@@ -644,6 +753,7 @@ void RunSpreadsheetFeatureTests() {
   TestExpandedFormulaEngineAndAbsoluteFill();
   TestTsvPasteAutoFitRowValidationTextToColsNamesAndCf();
   TestXlsxChartPersistenceAndMultiSeries();
+  TestCsvImportAndPasteSpecial();
 }
 
 } // namespace office_test

@@ -905,9 +905,25 @@ std::string OfficeController::CopySelectionText() const {
       const std::uint32_t r1 = std::max(sel.anchor_row, sel.end_row);
       const std::uint32_t c0 = std::min(sel.anchor_col, sel.end_col);
       const std::uint32_t c1 = std::max(sel.anchor_col, sel.end_col);
+
+      auto& clip = impl_->copied_sheet_range;
+      clip.src_row = r0;
+      clip.src_col = c0;
+      clip.row_count = r1 - r0 + 1;
+      clip.col_count = c1 - c0 + 1;
+      clip.cells.assign(clip.row_count, std::vector<std::optional<OfficeCell>>(clip.col_count));
+      for (std::uint32_t r = r0; r <= r1; ++r) {
+        for (std::uint32_t c = c0; c <= c1; ++c) {
+          if (const OfficeCell* cell = sh.CellAt(r, c)) {
+            clip.cells[r - r0][c - c0] = *cell;
+          }
+        }
+      }
+
       if (r0 == r1 && c0 == c1) {
         const OfficeCell* c = sh.CellAt(r0, c0);
-        return c ? c->FormulaBarText() : std::string{};
+        clip.plain_tsv = c ? c->FormulaBarText() : std::string{};
+        return clip.plain_tsv;
       }
       std::string tsv;
       for (std::uint32_t r = r0; r <= r1; ++r) {
@@ -917,6 +933,7 @@ std::string OfficeController::CopySelectionText() const {
           if (const OfficeCell* cell = sh.CellAt(r, c)) tsv += cell->DisplayText();
         }
       }
+      clip.plain_tsv = tsv;
       return tsv;
     }
   } else if (const auto* pr = impl_->doc->AsPresentation()) {

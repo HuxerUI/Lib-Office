@@ -1928,19 +1928,221 @@ bool SpreadsheetController::SetActiveCellComment(std::string author, std::string
   return true;
 }
 
+namespace {
+
+std::string ShiftFormulaForPaste(std::string_view formula, int dr, int dc) {
+  if (dr == 0 && dc == 0) return std::string(formula);
+  std::string out;
+  out.reserve(formula.size() + 8);
+  bool in_str = false;
+  std::size_t i = 0;
+  while (i < formula.size()) {
+    if (formula[i] == '"') {
+      in_str = !in_str;
+      out.push_back(formula[i++]);
+      continue;
+    }
+    if (in_str) {
+      out.push_back(formula[i++]);
+      continue;
+    }
+    const bool prev_ident = (i > 0 && (std::isalnum(static_cast<unsigned char>(formula[i - 1])) ||
+                                       formula[i - 1] == '_' || formula[i - 1] == '.'));
+    if (!prev_ident && (std::isalpha(static_cast<unsigned char>(formula[i])) || formula[i] == '$')) {
+      std::size_t p = i;
+      const bool abs_col = (p < formula.size() && formula[p] == '$');
+      if (abs_col) ++p;
+      const std::size_t col_start = p;
+      while (p < formula.size() && std::isalpha(static_cast<unsigned char>(formula[p]))) ++p;
+      const std::size_t col_len = p - col_start;
+      const bool abs_row = (p < formula.size() && formula[p] == '$');
+      if (abs_row) ++p;
+      const std::size_t row_start = p;
+      while (p < formula.size() && std::isdigit(static_cast<unsigned char>(formula[p]))) ++p;
+      const std::size_t row_len = p - row_start;
+      const bool is_func = (p < formula.size() && formula[p] == '(');
+      const bool next_ident = (p < formula.size() && (std::isalnum(static_cast<unsigned char>(formula[p])) ||
+                                                      formula[p] == '_'));
+      if (col_len >= 1 && col_len <= 3 && row_len >= 1 && !is_func && !next_ident) {
+        if (auto parsed = CellAddress::Parse(formula.substr(i, p - i))) {
+          const int nr = abs_row ? static_cast<int>(parsed->row) : std::max(1, static_cast<int>(parsed->row) + dr);
+          const int nc = abs_col ? static_cast<int>(parsed->col) : std::max(1, static_cast<int>(parsed->col) + dc);
+          if (abs_col) out.push_back('$');
+          out += CellAddress::ColumnToLetters(static_cast<std::uint32_t>(nc));
+          if (abs_row) out.push_back('$');
+          out += std::to_string(nr);
+          i = p;
+          continue;
+        }
+      }
+    }
+    out.push_back(formula[i++]);
+  }
+  return out;
+}
+
+void CopyCellFormatOnly(const OfficeCell& src, OfficeCell& dst) {
+  dst.bold = src.bold;
+  dst.italic = src.italic;
+  dst.underline = src.underline;
+  dst.font_family = src.font_family;
+  dst.font_size_pt = src.font_size_pt;
+  dst.fill_rgb = src.fill_rgb;
+  dst.text_rgb = src.text_rgb;
+  dst.align = src.align;
+  dst.vertical_align = src.vertical_align;
+  dst.wrap_text = src.wrap_text;
+  dst.number_format = src.number_format;
+  dst.border_top = src.border_top;
+  dst.border_bottom = src.border_bottom;
+  dst.border_left = src.border_left;
+  dst.border_right = src.border_right;
+  dst.border_rgb = src.border_rgb;
+}
+
+std::vector<std::vector<std::string>> SplitTsvGrid(std::string_view text) {
+  std::vector<std::vector<std::string>> rows;
+  std::size_t lp = 0;
+  while (lp <= text.size()) {
+    const std::size_t nl = text.find('\n', lp);
+    std::string_view line = (nl == std::string_view::npos) ? text.substr(lp) : text.substr(lp, nl - lp);
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    if (nl == std::string_view::npos && line.empty() && !rows.empty()) break;
+    std::vector<std::string> cols;
+    std::size_t cp = 0;
+    while (cp <= line.size()) {
+      const std::size_t tb = line.find('\t', cp);
+      std::string_view val = (tb == std::string_view::npos) ? line.substr(cp) : line.substr(cp, tb - cp);
+      cols.emplace_back(val);
+      if (tb == std::string_view::npos) break;
+      cp = tb + 1;
+    }
+    rows.push_back(std::move(cols));
+    if (nl == std::string_view::npos) break;
+    lp = nl + 1;
+  }
+  return rows;
+}
+
+} // namespace
+
 bool SpreadsheetController::PasteSpecial(std::string_view clipboard_text, PasteMode mode) const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+
+  const auto& clip = impl_->copied_sheet_range;
+  const bool use_internal =
+      (clip.row_count > 0 && clip.col_count > 0 &&
+       (clipboard_text.empty() || clipboard_text == clip.plain_tsv));
+
+  const std::uint32_t base_r = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t base_c = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+
   if (mode == PasteMode::Format) {
-    return OfficeController(impl_).ApplyCopiedFormatToSelection();
+    if (!use_internal) {
+      return OfficeController(impl_).ApplyCopiedFormatToSelection();
+    }
+    impl_->PushUndoAndDetach();
+    auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+    for (std::uint32_t ro = 0; ro < clip.row_count; ++ro) {
+      for (std::uint32_t co = 0; co < clip.col_count; ++co) {
+        if (!clip.cells[ro][co].has_value()) continue;
+        OfficeCell* dst = EnsureSheetCell(ws, base_r + ro, base_c + co);
+        if (dst) CopyCellFormatOnly(*clip.cells[ro][co], *dst);
+      }
+    }
+    impl_->active_cell = CellSelection{base_r, base_c, base_r + clip.row_count - 1, base_c + clip.col_count - 1};
+    impl_->dirty = true;
+    impl_->NotifyDocChanged();
+    return true;
   }
-  if (clipboard_text.empty()) return false;
+
+  if (mode == PasteMode::Transpose) {
+    if (use_internal) {
+      impl_->PushUndoAndDetach();
+      auto& wb = *impl_->doc->AsWorkbook();
+      auto& ws = wb.sheets[impl_->active_sheet];
+      for (std::uint32_t ro = 0; ro < clip.row_count; ++ro) {
+        for (std::uint32_t co = 0; co < clip.col_count; ++co) {
+          const std::uint32_t dst_r = base_r + co;
+          const std::uint32_t dst_c = base_c + ro;
+          if (!clip.cells[ro][co].has_value()) {
+            ws.SetCellInput(dst_r, dst_c, "");
+            continue;
+          }
+          const OfficeCell& src = *clip.cells[ro][co];
+          if (!src.formula.empty()) {
+            const int dr = static_cast<int>(dst_r) - static_cast<int>(clip.src_row + ro);
+            const int dc = static_cast<int>(dst_c) - static_cast<int>(clip.src_col + co);
+            ws.SetCellInput(dst_r, dst_c, "=" + ShiftFormulaForPaste(src.formula, dr, dc));
+          } else {
+            ws.SetCellInput(dst_r, dst_c, src.DisplayText());
+          }
+          if (OfficeCell* dst = ws.MutableCellAt(dst_r, dst_c)) {
+            CopyCellFormatOnly(src, *dst);
+          }
+        }
+      }
+      wb.RecalculateFormulas();
+      impl_->active_cell = CellSelection{base_r, base_c, base_r + clip.col_count - 1, base_c + clip.row_count - 1};
+      impl_->dirty = true;
+      impl_->NotifyDocChanged();
+      return true;
+    }
+    if (clipboard_text.empty()) return false;
+    const auto grid = SplitTsvGrid(clipboard_text);
+    if (grid.empty()) return false;
+    std::size_t max_cols = 0;
+    for (const auto& row : grid) max_cols = std::max(max_cols, row.size());
+    if (max_cols == 0) return false;
+    impl_->PushUndoAndDetach();
+    auto& wb = *impl_->doc->AsWorkbook();
+    auto& ws = wb.sheets[impl_->active_sheet];
+    for (std::size_t ro = 0; ro < grid.size(); ++ro) {
+      for (std::size_t co = 0; co < grid[ro].size(); ++co) {
+        ws.SetCellInput(base_r + static_cast<std::uint32_t>(co),
+                        base_c + static_cast<std::uint32_t>(ro), grid[ro][co]);
+      }
+    }
+    wb.RecalculateFormulas();
+    impl_->active_cell = CellSelection{base_r, base_c,
+                                       base_r + static_cast<std::uint32_t>(max_cols) - 1,
+                                       base_c + static_cast<std::uint32_t>(grid.size()) - 1};
+    impl_->dirty = true;
+    impl_->NotifyDocChanged();
+    return true;
+  }
+
   if (mode == PasteMode::Values) {
-    std::string cleaned(clipboard_text);
-    // Strip leading '=' on each cell so formulas paste as literal values
+    if (use_internal) {
+      impl_->PushUndoAndDetach();
+      auto& wb = *impl_->doc->AsWorkbook();
+      auto& ws = wb.sheets[impl_->active_sheet];
+      for (std::uint32_t ro = 0; ro < clip.row_count; ++ro) {
+        for (std::uint32_t co = 0; co < clip.col_count; ++co) {
+          const std::uint32_t dst_r = base_r + ro;
+          const std::uint32_t dst_c = base_c + co;
+          if (!clip.cells[ro][co].has_value()) {
+            ws.SetCellInput(dst_r, dst_c, "");
+            continue;
+          }
+          const OfficeCell& src = *clip.cells[ro][co];
+          std::string val(src.DisplayText());
+          if (!val.empty() && val.front() == '=') val.erase(val.begin());
+          ws.SetCellInput(dst_r, dst_c, val);
+        }
+      }
+      wb.RecalculateFormulas();
+      impl_->active_cell = CellSelection{base_r, base_c, base_r + clip.row_count - 1, base_c + clip.col_count - 1};
+      impl_->dirty = true;
+      impl_->NotifyDocChanged();
+      return true;
+    }
+    if (clipboard_text.empty()) return false;
     std::string out;
-    out.reserve(cleaned.size());
+    out.reserve(clipboard_text.size());
     bool at_cell_start = true;
-    for (char ch : cleaned) {
+    for (char ch : clipboard_text) {
       if (at_cell_start && ch == '=') {
         at_cell_start = false;
         continue;
@@ -1950,7 +2152,73 @@ bool SpreadsheetController::PasteSpecial(std::string_view clipboard_text, PasteM
     }
     return OfficeController(impl_).PasteTextAtSelection(out);
   }
+
+  // PasteMode::Formulas
+  if (use_internal) {
+    impl_->PushUndoAndDetach();
+    auto& wb = *impl_->doc->AsWorkbook();
+    auto& ws = wb.sheets[impl_->active_sheet];
+    for (std::uint32_t ro = 0; ro < clip.row_count; ++ro) {
+      for (std::uint32_t co = 0; co < clip.col_count; ++co) {
+        const std::uint32_t dst_r = base_r + ro;
+        const std::uint32_t dst_c = base_c + co;
+        if (!clip.cells[ro][co].has_value()) {
+          ws.SetCellInput(dst_r, dst_c, "");
+          continue;
+        }
+        const OfficeCell& src = *clip.cells[ro][co];
+        if (!src.formula.empty()) {
+          const int dr = static_cast<int>(dst_r) - static_cast<int>(clip.src_row + ro);
+          const int dc = static_cast<int>(dst_c) - static_cast<int>(clip.src_col + co);
+          ws.SetCellInput(dst_r, dst_c, "=" + ShiftFormulaForPaste(src.formula, dr, dc));
+        } else {
+          ws.SetCellInput(dst_r, dst_c, src.DisplayText());
+        }
+      }
+    }
+    wb.RecalculateFormulas();
+    impl_->active_cell = CellSelection{base_r, base_c, base_r + clip.row_count - 1, base_c + clip.col_count - 1};
+    impl_->dirty = true;
+    impl_->NotifyDocChanged();
+    return true;
+  }
+  if (clipboard_text.empty()) return false;
   return OfficeController(impl_).PasteTextAtSelection(clipboard_text);
+}
+
+std::optional<std::size_t> SpreadsheetController::ImportCsv(std::string_view csv_text,
+                                                            CsvImportOptions options) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return std::nullopt;
+  auto parsed = OfficeDocument::OpenCsv(csv_text, options);
+  if (!parsed.Succeeded() || !parsed.Value().AsWorkbook() || parsed.Value().AsWorkbook()->sheets.empty()) {
+    return std::nullopt;
+  }
+  Worksheet imported = std::move(parsed.Value().AsWorkbook()->sheets[0]);
+
+  impl_->PushUndoAndDetach();
+  auto& wb = *impl_->doc->AsWorkbook();
+  std::size_t target_idx = wb.sheets.size();
+  const bool replace_empty =
+      (impl_->active_sheet < wb.sheets.size() && wb.sheets[impl_->active_sheet].rows.empty() &&
+       wb.sheets[impl_->active_sheet].charts.empty());
+  if (replace_empty) {
+    target_idx = impl_->active_sheet;
+    if (options.sheet_name.empty()) imported.name = wb.sheets[target_idx].name;
+    imported.sheet_id = wb.sheets[target_idx].sheet_id;
+    wb.sheets[target_idx] = std::move(imported);
+  } else {
+    if (options.sheet_name.empty()) {
+      imported.name = DocumentText(StringVariant::Format(strings::new_sheet_name, wb.sheets.size() + 1),
+                                   "Sheet" + std::to_string(wb.sheets.size() + 1));
+    }
+    imported.sheet_id = std::to_string(wb.sheets.size() + 1);
+    wb.sheets.push_back(std::move(imported));
+  }
+  impl_->active_sheet = target_idx;
+  impl_->active_cell = CellSelection{1, 1, 1, 1};
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return target_idx;
 }
 
 } // namespace huxerui::office

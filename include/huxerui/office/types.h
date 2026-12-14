@@ -248,6 +248,20 @@ struct WriteOptions {
   bool operator==(const WriteOptions&) const = default;
 };
 
+/// @brief Options controlling RFC 4180 CSV/TSV import in OfficeDocument::OpenCsv() and SpreadsheetController::ImportCsv().
+struct CsvImportOptions {
+  /// Field delimiter character; '\0' auto-detects ',', '\t', or ';'.
+  char delimiter = '\0';
+  /// Target worksheet tab name (defaults to "Sheet1" when empty).
+  std::string sheet_name;
+  /// Trim leading and trailing ASCII whitespace around unquoted cell values.
+  bool trim_whitespace = false;
+  /// When true, cells beginning with '=' are parsed and evaluated as spreadsheet formulas; false treats them as literal text.
+  bool interpret_formulas = false;
+
+  bool operator==(const CsvImportOptions&) const = default;
+};
+
 /// @brief Matching behavior for OfficeDocument::Search() and OfficeController::SetSearchQuery().
 struct SearchOptions {
   /// Perform case-sensitive matching when true; ASCII case-insensitive matching when false.

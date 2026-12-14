@@ -25,6 +25,7 @@ export namespace huxerui::office {
   using huxerui::office::ChunkOptions;
   using huxerui::office::ConditionalRule;
   using huxerui::office::ConditionalRuleKind;
+  using huxerui::office::CsvImportOptions;
   using huxerui::office::CsvOptions;
   using huxerui::office::DataValidationRule;
   using huxerui::office::DefaultPrintOptions;

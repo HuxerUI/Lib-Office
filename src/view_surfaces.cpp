@@ -857,7 +857,9 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
   auto open_excel_ctx = [ctx_popup, pal, controller, app_handle, open_sheet_chart_editor,
                          l_cut = Tr(strings::ctx_cut), l_copy = Tr(strings::ctx_copy),
                          l_paste = Tr(strings::ctx_paste), l_paste_val = Tr(strings::ctx_paste_values),
-                         l_paste_fmt = Tr(strings::ctx_paste_format), l_clr = Tr(strings::ctx_clear_content),
+                         l_paste_fml = Tr(strings::paste_formulas),
+                         l_paste_fmt = Tr(strings::ctx_paste_format),
+                         l_paste_tr = Tr(strings::paste_transpose), l_clr = Tr(strings::ctx_clear_content),
                          l_fmt_cells = Tr(strings::ctx_format_cells), l_cmt = Tr(strings::ctx_cell_comment),
                          l_ir = Tr(strings::btn_ins_row), l_ic = Tr(strings::btn_ins_col),
                          l_dr = Tr(strings::btn_del_row), l_dc = Tr(strings::btn_del_col),
@@ -987,12 +989,28 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
           }
         }},
         {.label = l_paste_val, .icon = IconKind::Paste, .on_select = [controller, app_handle] {
+          std::string txt;
           if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
-            if (auto sys = cb->ReadText(); sys && !sys->empty()) controller.Spreadsheet().PasteSpecial(*sys, PasteMode::Values);
+            if (auto sys = cb->ReadText(); sys && !sys->empty()) txt = *sys;
           }
+          controller.Spreadsheet().PasteSpecial(txt, PasteMode::Values);
+        }},
+        {.label = l_paste_fml, .icon = IconKind::FormulaFx, .on_select = [controller, app_handle] {
+          std::string txt;
+          if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
+            if (auto sys = cb->ReadText(); sys && !sys->empty()) txt = *sys;
+          }
+          controller.Spreadsheet().PasteSpecial(txt, PasteMode::Formulas);
         }},
         {.label = l_paste_fmt, .icon = IconKind::Brush, .on_select = [controller] {
           controller.Spreadsheet().PasteSpecial({}, PasteMode::Format);
+        }},
+        {.label = l_paste_tr, .icon = IconKind::Grid, .on_select = [controller, app_handle] {
+          std::string txt;
+          if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
+            if (auto sys = cb->ReadText(); sys && !sys->empty()) txt = *sys;
+          }
+          controller.Spreadsheet().PasteSpecial(txt, PasteMode::Transpose);
         }},
         {.label = l_clr, .shortcut = "Del", .icon = IconKind::Close, .on_select = [controller] {
           controller.Spreadsheet().ClearActiveCell();

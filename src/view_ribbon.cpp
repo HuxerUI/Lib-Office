@@ -72,6 +72,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
   }
 
   auto file_anchor = UseViewHandle();
+  auto paste_anchor = UseViewHandle();
   auto font_anchor = UseViewHandle();
   auto size_anchor = UseViewHandle();
   auto text_color_anchor = UseViewHandle();
@@ -666,7 +667,38 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
           FlatToolBtn(OfficeIcon(IconKind::Redo, can_redo ? pal.ink : Color::Rgb(178, 185, 194), 16.0F),
                       Tr(strings::btn_redo), pal, false, can_redo, [controller] { controller.Redo(); }),
           FlatToolBtn(OfficeIcon(IconKind::Copy, pal.ink, 15.0F), Tr(strings::btn_copy), pal, false, true, do_copy),
-          FlatToolBtn(OfficeIcon(IconKind::Paste, pal.ink, 15.0F), Tr(strings::btn_paste), pal, false, true, do_paste),
+          fmt == DocumentFormat::Xlsx
+              ? FlatToolBtn(OfficeIcon(IconKind::Paste, pal.ink, 15.0F), Tr(strings::btn_paste), pal, false, true,
+                            [popup, paste_anchor, pal, controller, clipboard_buf, app_handle, do_paste,
+                             l_all = Tr(strings::btn_paste), l_val = Tr(strings::paste_values),
+                             l_fml = Tr(strings::paste_formulas), l_fmt = Tr(strings::paste_formats),
+                             l_tr = Tr(strings::paste_transpose)] {
+                              auto read_cb = [clipboard_buf, app_handle]() {
+                                std::string t;
+                                if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
+                                  if (auto sys = cb->ReadText(); sys && !sys->empty()) t = *sys;
+                                }
+                                if (t.empty()) t = clipboard_buf;
+                                return t;
+                              };
+                              ShowOfficeMenuPopup(popup, paste_anchor, pal, {
+                                  {.label = l_all, .icon = IconKind::Paste, .on_select = do_paste},
+                                  {.is_divider = true},
+                                  {.label = l_val, .icon = IconKind::Paste, .on_select = [controller, read_cb] {
+                                    controller.Spreadsheet().PasteSpecial(read_cb(), PasteMode::Values);
+                                  }},
+                                  {.label = l_fml, .icon = IconKind::FormulaFx, .on_select = [controller, read_cb] {
+                                    controller.Spreadsheet().PasteSpecial(read_cb(), PasteMode::Formulas);
+                                  }},
+                                  {.label = l_fmt, .icon = IconKind::Brush, .on_select = [controller] {
+                                    controller.Spreadsheet().PasteSpecial({}, PasteMode::Format);
+                                  }},
+                                  {.label = l_tr, .icon = IconKind::Grid, .on_select = [controller, read_cb] {
+                                    controller.Spreadsheet().PasteSpecial(read_cb(), PasteMode::Transpose);
+                                  }},
+                              }, 204.0F);
+                            }, true).With(paste_anchor)
+              : FlatToolBtn(OfficeIcon(IconKind::Paste, pal.ink, 15.0F), Tr(strings::btn_paste), pal, false, true, do_paste),
           FlatToolBtn(OfficeIcon(IconKind::Brush, has_fmt_copied ? pal.accent : pal.ink, 15.0F),
                       has_fmt_copied ? Tr(strings::btn_apply_format) : Tr(strings::btn_format_painter),
                       pal, has_fmt_copied, true,
