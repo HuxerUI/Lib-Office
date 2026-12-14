@@ -1,6 +1,9 @@
 name: Desktop tests
 
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -8,12 +11,22 @@ permissions:
 
 jobs:
   tests:
-    name: Test (${{ matrix.runner }})
+    name: Test (${{ matrix.runner }} / ${{ matrix.build_type }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        runner: [windows-2025, macos-15, macos-15-intel, ubuntu-24.04]
+        include:
+          - runner: windows-2025
+            build_type: Release
+          - runner: windows-2025
+            build_type: Debug
+          - runner: macos-15
+            build_type: Release
+          - runner: macos-15-intel
+            build_type: Release
+          - runner: ubuntu-24.04
+            build_type: Release
     defaults:
       run:
         shell: bash
@@ -27,6 +40,6 @@ jobs:
       - name: Build and test
         run: |
           huxerui --version
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          cmake --build build --target huxerui_office_tests huxerui_office_event_tests
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DBUILD_TESTING=ON
+          cmake --build build --target huxerui_office_tests huxerui_office_compat_tests huxerui_office_event_tests
           ctest --test-dir build --output-on-failure --no-tests=error

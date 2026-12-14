@@ -4,6 +4,7 @@
 #include "internal/para_layout.h"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -188,6 +189,123 @@ void TestMultiThreadedConcurrentDocumentPipeline() {
   EXPECT(failures.load() == 0);
 }
 
+void TestEnterpriseScaleBenchmarksAndRegression() {
+  std::cout << "  [BENCHMARK] Large Word Report, 20k-Cell Formula Workbook, and 40-Slide Morph Deck...\n";
+  using Clock = std::chrono::steady_clock;
+
+  // 1. Enterprise Word Report (300 rich paragraphs + 5 tables + Mail Merge batch + PDF)
+  {
+    const auto t0 = Clock::now();
+    OfficeDocument doc = OfficeDocument::CreateWord("Enterprise Annual Report");
+    for (int i = 0; i < 300; ++i) {
+      doc.AppendParagraph("Section " + std::to_string(i + 1) +
+                          ": Quarterly governance review for {{Account}} with CJK 生产级性能基准测试.");
+    }
+    OfficeController ctrl(std::move(doc));
+    for (int t = 0; t < 5; ++t) {
+      EXPECT(ctrl.Word().InsertTable(6, 4).has_value());
+    }
+    auto saved = ctrl.Document()->SaveToBytes();
+    EXPECT(saved.Succeeded());
+    auto reopened = OfficeDocument::Open(saved.Value());
+    EXPECT(reopened.Succeeded() && reopened.Value().AsWord()->blocks.size() >= 305);
+
+    std::vector<std::unordered_map<std::string, std::string>> recs;
+    for (int r = 0; r < 10; ++r) recs.push_back({{"Account", "Enterprise-" + std::to_string(r + 1)}});
+    auto merged = WordController::MailMerge(reopened.Value(), recs);
+    EXPECT(merged.size() == 10);
+    auto pdf = OfficeExporter::ToPdf(merged.front());
+    EXPECT(pdf.Succeeded() && pdf.Value().size() > 2000);
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    std::cout << "    -> Word 300-para + 5-table + 10x MailMerge + PDF: " << ms << " ms\n";
+    EXPECT(ms < 15000.0);
+  }
+
+  // 2. 20,000-Cell Formula Workbook (5,000 rows x 4 cols + SUBTOTAL/SUM + Streaming Read)
+  {
+    const auto t0 = Clock::now();
+    OfficeDocument wb = OfficeDocument::CreateWorkbook("ScaleLedger");
+    auto* book = wb.AsWorkbook();
+    auto& ws = book->sheets[0];
+    ws.rows.reserve(5002);
+    {
+      SheetRow hdr;
+      hdr.row_index = 1;
+      hdr.cells = {
+          OfficeCell{.row = 1, .col = 1, .type = CellValueType::String, .raw_value = "ID", .formatted_value = "ID"},
+          OfficeCell{.row = 1, .col = 2, .type = CellValueType::String, .raw_value = "Qty", .formatted_value = "Qty"},
+          OfficeCell{.row = 1, .col = 3, .type = CellValueType::String, .raw_value = "Unit", .formatted_value = "Unit"},
+          OfficeCell{.row = 1, .col = 4, .type = CellValueType::String, .raw_value = "Total", .formatted_value = "Total"},
+      };
+      ws.rows.push_back(std::move(hdr));
+    }
+    for (std::uint32_t r = 2; r <= 5001; ++r) {
+      SheetRow row;
+      row.row_index = r;
+      const double qty = static_cast<double>((r % 25) + 1);
+      const double unit = 10.0;
+      row.cells.push_back(OfficeCell{.row = r, .col = 1, .type = CellValueType::Number, .numeric_value = static_cast<double>(r - 1)});
+      row.cells.push_back(OfficeCell{.row = r, .col = 2, .type = CellValueType::Number, .numeric_value = qty});
+      row.cells.push_back(OfficeCell{.row = r, .col = 3, .type = CellValueType::Number, .numeric_value = unit});
+      row.cells.push_back(OfficeCell{.row = r, .col = 4, .type = CellValueType::Number, .numeric_value = qty * unit});
+      ws.rows.push_back(std::move(row));
+    }
+    ws.max_row = 5002;
+    ws.max_col = 4;
+    wb.SetCellInput(0, 5002, 4, "=SUBTOTAL(109,D2:D5001)");
+    book->RecalculateFormulas();
+    EXPECT(ws.CellAt(5002, 4) && ws.CellAt(5002, 4)->numeric_value.has_value() &&
+           *ws.CellAt(5002, 4)->numeric_value > 100000.0);
+
+    auto saved = wb.SaveToBytes();
+    EXPECT(saved.Succeeded());
+    auto pkg = OfficePackage::Open(saved.Value());
+    EXPECT(pkg.Succeeded());
+    auto reader = pkg.Value().OpenWorkbookReader();
+    EXPECT(reader.Succeeded());
+    std::size_t streamed_rows = 0;
+    auto st = reader.Value().StreamRows(0, [&](const SheetRow&) {
+      ++streamed_rows;
+      return true;
+    });
+    EXPECT(st.Succeeded() && streamed_rows == 5002);
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    std::cout << "    -> Excel 5002-row (20k cells) + SUBTOTAL + Save + StreamRows: " << ms << " ms\n";
+    EXPECT(ms < 15000.0);
+  }
+
+  // 3. 40-Slide Complex Presentation (Multi-Layout Master + Gradients + Connectors + Morph + PDF)
+  {
+    const auto t0 = Clock::now();
+    OfficeDocument pdoc = OfficeDocument::CreatePresentation("ScaleDeck40");
+    OfficeController ctrl(std::move(pdoc));
+    auto ppt = ctrl.Presentation();
+    EXPECT(ppt.UpsertMasterLayout(SlideLayoutTemplate{.name = "DataSlide", .kind = SlideLayout::TwoColumn, .background_rgb = "F8FAFC"}).has_value());
+    for (int s = 0; s < 39; ++s) {
+      EXPECT(ppt.AddSlide("Slide " + std::to_string(s + 2), "Key Metric #" + std::to_string(s + 2)).has_value());
+      EXPECT(ppt.SetTransition(SlideTransitionEffect::Morph));
+      EXPECT(ppt.AddShape(SlideShapeKind::RoundedRect, "!!Card"));
+      const auto n = ctrl.Document()->AsPresentation()->slides[static_cast<std::size_t>(s + 1)].elements.size();
+      EXPECT(ppt.SetElementGradient(n - 1, "1D4ED8", "7C3AED", static_cast<double>((s * 30) % 360)));
+    }
+    const auto& slides = ctrl.Document()->AsPresentation()->slides;
+    EXPECT(slides.size() == 40);
+    for (std::size_t i = 1; i < slides.size(); ++i) {
+      const Slide mid = Slide::InterpolateMorph(slides[i - 1], slides[i], 0.5);
+      EXPECT(!mid.elements.empty());
+    }
+    auto saved = ctrl.Document()->SaveToBytes();
+    EXPECT(saved.Succeeded());
+    auto reopened = OfficeDocument::Open(saved.Value());
+    EXPECT(reopened.Succeeded() && reopened.Value().AsPresentation()->slides.size() == 40);
+    auto pdf = OfficeExporter::ToPdf(reopened.Value());
+    EXPECT(pdf.Succeeded() && pdf.Value().size() > 4000);
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    std::cout << "    -> PPT 40-slide Morph + Gradients + Save + Reopen + PDF: " << ms << " ms\n";
+    EXPECT(ms < 15000.0);
+  }
+}
+
 } // namespace
 
 TEST_CASE("Compat MicroTeX: Direct measure, vector render, surrogate pairs, macro guard, and 8-thread stress", "[compat][microtex][concurrency]") {
@@ -200,6 +318,10 @@ TEST_CASE("Compat Layout: ParagraphLayout geometry, NaN spacing, exclusions, tab
 
 TEST_CASE("Compat Concurrency: 8-thread concurrent Open, formula recalc, PDF, Markdown, and Save", "[compat][concurrency]") {
   TestMultiThreadedConcurrentDocumentPipeline();
+}
+
+TEST_CASE("Compat Benchmarks: Enterprise 300-para Word, 20k-cell Excel, and 40-slide Morph PPT", "[compat][benchmark]") {
+  TestEnterpriseScaleBenchmarksAndRegression();
 }
 
 } // namespace office_compat
