@@ -2177,8 +2177,24 @@ std::string OfficeTableCell::PlainText(bool include_deletions) const {
     if (i > 0) out.push_back('\n');
     out.append(paragraphs[i].PlainText(include_deletions));
   }
+  for (const auto& nested : nested_tables) {
+    for (const auto& row : nested.rows) {
+      std::string line;
+      for (std::size_t c = 0; c < row.cells.size(); ++c) {
+        if (row.cells[c].is_merged_continuation) continue;
+        if (!line.empty()) line.append(" | ");
+        line.append(row.cells[c].PlainText(include_deletions));
+      }
+      if (!line.empty()) {
+        if (!out.empty()) out.push_back('\n');
+        out.append(line);
+      }
+    }
+  }
   return out;
 }
+
+bool OfficeTableCell::operator==(const OfficeTableCell&) const = default;
 
 std::size_t OfficeTable::ColCount() const noexcept {
   std::size_t cols = 0;

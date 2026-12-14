@@ -289,10 +289,14 @@ struct TableCellMargins {
   bool operator==(const TableCellMargins&) const = default;
 };
 
+struct OfficeTable;
+
 /// @brief One cell inside an OfficeTableRow, including horizontal and vertical merge spans.
 struct OfficeTableCell {
   /// Paragraphs contained inside the cell.
   std::vector<OfficeParagraph> paragraphs;
+  /// Nested tables embedded directly inside this cell (<w:tc><w:tbl>...</w:tbl></w:tc>).
+  std::vector<OfficeTable> nested_tables;
   /// Number of vertical rows spanned by this anchor cell (minimum 1).
   std::uint32_t row_span = 1;
   /// Number of horizontal grid columns spanned by this cell (minimum 1).
@@ -309,13 +313,27 @@ struct OfficeTableCell {
   TableVerticalAlign vertical_align = TableVerticalAlign::Top;
   /// Cell-specific insets overriding the table defaults when present.
   std::optional<TableCellMargins> margins;
+  /// Optional per-cell top border style (<w:tcBorders><w:top/>) overriding table defaults.
+  CellBorderStyle border_top_style = CellBorderStyle::None;
+  /// Optional per-cell bottom border style overriding table defaults.
+  CellBorderStyle border_bottom_style = CellBorderStyle::None;
+  /// Optional per-cell left border style overriding table defaults.
+  CellBorderStyle border_left_style = CellBorderStyle::None;
+  /// Optional per-cell right border style overriding table defaults.
+  CellBorderStyle border_right_style = CellBorderStyle::None;
+  /// Optional top-left to bottom-right diagonal border style (<w:tl2br>).
+  CellBorderStyle border_diag_down_style = CellBorderStyle::None;
+  /// Optional bottom-left to top-right diagonal border style (<w:tr2bl>).
+  CellBorderStyle border_diag_up_style = CellBorderStyle::None;
+  /// Optional 6-digit uppercase RGB hex color for per-cell borders without '#'.
+  std::string border_rgb;
 
-  /// @brief Joins all cell paragraphs with newline separators.
+  /// @brief Joins all cell paragraphs (and any nested tables) with newline separators.
   /// @param include_deletions Include tracked deletions when true.
   /// @return Plain UTF-8 cell text.
   std::string PlainText(bool include_deletions = false) const;
 
-  bool operator==(const OfficeTableCell&) const = default;
+  bool operator==(const OfficeTableCell&) const;
 };
 
 /// @brief A single horizontal row in an OfficeTable.

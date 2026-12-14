@@ -681,6 +681,22 @@ public:
   /// @return True if the footnote index was valid and the operation succeeded.
   bool DeleteFootnote(std::size_t footnote_index) const;
 
+  /// @brief Adds a numbered endnote at the active block, rendered at the end of the document.
+  /// @param text UTF-8 endnote text.
+  /// @return Zero-based index for EditEndnote() and DeleteEndnote(), or std::nullopt on failure.
+  std::optional<std::size_t> InsertEndnote(std::string text) const;
+
+  /// @brief Updates the text of an existing endnote by 0-based index.
+  /// @param endnote_index Zero-based position in WordDocument::endnotes.
+  /// @param text Replacement text for the endnote.
+  /// @return True if the endnote index was valid and the operation succeeded.
+  bool EditEndnote(std::size_t endnote_index, std::string text) const;
+
+  /// @brief Deletes an existing endnote by 0-based index.
+  /// @param endnote_index Zero-based position in WordDocument::endnotes.
+  /// @return True if the endnote index was valid and the operation succeeded.
+  bool DeleteEndnote(std::size_t endnote_index) const;
+
   /// @brief Inserts a SectionBreak after the selected Word block with its own PageSetup (orientation, columns).
   /// @param next_page Begin the section on the next page when true.
   /// @param landscape Use landscape orientation for the new section.
@@ -761,6 +777,42 @@ public:
   /// @param block_index Zero-based index in WordDocument::blocks.
   /// @return True if the table has a first row and its header flag was toggled.
   bool ToggleTableHeaderRow(std::size_t block_index) const;
+
+  /// @brief Marks or unmarks a specific table row as a repeating header row (<w:tblHeader/>).
+  /// @param block_index Zero-based index in WordDocument::blocks.
+  /// @param row Zero-based row index inside the table.
+  /// @param is_header True to repeat this leading row across page breaks.
+  /// @return True if the table row existed and was updated.
+  bool SetTableRowHeader(std::size_t block_index, std::size_t row, bool is_header) const;
+
+  /// @brief Configures per-cell border styles (including diagonals) and optional RGB color on a Word table cell.
+  /// @param block_index Zero-based index in WordDocument::blocks.
+  /// @param row Zero-based row within the table.
+  /// @param col Zero-based column within the table.
+  /// @param top Top edge border style.
+  /// @param bottom Bottom edge border style.
+  /// @param left Left edge border style.
+  /// @param right Right edge border style.
+  /// @param diag_down Top-left to bottom-right diagonal border style (<w:tl2br>).
+  /// @param diag_up Bottom-left to top-right diagonal border style (<w:tr2bl>).
+  /// @param border_rgb Optional 6-digit uppercase RGB hex without '#' (empty uses table border color).
+  /// @return True if the cell existed and was updated.
+  bool SetTableCellBorders(std::size_t block_index, std::size_t row, std::size_t col,
+                           CellBorderStyle top, CellBorderStyle bottom,
+                           CellBorderStyle left, CellBorderStyle right,
+                           CellBorderStyle diag_down = CellBorderStyle::None,
+                           CellBorderStyle diag_up = CellBorderStyle::None,
+                           std::string border_rgb = {}) const;
+
+  /// @brief Inserts a nested table inside an existing Word table cell.
+  /// @param block_index Zero-based index in WordDocument::blocks.
+  /// @param row Zero-based row within the outer table.
+  /// @param col Zero-based column within the outer table.
+  /// @param nested_rows Number of rows for the nested table (clamped to 1..20).
+  /// @param nested_cols Number of columns for the nested table (clamped to 1..10).
+  /// @return True if the outer cell existed and the nested table was appended.
+  bool InsertNestedTable(std::size_t block_index, std::size_t row, std::size_t col,
+                         std::size_t nested_rows = 2, std::size_t nested_cols = 2) const;
 
   /// @brief Toggles alternating zebra-row shading on a Word table block.
   /// @param block_index Zero-based index in WordDocument::blocks.

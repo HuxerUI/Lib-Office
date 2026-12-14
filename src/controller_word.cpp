@@ -3003,6 +3003,125 @@ bool WordController::DeleteFootnote(std::size_t footnote_index) const {
   return true;
 }
 
+std::optional<std::size_t> WordController::InsertEndnote(std::string text) const {
+  if (!impl_->doc || !impl_->doc->AsWord() || text.empty()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
+  const std::size_t num = w.endnotes.size() + 1;
+  Footnote en;
+  en.id = std::to_string(num);
+  en.is_endnote = true;
+  en.anchor_block = std::min(impl_->selected_block, w.blocks.empty() ? 0 : w.blocks.size() - 1);
+  OfficeParagraph ep;
+  ep.runs.push_back(OfficeRun{.text = std::move(text)});
+  en.paragraphs.push_back(std::move(ep));
+  w.endnotes.push_back(std::move(en));
+  if (impl_->selected_block < w.blocks.size() && w.blocks[impl_->selected_block].kind == BlockKind::Paragraph) {
+    w.blocks[impl_->selected_block].paragraph.runs.push_back(OfficeRun{
+        .text = "[" + std::to_string(num) + "]",
+        .superscript = true,
+        .color_rgb = "6D28D9",
+    });
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return num - 1;
+}
+
+bool WordController::EditEndnote(std::size_t endnote_index, std::string text) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  if (endnote_index >= impl_->doc->AsWord()->endnotes.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& en = impl_->doc->AsWord()->endnotes[endnote_index];
+  en.paragraphs.clear();
+  OfficeParagraph ep;
+  ep.runs.push_back(OfficeRun{.text = std::move(text)});
+  en.paragraphs.push_back(std::move(ep));
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool WordController::DeleteEndnote(std::size_t endnote_index) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  if (endnote_index >= impl_->doc->AsWord()->endnotes.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ens = impl_->doc->AsWord()->endnotes;
+  ens.erase(ens.begin() + static_cast<std::ptrdiff_t>(endnote_index));
+  for (std::size_t i = 0; i < ens.size(); ++i) ens[i].id = std::to_string(i + 1);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool WordController::SetTableRowHeader(std::size_t block_index, std::size_t row, bool is_header) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  auto& blks = impl_->doc->AsWord()->blocks;
+  if (block_index >= blks.size() || blks[block_index].kind != BlockKind::Table) return false;
+  if (row >= blks[block_index].table.rows.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& tr = impl_->doc->AsWord()->blocks[block_index].table.rows[row];
+  tr.is_header_row = is_header;
+  for (auto& c : tr.cells) c.is_header = is_header;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool WordController::SetTableCellBorders(std::size_t block_index, std::size_t row, std::size_t col,
+                                         CellBorderStyle top, CellBorderStyle bottom,
+                                         CellBorderStyle left, CellBorderStyle right,
+                                         CellBorderStyle diag_down, CellBorderStyle diag_up,
+                                         std::string border_rgb) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  auto& blks = impl_->doc->AsWord()->blocks;
+  if (block_index >= blks.size() || blks[block_index].kind != BlockKind::Table) return false;
+  const auto& tbl0 = blks[block_index].table;
+  if (row >= tbl0.rows.size() || col >= tbl0.rows[row].cells.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& cell = impl_->doc->AsWord()->blocks[block_index].table.rows[row].cells[col];
+  cell.border_top_style = top;
+  cell.border_bottom_style = bottom;
+  cell.border_left_style = left;
+  cell.border_right_style = right;
+  cell.border_diag_down_style = diag_down;
+  cell.border_diag_up_style = diag_up;
+  cell.border_rgb = std::move(border_rgb);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool WordController::InsertNestedTable(std::size_t block_index, std::size_t row, std::size_t col,
+                                       std::size_t nested_rows, std::size_t nested_cols) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  auto& blks = impl_->doc->AsWord()->blocks;
+  if (block_index >= blks.size() || blks[block_index].kind != BlockKind::Table) return false;
+  const auto& tbl0 = blks[block_index].table;
+  if (row >= tbl0.rows.size() || col >= tbl0.rows[row].cells.size()) return false;
+  impl_->PushUndoAndDetach();
+  const std::size_t nr = std::clamp<std::size_t>(nested_rows, 1, 20);
+  const std::size_t nc = std::clamp<std::size_t>(nested_cols, 1, 10);
+  OfficeTable nt;
+  nt.show_borders = true;
+  nt.border_preset = TableBorderPreset::All;
+  nt.rows.resize(nr);
+  for (std::size_t r = 0; r < nr; ++r) {
+    nt.rows[r].is_header_row = (r == 0);
+    nt.rows[r].cells.resize(nc);
+    for (std::size_t c = 0; c < nc; ++c) {
+      nt.rows[r].cells[c].is_header = (r == 0);
+      OfficeParagraph p;
+      p.runs.push_back(OfficeRun{.text = (r == 0) ? ("Col " + std::to_string(c + 1)) : "", .bold = (r == 0)});
+      nt.rows[r].cells[c].paragraphs.push_back(std::move(p));
+    }
+  }
+  impl_->doc->AsWord()->blocks[block_index].table.rows[row].cells[col].nested_tables.push_back(std::move(nt));
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
 std::optional<std::size_t> WordController::InsertSectionBreak(bool next_page, bool landscape, std::uint32_t columns) const {
   if (!impl_->doc || !impl_->doc->AsWord()) return std::nullopt;
   impl_->PushUndoAndDetach();

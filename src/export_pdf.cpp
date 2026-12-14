@@ -956,32 +956,129 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
       for (const auto& r : tbl.rows) max_cols = std::max(max_cols, r.cells.size());
       if (max_cols == 0) continue;
       const double col_w = content_w / static_cast<double>(max_cols);
-      cur_y += 4.0;
-      for (std::size_t ri = 0; ri < tbl.rows.size(); ++ri) {
-        const auto& row = tbl.rows[ri];
-        const bool is_hdr = row.is_header_row || (ri == 0);
-        double row_h = 22.0;
-        std::vector<std::vector<std::string>> cell_lines(row.cells.size());
-        for (std::size_t ci = 0; ci < row.cells.size(); ++ci) {
-          cell_lines[ci] = WrapTextLines(ctx, row.cells[ci].PlainText(), col_w - 10.0, 9.5, is_hdr);
-          row_h = std::max(row_h, static_cast<double>(std::max<std::size_t>(1, cell_lines[ci].size())) * 13.0 + 8.0);
+      std::size_t hdr_count = 0;
+      while (hdr_count < tbl.rows.size() && tbl.rows[hdr_count].is_header_row) ++hdr_count;
+
+      auto draw_cell_edge = [](PdfPage& pg, double x1, double y1, double x2, double y2,
+                               CellBorderStyle st, PdfRgb col) {
+        if (st == CellBorderStyle::None) return;
+        const double lw = (st == CellBorderStyle::Thick) ? 2.0 : (st == CellBorderStyle::Medium ? 1.3 : 0.65);
+        if (st == CellBorderStyle::Double) {
+          const bool horiz = std::fabs(y2 - y1) < 0.01;
+          const double dx = horiz ? 0.0 : 1.0;
+          const double dy = horiz ? 1.0 : 0.0;
+          pg.DrawLine(x1 - dx, y1 - dy, x2 - dx, y2 - dy, col, 0.55);
+          pg.DrawLine(x1 + dx, y1 + dy, x2 + dx, y2 + dy, col, 0.55);
+        } else {
+          pg.DrawLine(x1, y1, x2, y2, col, lw, st == CellBorderStyle::Dashed);
         }
-        ensure_space(row_h);
+      };
+
+      auto render_nested_table = [&](PdfPage& pg, const OfficeTable& nt, double nx, double ny, double nw) -> double {
+        std::size_t n_cols = 0;
+        for (const auto& nr : nt.rows) n_cols = std::max(n_cols, nr.cells.size());
+        if (n_cols == 0 || nt.rows.empty()) return 0.0;
+        const double ncw = std::max(16.0, nw / static_cast<double>(n_cols));
+        double y0 = ny;
+        for (std::size_t r = 0; r < nt.rows.size(); ++r) {
+          double nrh = 16.0;
+          std::vector<std::vector<std::string>> lines(nt.rows[r].cells.size());
+          for (std::size_t c = 0; c < nt.rows[r].cells.size(); ++c) {
+            lines[c] = WrapTextLines(ctx, nt.rows[r].cells[c].PlainText(), std::max(10.0, ncw - 6.0), 8.0,
+                                     nt.rows[r].is_header_row);
+            nrh = std::max(nrh, static_cast<double>(std::max<std::size_t>(1, lines[c].size())) * 10.5 + 5.0);
+          }
+          for (std::size_t c = 0; c < nt.rows[r].cells.size(); ++c) {
+            const double cx = nx + static_cast<double>(c) * ncw;
+            if (!nt.rows[r].cells[c].background_rgb.empty()) {
+              pg.FillRect(cx, y0, ncw, nrh, ParseRgbHex(nt.rows[r].cells[c].background_rgb));
+            } else if (nt.rows[r].is_header_row) {
+              pg.FillRect(cx, y0, ncw, nrh, {0.94, 0.96, 0.99});
+            }
+            pg.StrokeRect(cx, y0, ncw, nrh, {0.72, 0.76, 0.82}, 0.5);
+            double ly = y0 + 10.0;
+            for (const auto& ln : lines[c]) {
+              pg.DrawText(ctx, cx + 3.0, ly, ln, 8.0, {0.16, 0.19, 0.24}, nt.rows[r].is_header_row);
+              ly += 10.5;
+            }
+          }
+          y0 += nrh;
+        }
+        return y0 - ny;
+      };
+
+      auto measure_row = [&](std::size_t ri, std::vector<std::vector<std::string>>& cell_lines) -> double {
+        const auto& row = tbl.rows[ri];
+        const bool is_hdr = row.is_header_row || (ri == 0 && hdr_count == 0);
+        double row_h = std::max(22.0, row.min_height_pt);
+        cell_lines.assign(row.cells.size(), {});
+        for (std::size_t ci = 0; ci < row.cells.size(); ++ci) {
+          std::string ptxt;
+          for (std::size_t pi = 0; pi < row.cells[ci].paragraphs.size(); ++pi) {
+            if (pi > 0) ptxt.push_back('\n');
+            ptxt += row.cells[ci].paragraphs[pi].PlainText();
+          }
+          cell_lines[ci] = WrapTextLines(ctx, ptxt, col_w - 10.0, 9.5, is_hdr);
+          double h_needed = static_cast<double>(std::max<std::size_t>(1, cell_lines[ci].size())) * 13.0 + 8.0;
+          for (const auto& nt : row.cells[ci].nested_tables) {
+            h_needed += static_cast<double>(std::max<std::size_t>(1, nt.rows.size())) * 18.0 + 6.0;
+          }
+          row_h = std::max(row_h, h_needed);
+        }
+        return row_h;
+      };
+
+      auto paint_row = [&](std::size_t ri, double row_h, const std::vector<std::vector<std::string>>& cell_lines) {
+        const auto& row = tbl.rows[ri];
+        const bool is_hdr = row.is_header_row || (ri == 0 && hdr_count == 0);
+        const PdfRgb tbl_bcol = tbl.border_color_rgb.empty()
+                                    ? PdfRgb{0.75, 0.79, 0.84}
+                                    : ParseRgbHex(tbl.border_color_rgb, PdfRgb{0.75, 0.79, 0.84});
         for (std::size_t ci = 0; ci < row.cells.size(); ++ci) {
           const double cx = ml + static_cast<double>(ci) * col_w;
-          if (!row.cells[ci].background_rgb.empty()) {
-            pages.back().FillRect(cx, cur_y, col_w, row_h, ParseRgbHex(row.cells[ci].background_rgb));
+          const auto& cell = row.cells[ci];
+          if (!cell.background_rgb.empty()) {
+            pages.back().FillRect(cx, cur_y, col_w, row_h, ParseRgbHex(cell.background_rgb));
           } else if (is_hdr) {
             pages.back().FillRect(cx, cur_y, col_w, row_h, {0.93, 0.95, 0.98});
           }
-          pages.back().StrokeRect(cx, cur_y, col_w, row_h, {0.75, 0.79, 0.84}, 0.6);
+          if (tbl.show_borders) {
+            pages.back().StrokeRect(cx, cur_y, col_w, row_h, tbl_bcol, std::max(0.4, tbl.border_width_pt));
+          }
+          const PdfRgb cbcol = cell.border_rgb.empty() ? tbl_bcol : ParseRgbHex(cell.border_rgb, tbl_bcol);
+          draw_cell_edge(pages.back(), cx, cur_y, cx + col_w, cur_y, cell.border_top_style, cbcol);
+          draw_cell_edge(pages.back(), cx, cur_y + row_h, cx + col_w, cur_y + row_h, cell.border_bottom_style, cbcol);
+          draw_cell_edge(pages.back(), cx, cur_y, cx, cur_y + row_h, cell.border_left_style, cbcol);
+          draw_cell_edge(pages.back(), cx + col_w, cur_y, cx + col_w, cur_y + row_h, cell.border_right_style, cbcol);
+          draw_cell_edge(pages.back(), cx, cur_y, cx + col_w, cur_y + row_h, cell.border_diag_down_style, cbcol);
+          draw_cell_edge(pages.back(), cx, cur_y + row_h, cx + col_w, cur_y, cell.border_diag_up_style, cbcol);
           double ly = cur_y + 13.0;
           for (const auto& cl : cell_lines[ci]) {
             pages.back().DrawText(ctx, cx + 5.0, ly, cl, 9.5, {0.14, 0.16, 0.19}, is_hdr);
             ly += 13.0;
           }
+          double ny = ly + 2.0;
+          for (const auto& nt : cell.nested_tables) {
+            ny += render_nested_table(pages.back(), nt, cx + 4.0, ny, std::max(24.0, col_w - 8.0)) + 4.0;
+          }
         }
         cur_y += row_h;
+      };
+
+      cur_y += 4.0;
+      for (std::size_t ri = 0; ri < tbl.rows.size(); ++ri) {
+        std::vector<std::vector<std::string>> cell_lines;
+        const double row_h = measure_row(ri, cell_lines);
+        const std::size_t pages_before = pages.size();
+        ensure_space(row_h);
+        if (pages.size() > pages_before && ri >= hdr_count && hdr_count > 0) {
+          for (std::size_t hi = 0; hi < hdr_count; ++hi) {
+            std::vector<std::vector<std::string>> h_lines;
+            const double hh = measure_row(hi, h_lines);
+            paint_row(hi, hh, h_lines);
+          }
+        }
+        paint_row(ri, row_h, cell_lines);
       }
       cur_y += 8.0;
       continue;
@@ -1065,6 +1162,27 @@ void RenderWordToPdfPages(PdfRenderContext& ctx, const WordDocument& word, const
       cur_y += ih + cap_h + 10.0;
     }
   }
+
+  auto emit_note_section = [&](const char* heading, const std::vector<Footnote>& notes) {
+    if (notes.empty()) return;
+    ensure_space(34.0);
+    cur_y += 8.0;
+    pages.back().DrawLine(ml, cur_y, ml + content_w * 0.4, cur_y, {0.65, 0.70, 0.78}, 0.8);
+    cur_y += 14.0;
+    pages.back().DrawText(ctx, ml, cur_y, heading, 10.5, {0.22, 0.28, 0.38}, true);
+    cur_y += 14.0;
+    for (std::size_t i = 0; i < notes.size(); ++i) {
+      const std::string tag = "[" + (notes[i].id.empty() ? std::to_string(i + 1) : notes[i].id) + "] ";
+      const auto lines = WrapTextLines(ctx, tag + notes[i].PlainText(), content_w, 9.0);
+      for (const auto& ln : lines) {
+        ensure_space(13.0);
+        pages.back().DrawText(ctx, ml, cur_y, ln, 9.0, {0.28, 0.32, 0.38});
+        cur_y += 12.5;
+      }
+    }
+  };
+  emit_note_section("Footnotes", word.footnotes);
+  emit_note_section("Endnotes", word.endnotes);
 
   if (opt.include_headers_footers) {
     const std::string& hdr_txt = word.header_text;

@@ -167,11 +167,35 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
     } else if (blk.kind == BlockKind::Table) {
       const auto cols = std::max<std::size_t>(1, blk.table.ColCount());
       const float col_w = body_w / static_cast<float>(cols);
+      std::size_t hdr_count = 0;
+      while (hdr_count < blk.table.rows.size() && blk.table.rows[hdr_count].is_header_row) ++hdr_count;
+      auto emit_row_cells = [&](std::size_t r) {
+        std::vector<std::vector<std::string>> cells;
+        for (const auto& cell : blk.table.rows[r].cells) {
+          cells.push_back(PrintLines(cell.PlainText(), col_w - 10.0F, 9.5F));
+        }
+        return cells;
+      };
       for (std::size_t ri = 0; ri < blk.table.rows.size(); ++ri) {
         const auto& row = blk.table.rows[ri];
-        std::vector<std::vector<std::string>> cells;
-        for (const auto& cell : row.cells) cells.push_back(PrintLines(cell.PlainText(), col_w - 10.0F, 9.5F));
+        const std::size_t pages_before = pages.size();
+        auto cells = emit_row_cells(ri);
+        // Check if this non-header row will break onto a fresh page so we can repeat header rows first
+        if (ri >= hdr_count && hdr_count > 0) {
+          std::size_t line_cnt = 1;
+          for (const auto& col_lines : cells) line_cnt = std::max(line_cnt, col_lines.size());
+          const float needed_h = std::max(12.0F + static_cast<float>(line_cnt) * (9.5F * 1.2F),
+                                          static_cast<float>(row.min_height_pt));
+          if (cursor_y + needed_h > body_bottom && !pages.back().items.empty()) {
+            new_page();
+            for (std::size_t hi = 0; hi < hdr_count; ++hi) {
+              flow(bi, hi, emit_row_cells(hi), 9.5F * 1.2F, 12.0F,
+                   static_cast<float>(blk.table.rows[hi].min_height_pt), true, false);
+            }
+          }
+        }
         flow(bi, ri, std::move(cells), 9.5F * 1.2F, 12.0F, static_cast<float>(row.min_height_pt), row.cant_split, false);
+        (void)pages_before;
       }
       continue;
     } else if (blk.kind == BlockKind::HorizontalRule) {
@@ -310,6 +334,19 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
             }
             ey += 16.0F;
           }
+        }
+      }
+
+      if (pi + 1 == total_pages && !w->endnotes.empty()) {
+        float ey = a.y + a.height - 26.0F - static_cast<float>(w->endnotes.size()) * 13.0F - 16.0F;
+        if (ey < a.y + 40.0F) ey = a.y + 40.0F;
+        p.DrawLine({a.x, ey}, {a.x + a.width * 0.35F, ey}, Color::Rgb(164, 174, 188), StrokeStyle{.width = 0.8F});
+        ey += 4.0F;
+        for (std::size_t ei = 0; ei < w->endnotes.size(); ++ei) {
+          const std::string line = "[" + (w->endnotes[ei].id.empty() ? std::to_string(ei + 1) : w->endnotes[ei].id) +
+                                   "] " + w->endnotes[ei].PlainText();
+          p.DrawText({a.x, ey, a.width, 13.0F}, line, TextStyle{Font::System(8.5F), Color::Rgb(86, 96, 110)});
+          ey += 13.0F;
         }
       }
 

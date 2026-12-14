@@ -1081,6 +1081,40 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
             else cell.vertical_align = TableVerticalAlign::Top;
           }
         }
+        if (auto tcb = FindChildLocal(tc_pr, "tcBorders")) {
+          auto parse_edge = [&](pugi::xml_node n) -> CellBorderStyle {
+            if (!n) return CellBorderStyle::None;
+            const std::string_view val = AttrLocal(n, "val").value_or("");
+            if (val.empty() || val == "none" || val == "nil") return CellBorderStyle::None;
+            if (cell.border_rgb.empty()) {
+              if (auto col = AttrLocal(n, "color"); col && *col != "auto" && col->size() == 6) {
+                cell.border_rgb = std::string(*col);
+              }
+            }
+            if (val == "double") return CellBorderStyle::Double;
+            if (val == "dashed" || val == "dotted" || val == "dashDot" || val == "dotDash" || val == "dashSmallGap") {
+              return CellBorderStyle::Dashed;
+            }
+            if (val == "thick") return CellBorderStyle::Thick;
+            if (auto sz = AttrLocal(n, "sz")) {
+              if (auto nsz = ParseInt(*sz)) {
+                if (*nsz >= 18) return CellBorderStyle::Thick;
+                if (*nsz >= 12) return CellBorderStyle::Medium;
+              }
+            }
+            return CellBorderStyle::Thin;
+          };
+          cell.border_top_style = parse_edge(FindChildLocal(tcb, "top"));
+          cell.border_bottom_style = parse_edge(FindChildLocal(tcb, "bottom"));
+          pugi::xml_node lnode = FindChildLocal(tcb, "left");
+          if (!lnode) lnode = FindChildLocal(tcb, "start");
+          cell.border_left_style = parse_edge(lnode);
+          pugi::xml_node rnode = FindChildLocal(tcb, "right");
+          if (!rnode) rnode = FindChildLocal(tcb, "end");
+          cell.border_right_style = parse_edge(rnode);
+          cell.border_diag_down_style = parse_edge(FindChildLocal(tcb, "tl2br"));
+          cell.border_diag_up_style = parse_edge(FindChildLocal(tcb, "tr2bl"));
+        }
       }
 
       for (pugi::xml_node sub : tc_node.children()) {
@@ -1093,20 +1127,7 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
           }
           cell.paragraphs.push_back(std::move(p));
         } else if (sln == "tbl") {
-          auto nested = ParseTable(ctx, sub);
-          OfficeParagraph np;
-          OfficeRun r;
-          for (std::size_t i = 0; i < nested.rows.size(); ++i) {
-            if (i > 0) r.text.push_back('\n');
-            for (std::size_t j = 0; j < nested.rows[i].cells.size(); ++j) {
-              if (j > 0) r.text.append(" | ");
-              r.text.append(nested.rows[i].cells[j].PlainText());
-            }
-          }
-          if (!r.text.empty()) {
-            np.runs.push_back(std::move(r));
-            cell.paragraphs.push_back(std::move(np));
-          }
+          cell.nested_tables.push_back(ParseTable(ctx, sub));
         }
       }
 

@@ -173,6 +173,15 @@ struct WordSlot : WordFragment {
   TableBorderPreset table_border_preset = TableBorderPreset::All;
   Color table_border_color = Color::Rgb(208, 214, 224);
   float table_border_width = 0.75F;
+  CellBorderStyle cell_border_top = CellBorderStyle::None;
+  CellBorderStyle cell_border_bottom = CellBorderStyle::None;
+  CellBorderStyle cell_border_left = CellBorderStyle::None;
+  CellBorderStyle cell_border_right = CellBorderStyle::None;
+  CellBorderStyle cell_border_diag_down = CellBorderStyle::None;
+  CellBorderStyle cell_border_diag_up = CellBorderStyle::None;
+  Color cell_border_color = Color::Rgb(208, 214, 224);
+  std::vector<OfficeTable> cell_nested_tables;
+  float cell_text_h = 0.0F;
 
   std::optional<ParagraphLayout> layout;
 
@@ -796,6 +805,11 @@ struct WordLayoutEngine {
               after = static_cast<float>(p.space_after_pt) * point_scale;
             }
             cp.needed_h = cp.top + cp.layout->Metrics().size.height + after + static_cast<float>(padding.bottom) * point_scale;
+            if (has_cell && !row.cells[c].nested_tables.empty()) {
+              for (const auto& nt : row.cells[c].nested_tables) {
+                cp.needed_h += static_cast<float>(std::max<std::size_t>(1, nt.rows.size())) * (18.0F * point_scale) + 8.0F * point_scale;
+              }
+            }
             if (cp.row_span == 1 && !(row.exact_height && row.min_height_pt > 0)) rh = std::max(rh, cp.needed_h);
             row_prep.push_back(std::move(cp));
           }
@@ -826,8 +840,13 @@ struct WordLayoutEngine {
           }
         }
 
-        const bool has_hdr_row = !tbl.rows.empty() && tbl.rows[0].is_header_row;
-        const float hdr_h = has_hdr_row && !row_heights.empty() ? row_heights[0] : 0.0F;
+        std::size_t hdr_row_count = 0;
+        float hdr_total_h = 0.0F;
+        while (hdr_row_count < tbl.rows.size() && tbl.rows[hdr_row_count].is_header_row) {
+          hdr_total_h += row_heights[hdr_row_count];
+          ++hdr_row_count;
+        }
+        const bool has_hdr_row = (hdr_row_count > 0);
         auto calc_tx = [&]() -> float {
           float x = active_col_x();
           if (tbl.table_align == ParagraphAlign::Center) x += std::max(0.0F, (content_w - total_tbl_w) * 0.5F);
@@ -891,28 +910,31 @@ struct WordLayoutEngine {
           seg_top_y = cur_row_y = cursor_y;
           seg_row_y = {seg_top_y};
           seg_row_heights.clear();
-          if (!row || !has_hdr_row || hdr_h + minimum > pages.back().content_rect.height) return;
-          for (std::size_t c = 0; c < grid[0].size(); ++c) {
-            const auto& hcp = grid[0][c];
-            if (hcp.skip) continue;
-            const std::size_t c_end = std::min(col_count, c + static_cast<std::size_t>(hcp.col_span));
-            const float cx0 = seg_tx + col_offsets[c];
-            const float cw0 = col_offsets[c_end] - col_offsets[c];
-            repeat_headers.push_back(LaidOutRepeatHeaderCell{
-                .page_index = seg_page_idx,
-                .box_rect = {cx0, cur_row_y, cw0, hdr_h},
-                .text_origin = {cx0 + hcp.left, cur_row_y + hcp.Inset(hdr_h)},
-                .fill = hcp.fill,
-                .border_color = border_col,
-                .border_width = border,
-                .border_preset = tbl.border_preset,
-                .show_borders = tbl.show_borders,
-                .layout = hcp.layout,
-            });
+          if (row < hdr_row_count || !has_hdr_row || hdr_total_h + minimum > pages.back().content_rect.height) return;
+          for (std::size_t hr = 0; hr < hdr_row_count; ++hr) {
+            const float hrh = row_heights[hr];
+            for (std::size_t c = 0; c < grid[hr].size(); ++c) {
+              const auto& hcp = grid[hr][c];
+              if (hcp.skip) continue;
+              const std::size_t c_end = std::min(col_count, c + static_cast<std::size_t>(hcp.col_span));
+              const float cx0 = seg_tx + col_offsets[c];
+              const float cw0 = col_offsets[c_end] - col_offsets[c];
+              repeat_headers.push_back(LaidOutRepeatHeaderCell{
+                  .page_index = seg_page_idx,
+                  .box_rect = {cx0, cur_row_y, cw0, hrh},
+                  .text_origin = {cx0 + hcp.left, cur_row_y + hcp.Inset(hrh)},
+                  .fill = hcp.fill,
+                  .border_color = border_col,
+                  .border_width = border,
+                  .border_preset = tbl.border_preset,
+                  .show_borders = tbl.show_borders,
+                  .layout = hcp.layout,
+              });
+            }
+            cur_row_y += hrh;
+            seg_row_y.push_back(cur_row_y);
+            seg_row_heights.push_back(hrh);
           }
-          cur_row_y += hdr_h;
-          seg_row_y.push_back(cur_row_y);
-          seg_row_heights.push_back(hdr_h);
         };
 
         for (std::size_t r = 0; r < grid.size(); ++r) {
@@ -1016,6 +1038,20 @@ struct WordLayoutEngine {
             slot.table_border_preset = tbl.border_preset;
             slot.table_border_color = border_col;
             slot.table_border_width = border;
+            if (c < tbl.rows[r].cells.size()) {
+              const auto& src_c = tbl.rows[r].cells[c];
+              slot.cell_border_top = src_c.border_top_style;
+              slot.cell_border_bottom = src_c.border_bottom_style;
+              slot.cell_border_left = src_c.border_left_style;
+              slot.cell_border_right = src_c.border_right_style;
+              slot.cell_border_diag_down = src_c.border_diag_down_style;
+              slot.cell_border_diag_up = src_c.border_diag_up_style;
+              slot.cell_border_color = src_c.border_rgb.empty()
+                                           ? border_col
+                                           : ParseHexColor(src_c.border_rgb, border_col);
+              slot.cell_nested_tables = src_c.nested_tables;
+            }
+            slot.cell_text_h = cp.layout ? (cp.top + cp.layout->Metrics().size.height + 4.0F * point_scale) : 0.0F;
             slot.layout = std::move(cp.layout);
             slots.push_back(std::move(slot));
           }
@@ -3217,6 +3253,21 @@ public:
         }
       }
 
+      if (layout.page_mode && !word.endnotes.empty() && pg.page_number == layout.pages.size()) {
+        const float en_h = std::min<float>(120.0F, 22.0F + static_cast<float>(word.endnotes.size()) * 14.0F) * z;
+        const float en_top = pg.content_rect.y + pg.content_rect.height - en_h;
+        paint.DrawLine({pg.content_rect.x, en_top}, {pg.content_rect.x + pg.content_rect.width * 0.42F, en_top},
+                       Color::Rgb(148, 160, 178), StrokeStyle{.width = 0.9F});
+        float en_y = en_top + 4.0F * z;
+        for (std::size_t ei = 0; ei < word.endnotes.size(); ++ei) {
+          const auto& en = word.endnotes[ei];
+          const std::string line = "[" + (en.id.empty() ? std::to_string(ei + 1) : en.id) + "] " + en.PlainText();
+          paint.DrawText({pg.content_rect.x, en_y, pg.content_rect.width, 14.0F * z}, line,
+                         TextStyle{Font::System(9.5F * z), Color::Rgb(86, 76, 118)});
+          en_y += 14.0F * z;
+        }
+      }
+
       if (layout.page_mode && (pg.footer.layout || editing_ftr)) {
         const float fy = pg.footer.y;
         if (editing_ftr) {
@@ -3393,6 +3444,63 @@ public:
         } else if (sl.table_border_preset == TableBorderPreset::None && shared_->options.editable &&
                    sl.block_index == sel_blk) {
           paint.DrawBorder(part.box_rect, Color::Rgb(220, 226, 236), StrokeStyle{.width = 0.5F});
+        }
+        auto draw_cell_edge = [&](Point p0, Point p1, CellBorderStyle st) {
+          if (st == CellBorderStyle::None) return;
+          const float lw = (st == CellBorderStyle::Thick) ? 2.4F : (st == CellBorderStyle::Medium ? 1.5F : 0.9F);
+          if (st == CellBorderStyle::Double) {
+            const bool horiz = std::fabs(p1.y - p0.y) < 0.5F;
+            const float dx = horiz ? 0.0F : 1.3F;
+            const float dy = horiz ? 1.3F : 0.0F;
+            paint.DrawLine({p0.x - dx, p0.y - dy}, {p1.x - dx, p1.y - dy}, sl.cell_border_color, StrokeStyle{.width = 0.7F});
+            paint.DrawLine({p0.x + dx, p0.y + dy}, {p1.x + dx, p1.y + dy}, sl.cell_border_color, StrokeStyle{.width = 0.7F});
+          } else if (st == CellBorderStyle::Dashed) {
+            const float total = std::hypot(p1.x - p0.x, p1.y - p0.y);
+            const float step = 6.0F;
+            for (float d = 0.0F; d < total; d += step) {
+              const float t0 = d / std::max(1.0F, total);
+              const float t1 = std::min(1.0F, (d + 3.5F) / std::max(1.0F, total));
+              paint.DrawLine({p0.x + (p1.x - p0.x) * t0, p0.y + (p1.y - p0.y) * t0},
+                             {p0.x + (p1.x - p0.x) * t1, p0.y + (p1.y - p0.y) * t1},
+                             sl.cell_border_color, StrokeStyle{.width = lw});
+            }
+          } else {
+            paint.DrawLine(p0, p1, sl.cell_border_color, StrokeStyle{.width = lw});
+          }
+        };
+        const Rect& br = part.box_rect;
+        draw_cell_edge({br.x, br.y}, {br.x + br.width, br.y}, sl.cell_border_top);
+        draw_cell_edge({br.x, br.y + br.height}, {br.x + br.width, br.y + br.height}, sl.cell_border_bottom);
+        draw_cell_edge({br.x, br.y}, {br.x, br.y + br.height}, sl.cell_border_left);
+        draw_cell_edge({br.x + br.width, br.y}, {br.x + br.width, br.y + br.height}, sl.cell_border_right);
+        draw_cell_edge({br.x, br.y}, {br.x + br.width, br.y + br.height}, sl.cell_border_diag_down);
+        draw_cell_edge({br.x, br.y + br.height}, {br.x + br.width, br.y}, sl.cell_border_diag_up);
+        if (!sl.cell_nested_tables.empty()) {
+          float ny = br.y + sl.cell_text_h + 2.0F * z;
+          const float nx = br.x + 5.0F * z;
+          const float nw = std::max(24.0F, br.width - 10.0F * z);
+          for (const auto& nt : sl.cell_nested_tables) {
+            const std::size_t nc = std::max<std::size_t>(1, nt.ColCount());
+            const float ncw = nw / static_cast<float>(nc);
+            const float nrh = 16.0F * z;
+            for (std::size_t nr = 0; nr < nt.rows.size(); ++nr) {
+              if (ny + nrh > br.y + br.height - 2.0F) break;
+              for (std::size_t c = 0; c < nc; ++c) {
+                const Rect cr{nx + static_cast<float>(c) * ncw, ny, ncw, nrh};
+                paint.DrawRect(cr, nt.rows[nr].is_header_row ? Color::Rgb(241, 245, 251) : Color::White());
+                paint.DrawBorder(cr, Color::Rgb(186, 196, 210), StrokeStyle{.width = 0.65F});
+                if (c < nt.rows[nr].cells.size()) {
+                  paint.DrawText({cr.x + 3.0F, cr.y + 1.0F, std::max(4.0F, cr.width - 6.0F), cr.height - 2.0F},
+                                 nt.rows[nr].cells[c].PlainText(),
+                                 TextStyle{Font::System(8.5F * z).WithWeight(nt.rows[nr].is_header_row ? FontWeight::SemiBold : FontWeight::Regular),
+                                           Color::Rgb(34, 42, 54)},
+                                 TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+                }
+              }
+              ny += nrh;
+            }
+            ny += 4.0F * z;
+          }
         }
         if (active_cell) {
           paint.DrawBorder(part.box_rect, accent, StrokeStyle{.width = 1.6F});

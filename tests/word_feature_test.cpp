@@ -645,6 +645,99 @@ void TestWordTableCutAndHighFidelityChartTextBoxBookmarks() {
   EXPECT(ch_pdf.Succeeded() && ch_pdf.Value().size() > 500);
 }
 
+void TestWordRepeatingHeadersNestedTablesCellBordersAndEndnotes() {
+  std::printf("Running TestWordRepeatingHeadersNestedTablesCellBordersAndEndnotes...\n");
+  OfficeDocument doc = OfficeDocument::CreateWord("TableAndEndnotes");
+  OfficeController ctrl(std::move(doc));
+  auto w = ctrl.Word();
+
+  // 1. Create a 42-row table so it spans multiple pages in PDF & Print pagination
+  auto tbl_blk = w.InsertTable(20, 3);
+  EXPECT(tbl_blk.has_value());
+  for (std::size_t extra = 0; extra < 22; ++extra) {
+    EXPECT(w.InsertTableRow(*tbl_blk, 19 + extra, true));
+  }
+  EXPECT(ctrl.Document()->AsWord()->blocks[*tbl_blk].table.rows.size() == 42);
+  EXPECT(w.EditTableCellText(*tbl_blk, 0, 0, "Quarter"));
+  EXPECT(w.EditTableCellText(*tbl_blk, 0, 1, "Metric"));
+  EXPECT(w.EditTableCellText(*tbl_blk, 0, 2, "Value"));
+  EXPECT(w.EditTableCellText(*tbl_blk, 1, 0, "Sub-Hdr A"));
+  EXPECT(w.EditTableCellText(*tbl_blk, 1, 1, "Sub-Hdr B"));
+  EXPECT(w.EditTableCellText(*tbl_blk, 1, 2, "Sub-Hdr C"));
+  EXPECT(w.SetTableRowHeader(*tbl_blk, 0, true));
+  EXPECT(w.SetTableRowHeader(*tbl_blk, 1, true));
+  for (std::size_t r = 2; r < 42; ++r) {
+    EXPECT(w.EditTableCellText(*tbl_blk, r, 0, "Row " + std::to_string(r)));
+  }
+
+  // 2. Per-cell custom border styles including diagonal tl2br & tr2bl
+  EXPECT(w.SetTableCellBorders(*tbl_blk, 0, 0,
+                               CellBorderStyle::Thick, CellBorderStyle::Double,
+                               CellBorderStyle::Dashed, CellBorderStyle::Medium,
+                               CellBorderStyle::Thin, CellBorderStyle::Dashed,
+                               "1D4ED8"));
+
+  // 3. True nested table inside cell (2, 1)
+  EXPECT(w.InsertNestedTable(*tbl_blk, 2, 1, 2, 2));
+  EXPECT(ctrl.Document()->AsWord()->blocks[*tbl_blk].table.rows[2].cells[1].nested_tables.size() == 1);
+
+  // 4. Endnotes CRUD + Undo
+  w.SelectBlock(0);
+  auto en0 = w.InsertEndnote("Primary endnote citation.");
+  auto en1 = w.InsertEndnote("Secondary endnote citation.");
+  EXPECT(en0.has_value() && *en0 == 0);
+  EXPECT(en1.has_value() && *en1 == 1);
+  EXPECT(w.EditEndnote(0, "Updated primary endnote."));
+  EXPECT(ctrl.Document()->AsWord()->endnotes.size() == 2);
+  EXPECT(ctrl.Document()->AsWord()->endnotes[0].is_endnote);
+  EXPECT(ctrl.Document()->AsWord()->endnotes[0].PlainText() == "Updated primary endnote.");
+  EXPECT(w.DeleteEndnote(1));
+  EXPECT(ctrl.Document()->AsWord()->endnotes.size() == 1);
+  EXPECT(ctrl.Undo());
+  EXPECT(ctrl.Document()->AsWord()->endnotes.size() == 2);
+
+  // 5. DOCX round-trip verification (XML inspection + reopen)
+  auto bytes = ctrl.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto pkg = OfficePackage::Open(bytes.Value());
+  EXPECT(pkg.Succeeded());
+  auto dxml_b = pkg.Value().ReadPart("word/document.xml");
+  EXPECT(dxml_b.Succeeded());
+  const std::string dxml(reinterpret_cast<const char*>(dxml_b.Value().data()), dxml_b.Value().size());
+  EXPECT(dxml.find("<w:tblHeader") != std::string::npos);
+  EXPECT(dxml.find("<w:tcBorders>") != std::string::npos);
+  EXPECT(dxml.find("<w:tl2br ") != std::string::npos);
+  EXPECT(dxml.find("<w:tr2bl ") != std::string::npos);
+  EXPECT(pkg.Value().ReadPart("word/endnotes.xml").Succeeded());
+
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto* rw = reopened.Value().AsWord();
+  EXPECT(rw != nullptr);
+  EXPECT(rw->endnotes.size() == 2);
+  EXPECT(rw->endnotes[0].PlainText() == "Updated primary endnote.");
+  const auto& rtbl = rw->blocks[*tbl_blk].table;
+  EXPECT(rtbl.rows[0].is_header_row && rtbl.rows[1].is_header_row);
+  EXPECT(!rtbl.rows[2].is_header_row);
+  const auto& rc00 = rtbl.rows[0].cells[0];
+  EXPECT(rc00.border_top_style == CellBorderStyle::Thick);
+  EXPECT(rc00.border_bottom_style == CellBorderStyle::Double);
+  EXPECT(rc00.border_left_style == CellBorderStyle::Dashed);
+  EXPECT(rc00.border_right_style == CellBorderStyle::Medium);
+  EXPECT(rc00.border_diag_down_style == CellBorderStyle::Thin);
+  EXPECT(rc00.border_diag_up_style == CellBorderStyle::Dashed);
+  EXPECT(rc00.border_rgb == "1D4ED8");
+  EXPECT(rtbl.rows[2].cells[1].nested_tables.size() == 1);
+  EXPECT(rtbl.rows[2].cells[1].nested_tables[0].rows.size() == 2);
+  EXPECT(rtbl.rows[2].cells[1].nested_tables[0].ColCount() == 2);
+
+  // 6. Export multi-page PDF and verify success + multiple pages
+  auto pdf = OfficeExporter::ToPdf(*ctrl.Document());
+  EXPECT(pdf.Succeeded());
+  const std::string pdf_str(reinterpret_cast<const char*>(pdf.Value().data()), pdf.Value().size());
+  EXPECT(pdf_str.find("/Count 2") != std::string::npos || pdf_str.find("/Count 3") != std::string::npos);
+}
+
 } // namespace
 
 void RunWordFeatureTests() {
@@ -660,6 +753,7 @@ void RunWordFeatureTests() {
   TestTabStopsResolveParseAndRoundTrip();
   TestSquareImageWrapLineBoxAndCustomTableProps();
   TestFontSettingsAndAdvancedSearchReplace();
+  TestWordRepeatingHeadersNestedTablesCellBordersAndEndnotes();
 }
 
 } // namespace office_test

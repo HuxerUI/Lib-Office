@@ -368,107 +368,145 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     if (blk.kind == BlockKind::Paragraph) {
       AppendDocxParagraph(body, blk.paragraph, ext_links);
     } else if (blk.kind == BlockKind::Table) {
-      auto tbl = body.append_child("w:tbl");
-      auto tblpr = tbl.append_child("w:tblPr");
-      if (blk.table.width_pt) {
-        auto tw = tblpr.append_child("w:tblW");
-        tw.append_attribute("w:w") = static_cast<int>(std::llround(*blk.table.width_pt * 20.0));
-        tw.append_attribute("w:type") = "dxa";
-      } else if (blk.table.width_percent < 99.5) {
-        auto tw = tblpr.append_child("w:tblW");
-        tw.append_attribute("w:w") = static_cast<int>(std::llround(std::clamp(blk.table.width_percent, 10.0, 100.0) * 50.0));
-        tw.append_attribute("w:type") = "pct";
-      }
-      if (blk.table.table_align == ParagraphAlign::Center || blk.table.table_align == ParagraphAlign::Right) {
-        tblpr.append_child("w:jc").append_attribute("w:val") =
-            (blk.table.table_align == ParagraphAlign::Center) ? "center" : "right";
-      }
-      if (!blk.table.caption.empty()) {
-        tblpr.append_child("w:tblCaption").append_attribute("w:val") = blk.table.caption.c_str();
-      }
-      auto tborders = tblpr.append_child("w:tblBorders");
-      const std::string bcol = NormalizeRgb6(blk.table.border_color_rgb).empty()
-                                   ? std::string("CBD5E1")
-                                   : NormalizeRgb6(blk.table.border_color_rgb);
-      const TableBorderSides sides = blk.table.EffectiveBorders();
-      const int bsz = std::clamp(static_cast<int>(std::llround(blk.table.border_width_pt * 8.0)), 2, 96);
-      auto emit_tb = [&](const char* side, bool on) {
-        auto n = tborders.append_child(side);
-        n.append_attribute("w:val") = on ? "single" : "none";
-        if (on) {
-          n.append_attribute("w:sz") = bsz;
-          n.append_attribute("w:space") = "0";
-          n.append_attribute("w:color") = bcol.c_str();
+      auto write_docx_table = [&](auto&& self, pugi::xml_node parent_node, const OfficeTable& table_data) -> void {
+        auto tbl = parent_node.append_child("w:tbl");
+        auto tblpr = tbl.append_child("w:tblPr");
+        if (table_data.width_pt) {
+          auto tw = tblpr.append_child("w:tblW");
+          tw.append_attribute("w:w") = static_cast<int>(std::llround(*table_data.width_pt * 20.0));
+          tw.append_attribute("w:type") = "dxa";
+        } else if (table_data.width_percent < 99.5) {
+          auto tw = tblpr.append_child("w:tblW");
+          tw.append_attribute("w:w") = static_cast<int>(std::llround(std::clamp(table_data.width_percent, 10.0, 100.0) * 50.0));
+          tw.append_attribute("w:type") = "pct";
         }
-      };
-      emit_tb("w:top", sides.top);
-      emit_tb("w:left", sides.left);
-      emit_tb("w:bottom", sides.bottom);
-      emit_tb("w:right", sides.right);
-      emit_tb("w:insideH", sides.inside_h);
-      emit_tb("w:insideV", sides.inside_v);
-      auto write_margins = [](pugi::xml_node mar, const TableCellMargins& margins) {
-        auto emit = [&](const char* side, double points) {
-          auto m = mar.append_child(side);
-          m.append_attribute("w:w") = static_cast<int>(std::llround(std::max(0.0, points) * 20.0));
-          m.append_attribute("w:type") = "dxa";
+        if (table_data.table_align == ParagraphAlign::Center || table_data.table_align == ParagraphAlign::Right) {
+          tblpr.append_child("w:jc").append_attribute("w:val") =
+              (table_data.table_align == ParagraphAlign::Center) ? "center" : "right";
+        }
+        if (!table_data.caption.empty()) {
+          tblpr.append_child("w:tblCaption").append_attribute("w:val") = table_data.caption.c_str();
+        }
+        auto tborders = tblpr.append_child("w:tblBorders");
+        const std::string bcol = NormalizeRgb6(table_data.border_color_rgb).empty()
+                                     ? std::string("CBD5E1")
+                                     : NormalizeRgb6(table_data.border_color_rgb);
+        const TableBorderSides sides = table_data.EffectiveBorders();
+        const int bsz = std::clamp(static_cast<int>(std::llround(table_data.border_width_pt * 8.0)), 2, 96);
+        auto emit_tb = [&](const char* side, bool on) {
+          auto n = tborders.append_child(side);
+          n.append_attribute("w:val") = on ? "single" : "none";
+          if (on) {
+            n.append_attribute("w:sz") = bsz;
+            n.append_attribute("w:space") = "0";
+            n.append_attribute("w:color") = bcol.c_str();
+          }
         };
-        emit("w:top", margins.top);
-        emit("w:left", margins.left);
-        emit("w:bottom", margins.bottom);
-        emit("w:right", margins.right);
-      };
-      if (blk.table.cell_margins || std::fabs(blk.table.cell_padding_pt - 5.4) > 0.05) {
-        const double pad = blk.table.cell_padding_pt;
-        write_margins(tblpr.append_child("w:tblCellMar"), blk.table.cell_margins.value_or(TableCellMargins{pad, pad}));
-      }
+        emit_tb("w:top", sides.top);
+        emit_tb("w:left", sides.left);
+        emit_tb("w:bottom", sides.bottom);
+        emit_tb("w:right", sides.right);
+        emit_tb("w:insideH", sides.inside_h);
+        emit_tb("w:insideV", sides.inside_v);
+        auto write_margins = [](pugi::xml_node mar, const TableCellMargins& margins) {
+          auto emit = [&](const char* side, double points) {
+            auto m = mar.append_child(side);
+            m.append_attribute("w:w") = static_cast<int>(std::llround(std::max(0.0, points) * 20.0));
+            m.append_attribute("w:type") = "dxa";
+          };
+          emit("w:top", margins.top);
+          emit("w:left", margins.left);
+          emit("w:bottom", margins.bottom);
+          emit("w:right", margins.right);
+        };
+        if (table_data.cell_margins || std::fabs(table_data.cell_padding_pt - 5.4) > 0.05) {
+          const double pad = table_data.cell_padding_pt;
+          write_margins(tblpr.append_child("w:tblCellMar"), table_data.cell_margins.value_or(TableCellMargins{pad, pad}));
+        }
 
-      if (!blk.table.col_widths_pt.empty()) {
-        auto grid = tbl.append_child("w:tblGrid");
-        for (double w_pt : blk.table.col_widths_pt) {
-          grid.append_child("w:gridCol").append_attribute("w:w") = static_cast<int>(std::round(w_pt * 20.0));
-        }
-      }
-      for (const auto& row : blk.table.rows) {
-        auto tr = tbl.append_child("w:tr");
-        if (row.is_header_row || row.min_height_pt > 0.0 || row.cant_split) {
-          auto trpr = tr.append_child("w:trPr");
-          if (row.cant_split) trpr.append_child("w:cantSplit");
-          if (row.is_header_row) trpr.append_child("w:tblHeader");
-          if (row.min_height_pt > 0.0) {
-            auto height = trpr.append_child("w:trHeight");
-            height.append_attribute("w:val") = static_cast<int>(std::round(row.min_height_pt * 20.0));
-            if (row.exact_height) height.append_attribute("w:hRule") = "exact";
+        if (!table_data.col_widths_pt.empty()) {
+          auto grid = tbl.append_child("w:tblGrid");
+          for (double w_pt : table_data.col_widths_pt) {
+            grid.append_child("w:gridCol").append_attribute("w:w") = static_cast<int>(std::round(w_pt * 20.0));
           }
         }
-        std::uint32_t skip_horiz = 0;
-        for (const auto& cell : row.cells) {
-          if (skip_horiz > 0) {
-            --skip_horiz;
-            continue;
+        for (const auto& row : table_data.rows) {
+          auto tr = tbl.append_child("w:tr");
+          if (row.is_header_row || row.min_height_pt > 0.0 || row.cant_split) {
+            auto trpr = tr.append_child("w:trPr");
+            if (row.cant_split) trpr.append_child("w:cantSplit");
+            if (row.is_header_row) trpr.append_child("w:tblHeader");
+            if (row.min_height_pt > 0.0) {
+              auto height = trpr.append_child("w:trHeight");
+              height.append_attribute("w:val") = static_cast<int>(std::round(row.min_height_pt * 20.0));
+              if (row.exact_height) height.append_attribute("w:hRule") = "exact";
+            }
           }
-          if (cell.col_span > 1) skip_horiz = cell.col_span - 1;
-          auto tc = tr.append_child("w:tc");
-          auto tcpr = tc.append_child("w:tcPr");
-          if (cell.col_span > 1) tcpr.append_child("w:gridSpan").append_attribute("w:val") = cell.col_span;
-          if (cell.row_span > 1) tcpr.append_child("w:vMerge").append_attribute("w:val") = "restart";
-          else if (cell.is_merged_continuation) tcpr.append_child("w:vMerge");
-          if (const std::string cshd = NormalizeRgb6(cell.background_rgb); !cshd.empty()) {
-            auto shd = tcpr.append_child("w:shd");
-            shd.append_attribute("w:val") = "clear";
-            shd.append_attribute("w:color") = "auto";
-            shd.append_attribute("w:fill") = cshd.c_str();
+          std::uint32_t skip_horiz = 0;
+          for (const auto& cell : row.cells) {
+            if (skip_horiz > 0) {
+              --skip_horiz;
+              continue;
+            }
+            if (cell.col_span > 1) skip_horiz = cell.col_span - 1;
+            auto tc = tr.append_child("w:tc");
+            auto tcpr = tc.append_child("w:tcPr");
+            if (cell.col_span > 1) tcpr.append_child("w:gridSpan").append_attribute("w:val") = cell.col_span;
+            if (cell.row_span > 1) tcpr.append_child("w:vMerge").append_attribute("w:val") = "restart";
+            else if (cell.is_merged_continuation) tcpr.append_child("w:vMerge");
+            if (const std::string cshd = NormalizeRgb6(cell.background_rgb); !cshd.empty()) {
+              auto shd = tcpr.append_child("w:shd");
+              shd.append_attribute("w:val") = "clear";
+              shd.append_attribute("w:color") = "auto";
+              shd.append_attribute("w:fill") = cshd.c_str();
+            }
+            const bool has_cell_borders =
+                cell.border_top_style != CellBorderStyle::None ||
+                cell.border_bottom_style != CellBorderStyle::None ||
+                cell.border_left_style != CellBorderStyle::None ||
+                cell.border_right_style != CellBorderStyle::None ||
+                cell.border_diag_down_style != CellBorderStyle::None ||
+                cell.border_diag_up_style != CellBorderStyle::None;
+            if (has_cell_borders) {
+              auto tcb = tcpr.append_child("w:tcBorders");
+              const std::string cbcol = NormalizeRgb6(cell.border_rgb).empty() ? bcol : NormalizeRgb6(cell.border_rgb);
+              auto emit_cb = [&](const char* side, CellBorderStyle st) {
+                if (st == CellBorderStyle::None) return;
+                auto bn = tcb.append_child(side);
+                const char* val = "single";
+                int sz = 4;
+                if (st == CellBorderStyle::Medium) { val = "single"; sz = 12; }
+                else if (st == CellBorderStyle::Thick) { val = "thick"; sz = 18; }
+                else if (st == CellBorderStyle::Dashed) { val = "dashed"; sz = 6; }
+                else if (st == CellBorderStyle::Double) { val = "double"; sz = 6; }
+                bn.append_attribute("w:val") = val;
+                bn.append_attribute("w:sz") = sz;
+                bn.append_attribute("w:space") = "0";
+                bn.append_attribute("w:color") = cbcol.c_str();
+              };
+              emit_cb("w:top", cell.border_top_style);
+              emit_cb("w:left", cell.border_left_style);
+              emit_cb("w:bottom", cell.border_bottom_style);
+              emit_cb("w:right", cell.border_right_style);
+              emit_cb("w:tl2br", cell.border_diag_down_style);
+              emit_cb("w:tr2bl", cell.border_diag_up_style);
+            }
+            if (cell.margins) write_margins(tcpr.append_child("w:tcMar"), *cell.margins);
+            if (cell.vertical_align == TableVerticalAlign::Center) {
+              tcpr.append_child("w:vAlign").append_attribute("w:val") = "center";
+            } else if (cell.vertical_align == TableVerticalAlign::Bottom) {
+              tcpr.append_child("w:vAlign").append_attribute("w:val") = "bottom";
+            }
+            for (const auto& p : cell.paragraphs) AppendDocxParagraph(tc, p, ext_links);
+            for (const auto& nt : cell.nested_tables) self(self, tc, nt);
+            // OOXML requires at least one <w:p> as the final child of <w:tc> (even after nested <w:tbl>).
+            if (cell.paragraphs.empty() || !cell.nested_tables.empty()) {
+              tc.append_child("w:p");
+            }
           }
-          if (cell.margins) write_margins(tcpr.append_child("w:tcMar"), *cell.margins);
-          if (cell.vertical_align == TableVerticalAlign::Center) {
-            tcpr.append_child("w:vAlign").append_attribute("w:val") = "center";
-          } else if (cell.vertical_align == TableVerticalAlign::Bottom) {
-            tcpr.append_child("w:vAlign").append_attribute("w:val") = "bottom";
-          }
-          if (cell.paragraphs.empty()) tc.append_child("w:p");
-          else for (const auto& p : cell.paragraphs) AppendDocxParagraph(tc, p, ext_links);
         }
-      }
+      };
+      write_docx_table(write_docx_table, body, blk.table);
     } else if (blk.kind == BlockKind::Video) {
       const auto& video = blk.video;
       // Word readers without the Lib-Office extension still display the title as ordinary text.
