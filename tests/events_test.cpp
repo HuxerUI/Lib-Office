@@ -438,6 +438,37 @@ void TestGridDimensions() {
   EXPECT(session.Spreadsheet().ActiveCellSelection().Address() == "B2");
 }
 
+void TestGridScroll() {
+  session.Load(OfficeDocument::CreateWorkbook());
+  Application app(CustomGrid);
+  UiTest ui(app, {.viewport = {800, 480}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const Point cell{180, 66};
+  auto check = [&](float dx, float dy, bool shift, std::string_view address) {
+    ui.SendScroll({.position = cell, .delta_x = dx, .delta_y = dy, .modifiers = {.shift = shift}});
+    ui.Pump();
+    ui.TapAt(cell);
+    EXPECT(session.Spreadsheet().ActiveCellSelection().Address() == address);
+  };
+  check(0, 88, false, "A3");
+  check(180, 0, false, "B3");
+  check(0, -44, false, "B2");
+  check(0, -180, true, "A2");
+}
+
+void TestScrollZoom() {
+  for (auto doc : {OfficeDocument::CreateWord(), OfficeDocument::CreateWorkbook(), OfficeDocument::CreatePresentation()}) {
+    session.Load(std::move(doc));
+    session.ResetZoom();
+    Application app(Workspace);
+    UiTest ui(app, {.viewport = {960, 640}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.SendScroll({.position = {480, 320}, .delta_y = -120, .modifiers = {.control = true}});
+    EXPECT(session.Zoom() > 1.0F);
+    ui.SendScroll({.position = {480, 320}, .delta_y = 120, .modifiers = {.control = true}});
+    EXPECT(office_test::Near(session.Zoom(), 1.0));
+  }
+}
+
 View SearchBar() {
   return OfficeSearchBar(session);
 }
@@ -571,6 +602,8 @@ int main() {
     TestWordOverflow();
     TestEmbeddedCharts();
     TestGridDimensions();
+    TestGridScroll();
+    TestScrollZoom();
     TestGridLink();
     TestSlideLink();
     TestSlideStageFit();

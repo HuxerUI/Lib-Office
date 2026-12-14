@@ -3764,12 +3764,7 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
         }
       })
       .On<ViewEvents::ScrollInput>([controller](const ScrollInputEvent& ev) {
-        if (ev.modifiers.control) {
-          if (ev.delta_y > 0.0F) controller.ZoomIn();
-          else if (ev.delta_y < 0.0F) controller.ZoomOut();
-          return true;
-        }
-        return false;
+        return HandleScrollZoom(controller, ev);
       });
 }
 

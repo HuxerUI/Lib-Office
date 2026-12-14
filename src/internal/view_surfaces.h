@@ -14,6 +14,13 @@
 
 namespace huxerui::office::internal {
 
+inline bool HandleScrollZoom(const OfficeController& controller, const ScrollInputEvent& event) {
+  if (!event.modifiers.control) return false;
+  if (event.delta_y < 0.0F) controller.ZoomIn();
+  else if (event.delta_y > 0.0F) controller.ZoomOut();
+  return true;
+}
+
 struct WordRulerPage {
   Rect paper;
   EdgeInsets margins;

@@ -2037,22 +2037,18 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
         }
       })
       .On<ViewEvents::ScrollInput>([shared, controller](const ScrollInputEvent& ev) {
-        if (ev.modifiers.control) {
-          if (ev.delta_y > 0.0F) controller.ZoomIn();
-          else if (ev.delta_y < 0.0F) controller.ZoomOut();
-          return true;
-        }
+        if (HandleScrollZoom(controller, ev)) return true;
         auto doc = ControllerAccess::SharedDoc(controller);
         if (!doc || !doc->AsWorkbook() || doc->AsWorkbook()->sheets.empty()) return false;
         const float max_sx = shared->scroll_extent.width;
         const float max_sy = shared->scroll_extent.height;
         if (ev.modifiers.shift || std::fabs(ev.delta_x) > std::fabs(ev.delta_y)) {
-          const float dx = (std::fabs(ev.delta_x) > 0.01F) ? -ev.delta_x : -ev.delta_y;
+          const float dx = (std::fabs(ev.delta_x) > 0.01F) ? ev.delta_x : ev.delta_y;
           const float cur_x = shared->scroll_x;
-          shared->scroll_x = std::clamp(cur_x + dx * 56.0F, 0.0F, max_sx);
+          shared->scroll_x = std::clamp(cur_x + dx, 0.0F, max_sx);
         } else {
           const float cur_y = shared->scroll_y;
-          shared->scroll_y = std::clamp(cur_y - ev.delta_y * 56.0F, 0.0F, max_sy);
+          shared->scroll_y = std::clamp(cur_y + ev.delta_y, 0.0F, max_sy);
         }
         return true;
       })
