@@ -112,11 +112,14 @@ export namespace huxerui::office {
   using huxerui::office::SearchOptions;
   using huxerui::office::SelectionMetrics;
   using huxerui::office::SheetDrawing;
+  using huxerui::office::SheetProtection;
   using huxerui::office::SheetReadOptions;
   using huxerui::office::SheetRow;
   using huxerui::office::SheetSummary;
   using huxerui::office::SheetTable;
   using huxerui::office::SheetVisibility;
+  using huxerui::office::SparklineGroup;
+  using huxerui::office::SparklineKind;
   using huxerui::office::Slide;
   using huxerui::office::SlideAlignment;
   using huxerui::office::SlideBounds;

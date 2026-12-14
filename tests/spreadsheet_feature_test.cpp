@@ -809,6 +809,100 @@ void TestCellRichRunsRotationIndentShrinkAndBorderStyles() {
   }
 }
 
+void TestOutlinesProtectionSparklinesAndPrintTitles() {
+  std::printf("Running TestOutlinesProtectionSparklinesAndPrintTitles...\n");
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("Q4Plan");
+  OfficeController ctrl(std::move(doc));
+  auto sh = ctrl.Spreadsheet();
+
+  // Populate data rows so Sparklines & Print Titles operate on real values
+  EXPECT(sh.EditCell(1, 1, "Region"));
+  EXPECT(sh.EditCell(1, 2, "Q1"));
+  EXPECT(sh.EditCell(1, 3, "Q2"));
+  EXPECT(sh.EditCell(1, 4, "Q3"));
+  EXPECT(sh.EditCell(1, 5, "Q4"));
+  EXPECT(sh.EditCell(2, 1, "North"));
+  EXPECT(sh.EditCell(2, 2, "10"));
+  EXPECT(sh.EditCell(2, 3, "25"));
+  EXPECT(sh.EditCell(2, 4, "-5"));
+  EXPECT(sh.EditCell(2, 5, "40"));
+
+  // 1. Row & Column Outline grouping + collapse/expand
+  EXPECT(sh.GroupRows(2, 4));
+  EXPECT(sh.GroupRows(3, 4));
+  EXPECT(sh.ToggleRowGroupCollapsed(3, 4));
+  EXPECT(sh.GroupColumns(2, 4));
+  EXPECT(sh.ToggleColGroupCollapsed(2, 4));
+  {
+    const auto& ws = ctrl.Document()->AsWorkbook()->sheets[0];
+    bool found_r3 = false;
+    for (const auto& r : ws.rows) {
+      if (r.row_index == 3) {
+        found_r3 = true;
+        EXPECT(r.outline_level == 2 && r.collapsed && r.hidden);
+      }
+    }
+    EXPECT(found_r3);
+    EXPECT(ws.col_outline_levels.at(2) == 1);
+    EXPECT(ws.col_collapsed.at(2));
+  }
+  EXPECT(sh.UngroupRows(3, 4));
+  EXPECT(sh.ToggleColGroupCollapsed(2, 4)); // expand cols back
+
+  // 2. Worksheet Protection + Unlocked cell override + password verification
+  sh.SelectCell(2, 2);
+  EXPECT(sh.SetActiveCellLocked(false, true)); // B2 unlocked, formula hidden
+  EXPECT(sh.ProtectActiveSheet("secret123", true, true));
+  EXPECT(sh.IsActiveSheetProtected());
+  EXPECT(!sh.EditCell(1, 1, "Blocked")); // locked cell rejected
+  EXPECT(sh.EditCell(2, 2, "12"));       // unlocked cell allowed!
+  EXPECT(!sh.UnprotectActiveSheet("wrong"));
+  EXPECT(sh.IsActiveSheetProtected());
+
+  // 3. In-cell Sparklines (Line, Column, WinLoss)
+  EXPECT(sh.AddSparkline(SparklineKind::Line, "B2:E2", "F2", "2563EB"));
+  EXPECT(sh.AddSparkline(SparklineKind::Column, "B2:E2", "G2", "10B981"));
+  EXPECT(sh.AddSparkline(SparklineKind::WinLoss, "B2:E2", "H2", "F59E0B"));
+
+  // 4. Repeating Print Titles (_xlnm.Print_Titles)
+  EXPECT(sh.SetPrintTitles("1:1", "A:A"));
+
+  // 5. Full OOXML round-trip verification
+  auto bytes = ctrl.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto pkg = OfficePackage::Open(bytes.Value());
+  EXPECT(pkg.Succeeded());
+  auto wb_xml = pkg.Value().ReadPart("xl/workbook.xml");
+  EXPECT(wb_xml.Succeeded());
+  const std::string wb_str(reinterpret_cast<const char*>(wb_xml.Value().data()), wb_xml.Value().size());
+  EXPECT(wb_str.find("_xlnm.Print_Titles") != std::string::npos);
+
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& rws = reopened.Value().AsWorkbook()->sheets[0];
+  EXPECT(rws.protection.enabled);
+  EXPECT(!rws.protection.password_hash.empty());
+  EXPECT(rws.protection.allow_sort && rws.protection.allow_filter);
+  const auto* rb2 = rws.CellAt(2, 2);
+  EXPECT(rb2 != nullptr && !rb2->locked && rb2->formula_hidden);
+  EXPECT(rws.sparklines.size() == 3);
+  EXPECT(rws.sparklines[0].kind == SparklineKind::Line && rws.sparklines[0].target_cell == "F2");
+  EXPECT(rws.sparklines[1].kind == SparklineKind::Column && rws.sparklines[1].target_cell == "G2");
+  EXPECT(rws.sparklines[2].kind == SparklineKind::WinLoss && rws.sparklines[2].target_cell == "H2");
+  EXPECT(rws.print_title_rows == "1:1" && rws.print_title_cols == "A:A");
+  EXPECT(rws.col_outline_levels.at(2) == 1);
+
+  // Unlock with correct password
+  EXPECT(sh.UnprotectActiveSheet("secret123"));
+  EXPECT(!sh.IsActiveSheetProtected());
+  EXPECT(sh.EditCell(1, 1, "RegionUpdated"));
+  EXPECT(sh.ClearSparklines());
+
+  // 6. Export multi-page PDF with Print Titles
+  auto pdf = OfficeExporter::ToPdf(reopened.Value());
+  EXPECT(pdf.Succeeded() && pdf.Value().size() > 500);
+}
+
 } // namespace
 
 void RunSpreadsheetFeatureTests() {
@@ -825,6 +919,7 @@ void RunSpreadsheetFeatureTests() {
   TestXlsxChartPersistenceAndMultiSeries();
   TestCsvImportAndPasteSpecial();
   TestCellRichRunsRotationIndentShrinkAndBorderStyles();
+  TestOutlinesProtectionSparklinesAndPrintTitles();
 }
 
 } // namespace office_test

@@ -142,6 +142,10 @@ struct OfficeCell {
   CellBorderStyle border_diag_up_style = CellBorderStyle::None;
   /// Six-digit uppercase RGB hex border color without '#', or empty for default slate.
   std::string border_rgb;
+  /// Whether this cell is locked against edits when worksheet protection is enabled (Excel default: true).
+  bool locked = true;
+  /// Whether this cell's formula is hidden in the formula bar when worksheet protection is enabled.
+  bool formula_hidden = false;
 
   /// @brief Returns the effective top border style taking legacy bool border_top into account.
   CellBorderStyle EffectiveBorderTop() const noexcept {
@@ -185,6 +189,10 @@ struct SheetRow {
   std::optional<double> height_pt;
   /// True when the row is marked hidden="1".
   bool hidden = false;
+  /// Outline grouping depth (0 = ungrouped, 1..7 = nested outline levels).
+  std::uint8_t outline_level = 0;
+  /// True when this row's outline group is collapsed.
+  bool collapsed = false;
   /// Populated cells in this row.
   std::vector<OfficeCell> cells;
 
@@ -347,6 +355,54 @@ struct SheetDrawing {
   bool operator==(const SheetDrawing&) const = default;
 };
 
+/// @brief Visual kind of an in-cell Excel sparkline chart.
+enum class SparklineKind : std::uint8_t {
+  /// Continuous mini line chart inside a single cell.
+  Line = 0,
+  /// Vertical mini column bars inside a single cell.
+  Column,
+  /// Binary positive/negative win-loss bars inside a single cell.
+  WinLoss,
+};
+
+/// @brief An in-cell worksheet sparkline binding a data range to a target cell.
+struct SparklineGroup {
+  /// Sparkline visualization kind.
+  SparklineKind kind = SparklineKind::Line;
+  /// Source A1 range reference (for example, "B2:E2").
+  std::string data_range;
+  /// Destination cell reference where the sparkline is drawn (for example, "F2").
+  std::string target_cell;
+  /// Primary series six-digit RGB hex color without '#'.
+  std::string color_rgb = "2563EB";
+  /// Negative/loss series six-digit RGB hex color without '#'.
+  std::string negative_color_rgb = "DC2626";
+  /// Show point markers on line sparklines when true.
+  bool show_markers = false;
+
+  bool operator==(const SparklineGroup&) const = default;
+};
+
+/// @brief Worksheet-level edit protection policy (<sheetProtection>).
+struct SheetProtection {
+  /// True when worksheet protection is enforced on locked cells.
+  bool enabled = false;
+  /// SHA-256 hex digest (or legacy OOXML hash) of the protection password, empty when passwordless.
+  std::string password_hash;
+  /// Allow sorting rows while protected.
+  bool allow_sort = false;
+  /// Allow AutoFilter interaction while protected.
+  bool allow_filter = false;
+  /// Allow selecting locked cells while protected.
+  bool allow_select_locked = true;
+  /// Allow selecting unlocked cells while protected.
+  bool allow_select_unlocked = true;
+  /// Allow formatting cells while protected.
+  bool allow_format_cells = false;
+
+  bool operator==(const SheetProtection&) const = default;
+};
+
 /// @brief One parsed and editable worksheet inside a Workbook.
 struct Worksheet {
   /// Worksheet tab display name.
@@ -413,6 +469,18 @@ struct Worksheet {
   std::uint32_t zoom_percent = 100;
   /// Saved workbook view mode, e.g. pageLayout.
   std::string view_mode;
+  /// Per-column outline grouping depth (1-based column -> level 1..7).
+  std::unordered_map<std::uint32_t, std::uint8_t> col_outline_levels;
+  /// Per-column outline collapsed state (1-based column -> collapsed).
+  std::unordered_map<std::uint32_t, bool> col_collapsed;
+  /// Worksheet protection flags and optional password hash.
+  SheetProtection protection;
+  /// In-cell sparklines anchored on this worksheet.
+  std::vector<SparklineGroup> sparklines;
+  /// Repeating print title row range (for example, "1:2" from _xlnm.Print_Titles).
+  std::string print_title_rows;
+  /// Repeating print title column range (for example, "A:B" from _xlnm.Print_Titles).
+  std::string print_title_cols;
 
   /// @brief Looks up a cell by 1-based coordinates.
   /// @param row 1-based row coordinate.

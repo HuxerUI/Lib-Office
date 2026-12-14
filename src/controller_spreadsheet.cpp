@@ -4,6 +4,8 @@
 #include "internal/number_format.h"
 #include "internal/print_area.h"
 
+#include <mbedtls/sha256.h>
+
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -1132,6 +1134,12 @@ bool SpreadsheetController::SetActiveSheetTabColor(std::string rgb) const {
 bool SpreadsheetController::EditCell(std::uint32_t row, std::uint32_t col, std::string_view input) const {
   const auto* wb = impl_->doc ? impl_->doc->AsWorkbook() : nullptr;
   if (!wb || impl_->active_sheet >= wb->sheets.size() || row == 0 || col == 0) return false;
+  const auto& ws0 = wb->sheets[impl_->active_sheet];
+  if (ws0.protection.enabled) {
+    const OfficeCell* existing = ws0.CellAt(row, col);
+    const bool is_locked = existing ? existing->locked : true;
+    if (is_locked) return false;
+  }
   impl_->PushUndoAndDetach();
   if (!impl_->doc->SetCellInput(impl_->active_sheet, row, col, input)) {
     impl_->RollbackUndoDetach();
@@ -2335,6 +2343,293 @@ std::optional<std::size_t> SpreadsheetController::ImportCsv(std::string_view csv
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return target_idx;
+}
+
+namespace {
+
+std::string HashSheetPasswordSha256(std::string_view password) {
+  if (password.empty()) return {};
+  unsigned char digest[32]{};
+  mbedtls_sha256(reinterpret_cast<const unsigned char*>(password.data()), password.size(), digest, 0);
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  std::string hex;
+  hex.reserve(64);
+  for (unsigned char b : digest) {
+    hex.push_back(kHex[(b >> 4) & 0x0F]);
+    hex.push_back(kHex[b & 0x0F]);
+  }
+  return hex;
+}
+
+SheetRow& EnsureSheetRow(Worksheet& ws, std::uint32_t row_idx) {
+  auto it = std::lower_bound(ws.rows.begin(), ws.rows.end(), row_idx,
+                             [](const SheetRow& a, std::uint32_t r) { return a.row_index < r; });
+  if (it != ws.rows.end() && it->row_index == row_idx) return *it;
+  SheetRow nr;
+  nr.row_index = row_idx;
+  ws.max_row = std::max(ws.max_row, row_idx);
+  return *ws.rows.insert(it, std::move(nr));
+}
+
+} // namespace
+
+bool SpreadsheetController::GroupRows(std::uint32_t start_row, std::uint32_t end_row) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook() || start_row == 0 || end_row == 0) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (start_row > end_row) std::swap(start_row, end_row);
+  end_row = std::min<std::uint32_t>(end_row, start_row + 5000);
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  for (std::uint32_t r = start_row; r <= end_row; ++r) {
+    auto& row = EnsureSheetRow(ws, r);
+    row.outline_level = static_cast<std::uint8_t>(std::min<int>(7, row.outline_level + 1));
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::UngroupRows(std::uint32_t start_row, std::uint32_t end_row) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook() || start_row == 0 || end_row == 0) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (start_row > end_row) std::swap(start_row, end_row);
+  bool any = false;
+  for (const auto& row : impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].rows) {
+    if (row.row_index >= start_row && row.row_index <= end_row && row.outline_level > 0) {
+      any = true;
+      break;
+    }
+  }
+  if (!any) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  for (auto& row : ws.rows) {
+    if (row.row_index >= start_row && row.row_index <= end_row && row.outline_level > 0) {
+      --row.outline_level;
+      if (row.outline_level == 0) {
+        row.collapsed = false;
+        row.hidden = false;
+      }
+    }
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::ToggleRowGroupCollapsed(std::uint32_t start_row, std::uint32_t end_row) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook() || start_row == 0 || end_row == 0) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (start_row > end_row) std::swap(start_row, end_row);
+  bool has_grouped = false;
+  bool any_collapsed = false;
+  for (const auto& row : impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].rows) {
+    if (row.row_index >= start_row && row.row_index <= end_row && row.outline_level > 0) {
+      has_grouped = true;
+      if (row.collapsed || row.hidden) any_collapsed = true;
+    }
+  }
+  if (!has_grouped) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const bool next_collapsed = !any_collapsed;
+  for (auto& row : ws.rows) {
+    if (row.row_index >= start_row && row.row_index <= end_row && row.outline_level > 0) {
+      row.collapsed = next_collapsed;
+      row.hidden = next_collapsed;
+    }
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::GroupColumns(std::uint32_t start_col, std::uint32_t end_col) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook() || start_col == 0 || end_col == 0) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (start_col > end_col) std::swap(start_col, end_col);
+  end_col = std::min<std::uint32_t>(end_col, start_col + 256);
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  for (std::uint32_t c = start_col; c <= end_col; ++c) {
+    ws.col_outline_levels[c] = static_cast<std::uint8_t>(std::min<int>(7, ws.col_outline_levels[c] + 1));
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::UngroupColumns(std::uint32_t start_col, std::uint32_t end_col) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook() || start_col == 0 || end_col == 0) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (start_col > end_col) std::swap(start_col, end_col);
+  const auto& ws0 = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  bool any = false;
+  for (std::uint32_t c = start_col; c <= end_col; ++c) {
+    if (auto it = ws0.col_outline_levels.find(c); it != ws0.col_outline_levels.end() && it->second > 0) {
+      any = true;
+      break;
+    }
+  }
+  if (!any) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  for (std::uint32_t c = start_col; c <= end_col; ++c) {
+    if (auto it = ws.col_outline_levels.find(c); it != ws.col_outline_levels.end() && it->second > 0) {
+      --it->second;
+      if (it->second == 0) {
+        ws.col_outline_levels.erase(it);
+        ws.col_collapsed.erase(c);
+        std::erase(ws.hidden_cols, c);
+      }
+    }
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::ToggleColGroupCollapsed(std::uint32_t start_col, std::uint32_t end_col) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook() || start_col == 0 || end_col == 0) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (start_col > end_col) std::swap(start_col, end_col);
+  const auto& ws0 = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  bool has_grouped = false;
+  bool any_collapsed = false;
+  for (std::uint32_t c = start_col; c <= end_col; ++c) {
+    if (auto it = ws0.col_outline_levels.find(c); it != ws0.col_outline_levels.end() && it->second > 0) {
+      has_grouped = true;
+      if (auto cit = ws0.col_collapsed.find(c); cit != ws0.col_collapsed.end() && cit->second) any_collapsed = true;
+    }
+  }
+  if (!has_grouped) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const bool next_collapsed = !any_collapsed;
+  for (std::uint32_t c = start_col; c <= end_col; ++c) {
+    if (auto it = ws.col_outline_levels.find(c); it != ws.col_outline_levels.end() && it->second > 0) {
+      ws.col_collapsed[c] = next_collapsed;
+      if (next_collapsed) {
+        if (std::find(ws.hidden_cols.begin(), ws.hidden_cols.end(), c) == ws.hidden_cols.end()) {
+          ws.hidden_cols.push_back(c);
+        }
+      } else {
+        std::erase(ws.hidden_cols, c);
+      }
+    }
+  }
+  std::sort(ws.hidden_cols.begin(), ws.hidden_cols.end());
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::ProtectActiveSheet(std::string password, bool allow_sort, bool allow_filter) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& prot = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection;
+  prot.enabled = true;
+  prot.password_hash = HashSheetPasswordSha256(password);
+  prot.allow_sort = allow_sort;
+  prot.allow_filter = allow_filter;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::UnprotectActiveSheet(std::string password) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const auto& prot0 = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection;
+  if (!prot0.enabled) return false;
+  if (!prot0.password_hash.empty() && prot0.password_hash != HashSheetPasswordSha256(password)) {
+    return false;
+  }
+  impl_->PushUndoAndDetach();
+  auto& prot = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection;
+  prot.enabled = false;
+  prot.password_hash.clear();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::IsActiveSheetProtected() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  return impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection.enabled;
+}
+
+bool SpreadsheetController::SetActiveCellLocked(bool locked, bool formula_hidden) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
+  for (std::uint32_t r = r0; r <= r1; ++r) {
+    for (std::uint32_t c = c0; c <= c1; ++c) {
+      OfficeCell* cell = ws.MutableCellAt(r, c);
+      if (!cell) {
+        ws.SetCellInput(r, c, " ");
+        cell = ws.MutableCellAt(r, c);
+        if (cell) {
+          cell->raw_value.clear();
+          cell->formatted_value.clear();
+          cell->type = CellValueType::Empty;
+        }
+      }
+      if (cell) {
+        cell->locked = locked;
+        cell->formula_hidden = formula_hidden;
+      }
+    }
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::AddSparkline(SparklineKind kind, std::string data_range, std::string target_cell,
+                                         std::string color_rgb) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook() || data_range.empty() || target_cell.empty()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (!CellAddress::ParseRange(data_range) || !CellAddress::Parse(target_cell)) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  std::erase_if(ws.sparklines, [&](const SparklineGroup& sg) { return sg.target_cell == target_cell; });
+  SparklineGroup sg;
+  sg.kind = kind;
+  sg.data_range = std::move(data_range);
+  sg.target_cell = std::move(target_cell);
+  sg.color_rgb = color_rgb.empty() ? std::string("2563EB") : std::move(color_rgb);
+  ws.sparklines.push_back(std::move(sg));
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::ClearSparklines() const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].sparklines.empty()) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].sparklines.clear();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::SetPrintTitles(std::string repeat_rows, std::string repeat_cols) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  ws.print_title_rows = std::move(repeat_rows);
+  ws.print_title_cols = std::move(repeat_cols);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
 }
 
 } // namespace huxerui::office

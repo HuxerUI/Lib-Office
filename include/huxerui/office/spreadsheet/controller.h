@@ -614,6 +614,83 @@ public:
   /// @return True if the active worksheet accepted the command for this selection.
   bool InsertFunctionAtActiveCell(std::string_view fn_name) const;
 
+  /// @brief Increments the outline grouping level (up to 7) on rows [start_row, end_row].
+  /// @param start_row Inclusive 1-based start row.
+  /// @param end_row Inclusive 1-based end row.
+  /// @return True when rows were grouped.
+  bool GroupRows(std::uint32_t start_row, std::uint32_t end_row) const;
+
+  /// @brief Decrements the outline grouping level on rows [start_row, end_row].
+  /// @param start_row Inclusive 1-based start row.
+  /// @param end_row Inclusive 1-based end row.
+  /// @return True when at least one row outline level changed.
+  bool UngroupRows(std::uint32_t start_row, std::uint32_t end_row) const;
+
+  /// @brief Toggles collapsed/hidden visibility for grouped rows in [start_row, end_row].
+  /// @param start_row Inclusive 1-based start row.
+  /// @param end_row Inclusive 1-based end row.
+  /// @return True when visibility was toggled.
+  bool ToggleRowGroupCollapsed(std::uint32_t start_row, std::uint32_t end_row) const;
+
+  /// @brief Increments the outline grouping level (up to 7) on columns [start_col, end_col].
+  /// @param start_col Inclusive 1-based start column.
+  /// @param end_col Inclusive 1-based end column.
+  /// @return True when columns were grouped.
+  bool GroupColumns(std::uint32_t start_col, std::uint32_t end_col) const;
+
+  /// @brief Decrements the outline grouping level on columns [start_col, end_col].
+  /// @param start_col Inclusive 1-based start column.
+  /// @param end_col Inclusive 1-based end column.
+  /// @return True when at least one column outline level changed.
+  bool UngroupColumns(std::uint32_t start_col, std::uint32_t end_col) const;
+
+  /// @brief Toggles collapsed/hidden visibility for grouped columns in [start_col, end_col].
+  /// @param start_col Inclusive 1-based start column.
+  /// @param end_col Inclusive 1-based end column.
+  /// @return True when visibility was toggled.
+  bool ToggleColGroupCollapsed(std::uint32_t start_col, std::uint32_t end_col) const;
+
+  /// @brief Enables worksheet protection on the active sheet with an optional SHA-256 hashed password.
+  /// @param password Optional UTF-8 protection password (empty enables passwordless protection).
+  /// @param allow_sort Allow sorting while protected.
+  /// @param allow_filter Allow AutoFilter interaction while protected.
+  /// @return True when protection was enabled.
+  bool ProtectActiveSheet(std::string password = {}, bool allow_sort = false, bool allow_filter = false) const;
+
+  /// @brief Disables worksheet protection on the active sheet after verifying any configured password.
+  /// @param password Password supplied to unlock protection (must match when a password was set).
+  /// @return True when protection was removed; false on password mismatch or no active sheet.
+  bool UnprotectActiveSheet(std::string password = {}) const;
+
+  /// @brief Returns whether the active worksheet currently has protection enabled.
+  /// @return True when worksheet protection is active.
+  bool IsActiveSheetProtected() const;
+
+  /// @brief Sets the locked and formula_hidden flags on all cells in the active selection.
+  /// @param locked Lock cells against edits when sheet protection is active.
+  /// @param formula_hidden Hide cell formulas in the formula bar when sheet protection is active.
+  /// @return True when cell protection flags were updated.
+  bool SetActiveCellLocked(bool locked, bool formula_hidden = false) const;
+
+  /// @brief Adds an in-cell sparkline binding a data range to a target cell on the active worksheet.
+  /// @param kind Line, Column, or WinLoss visualization.
+  /// @param data_range A1 range containing source numeric values (for example, "B2:E2").
+  /// @param target_cell Destination A1 cell coordinate (for example, "F2").
+  /// @param color_rgb Optional six-digit RGB hex color without '#'.
+  /// @return True when the sparkline was added.
+  bool AddSparkline(SparklineKind kind, std::string data_range, std::string target_cell,
+                    std::string color_rgb = "2563EB") const;
+
+  /// @brief Removes all in-cell sparklines from the active worksheet.
+  /// @return True when at least one sparkline was removed.
+  bool ClearSparklines() const;
+
+  /// @brief Configures repeating print title rows and/or columns (_xlnm.Print_Titles) on the active sheet.
+  /// @param repeat_rows Row range to repeat at the top of printed pages (for example, "1:2"), or empty to clear.
+  /// @param repeat_cols Column range to repeat at the left of printed pages (for example, "A:A"), or empty to clear.
+  /// @return True when print titles were updated.
+  bool SetPrintTitles(std::string repeat_rows, std::string repeat_cols = {}) const;
+
 private:
   friend class OfficeController;
 

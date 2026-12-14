@@ -420,42 +420,79 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWorkbook(
   const auto total_pages = static_cast<std::size_t>(count);
   std::vector<print::PagePainter> painters;
   painters.reserve(total_pages);
+  std::uint32_t title_r0 = 0, title_r1 = 0, title_c0 = 0, title_c1 = 0;
+  if (!sheet.print_title_rows.empty()) {
+    std::string cleaned;
+    for (char ch : sheet.print_title_rows) if (ch != '$' && ch != ' ') cleaned.push_back(ch);
+    const std::size_t col = cleaned.find(':');
+    try {
+      title_r0 = static_cast<std::uint32_t>(std::stoul(col == std::string::npos ? cleaned : cleaned.substr(0, col)));
+      title_r1 = static_cast<std::uint32_t>(std::stoul(col == std::string::npos ? cleaned : cleaned.substr(col + 1)));
+      if (title_r0 > title_r1) std::swap(title_r0, title_r1);
+    } catch (...) {
+      title_r0 = title_r1 = 0;
+    }
+  }
+  if (!sheet.print_title_cols.empty()) {
+    std::string cleaned;
+    for (char ch : sheet.print_title_cols) if (ch != '$' && ch != ' ') cleaned.push_back(ch);
+    const std::size_t col = cleaned.find(':');
+    auto ca = CellAddress::Parse((col == std::string::npos ? cleaned : cleaned.substr(0, col)) + "1");
+    auto cb = CellAddress::Parse((col == std::string::npos ? cleaned : cleaned.substr(col + 1)) + "1");
+    if (ca && cb) {
+      title_c0 = std::min(ca->col, cb->col);
+      title_c1 = std::max(ca->col, cb->col);
+    }
+  }
+
   for (std::size_t pi = 0; pi < total_pages; ++pi) {
     const auto r_begin = range.start.row + static_cast<std::uint32_t>(pi % pages_down) * rows_per_page;
     const auto c_begin = range.start.col + static_cast<std::uint32_t>(pi / pages_down) * cols_per_page;
     const auto r_end = std::min(range.end.row, r_begin + rows_per_page - 1);
     const auto c_end = std::min(range.end.col, c_begin + cols_per_page - 1);
-    painters.push_back([doc, idx, geom, c_begin, c_end, r_begin, r_end, pi, total_pages](PaintContext& p) {
+    std::vector<std::uint32_t> page_rows;
+    if (title_r0 > 0 && title_r1 >= title_r0 && r_begin > title_r1) {
+      for (std::uint32_t tr = title_r0; tr <= title_r1 && tr <= range.end.row; ++tr) page_rows.push_back(tr);
+    }
+    for (std::uint32_t r = r_begin; r <= r_end; ++r) page_rows.push_back(r);
+    std::vector<std::uint32_t> page_cols;
+    if (title_c0 > 0 && title_c1 >= title_c0 && c_begin > title_c1) {
+      for (std::uint32_t tc = title_c0; tc <= title_c1 && tc <= range.end.col; ++tc) page_cols.push_back(tc);
+    }
+    for (std::uint32_t c = c_begin; c <= c_end; ++c) page_cols.push_back(c);
+
+    painters.push_back([doc, idx, geom, page_rows = std::move(page_rows), page_cols = std::move(page_cols), pi, total_pages](PaintContext& p) {
       const auto& sh = doc->AsWorkbook()->sheets[idx];
       const Rect area = geom.printable_area;
       p.DrawRect({0.0F, 0.0F, geom.paper_size.width, geom.paper_size.height}, Color::White());
       p.DrawText({area.x, area.y, area.width, 18.0F}, sh.name,
                  TextStyle{Font::System(11.0F).WithWeight(FontWeight::Bold), Color::Rgb(33, 115, 70)});
 
-      const float col_w = (area.width - row_hdr_w) / static_cast<float>(c_end - c_begin + 1);
+      const float col_w = (area.width - row_hdr_w) / static_cast<float>(std::max<std::size_t>(1, page_cols.size()));
       float y = area.y + header_h;
 
       // Column headers
       p.DrawRect({area.x, y, area.width, row_h}, Color::Rgb(242, 245, 248));
       p.DrawBorder({area.x, y, row_hdr_w, row_h}, Color::Rgb(204, 211, 220), StrokeStyle{.width = 0.5F});
-      for (std::uint32_t c = c_begin; c <= c_end; ++c) {
-        const Rect cr{area.x + row_hdr_w + static_cast<float>(c - c_begin) * col_w, y, col_w, row_h};
+      for (std::size_t ci = 0; ci < page_cols.size(); ++ci) {
+        const Rect cr{area.x + row_hdr_w + static_cast<float>(ci) * col_w, y, col_w, row_h};
         p.DrawBorder(cr, Color::Rgb(204, 211, 220), StrokeStyle{.width = 0.5F});
-        p.DrawText(cr, CellAddress::ColumnToLetters(c),
+        p.DrawText(cr, CellAddress::ColumnToLetters(page_cols[ci]),
                    TextStyle{Font::System(8.5F).WithWeight(FontWeight::Bold), Color::Rgb(74, 83, 94)},
                    TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
       }
       y += row_h;
 
-      for (std::uint32_t r = r_begin; r <= r_end; ++r) {
+      for (const std::uint32_t r : page_rows) {
         const Rect rh{area.x, y, row_hdr_w, row_h};
         p.DrawRect(rh, Color::Rgb(247, 249, 251));
         p.DrawBorder(rh, Color::Rgb(210, 216, 224), StrokeStyle{.width = 0.5F});
         p.DrawText(rh, std::to_string(r), TextStyle{Font::System(8.0F), Color::Rgb(96, 106, 118)},
                    TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
 
-        for (std::uint32_t c = c_begin; c <= c_end; ++c) {
-          const Rect cr{area.x + row_hdr_w + static_cast<float>(c - c_begin) * col_w, y, col_w, row_h};
+        for (std::size_t ci = 0; ci < page_cols.size(); ++ci) {
+          const std::uint32_t c = page_cols[ci];
+          const Rect cr{area.x + row_hdr_w + static_cast<float>(ci) * col_w, y, col_w, row_h};
           const OfficeCell* cell = sh.CellAt(r, c);
           if (cell && !cell->fill_rgb.empty()) {
             p.DrawRect(cr, internal::ParseHexColor(cell->fill_rgb, Color::White()));

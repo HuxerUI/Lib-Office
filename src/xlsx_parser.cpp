@@ -139,6 +139,8 @@ struct XlsxXfInfo {
   bool shrink_to_fit = false;
   int text_rotation_deg = 0;
   std::uint8_t indent_level = 0;
+  bool locked = true;
+  bool formula_hidden = false;
 };
 
 struct XlsxDxfInfo {
@@ -167,6 +169,7 @@ struct XlsxSharedContext {
   std::unordered_map<std::string, std::string> people;
   std::vector<DefinedName> defined_names;
   std::unordered_map<std::size_t, std::string> print_areas;
+  std::unordered_map<std::size_t, std::pair<std::string, std::string>> print_titles;
 };
 
 OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr<PackageImpl> pkg) {
@@ -343,6 +346,12 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
               }
             }
           }
+          auto prot = FindChildLocal(xf, "protection");
+          if (!prot || !xf.attribute("applyProtection").as_bool(true)) prot = FindChildLocal(base, "protection");
+          if (prot) {
+            if (auto lk = AttrLocal(prot, "locked")) xi.locked = (*lk == "1" || *lk == "true");
+            if (auto hd = AttrLocal(prot, "hidden")) xi.formula_hidden = (*hd == "1" || *hd == "true");
+          }
           ctx->styles.xfs.push_back(std::move(xi));
         }
       }
@@ -409,6 +418,40 @@ OfficeResult<std::shared_ptr<XlsxSharedContext>> LoadXlsxContext(std::shared_ptr
             ctx->print_areas[*item.local_sheet_id] = PrintAreaRef(*area);
             continue;
           }
+        } else if (item.name == "_xlnm.Print_Titles" && item.local_sheet_id) {
+          std::string rows_part;
+          std::string cols_part;
+          std::string_view sv = item.formula;
+          auto clean_tok = [](std::string_view tok) -> std::string {
+            bool q = false;
+            for (std::size_t k = 0; k < tok.size(); ++k) {
+              if (tok[k] == '\'') q = !q;
+              if (!q && tok[k] == '!') {
+                tok.remove_prefix(k + 1);
+                break;
+              }
+            }
+            std::string out;
+            for (char ch : tok) {
+              if (ch != '$' && ch != ' ') out.push_back(ch);
+            }
+            return out;
+          };
+          std::size_t start = 0;
+          bool in_q = false;
+          for (std::size_t k = 0; k <= sv.size(); ++k) {
+            if (k < sv.size() && sv[k] == '\'') in_q = !in_q;
+            if (k == sv.size() || (!in_q && sv[k] == ',')) {
+              std::string part = clean_tok(sv.substr(start, k - start));
+              if (!part.empty()) {
+                if (std::isdigit(static_cast<unsigned char>(part.front()))) rows_part = std::move(part);
+                else if (std::isalpha(static_cast<unsigned char>(part.front()))) cols_part = std::move(part);
+              }
+              start = k + 1;
+            }
+          }
+          ctx->print_titles[*item.local_sheet_id] = {std::move(rows_part), std::move(cols_part)};
+          continue;
         }
         ctx->defined_names.push_back(std::move(item));
       }
@@ -463,6 +506,10 @@ SheetRow ParseRowNode(const XlsxSharedContext& ctx, SharedFormulas& formulas,
   if (row.row_index == 0) row.row_index = ++implicit_row;
   if (auto ht = AttrLocal(rnode, "ht")) row.height_pt = ParseDouble(*ht);
   if (auto hid = AttrLocal(rnode, "hidden")) row.hidden = (*hid == "1" || *hid == "true");
+  if (auto ol = AttrLocal(rnode, "outlineLevel")) {
+    if (auto v = ParseU32(*ol)) row.outline_level = static_cast<std::uint8_t>(std::min<std::uint32_t>(*v, 7U));
+  }
+  if (auto colap = AttrLocal(rnode, "collapsed")) row.collapsed = (*colap == "1" || *colap == "true");
 
   std::uint32_t implicit_col = 0;
   for (pugi::xml_node cnode : rnode.children()) {
@@ -540,6 +587,9 @@ SheetRow ParseRowNode(const XlsxSharedContext& ctx, SharedFormulas& formulas,
           cell.shrink_to_fit = xi.shrink_to_fit;
           cell.text_rotation_deg = xi.text_rotation_deg;
           cell.indent_level = xi.indent_level;
+          cell.locked = xi.locked;
+          cell.formula_hidden = xi.formula_hidden;
+          if (!cell.locked || cell.formula_hidden) has_visual_style = true;
         }
       }
     }
@@ -908,6 +958,10 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
   if (auto it = ctx.print_areas.find(sheet_index); it != ctx.print_areas.end()) {
     sheet.print_area_ref = it->second;
   }
+  if (auto it = ctx.print_titles.find(sheet_index); it != ctx.print_titles.end()) {
+    sheet.print_title_rows = it->second.first;
+    sheet.print_title_cols = it->second.second;
+  }
 
   const ZipEntryMeta* entry =
       ctx.pkg->Store().FindEntry(sum.part_path, ctx.pkg->Options().wps_compatibility_mode);
@@ -1038,9 +1092,13 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
       if (first == 0 || first > last) continue;
       const double width = cn.attribute("width").as_double(-1);
       const bool hidden = cn.attribute("hidden").as_bool() || width == 0;
+      const auto outline_lvl = static_cast<std::uint8_t>(std::min<unsigned int>(cn.attribute("outlineLevel").as_uint(0), 7U));
+      const bool collapsed = cn.attribute("collapsed").as_bool(false);
       for (auto c = first; c <= last; ++c) {
         if (width > 0) sheet.col_widths_pt[c] = std::min(width, 255.0) * digit;
         if (hidden) sheet.hidden_cols.push_back(c);
+        if (outline_lvl > 0) sheet.col_outline_levels[c] = outline_lvl;
+        if (collapsed) sheet.col_collapsed[c] = true;
       }
     }
     auto& hidden = sheet.hidden_cols;
@@ -1249,6 +1307,55 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
         }
         if (sp == std::string_view::npos) break;
         sv.remove_prefix(sp + 1);
+      }
+    }
+  }
+
+  if (auto sp = FindChildLocal(root, "sheetProtection")) {
+    sheet.protection.enabled = sp.attribute("sheet").as_bool(true);
+    if (auto hv = AttrLocal(sp, "hashValue"); hv && !hv->empty()) {
+      sheet.protection.password_hash = std::string(*hv);
+    } else if (auto pw = AttrLocal(sp, "password"); pw && !pw->empty()) {
+      sheet.protection.password_hash = std::string(*pw);
+    }
+    sheet.protection.allow_sort = !sp.attribute("sort").as_bool(true);
+    sheet.protection.allow_filter = !sp.attribute("autoFilter").as_bool(true);
+    sheet.protection.allow_select_locked = !sp.attribute("selectLockedCells").as_bool(false);
+    sheet.protection.allow_select_unlocked = !sp.attribute("selectUnlockedCells").as_bool(false);
+    sheet.protection.allow_format_cells = !sp.attribute("formatCells").as_bool(true);
+  }
+  if (auto ext_lst = FindChildLocal(root, "extLst")) {
+    for (pugi::xml_node ext : ext_lst.children()) {
+      if (ext.type() != pugi::node_element || NodeLocalName(ext) != "ext") continue;
+      if (auto sgs = FindChildLocal(ext, "sparklineGroups")) {
+        for (pugi::xml_node sg_node : sgs.children()) {
+          if (sg_node.type() != pugi::node_element || NodeLocalName(sg_node) != "sparklineGroup") continue;
+          SparklineKind sk = SparklineKind::Line;
+          if (auto tp = AttrLocal(sg_node, "type")) {
+            if (*tp == "column") sk = SparklineKind::Column;
+            else if (*tp == "stacked") sk = SparklineKind::WinLoss;
+          }
+          std::string col_rgb = "2563EB";
+          std::string neg_rgb = "DC2626";
+          if (auto cs = FindChildLocal(sg_node, "colorSeries")) {
+            if (const std::string c = ctx.palette.Resolve(cs); !c.empty()) col_rgb = c;
+          }
+          if (auto cn = FindChildLocal(sg_node, "colorNegative")) {
+            if (const std::string c = ctx.palette.Resolve(cn); !c.empty()) neg_rgb = c;
+          }
+          const bool markers = sg_node.attribute("markers").as_bool(false);
+          if (auto spks = FindChildLocal(sg_node, "sparklines")) {
+            for (pugi::xml_node spk : spks.children()) {
+              if (spk.type() != pugi::node_element || NodeLocalName(spk) != "sparkline") continue;
+              std::string f = InnerText(FindChildLocal(spk, "f"));
+              const std::string sq = InnerText(FindChildLocal(spk, "sqref"));
+              if (const std::size_t bang = f.find('!'); bang != std::string::npos) f = f.substr(bang + 1);
+              if (!f.empty() && !sq.empty()) {
+                sheet.sparklines.push_back(SparklineGroup{sk, std::move(f), sq, col_rgb, neg_rgb, markers});
+              }
+            }
+          }
+        }
       }
     }
   }

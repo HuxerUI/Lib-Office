@@ -1216,14 +1216,52 @@ void RenderWorkbookToPdfPages(PdfRenderContext& ctx, const Workbook& wb, const P
     const std::uint32_t max_c = std::clamp<std::uint32_t>(std::max<std::uint32_t>(ws.max_col, 1), 1, 20);
     const double usable_w = std::max(120.0, pw - m * 2.0 - hdr_col_w);
     const std::uint32_t cols_per_page = std::max<std::uint32_t>(1, std::min<std::uint32_t>(max_c, 8));
-    const double col_w = usable_w / static_cast<double>(cols_per_page);
     const std::uint32_t rows_per_page = std::max<std::uint32_t>(1, static_cast<std::uint32_t>((ph - m * 2.0 - 44.0) / row_h));
+
+    // Parse optional _xlnm.Print_Titles repeating rows ("1:2") and columns ("A:B")
+    std::uint32_t title_r0 = 0, title_r1 = 0, title_c0 = 0, title_c1 = 0;
+    if (!ws.print_title_rows.empty()) {
+      std::string cleaned;
+      for (char ch : ws.print_title_rows) if (ch != '$' && ch != ' ') cleaned.push_back(ch);
+      const std::size_t col = cleaned.find(':');
+      try {
+        title_r0 = static_cast<std::uint32_t>(std::stoul(col == std::string::npos ? cleaned : cleaned.substr(0, col)));
+        title_r1 = static_cast<std::uint32_t>(std::stoul(col == std::string::npos ? cleaned : cleaned.substr(col + 1)));
+        if (title_r0 > title_r1) std::swap(title_r0, title_r1);
+      } catch (...) {
+        title_r0 = title_r1 = 0;
+      }
+    }
+    if (!ws.print_title_cols.empty()) {
+      std::string cleaned;
+      for (char ch : ws.print_title_cols) if (ch != '$' && ch != ' ') cleaned.push_back(ch);
+      const std::size_t col = cleaned.find(':');
+      auto a = CellAddress::Parse((col == std::string::npos ? cleaned : cleaned.substr(0, col)) + "1");
+      auto b = CellAddress::Parse((col == std::string::npos ? cleaned : cleaned.substr(col + 1)) + "1");
+      if (a && b) {
+        title_c0 = std::min(a->col, b->col);
+        title_c1 = std::max(a->col, b->col);
+      }
+    }
 
     bool bookmarked_sheet = false;
     for (std::uint32_t c0 = 1; c0 <= max_c; c0 += cols_per_page) {
       const std::uint32_t c1 = std::min(max_c, c0 + cols_per_page - 1);
+      std::vector<std::uint32_t> page_cols;
+      if (title_c0 > 0 && title_c1 >= title_c0 && c0 > title_c1) {
+        for (std::uint32_t tc = title_c0; tc <= title_c1 && tc <= max_c; ++tc) page_cols.push_back(tc);
+      }
+      for (std::uint32_t c = c0; c <= c1; ++c) page_cols.push_back(c);
+      const double col_w = usable_w / static_cast<double>(std::max<std::size_t>(1, page_cols.size()));
+
       for (std::uint32_t r0 = 1; r0 <= max_r; r0 += rows_per_page) {
         const std::uint32_t r1 = std::min(max_r, r0 + rows_per_page - 1);
+        std::vector<std::uint32_t> page_rows;
+        if (title_r0 > 0 && title_r1 >= title_r0 && r0 > title_r1) {
+          for (std::uint32_t tr = title_r0; tr <= title_r1 && tr <= max_r; ++tr) page_rows.push_back(tr);
+        }
+        for (std::uint32_t r = r0; r <= r1; ++r) page_rows.push_back(r);
+
         pages.emplace_back();
         auto& p = pages.back();
         p.width_pt = pw;
@@ -1237,8 +1275,9 @@ void RenderWorkbookToPdfPages(PdfRenderContext& ctx, const Workbook& wb, const P
 
         p.FillRect(m, grid_top, hdr_col_w, row_h, {0.93, 0.95, 0.97});
         if (opt.include_gridlines) p.StrokeRect(m, grid_top, hdr_col_w, row_h, {0.78, 0.82, 0.86}, 0.5);
-        for (std::uint32_t c = c0; c <= c1; ++c) {
-          const double cx = m + hdr_col_w + static_cast<double>(c - c0) * col_w;
+        for (std::size_t ci = 0; ci < page_cols.size(); ++ci) {
+          const std::uint32_t c = page_cols[ci];
+          const double cx = m + hdr_col_w + static_cast<double>(ci) * col_w;
           p.FillRect(cx, grid_top, col_w, row_h, {0.93, 0.95, 0.97});
           if (opt.include_gridlines) p.StrokeRect(cx, grid_top, col_w, row_h, {0.78, 0.82, 0.86}, 0.5);
           const std::string cl = CellAddress::ColumnToLetters(c);
@@ -1246,13 +1285,15 @@ void RenderWorkbookToPdfPages(PdfRenderContext& ctx, const Workbook& wb, const P
                      cl, 8.5, {0.25, 0.30, 0.36}, true);
         }
 
-        for (std::uint32_t r = r0; r <= r1; ++r) {
-          const double ry = grid_top + static_cast<double>(r - r0 + 1) * row_h;
+        for (std::size_t ri = 0; ri < page_rows.size(); ++ri) {
+          const std::uint32_t r = page_rows[ri];
+          const double ry = grid_top + static_cast<double>(ri + 1) * row_h;
           p.FillRect(m, ry, hdr_col_w, row_h, {0.96, 0.97, 0.98});
           if (opt.include_gridlines) p.StrokeRect(m, ry, hdr_col_w, row_h, {0.82, 0.85, 0.89}, 0.5);
           p.DrawText(ctx, m + 6.0, ry + 12.5, std::to_string(r), 8.0, {0.40, 0.45, 0.50});
-          for (std::uint32_t c = c0; c <= c1; ++c) {
-            const double cx = m + hdr_col_w + static_cast<double>(c - c0) * col_w;
+          for (std::size_t ci = 0; ci < page_cols.size(); ++ci) {
+            const std::uint32_t c = page_cols[ci];
+            const double cx = m + hdr_col_w + static_cast<double>(ci) * col_w;
             const OfficeCell* cell = ws.CellAt(r, c);
             if (cell && !cell->fill_rgb.empty()) {
               p.FillRect(cx, ry, col_w, row_h, ParseRgbHex(cell->fill_rgb));
@@ -1278,7 +1319,7 @@ void RenderWorkbookToPdfPages(PdfRenderContext& ctx, const Workbook& wb, const P
           }
         }
         if (r1 == max_r && c0 == 1 && !ws.charts.empty()) {
-          const double ch_y = grid_top + static_cast<double>(r1 - r0 + 2) * row_h + 12.0;
+          const double ch_y = grid_top + static_cast<double>(page_rows.size() + 1) * row_h + 12.0;
           if (ch_y + 150.0 < ph - m) {
             DrawVectorChart(ctx, p, ws.charts.front(), m, ch_y, std::min(420.0, pw - m * 2.0), 150.0);
           }

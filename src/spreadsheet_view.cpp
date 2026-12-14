@@ -814,6 +814,18 @@ public:
       return nullptr;
     };
 
+    std::unordered_map<std::uint64_t, const SparklineGroup*> sparkline_map;
+    for (const auto& sg : ws.sparklines) {
+      if (auto tgt = CellAddress::Parse(sg.target_cell)) {
+        const std::uint64_t key = (static_cast<std::uint64_t>(tgt->row) << 32) | tgt->col;
+        sparkline_map[key] = &sg;
+      }
+    }
+    std::unordered_map<std::uint32_t, std::uint8_t> row_outline_map;
+    for (const auto& sr : ws.rows) {
+      if (sr.outline_level > 0) row_outline_map[sr.row_index] = sr.outline_level;
+    }
+
     // Precompute DataBar/ColorScale bounds and DuplicateValues frequency maps for conditional rules
     std::vector<std::pair<double, double>> rule_minmax(ws.conditional_rules.size(), {0.0, 1.0});
     std::vector<std::unordered_map<std::string, std::size_t>> rule_dups(ws.conditional_rules.size());
@@ -988,6 +1000,70 @@ public:
         }
       }
       if (table_border) paint.DrawBorder({x, y, w, h}, *table_border, line1);
+      if (auto sp_it = sparkline_map.find((static_cast<std::uint64_t>(r) << 32) | c);
+          sp_it != sparkline_map.end() && w > 12.0F && h > 8.0F) {
+        const SparklineGroup& sg = *sp_it->second;
+        if (auto srng = CellAddress::ParseRange(sg.data_range)) {
+          std::vector<double> vals;
+          const std::uint32_t dr0 = std::min(srng->start.row, srng->end.row);
+          const std::uint32_t dr1 = std::max(srng->start.row, srng->end.row);
+          const std::uint32_t dc0 = std::min(srng->start.col, srng->end.col);
+          const std::uint32_t dc1 = std::max(srng->start.col, srng->end.col);
+          for (std::uint32_t rr = dr0; rr <= dr1 && vals.size() < 256; ++rr) {
+            for (std::uint32_t cc = dc0; cc <= dc1 && vals.size() < 256; ++cc) {
+              if (const OfficeCell* sc = lookup_cell(rr, cc); sc && sc->numeric_value.has_value()) {
+                vals.push_back(*sc->numeric_value);
+              }
+            }
+          }
+          if (!vals.empty()) {
+            double vmin = vals.front(), vmax = vals.front();
+            for (double v : vals) {
+              vmin = std::min(vmin, v);
+              vmax = std::max(vmax, v);
+            }
+            const float pad_x = 4.0F;
+            const float pad_y = 3.0F;
+            const float pw = std::max(4.0F, w - pad_x * 2.0F);
+            const float ph = std::max(4.0F, h - pad_y * 2.0F);
+            const Color pos_c = ParseHexColor(sg.color_rgb, Color::Rgb(37, 99, 235));
+            const Color neg_c = ParseHexColor(sg.negative_color_rgb, Color::Rgb(220, 38, 38));
+            if (sg.kind == SparklineKind::Line) {
+              const double span = (vmax > vmin) ? (vmax - vmin) : 1.0;
+              const float step_x = (vals.size() > 1) ? (pw / static_cast<float>(vals.size() - 1)) : 0.0F;
+              for (std::size_t i = 1; i < vals.size(); ++i) {
+                const float x0 = x + pad_x + static_cast<float>(i - 1) * step_x;
+                const float x1 = x + pad_x + static_cast<float>(i) * step_x;
+                const float y0 = y + pad_y + ph * (1.0F - static_cast<float>((vals[i - 1] - vmin) / span));
+                const float y1 = y + pad_y + ph * (1.0F - static_cast<float>((vals[i] - vmin) / span));
+                paint.DrawLine({x0, y0}, {x1, y1}, pos_c, StrokeStyle{.width = 1.4F});
+              }
+            } else if (sg.kind == SparklineKind::Column) {
+              const double lo = std::min(0.0, vmin);
+              const double hi = std::max(0.0, vmax);
+              const double span = (hi > lo) ? (hi - lo) : 1.0;
+              const float zero_y = y + pad_y + ph * static_cast<float>(hi / span);
+              const float bw = std::max(1.5F, pw / static_cast<float>(vals.size()) - 1.5F);
+              for (std::size_t i = 0; i < vals.size(); ++i) {
+                const float bx = x + pad_x + static_cast<float>(i) * (pw / static_cast<float>(vals.size()));
+                const float by = y + pad_y + ph * static_cast<float>((hi - vals[i]) / span);
+                const float top_y = std::min(by, zero_y);
+                const float bh = std::max(1.0F, std::fabs(zero_y - by));
+                paint.DrawRect({bx, top_y, bw, bh}, vals[i] < 0.0 ? neg_c : pos_c);
+              }
+            } else {
+              const float mid_y = y + pad_y + ph * 0.5F;
+              const float bw = std::max(1.5F, pw / static_cast<float>(vals.size()) - 1.5F);
+              for (std::size_t i = 0; i < vals.size(); ++i) {
+                if (std::fabs(vals[i]) < 1e-12) continue;
+                const float bx = x + pad_x + static_cast<float>(i) * (pw / static_cast<float>(vals.size()));
+                const bool pos = vals[i] > 0.0;
+                paint.DrawRect({bx, pos ? (y + pad_y) : mid_y, bw, ph * 0.45F}, pos ? pos_c : neg_c);
+              }
+            }
+          }
+        }
+      }
       const bool show_af_btn = (table_header || (has_autofilter && r == 1 && c <= af_max_col)) && w >= 28.0F;
       const float right_pad = show_af_btn ? 20.0F : 2.0F;
       if (cell) {
@@ -1380,6 +1456,10 @@ public:
       const bool active = (c >= sel_c0 && c <= sel_c1);
       paint.DrawRect({x, 0.0F, cw, m.col_hdr_h}, active ? accent_soft : hdr_bg);
       if (active) paint.DrawRect({x, m.col_hdr_h - 2.0F, cw, 2.0F}, accent);
+      if (auto oit = ws.col_outline_levels.find(c); oit != ws.col_outline_levels.end() && oit->second > 0) {
+        const float bar_h = std::min(4.0F, 1.5F + static_cast<float>(oit->second) * 0.5F);
+        paint.DrawRect({x + 1.0F, 1.0F, std::max(0.0F, cw - 2.0F), bar_h}, Color::Rgb(59, 130, 246, 0.65F));
+      }
       paint.DrawLine({x + cw - 0.5F, 0.0F}, {x + cw - 0.5F, m.col_hdr_h}, Color::Rgb(218, 223, 229), line1);
       paint.DrawText({x, 0.0F, cw, m.col_hdr_h}, CellAddress::ColumnToLetters(c),
                      TextStyle{Font::System(11.5F * m.zoom).WithWeight(active ? FontWeight::Bold : FontWeight::Medium),
@@ -1407,6 +1487,10 @@ public:
       const bool active = (r >= sel_r0 && r <= sel_r1);
       paint.DrawRect({0.0F, y, m.row_hdr_w, rh}, active ? accent_soft : hdr_bg);
       if (active) paint.DrawRect({m.row_hdr_w - 2.0F, y, 2.0F, rh}, accent);
+      if (auto oit = row_outline_map.find(r); oit != row_outline_map.end() && oit->second > 0) {
+        const float bar_w = std::min(4.0F, 1.5F + static_cast<float>(oit->second) * 0.5F);
+        paint.DrawRect({1.0F, y + 1.0F, bar_w, std::max(0.0F, rh - 2.0F)}, Color::Rgb(59, 130, 246, 0.65F));
+      }
       paint.DrawLine({0.0F, y + rh - 0.5F}, {m.row_hdr_w, y + rh - 0.5F}, Color::Rgb(218, 223, 229), line1);
       paint.DrawText({0.0F, y, m.row_hdr_w, rh}, std::to_string(r),
                      TextStyle{Font::System(11.0F * m.zoom).WithWeight(active ? FontWeight::Bold : FontWeight::Regular),
