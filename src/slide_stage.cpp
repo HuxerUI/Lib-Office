@@ -743,6 +743,8 @@ struct StageSharedState {
   State<PointerCursorKind> cursor_kind;
   Point window_origin{};
   float stage_width = 0.0F;
+  std::weak_ptr<const OfficeDocument> stage_document;
+  std::size_t stage_slide = 0;
   std::optional<LayerId> active_edit_layer;
   bool inline_edit_active = false;
   std::function<void(std::size_t, std::size_t, std::string, Rect, float, TextAlign)> open_inline_editor;
@@ -1634,8 +1636,11 @@ View PopupSlideTextEditor(PopupContext ctx, std::shared_ptr<StageSharedState> sh
                    .Align(align)
                    .LineLimits(TextFieldLineLimits::MultiLine(1, 8))
                    .OnChanged([shared, element_index, val](const TextEditingValue& v) {
+                     const bool text_changed = val->text != v.text;
                      val = v;
-                     shared->controller.Presentation().EditElementText(element_index, v.text);
+                     if (text_changed && shared->controller.Presentation().EditElementText(element_index, v.text)) {
+                       shared->stage_document = ControllerAccess::SharedDoc(shared->controller);
+                     }
                    })
                    .With(Frame{.width = std::max(96.0F, rect.width),
                                .height = std::max(32.0F, rect.height)},
@@ -1696,8 +1701,11 @@ View PopupSlideTableCellEditor(PopupContext ctx, std::shared_ptr<StageSharedStat
   return Theme(def,
                TextField(val)
                    .OnChanged([shared, element_index, row, col, val](const TextEditingValue& v) {
+                     const bool text_changed = val->text != v.text;
                      val = v;
-                     shared->controller.Presentation().EditActiveTableCell(element_index, row, col, v.text);
+                     if (text_changed && shared->controller.Presentation().EditActiveTableCell(element_index, row, col, v.text)) {
+                       shared->stage_document = ControllerAccess::SharedDoc(shared->controller);
+                     }
                    })
                    .OnSubmitted(done)
                    .With(Frame{.width = std::max(72.0F, rect.width), .height = std::max(24.0F, rect.height)},
@@ -1831,17 +1839,13 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
     };
   }
 
-  const std::uintptr_t doc_ptr = reinterpret_cast<std::uintptr_t>(doc.get());
+  // Inline edits advance the document snapshot without leaving the current slide.
   const std::size_t active_slide = std::min(controller.Presentation().ActiveSlideIndex(), pres.slides.size() - 1);
-  auto last_doc_ptr = UseState<std::uintptr_t>(std::uintptr_t{doc_ptr});
-  auto last_slide_idx = UseState<std::size_t>(std::size_t{active_slide});
-  if (last_doc_ptr != doc_ptr || last_slide_idx != active_slide) {
-    last_doc_ptr = doc_ptr;
-    last_slide_idx = active_slide;
-    if (shared->inline_edit_active && shared->close_inline_editor) {
-      shared->close_inline_editor();
-    }
+  if (shared->inline_edit_active && (shared->stage_document.lock() != doc || shared->stage_slide != active_slide)) {
+    shared->close_inline_editor();
   }
+  shared->stage_document = doc;
+  shared->stage_slide = active_slide;
 
   const PointerCursorKind cur_cursor = cursor_kind;
 
