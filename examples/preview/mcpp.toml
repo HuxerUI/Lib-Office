@@ -1,6 +1,6 @@
 [package]
 name     = "example_office"
-version  = "0.1.0"
+version  = "0.1.1"
 standard = "c++23"
 
 # The project's identity, which `huxerui platform add` gives to the platform shells it writes.

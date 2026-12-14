@@ -96,7 +96,7 @@ pugi::xml_document BuildAppXml(const DocumentMetadata& m, const WriteOptions& op
                               : std::string("HuxerUI Lib-Office");
   const std::string ver = (!m.app_version.empty() || !opts.set_default_producer)
                               ? m.app_version
-                              : std::string("0.2.0");
+                              : std::string("0.1.1");
   if (!app.empty()) root.append_child("Application").text().set(app.c_str());
   if (!ver.empty()) root.append_child("AppVersion").text().set(ver.c_str());
   if (!m.company.empty()) root.append_child("Company").text().set(m.company.c_str());
