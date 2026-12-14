@@ -231,6 +231,93 @@ void ParseShapeStyle(pugi::xml_node sp_pr, bool is_placeholder, bool is_txbox, S
     if (FindChildLocal(eff, "outerShdw")) el.has_shadow = true;
   }
   if (!is_placeholder) {
+    if (auto cg = FindChildLocal(sp_pr, "custGeom")) {
+      if (auto plst = FindChildLocal(cg, "pathLst")) {
+        for (pugi::xml_node pnode : plst.children()) {
+          if (pnode.type() != pugi::node_element || NodeLocalName(pnode) != "path") continue;
+          CustomGeometryPath gp;
+          gp.width = pnode.attribute("w").as_double(0.0);
+          gp.height = pnode.attribute("h").as_double(0.0);
+          if (auto f = AttrLocal(pnode, "fill"); f && *f == "none") gp.fill = false;
+          if (auto s = AttrLocal(pnode, "stroke"); s && (*s == "0" || *s == "false")) gp.stroke = false;
+          double max_x = 0.0, max_y = 0.0;
+          auto track_pt = [&](double x, double y) {
+            max_x = std::max(max_x, x);
+            max_y = std::max(max_y, y);
+          };
+          for (pugi::xml_node cmd : pnode.children()) {
+            if (cmd.type() != pugi::node_element) continue;
+            const std::string_view cn = NodeLocalName(cmd);
+            if (cn == "moveTo") {
+              if (auto pt = FindChildLocal(cmd, "pt")) {
+                const double x = pt.attribute("x").as_double(0.0);
+                const double y = pt.attribute("y").as_double(0.0);
+                track_pt(x, y);
+                gp.commands.push_back(CustomPathCommand{.op = CustomPathOp::MoveTo, .x = x, .y = y});
+              }
+            } else if (cn == "lnTo") {
+              if (auto pt = FindChildLocal(cmd, "pt")) {
+                const double x = pt.attribute("x").as_double(0.0);
+                const double y = pt.attribute("y").as_double(0.0);
+                track_pt(x, y);
+                gp.commands.push_back(CustomPathCommand{.op = CustomPathOp::LineTo, .x = x, .y = y});
+              }
+            } else if (cn == "cubicBezTo") {
+              std::vector<std::pair<double, double>> pts;
+              for (pugi::xml_node pt : cmd.children()) {
+                if (pt.type() == pugi::node_element && NodeLocalName(pt) == "pt") {
+                  const double x = pt.attribute("x").as_double(0.0);
+                  const double y = pt.attribute("y").as_double(0.0);
+                  track_pt(x, y);
+                  pts.emplace_back(x, y);
+                }
+              }
+              if (pts.size() >= 3) {
+                gp.commands.push_back(CustomPathCommand{
+                    .op = CustomPathOp::CubicTo,
+                    .x = pts[2].first, .y = pts[2].second,
+                    .x1 = pts[0].first, .y1 = pts[0].second,
+                    .x2 = pts[1].first, .y2 = pts[1].second,
+                });
+              }
+            } else if (cn == "quadBezTo") {
+              std::vector<std::pair<double, double>> pts;
+              for (pugi::xml_node pt : cmd.children()) {
+                if (pt.type() == pugi::node_element && NodeLocalName(pt) == "pt") {
+                  const double x = pt.attribute("x").as_double(0.0);
+                  const double y = pt.attribute("y").as_double(0.0);
+                  track_pt(x, y);
+                  pts.emplace_back(x, y);
+                }
+              }
+              if (pts.size() >= 2) {
+                gp.commands.push_back(CustomPathCommand{
+                    .op = CustomPathOp::QuadTo,
+                    .x = pts[1].first, .y = pts[1].second,
+                    .x1 = pts[0].first, .y1 = pts[0].second,
+                });
+              }
+            } else if (cn == "arcTo") {
+              const double wr = cmd.attribute("wR").as_double(0.0);
+              const double hr = cmd.attribute("hR").as_double(0.0);
+              const double st = cmd.attribute("stAng").as_double(0.0) / 60000.0;
+              const double sw = cmd.attribute("swAng").as_double(0.0) / 60000.0;
+              gp.commands.push_back(CustomPathCommand{
+                  .op = CustomPathOp::ArcTo, .x = wr, .y = hr, .x1 = st, .y1 = sw,
+              });
+            } else if (cn == "close") {
+              gp.commands.push_back(CustomPathCommand{.op = CustomPathOp::Close});
+            }
+          }
+          if (gp.width <= 0.0) gp.width = (max_x > 0.0) ? max_x : std::max(1.0, el.width_pt * kEmuPerPoint);
+          if (gp.height <= 0.0) gp.height = (max_y > 0.0) ? max_y : std::max(1.0, el.height_pt * kEmuPerPoint);
+          if (!gp.commands.empty()) el.custom_paths.push_back(std::move(gp));
+        }
+      }
+      if (!el.custom_paths.empty()) {
+        el.kind = SlideElementKind::Shape;
+      }
+    }
     if (auto pg = FindChildLocal(sp_pr, "prstGeom")) {
       if (auto prst = AttrLocal(pg, "prst")) {
         if (*prst == "roundRect") el.shape_kind = SlideShapeKind::RoundedRect;
@@ -565,6 +652,13 @@ void ParseShapeTree(const PackageImpl& pkg,
           if (auto id = AttrLocal(cnv, "id")) el.id = std::string(*id);
           if (auto nm = AttrLocal(cnv, "name")) el.name = std::string(*nm);
           if (auto ds = AttrLocal(cnv, "descr")) ParseDescrMeta(*ds, el);
+          if (auto hl = FindChildLocal(cnv, "hlinkClick")) {
+            if (auto hrid = AttrRelId(hl)) {
+              if (auto it = rels.find(std::string(*hrid)); it != rels.end()) {
+                el.hyperlink = it->second.is_external ? it->second.raw_target : it->second.resolved_target;
+              }
+            }
+          }
         }
         if (auto cnv_sp = FindChildLocal(nv, "cNvSpPr")) {
           if (auto tb = AttrLocal(cnv_sp, "txBox"); tb && (*tb == "1" || *tb == "true")) is_txbox = true;
@@ -689,8 +783,110 @@ void ParseShapeTree(const PackageImpl& pkg,
           }
         }
         out.push_back(std::move(el));
-      } else if (FindDescendantLocal(c, "relIds")) {
+      } else if (auto rel_ids = FindDescendantLocal(c, "relIds")) {
         el.kind = SlideElementKind::Diagram;
+        std::string drawing_part;
+        std::string data_part;
+        if (auto dm_rid = AttrLocal(rel_ids, "dm")) {
+          if (auto it = rels.find(std::string(*dm_rid)); it != rels.end() && !it->second.is_external) {
+            data_part = it->second.resolved_target;
+          }
+        }
+        // Method A: Follow dataModelExt/@relId inside data*.xml -> slide relationship to drawing*.xml
+        if (!data_part.empty()) {
+          if (auto dxml = pkg.ReadXmlPart(data_part); dxml.Succeeded()) {
+            if (auto ext = FindDescendantLocal(dxml.Value().document_element(), "dataModelExt")) {
+              if (auto drid = AttrLocal(ext, "relId")) {
+                if (auto it = rels.find(std::string(*drid)); it != rels.end() && !it->second.is_external) {
+                  drawing_part = it->second.resolved_target;
+                }
+              }
+            }
+          }
+        }
+        // Method B: Direct slide relationship of type .../diagramDrawing
+        if (drawing_part.empty()) {
+          for (const auto& [rid, rel] : rels) {
+            if (!rel.is_external && ToLowerAscii(rel.type).ends_with("/diagramdrawing")) {
+              drawing_part = rel.resolved_target;
+              break;
+            }
+          }
+        }
+        if (!drawing_part.empty()) {
+          if (auto dr_xml = pkg.ReadXmlPart(drawing_part); dr_xml.Succeeded()) {
+            const RelationshipMap dr_rels = pkg.LoadRelationships(drawing_part);
+            pugi::xml_node dr_root = dr_xml.Value().document_element();
+            ResolveSlideTheme(dr_root, theme);
+            if (auto dsp_tree = FindChildLocal(dr_root, "spTree")) {
+              ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, dsp_tree, dr_rels, el.children, theme);
+            }
+          }
+        }
+        // Fallback: synthesize labeled process nodes from data*.xml ptLst when drawing*.xml is absent
+        if (el.children.empty() && !data_part.empty()) {
+          if (auto dxml = pkg.ReadXmlPart(data_part); dxml.Succeeded()) {
+            std::vector<std::string> node_texts;
+            if (auto ptlst = FindDescendantLocal(dxml.Value().document_element(), "ptLst")) {
+              for (pugi::xml_node pt : ptlst.children()) {
+                if (pt.type() != pugi::node_element || NodeLocalName(pt) != "pt") continue;
+                const std::string_view ptype = AttrLocal(pt, "type").value_or("node");
+                if (ptype == "doc" || ptype == "pres" || ptype == "parTrans" || ptype == "sibTrans") continue;
+                if (auto tnode = FindChildLocal(pt, "t")) {
+                  const auto paras = ParseTextBody(tnode, rels, fonts_used);
+                  std::string combined;
+                  for (const auto& p : paras) {
+                    if (!combined.empty()) combined.push_back('\n');
+                    combined += p.PlainText();
+                  }
+                  if (!combined.empty()) node_texts.push_back(std::move(combined));
+                }
+              }
+            }
+            if (!node_texts.empty()) {
+              const double ew = el.width_pt > 1.0 ? el.width_pt : 640.0;
+              const double eh = el.height_pt > 1.0 ? el.height_pt : 220.0;
+              const double gap = 14.0;
+              const double nw = std::max(40.0, (ew - gap * static_cast<double>(node_texts.size() - 1)) /
+                                                   static_cast<double>(node_texts.size()));
+              static constexpr const char* kPalette[6] = {"2B579A", "217346", "D24726", "7C3AED", "0284C7", "D97706"};
+              for (std::size_t ni = 0; ni < node_texts.size(); ++ni) {
+                SlideElement node;
+                node.kind = SlideElementKind::Shape;
+                node.shape_kind = SlideShapeKind::RoundedRect;
+                node.name = "SmartArtNode" + std::to_string(ni + 1);
+                node.x_pt = static_cast<double>(ni) * (nw + gap);
+                node.y_pt = eh * 0.15;
+                node.width_pt = nw;
+                node.height_pt = eh * 0.70;
+                node.fill_rgb = kPalette[ni % 6];
+                node.text_rgb = "FFFFFF";
+                node.align = ParagraphAlign::Center;
+                node.paragraphs.push_back(OfficeParagraph{
+                    .runs = {OfficeRun{.text = node_texts[ni], .bold = true, .color_rgb = "FFFFFF"}},
+                    .align = ParagraphAlign::Center,
+                });
+                el.children.push_back(std::move(node));
+              }
+            }
+          }
+        }
+        if (!el.children.empty()) {
+          double min_x = el.children.front().x_pt;
+          double min_y = el.children.front().y_pt;
+          double max_x = min_x + el.children.front().width_pt;
+          double max_y = min_y + el.children.front().height_pt;
+          for (const auto& ch : el.children) {
+            min_x = std::min(min_x, ch.x_pt);
+            min_y = std::min(min_y, ch.y_pt);
+            max_x = std::max(max_x, ch.x_pt + ch.width_pt);
+            max_y = std::max(max_y, ch.y_pt + ch.height_pt);
+          }
+          el.child_x_pt = min_x;
+          el.child_y_pt = min_y;
+          el.child_width_pt = std::max(1.0, max_x - min_x);
+          el.child_height_pt = std::max(1.0, max_y - min_y);
+        }
         out.push_back(std::move(el));
       }
     } else if (ln == "grpSp") {

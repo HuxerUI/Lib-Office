@@ -610,7 +610,93 @@ void DrawVectorChart(PdfRenderContext& ctx, PdfPage& page, const OfficeChart& ch
   }
 }
 
+void DrawCustomPathsToPdf(PdfPage& page, const SlideElement& el, double x, double y, double w, double h) {
+  const std::optional<PdfRgb> fill = !el.fill_rgb.empty()
+      ? std::optional<PdfRgb>(ParseRgbHex(el.fill_rgb))
+      : std::nullopt;
+  const std::optional<PdfRgb> stroke = !el.stroke_rgb.empty()
+      ? std::optional<PdfRgb>(ParseRgbHex(el.stroke_rgb))
+      : (!el.borderless ? std::optional<PdfRgb>(PdfRgb{0.35, 0.42, 0.52}) : std::nullopt);
+  for (const auto& gp : el.custom_paths) {
+    const double sx = w / std::max(1.0, gp.width);
+    const double sy = h / std::max(1.0, gp.height);
+    const bool do_fill = gp.fill && fill.has_value();
+    const bool do_stroke = gp.stroke && stroke.has_value();
+    if (!do_fill && !do_stroke) continue;
+    page.stream << "q\n";
+    if (do_fill) page.SetFill(*fill);
+    if (do_stroke) {
+      page.SetStroke(*stroke);
+      page.SetLineWidth(1.2);
+      if (el.dashed_stroke) page.stream << "[4 3] 0 d\n";
+    }
+    double cur_x = x, cur_y = y;
+    for (const auto& cmd : gp.commands) {
+      switch (cmd.op) {
+        case CustomPathOp::MoveTo:
+          cur_x = x + cmd.x * sx;
+          cur_y = y + cmd.y * sy;
+          page.stream << FmtNum(cur_x) << ' ' << FmtNum(page.Y(cur_y)) << " m\n";
+          break;
+        case CustomPathOp::LineTo:
+          cur_x = x + cmd.x * sx;
+          cur_y = y + cmd.y * sy;
+          page.stream << FmtNum(cur_x) << ' ' << FmtNum(page.Y(cur_y)) << " l\n";
+          break;
+        case CustomPathOp::CubicTo: {
+          const double p1x = x + cmd.x1 * sx, p1y = y + cmd.y1 * sy;
+          const double p2x = x + cmd.x2 * sx, p2y = y + cmd.y2 * sy;
+          cur_x = x + cmd.x * sx;
+          cur_y = y + cmd.y * sy;
+          page.stream << FmtNum(p1x) << ' ' << FmtNum(page.Y(p1y)) << ' '
+                      << FmtNum(p2x) << ' ' << FmtNum(page.Y(p2y)) << ' '
+                      << FmtNum(cur_x) << ' ' << FmtNum(page.Y(cur_y)) << " c\n";
+          break;
+        }
+        case CustomPathOp::QuadTo: {
+          const double qx = x + cmd.x1 * sx, qy = y + cmd.y1 * sy;
+          const double ex = x + cmd.x * sx, ey = y + cmd.y * sy;
+          const double c1x = cur_x + (2.0 / 3.0) * (qx - cur_x), c1y = cur_y + (2.0 / 3.0) * (qy - cur_y);
+          const double c2x = ex + (2.0 / 3.0) * (qx - ex), c2y = ey + (2.0 / 3.0) * (qy - ey);
+          cur_x = ex; cur_y = ey;
+          page.stream << FmtNum(c1x) << ' ' << FmtNum(page.Y(c1y)) << ' '
+                      << FmtNum(c2x) << ' ' << FmtNum(page.Y(c2y)) << ' '
+                      << FmtNum(cur_x) << ' ' << FmtNum(page.Y(cur_y)) << " c\n";
+          break;
+        }
+        case CustomPathOp::ArcTo: {
+          const double rx = std::max(0.5, cmd.x * sx);
+          const double ry = std::max(0.5, cmd.y * sy);
+          const double st = cmd.x1 * kPi / 180.0;
+          const double sw = cmd.y1 * kPi / 180.0;
+          const double acx = cur_x - rx * std::cos(st);
+          const double acy = cur_y - ry * std::sin(st);
+          const int segs = std::max(6, static_cast<int>(std::ceil(std::fabs(cmd.y1) / 15.0)));
+          for (int si = 1; si <= segs; ++si) {
+            const double a = st + sw * (static_cast<double>(si) / static_cast<double>(segs));
+            cur_x = acx + rx * std::cos(a);
+            cur_y = acy + ry * std::sin(a);
+            page.stream << FmtNum(cur_x) << ' ' << FmtNum(page.Y(cur_y)) << " l\n";
+          }
+          break;
+        }
+        case CustomPathOp::Close:
+          page.stream << "h\n";
+          break;
+      }
+    }
+    if (do_fill && do_stroke) page.stream << "B\n";
+    else if (do_fill) page.stream << "f\n";
+    else page.stream << "S\n";
+    page.stream << "Q\n";
+  }
+}
+
 void DrawSlideShapeToPdf(PdfPage& page, const SlideElement& el, double x, double y, double w, double h) {
+  if (!el.custom_paths.empty()) {
+    DrawCustomPathsToPdf(page, el, x, y, w, h);
+    return;
+  }
   const std::optional<PdfRgb> fill = !el.fill_rgb.empty()
       ? std::optional<PdfRgb>(ParseRgbHex(el.fill_rgb))
       : std::nullopt;
@@ -1116,15 +1202,22 @@ void RenderPresentationToPdfPages(PdfRenderContext& ctx, const Presentation& pre
         ? PdfRgb{0.94, 0.96, 0.98}
         : PdfRgb{0.12, 0.14, 0.16};
 
-    for (const auto& el : slide.elements) {
-      const double ex = el.x_pt;
-      const double ey = el.y_pt;
-      const double ew = el.width_pt > 1.0 ? el.width_pt : 320.0;
-      const double eh = el.height_pt > 1.0 ? el.height_pt : 80.0;
-
+    auto render_el = [&](auto&& self, const SlideElement& el, double ex, double ey, double ew, double eh) -> void {
+      if ((el.kind == SlideElementKind::Group || el.kind == SlideElementKind::Diagram) && !el.children.empty()) {
+        const double cw = el.child_width_pt > 0.0 ? el.child_width_pt : ew;
+        const double ch = el.child_height_pt > 0.0 ? el.child_height_pt : eh;
+        if (cw <= 0.0 || ch <= 0.0) return;
+        const double sx = ew / cw;
+        const double sy = eh / ch;
+        for (const auto& child : el.children) {
+          self(self, child, ex + (child.x_pt - el.child_x_pt) * sx, ey + (child.y_pt - el.child_y_pt) * sy,
+               child.width_pt * sx, child.height_pt * sy);
+        }
+        return;
+      }
       if (el.kind == SlideElementKind::Chart && el.chart) {
         DrawVectorChart(ctx, p, *el.chart, ex, ey, ew, eh);
-        continue;
+        return;
       }
       if (el.kind == SlideElementKind::Table && el.table) {
         const auto& tbl = *el.table;
@@ -1145,7 +1238,7 @@ void RenderPresentationToPdfPages(PdfRenderContext& ctx, const Presentation& pre
             }
           }
         }
-        continue;
+        return;
       }
       if (el.kind == SlideElementKind::Picture) {
         if (const auto* img = ctx.RegisterImage(el.image_id)) {
@@ -1157,9 +1250,9 @@ void RenderPresentationToPdfPages(PdfRenderContext& ctx, const Presentation& pre
           p.DrawText(ctx, ex + 10.0, ey + eh * 0.5,
                      el.alt_text.empty() ? "[Slide Picture]" : el.alt_text, 10.0, {0.42, 0.46, 0.52});
         }
-        continue;
+        return;
       }
-      if (el.kind == SlideElementKind::Shape || el.shape_kind != SlideShapeKind::None) {
+      if (!el.custom_paths.empty() || el.kind == SlideElementKind::Shape || el.shape_kind != SlideShapeKind::None) {
         DrawSlideShapeToPdf(p, el, ex, ey, ew, eh);
       } else if (!el.fill_rgb.empty()) {
         p.FillRect(ex, ey, ew, eh, ParseRgbHex(el.fill_rgb));
@@ -1198,6 +1291,12 @@ void RenderPresentationToPdfPages(PdfRenderContext& ctx, const Presentation& pre
       if (!el.hyperlink.empty() && opt.include_hyperlinks) {
         p.AddUriLink(ex, ey, ew, eh, el.hyperlink);
       }
+    };
+
+    for (const auto& el : slide.elements) {
+      render_el(render_el, el, el.x_pt, el.y_pt,
+                el.width_pt > 1.0 ? el.width_pt : 320.0,
+                el.height_pt > 1.0 ? el.height_pt : 80.0);
     }
 
     if (opt.include_headers_footers) {

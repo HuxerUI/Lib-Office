@@ -1,8 +1,11 @@
 #include "test_support.h"
 
+#include "internal/zip.h"
+
 #include <huxerui/paint.h>
 
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 using namespace huxerui;
@@ -554,6 +557,255 @@ void TestStage8AnimationTimelineAndTimingRoundTrip() {
   EXPECT(ok_a && ok_b && ok_c);
 }
 
+void TestCustomGeometryAndSmartArtRoundTrip() {
+  // Build a minimal valid PPTX base, then inject a <a:custGeom> shape + hyperlink and two SmartArt diagrams
+  // (slide 1: drawing1.xml via dataModelExt/@relId; slide 2: data2.xml ptLst fallback without drawing xml).
+  auto base = OfficeDocument::CreatePresentation("CustomGeomAndSmartArt");
+  OfficeController bc(base);
+  bc.Presentation().AddSlide();
+  auto base_bytes = bc.Document()->SaveToBytes();
+  EXPECT(base_bytes.Succeeded());
+
+  auto base_pkg = OfficePackage::Open(base_bytes.Value());
+  EXPECT(base_pkg.Succeeded());
+
+  // Re-pack all existing parts, overriding slide1.xml, slide1.xml.rels, slide2.xml, slide2.xml.rels,
+  // and adding ppt/diagrams/data1.xml, ppt/diagrams/drawing1.xml, ppt/diagrams/data2.xml.
+  std::vector<internal::ZipWriteEntry> entries;
+
+  const std::string slide1_xml = R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+       xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+       xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+       xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram">
+  <p:cSld>
+    <p:spTree>
+      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+      <p:grpSpPr/>
+      <p:sp>
+        <p:nvSpPr>
+          <p:cNvPr id="2" name="CustomWave">
+            <a:hlinkClick r:id="rIdH1"/>
+          </p:cNvPr>
+          <p:cNvSpPr/>
+          <p:nvPr/>
+        </p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="914400" y="914400"/><a:ext cx="2743200" cy="1371600"/></a:xfrm>
+          <a:custGeom>
+            <a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/>
+            <a:rect l="0" t="0" r="r" b="b"/>
+            <a:pathLst>
+              <a:path w="200" h="100">
+                <a:moveTo><a:pt x="0" y="50"/></a:moveTo>
+                <a:lnTo><a:pt x="60" y="10"/></a:lnTo>
+                <a:cubicBezTo><a:pt x="80" y="0"/><a:pt x="120" y="100"/><a:pt x="140" y="50"/></a:cubicBezTo>
+                <a:quadBezTo><a:pt x="170" y="20"/><a:pt x="190" y="50"/></a:quadBezTo>
+                <a:arcTo wR="10" hR="10" stAng="0" swAng="5400000"/>
+                <a:close/>
+              </a:path>
+            </a:pathLst>
+          </a:custGeom>
+          <a:solidFill><a:srgbClr val="2563EB"/></a:solidFill>
+          <a:ln w="19050"><a:solidFill><a:srgbClr val="1E3A8A"/></a:solidFill></a:ln>
+        </p:spPr>
+        <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Wave</a:t></a:r></a:p></p:txBody>
+      </p:sp>
+      <p:graphicFrame>
+        <p:nvGraphicFramePr><p:cNvPr id="3" name="SmartArtFlow"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+        <p:xfrm><a:off x="914400" y="2743200"/><a:ext cx="5486400" cy="1828800"/></p:xfrm>
+        <a:graphic>
+          <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram">
+            <dgm:relIds r:dm="rIdD1"/>
+          </a:graphicData>
+        </a:graphic>
+      </p:graphicFrame>
+    </p:spTree>
+  </p:cSld>
+</p:sld>)";
+
+  const std::string slide1_rels = R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://huxerui.dev" TargetMode="External"/>
+  <Relationship Id="rIdD1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData" Target="../diagrams/data1.xml"/>
+  <Relationship Id="rIdDr1" Type="http://schemas.microsoft.com/office/2007/relationships/diagramDrawing" Target="../diagrams/drawing1.xml"/>
+</Relationships>)";
+
+  const std::string data1_xml = R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"
+               xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram">
+  <dgm:ptLst/>
+  <dgm:extLst>
+    <dgm:ext uri="{28A0092B-C50C-407E-A947-70E740481C1C}">
+      <dsp:dataModelExt relId="rIdDr1"/>
+    </dgm:ext>
+  </dgm:extLst>
+</dgm:dataModel>)";
+
+  const std::string drawing1_xml = R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<dsp:drawing xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram"
+             xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <dsp:spTree>
+    <dsp:nvGrpSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr>
+    <dsp:grpSpPr/>
+    <dsp:sp modelId="n1">
+      <dsp:nvSpPr><dsp:cNvPr id="10" name="Node1"/><dsp:cNvSpPr/></dsp:nvSpPr>
+      <dsp:spPr>
+        <a:xfrm><a:off x="0" y="0"/><a:ext cx="2286000" cy="914400"/></a:xfrm>
+        <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
+        <a:solidFill><a:srgbClr val="10B981"/></a:solidFill>
+      </dsp:spPr>
+      <dsp:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Discover</a:t></a:r></a:p></dsp:txBody>
+    </dsp:sp>
+    <dsp:sp modelId="n2">
+      <dsp:nvSpPr><dsp:cNvPr id="11" name="Node2"/><dsp:cNvSpPr/></dsp:nvSpPr>
+      <dsp:spPr>
+        <a:xfrm><a:off x="2743200" y="0"/><a:ext cx="2286000" cy="914400"/></a:xfrm>
+        <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
+        <a:solidFill><a:srgbClr val="3B82F6"/></a:solidFill>
+      </dsp:spPr>
+      <dsp:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Deliver</a:t></a:r></a:p></dsp:txBody>
+    </dsp:sp>
+  </dsp:spTree>
+</dsp:drawing>)";
+
+  const std::string slide2_xml = R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+       xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+       xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+       xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram">
+  <p:cSld>
+    <p:spTree>
+      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+      <p:grpSpPr/>
+      <p:graphicFrame>
+        <p:nvGraphicFramePr><p:cNvPr id="4" name="SmartArtFallback"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+        <p:xfrm><a:off x="914400" y="914400"/><a:ext cx="5486400" cy="1828800"/></p:xfrm>
+        <a:graphic>
+          <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram">
+            <dgm:relIds r:dm="rIdD2"/>
+          </a:graphicData>
+        </a:graphic>
+      </p:graphicFrame>
+    </p:spTree>
+  </p:cSld>
+</p:sld>)";
+
+  const std::string slide2_rels = R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdD2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData" Target="../diagrams/data2.xml"/>
+</Relationships>)";
+
+  const std::string data2_xml = R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"
+               xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <dgm:ptLst>
+    <dgm:pt modelId="doc" type="doc"/>
+    <dgm:pt modelId="p1" type="node"><dgm:t><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Plan</a:t></a:r></a:p></dgm:t></dgm:pt>
+    <dgm:pt modelId="p2" type="node"><dgm:t><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Build</a:t></a:r></a:p></dgm:t></dgm:pt>
+    <dgm:pt modelId="p3" type="node"><dgm:t><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Ship</a:t></a:r></a:p></dgm:t></dgm:pt>
+  </dgm:ptLst>
+</dgm:dataModel>)";
+
+  auto add_str = [&](const std::string& path, const std::string& content) {
+    internal::ZipWriteEntry e;
+    e.path = path;
+    e.data.resize(content.size());
+    if (!content.empty()) std::memcpy(e.data.data(), content.data(), content.size());
+    entries.push_back(std::move(e));
+  };
+
+  for (const auto& path : base_pkg.Value().PartNames()) {
+    if (path == "ppt/slides/slide1.xml" || path == "ppt/slides/_rels/slide1.xml.rels" ||
+        path == "ppt/slides/slide2.xml" || path == "ppt/slides/_rels/slide2.xml.rels") {
+      continue;
+    }
+    auto part = base_pkg.Value().ReadPart(path);
+    EXPECT(part.Succeeded());
+    internal::ZipWriteEntry e;
+    e.path = path;
+    e.data.assign(part.Value().begin(), part.Value().end());
+    entries.push_back(std::move(e));
+  }
+  add_str("ppt/slides/slide1.xml", slide1_xml);
+  add_str("ppt/slides/_rels/slide1.xml.rels", slide1_rels);
+  add_str("ppt/slides/slide2.xml", slide2_xml);
+  add_str("ppt/slides/_rels/slide2.xml.rels", slide2_rels);
+  add_str("ppt/diagrams/data1.xml", data1_xml);
+  add_str("ppt/diagrams/drawing1.xml", drawing1_xml);
+  add_str("ppt/diagrams/data2.xml", data2_xml);
+  auto custom_pptx = internal::BuildZipArchive(entries);
+  EXPECT(custom_pptx.Succeeded());
+
+  // 1. Parse and inspect custom geometry + hyperlink + both SmartArt variants
+  auto opened = OfficeDocument::Open(custom_pptx.Value());
+  EXPECT(opened.Succeeded());
+  const auto* pres = opened.Value().AsPresentation();
+  EXPECT(pres != nullptr && pres->slides.size() == 2);
+
+  const auto& s1 = pres->slides[0].elements;
+  EXPECT(s1.size() == 2);
+  const auto& wave = s1[0];
+  EXPECT(wave.hyperlink == "https://huxerui.dev");
+  EXPECT(wave.custom_paths.size() == 1);
+  EXPECT(Near(wave.custom_paths[0].width, 200.0));
+  EXPECT(Near(wave.custom_paths[0].height, 100.0));
+  EXPECT(wave.custom_paths[0].commands.size() == 6);
+  EXPECT(wave.custom_paths[0].commands[0].op == CustomPathOp::MoveTo);
+  EXPECT(wave.custom_paths[0].commands[1].op == CustomPathOp::LineTo);
+  EXPECT(wave.custom_paths[0].commands[2].op == CustomPathOp::CubicTo);
+  EXPECT(wave.custom_paths[0].commands[3].op == CustomPathOp::QuadTo);
+  EXPECT(wave.custom_paths[0].commands[4].op == CustomPathOp::ArcTo);
+  EXPECT(wave.custom_paths[0].commands[5].op == CustomPathOp::Close);
+
+  const auto& smart1 = s1[1];
+  EXPECT(smart1.kind == SlideElementKind::Diagram);
+  EXPECT(smart1.children.size() == 2);
+  EXPECT(smart1.children[0].PlainText() == "Discover");
+  EXPECT(smart1.children[1].PlainText() == "Deliver");
+
+  const auto& s2 = pres->slides[1].elements;
+  EXPECT(s2.size() == 1);
+  EXPECT(s2[0].kind == SlideElementKind::Diagram);
+  EXPECT(s2[0].children.size() == 3);
+  EXPECT(s2[0].children[0].PlainText() == "Plan");
+  EXPECT(s2[0].children[1].PlainText() == "Build");
+  EXPECT(s2[0].children[2].PlainText() == "Ship");
+
+  // 2. Round-trip save & re-open
+  auto resaved = opened.Value().SaveToBytes();
+  EXPECT(resaved.Succeeded());
+  auto resaved_pkg = OfficePackage::Open(resaved.Value());
+  EXPECT(resaved_pkg.Succeeded());
+  auto rslide1 = resaved_pkg.Value().ReadPart("ppt/slides/slide1.xml");
+  EXPECT(rslide1.Succeeded());
+  const std::string rs1_str(reinterpret_cast<const char*>(rslide1.Value().data()), rslide1.Value().size());
+  EXPECT(rs1_str.find("<a:custGeom>") != std::string::npos);
+  EXPECT(rs1_str.find("<a:cubicBezTo>") != std::string::npos);
+  EXPECT(rs1_str.find("<a:quadBezTo>") != std::string::npos);
+  EXPECT(rs1_str.find("<a:arcTo ") != std::string::npos);
+  EXPECT(rs1_str.find("<p:grpSp>") != std::string::npos);
+
+  auto reopened = OfficeDocument::Open(resaved.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& rs1_els = reopened.Value().AsPresentation()->slides[0].elements;
+  EXPECT(rs1_els.size() == 2);
+  EXPECT(rs1_els[0].custom_paths.size() == 1);
+  EXPECT(rs1_els[0].custom_paths[0].commands.size() == 6);
+  EXPECT(rs1_els[1].children.size() == 2);
+
+  // 3. Export to PDF and verify 2 pages, URI link annotation, and vector content stream
+  auto pdf = OfficeExporter::ToPdf(opened.Value());
+  EXPECT(pdf.Succeeded());
+  const std::string pdf_str(reinterpret_cast<const char*>(pdf.Value().data()), pdf.Value().size());
+  EXPECT(pdf_str.find("https://huxerui.dev") != std::string::npos);
+  EXPECT(pdf_str.find("/Subtype /Link") != std::string::npos);
+  EXPECT(pdf_str.find("/Count 2") != std::string::npos);
+  auto empty_pdf = OfficeExporter::ToPdf(base);
+  EXPECT(empty_pdf.Succeeded());
+  EXPECT(pdf.Value().size() > empty_pdf.Value().size());
+}
+
 } // namespace
 
 void RunPresentationFeatureTests() {
@@ -564,6 +816,7 @@ void RunPresentationFeatureTests() {
   TestSlideHyperlinkEastAsiaAndCommentAuthorsRoundTrip();
   TestPhase4ExpandedShapesRichTextGridAndTimingRoundTrip();
   TestStage8AnimationTimelineAndTimingRoundTrip();
+  TestCustomGeometryAndSmartArtRoundTrip();
   std::printf("Running TestSlideRichTextShapesGroupTableChartsAndRoundTrip...\n");
   TestSlideRichTextShapesGroupTableChartsAndRoundTrip();
   std::printf("Running TestSlideAnimationsMasterPresenterAndRoundTrip...\n");

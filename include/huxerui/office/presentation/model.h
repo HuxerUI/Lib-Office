@@ -190,12 +190,66 @@ struct SlideTextFrame {
   bool operator==(const SlideTextFrame&) const = default;
 };
 
+/// @brief Path drawing primitive inside a DrawingML custom geometry (<a:custGeom>).
+enum class CustomPathOp : std::uint8_t {
+  /// Move current point to (x, y).
+  MoveTo = 0,
+  /// Straight line segment to (x, y).
+  LineTo,
+  /// Cubic Bezier curve through control points (x1, y1), (x2, y2) to (x, y).
+  CubicTo,
+  /// Quadratic Bezier curve through control point (x1, y1) to (x, y).
+  QuadTo,
+  /// Elliptical arc with radii (x = wR, y = hR), start angle x1 deg, sweep angle y1 deg.
+  ArcTo,
+  /// Close the current subpath.
+  Close,
+};
+
+/// @brief One command in a CustomGeometryPath.
+struct CustomPathCommand {
+  /// Primitive operation kind.
+  CustomPathOp op = CustomPathOp::MoveTo;
+  /// Target X coordinate (or horizontal radius wR for ArcTo).
+  double x = 0.0;
+  /// Target Y coordinate (or vertical radius hR for ArcTo).
+  double y = 0.0;
+  /// First control point X (or start angle in degrees for ArcTo).
+  double x1 = 0.0;
+  /// First control point Y (or sweep angle in degrees for ArcTo).
+  double y1 = 0.0;
+  /// Second control point X (CubicTo only).
+  double x2 = 0.0;
+  /// Second control point Y (CubicTo only).
+  double y2 = 0.0;
+
+  bool operator==(const CustomPathCommand&) const = default;
+};
+
+/// @brief Vector path parsed from DrawingML <a:custGeom><a:pathLst><a:path>.
+struct CustomGeometryPath {
+  /// Coordinate space width in path units (scaled to SlideElement::width_pt).
+  double width = 100.0;
+  /// Coordinate space height in path units (scaled to SlideElement::height_pt).
+  double height = 100.0;
+  /// Fill this subpath when true.
+  bool fill = true;
+  /// Stroke this subpath when true.
+  bool stroke = true;
+  /// Ordered path drawing commands.
+  std::vector<CustomPathCommand> commands;
+
+  bool operator==(const CustomGeometryPath&) const = default;
+};
+
 /// @brief One positioned element on a PowerPoint slide.
 struct SlideElement {
   /// Semantic element category.
   SlideElementKind kind = SlideElementKind::Shape;
   /// Vector shape geometry preset when kind == SlideElementKind::Shape.
   SlideShapeKind shape_kind = SlideShapeKind::None;
+  /// Custom DrawingML vector paths (<a:custGeom>) scaled to (width_pt, height_pt).
+  std::vector<CustomGeometryPath> custom_paths;
   /// Click-step entrance animation played in slideshow mode.
   EntranceAnimation entrance_animation = EntranceAnimation::None;
   /// Timing trigger mode when entrance_animation != EntranceAnimation::None.

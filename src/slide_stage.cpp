@@ -519,7 +519,8 @@ void PaintSlideElementWithRotation(const SlidePaintLabels& labels, PaintContext&
 
 void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
                        const SlideElement& el, Rect r, float scale, const StageTheme& theme) {
-  if (el.kind == SlideElementKind::Group) {
+  if (el.kind == SlideElementKind::Group ||
+      (el.kind == SlideElementKind::Diagram && !el.children.empty())) {
     const double width = el.child_width_pt > 0 ? el.child_width_pt : el.width_pt;
     const double height = el.child_height_pt > 0 ? el.child_height_pt : el.height_pt;
     if (width <= 0 || height <= 0) return;
@@ -607,7 +608,67 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
   if (el.dashed_stroke) shape_stroke.dash_pattern = {6.0F * scale, 4.0F * scale};
   const Color shadow_col = Color::Rgb(15, 23, 42, 0.18F);
 
-  if (el.kind == SlideElementKind::Shape && el.shape_kind != SlideShapeKind::None) {
+  if (!el.custom_paths.empty()) {
+    for (const auto& gp : el.custom_paths) {
+      const float sx = r.width / static_cast<float>(std::max(1.0, gp.width));
+      const float sy = r.height / static_cast<float>(std::max(1.0, gp.height));
+      auto map_pt = [&](double px, double py) -> Point {
+        return {r.x + static_cast<float>(px) * sx, r.y + static_cast<float>(py) * sy};
+      };
+      Path path;
+      Point cur{r.x, r.y};
+      for (const auto& cmd : gp.commands) {
+        switch (cmd.op) {
+          case CustomPathOp::MoveTo:
+            cur = map_pt(cmd.x, cmd.y);
+            path.MoveTo(cur);
+            break;
+          case CustomPathOp::LineTo:
+            cur = map_pt(cmd.x, cmd.y);
+            path.LineTo(cur);
+            break;
+          case CustomPathOp::CubicTo: {
+            const Point p1 = map_pt(cmd.x1, cmd.y1);
+            const Point p2 = map_pt(cmd.x2, cmd.y2);
+            const Point p3 = map_pt(cmd.x, cmd.y);
+            path.CubicTo(p1, p2, p3);
+            cur = p3;
+            break;
+          }
+          case CustomPathOp::QuadTo: {
+            const Point qp = map_pt(cmd.x1, cmd.y1);
+            const Point p3 = map_pt(cmd.x, cmd.y);
+            const Point c1{cur.x + (2.0F / 3.0F) * (qp.x - cur.x), cur.y + (2.0F / 3.0F) * (qp.y - cur.y)};
+            const Point c2{p3.x + (2.0F / 3.0F) * (qp.x - p3.x), p3.y + (2.0F / 3.0F) * (qp.y - p3.y)};
+            path.CubicTo(c1, c2, p3);
+            cur = p3;
+            break;
+          }
+          case CustomPathOp::ArcTo: {
+            const float rx = std::max(0.5F, static_cast<float>(cmd.x) * sx);
+            const float ry = std::max(0.5F, static_cast<float>(cmd.y) * sy);
+            const float st_rad = static_cast<float>(cmd.x1 * 3.14159265358979323846 / 180.0);
+            const float sw_rad = static_cast<float>(cmd.y1 * 3.14159265358979323846 / 180.0);
+            const float acx = cur.x - rx * std::cos(st_rad);
+            const float acy = cur.y - ry * std::sin(st_rad);
+            const int segs = std::max(6, static_cast<int>(std::ceil(std::fabs(cmd.y1) / 15.0)));
+            for (int si = 1; si <= segs; ++si) {
+              const float a = st_rad + sw_rad * (static_cast<float>(si) / static_cast<float>(segs));
+              cur = {acx + rx * std::cos(a), acy + ry * std::sin(a)};
+              path.LineTo(cur);
+            }
+            break;
+          }
+          case CustomPathOp::Close:
+            path.Close();
+            break;
+        }
+      }
+      if (el.has_shadow && gp.fill) paint.DrawPathShadow(path, shadow_col, {}, 5.0F * scale);
+      if (gp.fill) paint.FillPath(path, shape_brush);
+      if (gp.stroke) paint.StrokePath(path, stroke_c, shape_stroke);
+    }
+  } else if (el.kind == SlideElementKind::Shape && el.shape_kind != SlideShapeKind::None) {
     if (el.shape_kind == SlideShapeKind::Rectangle) {
       const CornerRadii cr{slide.layout_part.empty() ? 2.0F * scale : 0.0F};
       if (el.has_shadow) paint.DrawShadow(r, shadow_col, {}, 6.0F * scale, 0.0F, cr);

@@ -28,6 +28,9 @@ export namespace huxerui::office {
   using huxerui::office::ConditionalRuleKind;
   using huxerui::office::CsvImportOptions;
   using huxerui::office::CsvOptions;
+  using huxerui::office::CustomGeometryPath;
+  using huxerui::office::CustomPathCommand;
+  using huxerui::office::CustomPathOp;
   using huxerui::office::DataValidationRule;
   using huxerui::office::DefaultPrintOptions;
   using huxerui::office::DefinedName;

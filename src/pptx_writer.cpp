@@ -579,7 +579,8 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       const double ew = positioned ? el.width_pt : 320.0;
       const double eh = positioned ? el.height_pt : 80.0;
 
-      if (el.kind == SlideElementKind::Group) {
+      if (el.kind == SlideElementKind::Group ||
+          (el.kind == SlideElementKind::Diagram && !el.children.empty())) {
         auto group = parent.append_child("p:grpSp");
         auto nv = group.append_child("p:nvGrpSpPr");
         auto cnv = nv.append_child("p:cNvPr");
@@ -849,9 +850,63 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
 
         auto sp_pr = sp.append_child("p:spPr");
         EmitDrawingXfrm(sp_pr, ex, ey, ew, eh, el.rotation_deg, false, &el);
-        auto pg = sp_pr.append_child("a:prstGeom");
-        pg.append_attribute("prst") = PptPrstGeomForShape(el.shape_kind);
-        pg.append_child("a:avLst");
+        if (!el.custom_paths.empty()) {
+          auto cg = sp_pr.append_child("a:custGeom");
+          cg.append_child("a:avLst");
+          cg.append_child("a:gdLst");
+          cg.append_child("a:ahLst");
+          cg.append_child("a:cxnLst");
+          auto rect = cg.append_child("a:rect");
+          rect.append_attribute("l") = "l";
+          rect.append_attribute("t") = "t";
+          rect.append_attribute("r") = "r";
+          rect.append_attribute("b") = "b";
+          auto plst = cg.append_child("a:pathLst");
+          for (const auto& gp : el.custom_paths) {
+            auto pn = plst.append_child("a:path");
+            pn.append_attribute("w") = std::llround(std::max(1.0, gp.width));
+            pn.append_attribute("h") = std::llround(std::max(1.0, gp.height));
+            if (!gp.fill) pn.append_attribute("fill") = "none";
+            if (!gp.stroke) pn.append_attribute("stroke") = "0";
+            for (const auto& cmd : gp.commands) {
+              if (cmd.op == CustomPathOp::MoveTo) {
+                auto pt = pn.append_child("a:moveTo").append_child("a:pt");
+                pt.append_attribute("x") = std::llround(cmd.x);
+                pt.append_attribute("y") = std::llround(cmd.y);
+              } else if (cmd.op == CustomPathOp::LineTo) {
+                auto pt = pn.append_child("a:lnTo").append_child("a:pt");
+                pt.append_attribute("x") = std::llround(cmd.x);
+                pt.append_attribute("y") = std::llround(cmd.y);
+              } else if (cmd.op == CustomPathOp::CubicTo) {
+                auto cb = pn.append_child("a:cubicBezTo");
+                auto p1 = cb.append_child("a:pt");
+                p1.append_attribute("x") = std::llround(cmd.x1); p1.append_attribute("y") = std::llround(cmd.y1);
+                auto p2 = cb.append_child("a:pt");
+                p2.append_attribute("x") = std::llround(cmd.x2); p2.append_attribute("y") = std::llround(cmd.y2);
+                auto p3 = cb.append_child("a:pt");
+                p3.append_attribute("x") = std::llround(cmd.x); p3.append_attribute("y") = std::llround(cmd.y);
+              } else if (cmd.op == CustomPathOp::QuadTo) {
+                auto qb = pn.append_child("a:quadBezTo");
+                auto p1 = qb.append_child("a:pt");
+                p1.append_attribute("x") = std::llround(cmd.x1); p1.append_attribute("y") = std::llround(cmd.y1);
+                auto p2 = qb.append_child("a:pt");
+                p2.append_attribute("x") = std::llround(cmd.x); p2.append_attribute("y") = std::llround(cmd.y);
+              } else if (cmd.op == CustomPathOp::ArcTo) {
+                auto ac = pn.append_child("a:arcTo");
+                ac.append_attribute("wR") = std::llround(cmd.x);
+                ac.append_attribute("hR") = std::llround(cmd.y);
+                ac.append_attribute("stAng") = std::llround(cmd.x1 * 60000.0);
+                ac.append_attribute("swAng") = std::llround(cmd.y1 * 60000.0);
+              } else if (cmd.op == CustomPathOp::Close) {
+                pn.append_child("a:close");
+              }
+            }
+          }
+        } else {
+          auto pg = sp_pr.append_child("a:prstGeom");
+          pg.append_attribute("prst") = PptPrstGeomForShape(el.shape_kind);
+          pg.append_child("a:avLst");
+        }
         const std::string frgb = NormalizeRgb6(el.fill_rgb);
         const std::string grgb = NormalizeRgb6(el.gradient_end_rgb);
         const int alpha_val = static_cast<int>(std::llround(std::clamp(el.opacity, 0.1, 1.0) * 100000.0));
