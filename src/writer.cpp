@@ -196,14 +196,21 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch, bool include_sheet_
     std::vector<const SeriesRef*> items;
   };
   std::vector<PlotGroup> groups;
-  const bool is_pie_only = (ch.kind == ChartKind::Pie && !ch.IsComboOrDualAxis());
+  const bool is_pie_only = ((ch.kind == ChartKind::Pie || ch.kind == ChartKind::Doughnut) && !ch.IsComboOrDualAxis());
   if (is_pie_only) {
-    PlotGroup g{.kind = ChartKind::Pie, .secondary = false};
+    PlotGroup g{.kind = ch.kind, .secondary = false};
+    for (const auto& s : all_series) g.items.push_back(&s);
+    groups.push_back(std::move(g));
+  } else if (ch.kind == ChartKind::Radar && !ch.IsComboOrDualAxis()) {
+    PlotGroup g{.kind = ChartKind::Radar, .secondary = false};
     for (const auto& s : all_series) g.items.push_back(&s);
     groups.push_back(std::move(g));
   } else {
     for (const auto& s : all_series) {
-      ChartKind gk = (s.kind == ChartKind::Pie || s.kind == ChartKind::Combo) ? ChartKind::Bar : s.kind;
+      ChartKind gk = (s.kind == ChartKind::Pie || s.kind == ChartKind::Doughnut ||
+                      s.kind == ChartKind::Radar || s.kind == ChartKind::Combo)
+                         ? ChartKind::Bar
+                         : s.kind;
       auto it = std::find_if(groups.begin(), groups.end(), [&](const PlotGroup& g) {
         return g.kind == gk && g.secondary == s.secondary;
       });
@@ -219,9 +226,16 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch, bool include_sheet_
   for (const auto& g : groups) {
     if (g.secondary) any_secondary = true;
     pugi::xml_node chart_type_node;
-    if (g.kind == ChartKind::Pie) {
+    if (g.kind == ChartKind::Doughnut) {
+      chart_type_node = plot.append_child("c:doughnutChart");
+      chart_type_node.append_child("c:varyColors").append_attribute("val") = "1";
+      chart_type_node.append_child("c:holeSize").append_attribute("val") = "50";
+    } else if (g.kind == ChartKind::Pie) {
       chart_type_node = plot.append_child("c:pieChart");
       chart_type_node.append_child("c:varyColors").append_attribute("val") = "1";
+    } else if (g.kind == ChartKind::Radar) {
+      chart_type_node = plot.append_child("c:radarChart");
+      chart_type_node.append_child("c:radarStyle").append_attribute("val") = "marker";
     } else if (g.kind == ChartKind::Line) {
       chart_type_node = plot.append_child("c:lineChart");
       chart_type_node.append_child("c:grouping").append_attribute("val") = "standard";
@@ -283,6 +297,9 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch, bool include_sheet_
         char vbuf[64];
         std::snprintf(vbuf, sizeof(vbuf), "%.12g", vals[k]);
         pt.append_child("c:v").text().set(vbuf);
+      }
+      if (ch.show_trendline && sr->idx == 0 && !is_pie_only && g.kind != ChartKind::Radar) {
+        ser.append_child("c:trendline").append_child("c:trendlineType").append_attribute("val") = "linear";
       }
     }
 

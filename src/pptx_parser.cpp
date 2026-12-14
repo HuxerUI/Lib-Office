@@ -440,7 +440,9 @@ std::optional<OfficeChart> ParsePptChartPart(const PackageImpl& pkg, const std::
     if (child.type() != pugi::node_element) continue;
     const std::string_view cn = NodeLocalName(child);
     std::optional<ChartKind> ck;
-    if (cn == "pieChart" || cn == "pie3DChart" || cn == "doughnutChart") ck = ChartKind::Pie;
+    if (cn == "doughnutChart") ck = ChartKind::Doughnut;
+    else if (cn == "pieChart" || cn == "pie3DChart") ck = ChartKind::Pie;
+    else if (cn == "radarChart") ck = ChartKind::Radar;
     else if (cn == "areaChart" || cn == "area3DChart") ck = ChartKind::Area;
     else if (cn == "scatterChart" || cn == "bubbleChart") ck = ChartKind::Scatter;
     else if (cn == "lineChart" || cn == "line3DChart") ck = ChartKind::Line;
@@ -475,6 +477,7 @@ std::optional<OfficeChart> ParsePptChartPart(const PackageImpl& pkg, const std::
     }
     for (pugi::xml_node ser : pn.node.children()) {
       if (ser.type() != pugi::node_element || NodeLocalName(ser) != "ser") continue;
+      if (FindChildLocal(ser, "trendline")) ch.show_trendline = true;
       std::string sname;
       if (auto tx = FindChildLocal(ser, "tx")) collect_local(collect_local, tx, "v", sname);
       auto sp = FindChildLocal(ser, "spPr");

@@ -493,7 +493,9 @@ void InspectDrawing(DocxCtx& ctx, pugi::xml_node node, OfficeParagraph& para,
                   if (child.type() != pugi::node_element) continue;
                   const auto cname = NodeLocalName(child);
                   std::optional<ChartKind> ck;
-                  if (cname == "pieChart" || cname == "pie3DChart" || cname == "doughnutChart") ck = ChartKind::Pie;
+                  if (cname == "doughnutChart") ck = ChartKind::Doughnut;
+                  else if (cname == "pieChart" || cname == "pie3DChart") ck = ChartKind::Pie;
+                  else if (cname == "radarChart") ck = ChartKind::Radar;
                   else if (cname == "areaChart" || cname == "area3DChart") ck = ChartKind::Area;
                   else if (cname == "scatterChart" || cname == "bubbleChart") ck = ChartKind::Scatter;
                   else if (cname == "lineChart" || cname == "line3DChart") ck = ChartKind::Line;
@@ -533,6 +535,7 @@ void InspectDrawing(DocxCtx& ctx, pugi::xml_node node, OfficeParagraph& para,
                     }
                     for (pugi::xml_node ser : pn.node.children()) {
                       if (ser.type() != pugi::node_element || NodeLocalName(ser) != "ser") continue;
+                      if (FindChildLocal(ser, "trendline")) ch.show_trendline = true;
                       std::string sname;
                       if (auto tx = FindChildLocal(ser, "tx")) {
                         if (auto v = FindDescendantLocal(tx, "v")) sname = v.text().as_string();

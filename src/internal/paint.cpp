@@ -441,6 +441,191 @@ TextAlign ToTextAlign(ParagraphAlign align) {
   }
 }
 
+bool ComputeLinearTrendline(const std::vector<double>& vals, double& slope, double& intercept) {
+  double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+  std::size_t n = 0;
+  for (std::size_t i = 0; i < vals.size(); ++i) {
+    if (!std::isfinite(vals[i])) continue;
+    const double x = static_cast<double>(i);
+    sx += x;
+    sy += vals[i];
+    sxx += x * x;
+    sxy += x * vals[i];
+    ++n;
+  }
+  if (n < 2) return false;
+  const double dn = static_cast<double>(n);
+  const double denom = dn * sxx - sx * sx;
+  if (std::fabs(denom) < 1e-12) return false;
+  slope = (dn * sxy - sx * sy) / denom;
+  intercept = (sy - slope * sx) / dn;
+  return std::isfinite(slope) && std::isfinite(intercept);
+}
+
+void PaintDoughnut(PaintContext& paint, const OfficeChart& chart, Rect area, float scale, Color primary, Color ink) {
+  double sum = 0.0;
+  for (double v : chart.values) {
+    if (std::isfinite(v) && v > 0.0) sum += v;
+  }
+  if (sum <= 1e-9) return;
+  const bool show_leg = chart.show_legend && area.width >= 150.0F * scale;
+  const float leg_w = show_leg ? std::min(110.0F * scale, area.width * 0.36F) : 0.0F;
+  const float avail_w = std::max(24.0F * scale, area.width - leg_w - 8.0F * scale);
+  const float r_out = std::min(avail_w, area.height) * 0.44F;
+  const float r_in = r_out * 0.54F;
+  const float cx = area.x + avail_w * 0.5F;
+  const float cy = area.y + area.height * 0.5F;
+  constexpr float kPiF = 3.14159265358979F;
+  float angle = -kPiF * 0.5F;
+  for (std::size_t i = 0; i < chart.values.size(); ++i) {
+    const double v = (std::isfinite(chart.values[i]) && chart.values[i] > 0.0) ? chart.values[i] : 0.0;
+    if (v <= 0.0) continue;
+    const float span = static_cast<float>(v / sum) * 2.0F * kPiF;
+    const int steps = std::clamp(static_cast<int>(std::ceil(span / 0.14F)), 4, 64);
+    Path slice;
+    for (int s = 0; s <= steps; ++s) {
+      const float a = angle + span * (static_cast<float>(s) / static_cast<float>(steps));
+      const Point p{cx + std::cos(a) * r_out, cy + std::sin(a) * r_out};
+      if (s == 0) slice.MoveTo(p);
+      else slice.LineTo(p);
+    }
+    for (int s = steps; s >= 0; --s) {
+      const float a = angle + span * (static_cast<float>(s) / static_cast<float>(steps));
+      slice.LineTo({cx + std::cos(a) * r_in, cy + std::sin(a) * r_in});
+    }
+    slice.Close();
+    const Color c = SeriesPaletteColor(i, primary);
+    paint.FillPath(slice, c);
+    paint.StrokePath(slice, Color::White(), StrokeStyle{.width = 1.2F * scale});
+    if (chart.show_data_labels && span > 0.25F) {
+      const float mid = angle + span * 0.5F;
+      const float rm = (r_in + r_out) * 0.5F;
+      paint.DrawText({cx + std::cos(mid) * rm - 18.0F * scale, cy + std::sin(mid) * rm - 7.0F * scale,
+                      36.0F * scale, 14.0F * scale},
+                     FormatAxisTick(v), TextStyle{Font::System(7.5F * scale).WithWeight(FontWeight::SemiBold), Color::White()},
+                     TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+    }
+    angle += span;
+  }
+  if (show_leg) {
+    const float lx = area.x + avail_w + 8.0F * scale;
+    float ly = area.y + 8.0F * scale;
+    for (std::size_t i = 0; i < chart.values.size() && ly + 14.0F * scale <= area.y + area.height; ++i) {
+      const std::string lbl = i < chart.categories.size() ? chart.categories[i] : ("S" + std::to_string(i + 1));
+      paint.DrawRect({lx, ly + 2.0F * scale, 8.0F * scale, 8.0F * scale}, SeriesPaletteColor(i, primary), CornerRadii{2.0F});
+      paint.DrawText({lx + 12.0F * scale, ly, leg_w - 14.0F * scale, 13.0F * scale}, lbl,
+                     TextStyle{Font::System(8.5F * scale), ink},
+                     TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+      ly += 15.0F * scale;
+    }
+  }
+}
+
+void PaintRadar(PaintContext& paint, const std::string& series_label, const OfficeChart& chart, Rect area, float scale,
+                Color primary, Color ink, Color muted, Color grid_line) {
+  std::size_t n = std::max(chart.categories.size(), chart.values.size());
+  for (const auto& es : chart.extra_series) n = std::max(n, es.values.size());
+  if (n < 3) return;
+  double max_v = 1.0;
+  for (double v : chart.values) if (std::isfinite(v)) max_v = std::max(max_v, std::fabs(v));
+  for (const auto& es : chart.extra_series) {
+    for (double v : es.values) if (std::isfinite(v)) max_v = std::max(max_v, std::fabs(v));
+  }
+  const float cx = area.x + area.width * 0.5F;
+  const float cy = area.y + area.height * 0.52F;
+  const float r = std::max(16.0F * scale, std::min(area.width, area.height) * 0.36F);
+  constexpr float kPiF = 3.14159265358979F;
+
+  for (int ring = 1; ring <= 4; ++ring) {
+    const float rr = r * (static_cast<float>(ring) / 4.0F);
+    Path web;
+    for (std::size_t i = 0; i < n; ++i) {
+      const float a = -kPiF * 0.5F + 2.0F * kPiF * static_cast<float>(i) / static_cast<float>(n);
+      const Point pt{cx + std::cos(a) * rr, cy + std::sin(a) * rr};
+      if (i == 0) web.MoveTo(pt);
+      else web.LineTo(pt);
+    }
+    web.Close();
+    paint.StrokePath(web, grid_line, StrokeStyle{.width = 0.85F * scale});
+  }
+  for (std::size_t i = 0; i < n; ++i) {
+    const float a = -kPiF * 0.5F + 2.0F * kPiF * static_cast<float>(i) / static_cast<float>(n);
+    paint.DrawLine({cx, cy}, {cx + std::cos(a) * r, cy + std::sin(a) * r}, grid_line, StrokeStyle{.width = 0.8F * scale});
+    const std::string lbl = i < chart.categories.size() ? chart.categories[i] : ("#" + std::to_string(i + 1));
+    const float lx = cx + std::cos(a) * (r + 14.0F * scale);
+    const float ly = cy + std::sin(a) * (r + 12.0F * scale);
+    paint.DrawText({lx - 26.0F * scale, ly - 7.0F * scale, 52.0F * scale, 14.0F * scale}, lbl,
+                   TextStyle{Font::System(8.0F * scale), muted},
+                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+  }
+
+  auto draw_radar_series = [&](const std::vector<double>& vals, Color c) {
+    if (vals.empty()) return;
+    Path poly;
+    for (std::size_t i = 0; i < n; ++i) {
+      const double v = (i < vals.size() && std::isfinite(vals[i]) && vals[i] > 0.0) ? vals[i] : 0.0;
+      const float rr = r * static_cast<float>(std::clamp(v / max_v, 0.0, 1.0));
+      const float a = -kPiF * 0.5F + 2.0F * kPiF * static_cast<float>(i) / static_cast<float>(n);
+      const Point pt{cx + std::cos(a) * rr, cy + std::sin(a) * rr};
+      if (i == 0) poly.MoveTo(pt);
+      else poly.LineTo(pt);
+    }
+    poly.Close();
+    paint.FillPath(poly, Color{c.red, c.green, c.blue, 0.22F});
+    paint.StrokePath(poly, c, StrokeStyle{.width = 1.8F * scale});
+    for (std::size_t i = 0; i < n; ++i) {
+      const double v = (i < vals.size() && std::isfinite(vals[i]) && vals[i] > 0.0) ? vals[i] : 0.0;
+      const float rr = r * static_cast<float>(std::clamp(v / max_v, 0.0, 1.0));
+      const float a = -kPiF * 0.5F + 2.0F * kPiF * static_cast<float>(i) / static_cast<float>(n);
+      const Point pt{cx + std::cos(a) * rr, cy + std::sin(a) * rr};
+      paint.DrawCircle(pt, 2.6F * scale, c);
+      if (chart.show_data_labels) {
+        paint.DrawText({pt.x - 14.0F * scale, pt.y - 12.0F * scale, 28.0F * scale, 11.0F * scale},
+                       FormatAxisTick(v), TextStyle{Font::System(7.0F * scale), ink},
+                       TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+      }
+    }
+  };
+  draw_radar_series(chart.values, primary);
+  for (std::size_t i = 0; i < chart.extra_series.size(); ++i) {
+    const auto& es = chart.extra_series[i];
+    draw_radar_series(es.values, ParseHexColor(es.color_rgb, SeriesPaletteColor(i + 1, primary)));
+  }
+  (void)series_label;
+}
+
+void PaintTrendlineOverlay(PaintContext& paint, const OfficeChart& chart, Rect area, float scale, Color primary) {
+  if (!chart.show_trendline || chart.values.size() < 2) return;
+  double slope = 0.0, intercept = 0.0;
+  if (!ComputeLinearTrendline(chart.values, slope, intercept)) return;
+  double min_v = 0.0, max_v = 0.0;
+  for (double v : chart.values) {
+    if (!std::isfinite(v)) continue;
+    min_v = std::min(min_v, v);
+    max_v = std::max(max_v, v);
+  }
+  if (max_v <= min_v) max_v = min_v + 1.0;
+  const float pad_l = 38.0F * scale, pad_r = 12.0F * scale, pad_t = 18.0F * scale, pad_b = 24.0F * scale;
+  if (area.width <= pad_l + pad_r + 16.0F * scale || area.height <= pad_t + pad_b + 16.0F * scale) return;
+  const Rect plot{area.x + pad_l, area.y + pad_t, area.width - pad_l - pad_r, area.height - pad_t - pad_b};
+  const double y0 = intercept;
+  const double y1 = intercept + slope * static_cast<double>(chart.values.size() - 1);
+  auto map_y = [&](double v) {
+    const float t = static_cast<float>(std::clamp((v - min_v) / (max_v - min_v), 0.0, 1.0));
+    return plot.y + plot.height * (1.0F - t);
+  };
+  const Point p0{plot.x + plot.width * 0.05F, map_y(y0)};
+  const Point p1{plot.x + plot.width * 0.95F, map_y(y1)};
+  const int segs = 12;
+  for (int i = 0; i < segs; i += 2) {
+    const float t0 = static_cast<float>(i) / static_cast<float>(segs);
+    const float t1 = static_cast<float>(std::min(segs, i + 1)) / static_cast<float>(segs);
+    paint.DrawLine({p0.x + (p1.x - p0.x) * t0, p0.y + (p1.y - p0.y) * t0},
+                   {p0.x + (p1.x - p0.x) * t1, p0.y + (p1.y - p0.y) * t1},
+                   Color{primary.red, primary.green, primary.blue, 0.85F}, StrokeStyle{.width = 1.6F * scale});
+  }
+}
+
 void PaintOfficeChartPlot(PaintContext& paint,
                           const std::string& series_label,
                           const OfficeChart& chart,
@@ -474,6 +659,7 @@ void PaintOfficeChartPlot(PaintContext& paint,
         if (chart.horizontal_bars) spec.orientation = ChartOrientation::Horizontal;
         if (chart.stacked) spec.mode = chart.percent_stacked ? BarMode::PercentStacked : BarMode::Stacked;
         PaintSeries(paint, series_label, chart, area, primary, options, std::move(spec));
+        if (!chart.horizontal_bars && !chart.stacked) PaintTrendlineOverlay(paint, chart, area, scale, primary);
         break;
       }
     case ChartKind::Line: {
@@ -481,23 +667,33 @@ void PaintOfficeChartPlot(PaintContext& paint,
       spec.y_axis = ChartAxis::Linear().IncludeZero();
       spec.style.marker = {.shape = ChartMarkerShape::Circle, .visible = true, .stroke = Brush(Color::White())};
       PaintSeries(paint, series_label, chart, area, primary, options, std::move(spec));
+      PaintTrendlineOverlay(paint, chart, area, scale, primary);
       break;
     }
     case ChartKind::Pie:
       PaintPie(paint, chart, area, primary, options);
+      break;
+    case ChartKind::Doughnut:
+      PaintDoughnut(paint, chart, area, scale, primary, ink);
+      break;
+    case ChartKind::Radar:
+      PaintRadar(paint, series_label, chart, area, scale, primary, ink, muted, grid_line);
       break;
     case ChartKind::Area: {
       AreaChartSpec spec;
       spec.y_axis = ChartAxis::Linear().IncludeZero();
       if (chart.stacked) spec.mode = chart.percent_stacked ? AreaMode::PercentStacked : AreaMode::Stacked;
       PaintSeries(paint, series_label, chart, area, primary, options, std::move(spec));
+      if (!chart.stacked) PaintTrendlineOverlay(paint, chart, area, scale, primary);
       break;
     }
     case ChartKind::Scatter:
       PaintScatter(paint, series_label, chart, area, primary, options);
+      PaintTrendlineOverlay(paint, chart, area, scale, primary);
       break;
     case ChartKind::Combo:
       PaintComboOrDualAxis(paint, series_label, chart, area, scale, primary, ink, muted, grid_line);
+      PaintTrendlineOverlay(paint, chart, area, scale, primary);
       break;
   }
 }

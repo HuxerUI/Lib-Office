@@ -522,7 +522,7 @@ void DrawVectorChart(PdfRenderContext& ctx, PdfPage& page, const OfficeChart& ch
   const double plot_w = std::max(40.0, w - (has_sec ? 78.0 : 52.0));
   const double plot_h = std::max(40.0, h - 54.0);
 
-  if (ch.kind == ChartKind::Pie && !ch.IsComboOrDualAxis()) {
+  if ((ch.kind == ChartKind::Pie || ch.kind == ChartKind::Doughnut) && !ch.IsComboOrDualAxis()) {
     const auto& vals = *all_series.front();
     double sum = 0.0;
     for (double v : vals) if (std::isfinite(v) && v > 0.0) sum += v;
@@ -549,6 +549,54 @@ void DrawVectorChart(PdfRenderContext& ctx, PdfPage& page, const OfficeChart& ch
         page.DrawText(ctx, cx + r + 28.0, ly, ch.categories[i], 8.5, {0.25, 0.28, 0.32});
       }
       angle += span;
+    }
+    if (ch.kind == ChartKind::Doughnut) {
+      const double hr = r * 0.52;
+      page.DrawEllipse(cx - hr, cy - hr, hr * 2.0, hr * 2.0, PdfRgb{0.985, 0.99, 0.995}, std::nullopt);
+    }
+    return;
+  }
+
+  if (ch.kind == ChartKind::Radar && !ch.IsComboOrDualAxis()) {
+    std::size_t n = std::max(ch.categories.size(), ch.values.size());
+    for (const auto& es : ch.extra_series) n = std::max(n, es.values.size());
+    if (n < 3) return;
+    double rmax = 1.0;
+    for (const auto* sv : all_series) {
+      for (double v : *sv) if (std::isfinite(v)) rmax = std::max(rmax, std::fabs(v));
+    }
+    const double cx = plot_x + plot_w * 0.5;
+    const double cy = plot_y + plot_h * 0.52;
+    const double rad = std::min(plot_w, plot_h) * 0.38;
+    for (int ring = 1; ring <= 4; ++ring) {
+      const double rr = rad * (static_cast<double>(ring) / 4.0);
+      std::vector<std::pair<double, double>> web;
+      for (std::size_t i = 0; i < n; ++i) {
+        const double a = -kPi * 0.5 + 2.0 * kPi * static_cast<double>(i) / static_cast<double>(n);
+        web.emplace_back(cx + std::cos(a) * rr, cy + std::sin(a) * rr);
+      }
+      page.FillAndStrokePolygon(web, std::nullopt, PdfRgb{0.84, 0.87, 0.91}, 0.5);
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+      const double a = -kPi * 0.5 + 2.0 * kPi * static_cast<double>(i) / static_cast<double>(n);
+      page.DrawLine(cx, cy, cx + std::cos(a) * rad, cy + std::sin(a) * rad, {0.84, 0.87, 0.91}, 0.5);
+      if (i < ch.categories.size()) {
+        page.DrawText(ctx, cx + std::cos(a) * (rad + 10.0) - 14.0, cy + std::sin(a) * (rad + 10.0) + 3.0,
+                      ch.categories[i], 7.5, {0.35, 0.40, 0.46});
+      }
+    }
+    for (std::size_t si = 0; si < all_series.size(); ++si) {
+      const auto& vals = *all_series[si];
+      std::vector<std::pair<double, double>> poly;
+      for (std::size_t i = 0; i < n; ++i) {
+        const double v = (i < vals.size() && std::isfinite(vals[i]) && vals[i] > 0.0) ? vals[i] : 0.0;
+        const double rr = rad * std::clamp(v / rmax, 0.0, 1.0);
+        const double a = -kPi * 0.5 + 2.0 * kPi * static_cast<double>(i) / static_cast<double>(n);
+        poly.emplace_back(cx + std::cos(a) * rr, cy + std::sin(a) * rr);
+      }
+      const PdfRgb col = kSeriesPalette[si % 6];
+      const PdfRgb tint{col.r * 0.22 + 0.78, col.g * 0.22 + 0.78, col.b * 0.22 + 0.78};
+      page.FillAndStrokePolygon(poly, tint, col, 1.4);
     }
     return;
   }
@@ -619,14 +667,58 @@ void DrawVectorChart(PdfRenderContext& ctx, PdfPage& page, const OfficeChart& ch
     }
   }
   if (!bars.empty()) {
-    const double bar_w = std::max(4.0, (slot_w * 0.72) / static_cast<double>(bars.size()));
-    for (std::size_t bi = 0; bi < bars.size(); ++bi) {
-      const auto& vals = *bars[bi]->vals;
-      const double mv = scale_of(bars[bi]->secondary);
-      for (std::size_t i = 0; i < vals.size(); ++i) {
-        const double bh = plot_h * std::clamp(vals[i] / mv, 0.0, 1.0);
-        const double bx = plot_x + static_cast<double>(i) * slot_w + slot_w * 0.14 + static_cast<double>(bi) * bar_w;
-        page.FillRect(bx, plot_y + plot_h - bh, bar_w - 1.5, bh, bars[bi]->color);
+    if (ch.horizontal_bars && !ch.IsComboOrDualAxis()) {
+      const double cat_h = plot_h / static_cast<double>(cat_count);
+      const double bh = std::max(4.0, (cat_h * 0.72) / static_cast<double>(bars.size()));
+      for (std::size_t bi = 0; bi < bars.size(); ++bi) {
+        const auto& vals = *bars[bi]->vals;
+        for (std::size_t i = 0; i < vals.size(); ++i) {
+          const double bw = plot_w * std::clamp(vals[i] / max_val, 0.0, 1.0);
+          const double by = plot_y + static_cast<double>(i) * cat_h + cat_h * 0.14 + static_cast<double>(bi) * bh;
+          page.FillRect(plot_x, by, bw, std::max(1.5, bh - 1.5), bars[bi]->color);
+          if (ch.show_data_labels) {
+            char dbuf[32];
+            std::snprintf(dbuf, sizeof(dbuf), "%.4g", vals[i]);
+            page.DrawText(ctx, plot_x + bw + 3.0, by + bh * 0.7, dbuf, 7.0, {0.25, 0.30, 0.36});
+          }
+        }
+      }
+    } else if (ch.stacked && !ch.IsComboOrDualAxis()) {
+      double stack_max = 1.0;
+      std::vector<double> totals(cat_count, 0.0);
+      for (const auto* b : bars) {
+        for (std::size_t i = 0; i < b->vals->size(); ++i) totals[i] += std::max(0.0, (*b->vals)[i]);
+      }
+      for (double t : totals) stack_max = std::max(stack_max, t);
+      const double bw = std::max(6.0, slot_w * 0.64);
+      std::vector<double> acc(cat_count, 0.0);
+      for (const auto* b : bars) {
+        const auto& vals = *b->vals;
+        for (std::size_t i = 0; i < vals.size(); ++i) {
+          const double v = std::max(0.0, vals[i]);
+          const double denom = ch.percent_stacked ? std::max(1e-9, totals[i]) : stack_max;
+          const double y0 = plot_y + plot_h * (1.0 - std::clamp(acc[i] / denom, 0.0, 1.0));
+          acc[i] += v;
+          const double y1 = plot_y + plot_h * (1.0 - std::clamp(acc[i] / denom, 0.0, 1.0));
+          const double bx = plot_x + static_cast<double>(i) * slot_w + (slot_w - bw) * 0.5;
+          page.FillRect(bx, y1, bw, std::max(1.0, y0 - y1), b->color);
+        }
+      }
+    } else {
+      const double bar_w = std::max(4.0, (slot_w * 0.72) / static_cast<double>(bars.size()));
+      for (std::size_t bi = 0; bi < bars.size(); ++bi) {
+        const auto& vals = *bars[bi]->vals;
+        const double mv = scale_of(bars[bi]->secondary);
+        for (std::size_t i = 0; i < vals.size(); ++i) {
+          const double bh = plot_h * std::clamp(vals[i] / mv, 0.0, 1.0);
+          const double bx = plot_x + static_cast<double>(i) * slot_w + slot_w * 0.14 + static_cast<double>(bi) * bar_w;
+          page.FillRect(bx, plot_y + plot_h - bh, bar_w - 1.5, bh, bars[bi]->color);
+          if (ch.show_data_labels) {
+            char dbuf[32];
+            std::snprintf(dbuf, sizeof(dbuf), "%.4g", vals[i]);
+            page.DrawText(ctx, bx, plot_y + plot_h - bh - 3.0, dbuf, 7.0, {0.25, 0.30, 0.36});
+          }
+        }
       }
     }
   }
@@ -650,6 +742,26 @@ void DrawVectorChart(PdfRenderContext& ctx, PdfPage& page, const OfficeChart& ch
         const double py = plot_y + plot_h * (1.0 - std::clamp(vals[i] / mv, 0.0, 1.0));
         page.DrawEllipse(px - 2.5, py - 2.5, 5.0, 5.0, item.color, PdfRgb{1.0, 1.0, 1.0}, 0.6);
       }
+    }
+  }
+  if (ch.show_trendline && ch.values.size() >= 2 && !ch.horizontal_bars && !ch.stacked) {
+    double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+    std::size_t cnt = 0;
+    for (std::size_t i = 0; i < ch.values.size(); ++i) {
+      if (!std::isfinite(ch.values[i])) continue;
+      const double xi = static_cast<double>(i);
+      sx += xi; sy += ch.values[i]; sxx += xi * xi; sxy += xi * ch.values[i];
+      ++cnt;
+    }
+    const double denom = static_cast<double>(cnt) * sxx - sx * sx;
+    if (cnt >= 2 && std::fabs(denom) > 1e-12) {
+      const double slope = (static_cast<double>(cnt) * sxy - sx * sy) / denom;
+      const double intercept = (sy - slope * sx) / static_cast<double>(cnt);
+      const double y0 = plot_y + plot_h * (1.0 - std::clamp(intercept / max_val, 0.0, 1.0));
+      const double y1 = plot_y + plot_h * (1.0 - std::clamp((intercept + slope * static_cast<double>(ch.values.size() - 1)) / max_val, 0.0, 1.0));
+      page.DrawLine(plot_x + 0.5 * slot_w, y0,
+                    plot_x + (static_cast<double>(ch.values.size() - 1) + 0.5) * slot_w, y1,
+                    kSeriesPalette[0], 1.2, true);
     }
   }
   for (std::size_t i = 0; i < ch.categories.size(); ++i) {

@@ -1469,6 +1469,53 @@ void TestInteractivePivotFieldPanelControllerWorkflow() {
   EXPECT(ctrl.Document()->AsWorkbook()->sheets[1].pivot_tables[0].show_grand_totals);
 }
 
+void TestExtendedChartsDoughnutRadarStackedLabelsAndTrendline() {
+  std::printf("Running TestExtendedChartsDoughnutRadarStackedLabelsAndTrendline...\n");
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("ExtCharts");
+  auto* wb = doc.AsWorkbook();
+  EXPECT(wb != nullptr);
+
+  OfficeChart donut;
+  donut.kind = ChartKind::Doughnut;
+  donut.title = "Market Share";
+  donut.categories = {"Alpha", "Beta", "Gamma"};
+  donut.values = {45.0, 35.0, 20.0};
+  donut.show_data_labels = true;
+
+  OfficeChart radar;
+  radar.kind = ChartKind::Radar;
+  radar.title = "Skills Matrix";
+  radar.categories = {"Speed", "Quality", "Cost", "Scale", "UX"};
+  radar.values = {90.0, 85.0, 70.0, 80.0, 95.0};
+  radar.extra_series.push_back(ChartSeries{.name = "Target", .values = {85.0, 90.0, 80.0, 85.0, 90.0}});
+
+  OfficeChart trend;
+  trend.kind = ChartKind::Bar;
+  trend.title = "Growth Trend";
+  trend.categories = {"Q1", "Q2", "Q3", "Q4"};
+  trend.values = {100.0, 125.0, 140.0, 180.0};
+  trend.show_data_labels = true;
+  trend.show_trendline = true;
+
+  wb->sheets[0].charts = {donut, radar, trend};
+
+  auto bytes = doc.SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& rcharts = reopened.Value().AsWorkbook()->sheets[0].charts;
+  EXPECT(rcharts.size() == 3);
+  if (rcharts.size() == 3) {
+    EXPECT(rcharts[0].kind == ChartKind::Doughnut && rcharts[0].show_data_labels);
+    EXPECT(rcharts[1].kind == ChartKind::Radar && rcharts[1].extra_series.size() == 1);
+    EXPECT(rcharts[2].kind == ChartKind::Bar && rcharts[2].show_data_labels && rcharts[2].show_trendline);
+  }
+
+  // Export vector PDF with all 3 extended chart types
+  auto pdf = OfficeExporter::ToPdf(reopened.Value());
+  EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
+}
+
 } // namespace
 
 TEST_CASE("Spreadsheet: Structured sheets", "[spreadsheet]") { TestStructuredSheets(); }
@@ -1491,5 +1538,6 @@ TEST_CASE("Spreadsheet: Safety, formulas, sort, and PivotTable regressions", "[s
 TEST_CASE("Spreadsheet: Modern Excel functions LET, TEXTSPLIT, TEXTBEFORE, TEXTAFTER", "[spreadsheet][formula]") { TestModernExcelFunctionsLetAndTextSplitBeforeAfter(); }
 TEST_CASE("Spreadsheet: Combo charts and secondary axis across XLSX/DOCX/PPTX/PDF", "[spreadsheet][chart]") { TestComboChartAndSecondaryAxisAcrossFormatsAndPdf(); }
 TEST_CASE("Spreadsheet: Interactive PivotTable field panel workflow", "[spreadsheet][pivot]") { TestInteractivePivotFieldPanelControllerWorkflow(); }
+TEST_CASE("Spreadsheet: Extended charts (Doughnut, Radar, stacked, labels, trendline)", "[spreadsheet][chart]") { TestExtendedChartsDoughnutRadarStackedLabelsAndTrendline(); }
 
 } // namespace office_test

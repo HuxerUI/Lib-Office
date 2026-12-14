@@ -326,7 +326,9 @@ public:
                 case ChartKind::Line: next = ChartKind::Area; break;
                 case ChartKind::Area: next = ChartKind::Scatter; break;
                 case ChartKind::Scatter: next = ChartKind::Pie; break;
-                case ChartKind::Pie: next = ChartKind::Combo; break;
+                case ChartKind::Pie: next = ChartKind::Doughnut; break;
+                case ChartKind::Doughnut: next = ChartKind::Radar; break;
+                case ChartKind::Radar: next = ChartKind::Combo; break;
                 case ChartKind::Combo: next = ChartKind::Bar; break;
               }
               shared_->controller.Spreadsheet().SetSheetChartKind(ci, next);
@@ -1948,11 +1950,13 @@ private:
     // Chart kind switcher badge
     const Rect kb{r.x + r.width - 74.0F, r.y + 5.0F, 46.0F, 18.0F};
     paint.DrawRect(kb, Color::Rgb(232, 244, 238), CornerRadii{4.0F});
-    const std::string& klabel = (ch.kind == ChartKind::Line) ? labels_.line
-                              : (ch.kind == ChartKind::Area) ? labels_.area
-                              : (ch.kind == ChartKind::Scatter) ? labels_.scatter
-                              : (ch.kind == ChartKind::Pie) ? labels_.pie
-                              : (ch.kind == ChartKind::Combo) ? labels_.combo : labels_.bar;
+    const std::string klabel = (ch.kind == ChartKind::Line) ? labels_.line
+                             : (ch.kind == ChartKind::Area) ? labels_.area
+                             : (ch.kind == ChartKind::Scatter) ? labels_.scatter
+                             : (ch.kind == ChartKind::Pie) ? labels_.pie
+                             : (ch.kind == ChartKind::Doughnut) ? std::string("Donut")
+                             : (ch.kind == ChartKind::Radar) ? std::string("Radar")
+                             : (ch.kind == ChartKind::Combo) ? labels_.combo : labels_.bar;
     paint.DrawText(kb, klabel, TextStyle{Font::System(9.0F).WithWeight(FontWeight::SemiBold), accent},
                    TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
     // Close "x" button

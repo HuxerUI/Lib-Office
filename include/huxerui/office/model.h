@@ -468,6 +468,10 @@ enum class ChartKind {
   Scatter,
   /// Mixed-series combo chart (for example, columns on the primary axis + line on the secondary axis).
   Combo,
+  /// Ring / doughnut proportional chart.
+  Doughnut,
+  /// Multi-axis spider / radar chart.
+  Radar,
 };
 
 /// @brief Additional numeric data series plotted alongside OfficeChart::values.
@@ -514,6 +518,8 @@ struct OfficeChart {
   double width_pt = 340.0;
   /// Whether numeric data value labels are drawn directly on bars, points, or pie slices.
   bool show_data_labels = false;
+  /// Whether a linear OLS regression trendline is drawn across the primary series.
+  bool show_trendline = false;
   /// Whether the series or category legend is visible.
   bool show_legend = true;
   /// Worksheet value formulas for the primary and additional series in display order.
