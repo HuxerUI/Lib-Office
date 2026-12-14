@@ -322,14 +322,12 @@ void TestSlideComments() {
 
 } // namespace
 
-void RunSearchTests() {
-  TestThreadRoundTrip();
-  TestWordComments();
-  TestSheetComments();
-  TestSheetCommentCoordinates();
-  TestSheetCommentsAfterSort();
-  TestSlideComments();
-  TestReplacementScopes();
-}
+TEST_CASE("Search: Comment thread round-trip", "[search]") { TestThreadRoundTrip(); }
+TEST_CASE("Search: Word comments", "[search][word]") { TestWordComments(); }
+TEST_CASE("Search: Sheet comments", "[search][spreadsheet]") { TestSheetComments(); }
+TEST_CASE("Search: Sheet comment coordinates", "[search][spreadsheet]") { TestSheetCommentCoordinates(); }
+TEST_CASE("Search: Sheet comments after sort", "[search][spreadsheet]") { TestSheetCommentsAfterSort(); }
+TEST_CASE("Search: Slide comments", "[search][presentation]") { TestSlideComments(); }
+TEST_CASE("Search: Replacement scopes", "[search]") { TestReplacementScopes(); }
 
 } // namespace office_test

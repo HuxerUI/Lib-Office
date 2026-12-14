@@ -310,7 +310,7 @@ void TestExternalComplexPptxPipeline() {
 
 } // namespace
 
-void RunPptxCompatCorpus() {
+TEST_CASE("Compat PPTX: Master/layout inheritance, custom geom, nested groups, SmartArt, and exports", "[compat][pptx]") {
   TestExternalComplexPptxPipeline();
 }
 

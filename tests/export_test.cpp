@@ -217,11 +217,12 @@ void TestChunkOptions() {
 
 } // namespace
 
-void RunExportTests() {
-  TestChunkOptions();
-  TestNestedStyles();
-  TestWordSections();
-  TestMediaOptions();
+TEST_CASE("Export: Chunk options", "[export]") { TestChunkOptions(); }
+TEST_CASE("Export: Nested styles", "[export]") { TestNestedStyles(); }
+TEST_CASE("Export: Word sections and running headers/footers", "[export][word]") { TestWordSections(); }
+TEST_CASE("Export: Media manifest and image placeholders", "[export]") { TestMediaOptions(); }
+
+TEST_CASE("Export: CSV, Markdown, PDF vector, hyperlinks, encryption, and malformed UTF-8", "[export][pdf][crypto]") {
   auto book = OfficeDocument::CreateWorkbook();
   book.SetCellInput(0, 1, 1, "First");
   book.SetCellInput(0, 1, 2, "Hello, \"World\"");

@@ -880,22 +880,20 @@ void TestWordSafetyFormulaAndFormatPainterRegressions() {
 
 } // namespace
 
-void RunWordFeatureTests() {
-  TestUtf8Boundaries();
-  TestRichSelectionAcrossSurrogatePair();
-  TestNestedRangeReplacement();
-  TestUndoRestoresWordSelection();
-  TestWordPagination();
-  TestWordTableCutAndHighFidelityChartTextBoxBookmarks();
-  TestParagraphSettingsApplyAndRoundTrip();
-  TestParagraphSettingsClampAndBodyLevel();
-  TestParagraphIndentGeometryAndSpacing();
-  TestTabStopsResolveParseAndRoundTrip();
-  TestSquareImageWrapLineBoxAndCustomTableProps();
-  TestFontSettingsAndAdvancedSearchReplace();
-  TestWordRepeatingHeadersNestedTablesCellBordersAndEndnotes();
-  TestWordShapesStylesCaptionsDtlCompareAndSplitView();
-  TestWordSafetyFormulaAndFormatPainterRegressions();
-}
+TEST_CASE("Word: UTF-8 boundaries", "[word]") { TestUtf8Boundaries(); }
+TEST_CASE("Word: Rich selection across surrogate pair", "[word]") { TestRichSelectionAcrossSurrogatePair(); }
+TEST_CASE("Word: Nested range replacement", "[word]") { TestNestedRangeReplacement(); }
+TEST_CASE("Word: Undo restores selection", "[word]") { TestUndoRestoresWordSelection(); }
+TEST_CASE("Word: Pagination", "[word]") { TestWordPagination(); }
+TEST_CASE("Word: Table cut, chart, textbox, and bookmarks", "[word]") { TestWordTableCutAndHighFidelityChartTextBoxBookmarks(); }
+TEST_CASE("Word: Paragraph settings apply and round-trip", "[word]") { TestParagraphSettingsApplyAndRoundTrip(); }
+TEST_CASE("Word: Paragraph settings clamp and body level", "[word]") { TestParagraphSettingsClampAndBodyLevel(); }
+TEST_CASE("Word: Paragraph indent geometry and spacing", "[word]") { TestParagraphIndentGeometryAndSpacing(); }
+TEST_CASE("Word: Tab stops resolve, parse, and round-trip", "[word]") { TestTabStopsResolveParseAndRoundTrip(); }
+TEST_CASE("Word: Square image wrap, line box, and custom table props", "[word]") { TestSquareImageWrapLineBoxAndCustomTableProps(); }
+TEST_CASE("Word: Font settings and advanced search/replace", "[word]") { TestFontSettingsAndAdvancedSearchReplace(); }
+TEST_CASE("Word: Repeating headers, nested tables, cell borders, and endnotes", "[word]") { TestWordRepeatingHeadersNestedTablesCellBordersAndEndnotes(); }
+TEST_CASE("Word: Shapes, styles, captions, dtl compare, and split view", "[word]") { TestWordShapesStylesCaptionsDtlCompareAndSplitView(); }
+TEST_CASE("Word: Safety, equation, and format painter regressions", "[word][regression]") { TestWordSafetyFormulaAndFormatPainterRegressions(); }
 
 } // namespace office_test

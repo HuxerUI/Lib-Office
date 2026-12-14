@@ -190,9 +190,15 @@ void TestMultiThreadedConcurrentDocumentPipeline() {
 
 } // namespace
 
-void RunLayoutMicroTeXAndConcurrencyCorpus() {
+TEST_CASE("Compat MicroTeX: Direct measure, vector render, surrogate pairs, macro guard, and 8-thread stress", "[compat][microtex][concurrency]") {
   TestMicroTeXDirectAndConcurrentRendering();
+}
+
+TEST_CASE("Compat Layout: ParagraphLayout geometry, NaN spacing, exclusions, tabs, and HitTest bounds", "[compat][layout]") {
   TestParagraphLayoutGeometryAndEdgeCases();
+}
+
+TEST_CASE("Compat Concurrency: 8-thread concurrent Open, formula recalc, PDF, Markdown, and Save", "[compat][concurrency]") {
   TestMultiThreadedConcurrentDocumentPipeline();
 }
 

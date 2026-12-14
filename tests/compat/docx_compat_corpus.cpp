@@ -415,8 +415,11 @@ void TestWpsQuirkDocx() {
 
 } // namespace
 
-void RunDocxCompatCorpus() {
+TEST_CASE("Compat DOCX: External complex document pipeline", "[compat][docx]") {
   TestExternalComplexDocxPipeline();
+}
+
+TEST_CASE("Compat DOCX: WPS backslash paths, BOM, and KSO detection", "[compat][docx][wps]") {
   TestWpsQuirkDocx();
 }
 

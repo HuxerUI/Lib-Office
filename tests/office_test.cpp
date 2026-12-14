@@ -16,7 +16,6 @@
 
 using namespace huxerui;
 using namespace huxerui::office;
-using office_test::g_failures;
 
 namespace {
 
@@ -2120,39 +2119,24 @@ void TestStressLargeXlsxAndResilience() {
   EXPECT(OfficeExporter::ToPlainText(big_reopened.Value()).find("Verified multi-sector DIFAT encrypted payload") != std::string::npos);
 }
 
-int main() {
-  TestDocumentAndSessionContracts();
-  TestStreamingLoadFailurePreservesSession();
-  TestOle2AndEncryptedProbe();
-  TestWordStyleInheritance();
-  TestWordParagraphAndTableGeometry();
-  TestSlideLayoutInheritance();
-  TestSpreadsheetThemeAndStyles();
-  TestSharedFormulas();
-  TestWordRunningFields();
-  TestDocxRoundTripStreamingAndWpsQuirks();
-  TestDocumentPartFallbackWithProperties();
-  TestHugeXlsxStreamingAndFormulaEval();
-  TestPptxLazyReaderAndController();
-  TestInteractiveEditingAndFormatting();
-  TestXlsxHighFidelityRoundTrip();
-  TestPptxHighFidelityRoundTrip();
-  TestDocxHighFidelityRoundTrip();
-  TestExcelChartsHideSortAndFormulaPick();
-  TestWordRulerMarginsImageWrapAndChartEdit();
-  TestPptMultiSelectAlignRotateAndTableEdit();
-  TestStressLargeXlsxAndResilience();
-  office_test::RunExportTests();
-  office_test::RunSearchTests();
-  office_test::RunWordFeatureTests();
-  office_test::RunSpreadsheetFeatureTests();
-  office_test::RunPresentationFeatureTests();
-  office_test::RunShellFeatureTests();
-
-  if (g_failures == 0) {
-    std::cout << "ALL LIB-OFFICE TESTS PASSED!\n";
-    return 0;
-  }
-  std::cerr << "LIB-OFFICE TESTS FAILED: " << g_failures << " failure(s).\n";
-  return 1;
-}
+TEST_CASE("Core: Document and session contracts", "[core]") { TestDocumentAndSessionContracts(); }
+TEST_CASE("Core: Streaming load failure preserves session", "[core]") { TestStreamingLoadFailurePreservesSession(); }
+TEST_CASE("Core: OLE2 and encrypted container probe", "[core][crypto]") { TestOle2AndEncryptedProbe(); }
+TEST_CASE("Word: Style inheritance", "[word]") { TestWordStyleInheritance(); }
+TEST_CASE("Word: Paragraph and table geometry", "[word]") { TestWordParagraphAndTableGeometry(); }
+TEST_CASE("Presentation: Slide layout inheritance", "[presentation]") { TestSlideLayoutInheritance(); }
+TEST_CASE("Spreadsheet: Theme and styles", "[spreadsheet]") { TestSpreadsheetThemeAndStyles(); }
+TEST_CASE("Spreadsheet: Shared formulas", "[spreadsheet]") { TestSharedFormulas(); }
+TEST_CASE("Word: Running fields", "[word]") { TestWordRunningFields(); }
+TEST_CASE("Word: Round-trip streaming and WPS quirks", "[word][wps]") { TestDocxRoundTripStreamingAndWpsQuirks(); }
+TEST_CASE("Core: Document part fallback with properties", "[core]") { TestDocumentPartFallbackWithProperties(); }
+TEST_CASE("Spreadsheet: Huge XLSX streaming and formula eval", "[spreadsheet]") { TestHugeXlsxStreamingAndFormulaEval(); }
+TEST_CASE("Presentation: Lazy reader and controller", "[presentation]") { TestPptxLazyReaderAndController(); }
+TEST_CASE("Core: Interactive editing and formatting", "[core]") { TestInteractiveEditingAndFormatting(); }
+TEST_CASE("Spreadsheet: High-fidelity OOXML round-trip", "[spreadsheet]") { TestXlsxHighFidelityRoundTrip(); }
+TEST_CASE("Presentation: High-fidelity OOXML round-trip", "[presentation]") { TestPptxHighFidelityRoundTrip(); }
+TEST_CASE("Word: High-fidelity OOXML round-trip", "[word]") { TestDocxHighFidelityRoundTrip(); }
+TEST_CASE("Spreadsheet: Charts, hide, sort, and formula pick", "[spreadsheet]") { TestExcelChartsHideSortAndFormulaPick(); }
+TEST_CASE("Word: Ruler margins, image wrap, and chart edit", "[word]") { TestWordRulerMarginsImageWrapAndChartEdit(); }
+TEST_CASE("Presentation: Multi-select, align, rotate, and table edit", "[presentation]") { TestPptMultiSelectAlignRotateAndTableEdit(); }
+TEST_CASE("Stress: Large XLSX streaming and DIFAT encryption resilience", "[stress][crypto]") { TestStressLargeXlsxAndResilience(); }

@@ -357,10 +357,19 @@ void TestRoundTripPreservationReadinessProbe() {
 
 } // namespace
 
-void RunAdversarialFuzzCorpus() {
+TEST_CASE("Compat Fuzz: Malformed ZIP, path traversal, corrupt XML, cyclic SmartArt, huge spans, and NaN", "[compat][fuzz]") {
   TestMalformedArchivesAndXmlResilience();
+}
+
+TEST_CASE("Compat Fuzz: Pathological formulas and encrypted DOCX/XLSX/PPTX round-trip", "[compat][fuzz][crypto]") {
   TestFormulaFuzzAndCryptoLimits();
+}
+
+TEST_CASE("Compat Stress: High-churn edit/undo/redo and degenerate print pagination", "[compat][stress]") {
   TestHighChurnUndoRedoAndPrintStress();
+}
+
+TEST_CASE("Compat Probe: OOXML unknown-part round-trip preservation readiness", "[compat][preservation]") {
   TestRoundTripPreservationReadinessProbe();
 }
 

@@ -1162,24 +1162,22 @@ void TestSpreadsheetSafetyFormulasSortAndPivotRegressions() {
 
 } // namespace
 
-void RunSpreadsheetFeatureTests() {
-  TestStructuredSheets();
-  TestReversedSparseSelection();
-  TestLiteralFormatting();
-  TestWorksheetPrintArea();
-  TestUtf8TextFormulasAndValidationFilterRoundTrip();
-  TestPhase3DagFormulasDefinedNamesTablesAndProFeatures();
-  TestSheetChartEditResizeMoveRefresh();
-  TestFormulaResultTransitions();
-  TestExpandedFormulaEngineAndAbsoluteFill();
-  TestTsvPasteAutoFitRowValidationTextToColsNamesAndCf();
-  TestXlsxChartPersistenceAndMultiSeries();
-  TestCsvImportAndPasteSpecial();
-  TestCellRichRunsRotationIndentShrinkAndBorderStyles();
-  TestOutlinesProtectionSparklinesAndPrintTitles();
-  TestIconSetsFormulaCfValidationTracerAndPageBreakPreview();
-  TestPivotTableEngineSlicerFilterAndRoundTrip();
-  TestSpreadsheetSafetyFormulasSortAndPivotRegressions();
-}
+TEST_CASE("Spreadsheet: Structured sheets", "[spreadsheet]") { TestStructuredSheets(); }
+TEST_CASE("Spreadsheet: Reversed sparse selection", "[spreadsheet]") { TestReversedSparseSelection(); }
+TEST_CASE("Spreadsheet: Literal formatting", "[spreadsheet]") { TestLiteralFormatting(); }
+TEST_CASE("Spreadsheet: Worksheet print area", "[spreadsheet]") { TestWorksheetPrintArea(); }
+TEST_CASE("Spreadsheet: UTF-8 text formulas and validation filter round-trip", "[spreadsheet]") { TestUtf8TextFormulasAndValidationFilterRoundTrip(); }
+TEST_CASE("Spreadsheet: DAG formulas, defined names, and tables", "[spreadsheet]") { TestPhase3DagFormulasDefinedNamesTablesAndProFeatures(); }
+TEST_CASE("Spreadsheet: Chart edit, resize, move, and refresh", "[spreadsheet]") { TestSheetChartEditResizeMoveRefresh(); }
+TEST_CASE("Spreadsheet: Formula result transitions", "[spreadsheet]") { TestFormulaResultTransitions(); }
+TEST_CASE("Spreadsheet: Expanded formula engine and absolute fill", "[spreadsheet]") { TestExpandedFormulaEngineAndAbsoluteFill(); }
+TEST_CASE("Spreadsheet: TSV paste, autofit, validation, text-to-cols, and CF", "[spreadsheet]") { TestTsvPasteAutoFitRowValidationTextToColsNamesAndCf(); }
+TEST_CASE("Spreadsheet: Chart persistence and multi-series", "[spreadsheet]") { TestXlsxChartPersistenceAndMultiSeries(); }
+TEST_CASE("Spreadsheet: CSV import and paste special", "[spreadsheet]") { TestCsvImportAndPasteSpecial(); }
+TEST_CASE("Spreadsheet: Rich runs, rotation, indent, shrink, and border styles", "[spreadsheet]") { TestCellRichRunsRotationIndentShrinkAndBorderStyles(); }
+TEST_CASE("Spreadsheet: Outlines, protection, sparklines, and print titles", "[spreadsheet]") { TestOutlinesProtectionSparklinesAndPrintTitles(); }
+TEST_CASE("Spreadsheet: Icon sets, formula CF, validation, tracer, and page breaks", "[spreadsheet]") { TestIconSetsFormulaCfValidationTracerAndPageBreakPreview(); }
+TEST_CASE("Spreadsheet: PivotTable engine, slicer filter, and round-trip", "[spreadsheet]") { TestPivotTableEngineSlicerFilterAndRoundTrip(); }
+TEST_CASE("Spreadsheet: Safety, formulas, sort, and PivotTable regressions", "[spreadsheet][regression]") { TestSpreadsheetSafetyFormulasSortAndPivotRegressions(); }
 
 } // namespace office_test

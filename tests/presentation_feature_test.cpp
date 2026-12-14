@@ -926,21 +926,17 @@ void TestPresentationSafetyAndAddImageRegressions() {
 
 } // namespace
 
-void RunPresentationFeatureTests() {
-  TestSlideDrawingStyles();
-  TestNestedSlideGroups();
-  TestPrintedSlideCharts();
-  TestMixedRunStyles();
-  TestSlideHyperlinkEastAsiaAndCommentAuthorsRoundTrip();
-  TestPhase4ExpandedShapesRichTextGridAndTimingRoundTrip();
-  TestStage8AnimationTimelineAndTimingRoundTrip();
-  TestCustomGeometryAndSmartArtRoundTrip();
-  TestSlideMasterMorphMotionPathAudioAndPngHandoutExport();
-  TestPresentationSafetyAndAddImageRegressions();
-  std::printf("Running TestSlideRichTextShapesGroupTableChartsAndRoundTrip...\n");
-  TestSlideRichTextShapesGroupTableChartsAndRoundTrip();
-  std::printf("Running TestSlideAnimationsMasterPresenterAndRoundTrip...\n");
-  TestSlideAnimationsMasterPresenterAndRoundTrip();
-}
+TEST_CASE("Presentation: Slide drawing styles", "[presentation]") { TestSlideDrawingStyles(); }
+TEST_CASE("Presentation: Nested slide groups", "[presentation]") { TestNestedSlideGroups(); }
+TEST_CASE("Presentation: Printed slide charts", "[presentation]") { TestPrintedSlideCharts(); }
+TEST_CASE("Presentation: Mixed run styles", "[presentation]") { TestMixedRunStyles(); }
+TEST_CASE("Presentation: Hyperlink, EastAsia, and comment authors round-trip", "[presentation]") { TestSlideHyperlinkEastAsiaAndCommentAuthorsRoundTrip(); }
+TEST_CASE("Presentation: Expanded shapes, rich text, grid, and timing round-trip", "[presentation]") { TestPhase4ExpandedShapesRichTextGridAndTimingRoundTrip(); }
+TEST_CASE("Presentation: Animation timeline and timing round-trip", "[presentation]") { TestStage8AnimationTimelineAndTimingRoundTrip(); }
+TEST_CASE("Presentation: Custom geometry and SmartArt round-trip", "[presentation]") { TestCustomGeometryAndSmartArtRoundTrip(); }
+TEST_CASE("Presentation: Master, Morph, MotionPath, Audio, PNG, and Handout PDF", "[presentation]") { TestSlideMasterMorphMotionPathAudioAndPngHandoutExport(); }
+TEST_CASE("Presentation: Safety and AddImage regressions", "[presentation][regression]") { TestPresentationSafetyAndAddImageRegressions(); }
+TEST_CASE("Presentation: Rich text, shapes, groups, tables, and charts round-trip", "[presentation]") { TestSlideRichTextShapesGroupTableChartsAndRoundTrip(); }
+TEST_CASE("Presentation: Animations, master, and presenter round-trip", "[presentation]") { TestSlideAnimationsMasterPresenterAndRoundTrip(); }
 
 } // namespace office_test

@@ -787,30 +787,22 @@ void TestExcelFormulaPickFreezeAndRibbonPopups() {
 
 } // namespace
 
-int main() {
-  try {
-    TestCommentToggle();
-    TestSessionEvents();
-    TestOutline();
-    TestWordUndoCaret();
-    TestWordRuler();
-    TestWordOverflow();
-    TestEmbeddedCharts();
-    TestGridDimensions();
-    TestGridScroll();
-    TestScrollZoom();
-    TestGridLink();
-    TestSlideLink();
-    TestSlideStageFit();
-    TestOfficeLocalization();
-    TestLocalizedCanvasLabels();
-    TestPhase2UiPrintPreviewRibbonAndFormatPane();
-    TestPptInlineEditCaretClickAndTypingRegression();
-    TestWordEquationClickEditAndRibbonStability();
-    TestExcelFormulaPickFreezeAndRibbonPopups();
-  } catch (const std::exception& error) {
-    std::cerr << error.what() << '\n';
-    return 1;
-  }
-  return office_test::g_failures ? 1 : 0;
-}
+TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
+TEST_CASE("UI: Session events across sheets and slides", "[ui][events]") { TestSessionEvents(); }
+TEST_CASE("UI: Word outline click selection", "[ui][word]") { TestOutline(); }
+TEST_CASE("UI: Word undo/redo caret and surrogate selection", "[ui][word]") { TestWordUndoCaret(); }
+TEST_CASE("UI: Word ruler indent, margin, tab stops, fit width, and dual page", "[ui][word]") { TestWordRuler(); }
+TEST_CASE("UI: Word tall paragraph and table row page overflow", "[ui][word]") { TestWordOverflow(); }
+TEST_CASE("UI: Embedded charts across Word, Excel, and PPT", "[ui][charts]") { TestEmbeddedCharts(); }
+TEST_CASE("UI: Spreadsheet grid custom dimensions and cell hit-testing", "[ui][spreadsheet]") { TestGridDimensions(); }
+TEST_CASE("UI: Spreadsheet grid scrolling and Shift horizontal wheel", "[ui][spreadsheet]") { TestGridScroll(); }
+TEST_CASE("UI: Ctrl+Wheel zoom across Word, Excel, and PPT", "[ui][zoom]") { TestScrollZoom(); }
+TEST_CASE("UI: Spreadsheet Ctrl+Click hyperlink activation", "[ui][spreadsheet]") { TestGridLink(); }
+TEST_CASE("UI: Presentation slide link activation in presentation mode", "[ui][presentation]") { TestSlideLink(); }
+TEST_CASE("UI: Presentation slide stage aspect fit and zoom", "[ui][presentation]") { TestSlideStageFit(); }
+TEST_CASE("UI: Office runtime locale switching (zh-CN / en-US)", "[ui][i18n]") { TestOfficeLocalization(); }
+TEST_CASE("UI: Localized canvas labels for charts and TOC", "[ui][i18n]") { TestLocalizedCanvasLabels(); }
+TEST_CASE("UI: Ribbon collapse, print preview, and inspector across formats", "[ui][ribbon]") { TestPhase2UiPrintPreviewRibbonAndFormatPane(); }
+TEST_CASE("UI: PPT inline edit caret click and typing regression", "[ui][presentation][regression]") { TestPptInlineEditCaretClickAndTypingRegression(); }
+TEST_CASE("UI: Word equation click, edit, and Ribbon stability", "[ui][word][regression]") { TestWordEquationClickEditAndRibbonStability(); }
+TEST_CASE("UI: Excel formula pick, freeze panes, and Ribbon popups", "[ui][spreadsheet][regression]") { TestExcelFormulaPickFreezeAndRibbonPopups(); }

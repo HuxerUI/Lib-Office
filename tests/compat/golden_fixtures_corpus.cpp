@@ -109,14 +109,10 @@ void RunGoldenFixture(const std::filesystem::path& path) {
 
 } // namespace
 
-void RunGoldenFixturesCorpus() {
+TEST_CASE("Compat Golden: 16 real Microsoft Open-XML-SDK fixtures full pipeline", "[compat][golden]") {
 #ifdef OFFICE_COMPAT_FIXTURES_DIR
   const std::filesystem::path dir(OFFICE_COMPAT_FIXTURES_DIR);
-  if (!std::filesystem::exists(dir)) {
-    std::cerr << "  [GOLDEN] Fixtures directory missing: " << dir.string() << "\n";
-    EXPECT(false);
-    return;
-  }
+  REQUIRE(std::filesystem::exists(dir));
   std::vector<std::filesystem::path> files;
   for (const auto& entry : std::filesystem::directory_iterator(dir)) {
     if (!entry.is_regular_file()) continue;
@@ -126,11 +122,11 @@ void RunGoldenFixturesCorpus() {
     }
   }
   std::sort(files.begin(), files.end());
-  std::cout << "  [GOLDEN] Running " << files.size()
-            << " Real Microsoft Open-XML-SDK Fixtures (Open/Stream/Export/PDF/Print/RoundTrip)...\n";
-  EXPECT(files.size() >= 15);
+  REQUIRE(files.size() >= 15);
   for (const auto& f : files) {
-    RunGoldenFixture(f);
+    DYNAMIC_SECTION("Fixture: " << f.filename().string()) {
+      RunGoldenFixture(f);
+    }
   }
 #endif
 }

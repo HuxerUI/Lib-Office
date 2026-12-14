@@ -350,12 +350,9 @@ void TestAutoRecoveryDraftAndMacroPackagePreservation() {
 
 } // namespace
 
-void RunShellFeatureTests() {
-  TestPaintConversions();
-  TestVideoRoundTrip();
-  std::printf("Running TestThemesPageModesRecentsBackstageAndTemplates...\n");
-  TestThemesPageModesRecentsBackstageAndTemplates();
-  TestAutoRecoveryDraftAndMacroPackagePreservation();
-}
+TEST_CASE("Shell: Paint conversions", "[shell]") { TestPaintConversions(); }
+TEST_CASE("Shell: Video round-trip", "[shell]") { TestVideoRoundTrip(); }
+TEST_CASE("Shell: Themes, page modes, recents, backstage, and templates", "[shell]") { TestThemesPageModesRecentsBackstageAndTemplates(); }
+TEST_CASE("Shell: Auto-recovery draft and macro package preservation", "[shell]") { TestAutoRecoveryDraftAndMacroPackagePreservation(); }
 
 } // namespace office_test

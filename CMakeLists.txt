@@ -128,6 +128,15 @@ target_compile_options(huxerui_office PRIVATE
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPILING)
     include(CTest)
     if (BUILD_TESTING)
+        FetchContent_Declare(huxerui_office_catch2
+                URL https://github.com/catchorg/Catch2/archive/refs/tags/v3.8.1.tar.gz
+                URL_HASH SHA256=18b3f70ac80fccc340d8c6ff0f339b2ae64944782f8d2fca2bd705cf47cadb79
+                DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        )
+        if (NOT TARGET Catch2::Catch2WithMain)
+            FetchContent_MakeAvailable(huxerui_office_catch2)
+        endif ()
+
         add_executable(huxerui_office_tests
                 tests/office_test.cpp
                 tests/export_test.cpp
@@ -138,7 +147,7 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPIL
                 tests/shell_feature_test.cpp)
         target_compile_features(huxerui_office_tests PRIVATE cxx_std_20)
         target_include_directories(huxerui_office_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-        target_link_libraries(huxerui_office_tests PRIVATE HuxerUI::Office HuxerUI::huxerui_static)
+        target_link_libraries(huxerui_office_tests PRIVATE HuxerUI::Office HuxerUI::huxerui_static Catch2::Catch2WithMain)
         target_compile_options(huxerui_office_tests PRIVATE
                 "$<$<CXX_COMPILER_ID:MSVC>:/utf-8;/W4;/permissive-;/wd5030>"
                 "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>"
@@ -146,7 +155,6 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPIL
         add_test(NAME huxerui_office_tests COMMAND huxerui_office_tests)
 
         add_executable(huxerui_office_compat_tests
-                tests/compat/compat_main.cpp
                 tests/compat/docx_compat_corpus.cpp
                 tests/compat/xlsx_compat_corpus.cpp
                 tests/compat/pptx_compat_corpus.cpp
@@ -157,7 +165,7 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPIL
         target_include_directories(huxerui_office_compat_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_compile_definitions(huxerui_office_compat_tests PRIVATE
                 OFFICE_COMPAT_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-        target_link_libraries(huxerui_office_compat_tests PRIVATE HuxerUI::Office HuxerUI::huxerui_static)
+        target_link_libraries(huxerui_office_compat_tests PRIVATE HuxerUI::Office HuxerUI::huxerui_static Catch2::Catch2WithMain)
         target_compile_options(huxerui_office_compat_tests PRIVATE
                 "$<$<CXX_COMPILER_ID:MSVC>:/utf-8;/W4;/permissive-;/wd5030>"
                 "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>"
@@ -169,7 +177,7 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPIL
         endif ()
         if (TARGET HuxerUI::testing)
             add_executable(huxerui_office_event_tests tests/events_test.cpp)
-            target_link_libraries(huxerui_office_event_tests PRIVATE HuxerUI::Office HuxerUI::huxerui_static HuxerUI::testing)
+            target_link_libraries(huxerui_office_event_tests PRIVATE HuxerUI::Office HuxerUI::huxerui_static HuxerUI::testing Catch2::Catch2WithMain)
             target_compile_definitions(huxerui_office_event_tests PRIVATE
                     OFFICE_TEST_RESOURCES="$<TARGET_PROPERTY:huxerui_office,HUXERUI_RESOURCE_PACKAGE>")
             target_compile_options(huxerui_office_event_tests PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")

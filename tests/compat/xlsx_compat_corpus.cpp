@@ -307,8 +307,11 @@ void TestExternalWpsQuirkAnd1904Xlsx() {
 
 } // namespace
 
-void RunXlsxCompatCorpus() {
+TEST_CASE("Compat XLSX: 80+ formula matrix across categories and sheets", "[compat][xlsx][formula]") {
   TestComprehensiveFormulaMatrix();
+}
+
+TEST_CASE("Compat XLSX: WPS implicit row/col, rich SST, shared formulas, 1904 dates, and streaming", "[compat][xlsx][wps]") {
   TestExternalWpsQuirkAnd1904Xlsx();
 }
 

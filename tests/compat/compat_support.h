@@ -1,5 +1,6 @@
 #pragma once
 
+#include <catch2/catch_test_macros.hpp>
 #include <huxerui/office.h>
 
 #include "internal/zip.h"
@@ -8,23 +9,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <iostream>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace office_compat {
-
-inline int g_failures = 0;
-inline int g_checks = 0;
-
-inline void Check(bool cond, const char* expr, const char* file, int line) {
-  ++g_checks;
-  if (!cond) {
-    std::cerr << "[FAIL] " << file << ":" << line << ": " << expr << "\n";
-    ++g_failures;
-  }
-}
 
 inline bool Near(double a, double b, double eps = 0.01) {
   return std::isfinite(a) && std::isfinite(b) && std::fabs(a - b) <= eps;
@@ -79,7 +68,7 @@ public:
 
   huxerui::Bytes Build() const {
     auto res = huxerui::office::internal::BuildZipArchive(entries_);
-    Check(res.Succeeded(), "BuildZipArchive succeeded", __FILE__, __LINE__);
+    CHECK(res.Succeeded());
     return res.Succeeded() ? std::move(res.Value()) : huxerui::Bytes{};
   }
 
@@ -170,13 +159,6 @@ private:
   std::vector<huxerui::office::internal::ZipWriteEntry> entries_;
 };
 
-void RunDocxCompatCorpus();
-void RunXlsxCompatCorpus();
-void RunPptxCompatCorpus();
-void RunAdversarialFuzzCorpus();
-void RunLayoutMicroTeXAndConcurrencyCorpus();
-void RunGoldenFixturesCorpus();
-
 } // namespace office_compat
 
-#define EXPECT(expr) ::office_compat::Check(static_cast<bool>(expr), #expr, __FILE__, __LINE__)
+#define EXPECT(...) CHECK(static_cast<bool>(__VA_ARGS__))
