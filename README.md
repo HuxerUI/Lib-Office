@@ -20,11 +20,11 @@ after `huxerui_add_app()` in your application's `CMakeLists.txt`. Replace `my_ap
 huxerui_use_library(my_app
     TARGET HuxerUI::Office
     URL "https://github.com/HuxerUI/Lib-Office.git"
-    TAG "v0.1.1"
+    TAG "v0.2.0"
 )
 ```
 
-Choose an existing [release tag](https://github.com/HuxerUI/Lib-Office/releases) or replace `TAG "v0.1.1"`
+Choose an existing [release tag](https://github.com/HuxerUI/Lib-Office/releases) or replace `TAG "v0.2.0"`
 with `COMMIT "${LIB_OFFICE_COMMIT}"` and set `LIB_OFFICE_COMMIT` to a full 40-character Git SHA.
 
 For a local checkout beside your application, use this call instead.

@@ -144,7 +144,7 @@ android {
         minSdk = huxeruiMinSdk
         targetSdk = huxeruiTargetSdk
         versionCode = 1
-        versionName = "0.1.1"
+        versionName = "0.2.0"
 
         if (huxeruiBuildSystem == "cmake") {
             externalNativeBuild {
