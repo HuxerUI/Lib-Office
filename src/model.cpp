@@ -2600,6 +2600,67 @@ private:
       }
       return FormulaVal::FromNum(static_cast<double>(cnt));
     }
+    if (fn == "subtotal" && raw_args.size() >= 2) {
+      const FormulaVal code_v = EvalSub(raw_args[0]);
+      if (code_v.IsError()) return code_v;
+      bool ok_c = false;
+      const int code = static_cast<int>(std::llround(code_v.AsNumber(ok_c)));
+      if (!ok_c) return FormulaVal::FromErr("#VALUE!");
+      const bool skip_hidden = (code >= 101 && code <= 111);
+      const int op = skip_hidden ? (code - 100) : code;
+      if (op < 1 || op > 11) return FormulaVal::FromErr("#VALUE!");
+      std::vector<double> vals;
+      std::size_t non_empty = 0;
+      for (std::size_t ai = 1; ai < raw_args.size(); ++ai) {
+        const CellRangeSpec rng = ParseRangeSpec(raw_args[ai]);
+        if (rng.valid && rng.sheet) {
+          for (const auto& sr : rng.sheet->rows) {
+            if (sr.row_index < rng.r1 || sr.row_index > rng.r2) continue;
+            if (skip_hidden && sr.hidden) continue;
+            for (const auto& cell : sr.cells) {
+              if (cell.col < rng.c1 || cell.col > rng.c2) continue;
+              const FormulaVal cv = EvalCellRef(rng.sheet, sr.row_index, cell.col);
+              if (cv.IsError()) return cv;
+              if (!cv.AsString().empty()) ++non_empty;
+              if (cv.kind == FormulaVal::Kind::Number) vals.push_back(cv.num);
+            }
+          }
+        } else {
+          const FormulaVal v = EvalSub(raw_args[ai]);
+          if (v.IsError()) return v;
+          if (!v.AsString().empty()) ++non_empty;
+          bool ok = false;
+          const double n = v.AsNumber(ok);
+          if (ok) vals.push_back(n);
+        }
+      }
+      if (op == 2) return FormulaVal::FromNum(static_cast<double>(vals.size()));
+      if (op == 3) return FormulaVal::FromNum(static_cast<double>(non_empty));
+      if (op == 9) {
+        double s = 0.0;
+        for (double v : vals) s += v;
+        return FormulaVal::FromNum(s);
+      }
+      if (op == 6) {
+        if (vals.empty()) return FormulaVal::FromNum(0.0);
+        double p = 1.0;
+        for (double v : vals) p *= v;
+        return FormulaVal::FromNum(p);
+      }
+      if (vals.empty()) return (op == 4 || op == 5) ? FormulaVal::FromNum(0.0) : FormulaVal::FromErr("#DIV/0!");
+      if (op == 4) return FormulaVal::FromNum(*std::max_element(vals.begin(), vals.end()));
+      if (op == 5) return FormulaVal::FromNum(*std::min_element(vals.begin(), vals.end()));
+      double mean = 0.0;
+      for (double v : vals) mean += v;
+      mean /= static_cast<double>(vals.size());
+      if (op == 1) return FormulaVal::FromNum(mean);
+      if ((op == 7 || op == 10) && vals.size() < 2) return FormulaVal::FromErr("#DIV/0!");
+      double sq = 0.0;
+      for (double v : vals) sq += (v - mean) * (v - mean);
+      const double denom = (op == 7 || op == 10) ? static_cast<double>(vals.size() - 1) : static_cast<double>(vals.size());
+      const double var = sq / denom;
+      return FormulaVal::FromNum((op == 7 || op == 8) ? std::sqrt(var) : var);
+    }
 
     // Numeric / aggregate functions
     std::vector<double> nums;

@@ -554,6 +554,28 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
                                                 rule.text_rgb.empty() ? "166534" : rule.text_rgb, rule.bold);
         cfr.append_attribute("dxfId") = dxf_id;
         cfr.append_child("formula").text().set(rule.formula_expr.c_str());
+      } else if (rule.kind == ConditionalRuleKind::TopN || rule.kind == ConditionalRuleKind::BottomN) {
+        cfr.append_attribute("type") = "top10";
+        const int rank = std::max(1, static_cast<int>(std::llround(rule.threshold > 0.0 ? rule.threshold : 10.0)));
+        cfr.append_attribute("rank") = rank;
+        if (rule.kind == ConditionalRuleKind::BottomN) cfr.append_attribute("bottom") = "1";
+        const std::uint32_t dxf_id = intern_dxf(
+            rule.fill_rgb.empty() ? (rule.kind == ConditionalRuleKind::TopN ? "DCFCE7" : "FEE2E2") : rule.fill_rgb,
+            rule.text_rgb.empty() ? (rule.kind == ConditionalRuleKind::TopN ? "166534" : "991B1B") : rule.text_rgb,
+            rule.bold);
+        cfr.append_attribute("dxfId") = dxf_id;
+      } else if (rule.kind == ConditionalRuleKind::AboveAverage) {
+        cfr.append_attribute("type") = "aboveAverage";
+        const std::uint32_t dxf_id = intern_dxf(rule.fill_rgb.empty() ? "DBEAFE" : rule.fill_rgb,
+                                                rule.text_rgb.empty() ? "1E40AF" : rule.text_rgb, rule.bold);
+        cfr.append_attribute("dxfId") = dxf_id;
+      } else if (rule.kind == ConditionalRuleKind::TextContains) {
+        cfr.append_attribute("type") = "containsText";
+        cfr.append_attribute("operator") = "containsText";
+        cfr.append_attribute("text") = rule.text_match.c_str();
+        const std::uint32_t dxf_id = intern_dxf(rule.fill_rgb.empty() ? "FEF3C7" : rule.fill_rgb,
+                                                rule.text_rgb.empty() ? "92400E" : rule.text_rgb, rule.bold);
+        cfr.append_attribute("dxfId") = dxf_id;
       } else {
         cfr.append_attribute("type") = "cellIs";
         cfr.append_attribute("operator") =

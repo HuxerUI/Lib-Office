@@ -832,8 +832,10 @@ public:
       if (sr.outline_level > 0) row_outline_map[sr.row_index] = sr.outline_level;
     }
 
-    // Precompute DataBar/ColorScale bounds and DuplicateValues frequency maps for conditional rules
+    // Precompute DataBar/ColorScale bounds, TopN/BottomN/AboveAverage cutoffs, and DuplicateValues frequency maps
     std::vector<std::pair<double, double>> rule_minmax(ws.conditional_rules.size(), {0.0, 1.0});
+    std::vector<double> rule_stat_cutoff(ws.conditional_rules.size(), 0.0);
+    std::vector<bool> rule_stat_valid(ws.conditional_rules.size(), false);
     std::vector<std::unordered_map<std::string, std::size_t>> rule_dups(ws.conditional_rules.size());
     for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
       const auto& rule = ws.conditional_rules[ri];
@@ -844,6 +846,34 @@ public:
             if (cc.col < rule.start_col || cc.col > rule.end_col) continue;
             const std::string_view dt = cc.DisplayText();
             if (!dt.empty()) ++rule_dups[ri][std::string(dt)];
+          }
+        }
+        continue;
+      }
+      if (rule.kind == ConditionalRuleKind::TopN || rule.kind == ConditionalRuleKind::BottomN ||
+          rule.kind == ConditionalRuleKind::AboveAverage) {
+        std::vector<double> vals;
+        for (const auto& sr : ws.rows) {
+          if (sr.row_index < rule.start_row || sr.row_index > rule.end_row) continue;
+          for (const auto& cc : sr.cells) {
+            if (cc.col < rule.start_col || cc.col > rule.end_col || !cc.numeric_value.has_value()) continue;
+            vals.push_back(*cc.numeric_value);
+          }
+        }
+        if (!vals.empty()) {
+          rule_stat_valid[ri] = true;
+          if (rule.kind == ConditionalRuleKind::AboveAverage) {
+            double sum = 0.0;
+            for (double v : vals) sum += v;
+            rule_stat_cutoff[ri] = sum / static_cast<double>(vals.size());
+          } else {
+            const std::size_t k = static_cast<std::size_t>(std::max(1, static_cast<int>(std::llround(rule.threshold > 0.0 ? rule.threshold : 10.0))));
+            std::sort(vals.begin(), vals.end());
+            if (rule.kind == ConditionalRuleKind::TopN) {
+              rule_stat_cutoff[ri] = vals[vals.size() > k ? (vals.size() - k) : 0];
+            } else {
+              rule_stat_cutoff[ri] = vals[std::min(k - 1, vals.size() - 1)];
+            }
           }
         }
         continue;
@@ -986,17 +1016,34 @@ public:
             if (!rule.fill_rgb.empty()) bg_col = ParseHexColor(rule.fill_rgb, bg_col);
             styled_bold |= rule.bold;
             if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
+          } else if (rule_stat_valid[ri] &&
+                     ((rule.kind == ConditionalRuleKind::TopN && v >= rule_stat_cutoff[ri]) ||
+                      (rule.kind == ConditionalRuleKind::BottomN && v <= rule_stat_cutoff[ri]) ||
+                      (rule.kind == ConditionalRuleKind::AboveAverage && v > rule_stat_cutoff[ri]))) {
+            bg_col = rule.fill_rgb.empty()
+                         ? (rule.kind == ConditionalRuleKind::BottomN ? Color::Rgb(254, 226, 226) : Color::Rgb(220, 252, 231))
+                         : ParseHexColor(rule.fill_rgb, bg_col);
+            styled_bold |= rule.bold;
+            if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
           }
         }
       }
       if (cell && !cell->DisplayText().empty()) {
+        const std::string disp_low = ToLowerAscii(cell->DisplayText());
         for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
           const auto& rule = ws.conditional_rules[ri];
-          if (rule.kind != ConditionalRuleKind::DuplicateValues) continue;
           if (r < rule.start_row || r > rule.end_row || c < rule.start_col || c > rule.end_col) continue;
-          if (auto it = rule_dups[ri].find(std::string(cell->DisplayText())); it != rule_dups[ri].end() && it->second > 1) {
-            bg_col = rule.fill_rgb.empty() ? Color::Rgb(255, 221, 224) : ParseHexColor(rule.fill_rgb, Color::Rgb(255, 221, 224));
-            cf_text_override = rule.text_rgb.empty() ? Color::Rgb(156, 0, 6) : ParseHexColor(rule.text_rgb, Color::Rgb(156, 0, 6));
+          if (rule.kind == ConditionalRuleKind::DuplicateValues) {
+            if (auto it = rule_dups[ri].find(std::string(cell->DisplayText())); it != rule_dups[ri].end() && it->second > 1) {
+              bg_col = rule.fill_rgb.empty() ? Color::Rgb(255, 221, 224) : ParseHexColor(rule.fill_rgb, Color::Rgb(255, 221, 224));
+              cf_text_override = rule.text_rgb.empty() ? Color::Rgb(156, 0, 6) : ParseHexColor(rule.text_rgb, Color::Rgb(156, 0, 6));
+            }
+          } else if (rule.kind == ConditionalRuleKind::TextContains && !rule.text_match.empty()) {
+            if (disp_low.find(ToLowerAscii(rule.text_match)) != std::string::npos) {
+              bg_col = rule.fill_rgb.empty() ? Color::Rgb(254, 243, 199) : ParseHexColor(rule.fill_rgb, Color::Rgb(254, 243, 199));
+              styled_bold |= rule.bold;
+              if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
+            }
           }
         }
       }

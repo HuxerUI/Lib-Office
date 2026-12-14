@@ -1572,6 +1572,84 @@ void TestModernExcelOffsetVstackTakeXirrCorrelAndLambda() {
   EXPECT(ws.CellAt(16, 4) && Near(ws.CellAt(16, 4)->numeric_value.value_or(0.0), 80.0, 1e-6));
 }
 
+void TestStructuredTablesTotalsExtendedConditionalRulesAndPdfSparklines() {
+  std::printf("Running TestStructuredTablesTotalsExtendedConditionalRulesAndPdfSparklines...\n");
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("TableCfSpark");
+  OfficeController ctrl(std::move(doc));
+  auto sh = ctrl.Spreadsheet();
+
+  EXPECT(sh.EditCell(1, 1, "Region")); EXPECT(sh.EditCell(1, 2, "Revenue")); EXPECT(sh.EditCell(1, 3, "Trend"));
+  EXPECT(sh.EditCell(2, 1, "APAC Priority")); EXPECT(sh.EditCell(2, 2, "120"));
+  EXPECT(sh.EditCell(3, 1, "EMEA Core"));     EXPECT(sh.EditCell(3, 2, "250"));
+  EXPECT(sh.EditCell(4, 1, "AMER Priority")); EXPECT(sh.EditCell(4, 2, "80"));
+
+  // 1. Format selection as structured table + evaluate structured reference formula
+  sh.SelectRange({{1, 1}, {4, 2}});
+  auto tidx = sh.CreateTableFromSelection("SalesTbl", "TableStyleMedium2");
+  EXPECT(tidx.has_value() && *tidx == 0);
+  EXPECT(sh.EditCell(1, 5, "=SUM(SalesTbl[Revenue])"));
+  EXPECT(ctrl.Document()->AsWorkbook()->sheets[0].CellAt(1, 5)->numeric_value.has_value());
+  EXPECT(Near(*ctrl.Document()->AsWorkbook()->sheets[0].CellAt(1, 5)->numeric_value, 450.0));
+
+  // 2. Toggle automatic totals row ON (=SUBTOTAL(109, B2:B4)) and verify
+  EXPECT(sh.ToggleTableTotalsRow(0, true));
+  {
+    const auto& ws = ctrl.Document()->AsWorkbook()->sheets[0];
+    EXPECT(ws.tables[0].totals);
+    EXPECT(ws.tables[0].range.end.row == 5);
+    EXPECT(ws.CellAt(5, 1) && ws.CellAt(5, 1)->DisplayText() == "Total");
+    EXPECT(ws.CellAt(5, 2) && ws.CellAt(5, 2)->numeric_value.has_value() &&
+           Near(*ws.CellAt(5, 2)->numeric_value, 450.0));
+  }
+
+  // 3. Add extended Conditional Formatting rules (TopN, BottomN, AboveAverage, TextContains) + Sparklines
+  EXPECT(sh.AddConditionalRule(ConditionalRule{
+      .kind = ConditionalRuleKind::TopN, .start_row = 2, .start_col = 2, .end_row = 4, .end_col = 2,
+      .threshold = 1.0, .fill_rgb = "DCFCE7", .text_rgb = "166534", .bold = true}));
+  EXPECT(sh.AddConditionalRule(ConditionalRule{
+      .kind = ConditionalRuleKind::BottomN, .start_row = 2, .start_col = 2, .end_row = 4, .end_col = 2,
+      .threshold = 1.0, .fill_rgb = "FEE2E2", .text_rgb = "991B1B"}));
+  EXPECT(sh.AddConditionalRule(ConditionalRule{
+      .kind = ConditionalRuleKind::AboveAverage, .start_row = 2, .start_col = 2, .end_row = 4, .end_col = 2,
+      .fill_rgb = "DBEAFE", .text_rgb = "1E40AF"}));
+  EXPECT(sh.AddConditionalRule(ConditionalRule{
+      .kind = ConditionalRuleKind::TextContains, .start_row = 2, .start_col = 1, .end_row = 4, .end_col = 1,
+      .fill_rgb = "FEF3C7", .text_rgb = "92400E", .text_match = "Priority"}));
+  EXPECT(sh.AddSparkline(SparklineKind::Line, "B2:B4", "C2", "2563EB"));
+  EXPECT(sh.AddSparkline(SparklineKind::Column, "B2:B4", "C3", "16A34A"));
+
+  // 4. Round-trip XLSX save & reopen verifying xl/tables/table1.xml and all 4 new CF rule kinds
+  auto bytes = ctrl.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto pkg = OfficePackage::Open(bytes.Value());
+  EXPECT(pkg.Succeeded());
+  EXPECT(pkg.Value().ReadPart("xl/tables/table1.xml").Succeeded());
+
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& rws = reopened.Value().AsWorkbook()->sheets[0];
+  EXPECT(rws.tables.size() == 1 && rws.tables[0].name == "SalesTbl" && rws.tables[0].totals);
+  EXPECT(rws.conditional_rules.size() == 4);
+  if (rws.conditional_rules.size() == 4) {
+    EXPECT(rws.conditional_rules[0].kind == ConditionalRuleKind::TopN && Near(rws.conditional_rules[0].threshold, 1.0));
+    EXPECT(rws.conditional_rules[1].kind == ConditionalRuleKind::BottomN && Near(rws.conditional_rules[1].threshold, 1.0));
+    EXPECT(rws.conditional_rules[2].kind == ConditionalRuleKind::AboveAverage);
+    EXPECT(rws.conditional_rules[3].kind == ConditionalRuleKind::TextContains &&
+           rws.conditional_rules[3].text_match == "Priority");
+  }
+  EXPECT(rws.sparklines.size() == 2);
+
+  // 5. Export vector PDF exercising table styling + extended CF rules + sparkline rendering
+  auto pdf = OfficeExporter::ToPdf(reopened.Value());
+  EXPECT(pdf.Succeeded() && pdf.Value().size() > 900);
+
+  // 6. Toggle totals OFF and RemoveTable cleanly
+  EXPECT(sh.ToggleTableTotalsRow(0, false));
+  EXPECT(!ctrl.Document()->AsWorkbook()->sheets[0].tables[0].totals);
+  EXPECT(sh.RemoveTable(0));
+  EXPECT(ctrl.Document()->AsWorkbook()->sheets[0].tables.empty());
+}
+
 } // namespace
 
 TEST_CASE("Spreadsheet: Structured sheets", "[spreadsheet]") { TestStructuredSheets(); }
@@ -1596,5 +1674,6 @@ TEST_CASE("Spreadsheet: Combo charts and secondary axis across XLSX/DOCX/PPTX/PD
 TEST_CASE("Spreadsheet: Interactive PivotTable field panel workflow", "[spreadsheet][pivot]") { TestInteractivePivotFieldPanelControllerWorkflow(); }
 TEST_CASE("Spreadsheet: Extended charts (Doughnut, Radar, stacked, labels, trendline)", "[spreadsheet][chart]") { TestExtendedChartsDoughnutRadarStackedLabelsAndTrendline(); }
 TEST_CASE("Spreadsheet: Modern Excel OFFSET, VSTACK, TAKE, XIRR, CORREL, and LAMBDA", "[spreadsheet][formula]") { TestModernExcelOffsetVstackTakeXirrCorrelAndLambda(); }
+TEST_CASE("Spreadsheet: Structured tables, totals row, extended CF rules, and PDF sparklines", "[spreadsheet][table][cf][sparkline]") { TestStructuredTablesTotalsExtendedConditionalRulesAndPdfSparklines(); }
 
 } // namespace office_test

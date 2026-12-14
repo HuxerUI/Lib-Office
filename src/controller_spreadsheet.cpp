@@ -3588,4 +3588,132 @@ bool SpreadsheetController::SetPivotShowGrandTotals(std::size_t pivot_index, boo
   return UpdatePivotTable(pivot_index, std::move(next));
 }
 
+std::optional<std::size_t> SpreadsheetController::CreateTableFromSelection(std::string name,
+                                                                           std::string style_name) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return std::nullopt;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return std::nullopt;
+  const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+  const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+  if (r0 == 0 || c0 == 0 || r1 <= r0) return std::nullopt;
+
+  impl_->PushUndoAndDetach();
+  auto& wb = *impl_->doc->AsWorkbook();
+  auto& ws = wb.sheets[impl_->active_sheet];
+
+  if (name.empty()) {
+    std::size_t num = 1;
+    auto exists = [&](const std::string& cand) {
+      for (const auto& s : wb.sheets) {
+        for (const auto& t : s.tables) {
+          if (t.name == cand) return true;
+        }
+      }
+      return false;
+    };
+    while (exists("Table" + std::to_string(num))) ++num;
+    name = "Table" + std::to_string(num);
+  }
+
+  SheetTable tbl;
+  tbl.name = name;
+  tbl.display_name = name;
+  tbl.range = CellRange{.start = {r0, c0}, .end = {r1, c1}};
+  tbl.style_name = style_name.empty() ? "TableStyleMedium2" : std::move(style_name);
+  tbl.header = true;
+  tbl.totals = false;
+  tbl.banded_rows = true;
+  tbl.accent_rgb = (tbl.style_name.find("Green") != std::string::npos || tbl.style_name == "TableStyleMedium7")
+                       ? "217346"
+                       : "2B579A";
+  for (std::uint32_t c = c0; c <= c1; ++c) {
+    const OfficeCell* hc = ws.CellAt(r0, c);
+    std::string col_name = (hc && !hc->DisplayText().empty())
+                               ? std::string(hc->DisplayText())
+                               : ("Column" + std::to_string(c - c0 + 1));
+    tbl.columns.push_back(std::move(col_name));
+  }
+  ws.tables.push_back(std::move(tbl));
+  if (ws.auto_filter_ref.empty()) {
+    ws.auto_filter_ref = CellAddress::Format(r0, c0) + ":" + CellAddress::Format(r1, c1);
+  }
+  const std::size_t idx = ws.tables.size() - 1;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return idx;
+}
+
+bool SpreadsheetController::ToggleTableTotalsRow(std::size_t table_index, bool enabled) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const auto& tables_ro = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].tables;
+  if (table_index >= tables_ro.size() || tables_ro[table_index].totals == enabled) return false;
+
+  impl_->PushUndoAndDetach();
+  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  auto& tbl = ws.tables[table_index];
+  const std::uint32_t c0 = std::min(tbl.range.start.col, tbl.range.end.col);
+  const std::uint32_t c1 = std::max(tbl.range.start.col, tbl.range.end.col);
+  const std::uint32_t r0 = std::min(tbl.range.start.row, tbl.range.end.row);
+  if (enabled) {
+    const std::uint32_t data_r0 = tbl.header ? (r0 + 1) : r0;
+    const std::uint32_t data_r1 = tbl.range.end.row;
+    const std::uint32_t tot_r = data_r1 + 1;
+    tbl.range.end.row = tot_r;
+    tbl.totals = true;
+    impl_->doc->SetCellInput(impl_->active_sheet, tot_r, c0, "Total");
+    for (std::uint32_t c = c0 + 1; c <= c1; ++c) {
+      bool any_num = false;
+      for (std::uint32_t r = data_r0; r <= data_r1; ++r) {
+        if (const OfficeCell* cell = ws.CellAt(r, c); cell && cell->numeric_value.has_value()) {
+          any_num = true;
+          break;
+        }
+      }
+      if (any_num && data_r0 <= data_r1) {
+        const std::string f = "=SUBTOTAL(109," + CellAddress::Format(data_r0, c) + ":" +
+                              CellAddress::Format(data_r1, c) + ")";
+        impl_->doc->SetCellInput(impl_->active_sheet, tot_r, c, f);
+      }
+    }
+  } else {
+    const std::uint32_t tot_r = tbl.range.end.row;
+    for (std::uint32_t c = c0; c <= c1; ++c) {
+      impl_->doc->SetCellInput(impl_->active_sheet, tot_r, c, {});
+    }
+    if (tbl.range.end.row > r0) --tbl.range.end.row;
+    tbl.totals = false;
+  }
+  impl_->doc->AsWorkbook()->RecalculateFormulas();
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::RemoveTable(std::size_t table_index) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (table_index >= impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].tables.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& tables = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].tables;
+  tables.erase(tables.begin() + static_cast<std::ptrdiff_t>(table_index));
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool SpreadsheetController::AddConditionalRule(ConditionalRule rule) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (rule.start_row == 0 || rule.start_col == 0 || rule.end_row == 0 || rule.end_col == 0) return false;
+  if (rule.start_row > rule.end_row) std::swap(rule.start_row, rule.end_row);
+  if (rule.start_col > rule.end_col) std::swap(rule.start_col, rule.end_col);
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].conditional_rules.push_back(std::move(rule));
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
 } // namespace huxerui::office

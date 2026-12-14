@@ -267,6 +267,14 @@ enum class ConditionalRuleKind {
   IconSet,
   /// Custom formula conditional formatting rule (for example, "=A1>100" or "=MOD(ROW(),2)=0").
   Formula,
+  /// Highlight the top N numeric values in the rule range (N stored in threshold, default 10).
+  TopN,
+  /// Highlight the bottom N numeric values in the rule range (N stored in threshold, default 10).
+  BottomN,
+  /// Highlight numeric values strictly above the range arithmetic mean.
+  AboveAverage,
+  /// Highlight cells whose display text contains text_match (case-insensitive).
+  TextContains,
 };
 
 /// @brief Validation constraint category for a worksheet cell range (<dataValidation type="...">).
@@ -360,6 +368,8 @@ struct ConditionalRule {
   bool bold = false;
   /// Formula expression evaluated when kind == ConditionalRuleKind::Formula.
   std::string formula_expr;
+  /// Substring matched (case-insensitively) when kind == ConditionalRuleKind::TextContains.
+  std::string text_match;
 
   bool operator==(const ConditionalRule&) const = default;
 };

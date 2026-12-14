@@ -832,6 +832,29 @@ public:
   /// @return True if updated and refreshed.
   bool SetPivotShowGrandTotals(std::size_t pivot_index, bool show_grand_totals) const;
 
+  /// @brief Formats the active cell selection as a structured Excel table (ListObject / xl/tables/table*.xml).
+  /// @param name Optional unique table name (defaults to "Table1", "Table2", ...).
+  /// @param style_name Optional Excel built-in table style name (defaults to "TableStyleMedium2").
+  /// @return Zero-based index in Worksheet::tables, or std::nullopt when invalid.
+  std::optional<std::size_t> CreateTableFromSelection(std::string name = {},
+                                                      std::string style_name = "TableStyleMedium2") const;
+
+  /// @brief Enables or disables the automatic totals row (using =SUBTOTAL(109, ...)) on a structured table.
+  /// @param table_index Zero-based index in the active worksheet's tables vector.
+  /// @param enabled True to append and populate a totals row, false to remove it.
+  /// @return True when the table existed and was updated.
+  bool ToggleTableTotalsRow(std::size_t table_index, bool enabled) const;
+
+  /// @brief Converts a structured table back into a normal cell range without deleting its cell data.
+  /// @param table_index Zero-based index in the active worksheet's tables vector.
+  /// @return True when the table existed and was removed.
+  bool RemoveTable(std::size_t table_index) const;
+
+  /// @brief Appends a conditional formatting rule (including TopN, BottomN, AboveAverage, TextContains, and Formula) to the active worksheet.
+  /// @param rule Rule definition with 1-based range coordinates.
+  /// @return True when added.
+  bool AddConditionalRule(ConditionalRule rule) const;
+
 private:
   friend class OfficeController;
 

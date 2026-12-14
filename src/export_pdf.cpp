@@ -2019,6 +2019,91 @@ void RenderWorkbookToPdfPages(PdfRenderContext& ctx, const Workbook& wb, const P
                      cl, 8.5, {0.25, 0.30, 0.36}, true);
         }
 
+        // Precompute conditional formatting bounds and sparkline lookup for PDF rendering
+        std::vector<std::pair<double, double>> cf_minmax(ws.conditional_rules.size(), {0.0, 1.0});
+        std::vector<double> cf_cutoff(ws.conditional_rules.size(), 0.0);
+        std::vector<bool> cf_valid(ws.conditional_rules.size(), false);
+        for (std::size_t cri = 0; cri < ws.conditional_rules.size(); ++cri) {
+          const auto& rule = ws.conditional_rules[cri];
+          std::vector<double> vals;
+          for (const auto& sr : ws.rows) {
+            if (sr.row_index < rule.start_row || sr.row_index > rule.end_row) continue;
+            for (const auto& cc : sr.cells) {
+              if (cc.col < rule.start_col || cc.col > rule.end_col || !cc.numeric_value.has_value()) continue;
+              vals.push_back(*cc.numeric_value);
+            }
+          }
+          if (!vals.empty()) {
+            cf_valid[cri] = true;
+            std::sort(vals.begin(), vals.end());
+            cf_minmax[cri] = {vals.front(), std::max(vals.back(), vals.front() + 1e-6)};
+            if (rule.kind == ConditionalRuleKind::AboveAverage) {
+              double s = 0.0;
+              for (double v : vals) s += v;
+              cf_cutoff[cri] = s / static_cast<double>(vals.size());
+            } else if (rule.kind == ConditionalRuleKind::TopN || rule.kind == ConditionalRuleKind::BottomN) {
+              const std::size_t k = static_cast<std::size_t>(std::max(1, static_cast<int>(std::llround(rule.threshold > 0.0 ? rule.threshold : 10.0))));
+              cf_cutoff[cri] = (rule.kind == ConditionalRuleKind::TopN)
+                                   ? vals[vals.size() > k ? (vals.size() - k) : 0]
+                                   : vals[std::min(k - 1, vals.size() - 1)];
+            }
+          }
+        }
+        auto draw_pdf_sparkline = [&](const SparklineGroup& sg, double x, double y, double w, double h) {
+          std::string_view dr = sg.data_range;
+          if (const std::size_t bang = dr.rfind('!'); bang != std::string_view::npos) dr = dr.substr(bang + 1);
+          const std::size_t colon = dr.find(':');
+          auto a = CellAddress::Parse(colon == std::string_view::npos ? dr : dr.substr(0, colon));
+          auto b = (colon == std::string_view::npos) ? a : CellAddress::Parse(dr.substr(colon + 1));
+          if (!a || !b) return;
+          const std::uint32_t sr0 = std::min(a->row, b->row);
+          const std::uint32_t sr1 = std::max(a->row, b->row);
+          const std::uint32_t sc0 = std::min(a->col, b->col);
+          const std::uint32_t sc1 = std::max(a->col, b->col);
+          std::vector<double> pts;
+          for (std::uint32_t rr = sr0; rr <= sr1; ++rr) {
+            for (std::uint32_t cc = sc0; cc <= sc1; ++cc) {
+              if (const OfficeCell* sc = ws.CellAt(rr, cc); sc && sc->numeric_value.has_value()) {
+                pts.push_back(*sc->numeric_value);
+              }
+            }
+          }
+          if (pts.empty() || w < 8.0 || h < 6.0) return;
+          double mn = pts.front(), mx = pts.front();
+          for (double v : pts) { mn = std::min(mn, v); mx = std::max(mx, v); }
+          const double span = std::max(1e-6, mx - mn);
+          const PdfRgb col = sg.color_rgb.empty() ? PdfRgb{0.17, 0.34, 0.60} : ParseRgbHex(sg.color_rgb);
+          const PdfRgb neg_col = sg.negative_color_rgb.empty() ? PdfRgb{0.82, 0.22, 0.22} : ParseRgbHex(sg.negative_color_rgb);
+          const double pad = 2.5;
+          const double iw = w - pad * 2.0;
+          const double ih = h - pad * 2.0;
+          if (sg.kind == SparklineKind::Column || sg.kind == SparklineKind::WinLoss) {
+            const double bw = std::max(1.5, iw / static_cast<double>(pts.size()) - 1.0);
+            const double step = iw / static_cast<double>(pts.size());
+            const double mid_y = y + pad + ih * 0.5;
+            for (std::size_t i = 0; i < pts.size(); ++i) {
+              const double bx = x + pad + static_cast<double>(i) * step;
+              if (sg.kind == SparklineKind::WinLoss) {
+                const bool pos = pts[i] >= 0.0;
+                p.FillRect(bx, pos ? (y + pad) : mid_y, bw, ih * 0.45, pos ? col : neg_col);
+              } else {
+                const double frac = std::clamp((pts[i] - std::min(0.0, mn)) / std::max(1e-6, mx - std::min(0.0, mn)), 0.08, 1.0);
+                const double bh = ih * frac;
+                p.FillRect(bx, y + pad + (ih - bh), bw, bh, pts[i] < 0.0 ? neg_col : col);
+              }
+            }
+          } else {
+            const double step = (pts.size() > 1) ? (iw / static_cast<double>(pts.size() - 1)) : 0.0;
+            for (std::size_t i = 1; i < pts.size(); ++i) {
+              const double x0 = x + pad + static_cast<double>(i - 1) * step;
+              const double y0 = y + pad + ih * (1.0 - (pts[i - 1] - mn) / span);
+              const double x1 = x + pad + static_cast<double>(i) * step;
+              const double y1 = y + pad + ih * (1.0 - (pts[i] - mn) / span);
+              p.DrawLine(x0, y0, x1, y1, col, 1.0);
+            }
+          }
+        };
+
         for (std::size_t ri = 0; ri < page_rows.size(); ++ri) {
           const std::uint32_t r = page_rows[ri];
           const double ry = grid_top + static_cast<double>(ri + 1) * row_h;
@@ -2029,8 +2114,60 @@ void RenderWorkbookToPdfPages(PdfRenderContext& ctx, const Workbook& wb, const P
             const std::uint32_t c = page_cols[ci];
             const double cx = m + hdr_col_w + static_cast<double>(ci) * col_w;
             const OfficeCell* cell = ws.CellAt(r, c);
-            if (cell && !cell->fill_rgb.empty()) {
-              p.FillRect(cx, ry, col_w, row_h, ParseRgbHex(cell->fill_rgb));
+            std::optional<PdfRgb> eff_bg = (cell && !cell->fill_rgb.empty())
+                                               ? std::optional<PdfRgb>(ParseRgbHex(cell->fill_rgb))
+                                               : std::nullopt;
+            std::optional<PdfRgb> eff_fg;
+            bool tbl_bold = false;
+            for (const auto& tbl : ws.tables) {
+              if (r < tbl.range.start.row || r > tbl.range.end.row || c < tbl.range.start.col || c > tbl.range.end.col) continue;
+              const bool is_hdr = tbl.header && r == tbl.range.start.row;
+              tbl_bold = is_hdr || (tbl.totals && r == tbl.range.end.row);
+              if (!eff_bg) {
+                const PdfRgb acc = tbl.accent_rgb.empty() ? PdfRgb{0.17, 0.34, 0.60} : ParseRgbHex(tbl.accent_rgb);
+                if (is_hdr) { eff_bg = acc; eff_fg = PdfRgb{1.0, 1.0, 1.0}; }
+                else if (tbl.banded_rows && ((r - tbl.range.start.row - (tbl.header ? 1 : 0)) % 2 == 0)) {
+                  eff_bg = PdfRgb{1.0 - (1.0 - acc.r) * 0.14, 1.0 - (1.0 - acc.g) * 0.14, 1.0 - (1.0 - acc.b) * 0.14};
+                }
+              }
+              break;
+            }
+            std::optional<std::pair<double, PdfRgb>> pdf_databar;
+            if (cell) {
+              for (std::size_t cri = 0; cri < ws.conditional_rules.size(); ++cri) {
+                const auto& rule = ws.conditional_rules[cri];
+                if (r < rule.start_row || r > rule.end_row || c < rule.start_col || c > rule.end_col) continue;
+                if (cell->numeric_value.has_value()) {
+                  const double v = *cell->numeric_value;
+                  if (rule.kind == ConditionalRuleKind::DataBar && cf_valid[cri]) {
+                    const double lo = std::min(0.0, cf_minmax[cri].first);
+                    const double hi = cf_minmax[cri].second;
+                    const double frac = std::clamp((v - lo) / std::max(1e-6, hi - lo), 0.0, 1.0);
+                    pdf_databar = std::make_pair(frac, rule.fill_rgb.empty() ? PdfRgb{0.39, 0.76, 0.52} : ParseRgbHex(rule.fill_rgb));
+                  } else if ((rule.kind == ConditionalRuleKind::GreaterThan && v > rule.threshold) ||
+                             (rule.kind == ConditionalRuleKind::LessThan && v < rule.threshold) ||
+                             (cf_valid[cri] && rule.kind == ConditionalRuleKind::TopN && v >= cf_cutoff[cri]) ||
+                             (cf_valid[cri] && rule.kind == ConditionalRuleKind::BottomN && v <= cf_cutoff[cri]) ||
+                             (cf_valid[cri] && rule.kind == ConditionalRuleKind::AboveAverage && v > cf_cutoff[cri])) {
+                    eff_bg = rule.fill_rgb.empty() ? PdfRgb{0.86, 0.98, 0.90} : ParseRgbHex(rule.fill_rgb);
+                    if (!rule.text_rgb.empty()) eff_fg = ParseRgbHex(rule.text_rgb);
+                    tbl_bold |= rule.bold;
+                  }
+                } else if (rule.kind == ConditionalRuleKind::TextContains && !rule.text_match.empty() &&
+                           internal::ToLowerAscii(cell->DisplayText()).find(internal::ToLowerAscii(rule.text_match)) != std::string::npos) {
+                  eff_bg = rule.fill_rgb.empty() ? PdfRgb{0.99, 0.95, 0.78} : ParseRgbHex(rule.fill_rgb);
+                }
+              }
+            }
+            if (eff_bg) p.FillRect(cx, ry, col_w, row_h, *eff_bg);
+            if (pdf_databar && pdf_databar->first > 0.01) {
+              p.FillRect(cx + 1.5, ry + 2.0, (col_w - 3.0) * pdf_databar->first, row_h - 4.0, pdf_databar->second);
+            }
+            for (const auto& sg : ws.sparklines) {
+              if (auto tc = CellAddress::Parse(sg.target_cell); tc && tc->row == r && tc->col == c) {
+                draw_pdf_sparkline(sg, cx, ry, col_w, row_h);
+                break;
+              }
             }
             if (opt.include_gridlines) p.StrokeRect(cx, ry, col_w, row_h, {0.85, 0.88, 0.91}, 0.45);
             if (cell) {
@@ -2038,12 +2175,14 @@ void RenderWorkbookToPdfPages(PdfRenderContext& ctx, const Workbook& wb, const P
               if (!txt.empty()) {
                 const bool has_link = (!cell->hyperlink.empty() && opt.include_hyperlinks);
                 const PdfRgb fg = has_link ? PdfRgb{0.05, 0.35, 0.72}
-                                           : (!cell->text_rgb.empty() ? ParseRgbHex(cell->text_rgb) : PdfRgb{0.12, 0.14, 0.16});
+                                           : (eff_fg ? *eff_fg
+                                                     : (!cell->text_rgb.empty() ? ParseRgbHex(cell->text_rgb) : PdfRgb{0.12, 0.14, 0.16}));
+                const bool is_bold = cell->bold || tbl_bold;
                 const bool right_align = (cell->align == ParagraphAlign::Right) ||
                                          (cell->align == ParagraphAlign::Default && cell->numeric_value.has_value());
-                const double tw = ctx.MeasureTextWidthPt(txt, 8.5, cell->bold);
+                const double tw = ctx.MeasureTextWidthPt(txt, 8.5, is_bold);
                 const double tx = right_align ? std::max(cx + 3.0, cx + col_w - tw - 4.0) : (cx + 4.0);
-                p.DrawText(ctx, tx, ry + 12.5, txt, 8.5, fg, cell->bold, cell->italic);
+                p.DrawText(ctx, tx, ry + 12.5, txt, 8.5, fg, is_bold, cell->italic);
                 if (has_link) {
                   p.DrawLine(tx, ry + 14.0, std::min(cx + col_w - 2.0, tx + tw), ry + 14.0, fg, 0.5);
                   p.AddUriLink(cx, ry, col_w, row_h, cell->hyperlink);

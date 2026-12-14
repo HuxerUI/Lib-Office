@@ -1244,6 +1244,45 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
           }
         }
         if (!rule.formula_expr.empty()) sheet.conditional_rules.push_back(std::move(rule));
+      } else if (rtype == "top10") {
+        ConditionalRule rule;
+        const bool is_bottom = (AttrLocal(cfr, "bottom").value_or("0") == "1");
+        rule.kind = is_bottom ? ConditionalRuleKind::BottomN : ConditionalRuleKind::TopN;
+        rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
+        rule.threshold = static_cast<double>(std::max<unsigned>(1U, cfr.attribute("rank").as_uint(10U)));
+        if (auto did_s = AttrLocal(cfr, "dxfId")) {
+          if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
+            rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
+            rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
+            rule.bold = ctx.styles.dxfs[*did].bold;
+          }
+        }
+        sheet.conditional_rules.push_back(std::move(rule));
+      } else if (rtype == "aboveAverage") {
+        ConditionalRule rule;
+        rule.kind = ConditionalRuleKind::AboveAverage;
+        rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
+        if (auto did_s = AttrLocal(cfr, "dxfId")) {
+          if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
+            rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
+            rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
+            rule.bold = ctx.styles.dxfs[*did].bold;
+          }
+        }
+        sheet.conditional_rules.push_back(std::move(rule));
+      } else if (rtype == "containsText") {
+        ConditionalRule rule;
+        rule.kind = ConditionalRuleKind::TextContains;
+        rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
+        if (auto tx = AttrLocal(cfr, "text")) rule.text_match = std::string(*tx);
+        if (auto did_s = AttrLocal(cfr, "dxfId")) {
+          if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
+            rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
+            rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
+            rule.bold = ctx.styles.dxfs[*did].bold;
+          }
+        }
+        if (!rule.text_match.empty()) sheet.conditional_rules.push_back(std::move(rule));
       } else if (rtype == "cellIs") {
         const std::string_view op = AttrLocal(cfr, "operator").value_or("");
         if (op != "greaterThan" && op != "lessThan") continue;
