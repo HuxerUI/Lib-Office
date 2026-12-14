@@ -8,6 +8,16 @@
 #include <mbedtls/md.h>
 #include <mbedtls/platform_util.h>
 
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#endif
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb_image_write.h>
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -1362,6 +1372,69 @@ void RenderPresentationToPdfPages(PdfRenderContext& ctx, const Presentation& pre
   const double sw = pres.slide_width_pt > 100.0 ? pres.slide_width_pt : 960.0;
   const double sh = pres.slide_height_pt > 100.0 ? pres.slide_height_pt : 540.0;
 
+  // Handout multi-slide grid layout (2, 4, or 6 slides per portrait page with note lines)
+  if (opt.handout_slides_per_page == 2 || opt.handout_slides_per_page == 4 || opt.handout_slides_per_page == 6) {
+    const double pw = opt.page_width_pt > 200.0 ? opt.page_width_pt : 595.3;
+    const double ph = opt.page_height_pt > 200.0 ? opt.page_height_pt : 841.9;
+    const double m = 36.0;
+    const std::uint32_t per_page = opt.handout_slides_per_page;
+    const std::uint32_t cols = (per_page == 2) ? 1U : 2U;
+    const std::uint32_t rows = per_page / cols;
+    const double gap = 16.0;
+    const double slot_w = (pw - m * 2.0 - gap * static_cast<double>(cols - 1)) / static_cast<double>(cols);
+    const double slot_h = (ph - m * 2.0 - 20.0 - gap * static_cast<double>(rows - 1)) / static_cast<double>(rows);
+
+    std::vector<std::size_t> visible_slides;
+    for (std::size_t i = 0; i < pres.slides.size(); ++i) {
+      if (!pres.slides[i].hidden) visible_slides.push_back(i);
+    }
+    for (std::size_t base = 0; base < visible_slides.size(); base += per_page) {
+      pages.emplace_back();
+      auto& p = pages.back();
+      p.width_pt = pw;
+      p.height_pt = ph;
+      p.DrawText(ctx, m, m + 10.0, "Presentation Handouts", 10.5, {0.35, 0.40, 0.48}, true);
+      for (std::uint32_t k = 0; k < per_page && base + k < visible_slides.size(); ++k) {
+        const std::size_t si = visible_slides[base + k];
+        const auto& slide = pres.slides[si];
+        const std::uint32_t r = k / cols;
+        const std::uint32_t c = k % cols;
+        const double sx = m + static_cast<double>(c) * (slot_w + gap);
+        const double sy = m + 22.0 + static_cast<double>(r) * (slot_h + gap);
+        const double thumb_h = std::min(slot_h * 0.72, slot_w * (sh / sw));
+        const double thumb_w = thumb_h * (sw / sh);
+        const double tx = sx + (slot_w - thumb_w) * 0.5;
+        PdfRgb bg{1.0, 1.0, 1.0};
+        if (!slide.background_rgb.empty()) bg = ParseRgbHex(slide.background_rgb, bg);
+        else if (!pres.master.background_rgb.empty()) bg = ParseRgbHex(pres.master.background_rgb, bg);
+        p.FillRect(tx, sy, thumb_w, thumb_h, bg);
+        p.StrokeRect(tx, sy, thumb_w, thumb_h, {0.68, 0.72, 0.78}, 0.8);
+        const PdfRgb accent = !pres.master.accent_rgb.empty()
+            ? ParseRgbHex(pres.master.accent_rgb)
+            : PdfRgb{0.17, 0.34, 0.60};
+        p.FillRect(tx, sy, thumb_w, 3.0, accent);
+        const std::string title = slide.title.empty() ? ("Slide " + std::to_string(si + 1)) : slide.title;
+        p.DrawText(ctx, tx + 8.0, sy + 18.0, title, 9.5, {0.12, 0.16, 0.22}, true);
+        double body_y = sy + 30.0;
+        for (const auto& el : slide.elements) {
+          if (body_y > sy + thumb_h - 8.0) break;
+          const std::string txt = el.PlainText();
+          if (txt.empty() || txt == title) continue;
+          p.DrawText(ctx, tx + 8.0, body_y, txt.substr(0, 48), 7.5, {0.30, 0.35, 0.42});
+          body_y += 10.0;
+        }
+        p.DrawText(ctx, tx, sy + thumb_h + 11.0, "Slide " + std::to_string(si + 1), 8.0, {0.42, 0.46, 0.54}, true);
+        // Speaker notes lines underneath thumbnail
+        for (int ln = 0; ln < 3; ++ln) {
+          const double ly = sy + thumb_h + 22.0 + static_cast<double>(ln) * 11.0;
+          if (ly > sy + slot_h - 2.0) break;
+          p.DrawLine(tx, ly, tx + thumb_w, ly, {0.82, 0.85, 0.90}, 0.45);
+        }
+      }
+    }
+    return;
+  }
+
   for (std::size_t si = 0; si < pres.slides.size(); ++si) {
     const auto& slide = pres.slides[si];
     if (slide.hidden) continue;
@@ -2056,6 +2129,137 @@ OfficeResult<void> OfficeExporter::ExportPdf(const OfficeDocument& doc,
           .message = "Failed committing exported PDF file: " + ec.message(),
       });
     }
+  }
+  return OfficeResult<void>::Success();
+}
+
+OfficeResult<Bytes> OfficeExporter::SlideToPng(const OfficeDocument& doc,
+                                               std::size_t slide_index,
+                                               std::uint32_t width_px,
+                                               std::uint32_t height_px) {
+  const Presentation* pres = doc.AsPresentation();
+  if (!pres || slide_index >= pres->slides.size()) {
+    return OfficeResult<Bytes>::Failure(OfficeError{
+        .code = OfficeErrorCode::InvalidArgument,
+        .message = "Presentation slide index out of range",
+    });
+  }
+  const std::uint32_t W = std::clamp<std::uint32_t>(width_px, 160, 3840);
+  const std::uint32_t H = std::clamp<std::uint32_t>(height_px, 90, 2160);
+  const auto& slide = pres->slides[slide_index];
+  const double sw = pres->slide_width_pt > 100.0 ? pres->slide_width_pt : 960.0;
+  const double sh = pres->slide_height_pt > 100.0 ? pres->slide_height_pt : 540.0;
+  const double sx = static_cast<double>(W) / sw;
+  const double sy = static_cast<double>(H) / sh;
+
+  std::vector<std::uint8_t> rgba(static_cast<std::size_t>(W) * H * 4, 255);
+  auto to_u8 = [](double v) -> std::uint8_t {
+    return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(v * 255.0)), 0, 255));
+  };
+  auto fill_rect = [&](int x0, int y0, int rw, int rh, PdfRgb c, double alpha = 1.0) {
+    const int rx0 = std::clamp(x0, 0, static_cast<int>(W));
+    const int ry0 = std::clamp(y0, 0, static_cast<int>(H));
+    const int rx1 = std::clamp(x0 + rw, 0, static_cast<int>(W));
+    const int ry1 = std::clamp(y0 + rh, 0, static_cast<int>(H));
+    const std::uint8_t cr = to_u8(c.r), cg = to_u8(c.g), cb = to_u8(c.b);
+    for (int y = ry0; y < ry1; ++y) {
+      std::uint8_t* row = rgba.data() + static_cast<std::size_t>(y) * W * 4;
+      for (int x = rx0; x < rx1; ++x) {
+        std::uint8_t* px = row + static_cast<std::size_t>(x) * 4;
+        if (alpha >= 0.999) {
+          px[0] = cr; px[1] = cg; px[2] = cb; px[3] = 255;
+        } else {
+          px[0] = static_cast<std::uint8_t>(px[0] * (1.0 - alpha) + cr * alpha);
+          px[1] = static_cast<std::uint8_t>(px[1] * (1.0 - alpha) + cg * alpha);
+          px[2] = static_cast<std::uint8_t>(px[2] * (1.0 - alpha) + cb * alpha);
+          px[3] = 255;
+        }
+      }
+    }
+  };
+  auto stroke_rect = [&](int x0, int y0, int rw, int rh, PdfRgb c, int t = 2) {
+    fill_rect(x0, y0, rw, t, c);
+    fill_rect(x0, y0 + rh - t, rw, t, c);
+    fill_rect(x0, y0, t, rh, c);
+    fill_rect(x0 + rw - t, y0, t, rh, c);
+  };
+
+  PdfRgb bg{1.0, 1.0, 1.0};
+  if (!slide.background_rgb.empty()) bg = ParseRgbHex(slide.background_rgb, bg);
+  else if (!pres->master.background_rgb.empty()) bg = ParseRgbHex(pres->master.background_rgb, bg);
+  else if (pres->theme == SlideTheme::Midnight) bg = {0.07, 0.11, 0.19};
+  fill_rect(0, 0, static_cast<int>(W), static_cast<int>(H), bg);
+
+  const PdfRgb accent = !pres->master.accent_rgb.empty()
+      ? ParseRgbHex(pres->master.accent_rgb)
+      : (pres->theme == SlideTheme::OfficeBlue ? PdfRgb{0.17, 0.34, 0.60} : PdfRgb{0.82, 0.28, 0.15});
+  fill_rect(0, 0, static_cast<int>(W), std::max(4, static_cast<int>(std::lround(6.0 * sy))), accent);
+
+  auto draw_el = [&](const SlideElement& el) {
+    const int ex = static_cast<int>(std::lround(el.x_pt * sx));
+    const int ey = static_cast<int>(std::lround(el.y_pt * sy));
+    const int ew = std::max(8, static_cast<int>(std::lround((el.width_pt > 1.0 ? el.width_pt : 240.0) * sx)));
+    const int eh = std::max(8, static_cast<int>(std::lround((el.height_pt > 1.0 ? el.height_pt : 64.0) * sy)));
+    if (!el.fill_rgb.empty()) {
+      fill_rect(ex, ey, ew, eh, ParseRgbHex(el.fill_rgb), std::clamp(el.opacity, 0.1, 1.0));
+    } else if (el.kind == SlideElementKind::Audio) {
+      fill_rect(ex, ey, ew, eh, {0.93, 0.95, 1.0});
+    } else if (el.kind == SlideElementKind::Shape) {
+      fill_rect(ex, ey, ew, eh, accent, 0.16);
+    }
+    if (!el.stroke_rgb.empty()) {
+      stroke_rect(ex, ey, ew, eh, ParseRgbHex(el.stroke_rgb), std::max(1, static_cast<int>(std::lround(1.5 * sx))));
+    } else if (el.kind == SlideElementKind::Table) {
+      stroke_rect(ex, ey, ew, eh, {0.72, 0.76, 0.82}, 1);
+    }
+  };
+  for (const auto& mel : pres->master.elements) draw_el(mel);
+  for (const auto& el : slide.elements) draw_el(el);
+
+  Bytes png_out;
+  auto write_cb = [](void* context, void* data, int size) {
+    if (!context || !data || size <= 0) return;
+    auto* out = static_cast<Bytes*>(context);
+    const std::size_t old_sz = out->size();
+    out->resize(old_sz + static_cast<std::size_t>(size));
+    std::memcpy(out->data() + old_sz, data, static_cast<std::size_t>(size));
+  };
+  const int ok = stbi_write_png_to_func(write_cb, &png_out, static_cast<int>(W), static_cast<int>(H), 4,
+                                        rgba.data(), static_cast<int>(W * 4));
+  if (!ok || png_out.size() < 8) {
+    return OfficeResult<Bytes>::Failure(OfficeError{
+        .code = OfficeErrorCode::IoError,
+        .message = "PNG encoding via stb_image_write failed",
+    });
+  }
+  return OfficeResult<Bytes>::Success(std::move(png_out));
+}
+
+OfficeResult<void> OfficeExporter::ExportSlideToPng(const OfficeDocument& doc,
+                                                    std::size_t slide_index,
+                                                    const File& destination,
+                                                    std::uint32_t width_px,
+                                                    std::uint32_t height_px) {
+  auto png = SlideToPng(doc, slide_index, width_px, height_px);
+  if (!png.Succeeded()) return OfficeResult<void>::Failure(png.Error());
+  const std::filesystem::path target = destination.Path();
+  std::error_code ec;
+  if (target.has_parent_path()) std::filesystem::create_directories(target.parent_path(), ec);
+  std::ofstream ofs(target, std::ios::binary | std::ios::trunc);
+  if (!ofs) {
+    return OfficeResult<void>::Failure(OfficeError{
+        .code = OfficeErrorCode::IoError,
+        .message = "Failed to open destination PNG file",
+    });
+  }
+  ofs.write(reinterpret_cast<const char*>(png.Value().data()),
+            static_cast<std::streamsize>(png.Value().size()));
+  ofs.flush();
+  if (!ofs.good()) {
+    return OfficeResult<void>::Failure(OfficeError{
+        .code = OfficeErrorCode::IoError,
+        .message = "Failed writing PNG bytes",
+    });
   }
   return OfficeResult<void>::Success();
 }

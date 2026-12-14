@@ -472,6 +472,42 @@ public:
   /// @param show True to display alignment gridlines on the slide stage.
   void SetShowSlideGrid(bool show) const;
 
+  /// @brief Returns whether visual Slide Master editing mode is currently active.
+  /// @return True when editing shared SlideMaster::elements directly on the stage.
+  bool SlideMasterEditMode() const;
+
+  /// @brief Enters or exits visual Slide Master editing mode.
+  /// @param enabled True to edit shared master artwork elements on the slide canvas.
+  void SetSlideMasterEditMode(bool enabled) const;
+
+  /// @brief Appends a shared visual element to Presentation::master.elements.
+  /// @param element Visual element (logo, shape, accent bar, watermark) shared across all slides.
+  /// @return Zero-based index into SlideMaster::elements, or std::nullopt outside a presentation.
+  std::optional<std::size_t> AddMasterElement(SlideElement element) const;
+
+  /// @brief Updates an existing shared Slide Master element by 0-based index.
+  /// @param master_element_index Zero-based index in Presentation::master.elements.
+  /// @param element Replacement element definition.
+  /// @return True when updated.
+  bool UpdateMasterElement(std::size_t master_element_index, SlideElement element) const;
+
+  /// @brief Removes a shared Slide Master element by 0-based index.
+  /// @param master_element_index Zero-based index in Presentation::master.elements.
+  /// @return True when removed.
+  bool DeleteMasterElement(std::size_t master_element_index) const;
+
+  /// @brief Assigns a linear MotionPath animation with displacement (dx_pt, dy_pt) to selected elements.
+  /// @param dx_pt Horizontal travel distance in typographic points.
+  /// @param dy_pt Vertical travel distance in typographic points.
+  /// @return True when at least one selected element was updated.
+  bool SetSelectedElementMotionPath(double dx_pt, double dy_pt) const;
+
+  /// @brief Inserts an embedded or linked audio playback clip on the active slide.
+  /// @param audio Audio metadata (title, loop, play_across_slides, auto_play, mime_type).
+  /// @param encoded_bytes Optional encoded audio bytes (MP3/WAV/M4A) to embed inside the package.
+  /// @return True when the audio element was added to the active slide.
+  bool AddAudio(OfficeAudio audio, Bytes encoded_bytes = {}) const;
+
 private:
   friend class OfficeController;
 

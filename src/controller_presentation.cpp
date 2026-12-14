@@ -1407,4 +1407,114 @@ void PresentationController::SetShowSlideGrid(bool show) const {
   }
 }
 
+bool PresentationController::SlideMasterEditMode() const {
+  return impl_->slide_master_edit_mode;
+}
+
+void PresentationController::SetSlideMasterEditMode(bool enabled) const {
+  if (impl_->slide_master_edit_mode == enabled) return;
+  impl_->slide_master_edit_mode = enabled;
+  impl_->NotifyUiChanged();
+}
+
+std::optional<std::size_t> PresentationController::AddMasterElement(SlideElement element) const {
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return std::nullopt;
+  impl_->PushUndoAndDetach();
+  auto& els = impl_->doc->AsPresentation()->master.elements;
+  if (element.id.empty()) element.id = "master_" + std::to_string(els.size() + 1);
+  els.push_back(std::move(element));
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return els.size() - 1;
+}
+
+bool PresentationController::UpdateMasterElement(std::size_t master_element_index, SlideElement element) const {
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
+  if (master_element_index >= impl_->doc->AsPresentation()->master.elements.size()) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsPresentation()->master.elements[master_element_index] = std::move(element);
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool PresentationController::DeleteMasterElement(std::size_t master_element_index) const {
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
+  if (master_element_index >= impl_->doc->AsPresentation()->master.elements.size()) return false;
+  impl_->PushUndoAndDetach();
+  auto& els = impl_->doc->AsPresentation()->master.elements;
+  els.erase(els.begin() + static_cast<std::ptrdiff_t>(master_element_index));
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool PresentationController::SetSelectedElementMotionPath(double dx_pt, double dy_pt) const {
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
+  const auto& pres0 = *impl_->doc->AsPresentation();
+  if (impl_->active_slide >= pres0.slides.size()) return false;
+  std::vector<std::size_t> targets = impl_->selected_slide_elements;
+  if (targets.empty() && impl_->selected_slide_element.has_value()) {
+    targets.push_back(*impl_->selected_slide_element);
+  }
+  if (targets.empty()) return false;
+  impl_->PushUndoAndDetach();
+  auto& els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
+  bool any = false;
+  for (std::size_t idx : targets) {
+    if (idx < els.size()) {
+      els[idx].entrance_animation = EntranceAnimation::MotionPath;
+      els[idx].motion_dx_pt = std::clamp(dx_pt, -960.0, 960.0);
+      els[idx].motion_dy_pt = std::clamp(dy_pt, -540.0, 540.0);
+      any = true;
+    }
+  }
+  if (!any) {
+    impl_->RollbackUndoDetach();
+    return false;
+  }
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool PresentationController::AddAudio(OfficeAudio audio, Bytes encoded_bytes) const {
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
+  if (impl_->active_slide >= impl_->doc->AsPresentation()->slides.size()) return false;
+  if (audio.title.empty()) audio.title = "Audio Clip";
+  impl_->PushUndoAndDetach();
+  if (!encoded_bytes.empty()) {
+    auto& media = impl_->doc->Media();
+    const std::string id = "audio_" + std::to_string(media.size() + 1);
+    std::string ext = ".mp3";
+    if (audio.mime_type.find("wav") != std::string::npos) ext = ".wav";
+    else if (audio.mime_type.find("ogg") != std::string::npos) ext = ".ogg";
+    else if (audio.mime_type.find("mp4") != std::string::npos || audio.mime_type.find("m4a") != std::string::npos) ext = ".m4a";
+    MediaAsset asset;
+    asset.id = id;
+    asset.part_path = "ppt/media/" + id + ext;
+    asset.content_type = audio.mime_type.empty() ? "audio/mpeg" : audio.mime_type;
+    asset.bytes = std::move(encoded_bytes);
+    media.push_back(std::move(asset));
+    audio.media_id = id;
+  }
+  auto& els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
+  SlideElement el;
+  el.kind = SlideElementKind::Audio;
+  el.name = audio.title;
+  el.x_pt = 60.0;
+  el.y_pt = 420.0;
+  el.width_pt = 220.0;
+  el.height_pt = 48.0;
+  el.fill_rgb = "EEF2FF";
+  el.stroke_rgb = "4F46E5";
+  el.audio = std::move(audio);
+  els.push_back(std::move(el));
+  impl_->selected_slide_element = els.size() - 1;
+  impl_->selected_slide_elements = {els.size() - 1};
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
 } // namespace huxerui::office

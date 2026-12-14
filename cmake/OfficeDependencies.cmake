@@ -10,7 +10,7 @@ endif ()
 # - pugixml v1.15 (MIT): XML 1.0 DOM + XPath + Serialization
 # - nlohmann/json v3.12.0 (MIT): RFC 8259 JSON, kept PRIVATE inside src/
 # - mbedTLS v3.6.8 LTS (Apache-2.0): mbedcrypto (AES-CBC, SHA-1/256/512, HMAC, Base64) for ECMA-376 encryption
-# - stb_image.h (MIT/Public Domain): PNG/JPEG/BMP/GIF/TGA image decoding for PDF XObject embedding
+# - stb_image.h / stb_image_write.h (MIT/Public Domain): image decoding for PDF XObjects & PNG slide export
 # - HarfBuzz v11.0.1 (MIT): zero-external-dep amalgamated hb + hb-subset for CJK/OTF/TTF PDF font subsetting
 # - tinyxml2 v11.0.0 (Zlib): lightweight XML parser required by MicroTeX core
 # - MicroTeX (MIT): TeXBox 2D mathematical formula layout engine (platform-agnostic core, custom HuxerUI/PDF backends)
@@ -36,6 +36,12 @@ FetchContent_Declare(huxerui_office_mbedtls
 FetchContent_Declare(huxerui_office_stb
     URL https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_image.h
     URL_HASH SHA256=dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020
+    DOWNLOAD_NO_EXTRACT TRUE
+)
+
+FetchContent_Declare(huxerui_office_stb_write
+    URL https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_image_write.h
+    URL_HASH SHA256=5d89edc8bffd848f3e138b2a1dbec67aadbed591894bde16ade7c83dc233af9b
     DOWNLOAD_NO_EXTRACT TRUE
 )
 
@@ -115,6 +121,7 @@ function(huxerui_office_attach_dependencies target_name)
     endif ()
 
     FetchContent_MakeAvailable(huxerui_office_stb)
+    FetchContent_MakeAvailable(huxerui_office_stb_write)
     FetchContent_MakeAvailable(huxerui_office_rapidcsv)
     FetchContent_MakeAvailable(huxerui_office_dtl)
     FetchContent_MakeAvailable(huxerui_office_harfbuzz)
@@ -253,6 +260,7 @@ function(huxerui_office_attach_dependencies target_name)
 
     target_include_directories(${target_name} SYSTEM PRIVATE
         "${huxerui_office_stb_SOURCE_DIR}"
+        "${huxerui_office_stb_write_SOURCE_DIR}"
         "${huxerui_office_rapidcsv_SOURCE_DIR}"
         "${huxerui_office_dtl_SOURCE_DIR}"
     )

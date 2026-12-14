@@ -576,6 +576,27 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
     }
     return;
   }
+  if (el.kind == SlideElementKind::Audio && el.audio) {
+    paint.DrawRect(r, Color::Rgb(238, 242, 255), CornerRadii{8.0F * scale});
+    paint.DrawBorder(r, Color::Rgb(79, 70, 229), StrokeStyle{.width = std::max(0.8F, 1.3F * scale)},
+                     CornerRadii{8.0F * scale});
+    const float icon_r = std::max(6.0F, std::min(16.0F * scale, r.height * 0.36F));
+    const Point ctr{r.x + icon_r + 10.0F * scale, r.y + r.height * 0.5F};
+    paint.DrawCircle(ctr, icon_r, Color::Rgb(79, 70, 229));
+    paint.DrawText({ctr.x - icon_r, ctr.y - icon_r, icon_r * 2.0F, icon_r * 2.0F}, "\xE2\x99\xAB",
+                   TextStyle{Font::System(std::max(6.0F, 12.0F * scale)), Color::White()},
+                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+    std::string label = el.audio->title.empty() ? "Audio" : el.audio->title;
+    if (!el.audio->duration_text.empty()) label += "  (" + el.audio->duration_text + ")";
+    if (el.audio->loop) label += " [Loop]";
+    if (el.audio->play_across_slides) label += " [Across]";
+    paint.DrawText({ctr.x + icon_r + 8.0F * scale, r.y + 4.0F * scale,
+                    std::max(0.0F, r.width - (icon_r * 2.0F + 24.0F * scale)), std::max(0.0F, r.height - 8.0F * scale)},
+                   label, TextStyle{Font::System(std::max(5.5F, 10.5F * scale)).WithWeight(FontWeight::SemiBold),
+                                    Color::Rgb(49, 46, 129)},
+                   TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+    return;
+  }
   if (el.kind == SlideElementKind::Video && el.video) {
     paint.DrawRect(r, Color::Rgb(19, 25, 38), CornerRadii{8.0F * scale});
     const Point ctr{r.x + r.width * 0.5F, r.y + r.height * 0.45F};
@@ -1732,6 +1753,12 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
                      TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
     }
   }
+  for (const auto& mel : pres.master.elements) {
+    const Rect mr{static_cast<float>(mel.x_pt) * scale, static_cast<float>(mel.y_pt) * scale,
+                  static_cast<float>(mel.width_pt > 1.0 ? mel.width_pt : 120.0) * scale,
+                  static_cast<float>(mel.height_pt > 1.0 ? mel.height_pt : 32.0) * scale};
+    PaintSlideElementWithRotation(labels, paint, doc, slide, mel, mr, scale, theme, mel.rotation_deg);
+  }
 
   // If legacy slide has slide.title but no Title element, draw its title & divider cleanly
   bool has_title_el = false;
@@ -1785,6 +1812,16 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
           rp.y -= (nh - rp.h) * 0.5;
           rp.w = nw;
           rp.h = nh;
+        }
+      } else if (el.entrance_animation == EntranceAnimation::MotionPath) {
+        if (anim_ordinal < *revealed_anim_steps) {
+          rp.x += el.motion_dx_pt;
+          rp.y += el.motion_dy_pt;
+        } else if (anim_ordinal == *revealed_anim_steps && !not_started_yet) {
+          const float inv = 1.0F - local_t;
+          const float ease = 1.0F - inv * inv * inv;
+          rp.x += el.motion_dx_pt * static_cast<double>(ease);
+          rp.y += el.motion_dy_pt * static_cast<double>(ease);
         }
       } else {
         if (anim_ordinal > *revealed_anim_steps) continue;

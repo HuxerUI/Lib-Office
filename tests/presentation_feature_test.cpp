@@ -806,6 +806,93 @@ void TestCustomGeometryAndSmartArtRoundTrip() {
   EXPECT(pdf.Value().size() > empty_pdf.Value().size());
 }
 
+void TestSlideMasterMorphMotionPathAudioAndPngHandoutExport() {
+  std::printf("Running TestSlideMasterMorphMotionPathAudioAndPngHandoutExport...\n");
+  OfficeDocument doc = OfficeDocument::CreatePresentation("LaunchDeck");
+  OfficeController ctrl(std::move(doc));
+  auto ppt = ctrl.Presentation();
+
+  // 1. Visual Slide Master editing mode + shared master elements
+  EXPECT(!ppt.SlideMasterEditMode());
+  ppt.SetSlideMasterEditMode(true);
+  EXPECT(ppt.SlideMasterEditMode());
+  SlideElement brand_bar;
+  brand_bar.kind = SlideElementKind::Shape;
+  brand_bar.shape_kind = SlideShapeKind::Rectangle;
+  brand_bar.name = "BrandRibbon";
+  brand_bar.x_pt = 0.0;
+  brand_bar.y_pt = 500.0;
+  brand_bar.width_pt = 960.0;
+  brand_bar.height_pt = 40.0;
+  brand_bar.fill_rgb = "1E3A8A";
+  auto midx = ppt.AddMasterElement(brand_bar);
+  EXPECT(midx.has_value() && *midx == 0);
+  brand_bar.fill_rgb = "0F172A";
+  EXPECT(ppt.UpdateMasterElement(0, brand_bar));
+  EXPECT(ctrl.Document()->AsPresentation()->master.elements.size() == 1);
+
+  // 2. Morph transition + MotionPath animation + Embedded Audio
+  EXPECT(ppt.AddShape(SlideShapeKind::Ellipse, "Rocket"));
+  EXPECT(ppt.SetSelectedElementMotionPath(180.0, -60.0));
+  OfficeAudio clip;
+  clip.title = "Keynote Theme";
+  clip.duration_text = "02:30";
+  clip.mime_type = "audio/mpeg";
+  clip.loop = true;
+  clip.play_across_slides = true;
+  clip.auto_play = true;
+  Bytes fake_mp3(16, std::byte{0x49});
+  EXPECT(ppt.AddAudio(clip, fake_mp3));
+
+  EXPECT(ppt.AddSlide("Slide 2", "After Morph").has_value());
+  EXPECT(ppt.SetTransition(SlideTransitionEffect::Morph));
+  EXPECT(ppt.AddSlide("Slide 3", "Handout Grid").has_value());
+  EXPECT(ppt.AddSlide("Slide 4", "Closing").has_value());
+
+  // 3. Round-trip PPTX save & reopen
+  auto bytes = ctrl.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto* rp = reopened.Value().AsPresentation();
+  EXPECT(rp != nullptr && rp->slides.size() == 4);
+  EXPECT(rp->master.elements.size() == 1);
+  EXPECT(rp->master.elements[0].fill_rgb == "0F172A");
+  EXPECT(rp->slides[1].transition == SlideTransitionEffect::Morph);
+  bool found_motion = false, found_audio = false;
+  for (const auto& el : rp->slides[0].elements) {
+    if (el.entrance_animation == EntranceAnimation::MotionPath &&
+        Near(el.motion_dx_pt, 180.0) && Near(el.motion_dy_pt, -60.0)) {
+      found_motion = true;
+    }
+    if (el.kind == SlideElementKind::Audio && el.audio &&
+        el.audio->title == "Keynote Theme" && el.audio->loop &&
+        el.audio->play_across_slides && el.audio->auto_play) {
+      found_audio = true;
+    }
+  }
+  EXPECT(found_motion && found_audio);
+
+  // 4. PNG Slide Export via stb_image_write (verify valid PNG signature 89 50 4E 47 0D 0A 1A 0A)
+  auto png = OfficeExporter::SlideToPng(*ctrl.Document(), 0, 640, 360);
+  EXPECT(png.Succeeded() && png.Value().size() > 100);
+  EXPECT(static_cast<unsigned char>(png.Value()[0]) == 0x89 &&
+         static_cast<unsigned char>(png.Value()[1]) == 'P' &&
+         static_cast<unsigned char>(png.Value()[2]) == 'N' &&
+         static_cast<unsigned char>(png.Value()[3]) == 'G');
+
+  // 5. Handout PDF Export (4 slides per page -> 1 portrait PDF page for 4 slides!)
+  PdfExportOptions hopt;
+  hopt.handout_slides_per_page = 4;
+  auto hpdf = OfficeExporter::ToPdf(*ctrl.Document(), hopt);
+  EXPECT(hpdf.Succeeded());
+  const std::string hpdf_str(reinterpret_cast<const char*>(hpdf.Value().data()), hpdf.Value().size());
+  EXPECT(hpdf_str.find("/Count 1") != std::string::npos);
+
+  EXPECT(ppt.DeleteMasterElement(0));
+  EXPECT(ctrl.Document()->AsPresentation()->master.elements.empty());
+}
+
 } // namespace
 
 void RunPresentationFeatureTests() {
@@ -817,6 +904,7 @@ void RunPresentationFeatureTests() {
   TestPhase4ExpandedShapesRichTextGridAndTimingRoundTrip();
   TestStage8AnimationTimelineAndTimingRoundTrip();
   TestCustomGeometryAndSmartArtRoundTrip();
+  TestSlideMasterMorphMotionPathAudioAndPngHandoutExport();
   std::printf("Running TestSlideRichTextShapesGroupTableChartsAndRoundTrip...\n");
   TestSlideRichTextShapesGroupTableChartsAndRoundTrip();
   std::printf("Running TestSlideAnimationsMasterPresenterAndRoundTrip...\n");

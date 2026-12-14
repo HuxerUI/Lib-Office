@@ -22,6 +22,8 @@ enum class SlideTransitionEffect : std::uint8_t {
   Wipe,
   /// Scale the incoming slide into place.
   Zoom,
+  /// Smoothly interpolate matching elements across consecutive slides.
+  Morph,
 };
 
 /// @brief Built-in color schemes for the slide stage.
@@ -90,6 +92,8 @@ enum class SlideElementKind {
   Shape,
   /// Embedded or linked video player card.
   Video,
+  /// Embedded or linked audio playback clip.
+  Audio,
 };
 
 /// @brief Geometric vector preset for slide shape elements.
@@ -148,6 +152,30 @@ enum class EntranceAnimation {
   Pulse,
   /// Exit fade-out on click step.
   FadeOut,
+  /// Linear motion path translating by (motion_dx_pt, motion_dy_pt).
+  MotionPath,
+};
+
+/// @brief Embedded or linked presentation audio clip (MP3 / WAV / M4A / OGG).
+struct OfficeAudio {
+  /// Display label shown on the slide audio badge.
+  std::string title;
+  /// Document-local MediaAsset::id when embedded inside the package.
+  std::string media_id;
+  /// External file path or URL when linked.
+  std::string source_path;
+  /// MIME type (for example, "audio/mpeg" or "audio/wav").
+  std::string mime_type = "audio/mpeg";
+  /// Human-readable duration label (for example, "01:45").
+  std::string duration_text;
+  /// Loop audio playback until stopped when true.
+  bool loop = false;
+  /// Continue playing across subsequent slides during slideshow mode when true.
+  bool play_across_slides = false;
+  /// Start playing automatically when entering the slide.
+  bool auto_play = false;
+
+  bool operator==(const OfficeAudio&) const = default;
 };
 
 /// @brief Timing trigger mode for a slide element animation step.
@@ -260,6 +288,10 @@ struct SlideElement {
   std::uint32_t animation_delay_ms = 0;
   /// Explicit 1-based playback order on the slide timeline (0 = natural element order).
   std::uint32_t animation_order = 0;
+  /// Horizontal displacement in points for EntranceAnimation::MotionPath.
+  double motion_dx_pt = 0.0;
+  /// Vertical displacement in points for EntranceAnimation::MotionPath.
+  double motion_dy_pt = 0.0;
   /// Shape identifier (cNvPr/@id).
   std::string id;
   /// Shape display name (cNvPr/@name).
@@ -308,6 +340,8 @@ struct SlideElement {
   std::string hyperlink;
   /// Populated when kind == SlideElementKind::Video.
   std::optional<OfficeVideo> video;
+  /// Populated when kind == SlideElementKind::Audio.
+  std::optional<OfficeAudio> audio;
   /// Populated when kind == SlideElementKind::Chart.
   std::optional<OfficeChart> chart;
   /// Nested elements when kind == SlideElementKind::Group.
@@ -411,6 +445,8 @@ struct SlideMaster {
   std::string font_family;
   /// Whether slide numbers are displayed in the footer.
   bool show_slide_number = true;
+  /// Shared visual artwork elements (logos, accent bars, watermarks) rendered on every slide.
+  std::vector<SlideElement> elements;
 
   bool operator==(const SlideMaster&) const = default;
 };

@@ -168,6 +168,36 @@ void ParseDescrMeta(std::string_view descr, SlideElement& el) {
     else if (tok == "anim=fly_in") el.entrance_animation = EntranceAnimation::FlyIn;
     else if (tok == "anim=pulse") el.entrance_animation = EntranceAnimation::Pulse;
     else if (tok == "anim=fade_out") el.entrance_animation = EntranceAnimation::FadeOut;
+    else if (tok == "anim=motion_path") el.entrance_animation = EntranceAnimation::MotionPath;
+    else if (tok.rfind("mdx=", 0) == 0) {
+      if (auto v = ParsePptDouble(tok.substr(4))) el.motion_dx_pt = *v;
+    } else if (tok.rfind("mdy=", 0) == 0) {
+      if (auto v = ParsePptDouble(tok.substr(4))) el.motion_dy_pt = *v;
+    } else if (tok == "audio=1") {
+      el.kind = SlideElementKind::Audio;
+      if (!el.audio) el.audio.emplace();
+    } else if (tok.rfind("atitle=", 0) == 0) {
+      if (!el.audio) el.audio.emplace();
+      el.audio->title = std::string(tok.substr(7));
+    } else if (tok.rfind("asrc=", 0) == 0) {
+      if (!el.audio) el.audio.emplace();
+      el.audio->source_path = std::string(tok.substr(5));
+    } else if (tok.rfind("adur=", 0) == 0) {
+      if (!el.audio) el.audio.emplace();
+      el.audio->duration_text = std::string(tok.substr(5));
+    } else if (tok.rfind("amime=", 0) == 0) {
+      if (!el.audio) el.audio.emplace();
+      el.audio->mime_type = std::string(tok.substr(6));
+    } else if (tok == "aloop=1") {
+      if (!el.audio) el.audio.emplace();
+      el.audio->loop = true;
+    } else if (tok == "aacross=1") {
+      if (!el.audio) el.audio.emplace();
+      el.audio->play_across_slides = true;
+    } else if (tok == "aauto=1") {
+      if (!el.audio) el.audio.emplace();
+      el.audio->auto_play = true;
+    }
     else if (tok == "trig=with") el.animation_trigger = AnimationTrigger::WithPrevious;
     else if (tok == "trig=after") el.animation_trigger = AnimationTrigger::AfterPrevious;
     else if (tok == "trig=click") el.animation_trigger = AnimationTrigger::OnClick;
@@ -673,9 +703,11 @@ void ParseShapeTree(const PackageImpl& pkg,
           }
         }
       }
+      const bool is_audio_el = (el.kind == SlideElementKind::Audio);
       pugi::xml_node sp_pr = FindChildLocal(c, "spPr");
       ParseTransform(sp_pr, el);
       ParseShapeStyle(sp_pr, is_placeholder, is_txbox, el);
+      if (is_audio_el) el.kind = SlideElementKind::Audio;
       if (auto txb = FindChildLocal(c, "txBody")) {
         if (auto body = FindChildLocal(txb, "bodyPr")) {
           auto& frame = el.text_frame.emplace();
@@ -704,7 +736,7 @@ void ParseShapeTree(const PackageImpl& pkg,
           }
         }
       }
-      if (!el.paragraphs.empty() || el.kind == SlideElementKind::Shape || !el.fill_rgb.empty()) {
+      if (!el.paragraphs.empty() || el.kind == SlideElementKind::Shape || el.kind == SlideElementKind::Audio || !el.fill_rgb.empty()) {
         out.push_back(std::move(el));
       }
     } else if (ln == "pic") {
@@ -1083,6 +1115,13 @@ OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr
               }
             }
           }
+          const RelationshipMap mrels = ctx->pkg->LoadRelationships("ppt/slideMasters/slideMaster1.xml");
+          DrawingTheme mtheme;
+          std::vector<SlideElement> parsed_master_els;
+          ParseShapeTree(*ctx->pkg, nullptr, false, nullptr, tree, mrels, parsed_master_els, mtheme);
+          for (auto& mel : parsed_master_els) {
+            if (mel.placeholder_type.empty()) ctx->master.elements.push_back(std::move(mel));
+          }
         }
       }
     }
@@ -1147,6 +1186,7 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
       else if (tname == "push") slide.transition = SlideTransitionEffect::Push;
       else if (tname == "wipe") slide.transition = SlideTransitionEffect::Wipe;
       else if (tname == "zoom") slide.transition = SlideTransitionEffect::Zoom;
+      else if (tname == "morph") slide.transition = SlideTransitionEffect::Morph;
       else continue;
       break;
     }
@@ -1169,6 +1209,7 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
         if (pcls) {
           if (*pcls == "exit") cur.anim = EntranceAnimation::FadeOut;
           else if (*pcls == "emph") cur.anim = EntranceAnimation::Pulse;
+          else if (*pcls == "path") cur.anim = EntranceAnimation::MotionPath;
           else if (*pcls == "entr") {
             if (pid && *pid == "2") cur.anim = EntranceAnimation::FlyIn;
             else if (pid && *pid == "10") cur.anim = EntranceAnimation::Fade;

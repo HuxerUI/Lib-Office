@@ -331,6 +331,42 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     mnv.append_child("p:cNvGrpSpPr");
     mnv.append_child("p:nvPr");
     mtree.append_child("p:grpSpPr");
+    std::uint32_t m_shape_id = 100;
+    for (const auto& mel : pres->master.elements) {
+      auto sp = mtree.append_child("p:sp");
+      auto nv = sp.append_child("p:nvSpPr");
+      auto cnv = nv.append_child("p:cNvPr");
+      cnv.append_attribute("id") = m_shape_id++;
+      cnv.append_attribute("name") = mel.name.empty() ? "MasterElement" : mel.name.c_str();
+      nv.append_child("p:cNvSpPr");
+      nv.append_child("p:nvPr");
+      auto sp_pr = sp.append_child("p:spPr");
+      EmitDrawingXfrm(sp_pr, mel.x_pt, mel.y_pt, mel.width_pt > 1.0 ? mel.width_pt : 120.0,
+                      mel.height_pt > 1.0 ? mel.height_pt : 32.0, mel.rotation_deg, false, &mel);
+      sp_pr.append_child("a:prstGeom").append_attribute("prst") = PptPrstGeomForShape(mel.shape_kind);
+      if (const std::string frgb = NormalizeRgb6(mel.fill_rgb); !frgb.empty()) {
+        sp_pr.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = frgb.c_str();
+      }
+      if (const std::string srgb = NormalizeRgb6(mel.stroke_rgb); !srgb.empty()) {
+        sp_pr.append_child("a:ln").append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = srgb.c_str();
+      }
+      auto txb = sp.append_child("p:txBody");
+      txb.append_child("a:bodyPr");
+      txb.append_child("a:lstStyle");
+      if (mel.paragraphs.empty()) txb.append_child("a:p");
+      else for (const auto& mp : mel.paragraphs) {
+        auto ap = txb.append_child("a:p");
+        for (const auto& mr : mp.runs) {
+          auto ar = ap.append_child("a:r");
+          auto rpr = ar.append_child("a:rPr");
+          if (mr.bold) rpr.append_attribute("b") = "1";
+          if (const std::string tc = NormalizeRgb6(mr.color_rgb); !tc.empty()) {
+            rpr.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = tc.c_str();
+          }
+          ar.append_child("a:t").text().set(mr.text.c_str());
+        }
+      }
+    }
     auto cmap = mroot.append_child("p:clrMap");
     cmap.append_attribute("bg1") = "lt1"; cmap.append_attribute("tx1") = "dk1";
     cmap.append_attribute("bg2") = "lt2"; cmap.append_attribute("tx2") = "dk2";
@@ -812,7 +848,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
             shadow.append_child("a:srgbClr").append_attribute("val") = "000000";
           }
         }
-      } else if (!el.paragraphs.empty() || el.kind == SlideElementKind::Shape) {
+      } else if (!el.paragraphs.empty() || el.kind == SlideElementKind::Shape || el.kind == SlideElementKind::Audio) {
         auto sp = parent.append_child("p:sp");
         auto nv = sp.append_child("p:nvSpPr");
         auto cnv = nv.append_child("p:cNvPr");
@@ -822,11 +858,25 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         std::string meta_descr;
         if (!el.group_id.empty()) meta_descr += "group=" + el.group_id + ";";
         if (el.borderless) meta_descr += "borderless=1;";
+        if (el.kind == SlideElementKind::Audio && el.audio) {
+          meta_descr += "audio=1;";
+          if (!el.audio->title.empty()) meta_descr += "atitle=" + el.audio->title + ";";
+          if (!el.audio->source_path.empty()) meta_descr += "asrc=" + el.audio->source_path + ";";
+          if (!el.audio->duration_text.empty()) meta_descr += "adur=" + el.audio->duration_text + ";";
+          if (!el.audio->mime_type.empty()) meta_descr += "amime=" + el.audio->mime_type + ";";
+          if (el.audio->loop) meta_descr += "aloop=1;";
+          if (el.audio->play_across_slides) meta_descr += "aacross=1;";
+          if (el.audio->auto_play) meta_descr += "aauto=1;";
+        }
         if (el.entrance_animation == EntranceAnimation::Appear) meta_descr += "anim=appear;";
         else if (el.entrance_animation == EntranceAnimation::Fade) meta_descr += "anim=fade;";
         else if (el.entrance_animation == EntranceAnimation::FlyIn) meta_descr += "anim=fly_in;";
         else if (el.entrance_animation == EntranceAnimation::Pulse) meta_descr += "anim=pulse;";
         else if (el.entrance_animation == EntranceAnimation::FadeOut) meta_descr += "anim=fade_out;";
+        else if (el.entrance_animation == EntranceAnimation::MotionPath) {
+          meta_descr += "anim=motion_path;mdx=" + std::to_string(el.motion_dx_pt) +
+                        ";mdy=" + std::to_string(el.motion_dy_pt) + ";";
+        }
         if (el.entrance_animation != EntranceAnimation::None) {
           if (el.animation_trigger == AnimationTrigger::WithPrevious) meta_descr += "trig=with;";
           else if (el.animation_trigger == AnimationTrigger::AfterPrevious) meta_descr += "trig=after;";
@@ -967,6 +1017,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       else if (slide.transition == SlideTransitionEffect::Push) tr.append_child("p:push").append_attribute("dir") = "l";
       else if (slide.transition == SlideTransitionEffect::Wipe) tr.append_child("p:wipe").append_attribute("dir") = "l";
       else if (slide.transition == SlideTransitionEffect::Zoom) tr.append_child("p:zoom").append_attribute("dir") = "in";
+      else if (slide.transition == SlideTransitionEffect::Morph) tr.append_child("p:morph");
     }
 
     // Native PresentationML <p:timing> click-step animation sequence
@@ -1006,7 +1057,8 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
             : (info.anim == EntranceAnimation::Pulse) ? "26" : "1";
         eff_ctn.append_attribute("presetClass") =
             (info.anim == EntranceAnimation::FadeOut) ? "exit"
-            : (info.anim == EntranceAnimation::Pulse) ? "emph" : "entr";
+            : (info.anim == EntranceAnimation::Pulse) ? "emph"
+            : (info.anim == EntranceAnimation::MotionPath) ? "path" : "entr";
         eff_ctn.append_attribute("nodeType") =
             (info.trigger == AnimationTrigger::WithPrevious) ? "withEffect"
             : (info.trigger == AnimationTrigger::AfterPrevious) ? "afterEffect" : "clickEffect";

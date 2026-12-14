@@ -60,6 +60,7 @@ export namespace huxerui::office {
   using huxerui::office::MediaAsset;
   using huxerui::office::MergedRange;
   using huxerui::office::NumberFormatPreset;
+  using huxerui::office::OfficeAudio;
   using huxerui::office::OfficeCell;
   using huxerui::office::OfficeChart;
   using huxerui::office::OfficeComment;

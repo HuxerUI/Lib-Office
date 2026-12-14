@@ -138,6 +138,8 @@ struct PdfExportOptions {
   bool allow_copy = true;
   /// Permission flag allowing document modification when PDF encryption is enabled.
   bool allow_modify = true;
+  /// For Presentation exports: 0 = full single slide per page; 2, 4, or 6 = multi-slide handout grid per page.
+  std::uint32_t handout_slides_per_page = 0;
 
   bool operator==(const PdfExportOptions&) const = default;
 };
@@ -247,6 +249,30 @@ public:
   static OfficeResult<void> ExportPdf(const OfficeDocument& doc,
                                       const File& destination,
                                       PdfExportOptions options = {});
+
+  /// @brief Rasterizes one presentation slide to a 32-bit RGBA PNG image buffer (via stb_image_write).
+  /// @param doc Source Presentation document.
+  /// @param slide_index 0-based index into Presentation::slides.
+  /// @param width_px Output PNG width in pixels (clamped to 160..3840).
+  /// @param height_px Output PNG height in pixels (clamped to 90..2160).
+  /// @return Encoded PNG bytes or OfficeError.
+  static OfficeResult<Bytes> SlideToPng(const OfficeDocument& doc,
+                                        std::size_t slide_index,
+                                        std::uint32_t width_px = 1280,
+                                        std::uint32_t height_px = 720);
+
+  /// @brief Exports one presentation slide directly to a PNG image file on disk.
+  /// @param doc Source Presentation document.
+  /// @param slide_index 0-based index into Presentation::slides.
+  /// @param destination Target PNG file.
+  /// @param width_px Output PNG width in pixels (clamped to 160..3840).
+  /// @param height_px Output PNG height in pixels (clamped to 90..2160).
+  /// @return Success or OfficeError.
+  static OfficeResult<void> ExportSlideToPng(const OfficeDocument& doc,
+                                             std::size_t slide_index,
+                                             const File& destination,
+                                             std::uint32_t width_px = 1280,
+                                             std::uint32_t height_px = 720);
 };
 
 /// @brief Structure-aware chunker for RAG indexing, citations, and Agent/LLM tool outputs.

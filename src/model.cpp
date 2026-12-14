@@ -2091,6 +2091,7 @@ std::string_view SlideTransitionName(SlideTransitionEffect transition) noexcept 
     case SlideTransitionEffect::Push: return "push";
     case SlideTransitionEffect::Wipe: return "wipe";
     case SlideTransitionEffect::Zoom: return "zoom";
+    case SlideTransitionEffect::Morph: return "morph";
   }
   return {};
 }
