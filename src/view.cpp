@@ -927,8 +927,11 @@ View OfficeInspectorView(OfficeController controller) {
         }
         body.Add(section_card(Tr(strings::pane_element_props), std::move(prop_rows)));
 
-        // Dedicated Animation Timeline Pane (PowerPoint/WPS category color-coding + proportional timeline bars)
+        // Dedicated Animation Timeline Pane (PowerPoint/WPS category color-coding + proportional timeline bars + live playback preview)
         Views anim_rows;
+        const bool preview_playing = pctrl.IsAnimationPreviewPlaying();
+        const float preview_elapsed_ms = static_cast<float>(pctrl.AnimationPreviewElapsedMs());
+        const float preview_total_ms = static_cast<float>(pctrl.AnimationTimelineTotalMs());
         std::vector<std::size_t> anim_order;
         for (std::size_t ei = 0; ei < slide.elements.size(); ++ei) {
           if (slide.elements[ei].entrance_animation != EntranceAnimation::None) anim_order.push_back(ei);
@@ -938,15 +941,33 @@ View OfficeInspectorView(OfficeController controller) {
           const std::uint32_t ob = slide.elements[b].animation_order ? slide.elements[b].animation_order : 1000000u + static_cast<std::uint32_t>(b);
           return oa < ob;
         });
+        if (!anim_order.empty()) {
+          char tbuf[48];
+          std::snprintf(tbuf, sizeof(tbuf), "%.1fs / %.1fs",
+                        (preview_playing ? preview_elapsed_ms : 0.0F) / 1000.0F,
+                        std::max(0.1F, preview_total_ms) / 1000.0F);
+          anim_rows.Add(Row {
+            MiniToggle(preview_playing ? Tr(strings::btn_anim_stop) : Tr(strings::btn_anim_preview), pal,
+                       preview_playing, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                       [pctrl, preview_playing] {
+                         if (preview_playing) pctrl.StopAnimationPreview();
+                         else pctrl.StartAnimationPreview();
+                       }, 86.0F),
+            Text(std::string(tbuf)).Style(TextStyle{Font::Monospace(10.0F), pal.ink_muted}).With(Grow()),
+          }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)));
+        }
         struct AnimTrackInfo {
           std::size_t ei = 0;
           std::size_t step_num = 1;
-          float start_ms = 0.0F;
+          float global_start_ms = 0.0F;
           float dur_ms = 400.0F;
         };
         std::vector<AnimTrackInfo> tracks;
         tracks.reserve(anim_order.size());
+        constexpr float kStepGapMs = 250.0F;
         std::size_t click_step_num = 0;
+        float step_base_ms = 0.0F;
+        float step_max_end_ms = 0.0F;
         float prev_start_ms = 0.0F;
         float prev_end_ms = 0.0F;
         float max_track_end = 1000.0F;
@@ -954,25 +975,34 @@ View OfficeInspectorView(OfficeController controller) {
           const std::size_t ei = anim_order[pos];
           const auto& el = slide.elements[ei];
           const float delay = static_cast<float>(el.animation_delay_ms);
-          const float dur = static_cast<float>(std::max<std::uint32_t>(120u, el.animation_duration_ms));
+          const float dur = static_cast<float>(std::max<std::uint32_t>(100u, el.animation_duration_ms));
           float st_ms = delay;
           if (click_step_num == 0 || el.animation_trigger == AnimationTrigger::OnClick) {
+            if (click_step_num > 0) step_base_ms += step_max_end_ms + kStepGapMs;
             ++click_step_num;
             st_ms = delay;
+            step_max_end_ms = st_ms + dur;
           } else if (el.animation_trigger == AnimationTrigger::WithPrevious) {
             st_ms = prev_start_ms + delay;
+            step_max_end_ms = std::max(step_max_end_ms, st_ms + dur);
           } else {
             st_ms = prev_end_ms + delay;
+            step_max_end_ms = std::max(step_max_end_ms, st_ms + dur);
           }
           prev_start_ms = st_ms;
           prev_end_ms = st_ms + dur;
-          max_track_end = std::max(max_track_end, prev_end_ms);
-          tracks.push_back({ei, click_step_num, st_ms, dur});
+          const float global_start = step_base_ms + st_ms;
+          max_track_end = std::max(max_track_end, global_start + dur);
+          tracks.push_back({ei, click_step_num, global_start, dur});
         }
+        const float playhead_ratio = (preview_playing && max_track_end > 0.0F)
+                                         ? std::clamp(preview_elapsed_ms / max_track_end, 0.0F, 1.0F)
+                                         : -1.0F;
         auto anim_cat_color = [](EntranceAnimation a) -> Color {
-          if (a == EntranceAnimation::Pulse) return Color::Rgb(217, 119, 6);    // Emphasis: Amber
-          if (a == EntranceAnimation::FadeOut) return Color::Rgb(220, 38, 38);  // Exit: Red
-          return Color::Rgb(22, 138, 72);                                       // Entrance: Green
+          if (a == EntranceAnimation::Pulse) return Color::Rgb(217, 119, 6);
+          if (a == EntranceAnimation::FadeOut) return Color::Rgb(220, 38, 38);
+          if (a == EntranceAnimation::MotionPath) return Color::Rgb(37, 99, 235);
+          return Color::Rgb(22, 138, 72);
         };
         for (std::size_t pos = 0; pos < tracks.size(); ++pos) {
           const auto& trk = tracks[pos];
@@ -985,7 +1015,8 @@ View OfficeInspectorView(OfficeController controller) {
           const char* eff_lbl = (el.entrance_animation == EntranceAnimation::Appear) ? "Appear"
                               : (el.entrance_animation == EntranceAnimation::Fade) ? "Fade"
                               : (el.entrance_animation == EntranceAnimation::FlyIn) ? "FlyIn"
-                              : (el.entrance_animation == EntranceAnimation::Pulse) ? "Pulse" : "FadeOut";
+                              : (el.entrance_animation == EntranceAnimation::Pulse) ? "Pulse"
+                              : (el.entrance_animation == EntranceAnimation::MotionPath) ? "Path" : "FadeOut";
           const std::string trig_lbl = (el.animation_trigger == AnimationTrigger::WithPrevious) ? Tr(strings::anim_trig_with)
                                      : (el.animation_trigger == AnimationTrigger::AfterPrevious) ? Tr(strings::anim_trig_after)
                                      : Tr(strings::anim_trig_click);
@@ -993,14 +1024,18 @@ View OfficeInspectorView(OfficeController controller) {
                                  std::to_string(el.animation_duration_ms) + "ms";
           if (el.animation_delay_ms > 0) meta_sub += " +" + std::to_string(el.animation_delay_ms) + "ms";
 
-          const float bar_start_ratio = std::clamp(trk.start_ms / max_track_end, 0.0F, 0.92F);
+          const float bar_start_ratio = std::clamp(trk.global_start_ms / max_track_end, 0.0F, 0.92F);
           const float bar_len_ratio = std::clamp(trk.dur_ms / max_track_end, 0.08F, std::max(0.08F, 1.0F - bar_start_ratio));
-          View timeline_bar = Canvas([bar_start_ratio, bar_len_ratio, cat_col, track_bg = pal.hairline](PaintContext& p, Size sz) {
+          View timeline_bar = Canvas([bar_start_ratio, bar_len_ratio, playhead_ratio, cat_col, track_bg = pal.hairline](PaintContext& p, Size sz) {
             p.DrawRect({0.0F, 1.0F, sz.width, std::max(3.0F, sz.height - 2.0F)}, track_bg, CornerRadii{2.0F});
             const float bx = sz.width * bar_start_ratio;
             const float bw = std::max(8.0F, sz.width * bar_len_ratio);
             p.DrawRect({bx, 0.5F, std::min(bw, sz.width - bx), std::max(4.0F, sz.height - 1.0F)}, cat_col, CornerRadii{2.5F});
-          }).With(Frame{.height = 6.0F}, CrossAlign(CrossAxisAlignment::Stretch));
+            if (playhead_ratio >= 0.0F) {
+              const float px = sz.width * playhead_ratio;
+              p.DrawLine({px, 0.0F}, {px, sz.height}, Color::Rgb(220, 38, 38), StrokeStyle{.width = 1.6F});
+            }
+          }).With(Frame{.height = 8.0F}, CrossAlign(CrossAxisAlignment::Stretch));
 
           anim_rows.Add(Column {
             Row {

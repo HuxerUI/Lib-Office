@@ -17,6 +17,9 @@ void PresentationController::SetActiveSlide(std::size_t slide_index) const {
   if (impl_->active_slide != slide_index) {
     impl_->active_slide = slide_index;
     impl_->selected_slide_element.reset();
+    impl_->selected_slide_elements.clear();
+    impl_->anim_preview_playing = false;
+    impl_->anim_preview_elapsed_ms = 0.0;
     impl_->NotifyUiChanged();
   }
 }
@@ -1515,6 +1518,110 @@ bool PresentationController::AddAudio(OfficeAudio audio, Bytes encoded_bytes) co
   impl_->selected_slide_elements = {els.size() - 1};
   impl_->dirty = true;
   impl_->NotifyDocChanged();
+  return true;
+}
+
+bool PresentationController::IsAnimationPreviewPlaying() const {
+  (void)impl_->ObserveUi();
+  return impl_->anim_preview_playing;
+}
+
+double PresentationController::AnimationPreviewElapsedMs() const {
+  (void)impl_->ObserveUi();
+  return impl_->anim_preview_elapsed_ms;
+}
+
+double PresentationController::AnimationTimelineTotalMs() const {
+  (void)impl_->ObserveDoc();
+  (void)impl_->ObserveUi();
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return 0.0;
+  const auto& slides = impl_->doc->AsPresentation()->slides;
+  if (impl_->active_slide >= slides.size()) return 0.0;
+  const Slide& sl = slides[impl_->active_slide];
+  std::vector<std::size_t> animated;
+  for (std::size_t i = 0; i < sl.elements.size(); ++i) {
+    if (sl.elements[i].entrance_animation != EntranceAnimation::None) animated.push_back(i);
+  }
+  if (animated.empty()) return 0.0;
+  std::stable_sort(animated.begin(), animated.end(), [&](std::size_t a, std::size_t b) {
+    const std::uint32_t oa = sl.elements[a].animation_order ? sl.elements[a].animation_order : 1000000u + static_cast<std::uint32_t>(a);
+    const std::uint32_t ob = sl.elements[b].animation_order ? sl.elements[b].animation_order : 1000000u + static_cast<std::uint32_t>(b);
+    return oa < ob;
+  });
+  constexpr double kStepGapMs = 250.0;
+  std::vector<double> step_totals;
+  double prev_start = 0.0;
+  double prev_end = 0.0;
+  for (std::size_t idx : animated) {
+    const auto& el = sl.elements[idx];
+    const double dur = static_cast<double>(std::clamp<std::uint32_t>(el.animation_duration_ms, 100, 10000));
+    const double delay = static_cast<double>(std::clamp<std::uint32_t>(el.animation_delay_ms, 0, 10000));
+    double start_ms = 0.0;
+    if (step_totals.empty() || el.animation_trigger == AnimationTrigger::OnClick) {
+      step_totals.push_back(0.0);
+      start_ms = delay;
+      prev_start = start_ms;
+      prev_end = start_ms + dur;
+    } else if (el.animation_trigger == AnimationTrigger::WithPrevious) {
+      start_ms = prev_start + delay;
+      prev_end = std::max(prev_end, start_ms + dur);
+    } else {
+      start_ms = prev_end + delay;
+      prev_start = start_ms;
+      prev_end = start_ms + dur;
+    }
+    step_totals.back() = std::max(step_totals.back(), start_ms + dur);
+  }
+  double total = 0.0;
+  for (std::size_t i = 0; i < step_totals.size(); ++i) {
+    if (i > 0) total += kStepGapMs;
+    total += step_totals[i];
+  }
+  return total;
+}
+
+bool PresentationController::StartAnimationPreview() const {
+  if (AnimationTimelineTotalMs() <= 0.0) return false;
+  impl_->anim_preview_playing = true;
+  impl_->anim_preview_elapsed_ms = 0.0;
+  impl_->NotifyUiChanged();
+  return true;
+}
+
+void PresentationController::StopAnimationPreview() const {
+  if (!impl_->anim_preview_playing && impl_->anim_preview_elapsed_ms == 0.0) return;
+  impl_->anim_preview_playing = false;
+  impl_->anim_preview_elapsed_ms = 0.0;
+  impl_->NotifyUiChanged();
+}
+
+bool PresentationController::StepAnimationPreview(double delta_ms) const {
+  if (!impl_->anim_preview_playing) return false;
+  const double total = AnimationTimelineTotalMs();
+  if (total <= 0.0) {
+    impl_->anim_preview_playing = false;
+    impl_->anim_preview_elapsed_ms = 0.0;
+    impl_->NotifyUiChanged();
+    return false;
+  }
+  const double safe_dt = (std::isfinite(delta_ms) && delta_ms > 0.0) ? delta_ms : 0.0;
+  impl_->anim_preview_elapsed_ms += safe_dt;
+  if (impl_->anim_preview_elapsed_ms >= total) {
+    impl_->anim_preview_playing = false;
+    impl_->anim_preview_elapsed_ms = 0.0;
+    impl_->NotifyUiChanged();
+    return false;
+  }
+  impl_->NotifyUiChanged();
+  return true;
+}
+
+bool PresentationController::SeekAnimationPreview(double elapsed_ms) const {
+  const double total = AnimationTimelineTotalMs();
+  if (total <= 0.0) return false;
+  impl_->anim_preview_playing = true;
+  impl_->anim_preview_elapsed_ms = std::clamp(std::isfinite(elapsed_ms) ? elapsed_ms : 0.0, 0.0, total);
+  impl_->NotifyUiChanged();
   return true;
 }
 

@@ -924,6 +924,63 @@ void TestPresentationSafetyAndAddImageRegressions() {
   EXPECT(png.Succeeded() && png.Value().size() > 64);
 }
 
+void TestAnimationTimelinePlaybackPreview() {
+  std::printf("Running TestAnimationTimelinePlaybackPreview...\n");
+  OfficeDocument doc = OfficeDocument::CreatePresentation("AnimPreviewDeck");
+  OfficeController ctrl(std::move(doc));
+  auto ppt = ctrl.Presentation();
+
+  // No animations -> preview cannot start
+  EXPECT(!ppt.StartAnimationPreview());
+  EXPECT(Near(ppt.AnimationTimelineTotalMs(), 0.0));
+
+  EXPECT(ppt.AddShape(SlideShapeKind::RoundedRect, "Step 1"));
+  EXPECT(ppt.AddShape(SlideShapeKind::RoundedRect, "Step 1B"));
+  EXPECT(ppt.AddShape(SlideShapeKind::RoundedRect, "Step 2"));
+  const auto& els = ctrl.Document()->AsPresentation()->slides[0].elements;
+  const std::size_t i1 = els.size() - 3;
+  const std::size_t i2 = els.size() - 2;
+  const std::size_t i3 = els.size() - 1;
+
+  // Step 1: Fade (400ms, OnClick) + Step 1B: FlyIn (300ms, AfterPrevious, +100ms delay) -> step1 = 800ms
+  // Step 2: MotionPath (500ms, OnClick) -> +250ms inter-step gap + 500ms = 1550ms total
+  ppt.SelectElement(i1);
+  EXPECT(ppt.SetSelectedElementAnimation(EntranceAnimation::Fade));
+  EXPECT(ppt.SetSelectedElementAnimationTiming(AnimationTrigger::OnClick, 400, 0));
+
+  ppt.SelectElement(i2);
+  EXPECT(ppt.SetSelectedElementAnimation(EntranceAnimation::FlyIn));
+  EXPECT(ppt.SetSelectedElementAnimationTiming(AnimationTrigger::AfterPrevious, 300, 100));
+
+  ppt.SelectElement(i3);
+  EXPECT(ppt.SetSelectedElementMotionPath(120.0, 0.0));
+  EXPECT(ppt.SetSelectedElementAnimationTiming(AnimationTrigger::OnClick, 500, 0));
+
+  EXPECT(Near(ppt.AnimationTimelineTotalMs(), 1550.0));
+  EXPECT(ppt.StartAnimationPreview());
+  EXPECT(ppt.IsAnimationPreviewPlaying());
+  EXPECT(Near(ppt.AnimationPreviewElapsedMs(), 0.0));
+
+  // Step halfway through timeline
+  EXPECT(ppt.StepAnimationPreview(600.0));
+  EXPECT(ppt.IsAnimationPreviewPlaying());
+  EXPECT(Near(ppt.AnimationPreviewElapsedMs(), 600.0));
+
+  // Seek near end, then step past completion -> auto-stops cleanly
+  EXPECT(ppt.SeekAnimationPreview(1400.0));
+  EXPECT(Near(ppt.AnimationPreviewElapsedMs(), 1400.0));
+  EXPECT(!ppt.StepAnimationPreview(300.0));
+  EXPECT(!ppt.IsAnimationPreviewPlaying());
+  EXPECT(Near(ppt.AnimationPreviewElapsedMs(), 0.0));
+
+  // Switching slide auto-stops active preview
+  EXPECT(ppt.AddSlide("Slide 2").has_value());
+  ppt.SetActiveSlide(0);
+  EXPECT(ppt.StartAnimationPreview());
+  ppt.SetActiveSlide(1);
+  EXPECT(!ppt.IsAnimationPreviewPlaying());
+}
+
 } // namespace
 
 TEST_CASE("Presentation: Slide drawing styles", "[presentation]") { TestSlideDrawingStyles(); }
@@ -938,5 +995,6 @@ TEST_CASE("Presentation: Master, Morph, MotionPath, Audio, PNG, and Handout PDF"
 TEST_CASE("Presentation: Safety and AddImage regressions", "[presentation][regression]") { TestPresentationSafetyAndAddImageRegressions(); }
 TEST_CASE("Presentation: Rich text, shapes, groups, tables, and charts round-trip", "[presentation]") { TestSlideRichTextShapesGroupTableChartsAndRoundTrip(); }
 TEST_CASE("Presentation: Animations, master, and presenter round-trip", "[presentation]") { TestSlideAnimationsMasterPresenterAndRoundTrip(); }
+TEST_CASE("Presentation: Animation timeline playback preview", "[presentation][animation]") { TestAnimationTimelinePlaybackPreview(); }
 
 } // namespace office_test

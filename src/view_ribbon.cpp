@@ -1862,8 +1862,16 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                           controller.Presentation().ActiveSlideIndex() < doc->AsPresentation()->slides.size() &&
                           *sel_el < doc->AsPresentation()->slides[controller.Presentation().ActiveSlideIndex()].elements.size();
       if (has_el) cur_anim = doc->AsPresentation()->slides[controller.Presentation().ActiveSlideIndex()].elements[*sel_el].entrance_animation;
+      const bool preview_on = controller.Presentation().IsAnimationPreviewPlaying();
+      const bool has_anims = controller.Presentation().AnimationTimelineTotalMs() > 0.0;
       groups.Add(RibbonGroup(
           Row {
+            FlatToolBtn(OfficeIcon(IconKind::Play, preview_on ? pal.danger : pal.accent, 15.0F),
+                        preview_on ? Tr(strings::btn_anim_stop) : Tr(strings::btn_anim_preview), pal, preview_on, has_anims,
+                        [controller, preview_on] {
+                          if (preview_on) controller.Presentation().StopAnimationPreview();
+                          else controller.Presentation().StartAnimationPreview();
+                        }),
             FlatToolBtn(OfficeIcon(IconKind::Sparkle, cur_anim == EntranceAnimation::None ? pal.accent : pal.ink_secondary, 15.0F),
                         Tr(strings::anim_none), pal, has_el && cur_anim == EntranceAnimation::None, has_el,
                         [controller] { controller.Presentation().SetSelectedElementAnimation(EntranceAnimation::None); }),

@@ -508,6 +508,35 @@ public:
   /// @return True when the audio element was added to the active slide.
   bool AddAudio(OfficeAudio audio, Bytes encoded_bytes = {}) const;
 
+  /// @brief Returns whether stage-level animation timeline preview playback is currently active.
+  /// @return True while playing the active slide's animation sequence on the editing stage.
+  bool IsAnimationPreviewPlaying() const;
+
+  /// @brief Returns the current playhead timestamp in milliseconds during animation timeline preview.
+  /// @return Elapsed preview time in milliseconds (0 when stopped).
+  double AnimationPreviewElapsedMs() const;
+
+  /// @brief Computes total sequential playback duration in milliseconds for all animations on the active slide.
+  /// @return Total preview timeline length in milliseconds, or 0 when the active slide has no animations.
+  double AnimationTimelineTotalMs() const;
+
+  /// @brief Starts live animation timeline preview playback from t = 0 on the active slide.
+  /// @return True if the active slide has at least one animated element and preview started.
+  bool StartAnimationPreview() const;
+
+  /// @brief Stops stage animation timeline preview playback and restores normal editing display.
+  void StopAnimationPreview() const;
+
+  /// @brief Advances the animation preview playhead by delta_ms milliseconds, stopping automatically at the end.
+  /// @param delta_ms Positive elapsed time step in milliseconds.
+  /// @return True if playback remains active after advancing, false when stopped or completed.
+  bool StepAnimationPreview(double delta_ms) const;
+
+  /// @brief Seeks the animation preview playhead to elapsed_ms milliseconds and enables preview mode.
+  /// @param elapsed_ms Target timestamp in milliseconds, clamped to [0, AnimationTimelineTotalMs()].
+  /// @return True if the active slide has animations and the playhead was positioned.
+  bool SeekAnimationPreview(double elapsed_ms) const;
+
 private:
   friend class OfficeController;
 

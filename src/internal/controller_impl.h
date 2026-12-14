@@ -112,6 +112,8 @@ struct ControllerImpl {
   bool presenter_view_mode = false;
   bool slide_sorter_mode = false;
   bool slide_master_edit_mode = false;
+  bool anim_preview_playing = false;
+  double anim_preview_elapsed_ms = 0.0;
   OfficeThemeMode theme_mode = OfficeThemeMode::Light;
   WordPageViewMode word_page_view = WordPageViewMode::SinglePage;
   bool word_split_view = false;

@@ -1073,6 +1073,16 @@ public:
     return changed ? PaintInvalidation::Foreground : PaintInvalidation::None;
   }
 
+  FrameResult OnFrame(ViewNode&, const FrameInfo& frame) override {
+    if (shared_->controller.Presentation().IsAnimationPreviewPlaying()) {
+      const double dt_ms = std::clamp(frame.delta_time * 1000.0, 4.0, 80.0);
+      const bool still_playing = shared_->controller.Presentation().StepAnimationPreview(dt_ms);
+      InvalidatePaint();
+      return {.needs_frame = still_playing};
+    }
+    return {.needs_frame = false};
+  }
+
   void OnFocusChanged(ViewNode&, bool focused, bool) override {
     if (!focused && drag_pointer_id_) {
       drag_mode_ = StageDragMode::None;
@@ -1116,6 +1126,11 @@ public:
   }
 
   PointerResult OnPointer(ViewNode& node, const PointerEvent& event) override {
+    if (event.type == PointerEventType::Down && shared_->controller.Presentation().IsAnimationPreviewPlaying()) {
+      shared_->controller.Presentation().StopAnimationPreview();
+      InvalidatePaint();
+      return PointerResult::Handled;
+    }
     auto doc = ControllerAccess::SharedDoc(shared_->controller);
     if (!doc || !doc->AsPresentation() || doc->AsPresentation()->slides.empty()) return PointerResult::Ignored;
     const auto& pres = *doc->AsPresentation();
@@ -1405,6 +1420,38 @@ public:
     const bool active_el_drag = (drag_mode_ != StageDragMode::None && drag_mode_ != StageDragMode::Marquee);
     const std::optional<std::size_t> skip_live = active_el_drag
                                                      ? std::optional<std::size_t>(drag_el_) : std::nullopt;
+    const bool anim_preview = shared_->controller.Presentation().IsAnimationPreviewPlaying();
+    if (anim_preview) {
+      const SlideAnimationPlan plan = BuildSlideAnimationPlan(slide);
+      const float elapsed = static_cast<float>(shared_->controller.Presentation().AnimationPreviewElapsedMs());
+      constexpr float kStepGapMs = 250.0F;
+      std::size_t cur_step = plan.total_click_steps;
+      float local_ms = -1.0F;
+      float cursor = 0.0F;
+      for (std::size_t st = 1; st <= plan.total_click_steps; ++st) {
+        const float st_dur = (st < plan.step_total_ms.size()) ? plan.step_total_ms[st] : 500.0F;
+        if (elapsed <= cursor + st_dur) {
+          cur_step = st;
+          local_ms = std::max(0.0F, elapsed - cursor);
+          break;
+        }
+        cursor += st_dur;
+        if (st < plan.total_click_steps) {
+          if (elapsed < cursor + kStepGapMs) {
+            cur_step = st;
+            local_ms = st_dur;
+            break;
+          }
+          cursor += kStepGapMs;
+        }
+      }
+      PaintSlideContentWithAnim(labels_, paint, *doc, slide, pres, bounds, std::nullopt, cur_step, local_ms);
+      const float total_ms = std::max(1.0F, static_cast<float>(shared_->controller.Presentation().AnimationTimelineTotalMs()));
+      const float ratio = std::clamp(elapsed / total_ms, 0.0F, 1.0F);
+      paint.DrawRect({bounds.x, bounds.y + bounds.height - 4.0F, bounds.width, 4.0F}, Color::Rgb(15, 23, 42, 0.18F));
+      paint.DrawRect({bounds.x, bounds.y + bounds.height - 4.0F, bounds.width * ratio, 4.0F}, Color::Rgb(210, 71, 38));
+      return;
+    }
     PaintSlideContent(labels_, paint, *doc, slide, pres, bounds, skip_live);
 
     paint.PushClip(bounds);
