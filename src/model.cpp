@@ -94,13 +94,22 @@ bool AtomicWriteBytes(const File& destination, const Bytes& data) {
   return destination.WriteBytes(data);
 }
 
+struct FormulaVal;
+
+struct LambdaDef {
+  std::vector<std::string> params;
+  std::string body;
+  std::unordered_map<std::string, FormulaVal> env;
+};
+
 struct FormulaVal {
-  enum class Kind { Number, String, Bool, Error };
+  enum class Kind { Number, String, Bool, Error, Lambda };
   Kind kind = Kind::Number;
   double num = 0.0;
   std::string str;
   bool boolean = false;
   std::vector<std::vector<FormulaVal>> matrix;
+  std::shared_ptr<LambdaDef> lambda;
 
   static FormulaVal FromNum(double v) { return FormulaVal{.kind = Kind::Number, .num = v}; }
 
@@ -109,6 +118,10 @@ struct FormulaVal {
   static FormulaVal FromBool(bool b) { return FormulaVal{.kind = Kind::Bool, .num = b ? 1.0 : 0.0, .boolean = b}; }
 
   static FormulaVal FromErr(std::string code) { return FormulaVal{.kind = Kind::Error, .str = std::move(code)}; }
+
+  static FormulaVal FromLambda(std::shared_ptr<LambdaDef> fn) {
+    return FormulaVal{.kind = Kind::Lambda, .lambda = std::move(fn)};
+  }
 
   static FormulaVal FromMatrix(std::vector<std::vector<FormulaVal>> m) {
     if (m.empty() || m.front().empty()) return FormulaVal::FromStr({});
@@ -818,6 +831,42 @@ private:
     return vals;
   }
 
+  std::vector<std::vector<FormulaVal>> ArgToMatrix(std::string_view arg) {
+    const std::string_view trimmed = TrimSv(arg);
+    const bool no_expr = (trimmed.find('"') == std::string_view::npos &&
+                          trimmed.find('(') == std::string_view::npos &&
+                          trimmed.find_first_of("+-*/^=<>") == std::string_view::npos);
+    if (no_expr && (trimmed.find(':') != std::string_view::npos ||
+                    trimmed.find('[') != std::string_view::npos ||
+                    (local_ranges_ && local_ranges_->contains(ToLowerAscii(trimmed))) ||
+                    LookupDefinedName(trimmed) != nullptr)) {
+      const CellRangeSpec rng = ParseRangeSpec(trimmed);
+      if (rng.valid && rng.sheet) {
+        if (RangeExceedsLimit(rng, 10000)) return {{FormulaVal::FromErr("#VALUE!")}};
+        const FormulaVal m = RangeToMatrix(rng);
+        if (m.IsArray()) return m.matrix;
+        return {{m}};
+      }
+    }
+    const FormulaVal v = EvalSub(arg);
+    if (v.IsArray()) return v.matrix;
+    return {{v}};
+  }
+
+  FormulaVal InvokeLambda(const LambdaDef& def, const std::vector<FormulaVal>& call_args) {
+    if (depth_ >= 56) return FormulaVal::FromErr("#VALUE!");
+    if (call_args.size() != def.params.size()) return FormulaVal::FromErr("#VALUE!");
+    std::unordered_map<std::string, FormulaVal> env = def.env;
+    if (locals_) {
+      for (const auto& [k, v] : *locals_) env.try_emplace(k, v);
+    }
+    for (std::size_t i = 0; i < def.params.size(); ++i) {
+      env[def.params[i]] = call_args[i];
+    }
+    FormulaEvaluator body(sheet_, def.body, workbook_, cache_, cur_row_, cur_col_, depth_ + 1, &env, local_ranges_);
+    return body.Run();
+  }
+
   FormulaVal ParseFunction(std::string_view fn_name) {
     std::string fn = ToLowerAscii(fn_name);
     if (fn.starts_with("_xlfn.")) fn.erase(0, 6);
@@ -829,6 +878,433 @@ private:
     ++pos_;
     const auto raw_args = SplitRawArgs();
     if (!error_.empty()) return FormulaVal::FromErr(error_);
+
+    // Invoke LET-bound LAMBDA by name: LET(f, LAMBDA(x, x*2), f(5))
+    if (locals_) {
+      if (auto it = locals_->find(fn); it != locals_->end() && it->second.kind == FormulaVal::Kind::Lambda &&
+                                       it->second.lambda) {
+        std::vector<FormulaVal> cargs;
+        cargs.reserve(raw_args.size());
+        for (std::string_view a : raw_args) {
+          const auto mat = ArgToMatrix(a);
+          if (mat.size() == 1 && mat[0].size() == 1) cargs.push_back(mat[0][0]);
+          else cargs.push_back(FormulaVal::FromMatrix(mat));
+        }
+        return InvokeLambda(*it->second.lambda, cargs);
+      }
+    }
+
+    // First-class LAMBDA(param1, [param2...], body) with optional immediate call LAMBDA(...)(arg1, ...)
+    if (fn == "lambda") {
+      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
+      auto def = std::make_shared<LambdaDef>();
+      for (std::size_t i = 0; i + 1 < raw_args.size(); ++i) {
+        const std::string_view pn = TrimSv(raw_args[i]);
+        if (!IsValidLetName(pn)) return FormulaVal::FromErr("#NAME?");
+        def->params.push_back(ToLowerAscii(pn));
+      }
+      def->body = std::string(TrimSv(raw_args.back()));
+      if (def->body.empty()) return FormulaVal::FromErr("#VALUE!");
+      if (locals_) def->env = *locals_;
+      SkipWs();
+      if (pos_ < src_.size() && src_[pos_] == '(') {
+        ++pos_;
+        const auto call_raw = SplitRawArgs();
+        if (!error_.empty()) return FormulaVal::FromErr(error_);
+        std::vector<FormulaVal> cargs;
+        cargs.reserve(call_raw.size());
+        for (std::string_view a : call_raw) {
+          const auto mat = ArgToMatrix(a);
+          if (mat.size() == 1 && mat[0].size() == 1) cargs.push_back(mat[0][0]);
+          else cargs.push_back(FormulaVal::FromMatrix(mat));
+        }
+        return InvokeLambda(*def, cargs);
+      }
+      return FormulaVal::FromLambda(std::move(def));
+    }
+
+    // Higher-order LAMBDA array combinators: MAP, REDUCE, SCAN, BYROW, BYCOL
+    if (fn == "map") {
+      if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
+      const FormulaVal lf = EvalSub(raw_args.back());
+      if (lf.IsError()) return lf;
+      if (lf.kind != FormulaVal::Kind::Lambda || !lf.lambda) return FormulaVal::FromErr("#VALUE!");
+      std::vector<std::vector<std::vector<FormulaVal>>> mats;
+      std::size_t rows = 1, cols = 1;
+      for (std::size_t i = 0; i + 1 < raw_args.size(); ++i) {
+        auto m = ArgToMatrix(raw_args[i]);
+        rows = std::max(rows, m.size());
+        cols = std::max(cols, m.empty() ? 1 : m[0].size());
+        mats.push_back(std::move(m));
+      }
+      if (rows * cols > 5000) return FormulaVal::FromErr("#VALUE!");
+      std::vector<std::vector<FormulaVal>> out(rows, std::vector<FormulaVal>(cols));
+      for (std::size_t r = 0; r < rows; ++r) {
+        for (std::size_t c = 0; c < cols; ++c) {
+          std::vector<FormulaVal> args;
+          args.reserve(mats.size());
+          for (const auto& m : mats) {
+            const std::size_t rr = (m.size() == 1) ? 0 : r;
+            const std::size_t cc = (m[0].size() == 1) ? 0 : c;
+            if (rr >= m.size() || cc >= m[rr].size()) args.push_back(FormulaVal::FromErr("#N/A"));
+            else args.push_back(m[rr][cc]);
+          }
+          out[r][c] = InvokeLambda(*lf.lambda, args);
+        }
+      }
+      return FormulaVal::FromMatrix(std::move(out));
+    }
+    if (fn == "reduce" || fn == "scan") {
+      if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
+      FormulaVal acc = raw_args[0].empty() ? FormulaVal::FromNum(0.0) : EvalSub(raw_args[0]);
+      if (acc.IsError()) return acc;
+      const auto mat = ArgToMatrix(raw_args[1]);
+      const FormulaVal lf = EvalSub(raw_args[2]);
+      if (lf.IsError()) return lf;
+      if (lf.kind != FormulaVal::Kind::Lambda || !lf.lambda) return FormulaVal::FromErr("#VALUE!");
+      if (mat.empty() || mat[0].empty()) return acc;
+      if (mat.size() * mat[0].size() > 5000) return FormulaVal::FromErr("#VALUE!");
+      std::vector<std::vector<FormulaVal>> out(mat.size(), std::vector<FormulaVal>(mat[0].size()));
+      for (std::size_t r = 0; r < mat.size(); ++r) {
+        for (std::size_t c = 0; c < mat[r].size(); ++c) {
+          acc = InvokeLambda(*lf.lambda, {acc, mat[r][c]});
+          if (fn == "scan") out[r][c] = acc;
+        }
+      }
+      return (fn == "scan") ? FormulaVal::FromMatrix(std::move(out)) : acc;
+    }
+    if (fn == "byrow" || fn == "bycol") {
+      if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
+      const auto mat = ArgToMatrix(raw_args[0]);
+      const FormulaVal lf = EvalSub(raw_args[1]);
+      if (lf.IsError()) return lf;
+      if (lf.kind != FormulaVal::Kind::Lambda || !lf.lambda) return FormulaVal::FromErr("#VALUE!");
+      if (mat.empty() || mat[0].empty()) return FormulaVal::FromErr("#CALC!");
+      if (fn == "byrow") {
+        std::vector<std::vector<FormulaVal>> out;
+        out.reserve(mat.size());
+        for (std::size_t r = 0; r < mat.size(); ++r) {
+          std::vector<std::vector<FormulaVal>> slice = {mat[r]};
+          FormulaVal arg = FormulaVal::FromMatrix(std::move(slice));
+          if (arg.matrix.empty()) arg.matrix = {mat[r]};
+          out.push_back({InvokeLambda(*lf.lambda, {arg})});
+        }
+        return FormulaVal::FromMatrix(std::move(out));
+      } else {
+        const std::size_t ncols = mat[0].size();
+        std::vector<FormulaVal> row_out;
+        row_out.reserve(ncols);
+        for (std::size_t c = 0; c < ncols; ++c) {
+          std::vector<std::vector<FormulaVal>> slice;
+          slice.reserve(mat.size());
+          for (std::size_t r = 0; r < mat.size(); ++r) {
+            slice.push_back({c < mat[r].size() ? mat[r][c] : FormulaVal::FromNum(0.0)});
+          }
+          FormulaVal arg = FormulaVal::FromMatrix(std::move(slice));
+          row_out.push_back(InvokeLambda(*lf.lambda, {arg}));
+        }
+        return FormulaVal::FromMatrix({std::move(row_out)});
+      }
+    }
+
+    // Dynamic range reference: OFFSET(reference, rows, cols, [height], [width])
+    if (fn == "offset") {
+      if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
+      const CellRangeSpec base = ParseRangeSpec(raw_args[0]);
+      if (!base.valid || !base.sheet) return FormulaVal::FromErr("#REF!");
+      bool ok_r = false, ok_c = false;
+      const int dr = SafeDoubleToInt(std::trunc(EvalSub(raw_args[1]).AsNumber(ok_r)), -1048576, 1048576, ok_r);
+      const int dc = SafeDoubleToInt(std::trunc(EvalSub(raw_args[2]).AsNumber(ok_c)), -16384, 16384, ok_c);
+      if (!ok_r || !ok_c) return FormulaVal::FromErr("#VALUE!");
+      int h = static_cast<int>(base.r2 - base.r1 + 1);
+      int w = static_cast<int>(base.c2 - base.c1 + 1);
+      if (raw_args.size() >= 4 && !raw_args[3].empty()) {
+        bool ok_h = false;
+        h = SafeDoubleToInt(std::trunc(EvalSub(raw_args[3]).AsNumber(ok_h)), 1, 10000, ok_h);
+        if (!ok_h || h <= 0) return FormulaVal::FromErr("#REF!");
+      }
+      if (raw_args.size() >= 5 && !raw_args[4].empty()) {
+        bool ok_w = false;
+        w = SafeDoubleToInt(std::trunc(EvalSub(raw_args[4]).AsNumber(ok_w)), 1, 1000, ok_w);
+        if (!ok_w || w <= 0) return FormulaVal::FromErr("#REF!");
+      }
+      const std::int64_t r1 = static_cast<std::int64_t>(base.r1) + dr;
+      const std::int64_t c1 = static_cast<std::int64_t>(base.c1) + dc;
+      if (r1 < 1 || c1 < 1 || r1 + h - 1 > 1048576 || c1 + w - 1 > 16384) return FormulaVal::FromErr("#REF!");
+      const CellRangeSpec out_rng{base.sheet, static_cast<std::uint32_t>(r1), static_cast<std::uint32_t>(c1),
+                                  static_cast<std::uint32_t>(r1 + h - 1), static_cast<std::uint32_t>(c1 + w - 1), true};
+      if (RangeExceedsLimit(out_rng, 10000)) return FormulaVal::FromErr("#VALUE!");
+      return RangeToMatrix(out_rng);
+    }
+
+    // Dynamic array shaping: VSTACK, HSTACK, TAKE, DROP, CHOOSECOLS, CHOOSEROWS, TOCOL, TOROW
+    if (fn == "vstack" || fn == "hstack") {
+      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
+      std::vector<std::vector<std::vector<FormulaVal>>> mats;
+      mats.reserve(raw_args.size());
+      for (std::string_view a : raw_args) mats.push_back(ArgToMatrix(a));
+      if (fn == "vstack") {
+        std::size_t max_c = 0, total_r = 0;
+        for (const auto& m : mats) {
+          total_r += m.size();
+          for (const auto& r : m) max_c = std::max(max_c, r.size());
+        }
+        if (total_r == 0 || max_c == 0 || total_r * max_c > 10000) return FormulaVal::FromErr("#VALUE!");
+        std::vector<std::vector<FormulaVal>> out;
+        out.reserve(total_r);
+        for (const auto& m : mats) {
+          for (const auto& r : m) {
+            auto row = r;
+            while (row.size() < max_c) row.push_back(FormulaVal::FromErr("#N/A"));
+            out.push_back(std::move(row));
+          }
+        }
+        return FormulaVal::FromMatrix(std::move(out));
+      } else {
+        std::size_t max_r = 0, total_c = 0;
+        for (const auto& m : mats) {
+          max_r = std::max(max_r, m.size());
+          total_c += m.empty() ? 0 : m[0].size();
+        }
+        if (max_r == 0 || total_c == 0 || max_r * total_c > 10000) return FormulaVal::FromErr("#VALUE!");
+        std::vector<std::vector<FormulaVal>> out(max_r);
+        for (std::size_t r = 0; r < max_r; ++r) {
+          out[r].reserve(total_c);
+          for (const auto& m : mats) {
+            const std::size_t mc = m.empty() ? 0 : m[0].size();
+            for (std::size_t c = 0; c < mc; ++c) {
+              out[r].push_back((r < m.size() && c < m[r].size()) ? m[r][c] : FormulaVal::FromErr("#N/A"));
+            }
+          }
+        }
+        return FormulaVal::FromMatrix(std::move(out));
+      }
+    }
+    if (fn == "take" || fn == "drop") {
+      if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
+      const auto mat = ArgToMatrix(raw_args[0]);
+      if (mat.empty() || mat[0].empty()) return FormulaVal::FromErr("#CALC!");
+      const int R = static_cast<int>(mat.size());
+      const int C = static_cast<int>(mat[0].size());
+      int r_arg = (fn == "take") ? R : 0;
+      int c_arg = (fn == "take") ? C : 0;
+      if (!raw_args[1].empty()) {
+        bool ok = false;
+        r_arg = SafeDoubleToInt(std::trunc(EvalSub(raw_args[1]).AsNumber(ok)), -100000, 100000, ok);
+        if (!ok) return FormulaVal::FromErr("#VALUE!");
+      }
+      if (raw_args.size() >= 3 && !raw_args[2].empty()) {
+        bool ok = false;
+        c_arg = SafeDoubleToInt(std::trunc(EvalSub(raw_args[2]).AsNumber(ok)), -100000, 100000, ok);
+        if (!ok) return FormulaVal::FromErr("#VALUE!");
+      }
+      int r0 = 0, r1 = R, c0 = 0, c1 = C;
+      if (fn == "take") {
+        if (r_arg == 0 || c_arg == 0) return FormulaVal::FromErr("#CALC!");
+        if (r_arg > 0) r1 = std::min(R, r_arg);
+        else r0 = std::max(0, R + r_arg);
+        if (c_arg > 0) c1 = std::min(C, c_arg);
+        else c0 = std::max(0, C + c_arg);
+      } else {
+        if (r_arg > 0) r0 = std::min(R, r_arg);
+        else if (r_arg < 0) r1 = std::max(0, R + r_arg);
+        if (c_arg > 0) c0 = std::min(C, c_arg);
+        else if (c_arg < 0) c1 = std::max(0, C + c_arg);
+      }
+      if (r0 >= r1 || c0 >= c1) return FormulaVal::FromErr("#CALC!");
+      std::vector<std::vector<FormulaVal>> out;
+      for (int r = r0; r < r1; ++r) {
+        std::vector<FormulaVal> row;
+        for (int c = c0; c < c1; ++c) row.push_back(mat[static_cast<std::size_t>(r)][static_cast<std::size_t>(c)]);
+        out.push_back(std::move(row));
+      }
+      return FormulaVal::FromMatrix(std::move(out));
+    }
+    if (fn == "choosecols" || fn == "chooserows") {
+      if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
+      const auto mat = ArgToMatrix(raw_args[0]);
+      if (mat.empty() || mat[0].empty()) return FormulaVal::FromErr("#VALUE!");
+      const int R = static_cast<int>(mat.size());
+      const int C = static_cast<int>(mat[0].size());
+      std::vector<int> idxs;
+      for (std::size_t i = 1; i < raw_args.size(); ++i) {
+        bool ok = false;
+        const int idx = SafeDoubleToInt(std::trunc(EvalSub(raw_args[i]).AsNumber(ok)), -100000, 100000, ok);
+        const int lim = (fn == "choosecols") ? C : R;
+        if (!ok || idx == 0 || std::abs(idx) > lim) return FormulaVal::FromErr("#VALUE!");
+        idxs.push_back(idx > 0 ? (idx - 1) : (lim + idx));
+      }
+      if (fn == "choosecols") {
+        std::vector<std::vector<FormulaVal>> out(mat.size());
+        for (std::size_t r = 0; r < mat.size(); ++r) {
+          for (int ci : idxs) out[r].push_back(mat[r][static_cast<std::size_t>(ci)]);
+        }
+        return FormulaVal::FromMatrix(std::move(out));
+      } else {
+        std::vector<std::vector<FormulaVal>> out;
+        for (int ri : idxs) out.push_back(mat[static_cast<std::size_t>(ri)]);
+        return FormulaVal::FromMatrix(std::move(out));
+      }
+    }
+    if (fn == "tocol" || fn == "torow") {
+      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
+      const auto mat = ArgToMatrix(raw_args[0]);
+      int ignore = 0;
+      if (raw_args.size() >= 2 && !raw_args[1].empty()) {
+        bool ok = false;
+        ignore = SafeDoubleToInt(std::trunc(EvalSub(raw_args[1]).AsNumber(ok)), 0, 3, ok);
+        if (!ok) return FormulaVal::FromErr("#VALUE!");
+      }
+      const bool by_col = (raw_args.size() >= 3 && !raw_args[2].empty()) ? EvalSub(raw_args[2]).AsBool() : false;
+      std::vector<FormulaVal> flat;
+      auto keep = [&](const FormulaVal& v) {
+        const bool is_blank = (v.kind == FormulaVal::Kind::String && v.str.empty());
+        if ((ignore == 1 || ignore == 3) && is_blank) return false;
+        if ((ignore == 2 || ignore == 3) && v.IsError()) return false;
+        return true;
+      };
+      const std::size_t R = mat.size();
+      const std::size_t C = mat.empty() ? 0 : mat[0].size();
+      if (by_col) {
+        for (std::size_t c = 0; c < C; ++c) {
+          for (std::size_t r = 0; r < R; ++r) {
+            if (c < mat[r].size() && keep(mat[r][c])) flat.push_back(mat[r][c]);
+          }
+        }
+      } else {
+        for (std::size_t r = 0; r < R; ++r) {
+          for (std::size_t c = 0; c < mat[r].size(); ++c) {
+            if (keep(mat[r][c])) flat.push_back(mat[r][c]);
+          }
+        }
+      }
+      if (flat.empty()) return FormulaVal::FromErr("#CALC!");
+      if (fn == "torow") return FormulaVal::FromMatrix({std::move(flat)});
+      std::vector<std::vector<FormulaVal>> col_mat;
+      col_mat.reserve(flat.size());
+      for (auto& v : flat) col_mat.push_back({std::move(v)});
+      return FormulaVal::FromMatrix(std::move(col_mat));
+    }
+
+    // Financial & Statistical paired-array functions: XNPV, XIRR, CORREL, FORECAST.LINEAR
+    if (fn == "xnpv" || fn == "xirr") {
+      auto read_num_vec = [&](std::string_view a, std::vector<double>& out) -> bool {
+        const auto m = ArgToMatrix(a);
+        for (const auto& row : m) {
+          for (const auto& cell : row) {
+            if (cell.IsError()) return false;
+            bool ok = false;
+            const double v = cell.AsNumber(ok);
+            if (!ok || !std::isfinite(v)) return false;
+            out.push_back(v);
+          }
+        }
+        return !out.empty();
+      };
+      if (fn == "xnpv") {
+        if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
+        bool ok_r = false;
+        const double rate = EvalSub(raw_args[0]).AsNumber(ok_r);
+        if (!ok_r || rate <= -1.0) return FormulaVal::FromErr("#NUM!");
+        std::vector<double> vals, dates;
+        if (!read_num_vec(raw_args[1], vals) || !read_num_vec(raw_args[2], dates) || vals.size() != dates.size()) {
+          return FormulaVal::FromErr("#NUM!");
+        }
+        const double d0 = dates[0];
+        double npv = 0.0;
+        for (std::size_t i = 0; i < vals.size(); ++i) {
+          npv += vals[i] / std::pow(1.0 + rate, (dates[i] - d0) / 365.0);
+        }
+        return std::isfinite(npv) ? FormulaVal::FromNum(npv) : FormulaVal::FromErr("#NUM!");
+      } else {
+        if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
+        std::vector<double> vals, dates;
+        if (!read_num_vec(raw_args[0], vals) || !read_num_vec(raw_args[1], dates) ||
+            vals.size() != dates.size() || vals.size() < 2) {
+          return FormulaVal::FromErr("#NUM!");
+        }
+        double r = 0.1;
+        if (raw_args.size() >= 3 && !raw_args[2].empty()) {
+          bool ok_g = false;
+          const double g = EvalSub(raw_args[2]).AsNumber(ok_g);
+          if (ok_g && std::isfinite(g) && g > -0.999) r = g;
+        }
+        const double d0 = dates[0];
+        for (int iter = 0; iter < 100; ++iter) {
+          if (!std::isfinite(r) || r <= -0.999999) return FormulaVal::FromErr("#NUM!");
+          double f = 0.0, df = 0.0;
+          for (std::size_t i = 0; i < vals.size(); ++i) {
+            const double t = (dates[i] - d0) / 365.0;
+            const double pw = std::pow(1.0 + r, t);
+            if (!std::isfinite(pw) || std::fabs(pw) < 1e-300) return FormulaVal::FromErr("#NUM!");
+            f += vals[i] / pw;
+            df -= t * vals[i] / (pw * (1.0 + r));
+          }
+          if (std::fabs(f) < 1e-7) break;
+          if (!std::isfinite(df) || std::fabs(df) < 1e-15) return FormulaVal::FromErr("#NUM!");
+          const double step = std::clamp(f / df, -0.5, 0.5);
+          r -= step;
+        }
+        return std::isfinite(r) ? FormulaVal::FromNum(r) : FormulaVal::FromErr("#NUM!");
+      }
+    }
+    if (fn == "correl" || fn == "forecast" || fn == "forecast.linear") {
+      auto read_pair = [&](std::string_view a1, std::string_view a2,
+                           std::vector<double>& v1, std::vector<double>& v2) -> bool {
+        const auto m1 = ArgToMatrix(a1);
+        const auto m2 = ArgToMatrix(a2);
+        std::vector<FormulaVal> f1, f2;
+        for (const auto& r : m1) for (const auto& c : r) f1.push_back(c);
+        for (const auto& r : m2) for (const auto& c : r) f2.push_back(c);
+        if (f1.size() != f2.size() || f1.empty()) return false;
+        for (std::size_t i = 0; i < f1.size(); ++i) {
+          bool ok1 = false, ok2 = false;
+          const double x = f1[i].AsNumber(ok1), y = f2[i].AsNumber(ok2);
+          if (ok1 && ok2 && std::isfinite(x) && std::isfinite(y)) {
+            v1.push_back(x);
+            v2.push_back(y);
+          }
+        }
+        return v1.size() >= 2;
+      };
+      if (fn == "correl") {
+        if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
+        std::vector<double> xs, ys;
+        if (!read_pair(raw_args[0], raw_args[1], xs, ys)) return FormulaVal::FromErr("#DIV/0!");
+        const double n = static_cast<double>(xs.size());
+        double mx = 0.0, my = 0.0;
+        for (std::size_t i = 0; i < xs.size(); ++i) { mx += xs[i]; my += ys[i]; }
+        mx /= n; my /= n;
+        double num = 0.0, dx2 = 0.0, dy2 = 0.0;
+        for (std::size_t i = 0; i < xs.size(); ++i) {
+          const double dx = xs[i] - mx, dy = ys[i] - my;
+          num += dx * dy; dx2 += dx * dx; dy2 += dy * dy;
+        }
+        const double denom = std::sqrt(dx2 * dy2);
+        if (denom < 1e-15) return FormulaVal::FromErr("#DIV/0!");
+        return FormulaVal::FromNum(num / denom);
+      } else {
+        if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
+        bool ok_x = false;
+        const double x_target = EvalSub(raw_args[0]).AsNumber(ok_x);
+        if (!ok_x || !std::isfinite(x_target)) return FormulaVal::FromErr("#VALUE!");
+        std::vector<double> ys, xs;
+        if (!read_pair(raw_args[1], raw_args[2], ys, xs)) return FormulaVal::FromErr("#DIV/0!");
+        const double n = static_cast<double>(xs.size());
+        double mx = 0.0, my = 0.0;
+        for (std::size_t i = 0; i < xs.size(); ++i) { mx += xs[i]; my += ys[i]; }
+        mx /= n; my /= n;
+        double num = 0.0, den = 0.0;
+        for (std::size_t i = 0; i < xs.size(); ++i) {
+          num += (xs[i] - mx) * (ys[i] - my);
+          den += (xs[i] - mx) * (xs[i] - mx);
+        }
+        if (std::fabs(den) < 1e-15) return FormulaVal::FromErr("#DIV/0!");
+        const double slope = num / den;
+        const double intercept = my - slope * mx;
+        return FormulaVal::FromNum(intercept + slope * x_target);
+      }
+    }
 
     // Lexical variable binding: LET(name1, val1, [name2, val2, ...], calculation)
     if (fn == "let") {

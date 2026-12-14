@@ -1516,6 +1516,62 @@ void TestExtendedChartsDoughnutRadarStackedLabelsAndTrendline() {
   EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
 }
 
+void TestModernExcelOffsetVstackTakeXirrCorrelAndLambda() {
+  std::printf("Running TestModernExcelOffsetVstackTakeXirrCorrelAndLambda...\n");
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("ModernArrayPack");
+  OfficeController ctrl(std::move(doc));
+  auto sh = ctrl.Spreadsheet();
+
+  // Base table A1:B3
+  EXPECT(sh.EditCell(1, 1, "10")); EXPECT(sh.EditCell(1, 2, "20"));
+  EXPECT(sh.EditCell(2, 1, "30")); EXPECT(sh.EditCell(2, 2, "40"));
+  EXPECT(sh.EditCell(3, 1, "50")); EXPECT(sh.EditCell(3, 2, "60"));
+
+  // OFFSET + dynamic sum
+  EXPECT(sh.EditCell(1, 4, "=SUM(OFFSET(A1,1,0,2,2))")); // 30+40+50+60 = 180
+  // VSTACK / HSTACK / TAKE / DROP / CHOOSECOLS / TOCOL
+  EXPECT(sh.EditCell(2, 4, "=SUM(VSTACK(A1:A2, B2:B3))")); // 10+30+40+60 = 140
+  EXPECT(sh.EditCell(3, 4, "=SUM(TAKE(A1:B3, -2, 1))"));   // 30+50 = 80
+  EXPECT(sh.EditCell(4, 4, "=SUM(DROP(A1:B3, 1, 1))"));    // 40+60 = 100
+  EXPECT(sh.EditCell(5, 4, "=SUM(CHOOSECOLS(A1:B3, 2))")); // 20+40+60 = 120
+  EXPECT(sh.EditCell(6, 4, "=SUM(TOCOL(A1:B2))"));         // 10+20+30+40 = 100
+
+  // LAMBDA immediate call, LET-bound LAMBDA, MAP, REDUCE, SCAN, BYROW, BYCOL
+  EXPECT(sh.EditCell(7, 4, "=LAMBDA(x, y, x*x + y)(4, 5)"));                    // 21
+  EXPECT(sh.EditCell(8, 4, "=LET(dbl, LAMBDA(v, v*2), dbl(21))"));              // 42
+  EXPECT(sh.EditCell(9, 4, "=SUM(MAP(A1:A3, LAMBDA(x, x/10)))"));               // 1+3+5 = 9
+  EXPECT(sh.EditCell(10, 4, "=REDUCE(100, A1:A3, LAMBDA(acc, v, acc + v))"));   // 190
+  EXPECT(sh.EditCell(11, 4, "=SUM(BYROW(A1:B3, LAMBDA(r, MAX(r))))"));          // 20+40+60 = 120
+  EXPECT(sh.EditCell(12, 4, "=SUM(BYCOL(A1:B3, LAMBDA(c, MIN(c))))"));          // 10+20 = 30
+
+  // Financial & Statistical: XNPV, XIRR, CORREL, FORECAST.LINEAR
+  EXPECT(sh.EditCell(1, 6, "-1000")); EXPECT(sh.EditCell(1, 7, "45000"));
+  EXPECT(sh.EditCell(2, 6, "550"));   EXPECT(sh.EditCell(2, 7, "45365"));
+  EXPECT(sh.EditCell(3, 6, "605"));   EXPECT(sh.EditCell(3, 7, "45730"));
+  EXPECT(sh.EditCell(13, 4, "=XNPV(0.1, F1:F3, G1:G3)")); // -1000 + 550/1.1 + 605/1.21 = 0
+  EXPECT(sh.EditCell(14, 4, "=XIRR(F1:F3, G1:G3)"));      // 0.10 (10%)
+  EXPECT(sh.EditCell(15, 4, "=CORREL(A1:A3, B1:B3)"));    // 1.0 (perfect linear)
+  EXPECT(sh.EditCell(16, 4, "=FORECAST.LINEAR(70, B1:B3, A1:A3)")); // 80.0
+
+  const auto& ws = ctrl.Document()->AsWorkbook()->sheets[0];
+  EXPECT(ws.CellAt(1, 4) && Near(ws.CellAt(1, 4)->numeric_value.value_or(0.0), 180.0));
+  EXPECT(ws.CellAt(2, 4) && Near(ws.CellAt(2, 4)->numeric_value.value_or(0.0), 140.0));
+  EXPECT(ws.CellAt(3, 4) && Near(ws.CellAt(3, 4)->numeric_value.value_or(0.0), 80.0));
+  EXPECT(ws.CellAt(4, 4) && Near(ws.CellAt(4, 4)->numeric_value.value_or(0.0), 100.0));
+  EXPECT(ws.CellAt(5, 4) && Near(ws.CellAt(5, 4)->numeric_value.value_or(0.0), 120.0));
+  EXPECT(ws.CellAt(6, 4) && Near(ws.CellAt(6, 4)->numeric_value.value_or(0.0), 100.0));
+  EXPECT(ws.CellAt(7, 4) && Near(ws.CellAt(7, 4)->numeric_value.value_or(0.0), 21.0));
+  EXPECT(ws.CellAt(8, 4) && Near(ws.CellAt(8, 4)->numeric_value.value_or(0.0), 42.0));
+  EXPECT(ws.CellAt(9, 4) && Near(ws.CellAt(9, 4)->numeric_value.value_or(0.0), 9.0));
+  EXPECT(ws.CellAt(10, 4) && Near(ws.CellAt(10, 4)->numeric_value.value_or(0.0), 190.0));
+  EXPECT(ws.CellAt(11, 4) && Near(ws.CellAt(11, 4)->numeric_value.value_or(0.0), 120.0));
+  EXPECT(ws.CellAt(12, 4) && Near(ws.CellAt(12, 4)->numeric_value.value_or(0.0), 30.0));
+  EXPECT(ws.CellAt(13, 4) && Near(ws.CellAt(13, 4)->numeric_value.value_or(99.0), 0.0, 1e-3));
+  EXPECT(ws.CellAt(14, 4) && Near(ws.CellAt(14, 4)->numeric_value.value_or(0.0), 0.10, 1e-3));
+  EXPECT(ws.CellAt(15, 4) && Near(ws.CellAt(15, 4)->numeric_value.value_or(0.0), 1.0, 1e-6));
+  EXPECT(ws.CellAt(16, 4) && Near(ws.CellAt(16, 4)->numeric_value.value_or(0.0), 80.0, 1e-6));
+}
+
 } // namespace
 
 TEST_CASE("Spreadsheet: Structured sheets", "[spreadsheet]") { TestStructuredSheets(); }
@@ -1539,5 +1595,6 @@ TEST_CASE("Spreadsheet: Modern Excel functions LET, TEXTSPLIT, TEXTBEFORE, TEXTA
 TEST_CASE("Spreadsheet: Combo charts and secondary axis across XLSX/DOCX/PPTX/PDF", "[spreadsheet][chart]") { TestComboChartAndSecondaryAxisAcrossFormatsAndPdf(); }
 TEST_CASE("Spreadsheet: Interactive PivotTable field panel workflow", "[spreadsheet][pivot]") { TestInteractivePivotFieldPanelControllerWorkflow(); }
 TEST_CASE("Spreadsheet: Extended charts (Doughnut, Radar, stacked, labels, trendline)", "[spreadsheet][chart]") { TestExtendedChartsDoughnutRadarStackedLabelsAndTrendline(); }
+TEST_CASE("Spreadsheet: Modern Excel OFFSET, VSTACK, TAKE, XIRR, CORREL, and LAMBDA", "[spreadsheet][formula]") { TestModernExcelOffsetVstackTakeXirrCorrelAndLambda(); }
 
 } // namespace office_test
