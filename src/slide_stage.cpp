@@ -1604,6 +1604,29 @@ public:
           paint.DrawRect({rot_hp.x - 5.0F, rot_hp.y - 5.0F, 10.0F, 10.0F}, Color::White(), CornerRadii{5.0F});
           paint.DrawBorder({rot_hp.x - 5.0F, rot_hp.y - 5.0F, 10.0F, 10.0F}, ppt_sel, StrokeStyle{.width = 1.35F},
                            CornerRadii{5.0F});
+
+          // Highlight snapped connector anchor sites (stCxn / endCxn) on connected sibling shapes
+          const auto& sel_el_ref = slide.elements[idx];
+          if (sel_el_ref.connect_start_element || sel_el_ref.connect_end_element) {
+            auto draw_anchor_dot = [&](std::size_t target_i, std::uint8_t site, Color fill_c) {
+              if (target_i >= slide.elements.size()) return;
+              const RectPt trp = ResolveElementRectPt(slide, target_i, slide_w, slide_h, &pres.master);
+              const Rect tr{static_cast<float>(trp.x) * scale, static_cast<float>(trp.y) * scale,
+                            static_cast<float>(trp.w) * scale, static_cast<float>(trp.h) * scale};
+              Point ap{tr.x + tr.width * 0.5F, tr.y};
+              if (site % 4 == 1) ap = {tr.x + tr.width, tr.y + tr.height * 0.5F};
+              else if (site % 4 == 2) ap = {tr.x + tr.width * 0.5F, tr.y + tr.height};
+              else if (site % 4 == 3) ap = {tr.x, tr.y + tr.height * 0.5F};
+              paint.DrawCircle(ap, 5.5F, Color::White());
+              paint.DrawCircle(ap, 4.0F, fill_c);
+            };
+            if (sel_el_ref.connect_start_element) {
+              draw_anchor_dot(*sel_el_ref.connect_start_element, sel_el_ref.connect_start_site, Color::Rgb(16, 185, 129));
+            }
+            if (sel_el_ref.connect_end_element) {
+              draw_anchor_dot(*sel_el_ref.connect_end_element, sel_el_ref.connect_end_site, Color::Rgb(210, 71, 38));
+            }
+          }
         }
       }
     }

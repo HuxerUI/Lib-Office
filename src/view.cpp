@@ -711,6 +711,27 @@ View OfficeInspectorView(OfficeController controller) {
           body.Add(section_card(Tr(strings::pane_chart_series), std::move(chart_rows)));
         }
 
+        // Structured Excel Tables Controls (Totals Row & Convert to Range)
+        if (!ws.tables.empty()) {
+          Views tbl_rows;
+          for (std::size_t ti = 0; ti < ws.tables.size(); ++ti) {
+            const auto& tbl = ws.tables[ti];
+            std::string tname = tbl.name.empty() ? ("Table" + std::to_string(ti + 1)) : tbl.name;
+            SafeTruncateUtf8(tname, 14);
+            tbl_rows.Add(Row {
+              Text(std::move(tname)).LineLimit(1)
+                  .Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::SemiBold), pal.ink}).With(Grow()),
+              MiniToggle(Tr(strings::btn_totals_row), pal, tbl.totals, true, FontWeight::Regular,
+                         FontSlant::Normal, TextDecoration::None,
+                         [sctrl, ti, next = !tbl.totals] { sctrl.ToggleTableTotalsRow(ti, next); }, 52.0F),
+              MiniToggle(Tr(strings::btn_convert_range), pal, false, true, FontWeight::Regular,
+                         FontSlant::Normal, TextDecoration::None,
+                         [sctrl, ti] { sctrl.RemoveTable(ti); }, 64.0F),
+            }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
+          }
+          body.Add(section_card(Tr(strings::pane_tables), std::move(tbl_rows)));
+        }
+
         // Interactive PivotTable Fields & Slicer Panel
         Views pivot_rows;
         if (ws.pivot_tables.empty()) {
@@ -1083,6 +1104,38 @@ View OfficeInspectorView(OfficeController controller) {
             }
           }
           body.Add(section_card(Tr(strings::pane_smartart), std::move(sa_rows)));
+        }
+
+        // Multi-Layout Slide Master Manager
+        {
+          Views layout_rows;
+          layout_rows.Add(Row {
+            MiniToggle(Tr(strings::btn_add_layout), pal, true, true, FontWeight::SemiBold,
+                       FontSlant::Normal, TextDecoration::None,
+                       [pctrl, cnt = pres->master.layouts.size()] {
+                         SlideLayoutTemplate tpl;
+                         tpl.name = "Layout " + std::to_string(cnt + 1);
+                         tpl.kind = (cnt % 2 == 0) ? SlideLayout::TwoColumn : SlideLayout::TitleSlide;
+                         tpl.background_rgb = (cnt % 2 == 0) ? "F8FAFC" : "0F172A";
+                         (void)pctrl.UpsertMasterLayout(std::move(tpl));
+                       }, 84.0F),
+          }.With(Spacing(4.0F)));
+          for (std::size_t li = 0; li < pres->master.layouts.size(); ++li) {
+            const auto& lt = pres->master.layouts[li];
+            std::string lname = lt.name.empty() ? ("Layout " + std::to_string(li + 1)) : lt.name;
+            SafeTruncateUtf8(lname, 18);
+            const bool is_cur = (slide.layout_name == lt.name && !lt.name.empty());
+            layout_rows.Add(Row {
+              Text(std::move(lname)).LineLimit(1)
+                  .Style(TextStyle{Font::System(11.0F).WithWeight(is_cur ? FontWeight::SemiBold : FontWeight::Regular),
+                                   is_cur ? pal.accent : pal.ink})
+                  .With(Grow()),
+              MiniToggle(Tr(strings::btn_apply_layout), pal, is_cur, true, FontWeight::Medium,
+                         FontSlant::Normal, TextDecoration::None,
+                         [pctrl, li] { pctrl.ApplyMasterLayoutToActiveSlide(li); }, 52.0F),
+            }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
+          }
+          body.Add(section_card(Tr(strings::pane_master_layouts), std::move(layout_rows)));
         }
 
         // Dedicated Animation Timeline Pane (PowerPoint/WPS category color-coding + proportional timeline bars + live playback preview)

@@ -118,6 +118,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
   auto list_style_anchor = UseViewHandle();
   auto cc_anchor = UseViewHandle();
   auto word_shape_anchor = UseViewHandle();
+  auto fields_anchor = UseViewHandle();
 
   const OfficeDocument* doc = controller.Document();
   const std::size_t sel_block = controller.Word().SelectedBlockIndex();
@@ -1484,6 +1485,38 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                             return OfficePopoverShell(EquationPopoverBody(controller, pal, ctx), 300.0F, pal);
                           }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
                         }).With(equation_anchor),
+            FlatToolBtn(OfficeIcon(IconKind::Sparkle, pal.accent, 16.0F), Tr(strings::btn_fields), pal, false, true,
+                        [popup, fields_anchor, pal, controller,
+                         l_mf = Tr(strings::menu_merge_field), l_dt = Tr(strings::menu_field_date),
+                         l_tt = Tr(strings::menu_field_title), l_au = Tr(strings::menu_field_author),
+                         l_wc = Tr(strings::menu_field_words), l_cap = Tr(strings::menu_caption),
+                         l_upd = Tr(strings::menu_update_fields)] {
+                          ShowOfficeMenuPopup(popup, fields_anchor, pal, {
+                              {.label = l_mf, .icon = IconKind::Sparkle, .on_select = [controller] {
+                                controller.Word().InsertMergeField("CustomerName");
+                              }},
+                              {.label = l_cap, .icon = IconKind::NumberList, .on_select = [controller] {
+                                controller.Word().InsertCaption("Figure", "Key Illustration");
+                              }},
+                              {.is_divider = true},
+                              {.label = l_dt, .icon = IconKind::ParaPlus, .on_select = [controller] {
+                                controller.Word().InsertDynamicField("DATE");
+                              }},
+                              {.label = l_tt, .icon = IconKind::ParaPlus, .on_select = [controller] {
+                                controller.Word().InsertDynamicField("TITLE");
+                              }},
+                              {.label = l_au, .icon = IconKind::ParaPlus, .on_select = [controller] {
+                                controller.Word().InsertDynamicField("AUTHOR");
+                              }},
+                              {.label = l_wc, .icon = IconKind::ParaPlus, .on_select = [controller] {
+                                controller.Word().InsertDynamicField("NUMWORDS");
+                              }},
+                              {.is_divider = true},
+                              {.label = l_upd, .icon = IconKind::AutoSum, .on_select = [controller] {
+                                (void)controller.Word().UpdateAllFields();
+                              }},
+                          }, 256.0F);
+                        }, true).With(fields_anchor),
           }.With(Spacing(2.0F)),
           Tr(strings::grp_media), pal));
 
@@ -2009,7 +2042,17 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                         [popup, cf_anchor, pal, controller,
                          l_bar = Tr(strings::menu_cf_databars), l_gt = Tr(strings::menu_cf_gt_avg),
                          l_lt = Tr(strings::menu_cf_lt_zero), l_scale = Tr(strings::menu_cf_scale),
-                         l_dups = Tr(strings::menu_cf_dups), l_clr = Tr(strings::menu_cf_clear)] {
+                         l_dups = Tr(strings::menu_cf_dups), l_top = Tr(strings::menu_cf_top),
+                         l_bot = Tr(strings::menu_cf_bottom), l_avg = Tr(strings::menu_cf_above_avg),
+                         l_txt = Tr(strings::menu_cf_text), l_clr = Tr(strings::menu_cf_clear)] {
+                          auto add_sel_rule = [controller](ConditionalRule r) {
+                            const auto sel = controller.Spreadsheet().ActiveCellSelection();
+                            r.start_row = std::min(sel.anchor_row, sel.end_row);
+                            r.end_row = std::max(sel.anchor_row, sel.end_row);
+                            r.start_col = std::min(sel.anchor_col, sel.end_col);
+                            r.end_col = std::max(sel.anchor_col, sel.end_col);
+                            controller.Spreadsheet().AddConditionalRule(std::move(r));
+                          };
                           ShowOfficeMenuPopup(popup, cf_anchor, pal, {
                               {.label = l_bar, .icon = IconKind::Chart, .on_select = [controller] {
                                 controller.Spreadsheet().AddConditionalFormatRule(ConditionalRuleKind::DataBar, 0.0, "63C384");
@@ -2028,10 +2071,27 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                                 controller.Spreadsheet().AddConditionalFormatRule(ConditionalRuleKind::DuplicateValues, 0.0, "FFDDE0", "9C0006");
                               }},
                               {.is_divider = true},
+                              {.label = l_top, .icon = IconKind::Sparkle, .on_select = [add_sel_rule] {
+                                add_sel_rule(ConditionalRule{.kind = ConditionalRuleKind::TopN, .threshold = 3.0,
+                                                             .fill_rgb = "DCFCE7", .text_rgb = "166534", .bold = true});
+                              }},
+                              {.label = l_bot, .icon = IconKind::Sparkle, .on_select = [add_sel_rule] {
+                                add_sel_rule(ConditionalRule{.kind = ConditionalRuleKind::BottomN, .threshold = 3.0,
+                                                             .fill_rgb = "FEE2E2", .text_rgb = "991B1B"});
+                              }},
+                              {.label = l_avg, .icon = IconKind::Sparkle, .on_select = [add_sel_rule] {
+                                add_sel_rule(ConditionalRule{.kind = ConditionalRuleKind::AboveAverage,
+                                                             .fill_rgb = "DBEAFE", .text_rgb = "1E40AF"});
+                              }},
+                              {.label = l_txt, .icon = IconKind::Search, .on_select = [add_sel_rule] {
+                                add_sel_rule(ConditionalRule{.kind = ConditionalRuleKind::TextContains,
+                                                             .fill_rgb = "FEF3C7", .text_rgb = "92400E", .text_match = "Priority"});
+                              }},
+                              {.is_divider = true},
                               {.label = l_clr, .icon = IconKind::Close, .on_select = [controller] {
                                 controller.Spreadsheet().ClearConditionalFormatRules();
                               }},
-                          }, 220.0F);
+                          }, 228.0F);
                         }, true).With(cf_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Dedup, pal.ink, 16.0F), Tr(strings::btn_dedup), pal, false, true,
                         [controller] { controller.Spreadsheet().RemoveDuplicateRows(); }),

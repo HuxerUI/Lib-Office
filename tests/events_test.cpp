@@ -1174,6 +1174,121 @@ void TestExcelSingleCharTypeToEditRegression() {
   EXPECT(c != nullptr && c->DisplayText() == "5");
 }
 
+OfficeController phase810_ui_ctrl;
+
+[[huxerui::composable]]
+View Phase8to10UiWorkspace() {
+  phase810_ui_ctrl = UseOfficeController();
+  return Column {
+    OfficeRibbonView(phase810_ui_ctrl),
+    Row {
+      OfficeView(phase810_ui_ctrl),
+      OfficeInspectorView(phase810_ui_ctrl),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+void TestPhase8to10RibbonAndInspectorUi() {
+  phase810_ui_ctrl = OfficeController{};
+  Application app(Phase8to10UiWorkspace);
+  UiTest ui(app, {.viewport = {1600, 860}, .resource_provider = std::make_shared<OfficeResources>()});
+
+  // 1. Word: Insert -> Fields dropdown (Merge Field, Dynamic Field, Figure Caption, Update All Fields)
+  auto wdoc = OfficeDocument::CreateWord("Quarterly Spec");
+  wdoc.AppendParagraph("Dear ");
+  phase810_ui_ctrl.Load(std::move(wdoc));
+  phase810_ui_ctrl.Word().SelectBlock(0);
+  ui.Pump();
+  ui.Find(UiSelector::Text("Insert")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Fields")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Insert Merge Field (\xC2\xAB" "CustomerName\xC2\xBB)")).Tap();
+  ui.Pump();
+  const auto fields = WordController::ExtractMergeFields(*phase810_ui_ctrl.Document());
+  EXPECT(std::find(fields.begin(), fields.end(), "CustomerName") != fields.end());
+
+  ui.Find(UiSelector::Text("Fields")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Dynamic Field: Title")).Tap();
+  ui.Pump();
+
+  ui.Find(UiSelector::Text("Fields")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Insert Figure Caption")).Tap();
+  ui.Pump();
+  bool has_caption = false;
+  for (const auto& blk : phase810_ui_ctrl.Document()->AsWord()->blocks) {
+    if (blk.kind == BlockKind::Paragraph && blk.paragraph.PlainText().find("Figure 1:") != std::string::npos) {
+      has_caption = true;
+    }
+  }
+  EXPECT(has_caption);
+
+  ui.Find(UiSelector::Text("Fields")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Update All Fields")).Tap();
+  ui.Pump();
+
+  // 2. Excel: Structured Table Inspector (Totals Row + Convert to Range) & Cond. Format TopN
+  auto wb = OfficeDocument::CreateWorkbook("SalesSheet");
+  wb.SetCellInput(0, 1, 1, "Item"); wb.SetCellInput(0, 1, 2, "Amount");
+  wb.SetCellInput(0, 2, 1, "A");    wb.SetCellInput(0, 2, 2, "100");
+  wb.SetCellInput(0, 3, 1, "B");    wb.SetCellInput(0, 3, 2, "250");
+  phase810_ui_ctrl.Load(std::move(wb));
+  phase810_ui_ctrl.Spreadsheet().SelectRange({{1, 1}, {3, 2}});
+  ui.Pump();
+  ui.Find(UiSelector::Text("Insert")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Table")).Tap();
+  ui.Pump();
+  EXPECT(phase810_ui_ctrl.Document()->AsWorkbook()->sheets[0].tables.size() == 1);
+
+  ui.Find(UiSelector::Text("Totals")).Tap();
+  ui.Pump();
+  EXPECT(phase810_ui_ctrl.Document()->AsWorkbook()->sheets[0].tables[0].totals == true);
+  EXPECT(phase810_ui_ctrl.Document()->AsWorkbook()->sheets[0].CellAt(4, 2) != nullptr);
+  EXPECT(phase810_ui_ctrl.Document()->AsWorkbook()->sheets[0].CellAt(4, 2)->DisplayText() == "350");
+
+  ui.Find(UiSelector::Text("Data")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Cond. Format")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Top 3 Values")).Tap();
+  ui.Pump();
+  bool has_topn = false;
+  for (const auto& rule : phase810_ui_ctrl.Document()->AsWorkbook()->sheets[0].conditional_rules) {
+    if (rule.kind == ConditionalRuleKind::TopN) has_topn = true;
+  }
+  EXPECT(has_topn);
+
+  ui.Find(UiSelector::Text("To Range")).Tap();
+  ui.Pump();
+  EXPECT(phase810_ui_ctrl.Document()->AsWorkbook()->sheets[0].tables.empty());
+
+  // 3. PPT: Morph Transition, Snapped Connector Anchor Dots Paint, & Master Layouts Inspector
+  phase810_ui_ctrl.Load(OfficeDocument::CreatePresentation("MasterDeck"));
+  phase810_ui_ctrl.Presentation().AddShape(SlideShapeKind::Rectangle, "NodeA");
+  phase810_ui_ctrl.Presentation().AddShape(SlideShapeKind::RoundedRect, "NodeB");
+  const auto cnt = phase810_ui_ctrl.Document()->AsPresentation()->slides[0].elements.size();
+  phase810_ui_ctrl.Presentation().ConnectElements(cnt - 2, cnt - 1);
+  phase810_ui_ctrl.Presentation().SelectElement(cnt);
+  ui.Pump();
+
+  ui.Find(UiSelector::Text("Transitions")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Morph")).Tap();
+  ui.Pump();
+  EXPECT(phase810_ui_ctrl.Document()->AsPresentation()->slides[0].transition == SlideTransitionEffect::Morph);
+
+  ui.Find(UiSelector::Text("+ Layout")).Tap();
+  ui.Pump();
+  EXPECT(phase810_ui_ctrl.Document()->AsPresentation()->master.layouts.size() == 1);
+  ui.Find(UiSelector::Text("Apply")).Tap();
+  ui.Pump();
+  EXPECT(phase810_ui_ctrl.Document()->AsPresentation()->slides[0].layout_name == "Layout 1");
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -1203,3 +1318,4 @@ TEST_CASE("UI: PPT slideshow live media playback popover", "[ui][presentation][m
 TEST_CASE("UI: Phase 5-7 Ribbon and Inspector controls across Word, Excel, and PPT", "[ui][ribbon][inspector]") { TestPhase57RibbonAndInspectorControlsUi(); }
 TEST_CASE("UI: PPT slideshow Morph transition and cross-slide audio HUD", "[ui][presentation][morph][audio]") { TestPptSlideshowMorphAndCrossSlideAudioHudUi(); }
 TEST_CASE("UI: Excel single-character type-to-edit commits on Enter", "[ui][spreadsheet][regression]") { TestExcelSingleCharTypeToEditRegression(); }
+TEST_CASE("UI: Phase 8-10 Ribbon, Inspector, and SlideStage controls", "[ui][ribbon][inspector]") { TestPhase8to10RibbonAndInspectorUi(); }
