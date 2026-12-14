@@ -1104,6 +1104,46 @@ void TestPhase57RibbonAndInspectorControlsUi() {
   EXPECT(last_el.shape_kind == SlideShapeKind::Connector && last_el.connect_start_element.has_value());
 }
 
+OfficeController ppt_phase8_ctrl;
+
+[[huxerui::composable]]
+View PptPhase8SlideshowWorkspace() {
+  ppt_phase8_ctrl = UseOfficeController();
+  if (!ppt_phase8_ctrl.Document()) {
+    OfficeDocument doc = OfficeDocument::CreatePresentation("MorphAndAudio");
+    ppt_phase8_ctrl.Load(std::move(doc));
+    auto ppt = ppt_phase8_ctrl.Presentation();
+    OfficeAudio bg;
+    bg.title = "Ambient Theme";
+    bg.duration_text = "03:00";
+    bg.auto_play = true;
+    bg.play_across_slides = true;
+    bg.loop = true;
+    ppt.AddAudio(bg);
+    ppt.AddSlide("Morph Target", "Smoothly interpolated");
+    ppt.SetTransition(SlideTransitionEffect::Morph);
+    ppt.SetActiveSlide(0);
+    ppt.SetPresenting(true);
+  }
+  return OfficeView(ppt_phase8_ctrl);
+}
+
+void TestPptSlideshowMorphAndCrossSlideAudioHudUi() {
+  ppt_phase8_ctrl = OfficeController{};
+  Application app(PptPhase8SlideshowWorkspace);
+  UiTest ui(app, {.viewport = {1200, 760}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const std::string snap1 = ui.CaptureSnapshot().ToString();
+  EXPECT(snap1.find("Ambient Theme") != std::string::npos);
+
+  // Advance to Slide 2 (Morph transition): cross-slide audio HUD indicator persists across slides!
+  ui.PressKey(Key::ArrowRight);
+  ui.Pump();
+  EXPECT(ppt_phase8_ctrl.Presentation().ActiveSlideIndex() == 1);
+  const std::string snap2 = ui.CaptureSnapshot().ToString();
+  EXPECT(snap2.find("Ambient Theme") != std::string::npos);
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -1131,3 +1171,4 @@ TEST_CASE("UI: Word multi-column layout and footnotes/endnotes inspector", "[ui]
 TEST_CASE("UI: Excel outline grouping and multi-value filter checklist", "[ui][spreadsheet][filter]") { TestExcelOutlineGroupingAndMultiValueFilterUi(); }
 TEST_CASE("UI: PPT slideshow live media playback popover", "[ui][presentation][media]") { TestPptSlideshowLiveMediaPlaybackUi(); }
 TEST_CASE("UI: Phase 5-7 Ribbon and Inspector controls across Word, Excel, and PPT", "[ui][ribbon][inspector]") { TestPhase57RibbonAndInspectorControlsUi(); }
+TEST_CASE("UI: PPT slideshow Morph transition and cross-slide audio HUD", "[ui][presentation][morph][audio]") { TestPptSlideshowMorphAndCrossSlideAudioHudUi(); }

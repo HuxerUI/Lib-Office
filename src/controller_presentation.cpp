@@ -1812,6 +1812,44 @@ bool PresentationController::ResetSlidePlaceholdersToMaster() const {
   return true;
 }
 
+std::optional<std::size_t> PresentationController::UpsertMasterLayout(SlideLayoutTemplate layout_tpl) const {
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return std::nullopt;
+  if (layout_tpl.name.empty()) layout_tpl.name = "Custom Layout";
+  impl_->PushUndoAndDetach();
+  auto& layouts = impl_->doc->AsPresentation()->master.layouts;
+  for (std::size_t i = 0; i < layouts.size(); ++i) {
+    if (layouts[i].name == layout_tpl.name) {
+      layouts[i] = std::move(layout_tpl);
+      impl_->dirty = true;
+      impl_->NotifyDocChanged();
+      return i;
+    }
+  }
+  layouts.push_back(std::move(layout_tpl));
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return layouts.size() - 1;
+}
+
+bool PresentationController::ApplyMasterLayoutToActiveSlide(std::size_t layout_index) const {
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
+  const auto& pres_ro = *impl_->doc->AsPresentation();
+  if (impl_->active_slide >= pres_ro.slides.size() || layout_index >= pres_ro.master.layouts.size()) return false;
+  const SlideLayoutTemplate tpl = pres_ro.master.layouts[layout_index];
+  (void)SetLayout(tpl.kind);
+  impl_->PushUndoAndDetach();
+  auto& slide = impl_->doc->AsPresentation()->slides[impl_->active_slide];
+  slide.layout_name = tpl.name;
+  slide.layout_part = "ppt/slideLayouts/slideLayout" + std::to_string(layout_index + 1) + ".xml";
+  if (!tpl.background_rgb.empty()) {
+    slide.inherited_background_rgb = tpl.background_rgb;
+  }
+  slide.inherited_elements = tpl.elements;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
 std::optional<std::size_t> PresentationController::AddSmartArt(SmartArtLayout layout,
                                                                std::vector<std::string> items) const {
   if (!impl_->doc || !impl_->doc->AsPresentation()) return std::nullopt;

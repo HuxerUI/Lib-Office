@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -2664,6 +2665,9 @@ public:
       paint.PushClip({stage.x, stage.y, sw * t, sh});
       PaintSlideContentWithAnim(labels_, paint, *doc, cur_slide, pres, stage, std::nullopt, step_count, -1.0F);
       paint.PopClip();
+    } else if (tr == SlideTransitionEffect::Morph) {
+      const Slide morphed = Slide::InterpolateMorph(pres.slides[prev_idx], cur_slide, static_cast<double>(t));
+      PaintSlideContent(labels_, paint, *doc, morphed, pres, stage);
     } else if (tr == SlideTransitionEffect::Zoom) {
       PaintSlideContent(labels_, paint, *doc, pres.slides[prev_idx], pres, stage);
       const float s = 0.84F + 0.16F * t;
@@ -2783,8 +2787,37 @@ View SlideshowPlayerSurface(OfficeController controller) {
   auto player_handle = UseViewHandle();
   auto media_popup = UsePopup();
   auto media_layer_state = UseState(std::make_shared<std::optional<LayerId>>());
+  auto bg_audio_title = UseState<std::string>("");
+  auto bg_audio_across = UseState(false);
+  auto bg_audio_origin_slide = UseState<std::size_t>(std::numeric_limits<std::size_t>::max());
+  auto bg_audio_muted = UseState(false);
   std::shared_ptr<std::optional<LayerId>> media_layer = media_layer_state;
   const OfficePalette media_pal = PaletteFor(DocumentFormat::Pptx, OfficeThemeMode::Dark);
+
+  // Manage cross-slide background audio tracks (auto_play / play_across_slides / loop)
+  {
+    const OfficeAudio* slide_auto_audio = nullptr;
+    for (const auto& el : pres.slides[idx].elements) {
+      if (el.kind == SlideElementKind::Audio && el.audio && el.audio->auto_play) {
+        slide_auto_audio = &*el.audio;
+        break;
+      }
+    }
+    const std::string cur_bg_title = bg_audio_title;
+    const bool cur_bg_across = bg_audio_across;
+    const std::size_t cur_bg_origin = bg_audio_origin_slide;
+    if (slide_auto_audio != nullptr) {
+      const std::string t_name = slide_auto_audio->title.empty() ? "Audio" : slide_auto_audio->title;
+      if (cur_bg_origin != idx || cur_bg_title != t_name) {
+        bg_audio_title = t_name;
+        bg_audio_across = slide_auto_audio->play_across_slides;
+        bg_audio_origin_slide = idx;
+      }
+    } else if (!cur_bg_title.empty() && !cur_bg_across && cur_bg_origin != idx) {
+      bg_audio_title = "";
+      bg_audio_origin_slide = std::numeric_limits<std::size_t>::max();
+    }
+  }
 
   std::shared_ptr<std::unordered_map<std::size_t, std::vector<InkStroke>>> strokes_map = strokes_holder;
 
@@ -2962,6 +2995,12 @@ View SlideshowPlayerSurface(OfficeController controller) {
                      .Style(TextStyle{Font::System(10.0F), Color::Rgb(165, 180, 200)})
                      .With(Padding(EdgeInsets::Symmetric(6.0F, 2.0F)),
                            Background(Color::Rgb(34, 40, 52)), CornerRadius(4.0F)))
+          : View(Column {}.With(Frame{.width = 1.0F})),
+      (!static_cast<std::string>(bg_audio_title).empty())
+          ? hud_btn(std::string(static_cast<bool>(bg_audio_muted) ? "\xF0\x9F\x94\x87 " : "\xE2\x99\xAB ") +
+                        static_cast<std::string>(bg_audio_title),
+                    !static_cast<bool>(bg_audio_muted), true, Color::Rgb(79, 70, 229),
+                    [bg_audio_muted] { const bool m = bg_audio_muted; bg_audio_muted = !m; }, 132.0F)
           : View(Column {}.With(Frame{.width = 1.0F})),
       hud_btn(UseString(strings::btn_exit_show) + " (Esc)", true, true, Color::Rgb(210, 71, 38),
               [controller] { controller.Presentation().SetPresenting(false); }, 96.0F),

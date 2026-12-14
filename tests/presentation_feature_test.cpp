@@ -1239,6 +1239,145 @@ void TestPptGradientAngleConnectorSnappingAndMediaRoundTrip() {
   EXPECT(conn_detached_cleanly);
 }
 
+void TestPptMorphInterpolationAndMultiLayoutMasterRoundTrip() {
+  std::printf("Running TestPptMorphInterpolationAndMultiLayoutMasterRoundTrip...\n");
+  // 1. Slide::InterpolateMorph unit tests: geometry, shortest-arc rotation, RGB colors, enter/exit fades
+  Slide s_from;
+  s_from.background_rgb = "000000";
+  SlideElement hero_from;
+  hero_from.kind = SlideElementKind::Shape;
+  hero_from.shape_kind = SlideShapeKind::RoundedRect;
+  hero_from.name = "!!HeroCard";
+  hero_from.x_pt = 100.0;
+  hero_from.y_pt = 100.0;
+  hero_from.width_pt = 200.0;
+  hero_from.height_pt = 100.0;
+  hero_from.rotation_deg = 350.0;
+  hero_from.opacity = 1.0;
+  hero_from.fill_rgb = "000000";
+  hero_from.font_size_pt = 20.0;
+  s_from.elements.push_back(hero_from);
+
+  SlideElement exiting;
+  exiting.kind = SlideElementKind::TextBox;
+  exiting.name = "OldBadge";
+  exiting.opacity = 1.0;
+  s_from.elements.push_back(exiting);
+
+  Slide s_to;
+  s_to.background_rgb = "FFFFFF";
+  SlideElement hero_to = hero_from;
+  hero_to.x_pt = 500.0;
+  hero_to.y_pt = 200.0;
+  hero_to.width_pt = 300.0;
+  hero_to.height_pt = 200.0;
+  hero_to.rotation_deg = 10.0;
+  hero_to.opacity = 0.6;
+  hero_to.fill_rgb = "FFFFFF";
+  hero_to.font_size_pt = 40.0;
+  s_to.elements.push_back(hero_to);
+
+  SlideElement entering;
+  entering.kind = SlideElementKind::TextBox;
+  entering.name = "NewBadge";
+  entering.opacity = 1.0;
+  s_to.elements.push_back(entering);
+
+  const Slide mid = Slide::InterpolateMorph(s_from, s_to, 0.5);
+  EXPECT(mid.background_rgb == "808080");
+  EXPECT(mid.elements.size() == 3);
+  bool checked_hero = false, checked_exit = false, checked_enter = false;
+  for (const auto& el : mid.elements) {
+    if (el.name == "!!HeroCard") {
+      EXPECT(Near(el.x_pt, 300.0));
+      EXPECT(Near(el.y_pt, 150.0));
+      EXPECT(Near(el.width_pt, 250.0));
+      EXPECT(Near(el.height_pt, 150.0));
+      // Shortest arc from 350 deg to 10 deg at t=0.5 is 0 deg (not 180 deg!)
+      EXPECT(Near(el.rotation_deg, 0.0) || Near(el.rotation_deg, 360.0));
+      EXPECT(Near(el.opacity, 0.8));
+      EXPECT(el.fill_rgb == "808080");
+      EXPECT(el.font_size_pt.has_value() && Near(*el.font_size_pt, 30.0));
+      checked_hero = true;
+    } else if (el.name == "OldBadge") {
+      EXPECT(Near(el.opacity, 0.5));
+      checked_exit = true;
+    } else if (el.name == "NewBadge") {
+      EXPECT(Near(el.opacity, 0.5));
+      checked_enter = true;
+    }
+  }
+  EXPECT(checked_hero && checked_exit && checked_enter);
+
+  // 2. Multi-Layout Slide Master (UpsertMasterLayout + ApplyMasterLayoutToActiveSlide + PPTX round-trip)
+  OfficeDocument doc = OfficeDocument::CreatePresentation("MultiLayoutDeck");
+  OfficeController ctrl(std::move(doc));
+  auto ppt = ctrl.Presentation();
+
+  SlideLayoutTemplate l1;
+  l1.name = "Executive Cover";
+  l1.kind = SlideLayout::TitleSlide;
+  l1.background_rgb = "0F172A";
+  l1.elements.push_back(SlideElement{
+      .kind = SlideElementKind::Shape,
+      .shape_kind = SlideShapeKind::Rectangle,
+      .name = "AccentStripe",
+      .x_pt = 0.0,
+      .y_pt = 0.0,
+      .width_pt = 24.0,
+      .height_pt = 540.0,
+      .fill_rgb = "3B82F6",
+  });
+  SlideLayoutTemplate l2;
+  l2.name = "Two Column Metrics";
+  l2.kind = SlideLayout::TwoColumn;
+  l2.background_rgb = "F8FAFC";
+  l2.elements.push_back(SlideElement{
+      .kind = SlideElementKind::Shape,
+      .shape_kind = SlideShapeKind::Rectangle,
+      .name = "HeaderBar",
+      .x_pt = 0.0,
+      .y_pt = 0.0,
+      .width_pt = 960.0,
+      .height_pt = 48.0,
+      .fill_rgb = "1E3A8A",
+  });
+
+  auto idx1 = ppt.UpsertMasterLayout(l1);
+  auto idx2 = ppt.UpsertMasterLayout(l2);
+  EXPECT(idx1.has_value() && *idx1 == 0);
+  EXPECT(idx2.has_value() && *idx2 == 1);
+  EXPECT(ppt.ApplyMasterLayoutToActiveSlide(*idx1));
+  EXPECT(ctrl.Document()->AsPresentation()->slides[0].layout_name == "Executive Cover");
+  EXPECT(ctrl.Document()->AsPresentation()->slides[0].inherited_background_rgb == "0F172A");
+
+  EXPECT(ppt.AddSlide("Slide 2").has_value());
+  EXPECT(ppt.ApplyMasterLayoutToActiveSlide(*idx2));
+  EXPECT(ppt.SetTransition(SlideTransitionEffect::Morph));
+
+  auto bytes = ctrl.Document()->SaveToBytes();
+  EXPECT(bytes.Succeeded());
+  auto pkg = OfficePackage::Open(bytes.Value());
+  EXPECT(pkg.Succeeded());
+  EXPECT(pkg.Value().ReadPart("ppt/slideLayouts/slideLayout1.xml").Succeeded());
+  EXPECT(pkg.Value().ReadPart("ppt/slideLayouts/slideLayout2.xml").Succeeded());
+
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  EXPECT(reopened.Succeeded());
+  const auto* rp = reopened.Value().AsPresentation();
+  EXPECT(rp != nullptr);
+  EXPECT(rp->master.layouts.size() == 2);
+  if (rp->master.layouts.size() == 2) {
+    EXPECT(rp->master.layouts[0].name == "Executive Cover");
+    EXPECT(rp->master.layouts[0].kind == SlideLayout::TitleSlide);
+    EXPECT(rp->master.layouts[0].background_rgb == "0F172A");
+    EXPECT(!rp->master.layouts[0].elements.empty());
+    EXPECT(rp->master.layouts[1].name == "Two Column Metrics");
+    EXPECT(rp->master.layouts[1].kind == SlideLayout::TwoColumn);
+    EXPECT(rp->master.layouts[1].background_rgb == "F8FAFC");
+  }
+}
+
 } // namespace
 
 TEST_CASE("Presentation: Slide drawing styles", "[presentation]") { TestSlideDrawingStyles(); }
@@ -1257,5 +1396,6 @@ TEST_CASE("Presentation: Animation timeline playback preview", "[presentation][a
 TEST_CASE("Presentation: Slide master placeholder inheritance and reset", "[presentation][master]") { TestSlideMasterPlaceholderInheritanceAndReset(); }
 TEST_CASE("Presentation: Editable SmartArt layouts, nodes, and OOXML round-trip", "[presentation][smartart]") { TestEditableSmartArtLayoutsNodesAndRoundTrip(); }
 TEST_CASE("Presentation: Gradient angle, snapping connectors, and media round-trip", "[presentation][gradient][connector]") { TestPptGradientAngleConnectorSnappingAndMediaRoundTrip(); }
+TEST_CASE("Presentation: Morph interpolation and multi-layout Slide Master round-trip", "[presentation][morph][master]") { TestPptMorphInterpolationAndMultiLayoutMasterRoundTrip(); }
 
 } // namespace office_test

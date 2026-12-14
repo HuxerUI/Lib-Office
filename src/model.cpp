@@ -4366,6 +4366,146 @@ bool OfficeDocument::SetSlideNotes(std::size_t slide_index, std::string notes_te
   return true;
 }
 
+namespace {
+
+bool ParseHex6Rgb(std::string_view hex, int& r, int& g, int& b) {
+  if (hex.size() == 7 && hex.front() == '#') hex.remove_prefix(1);
+  if (hex.size() != 6) return false;
+  auto hv = [](char ch) -> int {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+    if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+    return -1;
+  };
+  const int r0 = hv(hex[0]), r1 = hv(hex[1]);
+  const int g0 = hv(hex[2]), g1 = hv(hex[3]);
+  const int b0 = hv(hex[4]), b1 = hv(hex[5]);
+  if (r0 < 0 || r1 < 0 || g0 < 0 || g1 < 0 || b0 < 0 || b1 < 0) return false;
+  r = (r0 << 4) | r1;
+  g = (g0 << 4) | g1;
+  b = (b0 << 4) | b1;
+  return true;
+}
+
+std::string LerpRgbHex(std::string_view a, std::string_view b, double t) {
+  int ar = 0, ag = 0, ab = 0, br = 0, bg = 0, bb = 0;
+  const bool ok_a = ParseHex6Rgb(a, ar, ag, ab);
+  const bool ok_b = ParseHex6Rgb(b, br, bg, bb);
+  if (!ok_a && !ok_b) return {};
+  if (!ok_a) return std::string(b);
+  if (!ok_b) return std::string(a);
+  const int rr = std::clamp(static_cast<int>(std::llround(ar + (br - ar) * t)), 0, 255);
+  const int rg = std::clamp(static_cast<int>(std::llround(ag + (bg - ag) * t)), 0, 255);
+  const int rb = std::clamp(static_cast<int>(std::llround(ab + (bb - ab) * t)), 0, 255);
+  char buf[8];
+  std::snprintf(buf, sizeof(buf), "%02X%02X%02X", rr, rg, rb);
+  return std::string(buf);
+}
+
+double LerpAngleShortest(double a, double b, double t) {
+  double diff = std::fmod(b - a + 540.0, 360.0) - 180.0;
+  double out = std::fmod(a + diff * t, 360.0);
+  if (out < 0.0) out += 360.0;
+  return out;
+}
+
+std::optional<std::size_t> FindMorphMatch(const Slide& from, const SlideElement& target,
+                                          const std::vector<bool>& used) {
+  // 1. PowerPoint official "!!" naming convention (matches across kinds)
+  if (target.name.size() > 2 && target.name[0] == '!' && target.name[1] == '!') {
+    for (std::size_t i = 0; i < from.elements.size(); ++i) {
+      if (!used[i] && from.elements[i].name == target.name) return i;
+    }
+  }
+  // 2. Same non-empty name and same element kind
+  if (!target.name.empty()) {
+    for (std::size_t i = 0; i < from.elements.size(); ++i) {
+      if (!used[i] && from.elements[i].kind == target.kind && from.elements[i].name == target.name) return i;
+    }
+  }
+  // 3. Same non-empty shape id and same kind
+  if (!target.id.empty()) {
+    for (std::size_t i = 0; i < from.elements.size(); ++i) {
+      if (!used[i] && from.elements[i].kind == target.kind && from.elements[i].id == target.id) return i;
+    }
+  }
+  // 4. Same placeholder role (Title / Subtitle / Body)
+  if (target.kind == SlideElementKind::Title || target.kind == SlideElementKind::Subtitle ||
+      target.kind == SlideElementKind::Body) {
+    for (std::size_t i = 0; i < from.elements.size(); ++i) {
+      if (!used[i] && from.elements[i].kind == target.kind) return i;
+    }
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
+Slide Slide::InterpolateMorph(const Slide& from, const Slide& to, double progress) {
+  const double t = std::clamp(progress, 0.0, 1.0);
+  if (t <= 0.0001) return from;
+  if (t >= 0.9999) return to;
+
+  Slide out = to;
+  out.elements.clear();
+  if (!from.background_rgb.empty() && !to.background_rgb.empty()) {
+    out.background_rgb = LerpRgbHex(from.background_rgb, to.background_rgb, t);
+  }
+
+  std::vector<bool> used_from(from.elements.size(), false);
+  std::vector<SlideElement> morphed_in;
+  morphed_in.reserve(to.elements.size());
+
+  for (const auto& dst : to.elements) {
+    if (auto mi = FindMorphMatch(from, dst, used_from)) {
+      used_from[*mi] = true;
+      const auto& src = from.elements[*mi];
+      SlideElement el = dst;
+      el.x_pt = src.x_pt + (dst.x_pt - src.x_pt) * t;
+      el.y_pt = src.y_pt + (dst.y_pt - src.y_pt) * t;
+      el.width_pt = src.width_pt + (dst.width_pt - src.width_pt) * t;
+      el.height_pt = src.height_pt + (dst.height_pt - src.height_pt) * t;
+      el.rotation_deg = LerpAngleShortest(src.rotation_deg, dst.rotation_deg, t);
+      el.opacity = std::clamp(src.opacity + (dst.opacity - src.opacity) * t, 0.05, 1.0);
+      el.gradient_angle_deg = LerpAngleShortest(src.gradient_angle_deg, dst.gradient_angle_deg, t);
+      if (src.font_size_pt && dst.font_size_pt) {
+        el.font_size_pt = *src.font_size_pt + (*dst.font_size_pt - *src.font_size_pt) * t;
+      }
+      if (!src.fill_rgb.empty() && !dst.fill_rgb.empty()) {
+        el.fill_rgb = LerpRgbHex(src.fill_rgb, dst.fill_rgb, t);
+      }
+      if (!src.gradient_end_rgb.empty() && !dst.gradient_end_rgb.empty()) {
+        el.gradient_end_rgb = LerpRgbHex(src.gradient_end_rgb, dst.gradient_end_rgb, t);
+      }
+      if (!src.stroke_rgb.empty() && !dst.stroke_rgb.empty()) {
+        el.stroke_rgb = LerpRgbHex(src.stroke_rgb, dst.stroke_rgb, t);
+      }
+      if (!src.text_rgb.empty() && !dst.text_rgb.empty()) {
+        el.text_rgb = LerpRgbHex(src.text_rgb, dst.text_rgb, t);
+      }
+      if (el.smart_art.has_value()) el.RebuildSmartArtChildren();
+      morphed_in.push_back(std::move(el));
+    } else {
+      // Unmatched incoming element fades in smoothly
+      SlideElement entering = dst;
+      entering.opacity = std::clamp(dst.opacity * t, 0.05, 1.0);
+      morphed_in.push_back(std::move(entering));
+    }
+  }
+
+  // Unmatched outgoing elements fade out underneath incoming elements
+  for (std::size_t i = 0; i < from.elements.size(); ++i) {
+    if (used_from[i]) continue;
+    SlideElement exiting = from.elements[i];
+    exiting.opacity = std::clamp(exiting.opacity * (1.0 - t), 0.05, 1.0);
+    out.elements.push_back(std::move(exiting));
+  }
+  for (auto& el : morphed_in) {
+    out.elements.push_back(std::move(el));
+  }
+  return out;
+}
+
 OfficeResult<void> OfficeDocument::Save(const File& destination, WriteOptions options) const {
   auto bytes = SaveToBytes(options);
   if (!bytes.Succeeded()) return OfficeResult<void>::Failure(std::move(bytes.Error()));

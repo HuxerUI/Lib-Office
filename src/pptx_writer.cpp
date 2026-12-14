@@ -431,9 +431,13 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     cmap.append_attribute("accent3") = "accent3"; cmap.append_attribute("accent4") = "accent4";
     cmap.append_attribute("accent5") = "accent5"; cmap.append_attribute("accent6") = "accent6";
     cmap.append_attribute("hlink") = "hlink"; cmap.append_attribute("folHlink") = "folHlink";
-    auto lid = mroot.append_child("p:sldLayoutIdLst").append_child("p:sldLayoutId");
-    lid.append_attribute("id") = "2147483649";
-    lid.append_attribute("r:id") = "rId1";
+    auto lid_lst = mroot.append_child("p:sldLayoutIdLst");
+    const std::size_t layout_count = std::max<std::size_t>(1, pres->master.layouts.size());
+    for (std::size_t li = 0; li < layout_count; ++li) {
+      auto lid = lid_lst.append_child("p:sldLayoutId");
+      lid.append_attribute("id") = static_cast<unsigned long long>(2147483649ULL + li);
+      lid.append_attribute("r:id") = ("rId" + std::to_string(li + 1)).c_str();
+    }
     auto txstyles = mroot.append_child("p:txStyles");
     auto emit_txstyle = [&](const char* tag, double def_sz, const std::string& def_rgb, bool bold_def) {
       auto st = txstyles.append_child(tag);
@@ -453,42 +457,108 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     emit_txstyle("p:otherStyle", pres->master.body_font_size_pt.value_or(14.0), pres->master.body_color_rgb, false);
     entries.push_back(MakeXmlEntry("ppt/slideMasters/slideMaster1.xml", mdoc, opts.compress));
 
-    const char* kMasterRels =
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
-        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
-        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>"
-        "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\" Target=\"../theme/theme1.xml\"/>"
-        "</Relationships>";
-    entries.push_back(ZipWriteEntry{
-        .path = "ppt/slideMasters/_rels/slideMaster1.xml.rels",
-        .data = StrToBytes(kMasterRels),
-        .compress = opts.compress,
-    });
+    pugi::xml_document mrels_doc;
+    AddXmlDecl(mrels_doc);
+    auto mr_root = mrels_doc.append_child("Relationships");
+    mr_root.append_attribute("xmlns") = "http://schemas.openxmlformats.org/package/2006/relationships";
+    for (std::size_t li = 0; li < layout_count; ++li) {
+      auto lr = mr_root.append_child("Relationship");
+      lr.append_attribute("Id") = ("rId" + std::to_string(li + 1)).c_str();
+      lr.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout";
+      lr.append_attribute("Target") = ("../slideLayouts/slideLayout" + std::to_string(li + 1) + ".xml").c_str();
+    }
+    auto tr = mr_root.append_child("Relationship");
+    tr.append_attribute("Id") = ("rId" + std::to_string(layout_count + 1)).c_str();
+    tr.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
+    tr.append_attribute("Target") = "../theme/theme1.xml";
+    entries.push_back(MakeXmlEntry("ppt/slideMasters/_rels/slideMaster1.xml.rels", mrels_doc, opts.compress));
 
-    const char* kLayoutXml =
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
-        "<p:sldLayout xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" "
-        "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" "
-        "xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" type=\"blank\">"
-        "<p:cSld name=\"Blank\"><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>"
-        "<p:grpSpPr/></p:spTree></p:cSld>"
-        "</p:sldLayout>";
-    entries.push_back(ZipWriteEntry{
-        .path = "ppt/slideLayouts/slideLayout1.xml",
-        .data = StrToBytes(kLayoutXml),
-        .compress = opts.compress,
-    });
-
+    auto layout_type_attr = [](SlideLayout k) -> const char* {
+      switch (k) {
+        case SlideLayout::TitleSlide: return "title";
+        case SlideLayout::TitleAndContent: return "obj";
+        case SlideLayout::TwoColumn: return "twoObj";
+        case SlideLayout::SectionHeader: return "secHead";
+        case SlideLayout::PictureAndCaption: return "picTx";
+        case SlideLayout::Blank:
+        default: return "blank";
+      }
+    };
     const char* kLayoutRels =
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
         "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
         "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster\" Target=\"../slideMasters/slideMaster1.xml\"/>"
         "</Relationships>";
-    entries.push_back(ZipWriteEntry{
-        .path = "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
-        .data = StrToBytes(kLayoutRels),
-        .compress = opts.compress,
-    });
+    for (std::size_t li = 0; li < layout_count; ++li) {
+      const std::string lpath = "ppt/slideLayouts/slideLayout" + std::to_string(li + 1) + ".xml";
+      const std::string lrels_path = "ppt/slideLayouts/_rels/slideLayout" + std::to_string(li + 1) + ".xml.rels";
+      add_ovr("/" + lpath, "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml");
+      parts.insert(lpath);
+      pugi::xml_document ldoc;
+      AddXmlDecl(ldoc);
+      auto lroot = ldoc.append_child("p:sldLayout");
+      lroot.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
+      lroot.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+      lroot.append_attribute("xmlns:p") = "http://schemas.openxmlformats.org/presentationml/2006/main";
+      const SlideLayoutTemplate* tpl = (li < pres->master.layouts.size()) ? &pres->master.layouts[li] : nullptr;
+      lroot.append_attribute("type") = tpl ? layout_type_attr(tpl->kind) : "blank";
+      auto lcsld = lroot.append_child("p:cSld");
+      lcsld.append_attribute("name") = (tpl && !tpl->name.empty()) ? tpl->name.c_str() : "Blank";
+      if (tpl) {
+        if (const std::string lbg = NormalizeRgb6(tpl->background_rgb); !lbg.empty()) {
+          auto lbgpr = lcsld.append_child("p:bg").append_child("p:bgPr");
+          lbgpr.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = lbg.c_str();
+          lbgpr.append_child("a:effectLst");
+        }
+      }
+      auto ltree = lcsld.append_child("p:spTree");
+      auto lnvg = ltree.append_child("p:nvGrpSpPr");
+      auto lgc = lnvg.append_child("p:cNvPr");
+      lgc.append_attribute("id") = "1";
+      lgc.append_attribute("name") = "";
+      lnvg.append_child("p:cNvGrpSpPr");
+      lnvg.append_child("p:nvPr");
+      ltree.append_child("p:grpSpPr");
+      if (tpl) {
+        std::size_t lid_seq = 2;
+        for (const auto& lel : tpl->elements) {
+          auto lsp = ltree.append_child("p:sp");
+          auto lnv = lsp.append_child("p:nvSpPr");
+          auto lcnv = lnv.append_child("p:cNvPr");
+          lcnv.append_attribute("id") = static_cast<unsigned long long>(lid_seq++);
+          lcnv.append_attribute("name") = lel.name.empty() ? "LayoutShape" : lel.name.c_str();
+          lnv.append_child("p:cNvSpPr");
+          auto lnvpr = lnv.append_child("p:nvPr");
+          if (!lel.placeholder_type.empty()) {
+            lnvpr.append_child("p:ph").append_attribute("type") = lel.placeholder_type.c_str();
+          }
+          auto lsp_pr = lsp.append_child("p:spPr");
+          EmitDrawingXfrm(lsp_pr, lel.x_pt, lel.y_pt, std::max(12.0, lel.width_pt), std::max(12.0, lel.height_pt),
+                          lel.rotation_deg, false, &lel);
+          auto lpg = lsp_pr.append_child("a:prstGeom");
+          lpg.append_attribute("prst") = PptPrstGeomForShape(lel.shape_kind);
+          lpg.append_child("a:avLst");
+          if (const std::string lfrgb = NormalizeRgb6(lel.fill_rgb); !lfrgb.empty()) {
+            lsp_pr.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = lfrgb.c_str();
+          }
+          auto ltx = lsp.append_child("p:txBody");
+          ltx.append_child("a:bodyPr");
+          ltx.append_child("a:lstStyle");
+          const std::string ltxt = lel.PlainText();
+          if (!ltxt.empty()) {
+            ltx.append_child("a:p").append_child("a:r").append_child("a:t").text().set(ltxt.c_str());
+          } else {
+            ltx.append_child("a:p");
+          }
+        }
+      }
+      entries.push_back(MakeXmlEntry(lpath, ldoc, opts.compress));
+      entries.push_back(ZipWriteEntry{
+          .path = lrels_path,
+          .data = StrToBytes(kLayoutRels),
+          .compress = opts.compress,
+      });
+    }
   }
 
   pugi::xml_document pdoc;

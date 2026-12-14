@@ -1382,6 +1382,42 @@ OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr
               ctx->master.placeholders.push_back(std::move(mel));
             }
           }
+          // Parse linked Slide Layouts referenced by this SlideMaster
+          std::vector<std::pair<std::string, std::string>> layout_rels;
+          for (const auto& [lrid, lrel] : mrels) {
+            if (!lrel.is_external && lrel.type.ends_with("/slideLayout")) {
+              layout_rels.emplace_back(lrel.resolved_target, lrid);
+            }
+          }
+          std::sort(layout_rels.begin(), layout_rels.end());
+          for (const auto& [lpath, _] : layout_rels) {
+            auto lxml = ctx->pkg->ReadXmlPart(lpath);
+            if (!lxml.Succeeded()) continue;
+            pugi::xml_node lroot = lxml.Value().document_element();
+            pugi::xml_node lcsld = FindChildLocal(lroot, "cSld");
+            if (!lcsld) continue;
+            SlideLayoutTemplate tpl;
+            if (auto nm = AttrLocal(lcsld, "name")) tpl.name = std::string(*nm);
+            const std::string_view ltype = AttrLocal(lroot, "type").value_or("blank");
+            if (ltype == "title") tpl.kind = SlideLayout::TitleSlide;
+            else if (ltype == "obj") tpl.kind = SlideLayout::TitleAndContent;
+            else if (ltype == "twoObj") tpl.kind = SlideLayout::TwoColumn;
+            else if (ltype == "secHead") tpl.kind = SlideLayout::SectionHeader;
+            else if (ltype == "picTx") tpl.kind = SlideLayout::PictureAndCaption;
+            else tpl.kind = SlideLayout::Blank;
+            if (auto lbg = FindChildLocal(lcsld, "bg")) {
+              if (auto lbgpr = FindChildLocal(lbg, "bgPr")) {
+                if (auto lsf = FindChildLocal(lbgpr, "solidFill")) {
+                  tpl.background_rgb = mtheme.Resolve(lsf);
+                }
+              }
+            }
+            if (auto ltree = FindChildLocal(lcsld, "spTree")) {
+              const RelationshipMap lrels = ctx->pkg->LoadRelationships(lpath);
+              ParseShapeTree(*ctx->pkg, nullptr, false, nullptr, ltree, lrels, tpl.elements, mtheme, 0, nullptr, true);
+            }
+            ctx->master.layouts.push_back(std::move(tpl));
+          }
         }
       }
     }

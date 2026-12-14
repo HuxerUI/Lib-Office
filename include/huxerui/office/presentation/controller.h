@@ -522,6 +522,16 @@ public:
   /// @return True when removed.
   bool DeleteMasterElement(std::size_t master_element_index) const;
 
+  /// @brief Creates or updates a named SlideLayoutTemplate on the Slide Master.
+  /// @param layout_tpl Layout template definition (name, kind, background_rgb, elements).
+  /// @return Zero-based index in Presentation::master.layouts, or std::nullopt outside a presentation.
+  std::optional<std::size_t> UpsertMasterLayout(SlideLayoutTemplate layout_tpl) const;
+
+  /// @brief Applies a SlideMaster layout template by index to the active slide (updating layout kind, name, background, and inherited artwork).
+  /// @param layout_index Zero-based index in Presentation::master.layouts.
+  /// @return True when the layout template existed and was applied.
+  bool ApplyMasterLayoutToActiveSlide(std::size_t layout_index) const;
+
   /// @brief Assigns a linear MotionPath animation with displacement (dx_pt, dy_pt) to selected elements.
   /// @param dx_pt Horizontal travel distance in typographic points.
   /// @param dy_pt Vertical travel distance in typographic points.

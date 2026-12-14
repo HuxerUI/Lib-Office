@@ -475,7 +475,30 @@ struct Slide {
   /// @return Plain UTF-8 speaker notes text.
   std::string NotesText() const;
 
+  /// @brief Synthesizes an interpolated frame between two slides for SlideTransitionEffect::Morph.
+  /// Matches elements by PowerPoint's "!!" prefix, element name, id, or placeholder role and interpolates
+  /// position, size, rotation, opacity, font size, gradient angle, and RGB colors.
+  /// @param from Outgoing slide snapshot.
+  /// @param to Incoming slide snapshot.
+  /// @param progress Clamped normalized transition progress in [0.0, 1.0].
+  /// @return Interpolated slide ready for live rendering.
+  static Slide InterpolateMorph(const Slide& from, const Slide& to, double progress);
+
   bool operator==(const Slide&) const = default;
+};
+
+/// @brief Editable slide layout template belonging to a SlideMaster (serialized to ppt/slideLayouts/slideLayout*.xml).
+struct SlideLayoutTemplate {
+  /// Human-readable layout display name (for example, "Title Slide", "Two Column", or "Executive Summary").
+  std::string name;
+  /// Layout preset kind used for placeholder semantics.
+  SlideLayout kind = SlideLayout::TitleAndContent;
+  /// Optional six-digit uppercase RGB layout background override without '#'.
+  std::string background_rgb;
+  /// Layout-specific artwork and placeholder templates inherited by slides using this layout.
+  std::vector<SlideElement> elements;
+
+  bool operator==(const SlideLayoutTemplate&) const = default;
 };
 
 /// @brief Slide Master branding, header/footer, and shared visual defaults applied across a Presentation.
@@ -506,6 +529,8 @@ struct SlideMaster {
   std::vector<SlideElement> elements;
   /// Master placeholder templates (title, body, ftr, sldNum, dt) parsed from slideMaster spTree.
   std::vector<SlideElement> placeholders;
+  /// Editable multi-layout templates associated with this SlideMaster.
+  std::vector<SlideLayoutTemplate> layouts;
 
   /// @brief Finds a master placeholder template by normalized role ("title", "body", "ftr", "sldNum", "dt").
   const SlideElement* FindPlaceholder(std::string_view type) const noexcept {
