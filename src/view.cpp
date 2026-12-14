@@ -653,8 +653,26 @@ View OfficeInspectorView(OfficeController controller) {
                          FontSlant::Normal, TextDecoration::None,
                          [sctrl, ci, cur = ch.kind] {
                            sctrl.SetSheetChartKind(ci, cur == ChartKind::Combo ? ChartKind::Bar : ChartKind::Combo);
-                         }, 64.0F),
+                         }, 54.0F),
             }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
+            chart_rows.Add(Row {
+              MiniToggle(Tr(strings::btn_data_labels), pal, ch.show_data_labels, true, FontWeight::Regular,
+                         FontSlant::Normal, TextDecoration::None,
+                         [sctrl, ci, cur = ch.show_data_labels, leg = ch.show_legend] {
+                           sctrl.SetSheetChartDisplayOptions(ci, !cur, leg);
+                         }, 56.0F),
+              MiniToggle(Tr(strings::btn_trendline), pal, ch.show_trendline, true, FontWeight::Regular,
+                         FontSlant::Normal, TextDecoration::None,
+                         [sctrl, ci, cur = ch.show_trendline] {
+                           sctrl.SetSheetChartTrendline(ci, !cur);
+                         }, 64.0F),
+              MiniToggle(Tr(strings::btn_doughnut_chart), pal, ch.kind == ChartKind::Doughnut, true, FontWeight::Regular,
+                         FontSlant::Normal, TextDecoration::None,
+                         [sctrl, ci] { sctrl.SetSheetChartKind(ci, ChartKind::Doughnut); }, 64.0F),
+              MiniToggle(Tr(strings::btn_radar_chart), pal, ch.kind == ChartKind::Radar, true, FontWeight::Regular,
+                         FontSlant::Normal, TextDecoration::None,
+                         [sctrl, ci] { sctrl.SetSheetChartKind(ci, ChartKind::Radar); }, 48.0F),
+            }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)));
             for (std::size_t ei = 0; ei < ch.extra_series.size(); ++ei) {
               const auto& ser = ch.extra_series[ei];
               const ChartKind eff_k = ch.EffectiveExtraSeriesKind(ei);
@@ -953,6 +971,29 @@ View OfficeInspectorView(OfficeController controller) {
                          }, 54.0F),
             }.With(Spacing(4.0F)));
           }
+          prop_rows.Add(Row {
+            Text(Tr(strings::btn_gradient)).Style(TextStyle{Font::System(10.5F), pal.ink_secondary}).With(Grow()),
+            MiniToggle("0\xC2\xB0", pal, !el.gradient_end_rgb.empty() && std::fabs(el.gradient_angle_deg) < 22.0, true,
+                       FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                       [pctrl, ei = *sel_el, f = el.fill_rgb] {
+                         pctrl.SetElementGradient(ei, f.empty() ? "2563EB" : f, "7C3AED", 0.0);
+                       }, 30.0F),
+            MiniToggle("45\xC2\xB0", pal, !el.gradient_end_rgb.empty() && std::fabs(el.gradient_angle_deg - 45.0) < 22.0, true,
+                       FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                       [pctrl, ei = *sel_el, f = el.fill_rgb] {
+                         pctrl.SetElementGradient(ei, f.empty() ? "2563EB" : f, "7C3AED", 45.0);
+                       }, 34.0F),
+            MiniToggle("90\xC2\xB0", pal, !el.gradient_end_rgb.empty() && std::fabs(el.gradient_angle_deg - 90.0) < 22.0, true,
+                       FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                       [pctrl, ei = *sel_el, f = el.fill_rgb] {
+                         pctrl.SetElementGradient(ei, f.empty() ? "2563EB" : f, "7C3AED", 90.0);
+                       }, 34.0F),
+            MiniToggle("135\xC2\xB0", pal, !el.gradient_end_rgb.empty() && std::fabs(el.gradient_angle_deg - 135.0) < 22.0, true,
+                       FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                       [pctrl, ei = *sel_el, f = el.fill_rgb] {
+                         pctrl.SetElementGradient(ei, f.empty() ? "2563EB" : f, "7C3AED", 135.0);
+                       }, 38.0F),
+          }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)));
         } else {
           prop_rows.Add(Text(Tr(strings::pane_no_selection)).Style(TextStyle{Font::System(11.5F), pal.ink_muted}));
         }

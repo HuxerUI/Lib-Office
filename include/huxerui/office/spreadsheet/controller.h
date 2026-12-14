@@ -547,6 +547,12 @@ public:
   /// @return True if the chart exists on the active sheet and was updated.
   bool SetSheetChartDisplayOptions(std::size_t chart_index, bool show_data_labels, bool show_legend) const;
 
+  /// @brief Enables or disables the linear regression trendline on an embedded worksheet chart.
+  /// @param chart_index Zero-based index in the active sheet's chart list.
+  /// @param show_trendline True to render an OLS linear trendline overlay.
+  /// @return True if the chart exists on the active sheet and was updated.
+  bool SetSheetChartTrendline(std::size_t chart_index, bool show_trendline) const;
+
   /// @brief Appends an additional numeric series to an embedded worksheet chart.
   /// @param chart_index Zero-based index in the active sheet's chart list.
   /// @param series Additional series to append to the chart.

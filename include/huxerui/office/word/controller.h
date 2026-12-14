@@ -586,6 +586,12 @@ public:
   /// @return True if the active block is a paragraph and its formatting was updated.
   bool ToggleList(bool ordered) const;
 
+  /// @brief Sets an explicit OOXML numbering format and level text template on the selected Word paragraph.
+  /// @param format OOXML numFmt string (for example, "decimal", "chineseCounting", "upperRoman", "lowerLetter").
+  /// @param level_text Optional OOXML lvlText template (for example, "%1.", "%1.%2.", or "%1、").
+  /// @return True if the active block is a paragraph and its formatting was updated.
+  bool SetListNumberFormat(std::string format, std::string level_text = {}) const;
+
   /// @brief Sets the foreground color for the selection or typing style.
   /// @param color_rgb Text color as six RGB hex digits.
   /// @return True if the text or pending typing style was updated.

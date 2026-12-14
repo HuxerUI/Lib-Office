@@ -1503,6 +1503,31 @@ bool WordController::ToggleList(bool ordered) const {
   return true;
 }
 
+bool WordController::SetListNumberFormat(std::string format, std::string level_text) const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= cur_blocks.size() || cur_blocks[impl_->selected_block].kind != BlockKind::Paragraph) {
+    return false;
+  }
+  impl_->PushUndoAndDetach();
+  auto& p = impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph;
+  const bool ordered = (format != "bullet");
+  const std::uint32_t lvl = p.list.has_value() ? p.list->level : 0u;
+  const std::uint32_t st = p.list.has_value() ? p.list->start : 1u;
+  p.list = ListInfo{
+      .is_ordered = ordered,
+      .level = lvl,
+      .num_id = ordered ? "2" : "1",
+      .format = format.empty() ? "decimal" : std::move(format),
+      .level_text = std::move(level_text),
+      .start = st,
+      .marker = ordered ? "1." : "-",
+  };
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
 bool WordController::SetColor(std::string color_rgb) const {
   return ApplyWordCharStyle(*impl_, *this, [&color_rgb](OfficeRun& r) { r.color_rgb = color_rgb; });
 }

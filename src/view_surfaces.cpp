@@ -220,6 +220,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
                              l_ch_bar = Tr(strings::ctx_chart_bar), l_ch_line = Tr(strings::ctx_chart_line),
                              l_ch_area = Tr(strings::btn_area_chart), l_ch_scatter = Tr(strings::btn_scatter_chart),
                              l_ch_pie = Tr(strings::ctx_chart_pie),
+                             l_ch_doughnut = Tr(strings::btn_doughnut_chart), l_ch_radar = Tr(strings::btn_radar_chart),
                              l_eq_edit = Tr(strings::dlg_eq_title),
                              l_toc_upd = Tr(strings::ctx_update_toc),
                              l_toc_cfg = Tr(strings::ctx_edit_toc),
@@ -304,6 +305,12 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
         opts.push_back({.label = l_ch_pie, .icon = IconKind::Palette,
                         .checked = (ab.chart.kind == ChartKind::Pie),
                         .on_select = [controller, active_blk] { controller.Word().SetChartKind(active_blk, ChartKind::Pie); }});
+        opts.push_back({.label = l_ch_doughnut, .icon = IconKind::Palette,
+                        .checked = (ab.chart.kind == ChartKind::Doughnut),
+                        .on_select = [controller, active_blk] { controller.Word().SetChartKind(active_blk, ChartKind::Doughnut); }});
+        opts.push_back({.label = l_ch_radar, .icon = IconKind::Sparkle,
+                        .checked = (ab.chart.kind == ChartKind::Radar),
+                        .on_select = [controller, active_blk] { controller.Word().SetChartKind(active_blk, ChartKind::Radar); }});
         opts.push_back({.is_divider = true});
       } else if (ab.kind == BlockKind::Paragraph && !ab.paragraph.math_expressions.empty()) {
         opts.push_back({.label = l_eq_edit, .icon = IconKind::FormulaFx,
@@ -888,9 +895,10 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
                          l_unall = Tr(strings::ctx_unhide_all), l_unr = Tr(strings::ctx_unhide_rows),
                          l_unc = Tr(strings::ctx_unhide_cols),
                          l_cedit = Tr(strings::ctx_edit_chart_data), l_cbar = Tr(strings::ctx_chart_bar),
-                         l_cline = Tr(strings::ctx_chart_line), l_carea = Tr(strings::btn_area_chart),
-                         l_cscatter = Tr(strings::btn_scatter_chart), l_cpie = Tr(strings::ctx_chart_pie),
-                         l_cref = Tr(strings::ctx_refresh_chart), l_cdel = Tr(strings::ctx_delete_chart)](
+                          l_cline = Tr(strings::ctx_chart_line), l_carea = Tr(strings::btn_area_chart),
+                          l_cscatter = Tr(strings::btn_scatter_chart), l_cpie = Tr(strings::ctx_chart_pie),
+                          l_cdoughnut = Tr(strings::btn_doughnut_chart), l_cradar = Tr(strings::btn_radar_chart),
+                          l_cref = Tr(strings::ctx_refresh_chart), l_cdel = Tr(strings::ctx_delete_chart)](
                             internal::SpreadsheetContextTarget target, std::uint32_t row, std::uint32_t col, Point pos) {
     if (target == internal::SpreadsheetContextTarget::Chart) {
       const std::size_t ci = static_cast<std::size_t>(row);
@@ -919,6 +927,10 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
            .on_select = [controller, ci] { controller.Spreadsheet().SetSheetChartKind(ci, ChartKind::Scatter); }},
           {.label = l_cpie, .icon = IconKind::Chart, .checked = (cur_k == ChartKind::Pie),
            .on_select = [controller, ci] { controller.Spreadsheet().SetSheetChartKind(ci, ChartKind::Pie); }},
+          {.label = l_cdoughnut, .icon = IconKind::Palette, .checked = (cur_k == ChartKind::Doughnut),
+           .on_select = [controller, ci] { controller.Spreadsheet().SetSheetChartKind(ci, ChartKind::Doughnut); }},
+          {.label = l_cradar, .icon = IconKind::Sparkle, .checked = (cur_k == ChartKind::Radar),
+           .on_select = [controller, ci] { controller.Spreadsheet().SetSheetChartKind(ci, ChartKind::Radar); }},
           {.is_divider = true},
           {.label = l_cdel, .icon = IconKind::Trash, .on_select = [controller, ci] {
             controller.Spreadsheet().RemoveSheetChart(ci);

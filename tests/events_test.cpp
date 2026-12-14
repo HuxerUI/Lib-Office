@@ -1023,6 +1023,87 @@ void TestPptSlideshowLiveMediaPlaybackUi() {
   EXPECT(ppt_media_ctrl.Presentation().ActiveSlideIndex() == 1);
 }
 
+OfficeController phase57_ui_ctrl;
+
+[[huxerui::composable]]
+View Phase57UiWorkspace() {
+  phase57_ui_ctrl = UseOfficeController();
+  return Column {
+    OfficeRibbonView(phase57_ui_ctrl),
+    Row {
+      OfficeView(phase57_ui_ctrl),
+      OfficeInspectorView(phase57_ui_ctrl),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+void TestPhase57RibbonAndInspectorControlsUi() {
+  phase57_ui_ctrl = OfficeController{};
+  Application app(Phase57UiWorkspace);
+  UiTest ui(app, {.viewport = {1600, 860}, .resource_provider = std::make_shared<OfficeResources>()});
+
+  // 1. Word: Insert Content Control & Floating Shape + Numbering Style via Ribbon
+  phase57_ui_ctrl.Load(OfficeDocument::CreateWord("ControlsAndShapes"));
+  phase57_ui_ctrl.Word().SelectBlock(0);
+  ui.Pump();
+  ui.Find(UiSelector::Text("1.1")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("I. II. III. (Roman)")).Tap();
+  ui.Pump();
+  EXPECT(phase57_ui_ctrl.Document()->AsWord()->blocks[0].paragraph.list.has_value());
+  EXPECT(phase57_ui_ctrl.Document()->AsWord()->blocks[0].paragraph.list->format == "upperRoman");
+
+  ui.Find(UiSelector::Text("Insert")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Controls")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Check Box Control")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Shape")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Floating Callout")).Tap();
+  ui.Pump();
+  bool has_cc = false, has_shape = false;
+  for (const auto& blk : phase57_ui_ctrl.Document()->AsWord()->blocks) {
+    if (blk.kind == BlockKind::ContentControl) has_cc = true;
+    if (blk.kind == BlockKind::Shape && blk.shape.wrap == ImageWrapMode::SquareRight) has_shape = true;
+  }
+  EXPECT(has_cc && has_shape);
+
+  // 2. Excel: Chart Labels, Trendline, Doughnut/Radar controls in Inspector
+  auto wb = OfficeDocument::CreateWorkbook("ChartControls");
+  wb.SetCellInput(0, 1, 1, "Q"); wb.SetCellInput(0, 1, 2, "V");
+  wb.SetCellInput(0, 2, 1, "Q1"); wb.SetCellInput(0, 2, 2, "10");
+  wb.SetCellInput(0, 3, 1, "Q2"); wb.SetCellInput(0, 3, 2, "25");
+  phase57_ui_ctrl.Load(std::move(wb));
+  phase57_ui_ctrl.Spreadsheet().SelectRange({{1, 1}, {3, 2}});
+  phase57_ui_ctrl.Spreadsheet().InsertChartFromSelection(ChartKind::Bar);
+  ui.Pump();
+  ui.Find(UiSelector::Text("Labels")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Trendline")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Radar")).Tap();
+  ui.Pump();
+  const auto& ch = phase57_ui_ctrl.Document()->AsWorkbook()->sheets[0].charts[0];
+  EXPECT(ch.show_data_labels && ch.show_trendline && ch.kind == ChartKind::Radar);
+
+  // 3. PPT: Gradient angle & Connect button in Ribbon/Inspector
+  phase57_ui_ctrl.Load(OfficeDocument::CreatePresentation("GradConnectUi"));
+  phase57_ui_ctrl.Presentation().AddShape(SlideShapeKind::Rectangle, "A");
+  phase57_ui_ctrl.Presentation().AddShape(SlideShapeKind::RoundedRect, "B");
+  const auto n = phase57_ui_ctrl.Document()->AsPresentation()->slides[0].elements.size();
+  phase57_ui_ctrl.Presentation().SetSelectedElements({n - 2, n - 1});
+  ui.Pump();
+  ui.Find(UiSelector::Text("135\xC2\xB0")).Tap();
+  ui.Pump();
+  EXPECT(std::fabs(phase57_ui_ctrl.Document()->AsPresentation()->slides[0].elements[n - 1].gradient_angle_deg - 135.0) < 0.01);
+  ui.Find(UiSelector::Text("Connect")).Tap();
+  ui.Pump();
+  const auto& last_el = phase57_ui_ctrl.Document()->AsPresentation()->slides[0].elements.back();
+  EXPECT(last_el.shape_kind == SlideShapeKind::Connector && last_el.connect_start_element.has_value());
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -1049,3 +1130,4 @@ TEST_CASE("UI: PPT SmartArt node inspector and animation preview", "[ui][present
 TEST_CASE("UI: Word multi-column layout and footnotes/endnotes inspector", "[ui][word][footnotes]") { TestWordMultiColumnAndFootnotesEndnotesUi(); }
 TEST_CASE("UI: Excel outline grouping and multi-value filter checklist", "[ui][spreadsheet][filter]") { TestExcelOutlineGroupingAndMultiValueFilterUi(); }
 TEST_CASE("UI: PPT slideshow live media playback popover", "[ui][presentation][media]") { TestPptSlideshowLiveMediaPlaybackUi(); }
+TEST_CASE("UI: Phase 5-7 Ribbon and Inspector controls across Word, Excel, and PPT", "[ui][ribbon][inspector]") { TestPhase57RibbonAndInspectorControlsUi(); }

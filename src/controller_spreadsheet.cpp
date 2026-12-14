@@ -2007,6 +2007,17 @@ bool SpreadsheetController::SetSheetChartDisplayOptions(std::size_t chart_index,
   return true;
 }
 
+bool SpreadsheetController::SetSheetChartTrendline(std::size_t chart_index, bool show_trendline) const {
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (chart_index >= impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts.size()) return false;
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index].show_trendline = show_trendline;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
 bool SpreadsheetController::AddSheetChartSeries(std::size_t chart_index, ChartSeries series) const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;

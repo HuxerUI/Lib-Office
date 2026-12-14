@@ -115,6 +115,9 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
   auto filter_val_anchor = UseViewHandle();
   auto outline_grp_anchor = UseViewHandle();
   auto outline_ungrp_anchor = UseViewHandle();
+  auto list_style_anchor = UseViewHandle();
+  auto cc_anchor = UseViewHandle();
+  auto word_shape_anchor = UseViewHandle();
 
   const OfficeDocument* doc = controller.Document();
   const std::size_t sel_block = controller.Word().SelectedBlockIndex();
@@ -544,6 +547,12 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
           FlatToolBtn(OfficeIcon(IconKind::Palette, Color::Rgb(210, 71, 38), 16.0F), Tr(strings::btn_pie_chart), pal,
                       cb.kind == ChartKind::Pie, true,
                       [controller, sel_block] { controller.Word().SetChartKind(sel_block, ChartKind::Pie); }),
+          FlatToolBtn(OfficeIcon(IconKind::Palette, Color::Rgb(16, 185, 129), 16.0F), Tr(strings::btn_doughnut_chart), pal,
+                      cb.kind == ChartKind::Doughnut, true,
+                      [controller, sel_block] { controller.Word().SetChartKind(sel_block, ChartKind::Doughnut); }),
+          FlatToolBtn(OfficeIcon(IconKind::Sparkle, Color::Rgb(99, 102, 241), 16.0F), Tr(strings::btn_radar_chart), pal,
+                      cb.kind == ChartKind::Radar, true,
+                      [controller, sel_block] { controller.Word().SetChartKind(sel_block, ChartKind::Radar); }),
           FlatToolBtn(OfficeIcon(IconKind::TrackEdit, pal.accent, 16.0F), Tr(strings::ctx_edit_chart_data), pal,
                       false, true,
                       [popup, chart_anchor, pal, controller, sel_block] {
@@ -834,6 +843,30 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             Row {
               MiniIconToggle(IconKind::BulletList, pal, is_ul, true, [controller] { controller.Word().ToggleList(false); }),
               MiniIconToggle(IconKind::NumberList, pal, is_ol, true, [controller] { controller.Word().ToggleList(true); }),
+              MiniToggle(Tr(strings::btn_list_style), pal, is_ol, true, FontWeight::Medium, FontSlant::Normal,
+                         TextDecoration::None,
+                         [popup, list_style_anchor, pal, controller,
+                          l_dec = Tr(strings::menu_list_decimal), l_cn = Tr(strings::menu_list_chinese),
+                          l_rom = Tr(strings::menu_list_roman), l_alp = Tr(strings::menu_list_alpha),
+                          l_ml = Tr(strings::menu_list_multilevel)] {
+                           ShowOfficeMenuPopup(popup, list_style_anchor, pal, {
+                               {.label = l_dec, .icon = IconKind::NumberList, .on_select = [controller] {
+                                 controller.Word().SetListNumberFormat("decimal", "%1.");
+                               }},
+                               {.label = l_cn, .icon = IconKind::NumberList, .on_select = [controller] {
+                                 controller.Word().SetListNumberFormat("chineseCounting", "%1\xE3\x80\x81");
+                               }},
+                               {.label = l_rom, .icon = IconKind::NumberList, .on_select = [controller] {
+                                 controller.Word().SetListNumberFormat("upperRoman", "%1.");
+                               }},
+                               {.label = l_alp, .icon = IconKind::NumberList, .on_select = [controller] {
+                                 controller.Word().SetListNumberFormat("lowerLetter", "%1)");
+                               }},
+                               {.label = l_ml, .icon = IconKind::NumberList, .on_select = [controller] {
+                                 controller.Word().SetListNumberFormat("decimal", "%1.%2.%3.");
+                               }},
+                           }, 216.0F);
+                         }, 34.0F).With(list_style_anchor),
               MiniIconToggle(IconKind::CheckList, pal, is_chk, true, [controller] { controller.Word().ToggleChecklist(); }),
               MiniIconToggle(IconKind::IndentDec, pal, false, true, [controller] { controller.Word().AdjustIndent(-24.0); }),
               MiniIconToggle(IconKind::IndentInc, pal, false, true, [controller] { controller.Word().AdjustIndent(24.0); }),
@@ -1223,6 +1256,16 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                            [controller, next = !el.has_shadow] { controller.Presentation().SetSelectedElementAppearance({.has_shadow = next}); }, 44.0F),
                 MiniToggle(Tr(strings::btn_dashed), pal, el.dashed_stroke, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
                            [controller, next = !el.dashed_stroke] { controller.Presentation().SetSelectedElementAppearance({.dashed_stroke = next}); }, 44.0F),
+                MiniToggle(Tr(strings::btn_gradient), pal, !el.gradient_end_rgb.empty(), true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                           [controller, ei, has_g = !el.gradient_end_rgb.empty(), f = el.fill_rgb, ang = el.gradient_angle_deg] {
+                             if (!has_g) {
+                               controller.Presentation().SetElementGradient(ei, f.empty() ? "2563EB" : f, "7C3AED", 90.0);
+                             } else if (ang < 130.0) {
+                               controller.Presentation().SetElementGradient(ei, f.empty() ? "2563EB" : f, "7C3AED", ang + 45.0);
+                             } else {
+                               controller.Presentation().SetElementGradient(ei, f.empty() ? "2563EB" : f, "", 90.0);
+                             }
+                           }, 54.0F),
               }.With(Spacing(3.0F)),
               Row {
                 MiniIconToggle(IconKind::AlignLeft, pal, el.align == ParagraphAlign::Left, true,
@@ -1267,6 +1310,15 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                              if (grouped) controller.Presentation().UngroupSelectedElements();
                              else controller.Presentation().GroupSelectedElements();
                            }, 44.0F),
+                MiniToggle(Tr(strings::btn_connect), pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                           [controller] {
+                             const auto sel = controller.Presentation().SelectedElements();
+                             if (sel.size() >= 2) {
+                               controller.Presentation().ConnectElements(sel[0], sel[1], 1, 3);
+                             } else {
+                               controller.Presentation().AddShape(SlideShapeKind::Connector);
+                             }
+                           }, 54.0F),
                 MiniIconToggle(IconKind::Duplicate, pal, false, true,
                                [controller, ei] { controller.Presentation().DuplicateElement(ei); }, 24.0F),
                 MiniIconToggle(IconKind::Trash, pal, false, true,
@@ -1335,7 +1387,8 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                         [popup, chart_anchor, pal, controller,
                          l_bar = Tr(strings::btn_bar_chart), l_line = Tr(strings::btn_line_chart),
                          l_area = Tr(strings::btn_area_chart), l_scatter = Tr(strings::btn_scatter_chart),
-                         l_pie = Tr(strings::btn_pie_chart)] {
+                         l_pie = Tr(strings::btn_pie_chart), l_doughnut = Tr(strings::btn_doughnut_chart),
+                         l_radar = Tr(strings::btn_radar_chart)] {
                           ShowOfficeMenuPopup(popup, chart_anchor, pal, {
                               {.label = l_bar, .icon = IconKind::Chart, .on_select = [controller] {
                                 controller.Word().InsertChart(ChartKind::Bar, ActionText(strings::doc_quarters),
@@ -1360,8 +1413,61 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                                     {ActionText(strings::doc_apac), ActionText(strings::doc_emea), ActionText(strings::doc_americas)},
                                     {156, 112, 248});
                               }},
-                          }, 160.0F);
+                              {.label = l_doughnut, .icon = IconKind::Palette, .on_select = [controller] {
+                                controller.Word().InsertChart(ChartKind::Doughnut, ActionText(strings::doc_mix),
+                                    {ActionText(strings::doc_apac), ActionText(strings::doc_emea), ActionText(strings::doc_americas)},
+                                    {156, 112, 248});
+                              }},
+                              {.label = l_radar, .icon = IconKind::Sparkle, .on_select = [controller] {
+                                controller.Word().InsertChart(ChartKind::Radar, ActionText(strings::doc_metrics),
+                                    {"Speed", "Quality", "Scale", "UX", "Security"}, {88, 92, 79, 95, 90});
+                              }},
+                          }, 168.0F);
                         }, true).With(chart_anchor),
+            FlatToolBtn(OfficeIcon(IconKind::CheckList, pal.accent, 16.0F), Tr(strings::btn_content_control), pal, false, true,
+                        [popup, cc_anchor, pal, controller,
+                         l_cb = Tr(strings::menu_cc_checkbox), l_dd = Tr(strings::menu_cc_dropdown),
+                         l_dt = Tr(strings::menu_cc_date), l_tx = Tr(strings::menu_cc_text)] {
+                          ShowOfficeMenuPopup(popup, cc_anchor, pal, {
+                              {.label = l_cb, .icon = IconKind::CheckList, .on_select = [controller] {
+                                controller.Word().InsertContentControl(WordContentControl{
+                                    .kind = ContentControlKind::CheckBox, .tag = "approved", .alias = "Approval", .checked = false});
+                              }},
+                              {.label = l_dd, .icon = IconKind::ChevronDown, .on_select = [controller] {
+                                controller.Word().InsertContentControl(WordContentControl{
+                                    .kind = ContentControlKind::DropDownList, .tag = "status", .alias = "Status",
+                                    .value = "Draft", .options = {"Draft", "In Review", "Approved"}});
+                              }},
+                              {.label = l_dt, .icon = IconKind::ParaPlus, .on_select = [controller] {
+                                controller.Word().InsertContentControl(WordContentControl{
+                                    .kind = ContentControlKind::DatePicker, .tag = "date", .alias = "Target Date",
+                                    .value = "2026-12-15", .date_format = "yyyy-MM-dd"});
+                              }},
+                              {.label = l_tx, .icon = IconKind::TextBox, .on_select = [controller] {
+                                controller.Word().InsertContentControl(WordContentControl{
+                                    .kind = ContentControlKind::PlainText, .tag = "owner", .alias = "Owner",
+                                    .value = "Enter owner name"});
+                              }},
+                          }, 196.0F);
+                        }, true).With(cc_anchor),
+            FlatToolBtn(OfficeIcon(IconKind::Borders, pal.accent, 16.0F), Tr(strings::btn_word_shape), pal, false, true,
+                        [popup, word_shape_anchor, pal, controller,
+                         l_r = Tr(strings::menu_shape_rect), l_c = Tr(strings::menu_shape_callout),
+                         l_a = Tr(strings::menu_shape_arrow)] {
+                          ShowOfficeMenuPopup(popup, word_shape_anchor, pal, {
+                              {.label = l_r, .icon = IconKind::Borders, .on_select = [controller] {
+                                controller.Word().InsertShape("roundRect", "Key Note", 190.0, 68.0, "DBEAFE", "2563EB");
+                              }},
+                              {.label = l_c, .icon = IconKind::Comment, .on_select = [controller] {
+                                if (auto idx = controller.Word().InsertShape("callout", "Floating Callout", 180.0, 74.0, "FEF3C7", "D97706")) {
+                                  controller.Word().SetShapeWrap(*idx, ImageWrapMode::SquareRight, 12.0, 8.0);
+                                }
+                              }},
+                              {.label = l_a, .icon = IconKind::ChevronRight, .on_select = [controller] {
+                                controller.Word().InsertShape("rightArrow", "Next Step", 170.0, 56.0, "DCFCE7", "16A34A");
+                              }},
+                          }, 188.0F);
+                        }, true).With(word_shape_anchor),
             FlatToolBtn(OfficeIcon(IconKind::TextBox, pal.accent, 16.0F), Tr(strings::btn_textbox), pal, false, true,
                         [controller] { controller.Word().InsertTextBox(ActionText(strings::doc_callout)); }),
             FlatToolBtn(OfficeIcon(IconKind::NumberList, pal.accent, 16.0F), Tr(strings::btn_toc), pal, false, true,
@@ -1449,6 +1555,10 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                         [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Scatter); }),
             FlatToolBtn(OfficeIcon(IconKind::Palette, Color::Rgb(210, 71, 38), 16.0F), Tr(strings::btn_pie_chart), pal, false, true,
                         [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Pie); }),
+            FlatToolBtn(OfficeIcon(IconKind::Palette, Color::Rgb(16, 185, 129), 16.0F), Tr(strings::btn_doughnut_chart), pal, false, true,
+                        [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Doughnut); }),
+            FlatToolBtn(OfficeIcon(IconKind::Sparkle, Color::Rgb(99, 102, 241), 16.0F), Tr(strings::btn_radar_chart), pal, false, true,
+                        [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Radar); }),
             FlatToolBtn(OfficeIcon(IconKind::Chart, Color::Rgb(217, 119, 6), 16.0F), Tr(strings::btn_combo_chart), pal, false, true,
                         [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Combo); }),
           }.With(Spacing(3.0F)),
