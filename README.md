@@ -142,11 +142,11 @@ replaces the document and clears undo and redo history. Reacquire the borrowed p
 after edits, undo, redo, or loading another file. Update sessions attached to views on the application
 thread. Use `session.SaveAsync(destination)` to save on a worker thread.
 
-| Format | Editing commands | Views |
+| Format | Editing commands & capabilities | Views |
 | --- | --- | --- |
-| Word (`.docx`) | [`Word()`](include/huxerui/office/word/controller.h) for paragraphs, styles, tables, comments, and tracked changes | `WordCanvasView`, `WordOutlineView` |
-| Excel (`.xlsx`) | [`Spreadsheet()`](include/huxerui/office/spreadsheet/controller.h) for formulas, ranges, filters, sorting, and charts | `SpreadsheetGridView`, `SpreadsheetFormulaBar`, `SpreadsheetTabBar` |
-| PowerPoint (`.pptx`) | [`Presentation()`](include/huxerui/office/presentation/controller.h) for slides, shapes, tables, notes, and transitions | `SlideStageView`, `SlideThumbnailListView`, `SlideNotesView` |
+| Word (`.docx`) | [`Word()`](include/huxerui/office/word/controller.h) for rich paragraphs, named styles, 1–4 multi-column sections (equal/unequal widths, separators, column breaks), page-bottom footnotes & flowing endnotes, tables (repeating headers, merge/split, nested tables), OMML/LaTeX 2D equations, TOC/captions/cross-references, comments, tracked changes, and Myers diff compare | `WordCanvasView`, `WordOutlineView` |
+| Excel (`.xlsx`) | [`Spreadsheet()`](include/huxerui/office/spreadsheet/controller.h) for formulas (dynamic arrays, `LET`, `XLOOKUP`, `FILTER`, `SORT`, `UNIQUE`, `SEQUENCE`, `TEXTSPLIT`/`TEXTBEFORE`/`TEXTAFTER`, financial/statistical functions), combo charts with secondary axes, interactive PivotTables & slicers, conditional formatting, sparklines, data validation, filters, and freeze panes | `SpreadsheetGridView`, `SpreadsheetFormulaBar`, `SpreadsheetTabBar` |
+| PowerPoint (`.pptx`) | [`Presentation()`](include/huxerui/office/presentation/controller.h) for slides, full Slide Master `<p:txStyles>` & placeholder inheritance, stage animation timeline playback preview with live playhead, editable SmartArt (5 auto-layouts), shapes, tables, combo charts, speaker notes, presenter mode with ink annotations, and transitions | `SlideStageView`, `SlideThumbnailListView`, `SlideNotesView` |
 
 The three command handles follow the session when a new document is loaded. Use `AsWord()`,
 `AsWorkbook()`, or `AsPresentation()` on the document to inspect its model. Each returns `nullptr`
@@ -221,9 +221,10 @@ when it exceeds that limit.
 
 | Task | Public API |
 | --- | --- |
-| Extract text or structured data | [`OfficeExporter`](include/huxerui/office/export.h) provides `ToMarkdown()`, `ToPlainText()`, and `ToJson()`. |
+| Extract text or structured data | [`OfficeExporter`](include/huxerui/office/export.h) provides `ToMarkdown()`, `ToPlainText()`, `ToHtml()`, and `ToJson()`. |
+| Export PDF, handouts, and slide PNGs | `OfficeExporter::ToPdf()` produces vector PDF with CJK/OTF font subsetting, bookmarks, internal/URI links, multi-column Word pages, page-bottom footnotes, combo charts, and PPT handouts (`ToHandoutPdf()` / `SlideToPng()`). |
 | Export a worksheet | `SheetToCsv()` accepts a worksheet. `StreamCsv()` writes rows from a `WorkbookReader` to an `OutputStream`. |
-| Index document content | [`DocumentChunker`](include/huxerui/office/export.h) splits a document with `Chunk()` or visits package content with `StreamChunks()`. Chunks carry source locations and estimated token counts. |
+| Index document content | [`DocumentChunker`](include/huxerui/office/export.h) splits a document with `Chunk()` or visits package content with `StreamChunks()`. Chunks carry source locations and estimated token counts for Agent/LLM pipelines. |
 | Print a document | Pass [`BuildPrintableDocument()` and `DefaultPrintOptions()`](include/huxerui/office/print.h) to `PrintService::ShowDialogAsync()`. The controller methods use the active sheet. |
 
 Markdown includes review comments by default. Plain text and chunking omit them unless you set
@@ -232,12 +233,16 @@ Markdown includes review comments by default. Plain text and chunking omit them 
 
 ## Compatibility and limits
 
-Lib-Office reads and writes unencrypted Office Open XML packages. Use `OfficePackage::Probe()` to identify
-the container before parsing. Opening encrypted OOXML or legacy binary files (`.doc`, `.xls`, `.ppt`)
-returns `EncryptedDocument` or `LegacyBinaryFormat`, respectively.
+Lib-Office reads and writes Office Open XML packages (`.docx`, `.xlsx`, `.pptx`), including
+password-protected ECMA-376 Agile Encrypted containers via `OpenOptions::password` and `WriteOptions::password`.
+Use `OfficePackage::Probe()` to identify the container before parsing. Opening a password-protected
+document without a valid password returns `EncryptedDocument`; legacy binary files (`.doc`, `.xls`, `.ppt`)
+return `LegacyBinaryFormat`.
 
-Saving rebuilds the package from the document model. Features outside the model may change or be omitted.
-When editing files from other producers, check representative documents before overwriting the originals.
+Saving updates the modeled OOXML parts while preserving unknown source OPC parts, content types, and
+relationships (such as `vbaProject.bin`, custom XML parts, and unmodeled metadata) for non-destructive
+round-trips. When editing files from other producers, still verify representative documents before
+overwriting originals.
 
 | [Option](include/huxerui/office/types.h) | Default | Scope |
 | --- | --- | --- |
@@ -255,9 +260,16 @@ When editing files from other producers, check representative documents before o
 [Print](https://github.com/HuxerUI/Lib-Print) for system printing. If you supply your own targets,
 enable ZIP support in Archive and the Markdown view, and use a Charts revision that provides `ChartPainter`.
 
-The [private dependencies](cmake/OfficeDependencies.cmake) are
-[pugixml 1.15](https://github.com/zeux/pugixml/tree/v1.15) and
-[nlohmann/json 3.12.0](https://github.com/nlohmann/json/tree/v3.12.0).
+The [private permissive-licensed dependencies](cmake/OfficeDependencies.cmake) (zero GPL/AGPL) are:
+- [pugixml 1.15](https://github.com/zeux/pugixml/tree/v1.15) (MIT) — XML DOM & serialization
+- [nlohmann/json 3.12.0](https://github.com/nlohmann/json/tree/v3.12.0) (MIT) — JSON export
+- [mbedTLS 3.6.8 LTS](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8) (Apache-2.0) — ECMA-376 Agile Encryption (`mbedcrypto`)
+- [HarfBuzz 11.0.1](https://github.com/harfbuzz/harfbuzz/releases/tag/11.0.1) (MIT) — CJK/OTF/TTF PDF font subsetting
+- [MicroTeX](https://github.com/NanoMichael/MicroTeX) (MIT) + [tinyxml2 11.0.0](https://github.com/leethomason/tinyxml2) (Zlib) — 2D OMML/LaTeX math layout
+- [PCRE2 10.49](https://github.com/PCRE2Project/pcre2/releases/tag/pcre2-10.49) (BSD-3) — UTF-8 regex search & replace with ReDoS limits
+- [rapidcsv 9.09](https://github.com/d99kris/rapidcsv) (BSD-3) — RFC 4180 CSV/TSV import
+- [dtl 1.21](https://github.com/cubicdaiya/dtl) (BSD-3) — Myers O(ND) Word document comparison
+- [stb_image / stb_image_write](https://github.com/nothings/stb) (MIT/Public Domain) — PDF image XObjects & PNG slide rendering
 
 ## Desktop preview
 
@@ -290,7 +302,8 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-The [test suite](tests) covers document I/O, editing, and export. CMake adds UI event tests when
+The [Catch2 v3 test suite](tests) covers OOXML round-trip fidelity, formula evaluation, compatibility
+corpora, adversarial fuzzing, concurrency, and export. CMake adds headless UI interaction tests when
 `HuxerUI::testing` is available. Run [Desktop tests](https://github.com/HuxerUI/Lib-Office/actions/workflows/tests.yml)
 manually to check Windows, macOS, and Linux. The separate [Desktop workflow](https://github.com/HuxerUI/Lib-Office/actions/workflows/desktop.yml)
 packages the preview on manual runs and publishes installers when you push a `vMAJOR.MINOR.PATCH` tag
