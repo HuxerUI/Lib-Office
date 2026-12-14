@@ -174,6 +174,8 @@ void RunDocxCompatCorpus();
 void RunXlsxCompatCorpus();
 void RunPptxCompatCorpus();
 void RunAdversarialFuzzCorpus();
+void RunLayoutMicroTeXAndConcurrencyCorpus();
+void RunGoldenFixturesCorpus();
 
 } // namespace office_compat
 

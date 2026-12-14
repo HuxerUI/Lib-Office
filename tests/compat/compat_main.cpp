@@ -11,6 +11,8 @@ int main() {
   office_compat::RunXlsxCompatCorpus();
   office_compat::RunPptxCompatCorpus();
   office_compat::RunAdversarialFuzzCorpus();
+  office_compat::RunLayoutMicroTeXAndConcurrencyCorpus();
+  office_compat::RunGoldenFixturesCorpus();
 
   const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now() - t0).count();

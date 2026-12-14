@@ -150,9 +150,13 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPIL
                 tests/compat/docx_compat_corpus.cpp
                 tests/compat/xlsx_compat_corpus.cpp
                 tests/compat/pptx_compat_corpus.cpp
-                tests/compat/adversarial_fuzz_corpus.cpp)
+                tests/compat/adversarial_fuzz_corpus.cpp
+                tests/compat/layout_microtex_concurrency_corpus.cpp
+                tests/compat/golden_fixtures_corpus.cpp)
         target_compile_features(huxerui_office_compat_tests PRIVATE cxx_std_20)
         target_include_directories(huxerui_office_compat_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_compile_definitions(huxerui_office_compat_tests PRIVATE
+                OFFICE_COMPAT_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
         target_link_libraries(huxerui_office_compat_tests PRIVATE HuxerUI::Office HuxerUI::huxerui_static)
         target_compile_options(huxerui_office_compat_tests PRIVATE
                 "$<$<CXX_COMPILER_ID:MSVC>:/utf-8;/W4;/permissive-;/wd5030>"

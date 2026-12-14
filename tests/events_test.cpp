@@ -629,6 +629,162 @@ void TestPhase2UiPrintPreviewRibbonAndFormatPane() {
   session.SetPrintPreviewOpen(false);
 }
 
+void TestPptInlineEditCaretClickAndTypingRegression() {
+  auto deck = OfficeDocument::CreatePresentation("InlineDeck");
+  auto& pres = *deck.AsPresentation();
+  pres.slides.front().elements.clear();
+  SlideElement box;
+  box.kind = SlideElementKind::TextBox;
+  box.name = "EditableBox";
+  box.x_pt = 120.0;
+  box.y_pt = 120.0;
+  box.width_pt = 560.0;
+  box.height_pt = 180.0;
+  box.font_size_pt = 28.0;
+  box.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "Hello Slide World"}}});
+  pres.slides.front().elements.push_back(std::move(box));
+
+  session.Load(std::move(deck));
+  session.ResetZoom();
+  Application app(Workspace);
+  UiTest ui(app, {.viewport = {1200, 760}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+
+  const auto stage = ui.Find(UiSelector::Key("office.slide.stage")).One().bounds;
+  const Point box_center{
+      stage.x + stage.width * static_cast<float>((120.0 + 280.0) / pres.slide_width_pt),
+      stage.y + stage.height * static_cast<float>((120.0 + 90.0) / pres.slide_height_pt),
+  };
+
+  // Double-tap element to enter inline TextField editing
+  ui.TapAt(box_center);
+  ui.TapAt(box_center);
+  ui.Pump();
+  auto input = ui.ActiveTextInput();
+  EXPECT(input.has_value());
+  if (!input) return;
+
+  // Clicking inside the inline TextField to move the caret must keep editing active
+  ui.TapAt({box_center.x - 40.0F, box_center.y});
+  ui.Pump();
+  auto after_click = ui.ActiveTextInput();
+  EXPECT(after_click.has_value());
+  if (!after_click) return;
+
+  // Typing inside the active inline editor updates the slide text without closing the editor
+  const auto res = ui.SendTextInput({after_click->session_id,
+                                     {TextInputCommand{.kind = TextInputCommandKind::CommitText, .text = "!"}}});
+  EXPECT(res.result_code == TextInputResultCode::Ok);
+  ui.Pump();
+  EXPECT(ui.ActiveTextInput().has_value());
+  EXPECT(session.Document()->AsPresentation()->slides.front().elements.front().PlainText().find('!') !=
+         std::string::npos);
+
+  // Clicking outside the element closes inline editing cleanly
+  ui.TapAt({stage.x + 20.0F, stage.y + stage.height - 20.0F});
+  ui.Pump();
+  EXPECT(!ui.ActiveTextInput().has_value());
+}
+
+void TestWordEquationClickEditAndRibbonStability() {
+  auto doc = OfficeDocument::CreateWord("Formula Stability");
+  doc.AppendParagraph("Paragraph before equation");
+  session.Load(std::move(doc));
+  session.ResetZoom();
+  session.Word().SetLayoutMode(WordLayoutMode::PageLayout);
+  EXPECT(session.Word().InsertEquation(R"(\frac{-b \pm \sqrt{b^2 - 4ac}}{2a})").has_value());
+  EXPECT(session.Word().InsertEquation(R"(\sum_{i=1}^{n} x_i^2 = \int_0^1 f(t)\,dt)").has_value());
+  EXPECT(session.Word().InsertTable(2, 2).has_value());
+
+  Application app(Phase2Workspace);
+  UiTest ui(app, {.viewport = {1280, 820}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+
+  // Repeatedly click across page regions (equations, text, table, blank margin) + edit + undo/redo
+  const std::vector<Point> pts = {
+      {420, 260}, {460, 310}, {480, 360}, {420, 420}, {500, 480},
+      {380, 280}, {520, 350}, {320, 520}, {450, 300},
+  };
+  for (const Point& p : pts) {
+    ui.TapAt(p);
+    ui.Pump();
+  }
+
+  // Mutate equations & document (forcing COW detach), then exercise Ribbon buttons that previously captured raw doc*
+  EXPECT(session.Word().EditEquation(2, 0, R"(E = mc^2 + \alpha\beta)"));
+  ui.Pump();
+  auto tap_first_text = [&](std::string_view label) {
+    const auto matches = ui.Find(UiSelector::Text(std::string(label))).All();
+    if (!matches.empty()) {
+      const Rect b = matches.front().bounds;
+      ui.TapAt({b.x + b.width * 0.5F, b.y + b.height * 0.5F});
+      ui.Pump();
+    }
+  };
+  tap_first_text("Insert");
+  tap_first_text("Header/Footer");
+  ui.PressKey(Key::Escape);
+  ui.Pump();
+  tap_first_text("Home");
+  tap_first_text("1st Line");
+  EXPECT(session.Undo());
+  ui.Pump();
+  EXPECT(session.Redo());
+  ui.Pump();
+  EXPECT(!ui.CaptureSnapshot().ToString().empty());
+}
+
+void TestExcelFormulaPickFreezeAndRibbonPopups() {
+  auto book = OfficeDocument::CreateWorkbook("GridStability");
+  book.SetCellInput(0, 1, 1, "Item");
+  book.SetCellInput(0, 1, 2, "Value");
+  book.SetCellInput(0, 2, 1, "A");
+  book.SetCellInput(0, 2, 2, "100");
+  book.SetCellInput(0, 3, 1, "B");
+  book.SetCellInput(0, 3, 2, "250");
+  session.Load(std::move(book));
+  session.ResetZoom();
+
+  Application app(Phase2Workspace);
+  UiTest ui(app, {.viewport = {1280, 820}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+
+  auto tap_first_text = [&](std::string_view label) {
+    const auto matches = ui.Find(UiSelector::Text(std::string(label))).All();
+    if (!matches.empty()) {
+      const Rect b = matches.front().bounds;
+      ui.TapAt({b.x + b.width * 0.5F, b.y + b.height * 0.5F});
+      ui.Pump();
+    }
+  };
+
+  // Switch to Data tab and open Cond. Format & Freeze popups (previously crashed via Tr() inside OnClick)
+  tap_first_text("Data");
+  tap_first_text("Cond. Format");
+  ui.PressKey(Key::Escape);
+  ui.Pump();
+  tap_first_text("Freeze");
+  ui.PressKey(Key::Escape);
+  ui.Pump();
+
+  // Freeze panes + scroll + formula reference pick & clean cancellation
+  session.Spreadsheet().SelectCell(3, 2);
+  EXPECT(session.Spreadsheet().FreezeAtActiveCell());
+  ui.Pump();
+  ui.SendScroll({.position = {400, 420}, .delta_x = 120, .delta_y = 160});
+  ui.Pump();
+
+  session.Spreadsheet().SetFormulaEditingDraft(true, "=SUM(");
+  EXPECT(session.Spreadsheet().IsFormulaReferencePickActive());
+  EXPECT(session.Spreadsheet().AppendFormulaReference("B2:B3"));
+  EXPECT(session.Spreadsheet().ActiveFormulaDraft() == "=SUM(B2:B3");
+  session.Spreadsheet().SetFormulaEditingDraft(false, {});
+  session.Spreadsheet().SelectCell(4, 2);
+  ui.Pump();
+  EXPECT(!session.Spreadsheet().IsFormulaReferencePickActive());
+  EXPECT(session.Spreadsheet().ActiveFormulaDraft().empty());
+}
+
 } // namespace
 
 int main() {
@@ -649,6 +805,9 @@ int main() {
     TestOfficeLocalization();
     TestLocalizedCanvasLabels();
     TestPhase2UiPrintPreviewRibbonAndFormatPane();
+    TestPptInlineEditCaretClickAndTypingRegression();
+    TestWordEquationClickEditAndRibbonStability();
+    TestExcelFormulaPickFreezeAndRibbonPopups();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;
