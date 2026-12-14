@@ -109,7 +109,7 @@ OfficeResult<std::shared_ptr<PackageImpl>> PackageImpl::Create(ZipStore store, O
   if (ct_str.Succeeded()) {
     auto xml = LoadXmlDocument(ct_str.Value(), "[Content_Types].xml");
     if (xml.Succeeded()) {
-      for (pugi::xml_node child : xml.Value().document_element().children()) {
+      for (pugi::xml_node child : xml->document_element().children()) {
         if (child.type() != pugi::node_element) continue;
         const std::string_view name = NodeLocalName(child);
         if (name == "Default") {
@@ -152,7 +152,7 @@ RelationshipMap PackageImpl::LoadRelationships(std::string_view part_path) const
   auto xml = LoadXmlDocument(rels_str.Value(), rels_path);
   if (!xml.Succeeded()) return map;
 
-  for (pugi::xml_node child : xml.Value().document_element().children()) {
+  for (pugi::xml_node child : xml->document_element().children()) {
     if (child.type() != pugi::node_element || NodeLocalName(child) != "Relationship") continue;
     auto id = AttrLocal(child, "Id");
     auto target = AttrLocal(child, "Target");
@@ -244,7 +244,7 @@ void PackageImpl::LoadProperties() {
 
   if (store_.FindEntry(core_path, options_.wps_compatibility_mode)) {
     if (auto xml = ReadXmlPart(core_path); xml.Succeeded()) {
-      for (pugi::xml_node c : xml.Value().document_element().children()) {
+      for (pugi::xml_node c : xml->document_element().children()) {
         if (c.type() != pugi::node_element) continue;
         const std::string_view n = NodeLocalName(c);
         const std::string v = InnerText(c);
@@ -265,7 +265,7 @@ void PackageImpl::LoadProperties() {
 
   if (store_.FindEntry(app_path, options_.wps_compatibility_mode)) {
     if (auto xml = ReadXmlPart(app_path); xml.Succeeded()) {
-      for (pugi::xml_node c : xml.Value().document_element().children()) {
+      for (pugi::xml_node c : xml->document_element().children()) {
         if (c.type() != pugi::node_element) continue;
         const std::string_view n = NodeLocalName(c);
         const std::string v = InnerText(c);
@@ -290,7 +290,7 @@ void PackageImpl::LoadProperties() {
 
   if (store_.FindEntry(custom_path, options_.wps_compatibility_mode)) {
     if (auto xml = ReadXmlPart(custom_path); xml.Succeeded()) {
-      for (pugi::xml_node c : xml.Value().document_element().children()) {
+      for (pugi::xml_node c : xml->document_element().children()) {
         if (c.type() != pugi::node_element || NodeLocalName(c) != "property") continue;
         auto name = AttrLocal(c, "name");
         if (!name) continue;

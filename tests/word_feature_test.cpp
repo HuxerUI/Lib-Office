@@ -60,7 +60,7 @@ void TestParagraphSettingsApplyAndRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rp = reopened.Value().AsWord()->blocks[1].paragraph;
+  const auto& rp = reopened->AsWord()->blocks[1].paragraph;
   EXPECT(Near(rp.indent_right_pt, 12.0));
   EXPECT(Near(rp.first_line_indent_pt, -24.0));
   EXPECT(rp.keep_lines_together);
@@ -167,7 +167,7 @@ void TestTabStopsResolveParseAndRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rts = reopened.Value().AsWord()->blocks[2].paragraph.tab_stops;
+  const auto& rts = reopened->AsWord()->blocks[2].paragraph.tab_stops;
   EXPECT(rts.size() == 2);
   EXPECT(Near(rts[1].position_pt, 432.0) && rts[1].align == TabAlign::Decimal);
 
@@ -221,7 +221,7 @@ void TestSquareImageWrapLineBoxAndCustomTableProps() {
   EXPECT(saved.Succeeded());
   auto reopened = OfficeDocument::Open(saved.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rt = reopened.Value().AsWord()->blocks[ti].table;
+  const auto& rt = reopened->AsWord()->blocks[ti].table;
   EXPECT(rt.border_preset == TableBorderPreset::Custom);
   EXPECT(rt.EffectiveBorders() == tp.custom_borders);
   EXPECT(rt.table_align == ParagraphAlign::Center);
@@ -258,7 +258,7 @@ void TestFontSettingsAndAdvancedSearchReplace() {
   EXPECT(saved.Succeeded());
   auto reopened = OfficeDocument::Open(saved.Value());
   EXPECT(reopened.Succeeded());
-  const OfficeRun& rr = reopened.Value().AsWord()->blocks[1].paragraph.runs.front();
+  const OfficeRun& rr = reopened->AsWord()->blocks[1].paragraph.runs.front();
   EXPECT(Near(rr.char_spacing_pt, 2.5));
   EXPECT(rr.char_scale_percent == 120);
 
@@ -420,7 +420,7 @@ void TestWordPagination() {
     auto result = OfficeController(doc).BuildPrintableDocument().paginate(
         {.paper_size = {320, 140}, .printable_area = {10, 20, 300, 100}});
     EXPECT(result.Succeeded());
-    return result.Succeeded() ? result.Value().size() : 0u;
+    return result.Succeeded() ? result->size() : 0u;
   };
   doc.AppendParagraph(lines(4));
   doc.AppendParagraph(lines(6));

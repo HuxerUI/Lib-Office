@@ -775,7 +775,7 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         pugi::xml_document xml;
         if (source && !table.source_part.empty()) {
           auto orig = source->ReadXmlPart(table.source_part);
-          if (orig.Succeeded() && NodeLocalName(orig.Value().document_element()) == "table") xml = std::move(orig.Value());
+          if (orig.Succeeded() && NodeLocalName(orig->document_element()) == "table") xml = std::move(orig.Value());
         }
         auto t = xml.document_element();
         if (!t) {

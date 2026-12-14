@@ -594,7 +594,7 @@ View App() {
     } else {
       auto bytes = current.SaveToBytes();
       if (bytes.Succeeded()) {
-        status_toast = StatusToast{app::strings::toast_exported, current.DisplayName(), std::to_string(bytes.Value().size())};
+        status_toast = StatusToast{app::strings::toast_exported, current.DisplayName(), std::to_string(bytes->size())};
       } else {
         status_toast = StatusToast{app::strings::toast_export_failed, OfficeErrorText(bytes.Error().code)};
       }
@@ -613,7 +613,7 @@ View App() {
             owner_win, current.BuildPrintableDocument(), current.DefaultPrintOptions());
         if (!result.Succeeded()) {
           status_toast = PrintFailure(result.Error().code);
-        } else if (result.Value().outcome == print::SubmissionOutcome::Cancelled) {
+        } else if (result->outcome == print::SubmissionOutcome::Cancelled) {
           status_toast = StatusToast{app::strings::toast_print_cancelled};
         } else {
           status_toast = StatusToast{app::strings::toast_printed};

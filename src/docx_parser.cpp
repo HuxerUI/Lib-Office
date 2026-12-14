@@ -165,7 +165,7 @@ void LoadNumbering(DocxCtx& ctx, const std::string& path) {
   if (!xml.Succeeded()) return;
 
   std::unordered_map<std::string, std::unordered_map<std::uint32_t, NumLevelDef>> abstracts;
-  for (pugi::xml_node child : xml.Value().document_element().children()) {
+  for (pugi::xml_node child : xml->document_element().children()) {
     if (child.type() != pugi::node_element || NodeLocalName(child) != "abstractNum") continue;
     auto aid = AttrLocal(child, "abstractNumId");
     if (!aid) continue;
@@ -184,7 +184,7 @@ void LoadNumbering(DocxCtx& ctx, const std::string& path) {
       lvls[lv_idx] = std::move(def);
     }
   }
-  for (pugi::xml_node child : xml.Value().document_element().children()) {
+  for (pugi::xml_node child : xml->document_element().children()) {
     if (child.type() != pugi::node_element || NodeLocalName(child) != "num") continue;
     auto nid = AttrLocal(child, "numId");
     if (!nid) continue;
@@ -1073,7 +1073,7 @@ void LoadComments(DocxCtx& ctx, const std::string& path) {
     if (rel.is_external || !ToLowerAscii(rel.type).ends_with("/commentsextended")) continue;
     auto extended = ctx.pkg.ReadXmlPart(rel.resolved_target);
     if (!extended.Succeeded()) continue;
-    for (auto node : extended.Value().document_element().children()) {
+    for (auto node : extended->document_element().children()) {
       const auto key = AttrLocal(node, "paraId");
       if (!key) continue;
       const auto done = AttrLocal(node, "done").value_or("0");
@@ -1082,7 +1082,7 @@ void LoadComments(DocxCtx& ctx, const std::string& path) {
     }
   }
   std::vector<CommentMessage> messages;
-  for (pugi::xml_node c : xml.Value().document_element().children()) {
+  for (pugi::xml_node c : xml->document_element().children()) {
     if (c.type() != pugi::node_element || NodeLocalName(c) != "comment") continue;
     auto& message = messages.emplace_back();
     auto& cm = message.comment;
@@ -1119,7 +1119,7 @@ void LoadNotes(DocxCtx& ctx, const std::string& path, bool is_endnote) {
   auto xml = ctx.pkg.ReadXmlPart(path);
   if (!xml.Succeeded()) return;
   const std::string_view tag = is_endnote ? "endnote" : "footnote";
-  for (pugi::xml_node c : xml.Value().document_element().children()) {
+  for (pugi::xml_node c : xml->document_element().children()) {
     if (c.type() != pugi::node_element || NodeLocalName(c) != tag) continue;
     if (auto t = AttrLocal(c, "type"); t && (*t == "separator" || *t == "continuationSeparator" ||
                                              *t == "continuationNotice")) {
@@ -1173,7 +1173,7 @@ OfficeResult<void> ParseDocxPackage(const PackageImpl& pkg,
   LoadStyles(ctx, styles);
   LoadNumbering(ctx, numbering);
 
-  pugi::xml_node doc_root = xml.Value().document_element();
+  pugi::xml_node doc_root = xml->document_element();
   if (auto bg = FindChildLocal(doc_root, "background")) {
     if (auto col = AttrLocal(bg, "color"); col && *col != "auto") {
       word.page_color_rgb = std::string(*col);
@@ -1213,7 +1213,7 @@ OfficeResult<void> ParseDocxPackage(const PackageImpl& pkg,
     hf.is_footer = info.first;
     hf.kind = info.second == "first" ? HeaderFooterVariant::First
              : info.second == "even" ? HeaderFooterVariant::Even : HeaderFooterVariant::Default;
-    for (pugi::xml_node c : hf_xml.Value().document_element().children()) {
+    for (pugi::xml_node c : hf_xml->document_element().children()) {
       if (c.type() != pugi::node_element) continue;
       if (NodeLocalName(c) == "p") {
         auto p = ParseParagraph(ctx, c, nullptr);
@@ -1272,7 +1272,7 @@ OfficeResult<void> StreamDocxBlocks(const PackageImpl& pkg,
   LoadStyles(ctx, styles);
   LoadNumbering(ctx, numbering);
 
-  pugi::xml_node body = FindChildLocal(xml.Value().document_element(), "body");
+  pugi::xml_node body = FindChildLocal(xml->document_element(), "body");
   if (!body) {
     return OfficeResult<void>::Failure(
         {OfficeErrorCode::InvalidXml, "DOCX document.xml missing <w:body>", main_path, std::nullopt});

@@ -233,7 +233,7 @@ OfficeResult<ZipStore> ZipStore::OpenFilePath(std::string_view utf8_path,
     huxerui::Bytes header(65536);
     std::size_t filled = 0;
     while (filled < header.size()) {
-      auto n = stream.Value().Read(std::span<std::byte>(header.data() + filled, header.size() - filled));
+      auto n = stream->Read(std::span<std::byte>(header.data() + filled, header.size() - filled));
       if (!n.Succeeded() || n.Value() == 0) break;
       filled += n.Value();
     }
@@ -302,7 +302,7 @@ OfficeResult<huxerui::Bytes> ZipStore::ReadEntry(const ZipEntryMeta& entry,
     return OfficeResult<huxerui::Bytes>::Failure(
         MapArchiveError(data.Error(), entry.normalized_name));
   }
-  if (data.Value().size() > max_bytes) {
+  if (data->size() > max_bytes) {
     return OfficeResult<huxerui::Bytes>::Failure(
         {OfficeErrorCode::LimitExceeded, "Extracted ZIP entry exceeds OpenOptions::max_part_bytes",
          entry.normalized_name, std::nullopt});
@@ -323,9 +323,9 @@ OfficeResult<std::string> ZipStore::ReadEntryAsString(std::string_view path,
   if (!bytes.Succeeded()) {
     return OfficeResult<std::string>::Failure(std::move(bytes.Error()));
   }
-  std::string out(bytes.Value().size(), '\0');
+  std::string out(bytes->size(), '\0');
   if (!out.empty()) {
-    std::memcpy(out.data(), bytes.Value().data(), out.size());
+    std::memcpy(out.data(), bytes->data(), out.size());
   }
   return OfficeResult<std::string>::Success(std::move(out));
 }

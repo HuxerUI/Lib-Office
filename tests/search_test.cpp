@@ -14,14 +14,14 @@ void CheckSavedComment(const OfficeDocument& doc, std::string_view query, std::s
   auto parsed = OfficeDocument::Open(saved.Value());
   EXPECT(parsed.Succeeded());
   if (!parsed.Succeeded()) return;
-  const auto hits = parsed.Value().Search(query, with_comments);
+  const auto hits = parsed->Search(query, with_comments);
   EXPECT(hits.size() == 1);
   if (!hits.empty()) {
     EXPECT(hits.front().kind == SearchMatchKind::Comment);
     EXPECT(hits.front().locator.starts_with(location));
   }
   auto skipped = OfficeDocument::Open(saved.Value(), {.include_comments = false});
-  EXPECT(skipped.Succeeded() && skipped.Value().Search(query, with_comments).empty());
+  EXPECT(skipped.Succeeded() && skipped->Search(query, with_comments).empty());
 }
 
 void TestThreadRoundTrip() {
@@ -50,7 +50,7 @@ void TestThreadRoundTrip() {
       auto package = OfficePackage::Open(std::move(bytes.Value()));
       EXPECT(package.Succeeded());
       if (!package.Succeeded()) return;
-      auto parsed = package.Value().ReadDocument();
+      auto parsed = package->ReadDocument();
       EXPECT(parsed.Succeeded());
       if (!parsed.Succeeded()) return;
       auto& imported = threads(parsed.Value());
@@ -61,7 +61,7 @@ void TestThreadRoundTrip() {
       EXPECT(imported[0].author == "Alice" && imported[1].author == "Lee");
       EXPECT(imported[0].text == "Topic & details" && imported[1].text == "Open");
       EXPECT(imported[0].replies == expected[0].replies && imported[1].replies == expected[1].replies);
-      EXPECT(parsed.Value().Search("Second reply", with_comments).size() == 1);
+      EXPECT(parsed->Search("Second reply", with_comments).size() == 1);
       std::size_t hits = 0;
       auto streamed = DocumentChunker({.include_comments = true}).StreamChunks(package.Value(), [&](const auto& chunk) {
         if (chunk.text.find("Second reply") != std::string::npos) ++hits;
@@ -294,12 +294,12 @@ void TestReplacementScopes() {
   auto package = OfficePackage::Open(std::move(saved.Value()));
   EXPECT(package.Succeeded());
   if (!package.Succeeded()) return;
-  auto reader = package.Value().OpenPresentationReader();
+  auto reader = package->OpenPresentationReader();
   EXPECT(reader.Succeeded());
   if (!reader.Succeeded()) return;
-  auto parsed = reader.Value().ReadSlide(1);
-  EXPECT(parsed.Succeeded() && parsed.Value().NotesText() == "Approve costs");
-  auto summaries = reader.Value().SlideSummaries();
+  auto parsed = reader->ReadSlide(1);
+  EXPECT(parsed.Succeeded() && parsed->NotesText() == "Approve costs");
+  auto summaries = reader->SlideSummaries();
   EXPECT(summaries.size() == 2 && summaries[1].hidden && summaries[1].title_preview == "Expenses");
 }
 

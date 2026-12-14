@@ -186,7 +186,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             auto picked = co_await file_picker->OpenFileAsync(f);
             if (!picked) co_return;
             auto bytes = co_await picked->ReadBytesAsync();
-            if (!bytes.Succeeded() || bytes.Value().empty()) co_return;
+            if (!bytes.Succeeded() || bytes->empty()) co_return;
             const std::string name = picked->Name();
             if (fmt == DocumentFormat::Pptx) controller.Presentation().AddImage(std::move(bytes.Value()), name, name);
             else controller.Word().InsertImage(std::move(bytes.Value()), name, name);
@@ -214,7 +214,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             auto picked = co_await file_picker->OpenFileAsync(f);
             if (!picked) co_return;
             auto bytes = co_await picked->ReadBytesAsync();
-            if (!bytes.Succeeded() || bytes.Value().empty() || controller.Format() != fmt) co_return;
+            if (!bytes.Succeeded() || bytes->empty() || controller.Format() != fmt) co_return;
             OfficeVideo video{.title = picked->Name(), .duration_text = {}};
             if (auto mime = VideoAccess::MimeForFilename(video.title); !mime.empty()) video.mime_type = mime;
             if (fmt == DocumentFormat::Pptx) controller.Presentation().AddVideo(std::move(video), std::move(bytes.Value()));

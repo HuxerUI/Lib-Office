@@ -54,7 +54,7 @@ void TestStructuredSheets() {
   auto opened = OfficeDocument::Open(bytes.Value());
   EXPECT(opened.Succeeded());
   if (!opened.Succeeded()) return;
-  const auto& tabs = opened.Value().AsWorkbook()->sheets;
+  const auto& tabs = opened->AsWorkbook()->sheets;
   EXPECT(tabs.size() == 2);
   if (tabs.size() != 2) return;
   EXPECT(tabs[0].default_row_height_pt == 13 && tabs[0].rows.size() == 1 && tabs[0].rows.front().height_pt == 6);
@@ -356,7 +356,7 @@ void TestXlsxChartPersistenceAndMultiSeries() {
   EXPECT(saved.Succeeded());
   auto opened = OfficeDocument::Open(saved.Value());
   EXPECT(opened.Succeeded());
-  const Workbook* wb = opened.Value().AsWorkbook();
+  const Workbook* wb = opened->AsWorkbook();
   EXPECT(wb != nullptr && !wb->sheets.empty());
   const Worksheet& ws = wb->sheets[0];
   EXPECT(ws.charts.size() == 2);
@@ -399,7 +399,7 @@ void TestWorksheetPrintArea() {
       .printable_area = {30, 20, 540, 251},
   };
   auto pages = ctrl.BuildPrintableDocument().paginate(geometry);
-  EXPECT(pages.Succeeded() && pages.Value().size() == 42);
+  EXPECT(pages.Succeeded() && pages->size() == 42);
   EXPECT(!grid.SetActiveSheetPrintArea("A0:B1"));
   EXPECT(!grid.SetActiveSheetPrintArea("$$A$1:B1"));
   EXPECT(!grid.SetActiveSheetPrintArea("A1:XFD1048577"));
@@ -411,7 +411,7 @@ void TestWorksheetPrintArea() {
   EXPECT(ctrl.Undo() && ActiveSheet(ctrl).print_area_ref.empty());
   EXPECT(ctrl.Redo());
   pages = snapshot.paginate(geometry);
-  EXPECT(pages.Succeeded() && pages.Value().size() == 1);
+  EXPECT(pages.Succeeded() && pages->size() == 1);
 
   auto bytes = ctrl.SaveToBytes();
   EXPECT(bytes.Succeeded());
@@ -419,13 +419,13 @@ void TestWorksheetPrintArea() {
   auto parsed = OfficeDocument::Open(bytes.Value());
   EXPECT(parsed.Succeeded());
   if (!parsed.Succeeded()) return;
-  const auto& sheets = parsed.Value().AsWorkbook()->sheets;
+  const auto& sheets = parsed->AsWorkbook()->sheets;
   EXPECT(sheets.size() == 2 && sheets[0].print_area_ref.empty() && sheets[1].print_area_ref == "L201:M210");
   ctrl.Load(std::move(parsed.Value()));
   grid.SetActiveSheet(1);
   EXPECT(grid.SetActiveSheetPrintArea(""));
   pages = ctrl.BuildPrintableDocument().paginate(geometry);
-  EXPECT(pages.Succeeded() && pages.Value().size() == 42);
+  EXPECT(pages.Succeeded() && pages->size() == 42);
   EXPECT(!snapshot.paginate({.paper_size = {40, 40}, .printable_area = {0, 0, 40, 40}}).Succeeded());
   EXPECT(grid.SetActiveSheetPrintArea("A1:XFD1048576"));
   pages = ctrl.BuildPrintableDocument().paginate(geometry);

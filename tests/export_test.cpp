@@ -21,7 +21,7 @@ void CheckComments(const OfficeDocument& doc) {
   auto opened = OfficePackage::Open(std::move(saved.Value()));
   EXPECT(opened.Succeeded());
   if (!opened.Succeeded()) return;
-  auto parsed = opened.Value().ReadDocument();
+  auto parsed = opened->ReadDocument();
   EXPECT(parsed.Succeeded());
   if (!parsed.Succeeded()) return;
   const auto& imported = parsed.Value();
@@ -123,7 +123,7 @@ std::vector<DocumentChunk> CheckChunkPaths(const OfficeDocument& doc, bool inclu
   auto opened = OfficePackage::Open(std::move(saved.Value()));
   EXPECT(opened.Succeeded());
   if (!opened.Succeeded()) return {};
-  auto parsed = opened.Value().ReadDocument();
+  auto parsed = opened->ReadDocument();
   EXPECT(parsed.Succeeded());
   if (!parsed.Succeeded()) return {};
   DocumentChunker chunker({.max_chars = 128, .overlap_chars = include ? 4u : 0u,

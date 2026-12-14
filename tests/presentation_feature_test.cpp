@@ -45,7 +45,7 @@ void TestSlideDrawingStyles() {
   auto opened = OfficeDocument::Open(bytes.Value());
   EXPECT(opened.Succeeded());
   if (!opened.Succeeded()) return;
-  const auto& out = opened.Value().AsPresentation()->slides.front().elements;
+  const auto& out = opened->AsPresentation()->slides.front().elements;
   EXPECT(out.size() >= 3);
   if (out.size() < 3) return;
   auto i = out.size() - 3;
@@ -83,13 +83,13 @@ void TestNestedSlideGroups() {
   EXPECT(saved.Succeeded());
   auto opened = OfficeDocument::Open(saved.Value());
   EXPECT(opened.Succeeded());
-  const auto& outer = opened.Value().AsPresentation()->slides.front().elements.back();
+  const auto& outer = opened->AsPresentation()->slides.front().elements.back();
   EXPECT(outer.child_x_pt == -10 && outer.child_height_pt == 120 && outer.flip_vertical);
   EXPECT(outer.children.size() == 1 && outer.children.front().children.size() == 1);
   const auto& pic = outer.children.front().children.front();
   EXPECT(pic.x_pt == -5 && pic.y_pt == 0 && pic.width_pt == 6 && pic.height_pt == 5);
   EXPECT(pic.crop == picture.crop && pic.stroke_rgb == picture.stroke_rgb && pic.has_shadow);
-  EXPECT(!pic.image_id.empty() && opened.Value().SaveToBytes().Succeeded());
+  EXPECT(!pic.image_id.empty() && opened->SaveToBytes().Succeeded());
 }
 
 void TestPrintedSlideCharts() {
@@ -123,10 +123,10 @@ void TestPrintedSlideCharts() {
   auto printable = BuildPrintableDocument(doc);
   pres.slides.clear();
   auto pages = printable.paginate({.paper_size = {260, 260}, .printable_area = {20, 40, 200, 180}});
-  EXPECT(pages.Succeeded() && pages.Value().size() == 2);
-  if (!pages.Succeeded() || pages.Value().size() != 2) return;
+  EXPECT(pages.Succeeded() && pages->size() == 2);
+  if (!pages.Succeeded() || pages->size() != 2) return;
 
-  for (std::size_t i = 0; i < pages.Value().size(); ++i) {
+  for (std::size_t i = 0; i < pages->size(); ++i) {
     Drawing drawing;
     PaintContext paint(drawing, {0, 0, 260, 260});
     pages.Value()[i](paint);
@@ -258,7 +258,7 @@ void TestSlideRichTextShapesGroupTableChartsAndRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const Presentation* pres = reopened.Value().AsPresentation();
+  const Presentation* pres = reopened->AsPresentation();
   EXPECT(pres != nullptr && !pres->slides.empty());
   const auto& els = pres->slides[0].elements;
 
@@ -332,7 +332,7 @@ void TestSlideAnimationsMasterPresenterAndRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const Presentation* pres = reopened.Value().AsPresentation();
+  const Presentation* pres = reopened->AsPresentation();
   EXPECT(pres != nullptr && pres->slides.size() == 2);
   EXPECT(pres->master.logo_text == "HUXERUI");
   EXPECT(pres->master.header_text == "Confidential");

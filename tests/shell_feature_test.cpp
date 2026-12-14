@@ -104,7 +104,7 @@ void TestVideoRoundTrip() {
       EXPECT(temp.Path().ends_with(".webm"));
       auto data = temp.ReadBytes();
       EXPECT(data.Succeeded() && data.Value() == payload);
-      prepared.Value().reset();
+      prepared->reset();
       EXPECT(!temp.Exists());
       saved = doc.SaveToBytes();
       EXPECT(saved.Succeeded());
@@ -171,18 +171,18 @@ void TestThemesPageModesRecentsBackstageAndTemplates() {
     EXPECT(bytes.Succeeded());
     auto opened = OfficeDocument::Open(bytes.Value());
     EXPECT(opened.Succeeded());
-    EXPECT(opened.Value().Format() == tdoc.Format());
+    EXPECT(opened->Format() == tdoc.Format());
     if (tid == DocumentTemplate::BudgetSheet) {
-      const auto* wb = opened.Value().AsWorkbook();
+      const auto* wb = opened->AsWorkbook();
       EXPECT(wb != nullptr && !wb->sheets.empty());
       const auto* tot = wb->sheets[0].CellAt(5, 2);
       EXPECT(tot != nullptr && tot->numeric_value.has_value() && std::fabs(*tot->numeric_value - 340000.0) < 0.01);
     } else if (tid == DocumentTemplate::PitchDeck) {
-      const auto* pr = opened.Value().AsPresentation();
+      const auto* pr = opened->AsPresentation();
       EXPECT(pr != nullptr && pr->slides.size() == 4);
       EXPECT(pr->master.logo_text == "HUXERUI");
     } else if (tid == DocumentTemplate::BusinessReport) {
-      const auto* w = opened.Value().AsWord();
+      const auto* w = opened->AsWord();
       EXPECT(w != nullptr && w->blocks.size() >= 5);
       EXPECT(w->header_text == "Quarterly Business Report");
     }

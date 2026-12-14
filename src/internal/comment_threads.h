@@ -54,7 +54,7 @@ inline void ReadCommentAuthors(const PackageImpl& pkg, const std::string& path, 
                                std::unordered_map<std::string, std::string>& authors) {
   auto xml = pkg.ReadXmlPart(path);
   if (!xml.Succeeded()) return;
-  for (auto author : xml.Value().document_element().children()) {
+  for (auto author : xml->document_element().children()) {
     const auto id = AttrLocal(author, "id");
     const auto name = AttrLocal(author, attribute);
     if (id && name) authors[std::string(*id)] = *name;

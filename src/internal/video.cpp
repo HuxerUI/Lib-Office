@@ -97,7 +97,7 @@ OfficeResult<std::shared_ptr<File>> VideoAccess::PlaybackFile(const OfficeDocume
     (void)temp->Delete();
     delete temp;
   });
-  if (bytes.Value().empty() || !file->WriteBytes(bytes.Value())) {
+  if (bytes->empty() || !file->WriteBytes(bytes.Value())) {
     return Result::Failure({OfficeErrorCode::IoError, "Cannot prepare embedded video for playback", video.media_id});
   }
   return Result::Success(std::move(file));

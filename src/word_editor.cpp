@@ -950,7 +950,7 @@ struct WordLayoutEngine {
           decoded = it->second;
         } else if (asset) {
           auto bytes = PackageImpl::ReadMedia(doc, blk.image_id);
-          if (bytes.Succeeded() && !bytes.Value().empty()) {
+          if (bytes.Succeeded() && !bytes->empty()) {
             try {
               decoded = ImageAsset::CopyEncoded(bytes.Value());
               image_cache.emplace(blk.image_id, *decoded);

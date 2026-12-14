@@ -49,7 +49,7 @@ ProbeResult OfficePackage::Probe(std::span<const std::byte> bytes) {
     return res;
   }
   res.is_zip_container = true;
-  res.format = pkg.Value().Format();
+  res.format = pkg->Format();
   res.detail = std::string(FormatName(res.format));
   return res;
 }
@@ -59,7 +59,7 @@ OfficeResult<ProbeResult> OfficePackage::Probe(const File& file) {
   if (pkg.Succeeded()) {
     ProbeResult res;
     res.is_zip_container = true;
-    res.format = pkg.Value().Format();
+    res.format = pkg->Format();
     res.detail = std::string(FormatName(res.format));
     return OfficeResult<ProbeResult>::Success(std::move(res));
   }

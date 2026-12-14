@@ -967,13 +967,13 @@ OfficeResult<void> DocumentChunker::StreamChunks(const OfficePackage& package,
   if (!wr_res.Succeeded()) return OfficeResult<void>::Failure(std::move(wr_res.Error()));
   WordChunkBuilder builder(options_, nullptr, emit);
   bool stopped = false;
-  auto result = wr_res.Value().StreamBlocks([&](const DocumentBlock& block) {
+  auto result = wr_res->StreamBlocks([&](const DocumentBlock& block) {
     stopped = !builder.Append(block);
     return !stopped;
   });
   if (!result.Succeeded()) return result;
   if (!stopped && builder.Flush() && options_.include_comments) {
-    EmitComments(wr_res.Value().ReadComments(), "docx:", {}, emit);
+    EmitComments(wr_res->ReadComments(), "docx:", {}, emit);
   }
   return OfficeResult<void>::Success();
 }
