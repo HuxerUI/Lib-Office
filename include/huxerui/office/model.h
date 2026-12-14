@@ -116,6 +116,10 @@ struct OfficeRun {
   std::string footnote_ref_id;
   /// Endnote identifier when this run represents a native w:endnoteReference.
   std::string endnote_ref_id;
+  /// Mail-merge field name when this run represents a Word MERGEFIELD (for example, "CustomerName").
+  std::string merge_field;
+  /// Dynamic Word field code when this run represents an auto-updated field ("DATE", "TITLE", "AUTHOR", "NUMWORDS").
+  std::string dynamic_field;
 
   bool operator==(const OfficeRun&) const = default;
 };

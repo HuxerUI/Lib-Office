@@ -1210,6 +1210,93 @@ void TestWordContentControlsAndFloatingShapeWrapRoundTrip() {
   EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
 }
 
+void TestWordMailMergeDynamicFieldsAndCsvBatchExport() {
+  std::printf("Running TestWordMailMergeDynamicFieldsAndCsvBatchExport...\n");
+  OfficeDocument tpl = OfficeDocument::CreateWord("Quarterly Invoice");
+  tpl.Metadata().creator = "Finance Bot";
+  tpl.AppendParagraph("Dear ");
+  tpl.AppendParagraph("Total words: ");
+  OfficeController ctrl(std::move(tpl));
+  auto w = ctrl.Word();
+
+  // 1. Insert MERGEFIELD run and dynamic NUMWORDS / TITLE / AUTHOR / DATE fields
+  w.SelectBlock(1);
+  EXPECT(w.InsertMergeField("CustomerName"));
+  w.SelectBlock(2);
+  EXPECT(w.InsertDynamicField("NUMWORDS"));
+  EXPECT(w.InsertDynamicField("TITLE"));
+  EXPECT(w.InsertDynamicField("AUTHOR"));
+  EXPECT(w.InsertDynamicField("DATE"));
+  EXPECT(w.SetHeaderFooter("Invoice for {{Company}}", "Confidential", true));
+
+  // Add a table with a {{Amount}} placeholder
+  auto tbl_idx = w.InsertTable(2, 2);
+  EXPECT(tbl_idx.has_value());
+  EXPECT(w.EditTableCellText(*tbl_idx, 0, 0, "Item"));
+  EXPECT(w.EditTableCellText(*tbl_idx, 0, 1, "Amount"));
+  EXPECT(w.EditTableCellText(*tbl_idx, 1, 0, "Enterprise License"));
+  EXPECT(w.EditTableCellText(*tbl_idx, 1, 1, "{{Amount}}"));
+
+  // UpdateAllFields refreshes NUMWORDS and captions/TOC cleanly
+  (void)w.UpdateAllFields();
+
+  // ExtractMergeFields discovers MERGEFIELD run, table {{Amount}}, and header {{Company}}
+  const auto fields = WordController::ExtractMergeFields(*ctrl.Document());
+  EXPECT(fields.size() == 3);
+  if (fields.size() == 3) {
+    EXPECT(fields[0] == "CustomerName");
+    EXPECT(fields[1] == "Amount");
+    EXPECT(fields[2] == "Company");
+  }
+
+  // 2. DOCX Round-trip preserves native <w:fldSimple w:instr=" MERGEFIELD CustomerName "/> & dynamic fields
+  auto saved = ctrl.Document()->SaveToBytes();
+  EXPECT(saved.Succeeded());
+  auto pkg = OfficePackage::Open(saved.Value());
+  EXPECT(pkg.Succeeded());
+  auto doc_part = pkg.Value().ReadPart("word/document.xml");
+  EXPECT(doc_part.Succeeded());
+  const std::string dxml(reinterpret_cast<const char*>(doc_part.Value().data()), doc_part.Value().size());
+  EXPECT(dxml.find("MERGEFIELD CustomerName") != std::string::npos);
+  EXPECT(dxml.find("NUMWORDS") != std::string::npos);
+
+  auto reopened = OfficeDocument::Open(saved.Value());
+  EXPECT(reopened.Succeeded());
+  const auto rfields = WordController::ExtractMergeFields(reopened.Value());
+  EXPECT(rfields.size() == 3);
+
+  // 3. Batch Mail Merge directly from RFC 4180 CSV via rapidcsv
+  const std::string csv =
+      "CustomerName,Company,Amount\n"
+      "Alice Chen,Acme Corp,$1200\n"
+      "Bob Smith,Globex Inc,$3450\n";
+  auto merged_docs = WordController::MailMergeFromCsv(reopened.Value(), csv);
+  EXPECT(merged_docs.size() == 2);
+  if (merged_docs.size() == 2) {
+    const std::string md0 = OfficeExporter::ToMarkdown(merged_docs[0]);
+    const std::string md1 = OfficeExporter::ToMarkdown(merged_docs[1]);
+    EXPECT(md0.find("Alice Chen") != std::string::npos && md0.find("$1200") != std::string::npos);
+    EXPECT(merged_docs[0].AsWord()->header_text == "Invoice for Acme Corp");
+    EXPECT(md1.find("Bob Smith") != std::string::npos && md1.find("$3450") != std::string::npos);
+    EXPECT(merged_docs[1].AsWord()->header_text == "Invoice for Globex Inc");
+  }
+
+  // 4. MailMergeCombined produces a single 2-page combined document with PageBreak & valid multi-page PDF
+  const OfficeDocument combined = WordController::MailMergeCombined(
+      reopened.Value(),
+      {{{"CustomerName", "Alice Chen"}, {"Company", "Acme Corp"}, {"Amount", "$1200"}},
+       {{"CustomerName", "Bob Smith"}, {"Company", "Globex Inc"}, {"Amount", "$3450"}}});
+  bool has_pb = false;
+  for (const auto& blk : combined.AsWord()->blocks) {
+    if (blk.kind == BlockKind::PageBreak) has_pb = true;
+  }
+  EXPECT(has_pb);
+  auto cpdf = OfficeExporter::ToPdf(combined);
+  EXPECT(cpdf.Succeeded() && cpdf.Value().size() > 1000);
+  const std::string cpdf_str(reinterpret_cast<const char*>(cpdf.Value().data()), cpdf.Value().size());
+  EXPECT(cpdf_str.find("/Count 2") != std::string::npos);
+}
+
 } // namespace
 
 TEST_CASE("Word: UTF-8 boundaries", "[word]") { TestUtf8Boundaries(); }
@@ -1232,5 +1319,6 @@ TEST_CASE("Word: Page-bottom footnotes, endnotes, OOXML references, and renumber
 TEST_CASE("Word: Multi-level lvlText numbering and Chinese/Roman/Alpha formats", "[word][numbering]") { TestWordMultiLevelNumberingLvlTextAndChineseFormats(); }
 TEST_CASE("Word: PDF per-run rich text layout and variant rich headers/footers", "[word][pdf]") { TestWordPdfRichRunsAndVariantRichHeadersFooters(); }
 TEST_CASE("Word: Interactive SDT content controls and floating shape wrap", "[word][sdt]") { TestWordContentControlsAndFloatingShapeWrapRoundTrip(); }
+TEST_CASE("Word: Mail Merge, dynamic fields, CSV batch export, and combined PDF", "[word][mailmerge]") { TestWordMailMergeDynamicFieldsAndCsvBatchExport(); }
 
 } // namespace office_test

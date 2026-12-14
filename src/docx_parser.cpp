@@ -832,6 +832,70 @@ bool ReadPageField(DocxCtx& ctx, pugi::xml_node& node, const OfficeRun& base, Of
   return true;
 }
 
+bool ReadMergeOrDynamicField(DocxCtx& ctx, pugi::xml_node& node, const OfficeRun& base, OfficeParagraph& paragraph) {
+  pugi::xml_node end, result;
+  std::string instruction;
+  if (NodeLocalName(node) == "fldSimple") {
+    instruction = AttrLocal(node, "instr").value_or("");
+    result = FindChildLocal(node, "r");
+  } else {
+    const auto start = FindChildLocal(node, "fldChar");
+    if (!start || AttrLocal(start, "fldCharType") != "begin") return false;
+    bool separated = false;
+    for (auto part = node.next_sibling(); part; part = part.next_sibling()) {
+      const auto type = AttrLocal(FindChildLocal(part, "fldChar"), "fldCharType");
+      if (type == "begin") return false;
+      if (type == "end") {
+        end = part;
+        break;
+      }
+      if (type == "separate") separated = true;
+      else if (!separated) instruction += InnerText(FindChildLocal(part, "instrText"));
+      else if (!result && NodeLocalName(part) == "r") result = part;
+    }
+    if (!end) return false;
+  }
+  const auto first = instruction.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos) return false;
+  const auto last = instruction.find_first_of(" \t\r\n\\", first);
+  std::string code = instruction.substr(first, last - first);
+  for (char& ch : code) if (ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
+  if (code == "MERGEFIELD") {
+    std::string field_name;
+    if (last != std::string::npos) {
+      const auto nstart = instruction.find_first_not_of(" \t\r\n\"", last);
+      if (nstart != std::string::npos) {
+        const auto nend = instruction.find_first_of(" \t\r\n\"\\", nstart);
+        field_name = instruction.substr(nstart, nend - nstart);
+      }
+    }
+    if (field_name.empty()) return false;
+    OfficeRun run = base;
+    if (result) {
+      ApplyRunStyle(ctx, FindChildLocal(result, "rPr"), run);
+      run.text = InnerText(result);
+    }
+    if (run.text.empty()) run.text = "\xC2\xAB" + field_name + "\xC2\xBB";
+    run.merge_field = std::move(field_name);
+    paragraph.runs.push_back(std::move(run));
+    if (end) node = end;
+    return true;
+  }
+  if (code == "DATE" || code == "TITLE" || code == "AUTHOR" || code == "NUMWORDS") {
+    OfficeRun run = base;
+    if (result) {
+      ApplyRunStyle(ctx, FindChildLocal(result, "rPr"), run);
+      run.text = InnerText(result);
+    }
+    if (run.text.empty()) run.text = "[" + code + "]";
+    run.dynamic_field = std::move(code);
+    paragraph.runs.push_back(std::move(run));
+    if (end) node = end;
+    return true;
+  }
+  return false;
+}
+
 void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagraph& para, const OfficeRun& base,
                             std::vector<DocumentBlock>* extras, const std::string& hyperlink,
                             bool is_ins, bool is_del, const std::string& author,
@@ -840,6 +904,7 @@ void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagr
     if (c.type() != pugi::node_element) continue;
     const std::string_view ln = NodeLocalName(c);
     if (ctx.running_text && (ln == "r" || ln == "fldSimple") && ReadPageField(ctx, c, base, para)) continue;
+    if ((ln == "r" || ln == "fldSimple") && ReadMergeOrDynamicField(ctx, c, base, para)) continue;
     if (ln == "fldSimple") {
       ParseParagraphChildren(ctx, c, para, base, extras, hyperlink, is_ins, is_del, author, date, breaks);
     } else if (ln == "r") {

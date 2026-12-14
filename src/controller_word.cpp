@@ -5,9 +5,14 @@
 #include "internal/video.h"
 
 #include <dtl/dtl.hpp>
+#include <rapidcsv.h>
 
 #include <cctype>
 #include <cmath>
+#include <cstdio>
+#include <ctime>
+#include <sstream>
+#include <unordered_set>
 
 namespace huxerui::office {
 
@@ -28,7 +33,8 @@ bool SameRunStyle(const OfficeRun& a, const OfficeRun& b) noexcept {
          a.font_family == b.font_family && a.font_size_pt == b.font_size_pt &&
          a.color_rgb == b.color_rgb && a.highlight == b.highlight &&
          a.hyperlink == b.hyperlink && a.is_insertion == b.is_insertion &&
-         a.is_deletion == b.is_deletion && a.revision_author == b.revision_author;
+         a.is_deletion == b.is_deletion && a.revision_author == b.revision_author &&
+         a.merge_field == b.merge_field && a.dynamic_field == b.dynamic_field;
 }
 
 template <class Fn>
@@ -3656,6 +3662,352 @@ std::optional<std::size_t> WordController::InsertSectionBreak(bool next_page, bo
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return pos;
+}
+
+namespace {
+
+std::string CurrentIsoDateString() {
+  const std::time_t now = std::time(nullptr);
+  std::tm tm_val{};
+#ifdef _WIN32
+  localtime_s(&tm_val, &now);
+#else
+  localtime_r(&now, &tm_val);
+#endif
+  char buf[16];
+  std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d",
+                tm_val.tm_year + 1900, tm_val.tm_mon + 1, tm_val.tm_mday);
+  return std::string(buf);
+}
+
+std::size_t CountWordDocumentWords(const WordDocument& w) {
+  std::size_t words = 0;
+  auto count_str = [&](std::string_view sv) {
+    bool in_w = false;
+    for (unsigned char ch : sv) {
+      const bool sp = (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n');
+      if (!sp && !in_w) { ++words; in_w = true; }
+      else if (sp) in_w = false;
+    }
+  };
+  auto walk_table = [&](auto&& self, const OfficeTable& tbl) -> void {
+    for (const auto& row : tbl.rows) {
+      for (const auto& cell : row.cells) {
+        for (const auto& p : cell.paragraphs) count_str(p.PlainText());
+        for (const auto& nt : cell.nested_tables) self(self, nt);
+      }
+    }
+  };
+  for (const auto& blk : w.blocks) {
+    if (blk.kind == BlockKind::Paragraph) count_str(blk.paragraph.PlainText());
+    else if (blk.kind == BlockKind::Table) walk_table(walk_table, blk.table);
+    else if (blk.kind == BlockKind::ContentControl) count_str(blk.content_control.value);
+  }
+  return words;
+}
+
+std::string ReplaceMergeTokensInText(const std::string& input,
+                                     const std::unordered_map<std::string, std::string>& record) {
+  std::string out = input;
+  auto replace_delim = [&](std::string_view open, std::string_view close) {
+    std::size_t pos = 0;
+    while ((pos = out.find(open, pos)) != std::string::npos) {
+      const std::size_t end = out.find(close, pos + open.size());
+      if (end == std::string::npos) break;
+      const std::string_view raw = std::string_view(out).substr(pos + open.size(), end - pos - open.size());
+      const std::size_t f = raw.find_first_not_of(" \t");
+      const std::size_t l = raw.find_last_not_of(" \t");
+      if (f != std::string_view::npos && l != std::string_view::npos) {
+        const std::string key(raw.substr(f, l - f + 1));
+        if (auto it = record.find(key); it != record.end()) {
+          out.replace(pos, (end + close.size()) - pos, it->second);
+          pos += it->second.size();
+          continue;
+        }
+      }
+      pos = end + close.size();
+    }
+  };
+  replace_delim("\xC2\xAB", "\xC2\xBB");
+  replace_delim("{{", "}}");
+  return out;
+}
+
+void CollectMergeTokensFromText(std::string_view text, std::vector<std::string>& out,
+                                std::unordered_set<std::string>& seen) {
+  auto scan = [&](std::string_view open, std::string_view close) {
+    std::size_t pos = 0;
+    while ((pos = text.find(open, pos)) != std::string_view::npos) {
+      const std::size_t end = text.find(close, pos + open.size());
+      if (end == std::string_view::npos) break;
+      const std::string_view raw = text.substr(pos + open.size(), end - pos - open.size());
+      const std::size_t f = raw.find_first_not_of(" \t");
+      const std::size_t l = raw.find_last_not_of(" \t");
+      if (f != std::string_view::npos && l != std::string_view::npos) {
+        std::string key(raw.substr(f, l - f + 1));
+        if (seen.insert(key).second) out.push_back(std::move(key));
+      }
+      pos = end + close.size();
+    }
+  };
+  scan("\xC2\xAB", "\xC2\xBB");
+  scan("{{", "}}");
+}
+
+void SubstituteParagraphMergeFields(OfficeParagraph& para,
+                                    const std::unordered_map<std::string, std::string>& record) {
+  for (auto& run : para.runs) {
+    if (!run.merge_field.empty()) {
+      if (auto it = record.find(run.merge_field); it != record.end()) {
+        run.text = it->second;
+      } else {
+        run.text.clear();
+      }
+      run.merge_field.clear();
+    } else if (!run.text.empty()) {
+      run.text = ReplaceMergeTokensInText(run.text, record);
+    }
+  }
+}
+
+void SubstituteTableMergeFields(OfficeTable& tbl, const std::unordered_map<std::string, std::string>& record) {
+  for (auto& row : tbl.rows) {
+    for (auto& cell : row.cells) {
+      for (auto& p : cell.paragraphs) SubstituteParagraphMergeFields(p, record);
+      for (auto& nt : cell.nested_tables) SubstituteTableMergeFields(nt, record);
+    }
+  }
+}
+
+void CollectParagraphMergeFields(const OfficeParagraph& para, std::vector<std::string>& out,
+                                 std::unordered_set<std::string>& seen) {
+  for (const auto& run : para.runs) {
+    if (!run.merge_field.empty()) {
+      if (seen.insert(run.merge_field).second) out.push_back(run.merge_field);
+    }
+    CollectMergeTokensFromText(run.text, out, seen);
+  }
+}
+
+void CollectTableMergeFields(const OfficeTable& tbl, std::vector<std::string>& out,
+                             std::unordered_set<std::string>& seen) {
+  for (const auto& row : tbl.rows) {
+    for (const auto& cell : row.cells) {
+      for (const auto& p : cell.paragraphs) CollectParagraphMergeFields(p, out, seen);
+      for (const auto& nt : cell.nested_tables) CollectTableMergeFields(nt, out, seen);
+    }
+  }
+}
+
+} // namespace
+
+bool WordController::InsertMergeField(std::string field_name) const {
+  if (!impl_->doc || !impl_->doc->AsWord() || field_name.empty()) return false;
+  const auto& blocks_ro = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= blocks_ro.size() || blocks_ro[impl_->selected_block].kind != BlockKind::Paragraph) {
+    return false;
+  }
+  impl_->PushUndoAndDetach();
+  auto& p = impl_->doc->AsWord()->blocks[impl_->selected_block].paragraph;
+  OfficeRun r;
+  r.text = "\xC2\xAB" + field_name + "\xC2\xBB";
+  r.merge_field = std::move(field_name);
+  r.color_rgb = "1D4ED8";
+  p.runs.push_back(std::move(r));
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+bool WordController::InsertDynamicField(std::string field_code) const {
+  if (!impl_->doc || !impl_->doc->AsWord() || field_code.empty()) return false;
+  const auto& blocks_ro = impl_->doc->AsWord()->blocks;
+  if (impl_->selected_block >= blocks_ro.size() || blocks_ro[impl_->selected_block].kind != BlockKind::Paragraph) {
+    return false;
+  }
+  for (char& ch : field_code) {
+    if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - ('a' - 'A'));
+  }
+  if (field_code != "DATE" && field_code != "TITLE" && field_code != "AUTHOR" && field_code != "NUMWORDS") {
+    return false;
+  }
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
+  auto& p = w.blocks[impl_->selected_block].paragraph;
+  OfficeRun r;
+  r.dynamic_field = field_code;
+  if (field_code == "DATE") r.text = CurrentIsoDateString();
+  else if (field_code == "TITLE") r.text = impl_->doc->Metadata().title.empty() ? "Untitled" : impl_->doc->Metadata().title;
+  else if (field_code == "AUTHOR") r.text = impl_->doc->Metadata().creator.empty() ? "Author" : impl_->doc->Metadata().creator;
+  else if (field_code == "NUMWORDS") r.text = std::to_string(CountWordDocumentWords(w));
+  p.runs.push_back(std::move(r));
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
+std::size_t WordController::UpdateAllFields() const {
+  if (!impl_->doc || !impl_->doc->AsWord()) return 0;
+  std::size_t updated = 0;
+  if (UpdateTableOfContents()) ++updated;
+  updated += UpdateCrossReferences();
+
+  impl_->PushUndoAndDetach();
+  auto& w = *impl_->doc->AsWord();
+  const std::string today = CurrentIsoDateString();
+  const std::string title = impl_->doc->Metadata().title.empty() ? "Untitled" : impl_->doc->Metadata().title;
+  const std::string author = impl_->doc->Metadata().creator.empty() ? "Author" : impl_->doc->Metadata().creator;
+  const std::string word_cnt = std::to_string(CountWordDocumentWords(w));
+  std::size_t dyn_changed = 0;
+
+  auto refresh_para = [&](OfficeParagraph& p) {
+    for (auto& run : p.runs) {
+      if (run.dynamic_field.empty()) continue;
+      std::string next;
+      if (run.dynamic_field == "DATE") next = today;
+      else if (run.dynamic_field == "TITLE") next = title;
+      else if (run.dynamic_field == "AUTHOR") next = author;
+      else if (run.dynamic_field == "NUMWORDS") next = word_cnt;
+      else continue;
+      if (run.text != next) {
+        run.text = std::move(next);
+        ++dyn_changed;
+      }
+    }
+  };
+  auto refresh_tbl = [&](auto&& self, OfficeTable& tbl) -> void {
+    for (auto& row : tbl.rows) {
+      for (auto& cell : row.cells) {
+        for (auto& p : cell.paragraphs) refresh_para(p);
+        for (auto& nt : cell.nested_tables) self(self, nt);
+      }
+    }
+  };
+  for (auto& blk : w.blocks) {
+    if (blk.kind == BlockKind::Paragraph) refresh_para(blk.paragraph);
+    else if (blk.kind == BlockKind::Table) refresh_tbl(refresh_tbl, blk.table);
+  }
+  for (auto& hf : w.headers_footers) {
+    for (auto& hp : hf.paragraphs) refresh_para(hp);
+  }
+
+  if (dyn_changed > 0) {
+    impl_->dirty = true;
+    impl_->NotifyDocChanged();
+  } else {
+    impl_->RollbackUndoDetach();
+  }
+  return updated + dyn_changed;
+}
+
+std::vector<std::string> WordController::ExtractMergeFields(const OfficeDocument& template_doc) {
+  std::vector<std::string> out;
+  const WordDocument* w = template_doc.AsWord();
+  if (!w) return out;
+  std::unordered_set<std::string> seen;
+  for (const auto& blk : w->blocks) {
+    if (blk.kind == BlockKind::Paragraph) CollectParagraphMergeFields(blk.paragraph, out, seen);
+    else if (blk.kind == BlockKind::Table) CollectTableMergeFields(blk.table, out, seen);
+    else if (blk.kind == BlockKind::ContentControl) CollectMergeTokensFromText(blk.content_control.value, out, seen);
+  }
+  CollectMergeTokensFromText(w->header_text, out, seen);
+  CollectMergeTokensFromText(w->footer_text, out, seen);
+  CollectMergeTokensFromText(w->first_page_header_text, out, seen);
+  CollectMergeTokensFromText(w->first_page_footer_text, out, seen);
+  CollectMergeTokensFromText(w->even_page_header_text, out, seen);
+  CollectMergeTokensFromText(w->even_page_footer_text, out, seen);
+  for (const auto& hf : w->headers_footers) {
+    for (const auto& hp : hf.paragraphs) CollectParagraphMergeFields(hp, out, seen);
+  }
+  for (const auto& fn : w->footnotes) {
+    for (const auto& fp : fn.paragraphs) CollectParagraphMergeFields(fp, out, seen);
+  }
+  for (const auto& en : w->endnotes) {
+    for (const auto& ep : en.paragraphs) CollectParagraphMergeFields(ep, out, seen);
+  }
+  return out;
+}
+
+std::vector<OfficeDocument> WordController::MailMerge(
+    const OfficeDocument& template_doc,
+    const std::vector<std::unordered_map<std::string, std::string>>& records) {
+  std::vector<OfficeDocument> results;
+  if (!template_doc.AsWord()) return results;
+  results.reserve(records.size());
+  for (const auto& rec : records) {
+    OfficeDocument merged = template_doc;
+    auto* w = merged.AsWord();
+    for (auto& blk : w->blocks) {
+      if (blk.kind == BlockKind::Paragraph) {
+        SubstituteParagraphMergeFields(blk.paragraph, rec);
+      } else if (blk.kind == BlockKind::Table) {
+        SubstituteTableMergeFields(blk.table, rec);
+      } else if (blk.kind == BlockKind::ContentControl) {
+        blk.content_control.value = ReplaceMergeTokensInText(blk.content_control.value, rec);
+      } else if (blk.kind == BlockKind::Shape) {
+        blk.shape.text = ReplaceMergeTokensInText(blk.shape.text, rec);
+      }
+    }
+    w->header_text = ReplaceMergeTokensInText(w->header_text, rec);
+    w->footer_text = ReplaceMergeTokensInText(w->footer_text, rec);
+    w->first_page_header_text = ReplaceMergeTokensInText(w->first_page_header_text, rec);
+    w->first_page_footer_text = ReplaceMergeTokensInText(w->first_page_footer_text, rec);
+    w->even_page_header_text = ReplaceMergeTokensInText(w->even_page_header_text, rec);
+    w->even_page_footer_text = ReplaceMergeTokensInText(w->even_page_footer_text, rec);
+    for (auto& hf : w->headers_footers) {
+      for (auto& hp : hf.paragraphs) SubstituteParagraphMergeFields(hp, rec);
+    }
+    for (auto& fn : w->footnotes) {
+      for (auto& fp : fn.paragraphs) SubstituteParagraphMergeFields(fp, rec);
+    }
+    for (auto& en : w->endnotes) {
+      for (auto& ep : en.paragraphs) SubstituteParagraphMergeFields(ep, rec);
+    }
+    results.push_back(std::move(merged));
+  }
+  return results;
+}
+
+OfficeDocument WordController::MailMergeCombined(
+    const OfficeDocument& template_doc,
+    const std::vector<std::unordered_map<std::string, std::string>>& records) {
+  auto individual = MailMerge(template_doc, records);
+  if (individual.empty()) return template_doc;
+  OfficeDocument combined = std::move(individual.front());
+  auto* dst = combined.AsWord();
+  for (std::size_t i = 1; i < individual.size(); ++i) {
+    dst->blocks.push_back(DocumentBlock{.kind = BlockKind::PageBreak});
+    auto* src = individual[i].AsWord();
+    if (!src) continue;
+    for (auto& blk : src->blocks) {
+      dst->blocks.push_back(std::move(blk));
+    }
+  }
+  return combined;
+}
+
+std::vector<OfficeDocument> WordController::MailMergeFromCsv(const OfficeDocument& template_doc,
+                                                             std::string_view csv_text) {
+  std::vector<std::unordered_map<std::string, std::string>> records;
+  if (csv_text.empty() || !template_doc.AsWord()) return {};
+  try {
+    std::string buf(csv_text);
+    std::istringstream iss(buf);
+    rapidcsv::Document csv(iss, rapidcsv::LabelParams(0, -1));
+    const std::vector<std::string> headers = csv.GetColumnNames();
+    const std::size_t row_count = csv.GetRowCount();
+    records.reserve(row_count);
+    for (std::size_t r = 0; r < row_count; ++r) {
+      std::unordered_map<std::string, std::string> row_map;
+      for (std::size_t c = 0; c < headers.size(); ++c) {
+        row_map[headers[c]] = csv.GetCell<std::string>(c, r);
+      }
+      records.push_back(std::move(row_map));
+    }
+  } catch (...) {
+    return {};
+  }
+  return MailMerge(template_doc, records);
 }
 
 } // namespace huxerui::office

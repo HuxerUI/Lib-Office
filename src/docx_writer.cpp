@@ -173,6 +173,15 @@ pugi::xml_node AppendDocxParagraph(pugi::xml_node parent,
       container.append_attribute("w:instr") = *run.page_field == PageField::Total ? "NUMPAGES" :
           format == PageNumberFormat::RomanLower ? "PAGE \\* roman" : "PAGE";
       container.append_attribute("w:dirty") = "true";
+    } else if (!run.merge_field.empty()) {
+      container = container.append_child("w:fldSimple");
+      const std::string instr = " MERGEFIELD " + run.merge_field + " ";
+      container.append_attribute("w:instr") = instr.c_str();
+    } else if (!run.dynamic_field.empty()) {
+      container = container.append_child("w:fldSimple");
+      const std::string instr = " " + run.dynamic_field + " ";
+      container.append_attribute("w:instr") = instr.c_str();
+      container.append_attribute("w:dirty") = "true";
     }
     auto rnode = container.append_child("w:r");
     if (!run.footnote_ref_id.empty() || !run.endnote_ref_id.empty()) {

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <memory>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 #include <huxerui/office/word/model.h>
@@ -1145,6 +1146,49 @@ public:
   /// @brief Renumbers all captions by label and refreshes all cross-reference labels across the document.
   /// @return Number of caption/cross-reference blocks updated.
   std::size_t UpdateCrossReferences() const;
+
+  /// @brief Inserts a Mail Merge field run («field_name») into the selected Word paragraph.
+  /// @param field_name Merge field identifier (for example, "CustomerName").
+  /// @return True when inserted.
+  bool InsertMergeField(std::string field_name) const;
+
+  /// @brief Inserts a dynamic Word field run ("DATE", "TITLE", "AUTHOR", or "NUMWORDS") into the selected paragraph.
+  /// @param field_code Field code name.
+  /// @return True when inserted.
+  bool InsertDynamicField(std::string field_code) const;
+
+  /// @brief Refreshes all TOC blocks, captions, cross-references, and dynamic field runs across the Word document.
+  /// @return Number of fields/blocks updated.
+  std::size_t UpdateAllFields() const;
+
+  /// @brief Extracts all unique Mail Merge field names from MERGEFIELD runs, «Field», and {{Field}} placeholders.
+  /// @param template_doc Word template document.
+  /// @return Unique field names in order of first appearance.
+  static std::vector<std::string> ExtractMergeFields(const OfficeDocument& template_doc);
+
+  /// @brief Executes a Mail Merge against a Word template, returning one independent document per data record.
+  /// Substitutes MERGEFIELD runs, «Field», and {{Field}} tokens across body paragraphs, tables, headers/footers,
+  /// content controls, and footnotes/endnotes while preserving run styling.
+  /// @param template_doc Word template document.
+  /// @param records Key-value data rows for each recipient/record.
+  /// @return Merged Word documents, one per record.
+  static std::vector<OfficeDocument> MailMerge(
+      const OfficeDocument& template_doc,
+      const std::vector<std::unordered_map<std::string, std::string>>& records);
+
+  /// @brief Executes a Mail Merge and combines all records into a single multi-page Word document separated by page breaks.
+  /// @param template_doc Word template document.
+  /// @param records Key-value data rows.
+  /// @return Single combined Word document ready for batch saving, printing, or PDF export.
+  static OfficeDocument MailMergeCombined(
+      const OfficeDocument& template_doc,
+      const std::vector<std::unordered_map<std::string, std::string>>& records);
+
+  /// @brief Parses an RFC 4180 CSV dataset (header row = field names) and executes MailMerge against template_doc.
+  /// @param template_doc Word template document.
+  /// @param csv_text UTF-8 CSV text with column headers in row 1.
+  /// @return Merged Word documents, one per CSV data row.
+  static std::vector<OfficeDocument> MailMergeFromCsv(const OfficeDocument& template_doc, std::string_view csv_text);
 
   /// @brief Compares two Word documents using the Myers O(ND) diff algorithm (dtl) and returns a redline document
   /// containing tracked insertions and deletions.
