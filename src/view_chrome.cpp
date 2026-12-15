@@ -98,11 +98,20 @@ OfficePalette PaletteFor(DocumentFormat fmt, OfficeThemeMode mode) {
     p.ink = Color::Rgb(235, 241, 248);
     p.ink_secondary = Color::Rgb(178, 190, 208);
     p.ink_muted = Color::Rgb(126, 139, 160);
-    p.accent_soft = Color::Rgb(44, 58, 82);
-    p.accent_border = Color::Rgb(86, 124, 184);
-    p.accent_ink = Color::Rgb(147, 197, 253);
-    if (fmt == DocumentFormat::Xlsx) p.accent_ink = Color::Rgb(110, 231, 183);
-    else if (fmt == DocumentFormat::Pptx) p.accent_ink = Color::Rgb(253, 186, 116);
+    p.ink_disabled = Color::Rgb(84, 96, 116);
+    if (fmt == DocumentFormat::Xlsx) {
+      p.accent_soft = Color::Rgb(26, 62, 46);
+      p.accent_border = Color::Rgb(54, 138, 96);
+      p.accent_ink = Color::Rgb(110, 231, 183);
+    } else if (fmt == DocumentFormat::Pptx) {
+      p.accent_soft = Color::Rgb(68, 42, 34);
+      p.accent_border = Color::Rgb(172, 90, 66);
+      p.accent_ink = Color::Rgb(253, 186, 116);
+    } else {
+      p.accent_soft = Color::Rgb(44, 58, 82);
+      p.accent_border = Color::Rgb(86, 124, 184);
+      p.accent_ink = Color::Rgb(147, 197, 253);
+    }
   } else if (mode == OfficeThemeMode::EyeCare) {
     p.ribbon_tray = Color::Rgb(220, 235, 217);
     p.tab_strip = Color::Rgb(215, 231, 212);
@@ -115,6 +124,7 @@ OfficePalette PaletteFor(DocumentFormat fmt, OfficeThemeMode mode) {
     p.ink = Color::Rgb(30, 44, 34);
     p.ink_secondary = Color::Rgb(68, 88, 74);
     p.ink_muted = Color::Rgb(108, 128, 114);
+    p.ink_disabled = Color::Rgb(148, 168, 152);
   }
   return p;
 }
@@ -143,9 +153,13 @@ ThemeDefinition CompactInputTheme(Color accent, bool borderless, float font_size
   tf.border_width = borderless ? 0.0F : 1.0F;
   tf.focused_border_width = borderless ? 0.0F : 1.5F;
   tf.padding = borderless ? EdgeInsets::Symmetric(2.0F, 1.0F) : EdgeInsets::Symmetric(7.0F, 3.0F);
-  tf.outlined.background = (bg == Color::Transparent()) ? (borderless ? Color::Transparent() : Color::White()) : bg;
-  tf.outlined.border = borderless ? Color::Transparent() : Color::Rgb(212, 218, 226);
-  tf.outlined.hovered_border = borderless ? Color::Transparent() : Color::Rgb(165, 173, 184);
+  const bool light_ink = (0.299F * text_color.red + 0.587F * text_color.green + 0.114F * text_color.blue) > 0.55F;
+  const Color def_bg = light_ink ? Color::Rgb(30, 34, 42) : Color::White();
+  const Color def_border = light_ink ? Color::Rgb(70, 78, 92) : Color::Rgb(212, 218, 226);
+  const Color def_hover_border = light_ink ? Color::Rgb(104, 114, 132) : Color::Rgb(165, 173, 184);
+  tf.outlined.background = (bg == Color::Transparent()) ? (borderless ? Color::Transparent() : def_bg) : bg;
+  tf.outlined.border = borderless ? Color::Transparent() : def_border;
+  tf.outlined.hovered_border = borderless ? Color::Transparent() : def_hover_border;
   tf.outlined.focused_border = borderless ? Color::Transparent() : accent;
   tf.outlined.corner_radii = CornerRadii{borderless ? 2.0F : 4.0F};
   tf.outlined.minimum_height = min_height;
@@ -308,9 +322,9 @@ View OfficeIcon(IconKind kind, Color color, float size) {
         break;
       case IconKind::Printer:
         p.DrawBorder({w * 0.28F, h * 0.14F, w * 0.44F, h * 0.24F}, color, thin, CornerRadii{1.0F});
-        p.DrawBorder({w * 0.14F, h * 0.36F, w * 0.72F, h * 0.32F}, color, st, CornerRadii{2.0F});
-        p.DrawRect({w * 0.28F, h * 0.56F, w * 0.44F, h * 0.30F}, Color::White(), CornerRadii{1.0F});
+        p.DrawBorder({w * 0.14F, h * 0.36F, w * 0.72F, h * 0.30F}, color, st, CornerRadii{2.0F});
         p.DrawBorder({w * 0.28F, h * 0.56F, w * 0.44F, h * 0.30F}, color, st, CornerRadii{1.0F});
+        p.DrawLine({w * 0.36F, h * 0.68F}, {w * 0.64F, h * 0.68F}, color, thin);
         break;
       case IconKind::Paste:
         p.DrawBorder({w * 0.22F, h * 0.24F, w * 0.56F, h * 0.62F}, color, st, CornerRadii{1.5F});
@@ -667,6 +681,10 @@ View OfficeIcon(IconKind kind, Color color, float size) {
         p.DrawLine({w * 0.24F, h * 0.38F}, {w * 0.50F, h * 0.64F}, color, st);
         p.DrawLine({w * 0.50F, h * 0.64F}, {w * 0.76F, h * 0.38F}, color, st);
         break;
+      case IconKind::ChevronUp:
+        p.DrawLine({w * 0.24F, h * 0.62F}, {w * 0.50F, h * 0.36F}, color, st);
+        p.DrawLine({w * 0.50F, h * 0.36F}, {w * 0.76F, h * 0.62F}, color, st);
+        break;
       case IconKind::ZoomMinus:
         p.DrawLine({w * 0.22F, h * 0.50F}, {w * 0.78F, h * 0.50F}, color, st);
         break;
@@ -688,7 +706,7 @@ View OfficePopoverShell(View content, float width, const OfficePalette& pal) {
   return Column { std::move(content) }.With(
       Frame{.width = width},
       Padding(5.0F),
-      Background(Color::White()),
+      Background(pal.surface),
       Border(pal.border_strong, 1.0F),
       CornerRadius(7.0F),
       Shadow{.color = Color::Rgb(15, 23, 42, 0.14F), .blur_radius = 14.0F},
@@ -931,8 +949,13 @@ void ShowOfficeColorPopup(const PopupHandle& popup, const ViewHandle& anchor, co
     Views body;
     body.Add(
         Row {
-          Column {}.With(Frame{.width = 14.0F, .height = 14.0F}, Background(Color::White()),
-                         Border(pal.border_strong, 1.0F), CornerRadius(2.0F)),
+          Canvas([surf = pal.surface, br = pal.border_strong, danger = pal.danger](PaintContext& p, Size sz) {
+            const Rect r{0.5F, 0.5F, sz.width - 1.0F, sz.height - 1.0F};
+            p.DrawRect(r, surf, CornerRadii{2.0F});
+            p.DrawLine({r.x + 2.0F, r.y + r.height - 2.0F}, {r.x + r.width - 2.0F, r.y + 2.0F},
+                       danger, StrokeStyle{.width = 1.25F});
+            p.DrawBorder(r, br, StrokeStyle{.width = 1.0F}, CornerRadii{2.0F});
+          }).With(Frame{.width = 14.0F, .height = 14.0F}),
           Text(clear_label).Style(TextStyle{Font::System(11.5F), pal.ink}).With(Grow()),
           current_hex.empty() ? OfficeIcon(IconKind::Check, pal.accent, 12.0F)
                               : View(Column {}.With(Frame{.width = 12.0F})),
@@ -961,7 +984,7 @@ void ShowOfficeColorPopup(const PopupHandle& popup, const ViewHandle& anchor, co
             Column {}.With(
                 Frame{.width = 18.0F, .height = 18.0F},
                 Background(ParseHexColor(hs, Color::White())),
-                Border(sel ? pal.accent : Color::Rgb(198, 205, 214), sel ? 2.0F : 0.75F),
+                Border(sel ? pal.accent : pal.border_strong, sel ? 2.0F : 0.75F),
                 CornerRadius(2.5F),
                 PointerCursor(PointerCursorKind::Hand))
                 .OnClick([ctx, on_pick, hs] {
@@ -1121,7 +1144,7 @@ View RibbonGroup(View content, std::string title, const OfficePalette& pal, bool
 
 View FlatToolBtn(View icon, std::string label, const OfficePalette& pal, bool active, bool enabled,
                  std::function<void()> on_click, bool show_caret) {
-  const Color fg = !enabled ? Color::Rgb(178, 185, 194) : (active ? pal.accent_ink : pal.ink);
+  const Color fg = !enabled ? pal.ink_disabled : (active ? pal.accent_ink : pal.ink);
   Views lbl_row;
   lbl_row.Add(Text(std::move(label))
                   .LineLimit(1)
@@ -1150,7 +1173,7 @@ View FlatToolBtn(View icon, std::string label, const OfficePalette& pal, bool ac
 View MiniToggle(std::string label, const OfficePalette& pal, bool active, bool enabled,
                 FontWeight weight, FontSlant slant, TextDecoration deco,
                 std::function<void()> on_click, float width) {
-  const Color fg = !enabled ? Color::Rgb(178, 185, 194) : (active ? pal.accent_ink : pal.ink);
+  const Color fg = !enabled ? pal.ink_disabled : (active ? pal.accent_ink : pal.ink);
   return Row {
     Text(std::move(label)).Style(TextStyle{Font::System(11.5F).WithWeight(weight).WithSlant(slant), fg, deco}),
   }.With(
@@ -1168,7 +1191,7 @@ View MiniToggle(std::string label, const OfficePalette& pal, bool active, bool e
 
 View MiniIconToggle(IconKind icon, const OfficePalette& pal, bool active, bool enabled,
                     std::function<void()> on_click, float width) {
-  const Color fg = !enabled ? Color::Rgb(178, 185, 194) : (active ? pal.accent_ink : pal.ink_secondary);
+  const Color fg = !enabled ? pal.ink_disabled : (active ? pal.accent_ink : pal.ink_secondary);
   return Row {
     OfficeIcon(icon, fg, 14.0F),
   }.With(
@@ -1250,16 +1273,19 @@ View IconColorSplitBtn(IconKind icon, Color bar_color, const OfficePalette& pal,
 
 View StyleCard(std::string sample, std::string caption, float sample_sz, FontWeight sample_w,
                FontSlant slant, Color sample_col, bool active, const OfficePalette& pal,
-               std::function<void()> on_click) {
+               std::function<void()> on_click, bool monospace) {
+  const Font sample_font = monospace ? Font::Monospace(sample_sz).WithWeight(sample_w).WithSlant(slant)
+                                     : Font::System(sample_sz).WithWeight(sample_w).WithSlant(slant);
   return Column {
     Text(std::move(sample))
         .LineLimit(1)
-        .Style(TextStyle{Font::System(sample_sz).WithWeight(sample_w).WithSlant(slant), sample_col}),
+        .Style(TextStyle{sample_font, sample_col}),
     Text(std::move(caption))
         .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis)
         .Style(TextStyle{Font::System(9.5F), active ? pal.accent_ink : pal.ink_secondary}),
   }.With(
-      Frame{.width = 56.0F, .height = 44.0F},
+      Frame{.width = 58.0F, .height = 46.0F},
       Spacing(2.0F),
       Padding(EdgeInsets::Symmetric(4.0F, 3.0F)),
       MainAlign(MainAxisAlignment::Center),
@@ -1485,7 +1511,7 @@ public:
       else paint.DrawLine({pos, thickness - length}, {pos, thickness}, color, tick);
     };
     paint.PushClip(node.ContentBounds());
-    paint.DrawRect(strip(origin, extent), Color::Rgb(228, 233, 240));
+    paint.DrawRect(strip(origin, extent), pal.chrome_bg);
     paint.DrawRect(strip(start, std::max(0.0F, end - start)), pal.surface);
     const float step = (72.0F / 2.54F) * config_.page->point_scale;
     for (int i = 1; start + i * step < end; ++i) {
@@ -1500,13 +1526,38 @@ public:
     line(start, thickness, Vertical() ? pal.accent : pal.ink_muted);
     line(end, thickness, Vertical() ? pal.accent : pal.ink_muted);
     if (!Vertical()) {
-      paint.DrawRect({start - 3, 9, 6, 5}, pal.ink_muted, CornerRadii{1.0F});
-      paint.DrawRect({end - 3, 15, 6, 6}, pal.ink_muted, CornerRadii{1.0F});
+      auto draw_down_marker = [&](float cx, float top_y, Color fill, Color stroke) {
+        Path p;
+        p.MoveTo({cx - 4.0F, top_y});
+        p.LineTo({cx + 4.0F, top_y});
+        p.LineTo({cx + 4.0F, top_y + 4.0F});
+        p.LineTo({cx, top_y + 7.5F});
+        p.LineTo({cx - 4.0F, top_y + 4.0F});
+        p.Close();
+        paint.FillPath(p, fill);
+        paint.StrokePath(p, stroke, StrokeStyle{.width = 0.9F});
+      };
+      auto draw_up_marker = [&](float cx, float bot_y, Color fill, Color stroke) {
+        Path p;
+        p.MoveTo({cx, bot_y - 7.5F});
+        p.LineTo({cx + 4.0F, bot_y - 4.0F});
+        p.LineTo({cx + 4.0F, bot_y});
+        p.LineTo({cx - 4.0F, bot_y});
+        p.LineTo({cx - 4.0F, bot_y - 4.0F});
+        p.Close();
+        paint.FillPath(p, fill);
+        paint.StrokePath(p, stroke, StrokeStyle{.width = 0.9F});
+      };
       if (marks.paragraph) {
         PaintTabs(paint, marks.paragraph->tab_stops, start, end);
-        paint.DrawRect({marks.first.position - 3.5F, 2, 7, 6}, pal.accent, CornerRadii{1.5F});
-        paint.DrawRect({marks.left.position - 3.5F, 15, 7, 6}, pal.accent, CornerRadii{1.5F});
-        paint.DrawRect({marks.right.position - 3.5F, 9, 7, 5}, pal.accent, CornerRadii{1.5F});
+        // Word / WPS classic hourglass indent pointers (white fill + crisp slate/accent outline)
+        const Color m_fill = pal.surface;
+        const Color m_stroke = pal.ink_secondary;
+        draw_down_marker(marks.first.position, 2.0F, m_fill, m_stroke);
+        draw_up_marker(marks.left.position, 17.0F, m_fill, m_stroke);
+        paint.DrawRect({marks.left.position - 4.0F, 17.5F, 8.0F, 3.0F}, m_fill);
+        paint.DrawBorder({marks.left.position - 4.0F, 17.5F, 8.0F, 3.0F}, m_stroke, StrokeStyle{.width = 0.85F});
+        draw_up_marker(marks.right.position, 19.5F, m_fill, m_stroke);
       }
     }
     paint.PopClip();
@@ -1581,7 +1632,7 @@ private:
     for (const auto& ts : tabs) {
       const float tx = start + static_cast<float>(ts.position_pt) * config_.page->point_scale;
       if (tx < start || tx > end) continue;
-      const Color tc = Color::Rgb(31, 41, 55);
+      const Color tc = config_.palette.ink;
       const StrokeStyle ts_st{.width = 1.6F};
       const float by = kRulerThickness - 3.0F;
       switch (ts.align) {
@@ -2955,10 +3006,11 @@ View ColumnFilterPopoverBody(OfficeController controller, OfficePalette pal, Pop
   const std::string q_low = ToLowerAscii(query->text);
 
   Views check_rows;
-  const std::size_t limit = std::min<std::size_t>(vals.size(), 150);
-  for (std::size_t i = 0; i < limit; ++i) {
+  std::size_t shown = 0;
+  for (std::size_t i = 0; i < vals.size() && shown < 150; ++i) {
     const std::string& v = vals[i];
     if (!q_low.empty() && ToLowerAscii(v).find(q_low) == std::string::npos) continue;
+    ++shown;
     const bool checked = std::find(selected->begin(), selected->end(), v) != selected->end();
     check_rows.Add(Row {
       Text(checked ? "\xE2\x98\x91" : "\xE2\x98\x90")
@@ -3155,8 +3207,7 @@ View CustomMarginsPopoverBody(OfficeController controller, OfficePalette pal, Po
             const double b = ParseDoubleSafe(bot_v->text, 72.0);
             const double l = ParseDoubleSafe(left_v->text, 90.0);
             const double r = ParseDoubleSafe(right_v->text, 90.0);
-            controller.Word().SetPageMargins(l, 0.5 * (t + b));
-            controller.Word().SetHorizontalMargins(l, r);
+            controller.Word().SetPageMargins(t, r, b, l);
             ctx.Dismiss();
           }),
     }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 4.0F}), CrossAlign(CrossAxisAlignment::Center)),
@@ -3475,8 +3526,8 @@ View SlideMasterPopoverBody(OfficeController controller, OfficePalette pal, Popu
             .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
       }.With(Padding(EdgeInsets::Symmetric(14.0F, 5.0F)), Background(pal.accent), CornerRadius(4.0F),
              PointerCursor(PointerCursorKind::Hand))
-          .OnClick([controller, logo_val, hdr_val, ftr_val, acc_val, bg_val, num_st, ctx] {
-            SlideMaster m;
+          .OnClick([controller, cur, logo_val, hdr_val, ftr_val, acc_val, bg_val, num_st, ctx] {
+            SlideMaster m = cur;
             m.logo_text = logo_val->text;
             m.header_text = hdr_val->text;
             m.footer_text = ftr_val->text;
@@ -3540,14 +3591,27 @@ View OfficeBackstageView(OfficeController controller, OfficePalette pal) {
         .OnClick([controller] { controller.SetPrintPreviewOpen(true); }),
     Spacer(),
     Text(Tr(strings::bs_theme)).Style(TextStyle{Font::System(10.5F), Color::Rgb(255, 255, 255, 0.72F)}),
-    Row {
-      MiniToggle(Tr(strings::theme_light), pal, cur_theme == OfficeThemeMode::Light, true, FontWeight::Medium,
-                 FontSlant::Normal, TextDecoration::None, [controller] { controller.SetThemeMode(OfficeThemeMode::Light); }, 52.0F),
-      MiniToggle(Tr(strings::theme_dark), pal, cur_theme == OfficeThemeMode::Dark, true, FontWeight::Medium,
-                 FontSlant::Normal, TextDecoration::None, [controller] { controller.SetThemeMode(OfficeThemeMode::Dark); }, 52.0F),
-      MiniToggle(Tr(strings::theme_eyecare), pal, cur_theme == OfficeThemeMode::EyeCare, true, FontWeight::Medium,
-                 FontSlant::Normal, TextDecoration::None, [controller] { controller.SetThemeMode(OfficeThemeMode::EyeCare); }, 64.0F),
-    }.With(Spacing(4.0F)),
+    [&]() -> View {
+      auto theme_pill = [&](std::string lbl, OfficeThemeMode tm) -> View {
+        const bool active = (cur_theme == tm);
+        return Row {
+          Text(std::move(lbl)).Style(TextStyle{
+              Font::System(11.0F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Medium),
+              Color::White()}),
+        }.With(
+            Padding(EdgeInsets::Symmetric(8.0F, 5.0F)),
+            Background(active ? Color::Rgb(255, 255, 255, 0.28F) : Color::Rgb(255, 255, 255, 0.10F)),
+            Border(active ? Color::Rgb(255, 255, 255, 0.75F) : Color::Rgb(255, 255, 255, 0.22F), 1.0F),
+            CornerRadius(5.0F),
+            PointerCursor(PointerCursorKind::Hand))
+            .OnClick([controller, tm] { controller.SetThemeMode(tm); });
+      };
+      return Row {
+        theme_pill(Tr(strings::theme_light), OfficeThemeMode::Light),
+        theme_pill(Tr(strings::theme_dark), OfficeThemeMode::Dark),
+        theme_pill(Tr(strings::theme_eyecare), OfficeThemeMode::EyeCare),
+      }.With(Spacing(4.0F));
+    }(),
   }.With(Frame{.width = 210.0F}, Spacing(6.0F), Padding(16.0F), Background(pal.accent),
          CrossAlign(CrossAxisAlignment::Stretch));
 
@@ -3862,7 +3926,7 @@ View OfficePrintPreviewView(OfficeController controller, OfficePalette pal) {
             Frame{.width = canvas_w, .height = canvas_h},
             Shadow{.color = Color::Rgb(15, 23, 42, 0.16F), .blur_radius = 16.0F}),
       }.With(Padding(28.0F), MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center)))
-      .With(Grow(), Background(Color::Rgb(220, 225, 234)), ScrollBar());
+      .With(Grow(), Background(pal.desk_bg), ScrollBar());
 
   return Row {
     std::move(controls),

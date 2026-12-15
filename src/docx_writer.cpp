@@ -67,7 +67,8 @@ pugi::xml_node AppendDocxParagraph(pugi::xml_node parent,
                          const OfficeParagraph& p,
                          std::vector<std::pair<std::string, std::string>>& ext_links,
                          PageNumberFormat format = PageNumberFormat::SimpleNumber,
-                         CustomNumRegistry* num_reg = nullptr) {
+                         CustomNumRegistry* num_reg = nullptr,
+                         std::uint32_t* next_rev_id = nullptr) {
   const auto height = p.line_height;
   auto pnode = parent.append_child("w:p");
   const bool has_spacing = (p.space_before_pt > 0.01 || p.space_after_pt > 0.01 ||
@@ -146,23 +147,31 @@ pugi::xml_node AppendDocxParagraph(pugi::xml_node parent,
     }
   }
 
+  std::uint32_t fallback_rev_id = 1;
+  auto alloc_rev_id = [&]() -> std::uint32_t {
+    return next_rev_id ? (*next_rev_id)++ : fallback_rev_id++;
+  };
   for (const auto& run : p.runs) {
     pugi::xml_node container = pnode;
     if (!run.hyperlink.empty()) {
-      const std::string rid = "rLink" + std::to_string(ext_links.size() + 1);
-      ext_links.emplace_back(rid, run.hyperlink);
       container = pnode.append_child("w:hyperlink");
-      container.append_attribute("r:id") = rid.c_str();
+      if (run.hyperlink.front() == '#' && run.hyperlink.size() > 1) {
+        container.append_attribute("w:anchor") = run.hyperlink.substr(1).c_str();
+      } else {
+        const std::string rid = "rLink" + std::to_string(ext_links.size() + 1);
+        ext_links.emplace_back(rid, run.hyperlink);
+        container.append_attribute("r:id") = rid.c_str();
+      }
     }
     if (run.is_insertion) {
       auto ins = container.append_child("w:ins");
-      ins.append_attribute("w:id") = "1";
+      ins.append_attribute("w:id") = alloc_rev_id();
       ins.append_attribute("w:author") = run.revision_author.c_str();
       ins.append_attribute("w:date") = run.revision_date.c_str();
       container = ins;
     } else if (run.is_deletion) {
       auto del = container.append_child("w:del");
-      del.append_attribute("w:id") = "2";
+      del.append_attribute("w:id") = alloc_rev_id();
       del.append_attribute("w:author") = run.revision_author.c_str();
       del.append_attribute("w:date") = run.revision_date.c_str();
       container = del;
@@ -452,13 +461,14 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
   }
 
   CustomNumRegistry custom_nums;
+  std::uint32_t next_rev_id = 1;
   std::size_t section_index = 0;
   for (std::size_t i = 0; i < w->blocks.size(); ++i) {
     const auto& blk = w->blocks[i];
     if (blk.kind == BlockKind::SectionBreak) section_index = blk.section_index;
     const auto previous = body.last_child();
     if (blk.kind == BlockKind::Paragraph) {
-      AppendDocxParagraph(body, blk.paragraph, ext_links, PageNumberFormat::SimpleNumber, &custom_nums);
+      AppendDocxParagraph(body, blk.paragraph, ext_links, PageNumberFormat::SimpleNumber, &custom_nums, &next_rev_id);
     } else if (blk.kind == BlockKind::Table) {
       auto write_docx_table = [&](auto&& self, pugi::xml_node parent_node, const OfficeTable& table_data) -> void {
         auto tbl = parent_node.append_child("w:tbl");
@@ -589,7 +599,9 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
             } else if (cell.vertical_align == TableVerticalAlign::Bottom) {
               tcpr.append_child("w:vAlign").append_attribute("w:val") = "bottom";
             }
-            for (const auto& p : cell.paragraphs) AppendDocxParagraph(tc, p, ext_links);
+            for (const auto& p : cell.paragraphs) {
+              AppendDocxParagraph(tc, p, ext_links, PageNumberFormat::SimpleNumber, nullptr, &next_rev_id);
+            }
             for (const auto& nt : cell.nested_tables) self(self, tc, nt);
             // OOXML requires at least one <w:p> as the final child of <w:tc> (even after nested <w:tbl>).
             if (cell.paragraphs.empty() || !cell.nested_tables.empty()) {
@@ -699,7 +711,7 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
       const long long cx = static_cast<long long>(std::llround(w_pt * 12700.0));
       const long long cy = static_cast<long long>(std::llround(h_pt * 12700.0));
 
-      auto p = AppendDocxParagraph(body, blk.paragraph, ext_links);
+      auto p = AppendDocxParagraph(body, blk.paragraph, ext_links, PageNumberFormat::SimpleNumber, nullptr, &next_rev_id);
       auto drw = p.append_child("w:r").append_child("w:drawing");
       const bool floating = blk.image_wrap != ImageWrapMode::Inline;
       auto inl = drw.append_child(floating ? "wp:anchor" : "wp:inline");
@@ -728,7 +740,20 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
         if (blk.image_wrap == ImageWrapMode::SquareLeft || blk.image_wrap == ImageWrapMode::SquareRight) {
           inl.append_child("wp:wrapSquare").append_attribute("wrapText") = "bothSides";
         } else if (blk.image_wrap == ImageWrapMode::Tight) {
-          inl.append_child("wp:wrapTight").append_attribute("wrapText") = "bothSides";
+          auto wt = inl.append_child("wp:wrapTight");
+          wt.append_attribute("wrapText") = "bothSides";
+          auto poly = wt.append_child("wp:wrapPolygon");
+          poly.append_attribute("edited") = "0";
+          auto add_pt = [&](const char* tag, int x, int y) {
+            auto n = poly.append_child(tag);
+            n.append_attribute("x") = x;
+            n.append_attribute("y") = y;
+          };
+          add_pt("wp:start", 0, 0);
+          add_pt("wp:lineTo", 0, 21600);
+          add_pt("wp:lineTo", 21600, 21600);
+          add_pt("wp:lineTo", 21600, 0);
+          add_pt("wp:lineTo", 0, 0);
         } else if (blk.image_wrap == ImageWrapMode::TopAndBottom) {
           inl.append_child("wp:wrapTopAndBottom");
         } else {
@@ -823,7 +848,9 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
       if (blk.textbox_paragraphs.empty()) {
         txbx.append_child("w:p");
       } else {
-        for (const auto& tp : blk.textbox_paragraphs) AppendDocxParagraph(txbx, tp, ext_links);
+        for (const auto& tp : blk.textbox_paragraphs) {
+          AppendDocxParagraph(txbx, tp, ext_links, PageNumberFormat::SimpleNumber, nullptr, &next_rev_id);
+        }
       }
       wsp.append_child("wps:bodyPr");
     } else if (blk.kind == BlockKind::Chart) {
@@ -903,6 +930,23 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     }
   }
 
+  auto emit_part_link_rels = [&](const std::string& part_filename,
+                                 const std::vector<std::pair<std::string, std::string>>& links) {
+    if (links.empty()) return;
+    pugi::xml_document prels;
+    AddXmlDecl(prels);
+    auto rroot = prels.append_child("Relationships");
+    rroot.append_attribute("xmlns") = "http://schemas.openxmlformats.org/package/2006/relationships";
+    for (const auto& [rid, url] : links) {
+      auto r = rroot.append_child("Relationship");
+      r.append_attribute("Id") = rid.c_str();
+      r.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+      r.append_attribute("Target") = url.c_str();
+      r.append_attribute("TargetMode") = "External";
+    }
+    entries.push_back(MakeXmlEntry("word/_rels/" + part_filename + ".rels", prels, opts.compress));
+  };
+
   const PageSetup ps = !w->sections.empty() ? w->sections.back() : PageSetup{};
   auto sect = body.append_child("w:sectPr");
   for (bool footer : {false, true}) {
@@ -922,7 +966,9 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
       auto part_root = part.append_child(footer ? "w:ftr" : "w:hdr");
       part_root.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
       part_root.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-      for (const auto& p : paragraphs) AppendDocxParagraph(part_root, p, ext_links, w->page_number_format);
+      std::vector<std::pair<std::string, std::string>> part_links;
+      for (const auto& p : paragraphs) AppendDocxParagraph(part_root, p, part_links, w->page_number_format);
+      emit_part_link_rels(file, part_links);
       entries.push_back(MakeXmlEntry("word/" + file, part, opts.compress));
       auto ref = sect.append_child(footer ? "w:footerReference" : "w:headerReference");
       ref.append_attribute("w:type") = kind == HeaderFooterVariant::First ? "first" :
@@ -1173,6 +1219,8 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     AddXmlDecl(fndoc);
     auto fnroot = fndoc.append_child("w:footnotes");
     fnroot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    fnroot.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    std::vector<std::pair<std::string, std::string>> fn_links;
     {
       auto sep = fnroot.append_child("w:footnote");
       sep.append_attribute("w:type") = "separator";
@@ -1189,7 +1237,7 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
       const std::string fid = fn.id.empty() ? std::to_string(i + 1) : fn.id;
       node.append_attribute("w:id") = fid.c_str();
       for (std::size_t pi = 0; pi < fn.paragraphs.size(); ++pi) {
-        auto pn = AppendDocxParagraph(node, fn.paragraphs[pi], ext_links);
+        auto pn = AppendDocxParagraph(node, fn.paragraphs[pi], fn_links);
         if (pi == 0) {
           pugi::xml_node ins_before = pn.first_child();
           if (ins_before && std::string_view(ins_before.name()) == "w:pPr") ins_before = ins_before.next_sibling();
@@ -1201,6 +1249,7 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
         }
       }
     }
+    emit_part_link_rels("footnotes.xml", fn_links);
     entries.push_back(MakeXmlEntry("word/footnotes.xml", fndoc, opts.compress));
   }
 
@@ -1211,6 +1260,8 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
     AddXmlDecl(enddoc);
     auto enroot = enddoc.append_child("w:endnotes");
     enroot.append_attribute("xmlns:w") = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    enroot.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    std::vector<std::pair<std::string, std::string>> en_links;
     {
       auto sep = enroot.append_child("w:endnote");
       sep.append_attribute("w:type") = "separator";
@@ -1227,7 +1278,7 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
       const std::string eid = en.id.empty() ? std::to_string(i + 1) : en.id;
       node.append_attribute("w:id") = eid.c_str();
       for (std::size_t pi = 0; pi < en.paragraphs.size(); ++pi) {
-        auto pn = AppendDocxParagraph(node, en.paragraphs[pi], ext_links);
+        auto pn = AppendDocxParagraph(node, en.paragraphs[pi], en_links);
         if (pi == 0) {
           pugi::xml_node ins_before = pn.first_child();
           if (ins_before && std::string_view(ins_before.name()) == "w:pPr") ins_before = ins_before.next_sibling();
@@ -1239,6 +1290,7 @@ OfficeResult<Bytes> SerializeDocx(const OfficeDocument& doc, const WriteOptions&
         }
       }
     }
+    emit_part_link_rels("endnotes.xml", en_links);
     entries.push_back(MakeXmlEntry("word/endnotes.xml", enddoc, opts.compress));
   }
 

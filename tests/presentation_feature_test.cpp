@@ -1378,6 +1378,51 @@ void TestPptMorphInterpolationAndMultiLayoutMasterRoundTrip() {
   }
 }
 
+void TestPptMorphAlternateContentNotesAndConnectorZOrderRegressions() {
+  std::cout << "Running TestPptMorphAlternateContentNotesAndConnectorZOrderRegressions...\n";
+  OfficeController ctrl;
+  ctrl.Load(OfficeDocument::CreatePresentation("MorphAndNotes"));
+  auto ppt = ctrl.Presentation();
+  EXPECT(ppt.SetTransition(SlideTransitionEffect::Morph));
+  EXPECT(ppt.EditActiveSlideNotes("Speaker note line 1"));
+  EXPECT(ppt.AddShape(SlideShapeKind::RoundedRect));
+  const std::size_t s1 = ctrl.Document()->AsPresentation()->slides[0].elements.size() - 1;
+  EXPECT(ppt.AddShape(SlideShapeKind::Ellipse));
+  const std::size_t s2 = ctrl.Document()->AsPresentation()->slides[0].elements.size() - 1;
+  auto cxn = ppt.ConnectElements(s1, s2, 1, 3);
+  EXPECT(cxn.has_value());
+  // Reordering s1 to front must remap connector's start element index cleanly
+  EXPECT(ppt.ReorderElementZ(s1, true));
+  const auto& els = ctrl.Document()->AsPresentation()->slides[0].elements;
+  const std::size_t new_s1 = els.size() - 1;
+  bool found_remapped_cxn = false;
+  for (const auto& el : els) {
+    if (el.shape_kind == SlideShapeKind::Connector && el.connect_start_element == new_s1) {
+      found_remapped_cxn = true;
+    }
+  }
+  EXPECT(found_remapped_cxn);
+
+  // Verify Morph emits ECMA-376 mc:AlternateContent + p159:morph, notesSlide has nvGrpSpPr/grpSpPr, and Morph round-trips
+  auto saved = ctrl.Document()->SaveToBytes();
+  EXPECT(saved.Succeeded());
+  auto pkg = OfficePackage::Open(saved.Value());
+  EXPECT(pkg.Succeeded());
+  auto s1xml = pkg.Value().ReadPart("ppt/slides/slide1.xml");
+  EXPECT(s1xml.Succeeded());
+  const std::string s1s(reinterpret_cast<const char*>(s1xml.Value().data()), s1xml.Value().size());
+  EXPECT(s1s.find("mc:AlternateContent") != std::string::npos);
+  EXPECT(s1s.find("p159:morph") != std::string::npos);
+  auto n1xml = pkg.Value().ReadPart("ppt/notesSlides/notesSlide1.xml");
+  EXPECT(n1xml.Succeeded());
+  const std::string n1s(reinterpret_cast<const char*>(n1xml.Value().data()), n1xml.Value().size());
+  EXPECT(n1s.find("<p:nvGrpSpPr>") != std::string::npos && n1s.find("<p:grpSpPr/>") != std::string::npos);
+
+  auto reopened = OfficeDocument::Open(saved.Value());
+  EXPECT(reopened.Succeeded());
+  EXPECT(reopened.Value().AsPresentation()->slides[0].transition == SlideTransitionEffect::Morph);
+}
+
 } // namespace
 
 TEST_CASE("Presentation: Slide drawing styles", "[presentation]") { TestSlideDrawingStyles(); }
@@ -1397,5 +1442,6 @@ TEST_CASE("Presentation: Slide master placeholder inheritance and reset", "[pres
 TEST_CASE("Presentation: Editable SmartArt layouts, nodes, and OOXML round-trip", "[presentation][smartart]") { TestEditableSmartArtLayoutsNodesAndRoundTrip(); }
 TEST_CASE("Presentation: Gradient angle, snapping connectors, and media round-trip", "[presentation][gradient][connector]") { TestPptGradientAngleConnectorSnappingAndMediaRoundTrip(); }
 TEST_CASE("Presentation: Morph interpolation and multi-layout Slide Master round-trip", "[presentation][morph][master]") { TestPptMorphInterpolationAndMultiLayoutMasterRoundTrip(); }
+TEST_CASE("Presentation: Morph AlternateContent, notesSlide schema, and connector Z-order regressions", "[presentation][regression]") { TestPptMorphAlternateContentNotesAndConnectorZOrderRegressions(); }
 
 } // namespace office_test

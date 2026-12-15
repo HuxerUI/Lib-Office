@@ -22,16 +22,17 @@ std::string FormatPaintLabel(std::string pattern, std::string_view value) {
 namespace {
 
 Color SeriesPaletteColor(std::size_t idx, Color accent) {
+  // Cohesive Office chart palette (keeps document accent in slot 0 when provided)
   const std::array<Color, 6> colors = {{
       accent,
-      Color::Rgb(43, 87, 154),
-      Color::Rgb(210, 71, 38),
-      Color::Rgb(217, 119, 6),
-      Color::Rgb(124, 58, 237),
-      Color::Rgb(14, 165, 233),
+      Color::Rgb(68, 114, 196),
+      Color::Rgb(237, 125, 49),
+      Color::Rgb(112, 173, 71),
+      Color::Rgb(255, 192, 0),
+      Color::Rgb(91, 155, 213),
   }};
   const auto slot = idx % colors.size();
-  if (slot != 0 && colors[slot] == accent) return Color::Rgb(33, 115, 70);
+  if (slot != 0 && colors[slot] == accent) return Color::Rgb(165, 165, 165);
   return colors[slot];
 }
 
@@ -278,8 +279,8 @@ void PaintComboOrDualAxis(PaintContext& paint, const std::string& series_label, 
     return plot.y + plot.height - static_cast<float>(frac) * plot.height;
   };
 
-  // Gridlines + left & right axis ticks
-  const Color axis_col = Color::Rgb(190, 199, 212);
+  // Gridlines + left & right axis ticks (modern Office: clean horizontal gridlines + bottom category axis)
+  const Color axis_col = grid_line;
   constexpr int kTicks = 4;
   for (int t = 0; t <= kTicks; ++t) {
     const float frac = static_cast<float>(t) / static_cast<float>(kTicks);
@@ -302,6 +303,17 @@ void PaintComboOrDualAxis(PaintContext& paint, const std::string& series_label, 
   if (has_secondary) {
     paint.DrawLine({plot.x + plot.width, plot.y}, {plot.x + plot.width, plot.y + plot.height}, axis_col,
                    StrokeStyle{.width = 1.0F * scale});
+  }
+  if (!chart.primary_axis_title.empty()) {
+    paint.DrawText({area.x + 2.0F * scale, std::max(area.y, plot.y - 13.0F * scale), left_pad + 48.0F * scale, 12.0F * scale},
+                   chart.primary_axis_title, TextStyle{Font::System(7.5F * scale).WithWeight(FontWeight::SemiBold), muted},
+                   TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+  }
+  if (has_secondary && !chart.secondary_axis_title.empty()) {
+    paint.DrawText({plot.x + plot.width - 44.0F * scale, std::max(area.y, plot.y - 13.0F * scale),
+                    right_pad + 42.0F * scale, 12.0F * scale},
+                   chart.secondary_axis_title, TextStyle{Font::System(7.5F * scale).WithWeight(FontWeight::SemiBold), muted},
+                   TextLayoutOptions{.align = TextAlign::Trailing, .vertical_align = TextVerticalAlign::Center});
   }
 
   const float slot_w = plot.width / static_cast<float>(count);
@@ -598,13 +610,21 @@ void PaintTrendlineOverlay(PaintContext& paint, const OfficeChart& chart, Rect a
   if (!chart.show_trendline || chart.values.size() < 2) return;
   double slope = 0.0, intercept = 0.0;
   if (!ComputeLinearTrendline(chart.values, slope, intercept)) return;
-  double min_v = 0.0, max_v = 0.0;
-  for (double v : chart.values) {
-    if (!std::isfinite(v)) continue;
-    min_v = std::min(min_v, v);
-    max_v = std::max(max_v, v);
+  double raw_min = 0.0, raw_max = 0.0;
+  bool init = false;
+  auto acc = [&](const std::vector<double>& vals) {
+    for (double v : vals) {
+      if (!std::isfinite(v)) continue;
+      if (!init) { raw_min = raw_max = v; init = true; }
+      else { raw_min = std::min(raw_min, v); raw_max = std::max(raw_max, v); }
+    }
+  };
+  acc(chart.values);
+  for (const auto& es : chart.extra_series) {
+    if (!es.secondary_axis) acc(es.values);
   }
-  if (max_v <= min_v) max_v = min_v + 1.0;
+  double min_v = 0.0, max_v = 1.0;
+  ComputeAxisRange(raw_min, raw_max, min_v, max_v);
   const float pad_l = 38.0F * scale, pad_r = 12.0F * scale, pad_t = 18.0F * scale, pad_b = 24.0F * scale;
   if (area.width <= pad_l + pad_r + 16.0F * scale || area.height <= pad_t + pad_b + 16.0F * scale) return;
   const Rect plot{area.x + pad_l, area.y + pad_t, area.width - pad_l - pad_r, area.height - pad_t - pad_b};
@@ -649,6 +669,7 @@ void PaintOfficeChartPlot(PaintContext& paint,
 
   if (chart.IsComboOrDualAxis()) {
     PaintComboOrDualAxis(paint, series_label, chart, area, scale, primary, ink, muted, grid_line);
+    PaintTrendlineOverlay(paint, chart, area, scale, primary);
     return;
   }
 

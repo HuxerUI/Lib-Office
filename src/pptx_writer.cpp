@@ -153,7 +153,29 @@ void EmitDrawingParagraphs(pugi::xml_node tx_body, const SlideElement& el,
           rpr.append_child("a:hlinkClick").append_attribute("r:id") = hl_rid.c_str();
         }
       }
-      ar.append_child("a:t").text().set(run.text.c_str());
+      if (run.text.find('\n') == std::string::npos) {
+        ar.append_child("a:t").text().set(run.text.c_str());
+      } else {
+        std::size_t pos = 0;
+        bool first_seg = true;
+        while (pos <= run.text.size()) {
+          const std::size_t nl = run.text.find('\n', pos);
+          const std::string seg = (nl == std::string::npos) ? run.text.substr(pos) : run.text.substr(pos, nl - pos);
+          if (first_seg) {
+            ar.append_child("a:t").text().set(seg.c_str());
+            first_seg = false;
+          } else {
+            ap.append_child("a:br");
+            if (!seg.empty()) {
+              auto ar2 = ap.append_child("a:r");
+              ar2.append_copy(rpr);
+              ar2.append_child("a:t").text().set(seg.c_str());
+            }
+          }
+          if (nl == std::string::npos) break;
+          pos = nl + 1;
+        }
+      }
     }
   }
 }
@@ -273,7 +295,6 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
   } else {
     masters.emplace_back("ppt/slideMasters/slideMaster1.xml");
     add_ovr("/ppt/slideMasters/slideMaster1.xml", "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml");
-    add_ovr("/ppt/slideLayouts/slideLayout1.xml", "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml");
     add_ovr("/ppt/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml");
     const char* kThemeXml =
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
@@ -1002,10 +1023,10 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
           auto pg = sp_pr.append_child("a:prstGeom");
           pg.append_attribute("prst") = "rect";
           pg.append_child("a:avLst");
-          if (!el.stroke_rgb.empty()) {
+          if (const std::string srgb = NormalizeRgb6(el.stroke_rgb); !srgb.empty()) {
             auto line = sp_pr.append_child("a:ln");
             line.append_attribute("w") = "38100";
-            line.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = el.stroke_rgb.c_str();
+            line.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = srgb.c_str();
           }
           if (el.has_shadow) {
             auto shadow = sp_pr.append_child("a:effectLst").append_child("a:outerShdw");
@@ -1225,13 +1246,27 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
 
     // Slide transition
     if (slide.transition != SlideTransitionEffect::None) {
-      auto tr = sroot.append_child("p:transition");
-      tr.append_attribute("spd") = "med";
-      if (slide.transition == SlideTransitionEffect::Fade) tr.append_child("p:fade");
-      else if (slide.transition == SlideTransitionEffect::Push) tr.append_child("p:push").append_attribute("dir") = "l";
-      else if (slide.transition == SlideTransitionEffect::Wipe) tr.append_child("p:wipe").append_attribute("dir") = "l";
-      else if (slide.transition == SlideTransitionEffect::Zoom) tr.append_child("p:zoom").append_attribute("dir") = "in";
-      else if (slide.transition == SlideTransitionEffect::Morph) tr.append_child("p:morph");
+      if (slide.transition == SlideTransitionEffect::Morph) {
+        auto ac = sroot.append_child("mc:AlternateContent");
+        ac.append_attribute("xmlns:mc") = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+        auto choice = ac.append_child("mc:Choice");
+        choice.append_attribute("xmlns:p159") = "http://schemas.microsoft.com/office/powerpoint/2015/09/main";
+        choice.append_attribute("Requires") = "p159";
+        auto tr = choice.append_child("p:transition");
+        tr.append_attribute("spd") = "med";
+        tr.append_child("p159:morph").append_attribute("option") = "byObject";
+        auto fb = ac.append_child("mc:Fallback");
+        auto ftr = fb.append_child("p:transition");
+        ftr.append_attribute("spd") = "med";
+        ftr.append_child("p:fade");
+      } else {
+        auto tr = sroot.append_child("p:transition");
+        tr.append_attribute("spd") = "med";
+        if (slide.transition == SlideTransitionEffect::Fade) tr.append_child("p:fade");
+        else if (slide.transition == SlideTransitionEffect::Push) tr.append_child("p:push").append_attribute("dir") = "l";
+        else if (slide.transition == SlideTransitionEffect::Wipe) tr.append_child("p:wipe").append_attribute("dir") = "l";
+        else if (slide.transition == SlideTransitionEffect::Zoom) tr.append_child("p:zoom").append_attribute("dir") = "in";
+      }
     }
 
     // Native PresentationML <p:timing> click-step animation sequence
@@ -1315,13 +1350,22 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       auto nroot = ndoc.append_child("p:notes");
       nroot.append_attribute("xmlns:p") = "http://schemas.openxmlformats.org/presentationml/2006/main";
       nroot.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
-      auto sp = nroot.append_child("p:cSld").append_child("p:spTree").append_child("p:sp");
+      auto ntree = nroot.append_child("p:cSld").append_child("p:spTree");
+      auto nnvg = ntree.append_child("p:nvGrpSpPr");
+      auto ngcnv = nnvg.append_child("p:cNvPr");
+      ngcnv.append_attribute("id") = "1";
+      ngcnv.append_attribute("name") = "";
+      nnvg.append_child("p:cNvGrpSpPr");
+      nnvg.append_child("p:nvPr");
+      ntree.append_child("p:grpSpPr");
+      auto sp = ntree.append_child("p:sp");
       auto nv = sp.append_child("p:nvSpPr");
       auto cnv = nv.append_child("p:cNvPr");
       cnv.append_attribute("id") = "2";
       cnv.append_attribute("name") = "Notes";
       nv.append_child("p:cNvSpPr");
       nv.append_child("p:nvPr").append_child("p:ph").append_attribute("type") = "body";
+      sp.append_child("p:spPr");
       auto txb = sp.append_child("p:txBody");
       txb.append_child("a:bodyPr");
       txb.append_child("a:lstStyle");
@@ -1435,7 +1479,18 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       auto a = ca_root.append_child("p:cmAuthor");
       a.append_attribute("id") = static_cast<unsigned long long>(ai);
       a.append_attribute("name") = aname.c_str();
-      a.append_attribute("initials") = aname.substr(0, std::min<std::size_t>(2, aname.size())).c_str();
+      auto utf8_prefix_chars = [](std::string_view s, std::size_t max_cp) {
+        std::size_t i = 0, cp = 0;
+        while (i < s.size() && cp < max_cp) {
+          const unsigned char c = static_cast<unsigned char>(s[i]);
+          std::size_t len = (c < 0x80) ? 1 : (c < 0xE0) ? 2 : (c < 0xF0) ? 3 : 4;
+          if (i + len > s.size()) break;
+          i += len;
+          ++cp;
+        }
+        return std::string(s.substr(0, i));
+      };
+      a.append_attribute("initials") = utf8_prefix_chars(aname, 2).c_str();
       a.append_attribute("lastIdx") = "1";
       a.append_attribute("clrIdx") = static_cast<unsigned long long>(ai % 8);
     }

@@ -593,7 +593,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                       [controller, sel_block, cc] { controller.Word().InsertTableColumn(sel_block, cc, false); }),
           FlatToolBtn(OfficeIcon(IconKind::ColPlus, pal.accent, 16.0F), Tr(strings::tbl_col_right), pal, false, true,
                       [controller, sel_block, cc] { controller.Word().InsertTableColumn(sel_block, cc, true); }),
-          FlatToolBtn(OfficeIcon(IconKind::Table, can_merge_cells ? pal.accent : Color::Rgb(178, 185, 194), 15.0F),
+          FlatToolBtn(OfficeIcon(IconKind::Table, can_merge_cells ? pal.accent : pal.ink_disabled, 15.0F),
                       Tr(strings::tbl_merge), pal, false, can_merge_cells,
                       [controller, sel_block] { controller.Word().MergeSelectedTableCells(sel_block); }),
           FlatToolBtn(OfficeIcon(IconKind::Grid, pal.accent, 15.0F), Tr(strings::tbl_split), pal, false, true,
@@ -680,9 +680,9 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
     // Home Tab
     groups.Add(RibbonGroup(
         Row {
-          FlatToolBtn(OfficeIcon(IconKind::Undo, can_undo ? pal.ink : Color::Rgb(178, 185, 194), 16.0F),
+          FlatToolBtn(OfficeIcon(IconKind::Undo, can_undo ? pal.ink : pal.ink_disabled, 16.0F),
                       Tr(strings::btn_undo), pal, false, can_undo, [controller] { controller.Undo(); }),
-          FlatToolBtn(OfficeIcon(IconKind::Redo, can_redo ? pal.ink : Color::Rgb(178, 185, 194), 16.0F),
+          FlatToolBtn(OfficeIcon(IconKind::Redo, can_redo ? pal.ink : pal.ink_disabled, 16.0F),
                       Tr(strings::btn_redo), pal, false, can_redo, [controller] { controller.Redo(); }),
           FlatToolBtn(OfficeIcon(IconKind::Copy, pal.ink, 15.0F), Tr(strings::btn_copy), pal, false, true, do_copy),
           fmt == DocumentFormat::Xlsx
@@ -828,12 +828,12 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                     ShowOfficeColorPopup(popup, highlight_anchor, pal, cur_hl, clr, th, st,
                                          [controller](std::string hex) { controller.Word().SetHighlight(std::move(hex)); });
                   }),
-              MiniToggle("Aa", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+              MiniToggle("\xE2\x86\x98", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
                          [popup, font_anchor, pal, controller] {
                            popup.Show(font_anchor, [controller, pal](PopupContext ctx) -> View {
                              return OfficePopoverShell(FontSettingsPopoverBody(controller, pal, ctx), 320.0F, pal);
                            }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
-                         }, 26.0F),
+                         }, 22.0F),
             }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),
           }.With(Spacing(4.0F)),
           Tr(strings::grp_font), pal));
@@ -935,19 +935,19 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
       // Sunken Office Style Gallery Well
       groups.Add(RibbonGroup(
           Row {
-            StyleCard("AaBb", Tr(strings::style_normal), 12.5F, FontWeight::Regular, FontSlant::Normal, pal.ink,
+            StyleCard("AaBb", Tr(strings::style_normal), 12.0F, FontWeight::Regular, FontSlant::Normal, pal.ink,
                       heading == 0 && cur_style != "Quote" && cur_style != "Code", pal,
                       [controller] { controller.Word().SetHeading(0); }),
-            StyleCard("AaBb", Tr(strings::style_h1), 14.0F, FontWeight::Bold, FontSlant::Normal, pal.accent_ink,
+            StyleCard("AaBb", Tr(strings::style_h1), 15.5F, FontWeight::Bold, FontSlant::Normal, pal.accent_ink,
                       heading == 1, pal, [controller] { controller.Word().SetHeading(1); }),
-            StyleCard("AaBb", Tr(strings::style_h2), 13.0F, FontWeight::SemiBold, FontSlant::Normal, pal.accent_ink,
+            StyleCard("AaBb", Tr(strings::style_h2), 13.5F, FontWeight::SemiBold, FontSlant::Normal, pal.accent_ink,
                       heading == 2, pal, [controller] { controller.Word().SetHeading(2); }),
-            StyleCard("AaBb", Tr(strings::style_h3), 12.0F, FontWeight::SemiBold, FontSlant::Normal, pal.ink,
+            StyleCard("AaBb", Tr(strings::style_h3), 12.0F, FontWeight::SemiBold, FontSlant::Normal, pal.ink_secondary,
                       heading == 3, pal, [controller] { controller.Word().SetHeading(3); }),
             StyleCard("\"Aa\"", Tr(strings::style_quote), 12.0F, FontWeight::Regular, FontSlant::Italic, pal.ink_secondary,
                       cur_style == "Quote", pal, [controller] { controller.Word().SetQuoteStyle(); }),
             StyleCard("</>", Tr(strings::style_code), 11.5F, FontWeight::Medium, FontSlant::Normal, pal.accent,
-                      cur_style == "Code", pal, [controller] { controller.Word().SetCodeStyle(); }),
+                      cur_style == "Code", pal, [controller] { controller.Word().SetCodeStyle(); }, true),
           }.With(Spacing(3.0F), Padding(3.0F), Background(pal.surface_alt), Border(pal.hairline, 1.0F), CornerRadius(6.0F)),
           Tr(strings::grp_styles), pal));
 
@@ -2113,7 +2113,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
       }
       Views tr_btns;
       for (const auto id : {SlideTransitionEffect::None, SlideTransitionEffect::Fade, SlideTransitionEffect::Push,
-                            SlideTransitionEffect::Wipe, SlideTransitionEffect::Zoom}) {
+                            SlideTransitionEffect::Wipe, SlideTransitionEffect::Zoom, SlideTransitionEffect::Morph}) {
         tr_btns.Add(FlatToolBtn(OfficeIcon(IconKind::Sparkle, cur_tr == id ? pal.accent : pal.ink_secondary, 16.0F),
                                 Tr(SlideTransitionLabel(id)), pal, cur_tr == id, true,
                                 [controller, id] { controller.Presentation().SetTransition(id); }));
@@ -2154,6 +2154,9 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             FlatToolBtn(OfficeIcon(IconKind::Close, cur_anim == EntranceAnimation::FadeOut ? pal.danger : pal.ink_secondary, 15.0F),
                         "Fade Out", pal, has_el && cur_anim == EntranceAnimation::FadeOut, has_el,
                         [controller] { controller.Presentation().SetSelectedElementAnimation(EntranceAnimation::FadeOut); }),
+            FlatToolBtn(OfficeIcon(IconKind::ChevronRight, cur_anim == EntranceAnimation::MotionPath ? pal.accent : pal.ink_secondary, 15.0F),
+                        "Motion Path", pal, has_el && cur_anim == EntranceAnimation::MotionPath, has_el,
+                        [controller] { controller.Presentation().SetSelectedElementAnimation(EntranceAnimation::MotionPath); }),
           }.With(Spacing(3.0F)),
           Tr(strings::grp_animations), pal, false));
     }
@@ -2172,7 +2175,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
           FlatToolBtn(OfficeIcon(IconKind::Notes, pal.accent, 16.0F), Tr(strings::btn_presenter_view), pal,
                       controller.Presentation().PresenterViewMode(), true,
                       [controller] {
-                        controller.Presentation().SetPresenterViewMode(!controller.Presentation().PresenterViewMode());
+                        controller.Presentation().SetPresenterViewMode(true);
                         controller.Presentation().SetPresenting(true);
                       }),
         }.With(Spacing(6.0F)),
@@ -2220,9 +2223,14 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             FlatToolBtn(OfficeIcon(IconKind::LineSpacing, pal.accent, 16.0F), Tr(strings::btn_fmt_marks), pal,
                         controller.Word().ShowFormattingMarks(), true,
                         [controller] { controller.Word().SetShowFormattingMarks(!controller.Word().ShowFormattingMarks()); }),
+            FlatToolBtn(OfficeIcon(IconKind::Sorter, pal.accent, 16.0F), "Split", pal,
+                        controller.Word().SplitView(), true,
+                        [controller] { controller.Word().SetSplitView(!controller.Word().SplitView()); }),
           }.With(Spacing(3.0F)),
           Tr(strings::grp_doc_views), pal));
     } else if (fmt == DocumentFormat::Xlsx) {
+      const bool sheet_prot = controller.Spreadsheet().IsActiveSheetProtected();
+      const bool pbp_on = controller.Spreadsheet().PageBreakPreviewMode();
       groups.Add(RibbonGroup(
           Row {
             FlatToolBtn(OfficeIcon(IconKind::Grid, pal.accent, 16.0F), Tr(strings::btn_gridlines), pal, controller.Spreadsheet().ShowGridLines(), true,
@@ -2233,6 +2241,14 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                         [controller] { controller.Spreadsheet().ToggleFreezeTopRow(); }),
             FlatToolBtn(OfficeIcon(IconKind::Freeze, pal.accent, 16.0F), Tr(strings::ctx_freeze_col), pal, controller.Spreadsheet().IsFirstColumnFrozen(), true,
                         [controller] { controller.Spreadsheet().ToggleFreezeFirstColumn(); }),
+            FlatToolBtn(OfficeIcon(IconKind::PageLayout, pal.accent, 16.0F), "Page Break", pal, pbp_on, true,
+                        [controller, pbp_on] { controller.Spreadsheet().SetPageBreakPreviewMode(!pbp_on); }),
+            FlatToolBtn(OfficeIcon(IconKind::CheckList, sheet_prot ? pal.danger : pal.accent, 16.0F),
+                        sheet_prot ? "Unprotect" : "Protect Sheet", pal, sheet_prot, true,
+                        [controller, sheet_prot] {
+                          if (sheet_prot) controller.Spreadsheet().UnprotectActiveSheet({});
+                          else controller.Spreadsheet().ProtectActiveSheet({});
+                        }),
           }.With(Spacing(3.0F)),
           Tr(strings::grp_window), pal));
     } else if (fmt == DocumentFormat::Pptx) {
@@ -2266,16 +2282,11 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
   }
 
   const bool collapsed = controller.RibbonCollapsed();
-  const std::size_t undo_depth = controller.UndoCount();
   const bool fp_locked = controller.FormatPainterLocked();
-  tab_row.Add(Spacer());
   // Quick Access Toolbar (QAT) & Ribbon Collapse Toggle
   tab_row.Add(Row {
     MiniIconToggle(IconKind::Undo, pal, false, can_undo, [controller] { controller.Undo(); }),
     MiniIconToggle(IconKind::Redo, pal, false, can_redo, [controller] { controller.Redo(); }),
-    MiniToggle(undo_depth > 0 ? std::to_string(undo_depth) : std::string("0"), pal, false, undo_depth > 0,
-               FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-               [controller] { controller.Undo(); }, 26.0F),
     MiniIconToggle(IconKind::Brush, pal, fp_locked || has_fmt_copied, true,
                    [controller, fp_locked, has_fmt_copied] {
                      if (!has_fmt_copied) {
@@ -2287,8 +2298,8 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                    }),
     MiniIconToggle(IconKind::Printer, pal, controller.PrintPreviewOpen(), true,
                    [controller] { controller.SetPrintPreviewOpen(!controller.PrintPreviewOpen()); }),
-    MiniToggle(collapsed ? "v" : "^", pal, collapsed, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-               [controller, collapsed] { controller.SetRibbonCollapsed(!collapsed); }, 24.0F),
+    MiniIconToggle(collapsed ? IconKind::ChevronDown : IconKind::ChevronUp, pal, collapsed, true,
+                   [controller, collapsed] { controller.SetRibbonCollapsed(!collapsed); }, 24.0F),
   }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)));
 
   Views ribbon_col;
@@ -2309,7 +2320,7 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
           .With(
               Frame{.height = 80.0F},
               Background(pal.surface),
-              Border(Color::Rgb(210, 217, 227), 1.0F),
+              Border(pal.border_strong, 1.0F),
               CornerRadius(8.0F),
               Shadow{.color = Color::Rgb(15, 23, 42, 0.06F), .blur_radius = 4.0F}),
     }.With(

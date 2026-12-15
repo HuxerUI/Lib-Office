@@ -83,15 +83,44 @@ Ole2ProbeInfo ProbeOle2Container(std::span<const std::byte> data) noexcept {
     if (std::to_integer<std::uint8_t>(data[i]) != kOle2Magic[i]) return info;
   }
   info.is_ole2 = true;
-  if (ContainsUtf16LeAscii(data, "EncryptionInfo") ||
-      ContainsUtf16LeAscii(data, "EncryptedPackage")) {
+  auto match_span = [](std::span<const std::byte> s, std::string_view needle) noexcept {
+    return ContainsUtf16LeAscii(s, needle);
+  };
+  // Also inspect the CFBF first directory sector directly when it sits past the first 256 KiB
+  std::span<const std::byte> dir_slice{};
+  if (data.size() >= 512) {
+    const auto le16 = [&](std::size_t off) -> std::uint16_t {
+      return static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(data[off]) |
+                                        (static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(data[off + 1])) << 8));
+    };
+    const auto le32 = [&](std::size_t off) -> std::uint32_t {
+      return static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(data[off])) |
+             (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(data[off + 1])) << 8) |
+             (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(data[off + 2])) << 16) |
+             (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(data[off + 3])) << 24);
+    };
+    const std::uint16_t sec_shift = le16(30);
+    const std::uint32_t dir_sec = le32(48);
+    if ((sec_shift == 9 || sec_shift == 12) && dir_sec < 0xFFFFFFFAu) {
+      const std::size_t sec_size = std::size_t{1} << sec_shift;
+      const std::uint64_t dir_off = (static_cast<std::uint64_t>(dir_sec) + 1ULL) * sec_size;
+      if (dir_off < data.size()) {
+        dir_slice = data.subspan(static_cast<std::size_t>(dir_off),
+                                 std::min<std::size_t>(data.size() - static_cast<std::size_t>(dir_off), sec_size * 4));
+      }
+    }
+  }
+  auto has_stream = [&](std::string_view needle) noexcept {
+    return match_span(data, needle) || (!dir_slice.empty() && match_span(dir_slice, needle));
+  };
+  if (has_stream("EncryptionInfo") || has_stream("EncryptedPackage")) {
     info.is_encrypted_ooxml = true;
     info.legacy_hint = "encrypted-ooxml";
-  } else if (ContainsUtf16LeAscii(data, "WordDocument")) {
+  } else if (has_stream("WordDocument")) {
     info.legacy_hint = "doc";
-  } else if (ContainsUtf16LeAscii(data, "Workbook") || ContainsUtf16LeAscii(data, "Book")) {
+  } else if (has_stream("Workbook") || has_stream("Book")) {
     info.legacy_hint = "xls";
-  } else if (ContainsUtf16LeAscii(data, "PowerPoint Document")) {
+  } else if (has_stream("PowerPoint Document")) {
     info.legacy_hint = "ppt";
   } else {
     info.legacy_hint = "ole2";
@@ -237,8 +266,14 @@ OfficeResult<ZipStore> ZipStore::OpenFilePath(std::string_view utf8_path,
       filled += n.Value();
     }
     header.resize(filled);
-    const auto ole2 = ProbeOle2Container(header);
+    auto ole2 = ProbeOle2Container(header);
     if (ole2.is_ole2) {
+      // If the CFBF directory sector sits past the first 64 KiB, read the full file to probe it accurately
+      if (!ole2.is_encrypted_ooxml && ole2.legacy_hint == "ole2" && filled == header.size()) {
+        if (auto full = file.ReadBytes(); full.Succeeded()) {
+          ole2 = ProbeOle2Container(full.Value());
+        }
+      }
       if (ole2.is_encrypted_ooxml) {
         return OfficeResult<ZipStore>::Failure(
             {OfficeErrorCode::EncryptedDocument,

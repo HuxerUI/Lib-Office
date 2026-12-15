@@ -122,9 +122,11 @@ std::string SpreadsheetController::ActiveFormulaBarText() const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return {};
   const auto& sheets = impl_->doc->AsWorkbook()->sheets;
   if (impl_->active_sheet >= sheets.size()) return {};
-  const OfficeCell* c =
-      sheets[impl_->active_sheet].CellAt(impl_->active_cell.anchor_row, impl_->active_cell.anchor_col);
-  return c ? c->FormulaBarText() : std::string{};
+  const auto& ws = sheets[impl_->active_sheet];
+  const OfficeCell* c = ws.CellAt(impl_->active_cell.anchor_row, impl_->active_cell.anchor_col);
+  if (!c) return {};
+  if (ws.protection.enabled && c->formula_hidden && !c->formula.empty()) return {};
+  return c->FormulaBarText();
 }
 
 SelectionMetrics SpreadsheetController::ActiveSelectionMetrics() const {
@@ -392,6 +394,16 @@ bool SpreadsheetController::AutoFill(CellRange source, CellRange destination) co
   if (dst_r0 > dst_r1) std::swap(dst_r0, dst_r1);
   if (dst_c0 > dst_c1) std::swap(dst_c0, dst_c1);
   if (src_r0 == dst_r0 && src_r1 == dst_r1 && src_c0 == dst_c0 && src_c1 == dst_c1) return false;
+  const auto& ws_chk = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  if (ws_chk.protection.enabled) {
+    for (std::uint32_t r = dst_r0; r <= dst_r1; ++r) {
+      for (std::uint32_t c = dst_c0; c <= dst_c1; ++c) {
+        if (r >= src_r0 && r <= src_r1 && c >= src_c0 && c <= src_c1) continue;
+        const OfficeCell* existing = ws_chk.CellAt(r, c);
+        if (!existing || existing->locked) return false;
+      }
+    }
+  }
 
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
@@ -997,6 +1009,8 @@ bool SpreadsheetController::IsAutoFilterEnabled() const {
 bool SpreadsheetController::ToggleAutoFilter() const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const auto& prot = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection;
+  if (prot.enabled && !prot.allow_filter) return false;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   if (ws.auto_filter_ref.empty()) {
@@ -1016,6 +1030,8 @@ bool SpreadsheetController::ToggleAutoFilter() const {
 bool SpreadsheetController::ApplyColumnFilter(std::uint32_t col, std::vector<std::string> allowed_values) const {
   if (col == 0 || !impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const auto& prot = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection;
+  if (prot.enabled && !prot.allow_filter) return false;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   if (ws.auto_filter_ref.empty()) {
@@ -1323,6 +1339,7 @@ bool SpreadsheetController::RenameActiveSheet(std::string new_name) const {
 bool SpreadsheetController::InsertRowAtSelection() const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection.enabled) return false;
   impl_->PushUndoAndDetach();
   impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].InsertRow(impl_->active_cell.anchor_row);
   impl_->dirty = true;
@@ -1333,6 +1350,7 @@ bool SpreadsheetController::InsertRowAtSelection() const {
 bool SpreadsheetController::DeleteRowAtSelection() const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection.enabled) return false;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   const std::uint32_t target = impl_->active_cell.anchor_row;
@@ -1359,6 +1377,7 @@ bool SpreadsheetController::DeleteRowAtSelection() const {
 bool SpreadsheetController::InsertColumnAtSelection() const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection.enabled) return false;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   const std::uint32_t target = impl_->active_cell.anchor_col;
@@ -1381,6 +1400,8 @@ bool SpreadsheetController::InsertColumnAtSelection() const {
 bool SpreadsheetController::SortActiveSheetByColumn(bool ascending) const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const auto& prot = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection;
+  if (prot.enabled && !prot.allow_sort) return false;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   const std::uint32_t sort_col = impl_->active_cell.anchor_col;
@@ -1589,6 +1610,15 @@ bool SpreadsheetController::ClearActiveCell() const {
   if (r0 == r1 && c0 == c1) {
     return CommitFormulaBar({});
   }
+  const auto& ws_chk = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  if (ws_chk.protection.enabled) {
+    for (std::uint32_t r = r0; r <= r1; ++r) {
+      for (std::uint32_t c = c0; c <= c1; ++c) {
+        const OfficeCell* existing = ws_chk.CellAt(r, c);
+        if (existing && existing->locked) return false;
+      }
+    }
+  }
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   for (std::uint32_t r = r0; r <= r1; ++r) {
@@ -1668,8 +1698,18 @@ bool SpreadsheetController::DeleteActiveSheet() const {
   if (impl_->doc->AsWorkbook()->sheets.size() <= 1) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   impl_->PushUndoAndDetach();
+  const std::size_t removed_idx = impl_->active_sheet;
   auto& sheets = impl_->doc->AsWorkbook()->sheets;
-  sheets.erase(sheets.begin() + static_cast<std::ptrdiff_t>(impl_->active_sheet));
+  sheets.erase(sheets.begin() + static_cast<std::ptrdiff_t>(removed_idx));
+  for (auto& s : sheets) {
+    for (auto& pt : s.pivot_tables) {
+      if (pt.source_sheet_index > removed_idx) {
+        --pt.source_sheet_index;
+      } else if (pt.source_sheet_index == removed_idx && !sheets.empty()) {
+        pt.source_sheet_index = std::min(removed_idx, sheets.size() - 1);
+      }
+    }
+  }
   if (impl_->active_sheet >= sheets.size()) impl_->active_sheet = sheets.size() - 1;
   impl_->active_cell = {1, 1, 1, 1};
   impl_->dirty = true;
@@ -1680,6 +1720,7 @@ bool SpreadsheetController::DeleteActiveSheet() const {
 bool SpreadsheetController::DeleteColumnAtSelection() const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection.enabled) return false;
   const std::uint32_t target_col = impl_->active_cell.anchor_col;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
@@ -1707,6 +1748,7 @@ bool SpreadsheetController::DeleteColumnAtSelection() const {
 std::size_t SpreadsheetController::RemoveDuplicateRows() const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return 0;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return 0;
+  if (impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection.enabled) return 0;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   std::unordered_set<std::string> seen;
@@ -2241,6 +2283,13 @@ std::vector<std::vector<std::string>> SplitTsvGrid(std::string_view text) {
 bool SpreadsheetController::PasteSpecial(std::string_view clipboard_text, PasteMode mode) const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const auto& ws_prot = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection;
+  if (ws_prot.enabled && (mode == PasteMode::Format ? !ws_prot.allow_format_cells : true)) {
+    const OfficeCell* anchor = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].CellAt(
+        std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row),
+        std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col));
+    if (!anchor || anchor->locked) return false;
+  }
 
   const auto& clip = impl_->copied_sheet_range;
   const bool use_internal =
@@ -2644,6 +2693,8 @@ bool SpreadsheetController::UnprotectActiveSheet(std::string password) const {
 }
 
 bool SpreadsheetController::IsActiveSheetProtected() const {
+  (void)impl_->ObserveDoc();
+  (void)impl_->ObserveUi();
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   return impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection.enabled;
@@ -3257,6 +3308,7 @@ bool MaterializePivotTable(Workbook& wb, std::size_t dst_sheet_idx, PivotTable& 
 
   pt.last_row_count = cur_r - tr;
   pt.last_col_count = total_cols;
+  wb.RecalculateFormulas();
   return true;
 }
 

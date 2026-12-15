@@ -36,6 +36,7 @@ struct OfficePalette {
   Color ink = Color::Rgb(31, 35, 40);
   Color ink_secondary = Color::Rgb(82, 91, 102);
   Color ink_muted = Color::Rgb(130, 140, 152);
+  Color ink_disabled = Color::Rgb(178, 185, 194);
   Color danger = Color::Rgb(196, 43, 28);
 };
 
@@ -50,7 +51,7 @@ enum class IconKind {
   AutoSum, RowPlus, ColPlus, Grid, Freeze, FormulaFx,
   SortAsc, SortDesc, SheetPlus, Dedup,
   SlidePlus, Duplicate, ArrowUp, ArrowDown, Notes, Play, Sorter, Sparkle,
-  Search, ChevronLeft, ChevronRight, ChevronDown, ZoomMinus, ZoomPlus, FileMenu,
+  Search, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, ZoomMinus, ZoomPlus, FileMenu,
 };
 
 struct OfficeMenuOption {
@@ -156,7 +157,7 @@ View IconColorSplitBtn(IconKind icon, Color bar_color, const OfficePalette& pal,
 
 View StyleCard(std::string sample, std::string caption, float sample_sz, FontWeight sample_w,
                         FontSlant slant, Color sample_col, bool active, const OfficePalette& pal,
-                        std::function<void()> on_click);
+                        std::function<void()> on_click, bool monospace = false);
 
 View TableGridPickerBody(PopupContext ctx, OfficePalette pal,
                                   std::function<void(std::size_t, std::size_t)> on_select);

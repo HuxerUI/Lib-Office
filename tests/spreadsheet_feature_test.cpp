@@ -1650,6 +1650,95 @@ void TestStructuredTablesTotalsExtendedConditionalRulesAndPdfSparklines() {
   EXPECT(ctrl.Document()->AsWorkbook()->sheets[0].tables.empty());
 }
 
+void TestSpreadsheetSchemaOrderScatterChainedArrayAndProtectionRegressions() {
+  std::cout << "Running TestSpreadsheetSchemaOrderScatterChainedArrayAndProtectionRegressions...\n";
+  OfficeController ctrl;
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("Regressions");
+  auto* wb = doc.AsWorkbook();
+  auto& ws = wb->sheets[0];
+  ws.SetCellInput(1, 1, "10");
+  ws.SetCellInput(1, 2, "20");
+  ws.SetCellInput(2, 1, "30");
+  ws.SetCellInput(2, 2, "40");
+  if (OfficeCell* link_cell = ws.MutableCellAt(1, 1)) link_cell->hyperlink = "https://example.com";
+
+  // Validation with both input title+prompt and error title+message must NOT emit duplicate XML attributes
+  DataValidationRule dv;
+  dv.start_row = 1; dv.end_row = 2; dv.start_col = 1; dv.end_col = 1;
+  dv.kind = ValidationKind::WholeNumber;
+  dv.op = ValidationOperator::Between;
+  dv.formula1 = "1"; dv.formula2 = "100";
+  dv.input_title = "Hint"; dv.input_prompt = "Enter 1..100";
+  dv.error_title = "Invalid"; dv.error_message = "Out of range";
+  ws.validations.push_back(std::move(dv));
+
+  // Sparkline triggers <extLst> alongside <hyperlinks> and <drawing>
+  SparklineGroup sg;
+  sg.kind = SparklineKind::Line;
+  sg.data_range = "A1:B1";
+  sg.target_cell = "C1";
+  ws.sparklines.push_back(std::move(sg));
+  // Scatter chart emits <c:xVal>/<c:yVal> and dual <c:valAx>
+  OfficeChart sc;
+  sc.kind = ChartKind::Scatter;
+  sc.title = "XY Scatter";
+  sc.categories = {"1", "2", "3"};
+  sc.values = {10.0, 25.0, 40.0};
+  ws.charts.push_back(std::move(sc));
+
+  auto saved = doc.SaveToBytes();
+  EXPECT(saved.Succeeded());
+  auto pkg = OfficePackage::Open(saved.Value());
+  EXPECT(pkg.Succeeded());
+  auto sxml = pkg.Value().ReadPart("xl/worksheets/sheet1.xml");
+  EXPECT(sxml.Succeeded());
+  const std::string sstr(reinterpret_cast<const char*>(sxml.Value().data()), sxml.Value().size());
+  // Valid XML: only 1 showInputMessage and 1 showErrorMessage, and <extLst> comes AFTER <hyperlinks> and <drawing>
+  EXPECT(sstr.find("showInputMessage=\"1\"") != std::string::npos);
+  const std::size_t first_in = sstr.find("showInputMessage");
+  EXPECT(sstr.find("showInputMessage", first_in + 1) == std::string::npos);
+  const std::size_t first_err = sstr.find("showErrorMessage");
+  EXPECT(first_err != std::string::npos && sstr.find("showErrorMessage", first_err + 1) == std::string::npos);
+  const std::size_t pos_hl = sstr.find("<hyperlinks>");
+  const std::size_t pos_ext = sstr.find("<extLst>");
+  EXPECT(pos_hl != std::string::npos && pos_ext != std::string::npos && pos_hl < pos_ext);
+
+  auto cxml = pkg.Value().ReadPart("xl/charts/chart1.xml");
+  EXPECT(cxml.Succeeded());
+  const std::string cstr(reinterpret_cast<const char*>(cxml.Value().data()), cxml.Value().size());
+  EXPECT(cstr.find("<c:xVal>") != std::string::npos && cstr.find("<c:yVal>") != std::string::npos);
+  EXPECT(cstr.find("<c:catAx>") == std::string::npos);
+
+  auto reopened = OfficeDocument::Open(saved.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& rch = reopened.Value().AsWorkbook()->sheets[0].charts[0];
+  EXPECT(rch.kind == ChartKind::Scatter);
+  EXPECT(rch.categories.size() == 3 && rch.values.size() == 3);
+  EXPECT(Near(rch.values[2], 40.0));
+
+  // Chained dynamic array =TRANSPOSE(SEQUENCE(2,3)) and uninvoked LAMBDA -> #CALC!
+  ctrl.Load(std::move(reopened.Value()));
+  auto sh = ctrl.Spreadsheet();
+  EXPECT(sh.EditCell(5, 1, "=TRANSPOSE(SEQUENCE(2,3))"));
+  EXPECT(Near(ctrl.Document()->AsWorkbook()->sheets[0].CellAt(5, 1)->numeric_value.value_or(0.0), 1.0));
+  EXPECT(Near(ctrl.Document()->AsWorkbook()->sheets[0].CellAt(5, 2)->numeric_value.value_or(0.0), 4.0));
+  EXPECT(Near(ctrl.Document()->AsWorkbook()->sheets[0].CellAt(7, 1)->numeric_value.value_or(0.0), 3.0));
+  EXPECT(Near(ctrl.Document()->AsWorkbook()->sheets[0].CellAt(7, 2)->numeric_value.value_or(0.0), 6.0));
+  EXPECT(sh.EditCell(10, 1, "=LAMBDA(x,x+1)"));
+  EXPECT(ctrl.Document()->AsWorkbook()->sheets[0].CellAt(10, 1)->DisplayText() == "#CALC!");
+
+  // Protection enforcement & formula_hidden
+  sh.SelectCell(5, 1);
+  EXPECT(sh.SetActiveCellLocked(true, true));
+  EXPECT(sh.ProtectActiveSheet("pw", false, false));
+  EXPECT(sh.ActiveFormulaBarText().empty());
+  EXPECT(!sh.ClearActiveCell());
+  EXPECT(!sh.SortActiveSheetByColumn(true));
+  EXPECT(!sh.DeleteRowAtSelection());
+  EXPECT(sh.UnprotectActiveSheet("pw"));
+  EXPECT(!sh.ActiveFormulaBarText().empty());
+}
+
 } // namespace
 
 TEST_CASE("Spreadsheet: Structured sheets", "[spreadsheet]") { TestStructuredSheets(); }
@@ -1675,5 +1764,6 @@ TEST_CASE("Spreadsheet: Interactive PivotTable field panel workflow", "[spreadsh
 TEST_CASE("Spreadsheet: Extended charts (Doughnut, Radar, stacked, labels, trendline)", "[spreadsheet][chart]") { TestExtendedChartsDoughnutRadarStackedLabelsAndTrendline(); }
 TEST_CASE("Spreadsheet: Modern Excel OFFSET, VSTACK, TAKE, XIRR, CORREL, and LAMBDA", "[spreadsheet][formula]") { TestModernExcelOffsetVstackTakeXirrCorrelAndLambda(); }
 TEST_CASE("Spreadsheet: Structured tables, totals row, extended CF rules, and PDF sparklines", "[spreadsheet][table][cf][sparkline]") { TestStructuredTablesTotalsExtendedConditionalRulesAndPdfSparklines(); }
+TEST_CASE("Spreadsheet: Schema order, Scatter xVal/yVal, chained arrays, and protection regressions", "[spreadsheet][regression]") { TestSpreadsheetSchemaOrderScatterChainedArrayAndProtectionRegressions(); }
 
 } // namespace office_test

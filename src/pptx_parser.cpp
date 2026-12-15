@@ -504,7 +504,9 @@ std::optional<OfficeChart> ParsePptChartPart(const PackageImpl& pkg, const std::
         }
       }
       if (si == 0) {
-        if (auto cat = FindChildLocal(ser, "cat")) {
+        pugi::xml_node cat = FindChildLocal(ser, "cat");
+        if (!cat) cat = FindChildLocal(ser, "xVal");
+        if (cat) {
           pugi::xml_node cache = FindChildLocal(cat, "strLit");
           if (!cache) { if (auto sr = FindChildLocal(cat, "strRef")) cache = FindChildLocal(sr, "strCache"); }
           if (!cache) cache = FindChildLocal(cat, "numLit");
@@ -520,7 +522,9 @@ std::optional<OfficeChart> ParsePptChartPart(const PackageImpl& pkg, const std::
         }
       }
       std::vector<double> vals;
-      if (auto val = FindChildLocal(ser, "val")) {
+      pugi::xml_node val = FindChildLocal(ser, "val");
+      if (!val) val = FindChildLocal(ser, "yVal");
+      if (val) {
         pugi::xml_node cache = FindChildLocal(val, "numLit");
         if (!cache) { if (auto nr = FindChildLocal(val, "numRef")) cache = FindChildLocal(nr, "numCache"); }
         if (cache) {
@@ -1474,7 +1478,8 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
 
   const RelationshipMap srels = ctx.pkg->LoadRelationships(sum.part_path);
   ReadSlideLayers(*ctx.pkg, root, srels, media, extract_media_bytes, fonts_used, slide);
-  if (auto tr = FindChildLocal(root, "transition")) {
+  auto parse_transition_node = [&](pugi::xml_node tr) -> bool {
+    if (!tr) return false;
     for (pugi::xml_node ch : tr.children()) {
       if (ch.type() != pugi::node_element) continue;
       const std::string_view tname = NodeLocalName(ch);
@@ -1484,7 +1489,19 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
       else if (tname == "zoom") slide.transition = SlideTransitionEffect::Zoom;
       else if (tname == "morph") slide.transition = SlideTransitionEffect::Morph;
       else continue;
-      break;
+      return true;
+    }
+    return false;
+  };
+  if (!parse_transition_node(FindChildLocal(root, "transition"))) {
+    for (pugi::xml_node ch : root.children()) {
+      if (ch.type() != pugi::node_element || NodeLocalName(ch) != "AlternateContent") continue;
+      if (auto choice = FindChildLocal(ch, "Choice")) {
+        if (parse_transition_node(FindChildLocal(choice, "transition"))) break;
+      }
+      if (auto fb = FindChildLocal(ch, "Fallback")) {
+        if (parse_transition_node(FindChildLocal(fb, "transition"))) break;
+      }
     }
   }
   if (auto timing = FindChildLocal(root, "timing")) {

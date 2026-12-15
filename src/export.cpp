@@ -89,14 +89,22 @@ std::string RenderParagraphMd(const OfficeParagraph& p,
 std::string TableRowMd(const OfficeTableRow& row, std::size_t cols, bool include_tracked) {
   std::string out = "|";
   std::size_t written = 0;
-  for (const auto& cell : row.cells) {
+  for (std::size_t idx = 0; idx < row.cells.size(); ++idx) {
+    const auto& cell = row.cells[idx];
     out.push_back(' ');
     if (!cell.is_merged_continuation) out += EscapeMdCell(Trim(cell.PlainText(include_tracked)));
     out += " |";
     ++written;
-    for (std::uint32_t i = 1; i < cell.col_span; ++i) {
-      out += "  |";
-      ++written;
+    if (!cell.is_merged_continuation && cell.col_span > 1) {
+      std::size_t cont = 0;
+      while (idx + 1 + cont < row.cells.size() && cont + 1 < cell.col_span &&
+             row.cells[idx + 1 + cont].is_merged_continuation) {
+        ++cont;
+      }
+      for (std::uint32_t i = static_cast<std::uint32_t>(1 + cont); i < cell.col_span; ++i) {
+        out += "  |";
+        ++written;
+      }
     }
   }
   for (; written < cols; ++written) out += "  |";
@@ -568,9 +576,21 @@ std::string OfficeExporter::ToMarkdown(const OfficeDocument& doc, MarkdownOption
     out.append("![").append(alt).append("](").append(path).append(")\n\n");
   };
   if (options.include_frontmatter) {
+    auto yaml_escape = [](std::string_view s) {
+      std::string out;
+      out.reserve(s.size());
+      for (char ch : s) {
+        if (ch == '\\') out += "\\\\";
+        else if (ch == '"') out += "\\\"";
+        else if (ch == '\n') out += "\\n";
+        else if (ch == '\r') continue;
+        else out.push_back(ch);
+      }
+      return out;
+    };
     out += "---\nformat: " + std::string(FormatName(doc.Format())) + "\n";
-    if (!doc.Metadata().title.empty()) out += "title: \"" + doc.Metadata().title + "\"\n";
-    if (!doc.Metadata().creator.empty()) out += "author: \"" + doc.Metadata().creator + "\"\n";
+    if (!doc.Metadata().title.empty()) out += "title: \"" + yaml_escape(doc.Metadata().title) + "\"\n";
+    if (!doc.Metadata().creator.empty()) out += "author: \"" + yaml_escape(doc.Metadata().creator) + "\"\n";
     out += "---\n\n";
   }
 

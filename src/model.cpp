@@ -538,6 +538,7 @@ private:
       case FormulaVal::Kind::String: return 1;
       case FormulaVal::Kind::Bool: return 2;
       case FormulaVal::Kind::Error: return 3;
+      case FormulaVal::Kind::Lambda: return 4;
     }
     return 4;
   }
@@ -1819,15 +1820,30 @@ private:
     if (fn == "transpose") {
       if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
       const CellRangeSpec rng = ParseRangeSpec(raw_args[0]);
-      if (!rng.valid || !rng.sheet) return FormulaVal::FromErr("#REF!");
-      if (RangeExceedsLimit(rng, 5000)) return FormulaVal::FromErr("#VALUE!");
-      const std::size_t nr = static_cast<std::size_t>(rng.r2 - rng.r1 + 1);
-      const std::size_t nc = static_cast<std::size_t>(rng.c2 - rng.c1 + 1);
+      std::vector<std::vector<FormulaVal>> src_mat;
+      if (rng.valid && rng.sheet) {
+        if (RangeExceedsLimit(rng, 5000)) return FormulaVal::FromErr("#VALUE!");
+        const std::size_t nr = static_cast<std::size_t>(rng.r2 - rng.r1 + 1);
+        const std::size_t nc = static_cast<std::size_t>(rng.c2 - rng.c1 + 1);
+        src_mat.assign(nr, std::vector<FormulaVal>(nc));
+        for (std::size_t r = 0; r < nr; ++r) {
+          for (std::size_t c = 0; c < nc; ++c) {
+            src_mat[r][c] = EvalCellRef(rng.sheet, rng.r1 + static_cast<std::uint32_t>(r),
+                                        rng.c1 + static_cast<std::uint32_t>(c));
+          }
+        }
+      } else {
+        src_mat = ArgToMatrix(raw_args[0]);
+        if (src_mat.empty() || src_mat.front().empty()) return FormulaVal::FromErr("#VALUE!");
+        if (src_mat.size() == 1 && src_mat[0].size() == 1 && src_mat[0][0].IsError()) return src_mat[0][0];
+      }
+      const std::size_t nr = src_mat.size();
+      const std::size_t nc = src_mat.front().size();
+      if (nr * nc > 5000) return FormulaVal::FromErr("#VALUE!");
       std::vector<std::vector<FormulaVal>> mat(nc, std::vector<FormulaVal>(nr));
       for (std::size_t r = 0; r < nr; ++r) {
-        for (std::size_t c = 0; c < nc; ++c) {
-          mat[c][r] = EvalCellRef(rng.sheet, rng.r1 + static_cast<std::uint32_t>(r),
-                                  rng.c1 + static_cast<std::uint32_t>(c));
+        for (std::size_t c = 0; c < nc && c < src_mat[r].size(); ++c) {
+          mat[c][r] = std::move(src_mat[r][c]);
         }
       }
       return FormulaVal::FromMatrix(std::move(mat));
@@ -1835,10 +1851,25 @@ private:
     if (fn == "unique" || fn == "sort" || fn == "filter") {
       if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
       const CellRangeSpec rng = ParseRangeSpec(raw_args[0]);
-      if (!rng.valid || !rng.sheet) return FormulaVal::FromErr("#REF!");
-      if (RangeExceedsLimit(rng, 50000)) return FormulaVal::FromErr("#VALUE!");
-      const std::size_t nr = static_cast<std::size_t>(rng.r2 - rng.r1 + 1);
-      const std::size_t nc = static_cast<std::size_t>(rng.c2 - rng.c1 + 1);
+      std::vector<std::vector<FormulaVal>> src_mat;
+      if (rng.valid && rng.sheet) {
+        if (RangeExceedsLimit(rng, 50000)) return FormulaVal::FromErr("#VALUE!");
+        const std::size_t nr0 = static_cast<std::size_t>(rng.r2 - rng.r1 + 1);
+        const std::size_t nc0 = static_cast<std::size_t>(rng.c2 - rng.c1 + 1);
+        src_mat.assign(nr0, std::vector<FormulaVal>(nc0));
+        for (std::size_t r = 0; r < nr0; ++r) {
+          for (std::size_t c = 0; c < nc0; ++c) {
+            src_mat[r][c] = EvalCellRef(rng.sheet, rng.r1 + static_cast<std::uint32_t>(r),
+                                        rng.c1 + static_cast<std::uint32_t>(c));
+          }
+        }
+      } else {
+        src_mat = ArgToMatrix(raw_args[0]);
+        if (src_mat.empty() || src_mat.front().empty()) return FormulaVal::FromErr("#VALUE!");
+        if (src_mat.size() == 1 && src_mat[0].size() == 1 && src_mat[0][0].IsError()) return src_mat[0][0];
+      }
+      const std::size_t nr = src_mat.size();
+      const std::size_t nc = src_mat.front().size();
       std::vector<std::vector<FormulaVal>> rows_out;
       if (fn == "filter") {
         if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
@@ -1860,14 +1891,22 @@ private:
             has_inline_cmp = true;
           }
         }
+        std::vector<std::vector<FormulaVal>> cond_mat;
         if (!has_inline_cmp) {
           cond_rng = ParseRangeSpec(cond_expr);
-          if (!cond_rng.valid || !cond_rng.sheet) return FormulaVal::FromErr("#REF!");
+          if (!cond_rng.valid || !cond_rng.sheet) {
+            cond_mat = ArgToMatrix(cond_expr);
+            if (cond_mat.size() < nr) return FormulaVal::FromErr("#VALUE!");
+          }
         }
-        const std::size_t cond_rows = static_cast<std::size_t>(cond_rng.r2 - cond_rng.r1) + 1;
-        if (cond_rows < nr) return FormulaVal::FromErr("#VALUE!");
+        if (cond_mat.empty()) {
+          const std::size_t cond_rows = static_cast<std::size_t>(cond_rng.r2 - cond_rng.r1) + 1;
+          if (cond_rows < nr) return FormulaVal::FromErr("#VALUE!");
+        }
         for (std::size_t dr = 0; dr < nr; ++dr) {
-          const FormulaVal cv = EvalCellRef(cond_rng.sheet, cond_rng.r1 + static_cast<std::uint32_t>(dr), cond_rng.c1);
+          const FormulaVal cv = cond_mat.empty()
+              ? EvalCellRef(cond_rng.sheet, cond_rng.r1 + static_cast<std::uint32_t>(dr), cond_rng.c1)
+              : cond_mat[dr][0];
           bool keep = false;
           if (has_inline_cmp) {
             const int cmp = CompareVals(cv, rhs_val);
@@ -1881,13 +1920,7 @@ private:
             keep = cv.AsBool();
           }
           if (keep) {
-            std::vector<FormulaVal> row_v;
-            row_v.reserve(nc);
-            for (std::size_t dc = 0; dc < nc; ++dc) {
-              row_v.push_back(EvalCellRef(rng.sheet, rng.r1 + static_cast<std::uint32_t>(dr),
-                                          rng.c1 + static_cast<std::uint32_t>(dc)));
-            }
-            rows_out.push_back(std::move(row_v));
+            rows_out.push_back(src_mat[dr]);
           }
         }
         if (rows_out.empty()) {
@@ -1899,9 +1932,8 @@ private:
           std::vector<FormulaVal> row_v;
           std::string key;
           bool any_non_empty = false;
-          for (std::size_t dc = 0; dc < nc; ++dc) {
-            const FormulaVal v = EvalCellRef(rng.sheet, rng.r1 + static_cast<std::uint32_t>(dr),
-                                             rng.c1 + static_cast<std::uint32_t>(dc));
+          for (std::size_t dc = 0; dc < nc && dc < src_mat[dr].size(); ++dc) {
+            const FormulaVal& v = src_mat[dr][dc];
             const std::string s = v.AsString();
             if (!s.empty()) any_non_empty = true;
             if (dc > 0) key.push_back('\x1F');
@@ -1981,9 +2013,11 @@ private:
         std::size_t hits = 0;
         for (std::uint32_t dr = 0; dr <= (cr.r2 - cr.r1); ++dr) {
           for (std::uint32_t dc = 0; dc <= (cr.c2 - cr.c1); ++dc) {
-            if (!MatchCriteria(cr.sheet, cr.sheet->CellAt(cr.r1 + dr, cr.c1 + dc), crit)) continue;
-            if (const OfficeCell* ac = ar.sheet->CellAt(ar.r1 + dr, ar.c1 + dc); ac && ac->numeric_value.has_value()) {
-              sum += *ac->numeric_value;
+            if (!MatchCriteriaAt(cr.sheet, cr.r1 + dr, cr.c1 + dc, crit)) continue;
+            const FormulaVal av = EvalCellRef(ar.sheet, ar.r1 + dr, ar.c1 + dc);
+            if (av.IsError()) return av;
+            if (av.kind == FormulaVal::Kind::Number) {
+              sum += av.num;
               ++hits;
             }
           }
@@ -2019,7 +2053,7 @@ private:
         for (std::uint32_t dc = 0; dc <= (base.c2 - base.c1); ++dc) {
           bool ok = true;
           for (const auto& [pr, pv] : pairs) {
-            if (!MatchCriteria(pr.sheet, pr.sheet->CellAt(pr.r1 + dr, pr.c1 + dc), pv)) {
+            if (!MatchCriteriaAt(pr.sheet, pr.r1 + dr, pr.c1 + dc, pv)) {
               ok = false;
               break;
             }
@@ -2027,10 +2061,9 @@ private:
           if (!ok) continue;
           ++hits;
           if (is_sum) {
-            if (const OfficeCell* sc = sum_rng.sheet->CellAt(sum_rng.r1 + dr, sum_rng.c1 + dc);
-                sc && sc->numeric_value.has_value()) {
-              total += *sc->numeric_value;
-            }
+            const FormulaVal sv = EvalCellRef(sum_rng.sheet, sum_rng.r1 + dr, sum_rng.c1 + dc);
+            if (sv.IsError()) return sv;
+            if (sv.kind == FormulaVal::Kind::Number) total += sv.num;
           }
         }
       }
@@ -2047,10 +2080,9 @@ private:
       const bool by_row = (lr.r2 - lr.r1) >= (lr.c2 - lr.c1);
       const std::uint32_t n = by_row ? (lr.r2 - lr.r1 + 1) : (lr.c2 - lr.c1 + 1);
       for (std::uint32_t i = 0; i < n; ++i) {
-        const OfficeCell* lc = by_row ? lr.sheet->CellAt(lr.r1 + i, lr.c1) : lr.sheet->CellAt(lr.r1, lr.c1 + i);
-        if (CompareVals(CellToVal(lc), needle) == 0) {
-          const OfficeCell* rc = by_row ? rr.sheet->CellAt(rr.r1 + i, rr.c1) : rr.sheet->CellAt(rr.r1, rr.c1 + i);
-          return CellToVal(rc);
+        const FormulaVal lv = by_row ? EvalCellRef(lr.sheet, lr.r1 + i, lr.c1) : EvalCellRef(lr.sheet, lr.r1, lr.c1 + i);
+        if (CompareVals(lv, needle) == 0) {
+          return by_row ? EvalCellRef(rr.sheet, rr.r1 + i, rr.c1) : EvalCellRef(rr.sheet, rr.r1, rr.c1 + i);
         }
       }
       if (raw_args.size() >= 4 && !raw_args[3].empty()) return EvalSub(raw_args[3]);
@@ -2073,7 +2105,7 @@ private:
       const std::uint32_t rr = rng.r1 + static_cast<std::uint32_t>(rn - 1);
       const std::uint32_t cc = rng.c1 + static_cast<std::uint32_t>(cn - 1);
       if (rr > rng.r2 || cc > rng.c2) return FormulaVal::FromErr("#REF!");
-      return CellToVal(rng.sheet->CellAt(rr, cc));
+      return EvalCellRef(rng.sheet, rr, cc);
     }
 
     if (fn == "match") {
@@ -2092,8 +2124,8 @@ private:
       const std::uint32_t n = by_row ? (rng.r2 - rng.r1 + 1) : (rng.c2 - rng.c1 + 1);
       std::optional<std::uint32_t> best;
       for (std::uint32_t i = 0; i < n; ++i) {
-        const OfficeCell* c = by_row ? rng.sheet->CellAt(rng.r1 + i, rng.c1) : rng.sheet->CellAt(rng.r1, rng.c1 + i);
-        const int cmp = CompareVals(CellToVal(c), needle);
+        const FormulaVal cv = by_row ? EvalCellRef(rng.sheet, rng.r1 + i, rng.c1) : EvalCellRef(rng.sheet, rng.r1, rng.c1 + i);
+        const int cmp = CompareVals(cv, needle);
         if (cmp == 0) return FormulaVal::FromNum(static_cast<double>(i + 1));
         if (match_type > 0 && cmp < 0) best = i + 1;
         else if (match_type < 0 && cmp > 0) best = i + 1;
@@ -2118,11 +2150,11 @@ private:
       if (raw_args.size() >= 4 && !raw_args[3].empty()) approx = EvalSub(raw_args[3]).AsBool();
       std::optional<std::uint32_t> best_col;
       for (std::uint32_t c = tbl.c1; c <= tbl.c2; ++c) {
-        const int cmp = CompareVals(CellToVal(tbl.sheet->CellAt(tbl.r1, c)), needle);
-        if (cmp == 0) return CellToVal(tbl.sheet->CellAt(ret_row, c));
+        const int cmp = CompareVals(EvalCellRef(tbl.sheet, tbl.r1, c), needle);
+        if (cmp == 0) return EvalCellRef(tbl.sheet, ret_row, c);
         if (approx && cmp < 0) best_col = c;
       }
-      if (approx && best_col.has_value()) return CellToVal(tbl.sheet->CellAt(ret_row, *best_col));
+      if (approx && best_col.has_value()) return EvalCellRef(tbl.sheet, ret_row, *best_col);
       return FormulaVal::FromErr("#N/A");
     }
 
@@ -2393,8 +2425,9 @@ private:
           if (RangeExceedsLimit(rng)) return FormulaVal::FromErr("#VALUE!");
           for (std::uint32_t r = rng.r1; r <= rng.r2 && !str_overflow; ++r) {
             for (std::uint32_t c = rng.c1; c <= rng.c2 && !str_overflow; ++c) {
-              const OfficeCell* cc = rng.sheet->CellAt(r, c);
-              append_item(cc ? std::string(cc->DisplayText()) : std::string{});
+              const FormulaVal cv = EvalCellRef(rng.sheet, r, c);
+              if (cv.IsError()) return cv;
+              append_item(cv.AsString());
             }
           }
         } else {
@@ -2426,8 +2459,9 @@ private:
         std::vector<double> vals;
         for (std::uint32_t r = rng.r1; r <= rng.r2; ++r) {
           for (std::uint32_t c = rng.c1; c <= rng.c2; ++c) {
-            const OfficeCell* cc = rng.sheet->CellAt(r, c);
-            vals.push_back((cc && cc->numeric_value.has_value()) ? *cc->numeric_value : 0.0);
+            const FormulaVal cv = EvalCellRef(rng.sheet, r, c);
+            if (cv.IsError()) return cv;
+            vals.push_back(cv.kind == FormulaVal::Kind::Number ? cv.num : 0.0);
           }
         }
         if (vecs.empty()) expected = vals.size();
@@ -2460,13 +2494,12 @@ private:
       std::size_t hits = 0;
       for (std::uint32_t dr = 0; dr <= (crit_rng.r2 - crit_rng.r1); ++dr) {
         for (std::uint32_t dc = 0; dc <= (crit_rng.c2 - crit_rng.c1); ++dc) {
-          const OfficeCell* cc = crit_rng.sheet->CellAt(crit_rng.r1 + dr, crit_rng.c1 + dc);
-          if (!MatchCriteria(crit_rng.sheet, cc, crit)) continue;
+          if (!MatchCriteriaAt(crit_rng.sheet, crit_rng.r1 + dr, crit_rng.c1 + dc, crit)) continue;
           ++hits;
           if (fn == "sumif") {
-            if (const OfficeCell* sc = sum_rng.sheet->CellAt(sum_rng.r1 + dr, sum_rng.c1 + dc)) {
-              if (sc->numeric_value.has_value()) total += *sc->numeric_value;
-            }
+            const FormulaVal sv = EvalCellRef(sum_rng.sheet, sum_rng.r1 + dr, sum_rng.c1 + dc);
+            if (sv.IsError()) return sv;
+            if (sv.kind == FormulaVal::Kind::Number) total += sv.num;
           }
         }
       }
@@ -2495,14 +2528,14 @@ private:
       }
       std::optional<std::uint32_t> best_row;
       for (std::uint32_t r = tbl.r1; r <= tbl.r2; ++r) {
-        const FormulaVal key = CellToVal(tbl.sheet->CellAt(r, tbl.c1));
+        const FormulaVal key = EvalCellRef(tbl.sheet, r, tbl.c1);
         const int cmp = CompareVals(key, needle);
         if (cmp == 0) {
-          return CellToVal(tbl.sheet->CellAt(r, ret_col));
+          return EvalCellRef(tbl.sheet, r, ret_col);
         }
         if (approx && cmp < 0) best_row = r;
       }
-      if (approx && best_row.has_value()) return CellToVal(tbl.sheet->CellAt(*best_row, ret_col));
+      if (approx && best_row.has_value()) return EvalCellRef(tbl.sheet, *best_row, ret_col);
       return FormulaVal::FromErr("#N/A");
     }
 
@@ -2516,11 +2549,11 @@ private:
           if (RangeExceedsLimit(rng)) return FormulaVal::FromErr("#VALUE!");
           for (std::uint32_t r = rng.r1; r <= rng.r2; ++r) {
             for (std::uint32_t c = rng.c1; c <= rng.c2; ++c) {
-              if (const OfficeCell* cell = rng.sheet->CellAt(r, c)) {
-                const std::string_view txt = cell->DisplayText();
-                if (out.size() + txt.size() > kMaxFormulaStringBytes) return FormulaVal::FromErr("#VALUE!");
-                out += txt;
-              }
+              const FormulaVal cv = EvalCellRef(rng.sheet, r, c);
+              if (cv.IsError()) return cv;
+              const std::string s = cv.AsString();
+              if (out.size() + s.size() > kMaxFormulaStringBytes) return FormulaVal::FromErr("#VALUE!");
+              out += s;
             }
           }
         } else {
@@ -2582,7 +2615,13 @@ private:
           for (const auto& row : rng.sheet->rows) {
             if (row.row_index < rng.r1 || row.row_index > rng.r2) continue;
             for (const auto& cell : row.cells) {
-              if (cell.col >= rng.c1 && cell.col <= rng.c2 && !cell.DisplayText().empty()) ++cnt;
+              if (cell.col < rng.c1 || cell.col > rng.c2) continue;
+              if (!cell.formula.empty()) {
+                const FormulaVal cv = EvalCellRef(rng.sheet, row.row_index, cell.col);
+                if (!cv.AsString().empty()) ++cnt;
+              } else if (!cell.DisplayText().empty()) {
+                ++cnt;
+              }
             }
           }
         } else {
@@ -3027,6 +3066,10 @@ void ApplyFormulaResult(OfficeCell& cell, const FormulaVal& result, std::string_
     case FormulaVal::Kind::Error:
       cell.raw_value = result.str;
       break;
+    case FormulaVal::Kind::Lambda:
+      cell.type = CellValueType::Error;
+      cell.raw_value = "#CALC!";
+      break;
   }
   cell.formatted_value = cell.numeric_value && !number_format.empty()
                              ? internal::FormatExcelNumber(*cell.numeric_value, 0, number_format, false)
@@ -3230,46 +3273,20 @@ std::string CellSelection::Address() const {
 const OfficeCell* Worksheet::CellAt(std::uint32_t row, std::uint32_t col) const noexcept {
   auto rit = std::lower_bound(rows.begin(), rows.end(), row,
                               [](const SheetRow& r, std::uint32_t idx) { return r.row_index < idx; });
-  if (rit != rows.end() && rit->row_index == row) {
-    auto cit = std::lower_bound(rit->cells.begin(), rit->cells.end(), col,
-                                [](const OfficeCell& c, std::uint32_t idx) { return c.col < idx; });
-    if (cit != rit->cells.end() && cit->col == col) return &(*cit);
-    for (const auto& c : rit->cells) {
-      if (c.col == col) return &c;
-    }
-    return nullptr;
-  }
-  for (const auto& r : rows) {
-    if (r.row_index == row) {
-      for (const auto& c : r.cells) {
-        if (c.col == col) return &c;
-      }
-      return nullptr;
-    }
-  }
+  if (rit == rows.end() || rit->row_index != row) return nullptr;
+  auto cit = std::lower_bound(rit->cells.begin(), rit->cells.end(), col,
+                              [](const OfficeCell& c, std::uint32_t idx) { return c.col < idx; });
+  if (cit != rit->cells.end() && cit->col == col) return &(*cit);
   return nullptr;
 }
 
 OfficeCell* Worksheet::MutableCellAt(std::uint32_t row, std::uint32_t col) noexcept {
   auto rit = std::lower_bound(rows.begin(), rows.end(), row,
                               [](const SheetRow& r, std::uint32_t idx) { return r.row_index < idx; });
-  if (rit != rows.end() && rit->row_index == row) {
-    auto cit = std::lower_bound(rit->cells.begin(), rit->cells.end(), col,
-                                [](const OfficeCell& c, std::uint32_t idx) { return c.col < idx; });
-    if (cit != rit->cells.end() && cit->col == col) return &(*cit);
-    for (auto& c : rit->cells) {
-      if (c.col == col) return &c;
-    }
-    return nullptr;
-  }
-  for (auto& r : rows) {
-    if (r.row_index == row) {
-      for (auto& c : r.cells) {
-        if (c.col == col) return &c;
-      }
-      return nullptr;
-    }
-  }
+  if (rit == rows.end() || rit->row_index != row) return nullptr;
+  auto cit = std::lower_bound(rit->cells.begin(), rit->cells.end(), col,
+                              [](const OfficeCell& c, std::uint32_t idx) { return c.col < idx; });
+  if (cit != rit->cells.end() && cit->col == col) return &(*cit);
   return nullptr;
 }
 
@@ -3495,6 +3512,40 @@ void RecalculateSheetWithCache(Worksheet& ws, const Workbook* workbook, FormulaE
     }
   }
 
+  auto refresh_charts = [&]() {
+    for (auto& ch : ws.charts) {
+      if (ch.source_range.empty()) continue;
+      const std::size_t colon = ch.source_range.find(':');
+      if (colon == std::string::npos) continue;
+      auto a = CellAddress::Parse(std::string_view(ch.source_range).substr(0, colon));
+      auto b = CellAddress::Parse(std::string_view(ch.source_range).substr(colon + 1));
+      if (!a || !b) continue;
+      const std::uint32_t r0 = std::min(a->row, b->row);
+      const std::uint32_t r1 = std::max(a->row, b->row);
+      const std::uint32_t c0 = std::min(a->col, b->col);
+      const std::uint32_t c1 = std::max(a->col, b->col);
+      const std::uint32_t val_col = (c1 > c0) ? c1 : c0;
+      const std::uint32_t label_col = (c1 > c0) ? c0 : (val_col > 1 ? 1U : val_col);
+      std::vector<std::string> cats;
+      std::vector<double> vals;
+      for (std::uint32_t r = r0; r <= r1; ++r) {
+        const OfficeCell* vc = ws.CellAt(r, val_col);
+        if (!vc || !vc->numeric_value.has_value()) continue;
+        const OfficeCell* lc = ws.CellAt(r, label_col);
+        cats.push_back((lc && !lc->DisplayText().empty()) ? std::string(lc->DisplayText())
+                                                          : ("R" + std::to_string(r)));
+        vals.push_back(*vc->numeric_value);
+      }
+      if (!vals.empty()) {
+        ch.categories = std::move(cats);
+        ch.values = std::move(vals);
+      }
+    }
+  };
+  refresh_charts();
+}
+
+static void RefreshWorksheetBoundCharts(Worksheet& ws) {
   for (auto& ch : ws.charts) {
     if (ch.source_range.empty()) continue;
     const std::size_t colon = ch.source_range.find(':');
@@ -3546,11 +3597,19 @@ std::size_t Worksheet::RecalculateCellDependents(std::uint32_t edited_row, std::
   auto scan_formula = [&](std::uint64_t dep_key, std::string_view formula) {
     const std::string lo = ToLowerAscii(formula);
     if (lo.find("today(") != std::string::npos || lo.find("now(") != std::string::npos ||
-        lo.find("indirect(") != std::string::npos || lo.find("sequence(") != std::string::npos ||
-        lo.find("transpose(") != std::string::npos || lo.find("unique(") != std::string::npos ||
-        lo.find("sort(") != std::string::npos || lo.find("filter(") != std::string::npos ||
-        lo.find("textsplit(") != std::string::npos || lo.find("let(") != std::string::npos ||
-        formula.find('[') != std::string_view::npos) {
+        lo.find("indirect(") != std::string::npos || lo.find("offset(") != std::string::npos ||
+        lo.find("sequence(") != std::string::npos || lo.find("transpose(") != std::string::npos ||
+        lo.find("unique(") != std::string::npos || lo.find("sort(") != std::string::npos ||
+        lo.find("filter(") != std::string::npos || lo.find("textsplit(") != std::string::npos ||
+        lo.find("let(") != std::string::npos || lo.find("lambda(") != std::string::npos ||
+        lo.find("map(") != std::string::npos || lo.find("reduce(") != std::string::npos ||
+        lo.find("scan(") != std::string::npos || lo.find("byrow(") != std::string::npos ||
+        lo.find("bycol(") != std::string::npos || lo.find("vstack(") != std::string::npos ||
+        lo.find("hstack(") != std::string::npos || lo.find("take(") != std::string::npos ||
+        lo.find("drop(") != std::string::npos || lo.find("choosecols(") != std::string::npos ||
+        lo.find("chooserows(") != std::string::npos || lo.find("tocol(") != std::string::npos ||
+        lo.find("torow(") != std::string::npos ||
+        formula.find('[') != std::string_view::npos || formula.find('!') != std::string_view::npos) {
       always_dirty.push_back(dep_key);
       return;
     }
@@ -3644,6 +3703,17 @@ std::size_t Worksheet::RecalculateCellDependents(std::uint32_t edited_row, std::
     cell->has_cached_value = !result.IsError();
     ++eval_count;
   }
+  formula_count = 0;
+  formula_error_count = 0;
+  for (const auto& r : rows) {
+    for (const auto& c : r.cells) {
+      if (!c.formula.empty()) {
+        ++formula_count;
+        if (c.type == CellValueType::Error) ++formula_error_count;
+      }
+    }
+  }
+  RefreshWorksheetBoundCharts(*this);
   return eval_count;
 }
 
@@ -3952,24 +4022,50 @@ OfficeResult<OfficeDocument> OfficeDocument::OpenCsv(std::string_view csv_text, 
     for (std::size_t ri = 0; ri < row_count; ++ri) {
       const std::vector<std::string> fields = rdoc.GetRow<std::string>(ri);
       const std::uint32_t row_idx = static_cast<std::uint32_t>(ri + 1);
+      SheetRow sr;
+      sr.row_index = row_idx;
+      sr.cells.reserve(fields.size());
       for (std::size_t ci = 0; ci < fields.size(); ++ci) {
         const std::string& val = fields[ci];
         if (val.empty()) continue;
         const std::uint32_t col_idx = static_cast<std::uint32_t>(ci + 1);
-        if (!options.interpret_formulas && val.front() == '=') {
-          ws.SetCellInput(row_idx, col_idx, " ");
-          if (OfficeCell* cell = ws.MutableCellAt(row_idx, col_idx)) {
-            cell->type = CellValueType::String;
-            cell->raw_value = val;
-            cell->formatted_value = val;
-            cell->formula.clear();
-            cell->numeric_value.reset();
-          }
+        OfficeCell cell;
+        cell.row = row_idx;
+        cell.col = col_idx;
+        cell.ref = CellAddress::Format(row_idx, col_idx);
+        if (options.interpret_formulas && val.front() == '=' && val.size() > 1) {
+          has_formulas = true;
+          cell.type = CellValueType::Formula;
+          cell.formula = val.substr(1);
+          cell.raw_value = val;
+          cell.formatted_value = val;
         } else {
-          if (val.front() == '=') has_formulas = true;
-          ws.SetCellInput(row_idx, col_idx, val);
+          const std::string lo = ToLowerAscii(val);
+          if (lo == "true" || lo == "false") {
+            cell.type = CellValueType::Boolean;
+            cell.bool_value = (lo == "true");
+            cell.raw_value = *cell.bool_value ? "TRUE" : "FALSE";
+            cell.formatted_value = cell.raw_value;
+          } else {
+            char* endp = nullptr;
+            const double dv = std::strtod(val.c_str(), &endp);
+            if (endp != val.c_str() && endp && *endp == '\0' && std::isfinite(dv)) {
+              cell.type = CellValueType::Number;
+              cell.numeric_value = dv;
+              cell.raw_value = val;
+              cell.formatted_value = val;
+            } else {
+              cell.type = CellValueType::String;
+              cell.raw_value = val;
+              cell.formatted_value = val;
+            }
+          }
         }
+        ws.max_row = std::max(ws.max_row, row_idx);
+        ws.max_col = std::max(ws.max_col, col_idx);
+        sr.cells.push_back(std::move(cell));
       }
+      if (!sr.cells.empty()) ws.rows.push_back(std::move(sr));
     }
     if (has_formulas) ws.RecalculateFormulas(&wb);
   } catch (const std::exception& ex) {
@@ -4104,9 +4200,12 @@ std::vector<SearchMatch> OfficeDocument::Search(std::string_view query, SearchOp
         for (const auto& p : blk.textbox_paragraphs) text.append(p.PlainText()).push_back(' ');
       }
       if (internal::MatchesQuery(text, query, options)) {
+        const std::string snippet = (Utf8CodepointCount(text) > 100)
+                                        ? (Utf8CodepointSubstr(text, 0, 100) + "...")
+                                        : text;
         matches.push_back(SearchMatch{
             .locator = "docx:block=" + std::to_string(i + 1),
-            .snippet = text.size() > 100 ? (text.substr(0, 100) + "...") : text,
+            .snippet = snippet,
             .block_index = i});
       }
     }
@@ -4157,7 +4256,7 @@ std::vector<SearchMatch> OfficeDocument::Search(std::string_view query, SearchOp
       if (internal::MatchesQuery(text, query, options)) {
         matches.push_back(SearchMatch{
             .locator = "pptx:slide=" + std::to_string(sl.index),
-            .snippet = !sl.title.empty() ? sl.title : (text.size() > 80 ? text.substr(0, 80) : text),
+            .snippet = !sl.title.empty() ? sl.title : Utf8CodepointSubstr(text, 0, 80),
             .slide_index = i});
       }
       if (options.search_comments) {
@@ -4264,13 +4363,33 @@ std::optional<std::size_t> OfficeDocument::AppendParagraph(std::string text, std
 bool OfficeDocument::AcceptAllTrackedChanges() {
   auto* word = AsWord();
   if (!word || word->tracked_changes.empty()) return false;
-  for (auto& blk : word->blocks) {
-    if (blk.kind != BlockKind::Paragraph) continue;
-    auto& runs = blk.paragraph.runs;
+  auto accept_para = [](OfficeParagraph& p) {
+    auto& runs = p.runs;
     runs.erase(std::remove_if(runs.begin(), runs.end(), [](const OfficeRun& r) { return r.is_deletion; }),
                runs.end());
     for (auto& r : runs) r.is_insertion = false;
+  };
+  auto accept_table = [&](auto&& self, OfficeTable& tbl) -> void {
+    for (auto& row : tbl.rows) {
+      for (auto& cell : row.cells) {
+        for (auto& p : cell.paragraphs) accept_para(p);
+        for (auto& nt : cell.nested_tables) self(self, nt);
+      }
+    }
+  };
+  for (auto& blk : word->blocks) {
+    if (blk.kind == BlockKind::Paragraph) accept_para(blk.paragraph);
+    else if (blk.kind == BlockKind::Table) accept_table(accept_table, blk.table);
+    else if (blk.kind == BlockKind::TextBox) {
+      for (auto& p : blk.textbox_paragraphs) accept_para(p);
+    }
   }
+  for (auto& hf : word->headers_footers) {
+    for (auto& p : hf.paragraphs) accept_para(p);
+    for (auto& t : hf.tables) accept_table(accept_table, t);
+  }
+  for (auto& fn : word->footnotes) for (auto& p : fn.paragraphs) accept_para(p);
+  for (auto& en : word->endnotes) for (auto& p : en.paragraphs) accept_para(p);
   word->tracked_changes.clear();
   return true;
 }
@@ -4278,13 +4397,33 @@ bool OfficeDocument::AcceptAllTrackedChanges() {
 bool OfficeDocument::RejectAllTrackedChanges() {
   auto* word = AsWord();
   if (!word || word->tracked_changes.empty()) return false;
-  for (auto& blk : word->blocks) {
-    if (blk.kind != BlockKind::Paragraph) continue;
-    auto& runs = blk.paragraph.runs;
+  auto reject_para = [](OfficeParagraph& p) {
+    auto& runs = p.runs;
     runs.erase(std::remove_if(runs.begin(), runs.end(), [](const OfficeRun& r) { return r.is_insertion; }),
                runs.end());
     for (auto& r : runs) r.is_deletion = false;
+  };
+  auto reject_table = [&](auto&& self, OfficeTable& tbl) -> void {
+    for (auto& row : tbl.rows) {
+      for (auto& cell : row.cells) {
+        for (auto& p : cell.paragraphs) reject_para(p);
+        for (auto& nt : cell.nested_tables) self(self, nt);
+      }
+    }
+  };
+  for (auto& blk : word->blocks) {
+    if (blk.kind == BlockKind::Paragraph) reject_para(blk.paragraph);
+    else if (blk.kind == BlockKind::Table) reject_table(reject_table, blk.table);
+    else if (blk.kind == BlockKind::TextBox) {
+      for (auto& p : blk.textbox_paragraphs) reject_para(p);
+    }
   }
+  for (auto& hf : word->headers_footers) {
+    for (auto& p : hf.paragraphs) reject_para(p);
+    for (auto& t : hf.tables) reject_table(reject_table, t);
+  }
+  for (auto& fn : word->footnotes) for (auto& p : fn.paragraphs) reject_para(p);
+  for (auto& en : word->endnotes) for (auto& p : en.paragraphs) reject_para(p);
   word->tracked_changes.clear();
   return true;
 }
@@ -4464,7 +4603,9 @@ std::string LerpRgbHex(std::string_view a, std::string_view b, double t) {
 }
 
 double LerpAngleShortest(double a, double b, double t) {
-  double diff = std::fmod(b - a + 540.0, 360.0) - 180.0;
+  double diff = std::fmod(b - a, 360.0);
+  if (diff > 180.0) diff -= 360.0;
+  else if (diff < -180.0) diff += 360.0;
   double out = std::fmod(a + diff * t, 360.0);
   if (out < 0.0) out += 360.0;
   return out;

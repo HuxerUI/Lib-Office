@@ -856,9 +856,20 @@ bool PresentationController::ReorderElementZ(std::size_t element_index, bool to_
   if (element_index == target) return false;
   impl_->PushUndoAndDetach();
   auto& els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
+  auto remap_idx = [&](std::optional<std::size_t>& ref) {
+    if (!ref) return;
+    const std::size_t old = *ref;
+    if (old == element_index) ref = target;
+    else if (element_index < target && old > element_index && old <= target) ref = old - 1;
+    else if (target < element_index && old >= target && old < element_index) ref = old + 1;
+  };
   SlideElement item = std::move(els[element_index]);
   els.erase(els.begin() + static_cast<std::ptrdiff_t>(element_index));
   els.insert(els.begin() + static_cast<std::ptrdiff_t>(target), std::move(item));
+  for (auto& el : els) {
+    remap_idx(el.connect_start_element);
+    remap_idx(el.connect_end_element);
+  }
   impl_->selected_slide_element = target;
   impl_->dirty = true;
   impl_->NotifyDocChanged();
@@ -1284,6 +1295,15 @@ bool PresentationController::StepElementZ(std::size_t element_index, bool forwar
   impl_->PushUndoAndDetach();
   auto& els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
   std::swap(els[element_index], els[target]);
+  auto remap_swap = [&](std::optional<std::size_t>& ref) {
+    if (!ref) return;
+    if (*ref == element_index) ref = target;
+    else if (*ref == target) ref = element_index;
+  };
+  for (auto& el : els) {
+    remap_swap(el.connect_start_element);
+    remap_swap(el.connect_end_element);
+  }
   impl_->selected_slide_element = target;
   impl_->selected_slide_elements = {target};
   impl_->dirty = true;
@@ -1550,6 +1570,7 @@ void PresentationController::SetShowSlideGrid(bool show) const {
 }
 
 bool PresentationController::SlideMasterEditMode() const {
+  (void)impl_->ObserveUi();
   return impl_->slide_master_edit_mode;
 }
 

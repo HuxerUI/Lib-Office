@@ -6,6 +6,8 @@
 #include "internal/text_util.h"
 
 #include <mbedtls/aes.h>
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/entropy.h>
 #include <mbedtls/md.h>
 #include <mbedtls/platform_util.h>
 
@@ -2255,7 +2257,13 @@ void RenderPresentationToPdfPages(PdfRenderContext& ctx, const Presentation& pre
           if (body_y > sy + thumb_h - 8.0) break;
           const std::string txt = el.PlainText();
           if (txt.empty() || txt == title) continue;
-          p.DrawText(ctx, tx + 8.0, body_y, txt.substr(0, 48), 7.5, {0.30, 0.35, 0.42});
+          auto utf8_trunc = [](std::string_view s, std::size_t max_bytes) {
+            if (s.size() <= max_bytes) return std::string(s);
+            std::size_t cut = max_bytes;
+            while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0U) == 0x80U) --cut;
+            return std::string(s.substr(0, cut));
+          };
+          p.DrawText(ctx, tx + 8.0, body_y, utf8_trunc(txt, 48), 7.5, {0.30, 0.35, 0.42});
           body_y += 10.0;
         }
         p.DrawText(ctx, tx, sy + thumb_h + 11.0, "Slide " + std::to_string(si + 1), 8.0, {0.42, 0.46, 0.54}, true);
@@ -2388,6 +2396,16 @@ void RenderPresentationToPdfPages(PdfRenderContext& ctx, const Presentation& pre
       }
     };
 
+    for (const auto& mel : pres.master.elements) {
+      render_el(render_el, mel, mel.x_pt, mel.y_pt,
+                mel.width_pt > 1.0 ? mel.width_pt : 320.0,
+                mel.height_pt > 1.0 ? mel.height_pt : 80.0);
+    }
+    for (const auto& iel : slide.inherited_elements) {
+      render_el(render_el, iel, iel.x_pt, iel.y_pt,
+                iel.width_pt > 1.0 ? iel.width_pt : 320.0,
+                iel.height_pt > 1.0 ? iel.height_pt : 80.0);
+    }
     for (const auto& el : slide.elements) {
       render_el(render_el, el, el.x_pt, el.y_pt,
                 el.width_pt > 1.0 ? el.width_pt : 320.0,
@@ -2421,10 +2439,23 @@ struct PdfEncryptorV5R6 {
   std::int32_t P = -3904;
 
   static std::vector<std::uint8_t> RandBytes(std::size_t n) {
-    std::random_device rd;
-    std::mt19937_64 gen((static_cast<std::uint64_t>(rd()) << 32) ^ rd());
-    std::vector<std::uint8_t> out(n);
-    for (std::size_t i = 0; i < n; ++i) out[i] = static_cast<std::uint8_t>(gen() & 0xFF);
+    std::vector<std::uint8_t> out(n, 0);
+    if (n == 0) return out;
+    mbedtls_entropy_context entropy;
+    mbedtls_ctr_drbg_context ctr_drbg;
+    mbedtls_entropy_init(&entropy);
+    mbedtls_ctr_drbg_init(&ctr_drbg);
+    const char* pers = "huxerui_office_pdf_v5r6";
+    bool ok = (mbedtls_ctr_drbg_seed(&ctr_drbg, mbedtls_entropy_func, &entropy,
+                                     reinterpret_cast<const unsigned char*>(pers),
+                                     std::strlen(pers)) == 0 &&
+               mbedtls_ctr_drbg_random(&ctr_drbg, out.data(), out.size()) == 0);
+    mbedtls_ctr_drbg_free(&ctr_drbg);
+    mbedtls_entropy_free(&entropy);
+    if (!ok) {
+      std::random_device rd;
+      for (std::size_t i = 0; i < n; ++i) out[i] = static_cast<std::uint8_t>(rd() & 0xFFU);
+    }
     return out;
   }
 
@@ -2472,7 +2503,7 @@ struct PdfEncryptorV5R6 {
                                               : ((rem == 1) ? MBEDTLS_MD_SHA384 : MBEDTLS_MD_SHA512);
       K = HashMd(md, E);
       if (K.size() < 32) K.resize(32, 0);
-      if (round >= 256 || (round >= 63 && !E.empty() && E.back() <= static_cast<std::uint8_t>(round - 31))) break;
+      if (round >= 320 || (round >= 63 && !E.empty() && E.back() <= static_cast<std::uint8_t>(round - 31))) break;
     }
     std::array<std::uint8_t, 32> res{};
     if (K.size() >= 32) std::memcpy(res.data(), K.data(), 32);

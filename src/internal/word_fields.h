@@ -11,14 +11,14 @@ inline OfficeParagraph PageNumberParagraph(PageNumberFormat format, ParagraphAli
   p.style_id = "PageNumber";
   p.align = align;
   p.line_spacing = 1.0;
-  auto literal = [&](std::string text) { p.runs.push_back(OfficeRun{.text = std::move(text)}); };
+  auto literal = [&](std::string text) { p.runs.push_back(OfficeRun{.text = std::move(text), .font_size_pt = 9.0}); };
   if (format == PageNumberFormat::PageOfTotal) literal("Page ");
   if (format == PageNumberFormat::ChinesePageOf) literal("第 ");
-  p.runs.push_back(OfficeRun{.page_field = PageField::Current});
+  p.runs.push_back(OfficeRun{.font_size_pt = 9.0, .page_field = PageField::Current});
   if (format == PageNumberFormat::SimpleNumber || format == PageNumberFormat::RomanLower) return p;
   literal(format == PageNumberFormat::PageOfTotal ? " of " :
           format == PageNumberFormat::ChinesePageOf ? " 页 共 " : " / ");
-  p.runs.push_back(OfficeRun{.page_field = PageField::Total});
+  p.runs.push_back(OfficeRun{.font_size_pt = 9.0, .page_field = PageField::Total});
   if (format == PageNumberFormat::ChinesePageOf) literal(" 页");
   return p;
 }

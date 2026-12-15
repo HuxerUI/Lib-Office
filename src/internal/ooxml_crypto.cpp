@@ -3,6 +3,8 @@
 
 #include <mbedtls/aes.h>
 #include <mbedtls/base64.h>
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/entropy.h>
 #include <mbedtls/md.h>
 #include <mbedtls/platform_util.h>
 #include <pugixml.hpp>
@@ -449,7 +451,7 @@ Bytes WriteCfbfEncryptedContainer(std::span<const std::uint8_t> enc_info,
     PutLe16(d + ascii_name.size() * 2, 0);
     PutLe16(d + 64, static_cast<std::uint16_t>((ascii_name.size() + 1) * 2));
     d[66] = type;
-    d[67] = 1; // black node
+    d[67] = (idx == 2) ? 0 : 1; // valid CFBF red-black tree (root=black, node1=black, right child node2=red)
     PutLe32(d + 68, left);
     PutLe32(d + 72, right);
     PutLe32(d + 76, child);
@@ -542,17 +544,40 @@ static constexpr std::array<std::uint8_t, 8> kBlockHmacKey       = {0x5F, 0xB2, 
 static constexpr std::array<std::uint8_t, 8> kBlockHmacValue     = {0xA0, 0x67, 0x7F, 0x02, 0xB2, 0x2C, 0x84, 0x33};
 
 std::vector<std::uint8_t> RandomBytes(std::size_t n) {
-  std::random_device rd;
-  std::mt19937_64 gen((static_cast<std::uint64_t>(rd()) << 32) ^ rd());
-  std::vector<std::uint8_t> out(n);
-  for (std::size_t i = 0; i < n; ++i) out[i] = static_cast<std::uint8_t>(gen() & 0xFF);
+  std::vector<std::uint8_t> out(n, 0);
+  if (n == 0) return out;
+  mbedtls_entropy_context entropy;
+  mbedtls_ctr_drbg_context ctr_drbg;
+  mbedtls_entropy_init(&entropy);
+  mbedtls_ctr_drbg_init(&ctr_drbg);
+  static constexpr unsigned char kPers[] = "huxerui_office_ooxml_crypto";
+  bool ok = (mbedtls_ctr_drbg_seed(&ctr_drbg, mbedtls_entropy_func, &entropy, kPers, sizeof(kPers) - 1) == 0 &&
+             mbedtls_ctr_drbg_random(&ctr_drbg, out.data(), out.size()) == 0);
+  mbedtls_ctr_drbg_free(&ctr_drbg);
+  mbedtls_entropy_free(&entropy);
+  if (!ok) {
+    std::random_device rd;
+    for (std::size_t i = 0; i < n; ++i) out[i] = static_cast<std::uint8_t>(rd() & 0xFFu);
+  }
   return out;
 }
 
-HashAlg ParseHashAlg(std::string_view name) {
-  if (name == "SHA1") return HashAlg::Sha1;
-  if (name == "SHA256") return HashAlg::Sha256;
-  return HashAlg::Sha512;
+bool TryParseHashAlg(std::string_view name, HashAlg& out) {
+  if (name == "SHA1") { out = HashAlg::Sha1; return true; }
+  if (name == "SHA256") { out = HashAlg::Sha256; return true; }
+  if (name == "SHA512") { out = HashAlg::Sha512; return true; }
+  return false;
+}
+
+std::vector<std::uint8_t> ComputeHmac(HashAlg alg, std::span<const std::uint8_t> key,
+                                      std::span<const std::uint8_t> data) {
+  const mbedtls_md_type_t md_type =
+      (alg == HashAlg::Sha1) ? MBEDTLS_MD_SHA1 : (alg == HashAlg::Sha256 ? MBEDTLS_MD_SHA256 : MBEDTLS_MD_SHA512);
+  const mbedtls_md_info_t* info = mbedtls_md_info_from_type(md_type);
+  if (!info) return {};
+  std::vector<std::uint8_t> out(mbedtls_md_get_size(info), 0);
+  mbedtls_md_hmac(info, key.data(), key.size(), data.data(), data.size(), out.data());
+  return out;
 }
 
 // MS-OFFCRYPTO 2.3.4.7 Standard Encryption AES key derivation (50,000 SHA-1 spins + CryptDeriveKey).
@@ -898,13 +923,20 @@ OfficeResult<Bytes> DecryptOoxmlPackage(std::span<const std::byte> ole2_bytes,
 
   const std::size_t kd_block = kd.attribute("blockSize").as_uint(16);
   const std::size_t kd_key_bytes = kd.attribute("keyBits").as_uint(256) / 8;
-  const HashAlg kd_hash = ParseHashAlg(kd.attribute("hashAlgorithm").as_string("SHA512"));
+  const std::size_t kd_hash_size = kd.attribute("hashSize").as_uint(64);
+  const std::string_view kd_cipher = kd.attribute("cipherAlgorithm").as_string("AES");
+  const std::string_view kd_chain = kd.attribute("cipherChaining").as_string("ChainingModeCBC");
+  HashAlg kd_hash = HashAlg::Sha512;
+  const bool kd_hash_ok = TryParseHashAlg(kd.attribute("hashAlgorithm").as_string("SHA512"), kd_hash);
   const auto kd_salt = Base64Decode(kd.attribute("saltValue").as_string());
 
   const std::uint32_t spin_count = ek.attribute("spinCount").as_uint(100000);
   const std::size_t ek_key_bytes = ek.attribute("keyBits").as_uint(256) / 8;
   const std::size_t ek_hash_size = ek.attribute("hashSize").as_uint(64);
-  const HashAlg ek_hash = ParseHashAlg(ek.attribute("hashAlgorithm").as_string("SHA512"));
+  const std::string_view ek_cipher = ek.attribute("cipherAlgorithm").as_string("AES");
+  const std::string_view ek_chain = ek.attribute("cipherChaining").as_string("ChainingModeCBC");
+  HashAlg ek_hash = HashAlg::Sha512;
+  const bool ek_hash_ok = TryParseHashAlg(ek.attribute("hashAlgorithm").as_string("SHA512"), ek_hash);
   const auto ek_salt = Base64Decode(ek.attribute("saltValue").as_string());
   const auto enc_vi = Base64Decode(ek.attribute("encryptedVerifierHashInput").as_string());
   const auto enc_vv = Base64Decode(ek.attribute("encryptedVerifierHashValue").as_string());
@@ -912,19 +944,26 @@ OfficeResult<Bytes> DecryptOoxmlPackage(std::span<const std::byte> ole2_bytes,
 
   const auto valid_aes_key_bytes = [](std::size_t b) { return b == 16 || b == 24 || b == 32; };
   if (kd_block != 16 || !valid_aes_key_bytes(kd_key_bytes) || !valid_aes_key_bytes(ek_key_bytes) ||
-      ek_hash_size == 0 || ek_hash_size > 64 || kd_salt.size() < 16 || ek_salt.size() < 16 ||
-      spin_count > 2'000'000) {
+      kd_cipher != "AES" || kd_chain != "ChainingModeCBC" || !kd_hash_ok ||
+      ek_cipher != "AES" || ek_chain != "ChainingModeCBC" || !ek_hash_ok ||
+      kd_hash_size == 0 || kd_hash_size > 64 || ek_hash_size == 0 || ek_hash_size > 64 ||
+      kd_salt.size() < 16 || ek_salt.size() < 16 || spin_count > 2'000'000) {
     return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::EncryptedDocument, "Unsupported Agile encryption parameters", {}, std::nullopt});
   }
 
-  const auto base_h = DeriveAgileBaseHash(password, ek_salt, spin_count, ek_hash);
-  const auto k_vi = DeriveAgileBlockKey(base_h, kBlockVerifierInput, ek_key_bytes, ek_hash);
-  const auto k_vv = DeriveAgileBlockKey(base_h, kBlockVerifierValue, ek_key_bytes, ek_hash);
-  const auto k_ek = DeriveAgileBlockKey(base_h, kBlockEncryptedKey, ek_key_bytes, ek_hash);
+  auto base_h = DeriveAgileBaseHash(password, ek_salt, spin_count, ek_hash);
+  auto k_vi = DeriveAgileBlockKey(base_h, kBlockVerifierInput, ek_key_bytes, ek_hash);
+  auto k_vv = DeriveAgileBlockKey(base_h, kBlockVerifierValue, ek_key_bytes, ek_hash);
+  auto k_ek = DeriveAgileBlockKey(base_h, kBlockEncryptedKey, ek_key_bytes, ek_hash);
+
+  auto zeroize_vec = [](std::vector<std::uint8_t>& v) {
+    if (!v.empty()) mbedtls_platform_zeroize(v.data(), v.size());
+  };
 
   AesCipher c1, c2, c3;
   if (!c1.Init(k_vi) || !c2.Init(k_vv) || !c3.Init(k_ek)) {
+    zeroize_vec(base_h); zeroize_vec(k_vi); zeroize_vec(k_vv); zeroize_vec(k_ek);
     return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::EncryptedDocument, "Invalid cipher key length", {}, std::nullopt});
   }
@@ -936,12 +975,15 @@ OfficeResult<Bytes> DecryptOoxmlPackage(std::span<const std::byte> ole2_bytes,
   const auto computed_vv = ComputeHash(ek_hash, dec_vi);
   if (dec_vv.size() < ek_hash_size || computed_vv.size() < ek_hash_size ||
       std::memcmp(dec_vv.data(), computed_vv.data(), ek_hash_size) != 0) {
+    zeroize_vec(base_h); zeroize_vec(k_vi); zeroize_vec(k_vv); zeroize_vec(k_ek);
     return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::EncryptedDocument, "Incorrect password for encrypted Office document", {}, std::nullopt});
   }
 
   c3.DecryptCbc(enc_sk, ek_salt, secret_key);
+  zeroize_vec(base_h); zeroize_vec(k_vi); zeroize_vec(k_vv); zeroize_vec(k_ek);
   if (secret_key.size() < kd_key_bytes) {
+    zeroize_vec(secret_key);
     return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::EncryptedDocument, "Failed decrypting document master key", {}, std::nullopt});
   }
@@ -949,16 +991,48 @@ OfficeResult<Bytes> DecryptOoxmlPackage(std::span<const std::byte> ole2_bytes,
 
   const std::uint64_t orig_size = Le64(pkg.data());
   const std::size_t enc_body_size = pkg.size() - 8;
-  if (orig_size > enc_body_size || orig_size > (256ULL << 20)) {
+  if (orig_size > enc_body_size || orig_size > (512ULL << 20)) {
+    zeroize_vec(secret_key);
     return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::EncryptedDocument, "Corrupted EncryptedPackage size header", {}, std::nullopt});
   }
 
   AesCipher pkg_aes;
   if (!pkg_aes.Init(secret_key)) {
+    zeroize_vec(secret_key);
     return OfficeResult<Bytes>::Failure(
         {OfficeErrorCode::EncryptedDocument, "Failed initializing package AES cipher", {}, std::nullopt});
   }
+
+  // Verify MS-OFFCRYPTO Agile <dataIntegrity> HMAC when present to detect ciphertext tampering
+  if (const pugi::xml_node di = FindChildLocal(root, "dataIntegrity")) {
+    const auto enc_hk = Base64Decode(di.attribute("encryptedHmacKey").as_string());
+    const auto enc_hv = Base64Decode(di.attribute("encryptedHmacValue").as_string());
+    if (!enc_hk.empty() && !enc_hv.empty()) {
+      std::vector<std::uint8_t> b_hk(kd_salt.begin(), kd_salt.end());
+      b_hk.insert(b_hk.end(), kBlockHmacKey.begin(), kBlockHmacKey.end());
+      const auto iv_hk = AdjustKeySize(ComputeHash(kd_hash, b_hk), kd_block);
+      std::vector<std::uint8_t> b_hv(kd_salt.begin(), kd_salt.end());
+      b_hv.insert(b_hv.end(), kBlockHmacValue.begin(), kBlockHmacValue.end());
+      const auto iv_hv = AdjustKeySize(ComputeHash(kd_hash, b_hv), kd_block);
+      std::vector<std::uint8_t> dec_hk, dec_hv;
+      pkg_aes.DecryptCbc(enc_hk, iv_hk, dec_hk);
+      pkg_aes.DecryptCbc(enc_hv, iv_hv, dec_hv);
+      if (dec_hk.size() > kd_hash_size) dec_hk.resize(kd_hash_size);
+      const auto calc_hv = ComputeHmac(kd_hash, dec_hk, pkg);
+      const bool hmac_ok = (dec_hv.size() >= kd_hash_size && calc_hv.size() >= kd_hash_size &&
+                            std::memcmp(dec_hv.data(), calc_hv.data(), kd_hash_size) == 0);
+      zeroize_vec(dec_hk);
+      zeroize_vec(dec_hv);
+      if (!hmac_ok) {
+        zeroize_vec(secret_key);
+        return OfficeResult<Bytes>::Failure(
+            {OfficeErrorCode::EncryptedDocument, "Encrypted OOXML dataIntegrity HMAC verification failed",
+             {}, std::nullopt});
+      }
+    }
+  }
+
   Bytes decrypted(static_cast<std::size_t>(orig_size));
   std::size_t dst_off = 0;
   std::uint32_t seg = 0;
@@ -973,6 +1047,7 @@ OfficeResult<Bytes> DecryptOoxmlPackage(std::span<const std::byte> ole2_bytes,
       dst_off += take;
     }
   }
+  zeroize_vec(secret_key);
   return OfficeResult<Bytes>::Success(std::move(decrypted));
 }
 

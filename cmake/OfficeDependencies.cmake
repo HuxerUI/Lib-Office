@@ -144,10 +144,8 @@ function(huxerui_office_attach_dependencies target_name)
             CXX_EXTENSIONS OFF
         )
         target_compile_definitions(huxerui_office_harfbuzz_static PRIVATE
-            HB_NO_MT=0
             HAVE_OT=1
             HAVE_UCDN=1
-            HB_TINY=0
         )
         target_include_directories(huxerui_office_harfbuzz_static SYSTEM PUBLIC
             "${huxerui_office_harfbuzz_SOURCE_DIR}/src"

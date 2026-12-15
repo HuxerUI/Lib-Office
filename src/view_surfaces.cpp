@@ -825,7 +825,6 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
     Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(pal.hairline)),
     Theme(fx_theme,
           TextField(input_val)
-              .Placeholder("=SUM(B2:B4)")
               .OnChanged([controller, input_val, synced_draft](const TextEditingValue& v) {
                 input_val = v;
                 synced_draft = v.text;
@@ -1180,7 +1179,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
               Background(bar_color)),
         }.With(
             Background(is_dragging ? pal.accent_soft : (is_cur ? pal.surface : Color::Transparent())),
-            Border(is_dragging ? pal.accent_border : Color::Transparent(), 1.0F),
+            Border(is_dragging ? pal.accent_border : (is_cur ? pal.hairline : Color::Transparent()), 1.0F),
             CornerRadius(CornerRadii{0.0F, 0.0F, 3.0F, 3.0F}),
             CrossAlign(CrossAxisAlignment::Stretch)));
     if (show_drop_after) {
@@ -1234,7 +1233,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
                     Views dots;
                     for (const char* hex : {"217346", "2B579A", "D24726", "D97706", "7C3AED", ""}) {
                       const bool clear = (hex[0] == '\0');
-                      const Color c = clear ? Color::White() : ParseHexColor(hex, pal.accent);
+                      const Color c = clear ? pal.surface : ParseHexColor(hex, pal.accent);
                       dots.Add(Column {}.With(
                                    Frame{.width = 18.0F, .height = 18.0F},
                                    Background(c),
@@ -1306,7 +1305,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
       Padding(EdgeInsets::Symmetric(4.0F, 0.0F)),
       Background(pal.chrome_bg),
       Border(pal.hairline, 1.0F),
-      CrossAlign(CrossAxisAlignment::Center))
+      CrossAlign(CrossAxisAlignment::Start))
       .On<ViewEvents::Hover>([drag_from, drag_hover](const HoverEvent& hev) {
         if (hev.type == HoverEventType::Leave) {
           drag_from = std::nullopt;
@@ -1436,14 +1435,18 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
                 : View(Column {}.With(Frame{.height = 1.0F})),
           }.With(Frame{.width = 18.0F}, Spacing(3.0F), Padding(EdgeInsets{.top = 4.0F}),
                  CrossAlign(CrossAxisAlignment::Center)),
-          Canvas([doc_sp, i, labels](PaintContext& p, Size s) {
+          Canvas([doc_sp, i, labels, is_hidden = slide.hidden](PaintContext& p, Size s) {
             if (!doc_sp || !doc_sp->AsPresentation() || i >= doc_sp->AsPresentation()->slides.size()) return;
             const auto& pr = *doc_sp->AsPresentation();
             internal::PaintSlideContent(labels, p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
+            if (is_hidden) {
+              p.DrawRect({0.0F, 0.0F, s.width, s.height}, Color::Rgb(255, 255, 255, 0.48F));
+            }
           }).With(
               Frame{.width = thumb_w, .height = thumb_h},
               Border(is_cur ? pal.accent : pal.border_strong, is_cur ? 2.0F : 1.0F),
-              CornerRadius(3.0F)),
+              CornerRadius(3.0F),
+              Shadow{.color = Color::Rgb(15, 23, 42, 0.08F), .offset = {0.0F, 1.0F}, .blur_radius = 4.0F}),
         }.Key(i).With(
             Spacing(4.0F),
             Padding(EdgeInsets::Symmetric(4.0F, 4.0F)),
@@ -1480,7 +1483,7 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
         CrossAlign(CrossAxisAlignment::Center)),
     Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
     ScrollView(Column { std::move(thumbs) }.With(
-        Spacing(4.0F), Padding(6.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+        Spacing(6.0F), Padding(8.0F), CrossAlign(CrossAxisAlignment::Stretch)))
         .With(Grow(), ScrollBar()),
   }.With(
       Frame{.width = 198.0F},
@@ -1780,28 +1783,34 @@ View SlideNotesView(OfficeController controller, bool editable) {
     synced_doc_rev = doc_rev;
   }
 
-  auto theme = CompactInputTheme(pal.accent, true, 12.0F, FontWeight::Regular, pal.ink_secondary, 26.0F);
-  return Row {
-    Text(Tr(strings::notes_label))
-        .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), pal.ink_secondary})
-        .With(Padding(EdgeInsets::Symmetric(10.0F, 0.0F))),
-    Column {}.With(Frame{.width = 1.0F, .height = 20.0F}, Background(pal.hairline)),
-    Theme(theme,
-          TextField(notes_val)
-              .Placeholder(Tr(strings::ppt_notes_placeholder))
-              .OnChanged([controller, notes_val](const TextEditingValue& v) {
-                const bool text_changed = notes_val->text != v.text;
-                notes_val = v;
-                if (text_changed) {
-                  controller.Presentation().EditActiveSlideNotes(v.text);
-                }
-              })
-              .With(Grow(), Padding(EdgeInsets::Symmetric(8.0F, 0.0F)), Enabled{editable})),
+  auto theme = CompactInputTheme(pal.accent, true, 12.0F, FontWeight::Regular, pal.ink, 46.0F, {}, pal.surface);
+  return Column {
+    Row {
+      Column {}.With(Frame{.width = 28.0F, .height = 3.0F}, Background(pal.border_strong), CornerRadius(1.5F)),
+    }.With(Frame{.height = 9.0F}, MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center)),
+    Row {
+      Text(Tr(strings::notes_label))
+          .Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::SemiBold), pal.ink_muted})
+          .With(Padding(EdgeInsets{.top = 6.0F, .right = 10.0F, .bottom = 0.0F, .left = 12.0F})),
+      Column {}.With(Frame{.width = 1.0F, .height = 46.0F}, Background(pal.hairline)),
+      Theme(theme,
+            TextField(notes_val)
+                .Placeholder(Tr(strings::ppt_notes_placeholder))
+                .LineLimits(TextFieldLineLimits::MultiLine(2, 4))
+                .OnChanged([controller, notes_val](const TextEditingValue& v) {
+                  const bool text_changed = notes_val->text != v.text;
+                  notes_val = v;
+                  if (text_changed) {
+                    controller.Presentation().EditActiveSlideNotes(v.text);
+                  }
+                })
+                .With(Grow(), Padding(EdgeInsets::Symmetric(8.0F, 2.0F)), Enabled{editable})),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Start)),
   }.With(
-      Frame{.height = 36.0F},
+      Frame{.height = 72.0F},
       Background(pal.surface),
       Border(pal.hairline, 1.0F),
-      CrossAlign(CrossAxisAlignment::Center));
+      CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 

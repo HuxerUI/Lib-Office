@@ -350,8 +350,8 @@ void ListCounterTracker::ResetAnonymous() {
 }
 
 std::string ListCounterTracker::NextMarker(const ListInfo& info) {
-  if (info.marker == "[ ]") return "\xE2\x98\x90";
-  if (info.marker == "[x]") return "\xE2\x98\x91";
+  if (info.marker == "[ ]" || info.marker == "\xE2\x98\x90") return "\xE2\x98\x90";
+  if (info.marker == "[x]" || info.marker == "\xE2\x98\x91") return "\xE2\x98\x91";
   const std::size_t lvl = std::min<std::size_t>(info.level, 8);
   if (!info.is_ordered) {
     static constexpr std::array<const char*, 4> kBullets = {

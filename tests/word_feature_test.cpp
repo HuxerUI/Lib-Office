@@ -1297,6 +1297,68 @@ void TestWordMailMergeDynamicFieldsAndCsvBatchExport() {
   EXPECT(cpdf_str.find("/Count 2") != std::string::npos);
 }
 
+void TestWordHighlightBookmarkDataIntegrityAndMarginsRegressions() {
+  std::cout << "Running TestWordHighlightBookmarkDataIntegrityAndMarginsRegressions...\n";
+  OfficeController ctrl;
+  OfficeDocument doc = OfficeDocument::CreateWord("Regressions");
+  auto* w = doc.AsWord();
+  w->blocks.clear();
+  OfficeParagraph p;
+  p.runs.push_back(OfficeRun{.text = "Highlighted", .highlight = "yellow"});
+  p.runs.push_back(OfficeRun{.text = " Jump", .hyperlink = "#target_sec"});
+  w->blocks.push_back(DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(p)});
+  ctrl.Load(std::move(doc));
+
+  // 4-margin single-undo SetPageMargins preserves distinct top/bottom/left/right margins
+  EXPECT(ctrl.Word().SetPageMargins(54.0, 60.0, 84.0, 72.0));
+  const auto& sec = ctrl.Document()->AsWord()->sections[0];
+  EXPECT(std::fabs(sec.margin_top_pt - 54.0) < 0.01);
+  EXPECT(std::fabs(sec.margin_right_pt - 60.0) < 0.01);
+  EXPECT(std::fabs(sec.margin_bottom_pt - 84.0) < 0.01);
+  EXPECT(std::fabs(sec.margin_left_pt - 72.0) < 0.01);
+  EXPECT(ctrl.Undo());
+  EXPECT(std::fabs(ctrl.Document()->AsWord()->sections[0].margin_top_pt - 72.0) < 0.01);
+
+  // Named highlight "yellow" and internal "#target_sec" anchor survive DOCX save + reopen
+  auto saved = ctrl.Document()->SaveToBytes();
+  EXPECT(saved.Succeeded());
+  auto pkg = OfficePackage::Open(saved.Value());
+  EXPECT(pkg.Succeeded());
+  auto doc_xml = pkg.Value().ReadPart("word/document.xml");
+  EXPECT(doc_xml.Succeeded());
+  const std::string xml_s(reinterpret_cast<const char*>(doc_xml.Value().data()), doc_xml.Value().size());
+  EXPECT(xml_s.find("w:highlight w:val=\"yellow\"") != std::string::npos);
+  EXPECT(xml_s.find("w:anchor=\"target_sec\"") != std::string::npos);
+  auto reopened = OfficeDocument::Open(saved.Value());
+  EXPECT(reopened.Succeeded());
+  const auto& rp = reopened.Value().AsWord()->blocks[0].paragraph;
+  EXPECT(rp.runs.size() >= 2);
+  EXPECT(rp.runs[0].highlight == "yellow");
+  EXPECT(rp.runs[1].hyperlink == "#target_sec");
+
+  // Agile encryption <dataIntegrity> rejects tampered ciphertext
+  WriteOptions enc_opts;
+  enc_opts.password = "Secret#2026";
+  auto enc = ctrl.Document()->SaveToBytes(enc_opts);
+  EXPECT(enc.Succeeded());
+  ParseOptions dec_opts;
+  dec_opts.open.password = "Secret#2026";
+  auto ok_dec = OfficeDocument::Open(enc.Value(), dec_opts);
+  EXPECT(ok_dec.Succeeded());
+  Bytes tampered = enc.Value();
+  // Flip a byte inside the EncryptedPackage ciphertext stream (immediately following the EncryptionInfo sector)
+  const std::string_view raw_sv(reinterpret_cast<const char*>(tampered.data()), tampered.size());
+  const std::size_t enc_xml_end = raw_sv.find("</encryption>");
+  EXPECT(enc_xml_end != std::string_view::npos);
+  if (enc_xml_end != std::string_view::npos) {
+    const std::size_t pkg_off = (((enc_xml_end + 13) + 511) / 512) * 512 + 24;
+    EXPECT(pkg_off < tampered.size());
+    if (pkg_off < tampered.size()) tampered[pkg_off] ^= std::byte{0x5A};
+  }
+  auto bad_dec = OfficeDocument::Open(tampered, dec_opts);
+  EXPECT(!bad_dec.Succeeded());
+}
+
 } // namespace
 
 TEST_CASE("Word: UTF-8 boundaries", "[word]") { TestUtf8Boundaries(); }
@@ -1320,5 +1382,6 @@ TEST_CASE("Word: Multi-level lvlText numbering and Chinese/Roman/Alpha formats",
 TEST_CASE("Word: PDF per-run rich text layout and variant rich headers/footers", "[word][pdf]") { TestWordPdfRichRunsAndVariantRichHeadersFooters(); }
 TEST_CASE("Word: Interactive SDT content controls and floating shape wrap", "[word][sdt]") { TestWordContentControlsAndFloatingShapeWrapRoundTrip(); }
 TEST_CASE("Word: Mail Merge, dynamic fields, CSV batch export, and combined PDF", "[word][mailmerge]") { TestWordMailMergeDynamicFieldsAndCsvBatchExport(); }
+TEST_CASE("Word: Highlight, bookmark anchor, margins, and Agile dataIntegrity regressions", "[word][regression]") { TestWordHighlightBookmarkDataIntegrityAndMarginsRegressions(); }
 
 } // namespace office_test

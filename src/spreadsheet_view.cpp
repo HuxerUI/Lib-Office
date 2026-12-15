@@ -92,6 +92,9 @@ struct SpreadsheetSharedState {
   std::uint32_t last_ctx_col = 1;
   std::function<void(std::uint32_t, std::uint32_t, std::string, Rect)> open_inline_editor;
   std::function<void()> close_inline_editor;
+  Size viewport_size{};
+  const OfficeDocument* drawing_cache_doc = nullptr;
+  std::unordered_map<std::string, ImageAsset> drawing_image_cache;
 };
 
 struct SheetChartLabels {
@@ -768,22 +771,32 @@ public:
     const Worksheet& ws = sheets[s_idx];
 
     const Rect bounds = node.ContentBounds();
+    shared_->viewport_size = {bounds.width, bounds.height};
     const GridMetrics m = ComputeMetrics(ws, Size{bounds.width, bounds.height});
     shared_->scroll_extent = {m.max_scroll_x, m.max_scroll_y};
     const float sx = std::clamp<float>(shared_->scroll_x, 0.0F, m.max_scroll_x);
     const float sy = std::clamp<float>(shared_->scroll_y, 0.0F, m.max_scroll_y);
     const auto row_lookup = ControllerAccess::SheetRowLookup(shared_->controller, s_idx);
 
-    const Color accent = Color::Rgb(33, 115, 70);
-    const Color accent_soft = Color::Rgb(232, 244, 238);
-    const Color accent_ink = Color::Rgb(22, 86, 50);
-    const Color hdr_bg = Color::Rgb(245, 247, 250);
-    const Color border_strong = Color::Rgb(203, 210, 220);
-    const Color cell_border_default = Color::Rgb(55, 65, 81);
-    const Color grid_col = shared_->controller.Spreadsheet().ShowGridLines() ? Color::Rgb(218, 223, 229) : Color::Transparent();
-    const Color ink = Color::Rgb(31, 35, 40);
-    const Color ink_sec = Color::Rgb(82, 91, 102);
-    const Color danger = Color::Rgb(196, 43, 28);
+    const OfficeThemeMode theme_mode = shared_->controller.ThemeMode();
+    const bool is_dark = (theme_mode == OfficeThemeMode::Dark);
+    const bool is_eye = (theme_mode == OfficeThemeMode::EyeCare);
+    const Color surface_bg = is_dark ? Color::Rgb(24, 28, 34)
+                                     : (is_eye ? Color::Rgb(244, 248, 240) : Color::White());
+    const Color accent = is_dark ? Color::Rgb(52, 168, 108) : Color::Rgb(33, 115, 70);
+    const Color accent_soft = is_dark ? Color::Rgb(28, 56, 42)
+                                      : (is_eye ? Color::Rgb(220, 236, 224) : Color::Rgb(232, 244, 238));
+    const Color accent_ink = is_dark ? Color::Rgb(134, 239, 172) : Color::Rgb(22, 86, 50);
+    const Color hdr_bg = is_dark ? Color::Rgb(32, 37, 45)
+                                 : (is_eye ? Color::Rgb(233, 240, 228) : Color::Rgb(245, 247, 250));
+    const Color border_strong = is_dark ? Color::Rgb(62, 70, 82) : Color::Rgb(203, 210, 220);
+    const Color cell_border_default = is_dark ? Color::Rgb(156, 166, 180) : Color::Rgb(55, 65, 81);
+    const Color grid_col = shared_->controller.Spreadsheet().ShowGridLines()
+                               ? (is_dark ? Color::Rgb(48, 54, 64) : Color::Rgb(218, 223, 229))
+                               : Color::Transparent();
+    const Color ink = is_dark ? Color::Rgb(229, 234, 242) : Color::Rgb(31, 35, 40);
+    const Color ink_sec = is_dark ? Color::Rgb(156, 166, 182) : Color::Rgb(82, 91, 102);
+    const Color danger = is_dark ? Color::Rgb(248, 113, 113) : Color::Rgb(196, 43, 28);
     const bool show_formulas = shared_->controller.Spreadsheet().ShowFormulas();
 
     const CellSelection sel = shared_->controller.Spreadsheet().ActiveCellSelection();
@@ -794,13 +807,20 @@ public:
 
     paint.PushClip(bounds);
     paint.PushTransform({.translate_x = bounds.x, .translate_y = bounds.y});
-    paint.DrawRect({0.0F, 0.0F, bounds.width, bounds.height}, Color::White());
+    paint.DrawRect({0.0F, 0.0F, bounds.width, bounds.height}, surface_bg);
 
     if (ws.chart_sheet) {
       if (!ws.charts.empty()) {
         const auto& chart = ws.charts.front();
-        const Rect plot{24, 24, std::max(1.0F, bounds.width - 48), std::max(1.0F, bounds.height - 48)};
-        PaintOfficeChartPlot(paint, labels_.series, chart, plot, 1.0F, accent, ink, ink_sec, hdr_bg);
+        const float top_off = chart.title.empty() ? 24.0F : 52.0F;
+        if (!chart.title.empty()) {
+          paint.DrawText({24.0F, 14.0F, std::max(1.0F, bounds.width - 48.0F), 28.0F}, chart.title,
+                         TextStyle{Font::System(15.0F).WithWeight(FontWeight::SemiBold), ink},
+                         TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+        }
+        const Rect plot{24.0F, top_off, std::max(1.0F, bounds.width - 48.0F), std::max(1.0F, bounds.height - top_off - 24.0F)};
+        const Color chart_grid = is_dark ? Color::Rgb(56, 64, 78) : Color::Rgb(217, 217, 217);
+        PaintOfficeChartPlot(paint, labels_.series, chart, plot, 1.0F, accent, ink, ink_sec, chart_grid);
       }
       paint.PopTransform();
       paint.PopClip();
@@ -892,8 +912,9 @@ public:
           else { mn = std::min(mn, v); mx = std::max(mx, v); }
         }
       }
-      if (any) rule_minmax[ri] = {(rule.kind == ConditionalRuleKind::ColorScale ? mn : std::min(0.0, mn)),
-                                  std::max(mx, mn + 1e-6)};
+      if (any) rule_minmax[ri] = {
+          ((rule.kind == ConditionalRuleKind::ColorScale || rule.kind == ConditionalRuleKind::IconSet) ? mn : std::min(0.0, mn)),
+          std::max(mx, mn + 1e-6)};
     }
     const bool has_autofilter = !ws.auto_filter_ref.empty();
     const std::uint32_t af_max_col = std::max<std::uint32_t>(ws.max_col, 1U);
@@ -947,7 +968,7 @@ public:
     auto draw_cell_rect = [&](std::uint32_t r, std::uint32_t c, float x, float y, float w, float h, bool is_merged) {
       if (w <= 0 || h <= 0) return;
       const OfficeCell* cell = lookup_cell(r, c);
-      Color bg_col = (cell && !cell->fill_rgb.empty()) ? ParseHexColor(cell->fill_rgb, Color::White()) : Color::White();
+      Color bg_col = (cell && !cell->fill_rgb.empty()) ? ParseHexColor(cell->fill_rgb, surface_bg) : surface_bg;
       bool styled_bold = false;
       bool table_header = false;
       std::optional<Color> table_border;
@@ -966,9 +987,10 @@ public:
                           (table.banded_columns && (c - a.col) % 2 == 0);
         if (styled_bold || light) table_border = tint;
         if (!cell || cell->fill_rgb.empty()) {
-          const float strength = table_header ? (light ? 0.22F : 1.0F) : (band ? 0.15F : 0.0F);
-          bg_col = Color{1 - (1 - tint.red) * strength, 1 - (1 - tint.green) * strength,
-                         1 - (1 - tint.blue) * strength, 1.0F};
+          const float strength = table_header ? (light ? 0.22F : 1.0F) : (band ? (is_dark ? 0.22F : 0.14F) : 0.0F);
+          bg_col = Color{surface_bg.red + (tint.red - surface_bg.red) * strength,
+                         surface_bg.green + (tint.green - surface_bg.green) * strength,
+                         surface_bg.blue + (tint.blue - surface_bg.blue) * strength, 1.0F};
           if (table_header && !light) cf_text_override = Color::White();
         }
         break;
@@ -1051,11 +1073,16 @@ public:
       paint.DrawRect({x, y, w, h}, bg_col);
       if (cf_databar && cf_databar->first > 0.005F && w > 6.0F && h > 6.0F) {
         const float bw = (w - 4.0F) * cf_databar->first;
-        paint.DrawRect({x + 2.0F, y + 3.0F, bw, h - 6.0F}, cf_databar->second, CornerRadii{2.0F});
+        const Rect bar_r{x + 2.0F, y + 3.0F, bw, h - 6.0F};
+        paint.DrawRect(bar_r, cf_databar->second, CornerRadii{1.0F});
+        paint.DrawBorder(bar_r, Color{cf_databar->second.red, cf_databar->second.green, cf_databar->second.blue, 0.78F},
+                         StrokeStyle{.width = 0.85F}, CornerRadii{1.0F});
       }
       if (cf_icon_col && w > 14.0F && h > 10.0F) {
-        const float d = std::min(8.0F, h - 6.0F);
-        paint.DrawRect({x + 4.0F, y + (h - d) * 0.5F, d, d}, *cf_icon_col, CornerRadii{d * 0.5F});
+        const float d = std::min(8.5F * m.zoom, h - 6.0F);
+        const Rect ic{x + 4.0F, y + (h - d) * 0.5F, d, d};
+        paint.DrawRect(ic, *cf_icon_col, CornerRadii{d * 0.5F});
+        paint.DrawBorder(ic, Color::Rgb(0, 0, 0, 0.22F), StrokeStyle{.width = 0.7F}, CornerRadii{d * 0.5F});
       }
       if (grid_col.alpha > 0.01F) {
         paint.DrawLine({x + w - 0.5F, y}, {x + w - 0.5F, y + h}, grid_col, line1);
@@ -1143,10 +1170,17 @@ public:
           if (cell->align != ParagraphAlign::Default) ta = ToTextAlign(cell->align);
           Color txt_c = is_err ? danger
                                : (!cell->text_rgb.empty() ? ParseHexColor(cell->text_rgb, ink) : ink);
-          if (!is_err && cf_text_override.has_value()) txt_c = *cf_text_override;
+          if (!is_err && cf_text_override.has_value()) {
+            txt_c = *cf_text_override;
+          } else if (!is_err && is_dark && cell->text_rgb.empty()) {
+            // Ensure readability when a light/pastel cell fill or ColorScale is rendered in Dark Mode
+            const float lum = 0.299F * bg_col.red + 0.587F * bg_col.green + 0.114F * bg_col.blue;
+            if (lum > 0.62F) txt_c = Color::Rgb(24, 30, 38);
+          }
           float csz = static_cast<float>(cell->font_size_pt.value_or(ws.normal_font_size_pt) / 0.75) * m.zoom;
           const float indent_px = static_cast<float>(cell->indent_level) * 10.0F * m.zoom;
-          const float pad_l = 2.0F + ((ta == TextAlign::Leading) ? indent_px : 0.0F);
+          const float icon_pad = cf_icon_col.has_value() ? (13.0F * m.zoom) : 0.0F;
+          const float pad_l = 3.0F + icon_pad + ((ta == TextAlign::Leading) ? indent_px : 0.0F);
           const float pad_r = right_pad + ((ta == TextAlign::Trailing) ? indent_px : 0.0F);
           Rect rect{x + pad_l, y, std::max(0.0F, w - pad_l - pad_r), h};
           const Rect cell_clip{x + 1.0F, y + 1.0F, std::max(0.0F, w - 2.0F), std::max(0.0F, h - 2.0F)};
@@ -1225,6 +1259,15 @@ public:
           tri.Close();
           paint.FillPath(tri, tri_col);
         }
+        // Excel-style top-right corner red triangle on cells with comments/notes
+        if (!cell->comment.empty()) {
+          Path ctri;
+          ctri.MoveTo({x + w - 0.5F, y + 0.5F});
+          ctri.LineTo({x + w - 7.5F, y + 0.5F});
+          ctri.LineTo({x + w - 0.5F, y + 7.5F});
+          ctri.Close();
+          paint.FillPath(ctri, Color::Rgb(220, 38, 38));
+        }
         // Explicit user cell borders (thin/medium/thick/dashed/double + diagonal) drawn over gridlines
         const CellBorderStyle bt = cell->EffectiveBorderTop();
         const CellBorderStyle bb = cell->EffectiveBorderBottom();
@@ -1247,12 +1290,20 @@ public:
       }
       if (show_af_btn) {
         const bool is_filtered = (ws.active_column_filters.find(c) != ws.active_column_filters.end());
-        const Rect btn{x + w - 18.0F, y + (h - 16.0F) * 0.5F, 15.0F, 16.0F};
-        paint.DrawRect(btn, is_filtered ? accent_soft : Color::Rgb(242, 244, 247), CornerRadii{2.0F});
-        paint.DrawBorder(btn, is_filtered ? accent : Color::Rgb(203, 210, 220), line1);
-        paint.DrawText(btn, "\xE2\x96\xBE",
-                       TextStyle{Font::System(9.5F).WithWeight(FontWeight::Bold), is_filtered ? accent : ink_sec},
-                       TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+        const float bw = std::clamp(15.0F * m.zoom, 11.0F, std::max(11.0F, w - 4.0F));
+        const float bh = std::clamp(15.0F * m.zoom, 11.0F, std::max(11.0F, h - 3.0F));
+        const Rect btn{x + w - bw - 2.0F, y + h - bh - 2.0F, bw, bh};
+        paint.DrawRect(btn, is_filtered ? accent_soft : hdr_bg, CornerRadii{2.0F});
+        paint.DrawBorder(btn, is_filtered ? accent : border_strong, line1, CornerRadii{2.0F});
+        const Color glyph_c = is_filtered ? accent : ink_sec;
+        const float cx = btn.x + btn.width * 0.5F;
+        const float cy = btn.y + btn.height * 0.5F;
+        Path chev;
+        chev.MoveTo({cx - bw * 0.24F, cy - bh * 0.12F});
+        chev.LineTo({cx + bw * 0.24F, cy - bh * 0.12F});
+        chev.LineTo({cx, cy + bh * 0.20F});
+        chev.Close();
+        paint.FillPath(chev, glyph_c);
       }
     };
 
@@ -1308,7 +1359,17 @@ public:
                                              .vertical_align = text.options.vertical_align,
                                              .wrap = TextWrap::NoWrap});
             float adv = 0.0F;
-            for (unsigned char ch : run.text) adv += (ch >= 0x80 ? 0.55F : 0.58F) * rsz;
+            for (std::size_t bi = 0; bi < run.text.size();) {
+              const unsigned char ch = static_cast<unsigned char>(run.text[bi]);
+              if (ch < 0x80U) {
+                adv += 0.56F * rsz;
+                ++bi;
+              } else {
+                const std::size_t clen = ((ch & 0xE0U) == 0xC0U) ? 2 : (((ch & 0xF0U) == 0xE0U) ? 3 : 4);
+                adv += 1.0F * rsz;
+                bi += std::min(clen, run.text.size() - bi);
+              }
+            }
             rx += std::max(4.0F, adv);
             if (rx >= text.rect.x + text.rect.width) break;
           }
@@ -1421,9 +1482,9 @@ public:
         }
         paint.DrawBorder({sr.x + 0.5F, sr.y + 0.5F, std::max(0.0F, sr.width - 1.0F), std::max(0.0F, sr.height - 1.0F)},
                          accent, line2);
-        // Bottom-right Fill Handle square
-        paint.DrawRect({sr.x + sr.width - 5.5F, sr.y + sr.height - 5.5F, 6.0F, 6.0F}, accent);
-        paint.DrawBorder({sr.x + sr.width - 5.5F, sr.y + sr.height - 5.5F, 6.0F, 6.0F}, Color::White(), line1);
+        // Bottom-right Fill Handle square (centered on corner vertex like Excel)
+        paint.DrawRect({sr.x + sr.width - 4.0F, sr.y + sr.height - 4.0F, 6.5F, 6.5F}, accent);
+        paint.DrawBorder({sr.x + sr.width - 4.0F, sr.y + sr.height - 4.0F, 6.5F, 6.5F}, surface_bg, line1);
       }
       // Colored formula-reference highlights while editing a formula in the formula bar
       if (shared_->controller.Spreadsheet().IsFormulaReferencePickActive()) {
@@ -1468,7 +1529,7 @@ public:
         if (fr.Intersects(clip_rect)) {
           paint.DrawRect(fr, Color{accent.red, accent.green, accent.blue, 0.08F});
           paint.DrawBorder({fr.x + 1.0F, fr.y + 1.0F, std::max(0.0F, fr.width - 2.0F), std::max(0.0F, fr.height - 2.0F)},
-                           Color::Rgb(22, 128, 72), StrokeStyle{.width = 2.0F});
+                           accent, StrokeStyle{.width = 2.0F});
         }
       }
       paint.PopClip();
@@ -1516,15 +1577,7 @@ public:
       draw_selection_overlay(fboth_clip, true, true);
     }
 
-    // Freeze split dividers
-    if (m.frozen_rows > 0) {
-      paint.DrawLine({0.0F, body_y - 0.5F}, {bounds.width, body_y - 0.5F}, accent, StrokeStyle{.width = 1.6F});
-    }
-    if (m.frozen_cols > 0) {
-      paint.DrawLine({body_x - 0.5F, 0.0F}, {body_x - 0.5F, bounds.height}, accent, StrokeStyle{.width = 1.6F});
-    }
-
-    // Page Break Preview overlay (dashed blue page boundaries)
+    // Page Break Preview overlay (dashed blue page boundaries + Page N watermarks)
     if (shared_->controller.Spreadsheet().PageBreakPreviewMode()) {
       const Color pb_col = Color::Rgb(37, 99, 235, 0.78F);
       const Rect grid_clip{body_x, body_y, std::max(0.0F, bounds.width - body_x), std::max(0.0F, bounds.height - body_y)};
@@ -1570,24 +1623,24 @@ public:
         paint.DrawLine(target_pt, dst, dep_col, StrokeStyle{.width = 1.6F});
         paint.DrawRect({dst.x - 3.0F, dst.y - 3.0F, 6.0F, 6.0F}, dep_col, CornerRadii{3.0F});
       }
-      paint.DrawRect({target_pt.x - 3.5F, target_pt.y - 3.5F, 7.0F, 7.0F}, Color::White(), CornerRadii{3.5F});
+      paint.DrawRect({target_pt.x - 3.5F, target_pt.y - 3.5F, 7.0F, 7.0F}, surface_bg, CornerRadii{3.5F});
       paint.DrawBorder({target_pt.x - 3.5F, target_pt.y - 3.5F, 7.0F, 7.0F}, prec_col, StrokeStyle{.width = 1.6F}, CornerRadii{3.5F});
       paint.PopClip();
     }
 
     // 5. Sticky Column Headers (A, B, ..., Z, AA...)
+    const Color hdr_div = is_dark ? Color::Rgb(54, 62, 74) : Color::Rgb(218, 223, 229);
     auto draw_col_hdr = [&](std::uint32_t c, float x) {
       const float cw = m.ColWidth(c);
       const bool active = (c >= sel_c0 && c <= sel_c1);
       paint.DrawRect({x, 0.0F, cw, m.col_hdr_h}, active ? accent_soft : hdr_bg);
-      if (active) paint.DrawRect({x, m.col_hdr_h - 2.0F, cw, 2.0F}, accent);
       if (auto oit = ws.col_outline_levels.find(c); oit != ws.col_outline_levels.end() && oit->second > 0) {
         const float bar_h = std::min(4.0F, 1.5F + static_cast<float>(oit->second) * 0.5F);
         paint.DrawRect({x + 1.0F, 1.0F, std::max(0.0F, cw - 2.0F), bar_h}, Color::Rgb(59, 130, 246, 0.65F));
       }
-      paint.DrawLine({x + cw - 0.5F, 0.0F}, {x + cw - 0.5F, m.col_hdr_h}, Color::Rgb(218, 223, 229), line1);
+      paint.DrawLine({x + cw - 0.5F, 0.0F}, {x + cw - 0.5F, m.col_hdr_h}, hdr_div, line1);
       paint.DrawText({x, 0.0F, cw, m.col_hdr_h}, CellAddress::ColumnToLetters(c),
-                     TextStyle{Font::System(11.5F * m.zoom).WithWeight(active ? FontWeight::Bold : FontWeight::Medium),
+                     TextStyle{Font::System(11.0F * m.zoom).WithWeight(active ? FontWeight::Bold : FontWeight::Regular),
                                active ? accent_ink : ink_sec},
                      TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
     };
@@ -1604,6 +1657,22 @@ public:
       paint.PopClip();
     }
     paint.DrawLine({0.0F, m.col_hdr_h - 0.5F}, {bounds.width, m.col_hdr_h - 0.5F}, border_strong, line1);
+    // Crisp 2px Excel active column indicator drawn over bottom header rule
+    {
+      auto draw_col_bar = [&](std::uint32_t c, float x) {
+        if (c >= sel_c0 && c <= sel_c1) paint.DrawRect({x, m.col_hdr_h - 2.0F, m.ColWidth(c), 2.0F}, accent);
+      };
+      paint.PushClip({body_x, 0.0F, std::max(0.0F, bounds.width - body_x), m.col_hdr_h});
+      for (std::uint32_t c = std::max(first_vis_c, m.frozen_cols + 1); c <= last_vis_c; ++c) {
+        draw_col_bar(c, CellLeftX(c, m, sx, false));
+      }
+      paint.PopClip();
+      if (m.frozen_cols > 0) {
+        paint.PushClip({m.row_hdr_w, 0.0F, m.frozen_w, m.col_hdr_h});
+        for (std::uint32_t c = 1; c <= m.frozen_cols; ++c) draw_col_bar(c, CellLeftX(c, m, sx, true));
+        paint.PopClip();
+      }
+    }
 
     // 6. Sticky Row Headers (1, 2, 3...)
     auto draw_row_hdr = [&](std::uint32_t r, float y) {
@@ -1611,12 +1680,11 @@ public:
       if (rh <= 0.1F) return;
       const bool active = (r >= sel_r0 && r <= sel_r1);
       paint.DrawRect({0.0F, y, m.row_hdr_w, rh}, active ? accent_soft : hdr_bg);
-      if (active) paint.DrawRect({m.row_hdr_w - 2.0F, y, 2.0F, rh}, accent);
       if (auto oit = row_outline_map.find(r); oit != row_outline_map.end() && oit->second > 0) {
         const float bar_w = std::min(4.0F, 1.5F + static_cast<float>(oit->second) * 0.5F);
         paint.DrawRect({1.0F, y + 1.0F, bar_w, std::max(0.0F, rh - 2.0F)}, Color::Rgb(59, 130, 246, 0.65F));
       }
-      paint.DrawLine({0.0F, y + rh - 0.5F}, {m.row_hdr_w, y + rh - 0.5F}, Color::Rgb(218, 223, 229), line1);
+      paint.DrawLine({0.0F, y + rh - 0.5F}, {m.row_hdr_w, y + rh - 0.5F}, hdr_div, line1);
       paint.DrawText({0.0F, y, m.row_hdr_w, rh}, std::to_string(r),
                      TextStyle{Font::System(11.0F * m.zoom).WithWeight(active ? FontWeight::Bold : FontWeight::Regular),
                                active ? accent_ink : ink_sec},
@@ -1635,21 +1703,55 @@ public:
       paint.PopClip();
     }
     paint.DrawLine({m.row_hdr_w - 0.5F, 0.0F}, {m.row_hdr_w - 0.5F, bounds.height}, border_strong, line1);
+    {
+      auto draw_row_bar = [&](std::uint32_t r, float y) {
+        const float rh = m.RowHeight(r);
+        if (rh > 0.1F && r >= sel_r0 && r <= sel_r1) paint.DrawRect({m.row_hdr_w - 2.0F, y, 2.0F, rh}, accent);
+      };
+      paint.PushClip({0.0F, body_y, m.row_hdr_w, std::max(0.0F, bounds.height - body_y)});
+      for (std::uint32_t r = std::max(first_vis_r, m.frozen_rows + 1); r <= last_vis_r; ++r) {
+        draw_row_bar(r, CellTopY(r, m, sy, false));
+      }
+      paint.PopClip();
+      if (m.frozen_rows > 0) {
+        paint.PushClip({0.0F, m.col_hdr_h, m.row_hdr_w, m.frozen_h});
+        for (std::uint32_t r = 1; r <= m.frozen_rows; ++r) draw_row_bar(r, CellTopY(r, m, sy, true));
+        paint.PopClip();
+      }
+    }
+
+    // Freeze split dividers (drawn cleanly above headers & grid in Excel neutral dark gray)
+    const Color freeze_col = is_dark ? Color::Rgb(138, 148, 164) : Color::Rgb(118, 126, 138);
+    if (m.frozen_rows > 0) {
+      paint.DrawLine({0.0F, body_y - 0.5F}, {bounds.width, body_y - 0.5F}, freeze_col, StrokeStyle{.width = 1.25F});
+    }
+    if (m.frozen_cols > 0) {
+      paint.DrawLine({body_x - 0.5F, 0.0F}, {body_x - 0.5F, bounds.height}, freeze_col, StrokeStyle{.width = 1.25F});
+    }
 
     // 7. Live resize guide line
     if (drag_mode_ == DragMode::ResizeCol && resize_index_ >= 1 && resize_index_ <= m.total_cols) {
       const float gx = CellRightX(resize_index_, m, sx, resize_index_ <= m.frozen_cols);
-      paint.DrawLine({gx, 0.0F}, {gx, bounds.height}, Color::Rgb(24, 119, 242), StrokeStyle{.width = 1.5F});
+      paint.DrawLine({gx, 0.0F}, {gx, bounds.height}, accent, StrokeStyle{.width = 1.5F});
     } else if (drag_mode_ == DragMode::ResizeRow && resize_index_ >= 1 && resize_index_ <= m.total_rows) {
       const float gy = CellBottomY(resize_index_, m, sy, resize_index_ <= m.frozen_rows);
-      paint.DrawLine({0.0F, gy}, {bounds.width, gy}, Color::Rgb(24, 119, 242), StrokeStyle{.width = 1.5F});
+      paint.DrawLine({0.0F, gy}, {bounds.width, gy}, accent, StrokeStyle{.width = 1.5F});
     }
 
-    // 8. Top-left select-all corner
+    // 8. Top-left select-all corner (Excel bottom-right triangle)
     paint.DrawRect({0.0F, 0.0F, m.row_hdr_w, m.col_hdr_h}, hdr_bg);
     paint.DrawLine({m.row_hdr_w - 0.5F, 0.0F}, {m.row_hdr_w - 0.5F, m.col_hdr_h}, border_strong, line1);
     paint.DrawLine({0.0F, m.col_hdr_h - 0.5F}, {m.row_hdr_w, m.col_hdr_h - 0.5F}, border_strong, line1);
-    paint.DrawRect({m.row_hdr_w - 10.0F, m.col_hdr_h - 10.0F, 7.0F, 7.0F}, Color::Rgb(196, 204, 214), CornerRadii{1.0F});
+    {
+      const bool all_sel = (sel_r0 == 1 && sel_c0 == 1 && sel_r1 >= std::max<std::uint32_t>(1, ws.max_row) &&
+                            sel_c1 >= std::max<std::uint32_t>(1, ws.max_col));
+      Path tri;
+      tri.MoveTo({m.row_hdr_w - 3.0F, m.col_hdr_h - 3.0F});
+      tri.LineTo({m.row_hdr_w - 11.5F, m.col_hdr_h - 3.0F});
+      tri.LineTo({m.row_hdr_w - 3.0F, m.col_hdr_h - 11.5F});
+      tri.Close();
+      paint.FillPath(tri, all_sel ? accent : (is_dark ? Color::Rgb(110, 122, 140) : Color::Rgb(180, 190, 202)));
+    }
 
     if (!ws.charts.empty() || !ws.drawings.empty()) {
       paint.PushClip({m.row_hdr_w, m.col_hdr_h,
@@ -1662,11 +1764,21 @@ public:
                         static_cast<float>(drawing.width_pt) * scale, static_cast<float>(drawing.height_pt) * scale};
         if (!rect.Intersects({0, 0, bounds.width, bounds.height})) continue;
         if (!drawing.image_id.empty()) {
-          auto bytes = PackageImpl::ReadMedia(*doc, drawing.image_id);
-          if (bytes.Succeeded() && !bytes.Value().empty()) {
-            try {
-              paint.DrawImage(ImageAsset::CopyEncoded(bytes.Value()), rect);
-            } catch (...) {}
+          if (shared_->drawing_cache_doc != doc.get()) {
+            shared_->drawing_image_cache.clear();
+            shared_->drawing_cache_doc = doc.get();
+          }
+          auto it = shared_->drawing_image_cache.find(drawing.image_id);
+          if (it == shared_->drawing_image_cache.end()) {
+            auto bytes = PackageImpl::ReadMedia(*doc, drawing.image_id);
+            if (bytes.Succeeded() && !bytes.Value().empty()) {
+              try {
+                it = shared_->drawing_image_cache.emplace(drawing.image_id, ImageAsset::CopyEncoded(bytes.Value())).first;
+              } catch (...) {}
+            }
+          }
+          if (it != shared_->drawing_image_cache.end()) {
+            paint.DrawImage(it->second, rect);
           }
         } else {
           if (!drawing.fill_rgb.empty()) paint.DrawRect(rect, ParseHexColor(drawing.fill_rgb, Color::White()));
@@ -1685,28 +1797,33 @@ public:
           ch.height_pt = drag_chart_live_h_;
         }
         const bool is_sel = selected_chart_index_.has_value() && *selected_chart_index_ == ci;
-        PaintFloatingChart(paint, ch, ChartCardRect(ch, m, sx, sy), accent, is_sel);
+        PaintFloatingChart(paint, ch, ChartCardRect(ch, m, sx, sy), m.zoom, accent, surface_bg, ink, ink_sec,
+                           border_strong, is_dark, is_sel);
       }
       paint.PopClip();
     }
 
     // 9. Interactive Vertical & Horizontal Scrollbars (12px track + draggable thumb)
+    const Color sb_track = is_dark ? Color::Rgb(30, 35, 44, 0.94F) : Color::Rgb(241, 245, 249, 0.92F);
+    const Color sb_border = is_dark ? Color::Rgb(50, 58, 70) : Color::Rgb(226, 232, 240);
     if (m.max_scroll_y > 1.0F && bounds.height > m.col_hdr_h + 36.0F) {
       const Rect vbar = VScrollTrackRect(bounds, m);
       const Rect vthumb = VScrollThumbRect(bounds, m, sy);
-      paint.DrawRect(vbar, Color::Rgb(241, 245, 249, 0.92F));
-      paint.DrawLine({vbar.x, vbar.y}, {vbar.x, vbar.y + vbar.height}, Color::Rgb(226, 232, 240), line1);
-      const Color tcol = (drag_mode_ == DragMode::ScrollV) ? Color::Rgb(71, 85, 105, 0.85F)
-                                                           : Color::Rgb(148, 163, 184, 0.78F);
+      paint.DrawRect(vbar, sb_track);
+      paint.DrawLine({vbar.x, vbar.y}, {vbar.x, vbar.y + vbar.height}, sb_border, line1);
+      const Color tcol = (drag_mode_ == DragMode::ScrollV)
+                             ? (is_dark ? Color::Rgb(148, 163, 184, 0.85F) : Color::Rgb(71, 85, 105, 0.85F))
+                             : (is_dark ? Color::Rgb(100, 114, 134, 0.72F) : Color::Rgb(148, 163, 184, 0.78F));
       paint.DrawRect({vthumb.x + 2.0F, vthumb.y, vthumb.width - 4.0F, vthumb.height}, tcol, CornerRadii{4.0F});
     }
     if (m.max_scroll_x > 1.0F && bounds.width > m.row_hdr_w + 36.0F) {
       const Rect hbar = HScrollTrackRect(bounds, m);
       const Rect hthumb = HScrollThumbRect(bounds, m, sx);
-      paint.DrawRect(hbar, Color::Rgb(241, 245, 249, 0.92F));
-      paint.DrawLine({hbar.x, hbar.y}, {hbar.x + hbar.width, hbar.y}, Color::Rgb(226, 232, 240), line1);
-      const Color tcol = (drag_mode_ == DragMode::ScrollH) ? Color::Rgb(71, 85, 105, 0.85F)
-                                                           : Color::Rgb(148, 163, 184, 0.78F);
+      paint.DrawRect(hbar, sb_track);
+      paint.DrawLine({hbar.x, hbar.y}, {hbar.x + hbar.width, hbar.y}, sb_border, line1);
+      const Color tcol = (drag_mode_ == DragMode::ScrollH)
+                             ? (is_dark ? Color::Rgb(148, 163, 184, 0.85F) : Color::Rgb(71, 85, 105, 0.85F))
+                             : (is_dark ? Color::Rgb(100, 114, 134, 0.72F) : Color::Rgb(148, 163, 184, 0.78F));
       paint.DrawRect({hthumb.x, hthumb.y + 2.0F, hthumb.width, hthumb.height - 4.0F}, tcol, CornerRadii{4.0F});
     }
 
@@ -1975,52 +2092,73 @@ private:
     return {x, y, w, h};
   }
 
-  void PaintFloatingChart(PaintContext& paint, const OfficeChart& ch, Rect r, Color accent, bool selected) const {
-    // Card shadow + paper
-    paint.DrawRect({r.x + 2.0F, r.y + 4.0F, r.width, r.height}, Color::Rgb(15, 23, 42, 0.12F), CornerRadii{6.0F});
-    paint.DrawRect(r, Color::White(), CornerRadii{6.0F});
-    paint.DrawBorder(r, selected ? accent : Color::Rgb(203, 213, 225),
-                     StrokeStyle{.width = selected ? 1.6F : 1.0F}, CornerRadii{6.0F});
+  void PaintFloatingChart(PaintContext& paint, const OfficeChart& ch, Rect r, float zoom, Color accent,
+                          Color surface_bg, Color ink, Color ink_sec, Color border_strong, bool is_dark,
+                          bool selected) const {
+    // Excel / WPS native floating chart object: crisp sharp-corner paper + centered title;
+    // 8 selection handles + compact quick-action buttons shown only when selected.
+    const float sc = std::clamp(zoom, 0.55F, 2.0F);
+    const Color frame_br = selected ? accent : (is_dark ? border_strong : Color::Rgb(217, 217, 217));
+    paint.DrawShadow(r, Color::Rgb(15, 23, 42, is_dark ? 0.30F : 0.08F), {0.0F, 2.0F}, 8.0F, 0.0F);
+    paint.DrawRect(r, surface_bg);
+    paint.DrawBorder(r, frame_br, StrokeStyle{.width = selected ? 1.5F : 0.9F});
 
-    // Header bar
-    paint.DrawRect({r.x + 1.0F, r.y + 1.0F, r.width - 2.0F, 28.0F}, Color::Rgb(248, 250, 252), CornerRadii{5.0F});
-    paint.DrawLine({r.x, r.y + 29.0F}, {r.x + r.width, r.y + 29.0F}, Color::Rgb(226, 232, 240), StrokeStyle{.width = 1.0F});
     const std::string title = ch.title.empty() ? labels_.chart : ch.title;
-    paint.DrawText({r.x + 10.0F, r.y + 4.0F, std::max(0.0F, r.width - 130.0F), 22.0F}, title,
-                   TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(30, 41, 59)},
-                   TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
-    // Edit button
-    const Rect eb{r.x + r.width - 116.0F, r.y + 5.0F, 38.0F, 18.0F};
-    paint.DrawRect(eb, Color::Rgb(239, 246, 255), CornerRadii{4.0F});
-    paint.DrawText(eb, labels_.edit, TextStyle{Font::System(9.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(37, 99, 235)},
-                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
-    // Chart kind switcher badge
-    const Rect kb{r.x + r.width - 74.0F, r.y + 5.0F, 46.0F, 18.0F};
-    paint.DrawRect(kb, Color::Rgb(232, 244, 238), CornerRadii{4.0F});
-    const std::string klabel = (ch.kind == ChartKind::Line) ? labels_.line
-                             : (ch.kind == ChartKind::Area) ? labels_.area
-                             : (ch.kind == ChartKind::Scatter) ? labels_.scatter
-                             : (ch.kind == ChartKind::Pie) ? labels_.pie
-                             : (ch.kind == ChartKind::Doughnut) ? std::string("Donut")
-                             : (ch.kind == ChartKind::Radar) ? std::string("Radar")
-                             : (ch.kind == ChartKind::Combo) ? labels_.combo : labels_.bar;
-    paint.DrawText(kb, klabel, TextStyle{Font::System(9.0F).WithWeight(FontWeight::SemiBold), accent},
-                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
-    // Close "x" button
-    const Rect cb{r.x + r.width - 24.0F, r.y + 5.0F, 18.0F, 18.0F};
-    paint.DrawRect(cb, Color::Rgb(241, 245, 249), CornerRadii{4.0F});
-    paint.DrawText(cb, "x", TextStyle{Font::System(10.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(100, 116, 139)},
-                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
-    // Bottom-right resize grip indicator
-    const Color grip_col = selected ? accent : Color::Rgb(186, 196, 210);
-    paint.DrawLine({r.x + r.width - 10.0F, r.y + r.height - 3.0F}, {r.x + r.width - 3.0F, r.y + r.height - 10.0F},
-                   grip_col, StrokeStyle{.width = 1.2F});
-    paint.DrawLine({r.x + r.width - 6.0F, r.y + r.height - 3.0F}, {r.x + r.width - 3.0F, r.y + r.height - 6.0F},
-                   grip_col, StrokeStyle{.width = 1.2F});
+    const float title_h = 26.0F * sc;
+    const float title_w = selected ? std::max(0.0F, r.width - 128.0F) : std::max(0.0F, r.width - 20.0F);
+    const TextAlign title_align = selected ? TextAlign::Leading : TextAlign::Center;
+    paint.DrawText({r.x + 10.0F, r.y + 4.0F * sc, title_w, title_h}, title,
+                   TextStyle{Font::System(12.0F * sc).WithWeight(FontWeight::SemiBold), is_dark ? ink : Color::Rgb(89, 89, 89)},
+                   TextLayoutOptions{.align = title_align, .vertical_align = TextVerticalAlign::Center});
 
-    const Rect plot{r.x + 10.0F, r.y + 34.0F, std::max(20.0F, r.width - 20.0F), std::max(20.0F, r.height - 42.0F)};
-    PaintOfficeChartPlot(paint, labels_.series, ch, plot, 1.0F, accent, Color::Rgb(30, 41, 59), Color::Rgb(100, 116, 139),
-                         Color::Rgb(241, 245, 249));
+    if (selected) {
+      const Color btn_bg = is_dark ? Color::Rgb(42, 50, 62) : Color::Rgb(243, 246, 250);
+      const Color btn_br = is_dark ? Color::Rgb(70, 80, 96) : Color::Rgb(203, 213, 225);
+      // Edit button
+      const Rect eb{r.x + r.width - 116.0F, r.y + 5.0F, 38.0F, 18.0F};
+      paint.DrawRect(eb, btn_bg, CornerRadii{2.0F});
+      paint.DrawBorder(eb, btn_br, StrokeStyle{.width = 0.8F}, CornerRadii{2.0F});
+      paint.DrawText(eb, labels_.edit, TextStyle{Font::System(9.5F).WithWeight(FontWeight::Medium), accent},
+                     TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+      // Chart kind switcher badge
+      const Rect kb{r.x + r.width - 74.0F, r.y + 5.0F, 46.0F, 18.0F};
+      paint.DrawRect(kb, btn_bg, CornerRadii{2.0F});
+      paint.DrawBorder(kb, btn_br, StrokeStyle{.width = 0.8F}, CornerRadii{2.0F});
+      const std::string klabel = (ch.kind == ChartKind::Line) ? labels_.line
+                               : (ch.kind == ChartKind::Area) ? labels_.area
+                               : (ch.kind == ChartKind::Scatter) ? labels_.scatter
+                               : (ch.kind == ChartKind::Pie) ? labels_.pie
+                               : (ch.kind == ChartKind::Doughnut) ? std::string("Donut")
+                               : (ch.kind == ChartKind::Radar) ? std::string("Radar")
+                               : (ch.kind == ChartKind::Combo) ? labels_.combo : labels_.bar;
+      paint.DrawText(kb, klabel, TextStyle{Font::System(9.0F).WithWeight(FontWeight::Medium), ink_sec},
+                     TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+      // Close "×" button
+      const Rect cb{r.x + r.width - 24.0F, r.y + 5.0F, 18.0F, 18.0F};
+      paint.DrawRect(cb, btn_bg, CornerRadii{2.0F});
+      paint.DrawBorder(cb, btn_br, StrokeStyle{.width = 0.8F}, CornerRadii{2.0F});
+      paint.DrawLine({cb.x + 5.5F, cb.y + 5.5F}, {cb.x + cb.width - 5.5F, cb.y + cb.height - 5.5F},
+                     ink_sec, StrokeStyle{.width = 1.2F});
+      paint.DrawLine({cb.x + cb.width - 5.5F, cb.y + 5.5F}, {cb.x + 5.5F, cb.y + cb.height - 5.5F},
+                     ink_sec, StrokeStyle{.width = 1.2F});
+      // 8 crisp Excel circular resize handles around border
+      const std::array<Point, 8> handles = {{
+          {r.x, r.y}, {r.x + r.width * 0.5F, r.y}, {r.x + r.width, r.y},
+          {r.x + r.width, r.y + r.height * 0.5F}, {r.x + r.width, r.y + r.height},
+          {r.x + r.width * 0.5F, r.y + r.height}, {r.x, r.y + r.height}, {r.x, r.y + r.height * 0.5F},
+      }};
+      for (Point hp : handles) {
+        const Rect hr{hp.x - 3.5F, hp.y - 3.5F, 7.0F, 7.0F};
+        paint.DrawRect(hr, Color::White(), CornerRadii{3.5F});
+        paint.DrawBorder(hr, accent, StrokeStyle{.width = 1.2F}, CornerRadii{3.5F});
+      }
+    }
+
+    const float plot_top = std::max(28.0F, title_h + 6.0F * sc);
+    const Rect plot{r.x + 10.0F * sc, r.y + plot_top, std::max(20.0F, r.width - 20.0F * sc),
+                    std::max(20.0F, r.height - plot_top - 8.0F * sc)};
+    const Color chart_grid = is_dark ? Color::Rgb(56, 64, 78) : Color::Rgb(217, 217, 217);
+    PaintOfficeChartPlot(paint, labels_.series, ch, plot, sc, accent, ink, ink_sec, chart_grid);
   }
 
   void SetCursor(PointerCursorKind next) {
@@ -2248,25 +2386,27 @@ void AutoFocusOnceExtension::Update(ViewNode&, const AutoFocusOnceModifier& mod)
 
 [[huxerui::composable]]
 View PopupCellEditor(PopupContext ctx, std::shared_ptr<SpreadsheetSharedState> shared,
-                     std::uint32_t row, std::uint32_t col, std::string initial_text, Rect rect,
+                     std::uint32_t row, std::uint32_t col, std::string seed_text, std::string orig_text, Rect rect,
                      std::shared_ptr<std::string> draft, std::shared_ptr<bool> finalized) {
-  auto val = UseState(TextEditingValue::FromText(initial_text));
+  auto val = UseState(TextEditingValue::FromText(seed_text));
   auto tf_handle = UseViewHandle();
   const std::uint64_t cur_key = (static_cast<std::uint64_t>(row) << 32) | col;
 
+  const bool is_dark = (shared->controller.ThemeMode() == OfficeThemeMode::Dark);
+  const Color edit_accent = is_dark ? Color::Rgb(52, 168, 108) : Color::Rgb(33, 115, 70);
   TextFieldStyle tf = TextFieldStyle::Default();
   tf.variant = TextFieldVariant::Outlined;
   tf.show_label = false;
-  tf.text_style = TextStyle{Font::System(12.0F), Color::Rgb(31, 35, 40)};
-  tf.caret = Color::Rgb(33, 115, 70);
-  tf.selection = Color::Rgb(33, 115, 70, 0.22F);
+  tf.text_style = TextStyle{Font::System(12.0F), is_dark ? Color::Rgb(229, 234, 242) : Color::Rgb(31, 35, 40)};
+  tf.caret = edit_accent;
+  tf.selection = Color{edit_accent.red, edit_accent.green, edit_accent.blue, 0.22F};
   tf.border_width = 2.0F;
   tf.focused_border_width = 2.0F;
   tf.padding = EdgeInsets::Symmetric(5.0F, 1.0F);
   const TextEditingValue cur_val = val;
   const bool valid_ok = shared->controller.Spreadsheet().ValidateCellValue(row, col, cur_val.text);
-  const Color edit_border = valid_ok ? Color::Rgb(33, 115, 70) : Color::Rgb(217, 48, 37);
-  tf.outlined.background = Color::White();
+  const Color edit_border = valid_ok ? edit_accent : Color::Rgb(217, 48, 37);
+  tf.outlined.background = is_dark ? Color::Rgb(30, 34, 42) : Color::White();
   tf.outlined.border = edit_border;
   tf.outlined.focused_border = edit_border;
   tf.outlined.corner_radii = CornerRadii{0.0F};
@@ -2274,13 +2414,13 @@ View PopupCellEditor(PopupContext ctx, std::shared_ptr<SpreadsheetSharedState> s
   ThemeDefinition def;
   def.Set(std::move(tf));
 
-  auto finish = [ctx, shared, row, col, initial_text, draft, finalized](bool commit, int move_dr, int move_dc) {
+  auto finish = [ctx, shared, row, col, orig_text, draft, finalized](bool commit, int move_dr, int move_dc) {
     if (*finalized) return;
     *finalized = true;
     shared->inline_edit_active = false;
     shared->active_edit_layer.reset();
     shared->controller.Spreadsheet().SetFormulaEditingDraft(false, {});
-    if (commit && *draft != initial_text) {
+    if (commit && *draft != orig_text) {
       shared->controller.Spreadsheet().EditCell(row, col, *draft);
       if (draft->find('\n') != std::string::npos) {
         shared->controller.Spreadsheet().AutoFitSheetRow(row);
@@ -2307,6 +2447,22 @@ View PopupCellEditor(PopupContext ctx, std::shared_ptr<SpreadsheetSharedState> s
                                 .height = std::max(24.0F, rect.height)},
                           tf_handle,
                           AutoFocusOnceModifier{tf_handle, cur_key})
+                    .On<ViewEvents::KeyIntercept>([finish](const KeyEvent& ev) {
+                      if (ev.type != KeyEventType::Down) return false;
+                      if (ev.key == Key::Enter && !ev.modifiers.alt) {
+                        finish(true, ev.modifiers.shift ? -1 : 1, 0);
+                        return true;
+                      }
+                      if (ev.key == Key::Escape) {
+                        finish(false, 0, 0);
+                        return true;
+                      }
+                      if (ev.key == Key::Tab) {
+                        finish(true, 0, ev.modifiers.shift ? -1 : 1);
+                        return true;
+                      }
+                      return false;
+                    })
                     .On<ViewEvents::KeyDown>([finish, val, draft](const KeyEvent& ev) {
                       if (ev.key == Key::Escape) {
                         finish(false, 0, 0);
@@ -2314,9 +2470,27 @@ View PopupCellEditor(PopupContext ctx, std::shared_ptr<SpreadsheetSharedState> s
                       }
                       if (ev.key == Key::Enter && ev.modifiers.alt) {
                         TextEditingValue next = val;
-                        next.text.push_back('\n');
-                        const auto u16_end = static_cast<TextOffset>(Utf8ToUtf16Len(next.text));
-                        next.selection = {u16_end, u16_end};
+                        auto u16_to_byte = [](const std::string& s, TextOffset u16_pos) -> std::size_t {
+                          std::size_t bi = 0;
+                          TextOffset u16 = 0;
+                          while (bi < s.size() && u16 < u16_pos) {
+                            const unsigned char ch = static_cast<unsigned char>(s[bi]);
+                            std::size_t clen = 1;
+                            if ((ch & 0xE0U) == 0xC0U) clen = 2;
+                            else if ((ch & 0xF0U) == 0xE0U) clen = 3;
+                            else if ((ch & 0xF8U) == 0xF0U) clen = 4;
+                            clen = std::min(clen, s.size() - bi);
+                            u16 += (clen == 4 ? 2U : 1U);
+                            bi += clen;
+                          }
+                          return bi;
+                        };
+                        const TextRange sr = next.selection.Range();
+                        const std::size_t b0 = u16_to_byte(next.text, sr.start);
+                        const std::size_t b1 = u16_to_byte(next.text, sr.end);
+                        next.text.replace(b0, b1 - b0, "\n");
+                        const TextOffset new_pos = sr.start + 1;
+                        next.selection = {new_pos, new_pos};
                         val = next;
                         *draft = next.text;
                         return true;
@@ -2328,12 +2502,15 @@ View PopupCellEditor(PopupContext ctx, std::shared_ptr<SpreadsheetSharedState> s
                       return false;
                     })));
   if (!valid_opts.empty()) {
+    const Color dd_bg = is_dark ? Color::Rgb(34, 41, 55) : Color::White();
+    const Color dd_ink = is_dark ? Color::Rgb(229, 234, 242) : Color::Rgb(31, 35, 40);
+    const Color dd_br = is_dark ? Color::Rgb(62, 70, 82) : Color::Rgb(203, 210, 220);
     Views items;
     for (const std::string& opt : valid_opts) {
       items.Add(Row {
-        Text(opt).Style(TextStyle{Font::System(11.5F), Color::Rgb(31, 35, 40)}),
+        Text(opt).Style(TextStyle{Font::System(11.5F), dd_ink}),
       }.With(Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
-             Background(Color::White()),
+             Background(dd_bg),
              PointerCursor(PointerCursorKind::Hand))
           .OnClick([draft, finish, opt] {
             *draft = opt;
@@ -2342,8 +2519,8 @@ View PopupCellEditor(PopupContext ctx, std::shared_ptr<SpreadsheetSharedState> s
     }
     box.Add(Column { std::move(items) }.With(
         Frame{.width = std::max(108.0F, rect.width + 24.0F)},
-        Background(Color::White()),
-        Border(Color::Rgb(203, 210, 220), 1.0F),
+        Background(dd_bg),
+        Border(dd_br, 1.0F),
         CornerRadius(4.0F),
         CrossAlign(CrossAxisAlignment::Stretch)));
   }
@@ -2419,13 +2596,21 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
       auto finalized = std::make_shared<bool>(false);
       auto layer_box = std::make_shared<std::optional<LayerId>>();
 
+      std::string orig_cell_txt;
+      if (auto cur_doc = ControllerAccess::SharedDoc(s->controller);
+          cur_doc && cur_doc->AsWorkbook() &&
+          s->controller.Spreadsheet().ActiveSheetIndex() < cur_doc->AsWorkbook()->sheets.size()) {
+        const auto& cur_ws = cur_doc->AsWorkbook()->sheets[s->controller.Spreadsheet().ActiveSheetIndex()];
+        if (const OfficeCell* cur_c = cur_ws.CellAt(r, c)) orig_cell_txt = cur_c->FormulaBarText();
+      }
+
       PopupOptions pop_opts;
       pop_opts.placement = {AnchorSide::Below, AnchorAlignment::Start};
       pop_opts.gap = 0.0F;
       pop_opts.viewport_margin = 2.0F;
       pop_opts.dismiss_on_outside_press = true;
       pop_opts.dismiss_on_cancel = true;
-      pop_opts.on_dismiss_request = [weak_shared, r, c, orig = init_txt, draft, finalized, layer_box] {
+      pop_opts.on_dismiss_request = [weak_shared, r, c, orig = orig_cell_txt, draft, finalized, layer_box] {
         auto st = weak_shared.lock();
         if (!st) return;
         if (!*finalized) {
@@ -2450,8 +2635,8 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
       };
       const LayerId lid = s->edit_popup.ShowAt(
           win_pt,
-          [s, r, c, init_txt = std::move(init_txt), rect, draft, finalized](PopupContext ctx) -> View {
-            return PopupCellEditor(ctx, s, r, c, init_txt, rect, draft, finalized);
+          [s, r, c, init_txt = std::move(init_txt), orig_cell_txt = std::move(orig_cell_txt), rect, draft, finalized](PopupContext ctx) -> View {
+            return PopupCellEditor(ctx, s, r, c, init_txt, orig_cell_txt, rect, draft, finalized);
           },
           std::move(pop_opts));
       *layer_box = lid;
@@ -2596,15 +2781,49 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
           if (ev.key == Key::ArrowRight) { jump_edge(0, 1); return true; }
         }
 
+        auto ensure_cell_visible = [&](std::uint32_t tr, std::uint32_t tc) {
+          const float vp_w = shared->viewport_size.width;
+          const float vp_h = shared->viewport_size.height;
+          if (vp_w <= 1.0F || vp_h <= 1.0F) return;
+          const float z = controller.Zoom();
+          const auto [rh, cw, hw] = BaseGridDimensions(shared->options, z);
+          const std::uint32_t fr = std::min<std::uint32_t>(ws.frozen_rows, 64U);
+          const std::uint32_t fc = std::min<std::uint32_t>(ws.frozen_cols, 64U);
+          const auto col_x = [&](std::uint32_t n) { return static_cast<float>(ColumnOffsetPx(ws, n, cw / z)) * z; };
+          const auto row_y = [&](std::uint32_t n) { return static_cast<float>(RowOffsetPt(ws, n, rh * 0.75 / z) / 0.75) * z; };
+          if (tc > fc) {
+            const float frozen_w = col_x(fc);
+            const float cl = col_x(tc - 1);
+            const float cr = col_x(tc);
+            float sx = shared->scroll_x;
+            const float vis_w = std::max(24.0F, vp_w - hw - frozen_w - 14.0F);
+            if (cl < sx + frozen_w) sx = std::max(0.0F, cl - frozen_w);
+            else if (cr > sx + frozen_w + vis_w) sx = std::max(0.0F, cr - frozen_w - vis_w);
+            shared->scroll_x = std::clamp(sx, 0.0F, shared->scroll_extent.width);
+          }
+          if (tr > fr) {
+            const float frozen_h = row_y(fr);
+            const float rt = row_y(tr - 1);
+            const float rb = row_y(tr);
+            float sy = shared->scroll_y;
+            const float vis_h = std::max(24.0F, vp_h - rh - frozen_h - 14.0F);
+            if (rt < sy + frozen_h) sy = std::max(0.0F, rt - frozen_h);
+            else if (rb > sy + frozen_h + vis_h) sy = std::max(0.0F, rb - frozen_h - vis_h);
+            shared->scroll_y = std::clamp(sy, 0.0F, shared->scroll_extent.height);
+          }
+        };
+
         auto move_cell = [&](int dr, int dc, bool extend) {
           if (extend) {
             const std::uint32_t nr = static_cast<std::uint32_t>(std::clamp<int>(static_cast<int>(sel.end_row) + dr, 1, static_cast<int>(max_r)));
             const std::uint32_t nc = static_cast<std::uint32_t>(std::clamp<int>(static_cast<int>(sel.end_col) + dc, 1, static_cast<int>(max_c)));
             controller.Spreadsheet().SelectRange({{sel.anchor_row, sel.anchor_col}, {nr, nc}});
+            ensure_cell_visible(nr, nc);
           } else {
             const std::uint32_t nr = static_cast<std::uint32_t>(std::clamp<int>(static_cast<int>(sel.anchor_row) + dr, 1, static_cast<int>(max_r)));
             const std::uint32_t nc = static_cast<std::uint32_t>(std::clamp<int>(static_cast<int>(sel.anchor_col) + dc, 1, static_cast<int>(max_c)));
             controller.Spreadsheet().SelectCell(nr, nc);
+            ensure_cell_visible(nr, nc);
           }
         };
 

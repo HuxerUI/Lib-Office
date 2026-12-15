@@ -26,6 +26,7 @@ export namespace huxerui::office {
   using huxerui::office::ChunkOptions;
   using huxerui::office::ConditionalRule;
   using huxerui::office::ConditionalRuleKind;
+  using huxerui::office::ContentControlKind;
   using huxerui::office::CsvImportOptions;
   using huxerui::office::CsvOptions;
   using huxerui::office::CustomGeometryPath;
@@ -100,6 +101,7 @@ export namespace huxerui::office {
   using huxerui::office::PasteMode;
   using huxerui::office::PdfExportOptions;
   using huxerui::office::PivotAggregation;
+  using huxerui::office::PivotFieldArea;
   using huxerui::office::PivotTable;
   using huxerui::office::PivotValueField;
   using huxerui::office::PlainTextOptions;
@@ -133,6 +135,7 @@ export namespace huxerui::office {
   using huxerui::office::SlideElementStyle;
   using huxerui::office::SlideLayout;
   using huxerui::office::SlideLayoutName;
+  using huxerui::office::SlideLayoutTemplate;
   using huxerui::office::SlideMaster;
   using huxerui::office::SlideNotesView;
   using huxerui::office::SlidePictureCrop;
@@ -144,6 +147,9 @@ export namespace huxerui::office {
   using huxerui::office::SlideThumbnailListView;
   using huxerui::office::SlideTransitionEffect;
   using huxerui::office::SlideTransitionName;
+  using huxerui::office::SmartArtDiagram;
+  using huxerui::office::SmartArtLayout;
+  using huxerui::office::SmartArtNode;
   using huxerui::office::SpreadsheetController;
   using huxerui::office::SpreadsheetFormulaBar;
   using huxerui::office::SpreadsheetGridView;
@@ -164,6 +170,7 @@ export namespace huxerui::office {
   using huxerui::office::ValidationKind;
   using huxerui::office::ValidationOperator;
   using huxerui::office::WordCanvasView;
+  using huxerui::office::WordContentControl;
   using huxerui::office::WordController;
   using huxerui::office::WordDocument;
   using huxerui::office::WordLayoutMode;

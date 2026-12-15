@@ -706,6 +706,11 @@ SheetRow ParseRowNode(const XlsxSharedContext& ctx, SharedFormulas& formulas,
     }
     row.cells.push_back(std::move(cell));
   }
+  if (!std::is_sorted(row.cells.begin(), row.cells.end(),
+                      [](const OfficeCell& a, const OfficeCell& b) { return a.col < b.col; })) {
+    std::stable_sort(row.cells.begin(), row.cells.end(),
+                     [](const OfficeCell& a, const OfficeCell& b) { return a.col < b.col; });
+  }
   return row;
 }
 
@@ -790,7 +795,8 @@ OfficeResult<void> StreamWorksheetRowsImpl(const XlsxSharedContext& ctx,
     buf.append(chunk);
 
     std::size_t cursor = 0;
-    while (keep_going) {
+    while (true) {
+      if (!keep_going && !metadata) return false;
       const std::size_t start = find_row_open(buf, cursor);
       if (start == std::string_view::npos) {
         // Keep a partial row tag for the next ZIP chunk without replaying completed rows.
@@ -844,27 +850,29 @@ OfficeResult<void> StreamWorksheetRowsImpl(const XlsxSharedContext& ctx,
         return true;
       }
 
-      pugi::xml_document row_doc;
-      if (row_doc.load_buffer(buf.data() + start, end_pos - start,
-                              pugi::parse_default | pugi::parse_ws_pcdata_single)) {
-        SheetRow row = ParseRowNode(ctx, formulas, row_doc.document_element(), implicit_row,
-                                    evaluate_number_formats, nullptr, nullptr, &styles);
-        if (!row.cells.empty() || (metadata && (row.hidden || row.height_pt))) {
-          keep_going = on_row(row);
+      if (keep_going) {
+        pugi::xml_document row_doc;
+        if (row_doc.load_buffer(buf.data() + start, end_pos - start,
+                                pugi::parse_default | pugi::parse_ws_pcdata_single)) {
+          SheetRow row = ParseRowNode(ctx, formulas, row_doc.document_element(), implicit_row,
+                                      evaluate_number_formats, nullptr, nullptr, &styles);
+          if (!row.cells.empty() || (metadata && (row.hidden || row.height_pt))) {
+            keep_going = on_row(row);
+          }
         }
       }
       cursor = end_pos;
     }
-    return keep_going;
+    return keep_going || metadata != nullptr;
   });
 
   if (!stream_res.Succeeded()) return stream_res;
-  if (metadata && keep_going) retain(buf);
+  if (metadata) retain(buf);
   if (overflow) {
     return OfficeResult<void>::Failure(
         {OfficeErrorCode::LimitExceeded, "Sheet metadata exceeds the configured part limit", sum.part_path, std::nullopt});
   }
-  if (metadata && keep_going && !metadata->load_buffer(markup.data(), markup.size())) {
+  if (metadata && !metadata->load_buffer(markup.data(), markup.size())) {
     return OfficeResult<void>::Failure(
         {OfficeErrorCode::InvalidXml, "Invalid sheet metadata", sum.part_path, std::nullopt});
   }
@@ -1325,6 +1333,11 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
       if (cell_count >= max_cells) break;
     }
   }
+  if (!std::is_sorted(sheet.rows.begin(), sheet.rows.end(),
+                      [](const SheetRow& a, const SheetRow& b) { return a.row_index < b.row_index; })) {
+    std::stable_sort(sheet.rows.begin(), sheet.rows.end(),
+                     [](const SheetRow& a, const SheetRow& b) { return a.row_index < b.row_index; });
+  }
 
   if (auto dvs = FindChildLocal(root, "dataValidations")) {
     auto parse_dv_op = [](std::string_view op_sv) -> ValidationOperator {
@@ -1728,7 +1741,9 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
               }
             }
             if (ser_i == 0) {
-              if (auto cat = FindChildLocal(ser, "cat")) {
+              pugi::xml_node cat = FindChildLocal(ser, "cat");
+              if (!cat) cat = FindChildLocal(ser, "xVal");
+              if (cat) {
                 pugi::xml_node str_ref = FindChildLocal(cat, "strRef");
                 if (str_ref) {
                   if (auto f = FindChildLocal(str_ref, "f")) ch.source_range = InnerText(f);
@@ -1752,7 +1767,9 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
               }
             }
             std::vector<double> vals;
-            if (auto val = FindChildLocal(ser, "val")) {
+            pugi::xml_node val = FindChildLocal(ser, "val");
+            if (!val) val = FindChildLocal(ser, "yVal");
+            if (val) {
               ch.series_ranges.push_back(InnerText(FindDescendantLocal(val, "f")));
               pugi::xml_node cache = FindChildLocal(val, "numLit");
               if (!cache) {

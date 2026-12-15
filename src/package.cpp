@@ -65,8 +65,16 @@ OfficeResult<ProbeResult> OfficePackage::Probe(const File& file) {
     return OfficeResult<ProbeResult>::Success(std::move(res));
   }
   if (pkg.Error().code == OfficeErrorCode::EncryptedDocument) {
+    bool is_ole2 = false;
+    if (auto stream = file.OpenRead(); stream.Succeeded()) {
+      Bytes hdr(16);
+      if (auto n = stream->Read(hdr); n.Succeeded() && n.Value() >= 8) {
+        hdr.resize(n.Value());
+        is_ole2 = internal::ProbeOle2Container(hdr).is_ole2;
+      }
+    }
     return OfficeResult<ProbeResult>::Success(
-        ProbeResult{DocumentFormat::Unknown, false, true, true, pkg.Error().message});
+        ProbeResult{DocumentFormat::Unknown, !is_ole2, is_ole2, true, pkg.Error().message});
   }
   if (pkg.Error().code == OfficeErrorCode::LegacyBinaryFormat) {
     return OfficeResult<ProbeResult>::Success(
@@ -79,16 +87,19 @@ OfficeResult<OfficePackage> OfficePackage::Open(const File& file, OpenOptions op
   // Open via file path directly so huge 500MB+ files don't get copied into RAM!
   auto store = internal::ZipStore::OpenFilePath(file.Path(), options);
   if (!store.Succeeded()) {
-    if (store.Error().code == OfficeErrorCode::EncryptedDocument && !options.password.empty()) {
+    if ((store.Error().code == OfficeErrorCode::EncryptedDocument ||
+         store.Error().code == OfficeErrorCode::LegacyBinaryFormat) && !options.password.empty()) {
       auto raw = file.ReadBytes();
       if (!raw.Succeeded()) {
         return OfficeResult<OfficePackage>::Failure(MapIoError(raw.Error()));
       }
-      auto decrypted = internal::DecryptOoxmlPackage(raw.Value(), options.password);
-      if (!decrypted.Succeeded()) {
-        return OfficeResult<OfficePackage>::Failure(std::move(decrypted.Error()));
+      if (internal::ProbeOle2Container(raw.Value()).is_encrypted_ooxml) {
+        auto decrypted = internal::DecryptOoxmlPackage(raw.Value(), options.password);
+        if (!decrypted.Succeeded()) {
+          return OfficeResult<OfficePackage>::Failure(std::move(decrypted.Error()));
+        }
+        return Open(std::move(decrypted.Value()), options);
       }
-      return Open(std::move(decrypted.Value()), options);
     }
     return OfficeResult<OfficePackage>::Failure(std::move(store.Error()));
   }

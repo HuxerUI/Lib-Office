@@ -35,8 +35,30 @@ namespace strings = huxerui_office::strings;
 Font MakeRunFont(const std::string& family, float size, FontWeight weight, FontSlant slant) {
   Font f = (family.empty() || family == "System")
                ? Font::System(size)
-               : (family == "Monospace" ? Font::Monospace(size) : Font::Named(family, size));
+               : ((family == "Monospace" || family == "Consolas" || family == "Courier New" ||
+                   family == "Cascadia Mono")
+                      ? Font::Monospace(size)
+                      : Font::Named(family, size));
   return f.WithWeight(weight).WithSlant(slant);
+}
+
+Color ParseHighlightColor(const std::string& hl) {
+  if (hl == "yellow") return Color::Rgb(255, 245, 157);
+  if (hl == "green") return Color::Rgb(167, 243, 180);
+  if (hl == "cyan") return Color::Rgb(165, 243, 252);
+  if (hl == "magenta") return Color::Rgb(245, 186, 252);
+  if (hl == "red") return Color::Rgb(254, 202, 202);
+  if (hl == "blue") return Color::Rgb(191, 219, 254);
+  if (hl == "darkBlue") return Color::Rgb(30, 64, 175);
+  if (hl == "darkCyan") return Color::Rgb(14, 116, 144);
+  if (hl == "darkGreen") return Color::Rgb(22, 101, 52);
+  if (hl == "darkMagenta") return Color::Rgb(134, 25, 143);
+  if (hl == "darkRed") return Color::Rgb(153, 27, 27);
+  if (hl == "darkYellow") return Color::Rgb(161, 98, 7);
+  if (hl == "darkGray") return Color::Rgb(156, 163, 175);
+  if (hl == "lightGray") return Color::Rgb(229, 231, 235);
+  if (hl == "black") return Color::Rgb(31, 35, 40);
+  return ParseHexColor(hl, Color::Rgb(255, 245, 157));
 }
 
 float WordPointScale(const WordViewOptions& options) {
@@ -49,24 +71,33 @@ float ParagraphBaseFontSize(const OfficeParagraph& p) {
       return std::clamp(static_cast<float>(*r.font_size_pt), 1.0F, 1638.0F);
     }
   }
-  if (p.heading_level == 1) return 24.0F;
-  if (p.heading_level == 2) return 17.5F;
-  if (p.heading_level == 3) return 14.5F;
+  if (p.heading_level == 1) return 16.0F;
+  if (p.heading_level == 2) return 13.5F;
+  if (p.heading_level == 3) return 12.0F;
+  if (p.heading_level == 4) return 11.0F;
+  if (p.heading_level == 5 || p.heading_level == 6) return 10.5F;
   return 11.0F;
 }
 
 FontWeight ParagraphBaseWeight(const OfficeParagraph& p) {
-  return (p.heading_level >= 1 && p.heading_level <= 3) ? FontWeight::Bold : FontWeight::Regular;
+  if (p.heading_level == 1) return FontWeight::Bold;
+  if (p.heading_level >= 2 && p.heading_level <= 5) return FontWeight::SemiBold;
+  return FontWeight::Regular;
 }
 
-AttributedText BuildEditableParagraphAttributedText(const OfficeParagraph& p, float scale, bool show_tracked) {
+AttributedText BuildEditableParagraphAttributedText(const OfficeParagraph& p, float scale, bool show_tracked,
+                                                    Color default_ink = Color::Rgb(28, 33, 41)) {
   // Build AttributedText whose PlainText() matches p.PlainText() 1:1 in UTF-16 offsets!
   // List markers are painted separately in the left gutter so offsets never shift!
   std::vector<TextSpan> spans;
   const float base_sz = ParagraphBaseFontSize(p) * scale;
   const FontWeight base_w = ParagraphBaseWeight(p);
-  const Color ink = Color::Rgb(28, 33, 41);
-  const Color accent = Color::Rgb(43, 87, 154);
+  const Color ink = default_ink;
+  const Color heading_blue = (p.heading_level == 1 || p.heading_level == 2)
+                                 ? Color::Rgb(47, 84, 150)
+                                 : (p.heading_level == 3 ? Color::Rgb(31, 55, 99) : ink);
+  const Color link_blue = Color::Rgb(5, 99, 193);
+  const Color rev_crimson = Color::Rgb(181, 8, 46);
 
   for (const auto& r : p.runs) {
     if (r.is_deletion || r.hidden || r.text.empty()) continue;
@@ -76,14 +107,14 @@ AttributedText BuildEditableParagraphAttributedText(const OfficeParagraph& p, fl
     if (r.superscript || r.subscript) sz = sz * 0.74F;
 
     const FontWeight w = r.bold ? FontWeight::Bold : r.font_size_pt ? FontWeight::Regular : base_w;
-    const FontSlant sl = r.italic ? FontSlant::Italic : FontSlant::Normal;
-    Color fg = ink;
+    const FontSlant sl = (r.italic || p.heading_level == 6) ? FontSlant::Italic : FontSlant::Normal;
+    Color fg = (p.heading_level >= 1 && p.heading_level <= 3) ? heading_blue : ink;
     if (r.is_insertion && show_tracked) {
-      fg = Color::Rgb(16, 102, 204);
+      fg = rev_crimson;
     } else if (!r.color_rgb.empty()) {
-      fg = ParseHexColor(r.color_rgb, ink);
+      fg = ParseHexColor(r.color_rgb, fg);
     } else if (!r.hyperlink.empty()) {
-      fg = accent;
+      fg = link_blue;
     }
 
     TextDecoration deco = TextDecoration::None;
@@ -96,11 +127,9 @@ AttributedText BuildEditableParagraphAttributedText(const OfficeParagraph& p, fl
 
     std::optional<Color> bg;
     if (!r.highlight.empty()) {
-      bg = ParseHexColor(r.highlight, Color::Rgb(255, 245, 157));
-    } else if (r.is_insertion && show_tracked) {
-      bg = Color::Rgb(220, 238, 255);
-    } else if (r.monospace) {
-      bg = Color::Rgb(239, 243, 248);
+      bg = ParseHighlightColor(r.highlight);
+    } else if (r.monospace && p.style_id != "Code") {
+      bg = Color::Rgb(241, 244, 248);
     }
 
     TextSpanStyle st;
@@ -163,8 +192,11 @@ struct WordSlot : WordFragment {
   std::vector<WordFragment> continuations;
   Rect marker_rect{};
   std::string marker_text;
+  float marker_font_px = 14.0F;
   bool is_checklist = false;
+  bool checklist_checked = false;
   bool is_quote = false;
+  bool has_tracked_changes = false;
   bool is_hit = false;
   Color shading = Color::Transparent();
   Color cell_fill = Color::Transparent();
@@ -243,8 +275,10 @@ struct LaidOutBlockVisual {
   std::optional<OfficeChart> chart;
   std::optional<OfficeVideo> video;
   std::optional<OfficeToc> toc;
+  std::vector<float> toc_entry_widths;
   std::optional<WordShape> shape;
   std::optional<WordContentControl> content_control;
+  float cc_inline_width = 0.0F;
   std::string textbox_text;
   bool section_continuous = false;
   ImageWrapMode wrap = ImageWrapMode::Inline;
@@ -268,7 +302,7 @@ ParagraphLayout LayoutInsetParagraph(TextMeasurer& measurer, const OfficeParagra
   const auto font = MakeRunFont(p.runs.empty() ? std::string{} : p.runs.front().font_family,
       ParagraphBaseFontSize(p) * point_scale, ParagraphBaseWeight(p), FontSlant::Normal);
   return ParagraphLayout::Build(measurer,
-      BuildEditableParagraphAttributedText(p, point_scale, show_tracked), TextStyle{font, ink}, params);
+      BuildEditableParagraphAttributedText(p, point_scale, show_tracked, ink), TextStyle{font, ink}, params);
 }
 
 struct RunningText {
@@ -346,6 +380,7 @@ struct WordLayoutEngine {
   std::uint64_t ui_rev = 0;
   bool valid = false;
 
+  const OfficeDocument* cached_doc_ptr = nullptr;
   std::unordered_map<std::string, ImageAsset> image_cache;
 
   void Rebuild(TextMeasurer& measurer, const OfficeDocument& doc, const WordDocument& word,
@@ -363,7 +398,10 @@ struct WordLayoutEngine {
     point_scale = WordPointScale(opts) * z;
     page_mode = is_page_mode;
     canvas_width = std::max(360.0F, viewport_width);
-    if (doc_rev != d_rev) image_cache.clear();
+    if (cached_doc_ptr != &doc) {
+      image_cache.clear();
+      cached_doc_ptr = &doc;
+    }
     doc_rev = d_rev;
     ui_rev = u_rev;
 
@@ -502,22 +540,22 @@ struct WordLayoutEngine {
 
     auto build_note_layout = [&](const Footnote& note, std::size_t idx, bool is_end, float max_w) -> LaidOutPageNote {
       const std::string nid = note.id.empty() ? std::to_string(idx + 1) : note.id;
-      const Color tag_col = is_end ? Color::Rgb(109, 40, 217) : Color::Rgb(43, 87, 154);
-      const Color body_col = is_end ? Color::Rgb(76, 68, 108) : Color::Rgb(74, 84, 98);
+      const Color body_col = Color::Rgb(54, 62, 74);
+      const float fn_sz = 9.0F * point_scale;
       std::vector<TextSpan> spans;
       {
         TextSpanStyle st;
-        st.font = Font::System(8.5F * z).WithWeight(FontWeight::SemiBold);
-        st.foreground = tag_col;
-        spans.push_back(TextSpan("[" + nid + "] ").Style(std::move(st)));
+        st.font = Font::System(fn_sz * 0.80F).WithWeight(FontWeight::SemiBold);
+        st.foreground = is_end ? Color::Rgb(47, 84, 150) : Color::Rgb(31, 35, 40);
+        spans.push_back(TextSpan(nid + " ").Style(std::move(st)));
       }
       {
         TextSpanStyle st;
-        st.font = Font::System(9.5F * z);
+        st.font = Font::System(fn_sz);
         st.foreground = body_col;
         spans.push_back(TextSpan(note.PlainText()).Style(std::move(st)));
       }
-      const TextStyle base_st{Font::System(9.5F * z), body_col};
+      const TextStyle base_st{Font::System(fn_sz), body_col};
       TextLayout tl = measurer.CreateTextLayout(
           AttributedText(std::move(spans)), base_st, std::max(80.0F, max_w),
           TextLayoutOptions{.align = TextAlign::Leading, .wrap = TextWrap::Word});
@@ -690,9 +728,12 @@ struct WordLayoutEngine {
 
         std::string marker;
         bool is_checklist = false;
+        bool checklist_checked = false;
         float marker_w = 0.0F;
         if (para.list.has_value()) {
-          is_checklist = (para.list->marker == "[ ]" || para.list->marker == "[x]");
+          const std::string& lm = para.list->marker;
+          is_checklist = (lm == "[ ]" || lm == "[x]" || lm == "\xE2\x98\x90" || lm == "\xE2\x98\x91");
+          checklist_checked = (lm == "[x]" || lm == "\xE2\x98\x91");
           marker = list_tracker.NextMarker(*para.list);
           const float glyph_w = static_cast<float>(Utf8ToUtf16Len(marker)) * base_sz * 0.62F + 10.0F * z;
           marker_w = std::max((22.0F + static_cast<float>(std::min<std::uint32_t>(para.list->level, 6)) * 18.0F) * z,
@@ -702,10 +743,12 @@ struct WordLayoutEngine {
         }
 
         const bool is_quote = (para.style_id == "Quote");
-        const float quote_pad = is_quote ? (12.0F * z) : 0.0F;
+        const bool is_code_blk = (para.style_id == "Code");
+        const float quote_pad = is_quote ? (12.0F * z) : (is_code_blk ? (8.0F * z) : 0.0F);
         const float lead_w = marker_w + quote_pad;
         const ParagraphIndentGeometry ig = ComputeParagraphIndentGeometry(
-            std::max(80.0F, active_col_w() - lead_w), base_left, right_indent, first_delta, 80.0F);
+            std::max(80.0F, active_col_w() - lead_w - (is_code_blk ? 8.0F * z : 0.0F)),
+            base_left, right_indent, first_delta, 80.0F);
         const float left_indent = ig.origin_shift;
         const float text_x_rel = left_indent + lead_w;
 
@@ -862,8 +905,12 @@ struct WordLayoutEngine {
           first += n;
           if (first < count) advance_column();
         }
+        slot.marker_font_px = base_sz;
         slot.is_checklist = is_checklist;
+        slot.checklist_checked = checklist_checked;
         slot.is_quote = is_quote;
+        slot.has_tracked_changes = std::any_of(para.runs.begin(), para.runs.end(),
+                                               [](const OfficeRun& r) { return r.is_insertion || r.is_deletion; });
         slot.is_hit = hit_set.contains(bi);
         if (!para.shading_rgb.empty()) {
           slot.shading = ParseHexColor(para.shading_rgb, Color::Transparent());
@@ -880,7 +927,7 @@ struct WordLayoutEngine {
         const auto& tbl = blk.table;
         const std::size_t col_count = std::max<std::size_t>(1, tbl.ColCount());
         const double pad = std::clamp(tbl.cell_padding_pt, 0.0, 36.0);
-        const auto defaults = tbl.cell_margins.value_or(TableCellMargins{pad, pad});
+        const auto defaults = tbl.cell_margins.value_or(TableCellMargins{.left = pad, .right = pad, .top = 3.5, .bottom = 3.5});
         const auto sides = tbl.EffectiveBorders();
         const float border = static_cast<float>(std::clamp(tbl.border_width_pt, 0.0, 12.0)) * point_scale;
         const float target_tbl_w = tbl.width_pt ? std::max(1.0F, static_cast<float>(*tbl.width_pt) * point_scale)
@@ -1229,7 +1276,7 @@ struct WordLayoutEngine {
           }
         }
 
-        cursor_y = cur_row_y;
+        cursor_y = cur_row_y + 8.0F * z;
         continue;
       }
 
@@ -1344,16 +1391,35 @@ struct WordLayoutEngine {
       }
 
       if (blk.kind == BlockKind::ContentControl) {
-        const float cc_h = 28.0F * z;
-        ensure_fits(cc_h + 8.0F * z);
+        const float cc_h = 24.0F * z;
+        ensure_fits(cc_h + 6.0F * z);
+        const auto& cc = blk.content_control;
+        std::string measure_txt;
+        if (cc.kind == ContentControlKind::CheckBox) {
+          measure_txt = cc.value.empty() ? cc.alias : cc.value;
+        } else {
+          if (!cc.alias.empty()) measure_txt = cc.alias + ": ";
+          if (cc.kind == ContentControlKind::DropDownList) {
+            measure_txt += (cc.value.empty() ? (cc.options.empty() ? "Select..." : cc.options.front()) : cc.value) + "  ";
+          } else if (cc.kind == ContentControlKind::DatePicker) {
+            measure_txt += cc.value.empty() ? cc.date_format : cc.value;
+          } else {
+            measure_txt += cc.value.empty() ? "[Click to enter text]" : cc.value;
+          }
+        }
+        const float tw = measurer.CreateTextLayout(
+            AttributedText(measure_txt), TextStyle{Font::System(11.0F * z), ink},
+            std::max(40.0F, active_col_w() - 32.0F * z), TextLayoutOptions{.wrap = TextWrap::NoWrap}).Metrics().size.width;
+        const float box_w = std::min(active_col_w(), std::max(96.0F * z, tw + (cc.kind == ContentControlKind::CheckBox ? 30.0F : 36.0F) * z));
         LaidOutBlockVisual vis;
         vis.kind = BlockKind::ContentControl;
         vis.block_index = bi;
         vis.page_index = pages.size() - 1;
-        vis.bounds = {active_col_x(), cursor_y + 2.0F * z, active_col_w(), cc_h};
-        vis.content_control = blk.content_control;
+        vis.bounds = {active_col_x(), cursor_y + 2.0F * z, box_w, cc_h};
+        vis.content_control = cc;
+        vis.cc_inline_width = box_w;
         visuals.push_back(std::move(vis));
-        cursor_y += cc_h + 8.0F * z;
+        cursor_y += cc_h + 6.0F * z;
         band_max_y = std::max(band_max_y, cursor_y);
         continue;
       }
@@ -1455,30 +1521,39 @@ struct WordLayoutEngine {
       }
 
       if (blk.kind == BlockKind::HorizontalRule) {
-        ensure_fits(20.0F * z);
+        ensure_fits(16.0F * z);
         LaidOutBlockVisual vis;
         vis.kind = BlockKind::HorizontalRule;
         vis.block_index = bi;
         vis.page_index = pages.size() - 1;
-        vis.bounds = {active_col_x(), cursor_y + 10.0F * z, active_col_w(), 2.0F};
+        vis.bounds = {active_col_x(), cursor_y + 8.0F * z, active_col_w(), 1.0F};
         visuals.push_back(std::move(vis));
-        cursor_y += 22.0F * z;
+        cursor_y += 17.0F * z;
         band_max_y = std::max(band_max_y, cursor_y);
         continue;
       }
 
       if (blk.kind == BlockKind::Toc) {
         const std::size_t rows_n = std::max<std::size_t>(1, blk.toc.entries.size());
-        const float toc_h = (42.0F + static_cast<float>(rows_n) * 22.0F + 10.0F) * z;
-        ensure_fits(toc_h + 14.0F * z);
+        const float toc_h = (32.0F + static_cast<float>(rows_n) * 20.0F + 6.0F) * z;
+        ensure_fits(toc_h + 12.0F * z);
         LaidOutBlockVisual vis;
         vis.kind = BlockKind::Toc;
         vis.block_index = bi;
         vis.page_index = pages.size() - 1;
-        vis.bounds = {active_col_x(), cursor_y + 4.0F * z, active_col_w(), toc_h};
+        vis.bounds = {active_col_x(), cursor_y + 2.0F * z, active_col_w(), toc_h};
         vis.toc = blk.toc;
+        vis.toc_entry_widths.reserve(blk.toc.entries.size());
+        for (const auto& entry : blk.toc.entries) {
+          const float fsz = (entry.level <= 1 ? 11.0F : 10.5F) * z;
+          const FontWeight fw = (entry.level <= 1) ? FontWeight::Medium : FontWeight::Regular;
+          const float measured_w = measurer.CreateTextLayout(
+              AttributedText(entry.title), TextStyle{Font::System(fsz).WithWeight(fw), ink},
+              10000.0F, TextLayoutOptions{.wrap = TextWrap::NoWrap}).Metrics().size.width;
+          vis.toc_entry_widths.push_back(measured_w);
+        }
         visuals.push_back(std::move(vis));
-        cursor_y += toc_h + 14.0F * z;
+        cursor_y += toc_h + 12.0F * z;
         band_max_y = std::max(band_max_y, cursor_y);
         continue;
       }
@@ -1652,7 +1727,8 @@ struct WordLayoutEngine {
                 run.text = PageFieldText(*run.page_field, page.page_number, pages.size(), word.page_number_format);
               }
             }
-            auto layout = LayoutInsetParagraph(measurer, p, page.content_rect.width, point_scale, ink, show_tracked,
+            const Color hf_ink = Color::Rgb(118, 126, 138);
+            auto layout = LayoutInsetParagraph(measurer, p, page.content_rect.width, point_scale, hf_ink, show_tracked,
                                                paragraphs.size() > 1, ParagraphAlign::Left);
             if (part.layout) {
               part.layout->Append(std::move(layout), std::max(after, static_cast<float>(p.space_before_pt) * point_scale));
@@ -2235,7 +2311,8 @@ public:
         const BlockKind bk = doc->AsWord()->blocks[sb].kind;
         if (bk == BlockKind::Image || bk == BlockKind::Chart || bk == BlockKind::Video ||
             bk == BlockKind::Toc || bk == BlockKind::PageBreak || bk == BlockKind::ColumnBreak ||
-            bk == BlockKind::SectionBreak) {
+            bk == BlockKind::SectionBreak || bk == BlockKind::Shape || bk == BlockKind::ContentControl ||
+            bk == BlockKind::HorizontalRule) {
           shared_->controller.Word().DeleteSelectedBlock();
           has_doc_selection_ = false;
           ++content_bump_;
@@ -2383,7 +2460,6 @@ public:
         }
         if (!sel.IsCollapsed()) {
           ReplaceDocRange(sel.Range(), "");
-          return TextInputKeyResult::Handled;
         }
         const WordSelection ws = shared_->controller.Word().Selection();
         shared_->controller.Word().SplitParagraphAt(ws.focus_block, ws.focus_utf16);
@@ -2942,14 +3018,19 @@ private:
 };
 
 void PaintChartInCanvas(PaintContext& p, const std::string& series_label, const OfficeChart& ch, Rect bounds, float zoom) {
-  p.DrawRect(bounds, Color::White(), CornerRadii{6.0F});
-  p.DrawBorder(bounds, Color::Rgb(204, 211, 222), StrokeStyle{.width = 1.0F}, CornerRadii{6.0F});
-  p.DrawText({bounds.x + 12.0F, bounds.y + 8.0F, std::max(0.0F, bounds.width - 24.0F), 20.0F * zoom}, ch.title,
-             TextStyle{Font::System(12.0F * zoom).WithWeight(FontWeight::SemiBold), Color::Rgb(28, 33, 41)});
-  const Rect plot{bounds.x + 10.0F, bounds.y + 30.0F * zoom, std::max(20.0F, bounds.width - 20.0F),
-                  std::max(20.0F, bounds.height - 38.0F * zoom)};
-  PaintOfficeChartPlot(p, series_label, ch, plot, zoom, Color::Rgb(43, 87, 154), Color::Rgb(28, 33, 41), Color::Rgb(74, 83, 94),
-                       Color::Rgb(236, 240, 246));
+  // Word / WPS native embedded chart: crisp square border, clean white plot canvas, centered neutral title
+  p.DrawRect(bounds, Color::White());
+  p.DrawBorder(bounds, Color::Rgb(217, 217, 217), StrokeStyle{.width = 0.85F});
+  const float top_pad = ch.title.empty() ? (8.0F * zoom) : (30.0F * zoom);
+  if (!ch.title.empty()) {
+    p.DrawText({bounds.x + 12.0F, bounds.y + 8.0F, std::max(0.0F, bounds.width - 24.0F), 20.0F * zoom}, ch.title,
+               TextStyle{Font::System(12.0F * zoom).WithWeight(FontWeight::SemiBold), Color::Rgb(89, 89, 89)},
+               TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+  }
+  const Rect plot{bounds.x + 10.0F, bounds.y + top_pad, std::max(20.0F, bounds.width - 20.0F),
+                  std::max(20.0F, bounds.height - top_pad - 8.0F * zoom)};
+  PaintOfficeChartPlot(p, series_label, ch, plot, zoom, Color::Rgb(43, 87, 154), Color::Rgb(38, 43, 52), Color::Rgb(89, 89, 89),
+                       Color::Rgb(217, 217, 217));
 }
 
 struct WordPaintLabels {
@@ -3061,18 +3142,20 @@ public:
           active_pg = slot.FragmentAt(caret.y + caret.height * 0.5F).page_index + 1;
         }
       }
-      ControllerAccess::SetWordPageMetrics(shared_->controller, active_pg, layout.pages.size());
-      if (page_mode && shared_->callbacks.on_ruler_page) {
-        auto index = std::min(active_pg, layout.pages.size()) - 1;
-        const auto& paper = layout.pages[index].paper_rect;
+      std::size_t page_idx = std::min(active_pg, layout.pages.size()) - 1;
+      if (page_mode && bounds.height > 0.0F) {
+        const auto& paper = layout.pages[page_idx].paper_rect;
         if (paper.y + paper.height <= cur_scroll || paper.y >= cur_scroll + bounds.height) {
           const float center = cur_scroll + bounds.height * 0.5F;
           const auto visible = std::find_if(layout.pages.begin(), layout.pages.end(), [center](const LaidOutPage& pg) {
             return pg.paper_rect.y + pg.paper_rect.height >= center;
           });
-          index = std::min<std::size_t>(visible - layout.pages.begin(), layout.pages.size() - 1);
+          page_idx = std::min<std::size_t>(visible - layout.pages.begin(), layout.pages.size() - 1);
         }
-        const auto& pg = layout.pages[index];
+      }
+      ControllerAccess::SetWordPageMetrics(shared_->controller, page_idx + 1, layout.pages.size());
+      if (page_mode && shared_->callbacks.on_ruler_page) {
+        const auto& pg = layout.pages[page_idx];
         WordRulerPage ruler{pg.paper_rect, pg.margins, layout.point_scale, pg.section};
         ruler.paper.y -= cur_scroll;
         ruler.window_x = node.LocalToWindow({pg.paper_rect.x, 0.0F}).x;
@@ -3110,10 +3193,16 @@ public:
   void OnHover(ViewNode&, const HoverEvent& event) override {
     if (event.type == HoverEventType::Leave) {
       last_hover_pos_.reset();
+      bool need_repaint = false;
       if (hovered_equation_.has_value()) {
         hovered_equation_.reset();
-        InvalidatePaint();
+        need_repaint = true;
       }
+      if (hovered_visual_block_.has_value()) {
+        hovered_visual_block_.reset();
+        need_repaint = true;
+      }
+      if (need_repaint) InvalidatePaint();
       if (!resize_drag_ && !visual_resize_drag_ && !drag_pointer_id_) {
         SetCursor(PointerCursorKind::Default);
       }
@@ -3129,8 +3218,18 @@ public:
           break;
         }
       }
-      if (hit_eq != hovered_equation_) {
+      std::optional<std::size_t> hit_vis;
+      if (!hit_eq) {
+        for (const auto& vis : client_->Layout().visuals) {
+          if ((vis.kind == BlockKind::Toc || vis.kind == BlockKind::ContentControl) && vis.bounds.Contains(doc_pt)) {
+            hit_vis = vis.block_index;
+            break;
+          }
+        }
+      }
+      if (hit_eq != hovered_equation_ || hit_vis != hovered_visual_block_) {
         hovered_equation_ = hit_eq;
+        hovered_visual_block_ = hit_vis;
         InvalidatePaint();
       }
     }
@@ -3282,13 +3381,15 @@ public:
           shared_->selected_equation.reset();
         }
 
-        // Hit-test 8 resize handles and body of visual blocks (Images / Charts / Videos / TOC)
+        // Hit-test 8 resize handles and body of visual blocks (Images / Charts / Videos / TOC / Shapes / ContentControls)
         if (shared_->options.editable) {
           const std::size_t sel_blk = shared_->controller.Word().SelectedBlockIndex();
           for (const auto& vis : client_->Layout().visuals) {
             if (vis.kind != BlockKind::Image && vis.kind != BlockKind::Chart &&
-                vis.kind != BlockKind::Video && vis.kind != BlockKind::Toc) continue;
-            if (vis.block_index == sel_blk && vis.kind != BlockKind::Toc) {
+                vis.kind != BlockKind::Video && vis.kind != BlockKind::Toc &&
+                vis.kind != BlockKind::Shape && vis.kind != BlockKind::ContentControl) continue;
+            if (vis.block_index == sel_blk && vis.kind != BlockKind::Toc && vis.kind != BlockKind::ContentControl &&
+                vis.kind != BlockKind::Shape) {
               const Rect& b = vis.bounds;
               const std::array<Point, 8> handles = {{
                   {b.x, b.y}, {b.x + b.width * 0.5F, b.y}, {b.x + b.width, b.y},
@@ -3316,16 +3417,16 @@ public:
               if (vis.kind == BlockKind::Toc && vis.toc) {
                 const auto& cur_lay = client_->Layout();
                 const float z = std::max(0.25F, cur_lay.zoom);
-                const Rect upd_btn{vis.bounds.x + vis.bounds.width - 78.0F * z, vis.bounds.y + 8.0F * z,
-                                   68.0F * z, 20.0F * z};
+                const Rect upd_btn{vis.bounds.x + vis.bounds.width - 66.0F * z, vis.bounds.y + 3.0F * z,
+                                   62.0F * z, 19.0F * z};
                 if (shared_->options.editable && upd_btn.Contains(doc_pt)) {
                   shared_->controller.Word().UpdateTableOfContents();
                   InvalidatePaint();
                   return PointerResult::Handled;
                 }
-                const float entries_top = vis.bounds.y + 38.0F * z;
+                const float entries_top = vis.bounds.y + 30.0F * z;
                 if (doc_pt.y >= entries_top && !vis.toc->entries.empty()) {
-                  const std::size_t row_i = static_cast<std::size_t>((doc_pt.y - entries_top) / (22.0F * z));
+                  const std::size_t row_i = static_cast<std::size_t>((doc_pt.y - entries_top) / (20.0F * z));
                   if (row_i < vis.toc->entries.size()) {
                     const std::size_t target_blk = vis.toc->entries[row_i].target_block_index;
                     shared_->controller.Word().SelectBlock(target_blk);
@@ -3338,6 +3439,10 @@ public:
                 }
               }
               shared_->controller.Word().SelectBlock(vis.block_index);
+              if (vis.kind == BlockKind::ContentControl && vis.content_control &&
+                  vis.content_control->kind == ContentControlKind::CheckBox) {
+                shared_->controller.Word().ToggleContentControlCheck(vis.block_index);
+              }
               if (vis.kind == BlockKind::Video && vis.video && shared_->callbacks.on_play_video) {
                 const float z = std::max(0.25F, client_->Layout().zoom);
                 const Point ctr{vis.bounds.x + vis.bounds.width * 0.5F,
@@ -3560,18 +3665,17 @@ public:
     paint.PushTransform({.translate_x = bounds.x, .translate_y = bounds.y - scroll_y});
 
     // 1. Paint physical A4 / Letter pages (shadow + crisp paper + watermark + header + footer + dynamic page num)
+    const bool is_dark_desk = (shared_->controller.ThemeMode() == OfficeThemeMode::Dark);
     for (const auto& pg : layout.pages) {
       if (!pg.paper_rect.Intersects(visible)) continue;
       if (layout.page_mode) {
-        // Multi-layer soft paper drop shadow
-        paint.DrawRect({pg.paper_rect.x - 1.0F, pg.paper_rect.y + 3.0F, pg.paper_rect.width + 2.0F, pg.paper_rect.height + 2.0F},
-                       Color::Rgb(15, 23, 42, 0.05F), CornerRadii{2.0F});
-        paint.DrawRect({pg.paper_rect.x, pg.paper_rect.y + 1.5F, pg.paper_rect.width, pg.paper_rect.height + 1.0F},
-                       Color::Rgb(15, 23, 42, 0.06F), CornerRadii{1.0F});
+        paint.DrawShadow(pg.paper_rect, Color::Rgb(15, 23, 42, is_dark_desk ? 0.45F : 0.12F),
+                         {0.0F, 2.5F}, is_dark_desk ? 18.0F : 12.0F, 0.0F);
       }
       paint.DrawRect(pg.paper_rect, paper_bg);
       if (layout.page_mode) {
-        paint.DrawBorder(pg.paper_rect, Color::Rgb(203, 210, 222), StrokeStyle{.width = 1.0F});
+        paint.DrawBorder(pg.paper_rect, is_dark_desk ? Color::Rgb(64, 74, 92) : Color::Rgb(203, 210, 222),
+                         StrokeStyle{.width = 1.0F});
       }
 
       if (layout.page_mode) {
@@ -3584,10 +3688,20 @@ public:
       }
 
       if (layout.page_mode && !word.watermark_text.empty()) {
-        paint.DrawText({pg.content_rect.x, pg.paper_rect.y + pg.paper_rect.height * 0.42F, pg.content_rect.width, 52.0F * z},
+        const float cx = pg.paper_rect.x + pg.paper_rect.width * 0.5F;
+        const float cy = pg.paper_rect.y + pg.paper_rect.height * 0.5F;
+        constexpr float kCos = 0.70710678F;
+        constexpr float kSin = -0.70710678F;
+        paint.PushClip(pg.paper_rect);
+        paint.PushTransform({.m11 = kCos, .m12 = kSin, .m21 = -kSin, .m22 = kCos,
+                             .translate_x = cx - cx * kCos + cy * kSin,
+                             .translate_y = cy - cx * kSin - cy * kCos});
+        paint.DrawText({cx - pg.paper_rect.width * 0.55F, cy - 44.0F * z, pg.paper_rect.width * 1.1F, 88.0F * z},
                        word.watermark_text,
-                       TextStyle{Font::System(34.0F * z).WithWeight(FontWeight::Bold), Color::Rgb(43, 87, 154, 0.12F)},
+                       TextStyle{Font::System(54.0F * z).WithWeight(FontWeight::SemiBold), Color::Rgb(120, 128, 140, 0.16F)},
                        TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+        paint.PopTransform();
+        paint.PopClip();
       }
 
       const HeaderFooterEditTarget hf_target = shared_->controller.Word().HeaderFooterEditMode();
@@ -3598,13 +3712,15 @@ public:
       if (layout.page_mode && (pg.header.layout || editing_hdr)) {
         const float hy = pg.header.y;
         if (editing_hdr) {
-          const Rect hbox{pg.content_rect.x - 4.0F, hy - 4.0F, pg.content_rect.width + 8.0F, 26.0F * z};
-          paint.DrawRect(hbox, Color::Rgb(235, 243, 255, 0.45F), CornerRadii{3.0F});
-          paint.DrawBorder(hbox, accent, StrokeStyle{.width = 1.1F}, CornerRadii{3.0F});
+          const float line_y = pg.content_rect.y - 4.0F * z;
+          for (float dx = pg.paper_rect.x; dx < pg.paper_rect.x + pg.paper_rect.width; dx += 8.0F * z) {
+            paint.DrawLine({dx, line_y}, {std::min(dx + 4.5F * z, pg.paper_rect.x + pg.paper_rect.width), line_y},
+                           accent, StrokeStyle{.width = 1.0F});
+          }
           const auto& badge = is_first_pg ? labels_.header_first : (is_even_pg ? labels_.header_even : labels_.header);
-          const Rect pill{pg.content_rect.x - 4.0F, hy + 22.0F * z, 94.0F * z, 15.0F * z};
-          paint.DrawRect(pill, accent, CornerRadii{3.0F});
-          paint.DrawText(pill, badge, TextStyle{Font::System(8.5F * z).WithWeight(FontWeight::SemiBold), Color::White()},
+          const Rect tab{pg.content_rect.x, line_y, 92.0F * z, 16.0F * z};
+          paint.DrawRect(tab, accent);
+          paint.DrawText(tab, badge, TextStyle{Font::System(8.5F * z).WithWeight(FontWeight::SemiBold), Color::White()},
                          TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
         }
         if (pg.header.layout) pg.header.layout->Paint(paint, {pg.content_rect.x, hy});
@@ -3613,7 +3729,7 @@ public:
       if (layout.page_mode && !pg.footnotes.empty()) {
         paint.DrawLine({pg.content_rect.x, pg.footnote_rule_y},
                        {pg.content_rect.x + pg.content_rect.width * 0.35F, pg.footnote_rule_y},
-                       Color::Rgb(164, 174, 188), StrokeStyle{.width = 0.85F});
+                       Color::Rgb(64, 70, 78), StrokeStyle{.width = 0.85F});
         for (const auto& fn : pg.footnotes) {
           if (fn.layout) fn.layout->Paint(paint, fn.text_origin);
         }
@@ -3623,7 +3739,7 @@ public:
         if (pg.endnote_rule_y > 0.0F) {
           paint.DrawLine({pg.content_rect.x, pg.endnote_rule_y},
                          {pg.content_rect.x + pg.content_rect.width * 0.42F, pg.endnote_rule_y},
-                         Color::Rgb(148, 160, 178), StrokeStyle{.width = 0.9F});
+                         Color::Rgb(64, 70, 78), StrokeStyle{.width = 0.85F});
         }
         for (const auto& en : pg.endnotes) {
           if (en.layout) en.layout->Paint(paint, en.text_origin);
@@ -3633,13 +3749,15 @@ public:
       if (layout.page_mode && (pg.footer.layout || editing_ftr)) {
         const float fy = pg.footer.y;
         if (editing_ftr) {
-          const Rect fbox{pg.content_rect.x - 4.0F, fy - 6.0F, pg.content_rect.width + 8.0F, 26.0F * z};
-          paint.DrawRect(fbox, Color::Rgb(235, 243, 255, 0.45F), CornerRadii{3.0F});
-          paint.DrawBorder(fbox, accent, StrokeStyle{.width = 1.1F}, CornerRadii{3.0F});
+          const float line_y = pg.content_rect.y + pg.content_rect.height + 4.0F * z;
+          for (float dx = pg.paper_rect.x; dx < pg.paper_rect.x + pg.paper_rect.width; dx += 8.0F * z) {
+            paint.DrawLine({dx, line_y}, {std::min(dx + 4.5F * z, pg.paper_rect.x + pg.paper_rect.width), line_y},
+                           accent, StrokeStyle{.width = 1.0F});
+          }
           const auto& badge = is_first_pg ? labels_.footer_first : (is_even_pg ? labels_.footer_even : labels_.footer);
-          const Rect pill{pg.content_rect.x - 4.0F, fy - 21.0F * z, 94.0F * z, 15.0F * z};
-          paint.DrawRect(pill, accent, CornerRadii{3.0F});
-          paint.DrawText(pill, badge, TextStyle{Font::System(8.5F * z).WithWeight(FontWeight::SemiBold), Color::White()},
+          const Rect tab{pg.content_rect.x, line_y - 16.0F * z, 92.0F * z, 16.0F * z};
+          paint.DrawRect(tab, accent);
+          paint.DrawText(tab, badge, TextStyle{Font::System(8.5F * z).WithWeight(FontWeight::SemiBold), Color::White()},
                          TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
         }
         if (pg.footer.layout) pg.footer.layout->Paint(paint, {pg.content_rect.x, fy});
@@ -3682,52 +3800,84 @@ public:
                        vis.video->title + "  (" + vis.video->duration_text + ")",
                        TextStyle{Font::System(11.0F * z), Color::Rgb(226, 232, 242)});
       } else if (vis.kind == BlockKind::HorizontalRule) {
-        paint.DrawRect(vis.bounds, Color::Rgb(198, 206, 218));
+        paint.DrawRect(vis.bounds, Color::Rgb(191, 191, 191));
       } else if (vis.kind == BlockKind::PageBreak || vis.kind == BlockKind::ColumnBreak ||
                  vis.kind == BlockKind::SectionBreak) {
         const bool show_marks = shared_->controller.Word().ShowFormattingMarks();
         const bool is_sel = (vis.block_index == cur_sel_blk);
         if (!layout.page_mode || show_marks || is_sel) {
           const float cy = vis.bounds.y + vis.bounds.height * 0.5F;
-          const Color line_c = is_sel ? accent : Color::Rgb(156, 172, 194);
-          for (float dx = vis.bounds.x; dx < vis.bounds.x + vis.bounds.width; dx += 8.0F * z) {
-            paint.DrawLine({dx, cy}, {std::min(dx + 4.0F * z, vis.bounds.x + vis.bounds.width), cy},
-                           line_c, StrokeStyle{.width = is_sel ? 1.3F : 0.9F});
+          const Color line_c = is_sel ? accent : Color::Rgb(152, 162, 178);
+          const bool is_sec = (vis.kind == BlockKind::SectionBreak);
+          for (float dx = vis.bounds.x; dx < vis.bounds.x + vis.bounds.width; dx += 6.0F * z) {
+            const float x2 = std::min(dx + 2.5F * z, vis.bounds.x + vis.bounds.width);
+            if (is_sec) {
+              paint.DrawLine({dx, cy - 1.5F * z}, {x2, cy - 1.5F * z}, line_c, StrokeStyle{.width = 0.85F});
+              paint.DrawLine({dx, cy + 1.5F * z}, {x2, cy + 1.5F * z}, line_c, StrokeStyle{.width = 0.85F});
+            } else {
+              paint.DrawLine({dx, cy}, {x2, cy}, line_c, StrokeStyle{.width = 0.9F});
+            }
           }
           const auto& tag = (vis.kind == BlockKind::PageBreak)
                                 ? labels_.page_break
                                 : (vis.kind == BlockKind::ColumnBreak
                                        ? labels_.column_break
                                        : (vis.section_continuous ? labels_.continuous : labels_.next_page));
-          const float tw = (vis.kind == BlockKind::SectionBreak) ? 164.0F * z : 96.0F * z;
-          const Rect pill{vis.bounds.x + (vis.bounds.width - tw) * 0.5F, cy - 8.5F * z, tw, 17.0F * z};
-          paint.DrawRect(pill, is_sel ? Color::Rgb(233, 241, 252) : Color::White(), CornerRadii{4.0F});
-          paint.DrawBorder(pill, line_c, StrokeStyle{.width = 0.8F}, CornerRadii{4.0F});
-          paint.DrawText(pill, tag, TextStyle{Font::System(9.0F * z).WithWeight(FontWeight::Medium), line_c},
+          const float tw = is_sec ? 156.0F * z : 88.0F * z;
+          const Rect lbl_r{vis.bounds.x + (vis.bounds.width - tw) * 0.5F, cy - 7.5F * z, tw, 15.0F * z};
+          paint.DrawRect(lbl_r, paper_bg);
+          paint.DrawText(lbl_r, tag, TextStyle{Font::System(8.5F * z), line_c},
                          TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
         }
       } else if (vis.kind == BlockKind::ContentControl && vis.content_control) {
+        // Word / WPS native inline SDT Content Control: clean paper flow at rest, subtle sharp frame on hover/select
         const auto& cc = *vis.content_control;
         const Rect& r = vis.bounds;
         const bool is_sel = (vis.block_index == cur_sel_blk);
-        paint.DrawRect(r, Color::Rgb(248, 250, 254), CornerRadii{4.0F * z});
-        paint.DrawBorder(r, is_sel ? accent : Color::Rgb(186, 198, 218), StrokeStyle{.width = is_sel ? 1.4F : 0.9F},
-                         CornerRadii{4.0F * z});
-        std::string text;
-        if (!cc.alias.empty()) text = cc.alias + ": ";
-        if (cc.kind == ContentControlKind::CheckBox) {
-          text += cc.checked ? "\xE2\x98\x91 " : "\xE2\x98\x90 ";
-          text += cc.value;
-        } else if (cc.kind == ContentControlKind::DropDownList) {
-          text += (cc.value.empty() ? (cc.options.empty() ? "Select..." : cc.options.front()) : cc.value) + " \xE2\x96\xBE";
-        } else if (cc.kind == ContentControlKind::DatePicker) {
-          text += cc.value.empty() ? cc.date_format : cc.value;
-        } else {
-          text += cc.value.empty() ? "[Click to enter text]" : cc.value;
+        const bool is_hov = hovered_visual_block_.has_value() && *hovered_visual_block_ == vis.block_index;
+        if (is_sel || is_hov) {
+          paint.DrawRect(r, is_sel ? Color::Rgb(43, 87, 154, 0.055F) : Color::Rgb(15, 23, 42, 0.032F));
+          paint.DrawBorder(r, is_sel ? Color::Rgb(43, 87, 154, 0.78F) : Color::Rgb(178, 190, 206),
+                           StrokeStyle{.width = is_sel ? 1.0F : 0.85F});
         }
-        paint.DrawText({r.x + 10.0F * z, r.y, std::max(20.0F, r.width - 20.0F * z), r.height}, text,
-                       TextStyle{Font::System(11.0F * z), Color::Rgb(30, 41, 59)},
-                       TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+        if (cc.kind == ContentControlKind::CheckBox) {
+          const float box_s = 12.0F * z;
+          const Rect cb{r.x + 4.0F * z, r.y + (r.height - box_s) * 0.5F, box_s, box_s};
+          paint.DrawRect(cb, Color::White());
+          paint.DrawBorder(cb, cc.checked ? accent : Color::Rgb(78, 86, 98), StrokeStyle{.width = 1.15F});
+          if (cc.checked) {
+            Path chk;
+            chk.MoveTo({cb.x + box_s * 0.20F, cb.y + box_s * 0.52F});
+            chk.LineTo({cb.x + box_s * 0.42F, cb.y + box_s * 0.76F});
+            chk.LineTo({cb.x + box_s * 0.82F, cb.y + box_s * 0.24F});
+            paint.StrokePath(chk, accent, StrokeStyle{.width = 1.6F * z});
+          }
+          const std::string& lbl = !cc.value.empty() ? cc.value : cc.alias;
+          paint.DrawText({cb.x + box_s + 7.0F * z, r.y, std::max(20.0F, r.width - (box_s + 14.0F * z)), r.height}, lbl,
+                         TextStyle{Font::System(11.0F * z), Color::Rgb(31, 35, 40)},
+                         TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+        } else {
+          std::string label_prefix = cc.alias.empty() ? std::string{} : (cc.alias + ": ");
+          std::string val_text;
+          if (cc.kind == ContentControlKind::DropDownList) {
+            val_text = cc.value.empty() ? (cc.options.empty() ? "Select..." : cc.options.front()) : cc.value;
+          } else if (cc.kind == ContentControlKind::DatePicker) {
+            val_text = cc.value.empty() ? cc.date_format : cc.value;
+          } else {
+            val_text = cc.value.empty() ? "[Click to enter text]" : cc.value;
+          }
+          const std::string suffix = (cc.kind == ContentControlKind::DropDownList) ? "  \xE2\x96\xBE" : "";
+          const std::string full = label_prefix + val_text + suffix;
+          if (!is_sel && !is_hov) {
+            // Subtle bottom underline under field like Word form fill-in without heavy card chrome
+            paint.DrawLine({r.x + 2.0F * z, r.y + r.height - 2.0F * z},
+                           {r.x + r.width - 4.0F * z, r.y + r.height - 2.0F * z},
+                           Color::Rgb(209, 215, 224), StrokeStyle{.width = 0.85F});
+          }
+          paint.DrawText({r.x + 4.0F * z, r.y, std::max(20.0F, r.width - 8.0F * z), r.height}, full,
+                         TextStyle{Font::System(11.0F * z), Color::Rgb(31, 35, 40)},
+                         TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+        }
       } else if (vis.kind == BlockKind::Shape && vis.shape) {
         const auto& sh = *vis.shape;
         const Color fill_c = ParseHexColor(sh.fill_rgb, Color::Rgb(219, 234, 254));
@@ -3742,64 +3892,71 @@ public:
           paint.DrawRect(r, fill_c, CornerRadii{rad});
           paint.DrawBorder(r, stroke_c, StrokeStyle{.width = 1.4F * z}, CornerRadii{rad});
         } else {
-          const float rad = (sh.preset == "rect") ? 0.0F : 8.0F * z;
+          const float rad = (sh.preset == "rect") ? 0.0F : 6.0F * z;
           paint.DrawRect(r, fill_c, CornerRadii{rad});
-          paint.DrawBorder(r, stroke_c, StrokeStyle{.width = 1.4F * z}, CornerRadii{rad});
+          paint.DrawBorder(r, stroke_c, StrokeStyle{.width = 1.25F * z}, CornerRadii{rad});
         }
         if (!sh.text.empty()) {
           paint.DrawText(r, sh.text, TextStyle{Font::System(11.0F * z).WithWeight(FontWeight::SemiBold), text_c},
                          TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
         }
       } else if (vis.kind == BlockKind::Toc && vis.toc) {
+        // Word / WPS native Table of Contents: clean borderless paper typography at rest;
+        // crisp Word SDT bounding box + compact Update Table tab only when selected or hovered.
         const bool sel_toc = (vis.block_index == cur_sel_blk);
-        paint.DrawRect(vis.bounds, Color::Rgb(249, 251, 254), CornerRadii{6.0F});
-        paint.DrawBorder(vis.bounds, sel_toc ? accent : Color::Rgb(210, 218, 230),
-                         StrokeStyle{.width = sel_toc ? 1.5F : 1.0F}, CornerRadii{6.0F});
-        paint.DrawText({vis.bounds.x + 14.0F * z, vis.bounds.y + 8.0F * z, vis.bounds.width - 96.0F * z, 22.0F * z},
-                       vis.toc->title.empty() ? labels_.toc : vis.toc->title,
-                       TextStyle{Font::System(13.0F * z).WithWeight(FontWeight::Bold), Color::Rgb(28, 56, 106)},
-                       TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
-        if (shared_->options.editable) {
-          const Rect upd_btn{vis.bounds.x + vis.bounds.width - 78.0F * z, vis.bounds.y + 8.0F * z,
-                             68.0F * z, 20.0F * z};
-          paint.DrawRect(upd_btn, Color::Rgb(233, 241, 252), CornerRadii{4.0F});
-          paint.DrawBorder(upd_btn, Color::Rgb(168, 196, 236), StrokeStyle{.width = 0.8F}, CornerRadii{4.0F});
-          paint.DrawText(upd_btn, labels_.update,
-                         TextStyle{Font::System(9.5F * z).WithWeight(FontWeight::SemiBold), accent},
-                         TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+        const bool hov_toc = hovered_visual_block_.has_value() && *hovered_visual_block_ == vis.block_index;
+        if (sel_toc || hov_toc) {
+          paint.DrawRect(vis.bounds, sel_toc ? Color::Rgb(230, 236, 245, 0.48F) : Color::Rgb(240, 243, 248, 0.36F));
+          paint.DrawBorder(vis.bounds, sel_toc ? Color::Rgb(43, 87, 154, 0.72F) : Color::Rgb(186, 196, 210),
+                           StrokeStyle{.width = sel_toc ? 1.0F : 0.85F});
+          if (shared_->options.editable) {
+            const Rect upd_btn{vis.bounds.x + vis.bounds.width - 66.0F * z, vis.bounds.y + 3.0F * z,
+                               62.0F * z, 19.0F * z};
+            paint.DrawRect(upd_btn, Color::Rgb(243, 246, 250), CornerRadii{2.0F});
+            paint.DrawBorder(upd_btn, Color::Rgb(182, 194, 210), StrokeStyle{.width = 0.8F}, CornerRadii{2.0F});
+            paint.DrawText(upd_btn, labels_.update,
+                           TextStyle{Font::System(9.5F * z).WithWeight(FontWeight::Medium), Color::Rgb(43, 87, 154)},
+                           TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+          }
         }
-        paint.DrawLine({vis.bounds.x + 12.0F * z, vis.bounds.y + 34.0F * z},
-                       {vis.bounds.x + vis.bounds.width - 12.0F * z, vis.bounds.y + 34.0F * z},
-                       Color::Rgb(220, 228, 238), StrokeStyle{.width = 0.8F});
-        float ey = vis.bounds.y + 38.0F * z;
-        for (const auto& entry : vis.toc->entries) {
-          const float ind = static_cast<float>(entry.level > 1 ? (entry.level - 1) * 16 : 0) * z;
-          const float lx = vis.bounds.x + 14.0F * z + ind;
-          const float rx = vis.bounds.x + vis.bounds.width - 14.0F * z;
-          const float pn_w = vis.toc->show_page_numbers ? (32.0F * z) : 0.0F;
-          const float max_title_w = std::max(40.0F, (rx - pn_w - 8.0F * z) - lx);
-          const float est_title_w = std::min(max_title_w, static_cast<float>(entry.title.size()) * 6.8F * z + 8.0F * z);
-          paint.DrawText({lx, ey, max_title_w, 20.0F * z}, entry.title,
-                         TextStyle{Font::System((entry.level == 1 ? 11.5F : 11.0F) * z)
-                                       .WithWeight(entry.level == 1 ? FontWeight::SemiBold : FontWeight::Regular),
-                                   Color::Rgb(34, 66, 122)},
+        const float pad_x = (sel_toc || hov_toc) ? (4.0F * z) : 0.0F;
+        paint.DrawText({vis.bounds.x + pad_x, vis.bounds.y + 3.0F * z, vis.bounds.width - 74.0F * z, 22.0F * z},
+                       vis.toc->title.empty() ? labels_.toc : vis.toc->title,
+                       TextStyle{Font::System(13.5F * z).WithWeight(FontWeight::SemiBold), Color::Rgb(47, 84, 150)},
+                       TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
+        float ey = vis.bounds.y + 30.0F * z;
+        for (std::size_t ei = 0; ei < vis.toc->entries.size(); ++ei) {
+          const auto& entry = vis.toc->entries[ei];
+          const float ind = static_cast<float>(entry.level > 1 ? (entry.level - 1) * 14 : 0) * z;
+          const float lx = vis.bounds.x + pad_x + ind;
+          const float rx = vis.bounds.x + vis.bounds.width - pad_x;
+          const float pn_w = vis.toc->show_page_numbers ? (26.0F * z) : 0.0F;
+          const float max_title_w = std::max(40.0F, (rx - pn_w - 6.0F * z) - lx);
+          const float measured_w = (ei < vis.toc_entry_widths.size())
+                                       ? std::min(max_title_w, vis.toc_entry_widths[ei])
+                                       : std::min(max_title_w, static_cast<float>(entry.title.size()) * 5.2F * z);
+          const float fsz = (entry.level <= 1 ? 11.0F : 10.5F) * z;
+          const FontWeight fw = (entry.level <= 1) ? FontWeight::Medium : FontWeight::Regular;
+          paint.DrawText({lx, ey, max_title_w, 19.0F * z}, entry.title,
+                         TextStyle{Font::System(fsz).WithWeight(fw), Color::Rgb(31, 35, 40)},
                          TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
           if (vis.toc->show_page_numbers) {
-            const float dot_start = lx + est_title_w + 4.0F * z;
+            const float dot_start = lx + measured_w + 5.0F * z;
             const float dot_end = rx - pn_w - 4.0F * z;
             const float dot_y = ey + 13.0F * z;
-            for (float dx = dot_start; dx < dot_end; dx += 5.0F * z) {
-              paint.DrawRect({dx, dot_y, 1.4F * z, 1.4F * z}, Color::Rgb(160, 172, 188));
+            for (float dx = dot_start; dx < dot_end; dx += 4.5F * z) {
+              paint.DrawRect({dx, dot_y, 1.15F * z, 1.15F * z}, Color::Rgb(148, 156, 168));
             }
-            paint.DrawText({rx - pn_w, ey, pn_w, 20.0F * z}, std::to_string(entry.page_number),
-                           TextStyle{Font::System(11.0F * z).WithWeight(FontWeight::SemiBold), Color::Rgb(68, 78, 94)},
+            paint.DrawText({rx - pn_w, ey, pn_w, 19.0F * z}, std::to_string(entry.page_number),
+                           TextStyle{Font::System(10.5F * z), Color::Rgb(31, 35, 40)},
                            TextLayoutOptions{.align = TextAlign::Trailing, .vertical_align = TextVerticalAlign::Center});
           }
-          ey += 22.0F * z;
+          ey += 20.0F * z;
         }
       }
       if (shared_->options.editable && vis.block_index == cur_sel_blk &&
-          (vis.kind == BlockKind::Image || vis.kind == BlockKind::Chart || vis.kind == BlockKind::Video)) {
+          (vis.kind == BlockKind::Image || vis.kind == BlockKind::Chart ||
+           vis.kind == BlockKind::Video || vis.kind == BlockKind::Shape)) {
         const Rect& b = vis.bounds;
         paint.DrawBorder(b, accent, StrokeStyle{.width = 1.6F});
         const std::array<Point, 8> handles = {{
@@ -3844,7 +4001,7 @@ public:
       const bool active_cell = !multi_slot_sel && (sl.block_index == sel_blk && sl.row == sel_tr && sl.col == sel_tc);
       sl.ForEachFragment([&](const WordFragment& part) {
         if (!part.box_rect.Intersects(visible)) return;
-        paint.DrawRect(part.box_rect, active_cell ? Color::Rgb(240, 246, 255) : sl.cell_fill);
+        paint.DrawRect(part.box_rect, sl.cell_fill);
         if (is_full_cell_highlighted(si, sl)) {
           paint.DrawRect(part.box_rect, sel_fill);
         }
@@ -3911,8 +4068,8 @@ public:
             ny += 4.0F * z;
           }
         }
-        if (active_cell) {
-          paint.DrawBorder(part.box_rect, accent, StrokeStyle{.width = 1.6F});
+        if (active_cell && sl.cell_fill.alpha < 0.01F) {
+          paint.DrawRect(part.box_rect, Color::Rgb(43, 87, 154, 0.035F));
         }
       });
     }
@@ -4013,10 +4170,8 @@ public:
     if (shared_->controller.Word().ShowComments() && doc && doc->AsWord()) {
       for (const auto& cm : doc->AsWord()->comments) {
         if (cm.resolved) continue;
-        if (cm.anchor.rfind("docx:block=", 0) == 0) {
-          try {
-            commented_blocks.insert(static_cast<std::size_t>(std::stoull(cm.anchor.substr(11))));
-          } catch (...) {}
+        if (auto block = internal::WordCommentBlock(cm.anchor)) {
+          commented_blocks.insert(*block);
         }
       }
     }
@@ -4027,29 +4182,51 @@ public:
       sl.ForEachFragment([&](const WordFragment& part) {
         if (!part.box_rect.Intersects(visible)) return;
         if (sl.is_textbox) {
+          // Word / WPS native TextBox: pure white fill + crisp sharp 1px neutral border (accent when selected)
           const bool active_tb = (sl.block_index == sel_blk);
-          paint.DrawRect(part.box_rect, Color::Rgb(245, 249, 255), CornerRadii{5.0F});
-          paint.DrawBorder(part.box_rect, active_tb ? accent : Color::Rgb(166, 195, 236),
-                           StrokeStyle{.width = active_tb ? 1.6F : 1.25F}, CornerRadii{5.0F});
+          paint.DrawRect(part.box_rect, Color::White());
+          paint.DrawBorder(part.box_rect, active_tb ? accent : Color::Rgb(140, 148, 160),
+                           StrokeStyle{.width = active_tb ? 1.4F : 0.9F});
         } else if (sl.shading.alpha > 0.01F) {
-          paint.DrawRect(part.box_rect, sl.shading, CornerRadii{2.0F});
+          paint.DrawRect(part.box_rect, sl.shading);
         }
         if (has_comment) {
-          paint.DrawRect(part.box_rect, Color::Rgb(254, 243, 199, 0.52F), CornerRadii{2.0F});
+          paint.DrawRect(part.box_rect, Color::Rgb(254, 243, 199, 0.52F));
           paint.DrawRect({part.box_rect.x + part.box_rect.width - 3.0F * z, part.box_rect.y + 1.0F,
                           3.0F * z, std::max(10.0F, part.box_rect.height - 2.0F)},
-                         Color::Rgb(217, 119, 6), CornerRadii{1.5F});
+                         Color::Rgb(217, 119, 6));
+        }
+        if (sl.has_tracked_changes && shared_->controller.Word().ShowTrackedChanges() &&
+            part.page_index < layout.pages.size()) {
+          // Word / WPS left-margin revision change bar
+          const float bar_x = layout.pages[part.page_index].content_rect.x - 14.0F * z;
+          paint.DrawRect({bar_x, part.box_rect.y + 1.0F, 2.0F * z, std::max(10.0F, part.box_rect.height - 2.0F)},
+                         Color::Rgb(181, 8, 46));
         }
         if (sl.is_quote) {
-          paint.DrawRect({part.box_rect.x, part.box_rect.y + 2.0F, 3.5F * z, std::max(12.0F, part.box_rect.height - 4.0F)},
-                         accent, CornerRadii{1.5F});
+          paint.DrawRect({part.box_rect.x, part.box_rect.y, 3.0F * z, std::max(12.0F, part.box_rect.height)},
+                         accent);
         }
       });
       if (!sl.marker_text.empty()) {
-        paint.DrawText(sl.marker_rect, sl.marker_text,
-                       TextStyle{Font::System(12.5F * z).WithWeight(FontWeight::SemiBold),
-                                 sl.is_checklist ? accent : Color::Rgb(56, 64, 76)},
-                       TextLayoutOptions{.align = TextAlign::Trailing});
+        if (sl.is_checklist) {
+          const float bs = std::clamp(11.5F * z, 9.0F, 16.0F);
+          const Rect cb{sl.marker_rect.x + sl.marker_rect.width - bs - 2.0F * z,
+                        sl.marker_rect.y + (sl.marker_rect.height - bs) * 0.5F, bs, bs};
+          paint.DrawRect(cb, paper_bg);
+          paint.DrawBorder(cb, sl.checklist_checked ? accent : Color::Rgb(86, 94, 106), StrokeStyle{.width = 1.1F});
+          if (sl.checklist_checked) {
+            Path chk;
+            chk.MoveTo({cb.x + bs * 0.20F, cb.y + bs * 0.52F});
+            chk.LineTo({cb.x + bs * 0.42F, cb.y + bs * 0.76F});
+            chk.LineTo({cb.x + bs * 0.82F, cb.y + bs * 0.24F});
+            paint.StrokePath(chk, accent, StrokeStyle{.width = 1.5F * z});
+          }
+        } else {
+          paint.DrawText(sl.marker_rect, sl.marker_text,
+                         TextStyle{Font::System(sl.marker_font_px), Color::Rgb(56, 64, 76)},
+                         TextLayoutOptions{.align = TextAlign::Trailing, .vertical_align = TextVerticalAlign::Center});
+        }
       }
       if (shared_->controller.Word().ShowFormattingMarks() && sl.layout) {
         const Rect cr = sl.ToCanvas(sl.layout->CaretRect(TextPosition{sl.Length(), TextAffinity::Downstream}));
@@ -4180,50 +4357,91 @@ public:
          client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None)) {
       for (const auto& pg : layout.pages) {
         if (pg.content_rect.Intersects(visible)) {
-          paint.DrawRect(pg.content_rect, Color::Rgb(255, 255, 255, 0.45F));
+          paint.DrawRect(pg.content_rect, Color{paper_bg.red, paper_bg.green, paper_bg.blue, 0.48F});
         }
       }
     }
 
-    // 8. Paint anchored Margin Comment Bubbles beside A4 pages when Comments view is enabled
+    // 8. Paint anchored modern Word / WPS Margin Comment Cards beside A4 pages when Comments view is enabled
     if (layout.page_mode && shared_->controller.Word().ShowComments() && !word.comments.empty() && !layout.pages.empty()) {
-      const float right_edge = layout.pages.front().paper_rect.x + layout.pages.front().paper_rect.width;
-      const float avail_w = bounds.width - right_edge - 18.0F;
-      if (avail_w >= 130.0F) {
-        const float card_w = std::min(196.0F, avail_w);
+      auto estimate_wrapped_h = [](std::string_view text, float max_w, float font_px) -> float {
+        if (text.empty()) return 0.0F;
+        float visual_w = 0.0F;
+        int lines = 1;
+        for (std::size_t i = 0; i < text.size();) {
+          const unsigned char ch = static_cast<unsigned char>(text[i]);
+          if (ch == '\n') {
+            ++lines;
+            visual_w = 0.0F;
+            ++i;
+            continue;
+          }
+          const float cw = (ch < 0x80U) ? (0.58F * font_px) : (1.02F * font_px);
+          const std::size_t clen = (ch < 0x80U) ? 1 : (((ch & 0xE0U) == 0xC0U) ? 2 : (((ch & 0xF0U) == 0xE0U) ? 3 : 4));
+          if (visual_w + cw > max_w && visual_w > 0.0F) {
+            ++lines;
+            visual_w = cw;
+          } else {
+            visual_w += cw;
+          }
+          i += std::min(clen, text.size() - i);
+        }
+        return static_cast<float>(lines) * (font_px * 1.42F) + 4.0F;
+      };
+      float last_bottom = 0.0F;
+      for (std::size_t i = 0; i < word.comments.size(); ++i) {
+        const auto& c = word.comments[i];
+        const bool selected = active && active->comment_index == i;
+        std::size_t target_page = 0;
+        float anchor_y = layout.pages.front().content_rect.y;
+        if (auto block = internal::WordCommentBlock(c.anchor)) {
+          if (auto ps = layout.FindParagraphSlot(*block)) {
+            anchor_y = layout.slots[*ps].box_rect.y;
+            target_page = std::min(layout.slots[*ps].page_index, layout.pages.size() - 1);
+          }
+        }
+        const float right_edge = layout.pages[target_page].paper_rect.x + layout.pages[target_page].paper_rect.width;
+        const float avail_w = bounds.width - right_edge - 18.0F;
+        if (avail_w < 130.0F) continue;
+        const float card_w = std::min(204.0F, avail_w);
         const float card_x = right_edge + 12.0F;
-        float last_bottom = 0.0F;
-        for (std::size_t i = 0; i < word.comments.size(); ++i) {
-          const auto& c = word.comments[i];
-          const bool selected = active && active->comment_index == i;
-          float anchor_y = layout.pages.front().content_rect.y;
-          if (auto block = internal::WordCommentBlock(c.anchor)) {
-            if (auto ps = layout.FindParagraphSlot(*block)) anchor_y = layout.slots[*ps].box_rect.y;
-          }
-          const float cy = std::max(anchor_y, last_bottom + 8.0F);
-          const float ch = c.replies.empty() ? 74.0F : 92.0F;
-          const Rect card{card_x, cy, card_w, ch};
-          last_bottom = cy + ch;
-          if (!card.Intersects(visible)) continue;
-          const Color bg = c.resolved ? Color::Rgb(245, 248, 250) : Color::Rgb(255, 251, 235);
-          const Color br = c.resolved ? Color::Rgb(205, 214, 224) : Color::Rgb(234, 206, 134);
-          paint.DrawLine({right_edge - 4.0F, anchor_y + 10.0F}, {card_x, cy + 12.0F}, br, StrokeStyle{.width = 1.0F});
-          paint.DrawRect(card, bg, CornerRadii{6.0F});
-          paint.DrawBorder(card, selected ? accent : br, StrokeStyle{.width = selected ? 2.0F : 1.0F}, CornerRadii{6.0F});
-          const auto& author = c.author.empty() ? labels_.reviewer : c.author;
-          const auto hdr = c.resolved ? FormatPaintLabel(labels_.resolved, author) : author;
-          paint.DrawText({card.x + 8.0F, card.y + 6.0F, card.width - 16.0F, 15.0F}, hdr,
-                         TextStyle{Font::System(10.5F).WithWeight(FontWeight::SemiBold),
-                                   c.resolved ? Color::Rgb(110, 120, 132) : Color::Rgb(146, 102, 16)});
-          paint.DrawText({card.x + 8.0F, card.y + 23.0F, card.width - 16.0F, 44.0F}, c.text,
-                         TextStyle{Font::System(10.5F), Color::Rgb(56, 64, 76)},
+        const float inner_w = std::max(40.0F, card_w - 20.0F);
+        const float body_h = std::max(18.0F, estimate_wrapped_h(c.text, inner_w, 10.5F));
+        const std::string reply_txt = c.replies.empty()
+                                          ? std::string{}
+                                          : (selected && active->kind == SearchMatchKind::CommentReply &&
+                                                     active->reply_index < c.replies.size()
+                                                 ? c.replies[active->reply_index]
+                                                 : c.replies.back());
+        const float reply_h = reply_txt.empty() ? 0.0F : (8.0F + estimate_wrapped_h(reply_txt, inner_w, 9.5F));
+        const float ch = 26.0F + body_h + reply_h + 8.0F;
+        const float cy = std::max(anchor_y, last_bottom + 8.0F);
+        const Rect card{card_x, cy, card_w, ch};
+        last_bottom = cy + ch;
+        if (!card.Intersects(visible)) continue;
+        const Color bar_col = c.resolved ? Color::Rgb(164, 174, 188) : Color::Rgb(217, 119, 6);
+        const Color br = selected ? accent : Color::Rgb(218, 224, 234);
+        paint.DrawLine({right_edge - 4.0F, anchor_y + 10.0F}, {card_x, cy + 12.0F},
+                       Color{bar_col.red, bar_col.green, bar_col.blue, 0.55F}, StrokeStyle{.width = 0.9F});
+        paint.DrawShadow(card, Color::Rgb(15, 23, 42, 0.08F), {0.0F, 2.0F}, 6.0F, 4.0F);
+        paint.DrawRect(card, Color::White(), CornerRadii{4.0F});
+        paint.DrawRect({card.x, card.y, 3.0F, card.height}, bar_col, CornerRadii{4.0F, 0.0F, 0.0F, 4.0F});
+        paint.DrawBorder(card, br, StrokeStyle{.width = selected ? 1.5F : 0.85F}, CornerRadii{4.0F});
+        const auto& author = c.author.empty() ? labels_.reviewer : c.author;
+        const auto hdr = c.resolved ? FormatPaintLabel(labels_.resolved, author) : author;
+        paint.DrawText({card.x + 11.0F, card.y + 7.0F, inner_w, 15.0F}, hdr,
+                       TextStyle{Font::System(10.5F).WithWeight(FontWeight::SemiBold),
+                                 c.resolved ? Color::Rgb(110, 120, 132) : Color::Rgb(31, 35, 40)});
+        paint.DrawText({card.x + 11.0F, card.y + 25.0F, inner_w, body_h + 4.0F}, c.text,
+                       TextStyle{Font::System(10.5F), Color::Rgb(60, 68, 80)},
+                       TextLayoutOptions{.wrap = TextWrap::Word});
+        if (!reply_txt.empty()) {
+          const float ry = card.y + 25.0F + body_h + 4.0F;
+          paint.DrawLine({card.x + 11.0F, ry - 3.0F}, {card.x + card.width - 9.0F, ry - 3.0F},
+                         Color::Rgb(234, 238, 244), StrokeStyle{.width = 0.8F});
+          paint.DrawText({card.x + 11.0F, ry + 1.0F, inner_w, reply_h}, reply_txt,
+                         TextStyle{Font::System(9.5F), Color::Rgb(92, 102, 116)},
                          TextLayoutOptions{.wrap = TextWrap::Word});
-          if (!c.replies.empty()) {
-            paint.DrawText({card.x + 8.0F, card.y + 70.0F, card.width - 16.0F, 16.0F},
-                           selected && active->kind == SearchMatchKind::CommentReply && active->reply_index < c.replies.size()
-                               ? c.replies[active->reply_index] : c.replies.back(),
-                           TextStyle{Font::System(9.5F), Color::Rgb(92, 102, 116)});
-          }
         }
       }
     }
@@ -4300,7 +4518,7 @@ private:
 
       // 3. Visual object (Image / Chart / Video / TOC / Break markers) 8 resize handles & body
       for (const auto& vis : layout.visuals) {
-        if (vis.kind == BlockKind::Toc) {
+        if (vis.kind == BlockKind::Toc || vis.kind == BlockKind::Shape || vis.kind == BlockKind::ContentControl) {
           if (vis.bounds.Contains(doc_pt)) return PointerCursorKind::Hand;
           continue;
         }
@@ -4395,6 +4613,7 @@ private:
   std::optional<std::int64_t> drag_pointer_id_;
   std::optional<Point> last_hover_pos_;
   std::optional<std::pair<std::size_t, std::size_t>> hovered_equation_;
+  std::optional<std::size_t> hovered_visual_block_;
   Point drag_pos_{};
   std::chrono::steady_clock::time_point last_click_time_{};
   Point last_click_pos_{};
@@ -4434,7 +4653,6 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
                                       WordEditorCallbacks callbacks) {
   const std::uint64_t d_rev = ControllerAccess::DocRevision(controller);
   const std::uint64_t u_rev = ControllerAccess::UiRevision(controller);
-  const bool page_mode = (controller.Word().LayoutMode() == WordLayoutMode::PageLayout);
 
   auto scroll = UseScrollController();
   auto content_h = UseState<float>(1180.0F);
@@ -4466,8 +4684,7 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
   View scroll_body = ScrollView(
                          Canvas([](PaintContext&, Size) {}).With(Frame{.height = std::max(600.0F, h_val)}))
                          .Controller(scroll)
-                         .With(ScrollBar(), Grow(),
-                               Background(page_mode ? Color::Rgb(234, 237, 242) : Color::White()));
+                         .With(ScrollBar(), Grow(), Background(Color::Transparent()));
 
   return Column {
     std::move(scroll_body),

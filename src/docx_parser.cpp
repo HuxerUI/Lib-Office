@@ -547,23 +547,24 @@ void InspectDrawing(DocxCtx& ctx, pugi::xml_node node, OfficeParagraph& para,
                         }
                       }
                       if (ser_idx == 0) {
-                        if (auto cat = FindChildLocal(ser, "cat")) {
-                          for (pugi::xml_node pt : FindDescendantLocal(cat, "strLit").children()) {
+                        pugi::xml_node cat = FindChildLocal(ser, "cat");
+                        if (!cat) cat = FindChildLocal(ser, "xVal");
+                        if (cat) {
+                          pugi::xml_node cache = FindDescendantLocal(cat, "strLit");
+                          if (!cache) cache = FindDescendantLocal(cat, "strCache");
+                          if (!cache) cache = FindDescendantLocal(cat, "numLit");
+                          if (!cache) cache = FindDescendantLocal(cat, "numCache");
+                          for (pugi::xml_node pt : cache.children()) {
                             if (NodeLocalName(pt) == "pt") {
                               ch.categories.push_back(InnerText(FindChildLocal(pt, "v")));
-                            }
-                          }
-                          if (ch.categories.empty()) {
-                            for (pugi::xml_node pt : FindDescendantLocal(cat, "strCache").children()) {
-                              if (NodeLocalName(pt) == "pt") {
-                                ch.categories.push_back(InnerText(FindChildLocal(pt, "v")));
-                              }
                             }
                           }
                         }
                       }
                       std::vector<double> vals;
-                      if (auto val = FindChildLocal(ser, "val")) {
+                      pugi::xml_node val = FindChildLocal(ser, "val");
+                      if (!val) val = FindChildLocal(ser, "yVal");
+                      if (val) {
                         pugi::xml_node lit = FindDescendantLocal(val, "numLit");
                         if (!lit) lit = FindDescendantLocal(val, "numCache");
                         for (pugi::xml_node pt : lit.children()) {
@@ -922,7 +923,12 @@ void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagr
       }
       ParseParagraphChildren(ctx, c, para, base, extras, url, is_ins, is_del, author, date, breaks);
     } else if (ln == "ins" || ln == "del") {
-      if (!ctx.opts.include_tracked_changes) continue;
+      if (!ctx.opts.include_tracked_changes) {
+        if (ln == "ins") {
+          ParseParagraphChildren(ctx, c, para, base, extras, hyperlink, false, false, {}, {}, breaks);
+        }
+        continue;
+      }
       const bool ci = (ln == "ins");
       const bool cd = (ln == "del");
       const std::string au = AttrLocal(c, "author") ? std::string(*AttrLocal(c, "author")) : std::string{};
@@ -1546,9 +1552,26 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
             if (auto df = FindChildLocal(dt, "dateFormat")) {
               if (auto v = AttrLocal(df, "val"); v && !v->empty()) cc.date_format = std::string(*v);
             }
-          } else if (FindChildLocal(spr, "text") || !cc.alias.empty() || !cc.tag.empty()) {
+          } else if (FindChildLocal(spr, "text")) {
             recognized = true;
             cc.kind = ContentControlKind::PlainText;
+          } else if (!cc.alias.empty() || !cc.tag.empty()) {
+            // Only treat untyped alias/tag SDT as PlainText if its content has no rich tables/drawings/nested SDTs.
+            bool has_rich_content = false;
+            if (auto content_chk = FindChildLocal(c, "sdtContent")) {
+              for (pugi::xml_node sub : content_chk.children()) {
+                if (sub.type() != pugi::node_element) continue;
+                const std::string_view sln = NodeLocalName(sub);
+                if (sln == "tbl" || sln == "sdt" || FindDescendantLocal(sub, "drawing") || FindDescendantLocal(sub, "pict")) {
+                  has_rich_content = true;
+                  break;
+                }
+              }
+            }
+            if (!has_rich_content) {
+              recognized = true;
+              cc.kind = ContentControlKind::PlainText;
+            }
           }
           if (recognized) form_cc = std::move(cc);
         }
@@ -1694,6 +1717,15 @@ void LoadNotes(DocxCtx& ctx, const std::string& path, bool is_endnote) {
   }
   auto xml = ctx.pkg.ReadXmlPart(path);
   if (!xml.Succeeded()) return;
+  RelationshipMap saved_rels;
+  const bool swapped_rels = [&]() {
+    RelationshipMap part_rels = ctx.pkg.LoadRelationships(path);
+    if (part_rels.empty()) return false;
+    saved_rels = std::move(ctx.rels);
+    ctx.rels = saved_rels;
+    for (auto& [k, v] : part_rels) ctx.rels[k] = std::move(v);
+    return true;
+  }();
   const std::string_view tag = is_endnote ? "endnote" : "footnote";
   for (pugi::xml_node c : xml.Value().document_element().children()) {
     if (c.type() != pugi::node_element || NodeLocalName(c) != tag) continue;
@@ -1719,6 +1751,7 @@ void LoadNotes(DocxCtx& ctx, const std::string& path, bool is_endnote) {
       else ctx.word->footnotes.push_back(std::move(fn));
     }
   }
+  if (swapped_rels) ctx.rels = std::move(saved_rels);
 }
 
 void PrepareAuxiliaryPaths(const RelationshipMap& rels, std::string& styles, std::string& numbering,
@@ -1789,6 +1822,14 @@ OfficeResult<void> ParseDocxPackage(const PackageImpl& pkg,
     if (it == ctx.rels.end() || it->second.is_external) continue;
     auto hf_xml = pkg.ReadXmlPart(it->second.resolved_target);
     if (!hf_xml.Succeeded()) continue;
+    RelationshipMap saved_hf_rels;
+    bool swapped_hf_rels = false;
+    if (RelationshipMap hf_rels = pkg.LoadRelationships(it->second.resolved_target); !hf_rels.empty()) {
+      saved_hf_rels = std::move(ctx.rels);
+      ctx.rels = saved_hf_rels;
+      for (auto& [k, v] : hf_rels) ctx.rels[k] = std::move(v);
+      swapped_hf_rels = true;
+    }
     HeaderFooter hf;
     hf.is_footer = info.first;
     hf.kind = info.second == "first" ? HeaderFooterVariant::First
@@ -1813,6 +1854,7 @@ OfficeResult<void> ParseDocxPackage(const PackageImpl& pkg,
         hf.tables.push_back(ParseTable(ctx, c));
       }
     }
+    if (swapped_hf_rels) ctx.rels = std::move(saved_hf_rels);
     if (!hf.paragraphs.empty() || !hf.tables.empty()) {
       const std::string plain = hf.PlainText();
       if (hf.kind == HeaderFooterVariant::First) {

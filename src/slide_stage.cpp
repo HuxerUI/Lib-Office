@@ -44,6 +44,7 @@ StringResource SlideTransitionLabel(SlideTransitionEffect effect) {
     case SlideTransitionEffect::Push: return strings::menu_trans_push;
     case SlideTransitionEffect::Wipe: return strings::menu_trans_wipe;
     case SlideTransitionEffect::Zoom: return strings::menu_trans_zoom;
+    case SlideTransitionEffect::Morph: return strings::menu_trans_morph;
     default: return strings::menu_trans_none;
   }
 }
@@ -566,15 +567,28 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
   if (el.kind == SlideElementKind::Picture) {
     bool drew_img = false;
     if (!el.image_id.empty()) {
-      if (auto bytes = PackageImpl::ReadMedia(doc, el.image_id); bytes.Succeeded()) {
+      thread_local const OfficeDocument* s_img_doc = nullptr;
+      thread_local std::unordered_map<std::string, ImageAsset> s_img_cache;
+      if (s_img_doc != &doc || s_img_cache.size() > 64) {
+        s_img_cache.clear();
+        s_img_doc = &doc;
+      }
+      auto it = s_img_cache.find(el.image_id);
+      if (it == s_img_cache.end()) {
+        if (auto bytes = PackageImpl::ReadMedia(doc, el.image_id); bytes.Succeeded() && !bytes.Value().empty()) {
+          try {
+            it = s_img_cache.emplace(el.image_id, ImageAsset::CopyEncoded(bytes.Value())).first;
+          } catch (...) {}
+        }
+      }
+      if (it != s_img_cache.end()) {
         try {
-          ImageAsset encoded = ImageAsset::CopyEncoded(bytes.Value());
           const auto& crop = el.crop;
           const float w = r.width / static_cast<float>(std::max(0.0001, 1 - crop.left - crop.right));
           const float h = r.height / static_cast<float>(std::max(0.0001, 1 - crop.top - crop.bottom));
           if (el.has_shadow) paint.DrawShadow(r, Color::Rgb(0, 0, 0, 0.35F), {}, 5.0F * scale, 0.0F);
           paint.PushClip(r);
-          paint.DrawImage(std::move(encoded),
+          paint.DrawImage(it->second,
                           {r.x - w * static_cast<float>(crop.left), r.y - h * static_cast<float>(crop.top), w, h});
           paint.PopClip();
           if (!el.stroke_rgb.empty()) {
@@ -597,35 +611,47 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
     return;
   }
   if (el.kind == SlideElementKind::Audio && el.audio) {
-    paint.DrawRect(r, Color::Rgb(238, 242, 255), CornerRadii{8.0F * scale});
-    paint.DrawBorder(r, Color::Rgb(79, 70, 229), StrokeStyle{.width = std::max(0.8F, 1.3F * scale)},
-                     CornerRadii{8.0F * scale});
-    const float icon_r = std::max(6.0F, std::min(16.0F * scale, r.height * 0.36F));
+    paint.DrawRect(r, Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.10F}, CornerRadii{6.0F * scale});
+    paint.DrawBorder(r, Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.65F},
+                     StrokeStyle{.width = std::max(0.8F, 1.2F * scale)}, CornerRadii{6.0F * scale});
+    const float icon_r = std::max(6.0F, std::min(15.0F * scale, r.height * 0.34F));
     const Point ctr{r.x + icon_r + 10.0F * scale, r.y + r.height * 0.5F};
-    paint.DrawCircle(ctr, icon_r, Color::Rgb(79, 70, 229));
-    paint.DrawText({ctr.x - icon_r, ctr.y - icon_r, icon_r * 2.0F, icon_r * 2.0F}, "\xE2\x99\xAB",
-                   TextStyle{Font::System(std::max(6.0F, 12.0F * scale)), Color::White()},
-                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+    paint.DrawCircle(ctr, icon_r, theme.stripe);
+    // Clean vector speaker glyph
+    Path spk;
+    spk.MoveTo({ctr.x - icon_r * 0.44F, ctr.y - icon_r * 0.22F});
+    spk.LineTo({ctr.x - icon_r * 0.12F, ctr.y - icon_r * 0.22F});
+    spk.LineTo({ctr.x + icon_r * 0.24F, ctr.y - icon_r * 0.48F});
+    spk.LineTo({ctr.x + icon_r * 0.24F, ctr.y + icon_r * 0.48F});
+    spk.LineTo({ctr.x - icon_r * 0.12F, ctr.y + icon_r * 0.22F});
+    spk.LineTo({ctr.x - icon_r * 0.44F, ctr.y + icon_r * 0.22F});
+    spk.Close();
+    paint.FillPath(spk, Color::White());
     std::string label = el.audio->title.empty() ? "Audio" : el.audio->title;
-    if (!el.audio->duration_text.empty()) label += "  (" + el.audio->duration_text + ")";
-    if (el.audio->loop) label += " [Loop]";
-    if (el.audio->play_across_slides) label += " [Across]";
+    if (!el.audio->duration_text.empty()) label += "  \xC2\xB7  " + el.audio->duration_text;
     paint.DrawText({ctr.x + icon_r + 8.0F * scale, r.y + 4.0F * scale,
                     std::max(0.0F, r.width - (icon_r * 2.0F + 24.0F * scale)), std::max(0.0F, r.height - 8.0F * scale)},
                    label, TextStyle{Font::System(std::max(5.5F, 10.5F * scale)).WithWeight(FontWeight::SemiBold),
-                                    Color::Rgb(49, 46, 129)},
+                                    theme.title_ink},
                    TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
     return;
   }
   if (el.kind == SlideElementKind::Video && el.video) {
-    paint.DrawRect(r, Color::Rgb(19, 25, 38), CornerRadii{8.0F * scale});
+    paint.DrawRect(r, Color::Rgb(19, 25, 38), CornerRadii{4.0F * scale});
     const Point ctr{r.x + r.width * 0.5F, r.y + r.height * 0.45F};
-    paint.DrawCircle(ctr, std::max(6.0F, 22.0F * scale), Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.92F});
-    paint.DrawText({ctr.x - 10.0F * scale, ctr.y - 10.0F * scale, 22.0F * scale, 20.0F * scale}, "\xE2\x96\xB6",
-                   TextStyle{Font::System(std::max(6.0F, 13.0F * scale)), Color::White()},
-                   TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+    const float pr = std::max(6.0F, 22.0F * scale);
+    paint.DrawCircle(ctr, pr, Color{theme.stripe.red, theme.stripe.green, theme.stripe.blue, 0.92F});
+    Path play_tri;
+    play_tri.MoveTo({ctr.x - pr * 0.26F, ctr.y - pr * 0.38F});
+    play_tri.LineTo({ctr.x + pr * 0.44F, ctr.y});
+    play_tri.LineTo({ctr.x - pr * 0.26F, ctr.y + pr * 0.38F});
+    play_tri.Close();
+    paint.FillPath(play_tri, Color::White());
+    const std::string vlabel = el.video->duration_text.empty()
+                                   ? el.video->title
+                                   : (el.video->title + "  (" + el.video->duration_text + ")");
     paint.DrawText({r.x + 10.0F * scale, r.y + r.height - 26.0F * scale, std::max(0.0F, r.width - 20.0F * scale), 20.0F * scale},
-                   el.video->title + "  (" + el.video->duration_text + ")",
+                   vlabel,
                    TextStyle{Font::System(std::max(5.5F, 10.5F * scale)), Color::Rgb(226, 232, 240)},
                    TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
     return;
@@ -906,13 +932,14 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
       paint.FillPath(Path::RoundedRect(r, cr), shape_brush);
       paint.DrawBorder(r, stroke_c, shape_stroke, cr);
     }
-  } else if ((el.kind == SlideElementKind::TextBox || el.kind == SlideElementKind::Shape) && !el.borderless) {
+  } else if (el.kind == SlideElementKind::Shape && !el.borderless) {
     const CornerRadii cr{6.0F * scale};
     if (el.has_shadow) paint.DrawShadow(r, shadow_col, {}, 6.0F * scale, 0.0F, cr);
     paint.FillPath(Path::RoundedRect(r, cr), shape_brush);
     paint.DrawBorder(r, stroke_c, shape_stroke, cr);
   } else if (!el.fill_rgb.empty() || !el.stroke_rgb.empty()) {
     const CornerRadii cr{4.0F * scale};
+    if (el.has_shadow && !el.fill_rgb.empty()) paint.DrawShadow(r, shadow_col, {}, 6.0F * scale, 0.0F, cr);
     if (!el.fill_rgb.empty()) paint.FillPath(Path::RoundedRect(r, cr), shape_brush);
     if (!el.stroke_rgb.empty() && !el.borderless) paint.DrawBorder(r, stroke_c, shape_stroke, cr);
   }
@@ -1093,7 +1120,7 @@ public:
         const double slide_w = std::max(100.0, pres.slide_width_pt);
         const double slide_h = std::max(100.0, pres.slide_height_pt);
         const float scale = static_cast<float>(bounds.width / slide_w);
-        SetCursor(ResolveHoverCursor(*last_hover_pos_, pres.slides[s_idx], slide_w, slide_h, scale));
+        SetCursor(ResolveHoverCursor(*last_hover_pos_, pres.slides[s_idx], slide_w, slide_h, scale, &pres.master));
       } else {
         SetCursor(PointerCursorKind::Default);
       }
@@ -1150,7 +1177,7 @@ public:
     const double slide_w = std::max(100.0, pres.slide_width_pt);
     const double slide_h = std::max(100.0, pres.slide_height_pt);
     const float scale = static_cast<float>(bounds.width / slide_w);
-    SetCursor(ResolveHoverCursor(event.position, slide, slide_w, slide_h, scale));
+    SetCursor(ResolveHoverCursor(event.position, slide, slide_w, slide_h, scale, &pres.master));
   }
 
   PointerResult OnPointer(ViewNode& node, const PointerEvent& event) override {
@@ -1177,7 +1204,7 @@ public:
 
     auto hit_test_element = [&](Point pt) -> std::optional<std::size_t> {
       for (std::size_t i = slide.elements.size(); i-- > 0;) {
-        const Rect r = to_px(ResolveElementRectPt(slide, i, slide_w, slide_h));
+        const Rect r = to_px(ResolveElementRectPt(slide, i, slide_w, slide_h, &pres.master));
         if (r.Contains(pt)) return i;
       }
       return std::nullopt;
@@ -1202,7 +1229,7 @@ public:
 
         // 1. Check rotation handle & 8 resize handles on currently selected element first
         if (auto sel = shared_->controller.Presentation().SelectedElementIndex(); sel && *sel < slide.elements.size()) {
-          const RectPt rp = ResolveElementRectPt(slide, *sel, slide_w, slide_h);
+          const RectPt rp = ResolveElementRectPt(slide, *sel, slide_w, slide_h, &pres.master);
           const Rect r = to_px(rp);
           const Point rot_hp{r.x + r.width * 0.5F, std::max(8.0F, r.y - 20.0F)};
           if (std::fabs(event.position.x - rot_hp.x) <= 8.0F && std::fabs(event.position.y - rot_hp.y) <= 8.0F) {
@@ -1263,7 +1290,7 @@ public:
             cur_sel = {*hit};
           }
 
-          const RectPt rp = ResolveElementRectPt(slide, *hit, slide_w, slide_h);
+          const RectPt rp = ResolveElementRectPt(slide, *hit, slide_w, slide_h, &pres.master);
           if (is_double) {
             const auto& el = slide.elements[*hit];
             if (el.kind == SlideElementKind::Table && el.table.has_value() && !el.table->rows.empty() &&
@@ -1362,7 +1389,7 @@ public:
           next.x += dx_pt;
           next.y += dy_pt;
           if (drag_group_.size() <= 1) {
-            ApplySmartSnap(slide, drag_el_, slide_w, slide_h, next, active_guides_);
+            ApplySmartSnap(slide, drag_el_, slide_w, slide_h, next, active_guides_, &pres.master);
           }
           drag_delta_pt_ = {next.x - orig_rect_pt_.x, next.y - orig_rect_pt_.y};
           live_rect_pt_ = next;
@@ -1396,7 +1423,7 @@ public:
             if (mrect.width > 4.0F || mrect.height > 4.0F) {
               std::vector<std::size_t> hits;
               for (std::size_t i = 0; i < slide.elements.size(); ++i) {
-                if (to_px(ResolveElementRectPt(slide, i, slide_w, slide_h)).Intersects(mrect)) {
+                if (to_px(ResolveElementRectPt(slide, i, slide_w, slide_h, &pres.master)).Intersects(mrect)) {
                   hits.push_back(i);
                 }
               }
@@ -1423,7 +1450,7 @@ public:
         if (event.type == PointerEventType::Cancel) {
           SetCursor(PointerCursorKind::Default);
         } else {
-          SetCursor(ResolveHoverCursor(event.position, slide, slide_w, slide_h, scale));
+          SetCursor(ResolveHoverCursor(event.position, slide, slide_w, slide_h, scale, &pres.master));
         }
         dirty_paint_ = true;
         InvalidatePaint();
@@ -1512,22 +1539,27 @@ public:
       PaintSlideElementWithRotation(labels_, paint, *doc, slide, slide.elements[drag_el_], lr, scale, theme, rot);
     }
 
-    // Smart alignment guide lines (magenta) during move
+    // Smart alignment guide lines (PowerPoint dashed coral-red) during move
     if (drag_mode_ == StageDragMode::Move && !active_guides_.empty()) {
-      const Color guide_col = Color::Rgb(225, 29, 72);
-      const StrokeStyle gs{.width = 1.25F};
+      const Color guide_col = Color::Rgb(210, 71, 38, 0.88F);
+      const StrokeStyle gs{.width = 1.0F};
       for (const auto& g : active_guides_) {
         if (g.vertical) {
           const float gx = static_cast<float>(g.coord_pt) * scale;
-          paint.DrawLine({gx, 0.0F}, {gx, bounds.height}, guide_col, gs);
+          for (float dy = 0.0F; dy < bounds.height; dy += 8.0F) {
+            paint.DrawLine({gx, dy}, {gx, std::min(dy + 4.5F, bounds.height)}, guide_col, gs);
+          }
         } else {
           const float gy = static_cast<float>(g.coord_pt) * scale;
-          paint.DrawLine({0.0F, gy}, {bounds.width, gy}, guide_col, gs);
+          for (float dx = 0.0F; dx < bounds.width; dx += 8.0F) {
+            paint.DrawLine({dx, gy}, {std::min(dx + 4.5F, bounds.width), gy}, guide_col, gs);
+          }
         }
       }
     }
 
-    // Marquee rubber-band selection box
+    // Marquee rubber-band selection box (PowerPoint accent)
+    const Color ppt_sel = Color::Rgb(210, 71, 38);
     if (drag_mode_ == StageDragMode::Marquee) {
       const Rect mr{
           std::min(drag_start_pt_.x, marquee_cur_pt_.x),
@@ -1535,38 +1567,43 @@ public:
           std::fabs(marquee_cur_pt_.x - drag_start_pt_.x),
           std::fabs(marquee_cur_pt_.y - drag_start_pt_.y),
       };
-      paint.DrawRect(mr, Color::Rgb(26, 115, 232, 0.14F));
-      paint.DrawBorder(mr, Color::Rgb(26, 115, 232), StrokeStyle{.width = 1.2F});
+      paint.DrawRect(mr, Color{ppt_sel.red, ppt_sel.green, ppt_sel.blue, 0.10F});
+      paint.DrawBorder(mr, ppt_sel, StrokeStyle{.width = 1.1F});
     }
 
-    // Selection frames + 8 resize handles + top rotation knob
+    // Selection frames + 8 PowerPoint circular resize handles + top rotation knob
     if (shared_->editable) {
-      const Color sel_blue = Color::Rgb(26, 115, 232);
+      const Color handle_stroke = Color::Rgb(118, 126, 138);
       const auto multi_sel = shared_->controller.Presentation().SelectedElements();
       const auto primary_sel = shared_->controller.Presentation().SelectedElementIndex();
       for (std::size_t idx : multi_sel) {
         if (idx >= slide.elements.size()) continue;
         RectPt rp = (active_el_drag && drag_el_ == idx)
                         ? live_rect_pt_
-                        : ResolveElementRectPt(slide, idx, slide_w, slide_h);
+                        : ResolveElementRectPt(slide, idx, slide_w, slide_h, &pres.master);
         if (drag_mode_ == StageDragMode::Move && drag_group_.size() > 1 && idx != drag_el_) {
           rp.x += drag_delta_pt_.first;
           rp.y += drag_delta_pt_.second;
         }
         const Rect sr{static_cast<float>(rp.x) * scale, static_cast<float>(rp.y) * scale,
                       static_cast<float>(rp.w) * scale, static_cast<float>(rp.h) * scale};
-        paint.DrawBorder(sr, sel_blue, StrokeStyle{.width = (primary_sel && *primary_sel == idx) ? 1.6F : 1.2F});
+        paint.DrawBorder(sr, (primary_sel && *primary_sel == idx) ? ppt_sel : handle_stroke,
+                         StrokeStyle{.width = (primary_sel && *primary_sel == idx) ? 1.35F : 1.0F});
         if (primary_sel && *primary_sel == idx) {
           for (const Point hp : HandlePoints(sr)) {
             const Rect hr{hp.x - 4.0F, hp.y - 4.0F, 8.0F, 8.0F};
-            paint.DrawRect(hr, Color::White(), CornerRadii{1.5F});
-            paint.DrawBorder(hr, sel_blue, StrokeStyle{.width = 1.4F}, CornerRadii{1.5F});
+            paint.DrawShadow(hr, Color::Rgb(15, 23, 42, 0.18F), {0.0F, 1.0F}, 2.0F, 4.0F);
+            paint.DrawRect(hr, Color::White(), CornerRadii{4.0F});
+            paint.DrawBorder(hr, handle_stroke, StrokeStyle{.width = 1.25F}, CornerRadii{4.0F});
           }
           // Top rotation handle knob + connector stem
           const Point rot_hp{sr.x + sr.width * 0.5F, std::max(8.0F, sr.y - 20.0F)};
-          paint.DrawLine({sr.x + sr.width * 0.5F, sr.y}, rot_hp, sel_blue, StrokeStyle{.width = 1.2F});
+          paint.DrawLine({sr.x + sr.width * 0.5F, sr.y}, rot_hp, handle_stroke, StrokeStyle{.width = 1.0F});
+          paint.DrawShadow({rot_hp.x - 5.0F, rot_hp.y - 5.0F, 10.0F, 10.0F}, Color::Rgb(15, 23, 42, 0.18F),
+                           {0.0F, 1.0F}, 2.0F, 5.0F);
           paint.DrawRect({rot_hp.x - 5.0F, rot_hp.y - 5.0F, 10.0F, 10.0F}, Color::White(), CornerRadii{5.0F});
-          paint.DrawBorder({rot_hp.x - 5.0F, rot_hp.y - 5.0F, 10.0F, 10.0F}, sel_blue, StrokeStyle{.width = 1.5F}, CornerRadii{5.0F});
+          paint.DrawBorder({rot_hp.x - 5.0F, rot_hp.y - 5.0F, 10.0F, 10.0F}, ppt_sel, StrokeStyle{.width = 1.35F},
+                           CornerRadii{5.0F});
         }
       }
     }
@@ -1577,7 +1614,7 @@ public:
       const auto sopts = shared_->controller.ActiveSearchOptions();
       for (std::size_t ei = 0; ei < slide.elements.size(); ++ei) {
         if (!MatchesQuery(slide.elements[ei].PlainText(), sq, sopts)) continue;
-        const RectPt rp = ResolveElementRectPt(slide, ei, slide_w, slide_h);
+        const RectPt rp = ResolveElementRectPt(slide, ei, slide_w, slide_h, &pres.master);
         const Rect hr{static_cast<float>(rp.x) * scale, static_cast<float>(rp.y) * scale,
                       static_cast<float>(rp.w) * scale, static_cast<float>(rp.h) * scale};
         paint.DrawRect(hr, Color::Rgb(250, 204, 21, 0.24F));
@@ -1609,13 +1646,13 @@ private:
   }
 
   static void ApplySmartSnap(const Slide& slide, std::size_t moving_idx, double slide_w, double slide_h,
-                             RectPt& r, std::vector<SnapGuide>& guides) {
+                             RectPt& r, std::vector<SnapGuide>& guides, const SlideMaster* master = nullptr) {
     constexpr double kTol = 6.0;
     std::vector<double> vx = {slide_w * 0.5, 56.0, slide_w - 56.0};
     std::vector<double> hy = {slide_h * 0.5, 36.0, slide_h - 36.0};
     for (std::size_t i = 0; i < slide.elements.size(); ++i) {
       if (i == moving_idx) continue;
-      const RectPt o = ResolveElementRectPt(slide, i, slide_w, slide_h);
+      const RectPt o = ResolveElementRectPt(slide, i, slide_w, slide_h, master);
       vx.push_back(o.x);
       vx.push_back(o.x + o.w * 0.5);
       vx.push_back(o.x + o.w);
@@ -1713,13 +1750,13 @@ private:
   }
 
   PointerCursorKind ResolveHoverCursor(Point pt, const Slide& slide, double slide_w, double slide_h,
-                                       float scale) const {
+                                       float scale, const SlideMaster* master = nullptr) const {
     auto to_px = [&](const RectPt& rp) -> Rect {
       return {static_cast<float>(rp.x) * scale, static_cast<float>(rp.y) * scale,
               static_cast<float>(rp.w) * scale, static_cast<float>(rp.h) * scale};
     };
     if (auto sel = shared_->controller.Presentation().SelectedElementIndex(); sel && *sel < slide.elements.size()) {
-      const Rect r = to_px(ResolveElementRectPt(slide, *sel, slide_w, slide_h));
+      const Rect r = to_px(ResolveElementRectPt(slide, *sel, slide_w, slide_h, master));
       const Point rot_hp{r.x + r.width * 0.5F, std::max(8.0F, r.y - 20.0F)};
       if (std::fabs(pt.x - rot_hp.x) <= 8.0F && std::fabs(pt.y - rot_hp.y) <= 8.0F) {
         return PointerCursorKind::Hand;
@@ -1733,7 +1770,7 @@ private:
       }
     }
     for (std::size_t i = slide.elements.size(); i-- > 0;) {
-      if (to_px(ResolveElementRectPt(slide, i, slide_w, slide_h)).Contains(pt)) {
+      if (to_px(ResolveElementRectPt(slide, i, slide_w, slide_h, master)).Contains(pt)) {
         return PointerCursorKind::Move;
       }
     }
@@ -1817,9 +1854,9 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
   paint.PushClip(stage_rect);
   paint.PushTransform({.translate_x = stage_rect.x, .translate_y = stage_rect.y});
 
-  // Slide paper + top theme/master accent stripe
+  // Slide paper + top theme/master accent stripe (omitted on Blank slides)
   paint.DrawRect({0.0F, 0.0F, stage_rect.width, stage_rect.height}, bg);
-  if (slide.layout_part.empty()) {
+  if (slide.layout_part.empty() && slide.layout_name != "Blank") {
     paint.DrawRect({0.0F, 0.0F, stage_rect.width, std::max(2.0F, 6.0F * scale)}, theme.stripe);
   }
   for (const auto& el : slide.inherited_elements) {
@@ -2026,9 +2063,9 @@ View PopupSlideTextEditor(PopupContext ctx, std::shared_ptr<StageSharedState> sh
   tf.focused_border_width = 2.0F;
   tf.padding = EdgeInsets::Symmetric(6.0F, 4.0F);
   tf.outlined.background = Color::Rgb(255, 255, 255, 0.96F);
-  tf.outlined.border = Color::Rgb(26, 115, 232);
-  tf.outlined.focused_border = Color::Rgb(26, 115, 232);
-  tf.outlined.corner_radii = CornerRadii{4.0F};
+  tf.outlined.border = Color::Rgb(210, 71, 38);
+  tf.outlined.focused_border = Color::Rgb(210, 71, 38);
+  tf.outlined.corner_radii = CornerRadii{2.0F};
   tf.outlined.minimum_height = std::max(28.0F, rect.height);
   ThemeDefinition def;
   def.Set(std::move(tf));
@@ -2085,8 +2122,8 @@ View PopupSlideTableCellEditor(PopupContext ctx, std::shared_ptr<StageSharedStat
   tf.focused_border_width = 2.0F;
   tf.padding = EdgeInsets::Symmetric(4.0F, 2.0F);
   tf.outlined.background = Color::White();
-  tf.outlined.border = Color::Rgb(26, 115, 232);
-  tf.outlined.focused_border = Color::Rgb(26, 115, 232);
+  tf.outlined.border = Color::Rgb(210, 71, 38);
+  tf.outlined.focused_border = Color::Rgb(210, 71, 38);
   tf.outlined.corner_radii = CornerRadii{2.0F};
   tf.outlined.minimum_height = std::max(24.0F, rect.height);
   ThemeDefinition def;
@@ -2269,9 +2306,11 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
   const PointerCursorKind cur_cursor = cursor_kind;
   auto drop_tasks = UseTaskScope();
 
+  const OfficePalette stage_pal = PaletteFor(DocumentFormat::Pptx, controller.ThemeMode());
+  const bool stage_dark = (controller.ThemeMode() == OfficeThemeMode::Dark);
   View stage = Column {}.Key("office.slide.stage").With(
-      Border(Color::Rgb(203, 210, 220), 1.0F),
-      Shadow{.color = Color::Rgb(15, 23, 42, 0.14F), .blur_radius = 20.0F},
+      Border(stage_pal.border_strong, 1.0F),
+      Shadow{.color = Color::Rgb(15, 23, 42, stage_dark ? 0.42F : 0.18F), .offset = {0.0F, 3.0F}, .blur_radius = 20.0F},
       Focusable{},
       stage_handle,
       PointerCursor(cur_cursor),
@@ -2332,7 +2371,7 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
         if (ev.key == Key::Enter && IsTextEditableSlideElement(sl.elements[*sel].kind)) {
           const auto& el = sl.elements[*sel];
           const float scale = static_cast<float>(shared->stage_width / std::max(100.0, p.slide_width_pt));
-          const RectPt rp = ResolveElementRectPt(sl, *sel, p.slide_width_pt, p.slide_height_pt);
+          const RectPt rp = ResolveElementRectPt(sl, *sel, p.slide_width_pt, p.slide_height_pt, &p.master);
           if (shared->open_inline_editor) {
             shared->open_inline_editor(
                 si, *sel, el.PlainText(),
@@ -2349,12 +2388,20 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
           return true;
         }
         const double step = ev.modifiers.shift ? 1.0 : 4.0;
-        const RectPt rp = ResolveElementRectPt(sl, *sel, p.slide_width_pt, p.slide_height_pt);
+        const auto multi_sel = controller.Presentation().SelectedElements();
+        auto nudge = [&](double dx, double dy) {
+          if (multi_sel.size() > 1) {
+            controller.Presentation().MoveElementsBy(multi_sel, dx, dy);
+          } else {
+            const RectPt rp = ResolveElementRectPt(sl, *sel, p.slide_width_pt, p.slide_height_pt, &p.master);
+            controller.Presentation().SetElementBounds(*sel, {rp.x + dx, rp.y + dy, rp.w, rp.h});
+          }
+        };
         switch (ev.key) {
-          case Key::ArrowLeft: controller.Presentation().SetElementBounds(*sel, {rp.x - step, rp.y, rp.w, rp.h}); return true;
-          case Key::ArrowRight: controller.Presentation().SetElementBounds(*sel, {rp.x + step, rp.y, rp.w, rp.h}); return true;
-          case Key::ArrowUp: controller.Presentation().SetElementBounds(*sel, {rp.x, rp.y - step, rp.w, rp.h}); return true;
-          case Key::ArrowDown: controller.Presentation().SetElementBounds(*sel, {rp.x, rp.y + step, rp.w, rp.h}); return true;
+          case Key::ArrowLeft: nudge(-step, 0.0); return true;
+          case Key::ArrowRight: nudge(step, 0.0); return true;
+          case Key::ArrowUp: nudge(0.0, -step); return true;
+          case Key::ArrowDown: nudge(0.0, step); return true;
           default: break;
         }
         return false;
@@ -2507,7 +2554,7 @@ public:
             for (std::size_t i = slide.elements.size(); i-- > 0;) {
               const auto& el = slide.elements[i];
               if (el.kind != SlideElementKind::Video && el.kind != SlideElementKind::Audio) continue;
-              const RectPt rp = ResolveElementRectPt(slide, i, sw, sh);
+              const RectPt rp = ResolveElementRectPt(slide, i, sw, sh, &pres.master);
               const Rect r{stage.x + static_cast<float>(rp.x) * scale,
                            stage.y + static_cast<float>(rp.y) * scale,
                            static_cast<float>(rp.w) * scale,

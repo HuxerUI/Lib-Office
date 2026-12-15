@@ -614,6 +614,14 @@ public:
   /// @return True if the settings were applied to a Word document.
   bool SetPageMargins(double left_right_pt, double top_bottom_pt) const;
 
+  /// @brief Sets independent top, right, bottom, and left page margins on the primary Word section in one Undo step.
+  /// @param top_pt Top margin in points.
+  /// @param right_pt Right margin in points.
+  /// @param bottom_pt Bottom margin in points.
+  /// @param left_pt Left margin in points.
+  /// @return True if the settings were applied to a Word document.
+  bool SetPageMargins(double top_pt, double right_pt, double bottom_pt, double left_pt) const;
+
   /// @brief Sets independent left and right page margins on the primary Word section in points.
   /// @param left_pt Left margin in points.
   /// @param right_pt Right margin in points.

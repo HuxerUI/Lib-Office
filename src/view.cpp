@@ -191,7 +191,9 @@ public:
     const float x0 = b.x + 4.0F;
     const float x1 = b.x + b.width - 4.0F;
     const float x = x0 + norm * std::max(0.0F, x1 - x0);
+    const float x_100 = x0 + ((1.0F - 0.5F) / 2.5F) * std::max(0.0F, x1 - x0);
     p.DrawLine({x0, y}, {x1, y}, track_color_, StrokeStyle{.width = 2.0F, .cap = StrokeCap::Round});
+    p.DrawLine({x_100, y - 4.0F}, {x_100, y + 4.0F}, track_color_, StrokeStyle{.width = 1.1F});
     p.DrawLine({x0, y}, {x, y}, accent_color_, StrokeStyle{.width = 2.0F, .cap = StrokeCap::Round});
     p.DrawCircle({x, y}, 4.5F, accent_color_);
   }
@@ -294,6 +296,8 @@ View OfficeStatusBar(OfficeController controller) {
     right_items.Add(MiniIconToggle(IconKind::WebLayout, pal, !is_page, true,
                                    [controller] { controller.Word().SetLayoutMode(WordLayoutMode::WebFlow); }, 24.0F));
   } else if (fmt == DocumentFormat::Pptx) {
+    right_items.Add(MiniIconToggle(IconKind::Notes, pal, controller.Presentation().ShowSpeakerNotes(), true,
+                                   [controller] { controller.Presentation().SetShowSpeakerNotes(!controller.Presentation().ShowSpeakerNotes()); }, 24.0F));
     right_items.Add(MiniIconToggle(IconKind::Sorter, pal, controller.Presentation().SlideSorterMode(), true,
                                    [controller] { controller.Presentation().SetSlideSorterMode(!controller.Presentation().SlideSorterMode()); }, 24.0F));
     right_items.Add(MiniIconToggle(IconKind::Play, pal, controller.Presentation().IsPresenting(), true,
@@ -334,7 +338,8 @@ View OfficeStatusBar(OfficeController controller) {
           CornerRadius(3.0F)),
       Text(dirty ? Tr(strings::status_modified) : Tr(strings::status_saved))
           .Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::Medium),
-                           dirty ? Color::Rgb(180, 83, 9) : pal.accent_ink}),
+                           dirty ? (theme_mode == OfficeThemeMode::Dark ? Color::Rgb(251, 191, 36) : Color::Rgb(180, 83, 9))
+                                 : pal.accent_ink}),
     }.With(Spacing(5.0F), CrossAlign(CrossAxisAlignment::Center)),
     Row {
       Text(left_summary).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
@@ -486,19 +491,27 @@ View OfficeInspectorView(OfficeController controller) {
       const auto wctrl = controller.Word();
       const auto blk_idx = wctrl.SelectedBlockIndex();
       const auto run = wctrl.ActiveRunStyle();
+      const OfficeParagraph* cur_p = (blk_idx < word->blocks.size() && word->blocks[blk_idx].kind == BlockKind::Paragraph)
+                                         ? &word->blocks[blk_idx].paragraph
+                                         : nullptr;
+      const std::uint32_t cur_h = cur_p ? cur_p->heading_level : 0U;
+      const std::string cur_sid = cur_p ? cur_p->style_id : std::string{};
+      const ParagraphAlign cur_al = cur_p ? cur_p->align : ParagraphAlign::Default;
+      const double cur_ls = cur_p ? cur_p->line_spacing : 1.15;
       Views style_rows;
       style_rows.Add(Row {
-        MiniToggle("H1", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+        MiniToggle("H1", pal, cur_h == 1, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
                    [wctrl] { wctrl.SetHeading(1); }, 36.0F),
-        MiniToggle("H2", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+        MiniToggle("H2", pal, cur_h == 2, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
                    [wctrl] { wctrl.SetHeading(2); }, 36.0F),
-        MiniToggle("H3", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+        MiniToggle("H3", pal, cur_h == 3, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
                    [wctrl] { wctrl.SetHeading(3); }, 36.0F),
-        MiniToggle("P", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+        MiniToggle("P", pal, cur_h == 0 && cur_sid != "Quote" && cur_sid != "Code", true, FontWeight::Medium,
+                   FontSlant::Normal, TextDecoration::None,
                    [wctrl] { wctrl.SetHeading(0); }, 34.0F),
-        MiniToggle("Q", pal, false, true, FontWeight::Medium, FontSlant::Italic, TextDecoration::None,
+        MiniToggle("Q", pal, cur_sid == "Quote", true, FontWeight::Medium, FontSlant::Italic, TextDecoration::None,
                    [wctrl] { wctrl.SetQuoteStyle(); }, 34.0F),
-        MiniToggle("</>", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+        MiniToggle("</>", pal, cur_sid == "Code", true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
                    [wctrl] { wctrl.SetCodeStyle(); }, 40.0F),
       }.With(Spacing(4.0F)));
       style_rows.Add(Row {
@@ -517,17 +530,17 @@ View OfficeInspectorView(OfficeController controller) {
       }.With(Spacing(4.0F)));
       style_rows.Add(swatch_row([wctrl](std::string rgb) { wctrl.SetColor(std::move(rgb)); }));
       style_rows.Add(Row {
-        MiniToggle("L", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.SetAlign(ParagraphAlign::Left); }, 34.0F),
-        MiniToggle("C", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.SetAlign(ParagraphAlign::Center); }, 34.0F),
-        MiniToggle("R", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.SetAlign(ParagraphAlign::Right); }, 34.0F),
-        MiniToggle("J", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.SetAlign(ParagraphAlign::Justify); }, 34.0F),
-        MiniToggle("1.0", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+        MiniIconToggle(IconKind::AlignLeft, pal, cur_al == ParagraphAlign::Left || cur_al == ParagraphAlign::Default, true,
+                       [wctrl] { wctrl.SetAlign(ParagraphAlign::Left); }, 34.0F),
+        MiniIconToggle(IconKind::AlignCenter, pal, cur_al == ParagraphAlign::Center, true,
+                       [wctrl] { wctrl.SetAlign(ParagraphAlign::Center); }, 34.0F),
+        MiniIconToggle(IconKind::AlignRight, pal, cur_al == ParagraphAlign::Right, true,
+                       [wctrl] { wctrl.SetAlign(ParagraphAlign::Right); }, 34.0F),
+        MiniIconToggle(IconKind::AlignJustify, pal, cur_al == ParagraphAlign::Justify, true,
+                       [wctrl] { wctrl.SetAlign(ParagraphAlign::Justify); }, 34.0F),
+        MiniToggle("1.0", pal, std::fabs(cur_ls - 1.0) < 0.05, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
                    [wctrl] { wctrl.SetLineSpacing(1.0); }, 34.0F),
-        MiniToggle("1.5", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+        MiniToggle("1.5", pal, std::fabs(cur_ls - 1.5) < 0.05, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
                    [wctrl] { wctrl.SetLineSpacing(1.5); }, 34.0F),
       }.With(Spacing(4.0F)));
       body.Add(section_card(Tr(strings::pane_word_style), std::move(style_rows)));
@@ -579,7 +592,7 @@ View OfficeInspectorView(OfficeController controller) {
           SafeTruncateUtf8(lbl, 28);
           note_rows.Add(Row {
             Text(std::move(lbl)).LineLimit(1)
-                .Style(TextStyle{Font::System(11.0F), Color::Rgb(109, 40, 217)})
+                .Style(TextStyle{Font::System(11.0F), pal.accent_ink})
                 .With(Grow(), PointerCursor(PointerCursorKind::Hand))
                 .OnClick([wctrl, ab = en.anchor_block] { wctrl.SelectBlock(ab); }),
             MiniToggle("\xC3\x97", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
@@ -1418,12 +1431,15 @@ View OfficeInspectorView(OfficeController controller) {
                            }, 48.0F),
               }.With(CrossAlign(CrossAxisAlignment::Center)));
         }
+        const bool dark_theme = (controller.ThemeMode() == OfficeThemeMode::Dark);
+        const Color open_bg = dark_theme ? Color::Rgb(54, 46, 28) : Color::Rgb(255, 252, 240);
+        const Color open_br = dark_theme ? Color::Rgb(132, 102, 42) : Color::Rgb(235, 218, 168);
         body.Add(
             Column { std::move(c_items) }.With(
                 Spacing(5.0F),
                 Padding(10.0F),
-                Background(c.resolved ? pal.surface_alt : Color::Rgb(255, 252, 240)),
-                Border(c.resolved ? pal.hairline : Color::Rgb(235, 218, 168), 1.0F),
+                Background(c.resolved ? pal.surface_alt : open_bg),
+                Border(c.resolved ? pal.hairline : open_br, 1.0F),
                 CornerRadius(6.0F),
                 CrossAlign(CrossAxisAlignment::Stretch)));
       }
@@ -1540,15 +1556,16 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
     return Row { std::move(row) }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
   }
 
+  const OfficePalette empty_pal = PaletteFor(DocumentFormat::Unknown, controller.ThemeMode());
   return Column {
     Text(strings::empty_office)
-        .Style(TextStyle{Font::System(13.5F), Color::Rgb(108, 117, 128)}),
+        .Style(TextStyle{Font::System(13.5F), empty_pal.ink_muted}),
   }.With(
       Padding(40.0F),
       Grow(),
       MainAlign(MainAxisAlignment::Center),
       CrossAlign(CrossAxisAlignment::Center),
-      Background(Color::Rgb(234, 237, 242)));
+      Background(empty_pal.desk_bg));
 }
 
 

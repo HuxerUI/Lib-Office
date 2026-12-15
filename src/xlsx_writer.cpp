@@ -439,7 +439,7 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
           else if (!c.raw_value.empty()) cn.append_child("v").text().set(c.raw_value.c_str());
         } else if ((c.type == CellValueType::Number || c.type == CellValueType::Date) && c.numeric_value.has_value()) {
           char buf[64];
-          std::snprintf(buf, sizeof(buf), "%.12g", *c.numeric_value);
+          std::snprintf(buf, sizeof(buf), "%.15g", *c.numeric_value);
           cn.append_child("v").text().set(buf);
         } else if (c.type == CellValueType::Boolean && c.bool_value.has_value()) {
           cn.append_attribute("t") = "b";
@@ -624,21 +624,15 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
             dvn.append_attribute("operator") = op_name(dv->op);
           }
           dvn.append_attribute("allowBlank") = "1";
-          if (!dv->input_title.empty()) {
+          if (!dv->input_title.empty() || !dv->input_prompt.empty()) {
             dvn.append_attribute("showInputMessage") = "1";
-            dvn.append_attribute("promptTitle") = dv->input_title.c_str();
+            if (!dv->input_title.empty()) dvn.append_attribute("promptTitle") = dv->input_title.c_str();
+            if (!dv->input_prompt.empty()) dvn.append_attribute("prompt") = dv->input_prompt.c_str();
           }
-          if (!dv->input_prompt.empty()) {
-            dvn.append_attribute("showInputMessage") = "1";
-            dvn.append_attribute("prompt") = dv->input_prompt.c_str();
-          }
-          if (!dv->error_title.empty()) {
+          if (!dv->error_title.empty() || !dv->error_message.empty()) {
             dvn.append_attribute("showErrorMessage") = "1";
-            dvn.append_attribute("errorTitle") = dv->error_title.c_str();
-          }
-          if (!dv->error_message.empty()) {
-            dvn.append_attribute("showErrorMessage") = "1";
-            dvn.append_attribute("error") = dv->error_message.c_str();
+            if (!dv->error_title.empty()) dvn.append_attribute("errorTitle") = dv->error_title.c_str();
+            if (!dv->error_message.empty()) dvn.append_attribute("error") = dv->error_message.c_str();
           }
           const std::string sqref =
               (dv->start_row == dv->end_row && dv->start_col == dv->end_col)
@@ -657,68 +651,6 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
           } else {
             if (!dv->formula1.empty()) dvn.append_child("formula1").text().set(dv->formula1.c_str());
             if (!dv->formula2.empty()) dvn.append_child("formula2").text().set(dv->formula2.c_str());
-          }
-        }
-      }
-    }
-
-    if (!sheet.sparklines.empty() || !sheet.pivot_tables.empty()) {
-      auto ext_lst = sroot.append_child("extLst");
-      if (!sheet.sparklines.empty()) {
-        auto ext = ext_lst.append_child("ext");
-        ext.append_attribute("uri") = "{05C60535-1F16-4fd2-B633-F4F36F0B64E0}";
-        ext.append_attribute("xmlns:x14") = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
-        auto sgs = ext.append_child("x14:sparklineGroups");
-        sgs.append_attribute("xmlns:xm") = "http://schemas.microsoft.com/office/excel/2006/main";
-        for (const auto& sg : sheet.sparklines) {
-          auto g = sgs.append_child("x14:sparklineGroup");
-          if (sg.kind == SparklineKind::Column) g.append_attribute("type") = "column";
-          else if (sg.kind == SparklineKind::WinLoss) g.append_attribute("type") = "stacked";
-          else g.append_attribute("type") = "line";
-          if (sg.show_markers) g.append_attribute("markers") = "1";
-          g.append_child("x14:colorSeries").append_attribute("rgb") =
-              ("FF" + (NormalizeRgb6(sg.color_rgb).empty() ? std::string("2563EB") : NormalizeRgb6(sg.color_rgb))).c_str();
-          g.append_child("x14:colorNegative").append_attribute("rgb") =
-              ("FF" + (NormalizeRgb6(sg.negative_color_rgb).empty() ? std::string("DC2626") : NormalizeRgb6(sg.negative_color_rgb))).c_str();
-          auto spks = g.append_child("x14:sparklines");
-          auto spk = spks.append_child("x14:sparkline");
-          spk.append_child("xm:f").text().set((sheet.name + "!" + sg.data_range).c_str());
-          spk.append_child("xm:sqref").text().set(sg.target_cell.c_str());
-        }
-      }
-      if (!sheet.pivot_tables.empty()) {
-        auto ext = ext_lst.append_child("ext");
-        ext.append_attribute("uri") = "{8F4E2B6C-5C9A-4E12-B14B-3D9D68A7C4F1}";
-        ext.append_attribute("xmlns:hxp") = "http://huxerui.dev/office/spreadsheet/pivot/2026";
-        auto pts = ext.append_child("hxp:pivotTables");
-        for (const auto& pt : sheet.pivot_tables) {
-          auto pn = pts.append_child("hxp:pivotTable");
-          pn.append_attribute("name") = pt.name.c_str();
-          pn.append_attribute("sourceSheet") = static_cast<unsigned long long>(pt.source_sheet_index);
-          pn.append_attribute("sourceRange") = pt.source_range.c_str();
-          pn.append_attribute("targetRow") = pt.target_row;
-          pn.append_attribute("targetCol") = pt.target_col;
-          pn.append_attribute("grandTotals") = pt.show_grand_totals ? "1" : "0";
-          pn.append_attribute("lastRows") = pt.last_row_count;
-          pn.append_attribute("lastCols") = pt.last_col_count;
-          for (const auto& rf : pt.row_fields) pn.append_child("hxp:rowField").append_attribute("name") = rf.c_str();
-          for (const auto& cf : pt.col_fields) pn.append_child("hxp:colField").append_attribute("name") = cf.c_str();
-          for (const auto& vf : pt.value_fields) {
-            auto vn = pn.append_child("hxp:valueField");
-            vn.append_attribute("name") = vf.field_name.c_str();
-            if (!vf.display_name.empty()) vn.append_attribute("displayName") = vf.display_name.c_str();
-            const char* ag = "sum";
-            if (vf.aggregation == PivotAggregation::Count) ag = "count";
-            else if (vf.aggregation == PivotAggregation::Average) ag = "average";
-            else if (vf.aggregation == PivotAggregation::Min) ag = "min";
-            else if (vf.aggregation == PivotAggregation::Max) ag = "max";
-            vn.append_attribute("agg") = ag;
-          }
-          for (const auto& [field, vals] : pt.filter_selections) {
-            if (vals.empty()) continue;
-            auto sf = pn.append_child("hxp:slicerFilter");
-            sf.append_attribute("field") = field.c_str();
-            for (const auto& v : vals) sf.append_child("hxp:val").text().set(v.c_str());
           }
         }
       }
@@ -930,7 +862,9 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         geom.append_attribute("prst") = "rect";
         geom.append_child("a:avLst");
         if (!picture) {
-          if (!drawing.fill_rgb.empty()) sp.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = drawing.fill_rgb.c_str();
+          if (const std::string frgb = NormalizeRgb6(drawing.fill_rgb); !frgb.empty()) {
+            sp.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = frgb.c_str();
+          }
           auto body = object.append_child("xdr:txBody");
           body.append_child("a:bodyPr");
           body.append_child("a:p").append_child("a:r").append_child("a:t").text().set(drawing.text.c_str());
@@ -984,6 +918,11 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
           set(col, "name", table.columns[i]);
           col = col.next_sibling();
         }
+        while (col) {
+          auto next = col.next_sibling();
+          cols.remove_child(col);
+          col = next;
+        }
         auto style = FindChildLocal(t, "tableStyleInfo");
         if (!style) style = t.append_child("tableStyleInfo");
         set(style, "name", table.style_name);
@@ -991,6 +930,87 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         set(style, "showColumnStripes", table.banded_columns ? "1" : "0");
         add_ovr("/xl/" + path, "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml");
         entries.push_back(MakeXmlEntry("xl/" + path, xml, opts.compress));
+      }
+    }
+    auto quote_sheet_name = [](std::string_view nm) -> std::string {
+      bool need_quote = nm.empty() || std::isdigit(static_cast<unsigned char>(nm.front()));
+      for (unsigned char ch : nm) {
+        if (!(std::isalnum(ch) || ch == '_')) {
+          need_quote = true;
+          break;
+        }
+      }
+      if (!need_quote) return std::string(nm);
+      std::string out;
+      out.reserve(nm.size() + 2);
+      out.push_back('\'');
+      for (char ch : nm) {
+        if (ch == '\'') out.push_back('\'');
+        out.push_back(ch);
+      }
+      out.push_back('\'');
+      return out;
+    };
+    if (!sheet.sparklines.empty() || !sheet.pivot_tables.empty()) {
+      auto ext_lst = sroot.append_child("extLst");
+      if (!sheet.sparklines.empty()) {
+        auto ext = ext_lst.append_child("ext");
+        ext.append_attribute("uri") = "{05C60535-1F16-4fd2-B633-F4F36F0B64E0}";
+        ext.append_attribute("xmlns:x14") = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+        auto sgs = ext.append_child("x14:sparklineGroups");
+        sgs.append_attribute("xmlns:xm") = "http://schemas.microsoft.com/office/excel/2006/main";
+        const std::string qsheet = quote_sheet_name(sheet.name);
+        for (const auto& sg : sheet.sparklines) {
+          auto g = sgs.append_child("x14:sparklineGroup");
+          if (sg.kind == SparklineKind::Column) g.append_attribute("type") = "column";
+          else if (sg.kind == SparklineKind::WinLoss) g.append_attribute("type") = "stacked";
+          else g.append_attribute("type") = "line";
+          if (sg.show_markers) g.append_attribute("markers") = "1";
+          g.append_child("x14:colorSeries").append_attribute("rgb") =
+              ("FF" + (NormalizeRgb6(sg.color_rgb).empty() ? std::string("2563EB") : NormalizeRgb6(sg.color_rgb))).c_str();
+          g.append_child("x14:colorNegative").append_attribute("rgb") =
+              ("FF" + (NormalizeRgb6(sg.negative_color_rgb).empty() ? std::string("DC2626") : NormalizeRgb6(sg.negative_color_rgb))).c_str();
+          auto spks = g.append_child("x14:sparklines");
+          auto spk = spks.append_child("x14:sparkline");
+          spk.append_child("xm:f").text().set((qsheet + "!" + sg.data_range).c_str());
+          spk.append_child("xm:sqref").text().set(sg.target_cell.c_str());
+        }
+      }
+      if (!sheet.pivot_tables.empty()) {
+        auto ext = ext_lst.append_child("ext");
+        ext.append_attribute("uri") = "{8F4E2B6C-5C9A-4E12-B14B-3D9D68A7C4F1}";
+        ext.append_attribute("xmlns:hxp") = "http://huxerui.dev/office/spreadsheet/pivot/2026";
+        auto pts = ext.append_child("hxp:pivotTables");
+        for (const auto& pt : sheet.pivot_tables) {
+          auto pn = pts.append_child("hxp:pivotTable");
+          pn.append_attribute("name") = pt.name.c_str();
+          pn.append_attribute("sourceSheet") = static_cast<unsigned long long>(pt.source_sheet_index);
+          pn.append_attribute("sourceRange") = pt.source_range.c_str();
+          pn.append_attribute("targetRow") = pt.target_row;
+          pn.append_attribute("targetCol") = pt.target_col;
+          pn.append_attribute("grandTotals") = pt.show_grand_totals ? "1" : "0";
+          pn.append_attribute("lastRows") = pt.last_row_count;
+          pn.append_attribute("lastCols") = pt.last_col_count;
+          for (const auto& rf : pt.row_fields) pn.append_child("hxp:rowField").append_attribute("name") = rf.c_str();
+          for (const auto& cf : pt.col_fields) pn.append_child("hxp:colField").append_attribute("name") = cf.c_str();
+          for (const auto& vf : pt.value_fields) {
+            auto vn = pn.append_child("hxp:valueField");
+            vn.append_attribute("name") = vf.field_name.c_str();
+            if (!vf.display_name.empty()) vn.append_attribute("displayName") = vf.display_name.c_str();
+            const char* ag = "sum";
+            if (vf.aggregation == PivotAggregation::Count) ag = "count";
+            else if (vf.aggregation == PivotAggregation::Average) ag = "average";
+            else if (vf.aggregation == PivotAggregation::Min) ag = "min";
+            else if (vf.aggregation == PivotAggregation::Max) ag = "max";
+            vn.append_attribute("agg") = ag;
+          }
+          for (const auto& [field, vals] : pt.filter_selections) {
+            if (vals.empty()) continue;
+            auto sf = pn.append_child("hxp:slicerFilter");
+            sf.append_attribute("field") = field.c_str();
+            for (const auto& v : vals) sf.append_child("hxp:val").text().set(v.c_str());
+          }
+        }
       }
     }
     if (has_sheet_rels) {
@@ -1024,7 +1044,21 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
       std::erase_if(defined_names, [i](const DefinedName& item) {
         return item.name == "_xlnm.Print_Titles" && item.local_sheet_id == i;
       });
-      const std::string qname = (sheet.name.find(' ') != std::string::npos) ? ("'" + sheet.name + "'") : sheet.name;
+      auto quote_title_sheet = [](std::string_view nm) -> std::string {
+        bool need_quote = nm.empty() || std::isdigit(static_cast<unsigned char>(nm.front()));
+        for (unsigned char ch : nm) {
+          if (!(std::isalnum(ch) || ch == '_')) { need_quote = true; break; }
+        }
+        if (!need_quote) return std::string(nm);
+        std::string out = "'";
+        for (char ch : nm) {
+          if (ch == '\'') out.push_back('\'');
+          out.push_back(ch);
+        }
+        out.push_back('\'');
+        return out;
+      };
+      const std::string qname = quote_title_sheet(sheet.name);
       std::string formula;
       if (!sheet.print_title_cols.empty()) formula += qname + "!" + sheet.print_title_cols;
       if (!sheet.print_title_rows.empty()) {

@@ -1063,10 +1063,16 @@ bool OfficeController::PasteTextAtSelection(std::string_view text) const {
       return Spreadsheet().CommitFormulaBar(text);
     }
     if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-    impl_->PushUndoAndDetach();
-    auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+    const auto& ws0 = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
     const std::uint32_t base_r = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
     const std::uint32_t base_c = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
+    if (ws0.protection.enabled) {
+      const OfficeCell* anchor_cell = ws0.CellAt(base_r, base_c);
+      if (!anchor_cell || anchor_cell->locked) return false;
+    }
+    impl_->PushUndoAndDetach();
+    auto& wb = *impl_->doc->AsWorkbook();
+    auto& ws = wb.sheets[impl_->active_sheet];
     std::uint32_t max_r = base_r;
     std::uint32_t max_c = base_c;
     std::size_t lp = 0;
@@ -1081,9 +1087,14 @@ bool OfficeController::PasteTextAtSelection(std::string_view text) const {
       while (cp <= line.size()) {
         const std::size_t tb = line.find('\t', cp);
         std::string_view val = (tb == std::string_view::npos) ? line.substr(cp) : line.substr(cp, tb - cp);
-        ws.SetCellInput(base_r + row_off, base_c + col_off, val);
-        max_r = std::max(max_r, base_r + row_off);
-        max_c = std::max(max_c, base_c + col_off);
+        const std::uint32_t tr = base_r + row_off;
+        const std::uint32_t tc = base_c + col_off;
+        const OfficeCell* ex = ws.CellAt(tr, tc);
+        if (!ws.protection.enabled || (ex && !ex->locked)) {
+          ws.SetCellInput(tr, tc, val);
+        }
+        max_r = std::max(max_r, tr);
+        max_c = std::max(max_c, tc);
         if (tb == std::string_view::npos) break;
         cp = tb + 1;
         ++col_off;
@@ -1092,7 +1103,7 @@ bool OfficeController::PasteTextAtSelection(std::string_view text) const {
       lp = nl + 1;
       ++row_off;
     }
-    ws.RecalculateFormulas();
+    wb.RecalculateFormulas();
     impl_->active_cell = CellSelection{base_r, base_c, max_r, max_c};
     impl_->dirty = true;
     impl_->NotifyDocChanged();

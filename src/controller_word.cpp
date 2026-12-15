@@ -1256,10 +1256,12 @@ bool WordController::ToggleParagraphChecklistChecked(std::size_t block_index) co
   if (block_index >= cur_blocks.size() || cur_blocks[block_index].kind != BlockKind::Paragraph) return false;
   if (!cur_blocks[block_index].paragraph.list.has_value()) return false;
   const std::string& m = cur_blocks[block_index].paragraph.list->marker;
-  if (m != "[ ]" && m != "[x]") return false;
+  const bool is_unchecked = (m == "[ ]" || m == "\xE2\x98\x90");
+  const bool is_checked = (m == "[x]" || m == "\xE2\x98\x91");
+  if (!is_unchecked && !is_checked) return false;
   impl_->PushUndoAndDetach();
   auto& lst = *impl_->doc->AsWord()->blocks[block_index].paragraph.list;
-  lst.marker = (lst.marker == "[ ]") ? "[x]" : "[ ]";
+  lst.marker = is_unchecked ? "[x]" : "[ ]";
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
@@ -1354,14 +1356,18 @@ void internal::ControllerAccess::SetWordRulerValue(const OfficeController& ctrl,
 }
 
 bool WordController::SetPageMargins(double left_right_pt, double top_bottom_pt) const {
+  return SetPageMargins(top_bottom_pt, left_right_pt, top_bottom_pt, left_right_pt);
+}
+
+bool WordController::SetPageMargins(double top_pt, double right_pt, double bottom_pt, double left_pt) const {
   if (!impl_->doc || !impl_->doc->AsWord()) return false;
   impl_->PushUndoAndDetach();
   auto& secs = impl_->doc->AsWord()->sections;
   if (secs.empty()) secs.emplace_back();
-  secs[0].margin_left_pt = std::clamp(left_right_pt, 24.0, 144.0);
-  secs[0].margin_right_pt = std::clamp(left_right_pt, 24.0, 144.0);
-  secs[0].margin_top_pt = std::clamp(top_bottom_pt, 24.0, 144.0);
-  secs[0].margin_bottom_pt = std::clamp(top_bottom_pt, 24.0, 144.0);
+  secs[0].margin_top_pt = std::clamp(top_pt, 24.0, 180.0);
+  secs[0].margin_right_pt = std::clamp(right_pt, 24.0, 180.0);
+  secs[0].margin_bottom_pt = std::clamp(bottom_pt, 24.0, 180.0);
+  secs[0].margin_left_pt = std::clamp(left_pt, 24.0, 180.0);
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
@@ -1824,7 +1830,7 @@ std::optional<std::size_t> WordController::InsertTableOfContents(std::string tit
   auto& w = *impl_->doc->AsWord();
   auto& blocks = w.blocks;
   std::size_t insert_at = (!blocks.empty() && blocks[0].kind == BlockKind::Paragraph &&
-                           blocks[0].paragraph.heading_level == 1)
+                           (blocks[0].paragraph.heading_level == 1 || blocks[0].paragraph.style_id == "Title"))
                               ? 1
                               : 0;
   DocumentBlock toc_blk;
@@ -3630,6 +3636,7 @@ OfficeDocument WordController::CompareDocuments(const OfficeDocument& base_doc, 
 }
 
 bool WordController::SplitView() const {
+  (void)impl_->ObserveUi();
   return impl_->word_split_view;
 }
 

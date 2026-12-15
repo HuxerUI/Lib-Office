@@ -229,7 +229,6 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch, bool include_sheet_
     if (g.kind == ChartKind::Doughnut) {
       chart_type_node = plot.append_child("c:doughnutChart");
       chart_type_node.append_child("c:varyColors").append_attribute("val") = "1";
-      chart_type_node.append_child("c:holeSize").append_attribute("val") = "50";
     } else if (g.kind == ChartKind::Pie) {
       chart_type_node = plot.append_child("c:pieChart");
       chart_type_node.append_child("c:varyColors").append_attribute("val") = "1";
@@ -263,7 +262,35 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch, bool include_sheet_
         ser.append_child("c:spPr").append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") =
             norm_rgb.c_str();
       }
-      if (!ch.categories.empty()) {
+      const bool is_scatter = (g.kind == ChartKind::Scatter);
+      const auto& vals = *sr->vals;
+      if (is_scatter) {
+        auto xval = ser.append_child("c:xVal");
+        bool all_num = !ch.categories.empty();
+        std::vector<double> xnums;
+        if (all_num) {
+          xnums.reserve(ch.categories.size());
+          for (const auto& cat_s : ch.categories) {
+            char* endp = nullptr;
+            const double dv = std::strtod(cat_s.c_str(), &endp);
+            if (endp == cat_s.c_str() || (endp && *endp != '\0')) {
+              all_num = false;
+              break;
+            }
+            xnums.push_back(dv);
+          }
+        }
+        const std::size_t xcnt = all_num ? xnums.size() : vals.size();
+        auto xcache = xval.append_child("c:numLit");
+        xcache.append_child("c:ptCount").append_attribute("val") = static_cast<unsigned long long>(xcnt);
+        for (std::size_t k = 0; k < xcnt; ++k) {
+          auto pt = xcache.append_child("c:pt");
+          pt.append_attribute("idx") = static_cast<unsigned long long>(k);
+          char xbuf[64];
+          std::snprintf(xbuf, sizeof(xbuf), "%.12g", all_num ? xnums[k] : static_cast<double>(k + 1));
+          pt.append_child("c:v").text().set(xbuf);
+        }
+      } else if (!ch.categories.empty()) {
         auto cat = ser.append_child("c:cat");
         pugi::xml_node cache;
         if (sr->write_source_ref && !ch.source_range.empty()) {
@@ -280,7 +307,7 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch, bool include_sheet_
           pt.append_child("c:v").text().set(ch.categories[k].c_str());
         }
       }
-      auto val = ser.append_child("c:val");
+      auto val = ser.append_child(is_scatter ? "c:yVal" : "c:val");
       pugi::xml_node val_cache;
       if (include_sheet_refs && sr->idx < ch.series_ranges.size() && !ch.series_ranges[sr->idx].empty()) {
         auto ref = val.append_child("c:numRef");
@@ -289,7 +316,6 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch, bool include_sheet_
       } else {
         val_cache = val.append_child("c:numLit");
       }
-      const auto& vals = *sr->vals;
       val_cache.append_child("c:ptCount").append_attribute("val") = static_cast<unsigned long long>(vals.size());
       for (std::size_t k = 0; k < vals.size(); ++k) {
         auto pt = val_cache.append_child("c:pt");
@@ -305,6 +331,9 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch, bool include_sheet_
 
     chart_type_node.append_child("c:dLbls").append_child("c:showVal").append_attribute("val") =
         ch.show_data_labels ? "1" : "0";
+    if (g.kind == ChartKind::Doughnut) {
+      chart_type_node.append_child("c:holeSize").append_attribute("val") = "50";
+    }
     if (!is_pie_only) {
       if (g.secondary) {
         chart_type_node.append_child("c:axId").append_attribute("val") = "3";
@@ -317,7 +346,8 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch, bool include_sheet_
   }
 
   if (!is_pie_only) {
-    auto cax = plot.append_child("c:catAx");
+    const bool primary_is_scatter = !groups.empty() && groups.front().kind == ChartKind::Scatter;
+    auto cax = plot.append_child(primary_is_scatter ? "c:valAx" : "c:catAx");
     cax.append_child("c:axId").append_attribute("val") = "1";
     cax.append_child("c:scaling").append_child("c:orientation").append_attribute("val") = "minMax";
     cax.append_child("c:delete").append_attribute("val") = "0";
@@ -362,7 +392,11 @@ std::string NormalizeRgb6(std::string_view hex) {
   if (hex.size() != 6) return {};
   std::string out(hex);
   for (char& ch : out) {
-    if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
+    if (ch >= 'a' && ch <= 'f') {
+      ch = static_cast<char>(ch - 'a' + 'A');
+    } else if (!((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F'))) {
+      return {};
+    }
   }
   return out;
 }
@@ -440,8 +474,7 @@ bool IsWriterOwnedPart(std::string_view lower_path, DocumentFormat format) {
     return lower_path.starts_with("xl/worksheets/") || lower_path.starts_with("xl/drawings/") ||
            lower_path.starts_with("xl/charts/") || lower_path.starts_with("xl/tables/") ||
            lower_path.starts_with("xl/comments") || lower_path.starts_with("xl/threadedcomments/") ||
-           lower_path.starts_with("xl/persons/") || lower_path.starts_with("xl/pivottables/") ||
-           lower_path.starts_with("xl/pivotcache/") || lower_path.starts_with("xl/media/");
+           lower_path.starts_with("xl/persons/") || lower_path.starts_with("xl/media/");
   }
   if (format == DocumentFormat::Pptx) {
     if (lower_path == "ppt/presentation.xml" || lower_path == "ppt/_rels/presentation.xml.rels" ||
@@ -582,6 +615,23 @@ void PreserveUnknownSourceParts(const PackageImpl* source,
 
     const auto& src_ovr = source->OverrideContentTypes();
     const auto& src_def = source->DefaultContentTypes();
+    // Preserve macro-enabled main-part ContentType if a VBA project binary was carried over.
+    const bool kept_vba = std::any_of(preserved_lower.begin(), preserved_lower.end(), [](const std::string& p) {
+      return p.ends_with("vbaproject.bin");
+    });
+    if (kept_vba) {
+      const std::string main_lp = ToLowerAscii(ZipStore::NormalizePath(main_part_path));
+      if (auto oit = src_ovr.find(main_lp);
+          oit != src_ovr.end() && ToLowerAscii(oit->second).find("macroenabled") != std::string::npos) {
+        for (pugi::xml_node ch : troot.children()) {
+          if (ch.type() == pugi::node_element && NodeLocalName(ch) == "Override" &&
+              ToLowerAscii(ZipStore::NormalizePath(ch.attribute("PartName").as_string())) == main_lp) {
+            ch.attribute("ContentType").set_value(oit->second.c_str());
+            break;
+          }
+        }
+      }
+    }
     for (const std::string& p : preserved_paths) {
       const std::string lp = ToLowerAscii(p);
       if (auto oit = src_ovr.find(lp); oit != src_ovr.end()) {

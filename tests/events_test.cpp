@@ -67,7 +67,7 @@ View SlideEditor() {
 void TestSlideStageFit() {
   Application app(SlideEditor);
   constexpr float thumbnails = 198;
-  constexpr float notes = 36;
+  constexpr float notes = 72;
   UiTest ui(app, {.viewport = {1600 + thumbnails, 800 + notes}, .resource_provider = std::make_shared<OfficeResources>()});
   ui.Pump();
   const auto stage = ui.Find(UiSelector::Key("office.slide.stage"));
@@ -1144,6 +1144,36 @@ void TestPptSlideshowMorphAndCrossSlideAudioHudUi() {
   EXPECT(snap2.find("Ambient Theme") != std::string::npos);
 }
 
+OfficeController excel_single_char_ctrl;
+
+View ExcelSingleCharWorkspace() {
+  excel_single_char_ctrl = UseOfficeController();
+  if (!excel_single_char_ctrl.Document()) {
+    OfficeDocument wb = OfficeDocument::CreateWorkbook("TypeEdit");
+    excel_single_char_ctrl.Load(std::move(wb));
+  }
+  return OfficeView(excel_single_char_ctrl);
+}
+
+void TestExcelSingleCharTypeToEditRegression() {
+  excel_single_char_ctrl = OfficeController{};
+  Application app(ExcelSingleCharWorkspace);
+  UiTest ui(app, {.viewport = {1000, 640}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+
+  // Click cell A1 inside the spreadsheet grid to focus it, then type a single digit "5" and press Enter
+  ui.TapAt({100, 120});
+  ui.Pump();
+  const auto sel = excel_single_char_ctrl.Spreadsheet().ActiveCellSelection();
+  ui.SendKey(KeyEvent{.type = KeyEventType::Down, .key = Key::Digit5, .text = "5"});
+  ui.Pump();
+  ui.PressKey(Key::Enter);
+  ui.Pump();
+
+  const OfficeCell* c = excel_single_char_ctrl.Document()->AsWorkbook()->sheets[0].CellAt(sel.anchor_row, sel.anchor_col);
+  EXPECT(c != nullptr && c->DisplayText() == "5");
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -1172,3 +1202,4 @@ TEST_CASE("UI: Excel outline grouping and multi-value filter checklist", "[ui][s
 TEST_CASE("UI: PPT slideshow live media playback popover", "[ui][presentation][media]") { TestPptSlideshowLiveMediaPlaybackUi(); }
 TEST_CASE("UI: Phase 5-7 Ribbon and Inspector controls across Word, Excel, and PPT", "[ui][ribbon][inspector]") { TestPhase57RibbonAndInspectorControlsUi(); }
 TEST_CASE("UI: PPT slideshow Morph transition and cross-slide audio HUD", "[ui][presentation][morph][audio]") { TestPptSlideshowMorphAndCrossSlideAudioHudUi(); }
+TEST_CASE("UI: Excel single-character type-to-edit commits on Enter", "[ui][spreadsheet][regression]") { TestExcelSingleCharTypeToEditRegression(); }

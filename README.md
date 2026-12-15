@@ -221,8 +221,8 @@ when it exceeds that limit.
 
 | Task | Public API |
 | --- | --- |
-| Extract text or structured data | [`OfficeExporter`](include/huxerui/office/export.h) provides `ToMarkdown()`, `ToPlainText()`, `ToHtml()`, and `ToJson()`. |
-| Export PDF, handouts, and slide PNGs | `OfficeExporter::ToPdf()` produces vector PDF with CJK/OTF font subsetting, per-run rich text layout & variant rich headers/footers, bookmarks, internal/URI links, multi-column Word pages, page-bottom footnotes, Excel structured tables / conditional formatting / sparklines, Doughnut/Radar/stacked/horizontal/combo charts with linear trendlines, angled PPT gradients, and handouts (`ToHandoutPdf()` / `SlideToPng()`). |
+| Extract text or structured data | [`OfficeExporter`](include/huxerui/office/export.h) provides `ToMarkdown()`, `ToPlainText()`, and `ToJson()`. |
+| Export PDF, handouts, and slide PNGs | `OfficeExporter::ToPdf()` produces vector PDF with CJK/OTF font subsetting, per-run rich text layout & variant rich headers/footers, bookmarks, internal/URI links, multi-column Word pages, page-bottom footnotes, Excel structured tables / conditional formatting / sparklines, Doughnut/Radar/stacked/horizontal/combo charts with linear trendlines, angled PPT gradients, and handouts via `PdfExportOptions::handout_slides_per_page` (plus `SlideToPng()`). |
 | Export a worksheet | `SheetToCsv()` accepts a worksheet. `StreamCsv()` writes rows from a `WorkbookReader` to an `OutputStream`. |
 | Index document content | [`DocumentChunker`](include/huxerui/office/export.h) splits a document with `Chunk()` or visits package content with `StreamChunks()`. Chunks carry source locations and estimated token counts for Agent/LLM pipelines. |
 | Print a document | Pass [`BuildPrintableDocument()` and `DefaultPrintOptions()`](include/huxerui/office/print.h) to `PrintService::ShowDialogAsync()`. The controller methods use the active sheet. |

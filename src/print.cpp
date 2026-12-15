@@ -87,8 +87,12 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
   }
 
   const Rect area = geom.printable_area;
-  const float header_h = word->header_text.empty() ? 0.0F : 22.0F;
-  const float footer_h = (word->footer_text.empty() && !word->show_page_numbers) ? 0.0F : 22.0F;
+  const bool has_any_header =
+      !word->header_text.empty() || !word->first_page_header_text.empty() || !word->even_page_header_text.empty();
+  const bool has_any_footer = !word->footer_text.empty() || !word->first_page_footer_text.empty() ||
+                              !word->even_page_footer_text.empty() || word->show_page_numbers;
+  const float header_h = has_any_header ? 22.0F : 0.0F;
+  const float footer_h = has_any_footer ? 22.0F : 0.0F;
   const float body_top = area.y + header_h;
   const float body_bottom = area.y + area.height - footer_h;
   const float body_w = std::max(80.0F, area.width);
@@ -484,19 +488,6 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWorkbook(
     return print::PrintResult<std::vector<print::PagePainter>>::Failure(
         {print::PrintErrorCode::InvalidSettings, "Printable area is too small for the worksheet grid."});
   }
-  const auto rows_per_page = static_cast<std::uint32_t>(std::min(body_h / row_h, 1'048'576.0F));
-  const auto cols_per_page = static_cast<std::uint32_t>(std::clamp((a.width - row_hdr_w) / min_col_w, 1.0F, 12.0F));
-  const auto pages_down = 1 + (range.end.row - range.start.row) / rows_per_page;
-  const auto pages_across = 1 + (range.end.col - range.start.col) / cols_per_page;
-  const std::uint64_t count = static_cast<std::uint64_t>(pages_down) * pages_across;
-  // Lib-Print materializes one painter per page. Reject oversized grids before allocating them.
-  if (count > 100'000) {
-    return print::PrintResult<std::vector<print::PagePainter>>::Failure(
-        {print::PrintErrorCode::InvalidPageRange, "Worksheet exceeds 100,000 pages. Select a smaller print area."});
-  }
-  const auto total_pages = static_cast<std::size_t>(count);
-  std::vector<print::PagePainter> painters;
-  painters.reserve(total_pages);
   std::uint32_t title_r0 = 0, title_r1 = 0, title_c0 = 0, title_c1 = 0;
   if (!sheet.print_title_rows.empty()) {
     std::string cleaned;
@@ -521,6 +512,23 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWorkbook(
       title_c1 = std::max(ca->col, cb->col);
     }
   }
+  const auto raw_rows_per_page = static_cast<std::uint32_t>(std::min(body_h / row_h, 1'048'576.0F));
+  const std::uint32_t title_row_cnt = (title_r0 > 0 && title_r1 >= title_r0) ? (title_r1 - title_r0 + 1) : 0U;
+  const std::uint32_t rows_per_page = (title_row_cnt > 0 && raw_rows_per_page > title_row_cnt)
+                                          ? (raw_rows_per_page - title_row_cnt)
+                                          : std::max<std::uint32_t>(1U, raw_rows_per_page);
+  const auto cols_per_page = static_cast<std::uint32_t>(std::clamp((a.width - row_hdr_w) / min_col_w, 1.0F, 12.0F));
+  const auto pages_down = 1 + (range.end.row - range.start.row) / rows_per_page;
+  const auto pages_across = 1 + (range.end.col - range.start.col) / cols_per_page;
+  const std::uint64_t count = static_cast<std::uint64_t>(pages_down) * pages_across;
+  // Lib-Print materializes one painter per page. Reject oversized grids before allocating them.
+  if (count > 100'000) {
+    return print::PrintResult<std::vector<print::PagePainter>>::Failure(
+        {print::PrintErrorCode::InvalidPageRange, "Worksheet exceeds 100,000 pages. Select a smaller print area."});
+  }
+  const auto total_pages = static_cast<std::size_t>(count);
+  std::vector<print::PagePainter> painters;
+  painters.reserve(total_pages);
 
   for (std::size_t pi = 0; pi < total_pages; ++pi) {
     const auto r_begin = range.start.row + static_cast<std::uint32_t>(pi % pages_down) * rows_per_page;
@@ -581,7 +589,7 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWorkbook(
               const Color fg = cell->text_rgb.empty() ? Color::Rgb(28, 33, 41)
                                                       : internal::ParseHexColor(cell->text_rgb, Color::Rgb(28, 33, 41));
               const bool num_right = (cell->type == CellValueType::Number || cell->numeric_value.has_value());
-              const TextAlign al = (cell->align != ParagraphAlign::Left)
+              const TextAlign al = (cell->align != ParagraphAlign::Default)
                                        ? internal::ToTextAlign(cell->align)
                                        : (num_right ? TextAlign::Trailing : TextAlign::Leading);
               p.DrawText({cr.x + 3.0F, cr.y + 1.0F, std::max(4.0F, cr.width - 6.0F), cr.height - 2.0F},
