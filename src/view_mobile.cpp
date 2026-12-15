@@ -651,14 +651,13 @@ View CompactTopBarInner(OfficeController controller, OfficeRibbonCallbacks callb
   Views items;
   items.Add(
       Row {
-        OfficeIcon(IconKind::FileMenu, pal.accent, 15.0F),
+        OfficeIcon(IconKind::FileMenu, pal.ink, 18.0F),
       }.Key("office.mobile.top.file")
           .With(
               Frame{.width = 36.0F, .height = 36.0F},
               MainAlign(MainAxisAlignment::Center),
               CrossAlign(CrossAxisAlignment::Center),
-              Background(pal.accent_soft),
-              CornerRadius(9.0F),
+              CornerRadius(10.0F),
               TouchRipple(pal),
               PointerCursor(PointerCursorKind::Hand))
           .OnClick([sheets, controller, callbacks, win] {
@@ -673,15 +672,14 @@ View CompactTopBarInner(OfficeController controller, OfficeRibbonCallbacks callb
     items.Add(
         Row {
           Text(is_web ? Tr(strings::mob_a4_page) : Tr(strings::mob_reflow))
-              .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), pal.ink_secondary}),
+              .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::Medium), pal.ink_secondary}),
         }.Key("office.mobile.top.reflow")
             .With(
                 Frame{.height = 32.0F},
                 Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
                 CrossAlign(CrossAxisAlignment::Center),
                 Background(pal.surface_alt),
-                Border(pal.hairline, 1.0F),
-                CornerRadius(9.0F),
+                CornerRadius(16.0F),
                 TouchRipple(pal),
                 PointerCursor(PointerCursorKind::Hand))
             .OnClick([controller, is_web, scene] {
@@ -693,16 +691,16 @@ View CompactTopBarInner(OfficeController controller, OfficeRibbonCallbacks callb
   } else if (fmt == DocumentFormat::Pptx) {
     items.Add(
         Row {
-          OfficeIcon(IconKind::Play, pal.accent, 13.0F),
+          OfficeIcon(IconKind::Play, pal.accent, 14.0F),
           Text(Tr(strings::btn_present))
-              .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), pal.accent_ink}),
+              .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.accent_ink}),
         }.With(
             Frame{.height = 32.0F},
             Spacing(5.0F),
-            Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+            Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
             CrossAlign(CrossAxisAlignment::Center),
             Background(pal.accent_soft),
-            CornerRadius(9.0F),
+            CornerRadius(16.0F),
             TouchRipple(pal),
             PointerCursor(PointerCursorKind::Hand))
             .OnClick([controller, scene, win] {
@@ -718,20 +716,21 @@ View CompactTopBarInner(OfficeController controller, OfficeRibbonCallbacks callb
 
   items.Add(
       Row {
-        MiniIconToggle(IconKind::Undo, pal, false, controller.CanUndo(), [controller] { controller.Undo(); }, 34.0F),
-        MiniIconToggle(IconKind::Redo, pal, false, controller.CanRedo(), [controller] { controller.Redo(); }, 34.0F),
+        MiniIconToggle(IconKind::Undo, pal, false, controller.CanUndo(), [controller] { controller.Undo(); }, 36.0F),
+        MiniIconToggle(IconKind::Redo, pal, false, controller.CanRedo(), [controller] { controller.Redo(); }, 36.0F),
       }.Key("office.mobile.top.undo_redo")
-          .With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
+          .With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)));
 
-  return Row { std::move(items) }
-      .Key("office.ribbon.compact")
-      .With(
-          Frame{.height = 46.0F},
-          Spacing(6.0F),
-          Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
-          Background(pal.surface),
-          Border(pal.hairline, 1.0F),
-          CrossAlign(CrossAxisAlignment::Center));
+  return Column {
+    Row { std::move(items) }.With(
+        Frame{.height = 49.0F},
+        Spacing(6.0F),
+        Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
+        Background(pal.surface),
+        CrossAlign(CrossAxisAlignment::Center)),
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+  }.Key("office.ribbon.compact")
+      .With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -745,20 +744,21 @@ View CompactBottomBarInner(OfficeController controller) {
     return Column {}.Key("office.statusbar.compact.kb_hidden");
   }
 
-  auto make_nav_btn = [&](std::string key, std::string label, IconKind icon, std::function<void()> on_tap) {
+  auto make_nav_btn = [&](std::string key, std::string label, IconKind icon, bool primary, std::function<void()> on_tap) {
     return Column {
-      OfficeIcon(icon, pal.ink, 17.0F),
+      OfficeIcon(icon, primary ? pal.accent : pal.ink_secondary, 18.0F),
       Text(std::move(label))
           .LineLimit(1)
-          .Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::Medium), pal.ink_secondary}),
+          .Style(TextStyle{Font::System(11.0F).WithWeight(primary ? FontWeight::SemiBold : FontWeight::Medium),
+                           primary ? pal.accent_ink : pal.ink_secondary}),
     }.Key(std::move(key))
         .With(
             Grow(),
-            Frame{.height = 48.0F},
+            Frame{.height = 50.0F},
             Spacing(3.0F),
             MainAlign(MainAxisAlignment::Center),
             CrossAlign(CrossAxisAlignment::Center),
-            CornerRadius(10.0F),
+            CornerRadius(12.0F),
             TouchRipple(pal),
             PointerCursor(PointerCursorKind::Hand))
         .OnClick([win, fn = std::move(on_tap)] {
@@ -772,31 +772,32 @@ View CompactBottomBarInner(OfficeController controller) {
   const IconKind nav_icon = (fmt == DocumentFormat::Xlsx) ? IconKind::Grid
                             : (fmt == DocumentFormat::Pptx ? IconKind::Notes : IconKind::BulletList);
 
-  return Row {
-    make_nav_btn("office.mobile.bottom.format", Tr(strings::mob_format), IconKind::Brush, [sheets, controller] {
-      sheets.Show([controller](BottomSheetContext s) -> View { return FormatBottomSheetBody(s, controller); });
-    }),
-    make_nav_btn("office.mobile.bottom.insert", Tr(strings::mob_insert), IconKind::ParaPlus, [sheets, controller] {
-      sheets.Show([controller](BottomSheetContext s) -> View { return InsertBottomSheetBody(s, controller); });
-    }),
-    make_nav_btn("office.mobile.bottom.nav", nav_lbl, nav_icon, [sheets, controller] {
-      sheets.Show([controller](BottomSheetContext s) -> View { return NavBottomSheetBody(s, controller); });
-    }),
-    make_nav_btn("office.mobile.bottom.view", Tr(strings::mob_view), IconKind::Palette, [sheets, controller] {
-      sheets.Show([controller](BottomSheetContext s) -> View { return ViewBottomSheetBody(s, controller); });
-    }),
-    make_nav_btn("office.mobile.bottom.info", Tr(strings::mob_info), IconKind::Search, [sheets, controller] {
-      sheets.Show([controller](BottomSheetContext s) -> View { return InfoBottomSheetBody(s, controller); });
-    }),
+  return Column {
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+    Row {
+      make_nav_btn("office.mobile.bottom.format", Tr(strings::mob_format), IconKind::Brush, true, [sheets, controller] {
+        sheets.Show([controller](BottomSheetContext s) -> View { return FormatBottomSheetBody(s, controller); });
+      }),
+      make_nav_btn("office.mobile.bottom.insert", Tr(strings::mob_insert), IconKind::ParaPlus, false, [sheets, controller] {
+        sheets.Show([controller](BottomSheetContext s) -> View { return InsertBottomSheetBody(s, controller); });
+      }),
+      make_nav_btn("office.mobile.bottom.nav", nav_lbl, nav_icon, false, [sheets, controller] {
+        sheets.Show([controller](BottomSheetContext s) -> View { return NavBottomSheetBody(s, controller); });
+      }),
+      make_nav_btn("office.mobile.bottom.view", Tr(strings::mob_view), IconKind::Palette, false, [sheets, controller] {
+        sheets.Show([controller](BottomSheetContext s) -> View { return ViewBottomSheetBody(s, controller); });
+      }),
+      make_nav_btn("office.mobile.bottom.info", Tr(strings::mob_info), IconKind::Search, false, [sheets, controller] {
+        sheets.Show([controller](BottomSheetContext s) -> View { return InfoBottomSheetBody(s, controller); });
+      }),
+    }.With(
+        Frame{.min_height = 56.0F},
+        Spacing(2.0F),
+        Padding(EdgeInsets::Symmetric(6.0F, 3.0F)),
+        SafeAreaPadding{.top = false, .right = false, .bottom = true, .left = false},
+        CrossAlign(CrossAxisAlignment::Center)),
   }.Key("office.statusbar.compact")
-      .With(
-          Frame{.min_height = 56.0F},
-          Spacing(2.0F),
-          Padding(EdgeInsets::Symmetric(6.0F, 4.0F)),
-          SafeAreaPadding{.top = false, .right = false, .bottom = true, .left = false},
-          Background(pal.surface),
-          Border(pal.hairline, 1.0F),
-          CrossAlign(CrossAxisAlignment::Center));
+      .With(Background(pal.surface), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -954,6 +955,7 @@ View CompactDocumentViewportInner(OfficeController controller, View surface, Vie
   auto win = UseWindow();
   auto hud_visible = UseState(false);
   auto hud_seq = UseState<std::uint64_t>(0);
+  auto live_pinch_scale = UseState<float>(1.0F);
   auto hud_tasks = UseTaskScope();
 
   auto show_zoom_hud = [hud_visible, hud_seq] {
@@ -972,22 +974,38 @@ View CompactDocumentViewportInner(OfficeController controller, View surface, Vie
     });
   };
 
-  View gesture_surface = Column { std::move(surface) }
+  const float cur_live_scale = live_pinch_scale;
+  View scaled_surface = Column { std::move(surface) }
+      .Key("office.mobile.scale_preview")
+      .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Scale(cur_live_scale));
+
+  View gesture_surface = Column { std::move(scaled_surface) }
       .Key("office.mobile.gesture_surface")
-      .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), TransformGesture{}, LongPressGesture{})
-      .On<TransformEvents::Started>([show_zoom_hud](const TransformEvent&) {
+      .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), ClipChildren{}, TransformGesture{}, LongPressGesture{})
+      .On<TransformEvents::Started>([live_pinch_scale, show_zoom_hud](const TransformEvent&) {
+        live_pinch_scale = 1.0F;
         show_zoom_hud();
       })
-      .On<TransformEvents::Changed>([controller, show_zoom_hud](const TransformEvent& ev) {
-        if (std::fabs(ev.scale - 1.0F) > 0.002F) {
-          controller.SetZoom(std::clamp(controller.Zoom() * ev.scale, 0.5F, 3.0F));
+      .On<TransformEvents::Changed>([controller, live_pinch_scale, show_zoom_hud](const TransformEvent& ev) {
+        if (std::fabs(ev.scale - 1.0F) > 0.001F) {
+          const float base_z = std::max(0.1F, controller.Zoom());
+          const float cur_s = live_pinch_scale;
+          const float next_s = std::clamp(cur_s * ev.scale, 0.5F / base_z, 3.0F / base_z);
+          live_pinch_scale = next_s;
         }
         show_zoom_hud();
       })
-      .On<TransformEvents::Ended>([schedule_hide_hud](const TransformEvent&) {
+      .On<TransformEvents::Ended>([controller, live_pinch_scale, schedule_hide_hud](const TransformEvent&) {
+        const float cur_s = live_pinch_scale;
+        const float final_z = std::clamp(controller.Zoom() * cur_s, 0.5F, 3.0F);
+        live_pinch_scale = 1.0F;
+        if (std::fabs(final_z - controller.Zoom()) > 0.005F) {
+          controller.SetZoom(final_z);
+        }
         schedule_hide_hud();
       })
-      .On<TransformEvents::Canceled>([schedule_hide_hud](const TransformEvent&) {
+      .On<TransformEvents::Canceled>([live_pinch_scale, schedule_hide_hud](const TransformEvent&) {
+        live_pinch_scale = 1.0F;
         schedule_hide_hud();
       })
       .On<LongPressEvents::Started>([sheets, win, controller](const LongPressEvent&) {
@@ -1001,7 +1019,7 @@ View CompactDocumentViewportInner(OfficeController controller, View surface, Vie
   stack_layers.Add(std::move(gesture_surface));
 
   if (static_cast<bool>(hud_visible)) {
-    const int zoom_pct = static_cast<int>(std::round(controller.Zoom() * 100.0F));
+    const int zoom_pct = static_cast<int>(std::round(controller.Zoom() * cur_live_scale * 100.0F));
     stack_layers.Add(
         Column {
           Row {

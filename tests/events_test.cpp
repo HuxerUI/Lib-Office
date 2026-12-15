@@ -1695,11 +1695,13 @@ void TestMobileStageBGesturesHudLongPressAndSlideshowUi() {
   Application app(ResponsiveUiWorkspace, {.show_debug_overlay = false});
   UiTest ui(app, {.viewport = {390, 844}, .resource_provider = std::make_shared<OfficeResources>()});
 
-  // 1. Word Compact: pinch-to-zoom shows transient Zoom HUD pill & auto-hides after release
+  // 1. Word Compact: smooth GPU pinch preview shows Zoom HUD & commits once on End; A4 PageLayout supports horizontal scroll
   auto word_doc = OfficeDocument::CreateWord("TouchWord");
-  word_doc.AsWord()->blocks.push_back(DocumentBlock{
-      .kind = BlockKind::Paragraph,
-      .paragraph = OfficeParagraph{.runs = {OfficeRun{.text = "Pinch zoom and long-press paragraph."}}}});
+  for (int pi = 0; pi < 24; ++pi) {
+    word_doc.AsWord()->blocks.push_back(DocumentBlock{
+        .kind = BlockKind::Paragraph,
+        .paragraph = OfficeParagraph{.runs = {OfficeRun{.text = "Pinch zoom, horizontal A4 scroll, and stable tap paragraph " + std::to_string(pi) + "."}}}});
+  }
   responsive_ui_ctrl.Load(std::move(word_doc));
   responsive_ui_ctrl.ResetZoom();
   ui.PumpAndSettle();
@@ -1710,14 +1712,26 @@ void TestMobileStageBGesturesHudLongPressAndSlideshowUi() {
   EXPECT(ui.SendTransform({.phase = TransformInputPhase::Begin, .position = center}));
   EXPECT(ui.SendTransform({.phase = TransformInputPhase::Update, .position = center, .scale = 1.25F}));
   ui.Pump(std::chrono::milliseconds(100));
-  EXPECT(responsive_ui_ctrl.Zoom() > 1.20F);
   EXPECT(ui.Find(UiSelector::Key("office.mobile.zoom_hud")).Exists());
+  EXPECT(ui.Find(UiSelector::Text("125%")).Exists());
 
   EXPECT(ui.SendTransform({.phase = TransformInputPhase::End, .position = center}));
   ui.Pump();
+  EXPECT(responsive_ui_ctrl.Zoom() > 1.20F);
   ui.Pump(std::chrono::milliseconds(1000));
   ui.Pump();
   EXPECT(!ui.Find(UiSelector::Key("office.mobile.zoom_hud")).Exists());
+
+  // Switch to A4 PageLayout on 390px phone -> horizontal scrolling across A4 width must work
+  responsive_ui_ctrl.ResetZoom();
+  responsive_ui_ctrl.Word().SetLayoutMode(WordLayoutMode::PageLayout);
+  ui.PumpAndSettle();
+  const Point h_consumed = ui.SendScroll({.position = center, .delta_x = 120.0F});
+  ui.Pump();
+  EXPECT(h_consumed.x > 10.0F);
+  // Return to WebFlow for subsequent tests
+  responsive_ui_ctrl.Word().SetLayoutMode(WordLayoutMode::WebFlow);
+  ui.PumpAndSettle();
 
   // 2. Excel Compact: 1-finger touch drag pans instead of creating a multi-cell range; 2-finger touch pinch zooms;
   //    and LongPress opens the mobile context action BottomSheet
@@ -1758,12 +1772,13 @@ void TestMobileStageBGesturesHudLongPressAndSlideshowUi() {
   ui.SendPointer({.type = PointerEventType::Move, .pointer_id = 22, .position = {g_center.x + 65.0F, g_center.y},
                   .device_kind = PointerDeviceKind::Touch, .pressed_buttons = PointerButton::Primary});
   ui.Pump(std::chrono::milliseconds(80));
-  EXPECT(responsive_ui_ctrl.Zoom() > 1.25F);
   EXPECT(ui.Find(UiSelector::Key("office.mobile.zoom_hud")).Exists());
   ui.SendPointer({.type = PointerEventType::Up, .pointer_id = 21, .position = {g_center.x - 65.0F, g_center.y},
                   .device_kind = PointerDeviceKind::Touch, .changed_button = PointerButton::Primary});
   ui.SendPointer({.type = PointerEventType::Up, .pointer_id = 22, .position = {g_center.x + 65.0F, g_center.y},
                   .device_kind = PointerDeviceKind::Touch, .changed_button = PointerButton::Primary});
+  ui.Pump();
+  EXPECT(responsive_ui_ctrl.Zoom() > 1.25F);
   ui.Pump(std::chrono::milliseconds(1000));
   ui.Pump();
 
