@@ -34,19 +34,39 @@ if (NOT HUXERUI_LIBRARY_GRAPH_ONLY)
     endif ()
 endif ()
 
-huxerui_add_app(example_office
-        SOURCES
-            ${APP_SOURCE_FILES}
-        RESOURCES
-            resources
-        RESOURCE_NAMESPACE
-            app
-        ${HUXERUI_APP_RESOURCE_OUTPUT_ARGUMENTS}
-        BUNDLE_NAME
-            "Office Preview"
-        BUNDLE_IDENTIFIER
-            "org.huxerui.lib.office.preview"
-)
+if (COMMAND huxerui_add_resources)
+    huxerui_add_app(example_office
+            SOURCES
+                ${APP_SOURCE_FILES}
+            ${HUXERUI_APP_RESOURCE_OUTPUT_ARGUMENTS}
+            BUNDLE_NAME
+                "Office Preview"
+            BUNDLE_IDENTIFIER
+                "org.huxerui.lib.office.preview"
+    )
+    if (NOT HUXERUI_LIBRARY_GRAPH_ONLY)
+        huxerui_add_resources(example_office
+                ROOT
+                    resources
+                NAMESPACE
+                    app
+        )
+    endif ()
+else ()
+    huxerui_add_app(example_office
+            SOURCES
+                ${APP_SOURCE_FILES}
+            RESOURCES
+                resources
+            RESOURCE_NAMESPACE
+                app
+            ${HUXERUI_APP_RESOURCE_OUTPUT_ARGUMENTS}
+            BUNDLE_NAME
+                "Office Preview"
+            BUNDLE_IDENTIFIER
+                "org.huxerui.lib.office.preview"
+    )
+endif ()
 
 huxerui_configure_project_app(example_office)
 

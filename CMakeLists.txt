@@ -21,14 +21,29 @@ file(GLOB_RECURSE LIBRARY_SOURCE_FILES CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cxx"
 )
 
-huxerui_add_library(huxerui_office
-        SOURCES
-            ${LIBRARY_SOURCE_FILES}
-        RESOURCES
-            resources
-        RESOURCE_NAMESPACE
-            huxerui_office
-)
+if (COMMAND huxerui_add_resources)
+    huxerui_add_library(huxerui_office
+            SOURCES
+                ${LIBRARY_SOURCE_FILES}
+    )
+    if (NOT HUXERUI_LIBRARY_GRAPH_ONLY)
+        huxerui_add_resources(huxerui_office
+                ROOT
+                    resources
+                NAMESPACE
+                    huxerui_office
+        )
+    endif ()
+else ()
+    huxerui_add_library(huxerui_office
+            SOURCES
+                ${LIBRARY_SOURCE_FILES}
+            RESOURCES
+                resources
+            RESOURCE_NAMESPACE
+                huxerui_office
+    )
+endif ()
 
 add_library(HuxerUI::Office ALIAS huxerui_office)
 
