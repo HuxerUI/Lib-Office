@@ -548,7 +548,8 @@ WordSelection ParagraphSelection(WordPosition anchor, WordPosition focus) {
   return {focus.block, start, end, anchor.block, anchor.utf16, focus.block, focus.utf16};
 }
 
-bool ReplaceParagraphRange(internal::ControllerImpl& impl, const WordSelection& range, std::string_view replacement) {
+bool ReplaceParagraphRange(internal::ControllerImpl& impl, const WordSelection& range,
+                           std::string_view replacement, bool coalesce_edit = false) {
   if (!impl.doc || !impl.doc->AsWord()) return false;
   const auto& cur_blocks = impl.doc->AsWord()->blocks;
   if (cur_blocks.empty()) return false;
@@ -564,7 +565,10 @@ bool ReplaceParagraphRange(internal::ControllerImpl& impl, const WordSelection& 
        !impl.track_changes_recording &&
        (static_cast<unsigned char>(replacement[0]) >= 0x80 ||
         std::isalnum(static_cast<unsigned char>(replacement[0])) != 0));
-  if (is_single_word_char && impl.CanCoalesceWordTyping(sb, so_raw)) {
+  const bool can_coalesce_ime =
+      coalesce_edit && sb == eb && lines.size() == 1 && !impl.track_changes_recording &&
+      impl.typing_coalesce_active && !impl.undo_stack.empty() && impl.typing_coalesce_block == sb;
+  if (can_coalesce_ime || (is_single_word_char && impl.CanCoalesceWordTyping(sb, so_raw))) {
     impl.DetachForCoalescedTyping();
   } else {
     impl.PushUndoAndDetach();
@@ -679,7 +683,7 @@ bool ReplaceParagraphRange(internal::ControllerImpl& impl, const WordSelection& 
   impl.selected_block = final_block;
   impl.word_selection = WordSelection{final_block, final_u16, final_u16, final_block, final_u16, final_block, final_u16};
   impl.dirty = true;
-  if (is_single_word_char) {
+  if (is_single_word_char || (coalesce_edit && sb == eb && lines.size() == 1 && !impl.track_changes_recording)) {
     impl.MarkWordTyping(final_block, final_u16);
   }
   impl.NotifyDocChanged();
@@ -689,8 +693,8 @@ bool ReplaceParagraphRange(internal::ControllerImpl& impl, const WordSelection& 
 } // namespace
 
 bool internal::ControllerAccess::ReplaceWordRange(const OfficeController& ctrl, WordPosition start, WordPosition end,
-                                                  std::string_view replacement) {
-  return ReplaceParagraphRange(*ctrl.impl_, ParagraphSelection(start, end), replacement);
+                                                  std::string_view replacement, bool coalesce_edit) {
+  return ReplaceParagraphRange(*ctrl.impl_, ParagraphSelection(start, end), replacement, coalesce_edit);
 }
 
 void WordController::SetSelection(std::size_t block_index, std::size_t utf16_start,

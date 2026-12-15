@@ -215,7 +215,7 @@ struct WordSlot : WordFragment {
   std::vector<OfficeTable> cell_nested_tables;
   float cell_text_h = 0.0F;
 
-  std::optional<ParagraphLayout> layout;
+  std::shared_ptr<const ParagraphLayout> layout;
 
   TextOffset Length() const noexcept { return doc_end - doc_start; }
 
@@ -284,30 +284,9 @@ struct LaidOutBlockVisual {
   ImageWrapMode wrap = ImageWrapMode::Inline;
 };
 
-ParagraphLayout LayoutInsetParagraph(TextMeasurer& measurer, const OfficeParagraph& p, float width, float point_scale,
-                                     Color ink, bool show_tracked, bool split, ParagraphAlign fallback) {
-  ParagraphLayoutParams params;
-  params.indent = ComputeParagraphIndentGeometry(width,
-      static_cast<float>(p.indent_left_pt) * point_scale, static_cast<float>(p.indent_right_pt) * point_scale,
-      static_cast<float>(p.first_line_indent_pt) * point_scale, 1.0F);
-  params.indent.first_offset += params.indent.origin_shift;
-  params.indent.rest_offset += params.indent.origin_shift;
-  params.indent.origin_shift = 0;
-  params.align = p.align == ParagraphAlign::Default ? fallback : p.align;
-  params.line_spacing = p.line_spacing;
-  params.height = p.line_height;
-  params.tab_stops = p.tab_stops;
-  params.zoom = point_scale;
-  params.split_lines = split;
-  const auto font = MakeRunFont(p.runs.empty() ? std::string{} : p.runs.front().font_family,
-      ParagraphBaseFontSize(p) * point_scale, ParagraphBaseWeight(p), FontSlant::Normal);
-  return ParagraphLayout::Build(measurer,
-      BuildEditableParagraphAttributedText(p, point_scale, show_tracked, ink), TextStyle{font, ink}, params);
-}
-
 struct RunningText {
   float y = 0;
-  std::optional<ParagraphLayout> layout;
+  std::shared_ptr<const ParagraphLayout> layout;
 };
 
 struct LaidOutColumnBand {
@@ -349,7 +328,7 @@ struct LaidOutRepeatHeaderCell {
   float border_width = 0.75F;
   TableBorderPreset border_preset = TableBorderPreset::All;
   bool show_borders = true;
-  std::optional<ParagraphLayout> layout;
+  std::shared_ptr<const ParagraphLayout> layout;
 };
 
 struct LaidOutEquation {
@@ -360,8 +339,91 @@ struct LaidOutEquation {
   Rect dropdown_rect{};   // right-side Word-style equation dropdown chevron button
   Point content_origin{}; // top-left origin for MicroTeXLayoutBatch::Paint
   std::string expression;
-  MicroTeXLayoutBatch batch;
+  std::shared_ptr<const MicroTeXLayoutBatch> batch;
 };
+
+inline std::uint64_t Fnv1aMix(std::uint64_t h, std::uint64_t v) noexcept {
+  h ^= v;
+  return h * 1099511628211ULL;
+}
+
+inline std::uint64_t Fnv1aBytes(std::uint64_t h, std::string_view sv) noexcept {
+  for (unsigned char c : sv) {
+    h ^= static_cast<std::uint64_t>(c);
+    h *= 1099511628211ULL;
+  }
+  return Fnv1aMix(h, sv.size());
+}
+
+inline std::uint64_t QuantizeFloat(float v) noexcept {
+  return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::llround(v * 100.0F)));
+}
+
+inline std::uint64_t HashColor(Color c) noexcept {
+  std::uint64_t h = 14695981039346656037ULL;
+  h = Fnv1aMix(h, QuantizeFloat(c.red));
+  h = Fnv1aMix(h, QuantizeFloat(c.green));
+  h = Fnv1aMix(h, QuantizeFloat(c.blue));
+  h = Fnv1aMix(h, QuantizeFloat(c.alpha));
+  return h;
+}
+
+inline bool ParamsEqual(const ParagraphLayoutParams& a, const ParagraphLayoutParams& b) noexcept {
+  return a.indent == b.indent &&
+         std::fabs(a.line_spacing - b.line_spacing) <= 1e-6 &&
+         a.height == b.height &&
+         a.align == b.align &&
+         a.tab_stops == b.tab_stops &&
+         std::fabs(a.zoom - b.zoom) <= 1e-4F &&
+         a.exclusion == b.exclusion &&
+         a.split_lines == b.split_lines;
+}
+
+inline std::uint64_t HashParagraphKey(const OfficeParagraph& p, const ParagraphLayoutParams& params,
+                                      float point_scale, bool show_tracked, Color ink) noexcept {
+  std::uint64_t h = 14695981039346656037ULL;
+  h = Fnv1aMix(h, static_cast<std::uint64_t>(p.heading_level));
+  h = Fnv1aBytes(h, p.style_id);
+  h = Fnv1aMix(h, static_cast<std::uint64_t>(p.align));
+  h = Fnv1aMix(h, QuantizeFloat(static_cast<float>(p.line_spacing)));
+  h = Fnv1aMix(h, static_cast<std::uint64_t>(p.line_height.rule));
+  h = Fnv1aMix(h, QuantizeFloat(static_cast<float>(p.line_height.points)));
+  h = Fnv1aMix(h, p.runs.size());
+  for (const auto& r : p.runs) {
+    h = Fnv1aBytes(h, r.text);
+    h = Fnv1aBytes(h, r.font_family);
+    h = Fnv1aBytes(h, r.east_asia_font);
+    h = Fnv1aBytes(h, r.color_rgb);
+    h = Fnv1aBytes(h, r.highlight);
+    h = Fnv1aBytes(h, r.hyperlink);
+    const std::uint64_t flags = (r.bold ? 1ULL : 0ULL) | (r.italic ? 2ULL : 0ULL) |
+                                (r.underline ? 4ULL : 0ULL) | (r.strikethrough ? 8ULL : 0ULL) |
+                                (r.superscript ? 16ULL : 0ULL) | (r.subscript ? 32ULL : 0ULL) |
+                                (r.monospace ? 64ULL : 0ULL) | (r.is_insertion ? 128ULL : 0ULL) |
+                                (r.is_deletion ? 256ULL : 0ULL) | (r.hidden ? 512ULL : 0ULL) |
+                                (r.font_size_pt.has_value() ? 1024ULL : 0ULL);
+    h = Fnv1aMix(h, flags);
+    if (r.font_size_pt.has_value()) {
+      h = Fnv1aMix(h, QuantizeFloat(static_cast<float>(*r.font_size_pt)));
+    }
+  }
+  h = Fnv1aMix(h, QuantizeFloat(params.indent.first_offset));
+  h = Fnv1aMix(h, QuantizeFloat(params.indent.rest_offset));
+  h = Fnv1aMix(h, QuantizeFloat(params.indent.first_width));
+  h = Fnv1aMix(h, QuantizeFloat(params.indent.rest_width));
+  h = Fnv1aMix(h, QuantizeFloat(params.indent.origin_shift));
+  h = Fnv1aMix(h, static_cast<std::uint64_t>(params.align));
+  h = Fnv1aMix(h, QuantizeFloat(params.zoom));
+  h = Fnv1aMix(h, QuantizeFloat(params.exclusion.until_y));
+  h = Fnv1aMix(h, QuantizeFloat(params.exclusion.left_cut));
+  h = Fnv1aMix(h, QuantizeFloat(params.exclusion.right_cut));
+  h = Fnv1aMix(h, params.split_lines ? 1ULL : 0ULL);
+  h = Fnv1aMix(h, params.tab_stops.size());
+  h = Fnv1aMix(h, QuantizeFloat(point_scale));
+  h = Fnv1aMix(h, show_tracked ? 1ULL : 0ULL);
+  h = Fnv1aMix(h, HashColor(ink));
+  return h;
+}
 
 struct WordLayoutEngine {
   std::vector<LaidOutPage> pages;
@@ -381,13 +443,141 @@ struct WordLayoutEngine {
   std::uint64_t ui_rev = 0;
   bool valid = false;
 
-  const OfficeDocument* cached_doc_ptr = nullptr;
-  std::unordered_map<std::string, ImageAsset> image_cache;
+  struct CachedImage {
+    std::size_t byte_size = 0;
+    ImageAsset asset;
+    std::uint64_t last_gen = 0;
+  };
+  struct CachedParagraph {
+    OfficeParagraph para;
+    ParagraphLayoutParams params;
+    float point_scale = 1.0F;
+    bool show_tracked = true;
+    Color ink{};
+    std::shared_ptr<const ParagraphLayout> layout;
+    std::uint64_t last_gen = 0;
+  };
+  struct CachedEquation {
+    std::string expr;
+    int mfs_q = 0;
+    int max_mw_q = 0;
+    Color ink{};
+    std::shared_ptr<const MicroTeXLayoutBatch> batch;
+    std::uint64_t last_gen = 0;
+  };
+  std::uint64_t cache_gen_ = 0;
+  std::unordered_map<std::string, CachedImage> image_cache;
+  std::unordered_map<std::uint64_t, std::vector<CachedParagraph>> para_cache;
+  std::unordered_map<std::uint64_t, std::vector<CachedEquation>> equation_cache;
+  std::unordered_map<std::string, float> toc_width_cache;
+
+  std::shared_ptr<const ParagraphLayout> GetOrBuildParagraphLayout(
+      TextMeasurer& measurer, const OfficeParagraph& para, const TextStyle& base_style,
+      const ParagraphLayoutParams& params, float scale, bool show_tracked, Color ink) {
+    const std::uint64_t h = HashParagraphKey(para, params, scale, show_tracked, ink);
+    auto& bucket = para_cache[h];
+    for (auto& entry : bucket) {
+      if (entry.show_tracked == show_tracked &&
+          std::fabs(entry.point_scale - scale) <= 1e-4F &&
+          entry.ink == ink &&
+          ParamsEqual(entry.params, params) &&
+          entry.para == para) {
+        entry.last_gen = cache_gen_;
+        return entry.layout;
+      }
+    }
+    const AttributedText attr = BuildEditableParagraphAttributedText(para, scale, show_tracked, ink);
+    auto built = std::make_shared<const ParagraphLayout>(ParagraphLayout::Build(measurer, attr, base_style, params));
+    bucket.push_back(CachedParagraph{
+        .para = para,
+        .params = params,
+        .point_scale = scale,
+        .show_tracked = show_tracked,
+        .ink = ink,
+        .layout = built,
+        .last_gen = cache_gen_,
+    });
+    return built;
+  }
+
+  std::shared_ptr<const ParagraphLayout> GetOrBuildInsetParagraphLayout(
+      TextMeasurer& measurer, const OfficeParagraph& p, float width, float scale,
+      Color ink, bool show_tracked, bool split, ParagraphAlign fallback) {
+    ParagraphLayoutParams params;
+    params.indent = ComputeParagraphIndentGeometry(width,
+        static_cast<float>(p.indent_left_pt) * scale, static_cast<float>(p.indent_right_pt) * scale,
+        static_cast<float>(p.first_line_indent_pt) * scale, 1.0F);
+    params.indent.first_offset += params.indent.origin_shift;
+    params.indent.rest_offset += params.indent.origin_shift;
+    params.indent.origin_shift = 0;
+    params.align = p.align == ParagraphAlign::Default ? fallback : p.align;
+    params.line_spacing = p.line_spacing;
+    params.height = p.line_height;
+    params.tab_stops = p.tab_stops;
+    params.zoom = scale;
+    params.split_lines = split;
+    const auto font = MakeRunFont(p.runs.empty() ? std::string{} : p.runs.front().font_family,
+        ParagraphBaseFontSize(p) * scale, ParagraphBaseWeight(p), FontSlant::Normal);
+    return GetOrBuildParagraphLayout(measurer, p, TextStyle{font, ink}, params, scale, show_tracked, ink);
+  }
+
+  std::shared_ptr<const MicroTeXLayoutBatch> GetOrBuildEquationBatch(
+      TextMeasurer& measurer, const std::string& expr, float mfs, float max_mw, Color ink) {
+    const int mfs_q = static_cast<int>(std::lround(mfs * 10.0F));
+    const int max_mw_q = static_cast<int>(std::lround(max_mw * 10.0F));
+    std::uint64_t h = Fnv1aBytes(14695981039346656037ULL, expr);
+    h = Fnv1aMix(h, static_cast<std::uint64_t>(mfs_q));
+    h = Fnv1aMix(h, static_cast<std::uint64_t>(max_mw_q));
+    h = Fnv1aMix(h, HashColor(ink));
+    auto& bucket = equation_cache[h];
+    for (auto& entry : bucket) {
+      if (entry.mfs_q == mfs_q && entry.max_mw_q == max_mw_q && entry.ink == ink && entry.expr == expr) {
+        entry.last_gen = cache_gen_;
+        return entry.batch;
+      }
+    }
+    auto built = std::make_shared<const MicroTeXLayoutBatch>(BuildMicroTeXLayoutBatch(measurer, expr, mfs, max_mw, ink));
+    bucket.push_back(CachedEquation{
+        .expr = expr,
+        .mfs_q = mfs_q,
+        .max_mw_q = max_mw_q,
+        .ink = ink,
+        .batch = built,
+        .last_gen = cache_gen_,
+    });
+    return built;
+  }
+
+  void PruneStaleCaches() {
+    if (para_cache.size() > 512) {
+      for (auto it = para_cache.begin(); it != para_cache.end();) {
+        auto& vec = it->second;
+        std::erase_if(vec, [&](const CachedParagraph& e) { return e.last_gen + 2 < cache_gen_; });
+        it = vec.empty() ? para_cache.erase(it) : std::next(it);
+      }
+    }
+    if (equation_cache.size() > 128) {
+      for (auto it = equation_cache.begin(); it != equation_cache.end();) {
+        auto& vec = it->second;
+        std::erase_if(vec, [&](const CachedEquation& e) { return e.last_gen + 2 < cache_gen_; });
+        it = vec.empty() ? equation_cache.erase(it) : std::next(it);
+      }
+    }
+    if (image_cache.size() > 64) {
+      for (auto it = image_cache.begin(); it != image_cache.end();) {
+        it = (it->second.last_gen + 2 < cache_gen_) ? image_cache.erase(it) : std::next(it);
+      }
+    }
+    if (toc_width_cache.size() > 256) {
+      toc_width_cache.clear();
+    }
+  }
 
   void Rebuild(TextMeasurer& measurer, const OfficeDocument& doc, const WordDocument& word,
                float viewport_width, float z, bool is_page_mode, bool show_tracked,
                const WordViewOptions& opts, const std::unordered_set<std::size_t>& hit_set,
                std::uint64_t d_rev, std::uint64_t u_rev) {
+    ++cache_gen_;
     pages.clear();
     slots.clear();
     tables.clear();
@@ -399,10 +589,6 @@ struct WordLayoutEngine {
     point_scale = WordPointScale(opts) * z;
     page_mode = is_page_mode;
     canvas_width = std::max(360.0F, viewport_width);
-    if (cached_doc_ptr != &doc) {
-      image_cache.clear();
-      cached_doc_ptr = &doc;
-    }
     doc_rev = d_rev;
     ui_rev = u_rev;
 
@@ -757,7 +943,6 @@ struct WordLayoutEngine {
         const std::string font_family =
             para.runs.empty() ? std::string{} : para.runs.front().font_family;
         const TextStyle base_style{MakeRunFont(font_family, base_sz, base_w, FontSlant::Normal), ink};
-        const AttributedText attr = BuildEditableParagraphAttributedText(para, point_scale, show_tracked);
         ParagraphLayoutParams plp;
         plp.indent = ig;
         plp.line_spacing = para.line_spacing;
@@ -778,9 +963,10 @@ struct WordLayoutEngine {
             plp.exclusion.right_cut = std::max(0.0F, (active_col_x() + active_col_w()) - (float_wrap.left_edge - gap));
           }
         }
-        ParagraphLayout tl = ParagraphLayout::Build(measurer, attr, base_style, plp);
-        const float text_h = tl.Metrics().size.height > 0 ? tl.Metrics().size.height : base_sz;
-        const auto lines = tl.Lines();
+        std::shared_ptr<const ParagraphLayout> tl =
+            GetOrBuildParagraphLayout(measurer, para, base_style, plp, point_scale, show_tracked, ink);
+        const float text_h = tl->Metrics().size.height > 0 ? tl->Metrics().size.height : base_sz;
+        const auto lines = tl->Lines();
         const auto count = std::max<std::size_t>(1, lines.size());
         auto line_y = [&](std::size_t index) {
           if (index == 0) return 0.0F;
@@ -807,11 +993,11 @@ struct WordLayoutEngine {
             keep_extra = bot_gap + std::max(base_sz, static_cast<float>(next.table.rows.front().min_height_pt) * point_scale);
           }
         }
-        // Pre-build cached MicroTeX TextLayout batches once during layout (ZERO MicroTeX / CoreText work during Paint!)
+        // Pre-build cached MicroTeX TextLayout batches once during layout (ZERO MicroTeX / CoreText work during Paint or unrelated edits!)
         struct BuiltEquation {
           std::size_t expr_index = 0;
           std::string expression;
-          MicroTeXLayoutBatch batch;
+          std::shared_ptr<const MicroTeXLayoutBatch> batch;
           float box_h = 0.0F;
         };
         std::vector<BuiltEquation> built_eqs;
@@ -826,8 +1012,8 @@ struct WordLayoutEngine {
           built_eqs.reserve(para.math_expressions.size());
           for (std::size_t mi = 0; mi < para.math_expressions.size(); ++mi) {
             const auto& me = para.math_expressions[mi];
-            MicroTeXLayoutBatch batch = BuildMicroTeXLayoutBatch(measurer, me, mfs, max_mw, math_ink);
-            const float bh = batch.ok ? std::max(30.0F * z, batch.height + eq_pad_v * 2.0F) : (30.0F * z);
+            auto batch = GetOrBuildEquationBatch(measurer, me, mfs, max_mw, math_ink);
+            const float bh = (batch && batch->ok) ? std::max(30.0F * z, batch->height + eq_pad_v * 2.0F) : (30.0F * z);
             math_extra_h += bh + eq_gap;
             built_eqs.push_back(BuiltEquation{
                 .expr_index = mi,
@@ -873,7 +1059,8 @@ struct WordLayoutEngine {
             const float inner_pad_x = 12.0F * z;
             float my = y + (eq_only_para ? 0.0F : (h + 4.0F * z));
             for (auto& beq : built_eqs) {
-              const float content_w_eq = beq.batch.ok ? beq.batch.width : (120.0F * z);
+              const bool eq_ok = (beq.batch && beq.batch->ok);
+              const float content_w_eq = eq_ok ? beq.batch->width : (120.0F * z);
               const float bw = std::min(eq_avail_w,
                                         std::max(108.0F * z, content_w_eq + handle_l + handle_r + inner_pad_x * 2.0F));
               float bx = cx + left_indent;
@@ -885,7 +1072,7 @@ struct WordLayoutEngine {
               const Rect mb{bx, my, bw, beq.box_h};
               const float inner_w = std::max(0.0F, bw - handle_l - handle_r);
               const float rx = mb.x + handle_l + std::max(0.0F, (inner_w - content_w_eq) * 0.5F);
-              const float ry = mb.y + std::max(2.0F * z, (mb.height - (beq.batch.ok ? beq.batch.height : 16.0F * z)) * 0.5F);
+              const float ry = mb.y + std::max(2.0F * z, (mb.height - (eq_ok ? beq.batch->height : 16.0F * z)) * 0.5F);
               equations.push_back(LaidOutEquation{
                   .block_index = bi,
                   .expr_index = beq.expr_index,
@@ -956,7 +1143,7 @@ struct WordLayoutEngine {
           std::uint32_t col_span = 1;
           bool skip = false;
           std::string plain;
-          std::optional<ParagraphLayout> layout;
+          std::shared_ptr<const ParagraphLayout> layout;
           bool is_hdr = false;
           Color fill = Color::White();
           TableVerticalAlign valign = TableVerticalAlign::Top;
@@ -1008,18 +1195,28 @@ struct WordLayoutEngine {
             const auto count = has_cell ? row.cells[c].paragraphs.size() : 0;
             const OfficeParagraph empty;
             float after = 0;
-            for (std::size_t pi = 0; pi < std::max<std::size_t>(1, count); ++pi) {
-              const auto& p = count ? row.cells[c].paragraphs[pi] : empty;
+            if (count <= 1) {
+              const auto& p = count ? row.cells[c].paragraphs[0] : empty;
               const auto fallback = has_cell ? row.cells[c].align : ParagraphAlign::Left;
-              auto layout = LayoutInsetParagraph(measurer, p, width, point_scale, ink, show_tracked, count > 1, fallback);
-              const float before = static_cast<float>(p.space_before_pt) * point_scale;
-              if (cp.layout) {
-                cp.layout->Append(std::move(layout), std::max(before, after));
-              } else {
-                cp.top += before;
-                cp.layout = std::move(layout);
-              }
+              cp.top += static_cast<float>(p.space_before_pt) * point_scale;
+              cp.layout = GetOrBuildInsetParagraphLayout(measurer, p, width, point_scale, ink, show_tracked, false, fallback);
               after = static_cast<float>(p.space_after_pt) * point_scale;
+            } else {
+              std::optional<ParagraphLayout> combined;
+              for (std::size_t pi = 0; pi < count; ++pi) {
+                const auto& p = row.cells[c].paragraphs[pi];
+                const auto fallback = has_cell ? row.cells[c].align : ParagraphAlign::Left;
+                auto sub = GetOrBuildInsetParagraphLayout(measurer, p, width, point_scale, ink, show_tracked, true, fallback);
+                const float before = static_cast<float>(p.space_before_pt) * point_scale;
+                if (combined) {
+                  combined->Append(*sub, std::max(before, after));
+                } else {
+                  cp.top += before;
+                  combined = *sub;
+                }
+                after = static_cast<float>(p.space_after_pt) * point_scale;
+              }
+              cp.layout = std::make_shared<const ParagraphLayout>(std::move(*combined));
             }
             cp.needed_h = cp.top + cp.layout->Metrics().size.height + after + static_cast<float>(padding.bottom) * point_scale;
             if (has_cell && !row.cells[c].nested_tables.empty()) {
@@ -1285,14 +1482,21 @@ struct WordLayoutEngine {
       if (blk.kind == BlockKind::Image) {
         std::optional<ImageAsset> decoded;
         const auto* asset = doc.FindMedia(blk.image_id);
-        if (const auto it = image_cache.find(blk.image_id); it != image_cache.end()) {
-          decoded = it->second;
+        const std::size_t expected_sz = asset ? asset->bytes.size() : 0;
+        if (const auto it = image_cache.find(blk.image_id);
+            it != image_cache.end() && it->second.byte_size == expected_sz) {
+          it->second.last_gen = cache_gen_;
+          decoded = it->second.asset;
         } else if (asset) {
           auto bytes = PackageImpl::ReadMedia(doc, blk.image_id);
           if (bytes.Succeeded() && !bytes.Value().empty()) {
             try {
               decoded = ImageAsset::CopyEncoded(bytes.Value());
-              image_cache.emplace(blk.image_id, *decoded);
+              image_cache.insert_or_assign(blk.image_id, CachedImage{
+                  .byte_size = expected_sz,
+                  .asset = *decoded,
+                  .last_gen = cache_gen_,
+              });
             } catch (const std::exception&) {
               // Leave a placeholder for unsupported or corrupt image formats.
             }
@@ -1515,7 +1719,7 @@ struct WordLayoutEngine {
         total_length = slot.doc_end;
         slot.box_rect = {bx, by, active_col_w(), tbh};
         slot.text_origin = {bx + tb_px, by + tb_py};
-        slot.layout = ParagraphLayout(std::move(tbl_tl));
+        slot.layout = std::make_shared<const ParagraphLayout>(std::move(tbl_tl));
         slots.push_back(std::move(slot));
         cursor_y += tbh + 12.0F * z;
         band_max_y = std::max(band_max_y, cursor_y);
@@ -1546,12 +1750,19 @@ struct WordLayoutEngine {
         vis.bounds = {active_col_x(), cursor_y + 2.0F * z, active_col_w(), toc_h};
         vis.toc = blk.toc;
         vis.toc_entry_widths.reserve(blk.toc.entries.size());
+        const int z_q = static_cast<int>(std::lround(z * 100.0F));
         for (const auto& entry : blk.toc.entries) {
+          const std::string tkey = entry.title + "|" + std::to_string(entry.level) + "|" + std::to_string(z_q);
+          if (const auto it = toc_width_cache.find(tkey); it != toc_width_cache.end()) {
+            vis.toc_entry_widths.push_back(it->second);
+            continue;
+          }
           const float fsz = (entry.level <= 1 ? 11.0F : 10.5F) * z;
           const FontWeight fw = (entry.level <= 1) ? FontWeight::Medium : FontWeight::Regular;
           const float measured_w = measurer.CreateTextLayout(
               AttributedText(entry.title), TextStyle{Font::System(fsz).WithWeight(fw), ink},
               10000.0F, TextLayoutOptions{.wrap = TextWrap::NoWrap}).Metrics().size.width;
+          toc_width_cache.emplace(tkey, measured_w);
           vis.toc_entry_widths.push_back(measured_w);
         }
         visuals.push_back(std::move(vis));
@@ -1723,21 +1934,36 @@ struct WordLayoutEngine {
           auto& part = footer ? page.footer : page.header;
           auto paragraphs = RunningParagraphs(word, footer, kind);
           float after = 0;
-          for (auto& p : paragraphs) {
+          const Color hf_ink = Color::Rgb(118, 126, 138);
+          if (paragraphs.size() == 1) {
+            auto& p = paragraphs[0];
             for (auto& run : p.runs) {
               if (run.page_field) {
                 run.text = PageFieldText(*run.page_field, page.page_number, pages.size(), word.page_number_format);
               }
             }
-            const Color hf_ink = Color::Rgb(118, 126, 138);
-            auto layout = LayoutInsetParagraph(measurer, p, page.content_rect.width, point_scale, hf_ink, show_tracked,
-                                               paragraphs.size() > 1, ParagraphAlign::Left);
-            if (part.layout) {
-              part.layout->Append(std::move(layout), std::max(after, static_cast<float>(p.space_before_pt) * point_scale));
-            } else {
-              part.layout = std::move(layout);
+            part.layout = GetOrBuildInsetParagraphLayout(measurer, p, page.content_rect.width, point_scale,
+                                                         hf_ink, show_tracked, false, ParagraphAlign::Left);
+          } else if (paragraphs.size() > 1) {
+            std::optional<ParagraphLayout> combined;
+            for (auto& p : paragraphs) {
+              for (auto& run : p.runs) {
+                if (run.page_field) {
+                  run.text = PageFieldText(*run.page_field, page.page_number, pages.size(), word.page_number_format);
+                }
+              }
+              auto sub = GetOrBuildInsetParagraphLayout(measurer, p, page.content_rect.width, point_scale,
+                                                        hf_ink, show_tracked, true, ParagraphAlign::Left);
+              if (combined) {
+                combined->Append(*sub, std::max(after, static_cast<float>(p.space_before_pt) * point_scale));
+              } else {
+                combined = *sub;
+              }
+              after = static_cast<float>(p.space_after_pt) * point_scale;
             }
-            after = static_cast<float>(p.space_after_pt) * point_scale;
+            if (combined) {
+              part.layout = std::make_shared<const ParagraphLayout>(std::move(*combined));
+            }
           }
           const float height = part.layout ? part.layout->Metrics().size.height : 14.0F * point_scale;
           part.y = page.paper_rect.y + (footer
@@ -1753,6 +1979,7 @@ struct WordLayoutEngine {
     for (const auto& pg : pages) {
       total_width = std::max(total_width, pg.paper_rect.x + pg.paper_rect.width + (page_mode ? 20.0F : 0.0F));
     }
+    PruneStaleCaches();
     valid = true;
   }
 
@@ -2192,6 +2419,7 @@ public:
   void EndTextInput(TextInputSessionId id, TextInputEndReason) override {
     if (id == session_id_) {
       composition_.reset();
+      composition_undo_pushed_ = false;
       session_id_ = 0;
     }
   }
@@ -2756,7 +2984,7 @@ private:
     return out;
   }
 
-  bool ReplaceDocRange(TextRange range, std::string_view text) {
+  bool ReplaceDocRange(TextRange range, std::string_view text, bool coalesce_edit = false) {
     if (!layout_.valid || layout_.slots.empty()) return false;
     const std::size_t s_idx = layout_.SlotIndexForDocOffset(range.start);
     const std::size_t e_idx = layout_.SlotIndexForDocOffset(range.end);
@@ -2805,7 +3033,7 @@ private:
       const std::size_t ls = static_cast<std::size_t>(std::clamp<TextOffset>(range.start - sl_s.doc_start, 0, sl_s.Length()));
       const std::size_t le = static_cast<std::size_t>(std::clamp<TextOffset>(range.end - sl_e.doc_start, 0, sl_e.Length()));
       const bool ok = ControllerAccess::ReplaceWordRange(shared_->controller, {sl_s.block_index, ls},
-                                                          {sl_e.block_index, le}, text);
+                                                          {sl_e.block_index, le}, text, coalesce_edit);
       has_doc_selection_ = false;
       ++content_bump_;
       return ok;
@@ -2844,6 +3072,7 @@ private:
       case TextInputCommandKind::BeginComposition: {
         const TextRange target = cmd.target.value_or(cur.Range());
         composition_ = target;
+        composition_undo_pushed_ = false;
         composition_baseline_text_ = ExtractDocSlice(target);
         ++local_rev_;
         return true;
@@ -2858,7 +3087,8 @@ private:
             target = *cmd.target;
           }
         }
-        ReplaceDocRange(target, cmd.text);
+        ReplaceDocRange(target, cmd.text, composition_undo_pushed_);
+        composition_undo_pushed_ = true;
         const TextOffset new_len = static_cast<TextOffset>(WordReplacementUtf16Length(cmd.text));
         composition_ = TextRange{target.start, target.start + new_len};
         if (cmd.selection_after) {
@@ -2870,12 +3100,15 @@ private:
       case TextInputCommandKind::CommitText: {
         if (hf_mode_ != HeaderFooterEditMode::None) {
           composition_.reset();
+          composition_undo_pushed_ = false;
           EditHeaderFooterText(cmd.text, false);
           return true;
         }
         const TextRange target = composition_.value_or(cmd.target.value_or(cur.Range()));
+        const bool coalesce = composition_undo_pushed_;
         composition_.reset();
-        ReplaceDocRange(target, cmd.text);
+        composition_undo_pushed_ = false;
+        ReplaceDocRange(target, cmd.text, coalesce);
         if (cmd.selection_after) {
           SetDocSelection(*cmd.selection_after);
         }
@@ -2884,14 +3117,17 @@ private:
 
       case TextInputCommandKind::FinishComposition:
         composition_.reset();
+        composition_undo_pushed_ = false;
         ++local_rev_;
         return true;
 
       case TextInputCommandKind::CancelComposition:
         if (composition_) {
           const TextRange c = *composition_;
+          const bool coalesce = composition_undo_pushed_;
           composition_.reset();
-          ReplaceDocRange(c, composition_baseline_text_);
+          composition_undo_pushed_ = false;
+          ReplaceDocRange(c, composition_baseline_text_, coalesce);
         }
         return true;
 
@@ -3039,6 +3275,7 @@ private:
   bool table_slot_active_ = false;
   std::size_t active_slot_index_ = 0;
   std::optional<TextRange> composition_;
+  bool composition_undo_pushed_ = false;
   std::string composition_baseline_text_;
   std::optional<float> preferred_x_;
   HeaderFooterEditMode hf_mode_ = HeaderFooterEditMode::None;
@@ -3320,9 +3557,6 @@ public:
         const float dx = event.position.x - pending_touch_tap_->down_pos.x;
         const float dy = event.position.y - pending_touch_tap_->down_pos.y;
         if (dx * dx + dy * dy >= 25.0F || sdx > 1.0F || sdy > 1.0F) {
-          if (dx * dx + dy * dy >= 256.0F || sdx > 10.0F || sdy > 10.0F) {
-            shared_->window.HideKeyboard();
-          }
           pending_touch_tap_.reset();
           return PointerResult::Ignored;
         }
@@ -4456,8 +4690,8 @@ public:
         paint.DrawRect(mb, Color::Rgb(15, 23, 42, 0.038F), CornerRadii{3.0F});
         paint.DrawBorder(mb, Color::Rgb(203, 213, 225, 0.9F), StrokeStyle{.width = 0.85F}, CornerRadii{3.0F});
       }
-      if (eq.batch.ok) {
-        eq.batch.Paint(paint, eq.content_origin.x, eq.content_origin.y);
+      if (eq.batch && eq.batch->ok) {
+        eq.batch->Paint(paint, eq.content_origin.x, eq.content_origin.y);
       } else {
         paint.DrawText({mb.x + 16.0F * z, mb.y, std::max(20.0F, mb.width - 36.0F * z), mb.height}, eq.expression,
                        TextStyle{Font::System(11.5F * z).WithSlant(FontSlant::Italic), Color::Rgb(28, 33, 41)},

@@ -34,7 +34,7 @@ struct ControllerAccess {
 
   // The edit target may differ from the selection that undo should restore.
   static bool ReplaceWordRange(const OfficeController& ctrl, WordPosition start, WordPosition end,
-                               std::string_view replacement);
+                               std::string_view replacement, bool coalesce_edit = false);
 
   static void SetWordRulerValue(const OfficeController& ctrl, WordRulerHandle handle, std::size_t section, double value);
 

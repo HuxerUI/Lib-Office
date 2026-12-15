@@ -1782,20 +1782,20 @@ void TestMobileStageBGesturesHudLongPressAndSlideshowUi() {
   ui.Pump(std::chrono::milliseconds(1000));
   ui.Pump();
 
-  // LongPressGesture (hold 600ms) opens mobile context action BottomSheet and Escape dismisses it
+  // LongPressGesture (hold 600ms) opens mobile floating context pill (not a BottomSheet) and Escape dismisses it
   ui.SendPointer({.type = PointerEventType::Down, .pointer_id = 31, .position = g_center,
                   .device_kind = PointerDeviceKind::Touch, .changed_button = PointerButton::Primary,
                   .pressed_buttons = PointerButton::Primary});
   ui.Pump();
   ui.Pump(std::chrono::milliseconds(600));
   ui.PumpAndSettle();
-  EXPECT(ui.Find(UiSelector::Key("office.mobile.sheet.context")).Exists());
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.floating_context")).Exists());
   ui.SendPointer({.type = PointerEventType::Up, .pointer_id = 31, .position = g_center,
                   .device_kind = PointerDeviceKind::Touch, .changed_button = PointerButton::Primary});
   ui.PumpAndSettle();
   ui.PressKey(Key::Escape);
   ui.PumpAndSettle();
-  EXPECT(!ui.Find(UiSelector::Key("office.mobile.sheet.context")).Exists());
+  EXPECT(!ui.Find(UiSelector::Key("office.mobile.floating_context")).Exists());
 
   // 3. PPT Compact: horizontal swipe on blank stage switches slides; slideshow tap zones & swipe-down exit work
   auto deck = OfficeDocument::CreatePresentation("TouchDeck");
@@ -1840,6 +1840,103 @@ void TestMobileStageBGesturesHudLongPressAndSlideshowUi() {
   EXPECT(!responsive_ui_ctrl.Presentation().IsPresenting());
 }
 
+void TestMobileKeyboardAccessoryBarAndDrawerSwitchUi() {
+  responsive_ui_ctrl = OfficeController{};
+  auto drawer_workspace = []() -> View {
+    auto ctrl = UseOfficeController();
+    responsive_ui_ctrl = ctrl;
+    auto outline_open = UseState(false);
+    auto inspector_open = UseState(false);
+    const DocumentFormat fmt = ctrl.Format();
+    View end_content = static_cast<bool>(inspector_open)
+                           ? OfficeInspectorView(ctrl)
+                           : View(Column {}.Key("test.drawer.end.idle").With(Frame{.width = 280.0F}));
+    View body = (fmt == DocumentFormat::Docx)
+        ? View(DrawerLayout(
+              OfficeView(ctrl),
+              StartDrawer(static_cast<bool>(outline_open)
+                              ? WordOutlineView(ctrl)
+                              : View(Column {}.Key("test.drawer.start.idle").With(Frame{.width = 240.0F})))
+                  .Open(outline_open)
+                  .OnOpenChanged([outline_open](bool o) { outline_open = o; }),
+              EndDrawer(std::move(end_content))
+                  .Open(inspector_open)
+                  .OnOpenChanged([inspector_open](bool o) { inspector_open = o; }))
+              .Key("test.ws.docx")
+              .With(Grow()))
+        : View(DrawerLayout(
+              OfficeView(ctrl),
+              EndDrawer(std::move(end_content))
+                  .Open(inspector_open)
+                  .OnOpenChanged([inspector_open](bool o) { inspector_open = o; }))
+              .Key("test.ws.other")
+              .With(Grow()));
+    return Column {
+      OfficeRibbonView(ctrl),
+      std::move(body),
+      OfficeStatusBar(ctrl),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+  };
+
+  Application app(drawer_workspace, {.show_debug_overlay = false});
+  UiTest ui(app, {.viewport = {390, 844}, .resource_provider = std::make_shared<OfficeResources>()});
+
+  // 1. Load Word -> switch to Excel -> switch to PPT inside Compact DrawerLayout without empty StartDrawer error
+  auto word_doc = OfficeDocument::CreateWord("ImeDoc");
+  word_doc.AsWord()->blocks.push_back(DocumentBlock{
+      .kind = BlockKind::Paragraph,
+      .paragraph = OfficeParagraph{.runs = {OfficeRun{.text = "Hello world"}}}});
+  responsive_ui_ctrl.Load(std::move(word_doc));
+  ui.PumpAndSettle();
+
+  // Show keyboard -> Keyboard Accessory Bar appears instead of hiding all controls!
+  ui.SetWindowMetrics(WindowMetrics{.viewport = {390.0F, 540.0F}, .keyboard_bounds = Rect{0.0F, 540.0F, 390.0F, 304.0F}});
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.ime_bar")).Exists());
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.ime.bold")).Exists());
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.ime.format")).Exists());
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.ime.insert")).Exists());
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.ime.dismiss")).Exists());
+
+  // Tapping Bold on the IME accessory bar applies formatting immediately while keeping the accessory bar visible
+  const bool was_bold = responsive_ui_ctrl.Word().ActiveRunStyle().bold;
+  ui.Find(UiSelector::Key("office.mobile.ime.bold")).Tap();
+  ui.PumpAndSettle();
+  EXPECT(responsive_ui_ctrl.Word().ActiveRunStyle().bold != was_bold);
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.ime_bar")).Exists());
+
+  // Tapping Format / Insert on the IME accessory bar opens anchored Popups above the bar without hiding IME
+  ui.Find(UiSelector::Key("office.mobile.ime.format")).Tap();
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.popup.format")).Exists());
+  ui.PressKey(Key::Escape);
+  ui.PumpAndSettle();
+
+  ui.Find(UiSelector::Key("office.mobile.ime.insert")).Tap();
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.popup.insert")).Exists());
+  ui.PressKey(Key::Escape);
+  ui.PumpAndSettle();
+
+  // 2. Switch to Excel and PPT cleanly in Compact DrawerLayout (regression for StartDrawer empty view crash)
+  auto wb = OfficeDocument::CreateWorkbook("SwitchSheet");
+  wb.SetCellInput(0, 1, 1, "100");
+  responsive_ui_ctrl.Load(std::move(wb));
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.ime_bar")).Exists());
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.ime.autosum")).Exists());
+
+  auto deck = OfficeDocument::CreatePresentation("SwitchDeck");
+  responsive_ui_ctrl.Load(std::move(deck));
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.ime_bar")).Exists());
+
+  // Hide keyboard -> regular 5-tab bottom bar returns
+  ui.SetWindowMetrics(WindowMetrics{.viewport = {390.0F, 844.0F}});
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(UiSelector::Key("office.statusbar.compact")).Exists());
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -1875,4 +1972,5 @@ TEST_CASE("UI: PPT Presenter View notes zoom and Picture Crop Inspector", "[ui][
 TEST_CASE("UI: P2 Ribbon and Inspector exposures (CrossRef, NestedTable, Sparkline, Name, Audio, Master, Path)", "[ui][ribbon][inspector]") { TestP2RibbonAndInspectorExposuresUi(); }
 TEST_CASE("UI: Responsive Expanded, Medium, Compact, bottom sheets, and OfficeLayoutMode override", "[ui][responsive]") { TestResponsiveExpandedMediumCompactWordUi(); }
 TEST_CASE("UI: Responsive Compact Excel formula chips and PPT horizontal filmstrip", "[ui][responsive]") { TestResponsiveCompactExcelAndPptTouchUi(); }
-TEST_CASE("UI: Mobile Stage B pinch-zoom HUD, touch pan, LongPress context sheet, and PPT swipe/slideshow", "[ui][responsive][gestures]") { TestMobileStageBGesturesHudLongPressAndSlideshowUi(); }
+TEST_CASE("UI: Mobile Stage B pinch-zoom HUD, touch pan, LongPress floating pill, and PPT swipe/slideshow", "[ui][responsive][gestures]") { TestMobileStageBGesturesHudLongPressAndSlideshowUi(); }
+TEST_CASE("UI: Mobile keyboard accessory bar, anchored popups, and Compact DrawerLayout format switching", "[ui][responsive][ime]") { TestMobileKeyboardAccessoryBarAndDrawerSwitchUi(); }
