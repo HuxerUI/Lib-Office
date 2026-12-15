@@ -1599,6 +1599,85 @@ public:
       paint.PopClip();
     }
 
+    // Colored Formula Reference Highlight Boxes while editing a formula (=SUM(B2:B5)+C3)
+    if (const std::string fdraft = shared_->controller.Spreadsheet().ActiveFormulaDraft();
+        fdraft.size() >= 2 && fdraft.front() == '=') {
+      std::vector<CellRange> ref_ranges;
+      std::unordered_set<std::string> seen_refs;
+      bool in_str = false;
+      bool in_qsheet = false;
+      std::size_t fi = 1;
+      while (fi < fdraft.size() && ref_ranges.size() < 16) {
+        const char ch = fdraft[fi];
+        if (ch == '"' && !in_qsheet) { in_str = !in_str; ++fi; continue; }
+        if (in_str) { ++fi; continue; }
+        if (ch == '\'') { in_qsheet = !in_qsheet; ++fi; continue; }
+        if (in_qsheet) { ++fi; continue; }
+        const bool prev_ok = (fi == 0) ||
+                             !(std::isalnum(static_cast<unsigned char>(fdraft[fi - 1])) ||
+                               fdraft[fi - 1] == '_' || fdraft[fi - 1] == '!');
+        if (prev_ok && (ch == '$' || std::isalpha(static_cast<unsigned char>(ch)))) {
+          std::size_t fj = fi;
+          while (fj < fdraft.size() &&
+                 (std::isalnum(static_cast<unsigned char>(fdraft[fj])) || fdraft[fj] == '$' || fdraft[fj] == ':')) {
+            ++fj;
+          }
+          if (fj < fdraft.size() && (fdraft[fj] == '(' || fdraft[fj] == '!')) {
+            fi = fj + 1;
+            continue;
+          }
+          const std::string_view tok = std::string_view(fdraft).substr(fi, fj - fi);
+          if (auto parsed = CellAddress::ParseRange(tok)) {
+            const std::uint32_t r0 = std::min(parsed->start.row, parsed->end.row);
+            const std::uint32_t r1 = std::max(parsed->start.row, parsed->end.row);
+            const std::uint32_t c0 = std::min(parsed->start.col, parsed->end.col);
+            const std::uint32_t c1 = std::max(parsed->start.col, parsed->end.col);
+            const std::string key = std::to_string(r0) + ":" + std::to_string(c0) + ":" +
+                                    std::to_string(r1) + ":" + std::to_string(c1);
+            if (seen_refs.insert(key).second) {
+              ref_ranges.push_back(CellRange{{r0, c0}, {r1, c1}});
+            }
+          }
+          fi = fj;
+          continue;
+        }
+        ++fi;
+      }
+      if (!ref_ranges.empty()) {
+        static constexpr std::uint8_t kRefRgb[6][3] = {
+            {37, 99, 235},   // Blue
+            {220, 38, 38},   // Red
+            {124, 58, 237},  // Purple
+            {22, 163, 74},   // Green
+            {217, 119, 6},   // Amber
+            {13, 148, 136},  // Teal
+        };
+        const Rect grid_clip{m.row_hdr_w, m.col_hdr_h, std::max(0.0F, bounds.width - m.row_hdr_w),
+                             std::max(0.0F, bounds.height - m.col_hdr_h)};
+        paint.PushClip(grid_clip);
+        for (std::size_t ri = 0; ri < ref_ranges.size(); ++ri) {
+          const auto& rr = ref_ranges[ri];
+          const auto& rgb = kRefRgb[ri % 6];
+          const Color base = Color::Rgb(rgb[0], rgb[1], rgb[2]);
+          const Color tint = Color::Rgb(rgb[0], rgb[1], rgb[2], is_dark ? 0.20F : 0.11F);
+          const float x0 = CellLeftX(rr.start.col, m, sx, rr.start.col <= m.frozen_cols);
+          const float y0 = CellTopY(rr.start.row, m, sy, rr.start.row <= m.frozen_rows);
+          const float x1 = CellRightX(rr.end.col, m, sx, rr.end.col <= m.frozen_cols);
+          const float y1 = CellBottomY(rr.end.row, m, sy, rr.end.row <= m.frozen_rows);
+          if (x1 > x0 && y1 > y0) {
+            const Rect box{x0, y0, x1 - x0, y1 - y0};
+            paint.DrawRect(box, tint);
+            paint.DrawBorder(box, base, StrokeStyle{.width = 1.8F});
+            paint.DrawRect({x0 - 2.0F, y0 - 2.0F, 4.0F, 4.0F}, base);
+            paint.DrawRect({x1 - 2.0F, y0 - 2.0F, 4.0F, 4.0F}, base);
+            paint.DrawRect({x0 - 2.0F, y1 - 2.0F, 4.0F, 4.0F}, base);
+            paint.DrawRect({x1 - 2.0F, y1 - 2.0F, 4.0F, 4.0F}, base);
+          }
+        }
+        paint.PopClip();
+      }
+    }
+
     // Formula Precedents / Dependents Tracer Arrows overlay
     if (auto trace_cell = shared_->controller.Spreadsheet().FormulaTraceCell()) {
       const Rect grid_clip{m.row_hdr_w, m.col_hdr_h, std::max(0.0F, bounds.width - m.row_hdr_w),
@@ -2633,6 +2712,9 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
           std::max(2.0F, s->window_origin.x + rect.x),
           std::max(2.0F, s->window_origin.y + rect.y),
       };
+      if (!init_txt.empty() && init_txt.front() == '=') {
+        s->controller.Spreadsheet().SetFormulaEditingDraft(true, init_txt);
+      }
       const LayerId lid = s->edit_popup.ShowAt(
           win_pt,
           [s, r, c, init_txt = std::move(init_txt), orig_cell_txt = std::move(orig_cell_txt), rect, draft, finalized](PopupContext ctx) -> View {

@@ -1301,6 +1301,40 @@ void TestPhase8to10RibbonAndInspectorUi() {
   EXPECT(phase810_ui_ctrl.Document()->AsPresentation()->slides[0].layout_name == "Layout 1");
 }
 
+void TestExcelFormulaReferenceHighlightsAndAutocompleteUi() {
+  phase810_ui_ctrl = OfficeController{};
+  Application app(Phase8to10UiWorkspace);
+  UiTest ui(app, {.viewport = {1440, 820}, .resource_provider = std::make_shared<OfficeResources>()});
+
+  auto wb = OfficeDocument::CreateWorkbook("FormulaRefHighlight");
+  wb.SetCellInput(0, 1, 1, "10"); wb.SetCellInput(0, 1, 2, "20");
+  wb.SetCellInput(0, 2, 1, "30"); wb.SetCellInput(0, 2, 2, "40");
+  wb.SetCellInput(0, 3, 1, "Order #A-2026");
+  phase810_ui_ctrl.Load(std::move(wb));
+  EXPECT(phase810_ui_ctrl.Spreadsheet().DefineNamedRange("Inputs", "A1:B2"));
+  EXPECT(phase810_ui_ctrl.Spreadsheet().SelectCellByAddress("Inputs"));
+  const auto sel = phase810_ui_ctrl.Spreadsheet().ActiveCellSelection();
+  EXPECT(sel.anchor_row == 1 && sel.anchor_col == 1 && sel.end_row == 2 && sel.end_col == 2);
+
+  // Trigger colored formula reference highlight overlay across Light & Dark themes
+  phase810_ui_ctrl.Spreadsheet().SetFormulaEditingDraft(true, "=SUM(A1:B2)+A3");
+  ui.Pump();
+  phase810_ui_ctrl.SetThemeMode(OfficeThemeMode::Dark);
+  ui.Pump();
+  EXPECT(!ui.CaptureSnapshot().ToString().empty());
+
+  // Formula bar autocomplete strip suggests modern REGEX functions
+  phase810_ui_ctrl.Spreadsheet().SetFormulaEditingDraft(true, "=REGEX");
+  ui.Pump();
+  const std::string snap = ui.CaptureSnapshot().ToString();
+  EXPECT(snap.find("REGEXMATCH(") != std::string::npos);
+  EXPECT(snap.find("REGEXEXTRACT(") != std::string::npos);
+  EXPECT(snap.find("REGEXREPLACE(") != std::string::npos);
+  phase810_ui_ctrl.Spreadsheet().SetFormulaEditingDraft(false, {});
+  phase810_ui_ctrl.SetThemeMode(OfficeThemeMode::Light);
+  ui.Pump();
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -1331,3 +1365,4 @@ TEST_CASE("UI: Phase 5-7 Ribbon and Inspector controls across Word, Excel, and P
 TEST_CASE("UI: PPT slideshow Morph transition and cross-slide audio HUD", "[ui][presentation][morph][audio]") { TestPptSlideshowMorphAndCrossSlideAudioHudUi(); }
 TEST_CASE("UI: Excel single-character type-to-edit commits on Enter", "[ui][spreadsheet][regression]") { TestExcelSingleCharTypeToEditRegression(); }
 TEST_CASE("UI: Phase 8-10 Ribbon, Inspector, and SlideStage controls", "[ui][ribbon][inspector]") { TestPhase8to10RibbonAndInspectorUi(); }
+TEST_CASE("UI: Excel live colored formula reference highlights and REGEX autocomplete", "[ui][spreadsheet][formula]") { TestExcelFormulaReferenceHighlightsAndAutocompleteUi(); }
