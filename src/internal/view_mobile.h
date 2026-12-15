@@ -35,4 +35,7 @@ View BuildCompactFormulaBarView(OfficeController controller);
 
 View BuildCompactSlideFilmstripView(OfficeController controller, bool editable);
 
+View BuildCompactDocumentViewport(OfficeController controller, View surface, Views bottom_chrome,
+                                  std::string root_key);
+
 } // namespace huxerui::office::internal

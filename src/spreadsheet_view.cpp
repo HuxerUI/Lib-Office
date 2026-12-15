@@ -151,6 +151,10 @@ public:
   }
 
   void OnFocusChanged(ViewNode&, bool focused, bool) override {
+    if (!focused) {
+      touch_pending_.reset();
+      active_touch_ids_.clear();
+    }
     if (!focused && drag_pointer_id_) {
       drag_mode_ = DragMode::None;
       drag_pointer_id_.reset();
@@ -202,9 +206,90 @@ public:
     const float sx = std::clamp<float>(shared_->scroll_x, 0.0F, m.max_scroll_x);
     const float sy = std::clamp<float>(shared_->scroll_y, 0.0F, m.max_scroll_y);
 
+    const bool is_touch = (event.device_kind == PointerDeviceKind::Touch);
+    if (is_touch) {
+      if (event.type == PointerEventType::Down) {
+        if (std::find(active_touch_ids_.begin(), active_touch_ids_.end(), event.pointer_id) == active_touch_ids_.end()) {
+          active_touch_ids_.push_back(event.pointer_id);
+        }
+        if (active_touch_ids_.size() >= 2) {
+          touch_pending_.reset();
+          drag_mode_ = DragMode::None;
+          drag_pointer_id_.reset();
+          return PointerResult::Ignored;
+        }
+      } else if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
+        std::erase(active_touch_ids_, event.pointer_id);
+      }
+    }
+
+    if (touch_pending_ &&
+        (touch_pending_->pointer_id == event.pointer_id || event.type == PointerEventType::Cancel)) {
+      if (event.type == PointerEventType::Cancel) {
+        touch_pending_.reset();
+        return PointerResult::Ignored;
+      }
+      if (event.type == PointerEventType::Move) {
+        if (!touch_pending_->panning) {
+          const float dx = event.position.x - touch_pending_->down_pos.x;
+          const float dy = event.position.y - touch_pending_->down_pos.y;
+          if (dx * dx + dy * dy < 64.0F) {
+            return PointerResult::Observe;
+          }
+          touch_pending_->panning = true;
+          touch_pending_->last_pos = event.position;
+          CancelInlineEdit();
+          return PointerResult::Capture;
+        }
+        const float dx = event.position.x - touch_pending_->last_pos.x;
+        const float dy = event.position.y - touch_pending_->last_pos.y;
+        touch_pending_->last_pos = event.position;
+        shared_->scroll_x = std::clamp(static_cast<float>(shared_->scroll_x) - dx, 0.0F, m.max_scroll_x);
+        shared_->scroll_y = std::clamp(static_cast<float>(shared_->scroll_y) - dy, 0.0F, m.max_scroll_y);
+        dirty_paint_ = true;
+        InvalidatePaint();
+        return PointerResult::Handled;
+      }
+      if (event.type == PointerEventType::Up) {
+        const TouchCellPending pending = *touch_pending_;
+        touch_pending_.reset();
+        if (!pending.panning) {
+          (void)shared_->grid_handle.RequestFocus(false);
+          const auto now = std::chrono::steady_clock::now();
+          const double ms = std::chrono::duration<double, std::milli>(now - last_click_time_).count();
+          const bool same_cell = (pending.target_r == last_click_r_ && pending.target_c == last_click_c_);
+          const bool is_double = (ms < 420.0 && same_cell);
+          last_click_time_ = now;
+          last_click_r_ = pending.target_r;
+          last_click_c_ = pending.target_c;
+          if (is_double && shared_->options.editable) {
+            shared_->controller.Spreadsheet().SelectCell(pending.target_r, pending.target_c);
+            BeginInlineEdit(pending.target_r, pending.target_c, ws,
+                            shared_->controller.Spreadsheet().ActiveFormulaBarText(), m, sx, sy);
+            return PointerResult::Handled;
+          }
+          CancelInlineEdit();
+          const CellSelection cur = shared_->controller.Spreadsheet().ActiveCellSelection();
+          if (pending.shift) {
+            shared_->controller.Spreadsheet().SelectRange({{cur.anchor_row, cur.anchor_col},
+                                                           {pending.target_r, pending.target_c}});
+          } else if (pending.has_merged) {
+            shared_->controller.Spreadsheet().SelectRange({{pending.mr.start_row, pending.mr.start_col},
+                                                           {pending.mr.end_row, pending.mr.end_col}});
+          } else {
+            shared_->controller.Spreadsheet().SelectCell(pending.target_r, pending.target_c);
+          }
+          dirty_paint_ = true;
+          InvalidatePaint();
+        }
+        return PointerResult::Handled;
+      }
+    }
+
     if (event.type == PointerEventType::Down) {
       drag_mode_ = DragMode::None;
       drag_pointer_id_.reset();
+      touch_pending_.reset();
       if (event.changed_button == PointerButton::Secondary) {
         CancelInlineEdit();
         const Rect chart_clip{m.row_hdr_w, m.col_hdr_h,
@@ -349,8 +434,9 @@ public:
               return PointerResult::Handled;
             }
             if (shared_->options.editable) {
-              const bool near_r = (cr.x + cr.width - event.position.x) <= 9.0F;
-              const bool near_b = (cr.y + cr.height - event.position.y) <= 9.0F;
+              const float edge_slop = is_touch ? 16.0F : 9.0F;
+              const bool near_r = (cr.x + cr.width - event.position.x) <= edge_slop;
+              const bool near_b = (cr.y + cr.height - event.position.y) <= edge_slop;
               if (near_r || near_b) {
                 drag_mode_ = (near_r && near_b) ? DragMode::ResizeChartSE
                                                 : (near_r ? DragMode::ResizeChartE : DragMode::ResizeChartS);
@@ -498,7 +584,8 @@ public:
           const std::uint32_t c1 = std::max(cur.anchor_col, cur.end_col);
           const float hx = CellRightX(c1, m, sx, c1 <= m.frozen_cols);
           const float hy = CellBottomY(r1, m, sy, r1 <= m.frozen_rows);
-          if (std::fabs(event.position.x - hx) <= 7.0F && std::fabs(event.position.y - hy) <= 7.0F) {
+          const float fill_slop = is_touch ? 16.0F : 7.0F;
+          if (std::fabs(event.position.x - hx) <= fill_slop && std::fabs(event.position.y - hy) <= fill_slop) {
             CancelInlineEdit();
             drag_mode_ = DragMode::FillHandle;
             drag_pointer_id_ = event.pointer_id;
@@ -549,6 +636,21 @@ public:
               ControllerAccess::ActivateLink(shared_->controller, link->hyperlink);
               return PointerResult::Handled;
             }
+          }
+
+          if (is_touch) {
+            touch_pending_ = TouchCellPending{
+                .pointer_id = event.pointer_id,
+                .down_pos = event.position,
+                .last_pos = event.position,
+                .target_r = target_r,
+                .target_c = target_c,
+                .shift = event.modifiers.shift,
+                .has_merged = (mr != nullptr),
+                .mr = mr ? *mr : MergedRange{},
+                .panning = false,
+            };
+            return PointerResult::Observe;
           }
 
           const auto now = std::chrono::steady_clock::now();
@@ -2399,6 +2501,19 @@ private:
   double drag_chart_live_h_ = 210.0;
   std::chrono::steady_clock::time_point last_chart_click_time_{};
   std::optional<std::size_t> last_chart_click_idx_;
+  struct TouchCellPending {
+    std::int64_t pointer_id = 0;
+    Point down_pos{};
+    Point last_pos{};
+    std::uint32_t target_r = 1;
+    std::uint32_t target_c = 1;
+    bool shift = false;
+    bool has_merged = false;
+    MergedRange mr{};
+    bool panning = false;
+  };
+  std::optional<TouchCellPending> touch_pending_;
+  std::vector<std::int64_t> active_touch_ids_;
 };
 
 struct SpreadsheetGridModifier {

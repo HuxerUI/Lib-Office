@@ -1690,6 +1690,141 @@ void TestResponsiveCompactExcelAndPptTouchUi() {
   EXPECT(responsive_ui_ctrl.Document()->AsPresentation()->slides.size() == before_slides + 1);
 }
 
+void TestMobileStageBGesturesHudLongPressAndSlideshowUi() {
+  responsive_ui_ctrl = OfficeController{};
+  Application app(ResponsiveUiWorkspace, {.show_debug_overlay = false});
+  UiTest ui(app, {.viewport = {390, 844}, .resource_provider = std::make_shared<OfficeResources>()});
+
+  // 1. Word Compact: pinch-to-zoom shows transient Zoom HUD pill & auto-hides after release
+  auto word_doc = OfficeDocument::CreateWord("TouchWord");
+  word_doc.AsWord()->blocks.push_back(DocumentBlock{
+      .kind = BlockKind::Paragraph,
+      .paragraph = OfficeParagraph{.runs = {OfficeRun{.text = "Pinch zoom and long-press paragraph."}}}});
+  responsive_ui_ctrl.Load(std::move(word_doc));
+  responsive_ui_ctrl.ResetZoom();
+  ui.PumpAndSettle();
+
+  const Rect surface_box = ui.Find(UiSelector::Key("office.mobile.gesture_surface")).One().bounds;
+  const Point center{surface_box.x + surface_box.width * 0.5F, surface_box.y + surface_box.height * 0.5F};
+
+  EXPECT(ui.SendTransform({.phase = TransformInputPhase::Begin, .position = center}));
+  EXPECT(ui.SendTransform({.phase = TransformInputPhase::Update, .position = center, .scale = 1.25F}));
+  ui.Pump(std::chrono::milliseconds(100));
+  EXPECT(responsive_ui_ctrl.Zoom() > 1.20F);
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.zoom_hud")).Exists());
+
+  EXPECT(ui.SendTransform({.phase = TransformInputPhase::End, .position = center}));
+  ui.Pump();
+  ui.Pump(std::chrono::milliseconds(1000));
+  ui.Pump();
+  EXPECT(!ui.Find(UiSelector::Key("office.mobile.zoom_hud")).Exists());
+
+  // 2. Excel Compact: 1-finger touch drag pans instead of creating a multi-cell range; 2-finger touch pinch zooms;
+  //    and LongPress opens the mobile context action BottomSheet
+  auto wb = OfficeDocument::CreateWorkbook("TouchSheet");
+  for (std::uint32_t r = 1; r <= 40; ++r) {
+    wb.SetCellInput(0, r, 1, "R" + std::to_string(r));
+    wb.SetCellInput(0, r, 2, std::to_string(r * 10));
+  }
+  responsive_ui_ctrl.Load(std::move(wb));
+  responsive_ui_ctrl.ResetZoom();
+  responsive_ui_ctrl.Spreadsheet().SelectCell(1, 1);
+  ui.PumpAndSettle();
+
+  const Rect grid_box = ui.Find(UiSelector::Key("office.mobile.gesture_surface")).One().bounds;
+  const Point g_center{grid_box.x + grid_box.width * 0.5F, grid_box.y + grid_box.height * 0.5F};
+
+  // Single-finger touch drag pans without extending cell selection into a multi-cell range
+  ui.Drag({g_center.x, g_center.y + 80.0F}, {g_center.x - 40.0F, g_center.y - 80.0F},
+          {.duration = std::chrono::milliseconds(180), .segments = 8,
+           .pointer = {.device_kind = PointerDeviceKind::Touch, .pointer_id = 11}});
+  ui.Pump();
+  const CellSelection after_pan = responsive_ui_ctrl.Spreadsheet().ActiveCellSelection();
+  EXPECT(after_pan.anchor_row == after_pan.end_row);
+  EXPECT(after_pan.anchor_col == after_pan.end_col);
+
+  // Two-finger raw touch pinch on the Excel grid is NOT blocked by single-pointer cell capture
+  const Point p1_start{g_center.x - 30.0F, g_center.y};
+  const Point p2_start{g_center.x + 30.0F, g_center.y};
+  ui.SendPointer({.type = PointerEventType::Down, .pointer_id = 21, .position = p1_start,
+                  .device_kind = PointerDeviceKind::Touch, .changed_button = PointerButton::Primary,
+                  .pressed_buttons = PointerButton::Primary});
+  ui.SendPointer({.type = PointerEventType::Down, .pointer_id = 22, .position = p2_start,
+                  .device_kind = PointerDeviceKind::Touch, .changed_button = PointerButton::Primary,
+                  .pressed_buttons = PointerButton::Primary});
+  ui.Pump();
+  ui.SendPointer({.type = PointerEventType::Move, .pointer_id = 21, .position = {g_center.x - 65.0F, g_center.y},
+                  .device_kind = PointerDeviceKind::Touch, .pressed_buttons = PointerButton::Primary});
+  ui.SendPointer({.type = PointerEventType::Move, .pointer_id = 22, .position = {g_center.x + 65.0F, g_center.y},
+                  .device_kind = PointerDeviceKind::Touch, .pressed_buttons = PointerButton::Primary});
+  ui.Pump(std::chrono::milliseconds(80));
+  EXPECT(responsive_ui_ctrl.Zoom() > 1.25F);
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.zoom_hud")).Exists());
+  ui.SendPointer({.type = PointerEventType::Up, .pointer_id = 21, .position = {g_center.x - 65.0F, g_center.y},
+                  .device_kind = PointerDeviceKind::Touch, .changed_button = PointerButton::Primary});
+  ui.SendPointer({.type = PointerEventType::Up, .pointer_id = 22, .position = {g_center.x + 65.0F, g_center.y},
+                  .device_kind = PointerDeviceKind::Touch, .changed_button = PointerButton::Primary});
+  ui.Pump(std::chrono::milliseconds(1000));
+  ui.Pump();
+
+  // LongPressGesture (hold 600ms) opens mobile context action BottomSheet and Escape dismisses it
+  ui.SendPointer({.type = PointerEventType::Down, .pointer_id = 31, .position = g_center,
+                  .device_kind = PointerDeviceKind::Touch, .changed_button = PointerButton::Primary,
+                  .pressed_buttons = PointerButton::Primary});
+  ui.Pump();
+  ui.Pump(std::chrono::milliseconds(600));
+  ui.PumpAndSettle();
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.sheet.context")).Exists());
+  ui.SendPointer({.type = PointerEventType::Up, .pointer_id = 31, .position = g_center,
+                  .device_kind = PointerDeviceKind::Touch, .changed_button = PointerButton::Primary});
+  ui.PumpAndSettle();
+  ui.PressKey(Key::Escape);
+  ui.PumpAndSettle();
+  EXPECT(!ui.Find(UiSelector::Key("office.mobile.sheet.context")).Exists());
+
+  // 3. PPT Compact: horizontal swipe on blank stage switches slides; slideshow tap zones & swipe-down exit work
+  auto deck = OfficeDocument::CreatePresentation("TouchDeck");
+  deck.AsPresentation()->slides.front().elements.clear();
+  responsive_ui_ctrl.Load(std::move(deck));
+  responsive_ui_ctrl.ResetZoom();
+  responsive_ui_ctrl.Presentation().AddSlide("Slide Two", "Swipe target");
+  responsive_ui_ctrl.Presentation().SetActiveSlide(0);
+  ui.PumpAndSettle();
+
+  const Rect stage_box = ui.Find(UiSelector::Key("office.slide.stage")).One().bounds;
+  const float sy = stage_box.y + stage_box.height - 16.0F;
+  ui.Drag({stage_box.x + stage_box.width - 24.0F, sy}, {stage_box.x + 24.0F, sy},
+          {.duration = std::chrono::milliseconds(160), .segments = 6,
+           .pointer = {.device_kind = PointerDeviceKind::Touch, .pointer_id = 41}});
+  ui.PumpAndSettle();
+  EXPECT(responsive_ui_ctrl.Presentation().ActiveSlideIndex() == 1);
+
+  ui.Drag({stage_box.x + 24.0F, sy}, {stage_box.x + stage_box.width - 24.0F, sy},
+          {.duration = std::chrono::milliseconds(160), .segments = 6,
+           .pointer = {.device_kind = PointerDeviceKind::Touch, .pointer_id = 42}});
+  ui.PumpAndSettle();
+  EXPECT(responsive_ui_ctrl.Presentation().ActiveSlideIndex() == 0);
+
+  // Enter slideshow: compact HUD renders, right-zone tap advances, left-30% tap goes back, swipe-down exits
+  responsive_ui_ctrl.Presentation().SetPresenting(true);
+  ui.Pump(std::chrono::milliseconds(200));
+  EXPECT(ui.Find(UiSelector::Key("office.slideshow.hud.compact")).Exists());
+
+  ui.TapAt({310.0F, 360.0F}, {.device_kind = PointerDeviceKind::Touch, .pointer_id = 51});
+  ui.Pump(std::chrono::milliseconds(500));
+  EXPECT(responsive_ui_ctrl.Presentation().ActiveSlideIndex() == 1);
+
+  ui.TapAt({40.0F, 360.0F}, {.device_kind = PointerDeviceKind::Touch, .pointer_id = 52});
+  ui.Pump(std::chrono::milliseconds(500));
+  EXPECT(responsive_ui_ctrl.Presentation().ActiveSlideIndex() == 0);
+
+  ui.Drag({195.0F, 240.0F}, {195.0F, 420.0F},
+          {.duration = std::chrono::milliseconds(160), .segments = 6,
+           .pointer = {.device_kind = PointerDeviceKind::Touch, .pointer_id = 53}});
+  ui.PumpAndSettle();
+  EXPECT(!responsive_ui_ctrl.Presentation().IsPresenting());
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -1725,3 +1860,4 @@ TEST_CASE("UI: PPT Presenter View notes zoom and Picture Crop Inspector", "[ui][
 TEST_CASE("UI: P2 Ribbon and Inspector exposures (CrossRef, NestedTable, Sparkline, Name, Audio, Master, Path)", "[ui][ribbon][inspector]") { TestP2RibbonAndInspectorExposuresUi(); }
 TEST_CASE("UI: Responsive Expanded, Medium, Compact, bottom sheets, and OfficeLayoutMode override", "[ui][responsive]") { TestResponsiveExpandedMediumCompactWordUi(); }
 TEST_CASE("UI: Responsive Compact Excel formula chips and PPT horizontal filmstrip", "[ui][responsive]") { TestResponsiveCompactExcelAndPptTouchUi(); }
+TEST_CASE("UI: Mobile Stage B pinch-zoom HUD, touch pan, LongPress context sheet, and PPT swipe/slideshow", "[ui][responsive][gestures]") { TestMobileStageBGesturesHudLongPressAndSlideshowUi(); }

@@ -1676,21 +1676,13 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
     return OfficeBackstageView(controller, PaletteFor(fmt, controller.ThemeMode()))
         .On<ViewEvents::BackRequested>([controller] { controller.SetBackstageOpen(false); });
   }
-  auto on_pinch = [controller](const TransformEvent& ev) {
-    if (std::fabs(ev.scale - 1.0F) > 0.002F) {
-      controller.SetZoom(std::clamp(controller.Zoom() * ev.scale, 0.5F, 3.0F));
-    }
-  };
-
   if (fmt == DocumentFormat::Docx) {
     if (compact) {
       WordViewOptions word_opts = options.word;
       word_opts.show_ruler = false;
       word_opts.editable = options.word.editable && controller.CompactEditMode();
-      return Column { WordCanvasView(controller, word_opts) }
-          .Key("office.view.word.compact")
-          .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), TransformGesture{})
-          .On<TransformEvents::Changed>(on_pinch);
+      return BuildCompactDocumentViewport(controller, WordCanvasView(controller, word_opts), Views{},
+                                          "office.view.word.compact");
     }
     return WordCanvasView(controller, options.word);
   }
@@ -1699,17 +1691,13 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
       SpreadsheetViewOptions sheet_opts = options.spreadsheet;
       sheet_opts.row_height = std::max(options.spreadsheet.row_height, 38.0F);
       sheet_opts.editable = options.spreadsheet.editable && controller.CompactEditMode();
-      Views col;
-      col.Add(Column { SpreadsheetGridView(controller, sheet_opts) }
-                  .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), TransformGesture{})
-                  .On<TransformEvents::Changed>(on_pinch));
+      Views bottom;
       if (sheet_opts.editable && controller.Spreadsheet().ShowFormulaBar()) {
-        col.Add(BuildCompactFormulaBarView(controller));
+        bottom.Add(BuildCompactFormulaBarView(controller));
       }
-      col.Add(SpreadsheetTabBar(controller, sheet_opts.editable));
-      View v = Column { std::move(col) }
-                   .Key("office.view.sheet.compact")
-                   .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+      bottom.Add(SpreadsheetTabBar(controller, sheet_opts.editable));
+      View v = BuildCompactDocumentViewport(controller, SpreadsheetGridView(controller, sheet_opts),
+                                            std::move(bottom), "office.view.sheet.compact");
       if (controller.Spreadsheet().IsFormulaReferencePickActive()) {
         v = std::move(v).On<ViewEvents::BackRequested>([controller, win] {
           controller.Spreadsheet().SetFormulaEditingDraft(false, {});
@@ -1733,16 +1721,12 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
     }
     if (compact) {
       const bool ppt_editable = options.presentation.editable && controller.CompactEditMode();
-      Views col;
-      col.Add(Column { SlideStageView(controller, ppt_editable) }
-                  .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), TransformGesture{})
-                  .On<TransformEvents::Changed>(on_pinch));
+      Views bottom;
       if (options.presentation.show_thumbnails && !controller.Presentation().SlideSorterMode()) {
-        col.Add(BuildCompactSlideFilmstripView(controller, ppt_editable));
+        bottom.Add(BuildCompactSlideFilmstripView(controller, ppt_editable));
       }
-      return Column { std::move(col) }
-          .Key("office.view.slide.compact")
-          .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+      return BuildCompactDocumentViewport(controller, SlideStageView(controller, ppt_editable),
+                                          std::move(bottom), "office.view.slide.compact");
     }
 
     Views stage_col;

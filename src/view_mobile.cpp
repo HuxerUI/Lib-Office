@@ -7,12 +7,15 @@
 
 #include <huxerui/animation.h>
 #include <huxerui/app.h>
+#include <huxerui/clipboard.h>
 #include <huxerui/color.h>
+#include <huxerui/gesture.h>
 #include <huxerui/huxerui.h>
 #include <huxerui/indication.h>
 #include <huxerui/presentation.h>
 #include <huxerui/resource.h>
 #include <huxerui/scroll.h>
+#include <huxerui/task.h>
 #include <huxerui/text.h>
 #include <huxerui/text_input.h>
 #include <huxerui/theme.h>
@@ -20,7 +23,9 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <utility>
@@ -736,6 +741,10 @@ View CompactBottomBarInner(OfficeController controller) {
   auto sheets = UseBottomSheet();
   auto win = UseWindow();
 
+  if (const std::optional<Rect> kb = win.KeyboardBounds(); kb.has_value() && kb->height > 1.0F) {
+    return Column {}.Key("office.statusbar.compact.kb_hidden");
+  }
+
   auto make_nav_btn = [&](std::string key, std::string label, IconKind icon, std::function<void()> on_tap) {
     return Column {
       OfficeIcon(icon, pal.ink, 17.0F),
@@ -790,7 +799,255 @@ View CompactBottomBarInner(OfficeController controller) {
           CrossAlign(CrossAxisAlignment::Center));
 }
 
+[[huxerui::composable]]
+View ContextActionBottomSheetBody(BottomSheetContext sheet, OfficeController controller) {
+  const DocumentFormat fmt = controller.Format();
+  const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
+  auto app_handle = UseApplication();
+
+  auto copy_sel = [controller, app_handle](bool cut) {
+    const std::string t = cut ? controller.CutSelectionText() : controller.CopySelectionText();
+    if (!t.empty()) {
+      if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
+        (void)cb->WriteText(t);
+      }
+    }
+  };
+  auto paste_sel = [controller, app_handle] {
+    if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
+      if (auto sys = cb->ReadText(); sys && !sys->empty()) {
+        controller.PasteRichAtSelection(*sys, false);
+      }
+    }
+  };
+
+  Views rows;
+  if (fmt == DocumentFormat::Docx) {
+    rows.Add(TouchListRow(Tr(strings::ctx_cut), IconKind::Cut, pal, [sheet, copy_sel] {
+      sheet.Dismiss();
+      copy_sel(true);
+    }));
+    rows.Add(TouchListRow(Tr(strings::ctx_copy), IconKind::Copy, pal, [sheet, copy_sel] {
+      sheet.Dismiss();
+      copy_sel(false);
+    }));
+    rows.Add(TouchListRow(Tr(strings::ctx_paste), IconKind::Paste, pal, [sheet, paste_sel] {
+      sheet.Dismiss();
+      paste_sel();
+    }));
+    rows.Add(Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)));
+    rows.Add(TouchListRow(Tr(strings::ctx_add_comment), IconKind::Comment, pal, [sheet, controller] {
+      sheet.Dismiss();
+      controller.Word().AddComment("Reviewer", "Review note");
+    }));
+    rows.Add(TouchListRow(Tr(strings::ctx_insert_table), IconKind::Table, pal, [sheet, controller] {
+      sheet.Dismiss();
+      controller.Word().InsertTable(3, 3);
+    }));
+    rows.Add(TouchListRow(Tr(strings::ctx_insert_page_break), IconKind::PageBreak, pal, [sheet, controller] {
+      sheet.Dismiss();
+      controller.Word().InsertPageBreak();
+    }));
+    rows.Add(TouchListRow(Tr(strings::ctx_clear_format), IconKind::Brush, pal, [sheet, controller] {
+      sheet.Dismiss();
+      controller.Word().ClearFormatting();
+    }));
+    rows.Add(TouchListRow(Tr(strings::ctx_delete_para), IconKind::Trash, pal, [sheet, controller] {
+      sheet.Dismiss();
+      controller.Word().DeleteSelectedBlock();
+    }));
+  } else if (fmt == DocumentFormat::Xlsx) {
+    const CellSelection sel = controller.Spreadsheet().ActiveCellSelection();
+    rows.Add(TouchListRow(Tr(strings::ctx_copy), IconKind::Copy, pal, [sheet, copy_sel] {
+      sheet.Dismiss();
+      copy_sel(false);
+    }));
+    rows.Add(TouchListRow(Tr(strings::ctx_paste), IconKind::Paste, pal, [sheet, paste_sel] {
+      sheet.Dismiss();
+      paste_sel();
+    }));
+    rows.Add(Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)));
+    rows.Add(TouchListRow(Tr(strings::ctx_insert_row_below), IconKind::RowPlus, pal, [sheet, controller] {
+      sheet.Dismiss();
+      controller.Spreadsheet().InsertRowAtSelection();
+    }));
+    rows.Add(TouchListRow(Tr(strings::ctx_insert_col_right), IconKind::ColPlus, pal, [sheet, controller] {
+      sheet.Dismiss();
+      controller.Spreadsheet().InsertColumnAtSelection();
+    }));
+    rows.Add(TouchListRow(Tr(strings::ctx_delete_row), IconKind::Trash, pal, [sheet, controller] {
+      sheet.Dismiss();
+      controller.Spreadsheet().DeleteRowAtSelection();
+    }));
+    rows.Add(TouchListRow(Tr(strings::ctx_delete_col), IconKind::Trash, pal, [sheet, controller] {
+      sheet.Dismiss();
+      controller.Spreadsheet().DeleteColumnAtSelection();
+    }));
+    rows.Add(TouchListRow(Tr(strings::ctx_merge_cells), IconKind::Grid, pal, [sheet, controller] {
+      sheet.Dismiss();
+      controller.Spreadsheet().ToggleMergeAndCenterSelection();
+    }));
+    rows.Add(TouchListRow(Tr(strings::btn_autosum), IconKind::AutoSum, pal, [sheet, controller] {
+      sheet.Dismiss();
+      controller.Spreadsheet().AutoSumActiveCell();
+    }));
+    rows.Add(TouchListRow(Tr(strings::ctx_clear_format), IconKind::Close, pal, [sheet, controller, sel] {
+      sheet.Dismiss();
+      controller.Spreadsheet().EditCell(sel.anchor_row, sel.anchor_col, "");
+    }));
+  } else if (fmt == DocumentFormat::Pptx) {
+    const auto sel_el = controller.Presentation().SelectedElementIndex();
+    if (sel_el.has_value()) {
+      const std::size_t ei = *sel_el;
+      rows.Add(TouchListRow(Tr(strings::ctx_dup_element), IconKind::Duplicate, pal, [sheet, controller, ei] {
+        sheet.Dismiss();
+        controller.Presentation().DuplicateElement(ei);
+      }));
+      rows.Add(TouchListRow(Tr(strings::ctx_bring_front), IconKind::ArrowUp, pal, [sheet, controller, ei] {
+        sheet.Dismiss();
+        controller.Presentation().ReorderElementZ(ei, true);
+      }));
+      rows.Add(TouchListRow(Tr(strings::ctx_send_back), IconKind::ArrowDown, pal, [sheet, controller, ei] {
+        sheet.Dismiss();
+        controller.Presentation().ReorderElementZ(ei, false);
+      }));
+      rows.Add(TouchListRow(Tr(strings::ctx_del_element), IconKind::Trash, pal, [sheet, controller] {
+        sheet.Dismiss();
+        controller.Presentation().RemoveSelectedElements();
+      }));
+    } else {
+      rows.Add(TouchListRow(Tr(strings::ctx_new_slide), IconKind::SlidePlus, pal, [sheet, controller] {
+        sheet.Dismiss();
+        AddDefaultSlide(controller);
+      }));
+      rows.Add(TouchListRow(Tr(strings::ctx_dup_slide), IconKind::Duplicate, pal, [sheet, controller] {
+        sheet.Dismiss();
+        controller.Presentation().DuplicateActiveSlide();
+      }));
+      rows.Add(TouchListRow(Tr(strings::btn_word_shape), IconKind::TextBox, pal, [sheet, controller] {
+        sheet.Dismiss();
+        controller.Presentation().AddShape(SlideShapeKind::RoundedRect);
+      }));
+      rows.Add(TouchListRow(Tr(strings::btn_table), IconKind::Table, pal, [sheet, controller] {
+        sheet.Dismiss();
+        controller.Presentation().AddTable(3, 3);
+      }));
+      rows.Add(TouchListRow(Tr(strings::ctx_present_from_here), IconKind::Play, pal, [sheet, controller] {
+        sheet.Dismiss();
+        controller.Presentation().SetPresenting(true);
+      }));
+    }
+  }
+
+  return SheetContentContainer(
+      sheet, Tr(strings::mob_more), Tr(strings::mob_done),
+      Column { std::move(rows) }
+          .Key("office.mobile.sheet.context")
+          .With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+      pal);
+}
+
+[[huxerui::composable]]
+View CompactDocumentViewportInner(OfficeController controller, View surface, Views bottom_chrome,
+                                  std::string root_key) {
+  auto sheets = UseBottomSheet();
+  auto win = UseWindow();
+  auto hud_visible = UseState(false);
+  auto hud_seq = UseState<std::uint64_t>(0);
+  auto hud_tasks = UseTaskScope();
+
+  auto show_zoom_hud = [hud_visible, hud_seq] {
+    hud_visible = true;
+    const std::uint64_t next = static_cast<std::uint64_t>(hud_seq) + 1U;
+    hud_seq = next;
+  };
+  auto schedule_hide_hud = [hud_visible, hud_seq, hud_tasks] {
+    const std::uint64_t token = static_cast<std::uint64_t>(hud_seq) + 1U;
+    hud_seq = token;
+    hud_tasks.Launch([hud_visible, hud_seq, token]() -> Task<void> {
+      co_await Delay(std::chrono::milliseconds(900));
+      if (static_cast<std::uint64_t>(hud_seq) == token) {
+        hud_visible = false;
+      }
+    });
+  };
+
+  View gesture_surface = Column { std::move(surface) }
+      .Key("office.mobile.gesture_surface")
+      .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), TransformGesture{}, LongPressGesture{})
+      .On<TransformEvents::Started>([show_zoom_hud](const TransformEvent&) {
+        show_zoom_hud();
+      })
+      .On<TransformEvents::Changed>([controller, show_zoom_hud](const TransformEvent& ev) {
+        if (std::fabs(ev.scale - 1.0F) > 0.002F) {
+          controller.SetZoom(std::clamp(controller.Zoom() * ev.scale, 0.5F, 3.0F));
+        }
+        show_zoom_hud();
+      })
+      .On<TransformEvents::Ended>([schedule_hide_hud](const TransformEvent&) {
+        schedule_hide_hud();
+      })
+      .On<TransformEvents::Canceled>([schedule_hide_hud](const TransformEvent&) {
+        schedule_hide_hud();
+      })
+      .On<LongPressEvents::Started>([sheets, win, controller](const LongPressEvent&) {
+        win.HideKeyboard();
+        sheets.Show([controller](BottomSheetContext s) -> View {
+          return ContextActionBottomSheetBody(s, controller);
+        });
+      });
+
+  Views stack_layers;
+  stack_layers.Add(std::move(gesture_surface));
+
+  if (static_cast<bool>(hud_visible)) {
+    const int zoom_pct = static_cast<int>(std::round(controller.Zoom() * 100.0F));
+    stack_layers.Add(
+        Column {
+          Row {
+            Spacer(),
+            Row {
+              Text(std::to_string(zoom_pct) + "%")
+                  .Style(TextStyle{Font::Monospace(12.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+            }.Key("office.mobile.zoom_hud")
+                .With(
+                    Padding(EdgeInsets::Symmetric(14.0F, 6.0F)),
+                    Background(Color::Rgb(15, 23, 42, 0.82F)),
+                    Border(Color::Rgb(255, 255, 255, 0.16F), 1.0F),
+                    CornerRadius(16.0F),
+                    Shadow{.color = Color::Rgb(0, 0, 0, 0.25F), .offset = {0.0F, 3.0F}, .blur_radius = 10.0F},
+                    Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.16, .easing = Easing::EaseOut})}
+                        .Opacity(0.0F, 1.0F)
+                        .Scale(0.92F, 1.0F)),
+            Spacer(),
+          }.With(Padding(EdgeInsets{.top = 12.0F})),
+        }.With(CrossAlign(CrossAxisAlignment::Stretch)));
+  }
+
+  Views col;
+  col.Add(Stack { std::move(stack_layers) }
+              .With(Grow(), Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch)));
+  if (bottom_chrome.Size() > 0) {
+    col.Add(Column { std::move(bottom_chrome) }.With(CrossAlign(CrossAxisAlignment::Stretch)));
+  }
+
+  return Column { std::move(col) }
+      .Key(std::move(root_key))
+      .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
 } // namespace
+
+[[huxerui::composable]]
+View BuildCompactDocumentViewport(OfficeController controller, View surface, Views bottom_chrome,
+                                  std::string root_key) {
+  const OfficePalette pal = PaletteFor(controller.Format(), controller.ThemeMode());
+  return Theme {
+      MakeSheetTheme(pal),
+      CompactDocumentViewportInner(std::move(controller), std::move(surface), std::move(bottom_chrome),
+                                   std::move(root_key)),
+  };
+}
 
 [[huxerui::composable]]
 View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks callbacks) {

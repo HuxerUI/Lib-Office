@@ -1845,6 +1845,7 @@ struct WordEditorState {
   State<float> content_height;
   State<PointerCursorKind> cursor_kind;
   std::shared_ptr<Clipboard> clipboard;
+  ViewHandle editor_handle;
   bool last_ctx_is_table = false;
   std::size_t last_ctx_block = 0;
   std::size_t last_ctx_row = 0;
@@ -3250,10 +3251,56 @@ public:
 
   PointerResult OnPointer(ViewNode& node, const PointerEvent& event) override {
     if (!client_->Layout().valid) return PointerResult::Ignored;
+    const bool is_touch = (event.device_kind == PointerDeviceKind::Touch);
+    if (is_touch) {
+      if (event.type == PointerEventType::Down) {
+        if (std::find(active_touch_ids_.begin(), active_touch_ids_.end(), event.pointer_id) == active_touch_ids_.end()) {
+          active_touch_ids_.push_back(event.pointer_id);
+        }
+        if (active_touch_ids_.size() >= 2) {
+          pending_touch_tap_.reset();
+          resize_drag_.reset();
+          visual_resize_drag_.reset();
+          drag_pointer_id_.reset();
+          return PointerResult::Ignored;
+        }
+      } else if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
+        std::erase(active_touch_ids_, event.pointer_id);
+      }
+    }
+
+    if (pending_touch_tap_ &&
+        (pending_touch_tap_->pointer_id == event.pointer_id || event.type == PointerEventType::Cancel)) {
+      if (event.type == PointerEventType::Cancel) {
+        pending_touch_tap_.reset();
+        return PointerResult::Ignored;
+      }
+      if (event.type == PointerEventType::Move) {
+        const float dx = event.position.x - pending_touch_tap_->down_pos.x;
+        const float dy = event.position.y - pending_touch_tap_->down_pos.y;
+        if (dx * dx + dy * dy >= 64.0F) {
+          pending_touch_tap_.reset();
+          return PointerResult::Ignored;
+        }
+        return PointerResult::Observe;
+      }
+      if (event.type == PointerEventType::Up) {
+        const PendingTouchTap tap = *pending_touch_tap_;
+        pending_touch_tap_.reset();
+        (void)shared_->editor_handle.RequestFocus(false);
+        client_->SelectAtPoint(tap.down_pos, tap.shift, tap.click_count);
+        blink_start_.reset();
+        caret_visible_ = true;
+        InvalidatePaint();
+        return PointerResult::Handled;
+      }
+    }
+
     if (event.type == PointerEventType::Down) {
       resize_drag_.reset();
       visual_resize_drag_.reset();
       drag_pointer_id_.reset();
+      pending_touch_tap_.reset();
       if (event.changed_button == PointerButton::Secondary) {
         client_->PrepareRightClickTarget(event.position);
         InvalidatePaint();
@@ -3274,11 +3321,11 @@ public:
         // Hit-test table column dividers and row bottom edges for interactive drag-to-resize
         if (shared_->options.editable) {
           const Point doc_pt = client_->NodeToDoc(event.position);
-          constexpr float kHitSlop = 4.5F;
+          const float hit_slop = is_touch ? 12.0F : 4.5F;
           for (const auto& tm : client_->Layout().tables) {
             if (doc_pt.y >= tm.bounds.y && doc_pt.y <= tm.bounds.y + tm.bounds.height) {
               for (std::size_t c = 0; c < tm.col_widths.size() && c + 1 < tm.col_x.size(); ++c) {
-                if (std::fabs(doc_pt.x - tm.col_x[c + 1]) <= kHitSlop) {
+                if (std::fabs(doc_pt.x - tm.col_x[c + 1]) <= hit_slop) {
                   resize_drag_ = TableResizeDrag{
                       .pointer_id = event.pointer_id,
                       .block_index = tm.block_index,
@@ -3297,7 +3344,7 @@ public:
             }
             if (doc_pt.x >= tm.bounds.x && doc_pt.x <= tm.bounds.x + tm.bounds.width) {
               for (std::size_t r = 0; r < tm.row_heights.size() && r + 1 < tm.row_y.size(); ++r) {
-                if (std::fabs(doc_pt.y - tm.row_y[r + 1]) <= kHitSlop) {
+                if (std::fabs(doc_pt.y - tm.row_y[r + 1]) <= hit_slop) {
                   resize_drag_ = TableResizeDrag{
                       .pointer_id = event.pointer_id,
                       .block_index = tm.block_index,
@@ -3396,8 +3443,10 @@ public:
                   {b.x + b.width, b.y + b.height * 0.5F}, {b.x + b.width, b.y + b.height},
                   {b.x + b.width * 0.5F, b.y + b.height}, {b.x, b.y + b.height}, {b.x, b.y + b.height * 0.5F},
               }};
+              const float vhandle_slop = is_touch ? 14.0F : 7.0F;
               for (std::size_t hi = 0; hi < handles.size(); ++hi) {
-                if (std::fabs(doc_pt.x - handles[hi].x) <= 7.0F && std::fabs(doc_pt.y - handles[hi].y) <= 7.0F) {
+                if (std::fabs(doc_pt.x - handles[hi].x) <= vhandle_slop &&
+                    std::fabs(doc_pt.y - handles[hi].y) <= vhandle_slop) {
                   visual_resize_drag_ = VisualResizeDrag{
                       .pointer_id = event.pointer_id,
                       .block_index = vis.block_index,
@@ -3457,6 +3506,16 @@ public:
               return PointerResult::Handled;
             }
           }
+        }
+
+        if (is_touch) {
+          pending_touch_tap_ = PendingTouchTap{
+              .pointer_id = event.pointer_id,
+              .down_pos = event.position,
+              .click_count = click_count_,
+              .shift = event.modifiers.shift,
+          };
+          return PointerResult::Observe;
         }
 
         drag_pointer_id_ = event.pointer_id;
@@ -3616,6 +3675,8 @@ public:
     caret_visible_ = focused;
     shared_->controller.Word().SetTypingCaretMode(focused && shared_->options.editable);
     if (!focused) {
+      pending_touch_tap_.reset();
+      active_touch_ids_.clear();
       resize_drag_.reset();
       visual_resize_drag_.reset();
       drag_pointer_id_.reset();
@@ -4620,6 +4681,14 @@ private:
   int click_count_ = 0;
   std::optional<double> blink_start_;
   bool caret_visible_ = true;
+  struct PendingTouchTap {
+    std::int64_t pointer_id = 0;
+    Point down_pos{};
+    int click_count = 1;
+    bool shift = false;
+  };
+  std::optional<PendingTouchTap> pending_touch_tap_;
+  std::vector<std::int64_t> active_touch_ids_;
 };
 
 struct WordRichSurfaceModifier {
@@ -4659,6 +4728,7 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
   auto cursor_kind = UseState<PointerCursorKind>(
       options.editable ? PointerCursorKind::Text : PointerCursorKind::Default);
   auto app_handle = UseApplication();
+  auto editor_handle = UseViewHandle();
 
   auto shared_state = UseState(std::make_shared<WordEditorState>(WordEditorState{
       .controller = controller,
@@ -4668,6 +4738,7 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
       .content_height = content_h,
       .cursor_kind = cursor_kind,
       .clipboard = app_handle.Clipboard(),
+      .editor_handle = editor_handle,
   }));
   std::shared_ptr<WordEditorState> shared = shared_state;
   shared->controller = controller;
@@ -4677,6 +4748,7 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
   shared->content_height = content_h;
   shared->cursor_kind = cursor_kind;
   shared->clipboard = app_handle.Clipboard();
+  shared->editor_handle = editor_handle;
 
   const float h_val = content_h;
   const PointerCursorKind cur_cursor = cursor_kind;
@@ -4692,6 +4764,7 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
       Grow(),
       CrossAlign(CrossAxisAlignment::Stretch),
       Focusable{},
+      editor_handle,
       PointerCursor(cur_cursor),
       FileDropTarget::Accepts(FileDropOptions{.extensions = {"png", "jpg", "jpeg"}, .allows_multiple = false}),
       WordRichSurfaceModifier{shared, WordPaintLabels{

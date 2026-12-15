@@ -1,5 +1,6 @@
 #include "internal/view_surfaces.h"
 #include "internal/view_chrome.h"
+#include "internal/view_mobile.h"
 #include "internal/paint.h"
 #include "internal/opc.h"
 #include "internal/text_util.h"
@@ -1210,9 +1211,83 @@ public:
       return std::nullopt;
     };
 
+    const bool is_touch = (event.device_kind == PointerDeviceKind::Touch);
+    if (is_touch) {
+      if (event.type == PointerEventType::Down) {
+        if (std::find(active_touch_ids_.begin(), active_touch_ids_.end(), event.pointer_id) == active_touch_ids_.end()) {
+          active_touch_ids_.push_back(event.pointer_id);
+        }
+        if (active_touch_ids_.size() >= 2) {
+          touch_stage_pending_.reset();
+          drag_mode_ = StageDragMode::None;
+          drag_pointer_id_.reset();
+          return PointerResult::Ignored;
+        }
+      } else if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
+        std::erase(active_touch_ids_, event.pointer_id);
+      }
+    }
+
+    if (touch_stage_pending_ &&
+        (touch_stage_pending_->pointer_id == event.pointer_id || event.type == PointerEventType::Cancel)) {
+      if (event.type == PointerEventType::Cancel) {
+        touch_stage_pending_.reset();
+        return PointerResult::Ignored;
+      }
+      if (event.type == PointerEventType::Move) {
+        const float dx = event.position.x - touch_stage_pending_->down_pos.x;
+        const float dy = event.position.y - touch_stage_pending_->down_pos.y;
+        if (dx * dx + dy * dy < 64.0F) {
+          return PointerResult::Observe;
+        }
+        if (touch_stage_pending_->hit_el.has_value()) {
+          const TouchStagePending p = *touch_stage_pending_;
+          touch_stage_pending_.reset();
+          drag_mode_ = StageDragMode::Move;
+          drag_pointer_id_ = event.pointer_id;
+          drag_el_ = *p.hit_el;
+          drag_group_ = p.cur_sel;
+          drag_start_pt_ = p.down_pos;
+          orig_rect_pt_ = p.orig_rect_pt;
+          live_rect_pt_ = p.orig_rect_pt;
+          drag_delta_pt_ = {0.0, 0.0};
+          active_guides_.clear();
+          dirty_paint_ = true;
+          InvalidatePaint();
+          return PointerResult::Capture;
+        }
+        if (touch_stage_pending_->swiping) {
+          return PointerResult::Handled;
+        }
+        if (shared_->controller.Zoom() <= 1.05F && std::fabs(dx) > 12.0F && std::fabs(dx) > std::fabs(dy) * 1.3F) {
+          touch_stage_pending_->swiping = true;
+          return PointerResult::CancelTarget;
+        }
+        return PointerResult::Observe;
+      }
+      if (event.type == PointerEventType::Up) {
+        const TouchStagePending p = *touch_stage_pending_;
+        touch_stage_pending_.reset();
+        if (!p.hit_el.has_value()) {
+          const float dx = event.position.x - p.down_pos.x;
+          const float dy = event.position.y - p.down_pos.y;
+          if (std::fabs(dx) > 48.0F && std::fabs(dx) > std::fabs(dy) * 1.4F) {
+            if (dx < 0.0F) {
+              shared_->controller.Presentation().NextSlide();
+            } else {
+              shared_->controller.Presentation().PrevSlide();
+            }
+            return PointerResult::Handled;
+          }
+        }
+        return PointerResult::Handled;
+      }
+    }
+
     if (event.type == PointerEventType::Down) {
       drag_mode_ = StageDragMode::None;
       drag_pointer_id_.reset();
+      touch_stage_pending_.reset();
       if (event.changed_button == PointerButton::Secondary) {
         if (auto hit = hit_test_element(event.position)) {
           shared_->controller.Presentation().SelectElement(hit);
@@ -1231,8 +1306,10 @@ public:
         if (auto sel = shared_->controller.Presentation().SelectedElementIndex(); sel && *sel < slide.elements.size()) {
           const RectPt rp = ResolveElementRectPt(slide, *sel, slide_w, slide_h, &pres.master);
           const Rect r = to_px(rp);
+          const float rot_slop = is_touch ? 14.0F : 8.0F;
+          const float handle_slop = is_touch ? 14.0F : 7.0F;
           const Point rot_hp{r.x + r.width * 0.5F, std::max(8.0F, r.y - 20.0F)};
-          if (std::fabs(event.position.x - rot_hp.x) <= 8.0F && std::fabs(event.position.y - rot_hp.y) <= 8.0F) {
+          if (std::fabs(event.position.x - rot_hp.x) <= rot_slop && std::fabs(event.position.y - rot_hp.y) <= rot_slop) {
             drag_mode_ = StageDragMode::Rotate;
             drag_pointer_id_ = event.pointer_id;
             drag_el_ = *sel;
@@ -1248,8 +1325,8 @@ public:
           }
           const auto handles = HandlePoints(r);
           for (std::size_t hi = 0; hi < handles.size(); ++hi) {
-            if (std::fabs(event.position.x - handles[hi].x) <= 7.0F &&
-                std::fabs(event.position.y - handles[hi].y) <= 7.0F) {
+            if (std::fabs(event.position.x - handles[hi].x) <= handle_slop &&
+                std::fabs(event.position.y - handles[hi].y) <= handle_slop) {
               drag_mode_ = static_cast<StageDragMode>(static_cast<int>(StageDragMode::ResizeNW) + static_cast<int>(hi));
               drag_pointer_id_ = event.pointer_id;
               drag_el_ = *sel;
@@ -1328,6 +1405,19 @@ public:
             shared_->close_inline_editor();
           }
 
+          if (is_touch) {
+            touch_stage_pending_ = TouchStagePending{
+                .pointer_id = event.pointer_id,
+                .down_pos = event.position,
+                .hit_el = *hit,
+                .cur_sel = cur_sel,
+                .orig_rect_pt = rp,
+            };
+            dirty_paint_ = true;
+            InvalidatePaint();
+            return PointerResult::Observe;
+          }
+
           drag_mode_ = StageDragMode::Move;
           drag_pointer_id_ = event.pointer_id;
           drag_el_ = *hit;
@@ -1343,11 +1433,21 @@ public:
           return PointerResult::Capture;
         }
 
-        // 3. Clicked empty canvas -> deselect & begin Marquee drag selection
+        // 3. Clicked empty canvas -> deselect & begin Marquee drag selection (or touch swipe observe)
         if (shared_->inline_edit_active && shared_->close_inline_editor) {
           shared_->close_inline_editor();
         }
         shared_->controller.Presentation().SelectElement(std::nullopt);
+        if (is_touch) {
+          touch_stage_pending_ = TouchStagePending{
+              .pointer_id = event.pointer_id,
+              .down_pos = event.position,
+              .hit_el = std::nullopt,
+          };
+          dirty_paint_ = true;
+          InvalidatePaint();
+          return PointerResult::Observe;
+        }
         drag_mode_ = StageDragMode::Marquee;
         drag_pointer_id_ = event.pointer_id;
         drag_start_pt_ = event.position;
@@ -1821,6 +1921,16 @@ private:
   std::chrono::steady_clock::time_point last_click_time_{};
   std::optional<std::size_t> last_click_el_;
   std::optional<Point> last_hover_pos_;
+  struct TouchStagePending {
+    std::int64_t pointer_id = 0;
+    Point down_pos{};
+    std::optional<std::size_t> hit_el;
+    std::vector<std::size_t> cur_sel;
+    RectPt orig_rect_pt{};
+    bool swiping = false;
+  };
+  std::optional<TouchStagePending> touch_stage_pending_;
+  std::vector<std::int64_t> active_touch_ids_;
 };
 
 struct SlideStageModifier {
@@ -2452,6 +2562,7 @@ struct SlideshowShared {
   State<int> ink_version;
   std::shared_ptr<std::unordered_map<std::size_t, std::vector<InkStroke>>> strokes_by_slide;
   std::function<void(std::shared_ptr<const OfficeDocument>, OfficeVideo, Point)> open_media_player;
+  bool compact = false;
 };
 
 std::size_t CountSlideEntranceAnimations(const Slide& sl) {
@@ -2555,6 +2666,93 @@ public:
       }
     }
 
+    auto try_activate_media_or_link = [&](Point pos) -> bool {
+      if (shared_->screen_blank == 0 && shared_->open_media_player) {
+        auto doc = ControllerAccess::SharedDoc(shared_->controller);
+        if (doc && doc->AsPresentation() && !doc->AsPresentation()->slides.empty()) {
+          const auto& pres = *doc->AsPresentation();
+          const std::size_t idx = std::min(shared_->controller.Presentation().ActiveSlideIndex(), pres.slides.size() - 1);
+          const Slide& slide = pres.slides[idx];
+          const Rect stage = ComputeStageRect(node.ContentBounds(), pres);
+          const double sw = std::max(100.0, pres.slide_width_pt);
+          const double sh = std::max(100.0, pres.slide_height_pt);
+          const float scale = static_cast<float>(stage.width / sw);
+          for (std::size_t i = slide.elements.size(); i-- > 0;) {
+            const auto& el = slide.elements[i];
+            if (el.kind != SlideElementKind::Video && el.kind != SlideElementKind::Audio) continue;
+            const RectPt rp = ResolveElementRectPt(slide, i, sw, sh, &pres.master);
+            const Rect r{stage.x + static_cast<float>(rp.x) * scale,
+                         stage.y + static_cast<float>(rp.y) * scale,
+                         static_cast<float>(rp.w) * scale,
+                         static_cast<float>(rp.h) * scale};
+            if (!r.Contains(pos)) continue;
+            OfficeVideo media_desc;
+            if (el.kind == SlideElementKind::Video && el.video) {
+              media_desc = *el.video;
+            } else if (el.kind == SlideElementKind::Audio && el.audio) {
+              media_desc.title = el.audio->title.empty() ? "Audio" : el.audio->title;
+              media_desc.source_path = el.audio->source_path;
+              media_desc.duration_text = el.audio->duration_text;
+              media_desc.mime_type = el.audio->mime_type;
+              media_desc.media_id = el.audio->media_id;
+            } else {
+              continue;
+            }
+            shared_->open_media_player(doc, std::move(media_desc), node.LocalToWindow(pos));
+            return true;
+          }
+        }
+      }
+      return shared_->screen_blank == 0 && links_.Activate(shared_->controller, pos);
+    };
+
+    if (ev.device_kind == PointerDeviceKind::Touch) {
+      if (ev.type == PointerEventType::Down &&
+          (ev.changed_button == PointerButton::Primary || ev.changed_button == PointerButton::None)) {
+        (void)shared_->player_handle.RequestFocus(false);
+        touch_down_id_ = ev.pointer_id;
+        touch_down_pos_ = ev.position;
+        return PointerResult::Capture;
+      }
+      if (touch_down_id_ && *touch_down_id_ == ev.pointer_id) {
+        if (ev.type == PointerEventType::Move) {
+          return PointerResult::Handled;
+        }
+        if (ev.type == PointerEventType::Cancel) {
+          touch_down_id_.reset();
+          return PointerResult::Ignored;
+        }
+        if (ev.type == PointerEventType::Up) {
+          const Point start = touch_down_pos_;
+          touch_down_id_.reset();
+          const float dx = ev.position.x - start.x;
+          const float dy = ev.position.y - start.y;
+          if (std::fabs(dx) > 48.0F && std::fabs(dx) > std::fabs(dy) * 1.3F) {
+            if (dx < 0.0F) {
+              AdvanceStepOrSlide();
+            } else {
+              shared_->screen_blank = 0;
+              shared_->controller.Presentation().PrevSlide();
+            }
+            return PointerResult::Handled;
+          }
+          if (dy > 72.0F && dy > std::fabs(dx) * 1.5F) {
+            shared_->controller.Presentation().SetPresenting(false);
+            return PointerResult::Handled;
+          }
+          if (!try_activate_media_or_link(ev.position)) {
+            if (shared_->compact && ev.position.x < node.ContentBounds().width * 0.30F) {
+              shared_->screen_blank = 0;
+              shared_->controller.Presentation().PrevSlide();
+            } else {
+              AdvanceStepOrSlide();
+            }
+          }
+          return PointerResult::Handled;
+        }
+      }
+    }
+
     if (ev.type == PointerEventType::Move) {
       hover_pos_ = ev.position;
       const bool laser = shared_->laser_enabled;
@@ -2564,43 +2762,7 @@ public:
     if (ev.type == PointerEventType::Down) {
       (void)shared_->player_handle.RequestFocus(false);
       if (ev.changed_button == PointerButton::Primary || ev.changed_button == PointerButton::None) {
-        if (shared_->screen_blank == 0 && shared_->open_media_player) {
-          auto doc = ControllerAccess::SharedDoc(shared_->controller);
-          if (doc && doc->AsPresentation() && !doc->AsPresentation()->slides.empty()) {
-            const auto& pres = *doc->AsPresentation();
-            const std::size_t idx = std::min(shared_->controller.Presentation().ActiveSlideIndex(), pres.slides.size() - 1);
-            const Slide& slide = pres.slides[idx];
-            const Rect stage = ComputeStageRect(node.ContentBounds(), pres);
-            const double sw = std::max(100.0, pres.slide_width_pt);
-            const double sh = std::max(100.0, pres.slide_height_pt);
-            const float scale = static_cast<float>(stage.width / sw);
-            for (std::size_t i = slide.elements.size(); i-- > 0;) {
-              const auto& el = slide.elements[i];
-              if (el.kind != SlideElementKind::Video && el.kind != SlideElementKind::Audio) continue;
-              const RectPt rp = ResolveElementRectPt(slide, i, sw, sh, &pres.master);
-              const Rect r{stage.x + static_cast<float>(rp.x) * scale,
-                           stage.y + static_cast<float>(rp.y) * scale,
-                           static_cast<float>(rp.w) * scale,
-                           static_cast<float>(rp.h) * scale};
-              if (!r.Contains(ev.position)) continue;
-              OfficeVideo media_desc;
-              if (el.kind == SlideElementKind::Video && el.video) {
-                media_desc = *el.video;
-              } else if (el.kind == SlideElementKind::Audio && el.audio) {
-                media_desc.title = el.audio->title.empty() ? "Audio" : el.audio->title;
-                media_desc.source_path = el.audio->source_path;
-                media_desc.duration_text = el.audio->duration_text;
-                media_desc.mime_type = el.audio->mime_type;
-                media_desc.media_id = el.audio->media_id;
-              } else {
-                continue;
-              }
-              shared_->open_media_player(doc, std::move(media_desc), node.LocalToWindow(ev.position));
-              return PointerResult::Handled;
-            }
-          }
-        }
-        if (shared_->screen_blank != 0 || !links_.Activate(shared_->controller, ev.position)) AdvanceStepOrSlide();
+        if (!try_activate_media_or_link(ev.position)) AdvanceStepOrSlide();
         return PointerResult::Handled;
       }
       if (ev.changed_button == PointerButton::Secondary) {
@@ -2803,6 +2965,8 @@ private:
   float trans_dir_ = 1.0F;
   std::chrono::steady_clock::time_point start_time_{std::chrono::steady_clock::now()};
   std::optional<Point> hover_pos_;
+  std::optional<std::int64_t> touch_down_id_;
+  Point touch_down_pos_{};
 };
 
 struct SlideshowCanvasModifier {
@@ -2892,6 +3056,8 @@ View SlideshowPlayerSurface(OfficeController controller) {
 
   std::shared_ptr<std::unordered_map<std::size_t, std::vector<InkStroke>>> strokes_map = strokes_holder;
 
+  const bool compact_slideshow = (ResolveOfficeViewport(controller) == ViewportClass::Compact);
+
   auto shared = std::make_shared<SlideshowShared>(SlideshowShared{
       .controller = controller,
       .player_handle = player_handle,
@@ -2928,6 +3094,7 @@ View SlideshowPlayerSurface(OfficeController controller) {
             std::move(opts));
         *media_layer = lid;
       },
+      .compact = compact_slideshow,
   });
 
   const bool laser_on = laser_enabled;
@@ -3057,56 +3224,83 @@ View SlideshowPlayerSurface(OfficeController controller) {
     }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
   }
 
-  View hud_bar = Row {
-    Spacer(),
-    Row {
-      hud_btn(UseString(strings::btn_prev), false, idx > 0, Color::Rgb(42, 48, 60),
-              [controller] { controller.Presentation().PrevSlide(); }, 62.0F),
-      Text(std::to_string(idx + 1) + " / " + std::to_string(total))
-          .Style(TextStyle{Font::Monospace(11.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(236, 240, 248)})
-          .With(Padding(EdgeInsets::Symmetric(4.0F, 0.0F))),
-      hud_btn(UseString(strings::btn_next), false, (idx + 1 < total) || (static_cast<std::size_t>(cur_steps) < total_anims),
-              Color::Rgb(42, 48, 60), advance_fn, 62.0F),
-      Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(Color::Rgb(62, 70, 84))),
-      Text(FormatElapsedMMSS(secs))
-          .Style(TextStyle{Font::Monospace(11.5F), Color::Rgb(176, 188, 206)})
-          .With(Padding(EdgeInsets::Symmetric(4.0F, 0.0F))),
-      hud_btn(UseString(strings::btn_laser) + " (L)", laser_on, true, Color::Rgb(220, 38, 38),
-              [laser_enabled, ink_tool] { const bool c = laser_enabled; laser_enabled = !c; ink_tool = 0; }, 80.0F),
-      hud_btn(UseString(strings::ppt_pen), cur_ink == 1, true, Color::Rgb(220, 38, 38),
-              [ink_tool, laser_enabled] { const int c = ink_tool; ink_tool = (c == 1 ? 0 : 1); laser_enabled = false; }, 64.0F),
-      hud_btn(UseString(strings::ppt_highlight), cur_ink == 2, true, Color::Rgb(202, 138, 4),
-              [ink_tool, laser_enabled] { const int c = ink_tool; ink_tool = (c == 2 ? 0 : 2); laser_enabled = false; }, 88.0F),
-      hud_btn(UseString(strings::ppt_clear), false, true, Color::Rgb(71, 85, 105),
-              [strokes_map, idx, ink_version] { strokes_map->erase(idx); const int iv = ink_version; ink_version = iv + 1; }, 68.0F),
-      hud_btn(UseString(strings::ppt_blank), cur_blank != 0, true, Color::Rgb(71, 85, 105),
-              [screen_blank] { const int c = screen_blank; screen_blank = (c + 1) % 3; }, 44.0F),
-      hud_btn(UseString(strings::ppt_presenter), presenter_mode, true, Color::Rgb(37, 99, 235),
-              [controller, presenter_mode] { controller.Presentation().SetPresenterViewMode(!presenter_mode); }, 78.0F),
-      (transition != SlideTransitionEffect::None)
-          ? View(Text(SlideTransitionLabel(transition))
-                     .Style(TextStyle{Font::System(10.0F), Color::Rgb(165, 180, 200)})
-                     .With(Padding(EdgeInsets::Symmetric(6.0F, 2.0F)),
-                           Background(Color::Rgb(34, 40, 52)), CornerRadius(4.0F)))
-          : View(Column {}.With(Frame{.width = 1.0F})),
-      (!static_cast<std::string>(bg_audio_title).empty())
-          ? hud_btn(std::string(static_cast<bool>(bg_audio_muted) ? "\xF0\x9F\x94\x87 " : "\xE2\x99\xAB ") +
-                        static_cast<std::string>(bg_audio_title),
-                    !static_cast<bool>(bg_audio_muted), true, Color::Rgb(79, 70, 229),
-                    [bg_audio_muted] { const bool m = bg_audio_muted; bg_audio_muted = !m; }, 132.0F)
-          : View(Column {}.With(Frame{.width = 1.0F})),
-      hud_btn(UseString(strings::btn_exit_show) + " (Esc)", true, true, Color::Rgb(210, 71, 38),
-              [controller] { controller.Presentation().SetPresenting(false); }, 96.0F),
-    }.With(
-        Spacing(6.0F),
-        Padding(EdgeInsets::Symmetric(10.0F, 8.0F)),
-        Background(Color::Rgb(20, 24, 32, 0.92F)),
-        Border(Color::Rgb(58, 66, 82), 1.0F),
-        CornerRadius(10.0F),
-        Shadow{.color = Color::Rgb(0, 0, 0, 0.36F), .blur_radius = 14.0F},
-        CrossAlign(CrossAxisAlignment::Center)),
-    Spacer(),
-  }.With(Padding(EdgeInsets::Symmetric(12.0F, 10.0F)), Background(Color::Rgb(12, 15, 20)));
+  View hud_bar = compact_slideshow
+      ? View(Row {
+          Spacer(),
+          Row {
+            hud_btn(UseString(strings::btn_prev), false, idx > 0, Color::Rgb(42, 48, 60),
+                    [controller] { controller.Presentation().PrevSlide(); }, 62.0F),
+            Text(std::to_string(idx + 1) + " / " + std::to_string(total))
+                .Style(TextStyle{Font::Monospace(11.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(236, 240, 248)})
+                .With(Padding(EdgeInsets::Symmetric(6.0F, 0.0F))),
+            hud_btn(UseString(strings::btn_next), false,
+                    (idx + 1 < total) || (static_cast<std::size_t>(cur_steps) < total_anims),
+                    Color::Rgb(42, 48, 60), advance_fn, 62.0F),
+            hud_btn(UseString(strings::btn_exit_show), true, true, Color::Rgb(210, 71, 38),
+                    [controller] { controller.Presentation().SetPresenting(false); }, 72.0F),
+          }.Key("office.slideshow.hud.compact")
+              .With(
+                  Spacing(6.0F),
+                  Padding(EdgeInsets::Symmetric(10.0F, 8.0F)),
+                  Background(Color::Rgb(20, 24, 32, 0.92F)),
+                  Border(Color::Rgb(58, 66, 82), 1.0F),
+                  CornerRadius(10.0F),
+                  CrossAlign(CrossAxisAlignment::Center)),
+          Spacer(),
+        }.With(
+            Padding(EdgeInsets::Symmetric(10.0F, 8.0F)),
+            SafeAreaPadding{.top = false, .right = false, .bottom = true, .left = false},
+            Background(Color::Rgb(12, 15, 20))))
+      : View(Row {
+          Spacer(),
+          Row {
+            hud_btn(UseString(strings::btn_prev), false, idx > 0, Color::Rgb(42, 48, 60),
+                    [controller] { controller.Presentation().PrevSlide(); }, 62.0F),
+            Text(std::to_string(idx + 1) + " / " + std::to_string(total))
+                .Style(TextStyle{Font::Monospace(11.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(236, 240, 248)})
+                .With(Padding(EdgeInsets::Symmetric(4.0F, 0.0F))),
+            hud_btn(UseString(strings::btn_next), false, (idx + 1 < total) || (static_cast<std::size_t>(cur_steps) < total_anims),
+                    Color::Rgb(42, 48, 60), advance_fn, 62.0F),
+            Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(Color::Rgb(62, 70, 84))),
+            Text(FormatElapsedMMSS(secs))
+                .Style(TextStyle{Font::Monospace(11.5F), Color::Rgb(176, 188, 206)})
+                .With(Padding(EdgeInsets::Symmetric(4.0F, 0.0F))),
+            hud_btn(UseString(strings::btn_laser) + " (L)", laser_on, true, Color::Rgb(220, 38, 38),
+                    [laser_enabled, ink_tool] { const bool c = laser_enabled; laser_enabled = !c; ink_tool = 0; }, 80.0F),
+            hud_btn(UseString(strings::ppt_pen), cur_ink == 1, true, Color::Rgb(220, 38, 38),
+                    [ink_tool, laser_enabled] { const int c = ink_tool; ink_tool = (c == 1 ? 0 : 1); laser_enabled = false; }, 64.0F),
+            hud_btn(UseString(strings::ppt_highlight), cur_ink == 2, true, Color::Rgb(202, 138, 4),
+                    [ink_tool, laser_enabled] { const int c = ink_tool; ink_tool = (c == 2 ? 0 : 2); laser_enabled = false; }, 88.0F),
+            hud_btn(UseString(strings::ppt_clear), false, true, Color::Rgb(71, 85, 105),
+                    [strokes_map, idx, ink_version] { strokes_map->erase(idx); const int iv = ink_version; ink_version = iv + 1; }, 68.0F),
+            hud_btn(UseString(strings::ppt_blank), cur_blank != 0, true, Color::Rgb(71, 85, 105),
+                    [screen_blank] { const int c = screen_blank; screen_blank = (c + 1) % 3; }, 44.0F),
+            hud_btn(UseString(strings::ppt_presenter), presenter_mode, true, Color::Rgb(37, 99, 235),
+                    [controller, presenter_mode] { controller.Presentation().SetPresenterViewMode(!presenter_mode); }, 78.0F),
+            (transition != SlideTransitionEffect::None)
+                ? View(Text(SlideTransitionLabel(transition))
+                           .Style(TextStyle{Font::System(10.0F), Color::Rgb(165, 180, 200)})
+                           .With(Padding(EdgeInsets::Symmetric(6.0F, 2.0F)),
+                                 Background(Color::Rgb(34, 40, 52)), CornerRadius(4.0F)))
+                : View(Column {}.With(Frame{.width = 1.0F})),
+            (!static_cast<std::string>(bg_audio_title).empty())
+                ? hud_btn(std::string(static_cast<bool>(bg_audio_muted) ? "\xF0\x9F\x94\x87 " : "\xE2\x99\xAB ") +
+                              static_cast<std::string>(bg_audio_title),
+                          !static_cast<bool>(bg_audio_muted), true, Color::Rgb(79, 70, 229),
+                          [bg_audio_muted] { const bool m = bg_audio_muted; bg_audio_muted = !m; }, 132.0F)
+                : View(Column {}.With(Frame{.width = 1.0F})),
+            hud_btn(UseString(strings::btn_exit_show) + " (Esc)", true, true, Color::Rgb(210, 71, 38),
+                    [controller] { controller.Presentation().SetPresenting(false); }, 96.0F),
+          }.With(
+              Spacing(6.0F),
+              Padding(EdgeInsets::Symmetric(10.0F, 8.0F)),
+              Background(Color::Rgb(20, 24, 32, 0.92F)),
+              Border(Color::Rgb(58, 66, 82), 1.0F),
+              CornerRadius(10.0F),
+              Shadow{.color = Color::Rgb(0, 0, 0, 0.36F), .blur_radius = 14.0F},
+              CrossAlign(CrossAxisAlignment::Center)),
+          Spacer(),
+        }.With(Padding(EdgeInsets::Symmetric(12.0F, 10.0F)), Background(Color::Rgb(12, 15, 20))));
 
   return Column {
     std::move(main_area),
