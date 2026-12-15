@@ -2330,6 +2330,157 @@ void TestFormulaEngineF4StatsDistributionsRegressionAndMatrix() {
   EXPECT(ws.CellAt(9, 10) && near_tol(ws.CellAt(9, 10)->numeric_value.value_or(0.0), 2.0, 1e-6));
 }
 
+void TestFormulaEngineF5MathTextInfoDatabaseAndEngineering() {
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("EngLab");
+  auto* wb = doc.AsWorkbook();
+  EXPECT(wb != nullptr);
+  auto& ws = wb->sheets[0];
+
+  // 1. Math & Trig
+  ws.SetCellInput(1, 1, "=MROUND(10, 3)");                  // 9
+  ws.SetCellInput(2, 1, "=CEILING.MATH(-5.5, 2, 1)");       // -6 (away from zero)
+  ws.SetCellInput(3, 1, "=FLOOR.MATH(-5.5, 2, 1)");         // -4 (toward zero)
+  ws.SetCellInput(4, 1, "=TRUNC(8.9456, 2)");               // 8.94
+  ws.SetCellInput(5, 1, "=QUOTIENT(17, 5)");                // 3
+  ws.SetCellInput(6, 1, "=GCD(24, 36, 60)");                // 12
+  ws.SetCellInput(7, 1, "=LCM(4, 6, 15)");                  // 60
+  ws.SetCellInput(8, 1, "=FACT(5)");                        // 120
+  ws.SetCellInput(9, 1, "=COMBIN(8, 2)");                   // 28
+  ws.SetCellInput(10, 1, "=PERMUT(5, 3)");                  // 60
+  ws.SetCellInput(11, 1, "=EVEN(3.1)");                     // 4
+  ws.SetCellInput(12, 1, "=ODD(-2.2)");                     // -3
+  ws.SetCellInput(13, 1, "=SUMSQ(3, 4)");                   // 25
+  ws.SetCellInput(14, 1, "=SUMXMY2({2,3,9}, {6,5,11})");    // 16+4+4 = 24
+  ws.SetCellInput(15, 1, "=DEGREES(ATAN2(1, 1))");          // 45
+  ws.SetCellInput(16, 1, "=SINH(0) + COSH(0)");             // 1
+  ws.SetCellInput(17, 1, "=ROMAN(2026)");                   // MMXXVI
+  ws.SetCellInput(18, 1, "=ARABIC(\"MMXXVI\")");            // 2026
+  ws.SetCellInput(19, 1, "=BASE(255, 16, 4)");              // 00FF
+  ws.SetCellInput(20, 1, "=DECIMAL(\"FF\", 16)");           // 255
+
+  // 2. Text & Information
+  ws.SetCellInput(1, 2, "=NUMBERVALUE(\"1.234,56%\", \",\", \".\")"); // 12.3456
+  ws.SetCellInput(2, 2, "=VALUETOTEXT(\"Hi\", 1)");                   // "\"Hi\""
+  ws.SetCellInput(3, 2, "=ARRAYTOTEXT({1,2;3,4}, 1)");                // "{1,2;3,4}"
+  ws.SetCellInput(4, 2, "=UNICODE(\"\xE4\xB8\xAD\")");                // 20013 (U+4E2D '中')
+  ws.SetCellInput(5, 2, "=UNICHAR(20013)");                           // "中"
+  ws.SetCellInput(6, 2, "=FIXED(1234.567, 1)");                       // "1,234.6"
+  ws.SetCellInput(7, 2, "=DOLLAR(-1234.5, 2)");                       // "($1,234.50)"
+  ws.SetCellInput(8, 2, "=T(\"abc\") & N(TRUE)");                     // "abc1"
+  ws.SetCellInput(9, 2, "=ENCODEURL(\"a b&c\")");                     // "a%20b%26c"
+  ws.SetCellInput(10, 2, "=ISERR(#DIV/0!)");                          // TRUE
+  ws.SetCellInput(11, 2, "=ISERR(#N/A)");                             // FALSE
+  ws.SetCellInput(12, 2, "=ISNA(#N/A)");                              // TRUE
+  ws.SetCellInput(13, 2, "=ISFORMULA(A1)");                           // TRUE
+  ws.SetCellInput(14, 2, "=ISEVEN(4) & ISODD(5)");                    // "TRUETRUE"
+  ws.SetCellInput(15, 2, "=ERROR.TYPE(#REF!)");                       // 4
+  ws.SetCellInput(16, 2, "=TYPE({1,2})");                             // 64
+  ws.SetCellInput(17, 2, "=CELL(\"address\", C5)");                   // "$C$5"
+
+  // 3. Database functions (Database in D1:F6, Criteria in H1:I3)
+  ws.SetCellInput(1, 4, "Tree");   ws.SetCellInput(1, 5, "Height"); ws.SetCellInput(1, 6, "Yield");
+  ws.SetCellInput(2, 4, "Apple");  ws.SetCellInput(2, 5, "18");     ws.SetCellInput(2, 6, "14");
+  ws.SetCellInput(3, 4, "Pear");   ws.SetCellInput(3, 5, "12");     ws.SetCellInput(3, 6, "10");
+  ws.SetCellInput(4, 4, "Cherry"); ws.SetCellInput(4, 5, "13");     ws.SetCellInput(4, 6, "9");
+  ws.SetCellInput(5, 4, "Apple");  ws.SetCellInput(5, 5, "14");     ws.SetCellInput(5, 6, "10");
+  ws.SetCellInput(6, 4, "Pear");   ws.SetCellInput(6, 5, "9");      ws.SetCellInput(6, 6, "8");
+  // Criteria: Tree="Apple" AND Height>15, OR Tree="Cherry" -> matches row 2 (Yield=14) and row 4 (Yield=9)
+  ws.SetCellInput(1, 8, "Tree");   ws.SetCellInput(1, 9, "Height");
+  ws.SetCellInput(2, 8, "Apple");  ws.SetCellInput(2, 9, ">15");
+  ws.SetCellInput(3, 8, "Cherry");
+  // Single-match criteria for DGET in H5:I6
+  ws.SetCellInput(5, 8, "Tree");   ws.SetCellInput(5, 9, "Height");
+  ws.SetCellInput(6, 8, "Apple");  ws.SetCellInput(6, 9, ">15");
+
+  ws.SetCellInput(8, 4, "=DSUM(D1:F6, \"Yield\", H1:I3)");     // 14 + 9 = 23
+  ws.SetCellInput(9, 4, "=DAVERAGE(D1:F6, 3, H1:I3)");         // 11.5
+  ws.SetCellInput(10, 4, "=DCOUNT(D1:F6, \"Yield\", H1:I3)");  // 2
+  ws.SetCellInput(11, 4, "=DMAX(D1:F6, \"Height\", H1:I3)");   // 18
+  ws.SetCellInput(12, 4, "=DMIN(D1:F6, \"Yield\", H1:I3)");    // 9
+  ws.SetCellInput(13, 4, "=DGET(D1:F6, \"Yield\", H5:I6)");    // 14
+
+  // 4. Base conversion, Bitwise, and Unit CONVERT
+  ws.SetCellInput(1, 11, "=DEC2HEX(255, 4)");                  // "00FF"
+  ws.SetCellInput(2, 11, "=HEX2DEC(\"FFFFFFFFFF\")");          // -1 (signed 40-bit two's complement)
+  ws.SetCellInput(3, 11, "=DEC2BIN(13, 8)");                   // "00001101"
+  ws.SetCellInput(4, 11, "=BIN2DEC(\"1111111111\")");          // -1 (signed 10-bit)
+  ws.SetCellInput(5, 11, "=BITAND(13, 25)");                   // 9
+  ws.SetCellInput(6, 11, "=BITOR(23, 10)");                    // 31
+  ws.SetCellInput(7, 11, "=BITXOR(5, 3)");                     // 6
+  ws.SetCellInput(8, 11, "=BITLSHIFT(4, 2)");                  // 16
+  ws.SetCellInput(9, 11, "=BITRSHIFT(13, 2)");                 // 3
+  ws.SetCellInput(10, 11, "=CONVERT(100, \"C\", \"F\")");      // 212
+  ws.SetCellInput(11, 11, "=CONVERT(1, \"mi\", \"km\")");      // 1.609344
+  ws.SetCellInput(12, 11, "=CONVERT(1, \"GB\", \"MB\")");      // 1024
+
+  wb->RecalculateFormulas();
+
+  auto near_tol = [](double a, double b, double tol) { return std::fabs(a - b) <= tol; };
+
+  // Verify 1: Math & Trig
+  EXPECT(ws.CellAt(1, 1) && Near(ws.CellAt(1, 1)->numeric_value.value_or(0.0), 9.0));
+  EXPECT(ws.CellAt(2, 1) && Near(ws.CellAt(2, 1)->numeric_value.value_or(0.0), -6.0));
+  EXPECT(ws.CellAt(3, 1) && Near(ws.CellAt(3, 1)->numeric_value.value_or(0.0), -4.0));
+  EXPECT(ws.CellAt(4, 1) && Near(ws.CellAt(4, 1)->numeric_value.value_or(0.0), 8.94));
+  EXPECT(ws.CellAt(5, 1) && Near(ws.CellAt(5, 1)->numeric_value.value_or(0.0), 3.0));
+  EXPECT(ws.CellAt(6, 1) && Near(ws.CellAt(6, 1)->numeric_value.value_or(0.0), 12.0));
+  EXPECT(ws.CellAt(7, 1) && Near(ws.CellAt(7, 1)->numeric_value.value_or(0.0), 60.0));
+  EXPECT(ws.CellAt(8, 1) && Near(ws.CellAt(8, 1)->numeric_value.value_or(0.0), 120.0));
+  EXPECT(ws.CellAt(9, 1) && Near(ws.CellAt(9, 1)->numeric_value.value_or(0.0), 28.0));
+  EXPECT(ws.CellAt(10, 1) && Near(ws.CellAt(10, 1)->numeric_value.value_or(0.0), 60.0));
+  EXPECT(ws.CellAt(11, 1) && Near(ws.CellAt(11, 1)->numeric_value.value_or(0.0), 4.0));
+  EXPECT(ws.CellAt(12, 1) && Near(ws.CellAt(12, 1)->numeric_value.value_or(0.0), -3.0));
+  EXPECT(ws.CellAt(13, 1) && Near(ws.CellAt(13, 1)->numeric_value.value_or(0.0), 25.0));
+  EXPECT(ws.CellAt(14, 1) && Near(ws.CellAt(14, 1)->numeric_value.value_or(0.0), 24.0));
+  EXPECT(ws.CellAt(15, 1) && near_tol(ws.CellAt(15, 1)->numeric_value.value_or(0.0), 45.0, 1e-6));
+  EXPECT(ws.CellAt(16, 1) && Near(ws.CellAt(16, 1)->numeric_value.value_or(0.0), 1.0));
+  EXPECT(ws.CellAt(17, 1) && ws.CellAt(17, 1)->DisplayText() == "MMXXVI");
+  EXPECT(ws.CellAt(18, 1) && Near(ws.CellAt(18, 1)->numeric_value.value_or(0.0), 2026.0));
+  EXPECT(ws.CellAt(19, 1) && ws.CellAt(19, 1)->DisplayText() == "00FF");
+  EXPECT(ws.CellAt(20, 1) && Near(ws.CellAt(20, 1)->numeric_value.value_or(0.0), 255.0));
+
+  // Verify 2: Text & Info
+  EXPECT(ws.CellAt(1, 2) && near_tol(ws.CellAt(1, 2)->numeric_value.value_or(0.0), 12.3456, 1e-6));
+  EXPECT(ws.CellAt(2, 2) && ws.CellAt(2, 2)->DisplayText() == "\"Hi\"");
+  EXPECT(ws.CellAt(3, 2) && ws.CellAt(3, 2)->DisplayText() == "{1,2;3,4}");
+  EXPECT(ws.CellAt(4, 2) && Near(ws.CellAt(4, 2)->numeric_value.value_or(0.0), 20013.0));
+  EXPECT(ws.CellAt(5, 2) && ws.CellAt(5, 2)->DisplayText() == "\xE4\xB8\xAD");
+  EXPECT(ws.CellAt(6, 2) && ws.CellAt(6, 2)->DisplayText() == "1,234.6");
+  EXPECT(ws.CellAt(7, 2) && ws.CellAt(7, 2)->DisplayText() == "($1,234.50)");
+  EXPECT(ws.CellAt(8, 2) && ws.CellAt(8, 2)->DisplayText() == "abc1");
+  EXPECT(ws.CellAt(9, 2) && ws.CellAt(9, 2)->DisplayText() == "a%20b%26c");
+  EXPECT(ws.CellAt(10, 2) && ws.CellAt(10, 2)->bool_value == true);
+  EXPECT(ws.CellAt(11, 2) && ws.CellAt(11, 2)->bool_value == false);
+  EXPECT(ws.CellAt(12, 2) && ws.CellAt(12, 2)->bool_value == true);
+  EXPECT(ws.CellAt(13, 2) && ws.CellAt(13, 2)->bool_value == true);
+  EXPECT(ws.CellAt(14, 2) && ws.CellAt(14, 2)->DisplayText() == "TRUETRUE");
+  EXPECT(ws.CellAt(15, 2) && Near(ws.CellAt(15, 2)->numeric_value.value_or(0.0), 4.0));
+  EXPECT(ws.CellAt(16, 2) && Near(ws.CellAt(16, 2)->numeric_value.value_or(0.0), 64.0));
+  EXPECT(ws.CellAt(17, 2) && ws.CellAt(17, 2)->DisplayText() == "$C$5");
+
+  // Verify 3: Database
+  EXPECT(ws.CellAt(8, 4) && Near(ws.CellAt(8, 4)->numeric_value.value_or(0.0), 23.0));
+  EXPECT(ws.CellAt(9, 4) && Near(ws.CellAt(9, 4)->numeric_value.value_or(0.0), 11.5));
+  EXPECT(ws.CellAt(10, 4) && Near(ws.CellAt(10, 4)->numeric_value.value_or(0.0), 2.0));
+  EXPECT(ws.CellAt(11, 4) && Near(ws.CellAt(11, 4)->numeric_value.value_or(0.0), 18.0));
+  EXPECT(ws.CellAt(12, 4) && Near(ws.CellAt(12, 4)->numeric_value.value_or(0.0), 9.0));
+  EXPECT(ws.CellAt(13, 4) && Near(ws.CellAt(13, 4)->numeric_value.value_or(0.0), 14.0));
+
+  // Verify 4: Base, Bitwise, CONVERT
+  EXPECT(ws.CellAt(1, 11) && ws.CellAt(1, 11)->DisplayText() == "00FF");
+  EXPECT(ws.CellAt(2, 11) && Near(ws.CellAt(2, 11)->numeric_value.value_or(0.0), -1.0));
+  EXPECT(ws.CellAt(3, 11) && ws.CellAt(3, 11)->DisplayText() == "00001101");
+  EXPECT(ws.CellAt(4, 11) && Near(ws.CellAt(4, 11)->numeric_value.value_or(0.0), -1.0));
+  EXPECT(ws.CellAt(5, 11) && Near(ws.CellAt(5, 11)->numeric_value.value_or(0.0), 9.0));
+  EXPECT(ws.CellAt(6, 11) && Near(ws.CellAt(6, 11)->numeric_value.value_or(0.0), 31.0));
+  EXPECT(ws.CellAt(7, 11) && Near(ws.CellAt(7, 11)->numeric_value.value_or(0.0), 6.0));
+  EXPECT(ws.CellAt(8, 11) && Near(ws.CellAt(8, 11)->numeric_value.value_or(0.0), 16.0));
+  EXPECT(ws.CellAt(9, 11) && Near(ws.CellAt(9, 11)->numeric_value.value_or(0.0), 3.0));
+  EXPECT(ws.CellAt(10, 11) && near_tol(ws.CellAt(10, 11)->numeric_value.value_or(0.0), 212.0, 1e-6));
+  EXPECT(ws.CellAt(11, 11) && near_tol(ws.CellAt(11, 11)->numeric_value.value_or(0.0), 1.609344, 1e-6));
+  EXPECT(ws.CellAt(12, 11) && near_tol(ws.CellAt(12, 11)->numeric_value.value_or(0.0), 1024.0, 1e-6));
+}
+
 } // namespace
 
 TEST_CASE("Spreadsheet: Structured sheets", "[spreadsheet]") { TestStructuredSheets(); }
@@ -2361,5 +2512,6 @@ TEST_CASE("Spreadsheet: F1 formula engine core syntax, array broadcasting, 3D an
 TEST_CASE("Spreadsheet: F2 lookup, dynamic array, GROUPBY/PIVOTBY, AGGREGATE and RAND functions", "[spreadsheet][formula]") { TestFormulaEngineF2LookupDynamicArrayAndAggregate(); }
 TEST_CASE("Spreadsheet: F3 financial TVM/depreciation and date/time functions", "[spreadsheet][formula]") { TestFormulaEngineF3FinancialAndDateTime(); }
 TEST_CASE("Spreadsheet: F4 statistics, probability distributions, regression and matrix functions", "[spreadsheet][formula]") { TestFormulaEngineF4StatsDistributionsRegressionAndMatrix(); }
+TEST_CASE("Spreadsheet: F5 math/trig, text/info, database, base/bitwise and CONVERT functions", "[spreadsheet][formula]") { TestFormulaEngineF5MathTextInfoDatabaseAndEngineering(); }
 
 } // namespace office_test

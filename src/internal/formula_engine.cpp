@@ -1193,6 +1193,30 @@ private:
         return *res;
       }
     }
+    if (fn == "mround" || fn == "ceiling.math" || fn == "floor.math" || fn == "trunc" || fn == "quotient" ||
+        fn == "even" || fn == "odd" || fn == "gcd" || fn == "lcm" || fn == "fact" || fn == "factdouble" ||
+        fn == "combin" || fn == "combina" || fn == "permut" ||
+        fn == "sumsq" || fn == "sumx2my2" || fn == "sumx2py2" || fn == "sumxmy2" ||
+        fn == "degrees" || fn == "radians" || fn == "asin" || fn == "acos" || fn == "atan" || fn == "atan2" ||
+        fn == "sinh" || fn == "cosh" || fn == "tanh" || fn == "asinh" || fn == "acosh" || fn == "atanh" ||
+        fn == "roman" || fn == "arabic" || fn == "base" || fn == "decimal" ||
+        fn == "numbervalue" || fn == "valuetotext" || fn == "arraytotext" ||
+        fn == "unicode" || fn == "unichar" || fn == "fixed" || fn == "dollar" || fn == "t" || fn == "n" ||
+        fn == "encodeurl" || fn == "iserr" || fn == "isna" || fn == "isformula" || fn == "iseven" ||
+        fn == "isodd" || fn == "isref" || fn == "error.type" || fn == "type" || fn == "cell" ||
+        fn == "dsum" || fn == "daverage" || fn == "dcount" || fn == "dcounta" || fn == "dmax" ||
+        fn == "dmin" || fn == "dget" || fn == "dproduct" || fn == "dstdev" || fn == "dstdevp" ||
+        fn == "dvar" || fn == "dvarp" ||
+        fn == "dec2hex" || fn == "dec2bin" || fn == "dec2oct" ||
+        fn == "hex2dec" || fn == "bin2dec" || fn == "oct2dec" ||
+        fn == "bin2hex" || fn == "hex2bin" || fn == "bin2oct" || fn == "oct2bin" ||
+        fn == "oct2hex" || fn == "hex2oct" ||
+        fn == "bitand" || fn == "bitor" || fn == "bitxor" || fn == "bitlshift" || fn == "bitrshift" ||
+        fn == "convert") {
+      if (auto res = internal::TryEvalMathTextEngFunction(fn, raw_args, MakeEvalContext())) {
+        return *res;
+      }
+    }
 
     if (fn == "map") {
       if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
