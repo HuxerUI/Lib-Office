@@ -1212,19 +1212,15 @@ public:
     };
 
     const bool is_touch = (event.device_kind == PointerDeviceKind::Touch);
-    if (is_touch) {
-      if (event.type == PointerEventType::Down) {
-        if (std::find(active_touch_ids_.begin(), active_touch_ids_.end(), event.pointer_id) == active_touch_ids_.end()) {
-          active_touch_ids_.push_back(event.pointer_id);
-        }
-        if (active_touch_ids_.size() >= 2) {
-          touch_stage_pending_.reset();
-          drag_mode_ = StageDragMode::None;
-          drag_pointer_id_.reset();
-          return PointerResult::Ignored;
-        }
-      } else if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
-        std::erase(active_touch_ids_, event.pointer_id);
+    if (is_touch && event.type == PointerEventType::Down) {
+      const bool second_finger =
+          (touch_stage_pending_.has_value() && touch_stage_pending_->pointer_id != event.pointer_id) ||
+          (drag_pointer_id_.has_value() && *drag_pointer_id_ != event.pointer_id);
+      if (second_finger) {
+        touch_stage_pending_.reset();
+        drag_mode_ = StageDragMode::None;
+        drag_pointer_id_.reset();
+        return PointerResult::Ignored;
       }
     }
 
@@ -1930,7 +1926,6 @@ private:
     bool swiping = false;
   };
   std::optional<TouchStagePending> touch_stage_pending_;
-  std::vector<std::int64_t> active_touch_ids_;
 };
 
 struct SlideStageModifier {
