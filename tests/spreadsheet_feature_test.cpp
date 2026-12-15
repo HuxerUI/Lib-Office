@@ -1813,6 +1813,165 @@ void TestFormulaDependencyGraphAndPcre2RegexFunctions() {
   EXPECT(ws.CellAt(7, 6) && ws.CellAt(7, 6)->type == CellValueType::Error && ws.CellAt(7, 6)->DisplayText() == "#VALUE!");
 }
 
+void TestFormulaEngineF1CoreSyntaxAndBroadcasting() {
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("Q1");
+  auto* wb = doc.AsWorkbook();
+  EXPECT(wb != nullptr);
+  wb->sheets[0].name = "Q1";
+
+  // Add Q2, Q3, Q4 sheets for 3D reference tests
+  wb->sheets.push_back(Worksheet{.name = "Q2"});
+  wb->sheets.push_back(Worksheet{.name = "Q3"});
+  wb->sheets.push_back(Worksheet{.name = "Q4"});
+
+  auto& q1 = wb->sheets[0];
+  auto& q2 = wb->sheets[1];
+  auto& q3 = wb->sheets[2];
+  auto& q4 = wb->sheets[3];
+
+  q1.SetCellInput(1, 1, "10");
+  q1.SetCellInput(2, 1, "20");
+  q1.SetCellInput(3, 1, "30");
+  q1.SetCellInput(4, 1, "40");
+  q1.SetCellInput(1, 2, "2");
+  q1.SetCellInput(2, 2, "3");
+  q1.SetCellInput(3, 2, "4");
+  q1.SetCellInput(4, 2, "5");
+  q1.SetCellInput(2, 3, "100");
+  q1.SetCellInput(2, 4, "200");
+
+  q2.SetCellInput(1, 1, "25");
+  q3.SetCellInput(1, 1, "35");
+  q4.SetCellInput(1, 1, "50");
+
+  // 1. Whole-column & whole-row references
+  q1.SetCellInput(6, 1, "=SUM(A:A)");
+  q1.SetCellInput(6, 2, "=COUNTA(B:B)");
+  q1.SetCellInput(6, 3, "=SUM(2:2)");
+
+  // 2. Postfix percent operator & error literals
+  q1.SetCellInput(7, 1, "=50%");
+  q1.SetCellInput(7, 2, "=A2*10%");
+  q1.SetCellInput(7, 3, "=(1+5%)^2");
+  q1.SetCellInput(7, 4, "=IFERROR(#N/A, 77)");
+  q1.SetCellInput(7, 5, "=IFNA(#DIV/0!, 99)");
+  q1.SetCellInput(7, 6, "=ISERROR(#VALUE!)");
+
+  // 3. Array constants & element-wise broadcasting + SUMPRODUCT array expressions
+  q1.SetCellInput(8, 1, "=SUM({1,2,3;4,5,6})");
+  q1.SetCellInput(8, 2, "=SUM({10,20,30}*2)");
+  q1.SetCellInput(8, 3, "=SUM((A1:A4>15)*(B1:B4))");
+  q1.SetCellInput(8, 4, "=SUMPRODUCT((A1:A4>=20)*(B1:B4))");
+  q1.SetCellInput(8, 5, "=SUM(IFERROR({10,20}/{2,0}, 5))");
+  q1.SetCellInput(8, 6, "=TEXTJOIN(\",\", TRUE, IF(A1:A4>20, \"Hi\", \"Lo\"))");
+
+  // 4. Spill range operator '#' (A10:A13 = 5, 10, 15, 20; keep A11:A13 clear!)
+  q1.SetCellInput(10, 1, "=SEQUENCE(4, 1, 5, 5)");
+  q1.SetCellInput(10, 3, "=SUM(A10#)");
+  q1.SetCellInput(10, 4, "=SUM(A10#*2)");
+
+  // 5. 3D cross-sheet references (placed on row 15 so A10:A13 spill is unobstructed)
+  q1.SetCellInput(15, 1, "=SUM(Q1:Q4!A1)");
+  q1.SetCellInput(15, 2, "=AVERAGE('Q1':'Q4'!A1)");
+  q1.SetCellInput(15, 3, "=COUNTA('Q1:Q3'!A1)");
+
+  // 6. Excel 365 _xlfn. + _xlpm. prefixes
+  q1.SetCellInput(16, 1, "=_xlfn.LET(_xlpm.k, 12, _xlfn.LAMBDA(_xlpm.x, _xlpm.x * _xlpm.k)(5))");
+
+  // 7. Full structured table syntax: [#Headers], [#Totals], [#All], [[#Data],[Col1]:[Col2]], unqualified [@Col]
+  auto& ts = q2;
+  ts.SetCellInput(1, 2, "Item");
+  ts.SetCellInput(1, 3, "Price");
+  ts.SetCellInput(1, 4, "Qty");
+  ts.SetCellInput(1, 5, "Subtotal");
+  ts.SetCellInput(2, 2, "Pen");
+  ts.SetCellInput(2, 3, "10");
+  ts.SetCellInput(2, 4, "3");
+  ts.SetCellInput(2, 5, "=[@Price]*[@Qty]");
+  ts.SetCellInput(3, 2, "Book");
+  ts.SetCellInput(3, 3, "25");
+  ts.SetCellInput(3, 4, "2");
+  ts.SetCellInput(3, 5, "=[@Price]*[@Qty]");
+  ts.SetCellInput(4, 2, "Total");
+  ts.SetCellInput(4, 3, "35");
+  ts.SetCellInput(4, 4, "5");
+  ts.SetCellInput(4, 5, "=SUM(Orders[Subtotal])");
+  ts.tables.push_back(SheetTable{
+      .name = "Orders",
+      .display_name = "Orders",
+      .range = {{1, 2}, {4, 5}},
+      .columns = {"Item", "Price", "Qty", "Subtotal"},
+      .header = true,
+      .totals = true,
+  });
+  ts.SetCellInput(6, 2, "=COUNTA(Orders[#Headers])");
+  ts.SetCellInput(6, 3, "=SUM(Orders[#Totals])");
+  ts.SetCellInput(6, 4, "=SUM(Orders[[#Data],[Price]:[Qty]])");
+  ts.SetCellInput(6, 5, "=COUNTA(Orders[#All])");
+
+  wb->RecalculateFormulas();
+
+  // Verify 1: whole-col/row (note A6 itself is a formula in col A? wait: A6 is in col A so SUM(A:A) would be circular!
+  // Let's keep whole-column formula in col E/F instead!)
+  EXPECT(q1.CellAt(6, 1) && q1.CellAt(6, 1)->raw_value == "#CIRC!");
+  q1.SetCellInput(6, 1, "");
+  q1.SetCellInput(1, 6, "=SUM(A:A)");
+  q1.SetCellInput(2, 6, "=COUNTA(B:B)");
+  q1.SetCellInput(3, 6, "=SUM(2:2)");
+  wb->RecalculateFormulas();
+
+  // A1:A4 = 10+20+30+40 = 100, plus A10:A13 = 5+10+15+20 = 50, A11 = 120, A12 = 60 -> let's test clean column on Q3!
+  q3.SetCellInput(1, 2, "11");
+  q3.SetCellInput(2, 2, "22");
+  q3.SetCellInput(3, 2, "33");
+  q3.SetCellInput(1, 4, "=SUM(B:B)");
+  q3.SetCellInput(4, 1, "5");
+  q3.SetCellInput(4, 2, "6");
+  q3.SetCellInput(4, 3, "7");
+  q3.SetCellInput(5, 4, "=SUM(4:4)");
+  wb->RecalculateFormulas();
+
+  EXPECT(q3.CellAt(1, 4) && Near(q3.CellAt(1, 4)->numeric_value.value_or(0.0), 72.0)); // 11+22+33+6
+  EXPECT(q3.CellAt(5, 4) && Near(q3.CellAt(5, 4)->numeric_value.value_or(0.0), 18.0)); // 5+6+7
+
+  // Verify 2: % and error literals
+  EXPECT(q1.CellAt(7, 1) && Near(q1.CellAt(7, 1)->numeric_value.value_or(0.0), 0.5));
+  EXPECT(q1.CellAt(7, 2) && Near(q1.CellAt(7, 2)->numeric_value.value_or(0.0), 2.0));
+  EXPECT(q1.CellAt(7, 3) && Near(q1.CellAt(7, 3)->numeric_value.value_or(0.0), 1.1025));
+  EXPECT(q1.CellAt(7, 4) && Near(q1.CellAt(7, 4)->numeric_value.value_or(0.0), 77.0));
+  EXPECT(q1.CellAt(7, 5) && q1.CellAt(7, 5)->raw_value == "#DIV/0!");
+  EXPECT(q1.CellAt(7, 6) && q1.CellAt(7, 6)->bool_value == true);
+
+  // Verify 3: Array constants & broadcasting
+  EXPECT(q1.CellAt(8, 1) && Near(q1.CellAt(8, 1)->numeric_value.value_or(0.0), 21.0));
+  EXPECT(q1.CellAt(8, 2) && Near(q1.CellAt(8, 2)->numeric_value.value_or(0.0), 120.0));
+  EXPECT(q1.CellAt(8, 3) && Near(q1.CellAt(8, 3)->numeric_value.value_or(0.0), 12.0)); // 3+4+5
+  EXPECT(q1.CellAt(8, 4) && Near(q1.CellAt(8, 4)->numeric_value.value_or(0.0), 12.0));
+  EXPECT(q1.CellAt(8, 5) && Near(q1.CellAt(8, 5)->numeric_value.value_or(0.0), 10.0)); // 5 + 5
+  EXPECT(q1.CellAt(8, 6) && q1.CellAt(8, 6)->DisplayText() == "Lo,Lo,Hi,Hi");
+
+  // Verify 4: Spill range '#'
+  EXPECT(q1.CellAt(10, 3) && Near(q1.CellAt(10, 3)->numeric_value.value_or(0.0), 50.0));
+  EXPECT(q1.CellAt(10, 4) && Near(q1.CellAt(10, 4)->numeric_value.value_or(0.0), 100.0));
+
+  // Verify 5: 3D cross-sheet
+  EXPECT(q1.CellAt(15, 1) && Near(q1.CellAt(15, 1)->numeric_value.value_or(0.0), 120.0)); // 10+25+35+50
+  EXPECT(q1.CellAt(15, 2) && Near(q1.CellAt(15, 2)->numeric_value.value_or(0.0), 30.0));
+  EXPECT(q1.CellAt(15, 3) && Near(q1.CellAt(15, 3)->numeric_value.value_or(0.0), 3.0));
+
+  // Verify 6: _xlfn. + _xlpm.
+  EXPECT(q1.CellAt(16, 1) && Near(q1.CellAt(16, 1)->numeric_value.value_or(0.0), 60.0));
+
+  // Verify 7: Full structured table syntax
+  EXPECT(ts.CellAt(2, 5) && Near(ts.CellAt(2, 5)->numeric_value.value_or(0.0), 30.0));
+  EXPECT(ts.CellAt(3, 5) && Near(ts.CellAt(3, 5)->numeric_value.value_or(0.0), 50.0));
+  EXPECT(ts.CellAt(4, 5) && Near(ts.CellAt(4, 5)->numeric_value.value_or(0.0), 80.0));
+  EXPECT(ts.CellAt(6, 2) && Near(ts.CellAt(6, 2)->numeric_value.value_or(0.0), 4.0));   // 4 headers
+  EXPECT(ts.CellAt(6, 3) && Near(ts.CellAt(6, 3)->numeric_value.value_or(0.0), 120.0)); // 35+5+80
+  EXPECT(ts.CellAt(6, 4) && Near(ts.CellAt(6, 4)->numeric_value.value_or(0.0), 40.0));  // 10+3+25+2
+  EXPECT(ts.CellAt(6, 5) && Near(ts.CellAt(6, 5)->numeric_value.value_or(0.0), 16.0));  // 4x4 cells
+}
+
 } // namespace
 
 TEST_CASE("Spreadsheet: Structured sheets", "[spreadsheet]") { TestStructuredSheets(); }
@@ -1840,5 +1999,6 @@ TEST_CASE("Spreadsheet: Modern Excel OFFSET, VSTACK, TAKE, XIRR, CORREL, and LAM
 TEST_CASE("Spreadsheet: Structured tables, totals row, extended CF rules, and PDF sparklines", "[spreadsheet][table][cf][sparkline]") { TestStructuredTablesTotalsExtendedConditionalRulesAndPdfSparklines(); }
 TEST_CASE("Spreadsheet: Schema order, Scatter xVal/yVal, chained arrays, and protection regressions", "[spreadsheet][regression]") { TestSpreadsheetSchemaOrderScatterChainedArrayAndProtectionRegressions(); }
 TEST_CASE("Spreadsheet: Formula dependency graph and PCRE2 REGEX functions", "[spreadsheet][formula][regex]") { TestFormulaDependencyGraphAndPcre2RegexFunctions(); }
+TEST_CASE("Spreadsheet: F1 formula engine core syntax, array broadcasting, 3D and structured refs", "[spreadsheet][formula]") { TestFormulaEngineF1CoreSyntaxAndBroadcasting(); }
 
 } // namespace office_test

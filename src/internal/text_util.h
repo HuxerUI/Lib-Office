@@ -17,6 +17,10 @@ std::string ToLowerAscii(std::string_view s);
 
 std::size_t Utf8CharLen(unsigned char lead) noexcept;
 
+std::vector<std::size_t> Utf8CodepointStarts(std::string_view s);
+std::size_t Utf8CodepointCount(std::string_view s);
+std::string Utf8CodepointSubstr(std::string_view s, std::size_t cp_start, std::size_t cp_len);
+
 std::size_t Utf8ToUtf16Len(std::string_view utf8) noexcept;
 
 /// An offset inside a surrogate pair maps to the start of that code point.

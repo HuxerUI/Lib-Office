@@ -83,6 +83,34 @@ std::size_t Utf8CharLen(unsigned char lead) noexcept {
   return 1;
 }
 
+std::vector<std::size_t> Utf8CodepointStarts(std::string_view s) {
+  std::vector<std::size_t> offsets;
+  offsets.reserve(s.size());
+  for (std::size_t i = 0; i < s.size();) {
+    offsets.push_back(i);
+    const std::size_t len = Utf8CharLen(static_cast<unsigned char>(s[i]));
+    i = std::min(s.size(), i + len);
+  }
+  return offsets;
+}
+
+std::size_t Utf8CodepointCount(std::string_view s) {
+  std::size_t n = 0;
+  for (unsigned char b : s) {
+    if ((b & 0xC0U) != 0x80U) ++n;
+  }
+  return n;
+}
+
+std::string Utf8CodepointSubstr(std::string_view s, std::size_t cp_start, std::size_t cp_len) {
+  const auto starts = Utf8CodepointStarts(s);
+  if (cp_start >= starts.size() || cp_len == 0) return {};
+  const std::size_t b0 = starts[cp_start];
+  const std::size_t end_cp = (cp_len >= starts.size() - cp_start) ? starts.size() : (cp_start + cp_len);
+  const std::size_t b1 = (end_cp >= starts.size()) ? s.size() : starts[end_cp];
+  return std::string(s.substr(b0, b1 - b0));
+}
+
 std::size_t Utf8ToUtf16Len(std::string_view utf8) noexcept {
   std::size_t u16 = 0;
   std::size_t i = 0;
