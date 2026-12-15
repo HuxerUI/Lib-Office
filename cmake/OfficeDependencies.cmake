@@ -150,7 +150,9 @@ function(huxerui_office_attach_dependencies target_name)
         target_include_directories(huxerui_office_harfbuzz_static SYSTEM PUBLIC
             "${huxerui_office_harfbuzz_SOURCE_DIR}/src"
         )
-        if (NOT MSVC)
+        if (MSVC)
+            target_compile_options(huxerui_office_harfbuzz_static PRIVATE /bigobj)
+        else ()
             target_compile_options(huxerui_office_harfbuzz_static PRIVATE -w)
         endif ()
     endif ()
