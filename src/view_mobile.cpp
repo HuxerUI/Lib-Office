@@ -649,8 +649,12 @@ View FormatPopupCard(PopupContext ctx, OfficeController controller) {
           Background(pal.surface),
           Border(pal.hairline, 1.0F),
           CornerRadius(14.0F),
-          Shadow{.color = Color::Rgb(15, 23, 42, 0.22F), .offset = {0.0F, 4.0F}, .blur_radius = 18.0F},
-          CrossAlign(CrossAxisAlignment::Stretch));
+          Shadow{.color = Color::Rgb(15, 23, 42, 0.22F), .blur_radius = 18.0F},
+          CrossAlign(CrossAxisAlignment::Stretch),
+          Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
+              .Opacity(0.0F, 1.0F)
+              .Scale(0.94F, 1.0F)
+              .Offset({0.0F, 10.0F}, {}));
 }
 
 [[huxerui::composable]]
@@ -717,8 +721,12 @@ View InsertPopupCard(PopupContext ctx, OfficeController controller) {
           Background(pal.surface),
           Border(pal.hairline, 1.0F),
           CornerRadius(14.0F),
-          Shadow{.color = Color::Rgb(15, 23, 42, 0.22F), .offset = {0.0F, 4.0F}, .blur_radius = 18.0F},
-          CrossAlign(CrossAxisAlignment::Stretch));
+          Shadow{.color = Color::Rgb(15, 23, 42, 0.22F), .blur_radius = 18.0F},
+          CrossAlign(CrossAxisAlignment::Stretch),
+          Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
+              .Opacity(0.0F, 1.0F)
+              .Scale(0.94F, 1.0F)
+              .Offset({0.0F, 10.0F}, {}));
 }
 
 [[huxerui::composable]]
@@ -829,156 +837,176 @@ View CompactTopBarInner(OfficeController controller, OfficeRibbonCallbacks callb
 }
 
 [[huxerui::composable]]
-View CompactBottomBarInner(OfficeController controller) {
+View CompactImeAccessoryBarInner(OfficeController controller,
+                                 std::optional<ViewHandle> editor_focus_anchor,
+                                 std::function<Rect(float)> editor_bar_anchor_rect) {
   const DocumentFormat fmt = controller.Format();
   const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
-  auto sheets = UseBottomSheet();
   auto popup = UsePopup();
   auto ime_fmt_anchor = UseViewHandle();
   auto ime_ins_anchor = UseViewHandle();
   auto win = UseWindow();
 
+  const ActiveTextStyleState style_st = ReadActiveTextStyle(controller);
+  auto ime_text_btn = [&](std::string key, std::string label, bool active, FontWeight weight,
+                          FontSlant slant, TextDecoration deco, std::function<void()> on_tap,
+                          float min_w = 34.0F) {
+    return Row {
+      Text(std::move(label))
+          .LineLimit(1)
+          .Style(TextStyle{Font::System(13.0F).WithWeight(weight).WithSlant(slant),
+                           active ? pal.accent_ink : pal.ink, deco}),
+    }.Key(std::move(key))
+        .With(
+            Frame{.height = 34.0F, .min_width = min_w},
+            Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
+            MainAlign(MainAxisAlignment::Center),
+            CrossAlign(CrossAxisAlignment::Center),
+            Background(active ? pal.accent_soft : Color::Transparent()),
+            CornerRadius(8.0F),
+            TouchRipple(pal),
+            PointerCursor(PointerCursorKind::Hand))
+        .OnClick(std::move(on_tap));
+  };
+  auto ime_icon_btn = [&](std::string key, IconKind icon, bool active, std::function<void()> on_tap,
+                          std::optional<ViewHandle> anchor = std::nullopt) {
+    View btn = Row {
+      OfficeIcon(icon, active ? pal.accent : pal.ink_secondary, 17.0F),
+    }.Key(std::move(key))
+        .With(
+            Frame{.width = 36.0F, .height = 34.0F},
+            MainAlign(MainAxisAlignment::Center),
+            CrossAlign(CrossAxisAlignment::Center),
+            Background(active ? pal.accent_soft : Color::Transparent()),
+            CornerRadius(8.0F),
+            TouchRipple(pal),
+            PointerCursor(PointerCursorKind::Hand))
+        .OnClick(std::move(on_tap));
+    if (anchor.has_value()) {
+      btn = std::move(btn).With(*anchor);
+    }
+    return btn;
+  };
+
+  auto show_ime_popup = [popup, editor_focus_anchor, editor_bar_anchor_rect](
+                            const ViewHandle& fallback_anchor, float approx_x, PopupFactory factory) {
+    const PopupOptions opts{
+        .placement = {AnchorSide::Above, AnchorAlignment::Start},
+        .gap = 8.0F,
+        .viewport_margin = 8.0F,
+        .dismiss_on_outside_press = true,
+        .dismiss_on_cancel = true,
+        .retain_anchor_focus = true,
+    };
+    if (editor_focus_anchor.has_value() && editor_bar_anchor_rect) {
+      popup.ShowAtAnchor(*editor_focus_anchor, editor_bar_anchor_rect(approx_x), std::move(factory), opts);
+    } else {
+      popup.Show(fallback_anchor, std::move(factory), opts);
+    }
+  };
+
+  Views tools;
+  tools.Add(ime_icon_btn(
+      "office.mobile.ime.format", IconKind::Brush, false,
+      [show_ime_popup, ime_fmt_anchor, controller] {
+        show_ime_popup(ime_fmt_anchor, 6.0F,
+                       [controller](PopupContext ctx) -> View { return FormatPopupCard(ctx, controller); });
+      },
+      ime_fmt_anchor));
+  tools.Add(ime_icon_btn(
+      "office.mobile.ime.insert", IconKind::ParaPlus, false,
+      [show_ime_popup, ime_ins_anchor, controller] {
+        show_ime_popup(ime_ins_anchor, 45.0F,
+                       [controller](PopupContext ctx) -> View { return InsertPopupCard(ctx, controller); });
+      },
+      ime_ins_anchor));
+  tools.Add(Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(pal.hairline)));
+  tools.Add(ime_text_btn("office.mobile.ime.bold", "B", style_st.bold, FontWeight::Bold, FontSlant::Normal,
+                         TextDecoration::None, [controller] { ApplyTextFormatToggle(controller, 0); }, 32.0F));
+  tools.Add(ime_text_btn("office.mobile.ime.italic", "I", style_st.italic, FontWeight::SemiBold, FontSlant::Italic,
+                         TextDecoration::None, [controller] { ApplyTextFormatToggle(controller, 1); }, 32.0F));
+  tools.Add(ime_text_btn("office.mobile.ime.underline", "U", style_st.underline, FontWeight::SemiBold,
+                         FontSlant::Normal, TextDecoration::Underline,
+                         [controller] { ApplyTextFormatToggle(controller, 2); }, 32.0F));
+  if (fmt == DocumentFormat::Docx) {
+    tools.Add(ime_text_btn("office.mobile.ime.size_down", "A-", false, FontWeight::Medium, FontSlant::Normal,
+                           TextDecoration::None, [controller] { ApplyFontSizeDelta(controller, -1.0); }, 34.0F));
+    tools.Add(ime_text_btn("office.mobile.ime.size_up", "A+", false, FontWeight::SemiBold, FontSlant::Normal,
+                           TextDecoration::None, [controller] { ApplyFontSizeDelta(controller, 1.0); }, 34.0F));
+    tools.Add(ime_icon_btn("office.mobile.ime.bullet", IconKind::BulletList, false,
+                           [controller] { controller.Word().ToggleList(false); }));
+    tools.Add(ime_icon_btn("office.mobile.ime.numlist", IconKind::NumberList, false,
+                           [controller] { controller.Word().ToggleList(true); }));
+    tools.Add(ime_text_btn("office.mobile.ime.strike", "S", style_st.strikethrough, FontWeight::Medium,
+                           FontSlant::Normal, TextDecoration::StrikeThrough,
+                           [controller] { ApplyTextFormatToggle(controller, 3); }, 32.0F));
+  } else if (fmt == DocumentFormat::Xlsx) {
+    tools.Add(ime_icon_btn("office.mobile.ime.autosum", IconKind::AutoSum, false,
+                           [controller] { controller.Spreadsheet().AutoSumActiveCell(); }));
+    tools.Add(ime_text_btn("office.mobile.ime.num2", "0.00", false, FontWeight::Medium, FontSlant::Normal,
+                           TextDecoration::None,
+                           [controller] { controller.Spreadsheet().FormatNumber(NumberFormatPreset::Fixed2); }, 40.0F));
+    tools.Add(ime_text_btn("office.mobile.ime.pct", "%", false, FontWeight::SemiBold, FontSlant::Normal,
+                           TextDecoration::None,
+                           [controller] { controller.Spreadsheet().FormatNumber(NumberFormatPreset::Percent); }, 32.0F));
+    tools.Add(ime_icon_btn("office.mobile.ime.add_row", IconKind::RowPlus, false,
+                           [controller] { controller.Spreadsheet().InsertRowAtSelection(); }));
+    tools.Add(ime_icon_btn("office.mobile.ime.add_col", IconKind::ColPlus, false,
+                           [controller] { controller.Spreadsheet().InsertColumnAtSelection(); }));
+  } else if (fmt == DocumentFormat::Pptx) {
+    tools.Add(ime_text_btn("office.mobile.ime.size_down", "A-", false, FontWeight::Medium, FontSlant::Normal,
+                           TextDecoration::None, [controller] { ApplyFontSizeDelta(controller, -1.0); }, 34.0F));
+    tools.Add(ime_text_btn("office.mobile.ime.size_up", "A+", false, FontWeight::SemiBold, FontSlant::Normal,
+                           TextDecoration::None, [controller] { ApplyFontSizeDelta(controller, 1.0); }, 34.0F));
+    tools.Add(ime_icon_btn("office.mobile.ime.shape", IconKind::TextBox, false,
+                           [controller] { controller.Presentation().AddShape(SlideShapeKind::RoundedRect); }));
+    tools.Add(ime_icon_btn("office.mobile.ime.slide", IconKind::SlidePlus, false,
+                           [controller] { AddDefaultSlide(controller); }));
+  }
+
+  return Column {
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+    Row {
+      ScrollView(Row { std::move(tools) }.With(Spacing(3.0F), Padding(EdgeInsets{.right = 6.0F, .left = 10.0F}),
+                                               CrossAlign(CrossAxisAlignment::Center)))
+          .ScrollAxis(Axis::Horizontal)
+          .With(Grow(), Frame{.height = 42.0F}),
+      Column {}.With(Frame{.width = 1.0F, .height = 22.0F}, Background(pal.hairline)),
+      Row {
+        OfficeIcon(IconKind::ChevronDown, pal.ink_secondary, 18.0F),
+      }.Key("office.mobile.ime.dismiss")
+          .With(
+              Frame{.width = 40.0F, .height = 36.0F},
+              MainAlign(MainAxisAlignment::Center),
+              CrossAlign(CrossAxisAlignment::Center),
+              CornerRadius(8.0F),
+              TouchRipple(pal),
+              PointerCursor(PointerCursorKind::Hand))
+          .OnClick([win] { win.HideKeyboard(); }),
+    }.With(Frame{.height = 43.0F}, Spacing(4.0F), Padding(EdgeInsets{.right = 4.0F}),
+           CrossAlign(CrossAxisAlignment::Center)),
+  }.Key("office.mobile.ime_bar")
+      .With(
+          Background(pal.surface),
+          CrossAlign(CrossAxisAlignment::Stretch),
+          Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.16, .easing = Easing::EaseOut})}
+              .Opacity(0.0F, 1.0F)
+              .Offset({0.0F, 10.0F}, {}));
+}
+
+[[huxerui::composable]]
+View CompactBottomBarInner(OfficeController controller) {
+  const DocumentFormat fmt = controller.Format();
+  const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
+  auto sheets = UseBottomSheet();
+  auto win = UseWindow();
+
   const std::optional<Rect> kb = win.KeyboardBounds();
   if (kb.has_value() && kb->height > 1.0F) {
-    const ActiveTextStyleState style_st = ReadActiveTextStyle(controller);
-    auto ime_text_btn = [&](std::string key, std::string label, bool active, FontWeight weight,
-                            FontSlant slant, TextDecoration deco, std::function<void()> on_tap,
-                            float min_w = 34.0F) {
-      return Row {
-        Text(std::move(label))
-            .LineLimit(1)
-            .Style(TextStyle{Font::System(13.0F).WithWeight(weight).WithSlant(slant),
-                             active ? pal.accent_ink : pal.ink, deco}),
-      }.Key(std::move(key))
-          .With(
-              Frame{.height = 34.0F, .min_width = min_w},
-              Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
-              MainAlign(MainAxisAlignment::Center),
-              CrossAlign(CrossAxisAlignment::Center),
-              Background(active ? pal.accent_soft : Color::Transparent()),
-              CornerRadius(8.0F),
-              TouchRipple(pal),
-              PointerCursor(PointerCursorKind::Hand))
-          .OnClick(std::move(on_tap));
-    };
-    auto ime_icon_btn = [&](std::string key, IconKind icon, bool active, std::function<void()> on_tap,
-                            std::optional<ViewHandle> anchor = std::nullopt) {
-      View btn = Row {
-        OfficeIcon(icon, active ? pal.accent : pal.ink_secondary, 17.0F),
-      }.Key(std::move(key))
-          .With(
-              Frame{.width = 36.0F, .height = 34.0F},
-              MainAlign(MainAxisAlignment::Center),
-              CrossAlign(CrossAxisAlignment::Center),
-              Background(active ? pal.accent_soft : Color::Transparent()),
-              CornerRadius(8.0F),
-              TouchRipple(pal),
-              PointerCursor(PointerCursorKind::Hand))
-          .OnClick(std::move(on_tap));
-      if (anchor.has_value()) {
-        btn = std::move(btn).With(*anchor);
-      }
-      return btn;
-    };
-
-    Views tools;
-    tools.Add(ime_icon_btn(
-        "office.mobile.ime.format", IconKind::Brush, false,
-        [popup, ime_fmt_anchor, controller] {
-          popup.Show(ime_fmt_anchor,
-                     [controller](PopupContext ctx) -> View { return FormatPopupCard(ctx, controller); },
-                     PopupOptions{
-                         .placement = {AnchorSide::Above, AnchorAlignment::Start},
-                         .gap = 8.0F,
-                         .viewport_margin = 8.0F,
-                         .dismiss_on_outside_press = true,
-                         .dismiss_on_cancel = true,
-                         .retain_anchor_focus = true,
-                     });
-        },
-        ime_fmt_anchor));
-    tools.Add(ime_icon_btn(
-        "office.mobile.ime.insert", IconKind::ParaPlus, false,
-        [popup, ime_ins_anchor, controller] {
-          popup.Show(ime_ins_anchor,
-                     [controller](PopupContext ctx) -> View { return InsertPopupCard(ctx, controller); },
-                     PopupOptions{
-                         .placement = {AnchorSide::Above, AnchorAlignment::Start},
-                         .gap = 8.0F,
-                         .viewport_margin = 8.0F,
-                         .dismiss_on_outside_press = true,
-                         .dismiss_on_cancel = true,
-                         .retain_anchor_focus = true,
-                     });
-        },
-        ime_ins_anchor));
-    tools.Add(Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(pal.hairline)));
-    tools.Add(ime_text_btn("office.mobile.ime.bold", "B", style_st.bold, FontWeight::Bold, FontSlant::Normal,
-                           TextDecoration::None, [controller] { ApplyTextFormatToggle(controller, 0); }, 32.0F));
-    tools.Add(ime_text_btn("office.mobile.ime.italic", "I", style_st.italic, FontWeight::SemiBold, FontSlant::Italic,
-                           TextDecoration::None, [controller] { ApplyTextFormatToggle(controller, 1); }, 32.0F));
-    tools.Add(ime_text_btn("office.mobile.ime.underline", "U", style_st.underline, FontWeight::SemiBold,
-                           FontSlant::Normal, TextDecoration::Underline,
-                           [controller] { ApplyTextFormatToggle(controller, 2); }, 32.0F));
-    if (fmt == DocumentFormat::Docx) {
-      tools.Add(ime_text_btn("office.mobile.ime.size_down", "A-", false, FontWeight::Medium, FontSlant::Normal,
-                             TextDecoration::None, [controller] { ApplyFontSizeDelta(controller, -1.0); }, 34.0F));
-      tools.Add(ime_text_btn("office.mobile.ime.size_up", "A+", false, FontWeight::SemiBold, FontSlant::Normal,
-                             TextDecoration::None, [controller] { ApplyFontSizeDelta(controller, 1.0); }, 34.0F));
-      tools.Add(ime_icon_btn("office.mobile.ime.bullet", IconKind::BulletList, false,
-                             [controller] { controller.Word().ToggleList(false); }));
-      tools.Add(ime_icon_btn("office.mobile.ime.numlist", IconKind::NumberList, false,
-                             [controller] { controller.Word().ToggleList(true); }));
-      tools.Add(ime_text_btn("office.mobile.ime.strike", "S", style_st.strikethrough, FontWeight::Medium,
-                             FontSlant::Normal, TextDecoration::StrikeThrough,
-                             [controller] { ApplyTextFormatToggle(controller, 3); }, 32.0F));
-    } else if (fmt == DocumentFormat::Xlsx) {
-      tools.Add(ime_icon_btn("office.mobile.ime.autosum", IconKind::AutoSum, false,
-                             [controller] { controller.Spreadsheet().AutoSumActiveCell(); }));
-      tools.Add(ime_text_btn("office.mobile.ime.num2", "0.00", false, FontWeight::Medium, FontSlant::Normal,
-                             TextDecoration::None,
-                             [controller] { controller.Spreadsheet().FormatNumber(NumberFormatPreset::Fixed2); }, 40.0F));
-      tools.Add(ime_text_btn("office.mobile.ime.pct", "%", false, FontWeight::SemiBold, FontSlant::Normal,
-                             TextDecoration::None,
-                             [controller] { controller.Spreadsheet().FormatNumber(NumberFormatPreset::Percent); }, 32.0F));
-      tools.Add(ime_icon_btn("office.mobile.ime.add_row", IconKind::RowPlus, false,
-                             [controller] { controller.Spreadsheet().InsertRowAtSelection(); }));
-      tools.Add(ime_icon_btn("office.mobile.ime.add_col", IconKind::ColPlus, false,
-                             [controller] { controller.Spreadsheet().InsertColumnAtSelection(); }));
-    } else if (fmt == DocumentFormat::Pptx) {
-      tools.Add(ime_text_btn("office.mobile.ime.size_down", "A-", false, FontWeight::Medium, FontSlant::Normal,
-                             TextDecoration::None, [controller] { ApplyFontSizeDelta(controller, -1.0); }, 34.0F));
-      tools.Add(ime_text_btn("office.mobile.ime.size_up", "A+", false, FontWeight::SemiBold, FontSlant::Normal,
-                             TextDecoration::None, [controller] { ApplyFontSizeDelta(controller, 1.0); }, 34.0F));
-      tools.Add(ime_icon_btn("office.mobile.ime.shape", IconKind::TextBox, false,
-                             [controller] { controller.Presentation().AddShape(SlideShapeKind::RoundedRect); }));
-      tools.Add(ime_icon_btn("office.mobile.ime.slide", IconKind::SlidePlus, false,
-                             [controller] { AddDefaultSlide(controller); }));
+    if (fmt == DocumentFormat::Docx && controller.CompactEditMode()) {
+      return Column {}.Key("office.statusbar.compact.word_ime_owned");
     }
-
-    return Column {
-      Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
-      Row {
-        ScrollView(Row { std::move(tools) }.With(Spacing(3.0F), Padding(EdgeInsets::Symmetric(6.0F, 0.0F)),
-                                                 CrossAlign(CrossAxisAlignment::Center)))
-            .ScrollAxis(Axis::Horizontal)
-            .With(Grow(), Frame{.height = 42.0F}),
-        Column {}.With(Frame{.width = 1.0F, .height = 22.0F}, Background(pal.hairline)),
-        Row {
-          OfficeIcon(IconKind::ChevronDown, pal.ink_secondary, 18.0F),
-        }.Key("office.mobile.ime.dismiss")
-            .With(
-                Frame{.width = 40.0F, .height = 36.0F},
-                MainAlign(MainAxisAlignment::Center),
-                CrossAlign(CrossAxisAlignment::Center),
-                CornerRadius(8.0F),
-                TouchRipple(pal),
-                PointerCursor(PointerCursorKind::Hand))
-            .OnClick([win] { win.HideKeyboard(); }),
-      }.With(Frame{.height = 43.0F}, Spacing(4.0F), Padding(EdgeInsets{.right = 4.0F}),
-             CrossAlign(CrossAxisAlignment::Center)),
-    }.Key("office.mobile.ime_bar")
-        .With(Background(pal.surface), CrossAlign(CrossAxisAlignment::Stretch));
+    return CompactImeAccessoryBarInner(std::move(controller), std::nullopt, {});
   }
 
   auto make_nav_btn = [&](std::string key, std::string label, IconKind icon, bool primary, std::function<void()> on_tap) {
@@ -1031,7 +1059,12 @@ View CompactBottomBarInner(OfficeController controller) {
         SafeAreaPadding{.top = false, .right = false, .bottom = true, .left = false},
         CrossAlign(CrossAxisAlignment::Center)),
   }.Key("office.statusbar.compact")
-      .With(Background(pal.surface), CrossAlign(CrossAxisAlignment::Stretch));
+      .With(
+          Background(pal.surface),
+          CrossAlign(CrossAxisAlignment::Stretch),
+          Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.16, .easing = Easing::EaseOut})}
+              .Opacity(0.0F, 1.0F)
+              .Offset({0.0F, 8.0F}, {}));
 }
 
 [[huxerui::composable]]
@@ -1129,10 +1162,11 @@ View FloatingContextPillBody(PopupContext ctx, OfficeController controller) {
           Background(pal.surface),
           Border(pal.border_strong, 1.0F),
           CornerRadius(20.0F),
-          Shadow{.color = Color::Rgb(15, 23, 42, 0.24F), .offset = {0.0F, 4.0F}, .blur_radius = 16.0F},
-          Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.14, .easing = Easing::EaseOut})}
+          Shadow{.color = Color::Rgb(15, 23, 42, 0.24F), .blur_radius = 16.0F},
+          Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.16, .easing = Easing::EaseOut})}
               .Opacity(0.0F, 1.0F)
-              .Scale(0.92F, 1.0F));
+              .Scale(0.92F, 1.0F)
+              .Offset({0.0F, 6.0F}, {}));
 }
 
 [[huxerui::composable]]
@@ -1228,7 +1262,7 @@ View CompactDocumentViewportInner(OfficeController controller, View surface, Vie
                     Background(Color::Rgb(15, 23, 42, 0.82F)),
                     Border(Color::Rgb(255, 255, 255, 0.16F), 1.0F),
                     CornerRadius(16.0F),
-                    Shadow{.color = Color::Rgb(0, 0, 0, 0.25F), .offset = {0.0F, 3.0F}, .blur_radius = 10.0F},
+                    Shadow{.color = Color::Rgb(0, 0, 0, 0.25F), .blur_radius = 10.0F},
                     Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.16, .easing = Easing::EaseOut})}
                         .Opacity(0.0F, 1.0F)
                         .Scale(0.92F, 1.0F)),
@@ -1545,6 +1579,14 @@ View BuildCompactBottomBarView(OfficeController controller) {
       MakeSheetTheme(pal),
       CompactBottomBarInner(std::move(controller)),
   };
+}
+
+[[huxerui::composable]]
+View BuildCompactImeAccessoryBarView(OfficeController controller,
+                                     std::optional<ViewHandle> editor_focus_anchor,
+                                     std::function<Rect(float)> editor_bar_anchor_rect) {
+  return CompactImeAccessoryBarInner(std::move(controller), std::move(editor_focus_anchor),
+                                     std::move(editor_bar_anchor_rect));
 }
 
 [[huxerui::composable]]

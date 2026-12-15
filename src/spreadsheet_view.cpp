@@ -153,7 +153,6 @@ public:
   void OnFocusChanged(ViewNode&, bool focused, bool) override {
     if (!focused) {
       touch_pending_.reset();
-      active_touch_ids_.clear();
     }
     if (!focused && drag_pointer_id_) {
       drag_mode_ = DragMode::None;
@@ -207,19 +206,15 @@ public:
     const float sy = std::clamp<float>(shared_->scroll_y, 0.0F, m.max_scroll_y);
 
     const bool is_touch = (event.device_kind == PointerDeviceKind::Touch);
-    if (is_touch) {
-      if (event.type == PointerEventType::Down) {
-        if (std::find(active_touch_ids_.begin(), active_touch_ids_.end(), event.pointer_id) == active_touch_ids_.end()) {
-          active_touch_ids_.push_back(event.pointer_id);
-        }
-        if (active_touch_ids_.size() >= 2) {
-          touch_pending_.reset();
-          drag_mode_ = DragMode::None;
-          drag_pointer_id_.reset();
-          return PointerResult::Ignored;
-        }
-      } else if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
-        std::erase(active_touch_ids_, event.pointer_id);
+    if (is_touch && event.type == PointerEventType::Down) {
+      const bool second_finger =
+          (touch_pending_.has_value() && touch_pending_->pointer_id != event.pointer_id) ||
+          (drag_pointer_id_.has_value() && *drag_pointer_id_ != event.pointer_id);
+      if (second_finger) {
+        touch_pending_.reset();
+        drag_mode_ = DragMode::None;
+        drag_pointer_id_.reset();
+        return PointerResult::Ignored;
       }
     }
 
@@ -2280,7 +2275,7 @@ private:
     // 8 selection handles + compact quick-action buttons shown only when selected.
     const float sc = std::clamp(zoom, 0.55F, 2.0F);
     const Color frame_br = selected ? accent : (is_dark ? border_strong : Color::Rgb(217, 217, 217));
-    paint.DrawShadow(r, Color::Rgb(15, 23, 42, is_dark ? 0.30F : 0.08F), {0.0F, 2.0F}, 8.0F, 0.0F);
+    paint.DrawShadow(r, Color::Rgb(15, 23, 42, is_dark ? 0.30F : 0.08F), {}, 8.0F, 0.0F);
     paint.DrawRect(r, surface_bg);
     paint.DrawBorder(r, frame_br, StrokeStyle{.width = selected ? 1.5F : 0.9F});
 
@@ -2513,7 +2508,6 @@ private:
     bool panning = false;
   };
   std::optional<TouchCellPending> touch_pending_;
-  std::vector<std::int64_t> active_touch_ids_;
 };
 
 struct SpreadsheetGridModifier {

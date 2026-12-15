@@ -1,4 +1,5 @@
 #include "internal/view_surfaces.h"
+#include "internal/view_mobile.h"
 #include "internal/comments.h"
 #include "internal/controller_access.h"
 #include "internal/microtex_backend.h"
@@ -2082,6 +2083,8 @@ struct WordEditorState {
   std::shared_ptr<Clipboard> clipboard;
   ViewHandle editor_handle;
   WindowHandle window;
+  float ime_bar_height = 0.0F;
+  float viewport_height = 600.0F;
   bool last_ctx_is_table = false;
   std::size_t last_ctx_block = 0;
   std::size_t last_ctx_row = 0;
@@ -3323,6 +3326,7 @@ public:
   PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer& measurer) override {
     const Rect bounds = node.ContentBounds();
     if (bounds.width <= 0.0F) return PaintInvalidation::None;
+    shared_->viewport_height = bounds.height;
     client_->AttachNode(node);
     client_->SetViewportOrigin({bounds.x, bounds.y});
 
@@ -3525,21 +3529,23 @@ public:
 
   PointerResult OnPointer(ViewNode& node, const PointerEvent& event) override {
     if (!client_->Layout().valid) return PointerResult::Ignored;
+    if (shared_->ime_bar_height > 0.0F &&
+        event.position.y >= std::max(0.0F, node.ContentBounds().height - shared_->ime_bar_height)) {
+      return PointerResult::Ignored;
+    }
     const bool is_touch = (event.device_kind == PointerDeviceKind::Touch);
-    if (is_touch) {
-      if (event.type == PointerEventType::Down) {
-        if (std::find(active_touch_ids_.begin(), active_touch_ids_.end(), event.pointer_id) == active_touch_ids_.end()) {
-          active_touch_ids_.push_back(event.pointer_id);
-        }
-        if (active_touch_ids_.size() >= 2) {
-          pending_touch_tap_.reset();
-          resize_drag_.reset();
-          visual_resize_drag_.reset();
-          drag_pointer_id_.reset();
-          return PointerResult::Ignored;
-        }
-      } else if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
-        std::erase(active_touch_ids_, event.pointer_id);
+    if (is_touch && event.type == PointerEventType::Down) {
+      const bool second_finger =
+          (pending_touch_tap_.has_value() && pending_touch_tap_->pointer_id != event.pointer_id) ||
+          (drag_pointer_id_.has_value() && *drag_pointer_id_ != event.pointer_id) ||
+          (resize_drag_.has_value() && resize_drag_->pointer_id != event.pointer_id) ||
+          (visual_resize_drag_.has_value() && visual_resize_drag_->pointer_id != event.pointer_id);
+      if (second_finger) {
+        pending_touch_tap_.reset();
+        resize_drag_.reset();
+        visual_resize_drag_.reset();
+        drag_pointer_id_.reset();
+        return PointerResult::Ignored;
       }
     }
 
@@ -3979,7 +3985,6 @@ public:
     shared_->controller.Word().SetTypingCaretMode(focused && shared_->options.editable);
     if (!focused) {
       pending_touch_tap_.reset();
-      active_touch_ids_.clear();
       resize_drag_.reset();
       visual_resize_drag_.reset();
       drag_pointer_id_.reset();
@@ -4015,7 +4020,9 @@ public:
     if (!doc || !doc->AsWord()) return;
     const WordDocument& word = *doc->AsWord();
 
-    const Rect bounds = node.ContentBounds();
+    const Rect full_bounds = node.ContentBounds();
+    const Rect bounds{full_bounds.x, full_bounds.y, full_bounds.width,
+                      std::max(0.0F, full_bounds.height - shared_->ime_bar_height)};
     const float scroll_x = shared_->scroll_x.Metrics().offset;
     const float scroll_y = shared_->scroll.Metrics().offset;
     const Rect visible{scroll_x, scroll_y, bounds.width, bounds.height};
@@ -4035,7 +4042,7 @@ public:
       if (!pg.paper_rect.Intersects(visible)) continue;
       if (layout.page_mode) {
         paint.DrawShadow(pg.paper_rect, Color::Rgb(15, 23, 42, is_dark_desk ? 0.45F : 0.12F),
-                         {0.0F, 2.5F}, is_dark_desk ? 18.0F : 12.0F, 0.0F);
+                         {}, is_dark_desk ? 18.0F : 12.0F, 0.0F);
       }
       paint.DrawRect(pg.paper_rect, paper_bg);
       if (layout.page_mode) {
@@ -4788,7 +4795,7 @@ public:
         const Color br = selected ? accent : Color::Rgb(218, 224, 234);
         paint.DrawLine({right_edge - 4.0F, anchor_y + 10.0F}, {card_x, cy + 12.0F},
                        Color{bar_col.red, bar_col.green, bar_col.blue, 0.55F}, StrokeStyle{.width = 0.9F});
-        paint.DrawShadow(card, Color::Rgb(15, 23, 42, 0.08F), {0.0F, 2.0F}, 6.0F, 4.0F);
+        paint.DrawShadow(card, Color::Rgb(15, 23, 42, 0.08F), {}, 6.0F, 4.0F);
         paint.DrawRect(card, Color::White(), CornerRadii{4.0F});
         paint.DrawRect({card.x, card.y, 3.0F, card.height}, bar_col, CornerRadii{4.0F, 0.0F, 0.0F, 4.0F});
         paint.DrawBorder(card, br, StrokeStyle{.width = selected ? 1.5F : 0.85F}, CornerRadii{4.0F});
@@ -4998,7 +5005,6 @@ private:
     bool was_flinging = false;
   };
   std::optional<PendingTouchTap> pending_touch_tap_;
-  std::vector<std::int64_t> active_touch_ids_;
 };
 
 struct WordRichSurfaceModifier {
@@ -5069,6 +5075,12 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
   shared->editor_handle = editor_handle;
   shared->window = win;
 
+  const ViewportClass vp = ResolveOfficeViewport(controller);
+  const std::optional<Rect> kb = win.KeyboardBounds();
+  const bool show_embedded_ime_bar = (vp == ViewportClass::Compact && options.editable &&
+                                      kb.has_value() && kb->height > 1.0F);
+  shared->ime_bar_height = show_embedded_ime_bar ? 44.0F : 0.0F;
+
   const float h_val = content_h;
   const float w_val = content_w;
   const PointerCursorKind cur_cursor = cursor_kind;
@@ -5084,8 +5096,18 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
                          .Controller(Axis::Horizontal, scroll_x)
                          .With(ScrollBar(), Grow(), Background(Color::Transparent()));
 
+  Views editor_children;
+  editor_children.Add(std::move(scroll_body));
+  if (show_embedded_ime_bar) {
+    editor_children.Add(BuildCompactImeAccessoryBarView(
+        controller, editor_handle,
+        [shared](float x) -> Rect {
+          return Rect{x, std::max(0.0F, shared->viewport_height - 44.0F), 36.0F, 44.0F};
+        }));
+  }
+
   return Column {
-    std::move(scroll_body),
+    std::move(editor_children),
   }.With(
       Grow(),
       CrossAlign(CrossAxisAlignment::Stretch),

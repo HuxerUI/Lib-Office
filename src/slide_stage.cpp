@@ -1692,7 +1692,7 @@ public:
         if (primary_sel && *primary_sel == idx) {
           for (const Point hp : HandlePoints(sr)) {
             const Rect hr{hp.x - 4.0F, hp.y - 4.0F, 8.0F, 8.0F};
-            paint.DrawShadow(hr, Color::Rgb(15, 23, 42, 0.18F), {0.0F, 1.0F}, 2.0F, 4.0F);
+            paint.DrawShadow(hr, Color::Rgb(15, 23, 42, 0.18F), {}, 2.0F, 4.0F);
             paint.DrawRect(hr, Color::White(), CornerRadii{4.0F});
             paint.DrawBorder(hr, handle_stroke, StrokeStyle{.width = 1.25F}, CornerRadii{4.0F});
           }
@@ -1700,7 +1700,7 @@ public:
           const Point rot_hp{sr.x + sr.width * 0.5F, std::max(8.0F, sr.y - 20.0F)};
           paint.DrawLine({sr.x + sr.width * 0.5F, sr.y}, rot_hp, handle_stroke, StrokeStyle{.width = 1.0F});
           paint.DrawShadow({rot_hp.x - 5.0F, rot_hp.y - 5.0F, 10.0F, 10.0F}, Color::Rgb(15, 23, 42, 0.18F),
-                           {0.0F, 1.0F}, 2.0F, 5.0F);
+                           {}, 2.0F, 5.0F);
           paint.DrawRect({rot_hp.x - 5.0F, rot_hp.y - 5.0F, 10.0F, 10.0F}, Color::White(), CornerRadii{5.0F});
           paint.DrawBorder({rot_hp.x - 5.0F, rot_hp.y - 5.0F, 10.0F, 10.0F}, ppt_sel, StrokeStyle{.width = 1.35F},
                            CornerRadii{5.0F});
@@ -2443,7 +2443,7 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
   const bool stage_dark = (controller.ThemeMode() == OfficeThemeMode::Dark);
   View stage = Column {}.Key("office.slide.stage").With(
       Border(stage_pal.border_strong, 1.0F),
-      Shadow{.color = Color::Rgb(15, 23, 42, stage_dark ? 0.42F : 0.18F), .offset = {0.0F, 3.0F}, .blur_radius = 20.0F},
+      Shadow{.color = Color::Rgb(15, 23, 42, stage_dark ? 0.42F : 0.18F), .blur_radius = 20.0F},
       Focusable{},
       stage_handle,
       PointerCursor(cur_cursor),

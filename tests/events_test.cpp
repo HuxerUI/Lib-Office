@@ -1782,6 +1782,14 @@ void TestMobileStageBGesturesHudLongPressAndSlideshowUi() {
   ui.Pump(std::chrono::milliseconds(1000));
   ui.Pump();
 
+  // Regression: after 2-finger pinch zoom (even when TransformGesture steals pointers), single-finger touch tap MUST still select cells!
+  const CellSelection before_tap = responsive_ui_ctrl.Spreadsheet().ActiveCellSelection();
+  ui.TapAt({grid_box.x + 180.0F, grid_box.y + 180.0F},
+           {.device_kind = PointerDeviceKind::Touch, .pointer_id = 25});
+  ui.PumpAndSettle();
+  const CellSelection after_tap = responsive_ui_ctrl.Spreadsheet().ActiveCellSelection();
+  EXPECT(after_tap.anchor_row != before_tap.anchor_row || after_tap.anchor_col != before_tap.anchor_col);
+
   // LongPressGesture (hold 600ms) opens mobile floating context pill (not a BottomSheet) and Escape dismisses it
   ui.SendPointer({.type = PointerEventType::Down, .pointer_id = 31, .position = g_center,
                   .device_kind = PointerDeviceKind::Touch, .changed_button = PointerButton::Primary,
@@ -1889,34 +1897,50 @@ void TestMobileKeyboardAccessoryBarAndDrawerSwitchUi() {
   responsive_ui_ctrl.Load(std::move(word_doc));
   ui.PumpAndSettle();
 
-  // Show keyboard -> Keyboard Accessory Bar appears instead of hiding all controls!
+  // Focus Word surface first and verify tapping the embedded IME accessory bar preserves editor focus & TextInput session!
+  const Rect word_box = ui.Find(UiSelector::Key("office.mobile.gesture_surface")).One().bounds;
+  ui.TapAt({word_box.x + 80.0F, word_box.y + 40.0F}, {.device_kind = PointerDeviceKind::Touch, .pointer_id = 71});
+  ui.Pump(std::chrono::milliseconds(250));
+  ui.Pump();
+  EXPECT(ui.ActiveTextInput().has_value());
+
+  // Show keyboard -> Keyboard Accessory Bar appears inside Word's focusable subtree!
   ui.SetWindowMetrics(WindowMetrics{.viewport = {390.0F, 540.0F}, .keyboard_bounds = Rect{0.0F, 540.0F, 390.0F, 304.0F}});
-  ui.PumpAndSettle();
+  ui.Pump(std::chrono::milliseconds(250));
+  ui.Pump();
   EXPECT(ui.Find(UiSelector::Key("office.mobile.ime_bar")).Exists());
   EXPECT(ui.Find(UiSelector::Key("office.mobile.ime.bold")).Exists());
   EXPECT(ui.Find(UiSelector::Key("office.mobile.ime.format")).Exists());
   EXPECT(ui.Find(UiSelector::Key("office.mobile.ime.insert")).Exists());
   EXPECT(ui.Find(UiSelector::Key("office.mobile.ime.dismiss")).Exists());
 
-  // Tapping Bold on the IME accessory bar applies formatting immediately while keeping the accessory bar visible
+  // Tapping Bold on the IME accessory bar applies formatting immediately WITHOUT losing focus / ending TextInput!
   const bool was_bold = responsive_ui_ctrl.Word().ActiveRunStyle().bold;
   ui.Find(UiSelector::Key("office.mobile.ime.bold")).Tap();
-  ui.PumpAndSettle();
+  ui.Pump(std::chrono::milliseconds(250));
+  ui.Pump();
   EXPECT(responsive_ui_ctrl.Word().ActiveRunStyle().bold != was_bold);
+  EXPECT(ui.ActiveTextInput().has_value());
   EXPECT(ui.Find(UiSelector::Key("office.mobile.ime_bar")).Exists());
 
-  // Tapping Format / Insert on the IME accessory bar opens anchored Popups above the bar without hiding IME
+  // Tapping Format / Insert on the IME accessory bar opens anchored Popups above the bar WITHOUT losing focus!
   ui.Find(UiSelector::Key("office.mobile.ime.format")).Tap();
-  ui.PumpAndSettle();
+  ui.Pump(std::chrono::milliseconds(250));
+  ui.Pump();
   EXPECT(ui.Find(UiSelector::Key("office.mobile.popup.format")).Exists());
+  EXPECT(ui.ActiveTextInput().has_value());
   ui.PressKey(Key::Escape);
-  ui.PumpAndSettle();
+  ui.Pump(std::chrono::milliseconds(250));
+  ui.Pump();
 
   ui.Find(UiSelector::Key("office.mobile.ime.insert")).Tap();
-  ui.PumpAndSettle();
+  ui.Pump(std::chrono::milliseconds(250));
+  ui.Pump();
   EXPECT(ui.Find(UiSelector::Key("office.mobile.popup.insert")).Exists());
+  EXPECT(ui.ActiveTextInput().has_value());
   ui.PressKey(Key::Escape);
-  ui.PumpAndSettle();
+  ui.Pump(std::chrono::milliseconds(250));
+  ui.Pump();
 
   // 2. Switch to Excel and PPT cleanly in Compact DrawerLayout (regression for StartDrawer empty view crash)
   auto wb = OfficeDocument::CreateWorkbook("SwitchSheet");

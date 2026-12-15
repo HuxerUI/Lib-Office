@@ -1599,7 +1599,7 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
               Frame{.width = thumb_w, .height = thumb_h},
               Border(is_cur ? pal.accent : pal.border_strong, is_cur ? 2.0F : 1.0F),
               CornerRadius(3.0F),
-              Shadow{.color = Color::Rgb(15, 23, 42, 0.08F), .offset = {0.0F, 1.0F}, .blur_radius = 4.0F}),
+              Shadow{.color = Color::Rgb(15, 23, 42, 0.08F), .blur_radius = 4.0F}),
         }.Key(i).With(
             Spacing(4.0F),
             Padding(EdgeInsets::Symmetric(4.0F, 4.0F)),

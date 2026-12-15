@@ -2129,6 +2129,7 @@ ThemeDefinition MakeAppDrawerTheme(const ShellPalette& pal) {
   style.minimum_width = 248.0F;
   style.minimum_content_width = 10000.0F;
   style.modal_content_reveal = 48.0F;
+  style.edge_drag_width = 0.0F;
   style.corner_radius = 16.0F;
   style.motion = DrawerMotion{
       .open = TweenSpec{.duration = 0.28, .easing = Easing::EaseOut},
@@ -2254,8 +2255,12 @@ View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, Sh
                   Background(pal.surface),
                   Border(pal.border, 1.0F),
                   CornerRadius(12.0F),
-                  Shadow{.color = Color::Rgb(15, 23, 42, 0.20F), .offset = {0.0F, 6.0F}, .blur_radius = 20.0F},
-                  ScrollBar());
+                  Shadow{.color = Color::Rgb(15, 23, 42, 0.20F), .blur_radius = 20.0F},
+                  ScrollBar(),
+                  Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
+                      .Opacity(0.0F, 1.0F)
+                      .Scale(0.94F, 1.0F)
+                      .Offset({0.0F, -8.0F}, {}));
         },
         PopupOptions{
             .placement = {AnchorSide::Below, AnchorAlignment::End},
@@ -2378,8 +2383,12 @@ View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, Sh
                         Background(pal.surface),
                         Border(pal.border, 1.0F),
                         CornerRadius(12.0F),
-                        Shadow{.color = Color::Rgb(15, 23, 42, 0.20F), .offset = {0.0F, 6.0F}, .blur_radius = 20.0F},
-                        ScrollBar());
+                        Shadow{.color = Color::Rgb(15, 23, 42, 0.20F), .blur_radius = 20.0F},
+                        ScrollBar(),
+                        Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
+                            .Opacity(0.0F, 1.0F)
+                            .Scale(0.94F, 1.0F)
+                            .Offset({0.0F, -8.0F}, {}));
               },
               PopupOptions{
                   .placement = {AnchorSide::Below, AnchorAlignment::Start},
@@ -2736,7 +2745,11 @@ View App() {
                   Border(pal.border, 1.0F),
                   CornerRadius(8.0F),
                   Shadow{.color = Color::Rgb(15, 23, 42, 0.18F), .blur_radius = 16.0F},
-                  CrossAlign(CrossAxisAlignment::Stretch));
+                  CrossAlign(CrossAxisAlignment::Stretch),
+                  Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.15, .easing = Easing::EaseOut})}
+                      .Opacity(0.0F, 1.0F)
+                      .Scale(0.96F, 1.0F)
+                      .Offset({0.0F, -6.0F}, {}));
             },
             PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
       });
@@ -3099,7 +3112,10 @@ View App() {
         Border(pal.border, 1.0F),
         CornerRadius(10.0F),
         Shadow{.color = Color::Rgb(15, 23, 42, 0.28F), .blur_radius = 24.0F},
-        CrossAlign(CrossAxisAlignment::Stretch));
+        CrossAlign(CrossAxisAlignment::Stretch),
+        Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
+            .Opacity(0.0F, 1.0F)
+            .Scale(0.94F, 1.0F));
 
     return Stack {
       std::move(shell),
@@ -3209,7 +3225,10 @@ View App() {
       Border(pal.border, 1.0F),
       CornerRadius(10.0F),
       Shadow{.color = Color::Rgb(15, 23, 42, 0.28F), .blur_radius = 24.0F},
-      CrossAlign(CrossAxisAlignment::Stretch));
+      CrossAlign(CrossAxisAlignment::Stretch),
+      Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
+          .Opacity(0.0F, 1.0F)
+          .Scale(0.94F, 1.0F));
 
   return Stack {
     std::move(shell),
