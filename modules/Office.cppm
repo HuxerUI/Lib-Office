@@ -73,6 +73,7 @@ export namespace huxerui::office {
   using huxerui::office::OfficeEvents;
   using huxerui::office::OfficeExporter;
   using huxerui::office::OfficeInspectorView;
+  using huxerui::office::OfficeLayoutMode;
   using huxerui::office::OfficePackage;
   using huxerui::office::OfficeParagraph;
   using huxerui::office::OfficeResult;

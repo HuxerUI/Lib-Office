@@ -43,6 +43,18 @@ enum class OfficeThemeMode : std::uint8_t {
   EyeCare = 2,
 };
 
+/// @brief Responsive chrome density and breakpoint override for Office views.
+enum class OfficeLayoutMode : std::uint8_t {
+  /// Follows HuxerUI's active ViewportClass (Expanded >= 840dp, Medium 600-840dp, Compact < 600dp).
+  Auto = 0,
+  /// Full desktop layout with tabbed Ribbon, permanent sidebars, and desktop status bar.
+  Expanded = 1,
+  /// Tablet or split-screen layout with single-row adaptive toolbar and modal overlay drawers.
+  Medium = 2,
+  /// Phone layout with compact top bar, bottom 5-action bar, half-screen bottom sheets, and touch surfaces.
+  Compact = 3,
+};
+
 /// @brief Entry describing a recently opened or created Office document for the Backstage view.
 struct RecentDocumentEntry {
   /// Document display title.
@@ -254,6 +266,22 @@ public:
   /// @brief Switches the active visual theme mode across Ribbon, Status Bar, Inspector, and Canvas.
   /// @param mode Palette used by the editing surfaces.
   void SetThemeMode(OfficeThemeMode mode) const;
+
+  /// @brief Returns the active responsive layout mode override (Auto follows HuxerUI ViewportClass).
+  /// @return Current layout mode policy.
+  OfficeLayoutMode LayoutMode() const;
+
+  /// @brief Sets the responsive layout mode override (Auto, Expanded, Medium, or Compact).
+  /// @param mode Desired layout mode policy.
+  void SetLayoutMode(OfficeLayoutMode mode) const;
+
+  /// @brief Returns whether Compact (phone) mode is currently in active editing mode vs reading mode.
+  /// @return True when editing controls and touch keyboard editing are enabled in Compact layout.
+  bool CompactEditMode() const;
+
+  /// @brief Switches Compact (phone) mode between reading mode (false) and active editing mode (true).
+  /// @param editing True to enable interactive editing on Compact surfaces.
+  void SetCompactEditMode(bool editing) const;
 
   /// @brief Returns whether the Backstage File overlay is currently open.
   /// @return True when the File overlay is open.

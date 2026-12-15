@@ -484,6 +484,30 @@ void OfficeController::SetThemeMode(OfficeThemeMode mode) const {
   }
 }
 
+OfficeLayoutMode OfficeController::LayoutMode() const {
+  (void)impl_->ObserveUi();
+  return impl_->layout_mode;
+}
+
+void OfficeController::SetLayoutMode(OfficeLayoutMode mode) const {
+  if (impl_->layout_mode != mode) {
+    impl_->layout_mode = mode;
+    impl_->NotifyUiChanged();
+  }
+}
+
+bool OfficeController::CompactEditMode() const {
+  (void)impl_->ObserveUi();
+  return impl_->compact_edit_mode;
+}
+
+void OfficeController::SetCompactEditMode(bool editing) const {
+  if (impl_->compact_edit_mode != editing) {
+    impl_->compact_edit_mode = editing;
+    impl_->NotifyUiChanged();
+  }
+}
+
 WordPageViewMode WordController::PageView() const {
   (void)impl_->ObserveUi();
   return impl_->word_page_view;

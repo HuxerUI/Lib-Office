@@ -5,6 +5,7 @@
 #include "internal/paint.h"
 #include "internal/video.h"
 #include "internal/view_chrome.h"
+#include "internal/view_mobile.h"
 #include "internal/view_surfaces.h"
 
 #include <huxerui/app.h>
@@ -46,9 +47,10 @@ using namespace huxerui::office::internal;
 namespace strings = huxerui_office::strings;
 #define Tr(k) UseString(k)
 
+namespace {
+
 [[huxerui::composable]]
-View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbacks) {
-  ControllerAccess::BindEvents(controller, UseEvents());
+View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks callbacks) {
   const DocumentFormat fmt = controller.Format();
   const OfficeThemeMode theme_mode = controller.ThemeMode();
   const OfficePalette pal = PaletteFor(fmt, theme_mode);
@@ -2482,6 +2484,21 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
         CrossAlign(CrossAxisAlignment::Stretch)));
   }
   return Column { std::move(ribbon_col) }.With(CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+} // namespace
+
+[[huxerui::composable]]
+View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbacks) {
+  ControllerAccess::BindEvents(controller, UseEvents());
+  const ViewportClass vp = ResolveOfficeViewport(controller);
+  if (vp == ViewportClass::Compact) {
+    return BuildCompactTopBarView(std::move(controller), std::move(callbacks));
+  }
+  if (vp == ViewportClass::Medium) {
+    return BuildMediumRibbonView(std::move(controller), std::move(callbacks));
+  }
+  return BuildExpandedRibbonView(std::move(controller), std::move(callbacks));
 }
 
 

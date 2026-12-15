@@ -5,6 +5,7 @@
 #include "internal/paint.h"
 #include "internal/text_util.h"
 #include "internal/view_chrome.h"
+#include "internal/view_mobile.h"
 #include "internal/view_surfaces.h"
 
 #include <huxerui/app.h>
@@ -228,11 +229,8 @@ void ZoomSliderExtension::Update(ViewNode&, const ZoomSliderModifier& mod) {
   }
 }
 
-} // namespace
-
 [[huxerui::composable]]
-View OfficeStatusBar(OfficeController controller) {
-  ControllerAccess::BindEvents(controller, UseEvents());
+View BuildExpandedStatusBarView(OfficeController controller) {
   const DocumentFormat fmt = controller.Format();
   const OfficeThemeMode theme_mode = controller.ThemeMode();
   const OfficePalette pal = PaletteFor(fmt, theme_mode);
@@ -384,6 +382,21 @@ View OfficeStatusBar(OfficeController controller) {
       Background(pal.chrome_bg),
       Border(pal.hairline, 1.0F),
       CrossAlign(CrossAxisAlignment::Center));
+}
+
+} // namespace
+
+[[huxerui::composable]]
+View OfficeStatusBar(OfficeController controller) {
+  ControllerAccess::BindEvents(controller, UseEvents());
+  const ViewportClass vp = ResolveOfficeViewport(controller);
+  if (vp == ViewportClass::Compact) {
+    return BuildCompactBottomBarView(std::move(controller));
+  }
+  if (vp == ViewportClass::Medium) {
+    return BuildMediumStatusBarView(std::move(controller));
+  }
+  return BuildExpandedStatusBarView(std::move(controller));
 }
 
 [[huxerui::composable]]

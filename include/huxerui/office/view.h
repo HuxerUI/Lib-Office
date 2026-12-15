@@ -115,6 +115,8 @@ struct OfficeViewOptions {
   SpreadsheetViewOptions spreadsheet;
   /// Presentation surface options.
   PresentationViewOptions presentation;
+  /// Optional layout breakpoint override; Auto follows controller.LayoutMode() and HuxerUI ViewportClass.
+  OfficeLayoutMode layout_mode = OfficeLayoutMode::Auto;
 
   bool operator==(const OfficeViewOptions&) const = default;
 };
