@@ -932,10 +932,119 @@ View BuildCompactBottomBarView(OfficeController controller) {
 }
 
 [[huxerui::composable]]
+View BuildCompactFormulaBarView(OfficeController controller) {
+  const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx, controller.ThemeMode());
+  const CellSelection sel = controller.Spreadsheet().ActiveCellSelection();
+  const std::string addr = sel.Address();
+  const std::string live_text = controller.Spreadsheet().IsFormulaReferencePickActive()
+                                    ? controller.Spreadsheet().ActiveFormulaDraft()
+                                    : controller.Spreadsheet().ActiveFormulaBarText();
+  auto synced_key = UseState<std::string>("");
+  auto draft_val = UseState(TextEditingValue::FromText(live_text));
+  const std::string sync_sig = addr + "|" + live_text;
+  const std::string prev_sync = synced_key;
+  if (prev_sync != sync_sig) {
+    synced_key = sync_sig;
+    draft_val = TextEditingValue::FromText(live_text);
+  }
+
+  static constexpr std::array<const char*, 8> kQuickChips = {
+      "=", "SUM(", "AVERAGE(", "IF(", "XLOOKUP(", "$", ":", ",",
+  };
+  Views chip_row;
+  for (const char* tok : kQuickChips) {
+    std::string token(tok);
+    chip_row.Add(
+        Row {
+          Text(token).Style(TextStyle{Font::Monospace(11.5F).WithWeight(FontWeight::SemiBold), pal.accent_ink}),
+        }.Key("office.mobile.fx.chip." + token)
+            .With(
+                Frame{.height = 26.0F},
+                Padding(EdgeInsets::Symmetric(9.0F, 0.0F)),
+                CrossAlign(CrossAxisAlignment::Center),
+                Background(pal.accent_soft),
+                Border(pal.accent_border, 1.0F),
+                CornerRadius(13.0F),
+                PointerCursor(PointerCursorKind::Hand))
+            .OnClick([controller, draft_val, synced_key, addr, token] {
+              std::string cur = draft_val->text;
+              if (token == "=" && cur.empty()) {
+                cur = "=";
+              } else if (cur.empty() && token != "=" && token != "$" && token != ":" && token != ",") {
+                cur = "=" + token;
+              } else {
+                cur += token;
+              }
+              draft_val = TextEditingValue::FromText(cur);
+              synced_key = addr + "|" + cur;
+              if (!cur.empty() && cur.front() == '=') {
+                controller.Spreadsheet().SetFormulaEditingDraft(true, cur);
+              }
+            }));
+  }
+
+  auto commit = [controller, draft_val] {
+    controller.Spreadsheet().CommitFormulaBar(draft_val->text);
+    controller.Spreadsheet().SetFormulaEditingDraft(false, {});
+  };
+  auto input_theme = CompactInputTheme(pal.accent, false, 12.5F, FontWeight::Regular, pal.ink, 30.0F);
+
+  return Column {
+    ScrollView(Row { std::move(chip_row) }.With(Spacing(6.0F), Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
+                                                CrossAlign(CrossAxisAlignment::Center)))
+        .ScrollAxis(Axis::Horizontal)
+        .With(Frame{.height = 34.0F}, Background(pal.chrome_bg)),
+    Row {
+      Row {
+        Text(addr).Style(TextStyle{Font::Monospace(11.5F).WithWeight(FontWeight::SemiBold), pal.accent_ink}),
+      }.With(
+          Frame{.height = 30.0F, .min_width = 40.0F},
+          Padding(EdgeInsets::Symmetric(7.0F, 0.0F)),
+          MainAlign(MainAxisAlignment::Center),
+          CrossAlign(CrossAxisAlignment::Center),
+          Background(pal.accent_soft),
+          CornerRadius(6.0F)),
+      Theme(input_theme,
+            TextField(draft_val)
+                .Placeholder("fx")
+                .OnChanged([controller, draft_val, synced_key, addr](const TextEditingValue& v) {
+                  draft_val = v;
+                  synced_key = addr + "|" + v.text;
+                  if (!v.text.empty() && v.text.front() == '=') {
+                    controller.Spreadsheet().SetFormulaEditingDraft(true, v.text);
+                  } else {
+                    controller.Spreadsheet().SetFormulaEditingDraft(false, {});
+                  }
+                })
+                .OnSubmitted(commit)
+                .With(Grow())),
+      Row {
+        OfficeIcon(IconKind::Check, Color::White(), 14.0F),
+      }.Key("office.mobile.fx.commit")
+          .With(
+              Frame{.width = 32.0F, .height = 30.0F},
+              MainAlign(MainAxisAlignment::Center),
+              CrossAlign(CrossAxisAlignment::Center),
+              Background(pal.accent),
+              CornerRadius(6.0F),
+              PointerCursor(PointerCursorKind::Hand))
+          .OnClick(commit),
+    }.With(
+        Spacing(6.0F),
+        Padding(EdgeInsets::Symmetric(8.0F, 5.0F)),
+        Background(pal.surface),
+        Border(pal.hairline, 1.0F),
+        CrossAlign(CrossAxisAlignment::Center)),
+  }.Key("office.mobile.formula_bar")
+      .With(CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
 View BuildCompactSlideFilmstripView(OfficeController controller, bool editable) {
   const OfficePalette pal = PaletteFor(DocumentFormat::Pptx, controller.ThemeMode());
   const auto* pres = controller.Document() ? controller.Document()->AsPresentation() : nullptr;
   const std::size_t active_idx = controller.Presentation().ActiveSlideIndex();
+  const std::size_t total_slides = pres ? pres->slides.size() : 0;
 
   Views strip;
   if (pres) {
@@ -971,28 +1080,38 @@ View BuildCompactSlideFilmstripView(OfficeController controller, bool editable) 
     strip.Add(
         Row {
           Text("+").Style(TextStyle{Font::System(16.0F).WithWeight(FontWeight::Bold), pal.accent}),
-        }.With(
-            Frame{.width = 44.0F, .height = 50.0F},
-            MainAlign(MainAxisAlignment::Center),
-            CrossAlign(CrossAxisAlignment::Center),
-            Background(pal.surface_alt),
-            Border(pal.hairline, 1.0F),
-            CornerRadius(8.0F),
-            PointerCursor(PointerCursorKind::Hand))
+        }.Key("office.slide.filmstrip.add")
+            .With(
+                Frame{.width = 44.0F, .height = 50.0F},
+                MainAlign(MainAxisAlignment::Center),
+                CrossAlign(CrossAxisAlignment::Center),
+                Background(pal.surface_alt),
+                Border(pal.hairline, 1.0F),
+                CornerRadius(8.0F),
+                PointerCursor(PointerCursorKind::Hand))
             .OnClick([controller] { AddDefaultSlide(controller); }));
   }
 
-  return ScrollView(
-      Row { std::move(strip) }.With(
-          Spacing(6.0F),
-          Padding(EdgeInsets::Symmetric(8.0F, 6.0F)),
-          CrossAlign(CrossAxisAlignment::Center)))
-      .ScrollAxis(Axis::Horizontal)
-      .Key("office.slide.filmstrip")
+  return Row {
+    MiniIconToggle(IconKind::ChevronLeft, pal, false, active_idx > 0,
+                   [controller] { controller.Presentation().PrevSlide(); }, 28.0F),
+    ScrollView(
+        Row { std::move(strip) }.With(
+            Spacing(6.0F),
+            Padding(EdgeInsets::Symmetric(4.0F, 6.0F)),
+            CrossAlign(CrossAxisAlignment::Center)))
+        .ScrollAxis(Axis::Horizontal)
+        .With(Grow(), Frame{.height = 64.0F}),
+    MiniIconToggle(IconKind::ChevronRight, pal, false, total_slides > 0 && active_idx + 1 < total_slides,
+                   [controller] { controller.Presentation().NextSlide(); }, 28.0F),
+  }.Key("office.slide.filmstrip")
       .With(
           Frame{.height = 64.0F},
+          Spacing(4.0F),
+          Padding(EdgeInsets::Symmetric(6.0F, 0.0F)),
           Background(pal.chrome_bg),
-          Border(pal.hairline, 1.0F));
+          Border(pal.hairline, 1.0F),
+          CrossAlign(CrossAxisAlignment::Center));
 }
 
 #undef Tr

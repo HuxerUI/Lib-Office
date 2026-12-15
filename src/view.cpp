@@ -1636,10 +1636,43 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
   if (controller.BackstageOpen()) {
     return OfficeBackstageView(controller, PaletteFor(fmt, controller.ThemeMode()));
   }
+  const ViewportClass vp = ResolveOfficeViewport(controller, options.layout_mode);
+  const bool compact = (vp == ViewportClass::Compact);
+  auto on_pinch = [controller](const TransformEvent& ev) {
+    if (std::fabs(ev.scale - 1.0F) > 0.002F) {
+      controller.SetZoom(std::clamp(controller.Zoom() * ev.scale, 0.5F, 3.0F));
+    }
+  };
+
   if (fmt == DocumentFormat::Docx) {
+    if (compact) {
+      WordViewOptions word_opts = options.word;
+      word_opts.show_ruler = false;
+      word_opts.editable = options.word.editable && controller.CompactEditMode();
+      return Column { WordCanvasView(controller, word_opts) }
+          .Key("office.view.word.compact")
+          .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), TransformGesture{})
+          .On<TransformEvents::Changed>(on_pinch);
+    }
     return WordCanvasView(controller, options.word);
   }
   if (fmt == DocumentFormat::Xlsx) {
+    if (compact) {
+      SpreadsheetViewOptions sheet_opts = options.spreadsheet;
+      sheet_opts.row_height = std::max(options.spreadsheet.row_height, 38.0F);
+      sheet_opts.editable = options.spreadsheet.editable && controller.CompactEditMode();
+      Views col;
+      col.Add(Column { SpreadsheetGridView(controller, sheet_opts) }
+                  .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), TransformGesture{})
+                  .On<TransformEvents::Changed>(on_pinch));
+      if (sheet_opts.editable && controller.Spreadsheet().ShowFormulaBar()) {
+        col.Add(BuildCompactFormulaBarView(controller));
+      }
+      col.Add(SpreadsheetTabBar(controller, sheet_opts.editable));
+      return Column { std::move(col) }
+          .Key("office.view.sheet.compact")
+          .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+    }
     Views col;
     if (controller.Spreadsheet().ShowFormulaBar()) {
       col.Add(SpreadsheetFormulaBar(controller, options.spreadsheet.editable));
@@ -1651,6 +1684,19 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
   if (fmt == DocumentFormat::Pptx) {
     if (controller.Presentation().IsPresenting()) {
       return internal::SlideshowPlayerSurface(controller);
+    }
+    if (compact) {
+      const bool ppt_editable = options.presentation.editable && controller.CompactEditMode();
+      Views col;
+      col.Add(Column { SlideStageView(controller, ppt_editable) }
+                  .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), TransformGesture{})
+                  .On<TransformEvents::Changed>(on_pinch));
+      if (options.presentation.show_thumbnails && !controller.Presentation().SlideSorterMode()) {
+        col.Add(BuildCompactSlideFilmstripView(controller, ppt_editable));
+      }
+      return Column { std::move(col) }
+          .Key("office.view.slide.compact")
+          .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
     }
 
     Views stage_col;

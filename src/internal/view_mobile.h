@@ -27,6 +27,8 @@ View BuildMediumStatusBarView(OfficeController controller);
 
 View BuildCompactBottomBarView(OfficeController controller);
 
+View BuildCompactFormulaBarView(OfficeController controller);
+
 View BuildCompactSlideFilmstripView(OfficeController controller, bool editable);
 
 } // namespace huxerui::office::internal
