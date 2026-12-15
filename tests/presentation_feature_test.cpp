@@ -1423,6 +1423,45 @@ void TestPptMorphAlternateContentNotesAndConnectorZOrderRegressions() {
   EXPECT(reopened.Value().AsPresentation()->slides[0].transition == SlideTransitionEffect::Morph);
 }
 
+void TestPptPictureCropControllerClampingAndRoundTrip() {
+  std::cout << "Running TestPptPictureCropControllerClampingAndRoundTrip...\n";
+  OfficeController ctrl(OfficeDocument::CreatePresentation("CropDeck"));
+  auto ppt = ctrl.Presentation();
+  // Non-picture element cannot be cropped
+  EXPECT(!ppt.SetElementCrop(0, {0.1, 0.1, 0.1, 0.1}));
+
+  // Add 1x1 PNG picture
+  const std::vector<std::byte> png_stub = {
+      std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47},
+      std::byte{0x0D}, std::byte{0x0A}, std::byte{0x1A}, std::byte{0x0A},
+  };
+  EXPECT(ppt.AddImage(png_stub, "sample.png", "Hero Image"));
+  const std::size_t img_idx = ctrl.Document()->AsPresentation()->slides[0].elements.size() - 1;
+
+  // Apply crop + verify clamping when left + right > 0.90
+  EXPECT(ppt.SetElementCrop(img_idx, {.left = 0.6, .right = 0.6, .top = 0.15, .bottom = 0.15}));
+  const auto& clamped = ctrl.Document()->AsPresentation()->slides[0].elements[img_idx].crop;
+  EXPECT(clamped.left + clamped.right <= 0.901);
+  EXPECT(std::fabs(clamped.top - 0.15) < 0.001);
+
+  // Apply clean 10%x12% crop + Undo/Redo + PPTX round-trip
+  EXPECT(ppt.SetElementCrop(img_idx, {.left = 0.10, .right = 0.10, .top = 0.12, .bottom = 0.12}));
+  EXPECT(ctrl.Undo());
+  EXPECT(ctrl.Redo());
+  auto saved = ctrl.Document()->SaveToBytes();
+  EXPECT(saved.Succeeded());
+  auto reopened = OfficeDocument::Open(saved.Value());
+  EXPECT(reopened.Succeeded());
+  bool found_cropped_pic = false;
+  for (const auto& el : reopened.Value().AsPresentation()->slides[0].elements) {
+    if (el.kind == SlideElementKind::Picture && std::fabs(el.crop.left - 0.10) < 0.01 &&
+        std::fabs(el.crop.top - 0.12) < 0.01) {
+      found_cropped_pic = true;
+    }
+  }
+  EXPECT(found_cropped_pic);
+}
+
 } // namespace
 
 TEST_CASE("Presentation: Slide drawing styles", "[presentation]") { TestSlideDrawingStyles(); }
@@ -1443,5 +1482,6 @@ TEST_CASE("Presentation: Editable SmartArt layouts, nodes, and OOXML round-trip"
 TEST_CASE("Presentation: Gradient angle, snapping connectors, and media round-trip", "[presentation][gradient][connector]") { TestPptGradientAngleConnectorSnappingAndMediaRoundTrip(); }
 TEST_CASE("Presentation: Morph interpolation and multi-layout Slide Master round-trip", "[presentation][morph][master]") { TestPptMorphInterpolationAndMultiLayoutMasterRoundTrip(); }
 TEST_CASE("Presentation: Morph AlternateContent, notesSlide schema, and connector Z-order regressions", "[presentation][regression]") { TestPptMorphAlternateContentNotesAndConnectorZOrderRegressions(); }
+TEST_CASE("Presentation: Picture crop controller clamping, undo, and PPTX round-trip", "[presentation][crop]") { TestPptPictureCropControllerClampingAndRoundTrip(); }
 
 } // namespace office_test

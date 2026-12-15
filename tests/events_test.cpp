@@ -1335,6 +1335,53 @@ void TestExcelFormulaReferenceHighlightsAndAutocompleteUi() {
   ui.Pump();
 }
 
+void TestPptPresenterViewScrollNotesAndPictureCropUi() {
+  phase810_ui_ctrl = OfficeController{};
+  Application app(Phase8to10UiWorkspace);
+  UiTest ui(app, {.viewport = {1440, 820}, .resource_provider = std::make_shared<OfficeResources>()});
+
+  phase810_ui_ctrl.Load(OfficeDocument::CreatePresentation("CropAndPresenter"));
+  const std::vector<std::byte> png_stub = {std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47}};
+  EXPECT(phase810_ui_ctrl.Presentation().AddImage(png_stub, "pic.png", "Diagram"));
+  const std::size_t img_i = phase810_ui_ctrl.Document()->AsPresentation()->slides[0].elements.size() - 1;
+  phase810_ui_ctrl.Presentation().SelectElement(img_i);
+  phase810_ui_ctrl.Presentation().EditActiveSlideNotes("Key presenter talking point for Q4 launch.");
+  phase810_ui_ctrl.Presentation().AddSlide("Next Slide", "Upcoming topic");
+  phase810_ui_ctrl.Presentation().SetActiveSlide(0);
+  phase810_ui_ctrl.Presentation().SelectElement(img_i);
+  ui.Pump();
+
+  // Picture Crop controls in Inspector
+  ui.Find(UiSelector::Text("10%")).Tap();
+  ui.Pump();
+  EXPECT(std::fabs(phase810_ui_ctrl.Document()->AsPresentation()->slides[0].elements[img_i].crop.left - 0.10) < 0.01);
+  ui.Find(UiSelector::Text("Reset")).Tap();
+  ui.Pump();
+  EXPECT(phase810_ui_ctrl.Document()->AsPresentation()->slides[0].elements[img_i].crop.left < 0.001);
+
+  // Presenter View with scrollable Speaker Notes + A+/A- zoom
+  phase810_ui_ctrl.Presentation().SetPresenterViewMode(true);
+  phase810_ui_ctrl.Presentation().SetPresenting(true);
+  ui.Pump();
+  const std::string snap = ui.CaptureSnapshot().ToString();
+  EXPECT(snap.find("Key presenter talking point for Q4 launch.") != std::string::npos);
+  const auto plus_btns = ui.Find(UiSelector::Text("A+")).All();
+  EXPECT(!plus_btns.empty());
+  if (!plus_btns.empty()) {
+    const Rect b = plus_btns.back().bounds;
+    ui.TapAt({b.x + b.width * 0.5F, b.y + b.height * 0.5F});
+    ui.Pump();
+  }
+  const auto minus_btns = ui.Find(UiSelector::Text("A-")).All();
+  EXPECT(!minus_btns.empty());
+  if (!minus_btns.empty()) {
+    const Rect b = minus_btns.back().bounds;
+    ui.TapAt({b.x + b.width * 0.5F, b.y + b.height * 0.5F});
+    ui.Pump();
+  }
+  phase810_ui_ctrl.Presentation().SetPresenting(false);
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -1366,3 +1413,4 @@ TEST_CASE("UI: PPT slideshow Morph transition and cross-slide audio HUD", "[ui][
 TEST_CASE("UI: Excel single-character type-to-edit commits on Enter", "[ui][spreadsheet][regression]") { TestExcelSingleCharTypeToEditRegression(); }
 TEST_CASE("UI: Phase 8-10 Ribbon, Inspector, and SlideStage controls", "[ui][ribbon][inspector]") { TestPhase8to10RibbonAndInspectorUi(); }
 TEST_CASE("UI: Excel live colored formula reference highlights and REGEX autocomplete", "[ui][spreadsheet][formula]") { TestExcelFormulaReferenceHighlightsAndAutocompleteUi(); }
+TEST_CASE("UI: PPT Presenter View notes zoom and Picture Crop Inspector", "[ui][presentation][crop]") { TestPptPresenterViewScrollNotesAndPictureCropUi(); }

@@ -2852,6 +2852,7 @@ View SlideshowPlayerSurface(OfficeController controller) {
   auto screen_blank = UseState(0);
   auto revealed_steps = UseState(0);
   auto elapsed_sec = UseState(0);
+  auto notes_font_pt = UseState<float>(13.5F);
   auto ink_version = UseState(0);
   auto strokes_holder = UseState(std::make_shared<std::unordered_map<std::size_t, std::vector<InkStroke>>>());
   auto player_handle = UseViewHandle();
@@ -3016,16 +3017,38 @@ View SlideshowPlayerSurface(OfficeController controller) {
           }.With(Frame{.height = 120.0F}, MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center),
                  Background(Color::Rgb(24, 29, 39)), CornerRadius(6.0F)));
 
+    const float cur_notes_pt = notes_font_pt;
     View presenter_panel = Column {
-      Text(UseString(strings::ppt_next_slide)).Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::Bold), Color::Rgb(148, 163, 184)}),
+      Row {
+        Text(UseString(strings::ppt_next_slide))
+            .Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::Bold), Color::Rgb(148, 163, 184)})
+            .With(Grow()),
+        Row {
+          Text(FormatElapsedMMSS(secs))
+              .Style(TextStyle{Font::Monospace(11.0F).WithWeight(FontWeight::SemiBold), Color::Rgb(226, 232, 240)}),
+        }.With(Padding(EdgeInsets::Symmetric(7.0F, 2.0F)), Background(Color::Rgb(30, 38, 52)),
+               Border(Color::Rgb(56, 68, 88), 1.0F), CornerRadius(4.0F), PointerCursor(PointerCursorKind::Hand))
+            .OnClick([elapsed_sec] { elapsed_sec = 0; }),
+      }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
       std::move(next_preview),
-      Text(UseString(strings::ppt_speaker_notes)).Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::Bold), Color::Rgb(148, 163, 184)}),
-      Column {
-        Text(notes_txt.empty() ? UseString(strings::ppt_no_notes) : notes_txt)
-            .Style(TextStyle{Font::System(13.0F), notes_txt.empty() ? Color::Rgb(120, 132, 150) : Color::Rgb(236, 240, 248)}),
-      }.With(Grow(), Padding(10.0F), Background(Color::Rgb(22, 27, 36)), Border(Color::Rgb(54, 62, 78), 1.0F),
-             CornerRadius(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
-    }.With(Frame{.width = 320.0F}, Spacing(10.0F), Padding(14.0F), Background(Color::Rgb(16, 20, 28)),
+      Row {
+        Text(UseString(strings::ppt_speaker_notes))
+            .Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::Bold), Color::Rgb(148, 163, 184)})
+            .With(Grow()),
+        hud_btn("A-", false, cur_notes_pt > 11.0F, Color::Rgb(42, 48, 60),
+                [notes_font_pt, cur_notes_pt] { notes_font_pt = std::max(11.0F, cur_notes_pt - 1.5F); }, 32.0F),
+        hud_btn("A+", false, cur_notes_pt < 24.0F, Color::Rgb(42, 48, 60),
+                [notes_font_pt, cur_notes_pt] { notes_font_pt = std::min(24.0F, cur_notes_pt + 1.5F); }, 32.0F),
+      }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+      ScrollView(
+          Column {
+            Text(notes_txt.empty() ? UseString(strings::ppt_no_notes) : notes_txt)
+                .Style(TextStyle{Font::System(cur_notes_pt),
+                                 notes_txt.empty() ? Color::Rgb(120, 132, 150) : Color::Rgb(236, 240, 248)}),
+          }.With(Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+          .ScrollAxis(Axis::Vertical)
+          .With(Grow(), Background(Color::Rgb(22, 27, 36)), Border(Color::Rgb(54, 62, 78), 1.0F), CornerRadius(6.0F)),
+    }.With(Frame{.width = 330.0F}, Spacing(10.0F), Padding(14.0F), Background(Color::Rgb(16, 20, 28)),
            Border(Color::Rgb(42, 49, 64), 1.0F), CrossAlign(CrossAxisAlignment::Stretch));
 
     main_area = Row {

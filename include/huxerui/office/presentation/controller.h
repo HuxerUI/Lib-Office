@@ -615,6 +615,12 @@ public:
   /// @return True when the node moved.
   bool MoveSmartArtNode(std::size_t element_index, std::size_t node_index, int delta) const;
 
+  /// @brief Sets normalized edge crop fractions (0..0.90) on a picture element on the active slide.
+  /// @param element_index Zero-based element index on the active slide.
+  /// @param crop Normalized left/top/right/bottom crop fractions.
+  /// @return True when the target element is a picture and its crop was updated.
+  bool SetElementCrop(std::size_t element_index, SlidePictureCrop crop) const;
+
 private:
   friend class OfficeController;
 

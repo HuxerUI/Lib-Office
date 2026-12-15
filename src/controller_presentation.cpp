@@ -1984,4 +1984,30 @@ bool PresentationController::MoveSmartArtNode(std::size_t element_index, std::si
   return true;
 }
 
+bool PresentationController::SetElementCrop(std::size_t element_index, SlidePictureCrop crop) const {
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
+  const auto& slides = impl_->doc->AsPresentation()->slides;
+  if (impl_->active_slide >= slides.size() || element_index >= slides[impl_->active_slide].elements.size()) return false;
+  if (slides[impl_->active_slide].elements[element_index].kind != SlideElementKind::Picture) return false;
+  crop.left = std::clamp(crop.left, 0.0, 0.90);
+  crop.right = std::clamp(crop.right, 0.0, 0.90);
+  crop.top = std::clamp(crop.top, 0.0, 0.90);
+  crop.bottom = std::clamp(crop.bottom, 0.0, 0.90);
+  if (crop.left + crop.right > 0.90) {
+    const double s = 0.90 / (crop.left + crop.right);
+    crop.left *= s;
+    crop.right *= s;
+  }
+  if (crop.top + crop.bottom > 0.90) {
+    const double s = 0.90 / (crop.top + crop.bottom);
+    crop.top *= s;
+    crop.bottom *= s;
+  }
+  impl_->PushUndoAndDetach();
+  impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index].crop = crop;
+  impl_->dirty = true;
+  impl_->NotifyDocChanged();
+  return true;
+}
+
 } // namespace huxerui::office

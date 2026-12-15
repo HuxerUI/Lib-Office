@@ -1028,6 +1028,30 @@ View OfficeInspectorView(OfficeController controller) {
                          pctrl.SetElementGradient(ei, f.empty() ? "2563EB" : f, "7C3AED", 135.0);
                        }, 38.0F),
           }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)));
+          if (el.kind == SlideElementKind::Picture) {
+            const bool cropped = (el.crop.left > 0.001 || el.crop.right > 0.001 || el.crop.top > 0.001 || el.crop.bottom > 0.001);
+            prop_rows.Add(Row {
+              Text(Tr(strings::pane_crop)).Style(TextStyle{Font::System(10.5F), pal.ink_secondary}).With(Grow()),
+              MiniToggle("10%", pal, std::fabs(el.crop.left - 0.10) < 0.01 && std::fabs(el.crop.top - 0.10) < 0.01, true,
+                         FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                         [pctrl, ei = *sel_el] {
+                           pctrl.SetElementCrop(ei, {.left = 0.10, .right = 0.10, .top = 0.10, .bottom = 0.10});
+                         }, 36.0F),
+              MiniToggle("20%", pal, std::fabs(el.crop.left - 0.20) < 0.01 && std::fabs(el.crop.top - 0.20) < 0.01, true,
+                         FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                         [pctrl, ei = *sel_el] {
+                           pctrl.SetElementCrop(ei, {.left = 0.20, .right = 0.20, .top = 0.20, .bottom = 0.20});
+                         }, 36.0F),
+              MiniToggle("16:9", pal, std::fabs(el.crop.top - 0.12) < 0.01 && el.crop.left < 0.01, true,
+                         FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                         [pctrl, ei = *sel_el] {
+                           pctrl.SetElementCrop(ei, {.left = 0.0, .right = 0.0, .top = 0.12, .bottom = 0.12});
+                         }, 36.0F),
+              MiniToggle(Tr(strings::btn_crop_reset), pal, false, cropped,
+                         FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                         [pctrl, ei = *sel_el] { pctrl.SetElementCrop(ei, {}); }, 44.0F),
+            }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)));
+          }
         } else {
           prop_rows.Add(Text(Tr(strings::pane_no_selection)).Style(TextStyle{Font::System(11.5F), pal.ink_muted}));
         }
