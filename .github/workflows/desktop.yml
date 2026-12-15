@@ -26,11 +26,11 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Set preview version from tag
+      - name: Set Prism Office version from tag
         if: github.ref_type == 'tag'
         run: |
           if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "HUXERUI_OFFICE_PREVIEW_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+            echo "PRISM_OFFICE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
           elif [[ "$GITHUB_EVENT_NAME" == release ]]; then
             echo "::error::Desktop releases require a vMAJOR.MINOR.PATCH tag."
             exit 1
@@ -58,13 +58,13 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           echo "CMAKE_PROGRAM_PATH=$RUNNER_TEMP/bin" >> "$GITHUB_ENV"
 
-      - name: Package HuxerUI Office
-        working-directory: examples/preview
+      - name: Package Prism Office
+        working-directory: examples/prism_office
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
           mkdir -p ../../packages
-          output="../../packages/HuxerUI-Office-$OFFICE_TARGET"
+          output="../../packages/Prism-Office-$OFFICE_TARGET"
           package() {
             huxerui package "$OFFICE_PLATFORM" --build-system cmake --config release "$@"
           }
@@ -112,7 +112,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          files=(HuxerUI-Office-{windows-x86_64.exe,macos-arm64.dmg,macos-x86_64.dmg,linux-x86_64.AppImage,linux-x86_64.deb})
+          files=(Prism-Office-{windows-x86_64.exe,macos-arm64.dmg,macos-x86_64.dmg,linux-x86_64.AppImage,linux-x86_64.deb})
           for file in "${files[@]}"; do test -s "$file"; done
           sha256sum "${files[@]}" > SHA256SUMS.txt
           files+=(SHA256SUMS.txt)
@@ -120,5 +120,5 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
           else
             gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --generate-notes \
-              --title "HuxerUI Office $GITHUB_REF_NAME"
+              --title "Prism Office $GITHUB_REF_NAME"
           fi

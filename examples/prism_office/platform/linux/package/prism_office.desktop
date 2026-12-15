@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Prism Office
+Exec=prism_office %F
+Icon=prism_office
+Categories=Office;
+MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.openxmlformats-officedocument.presentationml.presentation;
+Terminal=false
