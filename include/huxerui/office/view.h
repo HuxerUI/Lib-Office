@@ -186,8 +186,9 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
 /// @brief Renders a live Find & Replace bar with match counts, navigation and a comments toggle.
 /// The bar preserves the controller's formula, note and result limit settings and previews matching comments.
 /// @param controller Active session controller.
+/// @param on_close Optional callback invoked when the user closes the bar via its close button, Escape, or Back.
 /// @return Composed search bar View.
-View OfficeSearchBar(OfficeController controller);
+View OfficeSearchBar(OfficeController controller, std::function<void()> on_close = {});
 
 /// @brief Renders a bottom status bar with format/dirty state, document or selection metrics, and zoom controls.
 /// @param controller Active session controller.

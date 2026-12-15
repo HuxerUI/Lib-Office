@@ -4,6 +4,8 @@
 #include <huxerui/office/view.h>
 #include <huxerui/view.h>
 
+#include <functional>
+
 namespace huxerui::office::internal {
 
 /// Resolves the effective ViewportClass from explicit view/controller overrides or HuxerUI's UseViewportClass().
@@ -26,6 +28,8 @@ View BuildCompactTopBarView(OfficeController controller, OfficeRibbonCallbacks c
 View BuildMediumStatusBarView(OfficeController controller);
 
 View BuildCompactBottomBarView(OfficeController controller);
+
+View BuildCompactSearchBarView(OfficeController controller, std::function<void()> on_close);
 
 View BuildCompactFormulaBarView(OfficeController controller);
 

@@ -5,19 +5,23 @@
 #include "internal/view_chrome.h"
 #include "internal/view_surfaces.h"
 
+#include <huxerui/animation.h>
 #include <huxerui/app.h>
 #include <huxerui/color.h>
 #include <huxerui/huxerui.h>
+#include <huxerui/indication.h>
 #include <huxerui/presentation.h>
 #include <huxerui/resource.h>
 #include <huxerui/scroll.h>
 #include <huxerui/text.h>
 #include <huxerui/text_input.h>
 #include <huxerui/theme.h>
+#include <huxerui/window.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -30,48 +34,38 @@ namespace strings = huxerui_office::strings;
 
 namespace {
 
-struct TouchSheetLabels {
-  std::string done;
-  std::string font_size;
-  std::string alignment;
-  std::string color;
-  std::string reflow;
-  std::string a4_page;
-  std::string table;
-  std::string picture;
-  std::string chart;
-  std::string comment;
-  std::string equation;
-  std::string page_break;
-  std::string autosum;
-  std::string add_row;
-  std::string add_col;
-  std::string freeze;
-  std::string new_sheet;
-  std::string new_slide;
-  std::string duplicate;
-  std::string shape;
-  std::string notes;
-  std::string present;
-  std::string theme_light;
-  std::string theme_dark;
-  std::string theme_eyecare;
-  std::string track_changes;
-  std::string gridlines;
-  std::string outline;
-  std::string sheets;
-  std::string view;
-  std::string info;
-  std::string format;
-  std::string insert;
-};
-
 struct ActiveTextStyleState {
   bool bold = false;
   bool italic = false;
   bool underline = false;
   double font_size_pt = 11.0;
 };
+
+Indication TouchRipple(const OfficePalette& pal, bool accented = false) {
+  const Color tint = accented ? Color::Rgb(255, 255, 255, 0.22F)
+                              : Color{pal.accent.red, pal.accent.green, pal.accent.blue, 0.14F};
+  return Indication{
+      .hover = IndicationLayer{.fill = Color{pal.ink.red, pal.ink.green, pal.ink.blue, 0.05F}},
+      .press = IndicationLayer{.fill = Color{pal.ink.red, pal.ink.green, pal.ink.blue, 0.10F}},
+      .ripple = RippleEffect{.color = tint},
+  };
+}
+
+ThemeDefinition MakeSheetTheme(const OfficePalette& pal) {
+  BottomSheetStyle style = BottomSheetStyle::Default();
+  style.scrim = Color::Rgb(15, 23, 42, 0.44F);
+  style.background = pal.surface;
+  style.corner_radii = CornerRadii::Top(18.0F);
+  style.drag_handle = pal.border_strong;
+  style.drag_handle_size = Size{40.0F, 4.0F};
+  style.drag_handle_padding = EdgeInsets{.top = 10.0F, .bottom = 4.0F};
+  style.maximum_width = 560.0F;
+  style.enter = TweenSpec{.duration = 0.24, .easing = Easing::EaseOut};
+  style.exit = TweenSpec{.duration = 0.18, .easing = Easing::EaseIn};
+  ThemeDefinition def;
+  def.Set(std::move(style));
+  return def;
+}
 
 ActiveTextStyleState ReadActiveTextStyle(const OfficeController& ctrl) {
   ActiveTextStyleState st;
@@ -116,97 +110,6 @@ ActiveTextStyleState ReadActiveTextStyle(const OfficeController& ctrl) {
     }
   }
   return st;
-}
-
-TouchSheetLabels CaptureTouchLabels() {
-  return TouchSheetLabels{
-      .done = Tr(strings::mob_done),
-      .font_size = Tr(strings::mob_font_size),
-      .alignment = Tr(strings::mob_alignment),
-      .color = Tr(strings::mob_color),
-      .reflow = Tr(strings::mob_reflow),
-      .a4_page = Tr(strings::mob_a4_page),
-      .table = Tr(strings::btn_table),
-      .picture = Tr(strings::btn_picture),
-      .chart = Tr(strings::btn_chart),
-      .comment = Tr(strings::btn_comment),
-      .equation = Tr(strings::btn_equation),
-      .page_break = Tr(strings::btn_page_break),
-      .autosum = Tr(strings::btn_autosum),
-      .add_row = Tr(strings::btn_ins_row),
-      .add_col = Tr(strings::btn_ins_col),
-      .freeze = Tr(strings::btn_freeze),
-      .new_sheet = Tr(strings::btn_new_sheet),
-      .new_slide = Tr(strings::btn_new_slide),
-      .duplicate = Tr(strings::btn_duplicate),
-      .shape = Tr(strings::btn_word_shape),
-      .notes = Tr(strings::btn_notes),
-      .present = Tr(strings::btn_present),
-      .theme_light = Tr(strings::theme_light),
-      .theme_dark = Tr(strings::theme_dark),
-      .theme_eyecare = Tr(strings::theme_eyecare),
-      .track_changes = Tr(strings::btn_track_changes),
-      .gridlines = Tr(strings::btn_gridlines),
-      .outline = Tr(strings::mob_outline),
-      .sheets = Tr(strings::mob_sheets),
-      .view = Tr(strings::mob_view),
-      .info = Tr(strings::mob_info),
-      .format = Tr(strings::mob_format),
-      .insert = Tr(strings::mob_insert),
-  };
-}
-
-View SheetCardShell(const PopupContext& ctx, std::string title, std::string done_label,
-                    View body, const OfficePalette& pal, float width = 336.0F) {
-  return Column {
-    Row {
-      Column {}.With(Frame{.width = 36.0F, .height = 4.0F}, Background(pal.border_strong), CornerRadius(2.0F)),
-    }.With(MainAlign(MainAxisAlignment::Center), Padding(EdgeInsets{.top = 4.0F, .bottom = 2.0F})),
-    Row {
-      Text(std::move(title))
-          .Style(TextStyle{Font::System(13.5F).WithWeight(FontWeight::SemiBold), pal.ink})
-          .With(Grow()),
-      Row {
-        Text(std::move(done_label))
-            .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), pal.accent_ink}),
-      }.With(Padding(EdgeInsets::Symmetric(10.0F, 5.0F)),
-             Background(pal.accent_soft),
-             CornerRadius(8.0F),
-             PointerCursor(PointerCursorKind::Hand))
-          .OnClick([ctx] { ctx.Dismiss(); }),
-    }.With(CrossAlign(CrossAxisAlignment::Center), Padding(EdgeInsets{.bottom = 6.0F})),
-    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
-    std::move(body),
-  }.With(
-      Frame{.width = width},
-      Spacing(8.0F),
-      Padding(EdgeInsets::Symmetric(14.0F, 10.0F)),
-      Background(pal.surface),
-      Border(pal.border_strong, 1.0F),
-      CornerRadius(14.0F),
-      Shadow{.color = Color::Rgb(15, 23, 42, 0.22F), .blur_radius = 20.0F},
-      CrossAlign(CrossAxisAlignment::Stretch));
-}
-
-View TouchActionTile(std::string label, IconKind icon, const OfficePalette& pal,
-                     std::function<void()> on_tap, bool active = false) {
-  return Row {
-    OfficeIcon(icon, active ? pal.accent_ink : pal.accent, 16.0F),
-    Text(std::move(label))
-        .LineLimit(1)
-        .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), active ? pal.accent_ink : pal.ink})
-        .With(Grow()),
-  }.With(
-      Grow(),
-      Frame{.height = 40.0F},
-      Spacing(8.0F),
-      Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
-      Background(active ? pal.accent_soft : pal.surface_alt),
-      Border(active ? pal.accent_border : pal.hairline, 1.0F),
-      CornerRadius(10.0F),
-      CrossAlign(CrossAxisAlignment::Center),
-      PointerCursor(PointerCursorKind::Hand))
-      .OnClick(std::move(on_tap));
 }
 
 void ApplyTextFormatToggle(const OfficeController& ctrl, int kind) {
@@ -267,13 +170,437 @@ void ApplyAlign(const OfficeController& ctrl, ParagraphAlign align) {
   }
 }
 
-std::vector<OfficeMenuOption> BuildFileMenuOptions(const OfficeController& ctrl,
-                                                   const OfficeRibbonCallbacks& callbacks,
-                                                   const TouchSheetLabels& lbls,
-                                                   std::string open_lbl, std::string save_as_lbl,
-                                                   std::string pdf_lbl, std::string print_lbl,
-                                                   std::string new_word_lbl, std::string new_sheet_lbl,
-                                                   std::string new_slide_lbl) {
+View SheetContentContainer(const BottomSheetContext& sheet, std::string title, std::string done_label,
+                           View body, const OfficePalette& pal) {
+  return Column {
+    Row {
+      Text(std::move(title))
+          .Style(TextStyle{Font::System(15.0F).WithWeight(FontWeight::SemiBold), pal.ink})
+          .With(Grow()),
+      Row {
+        Text(std::move(done_label))
+            .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.accent_ink}),
+      }.With(Padding(EdgeInsets::Symmetric(12.0F, 6.0F)),
+             Background(pal.accent_soft),
+             CornerRadius(10.0F),
+             TouchRipple(pal),
+             PointerCursor(PointerCursorKind::Hand))
+          .OnClick([sheet] { sheet.Dismiss(); }),
+    }.With(CrossAlign(CrossAxisAlignment::Center)),
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+    std::move(body),
+  }.With(
+      Spacing(10.0F),
+      Padding(EdgeInsets{.top = 6.0F, .right = 16.0F, .bottom = 18.0F, .left = 16.0F}),
+      SafeAreaPadding{.top = false, .right = false, .bottom = true, .left = false},
+      CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+View TouchActionTile(std::string label, IconKind icon, const OfficePalette& pal,
+                     std::function<void()> on_tap, bool active = false) {
+  return Row {
+    OfficeIcon(icon, active ? pal.accent_ink : pal.accent, 16.0F),
+    Text(std::move(label))
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis)
+        .Style(TextStyle{Font::System(12.5F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Medium),
+                         active ? pal.accent_ink : pal.ink})
+        .With(Grow()),
+  }.With(
+      Grow(),
+      Frame{.height = 44.0F},
+      Spacing(8.0F),
+      Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
+      Background(active ? pal.accent_soft : pal.surface_alt),
+      Border(active ? pal.accent_border : pal.hairline, 1.0F),
+      CornerRadius(12.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      TouchRipple(pal),
+      PointerCursor(PointerCursorKind::Hand))
+      .OnClick(std::move(on_tap));
+}
+
+View TouchListRow(std::string label, IconKind icon, const OfficePalette& pal,
+                  std::function<void()> on_tap, bool checked = false) {
+  Views items;
+  items.Add(OfficeIcon(icon, checked ? pal.accent : pal.ink_secondary, 16.0F));
+  items.Add(Text(std::move(label))
+                .LineLimit(1)
+                .Overflow(TextOverflow::Ellipsis)
+                .Style(TextStyle{Font::System(13.0F).WithWeight(checked ? FontWeight::SemiBold : FontWeight::Regular),
+                                 checked ? pal.accent_ink : pal.ink})
+                .With(Grow()));
+  if (checked) {
+    items.Add(OfficeIcon(IconKind::Check, pal.accent, 14.0F));
+  }
+  return Row { std::move(items) }.With(
+      Frame{.height = 44.0F},
+      Spacing(10.0F),
+      Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
+      Background(checked ? pal.accent_soft : Color::Transparent()),
+      CornerRadius(10.0F),
+      CrossAlign(CrossAxisAlignment::Center),
+      TouchRipple(pal),
+      PointerCursor(PointerCursorKind::Hand))
+      .OnClick(std::move(on_tap));
+}
+
+[[huxerui::composable]]
+View FormatBottomSheetBody(BottomSheetContext sheet, OfficeController controller) {
+  const DocumentFormat fmt = controller.Format();
+  const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
+  const ActiveTextStyleState style_st = ReadActiveTextStyle(controller);
+
+  Views body;
+  body.Add(
+      Row {
+        TouchActionTile("B", IconKind::Brush, pal, [controller] { ApplyTextFormatToggle(controller, 0); }, style_st.bold),
+        TouchActionTile("I", IconKind::Brush, pal, [controller] { ApplyTextFormatToggle(controller, 1); }, style_st.italic),
+        TouchActionTile("U", IconKind::Brush, pal, [controller] { ApplyTextFormatToggle(controller, 2); }, style_st.underline),
+      }.With(Spacing(8.0F)));
+
+  body.Add(
+      Row {
+        Text(Tr(strings::mob_font_size))
+            .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::Medium), pal.ink})
+            .With(Grow()),
+        MiniToggle("-", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                   [controller] { ApplyFontSizeDelta(controller, -1.0); }, 38.0F),
+        Text(std::to_string(static_cast<int>(std::round(style_st.font_size_pt))) + " pt")
+            .Style(TextStyle{Font::System(13.0F).WithWeight(FontWeight::SemiBold), pal.ink})
+            .With(Padding(EdgeInsets::Symmetric(10.0F, 0.0F))),
+        MiniToggle("+", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                   [controller] { ApplyFontSizeDelta(controller, 1.0); }, 38.0F),
+      }.With(CrossAlign(CrossAxisAlignment::Center),
+             Padding(EdgeInsets::Symmetric(12.0F, 8.0F)),
+             Background(pal.surface_alt),
+             CornerRadius(12.0F)));
+
+  body.Add(
+      Row {
+        TouchActionTile("L", IconKind::AlignLeft, pal, [controller] { ApplyAlign(controller, ParagraphAlign::Left); }),
+        TouchActionTile("C", IconKind::AlignCenter, pal, [controller] { ApplyAlign(controller, ParagraphAlign::Center); }),
+        TouchActionTile("R", IconKind::AlignRight, pal, [controller] { ApplyAlign(controller, ParagraphAlign::Right); }),
+      }.With(Spacing(8.0F)));
+
+  static constexpr std::array<std::pair<const char*, Color>, 6> kSwatches = {{
+      {"111827", Color::Rgb(17, 24, 39)},
+      {"2B579A", Color::Rgb(43, 87, 154)},
+      {"217346", Color::Rgb(33, 115, 70)},
+      {"D24726", Color::Rgb(210, 71, 38)},
+      {"7C3AED", Color::Rgb(124, 58, 237)},
+      {"D97706", Color::Rgb(217, 119, 6)},
+  }};
+  Views sw_row;
+  sw_row.Add(Text(Tr(strings::mob_color)).Style(TextStyle{Font::System(12.5F), pal.ink_secondary}).With(Grow()));
+  for (const auto& [hex, col] : kSwatches) {
+    std::string h(hex);
+    sw_row.Add(
+        Column {}.With(
+            Frame{.width = 28.0F, .height = 28.0F},
+            Background(col),
+            Border(pal.hairline, 1.5F),
+            CornerRadius(14.0F),
+            TouchRipple(pal, true),
+            PointerCursor(PointerCursorKind::Hand))
+            .OnClick([controller, h] { ApplyTextColorHex(controller, h); }));
+  }
+  body.Add(Row { std::move(sw_row) }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)));
+
+  if (fmt == DocumentFormat::Xlsx) {
+    body.Add(
+        Row {
+          TouchActionTile("0.00", IconKind::FormulaFx, pal,
+                          [controller] { controller.Spreadsheet().FormatNumber(NumberFormatPreset::Fixed2); }),
+          TouchActionTile("%", IconKind::FormulaFx, pal,
+                          [controller] { controller.Spreadsheet().FormatNumber(NumberFormatPreset::Percent); }),
+        }.With(Spacing(8.0F)));
+  }
+
+  return SheetContentContainer(
+      sheet, Tr(strings::mob_format), Tr(strings::mob_done),
+      Column { std::move(body) }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+      pal);
+}
+
+[[huxerui::composable]]
+View InsertBottomSheetBody(BottomSheetContext sheet, OfficeController controller) {
+  const DocumentFormat fmt = controller.Format();
+  const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
+  Views body;
+  if (fmt == DocumentFormat::Docx) {
+    body.Add(Row {
+      TouchActionTile(Tr(strings::btn_table), IconKind::Table, pal,
+                      [controller, sheet] { controller.Word().InsertTable(3, 3); sheet.Dismiss(); }),
+      TouchActionTile(Tr(strings::btn_equation), IconKind::FormulaFx, pal,
+                      [controller, sheet] { controller.Word().InsertEquation("E = mc^2"); sheet.Dismiss(); }),
+    }.With(Spacing(8.0F)));
+    body.Add(Row {
+      TouchActionTile(Tr(strings::btn_page_break), IconKind::PageBreak, pal,
+                      [controller, sheet] { controller.Word().InsertPageBreak(); sheet.Dismiss(); }),
+      TouchActionTile(Tr(strings::btn_comment), IconKind::Comment, pal,
+                      [controller, sheet] { controller.Word().AddComment("Reviewer", "Note"); sheet.Dismiss(); }),
+    }.With(Spacing(8.0F)));
+  } else if (fmt == DocumentFormat::Xlsx) {
+    body.Add(Row {
+      TouchActionTile(Tr(strings::btn_autosum), IconKind::AutoSum, pal,
+                      [controller, sheet] { controller.Spreadsheet().AutoSumActiveCell(); sheet.Dismiss(); }),
+      TouchActionTile(Tr(strings::btn_chart), IconKind::Chart, pal,
+                      [controller, sheet] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Bar); sheet.Dismiss(); }),
+    }.With(Spacing(8.0F)));
+    body.Add(Row {
+      TouchActionTile(Tr(strings::btn_ins_row), IconKind::RowPlus, pal,
+                      [controller, sheet] { controller.Spreadsheet().InsertRowAtSelection(); sheet.Dismiss(); }),
+      TouchActionTile(Tr(strings::btn_ins_col), IconKind::ColPlus, pal,
+                      [controller, sheet] { controller.Spreadsheet().InsertColumnAtSelection(); sheet.Dismiss(); }),
+    }.With(Spacing(8.0F)));
+  } else if (fmt == DocumentFormat::Pptx) {
+    body.Add(Row {
+      TouchActionTile(Tr(strings::btn_new_slide), IconKind::SlidePlus, pal,
+                      [controller, sheet] { AddDefaultSlide(controller); sheet.Dismiss(); }),
+      TouchActionTile(Tr(strings::btn_duplicate), IconKind::Duplicate, pal,
+                      [controller, sheet] { controller.Presentation().DuplicateActiveSlide(); sheet.Dismiss(); }),
+    }.With(Spacing(8.0F)));
+    body.Add(Row {
+      TouchActionTile(Tr(strings::btn_word_shape), IconKind::TextBox, pal,
+                      [controller, sheet] { controller.Presentation().AddShape(SlideShapeKind::RoundedRect); sheet.Dismiss(); }),
+      TouchActionTile(Tr(strings::btn_table), IconKind::Table, pal,
+                      [controller, sheet] { controller.Presentation().AddTable(3, 3); sheet.Dismiss(); }),
+    }.With(Spacing(8.0F)));
+  }
+  return SheetContentContainer(
+      sheet, Tr(strings::mob_insert), Tr(strings::mob_done),
+      Column { std::move(body) }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+      pal);
+}
+
+[[huxerui::composable]]
+View NavBottomSheetBody(BottomSheetContext sheet, OfficeController controller) {
+  const DocumentFormat fmt = controller.Format();
+  const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
+  Views list;
+  bool has_items = false;
+  std::string title = Tr(strings::mob_outline);
+  if (fmt == DocumentFormat::Docx) {
+    const auto outline = controller.Word().Outline();
+    for (const auto& item : outline) {
+      has_items = true;
+      const float indent = static_cast<float>(std::max<std::uint32_t>(1, item.level) - 1) * 14.0F;
+      const std::size_t blk = item.block_index;
+      list.Add(
+          Row {
+            Text(item.title.empty() ? "(Heading)" : item.title)
+                .LineLimit(1)
+                .Overflow(TextOverflow::Ellipsis)
+                .Style(TextStyle{Font::System(13.0F).WithWeight(item.level <= 1 ? FontWeight::SemiBold : FontWeight::Regular), pal.ink}),
+          }.With(
+              Padding(EdgeInsets{.top = 10.0F, .right = 12.0F, .bottom = 10.0F, .left = 12.0F + indent}),
+              Background(pal.surface_alt),
+              CornerRadius(10.0F),
+              TouchRipple(pal),
+              PointerCursor(PointerCursorKind::Hand))
+              .OnClick([controller, blk, sheet] {
+                ControllerAccess::SelectOutline(controller, blk);
+                sheet.Dismiss();
+              }));
+    }
+  } else if (fmt == DocumentFormat::Xlsx) {
+    title = Tr(strings::mob_sheets);
+    if (const auto* wb = controller.Document() ? controller.Document()->AsWorkbook() : nullptr) {
+      const std::size_t active_sh = controller.Spreadsheet().ActiveSheetIndex();
+      for (std::size_t si = 0; si < wb->sheets.size(); ++si) {
+        has_items = true;
+        const bool active = (si == active_sh);
+        list.Add(TouchListRow(wb->sheets[si].name, IconKind::Grid, pal, [controller, si, sheet] {
+          controller.Spreadsheet().SetActiveSheet(si);
+          sheet.Dismiss();
+        }, active));
+      }
+    }
+  } else if (fmt == DocumentFormat::Pptx) {
+    title = Tr(strings::btn_notes);
+    const std::size_t active_sl = controller.Presentation().ActiveSlideIndex();
+    if (const auto* p = controller.Document() ? controller.Document()->AsPresentation() : nullptr) {
+      if (active_sl < p->slides.size()) {
+        has_items = true;
+        const std::string nt = p->slides[active_sl].NotesText();
+        list.Add(Text(nt.empty() ? Tr(strings::ppt_no_notes) : nt)
+                     .Style(TextStyle{Font::System(13.0F), nt.empty() ? pal.ink_muted : pal.ink})
+                     .With(Padding(12.0F), Background(pal.surface_alt), CornerRadius(10.0F)));
+      }
+    }
+  }
+  if (!has_items) {
+    list.Add(Text(Tr(strings::nav_empty)).Style(TextStyle{Font::System(12.5F), pal.ink_muted}).With(Padding(10.0F)));
+  }
+  return SheetContentContainer(
+      sheet, std::move(title), Tr(strings::mob_done),
+      ScrollView(Column { std::move(list) }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+          .With(Frame{.max_height = 280.0F}, ScrollBar()),
+      pal);
+}
+
+[[huxerui::composable]]
+View ViewBottomSheetBody(BottomSheetContext sheet, OfficeController controller) {
+  const DocumentFormat fmt = controller.Format();
+  const OfficeThemeMode tm = controller.ThemeMode();
+  const OfficePalette pal = PaletteFor(fmt, tm);
+  auto scene = UseSceneTransition();
+  const int pct = static_cast<int>(std::round(controller.Zoom() * 100.0F));
+  Views body;
+  body.Add(Row {
+    MiniToggle("-", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+               [controller] { controller.ZoomOut(); }, 46.0F),
+    Text(std::to_string(pct) + "%")
+        .Align(TextAlign::Center)
+        .Style(TextStyle{Font::System(13.0F).WithWeight(FontWeight::SemiBold), pal.ink})
+        .With(Grow()),
+    MiniToggle("+", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+               [controller] { controller.ZoomIn(); }, 46.0F),
+  }.With(CrossAlign(CrossAxisAlignment::Center), Padding(EdgeInsets::Symmetric(10.0F, 8.0F)),
+         Background(pal.surface_alt), CornerRadius(12.0F)));
+  body.Add(Row {
+    TouchActionTile(Tr(strings::theme_light), IconKind::Palette, pal,
+                    [controller] { controller.SetThemeMode(OfficeThemeMode::Light); }, tm == OfficeThemeMode::Light),
+    TouchActionTile(Tr(strings::theme_dark), IconKind::Palette, pal,
+                    [controller] { controller.SetThemeMode(OfficeThemeMode::Dark); }, tm == OfficeThemeMode::Dark),
+    TouchActionTile(Tr(strings::theme_eyecare), IconKind::Palette, pal,
+                    [controller] { controller.SetThemeMode(OfficeThemeMode::EyeCare); }, tm == OfficeThemeMode::EyeCare),
+  }.With(Spacing(6.0F)));
+  if (fmt == DocumentFormat::Docx) {
+    const bool is_web = (controller.Word().LayoutMode() == WordLayoutMode::WebFlow);
+    body.Add(Row {
+      TouchActionTile(Tr(strings::mob_reflow), IconKind::WebLayout, pal,
+                      [controller, scene] {
+                        scene.Run(TransitionSpec{FadeTransition{}, TweenSpec{.duration = 0.18}},
+                                  [controller] { controller.Word().SetLayoutMode(WordLayoutMode::WebFlow); });
+                      }, is_web),
+      TouchActionTile(Tr(strings::mob_a4_page), IconKind::PageLayout, pal,
+                      [controller, scene] {
+                        scene.Run(TransitionSpec{FadeTransition{}, TweenSpec{.duration = 0.18}},
+                                  [controller] { controller.Word().SetLayoutMode(WordLayoutMode::PageLayout); });
+                      }, !is_web),
+    }.With(Spacing(8.0F)));
+  } else if (fmt == DocumentFormat::Xlsx) {
+    const bool gl = controller.Spreadsheet().ShowGridLines();
+    body.Add(Row {
+      TouchActionTile(Tr(strings::btn_gridlines), IconKind::Grid, pal,
+                      [controller, gl] { controller.Spreadsheet().SetShowGridLines(!gl); }, gl),
+      TouchActionTile(Tr(strings::btn_freeze), IconKind::Freeze, pal,
+                      [controller] { controller.Spreadsheet().ToggleFreezeTopRow(); },
+                      controller.Spreadsheet().IsTopRowFrozen()),
+    }.With(Spacing(8.0F)));
+  }
+  return SheetContentContainer(
+      sheet, Tr(strings::mob_view), Tr(strings::mob_done),
+      Column { std::move(body) }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+      pal);
+}
+
+[[huxerui::composable]]
+View InfoBottomSheetBody(BottomSheetContext sheet, OfficeController controller) {
+  const DocumentFormat fmt = controller.Format();
+  const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
+  const DocumentStats st = controller.Stats();
+  std::string stat_line;
+  if (fmt == DocumentFormat::Docx) {
+    stat_line = UseString(StringVariant::Format(
+        strings::status_word_fmt, controller.Word().ActivePage(),
+        controller.Word().PageCount(), st.word_count, st.paragraph_count));
+  } else if (fmt == DocumentFormat::Xlsx) {
+    stat_line = UseString(StringVariant::Format(strings::status_sheet_fmt, st.sheet_count, st.cell_count));
+  } else if (fmt == DocumentFormat::Pptx) {
+    const SlideVisualTheme t = ResolveSlideTheme(controller.Presentation().Theme());
+    stat_line = UseString(StringVariant::Format(
+        strings::status_slide_fmt, controller.Presentation().ActiveSlideIndex() + 1,
+        std::max<std::size_t>(1, st.slide_count), Tr(t.name)));
+  } else {
+    stat_line = Tr(strings::status_ready);
+  }
+  return SheetContentContainer(
+      sheet, Tr(strings::mob_info), Tr(strings::mob_done),
+      Column {
+        Text(stat_line)
+            .Style(TextStyle{Font::System(13.0F), pal.ink})
+            .With(Padding(12.0F), Background(pal.surface_alt), CornerRadius(10.0F)),
+      }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+      pal);
+}
+
+[[huxerui::composable]]
+View FileMenuBottomSheetBody(BottomSheetContext sheet, OfficeController controller,
+                             OfficeRibbonCallbacks callbacks) {
+  const OfficePalette pal = PaletteFor(controller.Format(), controller.ThemeMode());
+  const OfficeThemeMode tm = controller.ThemeMode();
+  Views items;
+  if (callbacks.on_open) {
+    auto fn = callbacks.on_open;
+    items.Add(TouchListRow(Tr(strings::menu_file_open), IconKind::FileMenu, pal, [sheet, fn] {
+      sheet.Dismiss();
+      fn();
+    }));
+  }
+  if (callbacks.on_new_document) {
+    auto cb = callbacks.on_new_document;
+    items.Add(TouchListRow(Tr(strings::menu_file_new_word), IconKind::PageLayout, pal, [sheet, cb] {
+      sheet.Dismiss();
+      cb(DocumentFormat::Docx);
+    }));
+    items.Add(TouchListRow(Tr(strings::menu_file_new_sheet), IconKind::Grid, pal, [sheet, cb] {
+      sheet.Dismiss();
+      cb(DocumentFormat::Xlsx);
+    }));
+    items.Add(TouchListRow(Tr(strings::menu_file_new_slide), IconKind::SlidePlus, pal, [sheet, cb] {
+      sheet.Dismiss();
+      cb(DocumentFormat::Pptx);
+    }));
+  }
+  items.Add(Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)));
+  if (callbacks.on_save_as) {
+    auto fn = callbacks.on_save_as;
+    items.Add(TouchListRow(Tr(strings::menu_file_save_as), IconKind::Check, pal, [sheet, fn] {
+      sheet.Dismiss();
+      fn();
+    }));
+  }
+  if (callbacks.on_export_pdf) {
+    auto fn = callbacks.on_export_pdf;
+    items.Add(TouchListRow(Tr(strings::btn_export_pdf), IconKind::PageLayout, pal, [sheet, fn] {
+      sheet.Dismiss();
+      fn();
+    }));
+  }
+  if (callbacks.on_print) {
+    auto fn = callbacks.on_print;
+    items.Add(TouchListRow(Tr(strings::menu_file_print), IconKind::Printer, pal, [sheet, fn] {
+      sheet.Dismiss();
+      fn();
+    }));
+  }
+  items.Add(Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)));
+  items.Add(Row {
+    TouchActionTile(Tr(strings::theme_light), IconKind::Palette, pal,
+                    [controller] { controller.SetThemeMode(OfficeThemeMode::Light); }, tm == OfficeThemeMode::Light),
+    TouchActionTile(Tr(strings::theme_dark), IconKind::Palette, pal,
+                    [controller] { controller.SetThemeMode(OfficeThemeMode::Dark); }, tm == OfficeThemeMode::Dark),
+    TouchActionTile(Tr(strings::theme_eyecare), IconKind::Palette, pal,
+                    [controller] { controller.SetThemeMode(OfficeThemeMode::EyeCare); }, tm == OfficeThemeMode::EyeCare),
+  }.With(Spacing(6.0F)));
+
+  return SheetContentContainer(
+      sheet, Tr(strings::tab_file), Tr(strings::mob_done),
+      ScrollView(Column { std::move(items) }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+          .With(Frame{.max_height = 360.0F}, ScrollBar()),
+      pal);
+}
+
+std::vector<OfficeMenuOption> BuildMediumFileMenuOptions(const OfficeController& ctrl,
+                                                         const OfficeRibbonCallbacks& callbacks,
+                                                         std::string open_lbl, std::string save_as_lbl,
+                                                         std::string pdf_lbl, std::string print_lbl,
+                                                         std::string new_word_lbl, std::string new_sheet_lbl,
+                                                         std::string new_slide_lbl, std::string theme_light,
+                                                         std::string theme_dark, std::string theme_eyecare) {
   std::vector<OfficeMenuOption> opts;
   if (callbacks.on_open) {
     opts.push_back(OfficeMenuOption{.label = std::move(open_lbl), .icon = IconKind::FileMenu, .on_select = callbacks.on_open});
@@ -299,13 +626,190 @@ std::vector<OfficeMenuOption> BuildFileMenuOptions(const OfficeController& ctrl,
   }
   opts.push_back(OfficeMenuOption{.is_divider = true});
   const OfficeThemeMode tm = ctrl.ThemeMode();
-  opts.push_back(OfficeMenuOption{.label = lbls.theme_light, .checked = (tm == OfficeThemeMode::Light),
+  opts.push_back(OfficeMenuOption{.label = std::move(theme_light), .checked = (tm == OfficeThemeMode::Light),
                                   .on_select = [ctrl] { ctrl.SetThemeMode(OfficeThemeMode::Light); }});
-  opts.push_back(OfficeMenuOption{.label = lbls.theme_dark, .checked = (tm == OfficeThemeMode::Dark),
+  opts.push_back(OfficeMenuOption{.label = std::move(theme_dark), .checked = (tm == OfficeThemeMode::Dark),
                                   .on_select = [ctrl] { ctrl.SetThemeMode(OfficeThemeMode::Dark); }});
-  opts.push_back(OfficeMenuOption{.label = lbls.theme_eyecare, .checked = (tm == OfficeThemeMode::EyeCare),
+  opts.push_back(OfficeMenuOption{.label = std::move(theme_eyecare), .checked = (tm == OfficeThemeMode::EyeCare),
                                   .on_select = [ctrl] { ctrl.SetThemeMode(OfficeThemeMode::EyeCare); }});
   return opts;
+}
+
+[[huxerui::composable]]
+View CompactTopBarInner(OfficeController controller, OfficeRibbonCallbacks callbacks) {
+  const DocumentFormat fmt = controller.Format();
+  const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
+  const bool editing = controller.CompactEditMode();
+  auto sheets = UseBottomSheet();
+  auto scene = UseSceneTransition();
+  auto win = UseWindow();
+
+  Views items;
+  items.Add(
+      Row {
+        OfficeIcon(IconKind::FileMenu, pal.accent, 15.0F),
+      }.Key("office.mobile.top.file")
+          .With(
+              Frame{.width = 36.0F, .height = 36.0F},
+              MainAlign(MainAxisAlignment::Center),
+              CrossAlign(CrossAxisAlignment::Center),
+              Background(pal.accent_soft),
+              CornerRadius(9.0F),
+              TouchRipple(pal),
+              PointerCursor(PointerCursorKind::Hand))
+          .OnClick([sheets, controller, callbacks] {
+            sheets.Show([controller, callbacks](BottomSheetContext sheet) -> View {
+              return FileMenuBottomSheetBody(sheet, controller, callbacks);
+            });
+          }));
+
+  if (fmt == DocumentFormat::Docx) {
+    const bool is_web = (controller.Word().LayoutMode() == WordLayoutMode::WebFlow);
+    items.Add(
+        Row {
+          Text(is_web ? Tr(strings::mob_a4_page) : Tr(strings::mob_reflow))
+              .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), pal.ink_secondary}),
+        }.Key("office.mobile.top.reflow")
+            .With(
+                Frame{.height = 32.0F},
+                Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+                CrossAlign(CrossAxisAlignment::Center),
+                Background(pal.surface_alt),
+                Border(pal.hairline, 1.0F),
+                CornerRadius(9.0F),
+                TouchRipple(pal),
+                PointerCursor(PointerCursorKind::Hand))
+            .OnClick([controller, is_web, scene] {
+              scene.Run(TransitionSpec{FadeTransition{}, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut}},
+                        [controller, is_web] {
+                          controller.Word().SetLayoutMode(is_web ? WordLayoutMode::PageLayout : WordLayoutMode::WebFlow);
+                        });
+            }));
+  } else if (fmt == DocumentFormat::Pptx) {
+    items.Add(
+        Row {
+          OfficeIcon(IconKind::Play, pal.accent, 13.0F),
+          Text(Tr(strings::btn_present))
+              .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), pal.accent_ink}),
+        }.With(
+            Frame{.height = 32.0F},
+            Spacing(5.0F),
+            Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+            CrossAlign(CrossAxisAlignment::Center),
+            Background(pal.accent_soft),
+            CornerRadius(9.0F),
+            TouchRipple(pal),
+            PointerCursor(PointerCursorKind::Hand))
+            .OnClick([controller, scene] {
+              scene.Run(TransitionSpec{ScaleFadeTransition{.incoming_scale = 0.96F}, TweenSpec{.duration = 0.22}},
+                        [controller] {
+                          controller.Presentation().SetPresenting(!controller.Presentation().IsPresenting());
+                        });
+            }));
+  }
+
+  items.Add(Spacer());
+
+  if (editing) {
+    items.Add(
+        Row {
+          MiniIconToggle(IconKind::Undo, pal, false, controller.CanUndo(), [controller] { controller.Undo(); }, 32.0F),
+          MiniIconToggle(IconKind::Redo, pal, false, controller.CanRedo(), [controller] { controller.Redo(); }, 32.0F),
+        }.Key("office.mobile.top.undo_redo")
+            .With(
+                Spacing(4.0F),
+                CrossAlign(CrossAxisAlignment::Center),
+                Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
+                    .Opacity(0.0F, 1.0F)
+                    .Scale(0.9F, 1.0F)));
+  }
+
+  items.Add(
+      Row {
+        Text(editing ? Tr(strings::mob_done) : Tr(strings::mob_edit))
+            .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold),
+                             editing ? Color::White() : pal.accent_ink}),
+      }.Key("office.mobile.top.edit_toggle")
+          .With(
+              Frame{.height = 34.0F},
+              Padding(EdgeInsets::Symmetric(14.0F, 0.0F)),
+              CrossAlign(CrossAxisAlignment::Center),
+              Background(editing ? pal.accent : pal.accent_soft),
+              CornerRadius(9.0F),
+              Scale(AnimateTo(editing ? 1.0F : 0.98F, SpringSpec{.stiffness = 380.0F, .damping_ratio = 0.8F})),
+              TouchRipple(pal, editing),
+              PointerCursor(PointerCursorKind::Hand))
+          .OnClick([controller, editing, win] {
+            if (editing) win.HideKeyboard();
+            controller.SetCompactEditMode(!editing);
+          }));
+
+  return Row { std::move(items) }
+      .Key("office.ribbon.compact")
+      .With(
+          Frame{.height = 48.0F},
+          Spacing(6.0F),
+          Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+          Background(pal.surface),
+          Border(pal.hairline, 1.0F),
+          CrossAlign(CrossAxisAlignment::Center));
+}
+
+[[huxerui::composable]]
+View CompactBottomBarInner(OfficeController controller) {
+  const DocumentFormat fmt = controller.Format();
+  const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
+  auto sheets = UseBottomSheet();
+
+  auto make_nav_btn = [&](std::string key, std::string label, IconKind icon, std::function<void()> on_tap) {
+    return Column {
+      OfficeIcon(icon, pal.ink, 17.0F),
+      Text(std::move(label))
+          .LineLimit(1)
+          .Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::Medium), pal.ink_secondary}),
+    }.Key(std::move(key))
+        .With(
+            Grow(),
+            Frame{.height = 48.0F},
+            Spacing(3.0F),
+            MainAlign(MainAxisAlignment::Center),
+            CrossAlign(CrossAxisAlignment::Center),
+            CornerRadius(10.0F),
+            TouchRipple(pal),
+            PointerCursor(PointerCursorKind::Hand))
+        .OnClick(std::move(on_tap));
+  };
+
+  const std::string nav_lbl = (fmt == DocumentFormat::Xlsx) ? Tr(strings::mob_sheets)
+                              : (fmt == DocumentFormat::Pptx ? Tr(strings::btn_notes) : Tr(strings::mob_outline));
+  const IconKind nav_icon = (fmt == DocumentFormat::Xlsx) ? IconKind::Grid
+                            : (fmt == DocumentFormat::Pptx ? IconKind::Notes : IconKind::BulletList);
+
+  return Row {
+    make_nav_btn("office.mobile.bottom.format", Tr(strings::mob_format), IconKind::Brush, [sheets, controller] {
+      sheets.Show([controller](BottomSheetContext s) -> View { return FormatBottomSheetBody(s, controller); });
+    }),
+    make_nav_btn("office.mobile.bottom.insert", Tr(strings::mob_insert), IconKind::ParaPlus, [sheets, controller] {
+      sheets.Show([controller](BottomSheetContext s) -> View { return InsertBottomSheetBody(s, controller); });
+    }),
+    make_nav_btn("office.mobile.bottom.nav", nav_lbl, nav_icon, [sheets, controller] {
+      sheets.Show([controller](BottomSheetContext s) -> View { return NavBottomSheetBody(s, controller); });
+    }),
+    make_nav_btn("office.mobile.bottom.view", Tr(strings::mob_view), IconKind::Palette, [sheets, controller] {
+      sheets.Show([controller](BottomSheetContext s) -> View { return ViewBottomSheetBody(s, controller); });
+    }),
+    make_nav_btn("office.mobile.bottom.info", Tr(strings::mob_info), IconKind::Search, [sheets, controller] {
+      sheets.Show([controller](BottomSheetContext s) -> View { return InfoBottomSheetBody(s, controller); });
+    }),
+  }.Key("office.statusbar.compact")
+      .With(
+          Frame{.min_height = 56.0F},
+          Spacing(2.0F),
+          Padding(EdgeInsets::Symmetric(6.0F, 4.0F)),
+          SafeAreaPadding{.top = false, .right = false, .bottom = true, .left = false},
+          Background(pal.surface),
+          Border(pal.hairline, 1.0F),
+          CrossAlign(CrossAxisAlignment::Center));
 }
 
 } // namespace
@@ -314,8 +818,8 @@ std::vector<OfficeMenuOption> BuildFileMenuOptions(const OfficeController& ctrl,
 View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks callbacks) {
   const DocumentFormat fmt = controller.Format();
   const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
-  const TouchSheetLabels lbls = CaptureTouchLabels();
   auto popup = UsePopup();
+  auto scene = UseSceneTransition();
   auto file_anchor = UseViewHandle();
   auto insert_anchor = UseViewHandle();
   auto more_anchor = UseViewHandle();
@@ -331,6 +835,27 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
   const std::string new_word_lbl = Tr(strings::menu_file_new_word);
   const std::string new_sheet_lbl = Tr(strings::menu_file_new_sheet);
   const std::string new_slide_lbl = Tr(strings::menu_file_new_slide);
+  const std::string theme_light = Tr(strings::theme_light);
+  const std::string theme_dark = Tr(strings::theme_dark);
+  const std::string theme_eyecare = Tr(strings::theme_eyecare);
+  const std::string lbl_insert = Tr(strings::mob_insert);
+  const std::string lbl_table = Tr(strings::btn_table);
+  const std::string lbl_equation = Tr(strings::btn_equation);
+  const std::string lbl_page_break = Tr(strings::btn_page_break);
+  const std::string lbl_comment = Tr(strings::btn_comment);
+  const std::string lbl_autosum = Tr(strings::btn_autosum);
+  const std::string lbl_add_row = Tr(strings::btn_ins_row);
+  const std::string lbl_add_col = Tr(strings::btn_ins_col);
+  const std::string lbl_chart = Tr(strings::btn_chart);
+  const std::string lbl_new_sheet = Tr(strings::btn_new_sheet);
+  const std::string lbl_new_slide = Tr(strings::btn_new_slide);
+  const std::string lbl_dup = Tr(strings::btn_duplicate);
+  const std::string lbl_shape = Tr(strings::btn_word_shape);
+  const std::string lbl_align = Tr(strings::mob_alignment);
+  const std::string lbl_track = Tr(strings::btn_track_changes);
+  const std::string lbl_gridlines = Tr(strings::btn_gridlines);
+  const std::string lbl_freeze = Tr(strings::btn_freeze);
+  const std::string lbl_notes = Tr(strings::btn_notes);
   const std::string size_str = std::to_string(static_cast<int>(std::round(style_st.font_size_pt))) + " pt";
 
   Views bar;
@@ -347,11 +872,13 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
               Background(pal.accent),
               CornerRadius(6.0F),
               CrossAlign(CrossAxisAlignment::Center),
+              TouchRipple(pal, true),
               PointerCursor(PointerCursorKind::Hand))
-          .OnClick([popup, file_anchor, pal, controller, callbacks, lbls, open_lbl, save_as_lbl,
-                    pdf_lbl, print_lbl, new_word_lbl, new_sheet_lbl, new_slide_lbl] {
-            auto opts = BuildFileMenuOptions(controller, callbacks, lbls, open_lbl, save_as_lbl,
-                                             pdf_lbl, print_lbl, new_word_lbl, new_sheet_lbl, new_slide_lbl);
+          .OnClick([popup, file_anchor, pal, controller, callbacks, open_lbl, save_as_lbl, pdf_lbl, print_lbl,
+                    new_word_lbl, new_sheet_lbl, new_slide_lbl, theme_light, theme_dark, theme_eyecare] {
+            auto opts = BuildMediumFileMenuOptions(controller, callbacks, open_lbl, save_as_lbl, pdf_lbl, print_lbl,
+                                                   new_word_lbl, new_sheet_lbl, new_slide_lbl,
+                                                   theme_light, theme_dark, theme_eyecare);
             ShowOfficeMenuPopup(popup, file_anchor, pal, std::move(opts), 210.0F, AnchorSide::Below);
           }));
 
@@ -379,7 +906,7 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
 
   bar.Add(
       Row {
-        Text("+ " + lbls.insert).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), pal.ink}),
+        Text("+ " + lbl_insert).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), pal.ink}),
       }.With(
           insert_anchor,
           Frame{.height = 28.0F},
@@ -388,37 +915,39 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
           Border(pal.hairline, 1.0F),
           CornerRadius(6.0F),
           CrossAlign(CrossAxisAlignment::Center),
+          TouchRipple(pal),
           PointerCursor(PointerCursorKind::Hand))
-          .OnClick([popup, insert_anchor, pal, controller, fmt, lbls] {
+          .OnClick([popup, insert_anchor, pal, controller, fmt, lbl_table, lbl_equation, lbl_page_break, lbl_comment,
+                    lbl_autosum, lbl_add_row, lbl_add_col, lbl_chart, lbl_new_sheet, lbl_new_slide, lbl_dup, lbl_shape] {
             std::vector<OfficeMenuOption> opts;
             if (fmt == DocumentFormat::Docx) {
-              opts.push_back({.label = lbls.table, .icon = IconKind::Table,
+              opts.push_back({.label = lbl_table, .icon = IconKind::Table,
                               .on_select = [controller] { controller.Word().InsertTable(3, 3); }});
-              opts.push_back({.label = lbls.equation, .icon = IconKind::FormulaFx,
+              opts.push_back({.label = lbl_equation, .icon = IconKind::FormulaFx,
                               .on_select = [controller] { controller.Word().InsertEquation("E = mc^2"); }});
-              opts.push_back({.label = lbls.page_break, .icon = IconKind::PageBreak,
+              opts.push_back({.label = lbl_page_break, .icon = IconKind::PageBreak,
                               .on_select = [controller] { controller.Word().InsertPageBreak(); }});
-              opts.push_back({.label = lbls.comment, .icon = IconKind::Comment,
+              opts.push_back({.label = lbl_comment, .icon = IconKind::Comment,
                               .on_select = [controller] { controller.Word().AddComment("Reviewer", "Note"); }});
             } else if (fmt == DocumentFormat::Xlsx) {
-              opts.push_back({.label = lbls.autosum, .icon = IconKind::AutoSum,
+              opts.push_back({.label = lbl_autosum, .icon = IconKind::AutoSum,
                               .on_select = [controller] { controller.Spreadsheet().AutoSumActiveCell(); }});
-              opts.push_back({.label = lbls.add_row, .icon = IconKind::RowPlus,
+              opts.push_back({.label = lbl_add_row, .icon = IconKind::RowPlus,
                               .on_select = [controller] { controller.Spreadsheet().InsertRowAtSelection(); }});
-              opts.push_back({.label = lbls.add_col, .icon = IconKind::ColPlus,
+              opts.push_back({.label = lbl_add_col, .icon = IconKind::ColPlus,
                               .on_select = [controller] { controller.Spreadsheet().InsertColumnAtSelection(); }});
-              opts.push_back({.label = lbls.chart, .icon = IconKind::Chart,
+              opts.push_back({.label = lbl_chart, .icon = IconKind::Chart,
                               .on_select = [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Bar); }});
-              opts.push_back({.label = lbls.new_sheet, .icon = IconKind::SheetPlus,
+              opts.push_back({.label = lbl_new_sheet, .icon = IconKind::SheetPlus,
                               .on_select = [controller] { controller.Spreadsheet().AddSheet(""); }});
             } else if (fmt == DocumentFormat::Pptx) {
-              opts.push_back({.label = lbls.new_slide, .icon = IconKind::SlidePlus,
+              opts.push_back({.label = lbl_new_slide, .icon = IconKind::SlidePlus,
                               .on_select = [controller] { AddDefaultSlide(controller); }});
-              opts.push_back({.label = lbls.duplicate, .icon = IconKind::Duplicate,
+              opts.push_back({.label = lbl_dup, .icon = IconKind::Duplicate,
                               .on_select = [controller] { controller.Presentation().DuplicateActiveSlide(); }});
-              opts.push_back({.label = lbls.shape, .icon = IconKind::TextBox,
+              opts.push_back({.label = lbl_shape, .icon = IconKind::TextBox,
                               .on_select = [controller] { controller.Presentation().AddShape(SlideShapeKind::RoundedRect); }});
-              opts.push_back({.label = lbls.table, .icon = IconKind::Table,
+              opts.push_back({.label = lbl_table, .icon = IconKind::Table,
                               .on_select = [controller] { controller.Presentation().AddTable(3, 3); }});
             }
             ShowOfficeMenuPopup(popup, insert_anchor, pal, std::move(opts), 200.0F, AnchorSide::Below);
@@ -426,10 +955,13 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
 
   if (fmt == DocumentFormat::Docx) {
     const bool is_web = (controller.Word().LayoutMode() == WordLayoutMode::WebFlow);
-    bar.Add(MiniToggle(is_web ? lbls.a4_page : lbls.reflow, pal, is_web, true, FontWeight::Medium,
+    bar.Add(MiniToggle(is_web ? Tr(strings::mob_a4_page) : Tr(strings::mob_reflow), pal, is_web, true, FontWeight::Medium,
                        FontSlant::Normal, TextDecoration::None,
-                       [controller, is_web] {
-                         controller.Word().SetLayoutMode(is_web ? WordLayoutMode::PageLayout : WordLayoutMode::WebFlow);
+                       [controller, is_web, scene] {
+                         scene.Run(TransitionSpec{FadeTransition{}, TweenSpec{.duration = 0.18}},
+                                   [controller, is_web] {
+                                     controller.Word().SetLayoutMode(is_web ? WordLayoutMode::PageLayout : WordLayoutMode::WebFlow);
+                                   });
                        }, 74.0F));
   } else if (fmt == DocumentFormat::Xlsx) {
     bar.Add(MiniToggle("fx", pal, controller.Spreadsheet().ShowFormulaBar(), true, FontWeight::Bold,
@@ -438,10 +970,13 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
                          controller.Spreadsheet().SetShowFormulaBar(!controller.Spreadsheet().ShowFormulaBar());
                        }, 32.0F));
   } else if (fmt == DocumentFormat::Pptx) {
-    bar.Add(MiniToggle(lbls.present, pal, controller.Presentation().IsPresenting(), true, FontWeight::SemiBold,
+    bar.Add(MiniToggle(Tr(strings::btn_present), pal, controller.Presentation().IsPresenting(), true, FontWeight::SemiBold,
                        FontSlant::Normal, TextDecoration::None,
-                       [controller] {
-                         controller.Presentation().SetPresenting(!controller.Presentation().IsPresenting());
+                       [controller, scene] {
+                         scene.Run(TransitionSpec{ScaleFadeTransition{.incoming_scale = 0.96F}, TweenSpec{.duration = 0.22}},
+                                   [controller] {
+                                     controller.Presentation().SetPresenting(!controller.Presentation().IsPresenting());
+                                   });
                        }, 64.0F));
   }
 
@@ -456,32 +991,33 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
           CrossAlign(CrossAxisAlignment::Center),
           Background(pal.surface_alt),
           CornerRadius(6.0F),
+          TouchRipple(pal),
           PointerCursor(PointerCursorKind::Hand))
-          .OnClick([popup, more_anchor, pal, controller, fmt, lbls] {
+          .OnClick([popup, more_anchor, pal, controller, fmt, lbl_align, lbl_track, lbl_gridlines, lbl_freeze, lbl_notes] {
             std::vector<OfficeMenuOption> opts;
-            opts.push_back({.label = lbls.alignment + ": Left", .icon = IconKind::AlignLeft,
+            opts.push_back({.label = lbl_align + ": Left", .icon = IconKind::AlignLeft,
                             .on_select = [controller] { ApplyAlign(controller, ParagraphAlign::Left); }});
-            opts.push_back({.label = lbls.alignment + ": Center", .icon = IconKind::AlignCenter,
+            opts.push_back({.label = lbl_align + ": Center", .icon = IconKind::AlignCenter,
                             .on_select = [controller] { ApplyAlign(controller, ParagraphAlign::Center); }});
-            opts.push_back({.label = lbls.alignment + ": Right", .icon = IconKind::AlignRight,
+            opts.push_back({.label = lbl_align + ": Right", .icon = IconKind::AlignRight,
                             .on_select = [controller] { ApplyAlign(controller, ParagraphAlign::Right); }});
             opts.push_back({.is_divider = true});
             if (fmt == DocumentFormat::Docx) {
-              opts.push_back({.label = lbls.track_changes, .icon = IconKind::TrackEdit,
+              opts.push_back({.label = lbl_track, .icon = IconKind::TrackEdit,
                               .checked = controller.Word().TrackChangesRecording(),
                               .on_select = [controller] {
                                 controller.Word().SetTrackChangesRecording(!controller.Word().TrackChangesRecording());
                               }});
             } else if (fmt == DocumentFormat::Xlsx) {
-              opts.push_back({.label = lbls.gridlines, .icon = IconKind::Grid,
+              opts.push_back({.label = lbl_gridlines, .icon = IconKind::Grid,
                               .checked = controller.Spreadsheet().ShowGridLines(),
                               .on_select = [controller] {
                                 controller.Spreadsheet().SetShowGridLines(!controller.Spreadsheet().ShowGridLines());
                               }});
-              opts.push_back({.label = lbls.freeze, .icon = IconKind::Freeze,
+              opts.push_back({.label = lbl_freeze, .icon = IconKind::Freeze,
                               .on_select = [controller] { controller.Spreadsheet().ToggleFreezeTopRow(); }});
             } else if (fmt == DocumentFormat::Pptx) {
-              opts.push_back({.label = lbls.notes, .icon = IconKind::Notes,
+              opts.push_back({.label = lbl_notes, .icon = IconKind::Notes,
                               .checked = controller.Presentation().ShowSpeakerNotes(),
                               .on_select = [controller] {
                                 controller.Presentation().SetShowSpeakerNotes(!controller.Presentation().ShowSpeakerNotes());
@@ -503,110 +1039,11 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
 
 [[huxerui::composable]]
 View BuildCompactTopBarView(OfficeController controller, OfficeRibbonCallbacks callbacks) {
-  const DocumentFormat fmt = controller.Format();
-  const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
-  const TouchSheetLabels lbls = CaptureTouchLabels();
-  const bool editing = controller.CompactEditMode();
-  auto popup = UsePopup();
-  auto file_anchor = UseViewHandle();
-
-  const std::string open_lbl = Tr(strings::menu_file_open);
-  const std::string save_as_lbl = Tr(strings::menu_file_save_as);
-  const std::string pdf_lbl = Tr(strings::btn_export_pdf);
-  const std::string print_lbl = Tr(strings::menu_file_print);
-  const std::string new_word_lbl = Tr(strings::menu_file_new_word);
-  const std::string new_sheet_lbl = Tr(strings::menu_file_new_sheet);
-  const std::string new_slide_lbl = Tr(strings::menu_file_new_slide);
-  const std::string edit_lbl = Tr(strings::mob_edit);
-  const std::string done_lbl = Tr(strings::mob_done);
-
-  Views items;
-  items.Add(
-      Row {
-        OfficeIcon(IconKind::FileMenu, pal.accent, 15.0F),
-      }.Key("office.mobile.top.file")
-          .With(
-              file_anchor,
-              Frame{.width = 34.0F, .height = 34.0F},
-              MainAlign(MainAxisAlignment::Center),
-              CrossAlign(CrossAxisAlignment::Center),
-              Background(pal.accent_soft),
-              CornerRadius(8.0F),
-              PointerCursor(PointerCursorKind::Hand))
-          .OnClick([popup, file_anchor, pal, controller, callbacks, lbls, open_lbl, save_as_lbl,
-                    pdf_lbl, print_lbl, new_word_lbl, new_sheet_lbl, new_slide_lbl] {
-            auto opts = BuildFileMenuOptions(controller, callbacks, lbls, open_lbl, save_as_lbl,
-                                             pdf_lbl, print_lbl, new_word_lbl, new_sheet_lbl, new_slide_lbl);
-            ShowOfficeMenuPopup(popup, file_anchor, pal, std::move(opts), 216.0F, AnchorSide::Below);
-          }));
-
-  if (fmt == DocumentFormat::Docx) {
-    const bool is_web = (controller.Word().LayoutMode() == WordLayoutMode::WebFlow);
-    items.Add(
-        Row {
-          Text(is_web ? lbls.a4_page : lbls.reflow)
-              .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::Medium), pal.ink_secondary}),
-        }.Key("office.mobile.top.reflow")
-            .With(
-                Frame{.height = 30.0F},
-                Padding(EdgeInsets::Symmetric(9.0F, 0.0F)),
-                CrossAlign(CrossAxisAlignment::Center),
-                Background(pal.surface_alt),
-                Border(pal.hairline, 1.0F),
-                CornerRadius(8.0F),
-                PointerCursor(PointerCursorKind::Hand))
-            .OnClick([controller, is_web] {
-              controller.Word().SetLayoutMode(is_web ? WordLayoutMode::PageLayout : WordLayoutMode::WebFlow);
-            }));
-  } else if (fmt == DocumentFormat::Pptx) {
-    items.Add(
-        Row {
-          OfficeIcon(IconKind::Play, pal.accent, 13.0F),
-          Text(lbls.present).Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::Medium), pal.accent_ink}),
-        }.With(
-            Frame{.height = 30.0F},
-            Spacing(4.0F),
-            Padding(EdgeInsets::Symmetric(9.0F, 0.0F)),
-            CrossAlign(CrossAxisAlignment::Center),
-            Background(pal.accent_soft),
-            CornerRadius(8.0F),
-            PointerCursor(PointerCursorKind::Hand))
-            .OnClick([controller] {
-              controller.Presentation().SetPresenting(!controller.Presentation().IsPresenting());
-            }));
-  }
-
-  items.Add(Spacer());
-
-  if (editing) {
-    items.Add(MiniIconToggle(IconKind::Undo, pal, false, controller.CanUndo(), [controller] { controller.Undo(); }, 30.0F));
-    items.Add(MiniIconToggle(IconKind::Redo, pal, false, controller.CanRedo(), [controller] { controller.Redo(); }, 30.0F));
-  }
-
-  items.Add(
-      Row {
-        Text(editing ? done_lbl : edit_lbl)
-            .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold),
-                             editing ? Color::White() : pal.accent_ink}),
-      }.Key("office.mobile.top.edit_toggle")
-          .With(
-              Frame{.height = 32.0F},
-              Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
-              CrossAlign(CrossAxisAlignment::Center),
-              Background(editing ? pal.accent : pal.accent_soft),
-              CornerRadius(8.0F),
-              PointerCursor(PointerCursorKind::Hand))
-          .OnClick([controller, editing] { controller.SetCompactEditMode(!editing); }));
-
-  return Row { std::move(items) }
-      .Key("office.ribbon.compact")
-      .With(
-          Frame{.height = 46.0F},
-          Spacing(6.0F),
-          Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
-          Background(pal.surface),
-          Border(pal.hairline, 1.0F),
-          CrossAlign(CrossAxisAlignment::Center));
+  const OfficePalette pal = PaletteFor(controller.Format(), controller.ThemeMode());
+  return Theme {
+      MakeSheetTheme(pal),
+      CompactTopBarInner(std::move(controller), std::move(callbacks)),
+  };
 }
 
 [[huxerui::composable]]
@@ -655,280 +1092,159 @@ View BuildMediumStatusBarView(OfficeController controller) {
 
 [[huxerui::composable]]
 View BuildCompactBottomBarView(OfficeController controller) {
-  const DocumentFormat fmt = controller.Format();
-  const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
-  const TouchSheetLabels lbls = CaptureTouchLabels();
-  auto popup = UsePopup();
-  auto bar_anchor = UseViewHandle();
+  const OfficePalette pal = PaletteFor(controller.Format(), controller.ThemeMode());
+  return Theme {
+      MakeSheetTheme(pal),
+      CompactBottomBarInner(std::move(controller)),
+  };
+}
 
-  auto make_nav_btn = [&](std::string key, std::string label, IconKind icon, std::function<void()> on_tap) {
-    return Column {
-      OfficeIcon(icon, pal.ink, 16.0F),
-      Text(std::move(label))
-          .LineLimit(1)
-          .Style(TextStyle{Font::System(10.5F).WithWeight(FontWeight::Medium), pal.ink_secondary}),
-    }.Key(std::move(key))
-        .With(
-            Grow(),
-            Frame{.height = 46.0F},
-            Spacing(3.0F),
-            MainAlign(MainAxisAlignment::Center),
-            CrossAlign(CrossAxisAlignment::Center),
-            CornerRadius(8.0F),
-            PointerCursor(PointerCursorKind::Hand))
-        .OnClick(std::move(on_tap));
+[[huxerui::composable]]
+View BuildCompactSearchBarView(OfficeController controller, std::function<void()> on_close) {
+  const OfficePalette pal = PaletteFor(controller.Format(), controller.ThemeMode());
+  auto query_val = UseState(TextEditingValue::FromText(controller.SearchQuery()));
+  auto replace_val = UseState(TextEditingValue::FromText(""));
+  auto show_replace = UseState(false);
+  auto replaced_count = UseState<std::optional<std::size_t>>(std::nullopt);
+  auto query_handle = UseViewHandle();
+  auto win = UseWindow();
+
+  Lifecycle([query_handle] { query_handle.RequestFocus(); });
+
+  const SearchOptions cur_opts = controller.ActiveSearchOptions();
+  auto toggle_opt = [controller, query_val, replaced_count](bool SearchOptions::*field) {
+    auto options = controller.ActiveSearchOptions();
+    options.*field = !(options.*field);
+    if (field == &SearchOptions::use_regex && options.use_regex) options.use_wildcards = false;
+    if (field == &SearchOptions::use_wildcards && options.use_wildcards) options.use_regex = false;
+    replaced_count = std::nullopt;
+    controller.SetSearchQuery(query_val->text, options);
   };
 
-  auto show_format_sheet = [popup, bar_anchor, pal, controller, fmt, lbls] {
-    popup.Show(bar_anchor, [pal, controller, fmt, lbls](PopupContext ctx) -> View {
-      const ActiveTextStyleState style_st = ReadActiveTextStyle(controller);
-      Views body;
-      body.Add(
+  auto close_search = [controller, query_val, replace_val, replaced_count, win, on_close] {
+    query_val = TextEditingValue::FromText("");
+    replace_val = TextEditingValue::FromText("");
+    replaced_count = std::nullopt;
+    controller.SetSearchQuery("", controller.ActiveSearchOptions());
+    win.HideKeyboard();
+    if (on_close) on_close();
+  };
+
+  const auto matches = controller.SearchMatches();
+  const std::size_t active = controller.ActiveSearchMatchIndex();
+  std::string badge = query_val->text.empty() ? std::string{} : Tr(strings::no_results);
+  if (!matches.empty()) {
+    badge = std::to_string(active + 1) + "/" + std::to_string(matches.size());
+  }
+  if (const std::optional<std::size_t> rc = replaced_count; rc.has_value()) {
+    badge = UseString(StringVariant::Format(strings::replaced_fmt, *rc));
+  }
+
+  const bool expanded = show_replace;
+  auto input_theme = CompactInputTheme(pal.accent, false, 12.5F, FontWeight::Regular, pal.ink, 32.0F);
+
+  Views rows;
+  Views top_items;
+  top_items.Add(
+      Row {
+        OfficeIcon(IconKind::ChevronLeft, pal.ink, 16.0F),
+      }.Key("office.mobile.search.back")
+          .With(
+              Frame{.width = 32.0F, .height = 32.0F},
+              MainAlign(MainAxisAlignment::Center),
+              CrossAlign(CrossAxisAlignment::Center),
+              CornerRadius(8.0F),
+              TouchRipple(pal),
+              PointerCursor(PointerCursorKind::Hand))
+          .OnClick(close_search));
+  top_items.Add(
+      Theme(input_theme,
+            TextField(query_val)
+                .Placeholder(Tr(strings::search_placeholder))
+                .OnChanged([controller, query_val, replaced_count](const TextEditingValue& v) {
+                  query_val = v;
+                  replaced_count = std::nullopt;
+                  controller.SetSearchQuery(v.text, controller.ActiveSearchOptions());
+                })
+                .OnSubmitted([controller] { controller.NextSearchMatch(); })
+                .With(query_handle, Grow())));
+  if (!badge.empty()) {
+    top_items.Add(Text(badge).Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::Medium),
+                                              matches.empty() ? pal.ink_muted : pal.accent_ink}));
+  }
+  top_items.Add(MiniIconToggle(IconKind::ChevronLeft, pal, false, !matches.empty(),
+                               [controller] { controller.PrevSearchMatch(); }, 28.0F));
+  top_items.Add(MiniIconToggle(IconKind::ChevronRight, pal, false, !matches.empty(),
+                               [controller] { controller.NextSearchMatch(); }, 28.0F));
+  top_items.Add(MiniIconToggle(expanded ? IconKind::ChevronUp : IconKind::ChevronDown, pal, expanded, true,
+                               [show_replace, expanded] { show_replace = !expanded; }, 28.0F));
+
+  rows.Add(Row { std::move(top_items) }.With(Spacing(5.0F), CrossAlign(CrossAxisAlignment::Center)));
+
+  if (expanded) {
+    rows.Add(
+        Column {
           Row {
-            TouchActionTile("B", IconKind::Brush, pal, [controller] { ApplyTextFormatToggle(controller, 0); }, style_st.bold),
-            TouchActionTile("I", IconKind::Brush, pal, [controller] { ApplyTextFormatToggle(controller, 1); }, style_st.italic),
-            TouchActionTile("U", IconKind::Brush, pal, [controller] { ApplyTextFormatToggle(controller, 2); }, style_st.underline),
-          }.With(Spacing(8.0F)));
-      body.Add(
+            Theme(input_theme,
+                  TextField(replace_val)
+                      .Placeholder(Tr(strings::replace_placeholder))
+                      .OnChanged([replace_val](const TextEditingValue& v) { replace_val = v; })
+                      .With(Grow())),
+            MiniToggle(Tr(strings::replace_one), pal, false, !query_val->text.empty() && !matches.empty(),
+                       FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [controller, query_val, replace_val, replaced_count] {
+                         if (!query_val->text.empty() && controller.ReplaceCurrentSearchMatch(replace_val->text)) {
+                           replaced_count = std::size_t{1};
+                         }
+                       }, 58.0F),
+            MiniToggle(Tr(strings::replace_all), pal, false, !query_val->text.empty(),
+                       FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [controller, query_val, replace_val, replaced_count] {
+                         if (!query_val->text.empty()) {
+                           replaced_count = controller.ReplaceAll(
+                               query_val->text, replace_val->text, controller.ActiveSearchOptions());
+                         }
+                       }, 74.0F),
+          }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
           Row {
-            Text(lbls.font_size).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), pal.ink}).With(Grow()),
-            MiniToggle("-", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                       [controller] { ApplyFontSizeDelta(controller, -1.0); }, 34.0F),
-            Text(std::to_string(static_cast<int>(std::round(style_st.font_size_pt))) + " pt")
-                .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink})
-                .With(Padding(EdgeInsets::Symmetric(8.0F, 0.0F))),
-            MiniToggle("+", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                       [controller] { ApplyFontSizeDelta(controller, 1.0); }, 34.0F),
-          }.With(CrossAlign(CrossAxisAlignment::Center),
-                 Padding(EdgeInsets::Symmetric(10.0F, 6.0F)),
-                 Background(pal.surface_alt),
-                 CornerRadius(10.0F)));
-      body.Add(
-          Row {
-            TouchActionTile("L", IconKind::AlignLeft, pal, [controller] { ApplyAlign(controller, ParagraphAlign::Left); }),
-            TouchActionTile("C", IconKind::AlignCenter, pal, [controller] { ApplyAlign(controller, ParagraphAlign::Center); }),
-            TouchActionTile("R", IconKind::AlignRight, pal, [controller] { ApplyAlign(controller, ParagraphAlign::Right); }),
-          }.With(Spacing(8.0F)));
+            MiniToggle("Aa", pal, cur_opts.case_sensitive, true, FontWeight::SemiBold, FontSlant::Normal,
+                       TextDecoration::None, [toggle_opt] { toggle_opt(&SearchOptions::case_sensitive); }, 30.0F),
+            MiniToggle("W", pal, cur_opts.whole_word, true, FontWeight::SemiBold, FontSlant::Normal,
+                       TextDecoration::None, [toggle_opt] { toggle_opt(&SearchOptions::whole_word); }, 28.0F),
+            MiniToggle(".*", pal, cur_opts.use_regex, true, FontWeight::SemiBold, FontSlant::Normal,
+                       TextDecoration::None, [toggle_opt] { toggle_opt(&SearchOptions::use_regex); }, 30.0F),
+            MiniToggle(Tr(strings::grp_comments), pal, cur_opts.search_comments, true, FontWeight::Medium,
+                       FontSlant::Normal, TextDecoration::None,
+                       [toggle_opt] { toggle_opt(&SearchOptions::search_comments); }, 82.0F),
+          }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+        }.Key("office.mobile.search.replace_pane")
+            .With(
+                Spacing(6.0F),
+                CrossAlign(CrossAxisAlignment::Stretch),
+                Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
+                    .Opacity(0.0F, 1.0F)
+                    .Offset({0.0F, -6.0F}, {})));
+  }
 
-      static constexpr std::array<std::pair<const char*, Color>, 6> kSwatches = {{
-          {"111827", Color::Rgb(17, 24, 39)},
-          {"2B579A", Color::Rgb(43, 87, 154)},
-          {"217346", Color::Rgb(33, 115, 70)},
-          {"D24726", Color::Rgb(210, 71, 38)},
-          {"7C3AED", Color::Rgb(124, 58, 237)},
-          {"D97706", Color::Rgb(217, 119, 6)},
-      }};
-      Views sw_row;
-      sw_row.Add(Text(lbls.color).Style(TextStyle{Font::System(12.0F), pal.ink_secondary}).With(Grow()));
-      for (const auto& [hex, col] : kSwatches) {
-        std::string h(hex);
-        sw_row.Add(
-            Column {}.With(
-                Frame{.width = 24.0F, .height = 24.0F},
-                Background(col),
-                Border(pal.hairline, 1.5F),
-                CornerRadius(12.0F),
-                PointerCursor(PointerCursorKind::Hand))
-                .OnClick([controller, h] { ApplyTextColorHex(controller, h); }));
-      }
-      body.Add(Row { std::move(sw_row) }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)));
-
-      if (fmt == DocumentFormat::Xlsx) {
-        body.Add(
-            Row {
-              TouchActionTile("0.00", IconKind::FormulaFx, pal,
-                              [controller] { controller.Spreadsheet().FormatNumber(NumberFormatPreset::Fixed2); }),
-              TouchActionTile("%", IconKind::FormulaFx, pal,
-                              [controller] { controller.Spreadsheet().FormatNumber(NumberFormatPreset::Percent); }),
-            }.With(Spacing(8.0F)));
-      }
-      return SheetCardShell(ctx, lbls.format, lbls.done,
-                            Column { std::move(body) }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Stretch)),
-                            pal);
-    }, PopupOptions{.placement = {AnchorSide::Above, AnchorAlignment::Center}, .gap = 6.0F});
-  };
-
-  auto show_insert_sheet = [popup, bar_anchor, pal, controller, fmt, lbls] {
-    popup.Show(bar_anchor, [pal, controller, fmt, lbls](PopupContext ctx) -> View {
-      Views body;
-      if (fmt == DocumentFormat::Docx) {
-        body.Add(Row {
-          TouchActionTile(lbls.table, IconKind::Table, pal, [controller, ctx] { controller.Word().InsertTable(3, 3); ctx.Dismiss(); }),
-          TouchActionTile(lbls.equation, IconKind::FormulaFx, pal, [controller, ctx] { controller.Word().InsertEquation("E = mc^2"); ctx.Dismiss(); }),
-        }.With(Spacing(8.0F)));
-        body.Add(Row {
-          TouchActionTile(lbls.page_break, IconKind::PageBreak, pal, [controller, ctx] { controller.Word().InsertPageBreak(); ctx.Dismiss(); }),
-          TouchActionTile(lbls.comment, IconKind::Comment, pal, [controller, ctx] { controller.Word().AddComment("Reviewer", "Note"); ctx.Dismiss(); }),
-        }.With(Spacing(8.0F)));
-      } else if (fmt == DocumentFormat::Xlsx) {
-        body.Add(Row {
-          TouchActionTile(lbls.autosum, IconKind::AutoSum, pal, [controller, ctx] { controller.Spreadsheet().AutoSumActiveCell(); ctx.Dismiss(); }),
-          TouchActionTile(lbls.chart, IconKind::Chart, pal, [controller, ctx] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Bar); ctx.Dismiss(); }),
-        }.With(Spacing(8.0F)));
-        body.Add(Row {
-          TouchActionTile(lbls.add_row, IconKind::RowPlus, pal, [controller, ctx] { controller.Spreadsheet().InsertRowAtSelection(); ctx.Dismiss(); }),
-          TouchActionTile(lbls.add_col, IconKind::ColPlus, pal, [controller, ctx] { controller.Spreadsheet().InsertColumnAtSelection(); ctx.Dismiss(); }),
-        }.With(Spacing(8.0F)));
-      } else if (fmt == DocumentFormat::Pptx) {
-        body.Add(Row {
-          TouchActionTile(lbls.new_slide, IconKind::SlidePlus, pal, [controller, ctx] { AddDefaultSlide(controller); ctx.Dismiss(); }),
-          TouchActionTile(lbls.duplicate, IconKind::Duplicate, pal, [controller, ctx] { controller.Presentation().DuplicateActiveSlide(); ctx.Dismiss(); }),
-        }.With(Spacing(8.0F)));
-        body.Add(Row {
-          TouchActionTile(lbls.shape, IconKind::TextBox, pal, [controller, ctx] { controller.Presentation().AddShape(SlideShapeKind::RoundedRect); ctx.Dismiss(); }),
-          TouchActionTile(lbls.table, IconKind::Table, pal, [controller, ctx] { controller.Presentation().AddTable(3, 3); ctx.Dismiss(); }),
-        }.With(Spacing(8.0F)));
-      }
-      return SheetCardShell(ctx, lbls.insert, lbls.done,
-                            Column { std::move(body) }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Stretch)),
-                            pal);
-    }, PopupOptions{.placement = {AnchorSide::Above, AnchorAlignment::Center}, .gap = 6.0F});
-  };
-
-  auto show_nav_sheet = [popup, bar_anchor, pal, controller, fmt, lbls] {
-    popup.Show(bar_anchor, [pal, controller, fmt, lbls](PopupContext ctx) -> View {
-      Views list;
-      bool has_items = false;
-      std::string title = lbls.outline;
-      if (fmt == DocumentFormat::Docx) {
-        const auto outline = controller.Word().Outline();
-        for (const auto& item : outline) {
-          has_items = true;
-          const float indent = static_cast<float>(std::max<std::uint32_t>(1, item.level) - 1) * 12.0F;
-          const std::size_t blk = item.block_index;
-          list.Add(
-              Row {
-                Text(item.title.empty() ? "(Heading)" : item.title)
-                    .LineLimit(1)
-                    .Overflow(TextOverflow::Ellipsis)
-                    .Style(TextStyle{Font::System(12.0F).WithWeight(item.level <= 1 ? FontWeight::SemiBold : FontWeight::Regular), pal.ink}),
-              }.With(
-                  Padding(EdgeInsets{.top = 8.0F, .right = 10.0F, .bottom = 8.0F, .left = 10.0F + indent}),
-                  Background(pal.surface_alt),
-                  CornerRadius(8.0F),
-                  PointerCursor(PointerCursorKind::Hand))
-                  .OnClick([controller, blk, ctx] {
-                    ControllerAccess::SelectOutline(controller, blk);
-                    ctx.Dismiss();
-                  }));
-        }
-      } else if (fmt == DocumentFormat::Xlsx) {
-        title = lbls.sheets;
-        if (const auto* wb = controller.Document() ? controller.Document()->AsWorkbook() : nullptr) {
-          const std::size_t active_sh = controller.Spreadsheet().ActiveSheetIndex();
-          for (std::size_t si = 0; si < wb->sheets.size(); ++si) {
-            has_items = true;
-            const bool active = (si == active_sh);
-            list.Add(TouchActionTile(wb->sheets[si].name, IconKind::Grid, pal, [controller, si, ctx] {
-              controller.Spreadsheet().SetActiveSheet(si);
-              ctx.Dismiss();
-            }, active));
-          }
-        }
-      } else if (fmt == DocumentFormat::Pptx) {
-        title = lbls.notes;
-        const std::size_t active_sl = controller.Presentation().ActiveSlideIndex();
-        if (const auto* p = controller.Document() ? controller.Document()->AsPresentation() : nullptr) {
-          if (active_sl < p->slides.size()) {
-            has_items = true;
-            const std::string nt = p->slides[active_sl].NotesText();
-            list.Add(Text(nt.empty() ? "-" : nt)
-                         .Style(TextStyle{Font::System(12.0F), pal.ink})
-                         .With(Padding(10.0F), Background(pal.surface_alt), CornerRadius(8.0F)));
-          }
-        }
-      }
-      if (!has_items) {
-        list.Add(Text("-").Style(TextStyle{Font::System(12.0F), pal.ink_muted}).With(Padding(8.0F)));
-      }
-      return SheetCardShell(ctx, std::move(title), lbls.done,
-                            ScrollView(Column { std::move(list) }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)))
-                                .With(Frame{.max_height = 240.0F}),
-                            pal);
-    }, PopupOptions{.placement = {AnchorSide::Above, AnchorAlignment::Center}, .gap = 6.0F});
-  };
-
-  auto show_view_sheet = [popup, bar_anchor, pal, controller, fmt, lbls] {
-    popup.Show(bar_anchor, [pal, controller, fmt, lbls](PopupContext ctx) -> View {
-      const OfficeThemeMode tm = controller.ThemeMode();
-      const int pct = static_cast<int>(std::round(controller.Zoom() * 100.0F));
-      Views body;
-      body.Add(Row {
-        MiniToggle("-", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                   [controller] { controller.ZoomOut(); }, 44.0F),
-        Text(std::to_string(pct) + "%")
-            .Align(TextAlign::Center)
-            .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink})
-            .With(Grow()),
-        MiniToggle("+", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                   [controller] { controller.ZoomIn(); }, 44.0F),
-      }.With(CrossAlign(CrossAxisAlignment::Center), Padding(EdgeInsets::Symmetric(8.0F, 6.0F)),
-             Background(pal.surface_alt), CornerRadius(10.0F)));
-      body.Add(Row {
-        TouchActionTile(lbls.theme_light, IconKind::Palette, pal,
-                        [controller] { controller.SetThemeMode(OfficeThemeMode::Light); }, tm == OfficeThemeMode::Light),
-        TouchActionTile(lbls.theme_dark, IconKind::Palette, pal,
-                        [controller] { controller.SetThemeMode(OfficeThemeMode::Dark); }, tm == OfficeThemeMode::Dark),
-        TouchActionTile(lbls.theme_eyecare, IconKind::Palette, pal,
-                        [controller] { controller.SetThemeMode(OfficeThemeMode::EyeCare); }, tm == OfficeThemeMode::EyeCare),
-      }.With(Spacing(6.0F)));
-      if (fmt == DocumentFormat::Docx) {
-        const bool is_web = (controller.Word().LayoutMode() == WordLayoutMode::WebFlow);
-        body.Add(Row {
-          TouchActionTile(lbls.reflow, IconKind::WebLayout, pal,
-                          [controller] { controller.Word().SetLayoutMode(WordLayoutMode::WebFlow); }, is_web),
-          TouchActionTile(lbls.a4_page, IconKind::PageLayout, pal,
-                          [controller] { controller.Word().SetLayoutMode(WordLayoutMode::PageLayout); }, !is_web),
-        }.With(Spacing(8.0F)));
-      }
-      return SheetCardShell(ctx, lbls.view, lbls.done,
-                            Column { std::move(body) }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Stretch)),
-                            pal);
-    }, PopupOptions{.placement = {AnchorSide::Above, AnchorAlignment::Center}, .gap = 6.0F});
-  };
-
-  auto show_info_sheet = [popup, bar_anchor, pal, controller, fmt, lbls] {
-    const DocumentStats st = controller.Stats();
-    std::string stat_line;
-    if (fmt == DocumentFormat::Docx) {
-      stat_line = std::to_string(st.word_count) + " words · " + std::to_string(st.paragraph_count) + " paragraphs";
-    } else if (fmt == DocumentFormat::Xlsx) {
-      stat_line = std::to_string(st.sheet_count) + " sheets · " + std::to_string(st.cell_count) + " cells";
-    } else if (fmt == DocumentFormat::Pptx) {
-      stat_line = std::to_string(st.slide_count) + " slides";
-    }
-    popup.Show(bar_anchor, [pal, stat_line, lbls](PopupContext ctx) -> View {
-      return SheetCardShell(
-          ctx, lbls.info, lbls.done,
-          Column {
-            Text(stat_line.empty() ? "-" : stat_line)
-                .Style(TextStyle{Font::System(12.5F), pal.ink})
-                .With(Padding(10.0F), Background(pal.surface_alt), CornerRadius(8.0F)),
-          }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
-          pal);
-    }, PopupOptions{.placement = {AnchorSide::Above, AnchorAlignment::Center}, .gap = 6.0F});
-  };
-
-  const std::string nav_lbl = (fmt == DocumentFormat::Xlsx) ? lbls.sheets
-                              : (fmt == DocumentFormat::Pptx ? lbls.notes : lbls.outline);
-  const IconKind nav_icon = (fmt == DocumentFormat::Xlsx) ? IconKind::Grid
-                            : (fmt == DocumentFormat::Pptx ? IconKind::Notes : IconKind::BulletList);
-
-  return Row {
-    make_nav_btn("office.mobile.bottom.format", lbls.format, IconKind::Brush, show_format_sheet),
-    make_nav_btn("office.mobile.bottom.insert", lbls.insert, IconKind::ParaPlus, show_insert_sheet),
-    make_nav_btn("office.mobile.bottom.nav", nav_lbl, nav_icon, show_nav_sheet),
-    make_nav_btn("office.mobile.bottom.view", lbls.view, IconKind::Palette, show_view_sheet),
-    make_nav_btn("office.mobile.bottom.info", lbls.info, IconKind::Search, show_info_sheet),
-  }.Key("office.statusbar.compact")
+  return Column { std::move(rows) }
+      .Key("office.search.compact")
       .With(
-          bar_anchor,
-          Frame{.height = 54.0F},
-          Spacing(2.0F),
-          Padding(EdgeInsets::Symmetric(6.0F, 4.0F)),
+          Spacing(6.0F),
+          Padding(EdgeInsets::Symmetric(8.0F, 6.0F)),
           Background(pal.surface),
           Border(pal.hairline, 1.0F),
-          CrossAlign(CrossAxisAlignment::Center));
+          CrossAlign(CrossAxisAlignment::Stretch),
+          Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.2, .easing = Easing::EaseOut})}
+              .Opacity(0.0F, 1.0F)
+              .Offset({0.0F, -10.0F}, {}))
+      .On<ViewEvents::BackRequested>(close_search)
+      .On<ViewEvents::KeyIntercept>([close_search](const KeyEvent& ev) {
+        if (ev.type == KeyEventType::Down && ev.key == Key::Escape) {
+          close_search();
+          return true;
+        }
+        return false;
+      });
 }
 
 [[huxerui::composable]]
@@ -959,12 +1275,13 @@ View BuildCompactFormulaBarView(OfficeController controller) {
           Text(token).Style(TextStyle{Font::Monospace(11.5F).WithWeight(FontWeight::SemiBold), pal.accent_ink}),
         }.Key("office.mobile.fx.chip." + token)
             .With(
-                Frame{.height = 26.0F},
-                Padding(EdgeInsets::Symmetric(9.0F, 0.0F)),
+                Frame{.height = 28.0F},
+                Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
                 CrossAlign(CrossAxisAlignment::Center),
                 Background(pal.accent_soft),
                 Border(pal.accent_border, 1.0F),
-                CornerRadius(13.0F),
+                CornerRadius(14.0F),
+                TouchRipple(pal),
                 PointerCursor(PointerCursorKind::Hand))
             .OnClick([controller, draft_val, synced_key, addr, token] {
               std::string cur = draft_val->text;
@@ -987,23 +1304,23 @@ View BuildCompactFormulaBarView(OfficeController controller) {
     controller.Spreadsheet().CommitFormulaBar(draft_val->text);
     controller.Spreadsheet().SetFormulaEditingDraft(false, {});
   };
-  auto input_theme = CompactInputTheme(pal.accent, false, 12.5F, FontWeight::Regular, pal.ink, 30.0F);
+  auto input_theme = CompactInputTheme(pal.accent, false, 12.5F, FontWeight::Regular, pal.ink, 32.0F);
 
   return Column {
     ScrollView(Row { std::move(chip_row) }.With(Spacing(6.0F), Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
                                                 CrossAlign(CrossAxisAlignment::Center)))
         .ScrollAxis(Axis::Horizontal)
-        .With(Frame{.height = 34.0F}, Background(pal.chrome_bg)),
+        .With(Frame{.height = 36.0F}, Background(pal.chrome_bg)),
     Row {
       Row {
         Text(addr).Style(TextStyle{Font::Monospace(11.5F).WithWeight(FontWeight::SemiBold), pal.accent_ink}),
       }.With(
-          Frame{.height = 30.0F, .min_width = 40.0F},
-          Padding(EdgeInsets::Symmetric(7.0F, 0.0F)),
+          Frame{.height = 32.0F, .min_width = 42.0F},
+          Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
           MainAlign(MainAxisAlignment::Center),
           CrossAlign(CrossAxisAlignment::Center),
           Background(pal.accent_soft),
-          CornerRadius(6.0F)),
+          CornerRadius(8.0F)),
       Theme(input_theme,
             TextField(draft_val)
                 .Placeholder("fx")
@@ -1019,14 +1336,15 @@ View BuildCompactFormulaBarView(OfficeController controller) {
                 .OnSubmitted(commit)
                 .With(Grow())),
       Row {
-        OfficeIcon(IconKind::Check, Color::White(), 14.0F),
+        OfficeIcon(IconKind::Check, Color::White(), 15.0F),
       }.Key("office.mobile.fx.commit")
           .With(
-              Frame{.width = 32.0F, .height = 30.0F},
+              Frame{.width = 34.0F, .height = 32.0F},
               MainAlign(MainAxisAlignment::Center),
               CrossAlign(CrossAxisAlignment::Center),
               Background(pal.accent),
-              CornerRadius(6.0F),
+              CornerRadius(8.0F),
+              TouchRipple(pal, true),
               PointerCursor(PointerCursorKind::Hand))
           .OnClick(commit),
     }.With(
@@ -1036,7 +1354,11 @@ View BuildCompactFormulaBarView(OfficeController controller) {
         Border(pal.hairline, 1.0F),
         CrossAlign(CrossAxisAlignment::Center)),
   }.Key("office.mobile.formula_bar")
-      .With(CrossAlign(CrossAxisAlignment::Stretch));
+      .With(
+          CrossAlign(CrossAxisAlignment::Stretch),
+          Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.22, .easing = Easing::EaseOut})}
+              .Opacity(0.0F, 1.0F)
+              .Offset({0.0F, 14.0F}, {}));
 }
 
 [[huxerui::composable]]
@@ -1065,13 +1387,15 @@ View BuildCompactSlideFilmstripView(OfficeController controller, bool editable) 
                                  pal.ink}),
           }.Key("office.slide.filmstrip." + std::to_string(i))
               .With(
-                  Frame{.width = 86.0F, .height = 50.0F},
+                  Frame{.width = 88.0F, .height = 50.0F},
                   Spacing(2.0F),
                   Padding(EdgeInsets::Symmetric(7.0F, 5.0F)),
                   Background(active ? pal.accent_soft : pal.surface),
                   Border(active ? pal.accent : pal.hairline, active ? 1.5F : 1.0F),
-                  CornerRadius(8.0F),
+                  CornerRadius(9.0F),
                   MainAlign(MainAxisAlignment::SpaceBetween),
+                  Scale(AnimateTo(active ? 1.0F : 0.94F, SpringSpec{.stiffness = 360.0F, .damping_ratio = 0.82F})),
+                  TouchRipple(pal),
                   PointerCursor(PointerCursorKind::Hand))
               .OnClick([controller, i] { controller.Presentation().SetActiveSlide(i); }));
     }
@@ -1087,7 +1411,8 @@ View BuildCompactSlideFilmstripView(OfficeController controller, bool editable) 
                 CrossAlign(CrossAxisAlignment::Center),
                 Background(pal.surface_alt),
                 Border(pal.hairline, 1.0F),
-                CornerRadius(8.0F),
+                CornerRadius(9.0F),
+                TouchRipple(pal),
                 PointerCursor(PointerCursorKind::Hand))
             .OnClick([controller] { AddDefaultSlide(controller); }));
   }

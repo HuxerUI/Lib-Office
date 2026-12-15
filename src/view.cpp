@@ -47,9 +47,10 @@ using namespace huxerui::office::internal;
 namespace strings = huxerui_office::strings;
 #define Tr(k) UseString(k)
 
+namespace {
+
 [[huxerui::composable]]
-View OfficeSearchBar(OfficeController controller) {
-  ControllerAccess::BindEvents(controller, UseEvents());
+View BuildExpandedSearchBarView(OfficeController controller, std::function<void()> on_close) {
   const OfficePalette pal = PaletteFor(controller.Format(), controller.ThemeMode());
   auto query_val = UseState(TextEditingValue::FromText(controller.SearchQuery()));
   auto replace_val = UseState(TextEditingValue::FromText(""));
@@ -62,6 +63,13 @@ View OfficeSearchBar(OfficeController controller) {
     if (field == &SearchOptions::use_wildcards && options.use_wildcards) options.use_regex = false;
     replaced_count = std::nullopt;
     controller.SetSearchQuery(query_val->text, options);
+  };
+  auto close_search = [controller, query_val, replace_val, replaced_count, on_close] {
+    query_val = TextEditingValue::FromText("");
+    replace_val = TextEditingValue::FromText("");
+    replaced_count = std::nullopt;
+    controller.SetSearchQuery("", controller.ActiveSearchOptions());
+    if (on_close) on_close();
   };
   const auto matches = controller.SearchMatches();
   const std::size_t active = controller.ActiveSearchMatchIndex();
@@ -125,12 +133,7 @@ View OfficeSearchBar(OfficeController controller) {
                        query_val->text, replace_val->text, controller.ActiveSearchOptions());
                  }
                }, 78.0F),
-    MiniIconToggle(IconKind::Close, pal, false, true, [controller, query_val, replace_val, replaced_count] {
-      query_val = TextEditingValue::FromText("");
-      replace_val = TextEditingValue::FromText("");
-      replaced_count = std::nullopt;
-      controller.SetSearchQuery("", controller.ActiveSearchOptions());
-    }, 22.0F),
+    MiniIconToggle(IconKind::Close, pal, false, true, close_search, 22.0F),
     Text(comment_hit ? matches[active].snippet : std::string{})
         .LineLimit(1)
         .Overflow(TextOverflow::Ellipsis)
@@ -142,7 +145,27 @@ View OfficeSearchBar(OfficeController controller) {
       Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
       Background(pal.surface),
       Border(pal.hairline, 1.0F),
-      CrossAlign(CrossAxisAlignment::Center));
+      CrossAlign(CrossAxisAlignment::Center))
+      .On<ViewEvents::BackRequested>(close_search)
+      .On<ViewEvents::KeyIntercept>([close_search](const KeyEvent& ev) {
+        if (ev.type == KeyEventType::Down && ev.key == Key::Escape) {
+          close_search();
+          return true;
+        }
+        return false;
+      });
+}
+
+} // namespace
+
+[[huxerui::composable]]
+View OfficeSearchBar(OfficeController controller, std::function<void()> on_close) {
+  ControllerAccess::BindEvents(controller, UseEvents());
+  const ViewportClass vp = ResolveOfficeViewport(controller);
+  if (vp != ViewportClass::Expanded) {
+    return BuildCompactSearchBarView(std::move(controller), std::move(on_close));
+  }
+  return BuildExpandedSearchBarView(std::move(controller), std::move(on_close));
 }
 
 namespace {
@@ -1630,11 +1653,14 @@ View OfficeInspectorView(OfficeController controller) {
 View OfficeView(OfficeController controller, OfficeViewOptions options) {
   ControllerAccess::BindEvents(controller, UseEvents());
   const DocumentFormat fmt = controller.Format();
+  auto win = UseWindow();
   if (controller.PrintPreviewOpen()) {
-    return OfficePrintPreviewView(controller, PaletteFor(fmt, controller.ThemeMode()));
+    return OfficePrintPreviewView(controller, PaletteFor(fmt, controller.ThemeMode()))
+        .On<ViewEvents::BackRequested>([controller] { controller.SetPrintPreviewOpen(false); });
   }
   if (controller.BackstageOpen()) {
-    return OfficeBackstageView(controller, PaletteFor(fmt, controller.ThemeMode()));
+    return OfficeBackstageView(controller, PaletteFor(fmt, controller.ThemeMode()))
+        .On<ViewEvents::BackRequested>([controller] { controller.SetBackstageOpen(false); });
   }
   const ViewportClass vp = ResolveOfficeViewport(controller, options.layout_mode);
   const bool compact = (vp == ViewportClass::Compact);
@@ -1643,16 +1669,30 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
       controller.SetZoom(std::clamp(controller.Zoom() * ev.scale, 0.5F, 3.0F));
     }
   };
+  auto on_compact_back = [controller, fmt, win] {
+    if (fmt == DocumentFormat::Xlsx && controller.Spreadsheet().IsFormulaReferencePickActive()) {
+      controller.Spreadsheet().SetFormulaEditingDraft(false, {});
+      return;
+    }
+    if (controller.CompactEditMode()) {
+      win.HideKeyboard();
+      controller.SetCompactEditMode(false);
+    }
+  };
 
   if (fmt == DocumentFormat::Docx) {
     if (compact) {
       WordViewOptions word_opts = options.word;
       word_opts.show_ruler = false;
       word_opts.editable = options.word.editable && controller.CompactEditMode();
-      return Column { WordCanvasView(controller, word_opts) }
-          .Key("office.view.word.compact")
-          .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), TransformGesture{})
-          .On<TransformEvents::Changed>(on_pinch);
+      View v = Column { WordCanvasView(controller, word_opts) }
+                   .Key("office.view.word.compact")
+                   .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), TransformGesture{})
+                   .On<TransformEvents::Changed>(on_pinch);
+      if (controller.CompactEditMode()) {
+        v = std::move(v).On<ViewEvents::BackRequested>(on_compact_back);
+      }
+      return v;
     }
     return WordCanvasView(controller, options.word);
   }
@@ -1669,9 +1709,13 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
         col.Add(BuildCompactFormulaBarView(controller));
       }
       col.Add(SpreadsheetTabBar(controller, sheet_opts.editable));
-      return Column { std::move(col) }
-          .Key("office.view.sheet.compact")
-          .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+      View v = Column { std::move(col) }
+                   .Key("office.view.sheet.compact")
+                   .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+      if (controller.CompactEditMode() || controller.Spreadsheet().IsFormulaReferencePickActive()) {
+        v = std::move(v).On<ViewEvents::BackRequested>(on_compact_back);
+      }
+      return v;
     }
     Views col;
     if (controller.Spreadsheet().ShowFormulaBar()) {
@@ -1683,7 +1727,8 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
   }
   if (fmt == DocumentFormat::Pptx) {
     if (controller.Presentation().IsPresenting()) {
-      return internal::SlideshowPlayerSurface(controller);
+      return internal::SlideshowPlayerSurface(controller)
+          .On<ViewEvents::BackRequested>([controller] { controller.Presentation().SetPresenting(false); });
     }
     if (compact) {
       const bool ppt_editable = options.presentation.editable && controller.CompactEditMode();
@@ -1694,9 +1739,13 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
       if (options.presentation.show_thumbnails && !controller.Presentation().SlideSorterMode()) {
         col.Add(BuildCompactSlideFilmstripView(controller, ppt_editable));
       }
-      return Column { std::move(col) }
-          .Key("office.view.slide.compact")
-          .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+      View v = Column { std::move(col) }
+                   .Key("office.view.slide.compact")
+                   .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+      if (controller.CompactEditMode()) {
+        v = std::move(v).On<ViewEvents::BackRequested>(on_compact_back);
+      }
+      return v;
     }
 
     Views stage_col;
