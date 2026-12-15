@@ -2113,6 +2113,96 @@ void TestFormulaEngineF2LookupDynamicArrayAndAggregate() {
   }
 }
 
+void TestFormulaEngineF3FinancialAndDateTime() {
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("FinDate");
+  auto* wb = doc.AsWorkbook();
+  EXPECT(wb != nullptr);
+  auto& ws = wb->sheets[0];
+
+  // Cash flows for MIRR: A1:A6 = -120000, 39000, 30000, 21000, 37000, 46000 (Microsoft Excel docs example: MIRR = 12.6094%)
+  ws.SetCellInput(1, 1, "-120000");
+  ws.SetCellInput(2, 1, "39000");
+  ws.SetCellInput(3, 1, "30000");
+  ws.SetCellInput(4, 1, "21000");
+  ws.SetCellInput(5, 1, "37000");
+  ws.SetCellInput(6, 1, "46000");
+
+  // 1. Financial TVM (with type=0 and type=1, omitted optional fv)
+  ws.SetCellInput(1, 2, "=PMT(8%/12, 10, 10000)");                  // -1037.0321
+  ws.SetCellInput(2, 2, "=PMT(8%/12, 10, 10000, , 1)");             // -1030.1643
+  ws.SetCellInput(3, 2, "=NPER(12%/12, -100, -1000, 10000, 1)");    // 59.673865
+  ws.SetCellInput(4, 2, "=RATE(48, -200, 8000)");                   // 0.00770147 (0.77%/mo)
+  ws.SetCellInput(5, 2, "=IPMT(10%/12, 1, 36, 8000)");              // -66.666667
+  ws.SetCellInput(6, 2, "=PPMT(10%/12, 1, 36, 8000)");              // -191.4708
+  ws.SetCellInput(7, 2, "=IPMT(10%/12, 1, 36, 8000) + PPMT(10%/12, 1, 36, 8000) - PMT(10%/12, 36, 8000)"); // 0
+  ws.SetCellInput(8, 2, "=CUMIPMT(9%/12, 360, 125000, 13, 24, 0)"); // -11135.2321
+  ws.SetCellInput(9, 2, "=CUMPRINC(9%/12, 360, 125000, 13, 24, 0)");// -934.1071
+
+  // 2. MIRR, EFFECT, NOMINAL, Depreciation (DDB, SYD, DB, VDB), FVSCHEDULE
+  ws.SetCellInput(1, 3, "=MIRR(A1:A6, 10%, 12%)");                  // 0.12609413
+  ws.SetCellInput(2, 3, "=EFFECT(5.25%, 4)");                       // 0.05354267
+  ws.SetCellInput(3, 3, "=NOMINAL(EFFECT(5.25%, 4), 4)");           // 0.0525
+  ws.SetCellInput(4, 3, "=DDB(2400, 300, 10, 1, 2)");               // 480
+  ws.SetCellInput(5, 3, "=SYD(30000, 7500, 10, 1)");                // 4090.9091
+  ws.SetCellInput(6, 3, "=DB(1000000, 100000, 6, 1, 7)");           // 186083.3333
+  ws.SetCellInput(7, 3, "=VDB(2400, 300, 10, 0, 1)");               // 480
+  ws.SetCellInput(8, 3, "=FVSCHEDULE(1000, {0.09, 0.11, 0.10})");   // 1330.89
+
+  // 3. Date & Time: WORKDAY, WORKDAY.INTL, NETWORKDAYS (+holidays), NETWORKDAYS.INTL, WEEKNUM, ISOWEEKNUM, YEARFRAC, DAYS360, DATEVALUE, TIMEVALUE
+  ws.SetCellInput(10, 1, "=DATE(2026, 1, 1)"); // Holiday: Thu Jan 1, 2026
+  ws.SetCellInput(1, 4, "=WORKDAY(DATE(2025, 12, 31), 2, A10)");                          // Mon Jan 5, 2026 (skips Jan 1 + Sat/Sun)
+  ws.SetCellInput(2, 4, "=WORKDAY.INTL(DATE(2026, 1, 1), 3, \"0000110\")");               // Fri/Sat weekend -> Jan 2(Fri,wknd), Jan 3(Sat,wknd), Jan 4(Sun,1), Jan 5(Mon,2), Jan 6(Tue,3)
+  ws.SetCellInput(3, 4, "=NETWORKDAYS(DATE(2025, 12, 29), DATE(2026, 1, 2), A10)");       // 4 workdays (Mon..Fri minus Thu Jan 1)
+  ws.SetCellInput(4, 4, "=NETWORKDAYS.INTL(DATE(2026, 1, 1), DATE(2026, 1, 7), 11)");     // Sun-only weekend -> 6 workdays
+  ws.SetCellInput(5, 4, "=WEEKNUM(DATE(2026, 1, 5), 2)");                                 // Week 2 (Mon start)
+  ws.SetCellInput(6, 4, "=ISOWEEKNUM(DATE(2026, 1, 1))");                                 // ISO week 1 of 2026 (Thu)
+  ws.SetCellInput(7, 4, "=DAYS360(DATE(2026, 1, 30), DATE(2026, 3, 31), FALSE)");         // 60
+  ws.SetCellInput(8, 4, "=YEARFRAC(DATE(2026, 1, 1), DATE(2026, 7, 1), 0)");              // 0.5
+  ws.SetCellInput(9, 4, "=DATEVALUE(\"2026-06-15\") - DATE(2026, 6, 15)");                // 0
+  ws.SetCellInput(10, 4, "=DATEVALUE(\"2026\xE5\xB9\xB4" "6\xE6\x9C\x88" "15\xE6\x97\xA5\") - DATE(2026, 6, 15)"); // 0
+  ws.SetCellInput(11, 4, "=TIMEVALUE(\"2:30 PM\")");                                      // 14.5 / 24 = 0.60416667
+
+  wb->RecalculateFormulas();
+
+  auto near_tol = [](double a, double b, double tol) { return std::fabs(a - b) <= tol; };
+
+  // Verify Financial
+  EXPECT(ws.CellAt(1, 2) && near_tol(ws.CellAt(1, 2)->numeric_value.value_or(0.0), -1037.0321, 1e-3));
+  EXPECT(ws.CellAt(2, 2) && near_tol(ws.CellAt(2, 2)->numeric_value.value_or(0.0), -1030.1643, 1e-3));
+  EXPECT(ws.CellAt(3, 2) && near_tol(ws.CellAt(3, 2)->numeric_value.value_or(0.0), 59.6739, 1e-3));
+  EXPECT(ws.CellAt(4, 2) && near_tol(ws.CellAt(4, 2)->numeric_value.value_or(0.0), 0.00770147, 1e-5));
+  EXPECT(ws.CellAt(5, 2) && near_tol(ws.CellAt(5, 2)->numeric_value.value_or(0.0), -66.6667, 1e-3));
+  EXPECT(ws.CellAt(6, 2) && near_tol(ws.CellAt(6, 2)->numeric_value.value_or(0.0), -191.4708, 1e-3));
+  EXPECT(ws.CellAt(7, 2) && near_tol(ws.CellAt(7, 2)->numeric_value.value_or(1.0), 0.0, 1e-6));
+  EXPECT(ws.CellAt(8, 2) && near_tol(ws.CellAt(8, 2)->numeric_value.value_or(0.0), -11135.2321, 1e-2));
+  EXPECT(ws.CellAt(9, 2) && near_tol(ws.CellAt(9, 2)->numeric_value.value_or(0.0), -934.1071, 1e-2));
+
+  EXPECT(ws.CellAt(1, 3) && near_tol(ws.CellAt(1, 3)->numeric_value.value_or(0.0), 0.126094, 1e-4));
+  EXPECT(ws.CellAt(2, 3) && near_tol(ws.CellAt(2, 3)->numeric_value.value_or(0.0), 0.0535427, 1e-5));
+  EXPECT(ws.CellAt(3, 3) && near_tol(ws.CellAt(3, 3)->numeric_value.value_or(0.0), 0.0525, 1e-6));
+  EXPECT(ws.CellAt(4, 3) && near_tol(ws.CellAt(4, 3)->numeric_value.value_or(0.0), 480.0, 1e-6));
+  EXPECT(ws.CellAt(5, 3) && near_tol(ws.CellAt(5, 3)->numeric_value.value_or(0.0), 4090.9091, 1e-3));
+  EXPECT(ws.CellAt(6, 3) && near_tol(ws.CellAt(6, 3)->numeric_value.value_or(0.0), 186083.3333, 1e-2));
+  EXPECT(ws.CellAt(7, 3) && near_tol(ws.CellAt(7, 3)->numeric_value.value_or(0.0), 480.0, 1e-6));
+  EXPECT(ws.CellAt(8, 3) && near_tol(ws.CellAt(8, 3)->numeric_value.value_or(0.0), 1330.89, 1e-4));
+
+  // Verify Date & Time
+  ws.SetCellInput(12, 4, "=DATE(2026, 1, 5)");
+  ws.SetCellInput(13, 4, "=DATE(2026, 1, 6)");
+  wb->RecalculateFormulas();
+  EXPECT(ws.CellAt(1, 4) && Near(ws.CellAt(1, 4)->numeric_value.value_or(0.0), ws.CellAt(12, 4)->numeric_value.value_or(-1.0)));
+  EXPECT(ws.CellAt(2, 4) && Near(ws.CellAt(2, 4)->numeric_value.value_or(0.0), ws.CellAt(13, 4)->numeric_value.value_or(-1.0)));
+  EXPECT(ws.CellAt(3, 4) && Near(ws.CellAt(3, 4)->numeric_value.value_or(0.0), 4.0));
+  EXPECT(ws.CellAt(4, 4) && Near(ws.CellAt(4, 4)->numeric_value.value_or(0.0), 6.0));
+  EXPECT(ws.CellAt(5, 4) && Near(ws.CellAt(5, 4)->numeric_value.value_or(0.0), 2.0));
+  EXPECT(ws.CellAt(6, 4) && Near(ws.CellAt(6, 4)->numeric_value.value_or(0.0), 1.0));
+  EXPECT(ws.CellAt(7, 4) && Near(ws.CellAt(7, 4)->numeric_value.value_or(0.0), 60.0));
+  EXPECT(ws.CellAt(8, 4) && Near(ws.CellAt(8, 4)->numeric_value.value_or(0.0), 0.5));
+  EXPECT(ws.CellAt(9, 4) && Near(ws.CellAt(9, 4)->numeric_value.value_or(1.0), 0.0));
+  EXPECT(ws.CellAt(10, 4) && Near(ws.CellAt(10, 4)->numeric_value.value_or(1.0), 0.0));
+  EXPECT(ws.CellAt(11, 4) && near_tol(ws.CellAt(11, 4)->numeric_value.value_or(0.0), 14.5 / 24.0, 1e-6));
+}
+
 } // namespace
 
 TEST_CASE("Spreadsheet: Structured sheets", "[spreadsheet]") { TestStructuredSheets(); }
@@ -2142,5 +2232,6 @@ TEST_CASE("Spreadsheet: Schema order, Scatter xVal/yVal, chained arrays, and pro
 TEST_CASE("Spreadsheet: Formula dependency graph and PCRE2 REGEX functions", "[spreadsheet][formula][regex]") { TestFormulaDependencyGraphAndPcre2RegexFunctions(); }
 TEST_CASE("Spreadsheet: F1 formula engine core syntax, array broadcasting, 3D and structured refs", "[spreadsheet][formula]") { TestFormulaEngineF1CoreSyntaxAndBroadcasting(); }
 TEST_CASE("Spreadsheet: F2 lookup, dynamic array, GROUPBY/PIVOTBY, AGGREGATE and RAND functions", "[spreadsheet][formula]") { TestFormulaEngineF2LookupDynamicArrayAndAggregate(); }
+TEST_CASE("Spreadsheet: F3 financial TVM/depreciation and date/time functions", "[spreadsheet][formula]") { TestFormulaEngineF3FinancialAndDateTime(); }
 
 } // namespace office_test

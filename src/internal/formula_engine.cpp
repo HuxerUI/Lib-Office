@@ -1160,6 +1160,17 @@ private:
         return *res;
       }
     }
+    if (fn == "pmt" || fn == "pv" || fn == "fv" || fn == "nper" || fn == "rate" ||
+        fn == "ipmt" || fn == "ppmt" || fn == "cumipmt" || fn == "cumprinc" || fn == "mirr" ||
+        fn == "effect" || fn == "nominal" || fn == "ddb" || fn == "syd" || fn == "db" ||
+        fn == "vdb" || fn == "fvschedule" ||
+        fn == "workday" || fn == "workday.intl" || fn == "networkdays" || fn == "networkdays.intl" ||
+        fn == "weeknum" || fn == "isoweeknum" || fn == "days360" || fn == "yearfrac" ||
+        fn == "datevalue" || fn == "timevalue") {
+      if (auto res = internal::TryEvalFinancialDateFunction(fn, raw_args, MakeEvalContext())) {
+        return *res;
+      }
+    }
 
     if (fn == "map") {
       if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");

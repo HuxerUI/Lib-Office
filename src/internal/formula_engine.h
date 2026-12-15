@@ -148,6 +148,11 @@ std::optional<FormulaVal> TryEvalLookupArrayFunction(std::string_view fn,
                                                      const std::vector<std::string_view>& raw_args,
                                                      const FormulaEvalContext& ctx);
 
+/// Dispatches F3 financial (TVM, depreciation, cash flows) and date/time functions.
+std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
+                                                       const std::vector<std::string_view>& raw_args,
+                                                       const FormulaEvalContext& ctx);
+
 /// Evaluates a single formula string against a worksheet and populates cell fields.
 void EvaluateFormulaToCell(const Worksheet& sheet, OfficeCell& cell, std::string_view input,
                            const Workbook* workbook = nullptr);
