@@ -639,7 +639,6 @@ std::vector<OfficeMenuOption> BuildMediumFileMenuOptions(const OfficeController&
 View CompactTopBarInner(OfficeController controller, OfficeRibbonCallbacks callbacks) {
   const DocumentFormat fmt = controller.Format();
   const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
-  const bool editing = controller.CompactEditMode();
   auto sheets = UseBottomSheet();
   auto scene = UseSceneTransition();
   auto win = UseWindow();
@@ -657,7 +656,8 @@ View CompactTopBarInner(OfficeController controller, OfficeRibbonCallbacks callb
               CornerRadius(9.0F),
               TouchRipple(pal),
               PointerCursor(PointerCursorKind::Hand))
-          .OnClick([sheets, controller, callbacks] {
+          .OnClick([sheets, controller, callbacks, win] {
+            win.HideKeyboard();
             sheets.Show([controller, callbacks](BottomSheetContext sheet) -> View {
               return FileMenuBottomSheetBody(sheet, controller, callbacks);
             });
@@ -700,7 +700,8 @@ View CompactTopBarInner(OfficeController controller, OfficeRibbonCallbacks callb
             CornerRadius(9.0F),
             TouchRipple(pal),
             PointerCursor(PointerCursorKind::Hand))
-            .OnClick([controller, scene] {
+            .OnClick([controller, scene, win] {
+              win.HideKeyboard();
               scene.Run(TransitionSpec{ScaleFadeTransition{.incoming_scale = 0.96F}, TweenSpec{.duration = 0.22}},
                         [controller] {
                           controller.Presentation().SetPresenting(!controller.Presentation().IsPresenting());
@@ -710,44 +711,17 @@ View CompactTopBarInner(OfficeController controller, OfficeRibbonCallbacks callb
 
   items.Add(Spacer());
 
-  if (editing) {
-    items.Add(
-        Row {
-          MiniIconToggle(IconKind::Undo, pal, false, controller.CanUndo(), [controller] { controller.Undo(); }, 32.0F),
-          MiniIconToggle(IconKind::Redo, pal, false, controller.CanRedo(), [controller] { controller.Redo(); }, 32.0F),
-        }.Key("office.mobile.top.undo_redo")
-            .With(
-                Spacing(4.0F),
-                CrossAlign(CrossAxisAlignment::Center),
-                Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
-                    .Opacity(0.0F, 1.0F)
-                    .Scale(0.9F, 1.0F)));
-  }
-
   items.Add(
       Row {
-        Text(editing ? Tr(strings::mob_done) : Tr(strings::mob_edit))
-            .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold),
-                             editing ? Color::White() : pal.accent_ink}),
-      }.Key("office.mobile.top.edit_toggle")
-          .With(
-              Frame{.height = 34.0F},
-              Padding(EdgeInsets::Symmetric(14.0F, 0.0F)),
-              CrossAlign(CrossAxisAlignment::Center),
-              Background(editing ? pal.accent : pal.accent_soft),
-              CornerRadius(9.0F),
-              Scale(AnimateTo(editing ? 1.0F : 0.98F, SpringSpec{.stiffness = 380.0F, .damping_ratio = 0.8F})),
-              TouchRipple(pal, editing),
-              PointerCursor(PointerCursorKind::Hand))
-          .OnClick([controller, editing, win] {
-            if (editing) win.HideKeyboard();
-            controller.SetCompactEditMode(!editing);
-          }));
+        MiniIconToggle(IconKind::Undo, pal, false, controller.CanUndo(), [controller] { controller.Undo(); }, 34.0F),
+        MiniIconToggle(IconKind::Redo, pal, false, controller.CanRedo(), [controller] { controller.Redo(); }, 34.0F),
+      }.Key("office.mobile.top.undo_redo")
+          .With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
 
   return Row { std::move(items) }
       .Key("office.ribbon.compact")
       .With(
-          Frame{.height = 48.0F},
+          Frame{.height = 46.0F},
           Spacing(6.0F),
           Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
           Background(pal.surface),
@@ -760,6 +734,7 @@ View CompactBottomBarInner(OfficeController controller) {
   const DocumentFormat fmt = controller.Format();
   const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
   auto sheets = UseBottomSheet();
+  auto win = UseWindow();
 
   auto make_nav_btn = [&](std::string key, std::string label, IconKind icon, std::function<void()> on_tap) {
     return Column {
@@ -777,7 +752,10 @@ View CompactBottomBarInner(OfficeController controller) {
             CornerRadius(10.0F),
             TouchRipple(pal),
             PointerCursor(PointerCursorKind::Hand))
-        .OnClick(std::move(on_tap));
+        .OnClick([win, fn = std::move(on_tap)] {
+          win.HideKeyboard();
+          fn();
+        });
   };
 
   const std::string nav_lbl = (fmt == DocumentFormat::Xlsx) ? Tr(strings::mob_sheets)
@@ -1252,11 +1230,16 @@ View BuildCompactFormulaBarView(OfficeController controller) {
   const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx, controller.ThemeMode());
   const CellSelection sel = controller.Spreadsheet().ActiveCellSelection();
   const std::string addr = sel.Address();
-  const std::string live_text = controller.Spreadsheet().IsFormulaReferencePickActive()
+  const bool pick_active = controller.Spreadsheet().IsFormulaReferencePickActive();
+  const std::string live_text = pick_active
                                     ? controller.Spreadsheet().ActiveFormulaDraft()
                                     : controller.Spreadsheet().ActiveFormulaBarText();
   auto synced_key = UseState<std::string>("");
   auto draft_val = UseState(TextEditingValue::FromText(live_text));
+  auto fx_focused = UseState(false);
+  auto fx_input_handle = UseViewHandle();
+  auto win = UseWindow();
+
   const std::string sync_sig = addr + "|" + live_text;
   const std::string prev_sync = synced_key;
   if (prev_sync != sync_sig) {
@@ -1264,101 +1247,139 @@ View BuildCompactFormulaBarView(OfficeController controller) {
     draft_val = TextEditingValue::FromText(live_text);
   }
 
+  const bool show_chips = static_cast<bool>(fx_focused) || pick_active;
+
   static constexpr std::array<const char*, 8> kQuickChips = {
       "=", "SUM(", "AVERAGE(", "IF(", "XLOOKUP(", "$", ":", ",",
   };
-  Views chip_row;
-  for (const char* tok : kQuickChips) {
-    std::string token(tok);
-    chip_row.Add(
-        Row {
-          Text(token).Style(TextStyle{Font::Monospace(11.5F).WithWeight(FontWeight::SemiBold), pal.accent_ink}),
-        }.Key("office.mobile.fx.chip." + token)
-            .With(
-                Frame{.height = 28.0F},
-                Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
-                CrossAlign(CrossAxisAlignment::Center),
-                Background(pal.accent_soft),
-                Border(pal.accent_border, 1.0F),
-                CornerRadius(14.0F),
-                TouchRipple(pal),
-                PointerCursor(PointerCursorKind::Hand))
-            .OnClick([controller, draft_val, synced_key, addr, token] {
-              std::string cur = draft_val->text;
-              if (token == "=" && cur.empty()) {
-                cur = "=";
-              } else if (cur.empty() && token != "=" && token != "$" && token != ":" && token != ",") {
-                cur = "=" + token;
-              } else {
-                cur += token;
-              }
-              draft_val = TextEditingValue::FromText(cur);
-              synced_key = addr + "|" + cur;
-              if (!cur.empty() && cur.front() == '=') {
-                controller.Spreadsheet().SetFormulaEditingDraft(true, cur);
-              }
-            }));
-  }
 
-  auto commit = [controller, draft_val] {
+  auto commit = [controller, draft_val, fx_focused, win] {
     controller.Spreadsheet().CommitFormulaBar(draft_val->text);
     controller.Spreadsheet().SetFormulaEditingDraft(false, {});
+    fx_focused = false;
+    win.HideKeyboard();
   };
-  auto input_theme = CompactInputTheme(pal.accent, false, 12.5F, FontWeight::Regular, pal.ink, 32.0F);
+  auto cancel_fx = [controller, fx_focused, win] {
+    controller.Spreadsheet().SetFormulaEditingDraft(false, {});
+    fx_focused = false;
+    win.HideKeyboard();
+  };
+  auto input_theme = CompactInputTheme(pal.accent, false, 12.5F, FontWeight::Regular, pal.ink, 30.0F);
 
-  return Column {
-    ScrollView(Row { std::move(chip_row) }.With(Spacing(6.0F), Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
-                                                CrossAlign(CrossAxisAlignment::Center)))
-        .ScrollAxis(Axis::Horizontal)
-        .With(Frame{.height = 36.0F}, Background(pal.chrome_bg)),
-    Row {
+  Views bar_rows;
+  if (show_chips) {
+    Views chip_row;
+    for (const char* tok : kQuickChips) {
+      std::string token(tok);
+      chip_row.Add(
+          Row {
+            Text(token).Style(TextStyle{Font::Monospace(11.5F).WithWeight(FontWeight::SemiBold), pal.accent_ink}),
+          }.Key("office.mobile.fx.chip." + token)
+              .With(
+                  Frame{.height = 28.0F},
+                  Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+                  CrossAlign(CrossAxisAlignment::Center),
+                  Background(pal.accent_soft),
+                  Border(pal.accent_border, 1.0F),
+                  CornerRadius(14.0F),
+                  TouchRipple(pal),
+                  PointerCursor(PointerCursorKind::Hand))
+              .OnClick([controller, draft_val, synced_key, addr, token, fx_input_handle] {
+                std::string cur = draft_val->text;
+                if (token == "=" && cur.empty()) {
+                  cur = "=";
+                } else if (cur.empty() && token != "=" && token != "$" && token != ":" && token != ",") {
+                  cur = "=" + token;
+                } else {
+                  cur += token;
+                }
+                draft_val = TextEditingValue::FromText(cur);
+                synced_key = addr + "|" + cur;
+                if (!cur.empty() && cur.front() == '=') {
+                  controller.Spreadsheet().SetFormulaEditingDraft(true, cur);
+                }
+                fx_input_handle.RequestFocus();
+              }));
+    }
+    bar_rows.Add(
+        ScrollView(Row { std::move(chip_row) }.With(Spacing(6.0F), Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
+                                                    CrossAlign(CrossAxisAlignment::Center)))
+            .ScrollAxis(Axis::Horizontal)
+            .Key("office.mobile.fx.chips")
+            .With(
+                Frame{.height = 36.0F},
+                Background(pal.chrome_bg),
+                Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
+                    .Opacity(0.0F, 1.0F)
+                    .Offset({0.0F, 10.0F}, {})));
+  }
+
+  bar_rows.Add(
       Row {
-        Text(addr).Style(TextStyle{Font::Monospace(11.5F).WithWeight(FontWeight::SemiBold), pal.accent_ink}),
+        Row {
+          Text(addr)
+              .LineLimit(1)
+              .Overflow(TextOverflow::Ellipsis)
+              .Style(TextStyle{Font::Monospace(11.5F).WithWeight(FontWeight::SemiBold), pal.accent_ink}),
+        }.With(
+            Frame{.width = 56.0F, .height = 30.0F},
+            Padding(EdgeInsets::Symmetric(6.0F, 0.0F)),
+            MainAlign(MainAxisAlignment::Center),
+            CrossAlign(CrossAxisAlignment::Center),
+            Background(pal.accent_soft),
+            CornerRadius(8.0F)),
+        Theme(input_theme,
+              TextField(draft_val)
+                  .Key("office.mobile.fx.input")
+                  .Placeholder("fx")
+                  .OnChanged([controller, draft_val, synced_key, addr](const TextEditingValue& v) {
+                    draft_val = v;
+                    synced_key = addr + "|" + v.text;
+                    if (!v.text.empty() && v.text.front() == '=') {
+                      controller.Spreadsheet().SetFormulaEditingDraft(true, v.text);
+                    } else {
+                      controller.Spreadsheet().SetFormulaEditingDraft(false, {});
+                    }
+                  })
+                  .OnSubmitted(commit)
+                  .With(fx_input_handle, Grow())
+                  .On<ViewEvents::FocusChanged>([fx_focused](bool focused) {
+                    if (focused) fx_focused = true;
+                  })),
+        Row {
+          OfficeIcon(IconKind::Check, Color::White(), 14.0F),
+        }.Key("office.mobile.fx.commit")
+            .With(
+                Frame{.width = 32.0F, .height = 30.0F},
+                MainAlign(MainAxisAlignment::Center),
+                CrossAlign(CrossAxisAlignment::Center),
+                Background(pal.accent),
+                CornerRadius(8.0F),
+                TouchRipple(pal, true),
+                PointerCursor(PointerCursorKind::Hand))
+            .OnClick(commit),
       }.With(
-          Frame{.height = 32.0F, .min_width = 42.0F},
-          Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
-          MainAlign(MainAxisAlignment::Center),
-          CrossAlign(CrossAxisAlignment::Center),
-          Background(pal.accent_soft),
-          CornerRadius(8.0F)),
-      Theme(input_theme,
-            TextField(draft_val)
-                .Placeholder("fx")
-                .OnChanged([controller, draft_val, synced_key, addr](const TextEditingValue& v) {
-                  draft_val = v;
-                  synced_key = addr + "|" + v.text;
-                  if (!v.text.empty() && v.text.front() == '=') {
-                    controller.Spreadsheet().SetFormulaEditingDraft(true, v.text);
-                  } else {
-                    controller.Spreadsheet().SetFormulaEditingDraft(false, {});
-                  }
-                })
-                .OnSubmitted(commit)
-                .With(Grow())),
-      Row {
-        OfficeIcon(IconKind::Check, Color::White(), 15.0F),
-      }.Key("office.mobile.fx.commit")
-          .With(
-              Frame{.width = 34.0F, .height = 32.0F},
-              MainAlign(MainAxisAlignment::Center),
-              CrossAlign(CrossAxisAlignment::Center),
-              Background(pal.accent),
-              CornerRadius(8.0F),
-              TouchRipple(pal, true),
-              PointerCursor(PointerCursorKind::Hand))
-          .OnClick(commit),
-    }.With(
-        Spacing(6.0F),
-        Padding(EdgeInsets::Symmetric(8.0F, 5.0F)),
-        Background(pal.surface),
-        Border(pal.hairline, 1.0F),
-        CrossAlign(CrossAxisAlignment::Center)),
-  }.Key("office.mobile.formula_bar")
-      .With(
-          CrossAlign(CrossAxisAlignment::Stretch),
-          Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.22, .easing = Easing::EaseOut})}
-              .Opacity(0.0F, 1.0F)
-              .Offset({0.0F, 14.0F}, {}));
+          Spacing(6.0F),
+          Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
+          Background(pal.surface),
+          Border(pal.hairline, 1.0F),
+          CrossAlign(CrossAxisAlignment::Center)));
+
+  View bar = Column { std::move(bar_rows) }
+                 .Key("office.mobile.formula_bar")
+                 .With(CrossAlign(CrossAxisAlignment::Stretch));
+  if (show_chips) {
+    bar = std::move(bar)
+              .On<ViewEvents::BackRequested>(cancel_fx)
+              .On<ViewEvents::KeyIntercept>([cancel_fx](const KeyEvent& ev) {
+                if (ev.type == KeyEventType::Down && ev.key == Key::Escape) {
+                  cancel_fx();
+                  return true;
+                }
+                return false;
+              });
+  }
+  return bar;
 }
 
 [[huxerui::composable]]

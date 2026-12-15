@@ -119,7 +119,7 @@ struct ControllerImpl {
   double anim_preview_elapsed_ms = 0.0;
   OfficeThemeMode theme_mode = OfficeThemeMode::Light;
   OfficeLayoutMode layout_mode = OfficeLayoutMode::Auto;
-  bool compact_edit_mode = false;
+  bool compact_edit_mode = true;
   WordPageViewMode word_page_view = WordPageViewMode::SinglePage;
   bool word_split_view = false;
   bool backstage_open = false;

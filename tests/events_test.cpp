@@ -1520,10 +1520,6 @@ View ResponsiveUiWorkspace() {
             inspector_open = false;
             return true;
           }
-          if (responsive_ui_ctrl.CompactEditMode()) {
-            responsive_ui_ctrl.SetCompactEditMode(false);
-            return true;
-          }
         }
         return false;
       });
@@ -1558,24 +1554,21 @@ void TestResponsiveExpandedMediumCompactWordUi() {
   EXPECT(ui.Find(UiSelector::Key("office.statusbar.medium")).Exists());
   EXPECT(!ui.Find(UiSelector::Key("office.ribbon.compact")).Exists());
 
-  // 3. Compact (390x844): Mobile top bar + read-first toggle + bottom 5-action bar + native BottomSheet
+  // 3. Compact (390x844): default directly editable (no Edit lock), auto-WebFlow reflow, permanent Undo/Redo, native BottomSheet
   ui.SetWindowMetrics({.viewport = {390, 844}});
-  ui.Pump();
+  ui.PumpAndSettle();
   EXPECT(ui.Find(UiSelector::Key("office.ribbon.compact")).Exists());
   EXPECT(ui.Find(UiSelector::Key("office.statusbar.compact")).Exists());
   EXPECT(ui.Find(UiSelector::Key("office.view.word.compact")).Exists());
-  EXPECT(!responsive_ui_ctrl.CompactEditMode());
-
-  // Tap Edit -> enters CompactEditMode()
-  ui.Find(UiSelector::Key("office.mobile.top.edit_toggle")).Tap();
-  ui.PumpAndSettle();
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.top.undo_redo")).Exists());
+  EXPECT(!ui.Find(UiSelector::Key("office.mobile.top.edit_toggle")).Exists());
   EXPECT(responsive_ui_ctrl.CompactEditMode());
+  EXPECT(responsive_ui_ctrl.Word().LayoutMode() == WordLayoutMode::WebFlow);
 
   // Tap Mobile Reflow pill -> toggles WordLayoutMode::WebFlow <-> PageLayout with SceneTransition
-  const WordLayoutMode before_lm = responsive_ui_ctrl.Word().LayoutMode();
   ui.Find(UiSelector::Key("office.mobile.top.reflow")).Tap();
   ui.PumpAndSettle();
-  EXPECT(responsive_ui_ctrl.Word().LayoutMode() != before_lm);
+  EXPECT(responsive_ui_ctrl.Word().LayoutMode() == WordLayoutMode::PageLayout);
 
   // Tap Bottom Format button -> opens native UseBottomSheet() with live reactive composable body
   ui.Find(UiSelector::Key("office.mobile.bottom.format")).Tap();
@@ -1596,7 +1589,7 @@ void TestResponsiveExpandedMediumCompactWordUi() {
   ui.PressKey(Key::Escape);
   ui.PumpAndSettle();
 
-  // 4. Compact SearchBar + Back/Escape dismisses SearchBar, clears query, closes DrawerLayout, then exits Edit mode
+  // 4. Compact SearchBar + Back/Escape dismisses SearchBar, clears query, and closes DrawerLayout
   ui.Find(UiSelector::Key("test.toggle_search")).Tap();
   responsive_ui_ctrl.SetSearchQuery("Mobile");
   ui.Pump(std::chrono::milliseconds(300));
@@ -1629,12 +1622,6 @@ void TestResponsiveExpandedMediumCompactWordUi() {
   ui.PumpAndSettle();
   EXPECT(!responsive_inspector_open_observed);
 
-  // Pressing Escape while still in CompactEditMode exits edit mode back to reading mode
-  EXPECT(responsive_ui_ctrl.CompactEditMode());
-  ui.PressKey(Key::Escape);
-  ui.PumpAndSettle();
-  EXPECT(!responsive_ui_ctrl.CompactEditMode());
-
   // 5. Explicit OfficeLayoutMode::Expanded override forces desktop UI even at 390x844
   responsive_ui_ctrl.SetLayoutMode(OfficeLayoutMode::Expanded);
   ui.Pump();
@@ -1653,7 +1640,7 @@ void TestResponsiveCompactExcelAndPptTouchUi() {
   Application app(ResponsiveUiWorkspace, {.show_debug_overlay = false});
   UiTest ui(app, {.viewport = {390, 844}, .resource_provider = std::make_shared<OfficeResources>()});
 
-  // 1. Excel Compact: read-first hides formula bar; tapping Edit reveals animated bottom formula bar + chips
+  // 1. Excel Compact: default editable; minimal 1-row formula bar initially hides chips until focused
   auto wb = OfficeDocument::CreateWorkbook("MobileSheet");
   wb.SetCellInput(0, 1, 1, "10");
   wb.SetCellInput(0, 2, 1, "20");
@@ -1662,19 +1649,25 @@ void TestResponsiveCompactExcelAndPptTouchUi() {
   ui.Pump();
 
   EXPECT(ui.Find(UiSelector::Key("office.view.sheet.compact")).Exists());
-  EXPECT(!responsive_ui_ctrl.CompactEditMode());
-  EXPECT(!ui.Find(UiSelector::Key("office.mobile.formula_bar")).Exists());
-
-  ui.Find(UiSelector::Key("office.mobile.top.edit_toggle")).Tap();
-  ui.PumpAndSettle();
   EXPECT(responsive_ui_ctrl.CompactEditMode());
   EXPECT(ui.Find(UiSelector::Key("office.mobile.formula_bar")).Exists());
+  EXPECT(!ui.Find(UiSelector::Key("office.mobile.fx.chips")).Exists());
+
+  // Tapping formula input focuses it and expands quick formula chips smoothly
+  ui.Find(UiSelector::Key("office.mobile.fx.input")).Tap();
+  ui.Pump(std::chrono::milliseconds(250));
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.fx.chips")).Exists());
   EXPECT(ui.Find(UiSelector::Key("office.mobile.fx.chip.SUM(")).Exists());
 
   ui.Find(UiSelector::Key("office.mobile.fx.chip.SUM(")).Tap();
   ui.Pump();
   EXPECT(responsive_ui_ctrl.Spreadsheet().ActiveFormulaDraft() == "=SUM(");
-  responsive_ui_ctrl.Spreadsheet().SetFormulaEditingDraft(false, {});
+
+  // Pressing Escape cancels formula draft and collapses chips
+  ui.PressKey(Key::Escape);
+  ui.Pump(std::chrono::milliseconds(250));
+  EXPECT(!responsive_ui_ctrl.Spreadsheet().IsFormulaReferencePickActive());
+  EXPECT(!ui.Find(UiSelector::Key("office.mobile.fx.chips")).Exists());
 
   // 2. PPT Compact: animated horizontal bottom filmstrip replaces left thumbnail sidebar; tapping thumbnail & "+" works
   responsive_ui_ctrl.Load(OfficeDocument::CreatePresentation("MobileDeck"));

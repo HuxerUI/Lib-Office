@@ -2164,117 +2164,210 @@ Indication AppTouchRipple(const ShellPalette& pal) {
 }
 
 [[huxerui::composable]]
-View CompactDocSwitcherPill(DocumentFormat fmt, std::string cur_doc_name, ShellPalette pal,
-                            DocumentTabs tabs_snap, std::size_t safe_idx, State<std::size_t> active_tab,
-                            std::function<void(std::size_t)> request_close_tab,
-                            std::function<void(DocumentFormat)> create_blank_tab,
-                            std::function<void()> open_file_in_new_tab,
-                            std::string lbl_new_word, std::string lbl_new_sheet,
-                            std::string lbl_new_slide, std::string lbl_open_file) {
+View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, ShellPalette pal,
+                          DocumentTabs tabs_snap, std::size_t safe_idx, State<std::size_t> active_tab,
+                          State<bool> show_search, State<bool> show_word_outline, State<bool> show_inspector,
+                          std::function<void(std::size_t)> request_close_tab,
+                          std::function<void(DocumentFormat)> create_blank_tab,
+                          std::function<void()> open_file_in_new_tab,
+                          std::function<void()> save_as_current,
+                          std::function<void()> export_pdf_current,
+                          std::function<void()> print_current,
+                          std::string lbl_new_word, std::string lbl_new_sheet,
+                          std::string lbl_new_slide, std::string lbl_open_file,
+                          std::string lbl_save_as, std::string lbl_print,
+                          std::string lbl_outline, std::string lbl_inspector) {
   auto sheets = UseBottomSheet();
   auto scene = UseSceneTransition();
+  auto win = UseWindow();
+  const DocumentFormat fmt = current.Format();
+  const bool can_undo = current.CanUndo();
+  const bool can_redo = current.CanRedo();
+
+  auto icon_btn = [&](std::string key, ImageResource icon, bool active, bool enabled, std::function<void()> on_tap) {
+    const Color fg = !enabled ? Color{pal.ink_secondary.red, pal.ink_secondary.green, pal.ink_secondary.blue, 0.35F}
+                              : (active ? pal.accent : pal.ink);
+    View btn = Row {
+      Image(std::move(icon)).Fit(ImageFit::Contain).Tint(fg).With(Frame{.width = 16.0F, .height = 16.0F}),
+    }.Key(std::move(key))
+        .With(
+            Frame{.width = 32.0F, .height = 32.0F},
+            MainAlign(MainAxisAlignment::Center),
+            CrossAlign(CrossAxisAlignment::Center),
+            Background(active ? pal.chip_active_bg : Color::Transparent()),
+            CornerRadius(8.0F),
+            AppTouchRipple(pal),
+            PointerCursor(enabled ? PointerCursorKind::Hand : PointerCursorKind::Default));
+    if (enabled && on_tap) {
+      btn = std::move(btn).OnClick(std::move(on_tap));
+    }
+    return btn;
+  };
+
+  auto show_file_and_more_sheet = [sheets, scene, win, pal, current, fmt, show_word_outline, show_inspector,
+                                   create_blank_tab, open_file_in_new_tab, save_as_current, export_pdf_current,
+                                   print_current, lbl_new_word, lbl_new_sheet, lbl_new_slide, lbl_open_file,
+                                   lbl_save_as, lbl_print, lbl_outline, lbl_inspector] {
+    win.HideKeyboard();
+    sheets.Show([scene, pal, current, fmt, show_word_outline, show_inspector, create_blank_tab, open_file_in_new_tab,
+                 save_as_current, export_pdf_current, print_current, lbl_new_word, lbl_new_sheet, lbl_new_slide,
+                 lbl_open_file, lbl_save_as, lbl_print, lbl_outline, lbl_inspector](BottomSheetContext sheet) -> View {
+      auto row_item = [&](ImageResource icon, std::string text, std::function<void()> act) {
+        return Row {
+          Image(std::move(icon)).Fit(ImageFit::Contain).Tint(pal.ink).With(Frame{.width = 16.0F, .height = 16.0F}),
+          Text(std::move(text)).Style(TextStyle{Font::System(13.0F), pal.ink}).With(Grow()),
+        }.With(
+            Frame{.height = 44.0F},
+            Spacing(10.0F),
+            Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
+            CrossAlign(CrossAxisAlignment::Center),
+            CornerRadius(10.0F),
+            AppTouchRipple(pal),
+            PointerCursor(PointerCursorKind::Hand))
+            .OnClick([sheet, fn = std::move(act)] {
+              sheet.Dismiss();
+              fn();
+            });
+      };
+      Views items;
+      items.Add(row_item(app::images::file_open, lbl_open_file, open_file_in_new_tab));
+      items.Add(row_item(app::images::file_save, lbl_save_as, save_as_current));
+      items.Add(row_item(app::images::doc_word, "PDF", export_pdf_current));
+      items.Add(row_item(app::images::print, lbl_print, print_current));
+      items.Add(Row {}.With(Frame{.height = 1.0F}, Background(pal.border)));
+      if (fmt == DocumentFormat::Docx) {
+        items.Add(row_item(app::images::outline, lbl_outline, [show_word_outline] { show_word_outline = true; }));
+      }
+      items.Add(row_item(app::images::inspector, lbl_inspector, [show_inspector] { show_inspector = true; }));
+      if (fmt == DocumentFormat::Pptx) {
+        items.Add(row_item(app::images::doc_slide, "Present", [current, scene] {
+          scene.Run(TransitionSpec{ScaleFadeTransition{.incoming_scale = 0.96F}, TweenSpec{.duration = 0.22}},
+                    [current] { current.Presentation().SetPresenting(true); });
+        }));
+      }
+      items.Add(Row {}.With(Frame{.height = 1.0F}, Background(pal.border)));
+      items.Add(row_item(app::images::doc_word, lbl_new_word, [create_blank_tab] { create_blank_tab(DocumentFormat::Docx); }));
+      items.Add(row_item(app::images::doc_sheet, lbl_new_sheet, [create_blank_tab] { create_blank_tab(DocumentFormat::Xlsx); }));
+      items.Add(row_item(app::images::doc_slide, lbl_new_slide, [create_blank_tab] { create_blank_tab(DocumentFormat::Pptx); }));
+      return ScrollView(Column { std::move(items) }.With(
+          Spacing(2.0F),
+          Padding(EdgeInsets{.top = 6.0F, .right = 14.0F, .bottom = 18.0F, .left = 14.0F}),
+          SafeAreaPadding{.top = false, .right = false, .bottom = true, .left = false},
+          CrossAlign(CrossAxisAlignment::Stretch)))
+          .With(Frame{.max_height = 440.0F}, ScrollBar());
+    });
+  };
+
   return Row {
-    Image(BadgeForFormat(fmt)).Fit(ImageFit::Contain).With(Frame{.width = 14.0F, .height = 14.0F}),
-    Text(std::move(cur_doc_name))
-        .LineLimit(1)
-        .Overflow(TextOverflow::Ellipsis)
-        .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink})
-        .With(Grow()),
-    Text("▾").Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
-  }.Key("prism.mobile.doc_switcher")
-      .With(
-          Grow(),
-          Frame{.height = 32.0F},
-          Spacing(6.0F),
-          Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
-          Background(pal.surface),
-          Border(pal.border, 1.0F),
-          CornerRadius(9.0F),
-          CrossAlign(CrossAxisAlignment::Center),
-          AppTouchRipple(pal),
-          PointerCursor(PointerCursorKind::Hand))
-      .OnClick([sheets, scene, pal, tabs_snap = std::move(tabs_snap), safe_idx, active_tab,
-                request_close_tab = std::move(request_close_tab),
-                create_blank_tab = std::move(create_blank_tab),
-                open_file_in_new_tab = std::move(open_file_in_new_tab),
-                lbl_new_word = std::move(lbl_new_word), lbl_new_sheet = std::move(lbl_new_sheet),
-                lbl_new_slide = std::move(lbl_new_slide), lbl_open_file = std::move(lbl_open_file)] {
-        sheets.Show([scene, pal, tabs_snap, safe_idx, active_tab, request_close_tab, create_blank_tab,
-                     open_file_in_new_tab, lbl_new_word, lbl_new_sheet, lbl_new_slide,
-                     lbl_open_file](BottomSheetContext sheet) -> View {
-          Views items;
-          for (std::size_t ti = 0; ti < tabs_snap.size(); ++ti) {
-            const OfficeController& tc = tabs_snap[ti].controller;
-            const bool is_cur = (ti == safe_idx);
-            Views row_items;
-            row_items.Add(Image(BadgeForFormat(tc.Format())).Fit(ImageFit::Contain).With(Frame{.width = 16.0F, .height = 16.0F}));
-            row_items.Add(Text(tc.DisplayName())
-                              .LineLimit(1)
-                              .Overflow(TextOverflow::Ellipsis)
-                              .Style(TextStyle{Font::System(13.0F).WithWeight(is_cur ? FontWeight::SemiBold : FontWeight::Regular),
-                                               is_cur ? pal.accent : pal.ink})
-                              .With(Grow()));
-            if (tabs_snap.size() > 1) {
-              row_items.Add(
-                  Row {
-                    Text("×").Style(TextStyle{Font::System(14.0F), pal.ink_secondary}),
-                  }.With(Frame{.width = 28.0F, .height = 28.0F},
-                         MainAlign(MainAxisAlignment::Center),
-                         CrossAlign(CrossAxisAlignment::Center),
-                         CornerRadius(7.0F),
-                         AppTouchRipple(pal),
-                         PointerCursor(PointerCursorKind::Hand))
-                      .OnClick([sheet, request_close_tab, ti] {
+    icon_btn("prism.mobile.menu", app::images::menu, false, true, show_file_and_more_sheet),
+    Row {
+      Image(BadgeForFormat(fmt)).Fit(ImageFit::Contain).With(Frame{.width = 14.0F, .height = 14.0F}),
+      Text(std::move(cur_doc_name))
+          .LineLimit(1)
+          .Overflow(TextOverflow::Ellipsis)
+          .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink})
+          .With(Grow()),
+      Text("▾").Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
+    }.Key("prism.mobile.doc_switcher")
+        .With(
+            Grow(),
+            Frame{.height = 32.0F},
+            Spacing(5.0F),
+            Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
+            Background(pal.surface),
+            Border(pal.border, 1.0F),
+            CornerRadius(9.0F),
+            CrossAlign(CrossAxisAlignment::Center),
+            AppTouchRipple(pal),
+            PointerCursor(PointerCursorKind::Hand))
+        .OnClick([sheets, scene, win, pal, tabs_snap = std::move(tabs_snap), safe_idx, active_tab,
+                  request_close_tab = std::move(request_close_tab),
+                  create_blank_tab = std::move(create_blank_tab),
+                  open_file_in_new_tab = std::move(open_file_in_new_tab),
+                  lbl_new_word = std::move(lbl_new_word), lbl_new_sheet = std::move(lbl_new_sheet),
+                  lbl_new_slide = std::move(lbl_new_slide), lbl_open_file = std::move(lbl_open_file)] {
+          win.HideKeyboard();
+          sheets.Show([scene, pal, tabs_snap, safe_idx, active_tab, request_close_tab, create_blank_tab,
+                       open_file_in_new_tab, lbl_new_word, lbl_new_sheet, lbl_new_slide,
+                       lbl_open_file](BottomSheetContext sheet) -> View {
+            Views items;
+            for (std::size_t ti = 0; ti < tabs_snap.size(); ++ti) {
+              const OfficeController& tc = tabs_snap[ti].controller;
+              const bool is_cur = (ti == safe_idx);
+              Views row_items;
+              row_items.Add(Image(BadgeForFormat(tc.Format())).Fit(ImageFit::Contain).With(Frame{.width = 16.0F, .height = 16.0F}));
+              row_items.Add(Text(tc.DisplayName())
+                                .LineLimit(1)
+                                .Overflow(TextOverflow::Ellipsis)
+                                .Style(TextStyle{Font::System(13.0F).WithWeight(is_cur ? FontWeight::SemiBold : FontWeight::Regular),
+                                                 is_cur ? pal.accent : pal.ink})
+                                .With(Grow()));
+              if (tabs_snap.size() > 1) {
+                row_items.Add(
+                    Row {
+                      Text("×").Style(TextStyle{Font::System(14.0F), pal.ink_secondary}),
+                    }.With(Frame{.width = 28.0F, .height = 28.0F},
+                           MainAlign(MainAxisAlignment::Center),
+                           CrossAlign(CrossAxisAlignment::Center),
+                           CornerRadius(7.0F),
+                           AppTouchRipple(pal),
+                           PointerCursor(PointerCursorKind::Hand))
+                        .OnClick([sheet, request_close_tab, ti] {
+                          sheet.Dismiss();
+                          request_close_tab(ti);
+                        }));
+              }
+              items.Add(
+                  Row { std::move(row_items) }.With(
+                      Frame{.height = 44.0F},
+                      Spacing(10.0F),
+                      Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
+                      Background(is_cur ? pal.chrome_bg : Color::Transparent()),
+                      CornerRadius(10.0F),
+                      CrossAlign(CrossAxisAlignment::Center),
+                      AppTouchRipple(pal),
+                      PointerCursor(PointerCursorKind::Hand))
+                      .OnClick([sheet, scene, active_tab, ti] {
                         sheet.Dismiss();
-                        request_close_tab(ti);
+                        scene.Run(TransitionSpec{FadeTransition{}, TweenSpec{.duration = 0.18}},
+                                  [active_tab, ti] { active_tab = ti; });
                       }));
             }
-            items.Add(
-                Row { std::move(row_items) }.With(
-                    Frame{.height = 44.0F},
-                    Spacing(10.0F),
-                    Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
-                    Background(is_cur ? pal.chrome_bg : Color::Transparent()),
-                    CornerRadius(10.0F),
-                    CrossAlign(CrossAxisAlignment::Center),
-                    AppTouchRipple(pal),
-                    PointerCursor(PointerCursorKind::Hand))
-                    .OnClick([sheet, scene, active_tab, ti] {
-                      sheet.Dismiss();
-                      scene.Run(TransitionSpec{FadeTransition{}, TweenSpec{.duration = 0.18}},
-                                [active_tab, ti] { active_tab = ti; });
-                    }));
-          }
-          items.Add(Row {}.With(Frame{.height = 1.0F}, Background(pal.border)));
-          auto action_row = [&](ImageResource icon, std::string text, std::function<void()> act) {
-            return Row {
-              Image(std::move(icon)).Fit(ImageFit::Contain).With(Frame{.width = 16.0F, .height = 16.0F}),
-              Text(std::move(text)).Style(TextStyle{Font::System(13.0F), pal.ink}).With(Grow()),
-            }.With(
-                Frame{.height = 44.0F},
-                Spacing(10.0F),
-                Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
-                CrossAlign(CrossAxisAlignment::Center),
-                CornerRadius(10.0F),
-                AppTouchRipple(pal),
-                PointerCursor(PointerCursorKind::Hand))
-                .OnClick([sheet, fn = std::move(act)] {
-                  sheet.Dismiss();
-                  fn();
-                });
-          };
-          items.Add(action_row(app::images::doc_word, lbl_new_word, [create_blank_tab] { create_blank_tab(DocumentFormat::Docx); }));
-          items.Add(action_row(app::images::doc_sheet, lbl_new_sheet, [create_blank_tab] { create_blank_tab(DocumentFormat::Xlsx); }));
-          items.Add(action_row(app::images::doc_slide, lbl_new_slide, [create_blank_tab] { create_blank_tab(DocumentFormat::Pptx); }));
-          items.Add(action_row(app::images::add, lbl_open_file, open_file_in_new_tab));
-          return ScrollView(Column { std::move(items) }.With(
-              Spacing(4.0F),
-              Padding(EdgeInsets{.top = 6.0F, .right = 14.0F, .bottom = 18.0F, .left = 14.0F}),
-              SafeAreaPadding{.top = false, .right = false, .bottom = true, .left = false},
-              CrossAlign(CrossAxisAlignment::Stretch)))
-              .With(Frame{.max_height = 420.0F}, ScrollBar());
-        });
-      });
+            items.Add(Row {}.With(Frame{.height = 1.0F}, Background(pal.border)));
+            auto action_row = [&](ImageResource icon, std::string text, std::function<void()> act) {
+              return Row {
+                Image(std::move(icon)).Fit(ImageFit::Contain).With(Frame{.width = 16.0F, .height = 16.0F}),
+                Text(std::move(text)).Style(TextStyle{Font::System(13.0F), pal.ink}).With(Grow()),
+              }.With(
+                  Frame{.height = 44.0F},
+                  Spacing(10.0F),
+                  Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
+                  CrossAlign(CrossAxisAlignment::Center),
+                  CornerRadius(10.0F),
+                  AppTouchRipple(pal),
+                  PointerCursor(PointerCursorKind::Hand))
+                  .OnClick([sheet, fn = std::move(act)] {
+                    sheet.Dismiss();
+                    fn();
+                  });
+            };
+            items.Add(action_row(app::images::doc_word, lbl_new_word, [create_blank_tab] { create_blank_tab(DocumentFormat::Docx); }));
+            items.Add(action_row(app::images::doc_sheet, lbl_new_sheet, [create_blank_tab] { create_blank_tab(DocumentFormat::Xlsx); }));
+            items.Add(action_row(app::images::doc_slide, lbl_new_slide, [create_blank_tab] { create_blank_tab(DocumentFormat::Pptx); }));
+            items.Add(action_row(app::images::add, lbl_open_file, open_file_in_new_tab));
+            return ScrollView(Column { std::move(items) }.With(
+                Spacing(4.0F),
+                Padding(EdgeInsets{.top = 6.0F, .right = 14.0F, .bottom = 18.0F, .left = 14.0F}),
+                SafeAreaPadding{.top = false, .right = false, .bottom = true, .left = false},
+                CrossAlign(CrossAxisAlignment::Stretch)))
+                .With(Frame{.max_height = 420.0F}, ScrollBar());
+          });
+        }),
+    icon_btn("prism.mobile.undo", app::images::undo, false, can_undo, [current] { current.Undo(); }),
+    icon_btn("prism.mobile.redo", app::images::redo, false, can_redo, [current] { current.Redo(); }),
+    icon_btn("prism.mobile.search", app::images::search, show_search, true, [show_search] { show_search = !show_search; }),
+    icon_btn("prism.mobile.more", app::images::more, show_inspector, true, show_file_and_more_sheet),
+  }.With(Grow(), Spacing(3.0F), Padding(EdgeInsets{.right = 4.0F}), CrossAlign(CrossAxisAlignment::Center));
 }
 
 } // namespace
@@ -2620,27 +2713,19 @@ View App() {
   const float strip_width = static_cast<float>(tabs_snap.size()) * (kDocumentTabWidth + kTitleTabGap) + kOpenButtonWidth;
   Views title_items;
   if (viewport == ViewportClass::Compact) {
-    title_items.Add(
-        Image(app::images::office_brand)
-            .Fit(ImageFit::Contain)
-            .With(Frame{.width = 18.0F, .height = 18.0F}));
     const std::string cur_doc_name = current.DisplayName().empty()
                                          ? UseString(app::strings::app_name)
                                          : current.DisplayName();
     title_items.Add(
         Theme {
             MakeAppBottomSheetTheme(pal),
-            CompactDocSwitcherPill(fmt, cur_doc_name, pal, tabs_snap, safe_idx, active_tab, request_close_tab,
-                                   create_blank_tab, open_file_in_new_tab, lbl_new_word, lbl_new_sheet,
-                                   lbl_new_slide, lbl_open_file),
+            CompactTopActionsBar(current, cur_doc_name, pal, tabs_snap, safe_idx, active_tab, show_search,
+                                 show_word_outline, show_inspector, request_close_tab, create_blank_tab,
+                                 open_file_in_new_tab, save_as_current, export_pdf_current, print_current,
+                                 lbl_new_word, lbl_new_sheet, lbl_new_slide, lbl_open_file,
+                                 UseString(app::strings::action_save_as), UseString(app::strings::action_print),
+                                 UseString(app::strings::action_outline), UseString(app::strings::action_inspector)),
         });
-    title_items.Add(
-        Row {
-          TitleActionChip(app::images::search, app::strings::action_find_replace, show_search, pal,
-                          [show_search] { show_search = !show_search; }),
-          TitleActionChip(app::images::inspector, app::strings::action_inspector, show_inspector, pal,
-                          [show_inspector] { show_inspector = !show_inspector; }),
-        }.With(Spacing(3.0F), Padding(EdgeInsets{.right = 6.0F})));
   } else {
     title_items.Add(TitleTab(app::images::office_brand, app::strings::app_name, false, false, pal));
     title_items.Add(
@@ -2739,7 +2824,9 @@ View App() {
 
   Views app_rows;
   app_rows.Add(std::move(title_bar).Key("title"));
-  app_rows.Add(OfficeRibbonView(current, std::move(ribbon_cbs)).Key("ribbon"));
+  if (viewport != ViewportClass::Compact) {
+    app_rows.Add(OfficeRibbonView(current, std::move(ribbon_cbs)).Key("ribbon"));
+  }
 
   const std::optional<std::pair<DocumentFormat, File>> rec_snap = recovery_draft;
   if (rec_snap.has_value()) {
@@ -2796,10 +2883,9 @@ View App() {
   const bool inspector_open_now = show_inspector;
   const bool any_back_state = search_open_now || outline_open_now || inspector_open_now ||
                               current.PrintPreviewOpen() || current.BackstageOpen() ||
-                              (fmt == DocumentFormat::Xlsx && current.Spreadsheet().IsFormulaReferencePickActive()) ||
-                              (viewport == ViewportClass::Compact && current.CompactEditMode());
+                              (fmt == DocumentFormat::Xlsx && current.Spreadsheet().IsFormulaReferencePickActive());
 
-  auto handle_shell_back = [current, fmt, owner_win, viewport, show_search, show_word_outline, show_inspector]() -> bool {
+  auto handle_shell_back = [current, fmt, owner_win, show_search, show_word_outline, show_inspector]() -> bool {
     if (current.PrintPreviewOpen()) {
       current.SetPrintPreviewOpen(false);
       return true;
@@ -2824,11 +2910,7 @@ View App() {
     }
     if (fmt == DocumentFormat::Xlsx && current.Spreadsheet().IsFormulaReferencePickActive()) {
       current.Spreadsheet().SetFormulaEditingDraft(false, {});
-      return true;
-    }
-    if (viewport == ViewportClass::Compact && current.CompactEditMode()) {
       owner_win.HideKeyboard();
-      current.SetCompactEditMode(false);
       return true;
     }
     return false;

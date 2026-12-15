@@ -1654,6 +1654,20 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
   ControllerAccess::BindEvents(controller, UseEvents());
   const DocumentFormat fmt = controller.Format();
   auto win = UseWindow();
+  auto compact_reflow_initialized = UseState(false);
+
+  const ViewportClass vp = ResolveOfficeViewport(controller, options.layout_mode);
+  const bool compact = (vp == ViewportClass::Compact);
+
+  Lifecycle([controller, compact_reflow_initialized, fmt, compact] {
+    if (compact && fmt == DocumentFormat::Docx && !static_cast<bool>(compact_reflow_initialized)) {
+      compact_reflow_initialized = true;
+      if (controller.Word().LayoutMode() == WordLayoutMode::PageLayout) {
+        controller.Word().SetLayoutMode(WordLayoutMode::WebFlow);
+      }
+    }
+  }, compact, fmt);
+
   if (controller.PrintPreviewOpen()) {
     return OfficePrintPreviewView(controller, PaletteFor(fmt, controller.ThemeMode()))
         .On<ViewEvents::BackRequested>([controller] { controller.SetPrintPreviewOpen(false); });
@@ -1662,21 +1676,9 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
     return OfficeBackstageView(controller, PaletteFor(fmt, controller.ThemeMode()))
         .On<ViewEvents::BackRequested>([controller] { controller.SetBackstageOpen(false); });
   }
-  const ViewportClass vp = ResolveOfficeViewport(controller, options.layout_mode);
-  const bool compact = (vp == ViewportClass::Compact);
   auto on_pinch = [controller](const TransformEvent& ev) {
     if (std::fabs(ev.scale - 1.0F) > 0.002F) {
       controller.SetZoom(std::clamp(controller.Zoom() * ev.scale, 0.5F, 3.0F));
-    }
-  };
-  auto on_compact_back = [controller, fmt, win] {
-    if (fmt == DocumentFormat::Xlsx && controller.Spreadsheet().IsFormulaReferencePickActive()) {
-      controller.Spreadsheet().SetFormulaEditingDraft(false, {});
-      return;
-    }
-    if (controller.CompactEditMode()) {
-      win.HideKeyboard();
-      controller.SetCompactEditMode(false);
     }
   };
 
@@ -1685,14 +1687,10 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
       WordViewOptions word_opts = options.word;
       word_opts.show_ruler = false;
       word_opts.editable = options.word.editable && controller.CompactEditMode();
-      View v = Column { WordCanvasView(controller, word_opts) }
-                   .Key("office.view.word.compact")
-                   .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), TransformGesture{})
-                   .On<TransformEvents::Changed>(on_pinch);
-      if (controller.CompactEditMode()) {
-        v = std::move(v).On<ViewEvents::BackRequested>(on_compact_back);
-      }
-      return v;
+      return Column { WordCanvasView(controller, word_opts) }
+          .Key("office.view.word.compact")
+          .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), TransformGesture{})
+          .On<TransformEvents::Changed>(on_pinch);
     }
     return WordCanvasView(controller, options.word);
   }
@@ -1712,8 +1710,11 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
       View v = Column { std::move(col) }
                    .Key("office.view.sheet.compact")
                    .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
-      if (controller.CompactEditMode() || controller.Spreadsheet().IsFormulaReferencePickActive()) {
-        v = std::move(v).On<ViewEvents::BackRequested>(on_compact_back);
+      if (controller.Spreadsheet().IsFormulaReferencePickActive()) {
+        v = std::move(v).On<ViewEvents::BackRequested>([controller, win] {
+          controller.Spreadsheet().SetFormulaEditingDraft(false, {});
+          win.HideKeyboard();
+        });
       }
       return v;
     }
@@ -1739,13 +1740,9 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
       if (options.presentation.show_thumbnails && !controller.Presentation().SlideSorterMode()) {
         col.Add(BuildCompactSlideFilmstripView(controller, ppt_editable));
       }
-      View v = Column { std::move(col) }
-                   .Key("office.view.slide.compact")
-                   .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
-      if (controller.CompactEditMode()) {
-        v = std::move(v).On<ViewEvents::BackRequested>(on_compact_back);
-      }
-      return v;
+      return Column { std::move(col) }
+          .Key("office.view.slide.compact")
+          .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
     }
 
     Views stage_col;
