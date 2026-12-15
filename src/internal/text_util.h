@@ -48,6 +48,20 @@ bool ReplaceFirstMatch(std::string& text, std::string_view query, std::string_vi
 std::size_t ReplaceAllMatches(std::string& text, std::string_view query, std::string_view replacement,
                               const SearchOptions& options);
 
+enum class RegexStatus { Ok, NoMatch, InvalidPattern };
+
+/// Tests whether pattern matches anywhere in UTF-8 text (PCRE2 with ReDoS limits).
+RegexStatus RegexMatch(std::string_view text, std::string_view pattern, bool case_insensitive, bool& matched);
+
+/// Extracts matches or capturing groups from UTF-8 text via PCRE2.
+/// return_mode: 0 = first match, 1 = all matches, 2 = capturing groups of first match.
+RegexStatus RegexExtract(std::string_view text, std::string_view pattern, int return_mode, bool case_insensitive,
+                         std::vector<std::string>& out);
+
+/// Replaces regex matches in UTF-8 text via PCRE2 (occurrence: 0 = all, >0 = Nth, <0 = Nth from end).
+RegexStatus RegexReplace(std::string_view text, std::string_view pattern, std::string_view replacement, int occurrence,
+                         bool case_insensitive, std::string& out);
+
 /// Formats a 1-based counter according to an OOXML w:numFmt value (decimal, roman, letter, chineseCounting, circled, etc.).
 std::string FormatListNumber(std::size_t value, std::string_view fmt);
 

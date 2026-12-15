@@ -1739,6 +1739,80 @@ void TestSpreadsheetSchemaOrderScatterChainedArrayAndProtectionRegressions() {
   EXPECT(!sh.ActiveFormulaBarText().empty());
 }
 
+void TestFormulaDependencyGraphAndPcre2RegexFunctions() {
+  std::printf("Running TestFormulaDependencyGraphAndPcre2RegexFunctions...\n");
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("FormulaRegexAndDeps");
+  doc.AddWorksheet("Sheet2");
+  auto* wb = doc.AsWorkbook();
+  EXPECT(wb != nullptr);
+
+  // 1. Worksheet::FormulaPrecedents / FormulaDependents (ignoring string literals and cross-sheet refs)
+  wb->sheets[0].SetCellInput(1, 1, "10");
+  wb->sheets[0].SetCellInput(2, 1, "20");
+  wb->sheets[0].SetCellInput(1, 2, "=SUM(A1:A2) + IF(\"A9\"=\"A9\", 5, 0) + Sheet2!A1");
+  wb->sheets[0].SetCellInput(2, 2, "=B1 * 2");
+  wb->RecalculateFormulas();
+
+  const auto precs = wb->sheets[0].FormulaPrecedents(1, 2);
+  EXPECT(precs.size() == 2);
+  EXPECT(precs[0] == CellPosition{1, 1});
+  EXPECT(precs[1] == CellPosition{2, 1});
+
+  const auto deps_a1 = wb->sheets[0].FormulaDependents(1, 1);
+  EXPECT(deps_a1.size() == 1 && deps_a1[0] == CellPosition{1, 2});
+  const auto deps_b1 = wb->sheets[0].FormulaDependents(1, 2);
+  EXPECT(deps_b1.size() == 1 && deps_b1[0] == CellPosition{2, 2});
+  EXPECT(wb->sheets[0].FormulaPrecedents(1, 1).empty());
+
+  // 2. Excel 365 PCRE2 Regex Functions: REGEXMATCH / REGEXTEST / REGEXEXTRACT / REGEXREPLACE
+  auto& ws = wb->sheets[0];
+  ws.SetCellInput(4, 1, "Order #A-2026-8841 (VIP)");
+  ws.SetCellInput(5, 1, "2026-12-15");
+  ws.SetCellInput(6, 1, "\xE8\xAE\xA2\xE5\x8D\x95: 42\xE5\x85\x83, \xE6\x8A\x98\xE6\x89\xA3: 8\xE5\x85\x83"); // "订单: 42元, 折扣: 8元"
+
+  // REGEXMATCH / REGEXTEST (case-sensitive vs case-insensitive + invalid regex error)
+  ws.SetCellInput(4, 2, "=REGEXMATCH(A4, \"#[A-Z]-\\d{4}-\\d{4}\")");
+  ws.SetCellInput(4, 3, "=REGEXMATCH(A4, \"vip\", 0)");
+  ws.SetCellInput(4, 4, "=REGEXTEST(A4, \"vip\", 1)");
+  ws.SetCellInput(4, 5, "=REGEXMATCH(A4, \"[unclosed\")");
+
+  // REGEXEXTRACT: mode 0 (first match), mode 2 (capture groups spill), mode 1 (all matches spill), no match -> #N/A
+  ws.SetCellInput(5, 2, "=REGEXEXTRACT(A4, \"[A-Z]-\\d{4}-\\d{4}\")");
+  ws.SetCellInput(5, 3, "=REGEXEXTRACT(A5, \"(\\d{4})-(\\d{2})-(\\d{2})\", 2)"); // spills C5="2026", D5="12", E5="15"
+  ws.SetCellInput(6, 2, "=REGEXEXTRACT(A6, \"\\d+\", 1)"); // spills B6="42", C6="8"
+  ws.SetCellInput(6, 5, "=REGEXEXTRACT(A4, \"NOTFOUND\")");
+
+  // REGEXREPLACE: all matches, 1st match, last match (-1), backreferences ($1/$2), case-insensitive
+  ws.SetCellInput(7, 1, "=REGEXREPLACE(A5, \"(\\d{4})-(\\d{2})-(\\d{2})\", \"$3/$2/$1\")");
+  ws.SetCellInput(7, 2, "=REGEXREPLACE(\"a1 b2 c3\", \"\\d\", \"X\", 0)");
+  ws.SetCellInput(7, 3, "=REGEXREPLACE(\"a1 b2 c3\", \"\\d\", \"X\", 2)");
+  ws.SetCellInput(7, 4, "=REGEXREPLACE(\"a1 b2 c3\", \"\\d\", \"X\", -1)");
+  ws.SetCellInput(7, 5, "=REGEXREPLACE(\"Hello WORLD\", \"world\", \"Office\", 0, 1)");
+  ws.SetCellInput(7, 6, "=REGEXREPLACE(\"abc\", \"(\", \"X\")");
+
+  wb->RecalculateFormulas();
+
+  EXPECT(ws.CellAt(4, 2) && ws.CellAt(4, 2)->bool_value == true && ws.CellAt(4, 2)->DisplayText() == "TRUE");
+  EXPECT(ws.CellAt(4, 3) && ws.CellAt(4, 3)->bool_value == false && ws.CellAt(4, 3)->DisplayText() == "FALSE");
+  EXPECT(ws.CellAt(4, 4) && ws.CellAt(4, 4)->bool_value == true && ws.CellAt(4, 4)->DisplayText() == "TRUE");
+  EXPECT(ws.CellAt(4, 5) && ws.CellAt(4, 5)->type == CellValueType::Error && ws.CellAt(4, 5)->DisplayText() == "#VALUE!");
+
+  EXPECT(ws.CellAt(5, 2) && ws.CellAt(5, 2)->DisplayText() == "A-2026-8841");
+  EXPECT(ws.CellAt(5, 3) && ws.CellAt(5, 3)->DisplayText() == "2026");
+  EXPECT(ws.CellAt(5, 4) && ws.CellAt(5, 4)->DisplayText() == "12");
+  EXPECT(ws.CellAt(5, 5) && ws.CellAt(5, 5)->DisplayText() == "15");
+  EXPECT(ws.CellAt(6, 2) && ws.CellAt(6, 2)->DisplayText() == "42");
+  EXPECT(ws.CellAt(6, 3) && ws.CellAt(6, 3)->DisplayText() == "8");
+  EXPECT(ws.CellAt(6, 5) && ws.CellAt(6, 5)->type == CellValueType::Error && ws.CellAt(6, 5)->DisplayText() == "#N/A");
+
+  EXPECT(ws.CellAt(7, 1) && ws.CellAt(7, 1)->DisplayText() == "15/12/2026");
+  EXPECT(ws.CellAt(7, 2) && ws.CellAt(7, 2)->DisplayText() == "aX bX cX");
+  EXPECT(ws.CellAt(7, 3) && ws.CellAt(7, 3)->DisplayText() == "a1 bX c3");
+  EXPECT(ws.CellAt(7, 4) && ws.CellAt(7, 4)->DisplayText() == "a1 b2 cX");
+  EXPECT(ws.CellAt(7, 5) && ws.CellAt(7, 5)->DisplayText() == "Hello Office");
+  EXPECT(ws.CellAt(7, 6) && ws.CellAt(7, 6)->type == CellValueType::Error && ws.CellAt(7, 6)->DisplayText() == "#VALUE!");
+}
+
 } // namespace
 
 TEST_CASE("Spreadsheet: Structured sheets", "[spreadsheet]") { TestStructuredSheets(); }
@@ -1765,5 +1839,6 @@ TEST_CASE("Spreadsheet: Extended charts (Doughnut, Radar, stacked, labels, trend
 TEST_CASE("Spreadsheet: Modern Excel OFFSET, VSTACK, TAKE, XIRR, CORREL, and LAMBDA", "[spreadsheet][formula]") { TestModernExcelOffsetVstackTakeXirrCorrelAndLambda(); }
 TEST_CASE("Spreadsheet: Structured tables, totals row, extended CF rules, and PDF sparklines", "[spreadsheet][table][cf][sparkline]") { TestStructuredTablesTotalsExtendedConditionalRulesAndPdfSparklines(); }
 TEST_CASE("Spreadsheet: Schema order, Scatter xVal/yVal, chained arrays, and protection regressions", "[spreadsheet][regression]") { TestSpreadsheetSchemaOrderScatterChainedArrayAndProtectionRegressions(); }
+TEST_CASE("Spreadsheet: Formula dependency graph and PCRE2 REGEX functions", "[spreadsheet][formula][regex]") { TestFormulaDependencyGraphAndPcre2RegexFunctions(); }
 
 } // namespace office_test

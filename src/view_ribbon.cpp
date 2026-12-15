@@ -1885,12 +1885,30 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                         [controller] { controller.Spreadsheet().CommitFormulaBar("=CONCAT(A1,\" \",B1)"); }),
           }.With(Spacing(2.0F)),
           Tr(strings::grp_function_lib), pal));
+      const auto active_trace = controller.Spreadsheet().FormulaTraceCell();
+      const auto active_sel_cell = controller.Spreadsheet().ActiveCellSelection();
+      const bool tracing_active =
+          active_trace.has_value() && active_trace->row == active_sel_cell.anchor_row &&
+          active_trace->col == active_sel_cell.anchor_col;
       groups.Add(RibbonGroup(
           Row {
             FlatToolBtn(OfficeIcon(IconKind::FormulaFx, pal.accent, 16.0F), Tr(strings::btn_show_formulas), pal,
                         controller.Spreadsheet().ShowFormulas(), true,
                         [controller] { controller.Spreadsheet().SetShowFormulas(!controller.Spreadsheet().ShowFormulas()); }),
-          },
+            FlatToolBtn(OfficeIcon(IconKind::Search, tracing_active ? pal.accent : pal.ink, 15.0F),
+                        Tr(strings::btn_trace_formula), pal, tracing_active, true,
+                        [controller, tracing_active, active_sel_cell] {
+                          if (tracing_active) {
+                            controller.Spreadsheet().ClearFormulaTrace();
+                          } else {
+                            controller.Spreadsheet().SetFormulaTraceCell(active_sel_cell.anchor_row,
+                                                                         active_sel_cell.anchor_col);
+                          }
+                        }),
+            FlatToolBtn(OfficeIcon(IconKind::Close, pal.ink, 15.0F), Tr(strings::btn_clear_arrows), pal, false,
+                        active_trace.has_value(),
+                        [controller] { controller.Spreadsheet().ClearFormulaTrace(); }),
+          }.With(Spacing(2.0F)),
           Tr(strings::grp_formula_audit), pal, false));
     } else if (fmt == DocumentFormat::Pptx) {
       const auto cur_theme = controller.Presentation().Theme();

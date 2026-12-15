@@ -408,4 +408,215 @@ std::string ListCounterTracker::NextMarker(const ListInfo& info) {
   return out;
 }
 
+namespace {
+
+struct Pcre2Handle {
+  pcre2_code* re = nullptr;
+  pcre2_match_data* mdata = nullptr;
+  pcre2_match_context* mctx = nullptr;
+
+  ~Pcre2Handle() {
+    if (mctx) pcre2_match_context_free(mctx);
+    if (mdata) pcre2_match_data_free(mdata);
+    if (re) pcre2_code_free(re);
+  }
+};
+
+bool CompilePcre2(std::string_view pattern, bool case_insensitive, Pcre2Handle& h) {
+  uint32_t opts = PCRE2_UTF | PCRE2_UCP;
+  if (case_insensitive) opts |= PCRE2_CASELESS;
+  int errcode = 0;
+  PCRE2_SIZE erroffset = 0;
+  h.re = pcre2_compile(reinterpret_cast<PCRE2_SPTR>(pattern.data()), pattern.size(), opts, &errcode, &erroffset,
+                       nullptr);
+  if (!h.re) return false;
+  h.mdata = pcre2_match_data_create_from_pattern(h.re, nullptr);
+  h.mctx = pcre2_match_context_create(nullptr);
+  if (!h.mdata || !h.mctx) return false;
+  pcre2_set_match_limit(h.mctx, 50000);
+  pcre2_set_depth_limit(h.mctx, 500);
+  return true;
+}
+
+std::string ExpandRegexReplacement(std::string_view text, std::string_view repl,
+                                   const std::vector<std::pair<std::size_t, std::size_t>>& groups) {
+  std::string out;
+  out.reserve(repl.size());
+  for (std::size_t i = 0; i < repl.size(); ++i) {
+    if ((repl[i] == '$' || repl[i] == '\\') && i + 1 < repl.size()) {
+      const char nxt = repl[i + 1];
+      if (repl[i] == '$' && nxt == '$') {
+        out.push_back('$');
+        ++i;
+        continue;
+      }
+      if (repl[i] == '\\' && nxt == '\\') {
+        out.push_back('\\');
+        ++i;
+        continue;
+      }
+      if (nxt >= '0' && nxt <= '9') {
+        const std::size_t gidx = static_cast<std::size_t>(nxt - '0');
+        if (gidx < groups.size() && groups[gidx].first <= groups[gidx].second && groups[gidx].second <= text.size()) {
+          out.append(text.substr(groups[gidx].first, groups[gidx].second - groups[gidx].first));
+        }
+        ++i;
+        continue;
+      }
+    }
+    out.push_back(repl[i]);
+  }
+  return out;
+}
+
+} // namespace
+
+RegexStatus RegexMatch(std::string_view text, std::string_view pattern, bool case_insensitive, bool& matched) {
+  matched = false;
+  Pcre2Handle h;
+  if (!CompilePcre2(pattern, case_insensitive, h)) return RegexStatus::InvalidPattern;
+  const int rc = pcre2_match(h.re, reinterpret_cast<PCRE2_SPTR>(text.data()), text.size(), 0, 0, h.mdata, h.mctx);
+  if (rc >= 0) {
+    matched = true;
+    return RegexStatus::Ok;
+  }
+  if (rc == PCRE2_ERROR_NOMATCH) {
+    matched = false;
+    return RegexStatus::Ok;
+  }
+  return RegexStatus::InvalidPattern;
+}
+
+RegexStatus RegexExtract(std::string_view text, std::string_view pattern, int return_mode, bool case_insensitive,
+                         std::vector<std::string>& out) {
+  out.clear();
+  if (return_mode < 0 || return_mode > 2) return RegexStatus::InvalidPattern;
+  Pcre2Handle h;
+  if (!CompilePcre2(pattern, case_insensitive, h)) return RegexStatus::InvalidPattern;
+
+  const auto* subject = reinterpret_cast<PCRE2_SPTR>(text.data());
+  if (return_mode == 0 || return_mode == 2) {
+    const int rc = pcre2_match(h.re, subject, text.size(), 0, 0, h.mdata, h.mctx);
+    if (rc == PCRE2_ERROR_NOMATCH) return RegexStatus::NoMatch;
+    if (rc < 0) return RegexStatus::InvalidPattern;
+    const PCRE2_SIZE* ovec = pcre2_get_ovector_pointer(h.mdata);
+    if (return_mode == 0 || rc <= 1) {
+      out.emplace_back(text.substr(static_cast<std::size_t>(ovec[0]),
+                                   static_cast<std::size_t>(ovec[1] - ovec[0])));
+      return RegexStatus::Ok;
+    }
+    for (int g = 1; g < rc; ++g) {
+      const PCRE2_SIZE gs = ovec[2 * g];
+      const PCRE2_SIZE ge = ovec[2 * g + 1];
+      if (gs == PCRE2_UNSET || ge == PCRE2_UNSET || ge < gs || ge > text.size()) {
+        out.emplace_back();
+      } else {
+        out.emplace_back(text.substr(static_cast<std::size_t>(gs), static_cast<std::size_t>(ge - gs)));
+      }
+    }
+    return RegexStatus::Ok;
+  }
+
+  // return_mode == 1: extract all non-overlapping matches
+  PCRE2_SIZE offset = 0;
+  while (offset <= text.size() && out.size() < 256) {
+    const int rc = pcre2_match(h.re, subject, text.size(), offset, 0, h.mdata, h.mctx);
+    if (rc == PCRE2_ERROR_NOMATCH) break;
+    if (rc < 0) return RegexStatus::InvalidPattern;
+    const PCRE2_SIZE* ovec = pcre2_get_ovector_pointer(h.mdata);
+    const std::size_t s = static_cast<std::size_t>(ovec[0]);
+    const std::size_t e = static_cast<std::size_t>(ovec[1]);
+    out.emplace_back(text.substr(s, e - s));
+    if (e > s) {
+      offset = e;
+    } else {
+      if (offset >= text.size()) break;
+      offset += Utf8CharLen(static_cast<unsigned char>(text[offset]));
+    }
+  }
+  return out.empty() ? RegexStatus::NoMatch : RegexStatus::Ok;
+}
+
+RegexStatus RegexReplace(std::string_view text, std::string_view pattern, std::string_view replacement, int occurrence,
+                         bool case_insensitive, std::string& out) {
+  out.clear();
+  Pcre2Handle h;
+  if (!CompilePcre2(pattern, case_insensitive, h)) return RegexStatus::InvalidPattern;
+
+  struct MatchRecord {
+    std::size_t start = 0;
+    std::size_t end = 0;
+    std::vector<std::pair<std::size_t, std::size_t>> groups;
+  };
+  std::vector<MatchRecord> matches;
+  const auto* subject = reinterpret_cast<PCRE2_SPTR>(text.data());
+  PCRE2_SIZE offset = 0;
+  while (offset <= text.size() && matches.size() < 10000) {
+    const int rc = pcre2_match(h.re, subject, text.size(), offset, 0, h.mdata, h.mctx);
+    if (rc == PCRE2_ERROR_NOMATCH) break;
+    if (rc < 0) return RegexStatus::InvalidPattern;
+    const PCRE2_SIZE* ovec = pcre2_get_ovector_pointer(h.mdata);
+    MatchRecord rec;
+    rec.start = static_cast<std::size_t>(ovec[0]);
+    rec.end = static_cast<std::size_t>(ovec[1]);
+    rec.groups.reserve(static_cast<std::size_t>(rc));
+    for (int g = 0; g < rc; ++g) {
+      const PCRE2_SIZE gs = ovec[2 * g];
+      const PCRE2_SIZE ge = ovec[2 * g + 1];
+      if (gs == PCRE2_UNSET || ge == PCRE2_UNSET || ge < gs || ge > text.size()) {
+        rec.groups.emplace_back(std::size_t{1}, std::size_t{0});
+      } else {
+        rec.groups.emplace_back(static_cast<std::size_t>(gs), static_cast<std::size_t>(ge));
+      }
+    }
+    const std::size_t s = rec.start;
+    const std::size_t e = rec.end;
+    matches.push_back(std::move(rec));
+    if (e > s) {
+      offset = e;
+    } else {
+      if (offset >= text.size()) break;
+      offset += Utf8CharLen(static_cast<unsigned char>(text[offset]));
+    }
+  }
+
+  if (matches.empty()) {
+    out.assign(text);
+    return RegexStatus::Ok;
+  }
+
+  std::optional<std::size_t> only_idx;
+  if (occurrence > 0) {
+    const std::size_t idx = static_cast<std::size_t>(occurrence - 1);
+    if (idx >= matches.size()) {
+      out.assign(text);
+      return RegexStatus::Ok;
+    }
+    only_idx = idx;
+  } else if (occurrence < 0) {
+    const std::size_t from_end = static_cast<std::size_t>(-occurrence);
+    if (from_end > matches.size()) {
+      out.assign(text);
+      return RegexStatus::Ok;
+    }
+    only_idx = matches.size() - from_end;
+  }
+
+  out.reserve(text.size());
+  std::size_t cursor = 0;
+  for (std::size_t i = 0; i < matches.size(); ++i) {
+    if (only_idx.has_value() && *only_idx != i) continue;
+    const auto& m = matches[i];
+    if (m.start >= cursor) {
+      out.append(text.substr(cursor, m.start - cursor));
+      out.append(ExpandRegexReplacement(text, replacement, m.groups));
+      cursor = m.end;
+    }
+  }
+  if (cursor < text.size()) {
+    out.append(text.substr(cursor));
+  }
+  return RegexStatus::Ok;
+}
+
 } // namespace huxerui::office::internal

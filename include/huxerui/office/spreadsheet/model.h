@@ -658,6 +658,18 @@ struct Worksheet {
   std::size_t RecalculateCellDependents(std::uint32_t edited_row, std::uint32_t edited_col,
                                         const Workbook* workbook = nullptr);
 
+  /// @brief Returns all unique local cell coordinates referenced by the formula at (row, col).
+  /// @param row 1-based row coordinate.
+  /// @param col 1-based column coordinate.
+  /// @return Unique precedent cell positions in formula appearance order, or empty for non-formula cells.
+  std::vector<CellPosition> FormulaPrecedents(std::uint32_t row, std::uint32_t col) const;
+
+  /// @brief Returns all unique formula cells in this worksheet that reference (row, col).
+  /// @param row 1-based row coordinate.
+  /// @param col 1-based column coordinate.
+  /// @return Unique dependent formula cell positions in worksheet scan order.
+  std::vector<CellPosition> FormulaDependents(std::uint32_t row, std::uint32_t col) const;
+
   /// @brief Inserts a blank row at row_index and shifts existing rows at or below it down by one.
   /// @param row_index 1-based insertion row coordinate (0 is treated as 1).
   void InsertRow(std::uint32_t row_index);

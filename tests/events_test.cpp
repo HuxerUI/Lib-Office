@@ -1266,6 +1266,18 @@ void TestPhase8to10RibbonAndInspectorUi() {
   ui.Pump();
   EXPECT(phase810_ui_ctrl.Document()->AsWorkbook()->sheets[0].tables.empty());
 
+  // Formula Auditing Ribbon: Trace Cell & Clear Arrows
+  phase810_ui_ctrl.Spreadsheet().SelectCell(4, 2);
+  ui.Pump();
+  ui.Find(UiSelector::Text("Formulas")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Trace Cell")).Tap();
+  ui.Pump();
+  EXPECT(phase810_ui_ctrl.Spreadsheet().FormulaTraceCell() == std::optional<CellPosition>({4, 2}));
+  ui.Find(UiSelector::Text("Clear Arrows")).Tap();
+  ui.Pump();
+  EXPECT(!phase810_ui_ctrl.Spreadsheet().FormulaTraceCell().has_value());
+
   // 3. PPT: Morph Transition, Snapped Connector Anchor Dots Paint, & Master Layouts Inspector
   phase810_ui_ctrl.Load(OfficeDocument::CreatePresentation("MasterDeck"));
   phase810_ui_ctrl.Presentation().AddShape(SlideShapeKind::Rectangle, "NodeA");

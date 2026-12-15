@@ -2397,6 +2397,95 @@ private:
       return FormulaVal::FromMatrix(std::move(mat));
     }
 
+    if (fn == "regexmatch" || fn == "regextest") {
+      if (raw_args.size() < 2 || raw_args.size() > 3) return FormulaVal::FromErr("#VALUE!");
+      const FormulaVal tv = EvalSub(raw_args[0]);
+      if (tv.IsError()) return tv;
+      const FormulaVal pv = EvalSub(raw_args[1]);
+      if (pv.IsError()) return pv;
+      bool case_insensitive = false;
+      if (raw_args.size() == 3 && !raw_args[2].empty()) {
+        const FormulaVal cv = EvalSub(raw_args[2]);
+        if (cv.IsError()) return cv;
+        bool ok = false;
+        const int cs = SafeDoubleToInt(std::trunc(cv.AsNumber(ok)), 0, 1, ok);
+        if (!ok) return FormulaVal::FromErr("#VALUE!");
+        case_insensitive = (cs == 1);
+      }
+      bool matched = false;
+      const auto st = internal::RegexMatch(tv.AsString(), pv.AsString(), case_insensitive, matched);
+      if (st == internal::RegexStatus::InvalidPattern) return FormulaVal::FromErr("#VALUE!");
+      return FormulaVal::FromBool(matched);
+    }
+
+    if (fn == "regexextract") {
+      if (raw_args.size() < 2 || raw_args.size() > 4) return FormulaVal::FromErr("#VALUE!");
+      const FormulaVal tv = EvalSub(raw_args[0]);
+      if (tv.IsError()) return tv;
+      const FormulaVal pv = EvalSub(raw_args[1]);
+      if (pv.IsError()) return pv;
+      int return_mode = 0;
+      if (raw_args.size() >= 3 && !raw_args[2].empty()) {
+        const FormulaVal mv = EvalSub(raw_args[2]);
+        if (mv.IsError()) return mv;
+        bool ok = false;
+        return_mode = SafeDoubleToInt(std::trunc(mv.AsNumber(ok)), 0, 2, ok);
+        if (!ok) return FormulaVal::FromErr("#VALUE!");
+      }
+      bool case_insensitive = false;
+      if (raw_args.size() >= 4 && !raw_args[3].empty()) {
+        const FormulaVal cv = EvalSub(raw_args[3]);
+        if (cv.IsError()) return cv;
+        bool ok = false;
+        const int cs = SafeDoubleToInt(std::trunc(cv.AsNumber(ok)), 0, 1, ok);
+        if (!ok) return FormulaVal::FromErr("#VALUE!");
+        case_insensitive = (cs == 1);
+      }
+      std::vector<std::string> extracted;
+      const auto st = internal::RegexExtract(tv.AsString(), pv.AsString(), return_mode, case_insensitive, extracted);
+      if (st == internal::RegexStatus::InvalidPattern) return FormulaVal::FromErr("#VALUE!");
+      if (st == internal::RegexStatus::NoMatch || extracted.empty()) return FormulaVal::FromErr("#N/A");
+      if (extracted.size() == 1) return FormulaVal::FromStr(std::move(extracted.front()));
+      std::vector<FormulaVal> row_vals;
+      row_vals.reserve(extracted.size());
+      for (std::string& item : extracted) row_vals.push_back(FormulaVal::FromStr(std::move(item)));
+      std::vector<std::vector<FormulaVal>> mat;
+      mat.push_back(std::move(row_vals));
+      return FormulaVal::FromMatrix(std::move(mat));
+    }
+
+    if (fn == "regexreplace") {
+      if (raw_args.size() < 3 || raw_args.size() > 5) return FormulaVal::FromErr("#VALUE!");
+      const FormulaVal tv = EvalSub(raw_args[0]);
+      if (tv.IsError()) return tv;
+      const FormulaVal pv = EvalSub(raw_args[1]);
+      if (pv.IsError()) return pv;
+      const FormulaVal rv = EvalSub(raw_args[2]);
+      if (rv.IsError()) return rv;
+      int occurrence = 0;
+      if (raw_args.size() >= 4 && !raw_args[3].empty()) {
+        const FormulaVal ov = EvalSub(raw_args[3]);
+        if (ov.IsError()) return ov;
+        bool ok = false;
+        occurrence = SafeDoubleToInt(std::trunc(ov.AsNumber(ok)), -10000, 10000, ok);
+        if (!ok) return FormulaVal::FromErr("#VALUE!");
+      }
+      bool case_insensitive = false;
+      if (raw_args.size() >= 5 && !raw_args[4].empty()) {
+        const FormulaVal cv = EvalSub(raw_args[4]);
+        if (cv.IsError()) return cv;
+        bool ok = false;
+        const int cs = SafeDoubleToInt(std::trunc(cv.AsNumber(ok)), 0, 1, ok);
+        if (!ok) return FormulaVal::FromErr("#VALUE!");
+        case_insensitive = (cs == 1);
+      }
+      std::string replaced;
+      const auto st =
+          internal::RegexReplace(tv.AsString(), pv.AsString(), rv.AsString(), occurrence, case_insensitive, replaced);
+      if (st == internal::RegexStatus::InvalidPattern) return FormulaVal::FromErr("#VALUE!");
+      return FormulaVal::FromStr(std::move(replaced));
+    }
+
     if (fn == "textjoin") {
       if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
       const FormulaVal dv = EvalSub(raw_args[0]);
@@ -3601,6 +3690,7 @@ std::size_t Worksheet::RecalculateCellDependents(std::uint32_t edited_row, std::
         lo.find("sequence(") != std::string::npos || lo.find("transpose(") != std::string::npos ||
         lo.find("unique(") != std::string::npos || lo.find("sort(") != std::string::npos ||
         lo.find("filter(") != std::string::npos || lo.find("textsplit(") != std::string::npos ||
+        lo.find("regexextract(") != std::string::npos ||
         lo.find("let(") != std::string::npos || lo.find("lambda(") != std::string::npos ||
         lo.find("map(") != std::string::npos || lo.find("reduce(") != std::string::npos ||
         lo.find("scan(") != std::string::npos || lo.find("byrow(") != std::string::npos ||
@@ -3715,6 +3805,102 @@ std::size_t Worksheet::RecalculateCellDependents(std::uint32_t edited_row, std::
   }
   RefreshWorksheetBoundCharts(*this);
   return eval_count;
+}
+
+namespace {
+
+std::vector<CellPosition> ExtractLocalFormulaRefs(std::string_view formula) {
+  std::vector<CellPosition> out;
+  std::unordered_set<std::uint64_t> seen;
+  auto push_pos = [&](std::uint32_t r, std::uint32_t c) {
+    if (r == 0 || c == 0) return;
+    const std::uint64_t k = (static_cast<std::uint64_t>(r) << 32) | c;
+    if (seen.insert(k).second) out.push_back(CellPosition{r, c});
+  };
+  bool in_str = false;
+  bool in_quoted_sheet = false;
+  std::size_t i = 0;
+  while (i < formula.size()) {
+    const char ch = formula[i];
+    if (ch == '"' && !in_quoted_sheet) {
+      in_str = !in_str;
+      ++i;
+      continue;
+    }
+    if (in_str) {
+      ++i;
+      continue;
+    }
+    if (ch == '\'') {
+      in_quoted_sheet = !in_quoted_sheet;
+      ++i;
+      continue;
+    }
+    if (in_quoted_sheet) {
+      ++i;
+      continue;
+    }
+    const bool prev_ok = (i == 0) ||
+                         !(std::isalnum(static_cast<unsigned char>(formula[i - 1])) || formula[i - 1] == '_' ||
+                           formula[i - 1] == '!');
+    if (prev_ok && (ch == '$' || std::isalpha(static_cast<unsigned char>(ch)))) {
+      std::size_t j = i;
+      while (j < formula.size() &&
+             (std::isalnum(static_cast<unsigned char>(formula[j])) || formula[j] == '$' || formula[j] == ':')) {
+        ++j;
+      }
+      if (j < formula.size() && (formula[j] == '(' || formula[j] == '!')) {
+        i = j + 1;
+        continue;
+      }
+      const std::string_view tok = formula.substr(i, j - i);
+      if (tok.find(':') != std::string_view::npos) {
+        if (auto rng = CellAddress::ParseRange(tok)) {
+          const std::uint32_t r0 = std::min(rng->start.row, rng->end.row);
+          const std::uint32_t r1 = std::min<std::uint32_t>(std::max(rng->start.row, rng->end.row), r0 + 500);
+          const std::uint32_t c0 = std::min(rng->start.col, rng->end.col);
+          const std::uint32_t c1 = std::min<std::uint32_t>(std::max(rng->start.col, rng->end.col), c0 + 100);
+          for (std::uint32_t r = r0; r <= r1; ++r) {
+            for (std::uint32_t c = c0; c <= c1; ++c) push_pos(r, c);
+          }
+        }
+      } else if (auto pos = CellAddress::Parse(tok)) {
+        push_pos(pos->row, pos->col);
+      }
+      i = j;
+      continue;
+    }
+    ++i;
+  }
+  return out;
+}
+
+} // namespace
+
+std::vector<CellPosition> Worksheet::FormulaPrecedents(std::uint32_t row, std::uint32_t col) const {
+  if (row == 0 || col == 0) return {};
+  const OfficeCell* cell = CellAt(row, col);
+  if (!cell || cell->formula.empty()) return {};
+  return ExtractLocalFormulaRefs(cell->formula);
+}
+
+std::vector<CellPosition> Worksheet::FormulaDependents(std::uint32_t row, std::uint32_t col) const {
+  if (row == 0 || col == 0) return {};
+  std::vector<CellPosition> deps;
+  for (const auto& sr : rows) {
+    for (const auto& c : sr.cells) {
+      if (c.formula.empty()) continue;
+      if (c.row == row && c.col == col) continue;
+      const auto refs = ExtractLocalFormulaRefs(c.formula);
+      for (const auto& p : refs) {
+        if (p.row == row && p.col == col) {
+          deps.push_back(CellPosition{c.row, c.col});
+          break;
+        }
+      }
+    }
+  }
+  return deps;
 }
 
 void Worksheet::InsertRow(std::uint32_t row_index) {
