@@ -1382,6 +1382,93 @@ void TestPptPresenterViewScrollNotesAndPictureCropUi() {
   phase810_ui_ctrl.Presentation().SetPresenting(false);
 }
 
+void TestP2RibbonAndInspectorExposuresUi() {
+  phase810_ui_ctrl = OfficeController{};
+  Application app(Phase8to10UiWorkspace);
+  UiTest ui(app, {.viewport = {1600, 860}, .resource_provider = std::make_shared<OfficeResources>()});
+
+  // 1. Word: Cross-Reference in Fields dropdown + Nested Table in Table Tools
+  auto wdoc = OfficeDocument::CreateWord("P2WordUi");
+  phase810_ui_ctrl.Load(std::move(wdoc));
+  phase810_ui_ctrl.Word().SelectBlock(0);
+  ui.Pump();
+  ui.Find(UiSelector::Text("Insert")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Fields")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Insert Figure Caption")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Fields")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Insert Cross-Reference")).Tap();
+  ui.Pump();
+  bool has_xref = false;
+  for (const auto& blk : phase810_ui_ctrl.Document()->AsWord()->blocks) {
+    if (blk.cross_ref_target == "_Ref_Figure_1") has_xref = true;
+  }
+  EXPECT(has_xref);
+
+  auto tbl_idx = phase810_ui_ctrl.Word().InsertTable(2, 2);
+  EXPECT(tbl_idx.has_value());
+  phase810_ui_ctrl.Word().SelectBlock(*tbl_idx);
+  ui.Pump();
+  ui.Find(UiSelector::Text("Table Tools")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Nested Table")).Tap();
+  ui.Pump();
+  EXPECT(!phase810_ui_ctrl.Document()->AsWord()->blocks[*tbl_idx].table.rows[0].cells[0].nested_tables.empty());
+
+  // 2. Excel: Sparkline dropdown + Define Name + Inspector Defined Names card
+  auto wb = OfficeDocument::CreateWorkbook("P2ExcelUi");
+  wb.SetCellInput(0, 1, 1, "10"); wb.SetCellInput(0, 1, 2, "25"); wb.SetCellInput(0, 1, 3, "18");
+  phase810_ui_ctrl.Load(std::move(wb));
+  phase810_ui_ctrl.Spreadsheet().SelectRange({{1, 1}, {1, 3}});
+  ui.Pump();
+  ui.Find(UiSelector::Text("Insert")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Sparkline")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Line Sparkline")).Tap();
+  ui.Pump();
+  EXPECT(phase810_ui_ctrl.Document()->AsWorkbook()->sheets[0].sparklines.size() == 1);
+
+  ui.Find(UiSelector::Text("Formulas")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Define Name")).Tap();
+  ui.Pump();
+  EXPECT(phase810_ui_ctrl.Document()->AsWorkbook()->defined_names.size() == 1);
+  EXPECT(ui.CaptureSnapshot().ToString().find("Range_1") != std::string::npos);
+
+  // 3. PPT: Audio dropdown, Slide Master toggle, & MotionPath Inspector button
+  phase810_ui_ctrl.Load(OfficeDocument::CreatePresentation("P2PptUi"));
+  phase810_ui_ctrl.Presentation().AddShape(SlideShapeKind::RoundedRect, "HeroBox");
+  const auto el_i = phase810_ui_ctrl.Document()->AsPresentation()->slides[0].elements.size() - 1;
+  phase810_ui_ctrl.Presentation().SelectElement(el_i);
+  ui.Pump();
+  ui.Find(UiSelector::Text("Path")).Tap();
+  ui.Pump();
+  EXPECT(phase810_ui_ctrl.Document()->AsPresentation()->slides[0].elements[el_i].entrance_animation ==
+         EntranceAnimation::MotionPath);
+
+  ui.Find(UiSelector::Text("Insert")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Audio")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Insert Background Audio (Across Slides)")).Tap();
+  ui.Pump();
+  bool has_audio = false;
+  for (const auto& el : phase810_ui_ctrl.Document()->AsPresentation()->slides[0].elements) {
+    if (el.kind == SlideElementKind::Audio && el.audio && el.audio->play_across_slides) has_audio = true;
+  }
+  EXPECT(has_audio);
+
+  ui.Find(UiSelector::Text("View")).Tap();
+  ui.Pump();
+  ui.Find(UiSelector::Text("Slide Master")).Tap();
+  ui.Pump();
+  EXPECT(phase810_ui_ctrl.Presentation().SlideMasterEditMode());
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -1414,3 +1501,4 @@ TEST_CASE("UI: Excel single-character type-to-edit commits on Enter", "[ui][spre
 TEST_CASE("UI: Phase 8-10 Ribbon, Inspector, and SlideStage controls", "[ui][ribbon][inspector]") { TestPhase8to10RibbonAndInspectorUi(); }
 TEST_CASE("UI: Excel live colored formula reference highlights and REGEX autocomplete", "[ui][spreadsheet][formula]") { TestExcelFormulaReferenceHighlightsAndAutocompleteUi(); }
 TEST_CASE("UI: PPT Presenter View notes zoom and Picture Crop Inspector", "[ui][presentation][crop]") { TestPptPresenterViewScrollNotesAndPictureCropUi(); }
+TEST_CASE("UI: P2 Ribbon and Inspector exposures (CrossRef, NestedTable, Sparkline, Name, Audio, Master, Path)", "[ui][ribbon][inspector]") { TestP2RibbonAndInspectorExposuresUi(); }

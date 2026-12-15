@@ -732,6 +732,24 @@ View OfficeInspectorView(OfficeController controller) {
           body.Add(section_card(Tr(strings::pane_tables), std::move(tbl_rows)));
         }
 
+        // Defined Names / Name Manager quick jump & delete
+        if (!wb->defined_names.empty()) {
+          Views dn_rows;
+          for (const auto& dn : wb->defined_names) {
+            std::string label = dn.name + " (" + dn.formula + ")";
+            SafeTruncateUtf8(label, 24);
+            dn_rows.Add(Row {
+              Text(std::move(label)).LineLimit(1)
+                  .Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::Medium), pal.accent_ink})
+                  .With(Grow(), PointerCursor(PointerCursorKind::Hand))
+                  .OnClick([sctrl, nm = dn.name] { (void)sctrl.SelectCellByAddress(nm); }),
+              MiniToggle("×", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                         [sctrl, nm = dn.name] { (void)sctrl.RemoveNamedRange(nm); }, 22.0F),
+            }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
+          }
+          body.Add(section_card(Tr(strings::pane_defined_names), std::move(dn_rows)));
+        }
+
         // Interactive PivotTable Fields & Slicer Panel
         Views pivot_rows;
         if (ws.pivot_tables.empty()) {
@@ -960,14 +978,16 @@ View OfficeInspectorView(OfficeController controller) {
           }.With(Spacing(4.0F)));
           prop_rows.Add(Row {
             MiniToggle("FlyIn", pal, el.entrance_animation == EntranceAnimation::FlyIn, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::FlyIn); }, 46.0F),
+                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::FlyIn); }, 42.0F),
             MiniToggle("Pulse", pal, el.entrance_animation == EntranceAnimation::Pulse, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::Pulse); }, 46.0F),
+                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::Pulse); }, 42.0F),
+            MiniToggle(Tr(strings::btn_motion_path), pal, el.entrance_animation == EntranceAnimation::MotionPath, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                       [pctrl] { (void)pctrl.SetSelectedElementMotionPath(120.0, 0.0); }, 42.0F),
             MiniToggle("Exit", pal, el.entrance_animation == EntranceAnimation::FadeOut, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::FadeOut); }, 44.0F),
+                       [pctrl] { pctrl.SetSelectedElementAnimation(EntranceAnimation::FadeOut); }, 38.0F),
             MiniToggle("×", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                       [pctrl, ei] { pctrl.RemoveElement(ei); }, 32.0F),
-          }.With(Spacing(4.0F)));
+                       [pctrl, ei] { pctrl.RemoveElement(ei); }, 26.0F),
+          }.With(Spacing(3.0F)));
           if (el.entrance_animation != EntranceAnimation::None) {
             prop_rows.Add(Row {
               MiniToggle(Tr(strings::anim_trig_click), pal, el.animation_trigger == AnimationTrigger::OnClick, true,

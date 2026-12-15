@@ -119,6 +119,8 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
   auto cc_anchor = UseViewHandle();
   auto word_shape_anchor = UseViewHandle();
   auto fields_anchor = UseViewHandle();
+  auto sparkline_anchor = UseViewHandle();
+  auto audio_anchor = UseViewHandle();
 
   const OfficeDocument* doc = controller.Document();
   const std::size_t sel_block = controller.Word().SelectedBlockIndex();
@@ -599,6 +601,8 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                       [controller, sel_block] { controller.Word().MergeSelectedTableCells(sel_block); }),
           FlatToolBtn(OfficeIcon(IconKind::Grid, pal.accent, 15.0F), Tr(strings::tbl_split), pal, false, true,
                       [controller, sel_block, cr, cc] { controller.Word().SplitTableCell(sel_block, cr, cc); }),
+          FlatToolBtn(OfficeIcon(IconKind::Table, pal.accent, 15.0F), Tr(strings::btn_nested_table), pal, false, true,
+                      [controller, sel_block, cr, cc] { controller.Word().InsertNestedTable(sel_block, cr, cc, 2, 2); }),
           FlatToolBtn(OfficeIcon(IconKind::Trash, pal.danger, 15.0F), Tr(strings::tbl_del_row), pal, false, tbl.rows.size() > 1,
                       [controller, sel_block, cr] { controller.Word().DeleteTableRow(sel_block, cr); }),
           FlatToolBtn(OfficeIcon(IconKind::Trash, pal.danger, 15.0F), Tr(strings::tbl_del_col), pal, false, tbl.ColCount() > 1,
@@ -1490,13 +1494,16 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                          l_mf = Tr(strings::menu_merge_field), l_dt = Tr(strings::menu_field_date),
                          l_tt = Tr(strings::menu_field_title), l_au = Tr(strings::menu_field_author),
                          l_wc = Tr(strings::menu_field_words), l_cap = Tr(strings::menu_caption),
-                         l_upd = Tr(strings::menu_update_fields)] {
+                         l_xref = Tr(strings::menu_cross_ref), l_upd = Tr(strings::menu_update_fields)] {
                           ShowOfficeMenuPopup(popup, fields_anchor, pal, {
                               {.label = l_mf, .icon = IconKind::Sparkle, .on_select = [controller] {
                                 controller.Word().InsertMergeField("CustomerName");
                               }},
                               {.label = l_cap, .icon = IconKind::NumberList, .on_select = [controller] {
                                 controller.Word().InsertCaption("Figure", "Key Illustration");
+                              }},
+                              {.label = l_xref, .icon = IconKind::Link, .on_select = [controller] {
+                                controller.Word().InsertCrossReference("_Ref_Figure_1");
                               }},
                               {.is_divider = true},
                               {.label = l_dt, .icon = IconKind::ParaPlus, .on_select = [controller] {
@@ -1596,6 +1603,26 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                         [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Radar); }),
             FlatToolBtn(OfficeIcon(IconKind::Chart, Color::Rgb(217, 119, 6), 16.0F), Tr(strings::btn_combo_chart), pal, false, true,
                         [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Combo); }),
+            FlatToolBtn(OfficeIcon(IconKind::Sparkle, pal.accent, 16.0F), Tr(strings::btn_sparkline), pal, false, true,
+                        [popup, sparkline_anchor, pal, controller,
+                         l_ln = Tr(strings::menu_spark_line), l_cl = Tr(strings::menu_spark_col),
+                         l_wl = Tr(strings::menu_spark_winloss)] {
+                          auto add_sp = [controller](SparklineKind kind) {
+                            const auto sel = controller.Spreadsheet().ActiveCellSelection();
+                            const std::uint32_t r0 = std::min(sel.anchor_row, sel.end_row);
+                            const std::uint32_t r1 = std::max(sel.anchor_row, sel.end_row);
+                            const std::uint32_t c0 = std::min(sel.anchor_col, sel.end_col);
+                            const std::uint32_t c1 = std::max(sel.anchor_col, sel.end_col);
+                            const std::string data_rng = CellAddress::Format(r0, c0) + ":" + CellAddress::Format(r1, c1);
+                            const std::string target = CellAddress::Format(r0, c1 + 1);
+                            (void)controller.Spreadsheet().AddSparkline(kind, data_rng, target);
+                          };
+                          ShowOfficeMenuPopup(popup, sparkline_anchor, pal, {
+                              {.label = l_ln, .icon = IconKind::Chart, .on_select = [add_sp] { add_sp(SparklineKind::Line); }},
+                              {.label = l_cl, .icon = IconKind::Chart, .on_select = [add_sp] { add_sp(SparklineKind::Column); }},
+                              {.label = l_wl, .icon = IconKind::Sparkle, .on_select = [add_sp] { add_sp(SparklineKind::WinLoss); }},
+                          }, 188.0F);
+                        }, true).With(sparkline_anchor),
           }.With(Spacing(3.0F)),
           Tr(strings::grp_charts), pal, false));
     } else if (fmt == DocumentFormat::Pptx) {
@@ -1607,6 +1634,27 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
                         open_picture_popup, true).With(picture_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Video, pal.accent, 16.0F), Tr(strings::btn_video), pal, false, true,
                         open_video_popup, true).With(video_anchor),
+            FlatToolBtn(OfficeIcon(IconKind::Sparkle, Color::Rgb(79, 70, 229), 16.0F), Tr(strings::btn_audio), pal, false, true,
+                        [popup, audio_anchor, pal, controller,
+                         l_s = Tr(strings::menu_audio_slide), l_bg = Tr(strings::menu_audio_bg)] {
+                          ShowOfficeMenuPopup(popup, audio_anchor, pal, {
+                              {.label = l_s, .icon = IconKind::Video, .on_select = [controller] {
+                                OfficeAudio a;
+                                a.title = "Slide Narration";
+                                a.duration_text = "00:45";
+                                (void)controller.Presentation().AddAudio(std::move(a));
+                              }},
+                              {.label = l_bg, .icon = IconKind::Sparkle, .on_select = [controller] {
+                                OfficeAudio a;
+                                a.title = "Background Theme";
+                                a.duration_text = "03:00";
+                                a.auto_play = true;
+                                a.play_across_slides = true;
+                                a.loop = true;
+                                (void)controller.Presentation().AddAudio(std::move(a));
+                              }},
+                          }, 256.0F);
+                        }, true).With(audio_anchor),
             FlatToolBtn(OfficeIcon(IconKind::Chart, pal.accent, 16.0F), Tr(strings::btn_chart), pal, false, true,
                         [popup, chart_anchor, pal, controller,
                          l_bar = Tr(strings::btn_bar_chart), l_line = Tr(strings::btn_line_chart),
@@ -1908,6 +1956,21 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
             FlatToolBtn(OfficeIcon(IconKind::Close, pal.ink, 15.0F), Tr(strings::btn_clear_arrows), pal, false,
                         active_trace.has_value(),
                         [controller] { controller.Spreadsheet().ClearFormulaTrace(); }),
+            FlatToolBtn(OfficeIcon(IconKind::Link, pal.accent, 15.0F), Tr(strings::btn_define_name), pal, false, true,
+                        [controller, active_sel_cell] {
+                          const std::uint32_t r0 = std::min(active_sel_cell.anchor_row, active_sel_cell.end_row);
+                          const std::uint32_t r1 = std::max(active_sel_cell.anchor_row, active_sel_cell.end_row);
+                          const std::uint32_t c0 = std::min(active_sel_cell.anchor_col, active_sel_cell.end_col);
+                          const std::uint32_t c1 = std::max(active_sel_cell.anchor_col, active_sel_cell.end_col);
+                          const std::string ref = (r0 == r1 && c0 == c1)
+                                                      ? CellAddress::Format(r0, c0)
+                                                      : (CellAddress::Format(r0, c0) + ":" + CellAddress::Format(r1, c1));
+                          std::size_t n = 1;
+                          if (const OfficeDocument* d = controller.Document(); d && d->AsWorkbook()) {
+                            n = d->AsWorkbook()->defined_names.size() + 1;
+                          }
+                          (void)controller.Spreadsheet().DefineNamedRange("Range_" + std::to_string(n), ref);
+                        }),
           }.With(Spacing(2.0F)),
           Tr(strings::grp_formula_audit), pal, false));
     } else if (fmt == DocumentFormat::Pptx) {
@@ -2331,12 +2394,24 @@ View OfficeRibbonView(OfficeController controller, OfficeRibbonCallbacks callbac
           Tr(strings::grp_window), pal));
     } else if (fmt == DocumentFormat::Pptx) {
       const bool sorter = controller.Presentation().SlideSorterMode();
+      const bool master_mode = controller.Presentation().SlideMasterEditMode();
       groups.Add(RibbonGroup(
           Row {
-            FlatToolBtn(OfficeIcon(IconKind::PageLayout, pal.accent, 16.0F), Tr(strings::btn_normal_view), pal, !sorter, true,
-                        [controller] { controller.Presentation().SetSlideSorterMode(false); }),
+            FlatToolBtn(OfficeIcon(IconKind::PageLayout, pal.accent, 16.0F), Tr(strings::btn_normal_view), pal, !sorter && !master_mode, true,
+                        [controller] {
+                          controller.Presentation().SetSlideSorterMode(false);
+                          controller.Presentation().SetSlideMasterEditMode(false);
+                        }),
             FlatToolBtn(OfficeIcon(IconKind::Sorter, pal.accent, 16.0F), Tr(strings::btn_slide_sorter), pal, sorter, true,
-                        [controller] { controller.Presentation().SetSlideSorterMode(true); }),
+                        [controller] {
+                          controller.Presentation().SetSlideMasterEditMode(false);
+                          controller.Presentation().SetSlideSorterMode(true);
+                        }),
+            FlatToolBtn(OfficeIcon(IconKind::Sparkle, pal.accent, 16.0F), Tr(strings::btn_slide_master), pal, master_mode, true,
+                        [controller, master_mode] {
+                          controller.Presentation().SetSlideSorterMode(false);
+                          controller.Presentation().SetSlideMasterEditMode(!master_mode);
+                        }),
             FlatToolBtn(OfficeIcon(IconKind::Notes, pal.accent, 16.0F), Tr(strings::btn_notes), pal, controller.Presentation().ShowSpeakerNotes(), true,
                         [controller] { controller.Presentation().SetShowSpeakerNotes(!controller.Presentation().ShowSpeakerNotes()); }),
             FlatToolBtn(OfficeIcon(IconKind::Grid, pal.accent, 16.0F), Tr(strings::btn_gridlines), pal, controller.Presentation().ShowSlideGrid(), true,
