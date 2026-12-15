@@ -1070,6 +1070,33 @@ private:
     return body.Run();
   }
 
+  internal::FormulaEvalContext MakeEvalContext() {
+    return internal::FormulaEvalContext{
+        .sheet = sheet_,
+        .workbook = workbook_,
+        .cur_row = cur_row_,
+        .cur_col = cur_col_,
+        .eval_arg = [this](std::string_view a) { return EvalSub(a); },
+        .parse_range = [this](std::string_view a) { return ParseRangeSpec(a); },
+        .parse_ranges_3d = [this](std::string_view a) { return ParseRangeSpecs3D(a); },
+        .arg_to_matrix = [this](std::string_view a) { return ArgToMatrix(a); },
+        .read_range_numbers = [this](const CellRangeSpec& rng, std::string* err) {
+          return ReadRangeNumbers(rng, err);
+        },
+        .eval_cell_ref = [this](const Worksheet* ws, std::uint32_t r, std::uint32_t c) {
+          return EvalCellRef(ws, r, c);
+        },
+        .match_criteria_val = [](const FormulaVal& cv, bool empty, const FormulaVal& crit) {
+          return MatchCriteriaVal(cv, empty, crit);
+        },
+        .compare_vals = [](const FormulaVal& a, const FormulaVal& b) { return CompareVals(a, b); },
+        .compare_vals_strict = [](const FormulaVal& a, const FormulaVal& b) { return CompareValsStrict(a, b); },
+        .invoke_lambda = [this](const LambdaDef& def, const std::vector<FormulaVal>& args) {
+          return InvokeLambda(def, args);
+        },
+    };
+  }
+
   FormulaVal ParseFunction(std::string_view fn_name) {
     const std::string fn = StripExcelFnPrefixes(fn_name);
     if (pos_ >= src_.size() || src_[pos_] != '(') {
@@ -1125,6 +1152,15 @@ private:
     }
 
     // Higher-order LAMBDA array combinators: MAP, REDUCE, SCAN, BYROW, BYCOL
+    if (fn == "xmatch" || fn == "sortby" || fn == "expand" || fn == "wraprows" || fn == "wrapcols" ||
+        fn == "groupby" || fn == "pivotby" || fn == "aggregate" || fn == "address" || fn == "formulatext" ||
+        fn == "sheet" || fn == "sheets" || fn == "hyperlink" || fn == "areas" ||
+        fn == "rand" || fn == "randbetween" || fn == "randarray") {
+      if (auto res = internal::TryEvalLookupArrayFunction(fn, raw_args, MakeEvalContext())) {
+        return *res;
+      }
+    }
+
     if (fn == "map") {
       if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
       const FormulaVal lf = EvalSub(raw_args.back());
@@ -3847,6 +3883,9 @@ std::size_t Worksheet::RecalculateCellDependents(std::uint32_t edited_row, std::
         lo.find("chooserows(") != std::string::npos || lo.find("tocol(") != std::string::npos ||
         lo.find("torow(") != std::string::npos || lo.find("rand(") != std::string::npos ||
         lo.find("randbetween(") != std::string::npos || lo.find("randarray(") != std::string::npos ||
+        lo.find("sortby(") != std::string::npos || lo.find("expand(") != std::string::npos ||
+        lo.find("wraprows(") != std::string::npos || lo.find("wrapcols(") != std::string::npos ||
+        lo.find("groupby(") != std::string::npos || lo.find("pivotby(") != std::string::npos ||
         formula.find('[') != std::string_view::npos || formula.find('!') != std::string_view::npos ||
         formula.find('#') != std::string_view::npos || formula.find('{') != std::string_view::npos) {
       always_dirty.push_back(dep_key);

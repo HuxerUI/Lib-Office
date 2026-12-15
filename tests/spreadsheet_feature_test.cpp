@@ -1972,6 +1972,147 @@ void TestFormulaEngineF1CoreSyntaxAndBroadcasting() {
   EXPECT(ts.CellAt(6, 5) && Near(ts.CellAt(6, 5)->numeric_value.value_or(0.0), 16.0));  // 4x4 cells
 }
 
+void TestFormulaEngineF2LookupDynamicArrayAndAggregate() {
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("LookupLab");
+  auto* wb = doc.AsWorkbook();
+  EXPECT(wb != nullptr);
+  wb->sheets[0].name = "Data";
+  wb->sheets.push_back(Worksheet{.name = "Summary"});
+  wb->sheets.push_back(Worksheet{.name = "Archive"});
+
+  auto& ws = wb->sheets[0];
+  // Table A1:D7 (Region, Quarter, Name, Sales)
+  ws.SetCellInput(1, 1, "Region"); ws.SetCellInput(1, 2, "Quarter"); ws.SetCellInput(1, 3, "Name"); ws.SetCellInput(1, 4, "Sales");
+  ws.SetCellInput(2, 1, "East");   ws.SetCellInput(2, 2, "Q1");      ws.SetCellInput(2, 3, "Alice"); ws.SetCellInput(2, 4, "100");
+  ws.SetCellInput(3, 1, "West");   ws.SetCellInput(3, 2, "Q1");      ws.SetCellInput(3, 3, "Bob");   ws.SetCellInput(3, 4, "250");
+  ws.SetCellInput(4, 1, "East");   ws.SetCellInput(4, 2, "Q2");      ws.SetCellInput(4, 3, "Cara");  ws.SetCellInput(4, 4, "150");
+  ws.SetCellInput(5, 1, "West");   ws.SetCellInput(5, 2, "Q2");      ws.SetCellInput(5, 3, "Dan");   ws.SetCellInput(5, 4, "200");
+  ws.SetCellInput(6, 1, "East");   ws.SetCellInput(6, 2, "Q1");      ws.SetCellInput(6, 3, "Eve");   ws.SetCellInput(6, 4, "50");
+
+  // 1. XMATCH: exact, next smaller (-1), next larger (1), wildcard (2), reverse (-1), binary search (2)
+  ws.SetCellInput(1, 6, "=XMATCH(\"Cara\", C2:C6)");
+  ws.SetCellInput(2, 6, "=XMATCH(120, {50,100,150,200,250}, -1)");
+  ws.SetCellInput(3, 6, "=XMATCH(120, {50,100,150,200,250}, 1)");
+  ws.SetCellInput(4, 6, "=XMATCH(\"E*\", C2:C6, 2)");
+  ws.SetCellInput(5, 6, "=XMATCH(\"East\", A2:A6, 0, -1)");
+  ws.SetCellInput(6, 6, "=XMATCH(200, {50,100,150,200,250}, 0, 2)");
+
+  // 2. SORTBY: sort names by Region asc, then Sales desc
+  ws.SetCellInput(1, 8, "=SORTBY(C2:C6, A2:A6, 1, D2:D6, -1)"); // H1:H5 = Cara(150), Alice(100), Eve(50), Bob(250), Dan(200)
+
+  // 3. EXPAND, WRAPROWS, WRAPCOLS
+  ws.SetCellInput(1, 10, "=EXPAND({1,2}, 2, 3, 0)");       // J1:L2 -> {1,2,0; 0,0,0}
+  ws.SetCellInput(4, 10, "=WRAPROWS({1,2,3,4,5}, 2, -1)"); // J4:K6 -> {1,2; 3,4; 5,-1}
+  ws.SetCellInput(8, 10, "=WRAPCOLS({1,2,3,4,5}, 2, 0)");  // J8:L9 -> {1,3,5; 2,4,0}
+
+  // 4. GROUPBY & PIVOTBY (on Summary sheet for clean layout)
+  auto& sum_ws = wb->sheets[1];
+  sum_ws.SetCellInput(1, 1, "=GROUPBY(Data!A1:A6, Data!D1:D6, SUM, 3, 1, -2)");
+  sum_ws.SetCellInput(8, 1, "=PIVOTBY(Data!A1:A6, Data!B1:B6, Data!D1:D6, SUM, 3, 1, 0, 1)");
+
+  // 5. AGGREGATE: ignore errors (6), ignore hidden rows (5), LARGE(14), QUARTILE.INC(17)
+  ws.SetCellInput(10, 1, "10");
+  ws.SetCellInput(11, 1, "=1/0"); // error cell
+  ws.SetCellInput(12, 1, "30");
+  ws.SetCellInput(13, 1, "20");
+  ws.SetCellInput(14, 1, "40");
+  // Hide row 13 (value 20)
+  for (auto& r : ws.rows) {
+    if (r.row_index == 13) r.hidden = true;
+  }
+  ws.SetCellInput(10, 3, "=AGGREGATE(9, 6, A10:A14)");      // SUM ignore errors: 10+30+20+40 = 100
+  ws.SetCellInput(11, 3, "=AGGREGATE(9, 7, A10:A14)");      // SUM ignore hidden & errors: 10+30+40 = 80
+  ws.SetCellInput(12, 3, "=AGGREGATE(14, 6, A10:A14, 2)");  // 2nd LARGE ignoring errors: 30
+  ws.SetCellInput(13, 3, "=AGGREGATE(17, 6, A10:A14, 2)");  // Median/Q2 ignoring errors: 25
+
+  // 6. ADDRESS, FORMULATEXT, SHEET, SHEETS, HYPERLINK, AREAS
+  ws.SetCellInput(15, 1, "=ADDRESS(2, 3)");
+  ws.SetCellInput(15, 2, "=ADDRESS(2, 3, 4, TRUE, \"My Sheet\")");
+  ws.SetCellInput(15, 3, "=ADDRESS(2, 3, 2, FALSE)");
+  ws.SetCellInput(15, 4, "=FORMULATEXT(C10)");
+  ws.SetCellInput(15, 5, "=SHEET()");
+  ws.SetCellInput(15, 6, "=SHEET(\"Archive\")");
+  ws.SetCellInput(15, 7, "=SHEETS()");
+  ws.SetCellInput(15, 8, "=SHEETS(Data:Summary!A1)");
+  ws.SetCellInput(16, 1, "=HYPERLINK(\"https://example.com\", \"Docs\")");
+  ws.SetCellInput(16, 2, "=AREAS((A1:B2, C3:D4, E5))");
+
+  // 7. RAND, RANDBETWEEN, RANDARRAY
+  ws.SetCellInput(17, 1, "=RAND()");
+  ws.SetCellInput(17, 2, "=RANDBETWEEN(10, 20)");
+  ws.SetCellInput(18, 1, "=RANDARRAY(2, 3, 1, 5, TRUE)");
+
+  wb->RecalculateFormulas();
+
+  // Verify 1: XMATCH
+  EXPECT(ws.CellAt(1, 6) && Near(ws.CellAt(1, 6)->numeric_value.value_or(0.0), 3.0));
+  EXPECT(ws.CellAt(2, 6) && Near(ws.CellAt(2, 6)->numeric_value.value_or(0.0), 2.0));
+  EXPECT(ws.CellAt(3, 6) && Near(ws.CellAt(3, 6)->numeric_value.value_or(0.0), 3.0));
+  EXPECT(ws.CellAt(4, 6) && Near(ws.CellAt(4, 6)->numeric_value.value_or(0.0), 5.0));
+  EXPECT(ws.CellAt(5, 6) && Near(ws.CellAt(5, 6)->numeric_value.value_or(0.0), 5.0));
+  EXPECT(ws.CellAt(6, 6) && Near(ws.CellAt(6, 6)->numeric_value.value_or(0.0), 4.0));
+
+  // Verify 2: SORTBY
+  EXPECT(ws.CellAt(1, 8) && ws.CellAt(1, 8)->DisplayText() == "Cara");
+  EXPECT(ws.CellAt(2, 8) && ws.CellAt(2, 8)->DisplayText() == "Alice");
+  EXPECT(ws.CellAt(3, 8) && ws.CellAt(3, 8)->DisplayText() == "Eve");
+  EXPECT(ws.CellAt(4, 8) && ws.CellAt(4, 8)->DisplayText() == "Bob");
+  EXPECT(ws.CellAt(5, 8) && ws.CellAt(5, 8)->DisplayText() == "Dan");
+
+  // Verify 3: EXPAND, WRAPROWS, WRAPCOLS
+  EXPECT(ws.CellAt(1, 10) && Near(ws.CellAt(1, 10)->numeric_value.value_or(0.0), 1.0));
+  EXPECT(ws.CellAt(1, 12) && Near(ws.CellAt(1, 12)->numeric_value.value_or(0.0), 0.0));
+  EXPECT(ws.CellAt(2, 11) && Near(ws.CellAt(2, 11)->numeric_value.value_or(0.0), 0.0));
+  EXPECT(ws.CellAt(6, 10) && Near(ws.CellAt(6, 10)->numeric_value.value_or(0.0), 5.0));
+  EXPECT(ws.CellAt(6, 11) && Near(ws.CellAt(6, 11)->numeric_value.value_or(0.0), -1.0));
+  EXPECT(ws.CellAt(8, 11) && Near(ws.CellAt(8, 11)->numeric_value.value_or(0.0), 3.0));
+  EXPECT(ws.CellAt(9, 12) && Near(ws.CellAt(9, 12)->numeric_value.value_or(0.0), 0.0));
+
+  // Verify 4: GROUPBY (Header + West=450, East=300, Total=750) & PIVOTBY
+  EXPECT(sum_ws.CellAt(1, 1) && sum_ws.CellAt(1, 1)->DisplayText() == "Region");
+  EXPECT(sum_ws.CellAt(2, 1) && sum_ws.CellAt(2, 1)->DisplayText() == "West");
+  EXPECT(sum_ws.CellAt(2, 2) && Near(sum_ws.CellAt(2, 2)->numeric_value.value_or(0.0), 450.0));
+  EXPECT(sum_ws.CellAt(3, 1) && sum_ws.CellAt(3, 1)->DisplayText() == "East");
+  EXPECT(sum_ws.CellAt(3, 2) && Near(sum_ws.CellAt(3, 2)->numeric_value.value_or(0.0), 300.0));
+  EXPECT(sum_ws.CellAt(4, 1) && sum_ws.CellAt(4, 1)->DisplayText() == "Total");
+  EXPECT(sum_ws.CellAt(4, 2) && Near(sum_ws.CellAt(4, 2)->numeric_value.value_or(0.0), 750.0));
+  // PIVOTBY: Row 8 hdr (Region, Q1, Q2, Total), Row 9 East (150, 150, 300), Row 10 West (250, 200, 450), Row 11 Total (400, 350, 750)
+  EXPECT(sum_ws.CellAt(9, 2) && Near(sum_ws.CellAt(9, 2)->numeric_value.value_or(0.0), 150.0));
+  EXPECT(sum_ws.CellAt(10, 4) && Near(sum_ws.CellAt(10, 4)->numeric_value.value_or(0.0), 450.0));
+  EXPECT(sum_ws.CellAt(11, 4) && Near(sum_ws.CellAt(11, 4)->numeric_value.value_or(0.0), 750.0));
+
+  // Verify 5: AGGREGATE
+  EXPECT(ws.CellAt(10, 3) && Near(ws.CellAt(10, 3)->numeric_value.value_or(0.0), 100.0));
+  EXPECT(ws.CellAt(11, 3) && Near(ws.CellAt(11, 3)->numeric_value.value_or(0.0), 80.0));
+  EXPECT(ws.CellAt(12, 3) && Near(ws.CellAt(12, 3)->numeric_value.value_or(0.0), 30.0));
+  EXPECT(ws.CellAt(13, 3) && Near(ws.CellAt(13, 3)->numeric_value.value_or(0.0), 25.0));
+
+  // Verify 6: ADDRESS, FORMULATEXT, SHEET, SHEETS, HYPERLINK, AREAS
+  EXPECT(ws.CellAt(15, 1) && ws.CellAt(15, 1)->DisplayText() == "$C$2");
+  EXPECT(ws.CellAt(15, 2) && ws.CellAt(15, 2)->DisplayText() == "'My Sheet'!C2");
+  EXPECT(ws.CellAt(15, 3) && ws.CellAt(15, 3)->DisplayText() == "R2C[3]");
+  EXPECT(ws.CellAt(15, 4) && ws.CellAt(15, 4)->DisplayText() == "=AGGREGATE(9, 6, A10:A14)");
+  EXPECT(ws.CellAt(15, 5) && Near(ws.CellAt(15, 5)->numeric_value.value_or(0.0), 1.0));
+  EXPECT(ws.CellAt(15, 6) && Near(ws.CellAt(15, 6)->numeric_value.value_or(0.0), 3.0));
+  EXPECT(ws.CellAt(15, 7) && Near(ws.CellAt(15, 7)->numeric_value.value_or(0.0), 3.0));
+  EXPECT(ws.CellAt(15, 8) && Near(ws.CellAt(15, 8)->numeric_value.value_or(0.0), 2.0));
+  EXPECT(ws.CellAt(16, 1) && ws.CellAt(16, 1)->DisplayText() == "Docs");
+  EXPECT(ws.CellAt(16, 2) && Near(ws.CellAt(16, 2)->numeric_value.value_or(0.0), 3.0));
+
+  // Verify 7: RAND, RANDBETWEEN, RANDARRAY
+  EXPECT(ws.CellAt(17, 1) && ws.CellAt(17, 1)->numeric_value.has_value() &&
+         *ws.CellAt(17, 1)->numeric_value >= 0.0 && *ws.CellAt(17, 1)->numeric_value < 1.0);
+  EXPECT(ws.CellAt(17, 2) && ws.CellAt(17, 2)->numeric_value.has_value() &&
+         *ws.CellAt(17, 2)->numeric_value >= 10.0 && *ws.CellAt(17, 2)->numeric_value <= 20.0);
+  for (std::uint32_t r = 18; r <= 19; ++r) {
+    for (std::uint32_t c = 1; c <= 3; ++c) {
+      EXPECT(ws.CellAt(r, c) && ws.CellAt(r, c)->numeric_value.has_value());
+      const double v = *ws.CellAt(r, c)->numeric_value;
+      EXPECT(v >= 1.0 && v <= 5.0 && std::fabs(v - std::round(v)) < 1e-9);
+    }
+  }
+}
+
 } // namespace
 
 TEST_CASE("Spreadsheet: Structured sheets", "[spreadsheet]") { TestStructuredSheets(); }
@@ -2000,5 +2141,6 @@ TEST_CASE("Spreadsheet: Structured tables, totals row, extended CF rules, and PD
 TEST_CASE("Spreadsheet: Schema order, Scatter xVal/yVal, chained arrays, and protection regressions", "[spreadsheet][regression]") { TestSpreadsheetSchemaOrderScatterChainedArrayAndProtectionRegressions(); }
 TEST_CASE("Spreadsheet: Formula dependency graph and PCRE2 REGEX functions", "[spreadsheet][formula][regex]") { TestFormulaDependencyGraphAndPcre2RegexFunctions(); }
 TEST_CASE("Spreadsheet: F1 formula engine core syntax, array broadcasting, 3D and structured refs", "[spreadsheet][formula]") { TestFormulaEngineF1CoreSyntaxAndBroadcasting(); }
+TEST_CASE("Spreadsheet: F2 lookup, dynamic array, GROUPBY/PIVOTBY, AGGREGATE and RAND functions", "[spreadsheet][formula]") { TestFormulaEngineF2LookupDynamicArrayAndAggregate(); }
 
 } // namespace office_test

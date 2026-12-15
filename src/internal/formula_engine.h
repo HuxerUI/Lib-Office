@@ -119,7 +119,7 @@ struct FormulaEvalCache {
   std::unordered_map<Key, FormulaVal, KeyHash> values;
 };
 
-/// Context callbacks passed to domain formula packs (financial/date, stats/math/engineering).
+/// Context callbacks passed to domain formula packs (lookup/array, financial/date, stats/math/engineering).
 struct FormulaEvalContext {
   const Worksheet& sheet;
   const Workbook* workbook = nullptr;
@@ -129,9 +129,12 @@ struct FormulaEvalContext {
   std::function<CellRangeSpec(std::string_view)> parse_range;
   std::function<std::vector<CellRangeSpec>(std::string_view)> parse_ranges_3d;
   std::function<std::vector<std::vector<FormulaVal>>(std::string_view)> arg_to_matrix;
-  std::function<std::vector<double>(const CellRangeSpec&)> read_range_numbers;
+  std::function<std::vector<double>(const CellRangeSpec&, std::string*)> read_range_numbers;
   std::function<FormulaVal(const Worksheet*, std::uint32_t, std::uint32_t)> eval_cell_ref;
   std::function<bool(const FormulaVal&, bool, const FormulaVal&)> match_criteria_val;
+  std::function<int(const FormulaVal&, const FormulaVal&)> compare_vals;
+  std::function<int(const FormulaVal&, const FormulaVal&)> compare_vals_strict;
+  std::function<FormulaVal(const LambdaDef&, const std::vector<FormulaVal>&)> invoke_lambda;
 };
 
 std::int64_t DaysFromCivilDate(int y, int m, int d);
@@ -139,6 +142,11 @@ void CivilFromExcelSerial(double serial, int& out_y, int& out_m, int& out_d);
 double ExcelSerialFromYmd(int y, int m, int d);
 int DaysInMonth(int y, int m);
 bool MatchWildcardAsciiCi(std::string_view text, std::string_view pattern);
+
+/// Dispatches F2 lookup, dynamic array, reference info, AGGREGATE, and RAND* functions.
+std::optional<FormulaVal> TryEvalLookupArrayFunction(std::string_view fn,
+                                                     const std::vector<std::string_view>& raw_args,
+                                                     const FormulaEvalContext& ctx);
 
 /// Evaluates a single formula string against a worksheet and populates cell fields.
 void EvaluateFormulaToCell(const Worksheet& sheet, OfficeCell& cell, std::string_view input,
