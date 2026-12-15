@@ -57,6 +57,7 @@ export namespace huxerui::office {
   using huxerui::office::JsonOptions;
   using huxerui::office::LineHeightRule;
   using huxerui::office::ListInfo;
+  using huxerui::office::MarkdownImportOptions;
   using huxerui::office::MarkdownOptions;
   using huxerui::office::MediaAsset;
   using huxerui::office::MergedRange;

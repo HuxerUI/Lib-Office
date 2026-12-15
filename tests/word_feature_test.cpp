@@ -3,6 +3,7 @@
 #include "internal/para_layout.h"
 #include "internal/text_util.h"
 
+#include <filesystem>
 #include <string>
 
 using namespace huxerui;
@@ -1359,6 +1360,135 @@ void TestWordHighlightBookmarkDataIntegrityAndMarginsRegressions() {
   EXPECT(!bad_dec.Succeeded());
 }
 
+void TestCreateWordFromMarkdownRoundTripAndFeatures() {
+  std::cout << "Running TestCreateWordFromMarkdownRoundTripAndFeatures...\n";
+
+  // UTF-8 BOM + headings, rich inline styles, math, lists, task controls, GFM table, admonition, code, HR, footnote
+  const std::string md =
+      "\xEF\xBB\xBF"
+      "# Quarterly Architecture Spec\n\n"
+      "Intro with **bold**, *italic*, ~~strike~~, ==mark==, `code`, [HuxerUI](https://huxerui.org), "
+      "and footnote[^1].\n\n"
+      "## Equations\n\n"
+      "Inline math $E = mc^2$ in body.\n\n"
+      "$$\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$$\n\n"
+      "---\n\n"
+      "- First bullet\n"
+      "  - Nested bullet\n"
+      "1. Ordered step\n\n"
+      "- [x] Complete core engine\n"
+      "- [ ] Publish release notes\n\n"
+      "| Metric | Q1 | Q2 |\n"
+      "|:-------|:---:|---:|\n"
+      "| Latency | 12ms | 8ms |\n\n"
+      "> [!WARNING]\n"
+      "> Verify migrations before deploying.\n\n"
+      "```cpp\n"
+      "int x = 42;\n"
+      "```\n\n"
+      "[^1]: Footnote explanation text.\n";
+
+  auto res = OfficeDocument::CreateWordFromMarkdown(md);
+  EXPECT(res.Succeeded());
+  if (!res.Succeeded()) return;
+
+  const OfficeDocument& doc = res.Value();
+  EXPECT(doc.Format() == DocumentFormat::Docx);
+  EXPECT(doc.Metadata().title == "Quarterly Architecture Spec");
+  const WordDocument* w = doc.AsWord();
+  EXPECT(w != nullptr);
+
+  bool found_h1 = false, found_h2 = false, found_hr = false, found_code = false, found_admon = false;
+  bool found_bold = false, found_italic = false, found_strike = false, found_hl = false;
+  bool found_inline_code = false, found_link = false, found_fn_ref = false;
+  bool found_inline_math = false, found_display_math = false;
+  bool found_nested_list = false, found_ordered = false;
+  int checked_tasks = 0, unchecked_tasks = 0;
+  bool found_table = false;
+
+  for (const auto& blk : w->blocks) {
+    if (blk.kind == BlockKind::HorizontalRule) found_hr = true;
+    if (blk.kind == BlockKind::ContentControl && blk.content_control.kind == ContentControlKind::CheckBox) {
+      if (blk.content_control.checked) ++checked_tasks;
+      else ++unchecked_tasks;
+    }
+    if (blk.kind == BlockKind::Table) {
+      found_table = true;
+      EXPECT(blk.table.rows.size() == 2);
+      if (blk.table.rows.size() == 2 && blk.table.rows[0].cells.size() == 3) {
+        EXPECT(blk.table.rows[0].is_header_row);
+        EXPECT(blk.table.rows[0].cells[0].align == ParagraphAlign::Left);
+        EXPECT(blk.table.rows[0].cells[1].align == ParagraphAlign::Center);
+        EXPECT(blk.table.rows[0].cells[2].align == ParagraphAlign::Right);
+        EXPECT(blk.table.rows[1].cells[2].PlainText() == "8ms");
+      }
+    }
+    if (blk.kind == BlockKind::Paragraph) {
+      const auto& p = blk.paragraph;
+      if (p.heading_level == 1 && p.PlainText() == "Quarterly Architecture Spec") found_h1 = true;
+      if (p.heading_level == 2 && p.PlainText() == "Equations") found_h2 = true;
+      if (p.shading_rgb == "F1F5F9" && p.PlainText().find("int x = 42;") != std::string::npos) found_code = true;
+      if (p.shading_rgb == "FFFBEB" && p.PlainText().find("Verify migrations") != std::string::npos) found_admon = true;
+      if (p.list && !p.list->is_ordered && p.list->level == 1) found_nested_list = true;
+      if (p.list && p.list->is_ordered) found_ordered = true;
+      for (const auto& m : p.math_expressions) {
+        if (m.find("E = mc^2") != std::string::npos) found_inline_math = true;
+        if (m.find("\\frac") != std::string::npos) found_display_math = true;
+      }
+      for (const auto& r : p.runs) {
+        if (r.bold && r.text == "bold") found_bold = true;
+        if (r.italic && r.text == "italic") found_italic = true;
+        if (r.strikethrough && r.text == "strike") found_strike = true;
+        if (!r.highlight.empty() && r.text == "mark") found_hl = true;
+        if (r.monospace && r.text == "code") found_inline_code = true;
+        if (r.hyperlink == "https://huxerui.org" && r.text == "HuxerUI") found_link = true;
+        if (r.footnote_ref_id == "1") found_fn_ref = true;
+      }
+    }
+  }
+
+  EXPECT(found_h1 && found_h2 && found_hr && found_code && found_admon);
+  EXPECT(found_bold && found_italic && found_strike && found_hl && found_inline_code && found_link && found_fn_ref);
+  EXPECT(found_inline_math && found_display_math);
+  EXPECT(found_nested_list && found_ordered);
+  EXPECT(checked_tasks == 1 && unchecked_tasks == 1);
+  EXPECT(found_table);
+  EXPECT(w->footnotes.size() == 1);
+  if (w->footnotes.size() == 1) {
+    EXPECT(w->footnotes[0].id == "1");
+    EXPECT(w->footnotes[0].PlainText().find("Footnote explanation text.") != std::string::npos);
+  }
+
+  // Round-trip save -> reopen -> PDF export
+  auto saved = doc.SaveToBytes();
+  EXPECT(saved.Succeeded());
+  auto reopened = OfficeDocument::Open(saved.Value());
+  EXPECT(reopened.Succeeded());
+  EXPECT(reopened.Value().AsWord()->footnotes.size() == 1);
+  auto pdf = OfficeExporter::ToPdf(reopened.Value());
+  EXPECT(pdf.Succeeded() && pdf.Value().size() > 1000);
+
+  // File overload & error cases
+  const std::filesystem::path tmp_md = std::filesystem::temp_directory_path() / "huxerui_office_md_import.md";
+  File md_file(tmp_md.string());
+  const std::string md_body = "Simple body without heading.\n";
+  const std::span<const std::byte> md_bytes(reinterpret_cast<const std::byte*>(md_body.data()), md_body.size());
+  EXPECT(md_file.WriteBytes(md_bytes));
+  auto from_file = OfficeDocument::CreateWordFromMarkdown(md_file);
+  EXPECT(from_file.Succeeded());
+  EXPECT(from_file.Value().Metadata().title == "huxerui_office_md_import");
+  std::error_code ec;
+  std::filesystem::remove(tmp_md, ec);
+
+  auto missing = OfficeDocument::CreateWordFromMarkdown(File((std::filesystem::temp_directory_path() / "definitely_missing_office_md_file.md").string()));
+  EXPECT(!missing.Succeeded() && missing.Error().code == OfficeErrorCode::FileNotFound);
+
+  // Invalid UTF-8 rejected cleanly
+  const std::string bad_utf8("\xFF\xFE\x00", 3);
+  auto bad_res = OfficeDocument::CreateWordFromMarkdown(bad_utf8);
+  EXPECT(!bad_res.Succeeded() && bad_res.Error().code == OfficeErrorCode::InvalidArgument);
+}
+
 } // namespace
 
 TEST_CASE("Word: UTF-8 boundaries", "[word]") { TestUtf8Boundaries(); }
@@ -1383,5 +1513,6 @@ TEST_CASE("Word: PDF per-run rich text layout and variant rich headers/footers",
 TEST_CASE("Word: Interactive SDT content controls and floating shape wrap", "[word][sdt]") { TestWordContentControlsAndFloatingShapeWrapRoundTrip(); }
 TEST_CASE("Word: Mail Merge, dynamic fields, CSV batch export, and combined PDF", "[word][mailmerge]") { TestWordMailMergeDynamicFieldsAndCsvBatchExport(); }
 TEST_CASE("Word: Highlight, bookmark anchor, margins, and Agile dataIntegrity regressions", "[word][regression]") { TestWordHighlightBookmarkDataIntegrityAndMarginsRegressions(); }
+TEST_CASE("Word: CreateWordFromMarkdown via Lib-Markdown AST and DOCX/PDF round-trip", "[word][markdown]") { TestCreateWordFromMarkdownRoundTripAndFeatures(); }
 
 } // namespace office_test

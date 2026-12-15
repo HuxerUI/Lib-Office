@@ -262,6 +262,22 @@ struct CsvImportOptions {
   bool operator==(const CsvImportOptions&) const = default;
 };
 
+/// @brief Options controlling Markdown-to-Word conversion in OfficeDocument::CreateWordFromMarkdown().
+struct MarkdownImportOptions {
+  /// Optional document title stored in DocumentMetadata::title (defaults to first H1 heading or file stem when empty).
+  std::string title;
+  /// Convert $...$ and $$...$$ LaTeX math into Word OfficeParagraph::math_expressions (MicroTeX).
+  bool parse_math = true;
+  /// Convert GFM footnotes ([^id]) into native WordDocument::footnotes and footnote reference runs.
+  bool parse_footnotes = true;
+  /// Convert GFM task list items (- [x] / - [ ]) into interactive Word CheckBox content controls.
+  bool parse_task_lists = true;
+  /// Convert GitHub admonition callouts (> [!NOTE], TIP, WARNING, etc.) into shaded callout paragraphs.
+  bool parse_admonitions = true;
+
+  bool operator==(const MarkdownImportOptions&) const = default;
+};
+
 /// @brief Matching behavior for OfficeDocument::Search() and OfficeController::SetSearchQuery().
 struct SearchOptions {
   /// Perform case-sensitive matching when true; ASCII case-insensitive matching when false.

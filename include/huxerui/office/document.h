@@ -88,6 +88,20 @@ public:
   /// @return New OfficeDocument with DocumentFormat::Docx.
   static OfficeDocument CreateWord(std::string title = "Untitled Document");
 
+  /// @brief Converts CommonMark/GFM Markdown text into a structured Word (.docx) OfficeDocument.
+  /// @param markdown UTF-8 Markdown source text (optional UTF-8 BOM supported).
+  /// @param options Conversion options for title, LaTeX math, footnotes, task lists, and admonitions.
+  /// @return Constructed Word OfficeDocument or OfficeError.
+  static OfficeResult<OfficeDocument> CreateWordFromMarkdown(std::string_view markdown,
+                                                             MarkdownImportOptions options = {});
+
+  /// @brief Reads a local Markdown file and converts it into a structured Word (.docx) OfficeDocument.
+  /// @param file Existing local .md file.
+  /// @param options Conversion options for title, LaTeX math, footnotes, task lists, and admonitions.
+  /// @return Constructed Word OfficeDocument or OfficeError.
+  static OfficeResult<OfficeDocument> CreateWordFromMarkdown(const File& file,
+                                                             MarkdownImportOptions options = {});
+
   /// @brief Creates a new workbook seeded with one empty worksheet named "Sheet1".
   /// @param title Initial workbook title stored in metadata.
   /// @return New OfficeDocument with DocumentFormat::Xlsx.
