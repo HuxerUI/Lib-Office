@@ -1770,7 +1770,96 @@ OfficeDocument BuildDemoDeck(const Resources& res) {
   return *tmp.Document();
 }
 
-const std::vector<std::string> kOfficeExtensions{"docx", "xlsx", "pptx", "csv", "tsv"};
+const std::vector<std::string> kOfficeExtensions{"docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "csv", "tsv", "md", "markdown"};
+
+File RecoveryDraftFileForFormat(DocumentFormat fmt) {
+  std::error_code ec;
+  const char* ext = (fmt == DocumentFormat::Xlsx) ? "xlsx" : (fmt == DocumentFormat::Pptx ? "pptx" : "docx");
+  auto p = std::filesystem::temp_directory_path(ec) / (std::string("huxerui_office_preview_recovery.") + ext);
+  return File(p.string());
+}
+
+std::optional<std::pair<DocumentFormat, File>> FindExistingRecoveryDraft() {
+  for (const DocumentFormat f : {DocumentFormat::Docx, DocumentFormat::Xlsx, DocumentFormat::Pptx}) {
+    File draft = RecoveryDraftFileForFormat(f);
+    if (OfficeController::HasRecoveryDraft(draft)) return std::make_pair(f, std::move(draft));
+  }
+  return std::nullopt;
+}
+
+struct ShellPalette {
+  Color accent;
+  Color chrome_bg;
+  Color active_tab_bg;
+  Color inactive_tab_bg;
+  Color shell_bg;
+  Color surface;
+  Color border;
+  Color ink;
+  Color ink_secondary;
+  Color ink_muted;
+  Color chip_active_bg;
+  Color chip_active_border;
+};
+
+ShellPalette ResolveShellPalette(OfficeThemeMode mode, DocumentFormat fmt) {
+  const Color accent = (fmt == DocumentFormat::Xlsx)
+                           ? Color::Rgb(33, 115, 70)
+                           : (fmt == DocumentFormat::Pptx ? Color::Rgb(210, 71, 38)
+                                                          : Color::Rgb(43, 87, 154));
+  if (mode == OfficeThemeMode::Dark) {
+    return ShellPalette{
+        .accent = (fmt == DocumentFormat::Xlsx)
+                      ? Color::Rgb(52, 211, 153)
+                      : (fmt == DocumentFormat::Pptx ? Color::Rgb(251, 146, 60) : Color::Rgb(96, 165, 250)),
+        .chrome_bg = Color::Rgb(26, 32, 44),
+        .active_tab_bg = Color::Rgb(42, 51, 68),
+        .inactive_tab_bg = Color::Rgb(20, 25, 34),
+        .shell_bg = Color::Rgb(17, 22, 31),
+        .surface = Color::Rgb(30, 38, 52),
+        .border = Color::Rgb(56, 68, 88),
+        .ink = Color::Rgb(236, 241, 248),
+        .ink_secondary = Color::Rgb(176, 188, 206),
+        .ink_muted = Color::Rgb(132, 145, 166),
+        .chip_active_bg = Color::Rgb(45, 55, 72),
+        .chip_active_border = Color::Rgb(74, 89, 114),
+    };
+  }
+  if (mode == OfficeThemeMode::EyeCare) {
+    return ShellPalette{
+        .accent = accent,
+        .chrome_bg = Color::Rgb(216, 232, 218),
+        .active_tab_bg = Color::Rgb(243, 249, 242),
+        .inactive_tab_bg = Color::Rgb(201, 221, 204),
+        .shell_bg = Color::Rgb(224, 236, 225),
+        .surface = Color::Rgb(243, 249, 242),
+        .border = Color::Rgb(178, 200, 181),
+        .ink = Color::Rgb(28, 44, 32),
+        .ink_secondary = Color::Rgb(62, 84, 68),
+        .ink_muted = Color::Rgb(102, 124, 108),
+        .chip_active_bg = Color::Rgb(243, 249, 242),
+        .chip_active_border = Color::Rgb(166, 192, 170),
+    };
+  }
+  return ShellPalette{
+      .accent = accent,
+      .chrome_bg = (fmt == DocumentFormat::Xlsx)
+                       ? Color::Rgb(238, 244, 240)
+                       : (fmt == DocumentFormat::Pptx ? Color::Rgb(247, 240, 238) : Color::Rgb(239, 243, 249)),
+      .active_tab_bg = Color::White(),
+      .inactive_tab_bg = (fmt == DocumentFormat::Xlsx)
+                             ? Color::Rgb(224, 234, 228)
+                             : (fmt == DocumentFormat::Pptx ? Color::Rgb(237, 226, 223) : Color::Rgb(225, 232, 241)),
+      .shell_bg = Color::Rgb(234, 237, 242),
+      .surface = Color::White(),
+      .border = Color::Rgb(203, 210, 219),
+      .ink = Color::Rgb(28, 33, 41),
+      .ink_secondary = Color::Rgb(74, 83, 94),
+      .ink_muted = Color::Rgb(124, 134, 148),
+      .chip_active_bg = Color::White(),
+      .chip_active_border = Color::Rgb(203, 210, 219),
+  };
+}
 
 struct DocumentTab {
   OfficeController controller;
@@ -1908,9 +1997,24 @@ Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController s
       std::ranges::transform(lower_ext, lower_ext.begin(),
                              [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     }
-    auto loaded = (lower_ext == "csv" || lower_ext == "tsv")
-                      ? (co_await OfficeDocument::OpenCsvAsync(file))
-                      : (co_await OfficeDocument::OpenAsync(file));
+    OfficeResult<OfficeDocument> loaded = OfficeResult<OfficeDocument>::Failure(
+        {OfficeErrorCode::UnsupportedFormat, "Unsupported format", {}, std::nullopt});
+    if (lower_ext == "csv" || lower_ext == "tsv") {
+      loaded = co_await OfficeDocument::OpenCsvAsync(file);
+    } else if (lower_ext == "md" || lower_ext == "markdown") {
+      auto raw = co_await file.ReadBytesAsync();
+      if (!raw.Succeeded()) {
+        loaded = OfficeResult<OfficeDocument>::Failure(
+            {OfficeErrorCode::IoError, raw.Error().message, {}, raw.Error()});
+      } else {
+        std::string stem = name;
+        if (const auto dot = stem.find_last_of('.'); dot != std::string::npos) stem = stem.substr(0, dot);
+        const std::string_view sv(reinterpret_cast<const char*>(raw.Value().data()), raw.Value().size());
+        loaded = OfficeDocument::CreateWordFromMarkdown(sv, MarkdownImportOptions{.title = std::move(stem)});
+      }
+    } else {
+      loaded = co_await OfficeDocument::OpenAsync(file);
+    }
     if (!loaded.Succeeded()) {
       if (loaded.Error().code == OfficeErrorCode::EncryptedDocument) {
         pending_unlock = PendingUnlock{std::move(file), source, name, false};
@@ -1925,7 +2029,12 @@ Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController s
 
     OfficeController controller = session_anchor.CreateSession();
     controller.Load(std::move(loaded.Value()), name);
-    tabs.Update([&](DocumentTabs& list) { list.push_back({std::move(controller), source}); });
+    const std::string rec_path = source ? source->Path() : name;
+    controller.RecordRecentDocument(name, rec_path, controller.Format());
+    tabs.Update([&](DocumentTabs& list) {
+      for (const auto& t : list) t.controller.RecordRecentDocument(name, rec_path, controller.Format());
+      list.push_back({std::move(controller), source});
+    });
     active_tab = tabs->size() - 1;
     status = StatusToast{app::strings::toast_opened, name};
   }
@@ -1939,9 +2048,9 @@ ImageResource BadgeForFormat(DocumentFormat fmt) {
   return app::images::doc_word;
 }
 
-View TitleActionChip(ImageResource icon, StringVariant label, bool active, Color accent,
+View TitleActionChip(ImageResource icon, StringVariant label, bool active, const ShellPalette& pal,
                      std::function<void()> on_click) {
-  const Color fg = active ? accent : Color::Rgb(74, 83, 94);
+  const Color fg = active ? pal.accent : pal.ink_secondary;
   return Row {
     Image(std::move(icon))
         .Fit(ImageFit::Contain)
@@ -1955,8 +2064,8 @@ View TitleActionChip(ImageResource icon, StringVariant label, bool active, Color
       Spacing(5.0F),
       Padding(EdgeInsets::Symmetric(7.0F, 0.0F)),
       CrossAlign(CrossAxisAlignment::Center),
-      Background(active ? Color::White() : Color::Transparent()),
-      Border(active ? Color::Rgb(203, 210, 219) : Color::Transparent(), 1.0F),
+      Background(active ? pal.chip_active_bg : Color::Transparent()),
+      Border(active ? pal.chip_active_border : Color::Transparent(), 1.0F),
       CornerRadius(4.0F),
       PointerCursor(PointerCursorKind::Hand))
       .OnClick(std::move(on_click));
@@ -1967,7 +2076,7 @@ constexpr float kTitleTabGap = 4.0F;
 constexpr float kDocumentTabWidth = 192.0F;
 constexpr float kOpenButtonWidth = 28.0F;
 
-View TitleTab(ImageResource icon, StringVariant title, bool active, Color inactive_bg,
+View TitleTab(ImageResource icon, StringVariant title, bool active, bool dirty, const ShellPalette& pal,
               std::function<void()> on_click = {}, std::function<void()> on_close = {}) {
   Views items;
   items.Add(Image(std::move(icon))
@@ -1978,12 +2087,18 @@ View TitleTab(ImageResource icon, StringVariant title, bool active, Color inacti
                 .Overflow(TextOverflow::Ellipsis)
                 .Style(TextStyle{
                     Font::System(12.0F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Regular),
-                    active ? Color::Rgb(28, 33, 41) : Color::Rgb(84, 93, 104)})
+                    active ? pal.ink : pal.ink_secondary})
                 .With(Grow(on_click ? 1.0F : 0.0F)));
+  if (dirty) {
+    items.Add(Row {}.With(
+        Frame{.width = 6.0F, .height = 6.0F},
+        Background(pal.accent),
+        CornerRadius(3.0F)));
+  }
   if (on_close) {
     items.Add(
         Row {
-          Text("×").Style(TextStyle{Font::System(12.0F), Color::Rgb(124, 134, 148)}),
+          Text("×").Style(TextStyle{Font::System(12.0F), pal.ink_muted}),
         }.With(
             Frame{.width = 18.0F, .height = 18.0F},
             MainAlign(MainAxisAlignment::Center),
@@ -1998,7 +2113,7 @@ View TitleTab(ImageResource icon, StringVariant title, bool active, Color inacti
       Spacing(6.0F),
       Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
       CrossAlign(CrossAxisAlignment::Center),
-      Background(active ? Color::White() : inactive_bg),
+      Background(active ? pal.active_tab_bg : pal.inactive_tab_bg),
       CornerRadius(6.0F));
   if (!on_click) return tab;
   return std::move(tab)
@@ -2039,7 +2154,17 @@ View App() {
   auto status_toast = UseState(std::optional<StatusToast>{});
   auto pending_unlock = UseState(std::optional<PendingUnlock>{});
   auto unlock_pw = UseState(TextEditingValue::FromText(""));
+  auto pending_close_tab = UseState(std::optional<std::size_t>{});
+  auto recovery_checked = UseState(false);
+  auto recovery_draft = UseState(std::optional<std::pair<DocumentFormat, File>>{});
+  auto tab_menu_popup = UsePopup();
+  auto add_tab_anchor = UseViewHandle();
   const std::string toast = UseStatusText(status_toast);
+
+  if (!recovery_checked) {
+    recovery_checked = true;
+    recovery_draft = FindExistingRecoveryDraft();
+  }
 
   Lifecycle([open_queue, owner_win] {
     open_queue->window = owner_win;
@@ -2060,21 +2185,20 @@ View App() {
   }
   const std::size_t safe_idx = std::min<std::size_t>(active_tab, tabs_snap.size() - 1);
   OfficeController current = tabs_snap[safe_idx].controller;
+  const std::optional<File> current_source = tabs_snap[safe_idx].source;
   const DocumentFormat fmt = current.Format();
   const bool presenting = current.Presentation().IsPresenting();
+  const OfficeThemeMode theme_mode = current.ThemeMode();
+  const ShellPalette pal = ResolveShellPalette(theme_mode, fmt);
+  const bool current_dirty = current.IsDirty();
+  const std::size_t current_undo_depth = current.UndoCount();
 
-  const Color accent = (fmt == DocumentFormat::Xlsx)
-                           ? Color::Rgb(33, 115, 70)
-                           : (fmt == DocumentFormat::Pptx ? Color::Rgb(210, 71, 38)
-                                                          : Color::Rgb(43, 87, 154));
-  const Color chrome_bg = (fmt == DocumentFormat::Xlsx)
-                              ? Color::Rgb(238, 244, 240)
-                              : (fmt == DocumentFormat::Pptx ? Color::Rgb(247, 240, 238)
-                                                             : Color::Rgb(239, 243, 249));
-  const Color inactive_tab_bg = (fmt == DocumentFormat::Xlsx)
-                                    ? Color::Rgb(224, 234, 228)
-                                    : (fmt == DocumentFormat::Pptx ? Color::Rgb(237, 226, 223)
-                                                                   : Color::Rgb(225, 232, 241));
+  // Persist lightweight auto-recovery draft whenever edits dirty the active session
+  Lifecycle([current, fmt, current_dirty, current_undo_depth] {
+    if (current_dirty && current_undo_depth > 0) {
+      (void)current.SaveRecoveryDraft(RecoveryDraftFileForFormat(fmt));
+    }
+  }, safe_idx, current_dirty, current_undo_depth);
 
   auto open_file_in_new_tab = [file_picker, tasks, resources, open_queue, status_toast] {
     if (!file_picker || !file_picker->CanOpenFiles()) {
@@ -2091,7 +2215,7 @@ View App() {
     });
   };
 
-  auto create_blank_tab = [session_anchor, resources, doc_tabs, active_tab](DocumentFormat target_fmt) {
+  auto create_blank_tab = [session_anchor, resources, doc_tabs, active_tab, theme_mode](DocumentFormat target_fmt) {
     OfficeController next_ctrl = session_anchor.CreateSession();
     if (target_fmt == DocumentFormat::Xlsx) {
       next_ctrl.Load(OfficeDocument::CreateWorkbook(resources->GetString(app::strings::untitled_sheet_title)),
@@ -2103,18 +2227,19 @@ View App() {
       next_ctrl.Load(OfficeDocument::CreateWord(resources->GetString(app::strings::untitled_word_title)),
                      resources->GetString(app::strings::untitled_word_file));
     }
+    next_ctrl.SetThemeMode(theme_mode);
     doc_tabs.Update([&](DocumentTabs& list) { list.push_back({std::move(next_ctrl)}); });
     active_tab = doc_tabs->size() - 1;
   };
 
-  auto save_current = [file_picker, tasks, resources, current, status_toast] {
+  auto save_as_current = [file_picker, tasks, resources, current, fmt, status_toast, doc_tabs] {
     if (file_picker && file_picker->CanSaveFiles()) {
-      tasks.Launch([file_picker, resources, current, status_toast]() -> Task<void> {
+      tasks.Launch([file_picker, resources, current, fmt, status_toast, doc_tabs]() -> Task<void> {
         const std::string fallback = resources->GetString(app::strings::untitled_word_file);
         const std::string name = current.DisplayName().empty() ? fallback : current.DisplayName();
-        const std::string ext = (current.Format() == DocumentFormat::Xlsx)
+        const std::string ext = (fmt == DocumentFormat::Xlsx)
                                     ? "xlsx"
-                                    : (current.Format() == DocumentFormat::Pptx ? "pptx" : "docx");
+                                    : (fmt == DocumentFormat::Pptx ? "pptx" : "docx");
         std::error_code ec;
         auto temp_path = std::filesystem::temp_directory_path(ec) / ("huxerui_office_" + name);
         File temp_file(temp_path.string());
@@ -2131,6 +2256,11 @@ View App() {
             },
         };
         const bool exported = co_await file_picker->SaveFileAsync(temp_file, opts);
+        if (exported) {
+          (void)OfficeController::ClearRecoveryDraft(RecoveryDraftFileForFormat(fmt));
+          const DocumentTabs& list = doc_tabs;
+          for (const auto& t : list) t.controller.RecordRecentDocument(name, name, fmt);
+        }
         status_toast = exported
                            ? StatusToast{app::strings::toast_saved, name}
                            : StatusToast{app::strings::toast_save_cancelled};
@@ -2143,6 +2273,45 @@ View App() {
         status_toast = StatusToast{app::strings::toast_export_failed, OfficeErrorText(bytes.Error().code)};
       }
     }
+  };
+
+  auto save_current = [tasks, current, current_source, fmt, status_toast, doc_tabs, save_as_current] {
+    if (current_source.has_value()) {
+      const File target = *current_source;
+      tasks.Launch([current, target, fmt, status_toast, doc_tabs]() -> Task<void> {
+        auto saved = co_await current.SaveAsync(target);
+        if (!saved.Succeeded()) {
+          status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(saved.Error().code)};
+          co_return;
+        }
+        (void)OfficeController::ClearRecoveryDraft(RecoveryDraftFileForFormat(fmt));
+        const std::string name = current.DisplayName().empty() ? target.Path() : current.DisplayName();
+        const DocumentTabs& list = doc_tabs;
+        for (const auto& t : list) t.controller.RecordRecentDocument(name, target.Path(), fmt);
+        status_toast = StatusToast{app::strings::toast_saved, name};
+      });
+      return;
+    }
+    save_as_current();
+  };
+
+  auto close_tab_immediately = [doc_tabs, active_tab](std::size_t idx) {
+    DocumentTabs list = doc_tabs;
+    if (list.size() <= 1 || idx >= list.size()) return;
+    list.erase(list.begin() + static_cast<std::ptrdiff_t>(idx));
+    const std::size_t cur = active_tab;
+    doc_tabs = std::move(list);
+    if (cur >= idx && cur > 0) active_tab = cur - 1;
+  };
+
+  auto request_close_tab = [doc_tabs, pending_close_tab, close_tab_immediately](std::size_t idx) {
+    const DocumentTabs& list = doc_tabs;
+    if (list.size() <= 1 || idx >= list.size()) return;
+    if (list[idx].controller.IsDirty()) {
+      pending_close_tab = idx;
+      return;
+    }
+    close_tab_immediately(idx);
   };
 
   auto print_current = [print_service, tasks, owner_win, current, status_toast] {
@@ -2219,36 +2388,74 @@ View App() {
     const OfficeController& tab_ctrl = tabs_snap[i].controller;
     std::function<void()> close;
     if (tabs_snap.size() > 1) {
-      close = [doc_tabs, active_tab, i] {
-        DocumentTabs list = doc_tabs;
-        if (list.size() <= 1 || i >= list.size()) return;
-        list.erase(list.begin() + static_cast<std::ptrdiff_t>(i));
-        const std::size_t cur = active_tab;
-        doc_tabs = std::move(list);
-        if (cur >= i && cur > 0) active_tab = cur - 1;
-      };
+      close = [request_close_tab, i] { request_close_tab(i); };
     }
     tab_strip_items.Add(
-        TitleTab(BadgeForFormat(tab_ctrl.Format()), tab_ctrl.DisplayName(), i == safe_idx, inactive_tab_bg,
+        TitleTab(BadgeForFormat(tab_ctrl.Format()), tab_ctrl.DisplayName(), i == safe_idx, tab_ctrl.IsDirty(), pal,
                  [active_tab, i] { active_tab = i; }, std::move(close))
             .Key(i));
   }
+
+  const std::string lbl_new_word = UseString(app::strings::menu_tab_new_word);
+  const std::string lbl_new_sheet = UseString(app::strings::menu_tab_new_sheet);
+  const std::string lbl_new_slide = UseString(app::strings::menu_tab_new_slide);
+  const std::string lbl_open_file = UseString(app::strings::menu_tab_open_file);
+
   View open_button = Row {
     Image(app::images::add)
         .Fit(ImageFit::Contain)
-        .Tint(Color::Rgb(74, 83, 94))
+        .Tint(pal.ink_secondary)
         .With(Frame{.width = 14.0F, .height = 14.0F}),
   }.With(
       Frame{.width = kOpenButtonWidth, .height = kTitleTabHeight},
       MainAlign(MainAxisAlignment::Center),
       CrossAlign(CrossAxisAlignment::Center),
       CornerRadius(6.0F),
-      PointerCursor(PointerCursorKind::Hand))
-      .OnClick(open_file_in_new_tab);
+      PointerCursor(PointerCursorKind::Hand),
+      add_tab_anchor)
+      .OnClick([tab_menu_popup, add_tab_anchor, pal, create_blank_tab, open_file_in_new_tab,
+                lbl_new_word, lbl_new_sheet, lbl_new_slide, lbl_open_file] {
+        tab_menu_popup.Show(
+            add_tab_anchor,
+            [pal, create_blank_tab, open_file_in_new_tab,
+             lbl_new_word, lbl_new_sheet, lbl_new_slide, lbl_open_file](PopupContext ctx) -> View {
+              auto menu_item = [&](ImageResource icon, std::string text, std::function<void()> action) {
+                return Row {
+                  Image(std::move(icon)).Fit(ImageFit::Contain).With(Frame{.width = 15.0F, .height = 15.0F}),
+                  Text(std::move(text)).Style(TextStyle{Font::System(12.0F), pal.ink}).With(Grow()),
+                }.With(
+                    Spacing(8.0F),
+                    Padding(EdgeInsets::Symmetric(10.0F, 7.0F)),
+                    CrossAlign(CrossAxisAlignment::Center),
+                    CornerRadius(5.0F),
+                    PointerCursor(PointerCursorKind::Hand))
+                    .OnClick([ctx, act = std::move(action)] {
+                      ctx.Dismiss();
+                      act();
+                    });
+              };
+              return Column {
+                menu_item(app::images::doc_word, lbl_new_word, [create_blank_tab] { create_blank_tab(DocumentFormat::Docx); }),
+                menu_item(app::images::doc_sheet, lbl_new_sheet, [create_blank_tab] { create_blank_tab(DocumentFormat::Xlsx); }),
+                menu_item(app::images::doc_slide, lbl_new_slide, [create_blank_tab] { create_blank_tab(DocumentFormat::Pptx); }),
+                Row {}.With(Frame{.height = 1.0F}, Background(pal.border)),
+                menu_item(app::images::add, lbl_open_file, open_file_in_new_tab),
+              }.With(
+                  Frame{.width = 216.0F},
+                  Spacing(2.0F),
+                  Padding(6.0F),
+                  Background(pal.surface),
+                  Border(pal.border, 1.0F),
+                  CornerRadius(8.0F),
+                  Shadow{.color = Color::Rgb(15, 23, 42, 0.18F), .blur_radius = 16.0F},
+                  CrossAlign(CrossAxisAlignment::Stretch));
+            },
+            PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
+      });
 
   const float strip_width = static_cast<float>(tabs_snap.size()) * (kDocumentTabWidth + kTitleTabGap) + kOpenButtonWidth;
   Views title_items;
-  title_items.Add(TitleTab(app::images::office_brand, app::strings::app_name, false, inactive_tab_bg));
+  title_items.Add(TitleTab(app::images::office_brand, app::strings::app_name, false, false, pal));
   title_items.Add(
       Column {
         Row {
@@ -2263,29 +2470,29 @@ View App() {
   if (!toast.empty()) {
     title_items.Add(
         Text(toast)
-            .Style(TextStyle{Font::System(11.0F), accent})
+            .Style(TextStyle{Font::System(11.0F), pal.accent})
             .With(Padding(EdgeInsets::Symmetric(8.0F, 2.0F)),
-                  Background(Color::White()),
-                  Border(Color::Rgb(210, 216, 224), 1.0F),
+                  Background(pal.surface),
+                  Border(pal.border, 1.0F),
                   CornerRadius(4.0F)));
   }
 
   title_items.Add(
       Row {
-        TitleActionChip(app::images::print, app::strings::action_print, false, accent, print_current),
-        TitleActionChip(app::images::file_save, app::strings::action_save_as, false, accent, save_current),
-        TitleActionChip(app::images::search, app::strings::action_find_replace, show_search, accent,
+        TitleActionChip(app::images::print, app::strings::action_print, false, pal, print_current),
+        TitleActionChip(app::images::file_save, app::strings::action_save_as, false, pal, save_as_current),
+        TitleActionChip(app::images::search, app::strings::action_find_replace, show_search, pal,
                         [show_search] { show_search = !show_search; }),
         fmt == DocumentFormat::Docx
-            ? TitleActionChip(app::images::outline, app::strings::action_outline, show_word_outline, accent,
+            ? TitleActionChip(app::images::outline, app::strings::action_outline, show_word_outline, pal,
                               [show_word_outline] { show_word_outline = !show_word_outline; })
             : View(Column {}.With(Frame{.width = 1.0F})),
-        TitleActionChip(app::images::inspector, app::strings::action_inspector, show_inspector, accent,
+        TitleActionChip(app::images::inspector, app::strings::action_inspector, show_inspector, pal,
                         [show_inspector] { show_inspector = !show_inspector; }),
       }.With(Spacing(3.0F), Padding(EdgeInsets{.right = 8.0F})));
 
   View title_bar = WindowTitleBar { std::move(title_items) }.With(
-      Padding(EdgeInsets{.left = 12.0F}), Spacing(kTitleTabGap), Background(chrome_bg));
+      Padding(EdgeInsets{.left = 12.0F}), Spacing(kTitleTabGap), Background(pal.chrome_bg));
 
   if (presenting) {
     return Column {
@@ -2299,7 +2506,7 @@ View App() {
 
   OfficeRibbonCallbacks ribbon_cbs{
       .on_open = open_file_in_new_tab,
-      .on_save_as = save_current,
+      .on_save_as = save_as_current,
       .on_new_document = create_blank_tab,
       .on_print = print_current,
       .on_export_pdf = export_pdf_current,
@@ -2319,6 +2526,51 @@ View App() {
   Views app_rows;
   app_rows.Add(std::move(title_bar).Key("title"));
   app_rows.Add(OfficeRibbonView(current, std::move(ribbon_cbs)).Key("ribbon"));
+
+  const std::optional<std::pair<DocumentFormat, File>> rec_snap = recovery_draft;
+  if (rec_snap.has_value()) {
+    const auto [rec_fmt, rec_file] = *rec_snap;
+    const std::string rec_prompt = UseString(app::strings::banner_recovery_prompt);
+    const std::string rec_restore = UseString(app::strings::banner_recovery_restore);
+    const std::string rec_dismiss = UseString(app::strings::banner_recovery_dismiss);
+    app_rows.Add(
+        Row {
+          Text(rec_prompt).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), pal.ink}).With(Grow()),
+          Row {
+            Text(rec_restore).Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+          }.With(Padding(EdgeInsets::Symmetric(10.0F, 4.0F)), Background(pal.accent), CornerRadius(4.0F),
+                 PointerCursor(PointerCursorKind::Hand))
+              .OnClick([session_anchor, doc_tabs, active_tab, recovery_draft, status_toast, theme_mode, rec_fmt, rec_file] {
+                const std::string name = (rec_fmt == DocumentFormat::Xlsx)
+                                             ? "Recovered.xlsx"
+                                             : (rec_fmt == DocumentFormat::Pptx ? "Recovered.pptx" : "Recovered.docx");
+                OfficeController next_ctrl = session_anchor.CreateSession();
+                auto restored = next_ctrl.RestoreRecoveryDraft(rec_file, name);
+                if (restored.Succeeded()) {
+                  next_ctrl.SetThemeMode(theme_mode);
+                  doc_tabs.Update([&](DocumentTabs& list) { list.push_back({std::move(next_ctrl)}); });
+                  active_tab = doc_tabs->size() - 1;
+                  status_toast = StatusToast{app::strings::toast_recovered, name};
+                }
+                (void)OfficeController::ClearRecoveryDraft(rec_file);
+                recovery_draft = std::optional<std::pair<DocumentFormat, File>>{};
+              }),
+          Row {
+            Text(rec_dismiss).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}),
+          }.With(Padding(EdgeInsets::Symmetric(8.0F, 4.0F)), Background(pal.surface), Border(pal.border, 1.0F),
+                 CornerRadius(4.0F), PointerCursor(PointerCursorKind::Hand))
+              .OnClick([recovery_draft, rec_file] {
+                (void)OfficeController::ClearRecoveryDraft(rec_file);
+                recovery_draft = std::optional<std::pair<DocumentFormat, File>>{};
+              }),
+        }.Key("recovery")
+            .With(Spacing(8.0F),
+                  Padding(EdgeInsets::Symmetric(14.0F, 6.0F)),
+                  CrossAlign(CrossAxisAlignment::Center),
+                  Background(pal.chrome_bg),
+                  Border(pal.border, 1.0F)));
+  }
+
   if (show_search) {
     app_rows.Add(OfficeSearchBar(current).Key("search"));
   }
@@ -2329,23 +2581,135 @@ View App() {
 
   View shell = Column { std::move(app_rows) }.With(
       Grow(),
-      Background(Color::Rgb(234, 237, 242)),
+      Background(pal.shell_bg),
       CrossAlign(CrossAxisAlignment::Stretch),
-      FileDropTarget::Accepts(FileDropOptions{.extensions = {"docx", "xlsx", "pptx", "csv", "tsv"}, .allows_multiple = true}))
+      FileDropTarget::Accepts(FileDropOptions{.extensions = kOfficeExtensions, .allows_multiple = true}))
       .On<FileDropEvents::Dropped>([open_queue](const std::vector<FileReference>& files, const FileDropEvent&) {
         if (!open_queue || files.empty()) return;
         for (const auto& f : files) {
           if (IsOfficeFile(f)) open_queue->Add(f);
         }
       })
-      .On<ViewEvents::KeyIntercept>([open_file_in_new_tab, save_current, print_current, show_search, current](const KeyEvent& ev) {
-        if (ev.type != KeyEventType::Down || !(ev.modifiers.control || ev.modifiers.meta) || ev.modifiers.alt) return false;
+      .On<ViewEvents::KeyIntercept>([open_file_in_new_tab, save_current, save_as_current, print_current,
+                                     create_blank_tab, request_close_tab, show_search, current, fmt, safe_idx](const KeyEvent& ev) {
+        if (ev.type != KeyEventType::Down) return false;
+        if (ev.key == Key::F5 && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt &&
+            fmt == DocumentFormat::Pptx) {
+          current.Presentation().SetPresenting(true);
+          return true;
+        }
+        if (!(ev.modifiers.control || ev.modifiers.meta) || ev.modifiers.alt) return false;
         if (ev.key == Key::O) { open_file_in_new_tab(); return true; }
-        if (ev.key == Key::S) { save_current(); return true; }
+        if (ev.key == Key::S) {
+          if (ev.modifiers.shift) save_as_current();
+          else save_current();
+          return true;
+        }
         if (ev.key == Key::P) { print_current(); return true; }
-        if (ev.key == Key::F) { show_search = !show_search; return true; }
+        if (ev.key == Key::F || ev.key == Key::H) { show_search = !show_search; return true; }
+        if (ev.key == Key::N) { create_blank_tab(fmt); return true; }
+        if (ev.key == Key::W) { request_close_tab(safe_idx); return true; }
         return false;
       });
+
+  // Unsaved-changes close confirmation dialog
+  const std::optional<std::size_t> close_idx_snap = pending_close_tab;
+  if (close_idx_snap.has_value() && *close_idx_snap < tabs_snap.size()) {
+    const std::size_t target_i = *close_idx_snap;
+    const std::string target_name = tabs_snap[target_i].controller.DisplayName();
+    const std::string unsaved_title = UseString(app::strings::dlg_unsaved_title);
+    const std::string unsaved_desc = UseString(app::strings::dlg_unsaved_desc, target_name);
+    const std::string unsaved_save = UseString(app::strings::dlg_unsaved_save);
+    const std::string unsaved_discard = UseString(app::strings::dlg_unsaved_discard);
+    const std::string unsaved_cancel = UseString(app::strings::dlg_unlock_cancel);
+
+    View confirm_card = Column {
+      Text(unsaved_title).Style(TextStyle{Font::System(14.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+      Text(unsaved_desc).Style(TextStyle{Font::System(12.0F), pal.ink_secondary}),
+      Row {
+        Spacer(),
+        Row {
+          Text(unsaved_cancel).Style(TextStyle{Font::System(12.0F), pal.ink_secondary}),
+        }.With(Padding(EdgeInsets::Symmetric(12.0F, 6.0F)), Background(pal.chrome_bg), Border(pal.border, 1.0F),
+               CornerRadius(5.0F), PointerCursor(PointerCursorKind::Hand))
+            .OnClick([pending_close_tab] { pending_close_tab = std::optional<std::size_t>{}; }),
+        Row {
+          Text(unsaved_discard).Style(TextStyle{Font::System(12.0F), Color::Rgb(196, 43, 28)}),
+        }.With(Padding(EdgeInsets::Symmetric(12.0F, 6.0F)), Background(pal.surface), Border(pal.border, 1.0F),
+               CornerRadius(5.0F), PointerCursor(PointerCursorKind::Hand))
+            .OnClick([pending_close_tab, close_tab_immediately, target_i] {
+              pending_close_tab = std::optional<std::size_t>{};
+              close_tab_immediately(target_i);
+            }),
+        Row {
+          Text(unsaved_save).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
+        }.With(Padding(EdgeInsets::Symmetric(16.0F, 6.0F)), Background(pal.accent), CornerRadius(5.0F),
+               PointerCursor(PointerCursorKind::Hand))
+            .OnClick([pending_close_tab, tasks, file_picker, resources, status_toast, close_tab_immediately, target_i,
+                      target_ctrl = tabs_snap[target_i].controller, target_src = tabs_snap[target_i].source] {
+              pending_close_tab = std::optional<std::size_t>{};
+              const DocumentFormat tfmt = target_ctrl.Format();
+              if (target_src.has_value()) {
+                const File dst = *target_src;
+                tasks.Launch([target_ctrl, dst, tfmt, status_toast, close_tab_immediately, target_i]() -> Task<void> {
+                  auto res = co_await target_ctrl.SaveAsync(dst);
+                  if (res.Succeeded()) {
+                    (void)OfficeController::ClearRecoveryDraft(RecoveryDraftFileForFormat(tfmt));
+                    status_toast = StatusToast{app::strings::toast_saved, target_ctrl.DisplayName()};
+                    close_tab_immediately(target_i);
+                  } else {
+                    status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(res.Error().code)};
+                  }
+                });
+              } else if (file_picker && file_picker->CanSaveFiles()) {
+                tasks.Launch([file_picker, resources, target_ctrl, tfmt, status_toast, close_tab_immediately, target_i]() -> Task<void> {
+                  const std::string name = target_ctrl.DisplayName().empty()
+                                               ? resources->GetString(app::strings::untitled_word_file)
+                                               : target_ctrl.DisplayName();
+                  const std::string ext = (tfmt == DocumentFormat::Xlsx)
+                                              ? "xlsx"
+                                              : (tfmt == DocumentFormat::Pptx ? "pptx" : "docx");
+                  std::error_code ec;
+                  File temp_file((std::filesystem::temp_directory_path(ec) / ("huxerui_office_" + name)).string());
+                  auto saved = co_await target_ctrl.SaveAsync(temp_file);
+                  if (!saved.Succeeded()) {
+                    status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(saved.Error().code)};
+                    co_return;
+                  }
+                  SaveFileOptions opts{
+                      .suggested_name = name,
+                      .filter = FilePickerFilter{.name = resources->GetString(app::strings::filter_office_document), .extensions = {ext}},
+                  };
+                  if (co_await file_picker->SaveFileAsync(temp_file, opts)) {
+                    (void)OfficeController::ClearRecoveryDraft(RecoveryDraftFileForFormat(tfmt));
+                    status_toast = StatusToast{app::strings::toast_saved, name};
+                    close_tab_immediately(target_i);
+                  }
+                });
+              } else {
+                close_tab_immediately(target_i);
+              }
+            }),
+      }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
+    }.With(
+        Frame{.width = 410.0F},
+        Spacing(12.0F),
+        Padding(20.0F),
+        Background(pal.surface),
+        Border(pal.border, 1.0F),
+        CornerRadius(10.0F),
+        Shadow{.color = Color::Rgb(15, 23, 42, 0.28F), .blur_radius = 24.0F},
+        CrossAlign(CrossAxisAlignment::Stretch));
+
+    return Stack {
+      std::move(shell),
+      Column { std::move(confirm_card) }.With(
+          Grow(),
+          MainAlign(MainAxisAlignment::Center),
+          CrossAlign(CrossAxisAlignment::Center),
+          Background(Color::Rgb(15, 23, 42, 0.45F))),
+    }.With(Grow());
+  }
 
   const std::optional<PendingUnlock> unlock_snap = pending_unlock;
   if (!unlock_snap.has_value()) return shell;
@@ -2391,7 +2755,12 @@ View App() {
       OfficeController controller = session_anchor.CreateSession();
       controller.Load(std::move(loaded.Value()), req.name);
       controller.SetDocumentPassword(pw);
-      doc_tabs.Update([&](DocumentTabs& list) { list.push_back({std::move(controller), req.source}); });
+      const std::string rec_path = req.source ? req.source->Path() : req.name;
+      controller.RecordRecentDocument(req.name, rec_path, controller.Format());
+      doc_tabs.Update([&](DocumentTabs& list) {
+        for (const auto& t : list) t.controller.RecordRecentDocument(req.name, rec_path, controller.Format());
+        list.push_back({std::move(controller), req.source});
+      });
       active_tab = doc_tabs->size() - 1;
       pending_unlock = std::optional<PendingUnlock>{};
       unlock_pw = TextEditingValue::FromText("");
@@ -2402,9 +2771,10 @@ View App() {
 
   Views modal_items;
   modal_items.Add(Text(unlock_title)
-                      .Style(TextStyle{Font::System(14.5F).WithWeight(FontWeight::SemiBold), Color::Rgb(28, 33, 41)}));
-  modal_items.Add(Text(unlock_desc).Style(TextStyle{Font::System(12.0F), Color::Rgb(84, 93, 104)}));
+                      .Style(TextStyle{Font::System(14.5F).WithWeight(FontWeight::SemiBold), pal.ink}));
+  modal_items.Add(Text(unlock_desc).Style(TextStyle{Font::System(12.0F), pal.ink_secondary}));
   modal_items.Add(TextField(unlock_pw)
+                      .Secure(true)
                       .Placeholder(unlock_placeholder)
                       .OnChanged([unlock_pw](const TextEditingValue& v) { unlock_pw = v; })
                       .OnSubmitted(submit_unlock));
@@ -2415,9 +2785,9 @@ View App() {
       Row {
         Spacer(),
         Row {
-          Text(unlock_cancel).Style(TextStyle{Font::System(12.0F), Color::Rgb(68, 76, 86)}),
-        }.With(Padding(EdgeInsets::Symmetric(12.0F, 6.0F)), Background(Color::Rgb(240, 243, 247)),
-               Border(Color::Rgb(208, 215, 222), 1.0F), CornerRadius(5.0F), PointerCursor(PointerCursorKind::Hand))
+          Text(unlock_cancel).Style(TextStyle{Font::System(12.0F), pal.ink_secondary}),
+        }.With(Padding(EdgeInsets::Symmetric(12.0F, 6.0F)), Background(pal.chrome_bg),
+               Border(pal.border, 1.0F), CornerRadius(5.0F), PointerCursor(PointerCursorKind::Hand))
             .OnClick([pending_unlock, unlock_pw, resume_pending_queue] {
               pending_unlock = std::optional<PendingUnlock>{};
               unlock_pw = TextEditingValue::FromText("");
@@ -2425,7 +2795,7 @@ View App() {
             }),
         Row {
           Text(unlock_btn).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
-        }.With(Padding(EdgeInsets::Symmetric(16.0F, 6.0F)), Background(accent), CornerRadius(5.0F),
+        }.With(Padding(EdgeInsets::Symmetric(16.0F, 6.0F)), Background(pal.accent), CornerRadius(5.0F),
                PointerCursor(PointerCursorKind::Hand))
             .OnClick(submit_unlock),
       }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)));
@@ -2434,10 +2804,10 @@ View App() {
       Frame{.width = 400.0F},
       Spacing(10.0F),
       Padding(20.0F),
-      Background(Color::White()),
-      Border(Color::Rgb(203, 210, 219), 1.0F),
+      Background(pal.surface),
+      Border(pal.border, 1.0F),
       CornerRadius(10.0F),
-      Shadow{.color = Color::Rgb(15, 23, 42, 0.24F), .blur_radius = 24.0F},
+      Shadow{.color = Color::Rgb(15, 23, 42, 0.28F), .blur_radius = 24.0F},
       CrossAlign(CrossAxisAlignment::Stretch));
 
   return Stack {
@@ -2446,7 +2816,7 @@ View App() {
         Grow(),
         MainAlign(MainAxisAlignment::Center),
         CrossAlign(CrossAxisAlignment::Center),
-        Background(Color::Rgb(15, 23, 42, 0.42F))),
+        Background(Color::Rgb(15, 23, 42, 0.45F))),
   }.With(Grow());
 }
 
