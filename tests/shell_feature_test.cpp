@@ -348,11 +348,116 @@ void TestAutoRecoveryDraftAndMacroPackagePreservation() {
   }
 }
 
+void TestRunTransactionCommitRollbackNestedAndExceptions() {
+  std::printf("Running TestRunTransactionCommitRollbackNestedAndExceptions...\n");
+
+  // 1. Unloaded session or empty callback returns false
+  {
+    OfficeController empty;
+    EXPECT(!empty.RunTransaction([] { return true; }));
+  }
+
+  // 2. Word: multi-edit commit collapses into a single undo entry
+  {
+    OfficeController ctrl(OfficeDocument::CreateWord("TxDoc"));
+    const std::size_t initial_blocks = ctrl.Document()->AsWord()->blocks.size();
+    EXPECT(ctrl.UndoCount() == 0);
+    EXPECT(!ctrl.IsDirty());
+
+    const bool ok = ctrl.RunTransaction([&] {
+      EXPECT(ctrl.Word().AddParagraph("Paragraph A").has_value());
+      EXPECT(ctrl.Word().AddParagraph("Paragraph B").has_value());
+      EXPECT(ctrl.Word().InsertTable(2, 2).has_value());
+      return true;
+    });
+    EXPECT(ok);
+    EXPECT(ctrl.IsDirty());
+    EXPECT(ctrl.UndoCount() == 1);
+    EXPECT(ctrl.Document()->AsWord()->blocks.size() == initial_blocks + 3);
+
+    // Single Undo reverts the entire batch
+    EXPECT(ctrl.Undo());
+    EXPECT(ctrl.Document()->AsWord()->blocks.size() == initial_blocks);
+    EXPECT(ctrl.UndoCount() == 0);
+
+    // Single Redo restores the entire batch
+    EXPECT(ctrl.Redo());
+    EXPECT(ctrl.Document()->AsWord()->blocks.size() == initial_blocks + 3);
+  }
+
+  // 3. Explicit rollback (return false) leaves document, dirty flag, and undo stack untouched
+  {
+    OfficeController ctrl(OfficeDocument::CreateWorkbook("TxSheet"));
+    EXPECT(!ctrl.IsDirty());
+    EXPECT(ctrl.UndoCount() == 0);
+
+    const bool ok = ctrl.RunTransaction([&] {
+      EXPECT(ctrl.Spreadsheet().EditCell(1, 1, "100"));
+      EXPECT(ctrl.Spreadsheet().EditCell(1, 2, "=A1*2"));
+      EXPECT(ctrl.Document()->AsWorkbook()->sheets[0].CellAt(1, 2)->DisplayText() == "200");
+      return false;
+    });
+    EXPECT(!ok);
+    EXPECT(!ctrl.IsDirty());
+    EXPECT(ctrl.UndoCount() == 0);
+    EXPECT(ctrl.Document()->AsWorkbook()->sheets[0].CellAt(1, 1) == nullptr);
+    EXPECT(ctrl.Document()->AsWorkbook()->sheets[0].CellAt(1, 2) == nullptr);
+  }
+
+  // 4. Exception rollback restores pre-transaction state and rethrows
+  {
+    OfficeController ctrl(OfficeDocument::CreatePresentation("TxDeck"));
+    const std::size_t initial_slides = ctrl.Document()->AsPresentation()->slides.size();
+    bool caught = false;
+    try {
+      (void)ctrl.RunTransaction([&]() -> bool {
+        EXPECT(ctrl.Presentation().AddSlide("Temporary Slide").has_value());
+        EXPECT(ctrl.Document()->AsPresentation()->slides.size() == initial_slides + 1);
+        throw std::runtime_error("simulated failure");
+      });
+    } catch (const std::runtime_error&) {
+      caught = true;
+    }
+    EXPECT(caught);
+    EXPECT(!ctrl.IsDirty());
+    EXPECT(ctrl.UndoCount() == 0);
+    EXPECT(ctrl.Document()->AsPresentation()->slides.size() == initial_slides);
+  }
+
+  // 5. Nested transaction savepoint: inner rollback keeps outer edits intact under 1 undo step
+  {
+    OfficeController ctrl(OfficeDocument::CreateWord("NestedTx"));
+    const std::size_t initial_blocks = ctrl.Document()->AsWord()->blocks.size();
+    const bool outer_ok = ctrl.RunTransaction([&] {
+      EXPECT(ctrl.Word().AddParagraph("Outer Kept 1").has_value());
+      const bool inner_ok = ctrl.RunTransaction([&] {
+        EXPECT(ctrl.Word().AddParagraph("Inner Rolled Back").has_value());
+        return false;
+      });
+      EXPECT(!inner_ok);
+      EXPECT(ctrl.Word().AddParagraph("Outer Kept 2").has_value());
+      return true;
+    });
+    EXPECT(outer_ok);
+    EXPECT(ctrl.UndoCount() == 1);
+    const auto& blocks = ctrl.Document()->AsWord()->blocks;
+    EXPECT(blocks.size() == initial_blocks + 2);
+    EXPECT(blocks[initial_blocks].paragraph.PlainText() == "Outer Kept 1");
+    EXPECT(blocks[initial_blocks + 1].paragraph.PlainText() == "Outer Kept 2");
+
+    EXPECT(ctrl.Undo());
+    EXPECT(ctrl.Document()->AsWord()->blocks.size() == initial_blocks);
+  }
+}
+
 } // namespace
 
 TEST_CASE("Shell: Paint conversions", "[shell]") { TestPaintConversions(); }
 TEST_CASE("Shell: Video round-trip", "[shell]") { TestVideoRoundTrip(); }
 TEST_CASE("Shell: Themes, page modes, recents, backstage, and templates", "[shell]") { TestThemesPageModesRecentsBackstageAndTemplates(); }
 TEST_CASE("Shell: Auto-recovery draft and macro package preservation", "[shell]") { TestAutoRecoveryDraftAndMacroPackagePreservation(); }
+TEST_CASE("Shell: RunTransaction atomic commit, rollback, nesting, and exceptions", "[shell][transaction]") {
+  TestRunTransactionCommitRollbackNestedAndExceptions();
+}
 
 } // namespace office_test

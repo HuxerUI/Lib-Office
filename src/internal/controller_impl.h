@@ -54,6 +54,9 @@ struct ControllerImpl {
   std::vector<HistoryEntry> undo_stack;
   std::vector<HistoryEntry> redo_stack;
   static constexpr std::size_t kMaxHistory = 200;
+  std::size_t transaction_depth = 0;
+  bool transaction_doc_mutated = false;
+  bool transaction_ui_mutated = false;
   bool typing_coalesce_active = false;
   std::size_t typing_coalesce_block = 0;
   std::size_t typing_coalesce_utf16 = 0;
@@ -174,6 +177,10 @@ struct ControllerImpl {
   }
 
   void NotifyUiChanged() {
+    if (transaction_depth > 0) {
+      transaction_ui_mutated = true;
+      return;
+    }
     ++plain_ui_rev;
     if (ui_rev_state.has_value()) {
       *ui_rev_state = UiRev{plain_ui_rev};
@@ -183,6 +190,14 @@ struct ControllerImpl {
 
   void NotifyDocChanged(bool content_changed = true, std::optional<std::size_t> focus_match = std::nullopt) {
     InvalidateDocCaches();
+    if (transaction_depth > 0) {
+      if (content_changed) {
+        transaction_doc_mutated = true;
+      } else {
+        transaction_ui_mutated = true;
+      }
+      return;
+    }
     if (content_changed && !search_query.empty()) {
       RefreshSearch();
       if (focus_match && !search_matches.empty()) {
@@ -281,6 +296,9 @@ struct ControllerImpl {
 
   void DetachForCoalescedTyping() {
     if (!doc) return;
+    if (transaction_depth > 0) {
+      transaction_doc_mutated = true;
+    }
     redo_stack.clear();
     if (doc.use_count() > 1) {
       doc = std::make_shared<OfficeDocument>(*doc);
@@ -290,6 +308,14 @@ struct ControllerImpl {
   void PushUndoAndDetach() {
     if (!doc) return;
     typing_coalesce_active = false;
+    if (transaction_depth > 0) {
+      transaction_doc_mutated = true;
+      redo_stack.clear();
+      if (doc.use_count() > 1) {
+        doc = std::make_shared<OfficeDocument>(*doc);
+      }
+      return;
+    }
     undo_stack.push_back(Snapshot());
     if (undo_stack.size() > kMaxHistory) {
       undo_stack.erase(undo_stack.begin());

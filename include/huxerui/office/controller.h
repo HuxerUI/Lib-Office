@@ -6,6 +6,7 @@
 /// Include <huxerui/office/controller.h> or <huxerui/office.h> and link HuxerUI::Office.
 /// Use Word(), Spreadsheet() and Presentation() for format-specific commands. Copies share session state.
 
+#include <functional>
 #include <source_location>
 
 #include <huxerui/office/export.h>
@@ -167,6 +168,15 @@ public:
   /// @brief Re-applies the most recently undone snapshot.
   /// @return True when a redo step was applied.
   bool Redo() const;
+
+  /// @brief Executes a batch of controller mutations atomically as a single undoable transaction.
+  ///
+  /// Mutations performed inside fn are coalesced into one undo snapshot and one revision notification.
+  /// If fn returns false or throws an exception, all changes are rolled back to the pre-transaction state.
+  /// Nested transactions are supported; rollback restores the nested scope without affecting committed outer work.
+  /// @param fn Callback performing mutations and returning true to commit or false to roll back.
+  /// @return True when the transaction committed, or false when rolled back or no document is loaded.
+  bool RunTransaction(const std::function<bool()>& fn) const;
 
   /// @brief Serializes the active document to an in-memory OOXML ZIP package.
   /// @param options Packaging options.
