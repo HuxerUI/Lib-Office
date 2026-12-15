@@ -1171,6 +1171,28 @@ private:
         return *res;
       }
     }
+    if (fn == "stdev.s" || fn == "stdev.p" || fn == "var.s" || fn == "var.p" || fn == "varp" ||
+        fn == "percentile.inc" || fn == "percentile.exc" ||
+        fn == "quartile" || fn == "quartile.inc" || fn == "quartile.exc" ||
+        fn == "percentrank" || fn == "percentrank.inc" || fn == "percentrank.exc" ||
+        fn == "rank.eq" || fn == "rank.avg" || fn == "mode" || fn == "mode.sngl" ||
+        fn == "geomean" || fn == "harmean" || fn == "trimmean" || fn == "devsq" ||
+        fn == "avedev" || fn == "skew" || fn == "kurt" || fn == "frequency" ||
+        fn == "slope" || fn == "intercept" || fn == "rsq" || fn == "steyx" ||
+        fn == "covariance.p" || fn == "covar" || fn == "covariance.s" ||
+        fn == "linest" || fn == "trend" || fn == "growth" ||
+        fn == "norm.s.dist" || fn == "normsdist" || fn == "norm.dist" || fn == "normdist" ||
+        fn == "norm.s.inv" || fn == "normsinv" || fn == "norm.inv" || fn == "norminv" ||
+        fn == "confidence.norm" || fn == "confidence" ||
+        fn == "t.dist" || fn == "t.dist.2t" || fn == "t.dist.rt" || fn == "tdist" ||
+        fn == "t.inv" || fn == "t.inv.2t" || fn == "tinv" ||
+        fn == "chisq.dist" || fn == "chisq.dist.rt" || fn == "chidist" ||
+        fn == "binom.dist" || fn == "binomdist" || fn == "poisson.dist" || fn == "poisson" ||
+        fn == "mmult" || fn == "mdeterm" || fn == "minverse") {
+      if (auto res = internal::TryEvalStatsMatrixFunction(fn, raw_args, MakeEvalContext())) {
+        return *res;
+      }
+    }
 
     if (fn == "map") {
       if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
@@ -3897,6 +3919,9 @@ std::size_t Worksheet::RecalculateCellDependents(std::uint32_t edited_row, std::
         lo.find("sortby(") != std::string::npos || lo.find("expand(") != std::string::npos ||
         lo.find("wraprows(") != std::string::npos || lo.find("wrapcols(") != std::string::npos ||
         lo.find("groupby(") != std::string::npos || lo.find("pivotby(") != std::string::npos ||
+        lo.find("frequency(") != std::string::npos || lo.find("linest(") != std::string::npos ||
+        lo.find("trend(") != std::string::npos || lo.find("growth(") != std::string::npos ||
+        lo.find("mmult(") != std::string::npos || lo.find("minverse(") != std::string::npos ||
         formula.find('[') != std::string_view::npos || formula.find('!') != std::string_view::npos ||
         formula.find('#') != std::string_view::npos || formula.find('{') != std::string_view::npos) {
       always_dirty.push_back(dep_key);

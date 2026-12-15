@@ -153,6 +153,11 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
                                                        const std::vector<std::string_view>& raw_args,
                                                        const FormulaEvalContext& ctx);
 
+/// Dispatches F4 statistical, probability distribution, regression, and matrix functions.
+std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
+                                                     const std::vector<std::string_view>& raw_args,
+                                                     const FormulaEvalContext& ctx);
+
 /// Evaluates a single formula string against a worksheet and populates cell fields.
 void EvaluateFormulaToCell(const Worksheet& sheet, OfficeCell& cell, std::string_view input,
                            const Workbook* workbook = nullptr);

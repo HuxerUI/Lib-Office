@@ -2203,6 +2203,133 @@ void TestFormulaEngineF3FinancialAndDateTime() {
   EXPECT(ws.CellAt(11, 4) && near_tol(ws.CellAt(11, 4)->numeric_value.value_or(0.0), 14.5 / 24.0, 1e-6));
 }
 
+void TestFormulaEngineF4StatsDistributionsRegressionAndMatrix() {
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("StatsLab");
+  auto* wb = doc.AsWorkbook();
+  EXPECT(wb != nullptr);
+  auto& ws = wb->sheets[0];
+
+  // Sample dataset A1:A6 = 2, 4, 4, 4, 5, 5, 7, 9
+  const double sample[8] = {2, 4, 4, 4, 5, 5, 7, 9};
+  for (std::uint32_t i = 0; i < 8; ++i) ws.SetCellInput(i + 1, 1, std::to_string(static_cast<int>(sample[i])));
+
+  // Paired regression data: X in B1:B5 = 1,2,3,4,5; Y in C1:C5 = 3,5,7,9,11 (exact y = 2x + 1)
+  for (std::uint32_t i = 0; i < 5; ++i) {
+    ws.SetCellInput(i + 1, 2, std::to_string(i + 1));
+    ws.SetCellInput(i + 1, 3, std::to_string(2 * (i + 1) + 1));
+  }
+
+  // 1. Descriptive stats & ranking
+  ws.SetCellInput(1, 5, "=STDEV.P(A1:A8)");                   // 2.0
+  ws.SetCellInput(2, 5, "=VAR.P(A1:A8)");                     // 4.0
+  ws.SetCellInput(3, 5, "=STDEV.S(A1:A8)");                   // sqrt(32/7) = 2.13809
+  ws.SetCellInput(4, 5, "=VAR.S(A1:A8)");                     // 32/7 = 4.571429
+  ws.SetCellInput(5, 5, "=MODE.SNGL(A1:A8)");                 // 4
+  ws.SetCellInput(6, 5, "=QUARTILE.INC(A1:A8, 3)");           // 5.5
+  ws.SetCellInput(7, 5, "=PERCENTILE.EXC({1,2,3,4}, 0.5)");   // 2.5
+  ws.SetCellInput(8, 5, "=PERCENTRANK.INC({1,2,3,4,5}, 3)");  // 0.5
+  ws.SetCellInput(9, 5, "=RANK.AVG(4, A1:A8, 1)");            // positions 2,3,4 -> avg 3.0
+  ws.SetCellInput(10, 5, "=GEOMEAN({4, 16})");                // 8
+  ws.SetCellInput(11, 5, "=HARMEAN({2, 6})");                 // 3
+  ws.SetCellInput(12, 5, "=TRIMMEAN({1,2,3,4,5,100}, 0.4)");  // trims 1 from each end -> mean(2,3,4,5) = 3.5
+  ws.SetCellInput(13, 5, "=DEVSQ(A1:A8)");                    // 32
+  ws.SetCellInput(14, 5, "=AVEDEV(A1:A8)");                   // 1.5
+  ws.SetCellInput(15, 5, "=SKEW({3,4,5,2,3,4,5,6,4,7})");     // 0.359543
+  ws.SetCellInput(16, 5, "=KURT({3,4,5,2,3,4,5,6,4,7})");     // -0.1517996
+  ws.SetCellInput(17, 5, "=FREQUENCY(A1:A8, {4, 6})");        // spills E17:E19 -> 4, 2, 2
+
+  // 2. Regression & covariance
+  ws.SetCellInput(1, 6, "=SLOPE(C1:C5, B1:B5)");              // 2.0
+  ws.SetCellInput(2, 6, "=INTERCEPT(C1:C5, B1:B5)");          // 1.0
+  ws.SetCellInput(3, 6, "=RSQ(C1:C5, B1:B5)");                // 1.0
+  ws.SetCellInput(4, 6, "=COVARIANCE.P(B1:B5, C1:C5)");       // 4.0
+  ws.SetCellInput(5, 6, "=COVARIANCE.S(B1:B5, C1:C5)");       // 5.0
+  ws.SetCellInput(6, 6, "=STEYX({2,3,9,1,8,7,5}, {6,5,11,7,5,4,4})"); // 3.305719 (Excel docs example)
+  ws.SetCellInput(7, 6, "=LINEST(C1:C5, B1:B5)");             // spills F7=2, G7=1
+  ws.SetCellInput(9, 6, "=TREND(C1:C5, B1:B5, {6; 7})");      // spills F9=13, F10=15
+  ws.SetCellInput(12, 6, "=GROWTH({2;4;8;16}, {1;2;3;4}, {5})"); // 32
+
+  // 3. Probability distributions
+  ws.SetCellInput(1, 8, "=NORM.S.DIST(1.95996398454, TRUE)"); // 0.975
+  ws.SetCellInput(2, 8, "=NORM.S.INV(0.975)");                // 1.959964
+  ws.SetCellInput(3, 8, "=NORM.DIST(42, 40, 1.5, TRUE)");     // 0.90878878
+  ws.SetCellInput(4, 8, "=NORM.INV(0.90878878, 40, 1.5)");    // 42.0
+  ws.SetCellInput(5, 8, "=CONFIDENCE.NORM(0.05, 2.5, 50)");   // 0.692952
+  ws.SetCellInput(6, 8, "=T.DIST.2T(2.22813885, 10)");        // 0.05
+  ws.SetCellInput(7, 8, "=T.INV.2T(0.05, 10)");               // 2.228139
+  ws.SetCellInput(8, 8, "=CHISQ.DIST(18.307038, 10, TRUE)");  // 0.95
+  ws.SetCellInput(9, 8, "=BINOM.DIST(6, 10, 0.5, FALSE)");    // 0.205078125
+  ws.SetCellInput(10, 8, "=POISSON.DIST(2, 5, TRUE)");        // 0.12465202
+
+  // 4. Matrix algebra: MMULT, MDETERM, MINVERSE
+  ws.SetCellInput(1, 10, "=MDETERM({1,3,8,5; 1,3,6,1; 1,1,1,0; 7,3,10,2})"); // 88 (Excel docs example)
+  ws.SetCellInput(3, 10, "=MMULT({1,2;3,4}, {5,6;7,8})");                   // J3:K4 = {19,22; 43,50}
+  ws.SetCellInput(6, 10, "=MINVERSE({4,7; 2,6})");                          // J6:K7 = {0.6,-0.7; -0.2,0.4}
+  ws.SetCellInput(9, 10, "=SUM(MMULT({4,7;2,6}, MINVERSE({4,7;2,6})))");    // Trace of I_2 = 2.0
+
+  wb->RecalculateFormulas();
+
+  auto near_tol = [](double a, double b, double tol) { return std::fabs(a - b) <= tol; };
+
+  // Verify 1: Descriptive stats
+  EXPECT(ws.CellAt(1, 5) && near_tol(ws.CellAt(1, 5)->numeric_value.value_or(0.0), 2.0, 1e-6));
+  EXPECT(ws.CellAt(2, 5) && near_tol(ws.CellAt(2, 5)->numeric_value.value_or(0.0), 4.0, 1e-6));
+  EXPECT(ws.CellAt(3, 5) && near_tol(ws.CellAt(3, 5)->numeric_value.value_or(0.0), 2.13809, 1e-4));
+  EXPECT(ws.CellAt(4, 5) && near_tol(ws.CellAt(4, 5)->numeric_value.value_or(0.0), 4.571429, 1e-4));
+  EXPECT(ws.CellAt(5, 5) && Near(ws.CellAt(5, 5)->numeric_value.value_or(0.0), 4.0));
+  EXPECT(ws.CellAt(6, 5) && Near(ws.CellAt(6, 5)->numeric_value.value_or(0.0), 5.5));
+  EXPECT(ws.CellAt(7, 5) && Near(ws.CellAt(7, 5)->numeric_value.value_or(0.0), 2.5));
+  EXPECT(ws.CellAt(8, 5) && Near(ws.CellAt(8, 5)->numeric_value.value_or(0.0), 0.5));
+  EXPECT(ws.CellAt(9, 5) && Near(ws.CellAt(9, 5)->numeric_value.value_or(0.0), 3.0));
+  EXPECT(ws.CellAt(10, 5) && Near(ws.CellAt(10, 5)->numeric_value.value_or(0.0), 8.0));
+  EXPECT(ws.CellAt(11, 5) && Near(ws.CellAt(11, 5)->numeric_value.value_or(0.0), 3.0));
+  EXPECT(ws.CellAt(12, 5) && Near(ws.CellAt(12, 5)->numeric_value.value_or(0.0), 3.5));
+  EXPECT(ws.CellAt(13, 5) && Near(ws.CellAt(13, 5)->numeric_value.value_or(0.0), 32.0));
+  EXPECT(ws.CellAt(14, 5) && Near(ws.CellAt(14, 5)->numeric_value.value_or(0.0), 1.5));
+  EXPECT(ws.CellAt(15, 5) && near_tol(ws.CellAt(15, 5)->numeric_value.value_or(0.0), 0.359543, 1e-4));
+  EXPECT(ws.CellAt(16, 5) && near_tol(ws.CellAt(16, 5)->numeric_value.value_or(0.0), -0.1517996, 1e-4));
+  EXPECT(ws.CellAt(17, 5) && Near(ws.CellAt(17, 5)->numeric_value.value_or(0.0), 4.0));
+  EXPECT(ws.CellAt(18, 5) && Near(ws.CellAt(18, 5)->numeric_value.value_or(0.0), 2.0));
+  EXPECT(ws.CellAt(19, 5) && Near(ws.CellAt(19, 5)->numeric_value.value_or(0.0), 2.0));
+
+  // Verify 2: Regression
+  EXPECT(ws.CellAt(1, 6) && Near(ws.CellAt(1, 6)->numeric_value.value_or(0.0), 2.0));
+  EXPECT(ws.CellAt(2, 6) && Near(ws.CellAt(2, 6)->numeric_value.value_or(0.0), 1.0));
+  EXPECT(ws.CellAt(3, 6) && Near(ws.CellAt(3, 6)->numeric_value.value_or(0.0), 1.0));
+  EXPECT(ws.CellAt(4, 6) && Near(ws.CellAt(4, 6)->numeric_value.value_or(0.0), 4.0));
+  EXPECT(ws.CellAt(5, 6) && Near(ws.CellAt(5, 6)->numeric_value.value_or(0.0), 5.0));
+  EXPECT(ws.CellAt(6, 6) && near_tol(ws.CellAt(6, 6)->numeric_value.value_or(0.0), 3.305719, 1e-4));
+  EXPECT(ws.CellAt(7, 6) && Near(ws.CellAt(7, 6)->numeric_value.value_or(0.0), 2.0));
+  EXPECT(ws.CellAt(7, 7) && Near(ws.CellAt(7, 7)->numeric_value.value_or(0.0), 1.0));
+  EXPECT(ws.CellAt(9, 6) && Near(ws.CellAt(9, 6)->numeric_value.value_or(0.0), 13.0));
+  EXPECT(ws.CellAt(10, 6) && Near(ws.CellAt(10, 6)->numeric_value.value_or(0.0), 15.0));
+  EXPECT(ws.CellAt(12, 6) && near_tol(ws.CellAt(12, 6)->numeric_value.value_or(0.0), 32.0, 1e-6));
+
+  // Verify 3: Distributions
+  EXPECT(ws.CellAt(1, 8) && near_tol(ws.CellAt(1, 8)->numeric_value.value_or(0.0), 0.975, 1e-6));
+  EXPECT(ws.CellAt(2, 8) && near_tol(ws.CellAt(2, 8)->numeric_value.value_or(0.0), 1.959964, 1e-5));
+  EXPECT(ws.CellAt(3, 8) && near_tol(ws.CellAt(3, 8)->numeric_value.value_or(0.0), 0.90878878, 1e-6));
+  EXPECT(ws.CellAt(4, 8) && near_tol(ws.CellAt(4, 8)->numeric_value.value_or(0.0), 42.0, 1e-4));
+  EXPECT(ws.CellAt(5, 8) && near_tol(ws.CellAt(5, 8)->numeric_value.value_or(0.0), 0.692952, 1e-4));
+  EXPECT(ws.CellAt(6, 8) && near_tol(ws.CellAt(6, 8)->numeric_value.value_or(0.0), 0.05, 1e-5));
+  EXPECT(ws.CellAt(7, 8) && near_tol(ws.CellAt(7, 8)->numeric_value.value_or(0.0), 2.228139, 1e-4));
+  EXPECT(ws.CellAt(8, 8) && near_tol(ws.CellAt(8, 8)->numeric_value.value_or(0.0), 0.95, 1e-5));
+  EXPECT(ws.CellAt(9, 8) && near_tol(ws.CellAt(9, 8)->numeric_value.value_or(0.0), 0.205078125, 1e-6));
+  EXPECT(ws.CellAt(10, 8) && near_tol(ws.CellAt(10, 8)->numeric_value.value_or(0.0), 0.12465202, 1e-6));
+
+  // Verify 4: Matrix algebra
+  EXPECT(ws.CellAt(1, 10) && near_tol(ws.CellAt(1, 10)->numeric_value.value_or(0.0), 88.0, 1e-6));
+  EXPECT(ws.CellAt(3, 10) && Near(ws.CellAt(3, 10)->numeric_value.value_or(0.0), 19.0));
+  EXPECT(ws.CellAt(3, 11) && Near(ws.CellAt(3, 11)->numeric_value.value_or(0.0), 22.0));
+  EXPECT(ws.CellAt(4, 10) && Near(ws.CellAt(4, 10)->numeric_value.value_or(0.0), 43.0));
+  EXPECT(ws.CellAt(4, 11) && Near(ws.CellAt(4, 11)->numeric_value.value_or(0.0), 50.0));
+  EXPECT(ws.CellAt(6, 10) && near_tol(ws.CellAt(6, 10)->numeric_value.value_or(0.0), 0.6, 1e-6));
+  EXPECT(ws.CellAt(6, 11) && near_tol(ws.CellAt(6, 11)->numeric_value.value_or(0.0), -0.7, 1e-6));
+  EXPECT(ws.CellAt(7, 10) && near_tol(ws.CellAt(7, 10)->numeric_value.value_or(0.0), -0.2, 1e-6));
+  EXPECT(ws.CellAt(7, 11) && near_tol(ws.CellAt(7, 11)->numeric_value.value_or(0.0), 0.4, 1e-6));
+  EXPECT(ws.CellAt(9, 10) && near_tol(ws.CellAt(9, 10)->numeric_value.value_or(0.0), 2.0, 1e-6));
+}
+
 } // namespace
 
 TEST_CASE("Spreadsheet: Structured sheets", "[spreadsheet]") { TestStructuredSheets(); }
@@ -2233,5 +2360,6 @@ TEST_CASE("Spreadsheet: Formula dependency graph and PCRE2 REGEX functions", "[s
 TEST_CASE("Spreadsheet: F1 formula engine core syntax, array broadcasting, 3D and structured refs", "[spreadsheet][formula]") { TestFormulaEngineF1CoreSyntaxAndBroadcasting(); }
 TEST_CASE("Spreadsheet: F2 lookup, dynamic array, GROUPBY/PIVOTBY, AGGREGATE and RAND functions", "[spreadsheet][formula]") { TestFormulaEngineF2LookupDynamicArrayAndAggregate(); }
 TEST_CASE("Spreadsheet: F3 financial TVM/depreciation and date/time functions", "[spreadsheet][formula]") { TestFormulaEngineF3FinancialAndDateTime(); }
+TEST_CASE("Spreadsheet: F4 statistics, probability distributions, regression and matrix functions", "[spreadsheet][formula]") { TestFormulaEngineF4StatsDistributionsRegressionAndMatrix(); }
 
 } // namespace office_test
