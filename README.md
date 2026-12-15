@@ -137,16 +137,17 @@ package part or underlying I/O error when available.
 ## Editing sessions
 
 [`OfficeController`](include/huxerui/office/controller.h) owns the active document, edit history, search
-results, and view state. Copies share a session. Use `CreateSession()` for independent tabs. `Load()`
-replaces the document and clears undo and redo history. Reacquire the borrowed pointer from `Document()`
-after edits, undo, redo, or loading another file. Update sessions attached to views on the application
-thread. Use `session.SaveAsync(destination)` to save on a worker thread.
+results, and view state. Copies share a session. Use `CreateSession()` for independent tabs, and
+`RunTransaction()` to group multiple edits into a single atomic undoable step with automatic rollback on
+failure or exception. `Load()` replaces the document and clears undo and redo history. Reacquire the
+borrowed pointer from `Document()` after edits, undo, redo, or loading another file. Update sessions
+attached to views on the application thread. Use `session.SaveAsync(destination)` to save on a worker thread.
 
 | Format | Editing commands & capabilities | Views |
 | --- | --- | --- |
-| Word (`.docx`) | [`Word()`](include/huxerui/office/word/controller.h) for rich paragraphs, OOXML `<w:lvlText>` multi-level & CJK/Roman/Alpha numbering, interactive `<w:sdt>` Content Controls (CheckBox/DropDown/DatePicker/PlainText), floating `WordShape` wrap/offsets, Mail Merge (`MERGEFIELD` + CSV batch + combined PDF), dynamic fields (`DATE`/`TITLE`/`AUTHOR`/`NUMWORDS`/`UpdateAllFields`), named styles, 1–4 multi-column sections, page-bottom footnotes & flowing endnotes, tables, OMML/LaTeX 2D equations, TOC/captions/cross-references, comments, tracked changes, and Myers diff compare | `WordCanvasView`, `WordOutlineView` |
-| Excel (`.xlsx`) | [`Spreadsheet()`](include/huxerui/office/spreadsheet/controller.h) for formulas (`SUBTOTAL`, `LAMBDA`/`MAP`/`REDUCE`/`SCAN`/`BYROW`/`BYCOL`, `OFFSET`, `VSTACK`/`HSTACK`, `TAKE`/`DROP`, `CHOOSECOLS`/`CHOOSEROWS`, `TOCOL`/`TOROW`, `XLOOKUP`, `FILTER`, `SORT`, `UNIQUE`, `SEQUENCE`, `LET`, `XIRR`/`XNPV`, `CORREL`, `FORECAST.LINEAR`), structured tables (`Ctrl+T` / `xl/tables/table*.xml` + automatic `SUBTOTAL` totals row), Doughnut/Radar/Combo charts with data labels & OLS trendlines, multi-value column filter checklist, row/column outline grouping, interactive PivotTables & slicers, full conditional formatting (`DataBar`/`ColorScale`/`IconSet`/`TopN`/`BottomN`/`AboveAverage`/`TextContains`/`DuplicateValues`/`Formula`), sparklines, data validation, and freeze panes | `SpreadsheetGridView`, `SpreadsheetFormulaBar`, `SpreadsheetTabBar` |
-| PowerPoint (`.pptx`) | [`Presentation()`](include/huxerui/office/presentation/controller.h) for slides, real Morph transition interpolation (`Slide::InterpolateMorph`), cross-slide background audio HUD (`auto_play`/`loop`/`play_across_slides`), multi-layout Slide Master (`slideLayout*.xml`), angled linear gradients (`<a:lin>`), snapping auto-rerouting `<p:cxnSp>` connectors (`stCxn`/`endCxn`), live slideshow `Lib-Media` audio/video playback, full Slide Master `<p:txStyles>` & placeholder inheritance, stage animation timeline playback preview, editable SmartArt (5 auto-layouts), shapes, tables, charts, speaker notes, presenter mode with ink annotations, and transitions | `SlideStageView`, `SlideThumbnailListView`, `SlideNotesView` |
+| Word (`.docx`) | [`Word()`](include/huxerui/office/word/controller.h) for rich paragraphs, Markdown-to-Word construction (`OfficeDocument::CreateWordFromMarkdown` via `HuxerUI::Markdown`), OOXML `<w:lvlText>` multi-level & CJK/Roman/Alpha numbering, interactive `<w:sdt>` Content Controls (CheckBox/DropDown/DatePicker/PlainText), floating `WordShape` wrap/offsets, Mail Merge (`MERGEFIELD` + CSV batch + combined PDF), dynamic fields (`DATE`/`TITLE`/`AUTHOR`/`NUMWORDS`/`UpdateAllFields`), named styles, 1–4 multi-column sections, page-bottom footnotes & flowing endnotes, tables & nested tables, OMML/LaTeX 2D equations, TOC/captions/cross-references, comments, tracked changes, and Myers diff compare | `WordCanvasView`, `WordOutlineView` |
+| Excel (`.xlsx`) | [`Spreadsheet()`](include/huxerui/office/spreadsheet/controller.h) for formulas (`SUBTOTAL`, `REGEXMATCH`/`REGEXEXTRACT`/`REGEXREPLACE`, `LAMBDA`/`MAP`/`REDUCE`/`SCAN`/`BYROW`/`BYCOL`, `OFFSET`, `VSTACK`/`HSTACK`, `TAKE`/`DROP`, `CHOOSECOLS`/`CHOOSEROWS`, `TOCOL`/`TOROW`, `XLOOKUP`, `FILTER`, `SORT`, `UNIQUE`, `SEQUENCE`, `LET`, `XIRR`/`XNPV`, `CORREL`, `FORECAST.LINEAR`), `Worksheet::FormulaPrecedents`/`FormulaDependents` & Ribbon trace arrows, live colored formula reference highlights, structured tables (`Ctrl+T` / `xl/tables/table*.xml` + automatic `SUBTOTAL` totals row), Doughnut/Radar/Combo charts with data labels & OLS trendlines, multi-value column filter checklist, row/column outline grouping, interactive PivotTables & slicers, full conditional formatting (`DataBar`/`ColorScale`/`IconSet`/`TopN`/`BottomN`/`AboveAverage`/`TextContains`/`DuplicateValues`/`Formula`), sparklines, defined names, data validation, and freeze panes | `SpreadsheetGridView`, `SpreadsheetFormulaBar`, `SpreadsheetTabBar` |
+| PowerPoint (`.pptx`) | [`Presentation()`](include/huxerui/office/presentation/controller.h) for slides, real Morph transition interpolation (`Slide::InterpolateMorph`), cross-slide background audio HUD (`auto_play`/`loop`/`play_across_slides`), multi-layout Slide Master (`slideLayout*.xml`) & visual Slide Master edit mode, picture cropping (`SetElementCrop`), angled linear gradients (`<a:lin>`), snapping auto-rerouting `<p:cxnSp>` connectors (`stCxn`/`endCxn`), live slideshow `Lib-Media` audio/video playback, full Slide Master `<p:txStyles>` & placeholder inheritance, stage animation timeline playback preview & motion paths, editable SmartArt (5 auto-layouts), shapes, tables, charts, speaker notes, presenter mode with scrollable zoomable notes & ink annotations, and transitions | `SlideStageView`, `SlideThumbnailListView`, `SlideNotesView` |
 
 The three command handles follow the session when a new document is loaded. Use `AsWord()`,
 `AsWorkbook()`, or `AsPresentation()` on the document to inspect its model. Each returns `nullptr`
@@ -255,7 +256,7 @@ overwriting originals.
 
 [CMakeLists.txt](CMakeLists.txt) pins [Archive](https://github.com/HuxerUI/Lib-Archive) for ZIP I/O,
 [Charts](https://github.com/HuxerUI/Lib-Charts) for chart rendering,
-[Markdown](https://github.com/HuxerUI/Lib-Markdown) for the inspector,
+[Markdown](https://github.com/HuxerUI/Lib-Markdown) for the inspector and Markdown-to-Word import,
 [Media](https://github.com/HuxerUI/Lib-Media) for embedded video, and
 [Print](https://github.com/HuxerUI/Lib-Print) for system printing. If you supply your own targets,
 enable ZIP support in Archive and the Markdown view, and use a Charts revision that provides `ChartPainter`.
@@ -266,15 +267,16 @@ The [private permissive-licensed dependencies](cmake/OfficeDependencies.cmake) (
 - [mbedTLS 3.6.8 LTS](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8) (Apache-2.0) — ECMA-376 Agile Encryption (`mbedcrypto`)
 - [HarfBuzz 11.0.1](https://github.com/harfbuzz/harfbuzz/releases/tag/11.0.1) (MIT) — CJK/OTF/TTF PDF font subsetting
 - [MicroTeX](https://github.com/NanoMichael/MicroTeX) (MIT) + [tinyxml2 11.0.0](https://github.com/leethomason/tinyxml2) (Zlib) — 2D OMML/LaTeX math layout
-- [PCRE2 10.49](https://github.com/PCRE2Project/pcre2/releases/tag/pcre2-10.49) (BSD-3) — UTF-8 regex search & replace with ReDoS limits
+- [PCRE2 10.49](https://github.com/PCRE2Project/pcre2/releases/tag/pcre2-10.49) (BSD-3) — UTF-8 regex search, replace, and Excel `REGEX*` functions with ReDoS limits
 - [rapidcsv 9.09](https://github.com/d99kris/rapidcsv) (BSD-3) — RFC 4180 CSV/TSV import
 - [dtl 1.21](https://github.com/cubicdaiya/dtl) (BSD-3) — Myers O(ND) Word document comparison
 - [stb_image / stb_image_write](https://github.com/nothings/stb) (MIT/Public Domain) — PDF image XObjects & PNG slide rendering
 
 ## Desktop preview
 
-[HuxerUI Office](examples/preview) is a sample application with multiple document tabs, a ribbon,
-search, printing, and an inspector. [GitHub Releases](https://github.com/HuxerUI/Lib-Office/releases)
+[HuxerUI Office](examples/preview) is a sample application with multiple document tabs, Light/Dark/EyeCare
+chrome synchronization, unsaved-change protection, auto-recovery drafts, `.docx`/`.xlsx`/`.pptx`/`.docm`/`.xlsm`/`.pptm`/`.csv`/`.tsv`/`.md`
+file opening and drag-and-drop, a ribbon, search, printing, and an inspector. [GitHub Releases](https://github.com/HuxerUI/Lib-Office/releases)
 provides the installers and [`SHA256SUMS.txt`](https://github.com/HuxerUI/Lib-Office/releases/latest/download/SHA256SUMS.txt).
 
 | Platform | Download | Notes |
