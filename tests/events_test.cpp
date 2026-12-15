@@ -1469,6 +1469,143 @@ void TestP2RibbonAndInspectorExposuresUi() {
   EXPECT(phase810_ui_ctrl.Presentation().SlideMasterEditMode());
 }
 
+OfficeController responsive_ui_ctrl;
+
+View ResponsiveUiWorkspace() {
+  responsive_ui_ctrl = UseOfficeController();
+  OfficeViewOptions opts;
+  opts.presentation.show_thumbnails = true;
+  opts.word.show_ruler = true;
+  return Column {
+    OfficeRibbonView(responsive_ui_ctrl),
+    OfficeView(responsive_ui_ctrl, opts),
+    OfficeStatusBar(responsive_ui_ctrl),
+  }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+void TestResponsiveExpandedMediumCompactWordUi() {
+  responsive_ui_ctrl = OfficeController{};
+  Application app(ResponsiveUiWorkspace, {.show_debug_overlay = false});
+  UiTest ui(app, {.viewport = {1200, 800}, .resource_provider = std::make_shared<OfficeResources>()});
+
+  auto doc = OfficeDocument::CreateWord("ResponsiveWord");
+  doc.AsWord()->blocks.push_back(DocumentBlock{
+      .kind = BlockKind::Paragraph,
+      .paragraph = OfficeParagraph{.runs = {OfficeRun{.text = "Chapter One"}}, .heading_level = 1}});
+  doc.AsWord()->blocks.push_back(DocumentBlock{
+      .kind = BlockKind::Paragraph,
+      .paragraph = OfficeParagraph{.runs = {OfficeRun{.text = "Mobile responsive layout test body."}}}});
+  responsive_ui_ctrl.Load(std::move(doc));
+  ui.Pump();
+
+  // 1. Expanded (1200x800): untouched desktop Ribbon & StatusBar
+  EXPECT(ui.Find(UiSelector::Text("Home")).Exists());
+  EXPECT(ui.Find(UiSelector::Text("Layout")).Exists());
+  EXPECT(!ui.Find(UiSelector::Key("office.ribbon.medium")).Exists());
+  EXPECT(!ui.Find(UiSelector::Key("office.ribbon.compact")).Exists());
+  EXPECT(!ui.Find(UiSelector::Key("office.statusbar.compact")).Exists());
+
+  // 2. Medium (720x800): single-row Tablet toolbar + compact status bar
+  ui.SetWindowMetrics({.viewport = {720, 800}});
+  ui.Pump();
+  EXPECT(ui.Find(UiSelector::Key("office.ribbon.medium")).Exists());
+  EXPECT(ui.Find(UiSelector::Key("office.statusbar.medium")).Exists());
+  EXPECT(!ui.Find(UiSelector::Key("office.ribbon.compact")).Exists());
+
+  // 3. Compact (390x844): Mobile top bar + read-first toggle + bottom 5-action bar + reflow toggle
+  ui.SetWindowMetrics({.viewport = {390, 844}});
+  ui.Pump();
+  EXPECT(ui.Find(UiSelector::Key("office.ribbon.compact")).Exists());
+  EXPECT(ui.Find(UiSelector::Key("office.statusbar.compact")).Exists());
+  EXPECT(ui.Find(UiSelector::Key("office.view.word.compact")).Exists());
+  EXPECT(!responsive_ui_ctrl.CompactEditMode());
+
+  // Tap Edit -> enters CompactEditMode()
+  ui.Find(UiSelector::Key("office.mobile.top.edit_toggle")).Tap();
+  ui.Pump();
+  EXPECT(responsive_ui_ctrl.CompactEditMode());
+
+  // Tap Mobile Reflow pill -> toggles WordLayoutMode::WebFlow <-> PageLayout
+  const WordLayoutMode before_lm = responsive_ui_ctrl.Word().LayoutMode();
+  ui.Find(UiSelector::Key("office.mobile.top.reflow")).Tap();
+  ui.Pump();
+  EXPECT(responsive_ui_ctrl.Word().LayoutMode() != before_lm);
+
+  // Tap Bottom Format & View buttons -> open Bottom Sheets without crashing
+  ui.Find(UiSelector::Key("office.mobile.bottom.format")).Tap();
+  ui.Pump();
+  EXPECT(ui.Find(UiSelector::Text("Font Size")).Exists());
+  ui.PressKey(Key::Escape);
+  ui.Pump();
+
+  ui.Find(UiSelector::Key("office.mobile.bottom.view")).Tap();
+  ui.Pump();
+  EXPECT(ui.Find(UiSelector::Text("Light")).Exists());
+  ui.PressKey(Key::Escape);
+  ui.Pump();
+
+  // 4. Explicit OfficeLayoutMode::Expanded override forces desktop UI even at 390x844
+  responsive_ui_ctrl.SetLayoutMode(OfficeLayoutMode::Expanded);
+  ui.Pump();
+  EXPECT(!ui.Find(UiSelector::Key("office.ribbon.compact")).Exists());
+  EXPECT(ui.Find(UiSelector::Text("Home")).Exists());
+  EXPECT(ui.Find(UiSelector::Text("Insert")).Exists());
+
+  // Restore Auto -> returns to Compact
+  responsive_ui_ctrl.SetLayoutMode(OfficeLayoutMode::Auto);
+  ui.Pump();
+  EXPECT(ui.Find(UiSelector::Key("office.ribbon.compact")).Exists());
+}
+
+void TestResponsiveCompactExcelAndPptTouchUi() {
+  responsive_ui_ctrl = OfficeController{};
+  Application app(ResponsiveUiWorkspace, {.show_debug_overlay = false});
+  UiTest ui(app, {.viewport = {390, 844}, .resource_provider = std::make_shared<OfficeResources>()});
+
+  // 1. Excel Compact: read-first hides formula bar; tapping Edit reveals bottom formula bar + quick formula chips
+  auto wb = OfficeDocument::CreateWorkbook("MobileSheet");
+  wb.SetCellInput(0, 1, 1, "10");
+  wb.SetCellInput(0, 2, 1, "20");
+  responsive_ui_ctrl.Load(std::move(wb));
+  responsive_ui_ctrl.Spreadsheet().SelectCell(3, 1);
+  ui.Pump();
+
+  EXPECT(ui.Find(UiSelector::Key("office.view.sheet.compact")).Exists());
+  EXPECT(!responsive_ui_ctrl.CompactEditMode());
+  EXPECT(!ui.Find(UiSelector::Key("office.mobile.formula_bar")).Exists());
+
+  ui.Find(UiSelector::Key("office.mobile.top.edit_toggle")).Tap();
+  ui.Pump();
+  EXPECT(responsive_ui_ctrl.CompactEditMode());
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.formula_bar")).Exists());
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.fx.chip.SUM(")).Exists());
+
+  ui.Find(UiSelector::Key("office.mobile.fx.chip.SUM(")).Tap();
+  ui.Pump();
+  EXPECT(responsive_ui_ctrl.Spreadsheet().ActiveFormulaDraft() == "=SUM(");
+  responsive_ui_ctrl.Spreadsheet().SetFormulaEditingDraft(false, {});
+
+  // 2. PPT Compact: horizontal bottom filmstrip replaces left thumbnail sidebar; tapping thumbnail & "+" works
+  responsive_ui_ctrl.Load(OfficeDocument::CreatePresentation("MobileDeck"));
+  responsive_ui_ctrl.Presentation().AddSlide("Second Slide", "Details");
+  responsive_ui_ctrl.Presentation().SetActiveSlide(0);
+  ui.Pump();
+
+  EXPECT(ui.Find(UiSelector::Key("office.view.slide.compact")).Exists());
+  EXPECT(ui.Find(UiSelector::Key("office.slide.filmstrip")).Exists());
+  EXPECT(ui.Find(UiSelector::Key("office.slide.filmstrip.0")).Exists());
+  EXPECT(ui.Find(UiSelector::Key("office.slide.filmstrip.1")).Exists());
+
+  ui.Find(UiSelector::Key("office.slide.filmstrip.1")).Tap();
+  ui.Pump();
+  EXPECT(responsive_ui_ctrl.Presentation().ActiveSlideIndex() == 1);
+
+  const std::size_t before_slides = responsive_ui_ctrl.Document()->AsPresentation()->slides.size();
+  ui.Find(UiSelector::Key("office.slide.filmstrip.add")).Tap();
+  ui.Pump();
+  EXPECT(responsive_ui_ctrl.Document()->AsPresentation()->slides.size() == before_slides + 1);
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -1502,3 +1639,5 @@ TEST_CASE("UI: Phase 8-10 Ribbon, Inspector, and SlideStage controls", "[ui][rib
 TEST_CASE("UI: Excel live colored formula reference highlights and REGEX autocomplete", "[ui][spreadsheet][formula]") { TestExcelFormulaReferenceHighlightsAndAutocompleteUi(); }
 TEST_CASE("UI: PPT Presenter View notes zoom and Picture Crop Inspector", "[ui][presentation][crop]") { TestPptPresenterViewScrollNotesAndPictureCropUi(); }
 TEST_CASE("UI: P2 Ribbon and Inspector exposures (CrossRef, NestedTable, Sparkline, Name, Audio, Master, Path)", "[ui][ribbon][inspector]") { TestP2RibbonAndInspectorExposuresUi(); }
+TEST_CASE("UI: Responsive Expanded, Medium, Compact, bottom sheets, and OfficeLayoutMode override", "[ui][responsive]") { TestResponsiveExpandedMediumCompactWordUi(); }
+TEST_CASE("UI: Responsive Compact Excel formula chips and PPT horizontal filmstrip", "[ui][responsive]") { TestResponsiveCompactExcelAndPptTouchUi(); }
