@@ -11,9 +11,6 @@ endif ()
 project(office VERSION 0.2.0 LANGUAGES NONE)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/HuxerUIProject.cmake")
-if (HUXERUI_PROJECT_PLAN_ONLY)
-    return()
-endif ()
 
 file(GLOB_RECURSE LIBRARY_SOURCE_FILES CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
@@ -21,31 +18,20 @@ file(GLOB_RECURSE LIBRARY_SOURCE_FILES CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cxx"
 )
 
-if (COMMAND huxerui_add_resources)
-    huxerui_add_library(huxerui_office
-            SOURCES
-                ${LIBRARY_SOURCE_FILES}
-    )
-    if (NOT HUXERUI_LIBRARY_GRAPH_ONLY)
-        huxerui_add_resources(huxerui_office
-                ROOT
-                    resources
-                NAMESPACE
-                    huxerui_office
-        )
-    endif ()
-else ()
-    huxerui_add_library(huxerui_office
-            SOURCES
-                ${LIBRARY_SOURCE_FILES}
-            RESOURCES
-                resources
-            RESOURCE_NAMESPACE
-                huxerui_office
-    )
-endif ()
+huxerui_add_library(huxerui_office
+        SOURCES
+            ${LIBRARY_SOURCE_FILES}
+        PUBLIC_INCLUDES
+            "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+            "$<INSTALL_INTERFACE:include>"
+)
 
 add_library(HuxerUI::Office ALIAS huxerui_office)
+
+huxerui_add_resources(huxerui_office
+        ROOT resources
+        NAMESPACE huxerui_office
+)
 
 # Reuse HuxerUI::Archive (pinned remote commit with O(1) indexed ZIP, memory/stream I/O, and entry streams).
 if (NOT TARGET HuxerUI::Archive)
@@ -127,10 +113,7 @@ if (TARGET zlibstatic)
 elseif (TARGET ZLIB::ZLIB)
     target_link_libraries(huxerui_office PRIVATE ZLIB::ZLIB)
 endif ()
-target_include_directories(huxerui_office PUBLIC
-        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
-        "$<INSTALL_INTERFACE:include>"
-        PRIVATE
+target_include_directories(huxerui_office PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 huxerui_office_attach_dependencies(huxerui_office)

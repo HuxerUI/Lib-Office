@@ -15,58 +15,47 @@ endif ()
 project(prism_office VERSION ${PRISM_OFFICE_VERSION} LANGUAGES NONE)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/HuxerUIProject.cmake")
-if (HUXERUI_PROJECT_PLAN_ONLY)
-    return()
-endif ()
 
 file(GLOB_RECURSE APP_SOURCE_FILES CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cc"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cxx"
 )
-if (NOT HUXERUI_LIBRARY_GRAPH_ONLY)
-    if (WIN32)
-        list(APPEND APP_SOURCE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/main.cpp")
-    elseif (APPLE AND NOT IOS)
-        list(APPEND APP_SOURCE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/platform/macos/main.cpp")
-    elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        list(APPEND APP_SOURCE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/platform/linux/main.cpp")
-    endif ()
+if (WIN32)
+    file(GLOB APP_PLATFORM_SOURCE_FILES CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/*.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/*.cc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/*.cxx"
+    )
+    list(APPEND APP_SOURCE_FILES ${APP_PLATFORM_SOURCE_FILES})
+elseif (APPLE AND NOT IOS)
+    file(GLOB APP_PLATFORM_SOURCE_FILES CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/macos/*.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/macos/*.cc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/macos/*.cxx"
+    )
+    list(APPEND APP_SOURCE_FILES ${APP_PLATFORM_SOURCE_FILES})
+elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    file(GLOB APP_PLATFORM_SOURCE_FILES CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/linux/*.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/linux/*.cc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/linux/*.cxx"
+    )
+    list(APPEND APP_SOURCE_FILES ${APP_PLATFORM_SOURCE_FILES})
 endif ()
 
-if (COMMAND huxerui_add_resources)
-    huxerui_add_app(prism_office
-            SOURCES
-                ${APP_SOURCE_FILES}
-            ${HUXERUI_APP_RESOURCE_OUTPUT_ARGUMENTS}
-            BUNDLE_NAME
-                "Prism Office"
-            BUNDLE_IDENTIFIER
-                "org.huxerui.prism.office"
-    )
-    if (NOT HUXERUI_LIBRARY_GRAPH_ONLY)
-        huxerui_add_resources(prism_office
-                ROOT
-                    resources
-                NAMESPACE
-                    app
-        )
-    endif ()
-else ()
-    huxerui_add_app(prism_office
-            SOURCES
-                ${APP_SOURCE_FILES}
-            RESOURCES
-                resources
-            RESOURCE_NAMESPACE
-                app
-            ${HUXERUI_APP_RESOURCE_OUTPUT_ARGUMENTS}
-            BUNDLE_NAME
-                "Prism Office"
-            BUNDLE_IDENTIFIER
-                "org.huxerui.prism.office"
-    )
-endif ()
+huxerui_add_app(prism_office
+        SOURCES
+            ${APP_SOURCE_FILES}
+        BUNDLE_NAME
+            "Prism Office"
+        BUNDLE_IDENTIFIER
+            "org.huxerui.prism.office"
+)
+huxerui_add_resources(prism_office
+        ROOT resources
+        NAMESPACE app
+)
 
 huxerui_configure_project_app(prism_office)
 
