@@ -2121,6 +2121,19 @@ View TitleTab(ImageResource icon, StringVariant title, bool active, bool dirty, 
       .OnClick(std::move(on_click));
 }
 
+ThemeDefinition MakeAppPopupTheme() {
+  PopupStyle style = PopupStyle::Default();
+  style.motion = PresentationMotion{
+      .initial_scale = 0.94F,
+      .slide_distance = 6.0F,
+      .enter = TweenSpec{.duration = 0.17, .easing = Easing::EaseOut},
+      .exit = TweenSpec{.duration = 0.13, .easing = Easing::EaseIn},
+  };
+  ThemeDefinition def;
+  def.Set(std::move(style));
+  return def;
+}
+
 ThemeDefinition MakeAppDrawerTheme(const ShellPalette& pal) {
   DrawerStyle style = DrawerStyle::Default();
   style.background = pal.surface;
@@ -2129,7 +2142,6 @@ ThemeDefinition MakeAppDrawerTheme(const ShellPalette& pal) {
   style.minimum_width = 248.0F;
   style.minimum_content_width = 10000.0F;
   style.modal_content_reveal = 48.0F;
-  style.edge_drag_width = 0.0F;
   style.corner_radius = 16.0F;
   style.motion = DrawerMotion{
       .open = TweenSpec{.duration = 0.28, .easing = Easing::EaseOut},
@@ -2251,16 +2263,13 @@ View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, Sh
                                 CrossAlign(CrossAxisAlignment::Stretch)))
               .Key("prism.mobile.more_popup")
               .With(
+                  PreventFocusChange{},
                   Frame{.width = 236.0F, .max_height = 380.0F},
                   Background(pal.surface),
                   Border(pal.border, 1.0F),
                   CornerRadius(12.0F),
                   Shadow{.color = Color::Rgb(15, 23, 42, 0.20F), .blur_radius = 20.0F},
-                  ScrollBar(),
-                  Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
-                      .Opacity(0.0F, 1.0F)
-                      .Scale(0.94F, 1.0F)
-                      .Offset({0.0F, -8.0F}, {}));
+                  ScrollBar());
         },
         PopupOptions{
             .placement = {AnchorSide::Below, AnchorAlignment::End},
@@ -2268,7 +2277,6 @@ View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, Sh
             .viewport_margin = 8.0F,
             .dismiss_on_outside_press = true,
             .dismiss_on_cancel = true,
-            .retain_anchor_focus = true,
         });
   };
 
@@ -2379,16 +2387,13 @@ View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, Sh
                                       CrossAlign(CrossAxisAlignment::Stretch)))
                     .Key("prism.mobile.doc_switcher_popup")
                     .With(
+                        PreventFocusChange{},
                         Frame{.width = 256.0F, .max_height = 360.0F},
                         Background(pal.surface),
                         Border(pal.border, 1.0F),
                         CornerRadius(12.0F),
                         Shadow{.color = Color::Rgb(15, 23, 42, 0.20F), .blur_radius = 20.0F},
-                        ScrollBar(),
-                        Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
-                            .Opacity(0.0F, 1.0F)
-                            .Scale(0.94F, 1.0F)
-                            .Offset({0.0F, -8.0F}, {}));
+                        ScrollBar());
               },
               PopupOptions{
                   .placement = {AnchorSide::Below, AnchorAlignment::Start},
@@ -2396,19 +2401,17 @@ View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, Sh
                   .viewport_margin = 8.0F,
                   .dismiss_on_outside_press = true,
                   .dismiss_on_cancel = true,
-                  .retain_anchor_focus = true,
               });
         }),
     icon_btn("prism.mobile.undo", app::images::undo, false, can_undo, [current] { current.Undo(); }),
     icon_btn("prism.mobile.redo", app::images::redo, false, can_redo, [current] { current.Redo(); }),
     icon_btn("prism.mobile.search", app::images::search, show_search, true, [show_search] { show_search = !show_search; }),
     icon_btn("prism.mobile.more", app::images::more, show_inspector, true, show_file_and_more_menu, more_anchor),
-  }.With(Grow(), Spacing(2.0F), Padding(EdgeInsets{.right = 2.0F}), CrossAlign(CrossAxisAlignment::Center));
+  }.With(PreventFocusChange{}, Grow(), Spacing(2.0F), Padding(EdgeInsets{.right = 2.0F}), CrossAlign(CrossAxisAlignment::Center));
 }
 
-} // namespace
-
-View App() {
+[[huxerui::composable]]
+View PrismOfficeAppRoot() {
   auto session_anchor = UseOfficeController();
   auto doc_tabs = UseState<DocumentTabs>({});
   auto open_queue = UseService<OpenQueue>();
@@ -2745,11 +2748,7 @@ View App() {
                   Border(pal.border, 1.0F),
                   CornerRadius(8.0F),
                   Shadow{.color = Color::Rgb(15, 23, 42, 0.18F), .blur_radius = 16.0F},
-                  CrossAlign(CrossAxisAlignment::Stretch),
-                  Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.15, .easing = Easing::EaseOut})}
-                      .Opacity(0.0F, 1.0F)
-                      .Scale(0.96F, 1.0F)
-                      .Offset({0.0F, -6.0F}, {}));
+                  CrossAlign(CrossAxisAlignment::Stretch));
             },
             PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
       });
@@ -2857,35 +2856,25 @@ View App() {
     }
     const bool outline_open = static_cast<bool>(show_word_outline) && fmt == DocumentFormat::Docx;
     const bool inspector_open = show_inspector;
+    View start_content = (fmt == DocumentFormat::Docx)
+        ? (outline_open
+               ? WordOutlineView(current)
+               : View(Column {}.Key("drawer.start.idle").With(Frame{.width = 248.0F}, Background(pal.surface))))
+        : View{};
     View end_content = inspector_open
         ? OfficeInspectorView(current)
         : View(Column {}.Key("drawer.end.idle").With(Frame{.width = 284.0F}, Background(pal.surface)));
-    if (fmt == DocumentFormat::Docx) {
-      View start_content = outline_open
-          ? WordOutlineView(current)
-          : View(Column {}.Key("drawer.start.idle").With(Frame{.width = 248.0F}, Background(pal.surface)));
-      return Theme {
-          MakeAppDrawerTheme(pal),
-          DrawerLayout(
-              OfficeView(current, view_opts),
-              StartDrawer(std::move(start_content))
-                  .Open(outline_open)
-                  .OnOpenChanged([show_word_outline](bool open) { show_word_outline = open; }),
-              EndDrawer(std::move(end_content))
-                  .Open(inspector_open)
-                  .OnOpenChanged([show_inspector](bool open) { show_inspector = open; }))
-              .Key("workspace.docx")
-              .With(Grow()),
-      };
-    }
     return Theme {
         MakeAppDrawerTheme(pal),
         DrawerLayout(
             OfficeView(current, view_opts),
+            StartDrawer(std::move(start_content))
+                .Open(outline_open)
+                .OnOpenChanged([show_word_outline](bool open) { show_word_outline = open; }),
             EndDrawer(std::move(end_content))
                 .Open(inspector_open)
                 .OnOpenChanged([show_inspector](bool open) { show_inspector = open; }))
-            .Key("workspace.standard")
+            .Key("workspace.drawer")
             .With(Grow()),
     };
   }();
@@ -3243,6 +3232,15 @@ View App() {
         unlock_pw = TextEditingValue::FromText("");
         resume_pending_queue();
       });
+}
+
+} // namespace
+
+View App() {
+  return Theme {
+      MakeAppPopupTheme(),
+      PrismOfficeAppRoot(),
+  };
 }
 
 const Application application{

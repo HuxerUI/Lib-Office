@@ -5,7 +5,7 @@
 #include <huxerui/view.h>
 
 #include <functional>
-#include <optional>
+#include <string>
 
 namespace huxerui::office::internal {
 
@@ -29,10 +29,6 @@ View BuildCompactTopBarView(OfficeController controller, OfficeRibbonCallbacks c
 View BuildMediumStatusBarView(OfficeController controller);
 
 View BuildCompactBottomBarView(OfficeController controller);
-
-View BuildCompactImeAccessoryBarView(OfficeController controller,
-                                     std::optional<ViewHandle> editor_focus_anchor = std::nullopt,
-                                     std::function<Rect(float)> editor_bar_anchor_rect = {});
 
 View BuildCompactSearchBarView(OfficeController controller, std::function<void()> on_close);
 

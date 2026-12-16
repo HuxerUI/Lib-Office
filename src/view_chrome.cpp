@@ -711,11 +711,7 @@ View OfficePopoverShell(View content, float width, const OfficePalette& pal) {
       Border(pal.border_strong, 1.0F),
       CornerRadius(7.0F),
       Shadow{.color = Color::Rgb(15, 23, 42, 0.14F), .blur_radius = 14.0F},
-      CrossAlign(CrossAxisAlignment::Stretch),
-      Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.15, .easing = Easing::EaseOut})}
-          .Opacity(0.0F, 1.0F)
-          .Scale(0.96F, 1.0F)
-          .Offset({0.0F, -5.0F}, {}));
+      CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 static View BuildOfficeMenuRows(const PopupContext& ctx, const OfficePalette& pal,

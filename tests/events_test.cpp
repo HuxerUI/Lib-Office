@@ -1856,29 +1856,24 @@ void TestMobileKeyboardAccessoryBarAndDrawerSwitchUi() {
     auto outline_open = UseState(false);
     auto inspector_open = UseState(false);
     const DocumentFormat fmt = ctrl.Format();
+    View start_content = (fmt == DocumentFormat::Docx)
+                             ? (static_cast<bool>(outline_open)
+                                    ? WordOutlineView(ctrl)
+                                    : View(Column {}.Key("test.drawer.start.idle").With(Frame{.width = 240.0F})))
+                             : View{};
     View end_content = static_cast<bool>(inspector_open)
                            ? OfficeInspectorView(ctrl)
                            : View(Column {}.Key("test.drawer.end.idle").With(Frame{.width = 280.0F}));
-    View body = (fmt == DocumentFormat::Docx)
-        ? View(DrawerLayout(
-              OfficeView(ctrl),
-              StartDrawer(static_cast<bool>(outline_open)
-                              ? WordOutlineView(ctrl)
-                              : View(Column {}.Key("test.drawer.start.idle").With(Frame{.width = 240.0F})))
-                  .Open(outline_open)
-                  .OnOpenChanged([outline_open](bool o) { outline_open = o; }),
-              EndDrawer(std::move(end_content))
-                  .Open(inspector_open)
-                  .OnOpenChanged([inspector_open](bool o) { inspector_open = o; }))
-              .Key("test.ws.docx")
-              .With(Grow()))
-        : View(DrawerLayout(
-              OfficeView(ctrl),
-              EndDrawer(std::move(end_content))
-                  .Open(inspector_open)
-                  .OnOpenChanged([inspector_open](bool o) { inspector_open = o; }))
-              .Key("test.ws.other")
-              .With(Grow()));
+    View body = DrawerLayout(
+                    OfficeView(ctrl),
+                    StartDrawer(std::move(start_content))
+                        .Open(outline_open)
+                        .OnOpenChanged([outline_open](bool o) { outline_open = o; }),
+                    EndDrawer(std::move(end_content))
+                        .Open(inspector_open)
+                        .OnOpenChanged([inspector_open](bool o) { inspector_open = o; }))
+                    .Key("test.ws.drawer")
+                    .With(Grow());
     return Column {
       OfficeRibbonView(ctrl),
       std::move(body),
@@ -1889,7 +1884,7 @@ void TestMobileKeyboardAccessoryBarAndDrawerSwitchUi() {
   Application app(drawer_workspace, {.show_debug_overlay = false});
   UiTest ui(app, {.viewport = {390, 844}, .resource_provider = std::make_shared<OfficeResources>()});
 
-  // 1. Load Word -> switch to Excel -> switch to PPT inside Compact DrawerLayout without empty StartDrawer error
+  // 1. Load Word -> verify PreventFocusChange keeps editor focus across bottom IME bar, anchored Popups, and top Undo bar
   auto word_doc = OfficeDocument::CreateWord("ImeDoc");
   word_doc.AsWord()->blocks.push_back(DocumentBlock{
       .kind = BlockKind::Paragraph,
@@ -1897,14 +1892,13 @@ void TestMobileKeyboardAccessoryBarAndDrawerSwitchUi() {
   responsive_ui_ctrl.Load(std::move(word_doc));
   ui.PumpAndSettle();
 
-  // Focus Word surface first and verify tapping the embedded IME accessory bar preserves editor focus & TextInput session!
   const Rect word_box = ui.Find(UiSelector::Key("office.mobile.gesture_surface")).One().bounds;
   ui.TapAt({word_box.x + 80.0F, word_box.y + 40.0F}, {.device_kind = PointerDeviceKind::Touch, .pointer_id = 71});
   ui.Pump(std::chrono::milliseconds(250));
   ui.Pump();
   EXPECT(ui.ActiveTextInput().has_value());
 
-  // Show keyboard -> Keyboard Accessory Bar appears inside Word's focusable subtree!
+  // Show keyboard -> Keyboard Accessory Bar renders in OfficeStatusBar with PreventFocusChange{}
   ui.SetWindowMetrics(WindowMetrics{.viewport = {390.0F, 540.0F}, .keyboard_bounds = Rect{0.0F, 540.0F, 390.0F, 304.0F}});
   ui.Pump(std::chrono::milliseconds(250));
   ui.Pump();
@@ -1914,7 +1908,7 @@ void TestMobileKeyboardAccessoryBarAndDrawerSwitchUi() {
   EXPECT(ui.Find(UiSelector::Key("office.mobile.ime.insert")).Exists());
   EXPECT(ui.Find(UiSelector::Key("office.mobile.ime.dismiss")).Exists());
 
-  // Tapping Bold on the IME accessory bar applies formatting immediately WITHOUT losing focus / ending TextInput!
+  // Tapping Bold on the IME accessory bar applies formatting WITHOUT losing focus / ending TextInput!
   const bool was_bold = responsive_ui_ctrl.Word().ActiveRunStyle().bold;
   ui.Find(UiSelector::Key("office.mobile.ime.bold")).Tap();
   ui.Pump(std::chrono::milliseconds(250));
@@ -1923,11 +1917,31 @@ void TestMobileKeyboardAccessoryBarAndDrawerSwitchUi() {
   EXPECT(ui.ActiveTextInput().has_value());
   EXPECT(ui.Find(UiSelector::Key("office.mobile.ime_bar")).Exists());
 
-  // Tapping Format / Insert on the IME accessory bar opens anchored Popups above the bar WITHOUT losing focus!
+  // Tapping Bullet list mutates document and pushes Undo; tapping Top Bar Undo (PreventFocusChange{}) reverts WITHOUT losing focus!
+  ui.Find(UiSelector::Key("office.mobile.ime.bullet")).Tap();
+  ui.Pump(std::chrono::milliseconds(250));
+  ui.Pump();
+  EXPECT(responsive_ui_ctrl.CanUndo());
+  EXPECT(ui.ActiveTextInput().has_value());
+  const Rect undo_redo_box = ui.Find(UiSelector::Key("office.mobile.top.undo_redo")).One().bounds;
+  ui.TapAt({undo_redo_box.x + 18.0F, undo_redo_box.y + undo_redo_box.height * 0.5F},
+           {.device_kind = PointerDeviceKind::Touch, .pointer_id = 72});
+  ui.Pump(std::chrono::milliseconds(250));
+  ui.Pump();
+  EXPECT(!responsive_ui_ctrl.CanUndo());
+  EXPECT(ui.ActiveTextInput().has_value());
+
+  // Tapping leftmost Format button (inside default 24dp drawer edge zone!) opens Popup AND tapping inside it preserves focus!
   ui.Find(UiSelector::Key("office.mobile.ime.format")).Tap();
   ui.Pump(std::chrono::milliseconds(250));
   ui.Pump();
   EXPECT(ui.Find(UiSelector::Key("office.mobile.popup.format")).Exists());
+  EXPECT(ui.ActiveTextInput().has_value());
+  const double pt_before = responsive_ui_ctrl.Word().ActiveRunStyle().font_size_pt.value_or(11.0);
+  ui.Find(UiSelector::Text("+")).Tap();
+  ui.Pump(std::chrono::milliseconds(250));
+  ui.Pump();
+  EXPECT(responsive_ui_ctrl.Word().ActiveRunStyle().font_size_pt.value_or(11.0) > pt_before);
   EXPECT(ui.ActiveTextInput().has_value());
   ui.PressKey(Key::Escape);
   ui.Pump(std::chrono::milliseconds(250));
@@ -1942,13 +1956,24 @@ void TestMobileKeyboardAccessoryBarAndDrawerSwitchUi() {
   ui.Pump(std::chrono::milliseconds(250));
   ui.Pump();
 
-  // 2. Switch to Excel and PPT cleanly in Compact DrawerLayout (regression for StartDrawer empty view crash)
+  // 2. Switch to Excel and PPT cleanly in single DrawerLayout with StartDrawer(View{}) omission
   auto wb = OfficeDocument::CreateWorkbook("SwitchSheet");
   wb.SetCellInput(0, 1, 1, "100");
   responsive_ui_ctrl.Load(std::move(wb));
   ui.PumpAndSettle();
   EXPECT(ui.Find(UiSelector::Key("office.mobile.ime_bar")).Exists());
   EXPECT(ui.Find(UiSelector::Key("office.mobile.ime.autosum")).Exists());
+
+  // Focusing Excel's formula TextField and tapping IME Bold preserves TextField focus via PreventFocusChange{}!
+  ui.Find(UiSelector::Key("office.mobile.fx.input")).Tap();
+  ui.Pump(std::chrono::milliseconds(250));
+  ui.Pump();
+  EXPECT(ui.Find(UiSelector::Key("office.mobile.fx.chips")).Exists());
+  EXPECT(ui.ActiveTextInput().has_value());
+  ui.Find(UiSelector::Key("office.mobile.ime.bold")).Tap();
+  ui.Pump(std::chrono::milliseconds(250));
+  ui.Pump();
+  EXPECT(ui.ActiveTextInput().has_value());
 
   auto deck = OfficeDocument::CreatePresentation("SwitchDeck");
   responsive_ui_ctrl.Load(std::move(deck));

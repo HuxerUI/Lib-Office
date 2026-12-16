@@ -1,5 +1,4 @@
 #include "internal/view_surfaces.h"
-#include "internal/view_mobile.h"
 #include "internal/comments.h"
 #include "internal/controller_access.h"
 #include "internal/microtex_backend.h"
@@ -2083,8 +2082,6 @@ struct WordEditorState {
   std::shared_ptr<Clipboard> clipboard;
   ViewHandle editor_handle;
   WindowHandle window;
-  float ime_bar_height = 0.0F;
-  float viewport_height = 600.0F;
   bool last_ctx_is_table = false;
   std::size_t last_ctx_block = 0;
   std::size_t last_ctx_row = 0;
@@ -3326,7 +3323,6 @@ public:
   PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer& measurer) override {
     const Rect bounds = node.ContentBounds();
     if (bounds.width <= 0.0F) return PaintInvalidation::None;
-    shared_->viewport_height = bounds.height;
     client_->AttachNode(node);
     client_->SetViewportOrigin({bounds.x, bounds.y});
 
@@ -3439,9 +3435,6 @@ public:
 
     const bool scroll_changed = (std::fabs(observed_scroll_ - cur_scroll) > 0.25F) ||
                                 (std::fabs(observed_scroll_x_ - cur_scroll_x) > 0.25F);
-    if (scroll_changed) {
-      last_scroll_move_time_ = std::chrono::steady_clock::now();
-    }
     const bool changed = needs_layout || observed_doc_rev_ != d_rev || observed_ui_rev_ != u_rev ||
                          observed_local_rev_ != l_rev || scroll_changed;
     if (observed_doc_rev_ != d_rev || observed_ui_rev_ != u_rev || observed_local_rev_ != l_rev) {
@@ -3529,10 +3522,6 @@ public:
 
   PointerResult OnPointer(ViewNode& node, const PointerEvent& event) override {
     if (!client_->Layout().valid) return PointerResult::Ignored;
-    if (shared_->ime_bar_height > 0.0F &&
-        event.position.y >= std::max(0.0F, node.ContentBounds().height - shared_->ime_bar_height)) {
-      return PointerResult::Ignored;
-    }
     const bool is_touch = (event.device_kind == PointerDeviceKind::Touch);
     if (is_touch && event.type == PointerEventType::Down) {
       const bool second_finger =
@@ -3575,8 +3564,7 @@ public:
         const float dy = event.position.y - tap.down_pos.y;
         const double held_ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - tap.down_time).count();
-        const bool clean_tap = !tap.was_flinging &&
-                               (dx * dx + dy * dy < 25.0F) &&
+        const bool clean_tap = (dx * dx + dy * dy < 25.0F) &&
                                (sdx < 1.0F && sdy < 1.0F) &&
                                (held_ms < 360.0);
         if (!clean_tap) {
@@ -3811,18 +3799,14 @@ public:
         }
 
         if (is_touch) {
-          const auto now_t = std::chrono::steady_clock::now();
-          const double since_scroll_ms = std::chrono::duration<double, std::milli>(
-              now_t - last_scroll_move_time_).count();
           pending_touch_tap_ = PendingTouchTap{
               .pointer_id = event.pointer_id,
               .down_pos = event.position,
               .down_scroll_x = shared_->scroll_x.Metrics().offset,
               .down_scroll_y = shared_->scroll.Metrics().offset,
-              .down_time = now_t,
+              .down_time = std::chrono::steady_clock::now(),
               .click_count = click_count_,
               .shift = event.modifiers.shift,
-              .was_flinging = (since_scroll_ms >= 0.0 && since_scroll_ms < 140.0),
           };
           return PointerResult::Observe;
         }
@@ -4020,9 +4004,7 @@ public:
     if (!doc || !doc->AsWord()) return;
     const WordDocument& word = *doc->AsWord();
 
-    const Rect full_bounds = node.ContentBounds();
-    const Rect bounds{full_bounds.x, full_bounds.y, full_bounds.width,
-                      std::max(0.0F, full_bounds.height - shared_->ime_bar_height)};
+    const Rect bounds = node.ContentBounds();
     const float scroll_x = shared_->scroll_x.Metrics().offset;
     const float scroll_y = shared_->scroll.Metrics().offset;
     const Rect visible{scroll_x, scroll_y, bounds.width, bounds.height};
@@ -4953,7 +4935,6 @@ private:
   bool observed_tracked_ = true;
   float observed_scroll_ = 0.0F;
   float observed_scroll_x_ = 0.0F;
-  std::chrono::steady_clock::time_point last_scroll_move_time_{};
   struct TableResizeDrag {
     std::int64_t pointer_id = 0;
     std::size_t block_index = 0;
@@ -5002,7 +4983,6 @@ private:
     std::chrono::steady_clock::time_point down_time{};
     int click_count = 1;
     bool shift = false;
-    bool was_flinging = false;
   };
   std::optional<PendingTouchTap> pending_touch_tap_;
 };
@@ -5075,39 +5055,21 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
   shared->editor_handle = editor_handle;
   shared->window = win;
 
-  const ViewportClass vp = ResolveOfficeViewport(controller);
-  const std::optional<Rect> kb = win.KeyboardBounds();
-  const bool show_embedded_ime_bar = (vp == ViewportClass::Compact && options.editable &&
-                                      kb.has_value() && kb->height > 1.0F);
-  shared->ime_bar_height = show_embedded_ime_bar ? 44.0F : 0.0F;
-
   const float h_val = content_h;
   const float w_val = content_w;
   const PointerCursorKind cur_cursor = cursor_kind;
   auto drop_tasks = UseTaskScope();
-  View scroll_body = ScrollView(
-                         Canvas([](PaintContext&, Size) {}).With(Frame{
-                             .width = std::max(1.0F, w_val),
-                             .height = std::max(600.0F, h_val),
-                         }))
-                         .ScrollBothAxes()
-                         .FillViewport()
-                         .Controller(Axis::Vertical, scroll)
-                         .Controller(Axis::Horizontal, scroll_x)
-                         .With(ScrollBar(), Grow(), Background(Color::Transparent()));
-
-  Views editor_children;
-  editor_children.Add(std::move(scroll_body));
-  if (show_embedded_ime_bar) {
-    editor_children.Add(BuildCompactImeAccessoryBarView(
-        controller, editor_handle,
-        [shared](float x) -> Rect {
-          return Rect{x, std::max(0.0F, shared->viewport_height - 44.0F), 36.0F, 44.0F};
-        }));
-  }
-
   return Column {
-    std::move(editor_children),
+    ScrollView(
+        Canvas([](PaintContext&, Size) {}).With(Frame{
+            .width = std::max(1.0F, w_val),
+            .height = std::max(600.0F, h_val),
+        }))
+        .ScrollBothAxes()
+        .FillViewport()
+        .Controller(Axis::Vertical, scroll)
+        .Controller(Axis::Horizontal, scroll_x)
+        .With(ScrollBar(), Grow(), Background(Color::Transparent())),
   }.With(
       Grow(),
       CrossAlign(CrossAxisAlignment::Stretch),

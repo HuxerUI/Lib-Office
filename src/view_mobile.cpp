@@ -70,6 +70,14 @@ ThemeDefinition MakeSheetTheme(const OfficePalette& pal) {
   style.exit = TweenSpec{.duration = 0.18, .easing = Easing::EaseIn};
   ThemeDefinition def;
   def.Set(std::move(style));
+  PopupStyle popup_style = PopupStyle::Default();
+  popup_style.motion = PresentationMotion{
+      .initial_scale = 0.94F,
+      .slide_distance = 6.0F,
+      .enter = TweenSpec{.duration = 0.17, .easing = Easing::EaseOut},
+      .exit = TweenSpec{.duration = 0.13, .easing = Easing::EaseIn},
+  };
+  def.Set(std::move(popup_style));
   return def;
 }
 
@@ -643,6 +651,7 @@ View FormatPopupCard(PopupContext ctx, OfficeController controller) {
   return Column { std::move(body) }
       .Key("office.mobile.popup.format")
       .With(
+          PreventFocusChange{},
           Frame{.width = 304.0F},
           Spacing(8.0F),
           Padding(12.0F),
@@ -650,11 +659,7 @@ View FormatPopupCard(PopupContext ctx, OfficeController controller) {
           Border(pal.hairline, 1.0F),
           CornerRadius(14.0F),
           Shadow{.color = Color::Rgb(15, 23, 42, 0.22F), .blur_radius = 18.0F},
-          CrossAlign(CrossAxisAlignment::Stretch),
-          Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
-              .Opacity(0.0F, 1.0F)
-              .Scale(0.94F, 1.0F)
-              .Offset({0.0F, 10.0F}, {}));
+          CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -715,6 +720,7 @@ View InsertPopupCard(PopupContext ctx, OfficeController controller) {
   return Column { std::move(body) }
       .Key("office.mobile.popup.insert")
       .With(
+          PreventFocusChange{},
           Frame{.width = 296.0F},
           Spacing(8.0F),
           Padding(12.0F),
@@ -722,11 +728,7 @@ View InsertPopupCard(PopupContext ctx, OfficeController controller) {
           Border(pal.hairline, 1.0F),
           CornerRadius(14.0F),
           Shadow{.color = Color::Rgb(15, 23, 42, 0.22F), .blur_radius = 18.0F},
-          CrossAlign(CrossAxisAlignment::Stretch),
-          Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
-              .Opacity(0.0F, 1.0F)
-              .Scale(0.94F, 1.0F)
-              .Offset({0.0F, 10.0F}, {}));
+          CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -833,13 +835,11 @@ View CompactTopBarInner(OfficeController controller, OfficeRibbonCallbacks callb
         CrossAlign(CrossAxisAlignment::Center)),
     Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
   }.Key("office.ribbon.compact")
-      .With(CrossAlign(CrossAxisAlignment::Stretch));
+      .With(PreventFocusChange{}, CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
-View CompactImeAccessoryBarInner(OfficeController controller,
-                                 std::optional<ViewHandle> editor_focus_anchor,
-                                 std::function<Rect(float)> editor_bar_anchor_rect) {
+View CompactImeAccessoryBarInner(OfficeController controller) {
   const DocumentFormat fmt = controller.Format();
   const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
   auto popup = UsePopup();
@@ -888,35 +888,31 @@ View CompactImeAccessoryBarInner(OfficeController controller,
     return btn;
   };
 
-  auto show_ime_popup = [popup, editor_focus_anchor, editor_bar_anchor_rect](
-                            const ViewHandle& fallback_anchor, float approx_x, PopupFactory factory) {
-    const PopupOptions opts{
-        .placement = {AnchorSide::Above, AnchorAlignment::Start},
-        .gap = 8.0F,
-        .viewport_margin = 8.0F,
-        .dismiss_on_outside_press = true,
-        .dismiss_on_cancel = true,
-        .retain_anchor_focus = true,
-    };
-    if (editor_focus_anchor.has_value() && editor_bar_anchor_rect) {
-      popup.ShowAtAnchor(*editor_focus_anchor, editor_bar_anchor_rect(approx_x), std::move(factory), opts);
-    } else {
-      popup.Show(fallback_anchor, std::move(factory), opts);
-    }
+  auto show_ime_popup = [popup](const ViewHandle& anchor, PopupFactory factory) {
+    popup.Show(
+        anchor,
+        std::move(factory),
+        PopupOptions{
+            .placement = {AnchorSide::Above, AnchorAlignment::Start},
+            .gap = 8.0F,
+            .viewport_margin = 8.0F,
+            .dismiss_on_outside_press = true,
+            .dismiss_on_cancel = true,
+        });
   };
 
   Views tools;
   tools.Add(ime_icon_btn(
       "office.mobile.ime.format", IconKind::Brush, false,
       [show_ime_popup, ime_fmt_anchor, controller] {
-        show_ime_popup(ime_fmt_anchor, 6.0F,
+        show_ime_popup(ime_fmt_anchor,
                        [controller](PopupContext ctx) -> View { return FormatPopupCard(ctx, controller); });
       },
       ime_fmt_anchor));
   tools.Add(ime_icon_btn(
       "office.mobile.ime.insert", IconKind::ParaPlus, false,
       [show_ime_popup, ime_ins_anchor, controller] {
-        show_ime_popup(ime_ins_anchor, 45.0F,
+        show_ime_popup(ime_ins_anchor,
                        [controller](PopupContext ctx) -> View { return InsertPopupCard(ctx, controller); });
       },
       ime_ins_anchor));
@@ -967,7 +963,7 @@ View CompactImeAccessoryBarInner(OfficeController controller,
   return Column {
     Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
     Row {
-      ScrollView(Row { std::move(tools) }.With(Spacing(3.0F), Padding(EdgeInsets{.right = 6.0F, .left = 10.0F}),
+      ScrollView(Row { std::move(tools) }.With(Spacing(3.0F), Padding(EdgeInsets::Symmetric(6.0F, 0.0F)),
                                                CrossAlign(CrossAxisAlignment::Center)))
           .ScrollAxis(Axis::Horizontal)
           .With(Grow(), Frame{.height = 42.0F}),
@@ -987,6 +983,7 @@ View CompactImeAccessoryBarInner(OfficeController controller,
            CrossAlign(CrossAxisAlignment::Center)),
   }.Key("office.mobile.ime_bar")
       .With(
+          PreventFocusChange{},
           Background(pal.surface),
           CrossAlign(CrossAxisAlignment::Stretch),
           Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.16, .easing = Easing::EaseOut})}
@@ -1003,10 +1000,7 @@ View CompactBottomBarInner(OfficeController controller) {
 
   const std::optional<Rect> kb = win.KeyboardBounds();
   if (kb.has_value() && kb->height > 1.0F) {
-    if (fmt == DocumentFormat::Docx && controller.CompactEditMode()) {
-      return Column {}.Key("office.statusbar.compact.word_ime_owned");
-    }
-    return CompactImeAccessoryBarInner(std::move(controller), std::nullopt, {});
+    return CompactImeAccessoryBarInner(std::move(controller));
   }
 
   auto make_nav_btn = [&](std::string key, std::string label, IconKind icon, bool primary, std::function<void()> on_tap) {
@@ -1158,15 +1152,12 @@ View FloatingContextPillBody(PopupContext ctx, OfficeController controller) {
       .ScrollAxis(Axis::Horizontal)
       .Key("office.mobile.floating_context")
       .With(
+          PreventFocusChange{},
           Frame{.height = 40.0F, .max_width = 340.0F},
           Background(pal.surface),
           Border(pal.border_strong, 1.0F),
           CornerRadius(20.0F),
-          Shadow{.color = Color::Rgb(15, 23, 42, 0.24F), .blur_radius = 16.0F},
-          Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.16, .easing = Easing::EaseOut})}
-              .Opacity(0.0F, 1.0F)
-              .Scale(0.92F, 1.0F)
-              .Offset({0.0F, 6.0F}, {}));
+          Shadow{.color = Color::Rgb(15, 23, 42, 0.24F), .blur_radius = 16.0F});
 }
 
 [[huxerui::composable]]
@@ -1240,7 +1231,6 @@ View CompactDocumentViewportInner(OfficeController controller, View surface, Vie
                 .viewport_margin = 10.0F,
                 .dismiss_on_outside_press = true,
                 .dismiss_on_cancel = true,
-                .retain_anchor_focus = true,
             });
       });
 
@@ -1511,6 +1501,7 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
   return Row { std::move(bar) }
       .Key("office.ribbon.medium")
       .With(
+          PreventFocusChange{},
           Frame{.height = 42.0F},
           Spacing(6.0F),
           Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
@@ -1579,14 +1570,6 @@ View BuildCompactBottomBarView(OfficeController controller) {
       MakeSheetTheme(pal),
       CompactBottomBarInner(std::move(controller)),
   };
-}
-
-[[huxerui::composable]]
-View BuildCompactImeAccessoryBarView(OfficeController controller,
-                                     std::optional<ViewHandle> editor_focus_anchor,
-                                     std::function<Rect(float)> editor_bar_anchor_rect) {
-  return CompactImeAccessoryBarInner(std::move(controller), std::move(editor_focus_anchor),
-                                     std::move(editor_bar_anchor_rect));
 }
 
 [[huxerui::composable]]
@@ -1819,6 +1802,7 @@ View BuildCompactFormulaBarView(OfficeController controller) {
             .ScrollAxis(Axis::Horizontal)
             .Key("office.mobile.fx.chips")
             .With(
+                PreventFocusChange{},
                 Frame{.height = 36.0F},
                 Background(pal.chrome_bg),
                 Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
@@ -1870,12 +1854,13 @@ View BuildCompactFormulaBarView(OfficeController controller) {
                 TouchRipple(pal, true),
                 PointerCursor(PointerCursorKind::Hand))
             .OnClick(commit),
-      }.With(
-          Spacing(6.0F),
-          Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
-          Background(pal.surface),
-          Border(pal.hairline, 1.0F),
-          CrossAlign(CrossAxisAlignment::Center)));
+      }.Key("office.mobile.fx.row")
+          .With(
+              Spacing(6.0F),
+              Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
+              Background(pal.surface),
+              Border(pal.hairline, 1.0F),
+              CrossAlign(CrossAxisAlignment::Center)));
 
   View bar = Column { std::move(bar_rows) }
                  .Key("office.mobile.formula_bar")
