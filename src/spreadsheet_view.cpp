@@ -126,8 +126,57 @@ public:
     shared_->window_origin = node.LocalToWindow(Point{0.0F, 0.0F});
     const std::uint64_t d_rev = ControllerAccess::DocRevision(shared_->controller);
     const std::uint64_t u_rev = ControllerAccess::UiRevision(shared_->controller);
-    const float sx = shared_->scroll_x;
-    const float sy = shared_->scroll_y;
+    const std::uint64_t m_rev = ControllerAccess::MetaRevision(shared_->controller);
+    const float cur_zoom = shared_->controller.Zoom();
+    const std::size_t cur_sheet = shared_->controller.Spreadsheet().ActiveSheetIndex();
+    float sx = shared_->scroll_x;
+    float sy = shared_->scroll_y;
+
+    const bool same_session = (obs_controller_.has_value() && *obs_controller_ == shared_->controller);
+    if (obs_zoom_ > 0.01F && std::fabs(cur_zoom - obs_zoom_) > 0.001F &&
+        same_session && m_rev == obs_meta_rev_ && cur_sheet == obs_sheet_ &&
+        cb.width > 1.0F && cb.height > 1.0F) {
+      auto doc = ControllerAccess::SharedDoc(shared_->controller);
+      if (doc && doc->AsWorkbook() && !doc->AsWorkbook()->sheets.empty()) {
+        const auto& sheets = doc->AsWorkbook()->sheets;
+        const Worksheet& ws = sheets[std::min(cur_sheet, sheets.size() - 1)];
+        const GridMetrics old_m = ComputeMetrics(ws, viewport_size_, obs_zoom_);
+        const GridMetrics new_m = ComputeMetrics(ws, viewport_size_, cur_zoom);
+        const float old_vis_w = std::max(0.0F, cb.width - old_m.row_hdr_w - old_m.frozen_w);
+        const float old_vis_h = std::max(0.0F, cb.height - old_m.col_hdr_h - old_m.frozen_h);
+        const float new_vis_w = std::max(0.0F, cb.width - new_m.row_hdr_w - new_m.frozen_w);
+        const float new_vis_h = std::max(0.0F, cb.height - new_m.col_hdr_h - new_m.frozen_h);
+        const float old_sx = std::clamp<float>(sx, 0.0F, old_m.max_scroll_x);
+        const float old_sy = std::clamp<float>(sy, 0.0F, old_m.max_scroll_y);
+
+        const float center_doc_x = old_m.frozen_w + old_sx + old_vis_w * 0.5F;
+        const float center_doc_y = old_m.frozen_h + old_sy + old_vis_h * 0.5F;
+        const auto it_c = std::upper_bound(old_m.col_x.begin() + 1, old_m.col_x.end(), center_doc_x);
+        const std::uint32_t c = static_cast<std::uint32_t>(
+            std::clamp<std::size_t>(static_cast<std::size_t>(std::distance(old_m.col_x.begin(), it_c)), 1, old_m.total_cols));
+        const float old_cw = old_m.ColWidth(c);
+        const float frac_x = (old_cw > 0.01F) ? std::clamp((center_doc_x - old_m.ColOffset(c)) / old_cw, 0.0F, 1.0F) : 0.0F;
+
+        const std::uint32_t r = RowAtY(old_m.col_hdr_h + old_m.frozen_h + old_vis_h * 0.5F, old_m, old_sy);
+        const float old_rh = old_m.RowHeight(r);
+        const float frac_y = (old_rh > 0.01F) ? std::clamp((center_doc_y - old_m.RowOffset(r)) / old_rh, 0.0F, 1.0F) : 0.0F;
+
+        const float new_center_x = new_m.ColOffset(c) + frac_x * new_m.ColWidth(c) - new_m.frozen_w;
+        const float new_center_y = new_m.RowOffset(r) + frac_y * new_m.RowHeight(r) - new_m.frozen_h;
+        sx = std::clamp(new_center_x - new_vis_w * 0.5F, 0.0F, new_m.max_scroll_x);
+        sy = std::clamp(new_center_y - new_vis_h * 0.5F, 0.0F, new_m.max_scroll_y);
+        shared_->scroll_x = sx;
+        shared_->scroll_y = sy;
+        last_click_r_ = 0;
+        last_click_c_ = 0;
+        dirty_paint_ = true;
+      }
+    }
+    obs_zoom_ = cur_zoom;
+    obs_sheet_ = cur_sheet;
+    obs_meta_rev_ = m_rev;
+    obs_controller_ = shared_->controller;
+
     const bool scroll_or_doc_changed = (d_rev != obs_doc_rev_ || u_rev != obs_ui_rev_ ||
                                         std::fabs(sx - obs_sx_) > 0.1F || std::fabs(sy - obs_sy_) > 0.1F);
     const bool changed = (scroll_or_doc_changed || dirty_paint_);
@@ -2065,9 +2114,9 @@ private:
     }
   };
 
-  GridMetrics ComputeMetrics(const Worksheet& ws, Size vp) const {
+  GridMetrics ComputeMetrics(const Worksheet& ws, Size vp, float zoom_override = 0.0F) const {
     GridMetrics m;
-    m.zoom = shared_->controller.Zoom();
+    m.zoom = (zoom_override > 0.01F) ? zoom_override : shared_->controller.Zoom();
     const auto base = BaseGridDimensions(shared_->options, m.zoom);
     m.default_row_h = ws.default_row_height_pt
                           ? std::max(1.0F, static_cast<float>(*ws.default_row_height_pt / 0.75) * m.zoom)
@@ -2452,6 +2501,10 @@ private:
   Size viewport_size_{800.0F, 600.0F};
   std::uint64_t obs_doc_rev_ = 0;
   std::uint64_t obs_ui_rev_ = 0;
+  std::uint64_t obs_meta_rev_ = 0;
+  std::optional<OfficeController> obs_controller_;
+  std::size_t obs_sheet_ = 0;
+  float obs_zoom_ = 0.0F;
   float obs_sx_ = 0.0F;
   float obs_sy_ = 0.0F;
   bool dirty_paint_ = false;
@@ -2848,6 +2901,13 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
       shared->close_inline_editor();
     }
   }
+  Lifecycle([weak_shared] {
+    return [weak_shared] {
+      if (auto s = weak_shared.lock(); s && s->inline_edit_active && s->close_inline_editor) {
+        s->close_inline_editor();
+      }
+    };
+  });
 
   const float sx = scroll_x;
   const float sy = scroll_y;

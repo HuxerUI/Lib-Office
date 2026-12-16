@@ -1986,6 +1986,172 @@ void TestMobileKeyboardAccessoryBarAndDrawerSwitchUi() {
   EXPECT(ui.Find(UiSelector::Key("office.statusbar.compact")).Exists());
 }
 
+void TestZoomPreservesViewportAnchorAcrossWordExcelAndPptUi() {
+  responsive_ui_ctrl = OfficeController{};
+  Application app(ResponsiveUiWorkspace, {.show_debug_overlay = false});
+  UiTest ui(app, {.viewport = {390, 844}, .resource_provider = std::make_shared<OfficeResources>()});
+
+  auto settle_frame = [&]() {
+    ui.Pump();
+    ui.Pump(std::chrono::milliseconds(160));
+    ui.Pump();
+  };
+  auto pinch_zoom = [&](Point center, float scale) {
+    EXPECT(ui.SendTransform({.phase = TransformInputPhase::Begin, .position = center}));
+    EXPECT(ui.SendTransform({.phase = TransformInputPhase::Update, .position = center, .scale = scale}));
+    EXPECT(ui.SendTransform({.phase = TransformInputPhase::End, .position = center}));
+    settle_frame();
+  };
+
+  // 1. Word Compact (WebFlow + PageLayout): scrolling to a later section and pinching 2x keeps that exact section centered!
+  auto word_doc = OfficeDocument::CreateWord("ZoomAnchorWord");
+  for (int i = 1; i <= 24; ++i) {
+    word_doc.AsWord()->blocks.push_back(DocumentBlock{
+        .kind = BlockKind::Paragraph,
+        .paragraph = OfficeParagraph{
+            .runs = {OfficeRun{.text = "Section " + std::to_string(i) +
+                                       ": Detailed mobile reflow paragraph content for viewport center anchor testing."}}}});
+  }
+  responsive_ui_ctrl.Load(std::move(word_doc));
+  responsive_ui_ctrl.ResetZoom();
+  settle_frame();
+
+  const Rect word_box = ui.Find(UiSelector::Key("office.mobile.gesture_surface")).One().bounds;
+  const Point word_center{word_box.x + word_box.width * 0.5F, word_box.y + word_box.height * 0.5F};
+  for (int step = 0; step < 6; ++step) {
+    (void)ui.SendScroll({.position = word_center, .delta_y = 220.0F});
+    ui.Pump();
+  }
+  settle_frame();
+
+  ui.TapAt(word_center, {.device_kind = PointerDeviceKind::Touch, .pointer_id = 81});
+  settle_frame();
+  const std::size_t word_blk_before = responsive_ui_ctrl.Word().SelectedBlockIndex();
+  EXPECT(word_blk_before >= 10U);
+
+  pinch_zoom(word_center, 2.0F);
+  EXPECT(responsive_ui_ctrl.Zoom() > 1.9F);
+  ui.TapAt(word_center, {.device_kind = PointerDeviceKind::Touch, .pointer_id = 82});
+  settle_frame();
+  const std::size_t word_blk_zoomed = responsive_ui_ctrl.Word().SelectedBlockIndex();
+  const std::size_t word_diff_in = (word_blk_zoomed > word_blk_before)
+                                       ? (word_blk_zoomed - word_blk_before)
+                                       : (word_blk_before - word_blk_zoomed);
+  EXPECT(word_diff_in <= 1U);
+
+  // Zooming back out to 1.0x also stays on the same section!
+  pinch_zoom(word_center, 0.5F);
+  EXPECT(responsive_ui_ctrl.Zoom() < 1.1F);
+  ui.TapAt(word_center, {.device_kind = PointerDeviceKind::Touch, .pointer_id = 83});
+  settle_frame();
+  const std::size_t word_blk_out = responsive_ui_ctrl.Word().SelectedBlockIndex();
+  const std::size_t word_diff_out = (word_blk_out > word_blk_before)
+                                        ? (word_blk_out - word_blk_before)
+                                        : (word_blk_before - word_blk_out);
+  EXPECT(word_diff_out <= 1U);
+
+  // Switching WebFlow -> A4 PageLayout and pinching 1.8x also preserves the visible section!
+  responsive_ui_ctrl.Word().SetLayoutMode(WordLayoutMode::PageLayout);
+  settle_frame();
+  ui.TapAt(word_center, {.device_kind = PointerDeviceKind::Touch, .pointer_id = 84});
+  settle_frame();
+  const std::size_t word_a4_before = responsive_ui_ctrl.Word().SelectedBlockIndex();
+  EXPECT(word_a4_before >= 8U);
+  pinch_zoom(word_center, 1.8F);
+  ui.TapAt(word_center, {.device_kind = PointerDeviceKind::Touch, .pointer_id = 85});
+  settle_frame();
+  const std::size_t word_a4_after = responsive_ui_ctrl.Word().SelectedBlockIndex();
+  const std::size_t word_a4_diff = (word_a4_after > word_a4_before)
+                                       ? (word_a4_after - word_a4_before)
+                                       : (word_a4_before - word_a4_after);
+  EXPECT(word_a4_diff <= 1U);
+
+  // 2. Excel Compact: scrolling deep into rows/cols and pinching 2x keeps the same cell centered!
+  auto wb = OfficeDocument::CreateWorkbook("ZoomAnchorSheet");
+  for (std::uint32_t r = 1; r <= 90; ++r) {
+    for (std::uint32_t c = 1; c <= 14; ++c) {
+      wb.SetCellInput(0, r, c, "R" + std::to_string(r) + "C" + std::to_string(c));
+    }
+  }
+  responsive_ui_ctrl.Load(std::move(wb));
+  responsive_ui_ctrl.ResetZoom();
+  settle_frame();
+
+  const Rect grid_box = ui.Find(UiSelector::Key("office.mobile.gesture_surface")).One().bounds;
+  const Point grid_center{grid_box.x + grid_box.width * 0.5F, grid_box.y + grid_box.height * 0.5F};
+  for (int step = 0; step < 6; ++step) {
+    (void)ui.SendScroll({.position = grid_center, .delta_y = 260.0F});
+    ui.Pump();
+  }
+  (void)ui.SendScroll({.position = grid_center, .delta_x = 320.0F});
+  settle_frame();
+
+  ui.TapAt(grid_center, {.device_kind = PointerDeviceKind::Touch, .pointer_id = 86});
+  settle_frame();
+  const CellSelection xl_before = responsive_ui_ctrl.Spreadsheet().ActiveCellSelection();
+  EXPECT(xl_before.anchor_row >= 25U);
+  EXPECT(xl_before.anchor_col >= 4U);
+
+  pinch_zoom(grid_center, 2.0F);
+  EXPECT(responsive_ui_ctrl.Zoom() > 1.9F);
+  ui.TapAt(grid_center, {.device_kind = PointerDeviceKind::Touch, .pointer_id = 87});
+  settle_frame();
+  const CellSelection xl_after = responsive_ui_ctrl.Spreadsheet().ActiveCellSelection();
+  const std::uint32_t row_diff = (xl_after.anchor_row > xl_before.anchor_row)
+                                     ? (xl_after.anchor_row - xl_before.anchor_row)
+                                     : (xl_before.anchor_row - xl_after.anchor_row);
+  const std::uint32_t col_diff = (xl_after.anchor_col > xl_before.anchor_col)
+                                     ? (xl_after.anchor_col - xl_before.anchor_col)
+                                     : (xl_before.anchor_col - xl_after.anchor_col);
+  EXPECT(row_diff <= 1U);
+  EXPECT(col_diff <= 1U);
+
+  // 3. PPT Compact: pinching 2x keeps the slide center centered instead of snapping to the top-left corner!
+  auto deck = OfficeDocument::CreatePresentation("ZoomAnchorDeck");
+  auto& slide = deck.AsPresentation()->slides.front();
+  slide.elements.clear();
+  SlideElement corner_box;
+  corner_box.kind = SlideElementKind::Shape;
+  corner_box.shape_kind = SlideShapeKind::Rectangle;
+  corner_box.x_pt = 16.0;
+  corner_box.y_pt = 16.0;
+  corner_box.width_pt = 120.0;
+  corner_box.height_pt = 70.0;
+  corner_box.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "TopLeft"}}});
+  slide.elements.push_back(corner_box);
+
+  SlideElement center_box;
+  center_box.kind = SlideElementKind::Shape;
+  center_box.shape_kind = SlideShapeKind::RoundedRect;
+  center_box.x_pt = 360.0;
+  center_box.y_pt = 200.0;
+  center_box.width_pt = 240.0;
+  center_box.height_pt = 140.0;
+  center_box.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "CenterTarget"}}});
+  slide.elements.push_back(center_box);
+
+  responsive_ui_ctrl.Load(std::move(deck));
+  responsive_ui_ctrl.ResetZoom();
+  responsive_ui_ctrl.Presentation().SelectElement(std::nullopt);
+  settle_frame();
+
+  const Rect ppt_box = ui.Find(UiSelector::Key("office.mobile.gesture_surface")).One().bounds;
+  const Point ppt_center{ppt_box.x + ppt_box.width * 0.5F, ppt_box.y + ppt_box.height * 0.5F};
+  pinch_zoom(ppt_center, 2.2F);
+  EXPECT(responsive_ui_ctrl.Zoom() > 2.1F);
+  const Rect stage_after = ui.Find(UiSelector::Key("office.slide.stage")).One().bounds;
+  EXPECT(std::fabs((stage_after.x + stage_after.width * 0.5F) - ppt_center.x) <= 2.0F);
+  EXPECT(std::fabs((stage_after.y + stage_after.height * 0.5F) - ppt_center.y) <= 2.0F);
+
+  ui.TapAt(ppt_center, {.device_kind = PointerDeviceKind::Touch, .pointer_id = 88});
+  settle_frame();
+  const auto ppt_sel = responsive_ui_ctrl.Presentation().SelectedElementIndex();
+  EXPECT(ppt_sel.has_value());
+  if (ppt_sel.has_value()) {
+    EXPECT(*ppt_sel == 1U); // Must hit CenterTarget (index 1), NOT TopLeft (index 0) or empty margin!
+  }
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -2023,3 +2189,4 @@ TEST_CASE("UI: Responsive Expanded, Medium, Compact, bottom sheets, and OfficeLa
 TEST_CASE("UI: Responsive Compact Excel formula chips and PPT horizontal filmstrip", "[ui][responsive]") { TestResponsiveCompactExcelAndPptTouchUi(); }
 TEST_CASE("UI: Mobile Stage B pinch-zoom HUD, touch pan, LongPress floating pill, and PPT swipe/slideshow", "[ui][responsive][gestures]") { TestMobileStageBGesturesHudLongPressAndSlideshowUi(); }
 TEST_CASE("UI: Mobile keyboard accessory bar, anchored popups, and Compact DrawerLayout format switching", "[ui][responsive][ime]") { TestMobileKeyboardAccessoryBarAndDrawerSwitchUi(); }
+TEST_CASE("UI: Pinch zoom preserves viewport center anchor across Word, Excel, and PPT", "[ui][responsive][zoom_anchor]") { TestZoomPreservesViewportAnchorAcrossWordExcelAndPptUi(); }

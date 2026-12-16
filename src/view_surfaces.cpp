@@ -1645,6 +1645,102 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
       CrossAlign(CrossAxisAlignment::Stretch));
 }
 
+namespace {
+
+struct SlideStageZoomAnchorModifier;
+
+class SlideStageZoomAnchorExtension final : public NodeExtension {
+public:
+  SlideStageZoomAnchorExtension(ViewNode&, const SlideStageZoomAnchorModifier& mod);
+
+  void Update(ViewNode&, const SlideStageZoomAnchorModifier& mod);
+
+  PaintInvalidation PrepareGeometry(ViewNode&, TextMeasurer&) override {
+    if (pending_anchor_) {
+      const ScrollMetrics mx = scroll_x_.Metrics();
+      const ScrollMetrics my = scroll_y_.Metrics();
+      const bool extent_updated =
+          (std::fabs(mx.content_extent - old_content_x_) > 1.0F) ||
+          (std::fabs(my.content_extent - old_content_y_) > 1.0F);
+      const float target_x = std::clamp(anchor_cx_ * mx.content_extent - mx.viewport_extent * 0.5F,
+                                        0.0F, mx.maximum_offset);
+      const float target_y = std::clamp(anchor_cy_ * my.content_extent - my.viewport_extent * 0.5F,
+                                        0.0F, my.maximum_offset);
+      (void)scroll_x_.ScrollTo(target_x);
+      (void)scroll_y_.ScrollTo(target_y);
+      --frames_left_;
+      if (extent_updated || frames_left_ <= 0) {
+        pending_anchor_ = false;
+      }
+    }
+    return PaintInvalidation::None;
+  }
+
+private:
+  ScrollController scroll_x_;
+  ScrollController scroll_y_;
+  OfficeController controller_;
+  float zoom_ = 1.0F;
+  std::size_t slide_index_ = 0;
+  std::uint64_t meta_rev_ = 0;
+  float anchor_cx_ = 0.5F;
+  float anchor_cy_ = 0.5F;
+  float old_content_x_ = 0.0F;
+  float old_content_y_ = 0.0F;
+  int frames_left_ = 0;
+  bool pending_anchor_ = false;
+};
+
+struct SlideStageZoomAnchorModifier {
+  using Extension = SlideStageZoomAnchorExtension;
+  ScrollController scroll_x;
+  ScrollController scroll_y;
+  OfficeController controller;
+  float zoom = 1.0F;
+  std::size_t slide_index = 0;
+  std::uint64_t meta_rev = 0;
+  bool operator==(const SlideStageZoomAnchorModifier&) const = default;
+};
+
+SlideStageZoomAnchorExtension::SlideStageZoomAnchorExtension(ViewNode&, const SlideStageZoomAnchorModifier& mod)
+    : scroll_x_(mod.scroll_x), scroll_y_(mod.scroll_y), controller_(mod.controller), zoom_(mod.zoom),
+      slide_index_(mod.slide_index), meta_rev_(mod.meta_rev) {}
+
+void SlideStageZoomAnchorExtension::Update(ViewNode&, const SlideStageZoomAnchorModifier& mod) {
+  scroll_x_ = mod.scroll_x;
+  scroll_y_ = mod.scroll_y;
+  if (!(mod.controller == controller_) || mod.slide_index != slide_index_ || mod.meta_rev != meta_rev_) {
+    controller_ = mod.controller;
+    slide_index_ = mod.slide_index;
+    meta_rev_ = mod.meta_rev;
+    zoom_ = mod.zoom;
+    anchor_cx_ = 0.5F;
+    anchor_cy_ = 0.5F;
+    pending_anchor_ = false;
+    frames_left_ = 0;
+    return;
+  }
+  if (std::fabs(mod.zoom - zoom_) > 0.001F) {
+    if (!pending_anchor_) {
+      const ScrollMetrics mx = scroll_x_.Metrics();
+      const ScrollMetrics my = scroll_y_.Metrics();
+      old_content_x_ = mx.content_extent;
+      old_content_y_ = my.content_extent;
+      anchor_cx_ = (mx.content_extent > 1.0F && mx.viewport_extent > 1.0F)
+                       ? std::clamp((mx.offset + mx.viewport_extent * 0.5F) / mx.content_extent, 0.0F, 1.0F)
+                       : 0.5F;
+      anchor_cy_ = (my.content_extent > 1.0F && my.viewport_extent > 1.0F)
+                       ? std::clamp((my.offset + my.viewport_extent * 0.5F) / my.content_extent, 0.0F, 1.0F)
+                       : 0.5F;
+    }
+    zoom_ = mod.zoom;
+    pending_anchor_ = true;
+    frames_left_ = 4;
+  }
+}
+
+} // namespace
+
 [[huxerui::composable]]
 View SlideStageView(OfficeController controller, bool editable) {
   ControllerAccess::BindEvents(controller, UseEvents());
@@ -1722,6 +1818,8 @@ View SlideStageView(OfficeController controller, bool editable) {
         .With(Grow(), Background(pal.desk_bg), ScrollBar());
   }
 
+  auto scroll_x = UseScrollController();
+  auto scroll_y = UseScrollController();
   auto stage_ctx = UsePopup();
   auto app_handle = UseApplication();
 
@@ -1905,7 +2003,12 @@ View SlideStageView(OfficeController controller, bool editable) {
   return ScrollView(std::move(stage_canvas))
       .ScrollBothAxes()
       .FillViewport()
-      .With(Grow(), Background(pal.desk_bg), ScrollBar())
+      .Controller(Axis::Horizontal, scroll_x)
+      .Controller(Axis::Vertical, scroll_y)
+      .With(Grow(), Background(pal.desk_bg), ScrollBar(),
+            SlideStageZoomAnchorModifier{scroll_x, scroll_y, controller, controller.Zoom(),
+                                         controller.Presentation().ActiveSlideIndex(),
+                                         internal::ControllerAccess::MetaRevision(controller)})
       .On<ViewEvents::ScrollInput>([controller](const ScrollInputEvent& ev) {
         return HandleScrollZoom(controller, ev);
       });

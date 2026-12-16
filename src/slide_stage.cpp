@@ -2428,6 +2428,13 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
   if (shared->inline_edit_active && (shared->stage_document.lock() != doc || shared->stage_slide != active_slide)) {
     if (shared->close_inline_editor) shared->close_inline_editor();
   }
+  Lifecycle([weak_shared] {
+    return [weak_shared] {
+      if (auto s = weak_shared.lock(); s && s->inline_edit_active && s->close_inline_editor) {
+        s->close_inline_editor();
+      }
+    };
+  });
   shared->stage_document = doc;
   shared->stage_slide = active_slide;
 

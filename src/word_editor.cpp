@@ -3351,7 +3351,16 @@ public:
     const bool show_tracked = shared_->controller.Word().ShowTrackedChanges();
 
     auto& layout = client_->Layout();
+    const bool same_session = (observed_controller_.has_value() && *observed_controller_ == shared_->controller &&
+                               observed_meta_rev_ == ControllerAccess::MetaRevision(shared_->controller));
+    const bool view_relayout = layout.valid && same_session && layout.doc_rev == d_rev &&
+                               (std::fabs(layout.zoom - zoom) > 0.001F ||
+                                std::fabs(layout.point_scale - WordPointScale(shared_->options) * zoom) > 0.001F ||
+                                layout.page_mode != page_mode ||
+                                layout.dual_page_ != dual_page ||
+                                std::fabs(layout.canvas_width - bounds.width) > 0.5F);
     const bool needs_layout = !layout.valid ||
+                              !same_session ||
                               layout.doc_rev != d_rev ||
                               std::fabs(layout.canvas_width - bounds.width) > 0.5F ||
                               std::fabs(layout.zoom - zoom) > 0.001F ||
@@ -3360,7 +3369,103 @@ public:
                               layout.dual_page_ != dual_page ||
                               observed_tracked_ != show_tracked;
 
+    if (!same_session || (layout.valid && layout.doc_rev != d_rev)) {
+      pending_zoom_scroll_.reset();
+    }
+    observed_controller_ = shared_->controller;
+    observed_meta_rev_ = ControllerAccess::MetaRevision(shared_->controller);
+
     if (needs_layout) {
+      enum class AnchorKind { None, SlotOffset, Visual, Equation, Table, Fraction };
+      struct ViewportAnchor {
+        AnchorKind kind = AnchorKind::None;
+        TextOffset doc_offset = 0;
+        std::size_t block_index = 0;
+        std::size_t expr_index = 0;
+        float frac_y = 0.0F;
+        float old_zoom = 1.0F;
+        float old_anchor_x = 0.0F;
+        float old_paper_x = 0.0F;
+        bool old_page_mode = false;
+      };
+      ViewportAnchor anchor;
+      if (view_relayout && bounds.height > 1.0F && layout.total_height > 1.0F) {
+        const float pre_sy = pending_zoom_scroll_ ? pending_zoom_scroll_->target_y : shared_->scroll.Metrics().offset;
+        const float pre_sx = pending_zoom_scroll_ ? pending_zoom_scroll_->target_x : shared_->scroll_x.Metrics().offset;
+        const float anchor_y = pre_sy + bounds.height * 0.5F;
+        const float anchor_x = pre_sx + bounds.width * 0.5F;
+        anchor.kind = AnchorKind::Fraction;
+        anchor.frac_y = std::clamp(anchor_y / std::max(1.0F, layout.total_height), 0.0F, 1.0F);
+        anchor.old_zoom = layout.zoom;
+        anchor.old_anchor_x = anchor_x;
+        anchor.old_page_mode = layout.page_mode;
+
+        float best_page_dist = std::numeric_limits<float>::max();
+        for (const auto& pg : layout.pages) {
+          const float top = pg.paper_rect.y;
+          const float bot = pg.paper_rect.y + pg.paper_rect.height;
+          const float dist = (anchor_y < top) ? (top - anchor_y) : ((anchor_y > bot) ? (anchor_y - bot) : 0.0F);
+          if (dist < best_page_dist) {
+            best_page_dist = dist;
+            anchor.old_paper_x = pg.paper_rect.x;
+          }
+        }
+
+        float best_dist = std::numeric_limits<float>::max();
+        auto dist_y = [anchor_y](const Rect& r) {
+          const float top = r.y;
+          const float bot = r.y + r.height;
+          return (anchor_y < top) ? (top - anchor_y) : ((anchor_y > bot) ? (anchor_y - bot) : 0.0F);
+        };
+        for (const auto& sl : layout.slots) {
+          sl.ForEachFragment([&](const WordFragment& frag) {
+            const float d = dist_y(frag.box_rect);
+            if (d < best_dist) {
+              best_dist = d;
+              anchor.kind = AnchorKind::SlotOffset;
+              anchor.block_index = sl.block_index;
+              if (sl.layout) {
+                const float lx = std::max(0.0F, anchor_x - frag.text_origin.x);
+                const float ly = std::clamp(anchor_y - frag.text_origin.y, 0.0F,
+                                            std::max(0.0F, frag.box_rect.height));
+                const TextPosition hit = sl.layout->HitTest({lx, ly});
+                anchor.doc_offset = sl.doc_start + std::clamp(hit.offset, TextOffset{0}, sl.Length());
+              } else {
+                anchor.doc_offset = sl.doc_start;
+              }
+            }
+          });
+        }
+        for (const auto& vis : layout.visuals) {
+          const float d = dist_y(vis.bounds);
+          if (d < best_dist) {
+            best_dist = d;
+            anchor.kind = AnchorKind::Visual;
+            anchor.block_index = vis.block_index;
+            anchor.frac_y = std::clamp((anchor_y - vis.bounds.y) / std::max(1.0F, vis.bounds.height), 0.0F, 1.0F);
+          }
+        }
+        for (const auto& eq : layout.equations) {
+          const float d = dist_y(eq.bounds);
+          if (d < best_dist) {
+            best_dist = d;
+            anchor.kind = AnchorKind::Equation;
+            anchor.block_index = eq.block_index;
+            anchor.expr_index = eq.expr_index;
+            anchor.frac_y = std::clamp((anchor_y - eq.bounds.y) / std::max(1.0F, eq.bounds.height), 0.0F, 1.0F);
+          }
+        }
+        for (const auto& tbl : layout.tables) {
+          const float d = dist_y(tbl.bounds);
+          if (d < best_dist) {
+            best_dist = d;
+            anchor.kind = AnchorKind::Table;
+            anchor.block_index = tbl.block_index;
+            anchor.frac_y = std::clamp((anchor_y - tbl.bounds.y) / std::max(1.0F, tbl.bounds.height), 0.0F, 1.0F);
+          }
+        }
+      }
+
       observed_tracked_ = show_tracked;
       layout.dual_page_ = dual_page;
       std::unordered_set<std::size_t> hit_set;
@@ -3391,7 +3496,95 @@ public:
       if (std::fabs(cur_w - layout.total_width) > 1.0F) {
         shared_->content_width = layout.total_width;
       }
+      if (anchor.kind != AnchorKind::None && bounds.height > 1.0F) {
+        std::optional<float> resolved_y;
+        if (anchor.kind == AnchorKind::SlotOffset && !layout.slots.empty()) {
+          const std::size_t si = layout.SlotIndexForDocOffset(anchor.doc_offset);
+          if (si < layout.slots.size()) {
+            const auto& sl = layout.slots[si];
+            if (sl.layout) {
+              const TextOffset local = std::clamp(anchor.doc_offset - sl.doc_start, TextOffset{0}, sl.Length());
+              const Rect caret = sl.ToCanvas(sl.layout->CaretRect({local, TextAffinity::Downstream}));
+              resolved_y = caret.y + caret.height * 0.5F;
+            } else {
+              resolved_y = sl.box_rect.y + sl.box_rect.height * 0.5F;
+            }
+          }
+        } else if (anchor.kind == AnchorKind::Visual) {
+          for (const auto& vis : layout.visuals) {
+            if (vis.block_index == anchor.block_index) {
+              resolved_y = vis.bounds.y + anchor.frac_y * vis.bounds.height;
+              break;
+            }
+          }
+        } else if (anchor.kind == AnchorKind::Equation) {
+          for (const auto& eq : layout.equations) {
+            if (eq.block_index == anchor.block_index && eq.expr_index == anchor.expr_index) {
+              resolved_y = eq.bounds.y + anchor.frac_y * eq.bounds.height;
+              break;
+            }
+          }
+        } else if (anchor.kind == AnchorKind::Table) {
+          for (const auto& tbl : layout.tables) {
+            if (tbl.block_index == anchor.block_index) {
+              resolved_y = tbl.bounds.y + anchor.frac_y * tbl.bounds.height;
+              break;
+            }
+          }
+        }
+        const float new_anchor_y = resolved_y.value_or(anchor.frac_y * layout.total_height);
+        const float max_y = std::max(0.0F, layout.total_height - bounds.height);
+        const float target_y = std::clamp(new_anchor_y - bounds.height * 0.5F, 0.0F, max_y);
+        const float max_x = std::max(0.0F, layout.total_width - bounds.width);
+        float target_x = 0.0F;
+        if (page_mode && max_x > 0.5F && !layout.pages.empty()) {
+          float new_paper_x = layout.pages.front().paper_rect.x;
+          float new_paper_w = layout.pages.front().paper_rect.width;
+          float best_pd = std::numeric_limits<float>::max();
+          for (const auto& pg : layout.pages) {
+            const float top = pg.paper_rect.y;
+            const float bot = pg.paper_rect.y + pg.paper_rect.height;
+            const float d = (new_anchor_y < top) ? (top - new_anchor_y)
+                                                 : ((new_anchor_y > bot) ? (new_anchor_y - bot) : 0.0F);
+            if (d < best_pd) {
+              best_pd = d;
+              new_paper_x = pg.paper_rect.x;
+              new_paper_w = pg.paper_rect.width;
+            }
+          }
+          if (anchor.old_page_mode) {
+            const float ratio = zoom / std::max(0.1F, anchor.old_zoom);
+            const float new_anchor_x = new_paper_x + (anchor.old_anchor_x - anchor.old_paper_x) * ratio;
+            target_x = std::clamp(new_anchor_x - bounds.width * 0.5F, 0.0F, max_x);
+          } else {
+            target_x = std::clamp(new_paper_x + new_paper_w * 0.5F - bounds.width * 0.5F, 0.0F, max_x);
+          }
+        }
+        pending_zoom_scroll_ = PendingZoomScroll{
+            .target_x = target_x,
+            .target_y = target_y,
+            .expected_max_x = std::max(0.0F, std::max(1.0F, layout.total_width) - bounds.width),
+            .expected_max_y = std::max(0.0F, std::max(600.0F, layout.total_height) - bounds.height),
+            .frames_left = 4,
+        };
+      }
       client_->BumpGeometry();
+    }
+
+    if (pending_zoom_scroll_.has_value()) {
+      auto& pz = *pending_zoom_scroll_;
+      (void)shared_->scroll.ScrollTo(pz.target_y);
+      (void)shared_->scroll_x.ScrollTo(pz.target_x);
+      const auto sm_y = shared_->scroll.Metrics();
+      const auto sm_x = shared_->scroll_x.Metrics();
+      const bool y_ready = (sm_y.maximum_offset + 2.0F >= pz.target_y) &&
+                           (std::fabs(sm_y.maximum_offset - pz.expected_max_y) <= 2.0F || pz.expected_max_y <= 1.0F);
+      const bool x_ready = (sm_x.maximum_offset + 2.0F >= pz.target_x) &&
+                           (std::fabs(sm_x.maximum_offset - pz.expected_max_x) <= 2.0F || pz.expected_max_x <= 1.0F);
+      --pz.frames_left;
+      if ((y_ready && x_ready) || pz.frames_left <= 0) {
+        pending_zoom_scroll_.reset();
+      }
     }
 
     // Synchronize external controller navigation/edits into linear selection without losing active drag ranges
@@ -3522,6 +3715,9 @@ public:
 
   PointerResult OnPointer(ViewNode& node, const PointerEvent& event) override {
     if (!client_->Layout().valid) return PointerResult::Ignored;
+    if (event.type == PointerEventType::Down) {
+      pending_zoom_scroll_.reset();
+    }
     const bool is_touch = (event.device_kind == PointerDeviceKind::Touch);
     if (is_touch && event.type == PointerEventType::Down) {
       const bool second_finger =
@@ -4931,6 +5127,8 @@ private:
   std::shared_ptr<WordRichClient> client_;
   std::uint64_t observed_doc_rev_ = 0;
   std::uint64_t observed_ui_rev_ = 0;
+  std::uint64_t observed_meta_rev_ = 0;
+  std::optional<OfficeController> observed_controller_;
   std::uint64_t observed_local_rev_ = 0;
   bool observed_tracked_ = true;
   float observed_scroll_ = 0.0F;
@@ -4985,6 +5183,14 @@ private:
     bool shift = false;
   };
   std::optional<PendingTouchTap> pending_touch_tap_;
+  struct PendingZoomScroll {
+    float target_x = 0.0F;
+    float target_y = 0.0F;
+    float expected_max_x = 0.0F;
+    float expected_max_y = 0.0F;
+    int frames_left = 0;
+  };
+  std::optional<PendingZoomScroll> pending_zoom_scroll_;
 };
 
 struct WordRichSurfaceModifier {
