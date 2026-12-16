@@ -25,12 +25,29 @@ using internal::Utf8ToUtf16Len;
 
 namespace internal {
 
+ControllerAccess::SuppressObserveScope::SuppressObserveScope(const OfficeController& ctrl) : ctrl_(ctrl) {
+  ++ctrl_.impl_->suppress_observe_depth;
+}
+
+ControllerAccess::SuppressObserveScope::~SuppressObserveScope() {
+  --ctrl_.impl_->suppress_observe_depth;
+}
+
 void ControllerAccess::BindEvents(const OfficeController& ctrl, EventEmitter events) {
   Lifecycle([impl = ctrl.impl_, events] {
     auto target = std::make_shared<EventEmitter>(events);
     impl->event_targets.push_back(target);
     return [impl, target] { std::erase(impl->event_targets, target); };
   }, ctrl);
+}
+
+std::function<void()> ControllerAccess::SubscribeChanges(const OfficeController& ctrl, std::function<void()> listener) {
+  auto impl = ctrl.impl_;
+  const std::uint64_t id = impl->next_change_listener_id++;
+  impl->change_listeners.emplace_back(id, std::move(listener));
+  return [impl, id] {
+    std::erase_if(impl->change_listeners, [id](const auto& entry) { return entry.first == id; });
+  };
 }
 
 void ControllerAccess::ActivateLink(const OfficeController& ctrl, std::string_view target) {
@@ -96,6 +113,10 @@ std::uint64_t ControllerAccess::MetaRevision(const OfficeController& ctrl) {
   return ctrl.impl_->ObserveMeta();
 }
 
+std::uint64_t ControllerAccess::ShellRevision(const OfficeController& ctrl) {
+  return ctrl.impl_->ObserveShell();
+}
+
 std::uint64_t ControllerAccess::DocRevision(const OfficeController& ctrl) {
   return ctrl.impl_->ObserveDoc();
 }
@@ -115,6 +136,7 @@ void ControllerAccess::SetWordPageMetrics(const OfficeController& ctrl, std::siz
     if (ctrl.impl_->ui_rev_state.has_value()) {
       *ctrl.impl_->ui_rev_state = UiRev{ctrl.impl_->plain_ui_rev};
     }
+    ctrl.impl_->NotifyChangeListeners();
   }
 }
 
@@ -161,6 +183,7 @@ OfficeController::OfficeController(OfficeDocument initial_doc)
 OfficeController OfficeController::CreateSession() const {
   OfficeController next;
   next.impl_->meta_rev_state = impl_->meta_rev_state;
+  next.impl_->shell_rev_state = impl_->shell_rev_state;
   next.impl_->doc_rev_state = impl_->doc_rev_state;
   next.impl_->ui_rev_state = impl_->ui_rev_state;
   return next;
@@ -226,7 +249,7 @@ void OfficeController::Clear() const {
 
 bool OfficeController::HasDocument() const { (void)impl_->ObserveMeta(); return impl_->doc != nullptr; }
 
-bool OfficeController::IsDirty() const { (void)impl_->ObserveDoc(); return impl_->dirty; }
+bool OfficeController::IsDirty() const { (void)impl_->ObserveShell(); return impl_->dirty; }
 
 bool OfficeController::IsStreamingMode() const { (void)impl_->ObserveMeta(); return impl_->streaming_pkg != nullptr; }
 
@@ -284,6 +307,7 @@ bool OfficeController::RunTransaction(const std::function<bool()>& fn) const {
   const auto pre_slide_els = st.selected_slide_elements;
   const bool pre_doc_mutated = st.transaction_doc_mutated;
   const bool pre_ui_mutated = st.transaction_ui_mutated;
+  const bool pre_shell_mutated = st.transaction_shell_mutated;
   std::vector<internal::ControllerImpl::HistoryEntry> pre_undo;
   std::vector<internal::ControllerImpl::HistoryEntry> pre_redo;
   if (is_outer) {
@@ -291,6 +315,7 @@ bool OfficeController::RunTransaction(const std::function<bool()>& fn) const {
     pre_redo = st.redo_stack;
     st.transaction_doc_mutated = false;
     st.transaction_ui_mutated = false;
+    st.transaction_shell_mutated = false;
   }
 
   auto rollback = [&]() {
@@ -311,9 +336,11 @@ bool OfficeController::RunTransaction(const std::function<bool()>& fn) const {
       st.redo_stack = std::move(pre_redo);
       st.transaction_doc_mutated = false;
       st.transaction_ui_mutated = false;
+      st.transaction_shell_mutated = false;
     } else {
       st.transaction_doc_mutated = pre_doc_mutated;
       st.transaction_ui_mutated = pre_ui_mutated;
+      st.transaction_shell_mutated = pre_shell_mutated;
     }
     st.InvalidateDocCaches();
   };
@@ -337,8 +364,16 @@ bool OfficeController::RunTransaction(const std::function<bool()>& fn) const {
   if (is_outer) {
     const bool doc_mutated = st.transaction_doc_mutated;
     const bool ui_mutated = st.transaction_ui_mutated;
+    const bool shell_mutated = st.transaction_shell_mutated;
     st.transaction_doc_mutated = false;
     st.transaction_ui_mutated = false;
+    st.transaction_shell_mutated = false;
+    if (shell_mutated) {
+      ++st.plain_shell_rev;
+      if (st.shell_rev_state.has_value()) {
+        *st.shell_rev_state = internal::ShellRev{st.plain_shell_rev};
+      }
+    }
     if (doc_mutated) {
       st.typing_coalesce_active = false;
       st.undo_stack.push_back(pre_snap);
@@ -473,38 +508,38 @@ void OfficeController::ZoomOut() const { SetZoom(impl_->zoom - 0.1F); }
 void OfficeController::ResetZoom() const { SetZoom(1.0F); }
 
 OfficeThemeMode OfficeController::ThemeMode() const {
-  (void)impl_->ObserveUi();
+  (void)impl_->ObserveShell();
   return impl_->theme_mode;
 }
 
 void OfficeController::SetThemeMode(OfficeThemeMode mode) const {
   if (impl_->theme_mode != mode) {
     impl_->theme_mode = mode;
-    impl_->NotifyUiChanged();
+    impl_->NotifyShellChanged();
   }
 }
 
 OfficeLayoutMode OfficeController::LayoutMode() const {
-  (void)impl_->ObserveUi();
+  (void)impl_->ObserveShell();
   return impl_->layout_mode;
 }
 
 void OfficeController::SetLayoutMode(OfficeLayoutMode mode) const {
   if (impl_->layout_mode != mode) {
     impl_->layout_mode = mode;
-    impl_->NotifyUiChanged();
+    impl_->NotifyShellChanged();
   }
 }
 
 bool OfficeController::CompactEditMode() const {
-  (void)impl_->ObserveUi();
+  (void)impl_->ObserveShell();
   return impl_->compact_edit_mode;
 }
 
 void OfficeController::SetCompactEditMode(bool editing) const {
   if (impl_->compact_edit_mode != editing) {
     impl_->compact_edit_mode = editing;
-    impl_->NotifyUiChanged();
+    impl_->NotifyShellChanged();
   }
 }
 
@@ -1470,12 +1505,14 @@ bool OfficeController::ClearRecoveryDraft(const File& draft_file) noexcept {
 
 OfficeController UseOfficeController(const std::source_location& location) {
   auto meta_rev = UseState<internal::MetaRev>(internal::MetaRev{0}, location);
+  auto shell_rev = UseState<internal::ShellRev>(internal::ShellRev{0}, location);
   auto doc_rev = UseState<internal::DocRev>(internal::DocRev{0}, location);
   auto ui_rev = UseState<internal::UiRev>(internal::UiRev{0}, location);
   auto holder = UseState<OfficeController>(OfficeController{}, location);
   OfficeController ctrl = holder;
   if (!ctrl.impl_->ui_rev_state.has_value()) {
     ctrl.impl_->meta_rev_state = meta_rev;
+    ctrl.impl_->shell_rev_state = shell_rev;
     ctrl.impl_->doc_rev_state = doc_rev;
     ctrl.impl_->ui_rev_state = ui_rev;
   }

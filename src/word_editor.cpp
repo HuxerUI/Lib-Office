@@ -3311,6 +3311,7 @@ class WordRichExtension final : public NodeExtension {
 public:
   WordRichExtension(ViewNode& node, const WordRichSurfaceModifier& mod);
   ~WordRichExtension() override {
+    if (unsubscribe_) unsubscribe_();
     if (client_) client_->Detach();
   }
 
@@ -3321,6 +3322,11 @@ public:
   TextSelectionClient* GetTextSelectionClient() noexcept override { return client_.get(); }
 
   PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer& measurer) override {
+    struct ScopeFlag {
+      bool& f;
+      explicit ScopeFlag(bool& b) : f(b) { f = true; }
+      ~ScopeFlag() { f = false; }
+    } prep_guard(in_prepare_geometry_);
     const Rect bounds = node.ContentBounds();
     if (bounds.width <= 0.0F) return PaintInvalidation::None;
     client_->AttachNode(node);
@@ -3615,7 +3621,14 @@ public:
           page_idx = std::min<std::size_t>(visible - layout.pages.begin(), layout.pages.size() - 1);
         }
       }
-      ControllerAccess::SetWordPageMetrics(shared_->controller, page_idx + 1, layout.pages.size());
+      const std::size_t new_ap = page_idx + 1;
+      const std::size_t new_tp = layout.pages.size();
+      if (new_ap != observed_active_page_ || new_tp != observed_total_pages_) {
+        observed_active_page_ = new_ap;
+        observed_total_pages_ = new_tp;
+        InvalidateSemantics();
+      }
+      ControllerAccess::SetWordPageMetrics(shared_->controller, new_ap, new_tp);
       if (page_mode && shared_->callbacks.on_ruler_page) {
         const auto& pg = layout.pages[page_idx];
         WordRulerPage ruler{pg.paper_rect, pg.margins, layout.point_scale, pg.section};
@@ -5190,30 +5203,50 @@ private:
     float expected_max_y = 0.0F;
     int frames_left = 0;
   };
+  void AttachChangeListener() {
+    if (unsubscribe_) {
+      unsubscribe_();
+      unsubscribe_ = nullptr;
+    }
+    subscribed_controller_ = shared_->controller;
+    unsubscribe_ = ControllerAccess::SubscribeChanges(shared_->controller, [this] {
+      if (!in_prepare_geometry_) {
+        InvalidatePaint();
+      }
+    });
+  }
+
   std::optional<PendingZoomScroll> pending_zoom_scroll_;
+  std::optional<OfficeController> subscribed_controller_;
+  std::function<void()> unsubscribe_;
+  std::size_t observed_active_page_ = 0;
+  std::size_t observed_total_pages_ = 0;
+  bool in_prepare_geometry_ = false;
 };
 
 struct WordRichSurfaceModifier {
   using Extension = WordRichExtension;
   std::shared_ptr<WordEditorState> shared;
   WordPaintLabels labels;
-  std::uint64_t doc_rev = 0;
-  std::uint64_t ui_rev = 0;
+  std::uint64_t meta_rev = 0;
   bool operator==(const WordRichSurfaceModifier&) const = default;
 };
 
 WordRichExtension::WordRichExtension(ViewNode& node, const WordRichSurfaceModifier& mod)
     : shared_(mod.shared), labels_(mod.labels), client_(std::make_shared<WordRichClient>(mod.shared)) {
   client_->AttachNode(node);
+  AttachChangeListener();
 }
 
 void WordRichExtension::Update(ViewNode& node, const WordRichSurfaceModifier& mod) {
+  const bool need_rebind = (!subscribed_controller_.has_value() || *subscribed_controller_ != mod.shared->controller);
   shared_ = mod.shared;
   labels_ = mod.labels;
   if (client_) {
     client_->AttachNode(node);
     client_->UpdateShared(mod.shared);
   }
+  if (need_rebind) AttachChangeListener();
   InvalidatePaint();
 }
 
@@ -5222,8 +5255,7 @@ void WordRichExtension::Update(ViewNode& node, const WordRichSurfaceModifier& mo
 [[huxerui::composable]]
 View WordRichDocumentSurface(OfficeController controller, WordViewOptions options,
                                       WordEditorCallbacks callbacks) {
-  const std::uint64_t d_rev = ControllerAccess::DocRevision(controller);
-  const std::uint64_t u_rev = ControllerAccess::UiRevision(controller);
+  const std::uint64_t m_rev = ControllerAccess::MetaRevision(controller);
 
   auto scroll = UseScrollController();
   auto scroll_x = UseScrollController();
@@ -5289,7 +5321,7 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
           UseString(strings::btn_page_break), UseString(strings::btn_column_break),
           UseString(strings::break_continuous), UseString(strings::break_next),
           UseString(strings::toc_title), UseString(strings::toc_update), UseString(strings::reviewer),
-          UseString(strings::comment_resolved, "{0}"), UseString(strings::chart_series_fmt, "{0}")}, d_rev, u_rev})
+          UseString(strings::comment_resolved, "{0}"), UseString(strings::chart_series_fmt, "{0}")}, m_rev})
       .On<FileDropEvents::Dropped>([controller, drop_tasks, editable = options.editable](
                                        const std::vector<FileReference>& files, const FileDropEvent&) {
         if (!editable || files.empty()) return;

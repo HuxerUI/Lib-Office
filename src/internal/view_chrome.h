@@ -38,6 +38,7 @@ struct OfficePalette {
   Color ink_muted = Color::Rgb(130, 140, 152);
   Color ink_disabled = Color::Rgb(178, 185, 194);
   Color danger = Color::Rgb(196, 43, 28);
+  bool operator==(const OfficePalette&) const = default;
 };
 
 enum class IconKind {

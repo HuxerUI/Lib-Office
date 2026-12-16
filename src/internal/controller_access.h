@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <unordered_map>
 
@@ -15,7 +16,20 @@ enum class WordRulerHandle {
 };
 
 struct ControllerAccess {
+  class SuppressObserveScope {
+  public:
+    explicit SuppressObserveScope(const OfficeController& ctrl);
+    ~SuppressObserveScope();
+    SuppressObserveScope(const SuppressObserveScope&) = delete;
+    SuppressObserveScope& operator=(const SuppressObserveScope&) = delete;
+
+  private:
+    OfficeController ctrl_;
+  };
+
   static void BindEvents(const OfficeController& ctrl, EventEmitter events);
+
+  static std::function<void()> SubscribeChanges(const OfficeController& ctrl, std::function<void()> listener);
 
   static void ActivateLink(const OfficeController& ctrl, std::string_view target);
 
@@ -27,6 +41,8 @@ struct ControllerAccess {
   SheetRowLookup(const OfficeController& ctrl, std::size_t sheet_index);
 
   static std::uint64_t MetaRevision(const OfficeController& ctrl);
+
+  static std::uint64_t ShellRevision(const OfficeController& ctrl);
 
   static std::uint64_t DocRevision(const OfficeController& ctrl);
 

@@ -252,51 +252,138 @@ void ZoomSliderExtension::Update(ViewNode&, const ZoomSliderModifier& mod) {
   }
 }
 
-[[huxerui::composable]]
-View BuildExpandedStatusBarView(OfficeController controller) {
-  const DocumentFormat fmt = controller.Format();
-  const OfficeThemeMode theme_mode = controller.ThemeMode();
-  const OfficePalette pal = PaletteFor(fmt, theme_mode);
+struct ExpandedStatusSnapshot {
+  bool valid = false;
+  DocumentFormat fmt = DocumentFormat::Unknown;
+  OfficeThemeMode theme_mode = OfficeThemeMode::Light;
+  bool dirty = false;
+  int zoom_pct = 100;
+  float zoom = 1.0F;
+  std::string locale_probe;
+  std::size_t word_active_page = 1;
+  std::size_t word_page_count = 1;
+  std::size_t word_count = 0;
+  std::size_t paragraph_count = 0;
+  bool word_is_page = true;
+  WordPageViewMode word_pvm = WordPageViewMode::SinglePage;
+  std::size_t sheet_count = 0;
+  std::size_t cell_count = 0;
+  std::size_t metrics_numeric = 0;
+  std::size_t metrics_non_empty = 0;
+  double metrics_sum = 0.0;
+  double metrics_avg = 0.0;
+  std::size_t slide_idx = 0;
+  std::size_t slide_count = 1;
+  SlideTheme slide_theme = SlideTheme::WpsCoral;
+  bool ppt_notes = true;
+  bool ppt_sorter = false;
+  bool ppt_presenting = false;
+
+  bool operator==(const ExpandedStatusSnapshot& o) const {
+    return valid == o.valid && fmt == o.fmt && theme_mode == o.theme_mode && dirty == o.dirty &&
+           zoom_pct == o.zoom_pct && std::fabs(zoom - o.zoom) <= 0.001F &&
+           locale_probe == o.locale_probe &&
+           word_active_page == o.word_active_page && word_page_count == o.word_page_count &&
+           word_count == o.word_count && paragraph_count == o.paragraph_count &&
+           word_is_page == o.word_is_page && word_pvm == o.word_pvm &&
+           sheet_count == o.sheet_count && cell_count == o.cell_count &&
+           metrics_numeric == o.metrics_numeric && metrics_non_empty == o.metrics_non_empty &&
+           std::fabs(metrics_sum - o.metrics_sum) <= 1e-9 && std::fabs(metrics_avg - o.metrics_avg) <= 1e-9 &&
+           slide_idx == o.slide_idx && slide_count == o.slide_count && slide_theme == o.slide_theme &&
+           ppt_notes == o.ppt_notes && ppt_sorter == o.ppt_sorter && ppt_presenting == o.ppt_presenting;
+  }
+};
+
+ExpandedStatusSnapshot ComputeExpandedStatusSnapshot(const OfficeController& controller,
+                                                     const std::string& locale_probe) {
+  ControllerAccess::SuppressObserveScope no_obs(controller);
+  ExpandedStatusSnapshot next;
+  next.valid = true;
+  next.fmt = controller.Format();
+  next.theme_mode = controller.ThemeMode();
+  next.dirty = controller.IsDirty();
+  next.zoom = controller.Zoom();
+  next.zoom_pct = static_cast<int>(std::round(next.zoom * 100.0F));
+  next.locale_probe = locale_probe;
   const DocumentStats st = controller.Stats();
-  const float zoom = controller.Zoom();
+  if (next.fmt == DocumentFormat::Docx) {
+    next.word_active_page = controller.Word().ActivePage();
+    next.word_page_count = controller.Word().PageCount();
+    next.word_count = st.word_count;
+    next.paragraph_count = st.paragraph_count;
+    next.word_is_page = (controller.Word().LayoutMode() == WordLayoutMode::PageLayout);
+    next.word_pvm = controller.Word().PageView();
+  } else if (next.fmt == DocumentFormat::Xlsx) {
+    next.sheet_count = st.sheet_count;
+    next.cell_count = st.cell_count;
+    const SelectionMetrics m = controller.Spreadsheet().ActiveSelectionMetrics();
+    next.metrics_numeric = m.numeric_count;
+    next.metrics_non_empty = m.non_empty_count;
+    if (m.numeric_count > 0) {
+      next.metrics_sum = m.sum;
+      next.metrics_avg = m.average;
+    }
+  } else if (next.fmt == DocumentFormat::Pptx) {
+    next.slide_idx = controller.Presentation().ActiveSlideIndex();
+    next.slide_count = std::max<std::size_t>(1, st.slide_count);
+    next.slide_theme = controller.Presentation().Theme();
+    next.ppt_notes = controller.Presentation().ShowSpeakerNotes();
+    next.ppt_sorter = controller.Presentation().SlideSorterMode();
+    next.ppt_presenting = controller.Presentation().IsPresenting();
+  }
+  return next;
+}
+
+[[huxerui::composable]]
+View ExpandedStatusBarBody(OfficeController controller, State<ExpandedStatusSnapshot> snap_state) {
+  const ExpandedStatusSnapshot snap = snap_state;
+  const DocumentFormat fmt = snap.fmt;
+  const OfficeThemeMode theme_mode = snap.theme_mode;
+  const OfficePalette pal = PaletteFor(fmt, theme_mode);
   auto popup = UsePopup();
   auto wc_anchor = UseViewHandle();
+
+  const bool dirty = snap.dirty;
+  const float zoom = snap.zoom;
+  const int pct = snap.zoom_pct;
 
   std::string left_summary;
   if (fmt == DocumentFormat::Docx) {
     left_summary = UseString(StringVariant::Format(
         strings::status_word_fmt,
-        controller.Word().ActivePage(),
-        controller.Word().PageCount(),
-        st.word_count,
-        st.paragraph_count));
+        snap.word_active_page,
+        snap.word_page_count,
+        snap.word_count,
+        snap.paragraph_count));
   } else if (fmt == DocumentFormat::Xlsx) {
     left_summary = Tr(strings::status_ready) + "  |  " +
-                   UseString(StringVariant::Format(strings::status_sheet_fmt, st.sheet_count, st.cell_count));
-    const SelectionMetrics m = controller.Spreadsheet().ActiveSelectionMetrics();
-    if (m.numeric_count > 0) {
+                   UseString(StringVariant::Format(strings::status_sheet_fmt, snap.sheet_count, snap.cell_count));
+    if (snap.metrics_numeric > 0) {
       left_summary += "  |  " + UseString(StringVariant::Format(
                                     strings::status_metrics_fmt,
-                                    FormatMetricNum(m.sum), FormatMetricNum(m.average), m.non_empty_count));
+                                    FormatMetricNum(snap.metrics_sum), FormatMetricNum(snap.metrics_avg),
+                                    snap.metrics_non_empty));
     }
   } else if (fmt == DocumentFormat::Pptx) {
-    const SlideVisualTheme t = ResolveSlideTheme(controller.Presentation().Theme());
+    const SlideVisualTheme t = ResolveSlideTheme(snap.slide_theme);
     left_summary = UseString(StringVariant::Format(
         strings::status_slide_fmt,
-        controller.Presentation().ActiveSlideIndex() + 1,
-        std::max<std::size_t>(1, st.slide_count),
+        snap.slide_idx + 1,
+        snap.slide_count,
         Tr(t.name)));
   } else {
     left_summary = Tr(strings::status_ready);
   }
-
-  const bool dirty = controller.IsDirty();
-  const int pct = static_cast<int>(std::round(zoom * 100.0F));
+  const std::string dirty_label = dirty ? Tr(strings::status_modified) : Tr(strings::status_saved);
+  const std::string theme_lbl = (theme_mode == OfficeThemeMode::Dark)
+                                    ? Tr(strings::theme_dark)
+                                    : (theme_mode == OfficeThemeMode::EyeCare ? Tr(strings::theme_eyecare)
+                                                                              : Tr(strings::theme_light));
 
   Views right_items;
   if (fmt == DocumentFormat::Docx) {
-    const bool is_page = (controller.Word().LayoutMode() == WordLayoutMode::PageLayout);
-    const WordPageViewMode pvm = controller.Word().PageView();
+    const bool is_page = snap.word_is_page;
+    const WordPageViewMode pvm = snap.word_pvm;
     right_items.Add(MiniIconToggle(IconKind::PageLayout, pal, is_page && pvm == WordPageViewMode::SinglePage, true,
                                    [controller] {
                                      controller.Word().SetLayoutMode(WordLayoutMode::PageLayout);
@@ -317,17 +404,13 @@ View BuildExpandedStatusBarView(OfficeController controller) {
     right_items.Add(MiniIconToggle(IconKind::WebLayout, pal, !is_page, true,
                                    [controller] { controller.Word().SetLayoutMode(WordLayoutMode::WebFlow); }, 24.0F));
   } else if (fmt == DocumentFormat::Pptx) {
-    right_items.Add(MiniIconToggle(IconKind::Notes, pal, controller.Presentation().ShowSpeakerNotes(), true,
+    right_items.Add(MiniIconToggle(IconKind::Notes, pal, snap.ppt_notes, true,
                                    [controller] { controller.Presentation().SetShowSpeakerNotes(!controller.Presentation().ShowSpeakerNotes()); }, 24.0F));
-    right_items.Add(MiniIconToggle(IconKind::Sorter, pal, controller.Presentation().SlideSorterMode(), true,
+    right_items.Add(MiniIconToggle(IconKind::Sorter, pal, snap.ppt_sorter, true,
                                    [controller] { controller.Presentation().SetSlideSorterMode(!controller.Presentation().SlideSorterMode()); }, 24.0F));
-    right_items.Add(MiniIconToggle(IconKind::Play, pal, controller.Presentation().IsPresenting(), true,
+    right_items.Add(MiniIconToggle(IconKind::Play, pal, snap.ppt_presenting, true,
                                    [controller] { controller.Presentation().SetPresenting(!controller.Presentation().IsPresenting()); }, 24.0F));
   }
-  const std::string theme_lbl = (theme_mode == OfficeThemeMode::Dark)
-                                    ? Tr(strings::theme_dark)
-                                    : (theme_mode == OfficeThemeMode::EyeCare ? Tr(strings::theme_eyecare)
-                                                                              : Tr(strings::theme_light));
   right_items.Add(MiniToggle(theme_lbl, pal, theme_mode != OfficeThemeMode::Light, true, FontWeight::Regular,
                              FontSlant::Normal, TextDecoration::None,
                              [controller, theme_mode] {
@@ -346,18 +429,13 @@ View BuildExpandedStatusBarView(OfficeController controller) {
           .With(Frame{.width = 38.0F}, PointerCursor(PointerCursorKind::Hand))
           .OnClick([controller] { controller.ResetZoom(); }));
 
-  const OfficeDocument* doc = controller.Document();
-  const std::size_t n_pages = controller.Word().PageCount();
-  const std::size_t n_comments = (doc && doc->AsWord()) ? doc->AsWord()->comments.size() : 0;
-  const std::size_t n_revs = (doc && doc->AsWord()) ? doc->AsWord()->tracked_changes.size() : 0;
-
   return Row {
     Row {
       Column {}.With(
           Frame{.width = 6.0F, .height = 6.0F},
           Background(dirty ? Color::Rgb(217, 119, 6) : pal.accent),
           CornerRadius(3.0F)),
-      Text(dirty ? Tr(strings::status_modified) : Tr(strings::status_saved))
+      Text(dirty_label)
           .Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::Medium),
                            dirty ? (theme_mode == OfficeThemeMode::Dark ? Color::Rgb(251, 191, 36) : Color::Rgb(180, 83, 9))
                                  : pal.accent_ink}),
@@ -368,12 +446,17 @@ View BuildExpandedStatusBarView(OfficeController controller) {
            Padding(EdgeInsets::Symmetric(6.0F, 2.0F)),
            CornerRadius(3.0F),
            PointerCursor(fmt == DocumentFormat::Docx ? PointerCursorKind::Hand : PointerCursorKind::Default))
-        .OnClick([fmt, popup, wc_anchor, pal, st, n_pages, n_comments, n_revs,
+        .OnClick([fmt, popup, wc_anchor, pal, controller,
                   t_wc = Tr(strings::word_count_title), l_pg = Tr(strings::word_count_pages),
                   l_wd = Tr(strings::word_count_words), l_pa = Tr(strings::word_count_paragraphs),
                   l_tb = Tr(strings::word_count_tables), l_cm = Tr(strings::word_count_comments),
                   l_rv = Tr(strings::word_count_revisions)] {
           if (fmt != DocumentFormat::Docx) return;
+          const DocumentStats st = controller.Stats();
+          const OfficeDocument* doc = controller.Document();
+          const std::size_t n_pages = controller.Word().PageCount();
+          const std::size_t n_comments = (doc && doc->AsWord()) ? doc->AsWord()->comments.size() : 0;
+          const std::size_t n_revs = (doc && doc->AsWord()) ? doc->AsWord()->tracked_changes.size() : 0;
           popup.Show(wc_anchor, [pal, st, n_pages, n_comments, n_revs, t_wc, l_pg, l_wd, l_pa, l_tb, l_cm, l_rv](PopupContext) -> View {
             auto stat_row = [&](const std::string& k, std::size_t v) {
               return Row {
@@ -407,6 +490,23 @@ View BuildExpandedStatusBarView(OfficeController controller) {
       CrossAlign(CrossAxisAlignment::Center));
 }
 
+[[huxerui::composable]]
+View BuildExpandedStatusBarView(OfficeController controller) {
+  auto snap_state = UseState<ExpandedStatusSnapshot>({});
+  const std::string locale_probe = Tr(strings::status_ready);
+  snap_state = ComputeExpandedStatusSnapshot(controller, locale_probe);
+
+  Lifecycle([controller, snap_state, locale_probe] {
+    auto sync = [controller, snap_state, locale_probe]() mutable {
+      snap_state = ComputeExpandedStatusSnapshot(controller, locale_probe);
+    };
+    sync();
+    return ControllerAccess::SubscribeChanges(controller, std::move(sync));
+  }, controller, locale_probe);
+
+  return ExpandedStatusBarBody(controller, snap_state);
+}
+
 } // namespace
 
 [[huxerui::composable]]
@@ -422,11 +522,225 @@ View OfficeStatusBar(OfficeController controller) {
   return BuildExpandedStatusBarView(std::move(controller));
 }
 
+namespace {
+
+struct WordInspectorFormatSnapshot {
+  bool valid = false;
+  OfficeThemeMode theme_mode = OfficeThemeMode::Light;
+  std::string locale_probe;
+  std::uint32_t cur_h = 0;
+  std::string cur_sid;
+  ParagraphAlign cur_al = ParagraphAlign::Default;
+  double cur_ls = 1.15;
+  bool bold = false;
+  bool italic = false;
+  bool underline = false;
+  bool strike = false;
+  std::uint32_t columns = 1;
+  bool is_image = false;
+  std::size_t img_blk = 0;
+  std::vector<std::pair<std::string, std::size_t>> footnotes;
+  std::vector<std::pair<std::string, std::size_t>> endnotes;
+
+  bool operator==(const WordInspectorFormatSnapshot&) const = default;
+};
+
+WordInspectorFormatSnapshot ComputeWordInspectorFormatSnapshot(
+    const OfficeController& controller, const std::string& locale_probe) {
+  ControllerAccess::SuppressObserveScope no_obs(controller);
+  WordInspectorFormatSnapshot s;
+  s.valid = true;
+  s.theme_mode = controller.ThemeMode();
+  s.locale_probe = locale_probe;
+  const OfficeDocument* doc = controller.Document();
+  if (const WordDocument* word = doc ? doc->AsWord() : nullptr) {
+    const auto wctrl = controller.Word();
+    const auto blk_idx = wctrl.SelectedBlockIndex();
+    const auto run = wctrl.ActiveRunStyle();
+    const OfficeParagraph* cur_p = (blk_idx < word->blocks.size() && word->blocks[blk_idx].kind == BlockKind::Paragraph)
+                                       ? &word->blocks[blk_idx].paragraph
+                                       : nullptr;
+    s.cur_h = cur_p ? cur_p->heading_level : 0U;
+    s.cur_sid = cur_p ? cur_p->style_id : std::string{};
+    s.cur_al = cur_p ? cur_p->align : ParagraphAlign::Default;
+    s.cur_ls = cur_p ? cur_p->line_spacing : 1.15;
+    s.bold = run.bold;
+    s.italic = run.italic;
+    s.underline = run.underline;
+    s.strike = run.strikethrough;
+    s.columns = word->columns;
+    s.is_image = (blk_idx < word->blocks.size() && word->blocks[blk_idx].kind == BlockKind::Image);
+    if (s.is_image) s.img_blk = blk_idx;
+    s.footnotes.reserve(word->footnotes.size());
+    for (std::size_t fi = 0; fi < word->footnotes.size(); ++fi) {
+      const auto& fn = word->footnotes[fi];
+      std::string lbl = "[" + (fn.id.empty() ? std::to_string(fi + 1) : fn.id) + "] " + fn.PlainText();
+      SafeTruncateUtf8(lbl, 28);
+      s.footnotes.emplace_back(std::move(lbl), fn.anchor_block);
+    }
+    s.endnotes.reserve(word->endnotes.size());
+    for (std::size_t ei = 0; ei < word->endnotes.size(); ++ei) {
+      const auto& en = word->endnotes[ei];
+      std::string lbl = "E[" + (en.id.empty() ? std::to_string(ei + 1) : en.id) + "] " + en.PlainText();
+      SafeTruncateUtf8(lbl, 28);
+      s.endnotes.emplace_back(std::move(lbl), en.anchor_block);
+    }
+  }
+  return s;
+}
+
 [[huxerui::composable]]
-View OfficeInspectorView(OfficeController controller) {
-  ControllerAccess::BindEvents(controller, UseEvents());
+View WordInspectorFormatBody(OfficeController controller, State<WordInspectorFormatSnapshot> snap_state) {
+  const WordInspectorFormatSnapshot s = snap_state;
+  const OfficePalette pal = PaletteFor(DocumentFormat::Docx, s.theme_mode);
+  const auto wctrl = controller.Word();
+  auto section_card = [&](std::string heading, Views rows) -> View {
+    return Column {
+      Text(std::move(heading))
+          .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), pal.ink_secondary}),
+      Column { std::move(rows) }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+    }.With(Spacing(6.0F), Padding(10.0F), Background(pal.surface), Border(pal.hairline, 1.0F),
+           CornerRadius(6.0F), CrossAlign(CrossAxisAlignment::Stretch));
+  };
+  auto swatch_row = [&](std::function<void(std::string)> on_pick) -> View {
+    static constexpr const char* kSwatches[7] = {"1F2328", "2B579A", "217346", "D24726", "D97706", "7C3AED", "F3F4F6"};
+    Views dots;
+    for (const char* hex : kSwatches) {
+      std::string h(hex);
+      dots.Add(Column {}.With(
+          Frame{.width = 22.0F, .height = 22.0F}, Background(internal::ParseHexColor(h, pal.accent)),
+          Border(pal.hairline, 1.0F), CornerRadius(4.0F), PointerCursor(PointerCursorKind::Hand))
+          .OnClick([on_pick, h] { on_pick(h); }));
+    }
+    dots.Add(MiniToggle("\xC3\x97", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                        [on_pick] { on_pick(""); }, 24.0F));
+    return Row { std::move(dots) }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center));
+  };
+
+  Views body;
+  Views style_rows;
+  style_rows.Add(Row {
+    MiniToggle("H1", pal, s.cur_h == 1, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+               [wctrl] { wctrl.SetHeading(1); }, 36.0F),
+    MiniToggle("H2", pal, s.cur_h == 2, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+               [wctrl] { wctrl.SetHeading(2); }, 36.0F),
+    MiniToggle("H3", pal, s.cur_h == 3, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+               [wctrl] { wctrl.SetHeading(3); }, 36.0F),
+    MiniToggle("P", pal, s.cur_h == 0 && s.cur_sid != "Quote" && s.cur_sid != "Code", true, FontWeight::Medium,
+               FontSlant::Normal, TextDecoration::None,
+               [wctrl] { wctrl.SetHeading(0); }, 34.0F),
+    MiniToggle("Q", pal, s.cur_sid == "Quote", true, FontWeight::Medium, FontSlant::Italic, TextDecoration::None,
+               [wctrl] { wctrl.SetQuoteStyle(); }, 34.0F),
+    MiniToggle("</>", pal, s.cur_sid == "Code", true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+               [wctrl] { wctrl.SetCodeStyle(); }, 40.0F),
+  }.With(Spacing(4.0F)));
+  style_rows.Add(Row {
+    MiniToggle("B", pal, s.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+               [wctrl] { wctrl.ToggleBold(); }, 32.0F),
+    MiniToggle("I", pal, s.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
+               [wctrl] { wctrl.ToggleItalic(); }, 32.0F),
+    MiniToggle("U", pal, s.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
+               [wctrl] { wctrl.ToggleUnderline(); }, 32.0F),
+    MiniToggle("S", pal, s.strike, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::StrikeThrough,
+               [wctrl] { wctrl.ToggleStrike(); }, 32.0F),
+    MiniToggle("A-", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+               [wctrl] { wctrl.AdjustFontSize(-1.0); }, 34.0F),
+    MiniToggle("A+", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+               [wctrl] { wctrl.AdjustFontSize(1.0); }, 34.0F),
+  }.With(Spacing(4.0F)));
+  style_rows.Add(swatch_row([wctrl](std::string rgb) { wctrl.SetColor(std::move(rgb)); }));
+  style_rows.Add(Row {
+    MiniIconToggle(IconKind::AlignLeft, pal, s.cur_al == ParagraphAlign::Left || s.cur_al == ParagraphAlign::Default, true,
+                   [wctrl] { wctrl.SetAlign(ParagraphAlign::Left); }, 34.0F),
+    MiniIconToggle(IconKind::AlignCenter, pal, s.cur_al == ParagraphAlign::Center, true,
+                   [wctrl] { wctrl.SetAlign(ParagraphAlign::Center); }, 34.0F),
+    MiniIconToggle(IconKind::AlignRight, pal, s.cur_al == ParagraphAlign::Right, true,
+                   [wctrl] { wctrl.SetAlign(ParagraphAlign::Right); }, 34.0F),
+    MiniIconToggle(IconKind::AlignJustify, pal, s.cur_al == ParagraphAlign::Justify, true,
+                   [wctrl] { wctrl.SetAlign(ParagraphAlign::Justify); }, 34.0F),
+    MiniToggle("1.0", pal, std::fabs(s.cur_ls - 1.0) < 0.05, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+               [wctrl] { wctrl.SetLineSpacing(1.0); }, 34.0F),
+    MiniToggle("1.5", pal, std::fabs(s.cur_ls - 1.5) < 0.05, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+               [wctrl] { wctrl.SetLineSpacing(1.5); }, 34.0F),
+  }.With(Spacing(4.0F)));
+  body.Add(section_card(Tr(strings::pane_word_style), std::move(style_rows)));
+
+  Views page_rows;
+  page_rows.Add(Row {
+    MiniToggle("1C", pal, s.columns <= 1, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+               [wctrl] { wctrl.SetColumns(1); }, 36.0F),
+    MiniToggle("2C", pal, s.columns == 2, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+               [wctrl] { wctrl.SetColumns(2); }, 36.0F),
+    MiniToggle("3C", pal, s.columns == 3, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+               [wctrl] { wctrl.SetColumns(3); }, 36.0F),
+    MiniToggle(Tr(strings::btn_orientation), pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+               [wctrl] { wctrl.TogglePageOrientation(); }, 96.0F),
+  }.With(Spacing(4.0F)));
+  body.Add(section_card(Tr(strings::tab_layout), std::move(page_rows)));
+
+  if (s.is_image) {
+    const std::size_t blk_idx = s.img_blk;
+    Views img_rows;
+    img_rows.Add(Row {
+      MiniToggle("40%", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [wctrl, blk_idx] { wctrl.ResizeImageBlock(blk_idx, 40.0); }, 50.0F),
+      MiniToggle("65%", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [wctrl, blk_idx] { wctrl.ResizeImageBlock(blk_idx, 65.0); }, 50.0F),
+      MiniToggle("85%", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [wctrl, blk_idx] { wctrl.ResizeImageBlock(blk_idx, 85.0); }, 50.0F),
+      MiniToggle("100%", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
+                 [wctrl, blk_idx] { wctrl.ResizeImageBlock(blk_idx, 100.0); }, 52.0F),
+    }.With(Spacing(4.0F)));
+    body.Add(section_card(Tr(strings::tab_picture_tools), std::move(img_rows)));
+  }
+  if (!s.footnotes.empty() || !s.endnotes.empty()) {
+    Views note_rows;
+    for (std::size_t fi = 0; fi < s.footnotes.size(); ++fi) {
+      note_rows.Add(Row {
+        Text(s.footnotes[fi].first).LineLimit(1)
+            .Style(TextStyle{Font::System(11.0F), pal.ink}).With(Grow(), PointerCursor(PointerCursorKind::Hand))
+            .OnClick([wctrl, ab = s.footnotes[fi].second] { wctrl.SelectBlock(ab); }),
+        MiniToggle("\xC3\x97", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                   [wctrl, fi] { wctrl.DeleteFootnote(fi); }, 22.0F),
+      }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
+    }
+    for (std::size_t ei = 0; ei < s.endnotes.size(); ++ei) {
+      note_rows.Add(Row {
+        Text(s.endnotes[ei].first).LineLimit(1)
+            .Style(TextStyle{Font::System(11.0F), pal.accent_ink})
+            .With(Grow(), PointerCursor(PointerCursorKind::Hand))
+            .OnClick([wctrl, ab = s.endnotes[ei].second] { wctrl.SelectBlock(ab); }),
+        MiniToggle("\xC3\x97", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                   [wctrl, ei] { wctrl.DeleteEndnote(ei); }, 22.0F),
+      }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
+    }
+    body.Add(section_card(Tr(strings::pane_notes), std::move(note_rows)));
+  }
+  return ScrollView(Column { std::move(body) }.With(
+      Spacing(8.0F), Padding(12.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+      .With(Grow(), ScrollBar());
+}
+
+[[huxerui::composable]]
+View WordInspectorFormatPane(OfficeController controller) {
+  auto snap_state = UseState<WordInspectorFormatSnapshot>({});
+  const std::string locale_probe = Tr(strings::pane_word_style);
+  snap_state = ComputeWordInspectorFormatSnapshot(controller, locale_probe);
+
+  Lifecycle([controller, snap_state, locale_probe] {
+    auto sync = [controller, snap_state, locale_probe]() mutable {
+      snap_state = ComputeWordInspectorFormatSnapshot(controller, locale_probe);
+    };
+    sync();
+    return ControllerAccess::SubscribeChanges(controller, std::move(sync));
+  }, controller, locale_probe);
+
+  return WordInspectorFormatBody(controller, snap_state);
+}
+
+[[huxerui::composable]]
+View OfficeInspectorDynamicBody(OfficeController controller, std::size_t cur_tab) {
   const OfficePalette pal = PaletteFor(controller.Format(), controller.ThemeMode());
-  auto tab = UseState<std::size_t>(0);
   auto cached_meta_rev = UseState<std::uint64_t>(static_cast<std::uint64_t>(-1));
   auto cached_rev = UseState<std::uint64_t>(static_cast<std::uint64_t>(-1));
   auto cached_tab = UseState<std::size_t>(static_cast<std::size_t>(-1));
@@ -445,7 +759,6 @@ View OfficeInspectorView(OfficeController controller) {
   const OfficeDocument* doc = controller.Document();
   const std::uint64_t meta_rev = internal::ControllerAccess::MetaRevision(controller);
   const std::uint64_t doc_rev = internal::ControllerAccess::DocRevision(controller);
-  const std::size_t cur_tab = tab;
   if (reply_meta_rev != meta_rev) {
     reply_meta_rev = meta_rev;
     reply_open_idx = std::nullopt;
@@ -518,126 +831,12 @@ View OfficeInspectorView(OfficeController controller) {
             Border(pal.hairline, 1.0F), CornerRadius(4.0F), PointerCursor(PointerCursorKind::Hand))
             .OnClick([on_pick, h] { on_pick(h); }));
       }
-      dots.Add(MiniToggle("×", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+      dots.Add(MiniToggle("\xC3\x97", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
                           [on_pick] { on_pick(""); }, 24.0F));
       return Row { std::move(dots) }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center));
     };
 
-    if (const WordDocument* word = doc->AsWord()) {
-      const auto wctrl = controller.Word();
-      const auto blk_idx = wctrl.SelectedBlockIndex();
-      const auto run = wctrl.ActiveRunStyle();
-      const OfficeParagraph* cur_p = (blk_idx < word->blocks.size() && word->blocks[blk_idx].kind == BlockKind::Paragraph)
-                                         ? &word->blocks[blk_idx].paragraph
-                                         : nullptr;
-      const std::uint32_t cur_h = cur_p ? cur_p->heading_level : 0U;
-      const std::string cur_sid = cur_p ? cur_p->style_id : std::string{};
-      const ParagraphAlign cur_al = cur_p ? cur_p->align : ParagraphAlign::Default;
-      const double cur_ls = cur_p ? cur_p->line_spacing : 1.15;
-      Views style_rows;
-      style_rows.Add(Row {
-        MiniToggle("H1", pal, cur_h == 1, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.SetHeading(1); }, 36.0F),
-        MiniToggle("H2", pal, cur_h == 2, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.SetHeading(2); }, 36.0F),
-        MiniToggle("H3", pal, cur_h == 3, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.SetHeading(3); }, 36.0F),
-        MiniToggle("P", pal, cur_h == 0 && cur_sid != "Quote" && cur_sid != "Code", true, FontWeight::Medium,
-                   FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.SetHeading(0); }, 34.0F),
-        MiniToggle("Q", pal, cur_sid == "Quote", true, FontWeight::Medium, FontSlant::Italic, TextDecoration::None,
-                   [wctrl] { wctrl.SetQuoteStyle(); }, 34.0F),
-        MiniToggle("</>", pal, cur_sid == "Code", true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.SetCodeStyle(); }, 40.0F),
-      }.With(Spacing(4.0F)));
-      style_rows.Add(Row {
-        MiniToggle("B", pal, run.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.ToggleBold(); }, 32.0F),
-        MiniToggle("I", pal, run.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
-                   [wctrl] { wctrl.ToggleItalic(); }, 32.0F),
-        MiniToggle("U", pal, run.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
-                   [wctrl] { wctrl.ToggleUnderline(); }, 32.0F),
-        MiniToggle("S", pal, run.strikethrough, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::StrikeThrough,
-                   [wctrl] { wctrl.ToggleStrike(); }, 32.0F),
-        MiniToggle("A-", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.AdjustFontSize(-1.0); }, 34.0F),
-        MiniToggle("A+", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.AdjustFontSize(1.0); }, 34.0F),
-      }.With(Spacing(4.0F)));
-      style_rows.Add(swatch_row([wctrl](std::string rgb) { wctrl.SetColor(std::move(rgb)); }));
-      style_rows.Add(Row {
-        MiniIconToggle(IconKind::AlignLeft, pal, cur_al == ParagraphAlign::Left || cur_al == ParagraphAlign::Default, true,
-                       [wctrl] { wctrl.SetAlign(ParagraphAlign::Left); }, 34.0F),
-        MiniIconToggle(IconKind::AlignCenter, pal, cur_al == ParagraphAlign::Center, true,
-                       [wctrl] { wctrl.SetAlign(ParagraphAlign::Center); }, 34.0F),
-        MiniIconToggle(IconKind::AlignRight, pal, cur_al == ParagraphAlign::Right, true,
-                       [wctrl] { wctrl.SetAlign(ParagraphAlign::Right); }, 34.0F),
-        MiniIconToggle(IconKind::AlignJustify, pal, cur_al == ParagraphAlign::Justify, true,
-                       [wctrl] { wctrl.SetAlign(ParagraphAlign::Justify); }, 34.0F),
-        MiniToggle("1.0", pal, std::fabs(cur_ls - 1.0) < 0.05, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.SetLineSpacing(1.0); }, 34.0F),
-        MiniToggle("1.5", pal, std::fabs(cur_ls - 1.5) < 0.05, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.SetLineSpacing(1.5); }, 34.0F),
-      }.With(Spacing(4.0F)));
-      body.Add(section_card(Tr(strings::pane_word_style), std::move(style_rows)));
-
-      Views page_rows;
-      page_rows.Add(Row {
-        MiniToggle("1C", pal, word->columns <= 1, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.SetColumns(1); }, 36.0F),
-        MiniToggle("2C", pal, word->columns == 2, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.SetColumns(2); }, 36.0F),
-        MiniToggle("3C", pal, word->columns == 3, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.SetColumns(3); }, 36.0F),
-        MiniToggle(Tr(strings::btn_orientation), pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                   [wctrl] { wctrl.TogglePageOrientation(); }, 96.0F),
-      }.With(Spacing(4.0F)));
-      body.Add(section_card(Tr(strings::tab_layout), std::move(page_rows)));
-
-      if (blk_idx < word->blocks.size() && word->blocks[blk_idx].kind == BlockKind::Image) {
-        Views img_rows;
-        img_rows.Add(Row {
-          MiniToggle("40%", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                     [wctrl, blk_idx] { wctrl.ResizeImageBlock(blk_idx, 40.0); }, 50.0F),
-          MiniToggle("65%", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                     [wctrl, blk_idx] { wctrl.ResizeImageBlock(blk_idx, 65.0); }, 50.0F),
-          MiniToggle("85%", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                     [wctrl, blk_idx] { wctrl.ResizeImageBlock(blk_idx, 85.0); }, 50.0F),
-          MiniToggle("100%", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                     [wctrl, blk_idx] { wctrl.ResizeImageBlock(blk_idx, 100.0); }, 52.0F),
-        }.With(Spacing(4.0F)));
-        body.Add(section_card(Tr(strings::tab_picture_tools), std::move(img_rows)));
-      }
-      if (const auto* wd = doc->AsWord(); wd && (!wd->footnotes.empty() || !wd->endnotes.empty())) {
-        Views note_rows;
-        for (std::size_t fi = 0; fi < wd->footnotes.size(); ++fi) {
-          const auto& fn = wd->footnotes[fi];
-          std::string lbl = "[" + (fn.id.empty() ? std::to_string(fi + 1) : fn.id) + "] " + fn.PlainText();
-          SafeTruncateUtf8(lbl, 28);
-          note_rows.Add(Row {
-            Text(std::move(lbl)).LineLimit(1)
-                .Style(TextStyle{Font::System(11.0F), pal.ink}).With(Grow(), PointerCursor(PointerCursorKind::Hand))
-                .OnClick([wctrl, ab = fn.anchor_block] { wctrl.SelectBlock(ab); }),
-            MiniToggle("\xC3\x97", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                       [wctrl, fi] { wctrl.DeleteFootnote(fi); }, 22.0F),
-          }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
-        }
-        for (std::size_t ei = 0; ei < wd->endnotes.size(); ++ei) {
-          const auto& en = wd->endnotes[ei];
-          std::string lbl = "E[" + (en.id.empty() ? std::to_string(ei + 1) : en.id) + "] " + en.PlainText();
-          SafeTruncateUtf8(lbl, 28);
-          note_rows.Add(Row {
-            Text(std::move(lbl)).LineLimit(1)
-                .Style(TextStyle{Font::System(11.0F), pal.accent_ink})
-                .With(Grow(), PointerCursor(PointerCursorKind::Hand))
-                .OnClick([wctrl, ab = en.anchor_block] { wctrl.SelectBlock(ab); }),
-            MiniToggle("\xC3\x97", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                       [wctrl, ei] { wctrl.DeleteEndnote(ei); }, 22.0F),
-          }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
-        }
-        body.Add(section_card(Tr(strings::pane_notes), std::move(note_rows)));
-      }
-    } else if (doc->AsWorkbook()) {
+    if (doc->AsWorkbook()) {
       const auto sctrl = controller.Spreadsheet();
       const auto sel = sctrl.ActiveCellSelection();
       Views cell_rows;
@@ -1613,6 +1812,21 @@ View OfficeInspectorView(OfficeController controller) {
             .With(Padding(10.0F), Background(pal.surface), Border(pal.hairline, 1.0F), CornerRadius(6.0F)));
   }
 
+  return ScrollView(Column { std::move(body) }.With(
+      Spacing(8.0F), Padding(12.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+      .With(Grow(), ScrollBar());
+}
+
+} // namespace
+
+[[huxerui::composable]]
+View OfficeInspectorView(OfficeController controller) {
+  ControllerAccess::BindEvents(controller, UseEvents());
+  const DocumentFormat fmt = controller.Format();
+  const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
+  auto tab = UseState<std::size_t>(0);
+  const std::size_t cur_tab = tab;
+
   const std::array<std::string, 5> tab_labels = {
       Tr(strings::tab_format_pane), Tr(strings::insp_info), Tr(strings::insp_markdown),
       Tr(strings::insp_llm), Tr(strings::insp_json),
@@ -1634,14 +1848,16 @@ View OfficeInspectorView(OfficeController controller) {
   }
   tab_bar.Add(Spacer());
 
+  View pane = (cur_tab == 0 && fmt == DocumentFormat::Docx)
+                  ? WordInspectorFormatPane(controller)
+                  : OfficeInspectorDynamicBody(controller, cur_tab);
+
   return Column {
     Row { std::move(tab_bar) }.With(
         Padding(EdgeInsets::Symmetric(6.0F, 0.0F)),
         Background(pal.surface),
         Border(pal.hairline, 1.0F)),
-    ScrollView(Column { std::move(body) }.With(
-        Spacing(8.0F), Padding(12.0F), CrossAlign(CrossAxisAlignment::Stretch)))
-        .With(Grow(), ScrollBar()),
+    std::move(pane),
   }.With(
       Frame{.width = 284.0F},
       Background(pal.chrome_bg),

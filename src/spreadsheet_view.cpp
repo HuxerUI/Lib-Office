@@ -11,10 +11,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -102,6 +104,156 @@ struct SheetChartLabels {
   bool operator==(const SheetChartLabels&) const = default;
 };
 
+struct GridTextKey {
+  std::string text;
+  std::string family;
+  int size_q = 0;
+  int width_q = 0;
+  std::uint8_t weight = 0;
+  std::uint8_t slant = 0;
+  std::uint8_t deco = 0;
+  std::uint8_t align = 0;
+  std::uint8_t wrap = 0;
+  std::uint32_t rgba = 0;
+
+  bool operator==(const GridTextKey&) const = default;
+};
+
+struct GridTextKeyHash {
+  std::size_t operator()(const GridTextKey& k) const noexcept {
+    std::uint64_t h = 14695981039346656037ULL;
+    auto mix = [&](std::uint64_t v) {
+      h ^= v;
+      h *= 1099511628211ULL;
+    };
+    for (unsigned char ch : k.text) mix(ch);
+    mix(0xFFULL);
+    for (unsigned char ch : k.family) mix(ch);
+    mix(static_cast<std::uint32_t>(k.size_q));
+    mix(static_cast<std::uint32_t>(k.width_q));
+    mix((static_cast<std::uint64_t>(k.weight) << 32) |
+        (static_cast<std::uint64_t>(k.slant) << 24) |
+        (static_cast<std::uint64_t>(k.deco) << 16) |
+        (static_cast<std::uint64_t>(k.align) << 8) |
+        static_cast<std::uint64_t>(k.wrap));
+    mix(k.rgba);
+    return static_cast<std::size_t>(h);
+  }
+};
+
+std::uint32_t PackColorRgba(Color c) noexcept {
+  auto ch = [](float v) -> std::uint32_t {
+    return static_cast<std::uint32_t>(std::clamp(static_cast<int>(std::lround(v * 255.0F)), 0, 255));
+  };
+  return (ch(c.red) << 24) | (ch(c.green) << 16) | (ch(c.blue) << 8) | ch(c.alpha);
+}
+
+GridTextKey MakeGridTextKey(std::string_view text, std::string_view family, float size_px, float width,
+                            FontWeight weight, FontSlant slant, TextDecoration deco, Color color,
+                            TextAlign align, TextWrap wrap) {
+  return GridTextKey{
+      .text = std::string(text),
+      .family = std::string(family),
+      .size_q = static_cast<int>(std::lround(size_px * 20.0F)),
+      .width_q = static_cast<int>(std::lround(width * 2.0F)),
+      .weight = static_cast<std::uint8_t>(weight),
+      .slant = static_cast<std::uint8_t>(slant),
+      .deco = static_cast<std::uint8_t>(deco),
+      .align = static_cast<std::uint8_t>(align),
+      .wrap = static_cast<std::uint8_t>(wrap),
+      .rgba = PackColorRgba(color),
+  };
+}
+
+struct CachedGridText {
+  TextLayout layout;
+  float min_x = 0.0F;
+  float max_x = 0.0F;
+  float height = 0.0F;
+  std::uint64_t last_gen = 0;
+};
+
+struct SheetCfPrecomp {
+  const OfficeDocument* doc_ptr = nullptr;
+  std::size_t sheet_idx = static_cast<std::size_t>(-1);
+  std::uint64_t doc_rev = static_cast<std::uint64_t>(-1);
+  std::vector<std::pair<double, double>> rule_minmax;
+  std::vector<double> rule_stat_cutoff;
+  std::vector<bool> rule_stat_valid;
+  std::vector<std::unordered_map<std::string, std::size_t>> rule_dups;
+};
+
+void EnsureCfPrecomp(SheetCfPrecomp& pre, const OfficeDocument* doc_ptr, std::size_t sheet_idx,
+                     std::uint64_t d_rev, const Worksheet& ws) {
+  if (pre.doc_ptr == doc_ptr && pre.sheet_idx == sheet_idx && pre.doc_rev == d_rev) return;
+  pre.doc_ptr = doc_ptr;
+  pre.sheet_idx = sheet_idx;
+  pre.doc_rev = d_rev;
+  pre.rule_minmax.assign(ws.conditional_rules.size(), {0.0, 1.0});
+  pre.rule_stat_cutoff.assign(ws.conditional_rules.size(), 0.0);
+  pre.rule_stat_valid.assign(ws.conditional_rules.size(), false);
+  pre.rule_dups.assign(ws.conditional_rules.size(), {});
+  for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
+    const auto& rule = ws.conditional_rules[ri];
+    if (rule.kind == ConditionalRuleKind::DuplicateValues) {
+      for (const auto& sr : ws.rows) {
+        if (sr.row_index < rule.start_row || sr.row_index > rule.end_row) continue;
+        for (const auto& cc : sr.cells) {
+          if (cc.col < rule.start_col || cc.col > rule.end_col) continue;
+          const std::string_view dt = cc.DisplayText();
+          if (!dt.empty()) ++pre.rule_dups[ri][std::string(dt)];
+        }
+      }
+      continue;
+    }
+    if (rule.kind == ConditionalRuleKind::TopN || rule.kind == ConditionalRuleKind::BottomN ||
+        rule.kind == ConditionalRuleKind::AboveAverage) {
+      std::vector<double> vals;
+      for (const auto& sr : ws.rows) {
+        if (sr.row_index < rule.start_row || sr.row_index > rule.end_row) continue;
+        for (const auto& cc : sr.cells) {
+          if (cc.col < rule.start_col || cc.col > rule.end_col || !cc.numeric_value.has_value()) continue;
+          vals.push_back(*cc.numeric_value);
+        }
+      }
+      if (!vals.empty()) {
+        pre.rule_stat_valid[ri] = true;
+        if (rule.kind == ConditionalRuleKind::AboveAverage) {
+          double sum = 0.0;
+          for (double v : vals) sum += v;
+          pre.rule_stat_cutoff[ri] = sum / static_cast<double>(vals.size());
+        } else {
+          const std::size_t k = static_cast<std::size_t>(std::max(1, static_cast<int>(std::llround(rule.threshold > 0.0 ? rule.threshold : 10.0))));
+          std::sort(vals.begin(), vals.end());
+          if (rule.kind == ConditionalRuleKind::TopN) {
+            pre.rule_stat_cutoff[ri] = vals[vals.size() > k ? (vals.size() - k) : 0];
+          } else {
+            pre.rule_stat_cutoff[ri] = vals[std::min(k - 1, vals.size() - 1)];
+          }
+        }
+      }
+      continue;
+    }
+    if (rule.kind != ConditionalRuleKind::DataBar && rule.kind != ConditionalRuleKind::ColorScale &&
+        rule.kind != ConditionalRuleKind::IconSet) continue;
+    double mn = 0.0;
+    double mx = 0.0;
+    bool any = false;
+    for (const auto& sr : ws.rows) {
+      if (sr.row_index < rule.start_row || sr.row_index > rule.end_row) continue;
+      for (const auto& cc : sr.cells) {
+        if (cc.col < rule.start_col || cc.col > rule.end_col || !cc.numeric_value.has_value()) continue;
+        const double v = *cc.numeric_value;
+        if (!any) { mn = mx = v; any = true; }
+        else { mn = std::min(mn, v); mx = std::max(mx, v); }
+      }
+    }
+    if (any) pre.rule_minmax[ri] = {
+        ((rule.kind == ConditionalRuleKind::ColorScale || rule.kind == ConditionalRuleKind::IconSet) ? mn : std::min(0.0, mn)),
+        std::max(mx, mn + 1e-6)};
+  }
+}
+
 struct SpreadsheetGridModifier;
 
 enum class DragMode { None, SelectRange, FillHandle, ResizeCol, ResizeRow, ScrollV, ScrollH, MoveChart, ResizeChartE, ResizeChartS, ResizeChartSE };
@@ -109,6 +261,9 @@ enum class DragMode { None, SelectRange, FillHandle, ResizeCol, ResizeRow, Scrol
 class SpreadsheetGridExtension final : public NodeExtension {
 public:
   SpreadsheetGridExtension(ViewNode&, const SpreadsheetGridModifier& mod);
+  ~SpreadsheetGridExtension() override {
+    if (unsubscribe_) unsubscribe_();
+  }
 
   void Update(ViewNode&, const SpreadsheetGridModifier& mod);
 
@@ -120,7 +275,7 @@ public:
     return HitTest(node, point);
   }
 
-  PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer&) override {
+  PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer& measurer) override {
     const Rect cb = node.ContentBounds();
     viewport_size_ = Size{cb.width, cb.height};
     shared_->window_origin = node.LocalToWindow(Point{0.0F, 0.0F});
@@ -177,23 +332,34 @@ public:
     obs_meta_rev_ = m_rev;
     obs_controller_ = shared_->controller;
 
+    const bool size_changed = (std::fabs(cb.width - obs_vp_w_) > 0.5F || std::fabs(cb.height - obs_vp_h_) > 0.5F);
     const bool scroll_or_doc_changed = (d_rev != obs_doc_rev_ || u_rev != obs_ui_rev_ ||
                                         std::fabs(sx - obs_sx_) > 0.1F || std::fabs(sy - obs_sy_) > 0.1F);
-    const bool changed = (scroll_or_doc_changed || dirty_paint_);
+    const bool changed = (scroll_or_doc_changed || dirty_paint_ || size_changed);
     obs_doc_rev_ = d_rev;
     obs_ui_rev_ = u_rev;
     obs_sx_ = sx;
     obs_sy_ = sy;
+    obs_vp_w_ = cb.width;
+    obs_vp_h_ = cb.height;
     dirty_paint_ = false;
-    if (scroll_or_doc_changed && last_hover_pos_.has_value() && !drag_pointer_id_) {
+    if ((changed || text_cache_.empty()) && cb.width > 1.0F && cb.height > 1.0F) {
       auto doc = ControllerAccess::SharedDoc(shared_->controller);
       if (doc && doc->AsWorkbook() && !doc->AsWorkbook()->sheets.empty()) {
         const auto& sheets = doc->AsWorkbook()->sheets;
-        const Worksheet& ws = sheets[std::min(shared_->controller.Spreadsheet().ActiveSheetIndex(), sheets.size() - 1)];
+        const std::size_t s_idx = std::min(cur_sheet, sheets.size() - 1);
+        const Worksheet& ws = sheets[s_idx];
         const GridMetrics m = ComputeMetrics(ws, viewport_size_);
-        SetCursor(ResolveHoverCursor(*last_hover_pos_, ws, m,
-                                     std::clamp<float>(sx, 0.0F, m.max_scroll_x),
-                                     std::clamp<float>(sy, 0.0F, m.max_scroll_y)));
+        const float clamped_sx = std::clamp<float>(sx, 0.0F, m.max_scroll_x);
+        const float clamped_sy = std::clamp<float>(sy, 0.0F, m.max_scroll_y);
+        if (scroll_or_doc_changed && last_hover_pos_.has_value() && !drag_pointer_id_) {
+          SetCursor(ResolveHoverCursor(*last_hover_pos_, ws, m, clamped_sx, clamped_sy));
+        }
+        if (!ws.chart_sheet) {
+          const auto row_lookup = ControllerAccess::SheetRowLookup(shared_->controller, s_idx);
+          EnsureCfPrecomp(cf_precomp_, doc.get(), s_idx, d_rev, ws);
+          WarmVisibleTextLayouts(measurer, ws, m, row_lookup, cb, clamped_sx, clamped_sy);
+        }
       }
     }
     return changed ? PaintInvalidation::Foreground : PaintInvalidation::None;
@@ -998,70 +1164,13 @@ public:
       if (sr.outline_level > 0) row_outline_map[sr.row_index] = sr.outline_level;
     }
 
-    // Precompute DataBar/ColorScale bounds, TopN/BottomN/AboveAverage cutoffs, and DuplicateValues frequency maps
-    std::vector<std::pair<double, double>> rule_minmax(ws.conditional_rules.size(), {0.0, 1.0});
-    std::vector<double> rule_stat_cutoff(ws.conditional_rules.size(), 0.0);
-    std::vector<bool> rule_stat_valid(ws.conditional_rules.size(), false);
-    std::vector<std::unordered_map<std::string, std::size_t>> rule_dups(ws.conditional_rules.size());
-    for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
-      const auto& rule = ws.conditional_rules[ri];
-      if (rule.kind == ConditionalRuleKind::DuplicateValues) {
-        for (const auto& sr : ws.rows) {
-          if (sr.row_index < rule.start_row || sr.row_index > rule.end_row) continue;
-          for (const auto& cc : sr.cells) {
-            if (cc.col < rule.start_col || cc.col > rule.end_col) continue;
-            const std::string_view dt = cc.DisplayText();
-            if (!dt.empty()) ++rule_dups[ri][std::string(dt)];
-          }
-        }
-        continue;
-      }
-      if (rule.kind == ConditionalRuleKind::TopN || rule.kind == ConditionalRuleKind::BottomN ||
-          rule.kind == ConditionalRuleKind::AboveAverage) {
-        std::vector<double> vals;
-        for (const auto& sr : ws.rows) {
-          if (sr.row_index < rule.start_row || sr.row_index > rule.end_row) continue;
-          for (const auto& cc : sr.cells) {
-            if (cc.col < rule.start_col || cc.col > rule.end_col || !cc.numeric_value.has_value()) continue;
-            vals.push_back(*cc.numeric_value);
-          }
-        }
-        if (!vals.empty()) {
-          rule_stat_valid[ri] = true;
-          if (rule.kind == ConditionalRuleKind::AboveAverage) {
-            double sum = 0.0;
-            for (double v : vals) sum += v;
-            rule_stat_cutoff[ri] = sum / static_cast<double>(vals.size());
-          } else {
-            const std::size_t k = static_cast<std::size_t>(std::max(1, static_cast<int>(std::llround(rule.threshold > 0.0 ? rule.threshold : 10.0))));
-            std::sort(vals.begin(), vals.end());
-            if (rule.kind == ConditionalRuleKind::TopN) {
-              rule_stat_cutoff[ri] = vals[vals.size() > k ? (vals.size() - k) : 0];
-            } else {
-              rule_stat_cutoff[ri] = vals[std::min(k - 1, vals.size() - 1)];
-            }
-          }
-        }
-        continue;
-      }
-      if (rule.kind != ConditionalRuleKind::DataBar && rule.kind != ConditionalRuleKind::ColorScale &&
-          rule.kind != ConditionalRuleKind::IconSet) continue;
-      double mn = 0.0;
-      double mx = 0.0;
-      bool any = false;
-      for (const auto& sr : ws.rows) {
-        if (sr.row_index < rule.start_row || sr.row_index > rule.end_row) continue;
-        for (const auto& cc : sr.cells) {
-          if (cc.col < rule.start_col || cc.col > rule.end_col || !cc.numeric_value.has_value()) continue;
-          const double v = *cc.numeric_value;
-          if (!any) { mn = mx = v; any = true; }
-          else { mn = std::min(mn, v); mx = std::max(mx, v); }
-        }
-      }
-      if (any) rule_minmax[ri] = {
-          ((rule.kind == ConditionalRuleKind::ColorScale || rule.kind == ConditionalRuleKind::IconSet) ? mn : std::min(0.0, mn)),
-          std::max(mx, mn + 1e-6)};
-    }
+    // Reuse conditional-formatting precomputation prepared in PrepareGeometry
+    const auto& rule_minmax = cf_precomp_.rule_minmax;
+    const auto& rule_stat_cutoff = cf_precomp_.rule_stat_cutoff;
+    const auto& rule_stat_valid = cf_precomp_.rule_stat_valid;
+    const auto& rule_dups = cf_precomp_.rule_dups;
+    const bool has_cf_precomp = (cf_precomp_.doc_ptr == doc.get() && cf_precomp_.sheet_idx == s_idx &&
+                                 cf_precomp_.rule_minmax.size() == ws.conditional_rules.size());
     const bool has_autofilter = !ws.auto_filter_ref.empty();
     const std::uint32_t af_max_col = std::max<std::uint32_t>(ws.max_col, 1U);
 
@@ -1071,6 +1180,7 @@ public:
       std::string value;
       TextStyle style;
       TextLayoutOptions options;
+      GridTextKey key;
       int rotation_deg = 0;
       std::vector<OfficeRun> rich_runs;
       std::string default_family;
@@ -1144,7 +1254,7 @@ public:
       std::optional<std::pair<float, Color>> cf_databar;
       std::optional<Color> cf_icon_col;
 
-      if (cell && cell->numeric_value.has_value()) {
+      if (has_cf_precomp && cell && cell->numeric_value.has_value()) {
         const double v = *cell->numeric_value;
         for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
           const auto& rule = ws.conditional_rules[ri];
@@ -1196,7 +1306,7 @@ public:
           }
         }
       }
-      if (cell && !cell->DisplayText().empty()) {
+      if (has_cf_precomp && cell && !cell->DisplayText().empty()) {
         const std::string disp_low = ToLowerAscii(cell->DisplayText());
         for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
           const auto& rule = ws.conditional_rules[ri];
@@ -1216,7 +1326,10 @@ public:
         }
       }
 
-      paint.DrawRect({x, y, w, h}, bg_col);
+      const bool custom_bg = (bg_col != surface_bg);
+      if (is_merged || custom_bg) {
+        paint.DrawRect({x, y, w, h}, bg_col);
+      }
       if (cf_databar && cf_databar->first > 0.005F && w > 6.0F && h > 6.0F) {
         const float bw = (w - 4.0F) * cf_databar->first;
         const Rect bar_r{x + 2.0F, y + 3.0F, bw, h - 6.0F};
@@ -1230,7 +1343,7 @@ public:
         paint.DrawRect(ic, *cf_icon_col, CornerRadii{d * 0.5F});
         paint.DrawBorder(ic, Color::Rgb(0, 0, 0, 0.22F), StrokeStyle{.width = 0.7F}, CornerRadii{d * 0.5F});
       }
-      if (grid_col.alpha > 0.01F) {
+      if (grid_col.alpha > 0.01F && (is_merged || custom_bg)) {
         paint.DrawLine({x + w - 0.5F, y}, {x + w - 0.5F, y + h}, grid_col, line1);
         paint.DrawLine({x, y + h - 0.5F}, {x + w, y + h - 0.5F}, grid_col, line1);
         if (is_merged) {
@@ -1371,18 +1484,20 @@ public:
             render_text = std::move(stacked);
           }
           const std::string fam = cell->font_family.empty() ? ws.normal_font_family : cell->font_family;
-          TextStyle style{MakeCellFont(fam, csz,
-                                       (cell->bold || styled_bold) ? FontWeight::Bold : FontWeight::Regular,
-                                       cell->italic ? FontSlant::Italic : FontSlant::Normal),
-                          txt_c, cell->underline ? TextDecoration::Underline : TextDecoration::None};
+          const FontWeight fw = (cell->bold || styled_bold) ? FontWeight::Bold : FontWeight::Regular;
+          const FontSlant fs = cell->italic ? FontSlant::Italic : FontSlant::Normal;
+          const TextDecoration fd = cell->underline ? TextDecoration::Underline : TextDecoration::None;
+          const TextWrap tw = (cell->wrap_text || cell->text_rotation_deg == 255) ? TextWrap::Word : TextWrap::NoWrap;
+          TextStyle style{MakeCellFont(fam, csz, fw, fs), txt_c, fd};
           CellText ct;
           ct.rect = rect;
           ct.clip_rect = (cell->text_rotation_deg != 0 || cell->shrink_to_fit) ? cell_clip : rect;
+          ct.key = MakeGridTextKey(render_text, fam, csz, rect.width, fw, fs, fd, txt_c, ta, tw);
           ct.value = std::move(render_text);
           ct.style = style;
           ct.options = {.align = ta,
                         .vertical_align = ToTextVerticalAlign(cell->vertical_align),
-                        .wrap = (cell->wrap_text || cell->text_rotation_deg == 255) ? TextWrap::Word : TextWrap::NoWrap};
+                        .wrap = tw};
           ct.rotation_deg = cell->text_rotation_deg;
           if (!show_formulas && !cell->rich_runs.empty() && cell->text_rotation_deg == 0) {
             ct.rich_runs = cell->rich_runs;
@@ -1456,14 +1571,36 @@ public:
     auto draw_quadrant_cells = [&](std::uint32_t r_start, std::uint32_t r_end,
                                    std::uint32_t c_start, std::uint32_t c_end,
                                    bool is_frozen_r, bool is_frozen_c) {
+      if (r_start > r_end || c_start > c_end) return;
+      // Draw quadrant gridlines in O(rows + cols) instead of O(rows * cols);
+      // colored cells and merged ranges paint over gridlines and redraw their own outer edges.
+      if (grid_col.alpha > 0.01F) {
+        const float qx0 = CellLeftX(c_start, m, sx, is_frozen_c);
+        const float qx1 = CellRightX(c_end, m, sx, is_frozen_c);
+        const float qy0 = CellTopY(r_start, m, sy, is_frozen_r);
+        const float qy1 = CellBottomY(r_end, m, sy, is_frozen_r);
+        if (qx1 > qx0 && qy1 > qy0) {
+          for (std::uint32_t c = c_start; c <= c_end; ++c) {
+            const float lx = CellRightX(c, m, sx, is_frozen_c) - 0.5F;
+            paint.DrawLine({lx, qy0}, {lx, qy1}, grid_col, line1);
+          }
+          for (std::uint32_t r = r_start; r <= r_end; ++r) {
+            if (m.RowHeight(r) <= 0.1F) continue;
+            const float ly = CellBottomY(r, m, sy, is_frozen_r) - 0.5F;
+            paint.DrawLine({qx0, ly}, {qx1, ly}, grid_col, line1);
+          }
+        }
+      }
+      const bool fast_skip_empty = ws.tables.empty() && sparkline_map.empty() && !has_autofilter;
       for (std::uint32_t r = r_start; r <= r_end; ++r) {
         const float rh = m.RowHeight(r);
         if (rh <= 0.1F) continue;
         const float y = CellTopY(r, m, sy, is_frozen_r);
+        const bool row_has_cells = (row_lookup && row_lookup->find(r) != row_lookup->end());
+        if (fast_skip_empty && !row_has_cells) continue;
         for (std::uint32_t c = c_start; c <= c_end; ++c) {
-          if (const MergedRange* mr = FindMergedRange(ws, r, c)) {
+          if (!ws.merged_ranges.empty() && FindMergedRange(ws, r, c)) {
             // Skip subordinate cells; merged spans are painted in a second pass over the quadrant
-            (void)mr;
             continue;
           }
           const float x = CellLeftX(c, m, sx, is_frozen_c);
@@ -1483,6 +1620,27 @@ public:
       }
       // Paint after cell backgrounds so neighbouring blank cells can carry overflowing text.
       for (auto& text : cell_text) {
+        if (text.rich_runs.empty() && (text.rotation_deg == 0 || text.rotation_deg == 255)) {
+          if (auto it = text_cache_.find(text.key); it != text_cache_.end()) {
+            const bool fits = (it->second.min_x >= -0.5F &&
+                               it->second.max_x <= text.rect.width + 0.5F &&
+                               it->second.height <= text.rect.height + 0.5F &&
+                               text.clip_rect.x <= text.rect.x + 0.01F &&
+                               text.clip_rect.x + text.clip_rect.width >= text.rect.x + text.rect.width - 0.01F &&
+                               text.clip_rect.y <= text.rect.y + 0.01F &&
+                               text.clip_rect.y + text.clip_rect.height >= text.rect.y + text.rect.height - 0.01F);
+            float ty = text.rect.y;
+            if (text.options.vertical_align == TextVerticalAlign::Center) {
+              ty = text.rect.y + (text.rect.height - it->second.height) * 0.5F;
+            } else if (text.options.vertical_align == TextVerticalAlign::Bottom) {
+              ty = text.rect.y + text.rect.height - it->second.height;
+            }
+            if (!fits) paint.PushClip(text.clip_rect);
+            paint.DrawText({text.rect.x, ty}, it->second.layout);
+            if (!fits) paint.PopClip();
+            continue;
+          }
+        }
         paint.PushClip(text.clip_rect);
         if (!text.rich_runs.empty()) {
           float rx = text.rect.x;
@@ -1532,10 +1690,10 @@ public:
               .translate_y = cy - cx * sn - cy * cs,
           };
           paint.PushTransform(rot);
-          paint.DrawText(text.rect, std::move(text.value), text.style, text.options);
+          DrawCachedText(paint, text.rect, text.key, text.style, text.options);
           paint.PopTransform();
         } else {
-          paint.DrawText(text.rect, std::move(text.value), text.style, text.options);
+          DrawCachedText(paint, text.rect, text.key, text.style, text.options);
         }
         paint.PopClip();
       }
@@ -1700,6 +1858,7 @@ public:
     if (m.frozen_rows > 0) {
       const Rect frow_clip{body_x, m.col_hdr_h, std::max(0.0F, bounds.width - body_x), m.frozen_h};
       paint.PushClip(frow_clip);
+      paint.DrawRect(frow_clip, surface_bg);
       draw_quadrant_cells(1, m.frozen_rows, std::max(first_vis_c, m.frozen_cols + 1), last_vis_c, true, false);
       paint.PopClip();
       draw_selection_overlay(frow_clip, true, false);
@@ -1709,6 +1868,7 @@ public:
     if (m.frozen_cols > 0) {
       const Rect fcol_clip{m.row_hdr_w, body_y, m.frozen_w, std::max(0.0F, bounds.height - body_y)};
       paint.PushClip(fcol_clip);
+      paint.DrawRect(fcol_clip, surface_bg);
       draw_quadrant_cells(std::max(first_vis_r, m.frozen_rows + 1), last_vis_r, 1, m.frozen_cols, false, true);
       paint.PopClip();
       draw_selection_overlay(fcol_clip, false, true);
@@ -1718,6 +1878,7 @@ public:
     if (m.frozen_rows > 0 && m.frozen_cols > 0) {
       const Rect fboth_clip{m.row_hdr_w, m.col_hdr_h, m.frozen_w, m.frozen_h};
       paint.PushClip(fboth_clip);
+      paint.DrawRect(fboth_clip, surface_bg);
       draw_quadrant_cells(1, m.frozen_rows, 1, m.frozen_cols, true, true);
       paint.PopClip();
       draw_selection_overlay(fboth_clip, true, true);
@@ -1864,10 +2025,16 @@ public:
         paint.DrawRect({x + 1.0F, 1.0F, std::max(0.0F, cw - 2.0F), bar_h}, Color::Rgb(59, 130, 246, 0.65F));
       }
       paint.DrawLine({x + cw - 0.5F, 0.0F}, {x + cw - 0.5F, m.col_hdr_h}, hdr_div, line1);
-      paint.DrawText({x, 0.0F, cw, m.col_hdr_h}, CellAddress::ColumnToLetters(c),
-                     TextStyle{Font::System(11.0F * m.zoom).WithWeight(active ? FontWeight::Bold : FontWeight::Regular),
-                               active ? accent_ink : ink_sec},
-                     TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+      const std::string col_lbl = CellAddress::ColumnToLetters(c);
+      const float hdr_sz = 11.0F * m.zoom;
+      const FontWeight hdr_w = active ? FontWeight::Bold : FontWeight::Regular;
+      const Color hdr_c = active ? accent_ink : ink_sec;
+      const GridTextKey hdr_key = MakeGridTextKey(col_lbl, "", hdr_sz, cw, hdr_w, FontSlant::Normal,
+                                                  TextDecoration::None, hdr_c, TextAlign::Center, TextWrap::NoWrap);
+      DrawCachedText(paint, {x, 0.0F, cw, m.col_hdr_h}, hdr_key,
+                     TextStyle{Font::System(hdr_sz).WithWeight(hdr_w), hdr_c},
+                     TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center,
+                                       .wrap = TextWrap::NoWrap});
     };
     paint.PushClip({body_x, 0.0F, std::max(0.0F, bounds.width - body_x), m.col_hdr_h});
     for (std::uint32_t c = std::max(first_vis_c, m.frozen_cols + 1); c <= last_vis_c; ++c) {
@@ -1910,10 +2077,16 @@ public:
         paint.DrawRect({1.0F, y + 1.0F, bar_w, std::max(0.0F, rh - 2.0F)}, Color::Rgb(59, 130, 246, 0.65F));
       }
       paint.DrawLine({0.0F, y + rh - 0.5F}, {m.row_hdr_w, y + rh - 0.5F}, hdr_div, line1);
-      paint.DrawText({0.0F, y, m.row_hdr_w, rh}, std::to_string(r),
-                     TextStyle{Font::System(11.0F * m.zoom).WithWeight(active ? FontWeight::Bold : FontWeight::Regular),
-                               active ? accent_ink : ink_sec},
-                     TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+      const std::string row_lbl = std::to_string(r);
+      const float hdr_sz = 11.0F * m.zoom;
+      const FontWeight hdr_w = active ? FontWeight::Bold : FontWeight::Regular;
+      const Color hdr_c = active ? accent_ink : ink_sec;
+      const GridTextKey hdr_key = MakeGridTextKey(row_lbl, "", hdr_sz, m.row_hdr_w, hdr_w, FontSlant::Normal,
+                                                  TextDecoration::None, hdr_c, TextAlign::Center, TextWrap::NoWrap);
+      DrawCachedText(paint, {0.0F, y, m.row_hdr_w, rh}, hdr_key,
+                     TextStyle{Font::System(hdr_sz).WithWeight(hdr_w), hdr_c},
+                     TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center,
+                                       .wrap = TextWrap::NoWrap});
     };
     paint.PushClip({0.0F, body_y, m.row_hdr_w, std::max(0.0F, bounds.height - body_y)});
     for (std::uint32_t r = std::max(first_vis_r, m.frozen_rows + 1); r <= last_vis_r; ++r) {
@@ -2560,15 +2733,359 @@ private:
     MergedRange mr{};
     bool panning = false;
   };
+  void WarmText(TextMeasurer& measurer, const GridTextKey& key, const TextStyle& style, float width,
+                TextLayoutOptions opts) {
+    if (key.text.empty() || width <= 0.5F || !std::isfinite(width)) return;
+    if (auto it = text_cache_.find(key); it != text_cache_.end()) {
+      it->second.last_gen = text_cache_gen_;
+      return;
+    }
+    TextLayout tl = measurer.CreateTextLayout(AttributedText(key.text), style, width, opts);
+    const Size sz = tl.Metrics().size;
+    // TextLayoutMetrics::size.width is clamped to the supplied max width even in NoWrap mode;
+    // read unclipped line bounds so overflowing cells always keep PushClip.
+    float min_x = 0.0F;
+    float max_x = sz.width;
+    const auto lines = tl.Lines();
+    if (!lines.empty()) {
+      min_x = lines[0].bounds.x;
+      max_x = lines[0].bounds.x + lines[0].bounds.width;
+      for (std::size_t li = 1; li < lines.size(); ++li) {
+        min_x = std::min(min_x, lines[li].bounds.x);
+        max_x = std::max(max_x, lines[li].bounds.x + lines[li].bounds.width);
+      }
+    }
+    text_cache_.emplace(key, CachedGridText{std::move(tl), min_x, max_x, sz.height, text_cache_gen_});
+  }
+
+  void DrawCachedText(PaintContext& paint, Rect rect, const GridTextKey& key, const TextStyle& style,
+                      TextLayoutOptions opts) const {
+    if (auto it = text_cache_.find(key); it != text_cache_.end()) {
+      float ty = rect.y;
+      if (opts.vertical_align == TextVerticalAlign::Center) {
+        ty = rect.y + (rect.height - it->second.height) * 0.5F;
+      } else if (opts.vertical_align == TextVerticalAlign::Bottom) {
+        ty = rect.y + rect.height - it->second.height;
+      }
+      paint.DrawText({rect.x, ty}, it->second.layout);
+      return;
+    }
+    paint.DrawText(rect, key.text, style, opts);
+  }
+
+  void WarmVisibleTextLayouts(
+      TextMeasurer& measurer, const Worksheet& ws, const GridMetrics& m,
+      const std::shared_ptr<const std::unordered_map<std::uint32_t, std::size_t>>& row_lookup,
+      Rect bounds, float sx, float sy) {
+    ++text_cache_gen_;
+    const OfficeThemeMode theme_mode = shared_->controller.ThemeMode();
+    const bool is_dark = (theme_mode == OfficeThemeMode::Dark);
+    const bool is_eye = (theme_mode == OfficeThemeMode::EyeCare);
+    const Color surface_bg = is_dark ? Color::Rgb(24, 28, 34)
+                                     : (is_eye ? Color::Rgb(244, 248, 240) : Color::White());
+    const Color accent = is_dark ? Color::Rgb(52, 168, 108) : Color::Rgb(33, 115, 70);
+    const Color accent_ink = is_dark ? Color::Rgb(134, 239, 172) : Color::Rgb(22, 86, 50);
+    const Color ink = is_dark ? Color::Rgb(229, 234, 242) : Color::Rgb(31, 35, 40);
+    const Color ink_sec = is_dark ? Color::Rgb(156, 166, 182) : Color::Rgb(82, 91, 102);
+    const Color danger = is_dark ? Color::Rgb(248, 113, 113) : Color::Rgb(196, 43, 28);
+    const bool show_formulas = shared_->controller.Spreadsheet().ShowFormulas();
+    const CellSelection sel = shared_->controller.Spreadsheet().ActiveCellSelection();
+    const std::uint32_t sel_r0 = std::min(sel.anchor_row, sel.end_row);
+    const std::uint32_t sel_r1 = std::max(sel.anchor_row, sel.end_row);
+    const std::uint32_t sel_c0 = std::min(sel.anchor_col, sel.end_col);
+    const std::uint32_t sel_c1 = std::max(sel.anchor_col, sel.end_col);
+    const bool has_autofilter = !ws.auto_filter_ref.empty();
+    const std::uint32_t af_max_col = std::max<std::uint32_t>(ws.max_col, 1U);
+
+    const float body_x = m.row_hdr_w + m.frozen_w;
+    const float body_y = m.col_hdr_h + m.frozen_h;
+    const std::uint32_t first_vis_r = RowAtY(body_y, m, sy);
+    const std::uint32_t last_vis_r = std::min(m.total_rows, RowAtY(bounds.height + 40.0F, m, sy) + 1);
+    const std::uint32_t first_vis_c = ColAtX(body_x, m, sx);
+    const std::uint32_t last_vis_c = std::min(m.total_cols, ColAtX(bounds.width + 60.0F, m, sx) + 1);
+
+    const float hdr_sz = 11.0F * m.zoom;
+    auto warm_col_hdr = [&](std::uint32_t c) {
+      const float cw = m.ColWidth(c);
+      const bool active = (c >= sel_c0 && c <= sel_c1);
+      const FontWeight hdr_w = active ? FontWeight::Bold : FontWeight::Regular;
+      const Color hdr_c = active ? accent_ink : ink_sec;
+      const std::string lbl = CellAddress::ColumnToLetters(c);
+      const GridTextKey key = MakeGridTextKey(lbl, "", hdr_sz, cw, hdr_w, FontSlant::Normal,
+                                              TextDecoration::None, hdr_c, TextAlign::Center, TextWrap::NoWrap);
+      WarmText(measurer, key, TextStyle{Font::System(hdr_sz).WithWeight(hdr_w), hdr_c}, cw,
+               TextLayoutOptions{.align = TextAlign::Center, .wrap = TextWrap::NoWrap});
+    };
+    for (std::uint32_t c = std::max(first_vis_c, m.frozen_cols + 1); c <= last_vis_c; ++c) warm_col_hdr(c);
+    for (std::uint32_t c = 1; c <= m.frozen_cols; ++c) warm_col_hdr(c);
+
+    auto warm_row_hdr = [&](std::uint32_t r) {
+      if (m.RowHeight(r) <= 0.1F) return;
+      const bool active = (r >= sel_r0 && r <= sel_r1);
+      const FontWeight hdr_w = active ? FontWeight::Bold : FontWeight::Regular;
+      const Color hdr_c = active ? accent_ink : ink_sec;
+      const std::string lbl = std::to_string(r);
+      const GridTextKey key = MakeGridTextKey(lbl, "", hdr_sz, m.row_hdr_w, hdr_w, FontSlant::Normal,
+                                              TextDecoration::None, hdr_c, TextAlign::Center, TextWrap::NoWrap);
+      WarmText(measurer, key, TextStyle{Font::System(hdr_sz).WithWeight(hdr_w), hdr_c}, m.row_hdr_w,
+               TextLayoutOptions{.align = TextAlign::Center, .wrap = TextWrap::NoWrap});
+    };
+    for (std::uint32_t r = std::max(first_vis_r, m.frozen_rows + 1); r <= last_vis_r; ++r) warm_row_hdr(r);
+    for (std::uint32_t r = 1; r <= m.frozen_rows; ++r) warm_row_hdr(r);
+
+    auto lookup_cell = [&](std::uint32_t r, std::uint32_t c) -> const OfficeCell* {
+      if (!row_lookup) return nullptr;
+      if (auto it = row_lookup->find(r); it != row_lookup->end() && it->second < ws.rows.size()) {
+        for (const auto& cc : ws.rows[it->second].cells) {
+          if (cc.col == c) return &cc;
+        }
+      }
+      return nullptr;
+    };
+
+    const auto& rule_minmax = cf_precomp_.rule_minmax;
+    const auto& rule_stat_cutoff = cf_precomp_.rule_stat_cutoff;
+    const auto& rule_stat_valid = cf_precomp_.rule_stat_valid;
+    const auto& rule_dups = cf_precomp_.rule_dups;
+
+    auto warm_cell = [&](std::uint32_t r, std::uint32_t c, float w, float h, bool is_merged) {
+      if (w <= 0.0F || h <= 0.0F) return;
+      const OfficeCell* cell = lookup_cell(r, c);
+      if (!cell) return;
+      if (!show_formulas && !cell->rich_runs.empty() && cell->text_rotation_deg == 0) return;
+      const std::string disp = (show_formulas && !cell->formula.empty())
+                                   ? ("=" + cell->formula)
+                                   : std::string(cell->DisplayText());
+      if (disp.empty() || !(ws.show_zeros || show_formulas || cell->numeric_value != 0.0)) return;
+
+      Color bg_col = !cell->fill_rgb.empty() ? ParseHexColor(cell->fill_rgb, surface_bg) : surface_bg;
+      bool styled_bold = false;
+      bool table_header = false;
+      std::optional<Color> cf_text_override;
+      for (const auto& table : ws.tables) {
+        const auto& a = table.range.start;
+        const auto& b = table.range.end;
+        if (r < a.row || r > b.row || c < a.col || c > b.col) continue;
+        table_header = table.header && r == a.row;
+        styled_bold = table_header || (table.totals && r == b.row);
+        if (table.accent_rgb.empty()) break;
+        const Color tint = ParseHexColor(table.accent_rgb, accent);
+        const bool light = table.style_name.starts_with("TableStyleLight") ||
+                           table.style_name == "TableStyleMedium23";
+        const bool band = (table.banded_rows && (r - a.row - table.header) % 2 == 0) ||
+                          (table.banded_columns && (c - a.col) % 2 == 0);
+        if (cell->fill_rgb.empty()) {
+          const float strength = table_header ? (light ? 0.22F : 1.0F) : (band ? (is_dark ? 0.22F : 0.14F) : 0.0F);
+          bg_col = Color{surface_bg.red + (tint.red - surface_bg.red) * strength,
+                         surface_bg.green + (tint.green - surface_bg.green) * strength,
+                         surface_bg.blue + (tint.blue - surface_bg.blue) * strength, 1.0F};
+          if (table_header && !light) cf_text_override = Color::White();
+        }
+        break;
+      }
+      bool has_cf_icon = false;
+      if (cell->numeric_value.has_value()) {
+        const double v = *cell->numeric_value;
+        for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
+          const auto& rule = ws.conditional_rules[ri];
+          if (r < rule.start_row || r > rule.end_row || c < rule.start_col || c > rule.end_col) continue;
+          if (rule.kind == ConditionalRuleKind::IconSet) {
+            has_cf_icon = true;
+          } else if (rule.kind == ConditionalRuleKind::ColorScale) {
+            const double lo = rule_minmax[ri].first;
+            const double hi = rule_minmax[ri].second;
+            const float t = static_cast<float>(std::clamp((v - lo) / std::max(1e-6, hi - lo), 0.0, 1.0));
+            const auto lerp_u8 = [](int a, int b, float u) {
+              return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(a + (b - a) * u)), 0, 255));
+            };
+            if (t < 0.5F) {
+              const float u = t * 2.0F;
+              bg_col = Color::Rgb(lerp_u8(248, 255, u), lerp_u8(190, 235, u), lerp_u8(186, 156, u));
+            } else {
+              const float u = (t - 0.5F) * 2.0F;
+              bg_col = Color::Rgb(lerp_u8(255, 167, u), lerp_u8(235, 224, u), lerp_u8(156, 178, u));
+            }
+          } else if (rule.kind == ConditionalRuleKind::GreaterThan && v > rule.threshold) {
+            if (!rule.fill_rgb.empty()) bg_col = ParseHexColor(rule.fill_rgb, bg_col);
+            styled_bold |= rule.bold;
+            if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
+          } else if (rule.kind == ConditionalRuleKind::LessThan && v < rule.threshold) {
+            if (!rule.fill_rgb.empty()) bg_col = ParseHexColor(rule.fill_rgb, bg_col);
+            styled_bold |= rule.bold;
+            if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
+          } else if (rule_stat_valid[ri] &&
+                     ((rule.kind == ConditionalRuleKind::TopN && v >= rule_stat_cutoff[ri]) ||
+                      (rule.kind == ConditionalRuleKind::BottomN && v <= rule_stat_cutoff[ri]) ||
+                      (rule.kind == ConditionalRuleKind::AboveAverage && v > rule_stat_cutoff[ri]))) {
+            bg_col = rule.fill_rgb.empty()
+                         ? (rule.kind == ConditionalRuleKind::BottomN ? Color::Rgb(254, 226, 226) : Color::Rgb(220, 252, 231))
+                         : ParseHexColor(rule.fill_rgb, bg_col);
+            styled_bold |= rule.bold;
+            if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
+          }
+        }
+      }
+      if (!cell->DisplayText().empty() && !ws.conditional_rules.empty()) {
+        const std::string disp_low = ToLowerAscii(cell->DisplayText());
+        for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
+          const auto& rule = ws.conditional_rules[ri];
+          if (r < rule.start_row || r > rule.end_row || c < rule.start_col || c > rule.end_col) continue;
+          if (rule.kind == ConditionalRuleKind::DuplicateValues) {
+            if (auto it = rule_dups[ri].find(std::string(cell->DisplayText())); it != rule_dups[ri].end() && it->second > 1) {
+              bg_col = rule.fill_rgb.empty() ? Color::Rgb(255, 221, 224) : ParseHexColor(rule.fill_rgb, Color::Rgb(255, 221, 224));
+              cf_text_override = rule.text_rgb.empty() ? Color::Rgb(156, 0, 6) : ParseHexColor(rule.text_rgb, Color::Rgb(156, 0, 6));
+            }
+          } else if (rule.kind == ConditionalRuleKind::TextContains && !rule.text_match.empty()) {
+            if (disp_low.find(ToLowerAscii(rule.text_match)) != std::string::npos) {
+              bg_col = rule.fill_rgb.empty() ? Color::Rgb(254, 243, 199) : ParseHexColor(rule.fill_rgb, Color::Rgb(254, 243, 199));
+              styled_bold |= rule.bold;
+              if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
+            }
+          }
+        }
+      }
+
+      const bool show_af_btn = (table_header || (has_autofilter && r == 1 && c <= af_max_col)) && w >= 28.0F;
+      const float right_pad = show_af_btn ? 20.0F : 2.0F;
+      const bool is_num = (cell->type == CellValueType::Number || cell->numeric_value.has_value()) && !show_formulas;
+      const bool is_err = (cell->type == CellValueType::Error);
+      TextAlign ta = is_num ? TextAlign::Trailing : TextAlign::Leading;
+      if (cell->align != ParagraphAlign::Default) ta = ToTextAlign(cell->align);
+      Color txt_c = is_err ? danger
+                           : (!cell->text_rgb.empty() ? ParseHexColor(cell->text_rgb, ink) : ink);
+      if (!is_err && cf_text_override.has_value()) {
+        txt_c = *cf_text_override;
+      } else if (!is_err && is_dark && cell->text_rgb.empty()) {
+        const float lum = 0.299F * bg_col.red + 0.587F * bg_col.green + 0.114F * bg_col.blue;
+        if (lum > 0.62F) txt_c = Color::Rgb(24, 30, 38);
+      }
+      float csz = static_cast<float>(cell->font_size_pt.value_or(ws.normal_font_size_pt) / 0.75) * m.zoom;
+      const float indent_px = static_cast<float>(cell->indent_level) * 10.0F * m.zoom;
+      const float icon_pad = has_cf_icon ? (13.0F * m.zoom) : 0.0F;
+      const float pad_l = 3.0F + icon_pad + ((ta == TextAlign::Leading) ? indent_px : 0.0F);
+      const float pad_r = right_pad + ((ta == TextAlign::Trailing) ? indent_px : 0.0F);
+      float text_w = std::max(0.0F, w - pad_l - pad_r);
+      if (cell->shrink_to_fit && !cell->wrap_text && cell->text_rotation_deg == 0 && text_w > 8.0F) {
+        const float approx_w = static_cast<float>(disp.size()) * csz * 0.56F;
+        if (approx_w > text_w) csz = std::max(6.5F * m.zoom, csz * (text_w / approx_w));
+      }
+      if (cell->type == CellValueType::String && !cell->wrap_text && !cell->shrink_to_fit &&
+          cell->text_rotation_deg == 0 && !is_merged && !show_af_btn) {
+        auto available = [&](std::uint32_t col) {
+          auto next = lookup_cell(r, col);
+          return (!next || (next->DisplayText().empty() && next->formula.empty())) && !FindMergedRange(ws, r, col);
+        };
+        const float limit = csz * static_cast<float>(disp.size());
+        float left = 0, right = 0;
+        if (ta != TextAlign::Leading) {
+          for (auto col = c; col > 1 && left < limit && available(col - 1); --col) left += m.ColWidth(col - 1);
+        }
+        if (ta != TextAlign::Trailing) {
+          for (auto col = c; col < m.total_cols && right < limit && available(col + 1); ++col) right += m.ColWidth(col + 1);
+        }
+        if (ta == TextAlign::Center) left = right = std::min(left, right);
+        text_w += left + right;
+      }
+      std::string render_text = disp;
+      if (cell->text_rotation_deg == 255) {
+        std::string stacked;
+        for (std::size_t i = 0; i < disp.size();) {
+          const unsigned char ch = static_cast<unsigned char>(disp[i]);
+          std::size_t clen = 1;
+          if ((ch & 0xE0) == 0xC0) clen = 2;
+          else if ((ch & 0xF0) == 0xE0) clen = 3;
+          else if ((ch & 0xF8) == 0xF0) clen = 4;
+          clen = std::min(clen, disp.size() - i);
+          if (!stacked.empty()) stacked.push_back('\n');
+          stacked.append(disp, i, clen);
+          i += clen;
+        }
+        render_text = std::move(stacked);
+      }
+      const std::string fam = cell->font_family.empty() ? ws.normal_font_family : cell->font_family;
+      const FontWeight fw = (cell->bold || styled_bold) ? FontWeight::Bold : FontWeight::Regular;
+      const FontSlant fs = cell->italic ? FontSlant::Italic : FontSlant::Normal;
+      const TextDecoration fd = cell->underline ? TextDecoration::Underline : TextDecoration::None;
+      const TextWrap tw = (cell->wrap_text || cell->text_rotation_deg == 255) ? TextWrap::Word : TextWrap::NoWrap;
+      const GridTextKey key = MakeGridTextKey(render_text, fam, csz, text_w, fw, fs, fd, txt_c, ta, tw);
+      WarmText(measurer, key, TextStyle{MakeCellFont(fam, csz, fw, fs), txt_c, fd}, text_w,
+               TextLayoutOptions{.align = ta, .wrap = tw});
+    };
+
+    auto warm_quadrant = [&](std::uint32_t r0, std::uint32_t r1, std::uint32_t c0, std::uint32_t c1) {
+      for (std::uint32_t r = r0; r <= r1; ++r) {
+        const float rh = m.RowHeight(r);
+        if (rh <= 0.1F) continue;
+        for (std::uint32_t c = c0; c <= c1; ++c) {
+          if (FindMergedRange(ws, r, c)) continue;
+          warm_cell(r, c, m.ColWidth(c), rh, false);
+        }
+      }
+      for (const auto& mr : ws.merged_ranges) {
+        if (mr.end_row < r0 || mr.start_row > r1 || mr.end_col < c0 || mr.start_col > c1) continue;
+        const float mw = m.ColOffset(mr.end_col) + m.ColWidth(mr.end_col) - m.ColOffset(mr.start_col);
+        const float mh = m.RowOffset(mr.end_row) + m.RowHeight(mr.end_row) - m.RowOffset(mr.start_row);
+        if (mw > 0.0F && mh > 0.0F) warm_cell(mr.start_row, mr.start_col, mw, mh, true);
+      }
+    };
+    warm_quadrant(std::max(first_vis_r, m.frozen_rows + 1), last_vis_r,
+                  std::max(first_vis_c, m.frozen_cols + 1), last_vis_c);
+    if (m.frozen_rows > 0) warm_quadrant(1, m.frozen_rows, std::max(first_vis_c, m.frozen_cols + 1), last_vis_c);
+    if (m.frozen_cols > 0) warm_quadrant(std::max(first_vis_r, m.frozen_rows + 1), last_vis_r, 1, m.frozen_cols);
+    if (m.frozen_rows > 0 && m.frozen_cols > 0) warm_quadrant(1, m.frozen_rows, 1, m.frozen_cols);
+
+    if (text_cache_.size() > 2500) {
+      std::erase_if(text_cache_, [&](const auto& kv) {
+        return text_cache_gen_ > kv.second.last_gen + 6;
+      });
+    }
+  }
+
+  void AttachChangeListener() {
+    if (unsubscribe_) {
+      unsubscribe_();
+      unsubscribe_ = nullptr;
+    }
+    subscribed_controller_ = shared_->controller;
+    {
+      ControllerAccess::SuppressObserveScope no_obs(shared_->controller);
+      last_notified_sheet_ = shared_->controller.Spreadsheet().ActiveSheetIndex();
+    }
+    unsubscribe_ = ControllerAccess::SubscribeChanges(shared_->controller, [this] {
+      std::size_t cur_sh = 0;
+      {
+        ControllerAccess::SuppressObserveScope no_obs(shared_->controller);
+        cur_sh = shared_->controller.Spreadsheet().ActiveSheetIndex();
+      }
+      if (cur_sh != last_notified_sheet_) {
+        last_notified_sheet_ = cur_sh;
+        shared_->scroll_x = 0.0F;
+        shared_->scroll_y = 0.0F;
+        if (shared_->inline_edit_active && shared_->close_inline_editor) {
+          shared_->close_inline_editor();
+        }
+      }
+      dirty_paint_ = true;
+      InvalidatePaint();
+    });
+  }
+
   std::optional<TouchCellPending> touch_pending_;
+  std::optional<OfficeController> subscribed_controller_;
+  std::function<void()> unsubscribe_;
+  std::size_t last_notified_sheet_ = 0;
+  float obs_vp_w_ = 0.0F;
+  float obs_vp_h_ = 0.0F;
+  SheetCfPrecomp cf_precomp_;
+  std::uint64_t text_cache_gen_ = 0;
+  std::unordered_map<GridTextKey, CachedGridText, GridTextKeyHash> text_cache_;
 };
 
 struct SpreadsheetGridModifier {
   using Extension = SpreadsheetGridExtension;
   std::shared_ptr<SpreadsheetSharedState> shared;
   SheetChartLabels labels;
-  std::uint64_t doc_rev = 0;
-  std::uint64_t ui_rev = 0;
+  std::uint64_t meta_rev = 0;
   float scroll_x = 0.0F;
   float scroll_y = 0.0F;
   SpreadsheetViewOptions options;
@@ -2577,11 +3094,15 @@ struct SpreadsheetGridModifier {
 };
 
 SpreadsheetGridExtension::SpreadsheetGridExtension(ViewNode&, const SpreadsheetGridModifier& mod)
-    : shared_(mod.shared), labels_(mod.labels) {}
+    : shared_(mod.shared), labels_(mod.labels) {
+  AttachChangeListener();
+}
 
 void SpreadsheetGridExtension::Update(ViewNode&, const SpreadsheetGridModifier& mod) {
+  const bool need_rebind = (!subscribed_controller_.has_value() || *subscribed_controller_ != mod.shared->controller);
   shared_ = mod.shared;
   labels_ = mod.labels;
+  if (need_rebind) AttachChangeListener();
   InvalidatePaint();
 }
 
@@ -2773,14 +3294,11 @@ View PopupCellEditor(PopupContext ctx, std::shared_ptr<SpreadsheetSharedState> s
 [[huxerui::composable]]
 View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions options,
                             SpreadsheetSurfaceCallbacks callbacks) {
-  const std::uint64_t d_rev = ControllerAccess::DocRevision(controller);
-  const std::uint64_t u_rev = ControllerAccess::UiRevision(controller);
-  const std::size_t active_sheet = controller.Spreadsheet().ActiveSheetIndex();
+  const std::uint64_t meta_rev = ControllerAccess::MetaRevision(controller);
 
   auto scroll_x = UseState<float>(0.0F);
   auto scroll_y = UseState<float>(0.0F);
   auto cursor_kind = UseState<PointerCursorKind>(PointerCursorKind::Default);
-  auto last_sheet = UseState<std::size_t>(std::size_t{active_sheet});
   auto grid_handle = UseViewHandle();
   auto edit_popup = UsePopup();
   auto app_handle = UseApplication();
@@ -2890,12 +3408,10 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
     };
   }
 
-  const std::uint64_t meta_rev = ControllerAccess::MetaRevision(controller);
   auto last_meta_rev = UseState<std::uint64_t>(std::uint64_t{meta_rev});
-  if (last_sheet != active_sheet || last_meta_rev != meta_rev) {
+  if (last_meta_rev != meta_rev) {
     scroll_x = 0.0F;
     scroll_y = 0.0F;
-    last_sheet = active_sheet;
     last_meta_rev = meta_rev;
     if (shared->inline_edit_active && shared->close_inline_editor) {
       shared->close_inline_editor();
@@ -2923,7 +3439,7 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
           UseString(strings::btn_chart), UseString(strings::btn_edit), UseString(strings::btn_line_chart),
           UseString(strings::btn_area_chart), UseString(strings::btn_scatter_chart),
           UseString(strings::btn_pie_chart), UseString(strings::btn_bar_chart), UseString(strings::btn_combo_chart),
-          UseString(strings::chart_series_fmt, "{0}")}, d_rev, u_rev, sx, sy, options})
+          UseString(strings::chart_series_fmt, "{0}")}, meta_rev, sx, sy, options})
       .On<ViewEvents::ContextMenuRequested>([shared](Point window_pos) {
         if (shared->callbacks.on_context_menu) {
           shared->callbacks.on_context_menu(shared->last_ctx_target, shared->last_ctx_row,

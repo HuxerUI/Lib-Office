@@ -44,12 +44,45 @@ using namespace huxerui::office::internal;
 namespace strings = huxerui_office::strings;
 #define Tr(k) UseString(k)
 
-[[huxerui::composable]]
-View WordOutlineView(OfficeController controller) {
-  ControllerAccess::BindEvents(controller, UseEvents());
-  const OfficePalette pal = PaletteFor(DocumentFormat::Docx, controller.ThemeMode());
+namespace {
+
+struct WordOutlineEntry {
+  std::size_t block_index = 0;
+  std::uint32_t level = 1;
+  std::string title;
+  bool operator==(const WordOutlineEntry&) const = default;
+};
+
+struct WordOutlineSnapshot {
+  OfficeThemeMode theme_mode = OfficeThemeMode::Light;
+  std::optional<std::size_t> active_outline_block;
+  std::vector<WordOutlineEntry> items;
+  std::string locale_probe;
+  bool operator==(const WordOutlineSnapshot&) const = default;
+};
+
+WordOutlineSnapshot ComputeWordOutlineSnapshot(const OfficeController& controller,
+                                               const std::string& locale_probe) {
+  ControllerAccess::SuppressObserveScope no_obs(controller);
+  WordOutlineSnapshot s;
+  s.theme_mode = controller.ThemeMode();
+  s.locale_probe = locale_probe;
   const auto outline = controller.Word().Outline();
   const std::size_t selected = controller.Word().SelectedBlockIndex();
+  s.items.reserve(outline.size());
+  for (const auto& item : outline) {
+    if (item.block_index == selected) {
+      s.active_outline_block = selected;
+    }
+    s.items.push_back(WordOutlineEntry{item.block_index, item.level, item.title});
+  }
+  return s;
+}
+
+[[huxerui::composable]]
+View WordOutlineBody(OfficeController controller, State<WordOutlineSnapshot> snap_state) {
+  const WordOutlineSnapshot snap = snap_state;
+  const OfficePalette pal = PaletteFor(DocumentFormat::Docx, snap.theme_mode);
 
   Views items;
   items.Add(
@@ -57,7 +90,7 @@ View WordOutlineView(OfficeController controller) {
         Text(Tr(strings::nav_title))
             .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
         Spacer(),
-        Text(std::to_string(outline.size()))
+        Text(std::to_string(snap.items.size()))
             .Style(TextStyle{Font::System(11.0F), pal.ink_muted}),
       }.With(
           Padding(EdgeInsets::Symmetric(12.0F, 10.0F)),
@@ -65,14 +98,14 @@ View WordOutlineView(OfficeController controller) {
   items.Add(Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)));
 
   Views nav_rows;
-  if (outline.empty()) {
+  if (snap.items.empty()) {
     nav_rows.Add(
         Text(Tr(strings::nav_empty))
             .Style(TextStyle{Font::System(12.0F), pal.ink_muted})
             .With(Padding(12.0F)));
   } else {
-    for (const auto& item : outline) {
-      const bool active = (item.block_index == selected);
+    for (const auto& item : snap.items) {
+      const bool active = (snap.active_outline_block.has_value() && *snap.active_outline_block == item.block_index);
       const float indent = static_cast<float>(item.level > 0 ? item.level - 1 : 0) * 14.0F;
       nav_rows.Add(
           Row {
@@ -111,17 +144,116 @@ View WordOutlineView(OfficeController controller) {
       CrossAlign(CrossAxisAlignment::Stretch));
 }
 
+} // namespace
+
+[[huxerui::composable]]
+View WordOutlineView(OfficeController controller) {
+  ControllerAccess::BindEvents(controller, UseEvents());
+  auto snap_state = UseState<WordOutlineSnapshot>({});
+  const std::string locale_probe = Tr(strings::nav_title);
+  snap_state = ComputeWordOutlineSnapshot(controller, locale_probe);
+
+  Lifecycle([controller, snap_state, locale_probe] {
+    auto sync = [controller, snap_state, locale_probe]() mutable {
+      snap_state = ComputeWordOutlineSnapshot(controller, locale_probe);
+    };
+    sync();
+    return ControllerAccess::SubscribeChanges(controller, std::move(sync));
+  }, controller, locale_probe);
+
+  return WordOutlineBody(controller, snap_state);
+}
+
+namespace {
+
+[[huxerui::composable]]
+View WordHeaderFooterEditBar(OfficeController controller, OfficePalette pal) {
+  auto doc = internal::ControllerAccess::SharedDoc(controller);
+  if (!doc || !doc->AsWord()) return View{};
+  const WordDocument& word = *doc->AsWord();
+  const std::uint64_t cur_meta_rev = internal::ControllerAccess::MetaRevision(controller);
+  auto last_meta_rev = UseState<std::uint64_t>(std::uint64_t{cur_meta_rev});
+  auto hf_variant = UseState(HeaderFooterVariant::Default);
+  auto hf_hdr_val = UseState(TextEditingValue::FromText(word.header_text));
+  auto hf_ftr_val = UseState(TextEditingValue::FromText(word.footer_text));
+  auto hf_synced_key = UseState<std::string>("");
+  if (last_meta_rev != cur_meta_rev) {
+    last_meta_rev = cur_meta_rev;
+    hf_variant = HeaderFooterVariant::Default;
+  }
+  const HeaderFooterVariant cur_var = hf_variant;
+  const std::string cur_h = (cur_var == HeaderFooterVariant::First) ? word.first_page_header_text
+                                                 : (cur_var == HeaderFooterVariant::Even ? word.even_page_header_text : word.header_text);
+  const std::string cur_f = (cur_var == HeaderFooterVariant::First) ? word.first_page_footer_text
+                                                 : (cur_var == HeaderFooterVariant::Even ? word.even_page_footer_text : word.footer_text);
+  const std::string doc_tag = std::to_string(cur_meta_rev) + "|";
+  const std::string sync_k = doc_tag + std::to_string(static_cast<int>(cur_var)) + "|" + cur_h + "|" + cur_f;
+  const std::string prev_sk = hf_synced_key;
+  if (prev_sk != sync_k) {
+    hf_hdr_val = TextEditingValue::FromText(cur_h);
+    hf_ftr_val = TextEditingValue::FromText(cur_f);
+    hf_synced_key = sync_k;
+  }
+  auto hf_in_theme = CompactInputTheme(pal.accent, false, 11.5F, FontWeight::Regular, pal.ink, 24.0F);
+  return Row {
+    OfficeIcon(IconKind::HeaderFooter, pal.accent, 15.0F),
+    MiniToggle(Tr(strings::hf_header_label), pal, cur_var == HeaderFooterVariant::Default, true, FontWeight::Medium,
+               FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = HeaderFooterVariant::Default; }, 54.0F),
+    word.different_first_page
+        ? MiniToggle(Tr(strings::hf_first_badge), pal, cur_var == HeaderFooterVariant::First, true, FontWeight::Medium,
+                     FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = HeaderFooterVariant::First; }, 58.0F)
+        : View(Column {}.With(Frame{.width = 1.0F})),
+    word.different_odd_even
+        ? MiniToggle(Tr(strings::hf_even_badge), pal, cur_var == HeaderFooterVariant::Even, true, FontWeight::Medium,
+                     FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = HeaderFooterVariant::Even; }, 58.0F)
+        : View(Column {}.With(Frame{.width = 1.0F})),
+    Theme(hf_in_theme,
+          TextField(hf_hdr_val)
+              .Placeholder(Tr(strings::hf_header_placeholder))
+              .OnChanged([controller, hf_hdr_val, hf_ftr_val, hf_synced_key, cur_var, doc_tag](const TextEditingValue& v) {
+                hf_hdr_val = v;
+                hf_synced_key = doc_tag + std::to_string(static_cast<int>(cur_var)) + "|" + v.text + "|" + hf_ftr_val->text;
+                controller.Word().SetVariantHeaderFooter(cur_var, v.text, hf_ftr_val->text);
+              })
+              .With(Grow())),
+    Theme(hf_in_theme,
+          TextField(hf_ftr_val)
+              .Placeholder(Tr(strings::hf_footer_placeholder))
+              .OnChanged([controller, hf_hdr_val, hf_ftr_val, hf_synced_key, cur_var, doc_tag](const TextEditingValue& v) {
+                hf_ftr_val = v;
+                hf_synced_key = doc_tag + std::to_string(static_cast<int>(cur_var)) + "|" + hf_hdr_val->text + "|" + v.text;
+                controller.Word().SetVariantHeaderFooter(cur_var, hf_hdr_val->text, v.text);
+              })
+              .With(Grow())),
+    Row {
+      Text(Tr(strings::btn_close_hf))
+          .Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
+    }.With(
+        Padding(EdgeInsets::Symmetric(10.0F, 4.0F)),
+        Background(pal.accent),
+        CornerRadius(4.0F),
+        PointerCursor(PointerCursorKind::Hand))
+        .OnClick([controller] { controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::None); }),
+  }.With(
+      Frame{.height = 34.0F},
+      Spacing(6.0F),
+      Padding(EdgeInsets::Symmetric(10.0F, 4.0F)),
+      Background(pal.accent_soft),
+      Border(pal.accent_border, 1.0F),
+      CrossAlign(CrossAxisAlignment::Center));
+}
+
+} // namespace
+
 [[huxerui::composable]]
 View WordCanvasView(OfficeController controller, WordViewOptions options) {
   ControllerAccess::BindEvents(controller, UseEvents());
   const OfficePalette pal = PaletteFor(DocumentFormat::Docx, controller.ThemeMode());
-  auto doc = internal::ControllerAccess::SharedDoc(controller);
-  if (!doc || !doc->AsWord()) {
+  if (controller.Format() != DocumentFormat::Docx) {
     return Column { Text(strings::empty_word).Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
         .With(Padding(32.0F), Grow(), Background(pal.desk_bg));
   }
 
-  const WordDocument& word = *doc->AsWord();
   const bool page_mode = (controller.Word().LayoutMode() == WordLayoutMode::PageLayout);
   const bool show_ruler = options.show_ruler && controller.Word().ShowRuler();
 
@@ -564,88 +696,23 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
   const HeaderFooterEditTarget hf_mode = controller.Word().HeaderFooterEditMode();
   const std::uint64_t cur_meta_rev = internal::ControllerAccess::MetaRevision(controller);
   auto last_meta_rev = UseState<std::uint64_t>(std::uint64_t{cur_meta_rev});
-  auto hf_variant = UseState(HeaderFooterVariant::Default);
-  auto hf_hdr_val = UseState(TextEditingValue::FromText(word.header_text));
-  auto hf_ftr_val = UseState(TextEditingValue::FromText(word.footer_text));
-  auto hf_synced_key = UseState<std::string>("");
   if (last_meta_rev != cur_meta_rev) {
     last_meta_rev = cur_meta_rev;
-    hf_variant = HeaderFooterVariant::Default;
     dismiss_mini();
   } else if (hf_mode != HeaderFooterEditTarget::None) {
     dismiss_mini();
   }
 
   if (page_mode && show_ruler) {
-    root.Add(Scope(WordRuler, controller, ruler_page, Axis::Horizontal, pal, options.editable));
+    root.Add(WordRuler(controller, ruler_page, Axis::Horizontal, pal, options.editable));
   }
   if (page_mode && options.editable && hf_mode != HeaderFooterEditTarget::None) {
-    const HeaderFooterVariant cur_var = hf_variant;
-    const std::string cur_h = (cur_var == HeaderFooterVariant::First) ? word.first_page_header_text
-                                                   : (cur_var == HeaderFooterVariant::Even ? word.even_page_header_text : word.header_text);
-    const std::string cur_f = (cur_var == HeaderFooterVariant::First) ? word.first_page_footer_text
-                                                   : (cur_var == HeaderFooterVariant::Even ? word.even_page_footer_text : word.footer_text);
-    const std::string doc_tag = std::to_string(cur_meta_rev) + "|";
-    const std::string sync_k = doc_tag + std::to_string(static_cast<int>(cur_var)) + "|" + cur_h + "|" + cur_f;
-    const std::string prev_sk = hf_synced_key;
-    if (prev_sk != sync_k) {
-      hf_hdr_val = TextEditingValue::FromText(cur_h);
-      hf_ftr_val = TextEditingValue::FromText(cur_f);
-      hf_synced_key = sync_k;
-    }
-    auto hf_in_theme = CompactInputTheme(pal.accent, false, 11.5F, FontWeight::Regular, pal.ink, 24.0F);
-    root.Add(
-        Row {
-          OfficeIcon(IconKind::HeaderFooter, pal.accent, 15.0F),
-          MiniToggle(Tr(strings::hf_header_label), pal, cur_var == HeaderFooterVariant::Default, true, FontWeight::Medium,
-                     FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = HeaderFooterVariant::Default; }, 54.0F),
-          word.different_first_page
-              ? MiniToggle(Tr(strings::hf_first_badge), pal, cur_var == HeaderFooterVariant::First, true, FontWeight::Medium,
-                           FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = HeaderFooterVariant::First; }, 58.0F)
-              : View(Column {}.With(Frame{.width = 1.0F})),
-          word.different_odd_even
-              ? MiniToggle(Tr(strings::hf_even_badge), pal, cur_var == HeaderFooterVariant::Even, true, FontWeight::Medium,
-                           FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = HeaderFooterVariant::Even; }, 58.0F)
-              : View(Column {}.With(Frame{.width = 1.0F})),
-          Theme(hf_in_theme,
-                TextField(hf_hdr_val)
-                    .Placeholder(Tr(strings::hf_header_placeholder))
-                    .OnChanged([controller, hf_hdr_val, hf_ftr_val, hf_synced_key, cur_var, doc_tag](const TextEditingValue& v) {
-                      hf_hdr_val = v;
-                      hf_synced_key = doc_tag + std::to_string(static_cast<int>(cur_var)) + "|" + v.text + "|" + hf_ftr_val->text;
-                      controller.Word().SetVariantHeaderFooter(cur_var, v.text, hf_ftr_val->text);
-                    })
-                    .With(Grow())),
-          Theme(hf_in_theme,
-                TextField(hf_ftr_val)
-                    .Placeholder(Tr(strings::hf_footer_placeholder))
-                    .OnChanged([controller, hf_hdr_val, hf_ftr_val, hf_synced_key, cur_var, doc_tag](const TextEditingValue& v) {
-                      hf_ftr_val = v;
-                      hf_synced_key = doc_tag + std::to_string(static_cast<int>(cur_var)) + "|" + hf_hdr_val->text + "|" + v.text;
-                      controller.Word().SetVariantHeaderFooter(cur_var, hf_hdr_val->text, v.text);
-                    })
-                    .With(Grow())),
-          Row {
-            Text(Tr(strings::btn_close_hf))
-                .Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
-          }.With(
-              Padding(EdgeInsets::Symmetric(10.0F, 4.0F)),
-              Background(pal.accent),
-              CornerRadius(4.0F),
-              PointerCursor(PointerCursorKind::Hand))
-              .OnClick([controller] { controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::None); }),
-        }.With(
-            Frame{.height = 34.0F},
-            Spacing(6.0F),
-            Padding(EdgeInsets::Symmetric(10.0F, 4.0F)),
-            Background(pal.accent_soft),
-            Border(pal.accent_border, 1.0F),
-            CrossAlign(CrossAxisAlignment::Center)));
+    root.Add(WordHeaderFooterEditBar(controller, pal));
   }
   if (page_mode && show_ruler) {
     root.Add(
         Row {
-          Scope(WordRuler, controller, ruler_page, Axis::Vertical, pal, options.editable),
+          WordRuler(controller, ruler_page, Axis::Vertical, pal, options.editable),
           std::move(document_surface),
         }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)));
   } else {
@@ -1013,8 +1080,14 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
 View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions options) {
   ControllerAccess::BindEvents(controller, UseEvents());
   const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx, controller.ThemeMode());
-  auto doc = internal::ControllerAccess::SharedDoc(controller);
-  if (!doc || !doc->AsWorkbook() || doc->AsWorkbook()->sheets.empty()) {
+  bool has_sheets = false;
+  if (controller.Format() == DocumentFormat::Xlsx) {
+    ControllerAccess::SuppressObserveScope no_obs(controller);
+    if (const OfficeDocument* d = controller.Document(); d && d->AsWorkbook()) {
+      has_sheets = !d->AsWorkbook()->sheets.empty();
+    }
+  }
+  if (!has_sheets) {
     return Column { Text(strings::empty_sheet).Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
         .With(Padding(24.0F), Grow(), Background(pal.surface));
   }
@@ -1282,14 +1355,51 @@ View SheetRenamePopoverBody(OfficeController controller, OfficePalette pal, Popu
   }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
-[[huxerui::composable]]
-View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
-  ControllerAccess::BindEvents(controller, UseEvents());
-  const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx, controller.ThemeMode());
-  const OfficeDocument* doc = controller.Document();
-  if (!doc || !doc->AsWorkbook()) return Row {}.With(Frame{.height = 30.0F});
+namespace {
 
-  const std::size_t active = controller.Spreadsheet().ActiveSheetIndex();
+struct SheetTabEntry {
+  std::string name;
+  std::string tab_color_rgb;
+  bool operator==(const SheetTabEntry&) const = default;
+};
+
+struct SpreadsheetTabBarSnapshot {
+  bool valid = false;
+  OfficeThemeMode theme_mode = OfficeThemeMode::Light;
+  std::size_t active_sheet = 0;
+  bool allow_add = true;
+  std::string locale_probe;
+  std::vector<SheetTabEntry> sheets;
+  bool operator==(const SpreadsheetTabBarSnapshot&) const = default;
+};
+
+SpreadsheetTabBarSnapshot ComputeSpreadsheetTabBarSnapshot(
+    const OfficeController& controller, bool allow_add, const std::string& locale_probe) {
+  ControllerAccess::SuppressObserveScope no_obs(controller);
+  SpreadsheetTabBarSnapshot s;
+  s.theme_mode = controller.ThemeMode();
+  s.allow_add = allow_add;
+  s.locale_probe = locale_probe;
+  const OfficeDocument* doc = controller.Document();
+  if (!doc || !doc->AsWorkbook()) return s;
+  s.valid = true;
+  s.active_sheet = controller.Spreadsheet().ActiveSheetIndex();
+  const auto& ws_list = doc->AsWorkbook()->sheets;
+  s.sheets.reserve(ws_list.size());
+  for (const auto& ws : ws_list) {
+    s.sheets.push_back(SheetTabEntry{ws.name, ws.tab_color_rgb});
+  }
+  return s;
+}
+
+[[huxerui::composable]]
+View SpreadsheetTabBarBody(OfficeController controller, State<SpreadsheetTabBarSnapshot> snap_state) {
+  const SpreadsheetTabBarSnapshot snap = snap_state;
+  const OfficePalette pal = PaletteFor(DocumentFormat::Xlsx, snap.theme_mode);
+  if (!snap.valid) return Row {}.With(Frame{.height = 30.0F});
+
+  const std::size_t active = snap.active_sheet;
+  const bool allow_add = snap.allow_add;
   auto tab_popup = UsePopup();
   auto drag_from = UseState<std::optional<std::size_t>>(std::nullopt);
   auto drag_hover = UseState<std::optional<std::size_t>>(std::nullopt);
@@ -1300,7 +1410,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
         OfficeIcon(IconKind::ChevronRight, pal.ink_muted, 13.0F),
       }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(6.0F, 0.0F)), CrossAlign(CrossAxisAlignment::Center)));
 
-  const auto& sheets = doc->AsWorkbook()->sheets;
+  const auto& sheets = snap.sheets;
   const std::optional<std::size_t> cur_drag = drag_from;
   const std::optional<std::size_t> cur_hover = drag_hover;
   for (std::size_t i = 0; i < sheets.size(); ++i) {
@@ -1467,15 +1577,241 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
       });
 }
 
-[[huxerui::composable]]
-View SlideThumbnailListView(OfficeController controller, bool editable) {
-  ControllerAccess::BindEvents(controller, UseEvents());
-  const OfficePalette pal = PaletteFor(DocumentFormat::Pptx, controller.ThemeMode());
-  const OfficeDocument* doc = controller.Document();
-  if (!doc || !doc->AsPresentation()) return Column {}.With(Frame{.width = 192.0F});
+} // namespace
 
+[[huxerui::composable]]
+View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
+  ControllerAccess::BindEvents(controller, UseEvents());
+  auto snap_state = UseState<SpreadsheetTabBarSnapshot>({});
+  const std::string locale_probe = Tr(strings::btn_new_sheet);
+  snap_state = ComputeSpreadsheetTabBarSnapshot(controller, allow_add, locale_probe);
+
+  Lifecycle([controller, allow_add, snap_state, locale_probe] {
+    auto sync = [controller, allow_add, snap_state, locale_probe]() mutable {
+      snap_state = ComputeSpreadsheetTabBarSnapshot(controller, allow_add, locale_probe);
+    };
+    sync();
+    return ControllerAccess::SubscribeChanges(controller, std::move(sync));
+  }, controller, allow_add, locale_probe);
+
+  return SpreadsheetTabBarBody(controller, snap_state);
+}
+
+namespace {
+
+struct SlideThumbCanvasModifier;
+
+class SlideThumbCanvasExtension final : public NodeExtension {
+public:
+  SlideThumbCanvasExtension(ViewNode&, const SlideThumbCanvasModifier& mod);
+  ~SlideThumbCanvasExtension() override {
+    if (unsubscribe_) unsubscribe_();
+  }
+  void Update(ViewNode&, const SlideThumbCanvasModifier& mod);
+
+  void PaintAboveContent(const ViewNode& node, PaintContext& paint) const override {
+    ControllerAccess::SuppressObserveScope no_obs(controller_);
+    auto doc = ControllerAccess::SharedDoc(controller_);
+    if (!doc || !doc->AsPresentation() || slide_index_ >= doc->AsPresentation()->slides.size()) return;
+    const auto& pr = *doc->AsPresentation();
+    const Rect b = node.ContentBounds();
+    internal::PaintSlideContent(labels_, paint, *doc, pr.slides[slide_index_], pr, b);
+    if (is_hidden_) {
+      paint.DrawRect(b, Color::Rgb(255, 255, 255, 0.48F));
+    }
+  }
+
+private:
+  static std::uint64_t SlideContentFingerprint(const Presentation& pr, std::size_t idx) noexcept {
+    std::uint64_t h = 14695981039346656037ULL;
+    auto mix = [&](std::uint64_t v) noexcept {
+      h ^= v;
+      h *= 1099511628211ULL;
+    };
+    auto mix_str = [&](std::string_view sv) noexcept {
+      mix(sv.size());
+      for (unsigned char ch : sv) mix(ch);
+    };
+    auto mix_d = [&](double d) noexcept {
+      mix(static_cast<std::uint64_t>(std::llround(d * 100.0)));
+    };
+    mix(static_cast<std::uint64_t>(pr.theme));
+    mix_d(pr.slide_width_pt);
+    mix_d(pr.slide_height_pt);
+    mix_str(pr.master.background_rgb);
+    mix_str(pr.master.accent_rgb);
+    mix_str(pr.master.title_color_rgb);
+    mix_str(pr.master.body_color_rgb);
+    mix_str(pr.master.font_family);
+    mix_str(pr.master.header_text);
+    mix_str(pr.master.footer_text);
+    mix(pr.master.show_slide_number ? 1ULL : 0ULL);
+    mix(pr.slides.size());
+    if (idx >= pr.slides.size()) return h;
+    const Slide& sl = pr.slides[idx];
+    mix_str(sl.title);
+    mix_str(sl.layout_name);
+    mix_str(sl.background_rgb);
+    mix(sl.hidden ? 1ULL : 0ULL);
+    mix(static_cast<std::uint64_t>(sl.transition));
+    mix(sl.elements.size());
+    for (const auto& el : sl.elements) {
+      mix(static_cast<std::uint64_t>(el.kind));
+      mix(static_cast<std::uint64_t>(el.shape_kind));
+      mix(static_cast<std::uint64_t>(el.align));
+      mix_d(el.x_pt); mix_d(el.y_pt); mix_d(el.width_pt); mix_d(el.height_pt); mix_d(el.rotation_deg);
+      mix_str(el.fill_rgb); mix_str(el.stroke_rgb); mix_str(el.text_rgb); mix_str(el.gradient_end_rgb);
+      mix(el.has_shadow ? 1ULL : 0ULL);
+      mix(el.dashed_stroke ? 1ULL : 0ULL);
+      mix(el.paragraphs.size());
+      for (const auto& p : el.paragraphs) {
+        mix(p.runs.size());
+        for (const auto& r : p.runs) {
+          mix_str(r.text);
+          mix_str(r.color_rgb);
+          mix((r.bold ? 1ULL : 0ULL) | (r.italic ? 2ULL : 0ULL) | (r.underline ? 4ULL : 0ULL));
+        }
+      }
+      if (el.table) {
+        mix(el.table->rows.size());
+        for (const auto& tr : el.table->rows) {
+          for (const auto& tc : tr.cells) {
+            mix_str(tc.background_rgb);
+            for (const auto& tp : tc.paragraphs) {
+              for (const auto& r : tp.runs) mix_str(r.text);
+            }
+          }
+        }
+      }
+      if (el.chart) {
+        mix(static_cast<std::uint64_t>(el.chart->kind));
+        mix_str(el.chart->title);
+        mix(el.chart->values.size());
+        for (double v : el.chart->values) mix_d(v);
+        mix(el.chart->extra_series.size());
+      }
+      mix_str(el.image_id);
+      if (el.video) mix_str(el.video->title);
+    }
+    return h;
+  }
+
+  std::uint64_t CurrentFingerprint() const {
+    ControllerAccess::SuppressObserveScope no_obs(controller_);
+    auto doc = ControllerAccess::SharedDoc(controller_);
+    if (!doc || !doc->AsPresentation()) return 0;
+    return SlideContentFingerprint(*doc->AsPresentation(), slide_index_);
+  }
+
+  void Attach() {
+    if (unsubscribe_) {
+      unsubscribe_();
+      unsubscribe_ = nullptr;
+    }
+    {
+      ControllerAccess::SuppressObserveScope no_obs(controller_);
+      last_doc_rev_ = ControllerAccess::DocRevision(controller_);
+    }
+    last_fingerprint_ = CurrentFingerprint();
+    unsubscribe_ = ControllerAccess::SubscribeChanges(controller_, [this] {
+      std::uint64_t dr = 0;
+      {
+        ControllerAccess::SuppressObserveScope no_obs(controller_);
+        dr = ControllerAccess::DocRevision(controller_);
+      }
+      if (dr == last_doc_rev_) return;
+      last_doc_rev_ = dr;
+      const std::uint64_t fp = CurrentFingerprint();
+      if (fp != last_fingerprint_) {
+        last_fingerprint_ = fp;
+        InvalidatePaint();
+      }
+    });
+  }
+
+  OfficeController controller_;
+  std::size_t slide_index_ = 0;
+  SlidePaintLabels labels_;
+  bool is_hidden_ = false;
+  std::uint64_t last_doc_rev_ = 0;
+  std::uint64_t last_fingerprint_ = 0;
+  std::function<void()> unsubscribe_;
+};
+
+struct SlideThumbCanvasModifier {
+  using Extension = SlideThumbCanvasExtension;
+  OfficeController controller;
+  std::size_t slide_index = 0;
+  SlidePaintLabels labels;
+  bool is_hidden = false;
+  bool operator==(const SlideThumbCanvasModifier&) const = default;
+};
+
+SlideThumbCanvasExtension::SlideThumbCanvasExtension(ViewNode&, const SlideThumbCanvasModifier& mod)
+    : controller_(mod.controller), slide_index_(mod.slide_index), labels_(mod.labels), is_hidden_(mod.is_hidden) {
+  Attach();
+}
+
+void SlideThumbCanvasExtension::Update(ViewNode&, const SlideThumbCanvasModifier& mod) {
+  const bool rebind = !(controller_ == mod.controller);
+  const bool changed = rebind || slide_index_ != mod.slide_index || !(labels_ == mod.labels) || is_hidden_ != mod.is_hidden;
+  controller_ = mod.controller;
+  slide_index_ = mod.slide_index;
+  labels_ = mod.labels;
+  is_hidden_ = mod.is_hidden;
+  if (rebind) Attach();
+  else if (changed) last_fingerprint_ = CurrentFingerprint();
+  if (changed) InvalidatePaint();
+}
+
+struct SlideThumbMeta {
+  bool hidden = false;
+  SlideTransitionEffect transition = SlideTransitionEffect::None;
+  bool operator==(const SlideThumbMeta&) const = default;
+};
+
+struct SlideThumbnailListSnapshot {
+  bool valid = false;
+  OfficeThemeMode theme_mode = OfficeThemeMode::Light;
+  bool editable = true;
+  std::size_t active = 0;
+  std::uint64_t meta_rev = 0;
+  int thumb_h_q = 86;
+  std::string locale_probe;
+  std::vector<SlideThumbMeta> slides;
+  bool operator==(const SlideThumbnailListSnapshot&) const = default;
+};
+
+SlideThumbnailListSnapshot ComputeSlideThumbnailListSnapshot(
+    const OfficeController& controller, bool editable, const std::string& locale_probe) {
+  ControllerAccess::SuppressObserveScope no_obs(controller);
+  SlideThumbnailListSnapshot s;
+  s.theme_mode = controller.ThemeMode();
+  s.editable = editable;
+  s.meta_rev = ControllerAccess::MetaRevision(controller);
+  s.locale_probe = locale_probe;
+  const OfficeDocument* doc = controller.Document();
+  if (!doc || !doc->AsPresentation()) return s;
+  s.valid = true;
   const auto& pres = *doc->AsPresentation();
-  const std::size_t active = controller.Presentation().ActiveSlideIndex();
+  s.active = controller.Presentation().ActiveSlideIndex();
+  const float thumb_h = std::clamp(154.0F * static_cast<float>(pres.slide_height_pt / std::max(1.0, pres.slide_width_pt)), 76.0F, 118.0F);
+  s.thumb_h_q = static_cast<int>(std::lround(thumb_h));
+  s.slides.reserve(pres.slides.size());
+  for (const auto& sl : pres.slides) {
+    s.slides.push_back(SlideThumbMeta{sl.hidden, sl.transition});
+  }
+  return s;
+}
+
+[[huxerui::composable]]
+View SlideThumbnailListBody(OfficeController controller, State<SlideThumbnailListSnapshot> snap_state) {
+  const SlideThumbnailListSnapshot snap = snap_state;
+  const OfficePalette pal = PaletteFor(DocumentFormat::Pptx, snap.theme_mode);
+  if (!snap.valid) return Column {}.With(Frame{.width = 192.0F});
+
+  const bool editable = snap.editable;
+  const std::size_t active = snap.active;
   auto thumb_ctx = UsePopup();
 
   auto open_thumb_ctx = [thumb_ctx, pal, controller,
@@ -1549,17 +1885,16 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
     header.Add(MiniIconToggle(IconKind::ArrowUp, pal, false, active > 0, [controller] {
       controller.Presentation().MoveActiveSlide(-1);
     }, 20.0F));
-    header.Add(MiniIconToggle(IconKind::ArrowDown, pal, false, active + 1 < pres.slides.size(), [controller] {
+    header.Add(MiniIconToggle(IconKind::ArrowDown, pal, false, active + 1 < snap.slides.size(), [controller] {
       controller.Presentation().MoveActiveSlide(1);
     }, 20.0F));
-    header.Add(MiniIconToggle(IconKind::Trash, pal, false, pres.slides.size() > 1, [controller] {
+    header.Add(MiniIconToggle(IconKind::Trash, pal, false, snap.slides.size() > 1, [controller] {
       controller.Presentation().DeleteActiveSlide();
     }, 20.0F));
   }
 
-  auto doc_sp = internal::ControllerAccess::SharedDoc(controller);
   const auto labels = UseSlidePaintLabels();
-  const std::uint64_t cur_meta_rev = internal::ControllerAccess::MetaRevision(controller);
+  const std::uint64_t cur_meta_rev = snap.meta_rev;
   auto last_meta_rev = UseState<std::uint64_t>(std::uint64_t{cur_meta_rev});
   auto drag_from = UseState<std::optional<std::size_t>>(std::nullopt);
   if (last_meta_rev != cur_meta_rev) {
@@ -1567,12 +1902,12 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
     drag_from = std::nullopt;
   }
   const float thumb_w = 154.0F;
-  const float thumb_h = std::clamp(thumb_w * static_cast<float>(pres.slide_height_pt / std::max(1.0, pres.slide_width_pt)), 76.0F, 118.0F);
+  const float thumb_h = static_cast<float>(snap.thumb_h_q);
 
   Views thumbs;
-  for (std::size_t i = 0; i < pres.slides.size(); ++i) {
+  for (std::size_t i = 0; i < snap.slides.size(); ++i) {
     const bool is_cur = (i == active);
-    const auto& slide = pres.slides[i];
+    const auto& slide = snap.slides[i];
     const std::optional<std::size_t> cur_drag = drag_from;
     const bool is_dragging_this = (cur_drag.has_value() && *cur_drag == i);
 
@@ -1588,18 +1923,12 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
                 : View(Column {}.With(Frame{.height = 1.0F})),
           }.With(Frame{.width = 18.0F}, Spacing(3.0F), Padding(EdgeInsets{.top = 4.0F}),
                  CrossAlign(CrossAxisAlignment::Center)),
-          Canvas([doc_sp, i, labels, is_hidden = slide.hidden](PaintContext& p, Size s) {
-            if (!doc_sp || !doc_sp->AsPresentation() || i >= doc_sp->AsPresentation()->slides.size()) return;
-            const auto& pr = *doc_sp->AsPresentation();
-            internal::PaintSlideContent(labels, p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
-            if (is_hidden) {
-              p.DrawRect({0.0F, 0.0F, s.width, s.height}, Color::Rgb(255, 255, 255, 0.48F));
-            }
-          }).With(
+          Column {}.With(
               Frame{.width = thumb_w, .height = thumb_h},
               Border(is_cur ? pal.accent : pal.border_strong, is_cur ? 2.0F : 1.0F),
               CornerRadius(3.0F),
-              Shadow{.color = Color::Rgb(15, 23, 42, 0.08F), .blur_radius = 4.0F}),
+              Shadow{.color = Color::Rgb(15, 23, 42, 0.08F), .blur_radius = 4.0F},
+              SlideThumbCanvasModifier{controller, i, labels, slide.hidden}),
         }.Key(i).With(
             Spacing(4.0F),
             Padding(EdgeInsets::Symmetric(4.0F, 4.0F)),
@@ -1645,6 +1974,26 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
       CrossAlign(CrossAxisAlignment::Stretch));
 }
 
+} // namespace
+
+[[huxerui::composable]]
+View SlideThumbnailListView(OfficeController controller, bool editable) {
+  ControllerAccess::BindEvents(controller, UseEvents());
+  auto snap_state = UseState<SlideThumbnailListSnapshot>({});
+  const std::string locale_probe = Tr(strings::slides_title);
+  snap_state = ComputeSlideThumbnailListSnapshot(controller, editable, locale_probe);
+
+  Lifecycle([controller, editable, snap_state, locale_probe] {
+    auto sync = [controller, editable, snap_state, locale_probe]() mutable {
+      snap_state = ComputeSlideThumbnailListSnapshot(controller, editable, locale_probe);
+    };
+    sync();
+    return ControllerAccess::SubscribeChanges(controller, std::move(sync));
+  }, controller, editable, locale_probe);
+
+  return SlideThumbnailListBody(controller, snap_state);
+}
+
 namespace {
 
 struct SlideStageZoomAnchorModifier;
@@ -1652,6 +2001,9 @@ struct SlideStageZoomAnchorModifier;
 class SlideStageZoomAnchorExtension final : public NodeExtension {
 public:
   SlideStageZoomAnchorExtension(ViewNode&, const SlideStageZoomAnchorModifier& mod);
+  ~SlideStageZoomAnchorExtension() override {
+    if (unsubscribe_) unsubscribe_();
+  }
 
   void Update(ViewNode&, const SlideStageZoomAnchorModifier& mod);
 
@@ -1677,6 +2029,55 @@ public:
   }
 
 private:
+  void CheckZoomChange() {
+    ControllerAccess::SuppressObserveScope no_obs(controller_);
+    const float cur_zoom = controller_.Zoom();
+    const std::size_t cur_slide = controller_.Presentation().ActiveSlideIndex();
+    const std::uint64_t cur_meta = ControllerAccess::MetaRevision(controller_);
+    if (cur_slide != slide_index_ || cur_meta != meta_rev_) {
+      slide_index_ = cur_slide;
+      meta_rev_ = cur_meta;
+      zoom_ = cur_zoom;
+      anchor_cx_ = 0.5F;
+      anchor_cy_ = 0.5F;
+      pending_anchor_ = false;
+      frames_left_ = 0;
+      return;
+    }
+    if (std::fabs(cur_zoom - zoom_) > 0.001F) {
+      if (!pending_anchor_) {
+        const ScrollMetrics mx = scroll_x_.Metrics();
+        const ScrollMetrics my = scroll_y_.Metrics();
+        old_content_x_ = mx.content_extent;
+        old_content_y_ = my.content_extent;
+        anchor_cx_ = (mx.content_extent > 1.0F && mx.viewport_extent > 1.0F)
+                         ? std::clamp((mx.offset + mx.viewport_extent * 0.5F) / mx.content_extent, 0.0F, 1.0F)
+                         : 0.5F;
+        anchor_cy_ = (my.content_extent > 1.0F && my.viewport_extent > 1.0F)
+                         ? std::clamp((my.offset + my.viewport_extent * 0.5F) / my.content_extent, 0.0F, 1.0F)
+                         : 0.5F;
+      }
+      zoom_ = cur_zoom;
+      pending_anchor_ = true;
+      frames_left_ = 4;
+      InvalidatePaint();
+    }
+  }
+
+  void Attach() {
+    if (unsubscribe_) {
+      unsubscribe_();
+      unsubscribe_ = nullptr;
+    }
+    {
+      ControllerAccess::SuppressObserveScope no_obs(controller_);
+      zoom_ = controller_.Zoom();
+      slide_index_ = controller_.Presentation().ActiveSlideIndex();
+      meta_rev_ = ControllerAccess::MetaRevision(controller_);
+    }
+    unsubscribe_ = ControllerAccess::SubscribeChanges(controller_, [this] { CheckZoomChange(); });
+  }
+
   ScrollController scroll_x_;
   ScrollController scroll_y_;
   OfficeController controller_;
@@ -1689,6 +2090,7 @@ private:
   float old_content_y_ = 0.0F;
   int frames_left_ = 0;
   bool pending_anchor_ = false;
+  std::function<void()> unsubscribe_;
 };
 
 struct SlideStageZoomAnchorModifier {
@@ -1696,47 +2098,101 @@ struct SlideStageZoomAnchorModifier {
   ScrollController scroll_x;
   ScrollController scroll_y;
   OfficeController controller;
-  float zoom = 1.0F;
-  std::size_t slide_index = 0;
   std::uint64_t meta_rev = 0;
   bool operator==(const SlideStageZoomAnchorModifier&) const = default;
 };
 
 SlideStageZoomAnchorExtension::SlideStageZoomAnchorExtension(ViewNode&, const SlideStageZoomAnchorModifier& mod)
-    : scroll_x_(mod.scroll_x), scroll_y_(mod.scroll_y), controller_(mod.controller), zoom_(mod.zoom),
-      slide_index_(mod.slide_index), meta_rev_(mod.meta_rev) {}
+    : scroll_x_(mod.scroll_x), scroll_y_(mod.scroll_y), controller_(mod.controller), meta_rev_(mod.meta_rev) {
+  Attach();
+}
 
 void SlideStageZoomAnchorExtension::Update(ViewNode&, const SlideStageZoomAnchorModifier& mod) {
+  const bool rebind = !(mod.controller == controller_);
   scroll_x_ = mod.scroll_x;
   scroll_y_ = mod.scroll_y;
-  if (!(mod.controller == controller_) || mod.slide_index != slide_index_ || mod.meta_rev != meta_rev_) {
+  if (rebind) {
     controller_ = mod.controller;
-    slide_index_ = mod.slide_index;
-    meta_rev_ = mod.meta_rev;
-    zoom_ = mod.zoom;
     anchor_cx_ = 0.5F;
     anchor_cy_ = 0.5F;
     pending_anchor_ = false;
     frames_left_ = 0;
-    return;
+    Attach();
+  } else {
+    CheckZoomChange();
   }
-  if (std::fabs(mod.zoom - zoom_) > 0.001F) {
-    if (!pending_anchor_) {
-      const ScrollMetrics mx = scroll_x_.Metrics();
-      const ScrollMetrics my = scroll_y_.Metrics();
-      old_content_x_ = mx.content_extent;
-      old_content_y_ = my.content_extent;
-      anchor_cx_ = (mx.content_extent > 1.0F && mx.viewport_extent > 1.0F)
-                       ? std::clamp((mx.offset + mx.viewport_extent * 0.5F) / mx.content_extent, 0.0F, 1.0F)
-                       : 0.5F;
-      anchor_cy_ = (my.content_extent > 1.0F && my.viewport_extent > 1.0F)
-                       ? std::clamp((my.offset + my.viewport_extent * 0.5F) / my.content_extent, 0.0F, 1.0F)
-                       : 0.5F;
+}
+
+[[huxerui::composable]]
+View SlideSorterGridView(OfficeController controller, OfficePalette pal) {
+  const OfficeDocument* doc = controller.Document();
+  if (!doc || !doc->AsPresentation() || doc->AsPresentation()->slides.empty()) {
+    return Column { Text(strings::empty_slides).Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
+        .With(Padding(32.0F), Grow(), Background(pal.desk_bg));
+  }
+  const auto& pres = *doc->AsPresentation();
+  auto doc_sp = internal::ControllerAccess::SharedDoc(controller);
+  const auto labels = UseSlidePaintLabels();
+  auto sorter_ctx = UsePopup();
+  Views grid_rows;
+  const std::size_t per_row = 3;
+  for (std::size_t r0 = 0; r0 < pres.slides.size(); r0 += per_row) {
+    Views row_cards;
+    for (std::size_t i = r0; i < std::min(pres.slides.size(), r0 + per_row); ++i) {
+      const bool is_cur = (i == controller.Presentation().ActiveSlideIndex());
+      const auto& sl = pres.slides[i];
+      const std::string caption = std::to_string(i + 1) + ". " + (sl.title.empty() ? Tr(strings::ppt_slide) : sl.title);
+      row_cards.Add(
+          Column {
+            Canvas([doc_sp, i, labels](PaintContext& p, Size s) {
+              if (!doc_sp || !doc_sp->AsPresentation() || i >= doc_sp->AsPresentation()->slides.size()) return;
+              const auto& pr = *doc_sp->AsPresentation();
+              internal::PaintSlideContent(labels, p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
+            }).With(Frame{.width = 260.0F, .height = 146.0F}),
+            Row {
+              Text(caption)
+                  .LineLimit(1)
+                  .Overflow(TextOverflow::Ellipsis)
+                  .Style(TextStyle{Font::System(11.0F).WithWeight(is_cur ? FontWeight::SemiBold : FontWeight::Regular),
+                                   sl.hidden ? pal.danger : pal.ink_secondary,
+                                   sl.hidden ? TextDecoration::StrikeThrough : TextDecoration::None})
+                  .With(Grow()),
+            }.With(Frame{.height = 24.0F}, Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
+                   Background(pal.surface), CrossAlign(CrossAxisAlignment::Center)),
+          }.Key(i).With(
+              Frame{.width = 262.0F, .height = 172.0F},
+              Border(is_cur ? pal.accent : pal.border_strong, is_cur ? 2.5F : 1.0F),
+              CornerRadius(6.0F),
+              CrossAlign(CrossAxisAlignment::Stretch),
+              PointerCursor(PointerCursorKind::Hand))
+              .OnClick([controller, i] {
+                controller.Presentation().SetActiveSlide(i);
+                controller.Presentation().SetSlideSorterMode(false);
+              })
+              .On<ViewEvents::ContextMenuRequested>(
+                  [sorter_ctx, pal, controller, i, is_hid = sl.hidden,
+                   l_new = Tr(strings::ctx_new_slide), l_dup = Tr(strings::ctx_dup_slide),
+                   l_hide = Tr(strings::ctx_hide_slide), l_del = Tr(strings::ctx_delete_slide),
+                   l_play = Tr(strings::ctx_present_from_here)](Point pos) {
+                    controller.Presentation().SetActiveSlide(i);
+                    ShowOfficeContextMenuAt(sorter_ctx, pos, pal, {}, {
+                        {.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { AddDefaultSlide(controller); }},
+                        {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.Presentation().DuplicateActiveSlide(); }},
+                        {.label = l_hide, .icon = IconKind::Close, .checked = is_hid,
+                         .on_select = [controller] { controller.Presentation().ToggleActiveSlideHidden(); }},
+                        {.is_divider = true},
+                        {.label = l_play, .icon = IconKind::Play, .on_select = [controller] {
+                          controller.Presentation().SetSlideSorterMode(false);
+                          controller.Presentation().SetPresenting(true);
+                        }},
+                        {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.Presentation().DeleteActiveSlide(); }},
+                    }, 200.0F);
+                  }));
     }
-    zoom_ = mod.zoom;
-    pending_anchor_ = true;
-    frames_left_ = 4;
+    grid_rows.Add(Row { std::move(row_cards) }.With(Spacing(16.0F)));
   }
+  return ScrollView(Column { std::move(grid_rows) }.With(Spacing(16.0F), Padding(24.0F)))
+      .With(Grow(), Background(pal.desk_bg), ScrollBar());
 }
 
 } // namespace
@@ -1745,77 +2201,19 @@ void SlideStageZoomAnchorExtension::Update(ViewNode&, const SlideStageZoomAnchor
 View SlideStageView(OfficeController controller, bool editable) {
   ControllerAccess::BindEvents(controller, UseEvents());
   const OfficePalette pal = PaletteFor(DocumentFormat::Pptx, controller.ThemeMode());
-  const OfficeDocument* doc = controller.Document();
-  if (!doc || !doc->AsPresentation() || doc->AsPresentation()->slides.empty()) {
+  bool has_slides = (controller.Format() == DocumentFormat::Pptx);
+  if (has_slides) {
+    ControllerAccess::SuppressObserveScope no_obs(controller);
+    const OfficeDocument* doc = controller.Document();
+    has_slides = (doc && doc->AsPresentation() && !doc->AsPresentation()->slides.empty());
+  }
+  if (!has_slides) {
     return Column { Text(strings::empty_slides).Style(TextStyle{Font::System(13.0F), pal.ink_muted}) }
         .With(Padding(32.0F), Grow(), Background(pal.desk_bg));
   }
 
-  const auto& pres = *doc->AsPresentation();
-
   if (controller.Presentation().SlideSorterMode()) {
-    auto doc_sp = internal::ControllerAccess::SharedDoc(controller);
-    const auto labels = UseSlidePaintLabels();
-    auto sorter_ctx = UsePopup();
-    Views grid_rows;
-    const std::size_t per_row = 3;
-    for (std::size_t r0 = 0; r0 < pres.slides.size(); r0 += per_row) {
-      Views row_cards;
-      for (std::size_t i = r0; i < std::min(pres.slides.size(), r0 + per_row); ++i) {
-        const bool is_cur = (i == controller.Presentation().ActiveSlideIndex());
-        const auto& sl = pres.slides[i];
-        const std::string caption = std::to_string(i + 1) + ". " + (sl.title.empty() ? Tr(strings::ppt_slide) : sl.title);
-        row_cards.Add(
-            Column {
-              Canvas([doc_sp, i, labels](PaintContext& p, Size s) {
-                if (!doc_sp || !doc_sp->AsPresentation() || i >= doc_sp->AsPresentation()->slides.size()) return;
-                const auto& pr = *doc_sp->AsPresentation();
-                internal::PaintSlideContent(labels, p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
-              }).With(Frame{.width = 260.0F, .height = 146.0F}),
-              Row {
-                Text(caption)
-                    .LineLimit(1)
-                    .Overflow(TextOverflow::Ellipsis)
-                    .Style(TextStyle{Font::System(11.0F).WithWeight(is_cur ? FontWeight::SemiBold : FontWeight::Regular),
-                                     sl.hidden ? pal.danger : pal.ink_secondary,
-                                     sl.hidden ? TextDecoration::StrikeThrough : TextDecoration::None})
-                    .With(Grow()),
-              }.With(Frame{.height = 24.0F}, Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
-                     Background(pal.surface), CrossAlign(CrossAxisAlignment::Center)),
-            }.Key(i).With(
-                Frame{.width = 262.0F, .height = 172.0F},
-                Border(is_cur ? pal.accent : pal.border_strong, is_cur ? 2.5F : 1.0F),
-                CornerRadius(6.0F),
-                CrossAlign(CrossAxisAlignment::Stretch),
-                PointerCursor(PointerCursorKind::Hand))
-                .OnClick([controller, i] {
-                  controller.Presentation().SetActiveSlide(i);
-                  controller.Presentation().SetSlideSorterMode(false);
-                })
-                .On<ViewEvents::ContextMenuRequested>(
-                    [sorter_ctx, pal, controller, i, is_hid = sl.hidden,
-                     l_new = Tr(strings::ctx_new_slide), l_dup = Tr(strings::ctx_dup_slide),
-                     l_hide = Tr(strings::ctx_hide_slide), l_del = Tr(strings::ctx_delete_slide),
-                     l_play = Tr(strings::ctx_present_from_here)](Point pos) {
-                      controller.Presentation().SetActiveSlide(i);
-                      ShowOfficeContextMenuAt(sorter_ctx, pos, pal, {}, {
-                          {.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { AddDefaultSlide(controller); }},
-                          {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.Presentation().DuplicateActiveSlide(); }},
-                          {.label = l_hide, .icon = IconKind::Close, .checked = is_hid,
-                           .on_select = [controller] { controller.Presentation().ToggleActiveSlideHidden(); }},
-                          {.is_divider = true},
-                          {.label = l_play, .icon = IconKind::Play, .on_select = [controller] {
-                            controller.Presentation().SetSlideSorterMode(false);
-                            controller.Presentation().SetPresenting(true);
-                          }},
-                          {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.Presentation().DeleteActiveSlide(); }},
-                      }, 200.0F);
-                    }));
-      }
-      grid_rows.Add(Row { std::move(row_cards) }.With(Spacing(16.0F)));
-    }
-    return ScrollView(Column { std::move(grid_rows) }.With(Spacing(16.0F), Padding(24.0F)))
-        .With(Grow(), Background(pal.desk_bg), ScrollBar());
+    return SlideSorterGridView(controller, pal);
   }
 
   auto scroll_x = UseScrollController();
@@ -2006,37 +2404,60 @@ View SlideStageView(OfficeController controller, bool editable) {
       .Controller(Axis::Horizontal, scroll_x)
       .Controller(Axis::Vertical, scroll_y)
       .With(Grow(), Background(pal.desk_bg), ScrollBar(),
-            SlideStageZoomAnchorModifier{scroll_x, scroll_y, controller, controller.Zoom(),
-                                         controller.Presentation().ActiveSlideIndex(),
+            SlideStageZoomAnchorModifier{scroll_x, scroll_y, controller,
                                          internal::ControllerAccess::MetaRevision(controller)})
       .On<ViewEvents::ScrollInput>([controller](const ScrollInputEvent& ev) {
         return HandleScrollZoom(controller, ev);
       });
 }
 
-[[huxerui::composable]]
-View SlideNotesView(OfficeController controller, bool editable) {
-  ControllerAccess::BindEvents(controller, UseEvents());
-  const OfficePalette pal = PaletteFor(DocumentFormat::Pptx, controller.ThemeMode());
+namespace {
+
+struct SlideNotesSnapshot {
+  bool valid = false;
+  OfficeThemeMode theme_mode = OfficeThemeMode::Light;
+  bool editable = true;
+  std::size_t idx = 0;
+  std::uint64_t meta_rev = 0;
+  std::string notes_text;
+  std::string locale_probe;
+  bool operator==(const SlideNotesSnapshot&) const = default;
+};
+
+SlideNotesSnapshot ComputeSlideNotesSnapshot(
+    const OfficeController& controller, bool editable, const std::string& locale_probe) {
+  ControllerAccess::SuppressObserveScope no_obs(controller);
+  SlideNotesSnapshot s;
+  s.theme_mode = controller.ThemeMode();
+  s.editable = editable;
+  s.meta_rev = ControllerAccess::MetaRevision(controller);
+  s.locale_probe = locale_probe;
   const OfficeDocument* doc = controller.Document();
-  if (!doc || !doc->AsPresentation() || doc->AsPresentation()->slides.empty()) {
+  if (!doc || !doc->AsPresentation() || doc->AsPresentation()->slides.empty()) return s;
+  s.valid = true;
+  s.idx = std::min(controller.Presentation().ActiveSlideIndex(), doc->AsPresentation()->slides.size() - 1);
+  s.notes_text = doc->AsPresentation()->slides[s.idx].NotesText();
+  return s;
+}
+
+[[huxerui::composable]]
+View SlideNotesBody(OfficeController controller, State<SlideNotesSnapshot> snap_state) {
+  const SlideNotesSnapshot snap = snap_state;
+  const OfficePalette pal = PaletteFor(DocumentFormat::Pptx, snap.theme_mode);
+  if (!snap.valid) {
     return Column {}.With(Frame{.height = 0.0F});
   }
-  const std::size_t idx = std::min(controller.Presentation().ActiveSlideIndex(), doc->AsPresentation()->slides.size() - 1);
-  const std::string cur_notes = doc->AsPresentation()->slides[idx].NotesText();
-  const std::uint64_t cur_meta_rev = internal::ControllerAccess::MetaRevision(controller);
-  const std::uint64_t doc_rev = internal::ControllerAccess::DocRevision(controller);
+  const std::size_t idx = snap.idx;
+  const std::string& cur_notes = snap.notes_text;
+  const std::uint64_t cur_meta_rev = snap.meta_rev;
 
   auto notes_val = UseState(TextEditingValue::FromText(cur_notes));
   auto synced_idx = UseState(std::size_t{idx});
   auto synced_meta_rev = UseState<std::uint64_t>(std::uint64_t{cur_meta_rev});
-  auto synced_doc_rev = UseState<std::uint64_t>(std::uint64_t{doc_rev});
-  if (synced_idx != idx || synced_meta_rev != cur_meta_rev ||
-      (synced_doc_rev != doc_rev && notes_val->text != cur_notes)) {
+  if (synced_idx != idx || synced_meta_rev != cur_meta_rev || notes_val->text != cur_notes) {
     notes_val = TextEditingValue::FromText(cur_notes);
     synced_idx = idx;
     synced_meta_rev = cur_meta_rev;
-    synced_doc_rev = doc_rev;
   }
 
   auto theme = CompactInputTheme(pal.accent, true, 12.0F, FontWeight::Regular, pal.ink, 46.0F, {}, pal.surface);
@@ -2060,13 +2481,33 @@ View SlideNotesView(OfficeController controller, bool editable) {
                     controller.Presentation().EditActiveSlideNotes(v.text);
                   }
                 })
-                .With(Grow(), Padding(EdgeInsets::Symmetric(8.0F, 2.0F)), Enabled{editable})),
+                .With(Grow(), Padding(EdgeInsets::Symmetric(8.0F, 2.0F)), Enabled{snap.editable})),
     }.With(Grow(), CrossAlign(CrossAxisAlignment::Start)),
   }.With(
       Frame{.height = 72.0F},
       Background(pal.surface),
       Border(pal.hairline, 1.0F),
       CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+} // namespace
+
+[[huxerui::composable]]
+View SlideNotesView(OfficeController controller, bool editable) {
+  ControllerAccess::BindEvents(controller, UseEvents());
+  auto snap_state = UseState<SlideNotesSnapshot>({});
+  const std::string locale_probe = Tr(strings::notes_label);
+  snap_state = ComputeSlideNotesSnapshot(controller, editable, locale_probe);
+
+  Lifecycle([controller, editable, snap_state, locale_probe] {
+    auto sync = [controller, editable, snap_state, locale_probe]() mutable {
+      snap_state = ComputeSlideNotesSnapshot(controller, editable, locale_probe);
+    };
+    sync();
+    return ControllerAccess::SubscribeChanges(controller, std::move(sync));
+  }, controller, editable, locale_probe);
+
+  return SlideNotesBody(controller, snap_state);
 }
 
 

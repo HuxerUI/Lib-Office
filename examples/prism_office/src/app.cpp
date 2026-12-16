@@ -5,11 +5,14 @@
 #include <huxerui/print.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -2445,6 +2448,8 @@ View PrismOfficeAppRoot() {
   auto pending_close_tab = UseState(std::optional<std::size_t>{});
   auto recovery_checked = UseState(false);
   auto recovery_draft = UseState(std::optional<std::pair<DocumentFormat, File>>{});
+  auto recovery_tasks = UseState(std::make_shared<std::array<std::optional<TaskHandle>, 4>>());
+  auto recovery_gens = UseState(std::make_shared<std::array<std::uint64_t, 4>>());
   auto tab_menu_popup = UsePopup();
   auto add_tab_anchor = UseViewHandle();
   auto toast_handle = UseToast();
@@ -2486,15 +2491,30 @@ View PrismOfficeAppRoot() {
   const bool presenting = current.Presentation().IsPresenting();
   const OfficeThemeMode theme_mode = current.ThemeMode();
   const ShellPalette pal = ResolveShellPalette(theme_mode, fmt);
-  const bool current_dirty = current.IsDirty();
-  const std::size_t current_undo_depth = current.UndoCount();
 
-  // Persist lightweight auto-recovery draft whenever edits dirty the active session
-  Lifecycle([current, fmt, current_dirty, current_undo_depth] {
-    if (current_dirty && current_undo_depth > 0) {
-      (void)current.SaveRecoveryDraft(RecoveryDraftFileForFormat(fmt));
+  // Debounce auto-recovery draft persistence per format off the UI thread so typing never stalls on disk/ZIP I/O.
+  auto schedule_recovery_draft = [tasks, recovery_tasks, recovery_gens](OfficeController ctrl, DocumentFormat doc_fmt) {
+    auto handle_arr = static_cast<std::shared_ptr<std::array<std::optional<TaskHandle>, 4>>>(recovery_tasks);
+    auto gen_arr = static_cast<std::shared_ptr<std::array<std::uint64_t, 4>>>(recovery_gens);
+    if (!handle_arr || !gen_arr) return;
+    const std::size_t slot = static_cast<std::size_t>(doc_fmt) < 4 ? static_cast<std::size_t>(doc_fmt) : 0;
+    if ((*handle_arr)[slot].has_value()) {
+      (*handle_arr)[slot]->Cancel();
+      (*handle_arr)[slot].reset();
     }
-  }, safe_idx, current_dirty, current_undo_depth);
+    const std::uint64_t token = ++((*gen_arr)[slot]);
+    (*handle_arr)[slot] = tasks.Launch([ctrl, doc_fmt, gen_arr, slot, token]() -> Task<void> {
+      co_await Delay(std::chrono::milliseconds(2000));
+      if ((*gen_arr)[slot] != token) co_return;
+      if (!ctrl.IsDirty() || ctrl.UndoCount() == 0) co_return;
+      if (const OfficeDocument* doc = ctrl.Document()) {
+        OfficeDocument snap = *doc;
+        WriteOptions opts;
+        if (const std::string pw = ctrl.DocumentPassword(); !pw.empty()) opts.password = pw;
+        (void)co_await snap.SaveAsync(RecoveryDraftFileForFormat(doc_fmt), opts);
+      }
+    });
+  };
 
   auto open_file_in_new_tab = [file_picker, tasks, resources, open_queue, status_toast] {
     if (!file_picker || !file_picker->CanOpenFiles()) {
@@ -2840,13 +2860,19 @@ View PrismOfficeAppRoot() {
 
   OfficeViewOptions view_opts;
   view_opts.presentation.show_thumbnails = true;
+  auto build_doc_view = [&]() -> View {
+    return OfficeView(current, view_opts)
+        .On<OfficeEvents::DocumentChanged>([schedule_recovery_draft, current, fmt] {
+          schedule_recovery_draft(current, fmt);
+        });
+  };
   View workspace_view = [&]() -> View {
     if (viewport == ViewportClass::Expanded) {
       Views workspace_cols;
       if (show_word_outline && fmt == DocumentFormat::Docx) {
         workspace_cols.Add(WordOutlineView(current));
       }
-      workspace_cols.Add(OfficeView(current, view_opts));
+      workspace_cols.Add(build_doc_view());
       if (show_inspector) {
         workspace_cols.Add(OfficeInspectorView(current));
       }
@@ -2867,7 +2893,7 @@ View PrismOfficeAppRoot() {
     return Theme {
         MakeAppDrawerTheme(pal),
         DrawerLayout(
-            OfficeView(current, view_opts),
+            build_doc_view(),
             StartDrawer(std::move(start_content))
                 .Open(outline_open)
                 .OnOpenChanged([show_word_outline](bool open) { show_word_outline = open; }),

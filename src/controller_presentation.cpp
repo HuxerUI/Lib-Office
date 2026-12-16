@@ -36,10 +36,10 @@ void PresentationController::PrevSlide() const {
   if (impl_->active_slide > 0) { impl_->active_slide -= 1; impl_->NotifyUiChanged(); }
 }
 
-bool PresentationController::ShowSpeakerNotes() const { (void)impl_->ObserveUi(); return impl_->show_speaker_notes; }
+bool PresentationController::ShowSpeakerNotes() const { (void)impl_->ObserveShell(); return impl_->show_speaker_notes; }
 
 void PresentationController::SetShowSpeakerNotes(bool show) const {
-  if (impl_->show_speaker_notes != show) { impl_->show_speaker_notes = show; impl_->NotifyUiChanged(); }
+  if (impl_->show_speaker_notes != show) { impl_->show_speaker_notes = show; impl_->NotifyShellChanged(); }
 }
 
 std::optional<std::size_t> PresentationController::AddSlide(std::string title, std::string body) const {
@@ -1215,10 +1215,10 @@ bool PresentationController::SetAspectRatio(bool widescreen_16_9) const {
   return true;
 }
 
-bool PresentationController::SlideSorterMode() const { (void)impl_->ObserveUi(); return impl_->slide_sorter_mode; }
+bool PresentationController::SlideSorterMode() const { (void)impl_->ObserveShell(); return impl_->slide_sorter_mode; }
 
 void PresentationController::SetSlideSorterMode(bool enabled) const {
-  if (impl_->slide_sorter_mode != enabled) { impl_->slide_sorter_mode = enabled; impl_->NotifyUiChanged(); }
+  if (impl_->slide_sorter_mode != enabled) { impl_->slide_sorter_mode = enabled; impl_->NotifyShellChanged(); }
 }
 
 bool PresentationController::DeleteActiveSlide() const {

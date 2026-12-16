@@ -1420,6 +1420,19 @@ struct RulerDrag {
 
 class WordRulerExtension;
 
+struct WordRulerVisualKey {
+  WordRulerPage page;
+  Axis axis = Axis::Horizontal;
+  OfficePalette palette;
+  bool editable = false;
+  bool has_paragraph = false;
+  double indent_left_pt = 0.0;
+  double indent_right_pt = 0.0;
+  double first_line_indent_pt = 0.0;
+  std::vector<TabStop> tab_stops;
+  bool operator==(const WordRulerVisualKey&) const = default;
+};
+
 struct WordRulerModifier {
   using Extension = WordRulerExtension;
   OfficeController controller;
@@ -1428,19 +1441,67 @@ struct WordRulerModifier {
   OfficePalette palette;
   bool editable;
   State<PointerCursorKind> cursor;
+  WordRulerVisualKey visual_key;
+
+  bool operator==(const WordRulerModifier& o) const {
+    return controller == o.controller && axis == o.axis && palette == o.palette &&
+           editable == o.editable && visual_key == o.visual_key;
+  }
 };
 
 class WordRulerExtension final : public NodeExtension {
 public:
-  WordRulerExtension(ViewNode&, const WordRulerModifier& mod) : config_(mod) {}
+  WordRulerExtension(ViewNode&, const WordRulerModifier& mod)
+      : config_(mod), visual_key_(ComputeVisualKey(mod)) {
+    AttachChangeListener();
+  }
+
+  ~WordRulerExtension() override {
+    if (unsubscribe_) unsubscribe_();
+  }
 
   void Update(ViewNode&, const WordRulerModifier& mod) {
-    if (!mod.editable || mod.controller != config_.controller || mod.axis != config_.axis) {
+    const bool had_drag = drag_.has_value();
+    const bool need_rebind = (mod.controller != config_.controller || mod.axis != config_.axis);
+    if (!mod.editable || need_rebind) {
       drag_.reset();
     }
     config_ = mod;
+    if (need_rebind) AttachChangeListener();
     if (drag_ && !CurrentTarget()) drag_.reset();
-    InvalidatePaint();
+    const WordRulerVisualKey next = ComputeVisualKey(config_);
+    if (next != visual_key_ || had_drag != drag_.has_value()) {
+      visual_key_ = next;
+      InvalidatePaint();
+    }
+  }
+
+  PaintInvalidation PrepareGeometry(ViewNode&, TextMeasurer& measurer) override {
+    const auto& paper = config_.page->paper;
+    if (paper.width <= 0.0F) return PaintInvalidation::None;
+    const auto marks = Marks();
+    const float start = marks.start.position;
+    const float end = marks.end.position;
+    const float step = (72.0F / 2.54F) * config_.page->point_scale;
+    const int count = (step > 1.0F && end > start) ? static_cast<int>((end - start) / step) + 1 : 0;
+    const Color ink_muted = config_.palette.ink_muted;
+    const float label_w = Vertical() ? 16.0F : 20.0F;
+    if (count > static_cast<int>(tick_layouts_.size()) || tick_ink_ != ink_muted ||
+        std::fabs(tick_width_ - label_w) > 0.1F) {
+      tick_layouts_.clear();
+      tick_ink_ = ink_muted;
+      tick_width_ = label_w;
+      const TextStyle st{Font::System(9.0F), ink_muted};
+      const TextLayoutOptions opts{.align = TextAlign::Center, .wrap = TextWrap::NoWrap};
+      const int max_n = std::clamp(count, 0, 128);
+      tick_layouts_.reserve(static_cast<std::size_t>(max_n));
+      for (int i = 1; i <= max_n; ++i) {
+        TextLayout tl = measurer.CreateTextLayout(AttributedText(std::to_string(i)), st, label_w, opts);
+        const float h = tl.Metrics().size.height;
+        tick_layouts_.push_back({std::move(tl), h});
+      }
+    }
+    return PaintInvalidation::None;
   }
 
   bool HitTest(ViewNode& node, Point point) const override {
@@ -1521,8 +1582,13 @@ public:
       line(at - step * 0.5F, 4.0F, pal.border_strong);
       if (step < 18.0F && i % 2 != 0) continue;
       const Rect label = Vertical() ? Rect{0, at - 6, 16, 12} : Rect{at - 10, 1, 20, 13};
-      paint.DrawText(label, std::to_string(i), TextStyle{Font::System(9.0F), pal.ink_muted},
-                     TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+      if (i >= 1 && static_cast<std::size_t>(i) <= tick_layouts_.size()) {
+        const auto& tl = tick_layouts_[static_cast<std::size_t>(i - 1)];
+        paint.DrawText({label.x, label.y + (label.height - tl.height) * 0.5F}, tl.layout);
+      } else {
+        paint.DrawText(label, std::to_string(i), TextStyle{Font::System(9.0F), pal.ink_muted},
+                       TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+      }
     }
     line(start, thickness, Vertical() ? pal.accent : pal.ink_muted);
     line(end, thickness, Vertical() ? pal.accent : pal.ink_muted);
@@ -1658,8 +1724,60 @@ private:
     }
   }
 
+  static WordRulerVisualKey ComputeVisualKey(const WordRulerModifier& mod) {
+    WordRulerVisualKey vkey{
+        .page = static_cast<WordRulerPage>(mod.page),
+        .axis = mod.axis,
+        .palette = mod.palette,
+        .editable = mod.editable,
+    };
+    if (mod.axis == Axis::Horizontal) {
+      ControllerAccess::SuppressObserveScope no_obs(mod.controller);
+      const OfficeDocument* doc = mod.controller.Document();
+      const WordDocument* word = doc ? doc->AsWord() : nullptr;
+      const std::size_t block = mod.controller.Word().SelectedBlockIndex();
+      if (word && block < word->blocks.size() && word->blocks[block].kind == BlockKind::Paragraph) {
+        const auto& p = word->blocks[block].paragraph;
+        vkey.has_paragraph = true;
+        vkey.indent_left_pt = p.indent_left_pt;
+        vkey.indent_right_pt = p.indent_right_pt;
+        vkey.first_line_indent_pt = p.first_line_indent_pt;
+        vkey.tab_stops = p.tab_stops;
+      }
+    }
+    return vkey;
+  }
+
+  void AttachChangeListener() {
+    if (unsubscribe_) {
+      unsubscribe_();
+      unsubscribe_ = nullptr;
+    }
+    if (!Vertical()) {
+      unsubscribe_ = ControllerAccess::SubscribeChanges(config_.controller, [this] {
+        const bool had_drag = drag_.has_value();
+        if (drag_ && !CurrentTarget()) drag_.reset();
+        const WordRulerVisualKey next = ComputeVisualKey(config_);
+        if (next != visual_key_ || had_drag != drag_.has_value()) {
+          visual_key_ = next;
+          InvalidatePaint();
+        }
+      });
+    }
+  }
+
+  struct CachedTickLabel {
+    TextLayout layout;
+    float height = 0.0F;
+  };
+
   WordRulerModifier config_;
+  WordRulerVisualKey visual_key_;
   std::optional<RulerDrag> drag_;
+  std::function<void()> unsubscribe_;
+  std::vector<CachedTickLabel> tick_layouts_;
+  Color tick_ink_{};
+  float tick_width_ = 0.0F;
 };
 
 } // namespace
@@ -1669,12 +1787,17 @@ View WordRuler(OfficeController controller, State<WordRulerPage> page, Axis axis
                const OfficePalette& pal, bool editable) {
   const bool vertical = axis == Axis::Vertical;
   auto cursor = UseState(PointerCursorKind::Default);
-  // Subscribe this scope for repaint, while input can read geometry published later in the same frame.
-  (void)page->paper;
+  const WordRulerPage cur_page = page;
+  WordRulerVisualKey vkey{
+      .page = cur_page,
+      .axis = axis,
+      .palette = pal,
+      .editable = editable,
+  };
   View ruler = Column {}.With(
       vertical ? Frame{.width = kRulerThickness} : Frame{.height = kRulerThickness},
       Background(pal.chrome_bg), Border(pal.hairline, 1.0F), PointerCursor(cursor),
-      WordRulerModifier{controller, page, axis, pal, editable, cursor});
+      WordRulerModifier{controller, page, axis, pal, editable, cursor, std::move(vkey)});
   if (vertical || !editable) return ruler;
   // Secondary presses arrive as raw window events, outside the primary drag recognizer.
   return std::move(ruler).On<ViewEvents::Pointer>([controller, page](const PointerEvent& ev) {
