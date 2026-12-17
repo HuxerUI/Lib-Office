@@ -484,10 +484,10 @@ void ApplyDeltaEditPreservingRuns(OfficeParagraph& p, std::string_view new_text)
 
 } // namespace internal
 
-WordLayoutMode WordController::LayoutMode() const { (void)impl_->ObserveShell(); return impl_->word_mode; }
+WordLayoutMode WordController::LayoutMode() const { (void)impl_->ObserveUi(); return impl_->word_mode; }
 
 void WordController::SetLayoutMode(WordLayoutMode mode) const {
-  if (impl_->word_mode != mode) { impl_->word_mode = mode; impl_->NotifyShellChanged(); }
+  if (impl_->word_mode != mode) { impl_->word_mode = mode; impl_->NotifyUiChanged(); }
 }
 
 bool WordController::ShowComments() const { (void)impl_->ObserveUi(); return impl_->show_comments; }
@@ -502,10 +502,10 @@ void WordController::SetShowTrackedChanges(bool show) const {
   if (impl_->show_tracked_changes != show) { impl_->show_tracked_changes = show; impl_->NotifyUiChanged(); }
 }
 
-bool WordController::ShowRuler() const { (void)impl_->ObserveShell(); return impl_->show_ruler; }
+bool WordController::ShowRuler() const { (void)impl_->ObserveUi(); return impl_->show_ruler; }
 
 void WordController::SetShowRuler(bool show) const {
-  if (impl_->show_ruler != show) { impl_->show_ruler = show; impl_->NotifyShellChanged(); }
+  if (impl_->show_ruler != show) { impl_->show_ruler = show; impl_->NotifyUiChanged(); }
 }
 
 bool WordController::ShowFormattingMarks() const { (void)impl_->ObserveUi(); return impl_->show_formatting_marks; }
@@ -2953,14 +2953,14 @@ bool WordController::SetHeaderFooter(std::string header_text, std::string footer
 }
 
 HeaderFooterEditTarget WordController::HeaderFooterEditMode() const {
-  (void)impl_->ObserveShell();
+  (void)impl_->ObserveUi();
   return impl_->hf_edit_target;
 }
 
 void WordController::SetHeaderFooterEditMode(HeaderFooterEditTarget target) const {
   if (impl_->hf_edit_target != target) {
     impl_->hf_edit_target = target;
-    impl_->NotifyShellChanged();
+    impl_->NotifyUiChanged();
   }
 }
 
@@ -3640,14 +3640,14 @@ OfficeDocument WordController::CompareDocuments(const OfficeDocument& base_doc, 
 }
 
 bool WordController::SplitView() const {
-  (void)impl_->ObserveShell();
+  (void)impl_->ObserveUi();
   return impl_->word_split_view;
 }
 
 void WordController::SetSplitView(bool enabled) const {
   if (impl_->word_split_view == enabled) return;
   impl_->word_split_view = enabled;
-  impl_->NotifyShellChanged();
+  impl_->NotifyUiChanged();
 }
 
 std::optional<std::size_t> WordController::InsertSectionBreak(bool next_page, bool landscape, std::uint32_t columns) const {

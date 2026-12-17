@@ -13,7 +13,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -1090,9 +1089,6 @@ struct SlideStageModifier;
 class SlideStageExtension final : public NodeExtension {
 public:
   SlideStageExtension(ViewNode&, const SlideStageModifier& mod);
-  ~SlideStageExtension() override {
-    if (unsubscribe_) unsubscribe_();
-  }
 
   void Update(ViewNode&, const SlideStageModifier& mod);
 
@@ -1105,17 +1101,6 @@ public:
   }
 
   PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer& measurer) override {
-    if (auto doc = ControllerAccess::SharedDoc(shared_->controller);
-        doc && doc->AsPresentation() && !doc->AsPresentation()->slides.empty()) {
-      const std::size_t active_slide =
-          std::min(shared_->controller.Presentation().ActiveSlideIndex(), doc->AsPresentation()->slides.size() - 1);
-      if (shared_->inline_edit_active &&
-          (shared_->stage_document.lock() != doc || shared_->stage_slide != active_slide)) {
-        if (shared_->close_inline_editor) shared_->close_inline_editor();
-      }
-      shared_->stage_document = doc;
-      shared_->stage_slide = active_slide;
-    }
     links_.Update(shared_->controller, measurer, node.ContentBounds());
     shared_->window_origin = node.LocalToWindow(Point{0.0F, 0.0F});
     shared_->stage_width = node.ContentBounds().width;
@@ -1940,42 +1925,24 @@ private:
     RectPt orig_rect_pt{};
     bool swiping = false;
   };
-  void AttachChangeListener() {
-    if (unsubscribe_) {
-      unsubscribe_();
-      unsubscribe_ = nullptr;
-    }
-    subscribed_controller_ = shared_->controller;
-    unsubscribe_ = ControllerAccess::SubscribeChanges(shared_->controller, [this] {
-      dirty_paint_ = true;
-      InvalidatePaint();
-    });
-  }
-
   std::optional<TouchStagePending> touch_stage_pending_;
-  std::optional<OfficeController> subscribed_controller_;
-  std::function<void()> unsubscribe_;
 };
 
 struct SlideStageModifier {
   using Extension = SlideStageExtension;
   std::shared_ptr<StageSharedState> shared;
   SlidePaintLabels labels;
-  std::uint64_t meta_rev = 0;
+  std::uint64_t doc_rev = 0;
+  std::uint64_t ui_rev = 0;
   bool operator==(const SlideStageModifier&) const = default;
 };
 
 SlideStageExtension::SlideStageExtension(ViewNode&, const SlideStageModifier& mod)
-    : shared_(mod.shared), labels_(mod.labels) {
-  AttachChangeListener();
-}
+    : shared_(mod.shared), labels_(mod.labels) {}
 
 void SlideStageExtension::Update(ViewNode&, const SlideStageModifier& mod) {
-  const bool rebind = (!subscribed_controller_.has_value() || *subscribed_controller_ != mod.shared->controller);
   shared_ = mod.shared;
   labels_ = mod.labels;
-  if (rebind) AttachChangeListener();
-  dirty_paint_ = true;
   InvalidatePaint();
 }
 
@@ -2320,40 +2287,17 @@ View PopupSlideTableCellEditor(PopupContext ctx, std::shared_ptr<StageSharedStat
                    }));
 }
 
-namespace {
-
-struct SlideStageSizingSnapshot {
-  bool has_slides = false;
-  float aspect = 16.0F / 9.0F;
-  float zoom = 1.0F;
-  bool operator==(const SlideStageSizingSnapshot& o) const {
-    return has_slides == o.has_slides &&
-           std::fabs(aspect - o.aspect) <= 0.0005F &&
-           std::fabs(zoom - o.zoom) <= 0.0005F;
-  }
-};
-
-SlideStageSizingSnapshot ComputeSlideStageSizingSnapshot(const OfficeController& controller) {
-  ControllerAccess::SuppressObserveScope no_obs(controller);
-  SlideStageSizingSnapshot s;
-  s.zoom = controller.Zoom();
-  if (const OfficeDocument* d = controller.Document(); d && d->AsPresentation() && !d->AsPresentation()->slides.empty()) {
-    s.has_slides = true;
-    const auto& pres = *d->AsPresentation();
-    s.aspect = static_cast<float>(std::max(100.0, pres.slide_width_pt) / std::max(100.0, pres.slide_height_pt));
-  }
-  return s;
-}
-
 [[huxerui::composable]]
-View SlideStageSurfaceBody(OfficeController controller, bool editable,
-                           std::shared_ptr<SlideStageCallbacks> cb_box,
-                           State<SlideStageSizingSnapshot> sizing_state) {
-  const SlideStageSizingSnapshot sizing = sizing_state;
-  if (!sizing.has_slides) {
+View SlideStageSurface(OfficeController controller, bool editable, SlideStageCallbacks callbacks) {
+  auto doc = ControllerAccess::SharedDoc(controller);
+  if (!doc || !doc->AsPresentation() || doc->AsPresentation()->slides.empty()) {
     return Column {}.With(Frame{.width = 640.0F, .height = 360.0F});
   }
-  const std::uint64_t meta_rev = ControllerAccess::MetaRevision(controller);
+  const auto& pres = *doc->AsPresentation();
+  const float aspect = static_cast<float>(std::max(100.0, pres.slide_width_pt) / std::max(100.0, pres.slide_height_pt));
+
+  const std::uint64_t d_rev = ControllerAccess::DocRevision(controller);
+  const std::uint64_t u_rev = ControllerAccess::UiRevision(controller);
   auto stage_handle = UseViewHandle();
   auto edit_popup = UsePopup();
   auto cursor_kind = UseState<PointerCursorKind>(PointerCursorKind::Default);
@@ -2361,7 +2305,7 @@ View SlideStageSurfaceBody(OfficeController controller, bool editable,
   auto shared_state = UseState(std::make_shared<StageSharedState>(StageSharedState{
       .controller = controller,
       .editable = editable,
-      .callbacks = *cb_box,
+      .callbacks = callbacks,
       .stage_handle = stage_handle,
       .edit_popup = edit_popup,
       .cursor_kind = cursor_kind,
@@ -2369,7 +2313,7 @@ View SlideStageSurfaceBody(OfficeController controller, bool editable,
   std::shared_ptr<StageSharedState> shared = shared_state;
   shared->controller = controller;
   shared->editable = editable;
-  shared->callbacks = *cb_box;
+  shared->callbacks = std::move(callbacks);
   shared->stage_handle = stage_handle;
   shared->edit_popup = edit_popup;
   shared->cursor_kind = cursor_kind;
@@ -2479,6 +2423,11 @@ View SlideStageSurfaceBody(OfficeController controller, bool editable,
     };
   }
 
+  // Inline edits advance the document snapshot without leaving the current slide.
+  const std::size_t active_slide = std::min(controller.Presentation().ActiveSlideIndex(), pres.slides.size() - 1);
+  if (shared->inline_edit_active && (shared->stage_document.lock() != doc || shared->stage_slide != active_slide)) {
+    if (shared->close_inline_editor) shared->close_inline_editor();
+  }
   Lifecycle([weak_shared] {
     return [weak_shared] {
       if (auto s = weak_shared.lock(); s && s->inline_edit_active && s->close_inline_editor) {
@@ -2486,6 +2435,8 @@ View SlideStageSurfaceBody(OfficeController controller, bool editable,
       }
     };
   });
+  shared->stage_document = doc;
+  shared->stage_slide = active_slide;
 
   const PointerCursorKind cur_cursor = cursor_kind;
   auto drop_tasks = UseTaskScope();
@@ -2499,7 +2450,7 @@ View SlideStageSurfaceBody(OfficeController controller, bool editable,
       stage_handle,
       PointerCursor(cur_cursor),
       FileDropTarget::Accepts(FileDropOptions{.extensions = {"png", "jpg", "jpeg"}, .allows_multiple = false}),
-      SlideStageModifier{shared, UseSlidePaintLabels(), meta_rev})
+      SlideStageModifier{shared, UseSlidePaintLabels(), d_rev, u_rev})
       .On<FileDropEvents::Dropped>([controller, drop_tasks, editable](const std::vector<FileReference>& files, const FileDropEvent&) {
         if (!editable || files.empty()) return;
         FileReference ref = files.front();
@@ -2591,29 +2542,8 @@ View SlideStageSurfaceBody(OfficeController controller, bool editable,
         return false;
       });
   return SlideStageLayout{std::move(stage)}
-      .LayoutValue<SlideSizing>(SlideSizing{sizing.aspect, sizing.zoom})
+      .LayoutValue<SlideSizing>(SlideSizing{aspect, controller.Zoom()})
       .With(Padding(28.0F));
-}
-
-} // namespace
-
-[[huxerui::composable]]
-View SlideStageSurface(OfficeController controller, bool editable, SlideStageCallbacks callbacks) {
-  auto cb_box_state = UseState(std::make_shared<SlideStageCallbacks>());
-  std::shared_ptr<SlideStageCallbacks> cb_box = cb_box_state;
-  *cb_box = std::move(callbacks);
-  auto sizing_state = UseState<SlideStageSizingSnapshot>({});
-  sizing_state = ComputeSlideStageSizingSnapshot(controller);
-
-  Lifecycle([controller, sizing_state] {
-    auto sync = [controller, sizing_state]() mutable {
-      sizing_state = ComputeSlideStageSizingSnapshot(controller);
-    };
-    sync();
-    return ControllerAccess::SubscribeChanges(controller, std::move(sync));
-  }, controller);
-
-  return SlideStageSurfaceBody(controller, editable, cb_box, sizing_state);
 }
 
 namespace {

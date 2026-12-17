@@ -1420,19 +1420,6 @@ struct RulerDrag {
 
 class WordRulerExtension;
 
-struct WordRulerVisualKey {
-  WordRulerPage page;
-  Axis axis = Axis::Horizontal;
-  OfficePalette palette;
-  bool editable = false;
-  bool has_paragraph = false;
-  double indent_left_pt = 0.0;
-  double indent_right_pt = 0.0;
-  double first_line_indent_pt = 0.0;
-  std::vector<TabStop> tab_stops;
-  bool operator==(const WordRulerVisualKey&) const = default;
-};
-
 struct WordRulerModifier {
   using Extension = WordRulerExtension;
   OfficeController controller;
@@ -1441,39 +1428,19 @@ struct WordRulerModifier {
   OfficePalette palette;
   bool editable;
   State<PointerCursorKind> cursor;
-  WordRulerVisualKey visual_key;
-
-  bool operator==(const WordRulerModifier& o) const {
-    return controller == o.controller && axis == o.axis && palette == o.palette &&
-           editable == o.editable && visual_key == o.visual_key;
-  }
 };
 
 class WordRulerExtension final : public NodeExtension {
 public:
-  WordRulerExtension(ViewNode&, const WordRulerModifier& mod)
-      : config_(mod), visual_key_(ComputeVisualKey(mod)) {
-    AttachChangeListener();
-  }
-
-  ~WordRulerExtension() override {
-    if (unsubscribe_) unsubscribe_();
-  }
+  WordRulerExtension(ViewNode&, const WordRulerModifier& mod) : config_(mod) {}
 
   void Update(ViewNode&, const WordRulerModifier& mod) {
-    const bool had_drag = drag_.has_value();
-    const bool need_rebind = (mod.controller != config_.controller || mod.axis != config_.axis);
-    if (!mod.editable || need_rebind) {
+    if (!mod.editable || mod.controller != config_.controller || mod.axis != config_.axis) {
       drag_.reset();
     }
     config_ = mod;
-    if (need_rebind) AttachChangeListener();
     if (drag_ && !CurrentTarget()) drag_.reset();
-    const WordRulerVisualKey next = ComputeVisualKey(config_);
-    if (next != visual_key_ || had_drag != drag_.has_value()) {
-      visual_key_ = next;
-      InvalidatePaint();
-    }
+    InvalidatePaint();
   }
 
   PaintInvalidation PrepareGeometry(ViewNode&, TextMeasurer& measurer) override {
@@ -1724,57 +1691,13 @@ private:
     }
   }
 
-  static WordRulerVisualKey ComputeVisualKey(const WordRulerModifier& mod) {
-    WordRulerVisualKey vkey{
-        .page = static_cast<WordRulerPage>(mod.page),
-        .axis = mod.axis,
-        .palette = mod.palette,
-        .editable = mod.editable,
-    };
-    if (mod.axis == Axis::Horizontal) {
-      ControllerAccess::SuppressObserveScope no_obs(mod.controller);
-      const OfficeDocument* doc = mod.controller.Document();
-      const WordDocument* word = doc ? doc->AsWord() : nullptr;
-      const std::size_t block = mod.controller.Word().SelectedBlockIndex();
-      if (word && block < word->blocks.size() && word->blocks[block].kind == BlockKind::Paragraph) {
-        const auto& p = word->blocks[block].paragraph;
-        vkey.has_paragraph = true;
-        vkey.indent_left_pt = p.indent_left_pt;
-        vkey.indent_right_pt = p.indent_right_pt;
-        vkey.first_line_indent_pt = p.first_line_indent_pt;
-        vkey.tab_stops = p.tab_stops;
-      }
-    }
-    return vkey;
-  }
-
-  void AttachChangeListener() {
-    if (unsubscribe_) {
-      unsubscribe_();
-      unsubscribe_ = nullptr;
-    }
-    if (!Vertical()) {
-      unsubscribe_ = ControllerAccess::SubscribeChanges(config_.controller, [this] {
-        const bool had_drag = drag_.has_value();
-        if (drag_ && !CurrentTarget()) drag_.reset();
-        const WordRulerVisualKey next = ComputeVisualKey(config_);
-        if (next != visual_key_ || had_drag != drag_.has_value()) {
-          visual_key_ = next;
-          InvalidatePaint();
-        }
-      });
-    }
-  }
-
   struct CachedTickLabel {
     TextLayout layout;
     float height = 0.0F;
   };
 
   WordRulerModifier config_;
-  WordRulerVisualKey visual_key_;
   std::optional<RulerDrag> drag_;
-  std::function<void()> unsubscribe_;
   std::vector<CachedTickLabel> tick_layouts_;
   Color tick_ink_{};
   float tick_width_ = 0.0F;
@@ -1787,17 +1710,12 @@ View WordRuler(OfficeController controller, State<WordRulerPage> page, Axis axis
                const OfficePalette& pal, bool editable) {
   const bool vertical = axis == Axis::Vertical;
   auto cursor = UseState(PointerCursorKind::Default);
-  const WordRulerPage cur_page = page;
-  WordRulerVisualKey vkey{
-      .page = cur_page,
-      .axis = axis,
-      .palette = pal,
-      .editable = editable,
-  };
+  // Subscribe this scope for repaint, while input can read geometry published later in the same frame.
+  (void)page->paper;
   View ruler = Column {}.With(
       vertical ? Frame{.width = kRulerThickness} : Frame{.height = kRulerThickness},
       Background(pal.chrome_bg), Border(pal.hairline, 1.0F), PointerCursor(cursor),
-      WordRulerModifier{controller, page, axis, pal, editable, cursor, std::move(vkey)});
+      WordRulerModifier{controller, page, axis, pal, editable, cursor});
   if (vertical || !editable) return ruler;
   // Secondary presses arrive as raw window events, outside the primary drag recognizer.
   return std::move(ruler).On<ViewEvents::Pointer>([controller, page](const PointerEvent& ev) {

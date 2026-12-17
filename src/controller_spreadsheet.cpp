@@ -189,10 +189,10 @@ void SpreadsheetController::SetShowGridLines(bool show) const {
   impl_->NotifyUiChanged();
 }
 
-bool SpreadsheetController::ShowFormulaBar() const { (void)impl_->ObserveShell(); return impl_->show_formula_bar; }
+bool SpreadsheetController::ShowFormulaBar() const { (void)impl_->ObserveUi(); return impl_->show_formula_bar; }
 
 void SpreadsheetController::SetShowFormulaBar(bool show) const {
-  if (impl_->show_formula_bar != show) { impl_->show_formula_bar = show; impl_->NotifyShellChanged(); }
+  if (impl_->show_formula_bar != show) { impl_->show_formula_bar = show; impl_->NotifyUiChanged(); }
 }
 
 bool SpreadsheetController::IsTopRowFrozen() const {
@@ -1576,26 +1576,13 @@ bool SpreadsheetController::UnhideAllColumns() const {
 }
 
 void SpreadsheetController::SetFormulaEditingDraft(bool active, std::string draft) const {
-  auto compute_pick = [](bool on, const std::string& d) {
-    if (!on || d.empty() || d.front() != '=') return false;
-    const char last = d.back();
-    return last == '=' || last == '(' || last == ',' || last == '+' || last == '-' ||
-           last == '*' || last == '/' || last == ':' || last == '^' || last == '&';
-  };
-  const bool was_pick = compute_pick(impl_->formula_pick_active, impl_->formula_draft);
   const bool changed = (impl_->formula_pick_active != active || impl_->formula_draft != draft);
   impl_->formula_pick_active = active;
   impl_->formula_draft = std::move(draft);
-  const bool now_pick = compute_pick(impl_->formula_pick_active, impl_->formula_draft);
-  if (was_pick != now_pick) {
-    impl_->NotifyShellChanged();
-  } else if (changed) {
-    impl_->NotifyUiChanged();
-  }
+  if (changed) impl_->NotifyUiChanged();
 }
 
 bool SpreadsheetController::IsFormulaReferencePickActive() const {
-  (void)impl_->ObserveShell();
   if (!impl_->formula_pick_active) return false;
   const std::string& d = impl_->formula_draft;
   if (d.empty() || d.front() != '=') return false;

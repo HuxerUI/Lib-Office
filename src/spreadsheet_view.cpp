@@ -11,7 +11,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -254,6 +253,82 @@ void EnsureCfPrecomp(SheetCfPrecomp& pre, const OfficeDocument* doc_ptr, std::si
   }
 }
 
+struct GridPalette {
+  bool is_dark = false;
+  bool is_eye = false;
+  Color surface_bg{};
+  Color accent{};
+  Color accent_soft{};
+  Color accent_ink{};
+  Color hdr_bg{};
+  Color border_strong{};
+  Color cell_border_default{};
+  Color grid_col{};
+  Color ink{};
+  Color ink_sec{};
+  Color danger{};
+};
+
+GridPalette ResolveGridPalette(OfficeThemeMode theme_mode, bool show_gridlines) {
+  const bool is_dark = (theme_mode == OfficeThemeMode::Dark);
+  const bool is_eye = (theme_mode == OfficeThemeMode::EyeCare);
+  return GridPalette{
+      .is_dark = is_dark,
+      .is_eye = is_eye,
+      .surface_bg = is_dark ? Color::Rgb(24, 28, 34)
+                            : (is_eye ? Color::Rgb(244, 248, 240) : Color::White()),
+      .accent = is_dark ? Color::Rgb(52, 168, 108) : Color::Rgb(33, 115, 70),
+      .accent_soft = is_dark ? Color::Rgb(28, 56, 42)
+                             : (is_eye ? Color::Rgb(220, 236, 224) : Color::Rgb(232, 244, 238)),
+      .accent_ink = is_dark ? Color::Rgb(134, 239, 172) : Color::Rgb(22, 86, 50),
+      .hdr_bg = is_dark ? Color::Rgb(32, 37, 45)
+                        : (is_eye ? Color::Rgb(233, 240, 228) : Color::Rgb(245, 247, 250)),
+      .border_strong = is_dark ? Color::Rgb(62, 70, 82) : Color::Rgb(203, 210, 220),
+      .cell_border_default = is_dark ? Color::Rgb(156, 166, 180) : Color::Rgb(55, 65, 81),
+      .grid_col = show_gridlines ? (is_dark ? Color::Rgb(48, 54, 64) : Color::Rgb(218, 223, 229))
+                                 : Color::Transparent(),
+      .ink = is_dark ? Color::Rgb(229, 234, 242) : Color::Rgb(31, 35, 40),
+      .ink_sec = is_dark ? Color::Rgb(156, 166, 182) : Color::Rgb(82, 91, 102),
+      .danger = is_dark ? Color::Rgb(248, 113, 113) : Color::Rgb(196, 43, 28),
+  };
+}
+
+const OfficeCell* LookupCell(const Worksheet& ws,
+                             const std::unordered_map<std::uint32_t, std::size_t>* row_lookup,
+                             std::uint32_t r, std::uint32_t c) {
+  if (!row_lookup) return nullptr;
+  if (auto it = row_lookup->find(r); it != row_lookup->end() && it->second < ws.rows.size()) {
+    for (const auto& cc : ws.rows[it->second].cells) {
+      if (cc.col == c) return &cc;
+    }
+  }
+  return nullptr;
+}
+
+struct CellText {
+  Rect rect{};
+  Rect clip_rect{};
+  std::string value;
+  TextStyle style;
+  TextLayoutOptions options;
+  GridTextKey key;
+  int rotation_deg = 0;
+  std::vector<OfficeRun> rich_runs;
+  std::string default_family;
+  float base_font_px = 12.0F;
+  Color default_color = Color::Black();
+  float zoom = 1.0F;
+};
+
+struct ResolvedCellVisual {
+  Color bg_col{};
+  bool show_af_btn = false;
+  std::optional<Color> table_border;
+  std::optional<std::pair<float, Color>> cf_databar;
+  std::optional<Color> cf_icon_col;
+  std::optional<CellText> text;
+};
+
 struct SpreadsheetGridModifier;
 
 enum class DragMode { None, SelectRange, FillHandle, ResizeCol, ResizeRow, ScrollV, ScrollH, MoveChart, ResizeChartE, ResizeChartS, ResizeChartSE };
@@ -261,9 +336,6 @@ enum class DragMode { None, SelectRange, FillHandle, ResizeCol, ResizeRow, Scrol
 class SpreadsheetGridExtension final : public NodeExtension {
 public:
   SpreadsheetGridExtension(ViewNode&, const SpreadsheetGridModifier& mod);
-  ~SpreadsheetGridExtension() override {
-    if (unsubscribe_) unsubscribe_();
-  }
 
   void Update(ViewNode&, const SpreadsheetGridModifier& mod);
 
@@ -1090,25 +1162,19 @@ public:
     const float sy = std::clamp<float>(shared_->scroll_y, 0.0F, m.max_scroll_y);
     const auto row_lookup = ControllerAccess::SheetRowLookup(shared_->controller, s_idx);
 
-    const OfficeThemeMode theme_mode = shared_->controller.ThemeMode();
-    const bool is_dark = (theme_mode == OfficeThemeMode::Dark);
-    const bool is_eye = (theme_mode == OfficeThemeMode::EyeCare);
-    const Color surface_bg = is_dark ? Color::Rgb(24, 28, 34)
-                                     : (is_eye ? Color::Rgb(244, 248, 240) : Color::White());
-    const Color accent = is_dark ? Color::Rgb(52, 168, 108) : Color::Rgb(33, 115, 70);
-    const Color accent_soft = is_dark ? Color::Rgb(28, 56, 42)
-                                      : (is_eye ? Color::Rgb(220, 236, 224) : Color::Rgb(232, 244, 238));
-    const Color accent_ink = is_dark ? Color::Rgb(134, 239, 172) : Color::Rgb(22, 86, 50);
-    const Color hdr_bg = is_dark ? Color::Rgb(32, 37, 45)
-                                 : (is_eye ? Color::Rgb(233, 240, 228) : Color::Rgb(245, 247, 250));
-    const Color border_strong = is_dark ? Color::Rgb(62, 70, 82) : Color::Rgb(203, 210, 220);
-    const Color cell_border_default = is_dark ? Color::Rgb(156, 166, 180) : Color::Rgb(55, 65, 81);
-    const Color grid_col = shared_->controller.Spreadsheet().ShowGridLines()
-                               ? (is_dark ? Color::Rgb(48, 54, 64) : Color::Rgb(218, 223, 229))
-                               : Color::Transparent();
-    const Color ink = is_dark ? Color::Rgb(229, 234, 242) : Color::Rgb(31, 35, 40);
-    const Color ink_sec = is_dark ? Color::Rgb(156, 166, 182) : Color::Rgb(82, 91, 102);
-    const Color danger = is_dark ? Color::Rgb(248, 113, 113) : Color::Rgb(196, 43, 28);
+    const GridPalette pal = ResolveGridPalette(shared_->controller.ThemeMode(),
+                                               shared_->controller.Spreadsheet().ShowGridLines());
+    const bool is_dark = pal.is_dark;
+    const Color surface_bg = pal.surface_bg;
+    const Color accent = pal.accent;
+    const Color accent_soft = pal.accent_soft;
+    const Color accent_ink = pal.accent_ink;
+    const Color hdr_bg = pal.hdr_bg;
+    const Color border_strong = pal.border_strong;
+    const Color cell_border_default = pal.cell_border_default;
+    const Color grid_col = pal.grid_col;
+    const Color ink = pal.ink;
+    const Color ink_sec = pal.ink_sec;
     const bool show_formulas = shared_->controller.Spreadsheet().ShowFormulas();
 
     const CellSelection sel = shared_->controller.Spreadsheet().ActiveCellSelection();
@@ -1143,13 +1209,7 @@ public:
     const StrokeStyle line2{.width = 2.0F};
 
     auto lookup_cell = [&](std::uint32_t r, std::uint32_t c) -> const OfficeCell* {
-      if (!row_lookup) return nullptr;
-      if (auto it = row_lookup->find(r); it != row_lookup->end() && it->second < ws.rows.size()) {
-        for (const auto& cc : ws.rows[it->second].cells) {
-          if (cc.col == c) return &cc;
-        }
-      }
-      return nullptr;
+      return LookupCell(ws, row_lookup.get(), r, c);
     };
 
     std::unordered_map<std::uint64_t, const SparklineGroup*> sparkline_map;
@@ -1164,30 +1224,11 @@ public:
       if (sr.outline_level > 0) row_outline_map[sr.row_index] = sr.outline_level;
     }
 
-    // Reuse conditional-formatting precomputation prepared in PrepareGeometry
-    const auto& rule_minmax = cf_precomp_.rule_minmax;
-    const auto& rule_stat_cutoff = cf_precomp_.rule_stat_cutoff;
-    const auto& rule_stat_valid = cf_precomp_.rule_stat_valid;
-    const auto& rule_dups = cf_precomp_.rule_dups;
     const bool has_cf_precomp = (cf_precomp_.doc_ptr == doc.get() && cf_precomp_.sheet_idx == s_idx &&
                                  cf_precomp_.rule_minmax.size() == ws.conditional_rules.size());
     const bool has_autofilter = !ws.auto_filter_ref.empty();
     const std::uint32_t af_max_col = std::max<std::uint32_t>(ws.max_col, 1U);
 
-    struct CellText {
-      Rect rect;
-      Rect clip_rect;
-      std::string value;
-      TextStyle style;
-      TextLayoutOptions options;
-      GridTextKey key;
-      int rotation_deg = 0;
-      std::vector<OfficeRun> rich_runs;
-      std::string default_family;
-      float base_font_px = 12.0F;
-      Color default_color = Color::Black();
-      float zoom = 1.0F;
-    };
     auto draw_styled_border = [](PaintContext& pc, Point a, Point b, CellBorderStyle st, Color col) {
       if (st == CellBorderStyle::None) return;
       if (st == CellBorderStyle::Medium) {
@@ -1224,123 +1265,26 @@ public:
     auto draw_cell_rect = [&](std::uint32_t r, std::uint32_t c, float x, float y, float w, float h, bool is_merged) {
       if (w <= 0 || h <= 0) return;
       const OfficeCell* cell = lookup_cell(r, c);
-      Color bg_col = (cell && !cell->fill_rgb.empty()) ? ParseHexColor(cell->fill_rgb, surface_bg) : surface_bg;
-      bool styled_bold = false;
-      bool table_header = false;
-      std::optional<Color> table_border;
-      std::optional<Color> cf_text_override;
-      for (const auto& table : ws.tables) {
-        const auto& a = table.range.start;
-        const auto& b = table.range.end;
-        if (r < a.row || r > b.row || c < a.col || c > b.col) continue;
-        table_header = table.header && r == a.row;
-        styled_bold = table_header || (table.totals && r == b.row);
-        if (table.accent_rgb.empty()) break;
-        const Color tint = ParseHexColor(table.accent_rgb, accent);
-        const bool light = table.style_name.starts_with("TableStyleLight") ||
-                           table.style_name == "TableStyleMedium23";
-        const bool band = (table.banded_rows && (r - a.row - table.header) % 2 == 0) ||
-                          (table.banded_columns && (c - a.col) % 2 == 0);
-        if (styled_bold || light) table_border = tint;
-        if (!cell || cell->fill_rgb.empty()) {
-          const float strength = table_header ? (light ? 0.22F : 1.0F) : (band ? (is_dark ? 0.22F : 0.14F) : 0.0F);
-          bg_col = Color{surface_bg.red + (tint.red - surface_bg.red) * strength,
-                         surface_bg.green + (tint.green - surface_bg.green) * strength,
-                         surface_bg.blue + (tint.blue - surface_bg.blue) * strength, 1.0F};
-          if (table_header && !light) cf_text_override = Color::White();
-        }
-        break;
-      }
-      std::optional<std::pair<float, Color>> cf_databar;
-      std::optional<Color> cf_icon_col;
+      ResolvedCellVisual vis = ResolveCellVisual(ws, m, pal, row_lookup.get(), cf_precomp_, has_cf_precomp,
+                                                 show_formulas, has_autofilter, af_max_col, r, c, x, y, w, h,
+                                                 is_merged, cell);
 
-      if (has_cf_precomp && cell && cell->numeric_value.has_value()) {
-        const double v = *cell->numeric_value;
-        for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
-          const auto& rule = ws.conditional_rules[ri];
-          if (r < rule.start_row || r > rule.end_row || c < rule.start_col || c > rule.end_col) continue;
-          if (rule.kind == ConditionalRuleKind::DataBar) {
-            const double lo = rule_minmax[ri].first;
-            const double hi = rule_minmax[ri].second;
-            const float frac = static_cast<float>(std::clamp((v - lo) / std::max(1e-6, hi - lo), 0.0, 1.0));
-            const Color bar_c = ParseHexColor(rule.fill_rgb, Color::Rgb(99, 195, 132));
-            cf_databar = std::make_pair(frac, Color{bar_c.red, bar_c.green, bar_c.blue, 0.34F});
-          } else if (rule.kind == ConditionalRuleKind::IconSet) {
-            const double lo = rule_minmax[ri].first;
-            const double hi = rule_minmax[ri].second;
-            const double t = std::clamp((v - lo) / std::max(1e-6, hi - lo), 0.0, 1.0);
-            if (t >= 0.67) cf_icon_col = Color::Rgb(22, 163, 74);       // green
-            else if (t >= 0.33) cf_icon_col = Color::Rgb(217, 119, 6);  // amber
-            else cf_icon_col = Color::Rgb(220, 38, 38);                 // red
-          } else if (rule.kind == ConditionalRuleKind::ColorScale) {
-            const double lo = rule_minmax[ri].first;
-            const double hi = rule_minmax[ri].second;
-            const float t = static_cast<float>(std::clamp((v - lo) / std::max(1e-6, hi - lo), 0.0, 1.0));
-            const auto lerp_u8 = [](int a, int b, float u) {
-              return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(a + (b - a) * u)), 0, 255));
-            };
-            if (t < 0.5F) {
-              const float u = t * 2.0F;
-              bg_col = Color::Rgb(lerp_u8(248, 255, u), lerp_u8(190, 235, u), lerp_u8(186, 156, u));
-            } else {
-              const float u = (t - 0.5F) * 2.0F;
-              bg_col = Color::Rgb(lerp_u8(255, 167, u), lerp_u8(235, 224, u), lerp_u8(156, 178, u));
-            }
-          } else if (rule.kind == ConditionalRuleKind::GreaterThan && v > rule.threshold) {
-            if (!rule.fill_rgb.empty()) bg_col = ParseHexColor(rule.fill_rgb, bg_col);
-            styled_bold |= rule.bold;
-            if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
-          } else if (rule.kind == ConditionalRuleKind::LessThan && v < rule.threshold) {
-            if (!rule.fill_rgb.empty()) bg_col = ParseHexColor(rule.fill_rgb, bg_col);
-            styled_bold |= rule.bold;
-            if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
-          } else if (rule_stat_valid[ri] &&
-                     ((rule.kind == ConditionalRuleKind::TopN && v >= rule_stat_cutoff[ri]) ||
-                      (rule.kind == ConditionalRuleKind::BottomN && v <= rule_stat_cutoff[ri]) ||
-                      (rule.kind == ConditionalRuleKind::AboveAverage && v > rule_stat_cutoff[ri]))) {
-            bg_col = rule.fill_rgb.empty()
-                         ? (rule.kind == ConditionalRuleKind::BottomN ? Color::Rgb(254, 226, 226) : Color::Rgb(220, 252, 231))
-                         : ParseHexColor(rule.fill_rgb, bg_col);
-            styled_bold |= rule.bold;
-            if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
-          }
-        }
-      }
-      if (has_cf_precomp && cell && !cell->DisplayText().empty()) {
-        const std::string disp_low = ToLowerAscii(cell->DisplayText());
-        for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
-          const auto& rule = ws.conditional_rules[ri];
-          if (r < rule.start_row || r > rule.end_row || c < rule.start_col || c > rule.end_col) continue;
-          if (rule.kind == ConditionalRuleKind::DuplicateValues) {
-            if (auto it = rule_dups[ri].find(std::string(cell->DisplayText())); it != rule_dups[ri].end() && it->second > 1) {
-              bg_col = rule.fill_rgb.empty() ? Color::Rgb(255, 221, 224) : ParseHexColor(rule.fill_rgb, Color::Rgb(255, 221, 224));
-              cf_text_override = rule.text_rgb.empty() ? Color::Rgb(156, 0, 6) : ParseHexColor(rule.text_rgb, Color::Rgb(156, 0, 6));
-            }
-          } else if (rule.kind == ConditionalRuleKind::TextContains && !rule.text_match.empty()) {
-            if (disp_low.find(ToLowerAscii(rule.text_match)) != std::string::npos) {
-              bg_col = rule.fill_rgb.empty() ? Color::Rgb(254, 243, 199) : ParseHexColor(rule.fill_rgb, Color::Rgb(254, 243, 199));
-              styled_bold |= rule.bold;
-              if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
-            }
-          }
-        }
-      }
-
-      const bool custom_bg = (bg_col != surface_bg);
+      const bool custom_bg = (vis.bg_col != surface_bg);
       if (is_merged || custom_bg) {
-        paint.DrawRect({x, y, w, h}, bg_col);
+        paint.DrawRect({x, y, w, h}, vis.bg_col);
       }
-      if (cf_databar && cf_databar->first > 0.005F && w > 6.0F && h > 6.0F) {
-        const float bw = (w - 4.0F) * cf_databar->first;
+      if (vis.cf_databar && vis.cf_databar->first > 0.005F && w > 6.0F && h > 6.0F) {
+        const float bw = (w - 4.0F) * vis.cf_databar->first;
         const Rect bar_r{x + 2.0F, y + 3.0F, bw, h - 6.0F};
-        paint.DrawRect(bar_r, cf_databar->second, CornerRadii{1.0F});
-        paint.DrawBorder(bar_r, Color{cf_databar->second.red, cf_databar->second.green, cf_databar->second.blue, 0.78F},
+        paint.DrawRect(bar_r, vis.cf_databar->second, CornerRadii{1.0F});
+        paint.DrawBorder(bar_r, Color{vis.cf_databar->second.red, vis.cf_databar->second.green,
+                                      vis.cf_databar->second.blue, 0.78F},
                          StrokeStyle{.width = 0.85F}, CornerRadii{1.0F});
       }
-      if (cf_icon_col && w > 14.0F && h > 10.0F) {
+      if (vis.cf_icon_col && w > 14.0F && h > 10.0F) {
         const float d = std::min(8.5F * m.zoom, h - 6.0F);
         const Rect ic{x + 4.0F, y + (h - d) * 0.5F, d, d};
-        paint.DrawRect(ic, *cf_icon_col, CornerRadii{d * 0.5F});
+        paint.DrawRect(ic, *vis.cf_icon_col, CornerRadii{d * 0.5F});
         paint.DrawBorder(ic, Color::Rgb(0, 0, 0, 0.22F), StrokeStyle{.width = 0.7F}, CornerRadii{d * 0.5F});
       }
       if (grid_col.alpha > 0.01F && (is_merged || custom_bg)) {
@@ -1351,7 +1295,7 @@ public:
           paint.DrawLine({x, y}, {x, y + h}, grid_col, line1);
         }
       }
-      if (table_border) paint.DrawBorder({x, y, w, h}, *table_border, line1);
+      if (vis.table_border) paint.DrawBorder({x, y, w, h}, *vis.table_border, line1);
       if (auto sp_it = sparkline_map.find((static_cast<std::uint64_t>(r) << 32) | c);
           sp_it != sparkline_map.end() && w > 12.0F && h > 8.0F) {
         const SparklineGroup& sg = *sp_it->second;
@@ -1416,98 +1360,10 @@ public:
           }
         }
       }
-      const bool show_af_btn = (table_header || (has_autofilter && r == 1 && c <= af_max_col)) && w >= 28.0F;
-      const float right_pad = show_af_btn ? 20.0F : 2.0F;
+      if (vis.text.has_value()) {
+        cell_text.push_back(std::move(*vis.text));
+      }
       if (cell) {
-        const std::string disp = (show_formulas && !cell->formula.empty())
-                                     ? ("=" + cell->formula)
-                                     : std::string(cell->DisplayText());
-        if (!disp.empty() && (ws.show_zeros || show_formulas || cell->numeric_value != 0.0)) {
-          const bool is_num = (cell->type == CellValueType::Number || cell->numeric_value.has_value()) && !show_formulas;
-          const bool is_err = (cell->type == CellValueType::Error);
-          TextAlign ta = is_num ? TextAlign::Trailing : TextAlign::Leading;
-          if (cell->align != ParagraphAlign::Default) ta = ToTextAlign(cell->align);
-          Color txt_c = is_err ? danger
-                               : (!cell->text_rgb.empty() ? ParseHexColor(cell->text_rgb, ink) : ink);
-          if (!is_err && cf_text_override.has_value()) {
-            txt_c = *cf_text_override;
-          } else if (!is_err && is_dark && cell->text_rgb.empty()) {
-            // Ensure readability when a light/pastel cell fill or ColorScale is rendered in Dark Mode
-            const float lum = 0.299F * bg_col.red + 0.587F * bg_col.green + 0.114F * bg_col.blue;
-            if (lum > 0.62F) txt_c = Color::Rgb(24, 30, 38);
-          }
-          float csz = static_cast<float>(cell->font_size_pt.value_or(ws.normal_font_size_pt) / 0.75) * m.zoom;
-          const float indent_px = static_cast<float>(cell->indent_level) * 10.0F * m.zoom;
-          const float icon_pad = cf_icon_col.has_value() ? (13.0F * m.zoom) : 0.0F;
-          const float pad_l = 3.0F + icon_pad + ((ta == TextAlign::Leading) ? indent_px : 0.0F);
-          const float pad_r = right_pad + ((ta == TextAlign::Trailing) ? indent_px : 0.0F);
-          Rect rect{x + pad_l, y, std::max(0.0F, w - pad_l - pad_r), h};
-          const Rect cell_clip{x + 1.0F, y + 1.0F, std::max(0.0F, w - 2.0F), std::max(0.0F, h - 2.0F)};
-          if (cell->shrink_to_fit && !cell->wrap_text && cell->text_rotation_deg == 0 && rect.width > 8.0F) {
-            const float approx_w = static_cast<float>(disp.size()) * csz * 0.56F;
-            if (approx_w > rect.width) {
-              csz = std::max(6.5F * m.zoom, csz * (rect.width / approx_w));
-            }
-          }
-          if (cell->type == CellValueType::String && !cell->wrap_text && !cell->shrink_to_fit &&
-              cell->text_rotation_deg == 0 && !is_merged && !show_af_btn) {
-            auto available = [&](std::uint32_t col) {
-              auto next = lookup_cell(r, col);
-              return (!next || (next->DisplayText().empty() && next->formula.empty())) && !FindMergedRange(ws, r, col);
-            };
-            const float limit = csz * static_cast<float>(disp.size());
-            float left = 0, right = 0;
-            if (ta != TextAlign::Leading) {
-              for (auto col = c; col > 1 && left < limit && available(col - 1); --col) left += m.ColWidth(col - 1);
-            }
-            if (ta != TextAlign::Trailing) {
-              for (auto col = c; col < m.total_cols && right < limit && available(col + 1); ++col) right += m.ColWidth(col + 1);
-            }
-            if (ta == TextAlign::Center) left = right = std::min(left, right);
-            rect.x -= left;
-            rect.width += left + right;
-          }
-          std::string render_text = disp;
-          if (cell->text_rotation_deg == 255) {
-            std::string stacked;
-            for (std::size_t i = 0; i < disp.size();) {
-              const unsigned char ch = static_cast<unsigned char>(disp[i]);
-              std::size_t clen = 1;
-              if ((ch & 0xE0) == 0xC0) clen = 2;
-              else if ((ch & 0xF0) == 0xE0) clen = 3;
-              else if ((ch & 0xF8) == 0xF0) clen = 4;
-              clen = std::min(clen, disp.size() - i);
-              if (!stacked.empty()) stacked.push_back('\n');
-              stacked.append(disp, i, clen);
-              i += clen;
-            }
-            render_text = std::move(stacked);
-          }
-          const std::string fam = cell->font_family.empty() ? ws.normal_font_family : cell->font_family;
-          const FontWeight fw = (cell->bold || styled_bold) ? FontWeight::Bold : FontWeight::Regular;
-          const FontSlant fs = cell->italic ? FontSlant::Italic : FontSlant::Normal;
-          const TextDecoration fd = cell->underline ? TextDecoration::Underline : TextDecoration::None;
-          const TextWrap tw = (cell->wrap_text || cell->text_rotation_deg == 255) ? TextWrap::Word : TextWrap::NoWrap;
-          TextStyle style{MakeCellFont(fam, csz, fw, fs), txt_c, fd};
-          CellText ct;
-          ct.rect = rect;
-          ct.clip_rect = (cell->text_rotation_deg != 0 || cell->shrink_to_fit) ? cell_clip : rect;
-          ct.key = MakeGridTextKey(render_text, fam, csz, rect.width, fw, fs, fd, txt_c, ta, tw);
-          ct.value = std::move(render_text);
-          ct.style = style;
-          ct.options = {.align = ta,
-                        .vertical_align = ToTextVerticalAlign(cell->vertical_align),
-                        .wrap = tw};
-          ct.rotation_deg = cell->text_rotation_deg;
-          if (!show_formulas && !cell->rich_runs.empty() && cell->text_rotation_deg == 0) {
-            ct.rich_runs = cell->rich_runs;
-            ct.default_family = fam;
-            ct.base_font_px = csz;
-            ct.default_color = txt_c;
-            ct.zoom = m.zoom;
-          }
-          cell_text.push_back(std::move(ct));
-        }
         // Excel-style top-left corner error triangle on formula errors (#SPILL!, #REF!, #DIV/0!, #VALUE!, etc.)
         if (cell->type == CellValueType::Error) {
           const Color tri_col = (cell->DisplayText() == "#SPILL!")
@@ -1549,7 +1405,7 @@ public:
           draw_styled_border(paint, {x + 0.5F, y + h - 0.5F}, {x + w - 0.5F, y + 0.5F}, bdu, bc);
         }
       }
-      if (show_af_btn) {
+      if (vis.show_af_btn) {
         const bool is_filtered = (ws.active_column_filters.find(c) != ws.active_column_filters.end());
         const float bw = std::clamp(15.0F * m.zoom, 11.0F, std::max(11.0F, w - 4.0F));
         const float bh = std::clamp(15.0F * m.zoom, 11.0F, std::max(11.0F, h - 3.0F));
@@ -2773,27 +2629,229 @@ private:
     paint.DrawText(rect, key.text, style, opts);
   }
 
+  // Shared by PrepareGeometry (TextLayout cache warmup) and PaintAboveContent so both use identical style/layout keys.
+  ResolvedCellVisual ResolveCellVisual(
+      const Worksheet& ws, const GridMetrics& m, const GridPalette& pal,
+      const std::unordered_map<std::uint32_t, std::size_t>* row_lookup,
+      const SheetCfPrecomp& cf_precomp, bool has_cf_precomp, bool show_formulas,
+      bool has_autofilter, std::uint32_t af_max_col,
+      std::uint32_t r, std::uint32_t c, float x, float y, float w, float h,
+      bool is_merged, const OfficeCell* cell) const {
+    ResolvedCellVisual out;
+    out.bg_col = (cell && !cell->fill_rgb.empty()) ? ParseHexColor(cell->fill_rgb, pal.surface_bg) : pal.surface_bg;
+    bool styled_bold = false;
+    bool table_header = false;
+    std::optional<Color> cf_text_override;
+
+    for (const auto& table : ws.tables) {
+      const auto& a = table.range.start;
+      const auto& b = table.range.end;
+      if (r < a.row || r > b.row || c < a.col || c > b.col) continue;
+      table_header = table.header && r == a.row;
+      styled_bold = table_header || (table.totals && r == b.row);
+      if (table.accent_rgb.empty()) break;
+      const Color tint = ParseHexColor(table.accent_rgb, pal.accent);
+      const bool light = table.style_name.starts_with("TableStyleLight") ||
+                         table.style_name == "TableStyleMedium23";
+      const bool band = (table.banded_rows && (r - a.row - table.header) % 2 == 0) ||
+                        (table.banded_columns && (c - a.col) % 2 == 0);
+      if (styled_bold || light) out.table_border = tint;
+      if (!cell || cell->fill_rgb.empty()) {
+        const float strength = table_header ? (light ? 0.22F : 1.0F) : (band ? (pal.is_dark ? 0.22F : 0.14F) : 0.0F);
+        out.bg_col = Color{pal.surface_bg.red + (tint.red - pal.surface_bg.red) * strength,
+                           pal.surface_bg.green + (tint.green - pal.surface_bg.green) * strength,
+                           pal.surface_bg.blue + (tint.blue - pal.surface_bg.blue) * strength, 1.0F};
+        if (table_header && !light) cf_text_override = Color::White();
+      }
+      break;
+    }
+
+    if (has_cf_precomp && cell && cell->numeric_value.has_value()) {
+      const double v = *cell->numeric_value;
+      for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
+        const auto& rule = ws.conditional_rules[ri];
+        if (r < rule.start_row || r > rule.end_row || c < rule.start_col || c > rule.end_col) continue;
+        if (rule.kind == ConditionalRuleKind::DataBar) {
+          const double lo = cf_precomp.rule_minmax[ri].first;
+          const double hi = cf_precomp.rule_minmax[ri].second;
+          const float frac = static_cast<float>(std::clamp((v - lo) / std::max(1e-6, hi - lo), 0.0, 1.0));
+          const Color bar_c = ParseHexColor(rule.fill_rgb, Color::Rgb(99, 195, 132));
+          out.cf_databar = std::make_pair(frac, Color{bar_c.red, bar_c.green, bar_c.blue, 0.34F});
+        } else if (rule.kind == ConditionalRuleKind::IconSet) {
+          const double lo = cf_precomp.rule_minmax[ri].first;
+          const double hi = cf_precomp.rule_minmax[ri].second;
+          const double t = std::clamp((v - lo) / std::max(1e-6, hi - lo), 0.0, 1.0);
+          if (t >= 0.67) out.cf_icon_col = Color::Rgb(22, 163, 74);       // green
+          else if (t >= 0.33) out.cf_icon_col = Color::Rgb(217, 119, 6);  // amber
+          else out.cf_icon_col = Color::Rgb(220, 38, 38);                 // red
+        } else if (rule.kind == ConditionalRuleKind::ColorScale) {
+          const double lo = cf_precomp.rule_minmax[ri].first;
+          const double hi = cf_precomp.rule_minmax[ri].second;
+          const float t = static_cast<float>(std::clamp((v - lo) / std::max(1e-6, hi - lo), 0.0, 1.0));
+          const auto lerp_u8 = [](int a, int b, float u) {
+            return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(a + (b - a) * u)), 0, 255));
+          };
+          if (t < 0.5F) {
+            const float u = t * 2.0F;
+            out.bg_col = Color::Rgb(lerp_u8(248, 255, u), lerp_u8(190, 235, u), lerp_u8(186, 156, u));
+          } else {
+            const float u = (t - 0.5F) * 2.0F;
+            out.bg_col = Color::Rgb(lerp_u8(255, 167, u), lerp_u8(235, 224, u), lerp_u8(156, 178, u));
+          }
+        } else if (rule.kind == ConditionalRuleKind::GreaterThan && v > rule.threshold) {
+          if (!rule.fill_rgb.empty()) out.bg_col = ParseHexColor(rule.fill_rgb, out.bg_col);
+          styled_bold |= rule.bold;
+          if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, pal.ink);
+        } else if (rule.kind == ConditionalRuleKind::LessThan && v < rule.threshold) {
+          if (!rule.fill_rgb.empty()) out.bg_col = ParseHexColor(rule.fill_rgb, out.bg_col);
+          styled_bold |= rule.bold;
+          if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, pal.ink);
+        } else if (cf_precomp.rule_stat_valid[ri] &&
+                   ((rule.kind == ConditionalRuleKind::TopN && v >= cf_precomp.rule_stat_cutoff[ri]) ||
+                    (rule.kind == ConditionalRuleKind::BottomN && v <= cf_precomp.rule_stat_cutoff[ri]) ||
+                    (rule.kind == ConditionalRuleKind::AboveAverage && v > cf_precomp.rule_stat_cutoff[ri]))) {
+          out.bg_col = rule.fill_rgb.empty()
+                           ? (rule.kind == ConditionalRuleKind::BottomN ? Color::Rgb(254, 226, 226)
+                                                                        : Color::Rgb(220, 252, 231))
+                           : ParseHexColor(rule.fill_rgb, out.bg_col);
+          styled_bold |= rule.bold;
+          if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, pal.ink);
+        }
+      }
+    }
+    if (has_cf_precomp && cell && !cell->DisplayText().empty()) {
+      const std::string disp_low = ToLowerAscii(cell->DisplayText());
+      for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
+        const auto& rule = ws.conditional_rules[ri];
+        if (r < rule.start_row || r > rule.end_row || c < rule.start_col || c > rule.end_col) continue;
+        if (rule.kind == ConditionalRuleKind::DuplicateValues) {
+          if (auto it = cf_precomp.rule_dups[ri].find(std::string(cell->DisplayText()));
+              it != cf_precomp.rule_dups[ri].end() && it->second > 1) {
+            out.bg_col = rule.fill_rgb.empty() ? Color::Rgb(255, 221, 224)
+                                               : ParseHexColor(rule.fill_rgb, Color::Rgb(255, 221, 224));
+            cf_text_override = rule.text_rgb.empty() ? Color::Rgb(156, 0, 6)
+                                                     : ParseHexColor(rule.text_rgb, Color::Rgb(156, 0, 6));
+          }
+        } else if (rule.kind == ConditionalRuleKind::TextContains && !rule.text_match.empty()) {
+          if (disp_low.find(ToLowerAscii(rule.text_match)) != std::string::npos) {
+            out.bg_col = rule.fill_rgb.empty() ? Color::Rgb(254, 243, 199)
+                                               : ParseHexColor(rule.fill_rgb, Color::Rgb(254, 243, 199));
+            styled_bold |= rule.bold;
+            if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, pal.ink);
+          }
+        }
+      }
+    }
+
+    out.show_af_btn = (table_header || (has_autofilter && r == 1 && c <= af_max_col)) && w >= 28.0F;
+    if (!cell) return out;
+
+    const std::string disp = (show_formulas && !cell->formula.empty())
+                                 ? ("=" + cell->formula)
+                                 : std::string(cell->DisplayText());
+    if (disp.empty() || !(ws.show_zeros || show_formulas || cell->numeric_value != 0.0)) return out;
+
+    const float right_pad = out.show_af_btn ? 20.0F : 2.0F;
+    const bool is_num = (cell->type == CellValueType::Number || cell->numeric_value.has_value()) && !show_formulas;
+    const bool is_err = (cell->type == CellValueType::Error);
+    TextAlign ta = is_num ? TextAlign::Trailing : TextAlign::Leading;
+    if (cell->align != ParagraphAlign::Default) ta = ToTextAlign(cell->align);
+    Color txt_c = is_err ? pal.danger : (!cell->text_rgb.empty() ? ParseHexColor(cell->text_rgb, pal.ink) : pal.ink);
+    if (!is_err && cf_text_override.has_value()) {
+      txt_c = *cf_text_override;
+    } else if (!is_err && pal.is_dark && cell->text_rgb.empty()) {
+      // Ensure readability when a light/pastel cell fill or ColorScale is rendered in Dark Mode
+      const float lum = 0.299F * out.bg_col.red + 0.587F * out.bg_col.green + 0.114F * out.bg_col.blue;
+      if (lum > 0.62F) txt_c = Color::Rgb(24, 30, 38);
+    }
+    float csz = static_cast<float>(cell->font_size_pt.value_or(ws.normal_font_size_pt) / 0.75) * m.zoom;
+    const float indent_px = static_cast<float>(cell->indent_level) * 10.0F * m.zoom;
+    const float icon_pad = out.cf_icon_col.has_value() ? (13.0F * m.zoom) : 0.0F;
+    const float pad_l = 3.0F + icon_pad + ((ta == TextAlign::Leading) ? indent_px : 0.0F);
+    const float pad_r = right_pad + ((ta == TextAlign::Trailing) ? indent_px : 0.0F);
+    Rect rect{x + pad_l, y, std::max(0.0F, w - pad_l - pad_r), h};
+    const Rect cell_clip{x + 1.0F, y + 1.0F, std::max(0.0F, w - 2.0F), std::max(0.0F, h - 2.0F)};
+    if (cell->shrink_to_fit && !cell->wrap_text && cell->text_rotation_deg == 0 && rect.width > 8.0F) {
+      const float approx_w = static_cast<float>(disp.size()) * csz * 0.56F;
+      if (approx_w > rect.width) {
+        csz = std::max(6.5F * m.zoom, csz * (rect.width / approx_w));
+      }
+    }
+    if (cell->type == CellValueType::String && !cell->wrap_text && !cell->shrink_to_fit &&
+        cell->text_rotation_deg == 0 && !is_merged && !out.show_af_btn) {
+      auto available = [&](std::uint32_t col) {
+        const OfficeCell* next = LookupCell(ws, row_lookup, r, col);
+        return (!next || (next->DisplayText().empty() && next->formula.empty())) && !FindMergedRange(ws, r, col);
+      };
+      const float limit = csz * static_cast<float>(disp.size());
+      float left = 0.0F;
+      float right = 0.0F;
+      if (ta != TextAlign::Leading) {
+        for (auto col = c; col > 1 && left < limit && available(col - 1); --col) left += m.ColWidth(col - 1);
+      }
+      if (ta != TextAlign::Trailing) {
+        for (auto col = c; col < m.total_cols && right < limit && available(col + 1); ++col) right += m.ColWidth(col + 1);
+      }
+      if (ta == TextAlign::Center) left = right = std::min(left, right);
+      rect.x -= left;
+      rect.width += left + right;
+    }
+    std::string render_text = disp;
+    if (cell->text_rotation_deg == 255) {
+      std::string stacked;
+      for (std::size_t i = 0; i < disp.size();) {
+        const unsigned char ch = static_cast<unsigned char>(disp[i]);
+        std::size_t clen = 1;
+        if ((ch & 0xE0) == 0xC0) clen = 2;
+        else if ((ch & 0xF0) == 0xE0) clen = 3;
+        else if ((ch & 0xF8) == 0xF0) clen = 4;
+        clen = std::min(clen, disp.size() - i);
+        if (!stacked.empty()) stacked.push_back('\n');
+        stacked.append(disp, i, clen);
+        i += clen;
+      }
+      render_text = std::move(stacked);
+    }
+    const std::string fam = cell->font_family.empty() ? ws.normal_font_family : cell->font_family;
+    const FontWeight fw = (cell->bold || styled_bold) ? FontWeight::Bold : FontWeight::Regular;
+    const FontSlant fs = cell->italic ? FontSlant::Italic : FontSlant::Normal;
+    const TextDecoration fd = cell->underline ? TextDecoration::Underline : TextDecoration::None;
+    const TextWrap tw = (cell->wrap_text || cell->text_rotation_deg == 255) ? TextWrap::Word : TextWrap::NoWrap;
+    TextStyle style{MakeCellFont(fam, csz, fw, fs), txt_c, fd};
+    CellText ct;
+    ct.rect = rect;
+    ct.clip_rect = (cell->text_rotation_deg != 0 || cell->shrink_to_fit) ? cell_clip : rect;
+    ct.key = MakeGridTextKey(render_text, fam, csz, rect.width, fw, fs, fd, txt_c, ta, tw);
+    ct.value = std::move(render_text);
+    ct.style = style;
+    ct.options = {.align = ta,
+                  .vertical_align = ToTextVerticalAlign(cell->vertical_align),
+                  .wrap = tw};
+    ct.rotation_deg = cell->text_rotation_deg;
+    if (!show_formulas && !cell->rich_runs.empty() && cell->text_rotation_deg == 0) {
+      ct.rich_runs = cell->rich_runs;
+      ct.default_family = fam;
+      ct.base_font_px = csz;
+      ct.default_color = txt_c;
+      ct.zoom = m.zoom;
+    }
+    out.text = std::move(ct);
+    return out;
+  }
+
   void WarmVisibleTextLayouts(
       TextMeasurer& measurer, const Worksheet& ws, const GridMetrics& m,
       const std::shared_ptr<const std::unordered_map<std::uint32_t, std::size_t>>& row_lookup,
       Rect bounds, float sx, float sy) {
     ++text_cache_gen_;
-    const OfficeThemeMode theme_mode = shared_->controller.ThemeMode();
-    const bool is_dark = (theme_mode == OfficeThemeMode::Dark);
-    const bool is_eye = (theme_mode == OfficeThemeMode::EyeCare);
-    const Color surface_bg = is_dark ? Color::Rgb(24, 28, 34)
-                                     : (is_eye ? Color::Rgb(244, 248, 240) : Color::White());
-    const Color accent = is_dark ? Color::Rgb(52, 168, 108) : Color::Rgb(33, 115, 70);
-    const Color accent_ink = is_dark ? Color::Rgb(134, 239, 172) : Color::Rgb(22, 86, 50);
-    const Color ink = is_dark ? Color::Rgb(229, 234, 242) : Color::Rgb(31, 35, 40);
-    const Color ink_sec = is_dark ? Color::Rgb(156, 166, 182) : Color::Rgb(82, 91, 102);
-    const Color danger = is_dark ? Color::Rgb(248, 113, 113) : Color::Rgb(196, 43, 28);
+    const GridPalette pal = ResolveGridPalette(shared_->controller.ThemeMode(), true);
     const bool show_formulas = shared_->controller.Spreadsheet().ShowFormulas();
     const CellSelection sel = shared_->controller.Spreadsheet().ActiveCellSelection();
     const std::uint32_t sel_r0 = std::min(sel.anchor_row, sel.end_row);
     const std::uint32_t sel_r1 = std::max(sel.anchor_row, sel.end_row);
     const std::uint32_t sel_c0 = std::min(sel.anchor_col, sel.end_col);
     const std::uint32_t sel_c1 = std::max(sel.anchor_col, sel.end_col);
+    const bool has_cf_precomp = (cf_precomp_.rule_minmax.size() == ws.conditional_rules.size());
     const bool has_autofilter = !ws.auto_filter_ref.empty();
     const std::uint32_t af_max_col = std::max<std::uint32_t>(ws.max_col, 1U);
 
@@ -2809,7 +2867,7 @@ private:
       const float cw = m.ColWidth(c);
       const bool active = (c >= sel_c0 && c <= sel_c1);
       const FontWeight hdr_w = active ? FontWeight::Bold : FontWeight::Regular;
-      const Color hdr_c = active ? accent_ink : ink_sec;
+      const Color hdr_c = active ? pal.accent_ink : pal.ink_sec;
       const std::string lbl = CellAddress::ColumnToLetters(c);
       const GridTextKey key = MakeGridTextKey(lbl, "", hdr_sz, cw, hdr_w, FontSlant::Normal,
                                               TextDecoration::None, hdr_c, TextAlign::Center, TextWrap::NoWrap);
@@ -2823,7 +2881,7 @@ private:
       if (m.RowHeight(r) <= 0.1F) return;
       const bool active = (r >= sel_r0 && r <= sel_r1);
       const FontWeight hdr_w = active ? FontWeight::Bold : FontWeight::Regular;
-      const Color hdr_c = active ? accent_ink : ink_sec;
+      const Color hdr_c = active ? pal.accent_ink : pal.ink_sec;
       const std::string lbl = std::to_string(r);
       const GridTextKey key = MakeGridTextKey(lbl, "", hdr_sz, m.row_hdr_w, hdr_w, FontSlant::Normal,
                                               TextDecoration::None, hdr_c, TextAlign::Center, TextWrap::NoWrap);
@@ -2833,191 +2891,26 @@ private:
     for (std::uint32_t r = std::max(first_vis_r, m.frozen_rows + 1); r <= last_vis_r; ++r) warm_row_hdr(r);
     for (std::uint32_t r = 1; r <= m.frozen_rows; ++r) warm_row_hdr(r);
 
-    auto lookup_cell = [&](std::uint32_t r, std::uint32_t c) -> const OfficeCell* {
-      if (!row_lookup) return nullptr;
-      if (auto it = row_lookup->find(r); it != row_lookup->end() && it->second < ws.rows.size()) {
-        for (const auto& cc : ws.rows[it->second].cells) {
-          if (cc.col == c) return &cc;
-        }
-      }
-      return nullptr;
-    };
-
-    const auto& rule_minmax = cf_precomp_.rule_minmax;
-    const auto& rule_stat_cutoff = cf_precomp_.rule_stat_cutoff;
-    const auto& rule_stat_valid = cf_precomp_.rule_stat_valid;
-    const auto& rule_dups = cf_precomp_.rule_dups;
-
     auto warm_cell = [&](std::uint32_t r, std::uint32_t c, float w, float h, bool is_merged) {
       if (w <= 0.0F || h <= 0.0F) return;
-      const OfficeCell* cell = lookup_cell(r, c);
+      const OfficeCell* cell = LookupCell(ws, row_lookup.get(), r, c);
       if (!cell) return;
-      if (!show_formulas && !cell->rich_runs.empty() && cell->text_rotation_deg == 0) return;
-      const std::string disp = (show_formulas && !cell->formula.empty())
-                                   ? ("=" + cell->formula)
-                                   : std::string(cell->DisplayText());
-      if (disp.empty() || !(ws.show_zeros || show_formulas || cell->numeric_value != 0.0)) return;
-
-      Color bg_col = !cell->fill_rgb.empty() ? ParseHexColor(cell->fill_rgb, surface_bg) : surface_bg;
-      bool styled_bold = false;
-      bool table_header = false;
-      std::optional<Color> cf_text_override;
-      for (const auto& table : ws.tables) {
-        const auto& a = table.range.start;
-        const auto& b = table.range.end;
-        if (r < a.row || r > b.row || c < a.col || c > b.col) continue;
-        table_header = table.header && r == a.row;
-        styled_bold = table_header || (table.totals && r == b.row);
-        if (table.accent_rgb.empty()) break;
-        const Color tint = ParseHexColor(table.accent_rgb, accent);
-        const bool light = table.style_name.starts_with("TableStyleLight") ||
-                           table.style_name == "TableStyleMedium23";
-        const bool band = (table.banded_rows && (r - a.row - table.header) % 2 == 0) ||
-                          (table.banded_columns && (c - a.col) % 2 == 0);
-        if (cell->fill_rgb.empty()) {
-          const float strength = table_header ? (light ? 0.22F : 1.0F) : (band ? (is_dark ? 0.22F : 0.14F) : 0.0F);
-          bg_col = Color{surface_bg.red + (tint.red - surface_bg.red) * strength,
-                         surface_bg.green + (tint.green - surface_bg.green) * strength,
-                         surface_bg.blue + (tint.blue - surface_bg.blue) * strength, 1.0F};
-          if (table_header && !light) cf_text_override = Color::White();
-        }
-        break;
+      const ResolvedCellVisual vis = ResolveCellVisual(
+          ws, m, pal, row_lookup.get(), cf_precomp_, has_cf_precomp, show_formulas, has_autofilter, af_max_col,
+          r, c, 0.0F, 0.0F, w, h, is_merged, cell);
+      if (vis.text && vis.text->rich_runs.empty()) {
+        WarmText(measurer, vis.text->key, vis.text->style, vis.text->rect.width,
+                 TextLayoutOptions{.align = vis.text->options.align, .wrap = vis.text->options.wrap});
       }
-      bool has_cf_icon = false;
-      if (cell->numeric_value.has_value()) {
-        const double v = *cell->numeric_value;
-        for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
-          const auto& rule = ws.conditional_rules[ri];
-          if (r < rule.start_row || r > rule.end_row || c < rule.start_col || c > rule.end_col) continue;
-          if (rule.kind == ConditionalRuleKind::IconSet) {
-            has_cf_icon = true;
-          } else if (rule.kind == ConditionalRuleKind::ColorScale) {
-            const double lo = rule_minmax[ri].first;
-            const double hi = rule_minmax[ri].second;
-            const float t = static_cast<float>(std::clamp((v - lo) / std::max(1e-6, hi - lo), 0.0, 1.0));
-            const auto lerp_u8 = [](int a, int b, float u) {
-              return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(a + (b - a) * u)), 0, 255));
-            };
-            if (t < 0.5F) {
-              const float u = t * 2.0F;
-              bg_col = Color::Rgb(lerp_u8(248, 255, u), lerp_u8(190, 235, u), lerp_u8(186, 156, u));
-            } else {
-              const float u = (t - 0.5F) * 2.0F;
-              bg_col = Color::Rgb(lerp_u8(255, 167, u), lerp_u8(235, 224, u), lerp_u8(156, 178, u));
-            }
-          } else if (rule.kind == ConditionalRuleKind::GreaterThan && v > rule.threshold) {
-            if (!rule.fill_rgb.empty()) bg_col = ParseHexColor(rule.fill_rgb, bg_col);
-            styled_bold |= rule.bold;
-            if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
-          } else if (rule.kind == ConditionalRuleKind::LessThan && v < rule.threshold) {
-            if (!rule.fill_rgb.empty()) bg_col = ParseHexColor(rule.fill_rgb, bg_col);
-            styled_bold |= rule.bold;
-            if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
-          } else if (rule_stat_valid[ri] &&
-                     ((rule.kind == ConditionalRuleKind::TopN && v >= rule_stat_cutoff[ri]) ||
-                      (rule.kind == ConditionalRuleKind::BottomN && v <= rule_stat_cutoff[ri]) ||
-                      (rule.kind == ConditionalRuleKind::AboveAverage && v > rule_stat_cutoff[ri]))) {
-            bg_col = rule.fill_rgb.empty()
-                         ? (rule.kind == ConditionalRuleKind::BottomN ? Color::Rgb(254, 226, 226) : Color::Rgb(220, 252, 231))
-                         : ParseHexColor(rule.fill_rgb, bg_col);
-            styled_bold |= rule.bold;
-            if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
-          }
-        }
-      }
-      if (!cell->DisplayText().empty() && !ws.conditional_rules.empty()) {
-        const std::string disp_low = ToLowerAscii(cell->DisplayText());
-        for (std::size_t ri = 0; ri < ws.conditional_rules.size(); ++ri) {
-          const auto& rule = ws.conditional_rules[ri];
-          if (r < rule.start_row || r > rule.end_row || c < rule.start_col || c > rule.end_col) continue;
-          if (rule.kind == ConditionalRuleKind::DuplicateValues) {
-            if (auto it = rule_dups[ri].find(std::string(cell->DisplayText())); it != rule_dups[ri].end() && it->second > 1) {
-              bg_col = rule.fill_rgb.empty() ? Color::Rgb(255, 221, 224) : ParseHexColor(rule.fill_rgb, Color::Rgb(255, 221, 224));
-              cf_text_override = rule.text_rgb.empty() ? Color::Rgb(156, 0, 6) : ParseHexColor(rule.text_rgb, Color::Rgb(156, 0, 6));
-            }
-          } else if (rule.kind == ConditionalRuleKind::TextContains && !rule.text_match.empty()) {
-            if (disp_low.find(ToLowerAscii(rule.text_match)) != std::string::npos) {
-              bg_col = rule.fill_rgb.empty() ? Color::Rgb(254, 243, 199) : ParseHexColor(rule.fill_rgb, Color::Rgb(254, 243, 199));
-              styled_bold |= rule.bold;
-              if (!rule.text_rgb.empty()) cf_text_override = ParseHexColor(rule.text_rgb, ink);
-            }
-          }
-        }
-      }
-
-      const bool show_af_btn = (table_header || (has_autofilter && r == 1 && c <= af_max_col)) && w >= 28.0F;
-      const float right_pad = show_af_btn ? 20.0F : 2.0F;
-      const bool is_num = (cell->type == CellValueType::Number || cell->numeric_value.has_value()) && !show_formulas;
-      const bool is_err = (cell->type == CellValueType::Error);
-      TextAlign ta = is_num ? TextAlign::Trailing : TextAlign::Leading;
-      if (cell->align != ParagraphAlign::Default) ta = ToTextAlign(cell->align);
-      Color txt_c = is_err ? danger
-                           : (!cell->text_rgb.empty() ? ParseHexColor(cell->text_rgb, ink) : ink);
-      if (!is_err && cf_text_override.has_value()) {
-        txt_c = *cf_text_override;
-      } else if (!is_err && is_dark && cell->text_rgb.empty()) {
-        const float lum = 0.299F * bg_col.red + 0.587F * bg_col.green + 0.114F * bg_col.blue;
-        if (lum > 0.62F) txt_c = Color::Rgb(24, 30, 38);
-      }
-      float csz = static_cast<float>(cell->font_size_pt.value_or(ws.normal_font_size_pt) / 0.75) * m.zoom;
-      const float indent_px = static_cast<float>(cell->indent_level) * 10.0F * m.zoom;
-      const float icon_pad = has_cf_icon ? (13.0F * m.zoom) : 0.0F;
-      const float pad_l = 3.0F + icon_pad + ((ta == TextAlign::Leading) ? indent_px : 0.0F);
-      const float pad_r = right_pad + ((ta == TextAlign::Trailing) ? indent_px : 0.0F);
-      float text_w = std::max(0.0F, w - pad_l - pad_r);
-      if (cell->shrink_to_fit && !cell->wrap_text && cell->text_rotation_deg == 0 && text_w > 8.0F) {
-        const float approx_w = static_cast<float>(disp.size()) * csz * 0.56F;
-        if (approx_w > text_w) csz = std::max(6.5F * m.zoom, csz * (text_w / approx_w));
-      }
-      if (cell->type == CellValueType::String && !cell->wrap_text && !cell->shrink_to_fit &&
-          cell->text_rotation_deg == 0 && !is_merged && !show_af_btn) {
-        auto available = [&](std::uint32_t col) {
-          auto next = lookup_cell(r, col);
-          return (!next || (next->DisplayText().empty() && next->formula.empty())) && !FindMergedRange(ws, r, col);
-        };
-        const float limit = csz * static_cast<float>(disp.size());
-        float left = 0, right = 0;
-        if (ta != TextAlign::Leading) {
-          for (auto col = c; col > 1 && left < limit && available(col - 1); --col) left += m.ColWidth(col - 1);
-        }
-        if (ta != TextAlign::Trailing) {
-          for (auto col = c; col < m.total_cols && right < limit && available(col + 1); ++col) right += m.ColWidth(col + 1);
-        }
-        if (ta == TextAlign::Center) left = right = std::min(left, right);
-        text_w += left + right;
-      }
-      std::string render_text = disp;
-      if (cell->text_rotation_deg == 255) {
-        std::string stacked;
-        for (std::size_t i = 0; i < disp.size();) {
-          const unsigned char ch = static_cast<unsigned char>(disp[i]);
-          std::size_t clen = 1;
-          if ((ch & 0xE0) == 0xC0) clen = 2;
-          else if ((ch & 0xF0) == 0xE0) clen = 3;
-          else if ((ch & 0xF8) == 0xF0) clen = 4;
-          clen = std::min(clen, disp.size() - i);
-          if (!stacked.empty()) stacked.push_back('\n');
-          stacked.append(disp, i, clen);
-          i += clen;
-        }
-        render_text = std::move(stacked);
-      }
-      const std::string fam = cell->font_family.empty() ? ws.normal_font_family : cell->font_family;
-      const FontWeight fw = (cell->bold || styled_bold) ? FontWeight::Bold : FontWeight::Regular;
-      const FontSlant fs = cell->italic ? FontSlant::Italic : FontSlant::Normal;
-      const TextDecoration fd = cell->underline ? TextDecoration::Underline : TextDecoration::None;
-      const TextWrap tw = (cell->wrap_text || cell->text_rotation_deg == 255) ? TextWrap::Word : TextWrap::NoWrap;
-      const GridTextKey key = MakeGridTextKey(render_text, fam, csz, text_w, fw, fs, fd, txt_c, ta, tw);
-      WarmText(measurer, key, TextStyle{MakeCellFont(fam, csz, fw, fs), txt_c, fd}, text_w,
-               TextLayoutOptions{.align = ta, .wrap = tw});
     };
 
     auto warm_quadrant = [&](std::uint32_t r0, std::uint32_t r1, std::uint32_t c0, std::uint32_t c1) {
       for (std::uint32_t r = r0; r <= r1; ++r) {
+        if (m.RowHeight(r) <= 0.1F) continue;
+        if (!row_lookup || row_lookup->find(r) == row_lookup->end()) continue;
         const float rh = m.RowHeight(r);
-        if (rh <= 0.1F) continue;
         for (std::uint32_t c = c0; c <= c1; ++c) {
-          if (FindMergedRange(ws, r, c)) continue;
+          if (!ws.merged_ranges.empty() && FindMergedRange(ws, r, c)) continue;
           warm_cell(r, c, m.ColWidth(c), rh, false);
         }
       }
@@ -3041,39 +2934,7 @@ private:
     }
   }
 
-  void AttachChangeListener() {
-    if (unsubscribe_) {
-      unsubscribe_();
-      unsubscribe_ = nullptr;
-    }
-    subscribed_controller_ = shared_->controller;
-    {
-      ControllerAccess::SuppressObserveScope no_obs(shared_->controller);
-      last_notified_sheet_ = shared_->controller.Spreadsheet().ActiveSheetIndex();
-    }
-    unsubscribe_ = ControllerAccess::SubscribeChanges(shared_->controller, [this] {
-      std::size_t cur_sh = 0;
-      {
-        ControllerAccess::SuppressObserveScope no_obs(shared_->controller);
-        cur_sh = shared_->controller.Spreadsheet().ActiveSheetIndex();
-      }
-      if (cur_sh != last_notified_sheet_) {
-        last_notified_sheet_ = cur_sh;
-        shared_->scroll_x = 0.0F;
-        shared_->scroll_y = 0.0F;
-        if (shared_->inline_edit_active && shared_->close_inline_editor) {
-          shared_->close_inline_editor();
-        }
-      }
-      dirty_paint_ = true;
-      InvalidatePaint();
-    });
-  }
-
   std::optional<TouchCellPending> touch_pending_;
-  std::optional<OfficeController> subscribed_controller_;
-  std::function<void()> unsubscribe_;
-  std::size_t last_notified_sheet_ = 0;
   float obs_vp_w_ = 0.0F;
   float obs_vp_h_ = 0.0F;
   SheetCfPrecomp cf_precomp_;
@@ -3085,7 +2946,8 @@ struct SpreadsheetGridModifier {
   using Extension = SpreadsheetGridExtension;
   std::shared_ptr<SpreadsheetSharedState> shared;
   SheetChartLabels labels;
-  std::uint64_t meta_rev = 0;
+  std::uint64_t doc_rev = 0;
+  std::uint64_t ui_rev = 0;
   float scroll_x = 0.0F;
   float scroll_y = 0.0F;
   SpreadsheetViewOptions options;
@@ -3094,15 +2956,11 @@ struct SpreadsheetGridModifier {
 };
 
 SpreadsheetGridExtension::SpreadsheetGridExtension(ViewNode&, const SpreadsheetGridModifier& mod)
-    : shared_(mod.shared), labels_(mod.labels) {
-  AttachChangeListener();
-}
+    : shared_(mod.shared), labels_(mod.labels) {}
 
 void SpreadsheetGridExtension::Update(ViewNode&, const SpreadsheetGridModifier& mod) {
-  const bool need_rebind = (!subscribed_controller_.has_value() || *subscribed_controller_ != mod.shared->controller);
   shared_ = mod.shared;
   labels_ = mod.labels;
-  if (need_rebind) AttachChangeListener();
   InvalidatePaint();
 }
 
@@ -3294,11 +3152,14 @@ View PopupCellEditor(PopupContext ctx, std::shared_ptr<SpreadsheetSharedState> s
 [[huxerui::composable]]
 View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions options,
                             SpreadsheetSurfaceCallbacks callbacks) {
-  const std::uint64_t meta_rev = ControllerAccess::MetaRevision(controller);
+  const std::uint64_t d_rev = ControllerAccess::DocRevision(controller);
+  const std::uint64_t u_rev = ControllerAccess::UiRevision(controller);
+  const std::size_t active_sheet = controller.Spreadsheet().ActiveSheetIndex();
 
   auto scroll_x = UseState<float>(0.0F);
   auto scroll_y = UseState<float>(0.0F);
   auto cursor_kind = UseState<PointerCursorKind>(PointerCursorKind::Default);
+  auto last_sheet = UseState<std::size_t>(std::size_t{active_sheet});
   auto grid_handle = UseViewHandle();
   auto edit_popup = UsePopup();
   auto app_handle = UseApplication();
@@ -3408,10 +3269,12 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
     };
   }
 
+  const std::uint64_t meta_rev = ControllerAccess::MetaRevision(controller);
   auto last_meta_rev = UseState<std::uint64_t>(std::uint64_t{meta_rev});
-  if (last_meta_rev != meta_rev) {
+  if (last_sheet != active_sheet || last_meta_rev != meta_rev) {
     scroll_x = 0.0F;
     scroll_y = 0.0F;
+    last_sheet = active_sheet;
     last_meta_rev = meta_rev;
     if (shared->inline_edit_active && shared->close_inline_editor) {
       shared->close_inline_editor();
@@ -3439,7 +3302,7 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
           UseString(strings::btn_chart), UseString(strings::btn_edit), UseString(strings::btn_line_chart),
           UseString(strings::btn_area_chart), UseString(strings::btn_scatter_chart),
           UseString(strings::btn_pie_chart), UseString(strings::btn_bar_chart), UseString(strings::btn_combo_chart),
-          UseString(strings::chart_series_fmt, "{0}")}, meta_rev, sx, sy, options})
+          UseString(strings::chart_series_fmt, "{0}")}, d_rev, u_rev, sx, sy, options})
       .On<ViewEvents::ContextMenuRequested>([shared](Point window_pos) {
         if (shared->callbacks.on_context_menu) {
           shared->callbacks.on_context_menu(shared->last_ctx_target, shared->last_ctx_row,

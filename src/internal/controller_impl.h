@@ -7,7 +7,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -31,11 +30,6 @@ struct DocRev {
 struct UiRev {
   std::uint64_t value = 0;
   bool operator==(const UiRev&) const = default;
-};
-
-struct ShellRev {
-  std::uint64_t value = 0;
-  bool operator==(const ShellRev&) const = default;
 };
 
 void CoalesceRuns(std::vector<OfficeRun>& runs);
@@ -63,8 +57,6 @@ struct ControllerImpl {
   std::size_t transaction_depth = 0;
   bool transaction_doc_mutated = false;
   bool transaction_ui_mutated = false;
-  bool transaction_shell_mutated = false;
-  bool last_notified_dirty = false;
   bool typing_coalesce_active = false;
   std::size_t typing_coalesce_block = 0;
   std::size_t typing_coalesce_utf16 = 0;
@@ -162,15 +154,9 @@ struct ControllerImpl {
   std::uint64_t plain_meta_rev = 0;
   std::uint64_t plain_doc_rev = 0;
   std::uint64_t plain_ui_rev = 0;
-  std::uint64_t plain_shell_rev = 0;
   std::optional<State<MetaRev>> meta_rev_state;
   std::optional<State<DocRev>> doc_rev_state;
   std::optional<State<UiRev>> ui_rev_state;
-  std::optional<State<ShellRev>> shell_rev_state;
-
-  mutable int suppress_observe_depth = 0;
-  std::uint64_t next_change_listener_id = 1;
-  std::vector<std::pair<std::uint64_t, std::function<void()>>> change_listeners;
 
   std::vector<std::shared_ptr<EventEmitter>> event_targets;
   std::size_t last_sheet = 0;
@@ -192,55 +178,16 @@ struct ControllerImpl {
     sheet_row_maps.clear();
   }
 
-  void SyncDirtyToShell() {
-    if (dirty != last_notified_dirty) {
-      last_notified_dirty = dirty;
-      ++plain_shell_rev;
-      if (shell_rev_state.has_value()) {
-        *shell_rev_state = ShellRev{plain_shell_rev};
-      }
-    }
-  }
-
-  void NotifyChangeListeners() const {
-    if (change_listeners.empty()) return;
-    const auto snapshot = change_listeners;
-    for (const auto& [id, fn] : snapshot) {
-      if (fn) fn();
-    }
-  }
-
-  void NotifyShellChanged() {
-    if (transaction_depth > 0) {
-      transaction_shell_mutated = true;
-      transaction_ui_mutated = true;
-      return;
-    }
-    last_notified_dirty = dirty;
-    ++plain_shell_rev;
-    if (shell_rev_state.has_value()) {
-      *shell_rev_state = ShellRev{plain_shell_rev};
-    }
-    ++plain_ui_rev;
-    if (ui_rev_state.has_value()) {
-      *ui_rev_state = UiRev{plain_ui_rev};
-    }
-    PublishNavigation();
-    NotifyChangeListeners();
-  }
-
   void NotifyUiChanged() {
     if (transaction_depth > 0) {
       transaction_ui_mutated = true;
       return;
     }
-    SyncDirtyToShell();
     ++plain_ui_rev;
     if (ui_rev_state.has_value()) {
       *ui_rev_state = UiRev{plain_ui_rev};
     }
     PublishNavigation();
-    NotifyChangeListeners();
   }
 
   void NotifyDocChanged(bool content_changed = true, std::optional<std::size_t> focus_match = std::nullopt) {
@@ -260,7 +207,6 @@ struct ControllerImpl {
         ApplySearchFocus();
       }
     }
-    SyncDirtyToShell();
     ++plain_doc_rev;
     ++plain_ui_rev;
     if (doc_rev_state.has_value()) {
@@ -270,22 +216,16 @@ struct ControllerImpl {
       *ui_rev_state = UiRev{plain_ui_rev};
     }
     PublishNavigation();
-    NotifyChangeListeners();
     if (content_changed) Emit<OfficeEvents::DocumentChanged>();
   }
 
   void NotifyMetaChanged() {
     InvalidateDocCaches();
-    last_notified_dirty = dirty;
     ++plain_meta_rev;
-    ++plain_shell_rev;
     ++plain_doc_rev;
     ++plain_ui_rev;
     if (meta_rev_state.has_value()) {
       *meta_rev_state = MetaRev{plain_meta_rev};
-    }
-    if (shell_rev_state.has_value()) {
-      *shell_rev_state = ShellRev{plain_shell_rev};
     }
     if (doc_rev_state.has_value()) {
       *doc_rev_state = DocRev{plain_doc_rev};
@@ -293,27 +233,18 @@ struct ControllerImpl {
     if (ui_rev_state.has_value()) {
       *ui_rev_state = UiRev{plain_ui_rev};
     }
-    NotifyChangeListeners();
   }
 
   std::uint64_t ObserveMeta() const {
-    if (suppress_observe_depth == 0 && meta_rev_state.has_value()) {
+    if (meta_rev_state.has_value()) {
       const MetaRev r = *meta_rev_state;
       return r.value;
     }
     return plain_meta_rev;
   }
 
-  std::uint64_t ObserveShell() const {
-    if (suppress_observe_depth == 0 && shell_rev_state.has_value()) {
-      const ShellRev r = *shell_rev_state;
-      return r.value;
-    }
-    return plain_shell_rev;
-  }
-
   std::uint64_t ObserveDoc() const {
-    if (suppress_observe_depth == 0 && doc_rev_state.has_value()) {
+    if (doc_rev_state.has_value()) {
       const DocRev r = *doc_rev_state;
       return r.value;
     }
@@ -321,7 +252,7 @@ struct ControllerImpl {
   }
 
   std::uint64_t ObserveUi() const {
-    if (suppress_observe_depth == 0 && ui_rev_state.has_value()) {
+    if (ui_rev_state.has_value()) {
       const UiRev r = *ui_rev_state;
       return r.value;
     }
