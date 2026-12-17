@@ -40,6 +40,7 @@ Prebuilt installers and [`SHA256SUMS.txt`](https://github.com/HuxerUI/Lib-Office
 | macOS Apple Silicon | [Disk Image (`.dmg`)](https://github.com/HuxerUI/Lib-Office/releases/latest/download/Prism-Office-macos-arm64.dmg) | Ad-hoc signed, not notarized |
 | macOS Intel | [Disk Image (`.dmg`)](https://github.com/HuxerUI/Lib-Office/releases/latest/download/Prism-Office-macos-x86_64.dmg) | Ad-hoc signed, not notarized |
 | Linux x64 | [AppImage](https://github.com/HuxerUI/Lib-Office/releases/latest/download/Prism-Office-linux-x86_64.AppImage) · [Debian (`.deb`)](https://github.com/HuxerUI/Lib-Office/releases/latest/download/Prism-Office-linux-x86_64.deb) | Requires GTK 4.14+ |
+| Android arm64 | [APK (`.apk`)](https://github.com/HuxerUI/Lib-Office/releases/latest/download/Prism-Office-android-arm64-v8a.apk) | Debug-signed APK (arm64-v8a) |
 
 ### Run from Source
 

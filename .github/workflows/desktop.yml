@@ -1,4 +1,4 @@
-name: Desktop
+name: Release
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: desktop-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -32,7 +32,7 @@ jobs:
           if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "PRISM_OFFICE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
           elif [[ "$GITHUB_EVENT_NAME" == release ]]; then
-            echo "::error::Desktop releases require a vMAJOR.MINOR.PATCH tag."
+            echo "::error::Releases require a vMAJOR.MINOR.PATCH tag."
             exit 1
           fi
 
@@ -92,9 +92,78 @@ jobs:
           path: packages/*
           if-no-files-found: error
 
+  android:
+    name: Package (android-arm64-v8a)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Set Prism Office version from tag
+        if: github.ref_type == 'tag'
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "PRISM_OFFICE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          elif [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            echo "::error::Releases require a vMAJOR.MINOR.PATCH tag."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-desktop
+        with:
+          linux-desktop-deps: 'false'
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK and NDK
+        run: |
+          properties=examples/prism_office/platform/android/gradle.properties
+          compile_sdk=$(sed -n 's/^huxeruiCompileSdk=//p' "$properties" | tr -d '\r')
+          ndk_version=$(sed -n 's/^huxeruiNdkVersion=//p' "$properties" | tr -d '\r')
+          test -n "$compile_sdk"
+          test -n "$ndk_version"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$sdkmanager" --licenses >/dev/null
+          (yes || true) | "$sdkmanager" --install \
+            "platforms;android-${compile_sdk}" \
+            "build-tools;35.0.0" \
+            "platform-tools" \
+            "ndk;${ndk_version}" >/dev/null
+          test -f "$ANDROID_HOME/platforms/android-${compile_sdk}/android.jar"
+          test -f "$ANDROID_HOME/ndk/${ndk_version}/build/cmake/android.toolchain.cmake"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ndk_version}" >> "$GITHUB_ENV"
+
+      - name: Package Prism Office (Android)
+        working-directory: examples/prism_office
+        run: |
+          huxerui doctor android
+          chmod +x platform/android/gradlew
+          mkdir -p ../../packages
+          huxerui package android --build-system cmake --config release --abi arm64-v8a
+          shopt -s nullglob
+          apks=(dist/android/*.apk)
+          test "${#apks[@]}" -eq 1
+          test -s "${apks[0]}"
+          cp "${apks[0]}" "../../packages/Prism-Office-android-arm64-v8a.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: office-android-arm64-v8a
+          path: packages/*
+          if-no-files-found: error
+
   release:
-    name: Publish desktop release
-    needs: desktop
+    name: Publish release
+    needs: [desktop, android]
     if: github.event_name == 'release' || (github.event_name == 'push' && github.ref_type == 'tag')
     runs-on: ubuntu-24.04
     permissions:
@@ -112,7 +181,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          files=(Prism-Office-{windows-x86_64.exe,macos-arm64.dmg,macos-x86_64.dmg,linux-x86_64.AppImage,linux-x86_64.deb})
+          files=(Prism-Office-{windows-x86_64.exe,macos-arm64.dmg,macos-x86_64.dmg,linux-x86_64.AppImage,linux-x86_64.deb,android-arm64-v8a.apk})
           for file in "${files[@]}"; do test -s "$file"; done
           sha256sum "${files[@]}" > SHA256SUMS.txt
           files+=(SHA256SUMS.txt)

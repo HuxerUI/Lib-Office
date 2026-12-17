@@ -1,6 +1,12 @@
 name: Set up desktop
 description: Configure the native toolchain and install the pinned HuxerUI SDK
 
+inputs:
+  linux-desktop-deps:
+    description: Install Linux desktop GUI/media dependencies and export gcc-14/g++-14
+    required: false
+    default: 'true'
+
 runs:
   using: composite
   steps:
@@ -18,35 +24,39 @@ runs:
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends \
-          g++-14 ninja-build pkg-config libgtk-4-dev libepoxy-dev libsoup-3.0-dev \
-          libcups2-dev libpoppler-glib-dev libpulse-dev libgstreamer1.0-dev \
-          libgstreamer-plugins-base1.0-dev fonts-noto-cjk
-        echo 'CC=gcc-14' >> "$GITHUB_ENV"
-        echo 'CXX=g++-14' >> "$GITHUB_ENV"
+        if [[ "${{ inputs.linux-desktop-deps }}" == 'true' ]]; then
+          sudo apt-get install -y --no-install-recommends \
+            g++-14 ninja-build pkg-config libgtk-4-dev libepoxy-dev libsoup-3.0-dev \
+            libcups2-dev libpoppler-glib-dev libpulse-dev libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev fonts-noto-cjk
+          echo 'CC=gcc-14' >> "$GITHUB_ENV"
+          echo 'CXX=g++-14' >> "$GITHUB_ENV"
+        else
+          sudo apt-get install -y --no-install-recommends ninja-build
+        fi
 
     - name: Install HuxerUI SDK
       shell: bash
       working-directory: ${{ runner.temp }}
       env:
-        SDK_VERSION: 0.7.0
+        SDK_VERSION: 0.8.0
       run: |
         case "$RUNNER_OS-$RUNNER_ARCH" in
           Windows-X64)
             target=windows-x86_64
-            sha256=6c54a6ee8b15a2b5c7bd5a355599f1bb20470f0daf4e70859400d6b9b0148034
+            sha256=0ad96b22f3f6b10c1c1b16cb9f70d82dabf5454e53e20eec53616756f3cafa43
             ;;
           macOS-ARM64)
             target=macos-arm64
-            sha256=6c2c32b3d54641861ad43d1d5e3d4ccd2fc4d57449e9e3be8412761751ed4796
+            sha256=84ef20eb9cba99c543f512386550b7a1173a585f5538bf03b259b9e8438f74f5
             ;;
           macOS-X64)
             target=macos-x86_64
-            sha256=b397538e8548395d780141ec0cd2fe212ef830242c132421e3778b2f5b9358aa
+            sha256=3a77e887e65ac3af7663b40c4e234273170bb66c6165ed56b017184951bbff34
             ;;
           Linux-X64)
             target=linux-x86_64
-            sha256=a3fe31b43048e68402d615be0e9e725f3cc4dc09cd50201e31f28e5939270ec3
+            sha256=498ff187b05e742dfb24e10e152c734fcd33052f4b8fec0d5e0c7b680631e9c2
             ;;
           *)
             echo "Unsupported runner: $RUNNER_OS-$RUNNER_ARCH" >&2

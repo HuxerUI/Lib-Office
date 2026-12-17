@@ -129,6 +129,20 @@ def huxeruiNdkVersion = huxeruiProperty("huxeruiNdkVersion")
 def huxeruiAbis = huxeruiProperty("huxeruiAbis").split(",")
 def huxeruiStl = huxeruiProperty("huxeruiStl")
 def huxeruiWatch = providers.gradleProperty("huxeruiWatch").map { it == "true" }.orElse(false)
+def prismOfficeVersion = providers.environmentVariable("PRISM_OFFICE_VERSION").orElse("0.2.0").get().trim()
+if (prismOfficeVersion.isEmpty()) {
+    prismOfficeVersion = "0.2.0"
+}
+def prismOfficeVersionCode = 1
+def prismOfficeVersionMatcher = (prismOfficeVersion =~ /^(\d+)\.(\d+)\.(\d+)$/)
+if (prismOfficeVersionMatcher.matches()) {
+    prismOfficeVersionCode = Math.max(
+            1,
+            prismOfficeVersionMatcher.group(1).toInteger() * 10000 +
+                    prismOfficeVersionMatcher.group(2).toInteger() * 100 +
+                    prismOfficeVersionMatcher.group(3).toInteger()
+    )
+}
 
 android {
     buildFeatures {
@@ -143,8 +157,8 @@ android {
         applicationId = "org.huxerui.prism.office"
         minSdk = huxeruiMinSdk
         targetSdk = huxeruiTargetSdk
-        versionCode = 1
-        versionName = "0.2.0"
+        versionCode = prismOfficeVersionCode
+        versionName = prismOfficeVersion
 
         if (huxeruiBuildSystem == "cmake") {
             externalNativeBuild {
