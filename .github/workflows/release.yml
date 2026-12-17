@@ -147,7 +147,7 @@ jobs:
           huxerui doctor android
           chmod +x platform/android/gradlew
           mkdir -p ../../packages
-          huxerui package android --build-system cmake --config release --abi arm64-v8a
+          huxerui package android --build-system cmake --config release --abi arm64-v8a --optimization size
           shopt -s nullglob
           apks=(dist/android/*.apk)
           test "${#apks[@]}" -eq 1
