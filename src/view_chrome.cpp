@@ -3995,7 +3995,7 @@ bool LoadOfficeVideoIntoPlayer(const media::MediaPlayer& player, const std::stri
     const bool is_http = (src_path.rfind("http://", 0) == 0 || src_path.rfind("https://", 0) == 0);
     media::MediaSource src = is_http ? media::MediaSource(media::MediaHttpSource{.url = src_path})
                                      : media::MediaSource(File(src_path));
-    if (!player.Load(std::move(src))) {
+    if (!player.Prepare(std::move(src))) {
       notice = strings::video_unavailable;
       return false;
     }
@@ -4017,10 +4017,10 @@ View OfficeVideoPlayerPopoverBody(std::shared_ptr<const OfficeDocument> doc, Off
   auto tasks = UseTaskScope();
   auto retry = UseState(0u);
   auto player = media::UseMediaPlayer();
-  auto progress = UseState(media::MediaProgress{});
+  auto progress = UseState(media::MediaPlaybackProgress{});
   auto notice = UseState(StringVariant{});
 
-  player.OnProgress([progress](const media::MediaProgress& p) { progress = p; });
+  player.OnProgress([progress](const media::MediaPlaybackProgress& p) { progress = p; });
   player.OnError([notice](const media::MediaError& error) {
     using media::MediaErrorCode;
     switch (error.code) {
@@ -4077,12 +4077,13 @@ View OfficeVideoPlayerPopoverBody(std::shared_ptr<const OfficeDocument> doc, Off
     };
   }, player, doc, video, retry);
 
-  const media::MediaPlayerState st = player.Snapshot();
-  const media::MediaProgress cur_prog = progress;
-  const bool is_playing = (st.status == media::MediaPlayerStatus::Playing || st.play_when_ready);
+  const media::MediaPlayerStatus st = player.Status();
+  const media::MediaPlaybackProgress cur_prog = progress;
+  const bool is_playing = (st.phase == media::MediaPlaybackPhase::Playing || st.play_when_ready);
   const bool is_muted = st.muted;
   const double pos_s = cur_prog.position.count();
-  const double dur_s = cur_prog.duration ? cur_prog.duration->count() : 0.0;
+  const double dur_s = cur_prog.duration ? cur_prog.duration->count()
+                                         : (st.duration ? st.duration->count() : 0.0);
   const float frac = (dur_s > 0.05) ? static_cast<float>(std::clamp(pos_s / dur_s, 0.0, 1.0)) : 0.0F;
   const std::string time_lbl = FormatMediaMMSS(pos_s) + " / " +
                                (dur_s > 0.05 ? FormatMediaMMSS(dur_s) : (video.duration_text.empty() ? "00:00" : video.duration_text));
@@ -4119,10 +4120,10 @@ View OfficeVideoPlayerPopoverBody(std::shared_ptr<const OfficeDocument> doc, Off
     Row {
       MiniToggle(is_playing ? Tr(strings::video_pause) : Tr(strings::video_play), pal, is_playing, true,
                  FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-                 [player, is_playing, retry, st_status = st.status] {
+                 [player, is_playing, retry, st_phase = st.phase] {
                    if (is_playing) {
                      (void)player.Pause();
-                   } else if (st_status == media::MediaPlayerStatus::Empty || st_status == media::MediaPlayerStatus::Failed) {
+                   } else if (st_phase == media::MediaPlaybackPhase::Empty || st_phase == media::MediaPlaybackPhase::Failed) {
                      retry = static_cast<unsigned>(retry) + 1;
                    } else {
                      (void)player.Play();
