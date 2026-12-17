@@ -102,7 +102,7 @@ Add after `huxerui_add_app()` in your `CMakeLists.txt`:
 huxerui_use_library(my_app
     TARGET HuxerUI::Office
     URL "https://github.com/HuxerUI/Lib-Office.git"
-    TAG "v0.2.0"
+    TAG "v0.3.0"
 )
 ```
 

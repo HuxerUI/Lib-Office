@@ -1,6 +1,6 @@
 [package]
 name     = "clear_office"
-version  = "0.2.0"
+version  = "0.3.0"
 standard = "c++23"
 
 # The project's identity, which `huxerui platform add` gives to the platform shells it writes.

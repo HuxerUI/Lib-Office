@@ -129,9 +129,9 @@ def huxeruiNdkVersion = huxeruiProperty("huxeruiNdkVersion")
 def huxeruiAbis = huxeruiProperty("huxeruiAbis").split(",")
 def huxeruiStl = huxeruiProperty("huxeruiStl")
 def huxeruiWatch = providers.gradleProperty("huxeruiWatch").map { it == "true" }.orElse(false)
-def clearOfficeVersion = providers.environmentVariable("CLEAR_OFFICE_VERSION").orElse("0.2.0").get().trim()
+def clearOfficeVersion = providers.environmentVariable("CLEAR_OFFICE_VERSION").orElse("0.3.0").get().trim()
 if (clearOfficeVersion.isEmpty()) {
-    clearOfficeVersion = "0.2.0"
+    clearOfficeVersion = "0.3.0"
 }
 def clearOfficeVersionCode = 1
 def clearOfficeVersionMatcher = (clearOfficeVersion =~ /^(\d+)\.(\d+)\.(\d+)$/)
