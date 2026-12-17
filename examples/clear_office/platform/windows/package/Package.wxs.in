@@ -1,0 +1,62 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="ClearOffice" Manufacturer="org.huxerui.clearoffice" Version="@HUXERUI_WINDOWS_PROJECT_VERSION@"
+           UpgradeCode="@HUXERUI_WINDOWS_MSI_UPGRADE_CODE@" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of ClearOffice is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="ApplicationIcon" SourceFile="!(bindpath.Project)\app.ico" />
+    <Property Id="ARPPRODUCTICON" Value="ApplicationIcon" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="ClearOffice" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="APPLICATIONPROGRAMMENU" Name="ClearOffice" />
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder" />
+
+    <ComponentGroup Id="ApplicationFiles" Directory="INSTALLFOLDER">
+      <Files Include="!(bindpath.Application)\**" />
+    </ComponentGroup>
+    <Component Id="OfficeFileAssociations" Directory="INSTALLFOLDER">
+      <RegistryKey Root="HKLM" Key="Software\Classes\Applications\clear_office.exe">
+        <RegistryValue Name="FriendlyAppName" Type="string" Value="ClearOffice" KeyPath="yes" />
+        <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]clear_office.exe&quot; &quot;%1&quot;" />
+      </RegistryKey>
+      <?foreach ext in docx;docm;xlsx;xlsm;pptx;pptm ?>
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\clear_office.exe\SupportedTypes"
+                       Name=".$(var.ext)" Type="string" Value="" />
+        <RegistryKey Root="HKLM" Key="Software\Classes\HuxerUI.ClearOffice.$(var.ext)">
+          <RegistryValue Type="string" Value="ClearOffice ($(var.ext))" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]clear_office.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryValue Root="HKLM" Key="Software\Classes\.$(var.ext)\OpenWithProgids"
+                       Name="HuxerUI.ClearOffice.$(var.ext)" Type="string" Value="" />
+      <?endforeach?>
+    </Component>
+    <Component Id="ApplicationShortcut" Directory="APPLICATIONPROGRAMMENU">
+      <Shortcut Id="ApplicationStartMenuShortcut" Name="ClearOffice"
+                Target="[INSTALLFOLDER]clear_office.exe" WorkingDirectory="INSTALLFOLDER"
+                Icon="ApplicationIcon" />
+      <RemoveFolder Id="RemoveApplicationProgramMenu" On="uninstall" />
+      <RegistryValue Root="HKLM" Key="Software\org.huxerui.clearoffice\ClearOffice" Name="installed"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+    <Component Id="ApplicationDesktopShortcut" Directory="DesktopFolder">
+      <Shortcut Id="ApplicationDesktopShortcutLink" Name="ClearOffice"
+                Target="[INSTALLFOLDER]clear_office.exe" WorkingDirectory="INSTALLFOLDER"
+                Icon="ApplicationIcon" />
+      <RegistryValue Root="HKLM" Key="Software\org.huxerui.clearoffice\ClearOffice" Name="desktopShortcut"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Feature Id="Application" Title="ClearOffice" Level="1">
+      <ComponentGroupRef Id="ApplicationFiles" />
+      <ComponentRef Id="OfficeFileAssociations" />
+      <ComponentRef Id="ApplicationShortcut" />
+    </Feature>
+    <Feature Id="DesktopShortcut" Title="Desktop shortcut" Level="2" AllowAbsent="yes">
+      <Level Value="1" Condition="CREATE_DESKTOP_SHORTCUT = 1" />
+      <ComponentRef Id="ApplicationDesktopShortcut" />
+    </Feature>
+  </Package>
+</Wix>

@@ -3993,6 +3993,10 @@ bool LoadOfficeVideoIntoPlayer(const media::MediaPlayer& player, const std::stri
   }
   try {
     const bool is_http = (src_path.rfind("http://", 0) == 0 || src_path.rfind("https://", 0) == 0);
+    if (!is_http && !File(src_path).Exists()) {
+      notice = strings::video_missing;
+      return false;
+    }
     media::MediaSource src = is_http ? media::MediaSource(media::MediaHttpSource{.url = src_path})
                                      : media::MediaSource(File(src_path));
     if (!player.Prepare(std::move(src))) {

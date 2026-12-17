@@ -26,11 +26,11 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Set Prism Office version from tag
+      - name: Set ClearOffice version from tag
         if: github.ref_type == 'tag'
         run: |
           if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "PRISM_OFFICE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+            echo "CLEAR_OFFICE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
           elif [[ "$GITHUB_EVENT_NAME" == release ]]; then
             echo "::error::Releases require a vMAJOR.MINOR.PATCH tag."
             exit 1
@@ -58,13 +58,13 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           echo "CMAKE_PROGRAM_PATH=$RUNNER_TEMP/bin" >> "$GITHUB_ENV"
 
-      - name: Package Prism Office
-        working-directory: examples/prism_office
+      - name: Package ClearOffice
+        working-directory: examples/clear_office
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
           mkdir -p ../../packages
-          output="../../packages/Prism-Office-$OFFICE_TARGET"
+          output="../../packages/ClearOffice-$OFFICE_TARGET"
           package() {
             huxerui package "$OFFICE_PLATFORM" --build-system cmake --config release "$@"
           }
@@ -99,11 +99,11 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Set Prism Office version from tag
+      - name: Set ClearOffice version from tag
         if: github.ref_type == 'tag'
         run: |
           if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "PRISM_OFFICE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+            echo "CLEAR_OFFICE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
           elif [[ "$GITHUB_EVENT_NAME" == release ]]; then
             echo "::error::Releases require a vMAJOR.MINOR.PATCH tag."
             exit 1
@@ -125,7 +125,7 @@ jobs:
 
       - name: Install Android SDK and NDK
         run: |
-          properties=examples/prism_office/platform/android/gradle.properties
+          properties=examples/clear_office/platform/android/gradle.properties
           compile_sdk=$(sed -n 's/^huxeruiCompileSdk=//p' "$properties" | tr -d '\r')
           ndk_version=$(sed -n 's/^huxeruiNdkVersion=//p' "$properties" | tr -d '\r')
           test -n "$compile_sdk"
@@ -141,8 +141,8 @@ jobs:
           test -f "$ANDROID_HOME/ndk/${ndk_version}/build/cmake/android.toolchain.cmake"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ndk_version}" >> "$GITHUB_ENV"
 
-      - name: Package Prism Office (Android)
-        working-directory: examples/prism_office
+      - name: Package ClearOffice (Android)
+        working-directory: examples/clear_office
         run: |
           huxerui doctor android
           chmod +x platform/android/gradlew
@@ -152,7 +152,7 @@ jobs:
           apks=(dist/android/*.apk)
           test "${#apks[@]}" -eq 1
           test -s "${apks[0]}"
-          cp "${apks[0]}" "../../packages/Prism-Office-android-arm64-v8a.apk"
+          cp "${apks[0]}" "../../packages/ClearOffice-android-arm64-v8a.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -181,7 +181,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          files=(Prism-Office-{windows-x86_64.exe,macos-arm64.dmg,macos-x86_64.dmg,linux-x86_64.AppImage,linux-x86_64.deb,android-arm64-v8a.apk})
+          files=(ClearOffice-{windows-x86_64.exe,macos-arm64.dmg,macos-x86_64.dmg,linux-x86_64.AppImage,linux-x86_64.deb,android-arm64-v8a.apk})
           for file in "${files[@]}"; do test -s "$file"; done
           sha256sum "${files[@]}" > SHA256SUMS.txt
           files+=(SHA256SUMS.txt)
@@ -189,5 +189,5 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
           else
             gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --generate-notes \
-              --title "Prism Office $GITHUB_REF_NAME"
+              --title "ClearOffice $GITHUB_REF_NAME"
           fi

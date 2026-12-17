@@ -1,11 +1,11 @@
-# Lib-Office & Prism Office
+# Lib-Office & ClearOffice (清办)
 
 **Lib-Office** (`HuxerUI::Office`) is a native, zero-GPL C++20 office suite engine and embeddable UI kit for reading, editing, rendering, and writing **DOCX**, **XLSX**, and **PPTX** documents in [HuxerUI](https://github.com/HuxerUI/HuxerUI) applications.
 
-This repository also ships **Prism Office** ([`examples/prism_office`](examples/prism_office)) — a cross-platform desktop office suite built directly on `HuxerUI::Office` with prebuilt installers for Windows, macOS, and Linux.
+This repository also ships **ClearOffice / 清办** ([`examples/clear_office`](examples/clear_office)) — a cross-platform native office suite built directly on `HuxerUI::Office` with prebuilt packages for Windows, macOS, Linux, and Android.
 
-[Download Prism Office](https://github.com/HuxerUI/Lib-Office/releases/latest) ·
-[Prism Office Source](examples/prism_office/src/app.cpp) ·
+[Download ClearOffice](https://github.com/HuxerUI/Lib-Office/releases/latest) ·
+[ClearOffice Source](examples/clear_office/src/app.cpp) ·
 [Public C++20 API](include/huxerui/office) ·
 [MIT License](LICENSE)
 
@@ -21,9 +21,9 @@ This repository also ships **Prism Office** ([`examples/prism_office`](examples/
 
 ---
 
-## Prism Office (Desktop Suite)
+## ClearOffice / 清办
 
-[**Prism Office**](examples/prism_office) is a multi-tab desktop office suite powered by `HuxerUI::Office`:
+[**ClearOffice**](examples/clear_office) (**清办**) is a multi-tab cross-platform office suite powered by `HuxerUI::Office`:
 
 - Multi-document tab bar with drag-and-drop and direct open for `.docx`, `.xlsx`, `.pptx`, `.docm`, `.xlsm`, `.pptm`, `.csv`, `.tsv`, and `.md`
 - Unified Light / Dark / EyeCare themes, Ribbon toolbar, Formula Bar with live reference highlighting & autocomplete, Search & Replace, Outline, Inspector (Markdown / JSON / LLM chunks), and native OS printing
@@ -36,18 +36,18 @@ Prebuilt installers and [`SHA256SUMS.txt`](https://github.com/HuxerUI/Lib-Office
 
 | Platform | Package | Notes |
 | --- | --- | --- |
-| Windows x64 | [Installer (`.exe`)](https://github.com/HuxerUI/Lib-Office/releases/latest/download/Prism-Office-windows-x86_64.exe) | Unsigned installer |
-| macOS Apple Silicon | [Disk Image (`.dmg`)](https://github.com/HuxerUI/Lib-Office/releases/latest/download/Prism-Office-macos-arm64.dmg) | Ad-hoc signed, not notarized |
-| macOS Intel | [Disk Image (`.dmg`)](https://github.com/HuxerUI/Lib-Office/releases/latest/download/Prism-Office-macos-x86_64.dmg) | Ad-hoc signed, not notarized |
-| Linux x64 | [AppImage](https://github.com/HuxerUI/Lib-Office/releases/latest/download/Prism-Office-linux-x86_64.AppImage) · [Debian (`.deb`)](https://github.com/HuxerUI/Lib-Office/releases/latest/download/Prism-Office-linux-x86_64.deb) | Requires GTK 4.14+ |
-| Android arm64 | [APK (`.apk`)](https://github.com/HuxerUI/Lib-Office/releases/latest/download/Prism-Office-android-arm64-v8a.apk) | Debug-signed APK (arm64-v8a) |
+| Windows x64 | [Installer (`.exe`)](https://github.com/HuxerUI/Lib-Office/releases/latest/download/ClearOffice-windows-x86_64.exe) | Unsigned installer |
+| macOS Apple Silicon | [Disk Image (`.dmg`)](https://github.com/HuxerUI/Lib-Office/releases/latest/download/ClearOffice-macos-arm64.dmg) | Ad-hoc signed, not notarized |
+| macOS Intel | [Disk Image (`.dmg`)](https://github.com/HuxerUI/Lib-Office/releases/latest/download/ClearOffice-macos-x86_64.dmg) | Ad-hoc signed, not notarized |
+| Linux x64 | [AppImage](https://github.com/HuxerUI/Lib-Office/releases/latest/download/ClearOffice-linux-x86_64.AppImage) · [Debian (`.deb`)](https://github.com/HuxerUI/Lib-Office/releases/latest/download/ClearOffice-linux-x86_64.deb) | Requires GTK 4.14+ |
+| Android arm64 | [APK (`.apk`)](https://github.com/HuxerUI/Lib-Office/releases/latest/download/ClearOffice-android-arm64-v8a.apk) | Debug-signed APK (arm64-v8a) |
 
 ### Run from Source
 
-Replace `windows` with `macos` or `linux` for your host platform:
+Replace `windows` with `macos`, `linux`, or `android` for your target platform:
 
 ```sh
-cd examples/prism_office
+cd examples/clear_office
 huxerui run windows --build-system cmake --config release
 ```
 
@@ -257,7 +257,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-The Catch2 v3 suite ([`tests/`](tests)) verifies OOXML round-trip fidelity, the 334-function formula engine, compatibility corpora, adversarial fuzzing, scale benchmarks, concurrency, PDF/export, and headless UI interactions. CI runs automatically across Windows (Release & Debug), macOS (ARM64 & Intel), and Linux, and publishes **Prism Office** installers on every `vMAJOR.MINOR.PATCH` tag or GitHub release.
+The Catch2 v3 suite ([`tests/`](tests)) verifies OOXML round-trip fidelity, the 334-function formula engine, compatibility corpora, adversarial fuzzing, scale benchmarks, concurrency, PDF/export, and headless UI interactions. CI runs automatically across Windows (Release & Debug), macOS (ARM64 & Intel), and Linux, and publishes **ClearOffice** packages (desktop + Android) on every `vMAJOR.MINOR.PATCH` tag or GitHub release.
 
 ## License
 

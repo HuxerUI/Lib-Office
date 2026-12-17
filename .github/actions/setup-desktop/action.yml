@@ -26,9 +26,10 @@ runs:
         sudo apt-get update
         if [[ "${{ inputs.linux-desktop-deps }}" == 'true' ]]; then
           sudo apt-get install -y --no-install-recommends \
-            g++-14 ninja-build pkg-config libgtk-4-dev libepoxy-dev libsoup-3.0-dev \
-            libcups2-dev libpoppler-glib-dev libpulse-dev libgstreamer1.0-dev \
-            libgstreamer-plugins-base1.0-dev fonts-noto-cjk
+            g++-14 ninja-build pkg-config libgtk-4-dev libgtk-4-media-gstreamer \
+            libepoxy-dev libsoup-3.0-dev libcups2-dev libpoppler-glib-dev \
+            libpulse-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            fonts-noto-cjk
           echo 'CC=gcc-14' >> "$GITHUB_ENV"
           echo 'CXX=g++-14' >> "$GITHUB_ENV"
         else
