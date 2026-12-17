@@ -2152,6 +2152,163 @@ void TestZoomPreservesViewportAnchorAcrossWordExcelAndPptUi() {
   }
 }
 
+void TestTouchDownCancelNeverTriggersClickAcrossSurfaces() {
+  auto send_touch_down_cancel = [](UiTest& ui, Point pt, std::int64_t id) {
+    PointerEvent down{};
+    down.type = PointerEventType::Down;
+    down.pointer_id = id;
+    down.position = pt;
+    down.changed_button = PointerButton::Primary;
+    down.pressed_buttons = PointerButton::Primary;
+    down.device_kind = PointerDeviceKind::Touch;
+    ui.SendPointer(down);
+    ui.Pump();
+    PointerEvent cancel{};
+    cancel.type = PointerEventType::Cancel;
+    cancel.pointer_id = id;
+    cancel.position = pt;
+    cancel.changed_button = PointerButton::None;
+    cancel.pressed_buttons = PointerButton::None;
+    cancel.device_kind = PointerDeviceKind::Touch;
+    ui.SendPointer(cancel);
+    ui.Pump();
+  };
+
+  // 1. Word: Touch Down -> Cancel on a checklist/content-control or equation must NOT toggle or focus.
+  {
+    auto doc = OfficeDocument::CreateWord("TouchCancelWord");
+    doc.AsWord()->blocks.clear();
+    DocumentBlock first;
+    first.kind = BlockKind::Paragraph;
+    first.paragraph.runs.push_back(OfficeRun{.text = "First block"});
+    doc.AsWord()->blocks.push_back(first);
+
+    DocumentBlock check;
+    check.kind = BlockKind::ContentControl;
+    check.content_control.kind = ContentControlKind::CheckBox;
+    check.content_control.alias = "Confirm";
+    check.content_control.checked = false;
+    doc.AsWord()->blocks.push_back(check);
+
+    session.Load(std::move(doc));
+    session.ResetZoom();
+    session.Word().SetLayoutMode(WordLayoutMode::PageLayout);
+    EXPECT(session.Word().InsertEquation("E=mc^2").has_value());
+    session.Word().SelectBlock(0);
+
+    Application app(Workspace);
+    UiTest ui(app, {.viewport = {1200, 760}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+
+    // Send Touch Down -> Cancel across the visual block / equation / paragraph area
+    for (float y : {170.0F, 210.0F, 250.0F, 290.0F}) {
+      send_touch_down_cancel(ui, {420.0F, y}, static_cast<std::int64_t>(y));
+    }
+    EXPECT(session.Word().SelectedBlockIndex() == 0U);
+    EXPECT(!session.Document()->AsWord()->blocks[1].content_control.checked);
+    EXPECT(!ui.ActiveTextInput().has_value());
+  }
+
+  // 2. Excel: Touch Down -> Cancel on cells, select-all corner, and sheet tabs must NOT change selection or active sheet;
+  //           Touch Down -> Up DOES select cell and switch sheet.
+  {
+    auto book = OfficeDocument::CreateWorkbook("TouchCancelBook");
+    book.SetCellInput(0, 1, 1, "A1");
+    book.SetCellInput(0, 3, 2, "B3");
+    book.AddWorksheet("SecondSheet");
+    session.Load(std::move(book));
+    session.ResetZoom();
+    session.Spreadsheet().SelectCell(1, 1);
+
+    Application app(Workspace);
+    UiTest ui(app, {.viewport = {1200, 760}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+
+    // Touch Down -> Cancel on B3 cell area & top-left select-all corner
+    send_touch_down_cancel(ui, {260.0F, 180.0F}, 201);
+    send_touch_down_cancel(ui, {20.0F, 60.0F}, 202);
+    const auto sel_after_cancel = session.Spreadsheet().ActiveCellSelection();
+    EXPECT(sel_after_cancel.anchor_row == 1U && sel_after_cancel.anchor_col == 1U);
+    EXPECT(sel_after_cancel.end_row == 1U && sel_after_cancel.end_col == 1U);
+    EXPECT(session.Spreadsheet().ActiveSheetIndex() == 0U);
+
+    // Touch Down -> Cancel on "SecondSheet" tab must NOT switch active sheet
+    const auto tab_matches = ui.Find(UiSelector::Text("SecondSheet")).All();
+    EXPECT(!tab_matches.empty());
+    if (!tab_matches.empty()) {
+      const Rect tb = tab_matches.front().bounds;
+      const Point tab_pt{tb.x + tb.width * 0.5F, tb.y + tb.height * 0.5F};
+      send_touch_down_cancel(ui, tab_pt, 203);
+      EXPECT(session.Spreadsheet().ActiveSheetIndex() == 0U);
+
+      // Clean Touch Down -> Up on "SecondSheet" tab MUST switch active sheet
+      ui.TapAt(tab_pt, {.device_kind = PointerDeviceKind::Touch, .pointer_id = 204});
+      ui.Pump();
+      EXPECT(session.Spreadsheet().ActiveSheetIndex() == 1U);
+    }
+  }
+
+  // 3. PPT: Touch Down -> Cancel on element, blank canvas, and slide thumbnail must NOT alter selection or active slide;
+  //         Touch Down -> Up DOES select element, deselect on blank canvas, and switch slide thumbnail.
+  {
+    auto deck = OfficeDocument::CreatePresentation("TouchCancelDeck");
+    auto& pres = *deck.AsPresentation();
+    pres.slides.front().elements.clear();
+    SlideElement box;
+    box.kind = SlideElementKind::TextBox;
+    box.name = "CancelTarget";
+    box.x_pt = 160.0;
+    box.y_pt = 140.0;
+    box.width_pt = 420.0;
+    box.height_pt = 160.0;
+    box.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "Stay Unselected"}}});
+    pres.slides.front().elements.push_back(std::move(box));
+    pres.slides.push_back(Slide{.title = "SlideTwo"});
+
+    session.Load(std::move(deck));
+    session.ResetZoom();
+    session.Presentation().SelectElement(std::nullopt);
+
+    Application app(Workspace);
+    UiTest ui(app, {.viewport = {1200, 760}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+
+    const Rect stage = ui.Find(UiSelector::Key("office.slide.stage")).One().bounds;
+    const Point box_pt{
+        stage.x + stage.width * static_cast<float>((160.0 + 210.0) / pres.slide_width_pt),
+        stage.y + stage.height * static_cast<float>((140.0 + 80.0) / pres.slide_height_pt),
+    };
+    const Point blank_pt{stage.x + 20.0F, stage.y + stage.height - 20.0F};
+
+    // Touch Down -> Cancel on element must NOT select it
+    send_touch_down_cancel(ui, box_pt, 301);
+    EXPECT(!session.Presentation().SelectedElementIndex().has_value());
+
+    // Clean Touch Down -> Up on element MUST select it
+    ui.TapAt(box_pt, {.device_kind = PointerDeviceKind::Touch, .pointer_id = 302});
+    ui.Pump();
+    EXPECT(session.Presentation().SelectedElementIndex() == std::optional<std::size_t>(0U));
+
+    // Touch Down -> Cancel on blank canvas must NOT deselect the currently selected element
+    send_touch_down_cancel(ui, blank_pt, 303);
+    EXPECT(session.Presentation().SelectedElementIndex() == std::optional<std::size_t>(0U));
+
+    // Touch Down -> Cancel on Slide 2 thumbnail ("2") must NOT switch active slide
+    const auto thumb_matches = ui.Find(UiSelector::Text("2")).All();
+    if (!thumb_matches.empty()) {
+      const Rect thb = thumb_matches.front().bounds;
+      const Point thumb_pt{thb.x + 40.0F, thb.y + 12.0F};
+      send_touch_down_cancel(ui, thumb_pt, 304);
+      EXPECT(session.Presentation().ActiveSlideIndex() == 0U);
+
+      // Clean Touch Down -> Up on Slide 2 thumbnail MUST switch active slide
+      ui.TapAt(thumb_pt, {.device_kind = PointerDeviceKind::Touch, .pointer_id = 305});
+      ui.Pump();
+      EXPECT(session.Presentation().ActiveSlideIndex() == 1U);
+    }
+  }
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -2190,3 +2347,4 @@ TEST_CASE("UI: Responsive Compact Excel formula chips and PPT horizontal filmstr
 TEST_CASE("UI: Mobile Stage B pinch-zoom HUD, touch pan, LongPress floating pill, and PPT swipe/slideshow", "[ui][responsive][gestures]") { TestMobileStageBGesturesHudLongPressAndSlideshowUi(); }
 TEST_CASE("UI: Mobile keyboard accessory bar, anchored popups, and Compact DrawerLayout format switching", "[ui][responsive][ime]") { TestMobileKeyboardAccessoryBarAndDrawerSwitchUi(); }
 TEST_CASE("UI: Pinch zoom preserves viewport center anchor across Word, Excel, and PPT", "[ui][responsive][zoom_anchor]") { TestZoomPreservesViewportAnchorAcrossWordExcelAndPptUi(); }
+TEST_CASE("UI: Touch Down->Cancel never triggers clicks across Word, Excel, PPT, tabs, and thumbnails", "[ui][gestures][regression]") { TestTouchDownCancelNeverTriggersClickAcrossSurfaces(); }

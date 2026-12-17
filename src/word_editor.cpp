@@ -2263,14 +2263,14 @@ public:
     }
   }
 
-  bool HandleChecklistOrLinkClick(Point node_pt, bool ctrl_pressed) {
+  bool HandleChecklistOrLinkClick(Point node_pt, bool ctrl_pressed, bool execute = true) {
     if (!layout_.valid) return false;
     const Point doc_pt = NodeToDoc(node_pt);
     // Clickable task list checkbox toggle
     if (shared_->options.editable) {
       for (const auto& sl : layout_.slots) {
         if (!sl.is_table_cell && sl.is_checklist && sl.marker_rect.Contains(doc_pt)) {
-          return shared_->controller.Word().ToggleParagraphChecklistChecked(sl.block_index);
+          return execute ? shared_->controller.Word().ToggleParagraphChecklistChecked(sl.block_index) : true;
         }
       }
     }
@@ -2312,7 +2312,7 @@ public:
           }
         }
         if (!url.empty()) {
-          shared_->callbacks.on_link_activated(url);
+          if (execute) shared_->callbacks.on_link_activated(url);
           return true;
         }
       }
@@ -2320,18 +2320,22 @@ public:
     return false;
   }
 
-  bool HandleTableEdgeButtonClick(Point node_pt) {
+  bool HandleTableEdgeButtonClick(Point node_pt, bool execute = true) {
     if (!shared_->options.editable || !layout_.valid) return false;
     const Point doc_pt = NodeToDoc(node_pt);
     const std::size_t sel_blk = shared_->controller.Word().SelectedBlockIndex();
     for (const auto& t : layout_.tables) {
       if (t.block_index != sel_blk) continue;
       if (t.add_row_btn.Contains(doc_pt)) {
-        shared_->controller.Word().InsertTableRow(t.block_index, t.row_count > 0 ? t.row_count - 1 : 0, true);
+        if (execute) {
+          shared_->controller.Word().InsertTableRow(t.block_index, t.row_count > 0 ? t.row_count - 1 : 0, true);
+        }
         return true;
       }
       if (t.add_col_btn.Contains(doc_pt)) {
-        shared_->controller.Word().InsertTableColumn(t.block_index, t.col_count > 0 ? t.col_count - 1 : 0, true);
+        if (execute) {
+          shared_->controller.Word().InsertTableColumn(t.block_index, t.col_count > 0 ? t.col_count - 1 : 0, true);
+        }
         return true;
       }
     }
@@ -3721,12 +3725,12 @@ public:
     const bool is_touch = (event.device_kind == PointerDeviceKind::Touch);
     if (is_touch && event.type == PointerEventType::Down) {
       const bool second_finger =
-          (pending_touch_tap_.has_value() && pending_touch_tap_->pointer_id != event.pointer_id) ||
+          (pending_tap_.has_value() && pending_tap_->pointer_id != event.pointer_id) ||
           (drag_pointer_id_.has_value() && *drag_pointer_id_ != event.pointer_id) ||
           (resize_drag_.has_value() && resize_drag_->pointer_id != event.pointer_id) ||
           (visual_resize_drag_.has_value() && visual_resize_drag_->pointer_id != event.pointer_id);
       if (second_finger) {
-        pending_touch_tap_.reset();
+        pending_tap_.reset();
         resize_drag_.reset();
         visual_resize_drag_.reset();
         drag_pointer_id_.reset();
@@ -3734,41 +3738,140 @@ public:
       }
     }
 
-    if (pending_touch_tap_ &&
-        (pending_touch_tap_->pointer_id == event.pointer_id || event.type == PointerEventType::Cancel)) {
-      if (event.type == PointerEventType::Cancel) {
-        pending_touch_tap_.reset();
-        return PointerResult::Ignored;
+    auto record_click_count = [&](Point pos, bool touch) {
+      const auto now = std::chrono::steady_clock::now();
+      const double ms = std::chrono::duration<double, std::milli>(now - last_click_time_).count();
+      const float cdx = pos.x - last_click_pos_.x;
+      const float cdy = pos.y - last_click_pos_.y;
+      click_count_ = (ms < 420.0 && (cdx * cdx + cdy * cdy) < (touch ? 400.0F : 36.0F))
+                         ? ((click_count_ % 3) + 1)
+                         : 1;
+      last_click_time_ = now;
+      last_click_pos_ = pos;
+    };
+
+    auto dispatch_tap = [&](Point pos, bool shift, bool ctrl_or_meta, bool touch) -> PointerResult {
+      if (shared_->callbacks.on_dismiss_selection_toolbar) {
+        shared_->callbacks.on_dismiss_selection_toolbar();
       }
-      const float cur_sx = shared_->scroll_x.Metrics().offset;
-      const float cur_sy = shared_->scroll.Metrics().offset;
-      const float sdx = std::fabs(cur_sx - pending_touch_tap_->down_scroll_x);
-      const float sdy = std::fabs(cur_sy - pending_touch_tap_->down_scroll_y);
-      if (event.type == PointerEventType::Move) {
-        const float dx = event.position.x - pending_touch_tap_->down_pos.x;
-        const float dy = event.position.y - pending_touch_tap_->down_pos.y;
-        if (dx * dx + dy * dy >= 25.0F || sdx > 1.0F || sdy > 1.0F) {
-          pending_touch_tap_.reset();
-          return PointerResult::Ignored;
-        }
-        return PointerResult::Observe;
+      if (client_->HandleChecklistOrLinkClick(pos, ctrl_or_meta)) {
+        InvalidatePaint();
+        return PointerResult::Handled;
       }
-      if (event.type == PointerEventType::Up) {
-        const PendingTouchTap tap = *pending_touch_tap_;
-        pending_touch_tap_.reset();
-        const float dx = event.position.x - tap.down_pos.x;
-        const float dy = event.position.y - tap.down_pos.y;
-        const double held_ms = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - tap.down_time).count();
-        const bool clean_tap = (dx * dx + dy * dy < 25.0F) &&
-                               (sdx < 1.0F && sdy < 1.0F) &&
-                               (held_ms < 360.0);
-        if (!clean_tap) {
-          return PointerResult::Ignored;
+      if (client_->HandleTableEdgeButtonClick(pos)) {
+        InvalidatePaint();
+        return PointerResult::Handled;
+      }
+      record_click_count(pos, touch);
+
+      const Point doc_pt = client_->NodeToDoc(pos);
+
+      // Double-click in page Header or Footer zone toggles Header/Footer edit mode on controller
+      if (shared_->options.editable && client_->Layout().page_mode && click_count_ == 2) {
+        for (const auto& pg : client_->Layout().pages) {
+          if (!pg.paper_rect.Contains(doc_pt)) continue;
+          if (doc_pt.y < pg.content_rect.y) {
+            client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::Header);
+            shared_->controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::Header);
+            InvalidatePaint();
+            return PointerResult::Handled;
+          }
+          if (doc_pt.y > pg.content_rect.y + pg.content_rect.height) {
+            client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::Footer);
+            shared_->controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::Footer);
+            InvalidatePaint();
+            return PointerResult::Handled;
+          }
+          if (shared_->controller.Word().HeaderFooterEditMode() != HeaderFooterEditTarget::None ||
+              client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None) {
+            client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::None);
+            shared_->controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::None);
+            InvalidatePaint();
+            return PointerResult::Handled;
+          }
         }
-        if (client_->HitTestEditableText(tap.down_pos)) {
+      }
+      if (client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None) {
+        return PointerResult::Handled;
+      }
+
+      // Hit-test Word Equations (single-click selects Word Content Control frame; double-click or chevron opens editor)
+      for (const auto& eq : client_->Layout().equations) {
+        if (!eq.bounds.Contains(doc_pt)) continue;
+        const std::size_t eq_blk = eq.block_index;
+        const std::size_t eq_idx = eq.expr_index;
+        const Rect eq_bounds = eq.bounds;
+        const bool hit_dropdown = eq.dropdown_rect.Contains(doc_pt);
+        const std::string eq_expr = eq.expression;
+        shared_->selected_equation = {eq_blk, eq_idx};
+        shared_->controller.Word().SelectBlock(eq_blk);
+        if (shared_->options.editable && shared_->callbacks.on_edit_equation &&
+            (click_count_ >= 2 || hit_dropdown)) {
+          const Point anchor_local = client_->DocToNode(Point{eq_bounds.x, eq_bounds.y + eq_bounds.height + 4.0F});
+          shared_->callbacks.on_edit_equation(eq_blk, eq_idx, eq_expr, node.LocalToWindow(anchor_local));
+        }
+        InvalidatePaint();
+        return PointerResult::Handled;
+      }
+      if (shared_->selected_equation.has_value()) {
+        shared_->selected_equation.reset();
+      }
+
+      // Hit-test visual blocks (Images / Charts / Videos / TOC / Shapes / ContentControls)
+      if (shared_->options.editable) {
+        for (const auto& vis : client_->Layout().visuals) {
+          if (vis.kind != BlockKind::Image && vis.kind != BlockKind::Chart &&
+              vis.kind != BlockKind::Video && vis.kind != BlockKind::Toc &&
+              vis.kind != BlockKind::Shape && vis.kind != BlockKind::ContentControl) continue;
+          if (!vis.bounds.Contains(doc_pt)) continue;
+          if (vis.kind == BlockKind::Toc && vis.toc) {
+            const auto& cur_lay = client_->Layout();
+            const float z = std::max(0.25F, cur_lay.zoom);
+            const Rect upd_btn{vis.bounds.x + vis.bounds.width - 66.0F * z, vis.bounds.y + 3.0F * z,
+                               62.0F * z, 19.0F * z};
+            if (shared_->options.editable && upd_btn.Contains(doc_pt)) {
+              shared_->controller.Word().UpdateTableOfContents();
+              InvalidatePaint();
+              return PointerResult::Handled;
+            }
+            const float entries_top = vis.bounds.y + 30.0F * z;
+            if (doc_pt.y >= entries_top && !vis.toc->entries.empty()) {
+              const std::size_t row_i = static_cast<std::size_t>((doc_pt.y - entries_top) / (20.0F * z));
+              if (row_i < vis.toc->entries.size()) {
+                const std::size_t target_blk = vis.toc->entries[row_i].target_block_index;
+                shared_->controller.Word().SelectBlock(target_blk);
+                if (auto ps = cur_lay.FindParagraphSlot(target_blk)) {
+                  (void)shared_->scroll.ScrollTo(std::max(0.0F, cur_lay.slots[*ps].box_rect.y - 40.0F));
+                }
+                InvalidatePaint();
+                return PointerResult::Handled;
+              }
+            }
+          }
+          shared_->controller.Word().SelectBlock(vis.block_index);
+          if (vis.kind == BlockKind::ContentControl && vis.content_control &&
+              vis.content_control->kind == ContentControlKind::CheckBox) {
+            shared_->controller.Word().ToggleContentControlCheck(vis.block_index);
+          }
+          if (vis.kind == BlockKind::Video && vis.video && shared_->callbacks.on_play_video) {
+            const float z = std::max(0.25F, client_->Layout().zoom);
+            const Point ctr{vis.bounds.x + vis.bounds.width * 0.5F,
+                            vis.bounds.y + (vis.bounds.height - 28.0F * z) * 0.5F};
+            const float vdx = doc_pt.x - ctr.x;
+            const float vdy = doc_pt.y - ctr.y;
+            if (click_count_ >= 2 || (vdx * vdx + vdy * vdy <= (26.0F * z) * (26.0F * z))) {
+              shared_->callbacks.on_play_video(*vis.video, node.LocalToWindow(pos));
+            }
+          }
+          InvalidatePaint();
+          return PointerResult::Handled;
+        }
+      }
+
+      if (touch) {
+        if (client_->HitTestEditableText(pos)) {
           (void)shared_->editor_handle.RequestFocus(false);
-          client_->SelectAtPoint(tap.down_pos, tap.shift, tap.click_count);
+          client_->SelectAtPoint(pos, shift, click_count_);
           if (shared_->options.editable) {
             shared_->window.ShowKeyboard();
           }
@@ -3778,7 +3881,46 @@ public:
           return PointerResult::Handled;
         }
         shared_->window.HideKeyboard();
+        InvalidatePaint();
         return PointerResult::Handled;
+      }
+      return PointerResult::Handled;
+    };
+
+    if (pending_tap_ &&
+        (pending_tap_->pointer_id == event.pointer_id || event.type == PointerEventType::Cancel)) {
+      if (event.type == PointerEventType::Cancel) {
+        pending_tap_.reset();
+        return PointerResult::Ignored;
+      }
+      const float cur_sx = shared_->scroll_x.Metrics().offset;
+      const float cur_sy = shared_->scroll.Metrics().offset;
+      const float sdx = std::fabs(cur_sx - pending_tap_->down_scroll_x);
+      const float sdy = std::fabs(cur_sy - pending_tap_->down_scroll_y);
+      const float slop_sq = pending_tap_->is_touch ? 64.0F : 36.0F;
+      if (event.type == PointerEventType::Move) {
+        const float dx = event.position.x - pending_tap_->down_pos.x;
+        const float dy = event.position.y - pending_tap_->down_pos.y;
+        if (dx * dx + dy * dy >= slop_sq || sdx > 1.0F || sdy > 1.0F) {
+          pending_tap_.reset();
+          return PointerResult::Ignored;
+        }
+        return PointerResult::Observe;
+      }
+      if (event.type == PointerEventType::Up) {
+        const PendingTap tap = *pending_tap_;
+        pending_tap_.reset();
+        const float dx = event.position.x - tap.down_pos.x;
+        const float dy = event.position.y - tap.down_pos.y;
+        const double held_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - tap.down_time).count();
+        const bool clean_tap = (dx * dx + dy * dy < slop_sq) &&
+                               (sdx < 1.0F && sdy < 1.0F) &&
+                               (!tap.is_touch || held_ms < 360.0);
+        if (!clean_tap) {
+          return PointerResult::Ignored;
+        }
+        return dispatch_tap(tap.down_pos, tap.shift, tap.ctrl_or_meta, tap.is_touch);
       }
     }
 
@@ -3786,28 +3928,71 @@ public:
       resize_drag_.reset();
       visual_resize_drag_.reset();
       drag_pointer_id_.reset();
-      pending_touch_tap_.reset();
+      pending_tap_.reset();
       if (event.changed_button == PointerButton::Secondary) {
         client_->PrepareRightClickTarget(event.position);
         InvalidatePaint();
         return PointerResult::Ignored;
       }
       if (event.changed_button == PointerButton::Primary || event.changed_button == PointerButton::None) {
-        if (shared_->callbacks.on_dismiss_selection_toolbar) {
-          shared_->callbacks.on_dismiss_selection_toolbar();
-        }
-        if (client_->HandleChecklistOrLinkClick(event.position, event.modifiers.control || event.modifiers.meta)) {
-          InvalidatePaint();
-          return PointerResult::Handled;
-        }
-        if (client_->HandleTableEdgeButtonClick(event.position)) {
-          InvalidatePaint();
-          return PointerResult::Handled;
-        }
-        // Hit-test table column dividers and row bottom edges for interactive drag-to-resize
+        const Point doc_pt = client_->NodeToDoc(event.position);
+        // Active resize handles on an already-selected visual block may begin drag-resize immediately
+        // (committed only on Up; Cancel discards with zero document mutation).
         if (shared_->options.editable) {
-          const Point doc_pt = client_->NodeToDoc(event.position);
-          const float hit_slop = is_touch ? 12.0F : 4.5F;
+          const std::size_t sel_blk = shared_->controller.Word().SelectedBlockIndex();
+          for (const auto& vis : client_->Layout().visuals) {
+            if (vis.block_index != sel_blk ||
+                (vis.kind != BlockKind::Image && vis.kind != BlockKind::Chart && vis.kind != BlockKind::Video)) {
+              continue;
+            }
+            const Rect& b = vis.bounds;
+            const std::array<Point, 8> handles = {{
+                {b.x, b.y}, {b.x + b.width * 0.5F, b.y}, {b.x + b.width, b.y},
+                {b.x + b.width, b.y + b.height * 0.5F}, {b.x + b.width, b.y + b.height},
+                {b.x + b.width * 0.5F, b.y + b.height}, {b.x, b.y + b.height}, {b.x, b.y + b.height * 0.5F},
+            }};
+            const float vhandle_slop = is_touch ? 14.0F : 7.0F;
+            for (std::size_t hi = 0; hi < handles.size(); ++hi) {
+              if (std::fabs(doc_pt.x - handles[hi].x) <= vhandle_slop &&
+                  std::fabs(doc_pt.y - handles[hi].y) <= vhandle_slop) {
+                visual_resize_drag_ = VisualResizeDrag{
+                    .pointer_id = event.pointer_id,
+                    .block_index = vis.block_index,
+                    .kind = vis.kind,
+                    .handle_idx = hi,
+                    .start_doc_pt = doc_pt,
+                    .orig_bounds = b,
+                    .cur_bounds = b,
+                };
+                SetCursor(CursorForVisualHandle(hi));
+                InvalidatePaint();
+                return PointerResult::Capture;
+              }
+            }
+          }
+        }
+
+        auto defer_tap = [&](bool touch) -> PointerResult {
+          pending_tap_ = PendingTap{
+              .pointer_id = event.pointer_id,
+              .down_pos = event.position,
+              .down_scroll_x = shared_->scroll_x.Metrics().offset,
+              .down_scroll_y = shared_->scroll.Metrics().offset,
+              .down_time = std::chrono::steady_clock::now(),
+              .shift = event.modifiers.shift,
+              .ctrl_or_meta = event.modifiers.control || event.modifiers.meta,
+              .is_touch = touch,
+          };
+          return PointerResult::Observe;
+        };
+
+        // Touch: never run click actions, focus requests, or selection changes on Down so SDK momentum
+        // interruption (Down -> Cancel), scroll takeover, and pinch zoom remain completely side-effect-free.
+        if (is_touch) return defer_tap(true);
+
+        // Mouse: table column/row divider drag-resize (commits only on Up; Cancel discards)
+        if (shared_->options.editable) {
+          constexpr float hit_slop = 4.5F;
           for (const auto& tm : client_->Layout().tables) {
             if (doc_pt.y >= tm.bounds.y && doc_pt.y <= tm.bounds.y + tm.bounds.height) {
               for (std::size_t c = 0; c < tm.col_widths.size() && c + 1 < tm.col_x.size(); ++c) {
@@ -3849,163 +4034,45 @@ public:
             }
           }
         }
-        const auto now = std::chrono::steady_clock::now();
-        const double ms = std::chrono::duration<double, std::milli>(now - last_click_time_).count();
-        const float dx = event.position.x - last_click_pos_.x;
-        const float dy = event.position.y - last_click_pos_.y;
-        if (ms < 420.0 && (dx * dx + dy * dy) < 36.0F) {
-          click_count_ = (click_count_ % 3) + 1;
-        } else {
-          click_count_ = 1;
-        }
-        last_click_time_ = now;
-        last_click_pos_ = event.position;
 
-        const Point doc_pt = client_->NodeToDoc(event.position);
-
-        // Double-click in page Header or Footer zone toggles Header/Footer edit mode on controller
-        if (shared_->options.editable && client_->Layout().page_mode && click_count_ == 2) {
-          for (const auto& pg : client_->Layout().pages) {
-            if (!pg.paper_rect.Contains(doc_pt)) continue;
-            if (doc_pt.y < pg.content_rect.y) {
-              client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::Header);
-              shared_->controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::Header);
-              InvalidatePaint();
-              return PointerResult::Handled;
-            }
-            if (doc_pt.y > pg.content_rect.y + pg.content_rect.height) {
-              client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::Footer);
-              shared_->controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::Footer);
-              InvalidatePaint();
-              return PointerResult::Handled;
-            }
-            if (shared_->controller.Word().HeaderFooterEditMode() != HeaderFooterEditTarget::None ||
-                client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None) {
-              client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::None);
-              shared_->controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::None);
-              InvalidatePaint();
-              return PointerResult::Handled;
+        // Mouse: check if pressing a non-text-drag target (checklist/link, table edge button, header/footer,
+        // equation, or visual block); defer click activation to Up so Down -> Cancel never fires clicks.
+        const bool is_click_target = [&]() -> bool {
+          if (client_->HandleChecklistOrLinkClick(event.position, event.modifiers.control || event.modifiers.meta, false) ||
+              client_->HandleTableEdgeButtonClick(event.position, false) ||
+              client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None) {
+            return true;
+          }
+          if (shared_->options.editable && client_->Layout().page_mode) {
+            for (const auto& pg : client_->Layout().pages) {
+              if (pg.paper_rect.Contains(doc_pt) &&
+                  (doc_pt.y < pg.content_rect.y || doc_pt.y > pg.content_rect.y + pg.content_rect.height)) {
+                return true;
+              }
             }
           }
-        }
-        if (client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None) {
-          return PointerResult::Handled;
-        }
-
-        // Hit-test Word Equations (single-click selects Word Content Control frame; double-click or chevron opens editor)
-        for (const auto& eq : client_->Layout().equations) {
-          if (!eq.bounds.Contains(doc_pt)) continue;
-          const std::size_t eq_blk = eq.block_index;
-          const std::size_t eq_idx = eq.expr_index;
-          const Rect eq_bounds = eq.bounds;
-          const bool hit_dropdown = eq.dropdown_rect.Contains(doc_pt);
-          const std::string eq_expr = eq.expression;
-          shared_->selected_equation = {eq_blk, eq_idx};
-          shared_->controller.Word().SelectBlock(eq_blk);
-          if (shared_->options.editable && shared_->callbacks.on_edit_equation &&
-              (click_count_ >= 2 || hit_dropdown)) {
-            const Point anchor_local = client_->DocToNode(Point{eq_bounds.x, eq_bounds.y + eq_bounds.height + 4.0F});
-            shared_->callbacks.on_edit_equation(eq_blk, eq_idx, eq_expr, node.LocalToWindow(anchor_local));
+          for (const auto& eq : client_->Layout().equations) {
+            if (eq.bounds.Contains(doc_pt)) return true;
           }
-          InvalidatePaint();
-          return PointerResult::Handled;
-        }
-        if (shared_->selected_equation.has_value()) {
-          shared_->selected_equation.reset();
-        }
-
-        // Hit-test 8 resize handles and body of visual blocks (Images / Charts / Videos / TOC / Shapes / ContentControls)
-        if (shared_->options.editable) {
-          const std::size_t sel_blk = shared_->controller.Word().SelectedBlockIndex();
-          for (const auto& vis : client_->Layout().visuals) {
-            if (vis.kind != BlockKind::Image && vis.kind != BlockKind::Chart &&
-                vis.kind != BlockKind::Video && vis.kind != BlockKind::Toc &&
-                vis.kind != BlockKind::Shape && vis.kind != BlockKind::ContentControl) continue;
-            if (vis.block_index == sel_blk && vis.kind != BlockKind::Toc && vis.kind != BlockKind::ContentControl &&
-                vis.kind != BlockKind::Shape) {
-              const Rect& b = vis.bounds;
-              const std::array<Point, 8> handles = {{
-                  {b.x, b.y}, {b.x + b.width * 0.5F, b.y}, {b.x + b.width, b.y},
-                  {b.x + b.width, b.y + b.height * 0.5F}, {b.x + b.width, b.y + b.height},
-                  {b.x + b.width * 0.5F, b.y + b.height}, {b.x, b.y + b.height}, {b.x, b.y + b.height * 0.5F},
-              }};
-              const float vhandle_slop = is_touch ? 14.0F : 7.0F;
-              for (std::size_t hi = 0; hi < handles.size(); ++hi) {
-                if (std::fabs(doc_pt.x - handles[hi].x) <= vhandle_slop &&
-                    std::fabs(doc_pt.y - handles[hi].y) <= vhandle_slop) {
-                  visual_resize_drag_ = VisualResizeDrag{
-                      .pointer_id = event.pointer_id,
-                      .block_index = vis.block_index,
-                      .kind = vis.kind,
-                      .handle_idx = hi,
-                      .start_doc_pt = doc_pt,
-                      .orig_bounds = b,
-                      .cur_bounds = b,
-                  };
-                  SetCursor(CursorForVisualHandle(hi));
-                  InvalidatePaint();
-                  return PointerResult::Capture;
-                }
+          if (shared_->options.editable) {
+            for (const auto& vis : client_->Layout().visuals) {
+              if ((vis.kind == BlockKind::Image || vis.kind == BlockKind::Chart ||
+                   vis.kind == BlockKind::Video || vis.kind == BlockKind::Toc ||
+                   vis.kind == BlockKind::Shape || vis.kind == BlockKind::ContentControl) &&
+                  vis.bounds.Contains(doc_pt)) {
+                return true;
               }
             }
-            if (vis.bounds.Contains(doc_pt)) {
-              if (vis.kind == BlockKind::Toc && vis.toc) {
-                const auto& cur_lay = client_->Layout();
-                const float z = std::max(0.25F, cur_lay.zoom);
-                const Rect upd_btn{vis.bounds.x + vis.bounds.width - 66.0F * z, vis.bounds.y + 3.0F * z,
-                                   62.0F * z, 19.0F * z};
-                if (shared_->options.editable && upd_btn.Contains(doc_pt)) {
-                  shared_->controller.Word().UpdateTableOfContents();
-                  InvalidatePaint();
-                  return PointerResult::Handled;
-                }
-                const float entries_top = vis.bounds.y + 30.0F * z;
-                if (doc_pt.y >= entries_top && !vis.toc->entries.empty()) {
-                  const std::size_t row_i = static_cast<std::size_t>((doc_pt.y - entries_top) / (20.0F * z));
-                  if (row_i < vis.toc->entries.size()) {
-                    const std::size_t target_blk = vis.toc->entries[row_i].target_block_index;
-                    shared_->controller.Word().SelectBlock(target_blk);
-                    if (auto ps = cur_lay.FindParagraphSlot(target_blk)) {
-                      (void)shared_->scroll.ScrollTo(std::max(0.0F, cur_lay.slots[*ps].box_rect.y - 40.0F));
-                    }
-                    InvalidatePaint();
-                    return PointerResult::Handled;
-                  }
-                }
-              }
-              shared_->controller.Word().SelectBlock(vis.block_index);
-              if (vis.kind == BlockKind::ContentControl && vis.content_control &&
-                  vis.content_control->kind == ContentControlKind::CheckBox) {
-                shared_->controller.Word().ToggleContentControlCheck(vis.block_index);
-              }
-              if (vis.kind == BlockKind::Video && vis.video && shared_->callbacks.on_play_video) {
-                const float z = std::max(0.25F, client_->Layout().zoom);
-                const Point ctr{vis.bounds.x + vis.bounds.width * 0.5F,
-                                vis.bounds.y + (vis.bounds.height - 28.0F * z) * 0.5F};
-                const float vdx = doc_pt.x - ctr.x;
-                const float vdy = doc_pt.y - ctr.y;
-                if (click_count_ >= 2 || (vdx * vdx + vdy * vdy <= (26.0F * z) * (26.0F * z))) {
-                  shared_->callbacks.on_play_video(*vis.video, node.LocalToWindow(event.position));
-                }
-              }
-              InvalidatePaint();
-              return PointerResult::Handled;
-            }
           }
-        }
+          return false;
+        }();
+        if (is_click_target) return defer_tap(false);
 
-        if (is_touch) {
-          pending_touch_tap_ = PendingTouchTap{
-              .pointer_id = event.pointer_id,
-              .down_pos = event.position,
-              .down_scroll_x = shared_->scroll_x.Metrics().offset,
-              .down_scroll_y = shared_->scroll.Metrics().offset,
-              .down_time = std::chrono::steady_clock::now(),
-              .click_count = click_count_,
-              .shift = event.modifiers.shift,
-          };
-          return PointerResult::Observe;
+        if (shared_->callbacks.on_dismiss_selection_toolbar) {
+          shared_->callbacks.on_dismiss_selection_toolbar();
         }
+        shared_->selected_equation.reset();
+        record_click_count(event.position, false);
 
         drag_pointer_id_ = event.pointer_id;
         drag_pos_ = event.position;
@@ -4164,7 +4231,7 @@ public:
     caret_visible_ = focused;
     shared_->controller.Word().SetTypingCaretMode(focused && shared_->options.editable);
     if (!focused) {
-      pending_touch_tap_.reset();
+      pending_tap_.reset();
       resize_drag_.reset();
       visual_resize_drag_.reset();
       drag_pointer_id_.reset();
@@ -5173,16 +5240,17 @@ private:
   int click_count_ = 0;
   std::optional<double> blink_start_;
   bool caret_visible_ = true;
-  struct PendingTouchTap {
+  struct PendingTap {
     std::int64_t pointer_id = 0;
     Point down_pos{};
     float down_scroll_x = 0.0F;
     float down_scroll_y = 0.0F;
     std::chrono::steady_clock::time_point down_time{};
-    int click_count = 1;
     bool shift = false;
+    bool ctrl_or_meta = false;
+    bool is_touch = false;
   };
-  std::optional<PendingTouchTap> pending_touch_tap_;
+  std::optional<PendingTap> pending_tap_;
   struct PendingZoomScroll {
     float target_x = 0.0F;
     float target_y = 0.0F;

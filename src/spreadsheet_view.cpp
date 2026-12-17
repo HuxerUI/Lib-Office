@@ -492,6 +492,262 @@ public:
     const float sx = std::clamp<float>(shared_->scroll_x, 0.0F, m.max_scroll_x);
     const float sy = std::clamp<float>(shared_->scroll_y, 0.0F, m.max_scroll_y);
 
+    const Rect chart_clip{m.row_hdr_w, m.col_hdr_h,
+                          std::max(0.0F, cb.width - m.row_hdr_w - 12.0F),
+                          std::max(0.0F, cb.height - m.col_hdr_h - 12.0F)};
+
+    auto select_or_edit_cell = [&](std::uint32_t target_r, std::uint32_t target_c,
+                                   const MergedRange* mr, bool shift,
+                                   std::uint32_t* out_anchor_r = nullptr,
+                                   std::uint32_t* out_anchor_c = nullptr) -> bool {
+      const auto now = std::chrono::steady_clock::now();
+      const double ms = std::chrono::duration<double, std::milli>(now - last_click_time_).count();
+      const bool is_double = (ms < 420.0 && target_r == last_click_r_ && target_c == last_click_c_);
+      last_click_time_ = now;
+      last_click_r_ = target_r;
+      last_click_c_ = target_c;
+      if (is_double && shared_->options.editable) {
+        shared_->controller.Spreadsheet().SelectCell(target_r, target_c);
+        BeginInlineEdit(target_r, target_c, ws,
+                        shared_->controller.Spreadsheet().ActiveFormulaBarText(), m, sx, sy);
+        return true;
+      }
+      CancelInlineEdit();
+      const CellSelection cur = shared_->controller.Spreadsheet().ActiveCellSelection();
+      if (out_anchor_r) *out_anchor_r = shift ? cur.anchor_row : target_r;
+      if (out_anchor_c) *out_anchor_c = shift ? cur.anchor_col : target_c;
+      if (shift) {
+        shared_->controller.Spreadsheet().SelectRange({{cur.anchor_row, cur.anchor_col}, {target_r, target_c}});
+      } else if (mr) {
+        shared_->controller.Spreadsheet().SelectRange({{mr->start_row, mr->start_col}, {mr->end_row, mr->end_col}});
+      } else {
+        shared_->controller.Spreadsheet().SelectCell(target_r, target_c);
+      }
+      return false;
+    };
+
+    auto try_start_chart_resize = [&](std::size_t ci, std::int64_t pointer_id, Point pos,
+                                      const Rect& cr, float edge_slop) -> bool {
+      const bool near_r = (cr.x + cr.width - pos.x) <= edge_slop;
+      const bool near_b = (cr.y + cr.height - pos.y) <= edge_slop;
+      if (!near_r && !near_b) return false;
+      drag_mode_ = (near_r && near_b) ? DragMode::ResizeChartSE
+                                      : (near_r ? DragMode::ResizeChartE : DragMode::ResizeChartS);
+      drag_pointer_id_ = pointer_id;
+      drag_chart_index_ = ci;
+      drag_chart_start_pt_ = pos;
+      drag_chart_orig_w_ = ws.charts[ci].width_pt;
+      drag_chart_orig_h_ = ws.charts[ci].height_pt;
+      drag_chart_live_w_ = drag_chart_orig_w_;
+      drag_chart_live_h_ = drag_chart_orig_h_;
+      SetCursor(CursorForDragMode(drag_mode_));
+      dirty_paint_ = true;
+      InvalidatePaint();
+      return true;
+    };
+
+    auto try_start_fill_drag = [&](std::int64_t pointer_id, Point pos, float fill_slop, bool touch) -> bool {
+      const CellSelection cur = shared_->controller.Spreadsheet().ActiveCellSelection();
+      const std::uint32_t r0 = std::min(cur.anchor_row, cur.end_row);
+      const std::uint32_t r1 = std::max(cur.anchor_row, cur.end_row);
+      const std::uint32_t c0 = std::min(cur.anchor_col, cur.end_col);
+      const std::uint32_t c1 = std::max(cur.anchor_col, cur.end_col);
+      const float hx = CellRightX(c1, m, sx, c1 <= m.frozen_cols);
+      const float hy = CellBottomY(r1, m, sy, r1 <= m.frozen_rows);
+      if (std::fabs(pos.x - hx) > fill_slop || std::fabs(pos.y - hy) > fill_slop) return false;
+      if (!touch) CancelInlineEdit();
+      drag_mode_ = DragMode::FillHandle;
+      drag_pointer_id_ = pointer_id;
+      fill_src_r0_ = fill_dst_r0_ = r0;
+      fill_src_c0_ = fill_dst_c0_ = c0;
+      fill_src_r1_ = fill_dst_r1_ = r1;
+      fill_src_c1_ = fill_dst_c1_ = c1;
+      last_drag_r_ = r1;
+      last_drag_c_ = c1;
+      drag_pos_ = pos;
+      SetCursor(PointerCursorKind::Crosshair);
+      dirty_paint_ = true;
+      InvalidatePaint();
+      return true;
+    };
+
+    auto dispatch_grid_tap = [&](Point pos, bool shift, bool ctrl_or_meta) -> PointerResult {
+      // 0b. Floating embedded worksheet chart buttons / tap-select / double-tap edit
+      if (!ws.charts.empty() && chart_clip.Contains(pos)) {
+        for (std::size_t ci = ws.charts.size(); ci-- > 0;) {
+          const Rect cr = ChartCardRect(ws.charts[ci], m, sx, sy);
+          if (!cr.Contains(pos)) continue;
+          CancelInlineEdit();
+          selected_chart_index_ = ci;
+          const Rect close_btn{cr.x + cr.width - 24.0F, cr.y + 5.0F, 18.0F, 18.0F};
+          if (shared_->options.editable && close_btn.Contains(pos)) {
+            selected_chart_index_.reset();
+            shared_->controller.Spreadsheet().RemoveSheetChart(ci);
+            dirty_paint_ = true;
+            InvalidatePaint();
+            return PointerResult::Handled;
+          }
+          const Rect kind_btn{cr.x + cr.width - 74.0F, cr.y + 5.0F, 46.0F, 18.0F};
+          if (shared_->options.editable && kind_btn.Contains(pos)) {
+            const ChartKind cur = ws.charts[ci].kind;
+            ChartKind next = ChartKind::Bar;
+            switch (cur) {
+              case ChartKind::Bar: next = ChartKind::Line; break;
+              case ChartKind::Line: next = ChartKind::Area; break;
+              case ChartKind::Area: next = ChartKind::Scatter; break;
+              case ChartKind::Scatter: next = ChartKind::Pie; break;
+              case ChartKind::Pie: next = ChartKind::Doughnut; break;
+              case ChartKind::Doughnut: next = ChartKind::Radar; break;
+              case ChartKind::Radar: next = ChartKind::Combo; break;
+              case ChartKind::Combo: next = ChartKind::Bar; break;
+            }
+            shared_->controller.Spreadsheet().SetSheetChartKind(ci, next);
+            dirty_paint_ = true;
+            InvalidatePaint();
+            return PointerResult::Handled;
+          }
+          const Rect edit_btn{cr.x + cr.width - 116.0F, cr.y + 5.0F, 38.0F, 18.0F};
+          if (shared_->options.editable && edit_btn.Contains(pos)) {
+            if (shared_->callbacks.on_edit_chart) {
+              shared_->callbacks.on_edit_chart(
+                  ci, node.LocalToWindow(Point{std::max(m.row_hdr_w, cr.x), std::max(m.col_hdr_h, cr.y + 30.0F)}));
+            }
+            dirty_paint_ = true;
+            InvalidatePaint();
+            return PointerResult::Handled;
+          }
+          if (shared_->options.editable) {
+            const auto now = std::chrono::steady_clock::now();
+            const double ms = std::chrono::duration<double, std::milli>(now - last_chart_click_time_).count();
+            const bool is_double = (ms < 420.0 && last_chart_click_idx_.has_value() && *last_chart_click_idx_ == ci);
+            last_chart_click_time_ = now;
+            last_chart_click_idx_ = ci;
+            if (is_double && shared_->callbacks.on_edit_chart) {
+              shared_->callbacks.on_edit_chart(
+                  ci, node.LocalToWindow(Point{std::max(m.row_hdr_w, cr.x), std::max(m.col_hdr_h, cr.y + 30.0F)}));
+            }
+          }
+          dirty_paint_ = true;
+          InvalidatePaint();
+          return PointerResult::Handled;
+        }
+      }
+      if (selected_chart_index_.has_value()) {
+        selected_chart_index_.reset();
+        dirty_paint_ = true;
+      }
+
+      // 0c. Formula Reference Pick mode
+      if (shared_->options.editable && shared_->controller.Spreadsheet().IsFormulaReferencePickActive()) {
+        if (auto cell = HitTestCell(pos, m, sx, sy)) {
+          const std::string ref = CellAddress::Format(cell->first, cell->second);
+          shared_->controller.Spreadsheet().AppendFormulaReference(ref);
+          dirty_paint_ = true;
+          InvalidatePaint();
+          return PointerResult::Handled;
+        }
+      }
+
+      (void)shared_->grid_handle.RequestFocus(false);
+
+      // 1. Top-left select-all corner
+      if (pos.x < m.row_hdr_w && pos.y < m.col_hdr_h) {
+        CancelInlineEdit();
+        shared_->controller.Spreadsheet().SelectRange(
+            {{1, 1}, {std::max<std::uint32_t>(1, ws.max_row), std::max<std::uint32_t>(1, ws.max_col)}});
+        dirty_paint_ = true;
+        InvalidatePaint();
+        return PointerResult::Handled;
+      }
+
+      // 2. Column header select / divider double-tap auto-fit
+      if (pos.y < m.col_hdr_h && pos.x >= m.row_hdr_w) {
+        CancelInlineEdit();
+        if (shared_->options.editable) {
+          if (auto col_edge = HitTestColDivider(pos.x, m, sx)) {
+            const auto now = std::chrono::steady_clock::now();
+            const double ms = std::chrono::duration<double, std::milli>(now - last_hdr_click_time_).count();
+            const bool is_double = (ms < 420.0 && last_hdr_click_col_ == *col_edge);
+            last_hdr_click_time_ = now;
+            last_hdr_click_col_ = *col_edge;
+            if (is_double) {
+              shared_->controller.Spreadsheet().AutoFitSheetColumn(*col_edge);
+              dirty_paint_ = true;
+              InvalidatePaint();
+              return PointerResult::Handled;
+            }
+          }
+        }
+        const std::uint32_t c = ColAtX(pos.x, m, sx);
+        shared_->controller.Spreadsheet().SelectRange({{1, c}, {std::max<std::uint32_t>(ws.max_row, 50U), c}});
+        dirty_paint_ = true;
+        InvalidatePaint();
+        return PointerResult::Handled;
+      }
+
+      // 3. Row header select / divider double-tap auto-fit
+      if (pos.x < m.row_hdr_w && pos.y >= m.col_hdr_h) {
+        CancelInlineEdit();
+        if (shared_->options.editable) {
+          if (auto row_edge = HitTestRowDivider(pos.y, m, sy)) {
+            const auto now = std::chrono::steady_clock::now();
+            const double ms = std::chrono::duration<double, std::milli>(now - last_row_hdr_click_time_).count();
+            const bool is_double = (ms < 420.0 && last_row_hdr_click_row_ == *row_edge);
+            last_row_hdr_click_time_ = now;
+            last_row_hdr_click_row_ = *row_edge;
+            if (is_double) {
+              shared_->controller.Spreadsheet().AutoFitSheetRow(*row_edge);
+              dirty_paint_ = true;
+              InvalidatePaint();
+              return PointerResult::Handled;
+            }
+          }
+        }
+        const std::uint32_t r = RowAtY(pos.y, m, sy);
+        shared_->controller.Spreadsheet().SelectRange({{r, 1}, {r, std::max<std::uint32_t>(ws.max_col, 16U)}});
+        dirty_paint_ = true;
+        InvalidatePaint();
+        return PointerResult::Handled;
+      }
+
+      // 5. Row 1 AutoFilter dropdown badge
+      if (!ws.auto_filter_ref.empty() && shared_->callbacks.on_filter_column) {
+        if (auto cell = HitTestCell(pos, m, sx, sy);
+            cell && cell->first == 1 && cell->second <= std::max<std::uint32_t>(ws.max_col, 1U)) {
+          const float cx_r = CellRightX(cell->second, m, sx, cell->second <= m.frozen_cols);
+          const float cy_b = CellBottomY(1, m, sy, m.frozen_rows >= 1);
+          if (pos.x >= cx_r - 20.0F && pos.x <= cx_r) {
+            CancelInlineEdit();
+            shared_->controller.Spreadsheet().SelectCell(1, cell->second);
+            shared_->callbacks.on_filter_column(cell->second, node.LocalToWindow(Point{cx_r - 18.0F, cy_b + 2.0F}));
+            return PointerResult::Handled;
+          }
+        }
+      }
+
+      // 6. Cell click / double-click / hyperlink
+      if (auto cell = HitTestCell(pos, m, sx, sy)) {
+        std::uint32_t target_r = cell->first;
+        std::uint32_t target_c = cell->second;
+        const MergedRange* mr = FindMergedRange(ws, target_r, target_c);
+        if (mr) {
+          target_r = mr->start_row;
+          target_c = mr->start_col;
+        }
+        if (ctrl_or_meta) {
+          if (const auto* link = ws.CellAt(target_r, target_c); link && !link->hyperlink.empty()) {
+            ControllerAccess::ActivateLink(shared_->controller, link->hyperlink);
+            return PointerResult::Handled;
+          }
+        }
+        (void)select_or_edit_cell(target_r, target_c, mr, shift);
+        dirty_paint_ = true;
+        InvalidatePaint();
+        return PointerResult::Handled;
+      }
+      return PointerResult::Handled;
+    };
+
     const bool is_touch = (event.device_kind == PointerDeviceKind::Touch);
     if (is_touch && event.type == PointerEventType::Down) {
       const bool second_finger =
@@ -511,12 +767,37 @@ public:
         touch_pending_.reset();
         return PointerResult::Ignored;
       }
+      const float slop_sq = touch_pending_->is_touch ? 64.0F : 36.0F;
       if (event.type == PointerEventType::Move) {
         if (!touch_pending_->panning) {
           const float dx = event.position.x - touch_pending_->down_pos.x;
           const float dy = event.position.y - touch_pending_->down_pos.y;
-          if (dx * dx + dy * dy < 64.0F) {
+          if (dx * dx + dy * dy < slop_sq) {
             return PointerResult::Observe;
+          }
+          if (!touch_pending_->is_touch) {
+            touch_pending_.reset();
+            return PointerResult::Ignored;
+          }
+          if (touch_pending_->chart_idx.has_value() && *touch_pending_->chart_idx < ws.charts.size() &&
+              shared_->options.editable && selected_chart_index_.has_value() &&
+              *selected_chart_index_ == *touch_pending_->chart_idx) {
+            const std::size_t ci = *touch_pending_->chart_idx;
+            const Point start_pt = touch_pending_->down_pos;
+            touch_pending_.reset();
+            CancelInlineEdit();
+            drag_mode_ = DragMode::MoveChart;
+            drag_pointer_id_ = event.pointer_id;
+            drag_chart_index_ = ci;
+            drag_chart_start_pt_ = start_pt;
+            drag_chart_orig_x_ = ws.charts[ci].anchor_x_pt;
+            drag_chart_orig_y_ = ws.charts[ci].anchor_y_pt;
+            drag_chart_live_x_ = drag_chart_orig_x_;
+            drag_chart_live_y_ = drag_chart_orig_y_;
+            SetCursor(PointerCursorKind::Move);
+            dirty_paint_ = true;
+            InvalidatePaint();
+            return PointerResult::Capture;
           }
           touch_pending_->panning = true;
           touch_pending_->last_pos = event.position;
@@ -536,33 +817,12 @@ public:
         const TouchCellPending pending = *touch_pending_;
         touch_pending_.reset();
         if (!pending.panning) {
-          (void)shared_->grid_handle.RequestFocus(false);
-          const auto now = std::chrono::steady_clock::now();
-          const double ms = std::chrono::duration<double, std::milli>(now - last_click_time_).count();
-          const bool same_cell = (pending.target_r == last_click_r_ && pending.target_c == last_click_c_);
-          const bool is_double = (ms < 420.0 && same_cell);
-          last_click_time_ = now;
-          last_click_r_ = pending.target_r;
-          last_click_c_ = pending.target_c;
-          if (is_double && shared_->options.editable) {
-            shared_->controller.Spreadsheet().SelectCell(pending.target_r, pending.target_c);
-            BeginInlineEdit(pending.target_r, pending.target_c, ws,
-                            shared_->controller.Spreadsheet().ActiveFormulaBarText(), m, sx, sy);
-            return PointerResult::Handled;
+          const float dx = event.position.x - pending.down_pos.x;
+          const float dy = event.position.y - pending.down_pos.y;
+          if (dx * dx + dy * dy >= slop_sq) {
+            return PointerResult::Ignored;
           }
-          CancelInlineEdit();
-          const CellSelection cur = shared_->controller.Spreadsheet().ActiveCellSelection();
-          if (pending.shift) {
-            shared_->controller.Spreadsheet().SelectRange({{cur.anchor_row, cur.anchor_col},
-                                                           {pending.target_r, pending.target_c}});
-          } else if (pending.has_merged) {
-            shared_->controller.Spreadsheet().SelectRange({{pending.mr.start_row, pending.mr.start_col},
-                                                           {pending.mr.end_row, pending.mr.end_col}});
-          } else {
-            shared_->controller.Spreadsheet().SelectCell(pending.target_r, pending.target_c);
-          }
-          dirty_paint_ = true;
-          InvalidatePaint();
+          return dispatch_grid_tap(pending.down_pos, pending.shift, pending.ctrl_or_meta);
         }
         return PointerResult::Handled;
       }
@@ -574,9 +834,6 @@ public:
       touch_pending_.reset();
       if (event.changed_button == PointerButton::Secondary) {
         CancelInlineEdit();
-        const Rect chart_clip{m.row_hdr_w, m.col_hdr_h,
-                              std::max(0.0F, cb.width - m.row_hdr_w - 12.0F),
-                              std::max(0.0F, cb.height - m.col_hdr_h - 12.0F)};
         bool hit_chart = false;
         if (!ws.charts.empty() && chart_clip.Contains(event.position)) {
           for (std::size_t ci = ws.charts.size(); ci-- > 0;) {
@@ -669,142 +926,93 @@ public:
           return PointerResult::Capture;
         }
 
-        // 0b. Floating embedded worksheet charts (top-most first: edit/kind/close, resize edges, double-click edit, drag anywhere)
-        const Rect chart_clip{m.row_hdr_w, m.col_hdr_h,
-                              std::max(0.0F, cb.width - m.row_hdr_w - 12.0F),
-                              std::max(0.0F, cb.height - m.col_hdr_h - 12.0F)};
+        auto defer_click = [&](bool touch, std::optional<std::size_t> hit_chart = std::nullopt) -> PointerResult {
+          touch_pending_ = TouchCellPending{
+              .pointer_id = event.pointer_id,
+              .down_pos = event.position,
+              .last_pos = event.position,
+              .shift = event.modifiers.shift,
+              .ctrl_or_meta = event.modifiers.control || event.modifiers.meta,
+              .is_touch = touch,
+              .panning = false,
+              .chart_idx = hit_chart,
+          };
+          return PointerResult::Observe;
+        };
+
+        // 0b. Floating embedded worksheet charts
         if (!ws.charts.empty() && chart_clip.Contains(event.position)) {
           for (std::size_t ci = ws.charts.size(); ci-- > 0;) {
             const Rect cr = ChartCardRect(ws.charts[ci], m, sx, sy);
             if (!cr.Contains(event.position)) continue;
-            CancelInlineEdit();
-            selected_chart_index_ = ci;
             const Rect close_btn{cr.x + cr.width - 24.0F, cr.y + 5.0F, 18.0F, 18.0F};
-            if (shared_->options.editable && close_btn.Contains(event.position)) {
-              selected_chart_index_.reset();
-              shared_->controller.Spreadsheet().RemoveSheetChart(ci);
-              dirty_paint_ = true;
-              InvalidatePaint();
-              return PointerResult::Handled;
-            }
             const Rect kind_btn{cr.x + cr.width - 74.0F, cr.y + 5.0F, 46.0F, 18.0F};
-            if (shared_->options.editable && kind_btn.Contains(event.position)) {
-              const ChartKind cur = ws.charts[ci].kind;
-              ChartKind next = ChartKind::Bar;
-              switch (cur) {
-                case ChartKind::Bar: next = ChartKind::Line; break;
-                case ChartKind::Line: next = ChartKind::Area; break;
-                case ChartKind::Area: next = ChartKind::Scatter; break;
-                case ChartKind::Scatter: next = ChartKind::Pie; break;
-                case ChartKind::Pie: next = ChartKind::Doughnut; break;
-                case ChartKind::Doughnut: next = ChartKind::Radar; break;
-                case ChartKind::Radar: next = ChartKind::Combo; break;
-                case ChartKind::Combo: next = ChartKind::Bar; break;
-              }
-              shared_->controller.Spreadsheet().SetSheetChartKind(ci, next);
-              dirty_paint_ = true;
-              InvalidatePaint();
-              return PointerResult::Handled;
-            }
             const Rect edit_btn{cr.x + cr.width - 116.0F, cr.y + 5.0F, 38.0F, 18.0F};
-            if (shared_->options.editable && edit_btn.Contains(event.position)) {
-              if (shared_->callbacks.on_edit_chart) {
-                shared_->callbacks.on_edit_chart(ci, node.LocalToWindow(Point{std::max(m.row_hdr_w, cr.x), std::max(m.col_hdr_h, cr.y + 30.0F)}));
-              }
-              dirty_paint_ = true;
-              InvalidatePaint();
-              return PointerResult::Handled;
-            }
-            if (shared_->options.editable) {
-              const float edge_slop = is_touch ? 16.0F : 9.0F;
-              const bool near_r = (cr.x + cr.width - event.position.x) <= edge_slop;
-              const bool near_b = (cr.y + cr.height - event.position.y) <= edge_slop;
-              if (near_r || near_b) {
-                drag_mode_ = (near_r && near_b) ? DragMode::ResizeChartSE
-                                                : (near_r ? DragMode::ResizeChartE : DragMode::ResizeChartS);
-                drag_pointer_id_ = event.pointer_id;
-                drag_chart_index_ = ci;
-                drag_chart_start_pt_ = event.position;
-                drag_chart_orig_w_ = ws.charts[ci].width_pt;
-                drag_chart_orig_h_ = ws.charts[ci].height_pt;
-                drag_chart_live_w_ = drag_chart_orig_w_;
-                drag_chart_live_h_ = drag_chart_orig_h_;
-                SetCursor(CursorForDragMode(drag_mode_));
-                dirty_paint_ = true;
-                InvalidatePaint();
+            const bool on_btn = close_btn.Contains(event.position) || kind_btn.Contains(event.position) ||
+                                edit_btn.Contains(event.position);
+            if (is_touch) {
+              if (shared_->options.editable && !on_btn && selected_chart_index_.has_value() &&
+                  *selected_chart_index_ == ci &&
+                  try_start_chart_resize(ci, event.pointer_id, event.position, cr, 16.0F)) {
                 return PointerResult::Capture;
               }
-              const auto now = std::chrono::steady_clock::now();
-              const double ms = std::chrono::duration<double, std::milli>(now - last_chart_click_time_).count();
-              const bool is_double = (ms < 420.0 && last_chart_click_idx_.has_value() && *last_chart_click_idx_ == ci);
-              last_chart_click_time_ = now;
-              last_chart_click_idx_ = ci;
-              if (is_double && shared_->callbacks.on_edit_chart) {
-                shared_->callbacks.on_edit_chart(ci, node.LocalToWindow(Point{std::max(m.row_hdr_w, cr.x), std::max(m.col_hdr_h, cr.y + 30.0F)}));
-                dirty_paint_ = true;
-                InvalidatePaint();
-                return PointerResult::Handled;
-              }
-              drag_mode_ = DragMode::MoveChart;
-              drag_pointer_id_ = event.pointer_id;
-              drag_chart_index_ = ci;
-              drag_chart_start_pt_ = event.position;
-              drag_chart_orig_x_ = ws.charts[ci].anchor_x_pt;
-              drag_chart_orig_y_ = ws.charts[ci].anchor_y_pt;
-              drag_chart_live_x_ = drag_chart_orig_x_;
-              drag_chart_live_y_ = drag_chart_orig_y_;
-              SetCursor(PointerCursorKind::Move);
-              dirty_paint_ = true;
-              InvalidatePaint();
+              return defer_click(true, ci);
+            }
+            if (!shared_->options.editable || on_btn) return defer_click(false, ci);
+            CancelInlineEdit();
+            selected_chart_index_ = ci;
+            if (try_start_chart_resize(ci, event.pointer_id, event.position, cr, 9.0F)) {
               return PointerResult::Capture;
             }
+            drag_mode_ = DragMode::MoveChart;
+            drag_pointer_id_ = event.pointer_id;
+            drag_chart_index_ = ci;
+            drag_chart_start_pt_ = event.position;
+            drag_chart_orig_x_ = ws.charts[ci].anchor_x_pt;
+            drag_chart_orig_y_ = ws.charts[ci].anchor_y_pt;
+            drag_chart_live_x_ = drag_chart_orig_x_;
+            drag_chart_live_y_ = drag_chart_orig_y_;
+            SetCursor(PointerCursorKind::Move);
             dirty_paint_ = true;
             InvalidatePaint();
-            return PointerResult::Handled;
+            return PointerResult::Capture;
           }
         }
+
+        // Touch: only active FillHandle captures immediately; all other taps observe on Down
+        // so SDK momentum cancel (Down -> Cancel), grid panning, and pinch zoom stay side-effect-free.
+        if (is_touch) {
+          if (shared_->options.editable && try_start_fill_drag(event.pointer_id, event.position, 16.0F, true)) {
+            return PointerResult::Capture;
+          }
+          return defer_click(true);
+        }
+
         if (selected_chart_index_.has_value()) {
           selected_chart_index_.reset();
           dirty_paint_ = true;
         }
 
-        // 0c. Formula Reference Pick mode: clicking a cell inserts its A1 ref into active "=" formula draft!
-        if (shared_->options.editable && shared_->controller.Spreadsheet().IsFormulaReferencePickActive()) {
-          if (auto cell = HitTestCell(event.position, m, sx, sy)) {
-            const std::string ref = CellAddress::Format(cell->first, cell->second);
-            shared_->controller.Spreadsheet().AppendFormulaReference(ref);
-            dirty_paint_ = true;
-            InvalidatePaint();
-            return PointerResult::Handled;
+        // Mouse non-drag clicks (Formula Reference Pick, select-all corner, AutoFilter badge) defer to Up.
+        if ((shared_->options.editable && shared_->controller.Spreadsheet().IsFormulaReferencePickActive() &&
+             HitTestCell(event.position, m, sx, sy)) ||
+            (event.position.x < m.row_hdr_w && event.position.y < m.col_hdr_h)) {
+          return defer_click(false);
+        }
+        if (!ws.auto_filter_ref.empty() && shared_->callbacks.on_filter_column) {
+          if (auto cell = HitTestCell(event.position, m, sx, sy);
+              cell && cell->first == 1 && cell->second <= std::max<std::uint32_t>(ws.max_col, 1U)) {
+            const float cx_r = CellRightX(cell->second, m, sx, cell->second <= m.frozen_cols);
+            if (event.position.x >= cx_r - 20.0F && event.position.x <= cx_r) return defer_click(false);
           }
         }
 
-        (void)shared_->grid_handle.RequestFocus(false);
-
-        // 1. Top-left select-all corner
-        if (event.position.x < m.row_hdr_w && event.position.y < m.col_hdr_h) {
-          CancelInlineEdit();
-          shared_->controller.Spreadsheet().SelectRange({{1, 1}, {std::max<std::uint32_t>(1, ws.max_row), std::max<std::uint32_t>(1, ws.max_col)}});
-          InvalidatePaint();
-          return PointerResult::Handled;
-        }
-
-        // 2. Column header border drag-resize / double-click auto-fit / select column
+        // Mouse column/row headers: divider drags capture immediately (committing resize/auto-fit on Up);
+        // header body clicks defer cleanly to Up.
         if (event.position.y < m.col_hdr_h && event.position.x >= m.row_hdr_w) {
-          CancelInlineEdit();
           if (shared_->options.editable) {
             if (auto col_edge = HitTestColDivider(event.position.x, m, sx)) {
-              const auto now = std::chrono::steady_clock::now();
-              const double ms = std::chrono::duration<double, std::milli>(now - last_hdr_click_time_).count();
-              const bool is_double = (ms < 420.0 && last_hdr_click_col_ == *col_edge);
-              last_hdr_click_time_ = now;
-              last_hdr_click_col_ = *col_edge;
-              if (is_double) {
-                shared_->controller.Spreadsheet().AutoFitSheetColumn(*col_edge);
-                dirty_paint_ = true;
-                InvalidatePaint();
-                return PointerResult::Handled;
-              }
+              CancelInlineEdit();
               drag_mode_ = DragMode::ResizeCol;
               drag_pointer_id_ = event.pointer_id;
               resize_index_ = *col_edge;
@@ -817,28 +1025,12 @@ public:
               return PointerResult::Capture;
             }
           }
-          const std::uint32_t c = ColAtX(event.position.x, m, sx);
-          shared_->controller.Spreadsheet().SelectRange({{1, c}, {std::max<std::uint32_t>(ws.max_row, 50U), c}});
-          InvalidatePaint();
-          return PointerResult::Handled;
+          return defer_click(false);
         }
-
-        // 3. Row header border drag-resize / double-click auto-fit / select row
         if (event.position.x < m.row_hdr_w && event.position.y >= m.col_hdr_h) {
-          CancelInlineEdit();
           if (shared_->options.editable) {
             if (auto row_edge = HitTestRowDivider(event.position.y, m, sy)) {
-              const auto now = std::chrono::steady_clock::now();
-              const double ms = std::chrono::duration<double, std::milli>(now - last_row_hdr_click_time_).count();
-              const bool is_double = (ms < 420.0 && last_row_hdr_click_row_ == *row_edge);
-              last_row_hdr_click_time_ = now;
-              last_row_hdr_click_row_ = *row_edge;
-              if (is_double) {
-                shared_->controller.Spreadsheet().AutoFitSheetRow(*row_edge);
-                dirty_paint_ = true;
-                InvalidatePaint();
-                return PointerResult::Handled;
-              }
+              CancelInlineEdit();
               drag_mode_ = DragMode::ResizeRow;
               drag_pointer_id_ = event.pointer_id;
               resize_index_ = *row_edge;
@@ -851,59 +1043,15 @@ public:
               return PointerResult::Capture;
             }
           }
-          const std::uint32_t r = RowAtY(event.position.y, m, sy);
-          shared_->controller.Spreadsheet().SelectRange({{r, 1}, {r, std::max<std::uint32_t>(ws.max_col, 16U)}});
-          InvalidatePaint();
-          return PointerResult::Handled;
+          return defer_click(false);
         }
 
-        // 4. Fill Handle hit-test on bottom-right corner of active selection
-        if (shared_->options.editable) {
-          const CellSelection cur = shared_->controller.Spreadsheet().ActiveCellSelection();
-          const std::uint32_t r0 = std::min(cur.anchor_row, cur.end_row);
-          const std::uint32_t r1 = std::max(cur.anchor_row, cur.end_row);
-          const std::uint32_t c0 = std::min(cur.anchor_col, cur.end_col);
-          const std::uint32_t c1 = std::max(cur.anchor_col, cur.end_col);
-          const float hx = CellRightX(c1, m, sx, c1 <= m.frozen_cols);
-          const float hy = CellBottomY(r1, m, sy, r1 <= m.frozen_rows);
-          const float fill_slop = is_touch ? 16.0F : 7.0F;
-          if (std::fabs(event.position.x - hx) <= fill_slop && std::fabs(event.position.y - hy) <= fill_slop) {
-            CancelInlineEdit();
-            drag_mode_ = DragMode::FillHandle;
-            drag_pointer_id_ = event.pointer_id;
-            fill_src_r0_ = r0;
-            fill_src_c0_ = c0;
-            fill_src_r1_ = r1;
-            fill_src_c1_ = c1;
-            fill_dst_r0_ = r0;
-            fill_dst_c0_ = c0;
-            fill_dst_r1_ = r1;
-            fill_dst_c1_ = c1;
-            last_drag_r_ = r1;
-            last_drag_c_ = c1;
-            drag_pos_ = event.position;
-            SetCursor(PointerCursorKind::Crosshair);
-            dirty_paint_ = true;
-            InvalidatePaint();
-            return PointerResult::Capture;
-          }
+        (void)shared_->grid_handle.RequestFocus(false);
+        if (shared_->options.editable && try_start_fill_drag(event.pointer_id, event.position, 7.0F, false)) {
+          return PointerResult::Capture;
         }
 
-        // 5. Row 1 AutoFilter dropdown badge hit-test
-        if (!ws.auto_filter_ref.empty() && shared_->callbacks.on_filter_column) {
-          if (auto cell = HitTestCell(event.position, m, sx, sy); cell && cell->first == 1 && cell->second <= std::max<std::uint32_t>(ws.max_col, 1U)) {
-            const float cx_r = CellRightX(cell->second, m, sx, cell->second <= m.frozen_cols);
-            const float cy_b = CellBottomY(1, m, sy, m.frozen_rows >= 1);
-            if (event.position.x >= cx_r - 20.0F && event.position.x <= cx_r) {
-              CancelInlineEdit();
-              shared_->controller.Spreadsheet().SelectCell(1, cell->second);
-              shared_->callbacks.on_filter_column(cell->second, node.LocalToWindow(Point{cx_r - 18.0F, cy_b + 2.0F}));
-              return PointerResult::Handled;
-            }
-          }
-        }
-
-        // 6. Cell click / double-click / drag-select
+        // Mouse cell click / double-click / drag-select
         if (auto cell = HitTestCell(event.position, m, sx, sy)) {
           std::uint32_t target_r = cell->first;
           std::uint32_t target_c = cell->second;
@@ -912,56 +1060,16 @@ public:
             target_r = mr->start_row;
             target_c = mr->start_col;
           }
-
           if (event.modifiers.control || event.modifiers.meta) {
             if (const auto* link = ws.CellAt(target_r, target_c); link && !link->hyperlink.empty()) {
-              ControllerAccess::ActivateLink(shared_->controller, link->hyperlink);
-              return PointerResult::Handled;
+              return defer_click(false);
             }
           }
-
-          if (is_touch) {
-            touch_pending_ = TouchCellPending{
-                .pointer_id = event.pointer_id,
-                .down_pos = event.position,
-                .last_pos = event.position,
-                .target_r = target_r,
-                .target_c = target_c,
-                .shift = event.modifiers.shift,
-                .has_merged = (mr != nullptr),
-                .mr = mr ? *mr : MergedRange{},
-                .panning = false,
-            };
-            return PointerResult::Observe;
-          }
-
-          const auto now = std::chrono::steady_clock::now();
-          const double ms = std::chrono::duration<double, std::milli>(now - last_click_time_).count();
-          const bool same_cell = (target_r == last_click_r_ && target_c == last_click_c_);
-          const bool is_double = (ms < 420.0 && same_cell);
-          last_click_time_ = now;
-          last_click_r_ = target_r;
-          last_click_c_ = target_c;
-
-          if (is_double && shared_->options.editable) {
-            shared_->controller.Spreadsheet().SelectCell(target_r, target_c);
-            BeginInlineEdit(target_r, target_c, ws, shared_->controller.Spreadsheet().ActiveFormulaBarText(), m, sx, sy);
+          if (select_or_edit_cell(target_r, target_c, mr, event.modifiers.shift, &drag_anchor_r_, &drag_anchor_c_)) {
             return PointerResult::Handled;
-          }
-
-          CancelInlineEdit();
-          const CellSelection cur = shared_->controller.Spreadsheet().ActiveCellSelection();
-          if (event.modifiers.shift) {
-            shared_->controller.Spreadsheet().SelectRange({{cur.anchor_row, cur.anchor_col}, {target_r, target_c}});
-          } else if (mr) {
-            shared_->controller.Spreadsheet().SelectRange({{mr->start_row, mr->start_col}, {mr->end_row, mr->end_col}});
-          } else {
-            shared_->controller.Spreadsheet().SelectCell(target_r, target_c);
           }
           drag_mode_ = DragMode::SelectRange;
           drag_pointer_id_ = event.pointer_id;
-          drag_anchor_r_ = event.modifiers.shift ? cur.anchor_row : target_r;
-          drag_anchor_c_ = event.modifiers.shift ? cur.anchor_col : target_c;
           last_drag_r_ = target_r;
           last_drag_c_ = target_c;
           drag_pos_ = event.position;
@@ -1064,13 +1172,43 @@ public:
         drag_pointer_id_.reset();
         if (event.type == PointerEventType::Up) {
           if (finished == DragMode::ResizeCol && resize_index_ > 0) {
-            shared_->controller.Spreadsheet().ResizeSheetColumn(resize_index_, static_cast<double>(live_resize_extent_ / m.zoom));
+            if (std::fabs(live_resize_extent_ - resize_start_extent_) > 0.5F) {
+              shared_->controller.Spreadsheet().ResizeSheetColumn(resize_index_, static_cast<double>(live_resize_extent_ / m.zoom));
+            } else {
+              const auto now = std::chrono::steady_clock::now();
+              const double ms = std::chrono::duration<double, std::milli>(now - last_hdr_click_time_).count();
+              const bool is_double = (ms < 420.0 && last_hdr_click_col_ == resize_index_);
+              last_hdr_click_time_ = now;
+              last_hdr_click_col_ = resize_index_;
+              if (is_double) shared_->controller.Spreadsheet().AutoFitSheetColumn(resize_index_);
+            }
           } else if (finished == DragMode::ResizeRow && resize_index_ > 0) {
-            shared_->controller.Spreadsheet().ResizeSheetRow(resize_index_, live_resize_extent_ * 0.75 / m.zoom);
+            if (std::fabs(live_resize_extent_ - resize_start_extent_) > 0.5F) {
+              shared_->controller.Spreadsheet().ResizeSheetRow(resize_index_, live_resize_extent_ * 0.75 / m.zoom);
+            } else {
+              const auto now = std::chrono::steady_clock::now();
+              const double ms = std::chrono::duration<double, std::milli>(now - last_row_hdr_click_time_).count();
+              const bool is_double = (ms < 420.0 && last_row_hdr_click_row_ == resize_index_);
+              last_row_hdr_click_time_ = now;
+              last_row_hdr_click_row_ = resize_index_;
+              if (is_double) shared_->controller.Spreadsheet().AutoFitSheetRow(resize_index_);
+            }
           } else if (finished == DragMode::MoveChart) {
             if (std::fabs(drag_chart_live_x_ - drag_chart_orig_x_) > 1.0 ||
                 std::fabs(drag_chart_live_y_ - drag_chart_orig_y_) > 1.0) {
               shared_->controller.Spreadsheet().MoveSheetChart(drag_chart_index_, drag_chart_live_x_, drag_chart_live_y_);
+            } else if (drag_chart_index_ < ws.charts.size()) {
+              const auto now = std::chrono::steady_clock::now();
+              const double ms = std::chrono::duration<double, std::milli>(now - last_chart_click_time_).count();
+              const bool is_double = (ms < 420.0 && last_chart_click_idx_.has_value() && *last_chart_click_idx_ == drag_chart_index_);
+              last_chart_click_time_ = now;
+              last_chart_click_idx_ = drag_chart_index_;
+              if (is_double && shared_->callbacks.on_edit_chart) {
+                const Rect cr = ChartCardRect(ws.charts[drag_chart_index_], m, sx, sy);
+                shared_->callbacks.on_edit_chart(
+                    drag_chart_index_,
+                    node.LocalToWindow(Point{std::max(m.row_hdr_w, cr.x), std::max(m.col_hdr_h, cr.y + 30.0F)}));
+              }
             }
           } else if (finished == DragMode::ResizeChartE || finished == DragMode::ResizeChartS ||
                      finished == DragMode::ResizeChartSE) {
@@ -2582,12 +2720,11 @@ private:
     std::int64_t pointer_id = 0;
     Point down_pos{};
     Point last_pos{};
-    std::uint32_t target_r = 1;
-    std::uint32_t target_c = 1;
     bool shift = false;
-    bool has_merged = false;
-    MergedRange mr{};
+    bool ctrl_or_meta = false;
+    bool is_touch = true;
     bool panning = false;
+    std::optional<std::size_t> chart_idx;
   };
   void WarmText(TextMeasurer& measurer, const GridTextKey& key, const TextStyle& style, float width,
                 TextLayoutOptions opts) {

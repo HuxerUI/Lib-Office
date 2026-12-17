@@ -4019,6 +4019,7 @@ View OfficeVideoPlayerPopoverBody(std::shared_ptr<const OfficeDocument> doc, Off
   auto player = media::UseMediaPlayer();
   auto progress = UseState(media::MediaPlaybackProgress{});
   auto notice = UseState(StringVariant{});
+  auto seek_pointer = UseState<std::optional<std::int64_t>>(std::nullopt);
 
   player.OnProgress([progress](const media::MediaPlaybackProgress& p) { progress = p; });
   player.OnError([notice](const media::MediaError& error) {
@@ -4111,10 +4112,25 @@ View OfficeVideoPlayerPopoverBody(std::shared_ptr<const OfficeDocument> doc, Off
       }
       p.DrawCircle({std::clamp(sz.width * frac, 4.0F, std::max(4.0F, sz.width - 4.0F)), cy}, 5.0F, pal.accent);
     }).With(Frame{.height = 14.0F}, PointerCursor(PointerCursorKind::Hand))
-        .On<ViewEvents::Pointer>([player, dur_s](const PointerEvent& ev) {
-          if (ev.type == PointerEventType::Down && dur_s > 0.05) {
-            const float f = std::clamp(ev.position.x / 420.0F, 0.0F, 1.0F);
-            (void)player.SeekTo(media::MediaTime{dur_s * static_cast<double>(f)});
+        .On<ViewEvents::Pointer>([player, dur_s, seek_pointer](const PointerEvent& ev) {
+          if (dur_s <= 0.05) return;
+          if (ev.type == PointerEventType::Cancel) {
+            seek_pointer = std::nullopt;
+            return;
+          }
+          if (ev.type == PointerEventType::Down &&
+              (ev.changed_button == PointerButton::Primary || ev.changed_button == PointerButton::None)) {
+            seek_pointer = ev.pointer_id;
+            return;
+          }
+          const std::optional<std::int64_t> active_id = seek_pointer;
+          if (!active_id.has_value() || *active_id != ev.pointer_id) return;
+          const float f = std::clamp(ev.position.x / 420.0F, 0.0F, 1.0F);
+          if (ev.type == PointerEventType::Move) {
+            (void)player.SeekTo(media::MediaTime{dur_s * static_cast<double>(f)}, media::MediaSeekMode::Fast);
+          } else if (ev.type == PointerEventType::Up) {
+            seek_pointer = std::nullopt;
+            (void)player.SeekTo(media::MediaTime{dur_s * static_cast<double>(f)}, media::MediaSeekMode::Default);
           }
         }),
     Row {

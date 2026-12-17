@@ -1290,9 +1290,15 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
   if (!doc || !doc->AsWorkbook()) return Row {}.With(Frame{.height = 30.0F});
 
   const std::size_t active = controller.Spreadsheet().ActiveSheetIndex();
+  struct TabPress {
+    std::int64_t pointer_id = 0;
+    std::size_t index = 0;
+    Point down_pos{};
+  };
   auto tab_popup = UsePopup();
   auto drag_from = UseState<std::optional<std::size_t>>(std::nullopt);
   auto drag_hover = UseState<std::optional<std::size_t>>(std::nullopt);
+  auto press_box = UseState(std::make_shared<std::optional<TabPress>>());
   Views tabs;
   tabs.Add(
       Row {
@@ -1305,7 +1311,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
   const std::optional<std::size_t> cur_hover = drag_hover;
   for (std::size_t i = 0; i < sheets.size(); ++i) {
     const bool is_cur = (i == active);
-    const bool is_dragging = (cur_drag.has_value() && *cur_drag == i);
+    const bool is_dragging = (cur_drag.has_value() && *cur_drag == i && cur_hover.has_value() && *cur_hover != i);
     const bool show_drop_before = (cur_drag.has_value() && cur_hover.has_value() && *cur_hover == i && *cur_drag > i);
     const bool show_drop_after = (cur_drag.has_value() && cur_hover.has_value() && *cur_hover == i && *cur_drag < i);
     const std::string tab_hex = sheets[i].tab_color_rgb;
@@ -1352,27 +1358,50 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
                 drag_hover = i;
               }
             })
-            .On<ViewEvents::Pointer>([controller, i, drag_from, drag_hover](const PointerEvent& ev) {
+            .On<ViewEvents::Pointer>([controller, i, drag_from, drag_hover, press_box](const PointerEvent& ev) {
               if (ev.changed_button == PointerButton::Secondary) return;
+              const bool is_touch = (ev.device_kind == PointerDeviceKind::Touch);
+              auto pb = static_cast<std::shared_ptr<std::optional<TabPress>>>(press_box);
               if (ev.type == PointerEventType::Cancel ||
-                  (ev.type == PointerEventType::Move && !ev.IsButtonPressed(PointerButton::Primary))) {
-                drag_from = std::nullopt;
-                drag_hover = std::nullopt;
+                  (!is_touch && ev.type == PointerEventType::Move && !ev.IsButtonPressed(PointerButton::Primary))) {
+                if (pb) pb->reset();
+                if (static_cast<std::optional<std::size_t>>(drag_from).has_value()) {
+                  drag_from = std::nullopt;
+                  drag_hover = std::nullopt;
+                }
                 return;
               }
-              if (ev.type == PointerEventType::Down) {
-                controller.Spreadsheet().SetActiveSheet(i);
-                drag_from = i;
-                drag_hover = i;
-              } else if (ev.type == PointerEventType::Move && ev.IsButtonPressed(PointerButton::Primary)) {
+              if (ev.type == PointerEventType::Down &&
+                  (ev.changed_button == PointerButton::Primary || ev.changed_button == PointerButton::None)) {
+                if (pb) *pb = TabPress{ev.pointer_id, i, ev.position};
+                if (!is_touch) {
+                  drag_from = i;
+                  drag_hover = i;
+                }
+              } else if (ev.type == PointerEventType::Move && !is_touch && ev.IsButtonPressed(PointerButton::Primary)) {
                 const std::optional<std::size_t> from = drag_from;
                 if (from.has_value()) drag_hover = i;
               } else if (ev.type == PointerEventType::Up) {
                 const std::optional<std::size_t> from = drag_from;
-                drag_from = std::nullopt;
-                drag_hover = std::nullopt;
-                if (from.has_value() && *from != i) {
-                  controller.Spreadsheet().MoveSheet(*from, i);
+                const std::optional<std::size_t> hov = drag_hover;
+                const std::optional<TabPress> pressed = pb ? *pb : std::nullopt;
+                if (pb) pb->reset();
+                if (from.has_value()) {
+                  drag_from = std::nullopt;
+                  drag_hover = std::nullopt;
+                }
+                const std::size_t drop_target = (!is_touch && from.has_value() && hov.has_value() && *hov != *from)
+                                                    ? *hov
+                                                    : i;
+                if (!is_touch && from.has_value() && *from != drop_target) {
+                  controller.Spreadsheet().MoveSheet(*from, drop_target);
+                } else if (pressed.has_value() && pressed->pointer_id == ev.pointer_id && pressed->index == i) {
+                  if (is_touch) {
+                    const float dx = ev.position.x - pressed->down_pos.x;
+                    const float dy = ev.position.y - pressed->down_pos.y;
+                    if (dx * dx + dy * dy >= 64.0F) return;
+                  }
+                  controller.Spreadsheet().SetActiveSheet(i);
                 }
               }
             })
@@ -1561,10 +1590,17 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
   const auto labels = UseSlidePaintLabels();
   const std::uint64_t cur_meta_rev = internal::ControllerAccess::MetaRevision(controller);
   auto last_meta_rev = UseState<std::uint64_t>(std::uint64_t{cur_meta_rev});
+  struct ThumbPress {
+    std::int64_t pointer_id = 0;
+    std::size_t index = 0;
+    Point down_pos{};
+  };
   auto drag_from = UseState<std::optional<std::size_t>>(std::nullopt);
+  auto press_box = UseState(std::make_shared<std::optional<ThumbPress>>());
   if (last_meta_rev != cur_meta_rev) {
     last_meta_rev = cur_meta_rev;
     drag_from = std::nullopt;
+    if (auto pb = static_cast<std::shared_ptr<std::optional<ThumbPress>>>(press_box)) pb->reset();
   }
   const float thumb_w = 154.0F;
   const float thumb_h = std::clamp(thumb_w * static_cast<float>(pres.slide_height_pt / std::max(1.0, pres.slide_width_pt)), 76.0F, 118.0F);
@@ -1607,21 +1643,36 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
                                         : (is_cur ? pal.accent_soft : Color::Transparent())),
             CornerRadius(4.0F),
             PointerCursor(PointerCursorKind::Hand))
-            .On<ViewEvents::Pointer>([controller, editable, i, drag_from](const PointerEvent& ev) {
+            .On<ViewEvents::Pointer>([controller, editable, i, drag_from, press_box](const PointerEvent& ev) {
               if (ev.changed_button == PointerButton::Secondary) return;
+              const bool is_touch = (ev.device_kind == PointerDeviceKind::Touch);
+              auto pb = static_cast<std::shared_ptr<std::optional<ThumbPress>>>(press_box);
               if (ev.type == PointerEventType::Cancel ||
-                  (ev.type == PointerEventType::Move && !ev.IsButtonPressed(PointerButton::Primary))) {
-                drag_from = std::nullopt;
+                  (!is_touch && ev.type == PointerEventType::Move && !ev.IsButtonPressed(PointerButton::Primary))) {
+                if (pb) pb->reset();
+                if (static_cast<std::optional<std::size_t>>(drag_from).has_value()) {
+                  drag_from = std::nullopt;
+                }
                 return;
               }
-              if (ev.type == PointerEventType::Down) {
-                controller.Presentation().SetActiveSlide(i);
-                if (editable) drag_from = i;
+              if (ev.type == PointerEventType::Down &&
+                  (ev.changed_button == PointerButton::Primary || ev.changed_button == PointerButton::None)) {
+                if (pb) *pb = ThumbPress{ev.pointer_id, i, ev.position};
+                if (editable && !is_touch) drag_from = i;
               } else if (ev.type == PointerEventType::Up) {
                 const std::optional<std::size_t> from = drag_from;
-                drag_from = std::nullopt;
-                if (editable && from.has_value() && *from != i) {
+                const std::optional<ThumbPress> pressed = pb ? *pb : std::nullopt;
+                if (pb) pb->reset();
+                if (from.has_value()) drag_from = std::nullopt;
+                if (editable && !is_touch && from.has_value() && *from != i) {
                   controller.Presentation().MoveSlideTo(*from, i);
+                } else if (pressed.has_value() && pressed->pointer_id == ev.pointer_id && pressed->index == i) {
+                  if (is_touch) {
+                    const float dx = ev.position.x - pressed->down_pos.x;
+                    const float dy = ev.position.y - pressed->down_pos.y;
+                    if (dx * dx + dy * dy >= 64.0F) return;
+                  }
+                  controller.Presentation().SetActiveSlide(i);
                 }
               }
             })
