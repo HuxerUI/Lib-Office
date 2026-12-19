@@ -1,4 +1,5 @@
 #include "internal/view_surfaces.h"
+#include "internal/slide_text_editor.h"
 #include "internal/view_chrome.h"
 #include "internal/view_mobile.h"
 #include "internal/paint.h"
@@ -93,6 +94,27 @@ StageTheme ResolveStageTheme(SlideTheme id) {
           Color::Rgb(244, 216, 208), Color::Rgb(136, 144, 156)};
 }
 
+StageTheme ResolveStageTheme(const Presentation& pres) {
+  StageTheme theme = ResolveStageTheme(pres.theme);
+  if (!pres.master.accent_rgb.empty()) {
+    theme.stripe = ParseHexColor(pres.master.accent_rgb, theme.stripe);
+  }
+  if (!pres.master.title_color_rgb.empty()) {
+    theme.title_ink = ParseHexColor(pres.master.title_color_rgb, theme.title_ink);
+  }
+  if (!pres.master.body_color_rgb.empty()) {
+    theme.body_ink = ParseHexColor(pres.master.body_color_rgb, theme.body_ink);
+  }
+  if (pres.master.title_font_size_pt.has_value()) {
+    theme.master_title_size_pt = static_cast<float>(*pres.master.title_font_size_pt);
+  }
+  if (pres.master.body_font_size_pt.has_value()) {
+    theme.master_body_size_pt = static_cast<float>(*pres.master.body_font_size_pt);
+  }
+  theme.master_font_family = pres.master.font_family;
+  return theme;
+}
+
 struct RectPt {
   double x = 0.0;
   double y = 0.0;
@@ -166,39 +188,6 @@ void PaintChartInRect(const SlidePaintLabels& labels, PaintContext& paint, const
   PaintOfficeChartPlot(paint, labels.series, ch, plot, scale, accent, ink, Color::Rgb(100, 110, 124), Color::Rgb(226, 232, 240));
 }
 
-AttributedText StyledSlideText(std::span<const OfficeParagraph> paragraphs, const TextStyle& base, float scale,
-                               std::size_t ordinal = 1) {
-  std::vector<TextSpan> spans;
-  for (std::size_t i = 0; i < paragraphs.size(); ++i) {
-    const auto& p = paragraphs[i];
-    if (i) spans.emplace_back("\n");
-    if (p.list) {
-      TextSpanStyle marker;
-      if (!p.runs.empty() && p.runs.front().font_size_pt) {
-        marker.font = base.font.WithSize(std::max(1.0F, static_cast<float>(*p.runs.front().font_size_pt) * scale));
-      }
-      spans.push_back(TextSpan(p.list->is_ordered ? std::to_string(ordinal++) + ". " : "• ").Style(marker));
-    } else ordinal = 1;
-    for (const auto& run : p.runs) {
-      if (run.text.empty() || run.is_deletion) continue;
-      TextSpanStyle st;
-      st.foreground = ParseHexColor(run.color_rgb, base.foreground);
-      const auto size = run.font_size_pt ? std::max(1.0F, static_cast<float>(*run.font_size_pt) * scale) : base.font.Size();
-      const bool east_asian = !run.east_asia_font.empty() && std::any_of(run.text.begin(), run.text.end(),
-          [](unsigned char ch) { return ch >= 0xE3 && ch <= 0xEF; });
-      const auto& family = east_asian ? run.east_asia_font : run.font_family;
-      const auto font = family.empty() ? Font::System(size) : Font::Named(family, size);
-      st.font = font.WithWeight(run.bold ? FontWeight::Bold : run.font_size_pt ? FontWeight::Regular : base.font.Weight())
-                    .WithSlant(run.italic ? FontSlant::Italic : FontSlant::Normal);
-      auto decoration = run.underline ? TextDecoration::Underline : TextDecoration::None;
-      if (run.strikethrough) decoration = decoration | TextDecoration::StrikeThrough;
-      st.decoration = decoration;
-      spans.push_back(TextSpan(run.text).Style(st));
-    }
-  }
-  return spans.empty() ? AttributedText("") : AttributedText(std::move(spans));
-}
-
 struct SlideTableGrid {
   std::vector<float> xs;
   std::vector<float> ys;
@@ -247,6 +236,7 @@ SlideTableGrid TableGrid(const OfficeTable& tbl, Rect r) {
 void PaintTableInRect(PaintContext& paint, const OfficeTable& tbl, Rect r, float scale, Color accent, Color ink) {
   if (tbl.rows.empty()) return;
   const auto grid = TableGrid(tbl, r);
+  auto measurer = TextMeasurer::Create();
   const auto nr = grid.ys.size() - 1;
   const auto nc = grid.xs.size() - 1;
   const StrokeStyle border{.width = std::max(0.5F, 1.0F * scale)};
@@ -273,35 +263,26 @@ void PaintTableInRect(PaintContext& paint, const OfficeTable& tbl, Rect r, float
           const auto va = cell->vertical_align;
           const TextStyle base{Font::System(std::max(4.0F, 11.0F * scale)).WithWeight(hdr ? FontWeight::Bold : FontWeight::Regular),
                                use_light_ink ? Color::White() : ink};
-          paint.PushClip(cr);
-          paint.DrawText(content, StyledSlideText(cell->paragraphs, base, scale), base,
-                         TextLayoutOptions{.align = align == ParagraphAlign::Center ? TextAlign::Center :
-                                                     align == ParagraphAlign::Right ? TextAlign::Trailing : TextAlign::Leading,
-                                           .vertical_align = va == TableVerticalAlign::Top ? TextVerticalAlign::Top :
-                                                             va == TableVerticalAlign::Bottom ? TextVerticalAlign::Bottom :
-                                                                                              TextVerticalAlign::Center});
-          paint.PopClip();
+          const TextLayoutOptions options{.align = ToTextAlign(align),
+                                          .vertical_align = va == TableVerticalAlign::Top ? TextVerticalAlign::Top :
+                                              va == TableVerticalAlign::Bottom ? TextVerticalAlign::Bottom :
+                                                                                 TextVerticalAlign::Center};
+          if (measurer) SlideTextLayout(*measurer, {cr, content, base, options, scale, scale}, cell->paragraphs).Paint(paint);
         }
       }
     }
   }
 }
 
-struct SlideLinkRange {
-  TextRange range;
-  std::string target;
-};
-
-struct SlideText {
-  AttributedText text;
-  Rect bounds;
-  TextStyle style;
-  TextLayoutOptions options;
-  std::vector<SlideLinkRange> links;
-};
-
-SlideText BuildSlideText(const Slide& slide, const SlideElement& el, Rect r, float scale,
-                         const StageTheme& theme, bool collect_links = false) {
+SlideTextBox BuildSlideText(const Slide& slide, const SlideElement& el, Rect r, float scale,
+                            const StageTheme& theme) {
+  const Rect clip = r;
+  const auto angle = el.text_frame ? el.text_frame->rotation_deg : 0;
+  if (std::abs(angle) % 180 == 90) {
+    r.x += (r.width - r.height) * 0.5F;
+    r.y += (r.height - r.width) * 0.5F;
+    std::swap(r.width, r.height);
+  }
   const bool is_title_layout = slide.layout_name == "Title Slide" || slide.layout_name == "Section Header";
   float fsize = 15.0F;
   FontWeight fw = FontWeight::Regular;
@@ -348,33 +329,6 @@ SlideText BuildSlideText(const Slide& slide, const SlideElement& el, Rect r, flo
     if (r0.underline) dec = TextDecoration::Underline;
   }
 
-  std::string text;
-  std::vector<SlideLinkRange> links;
-  std::size_t ord_num = 1;
-  for (std::size_t pi = 0; collect_links && pi < el.paragraphs.size(); ++pi) {
-    if (pi > 0) text.push_back('\n');
-    const auto& p = el.paragraphs[pi];
-    if (p.list.has_value()) {
-      if (p.list->is_ordered) {
-        text += std::to_string(ord_num++) + ". ";
-      } else {
-        text += "\xE2\x80\xA2 ";
-      }
-    } else {
-      ord_num = 1;
-    }
-    std::size_t offset = text.size();
-    text += p.PlainText();
-    for (const auto& run : p.runs) {
-      if (run.is_deletion || run.hidden) continue;
-      if (!run.hyperlink.empty() && !run.text.empty()) {
-        const auto start = AttributedText(text.substr(0, offset)).Length();
-        links.push_back({{start, start + AttributedText(run.text).Length()}, run.hyperlink});
-      }
-      offset += run.text.size();
-    }
-  }
-
   auto frame = el.text_frame.value_or(SlideTextFrame{});
   if (!el.text_frame) frame.insets = {8, 8, 6, 6};
   if (el.text_frame) {
@@ -385,12 +339,12 @@ SlideText BuildSlideText(const Slide& slide, const SlideElement& el, Rect r, flo
   const auto& margin = frame.insets;
   const auto font_scale = static_cast<float>(frame.font_scale) * scale;
   TextStyle style{Font::System(std::max(1.0F, fsize * font_scale)).WithWeight(fw).WithSlant(fs), ink, dec};
-  return {StyledSlideText(el.paragraphs, style, font_scale),
+  return {clip,
           {r.x + static_cast<float>(margin.left) * scale, r.y + static_cast<float>(margin.top) * scale,
            std::max(0.0F, r.width - static_cast<float>(margin.left + margin.right) * scale),
            std::max(0.0F, r.height - static_cast<float>(margin.top + margin.bottom) * scale)},
           style, TextLayoutOptions{.align = ta, .vertical_align = tva, .wrap = frame.wrap ? TextWrap::Word : TextWrap::NoWrap},
-          std::move(links)};
+          scale, font_scale, SlideTransform(clip, angle)};
 }
 
 struct SlideAnimationSlot {
@@ -447,7 +401,13 @@ SlideAnimationPlan BuildSlideAnimationPlan(const Slide& sl) {
   return plan;
 }
 
-class SlideLinks {
+bool IsTextEditableSlideElement(SlideElementKind k) {
+  return k == SlideElementKind::Title || k == SlideElementKind::Subtitle ||
+         k == SlideElementKind::Body || k == SlideElementKind::TextBox ||
+         k == SlideElementKind::Shape;
+}
+
+class StageText {
 public:
   void Update(const OfficeController& controller, TextMeasurer& measurer, Rect stage,
               std::optional<std::size_t> revealed = {}) {
@@ -459,61 +419,34 @@ public:
     stage_ = stage;
     slide_ = index;
     revealed_ = revealed;
-    links_.clear();
+    scene_.elements.clear();
     if (!pres || index >= pres->slides.size()) return;
     const auto& slide = pres->slides[index];
     const double width = std::max(100.0, pres->slide_width_pt);
     const double height = std::max(100.0, pres->slide_height_pt);
     const float scale = static_cast<float>(stage.width / width);
     const SlideAnimationPlan anim_plan = revealed ? BuildSlideAnimationPlan(slide) : SlideAnimationPlan{};
+    scene_.elements.resize(slide.elements.size());
+    const auto theme = ResolveStageTheme(*pres);
     for (std::size_t i = 0; i < slide.elements.size(); ++i) {
       const auto& element = slide.elements[i];
       if (revealed && i < anim_plan.slot_by_element.size() && anim_plan.slot_by_element[i].step > *revealed) continue;
-      const bool linked = std::any_of(element.paragraphs.begin(), element.paragraphs.end(), [](const auto& p) {
-        return std::any_of(p.runs.begin(), p.runs.end(), [](const auto& run) { return !run.hyperlink.empty(); });
-      });
-      if (!linked) continue;
-      const auto rp = ResolveElementRectPt(slide, i, width, height);
-      const Rect box{stage.x + static_cast<float>(rp.x) * scale, stage.y + static_cast<float>(rp.y) * scale,
+      if (!IsTextEditableSlideElement(element.kind)) continue;
+      const auto rp = ResolveElementRectPt(slide, i, width, height, &pres->master);
+      const Rect box{static_cast<float>(rp.x) * scale, static_cast<float>(rp.y) * scale,
                      static_cast<float>(rp.w) * scale, static_cast<float>(rp.h) * scale};
-      auto text = BuildSlideText(slide, element, box, scale, ResolveStageTheme(pres->theme), true);
-      if (text.bounds.width <= 0 || text.links.empty()) continue;
-      auto layout = measurer.CreateTextLayout(text.text, text.style, text.bounds.width, text.options);
-      if (text.options.vertical_align == TextVerticalAlign::Center) {
-        text.bounds.y += std::max(0.0F, (text.bounds.height - layout.Metrics().size.height) * 0.5F);
-      }
-      if (text.options.vertical_align == TextVerticalAlign::Bottom) {
-        text.bounds.y += std::max(0.0F, text.bounds.height - layout.Metrics().size.height);
-      }
-      const float angle = static_cast<float>(element.rotation_deg * 3.14159265358979323846 / 180.0);
-      for (const auto& link : text.links) {
-        for (auto rect : layout.RangeRects(link.range)) {
-          if (text.options.align == TextAlign::Center || text.options.align == TextAlign::Trailing) {
-            const float factor = text.options.align == TextAlign::Center ? 0.5F : 1.0F;
-            for (const auto& line : layout.Lines()) {
-              const float y = rect.y + 0.5F * rect.height;
-              if (y < line.bounds.y || y >= line.bounds.y + line.bounds.height) continue;
-              rect.x += (text.bounds.width - line.bounds.width) * factor - line.bounds.x;
-              break;
-            }
-          }
-          rect.x += text.bounds.x;
-          rect.y += text.bounds.y;
-          links_.push_back({box, rect, angle, link.target});
-        }
-      }
+      scene_.elements[i].emplace(measurer, BuildSlideText(slide, element, box, scale, theme), element.paragraphs,
+                                 SlideTransform(box, element.rotation_deg, element.flip_horizontal, element.flip_vertical));
     }
   }
 
+  const SlideTextScene& Scene() const { return scene_; }
+
   const std::string* HitTest(Point point) const {
-    for (auto it = links_.rbegin(); it != links_.rend(); ++it) {
-      const auto& box = it->box;
-      const float cx = box.x + box.width * 0.5F;
-      const float cy = box.y + box.height * 0.5F;
-      const float c = std::cos(it->angle), s = std::sin(it->angle);
-      Point local{cx + c * (point.x - cx) + s * (point.y - cy), cy - s * (point.x - cx) + c * (point.y - cy)};
-      if (box.Contains(local) && it->rect.Contains(local)) {
-        return &it->target;
+    const Point local{point.x - stage_.x, point.y - stage_.y};
+    for (auto it = scene_.elements.rbegin(); it != scene_.elements.rend(); ++it) {
+      if (*it) {
+        if (const auto* target = (*it)->LinkAt(local)) return target;
       }
     }
     return nullptr;
@@ -528,26 +461,20 @@ public:
   }
 
 private:
-  struct Link {
-    Rect box;
-    Rect rect;
-    float angle;
-    std::string target;
-  };
-
   std::weak_ptr<const OfficeDocument> document_;
   Rect stage_{};
   std::size_t slide_ = 0;
   std::optional<std::size_t> revealed_;
-  std::vector<Link> links_;
+  SlideTextScene scene_;
 };
 
 void PaintSlideElementWithRotation(const SlidePaintLabels& labels, PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
                                    const SlideElement& el, Rect r, float scale, const StageTheme& theme,
-                                   double rot_deg);
+                                   double rot_deg, const SlideTextLayout* layout = nullptr);
 
 void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
-                       const SlideElement& el, Rect r, float scale, const StageTheme& theme) {
+                       const SlideElement& el, Rect r, float scale, const StageTheme& theme,
+                       const SlideTextLayout* layout) {
   if (el.kind == SlideElementKind::Group ||
       (el.kind == SlideElementKind::Diagram && !el.children.empty())) {
     const double width = el.child_width_pt > 0 ? el.child_width_pt : el.width_pt;
@@ -952,71 +879,13 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
     if (!el.stroke_rgb.empty() && !el.borderless) paint.DrawBorder(r, stroke_c, shape_stroke, cr);
   }
 
-  if (el.paragraphs.empty()) return;
-  paint.PushClip(r);
-  const int angle = el.text_frame ? el.text_frame->rotation_deg : 0;
-  if (angle) {
-    const float cx = r.x + r.width * 0.5F;
-    const float cy = r.y + r.height * 0.5F;
-    const float sign = angle > 0 ? 1.0F : -1.0F;
-    paint.PushTransform({.m11 = 0, .m12 = sign, .m21 = -sign, .m22 = 0,
-                         .translate_x = cx + sign * cy, .translate_y = cy - sign * cx});
-    std::swap(r.width, r.height);
-    r.x = cx - r.width * 0.5F;
-    r.y = cy - r.height * 0.5F;
-  }
-  auto text = BuildSlideText(slide, el, r, scale, theme);
-  if (text.text.Length() && text.bounds.width > 0 && text.bounds.height > 0) {
-    auto measurer = TextMeasurer::Create();
-    if (measurer && !slide.layout_part.empty() && el.paragraphs.size() > 1 && !std::any_of(el.paragraphs.begin(), el.paragraphs.end(), [](const auto& p) {
-          return std::any_of(p.runs.begin(), p.runs.end(), [](const auto& run) { return !run.hyperlink.empty(); });
-        })) {
-      struct ParagraphBox {
-        Rect rect;
-        AttributedText value;
-        TextLayoutOptions options;
-      };
-      std::vector<ParagraphBox> boxes;
-      float y = 0;
-      std::size_t ordinal = 1;
-      for (const auto& paragraph : el.paragraphs) {
-        auto options = text.options;
-        options.vertical_align = TextVerticalAlign::Top;
-        if (paragraph.align != ParagraphAlign::Default) options.align = ToTextAlign(paragraph.align);
-        auto value = StyledSlideText(std::span(&paragraph, 1), text.style,
-                                     scale * static_cast<float>(el.text_frame ? el.text_frame->font_scale : 1), ordinal);
-        ordinal = paragraph.list && paragraph.list->is_ordered ? ordinal + 1 : 1;
-        const float indent = static_cast<float>(paragraph.indent_left_pt + paragraph.first_line_indent_pt) * scale;
-        const float width = std::max(1.0F, text.bounds.width - indent - static_cast<float>(paragraph.indent_right_pt) * scale);
-        auto layout = measurer->CreateTextLayout(value, text.style, width, options);
-        const auto natural = layout.Metrics().size.height;
-        const float height = paragraph.line_height.rule == LineHeightRule::Exact
-                                 ? static_cast<float>(paragraph.line_height.points * layout.Lines().size()) * scale
-                                 : natural * static_cast<float>(paragraph.line_spacing);
-        y += static_cast<float>(paragraph.space_before_pt) * scale;
-        boxes.push_back({{text.bounds.x + indent, y, width, natural}, std::move(value), options});
-        y += height + static_cast<float>(paragraph.space_after_pt) * scale;
-      }
-      const float extra = std::max(0.0F, text.bounds.height - y);
-      float top = text.bounds.y;
-      if (text.options.vertical_align == TextVerticalAlign::Center) top += extra * 0.5F;
-      if (text.options.vertical_align == TextVerticalAlign::Bottom) top += extra;
-      for (auto& box : boxes) {
-        box.rect.y += top;
-        paint.DrawText(box.rect, std::move(box.value), text.style, box.options);
-      }
-    } else {
-      paint.DrawText(text.bounds, text.text, text.style, text.options);
+  if (layout) {
+    layout->Paint(paint);
+  } else if (!el.paragraphs.empty()) {
+    if (auto measurer = TextMeasurer::Create()) {
+      SlideTextLayout(*measurer, BuildSlideText(slide, el, r, scale, theme), el.paragraphs).Paint(paint);
     }
   }
-  if (angle) paint.PopTransform();
-  paint.PopClip();
-}
-
-bool IsTextEditableSlideElement(SlideElementKind k) {
-  return k == SlideElementKind::Title || k == SlideElementKind::Subtitle ||
-         k == SlideElementKind::Body || k == SlideElementKind::TextBox ||
-         k == SlideElementKind::Shape;
 }
 
 enum class StageDragMode { None, Move, ResizeNW, ResizeN, ResizeNE, ResizeE, ResizeSE, ResizeS, ResizeSW, ResizeW, Rotate, Marquee };
@@ -1046,25 +915,11 @@ struct StageSharedState {
 
 void PaintSlideElementWithRotation(const SlidePaintLabels& labels, PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
                                    const SlideElement& el, Rect r, float scale, const StageTheme& theme,
-                                   double rot_deg) {
-  if (std::fabs(rot_deg) > 0.05 || el.flip_horizontal || el.flip_vertical) {
-    const float rad = static_cast<float>(rot_deg * 3.14159265358979323846 / 180.0);
-    const float c = std::cos(rad);
-    const float s = std::sin(rad);
-    const float cx = r.x + r.width * 0.5F;
-    const float cy = r.y + r.height * 0.5F;
-    const float fx = el.flip_horizontal ? -1.0F : 1.0F;
-    const float fy = el.flip_vertical ? -1.0F : 1.0F;
-    paint.PushTransform(Transform2D{
-        .m11 = c * fx, .m12 = s * fx, .m21 = -s * fy, .m22 = c * fy,
-        .translate_x = cx - c * fx * cx + s * fy * cy,
-        .translate_y = cy - s * fx * cx - c * fy * cy,
-    });
-    PaintSlideElement(labels, paint, doc, slide, el, r, scale, theme);
-    paint.PopTransform();
-    return;
-  }
-  PaintSlideElement(labels, paint, doc, slide, el, r, scale, theme);
+                                   double rot_deg, const SlideTextLayout* layout) {
+  const bool transform = std::fabs(rot_deg) > 0.05 || el.flip_horizontal || el.flip_vertical;
+  if (transform) paint.PushTransform(SlideTransform(r, rot_deg, el.flip_horizontal, el.flip_vertical));
+  PaintSlideElement(labels, paint, doc, slide, el, r, scale, theme, layout);
+  if (transform) paint.PopTransform();
 }
 
 struct SlideSizing {
@@ -1108,7 +963,7 @@ public:
   }
 
   PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer& measurer) override {
-    links_.Update(shared_->controller, measurer, node.ContentBounds());
+    stage_text_.Update(shared_->controller, measurer, node.ContentBounds());
     shared_->window_origin = node.LocalToWindow(Point{0.0F, 0.0F});
     shared_->stage_width = node.ContentBounds().width;
     const std::uint64_t d_rev = ControllerAccess::DocRevision(shared_->controller);
@@ -1208,7 +1063,9 @@ public:
     auto hit_test_element = [&](Point pt) -> std::optional<std::size_t> {
       for (std::size_t i = slide.elements.size(); i-- > 0;) {
         const Rect r = to_px(ResolveElementRectPt(slide, i, slide_w, slide_h, &pres.master));
-        if (r.Contains(pt)) return i;
+        const auto& el = slide.elements[i];
+        const auto point = SlideTransform(r, el.rotation_deg, el.flip_horizontal, el.flip_vertical).Inverse(pt);
+        if (point && r.Contains(*point)) return i;
       }
       return std::nullopt;
     };
@@ -1389,7 +1246,7 @@ public:
           return PointerResult::Handled;
         }
         (void)shared_->stage_handle.RequestFocus(false);
-        if (p.ctrl_or_meta && links_.Activate(shared_->controller, p.down_pos)) {
+        if (p.ctrl_or_meta && stage_text_.Activate(shared_->controller, p.down_pos)) {
           return PointerResult::Handled;
         }
         if (!shared_->editable) return PointerResult::Handled;
@@ -1489,7 +1346,7 @@ public:
         }
 
         // Mouse: Ctrl/Cmd+Click hyperlink defers to Up so Down -> Cancel does not navigate.
-        if ((event.modifiers.control || event.modifiers.meta) && links_.HitTest(event.position) != nullptr) {
+        if ((event.modifiers.control || event.modifiers.meta) && stage_text_.HitTest(event.position) != nullptr) {
           touch_stage_pending_ = TouchStagePending{
               .pointer_id = event.pointer_id,
               .down_pos = event.position,
@@ -1681,7 +1538,8 @@ public:
       paint.DrawRect({bounds.x, bounds.y + bounds.height - 4.0F, bounds.width * ratio, 4.0F}, Color::Rgb(210, 71, 38));
       return;
     }
-    PaintSlideContent(labels_, paint, *doc, slide, pres, bounds, skip_live);
+    PaintSlideContentWithAnim(labels_, paint, *doc, slide, pres, bounds, skip_live, std::nullopt, -1.0F,
+                              &stage_text_.Scene());
 
     paint.PushClip(bounds);
     paint.PushTransform({.translate_x = bounds.x, .translate_y = bounds.y});
@@ -1976,7 +1834,7 @@ private:
 
   std::shared_ptr<StageSharedState> shared_;
   SlidePaintLabels labels_;
-  SlideLinks links_;
+  StageText stage_text_;
   std::uint64_t obs_doc_rev_ = 0;
   std::uint64_t obs_ui_rev_ = 0;
   bool dirty_paint_ = false;
@@ -2034,24 +1892,8 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
                                const Presentation& pres, Rect stage_rect,
                                std::optional<std::size_t> skip_element,
                                std::optional<std::size_t> revealed_anim_steps,
-                               float step_elapsed_ms) {
-  StageTheme theme = ResolveStageTheme(pres.theme);
-  if (!pres.master.accent_rgb.empty()) {
-    theme.stripe = ParseHexColor(pres.master.accent_rgb, theme.stripe);
-  }
-  if (!pres.master.title_color_rgb.empty()) {
-    theme.title_ink = ParseHexColor(pres.master.title_color_rgb, theme.title_ink);
-  }
-  if (!pres.master.body_color_rgb.empty()) {
-    theme.body_ink = ParseHexColor(pres.master.body_color_rgb, theme.body_ink);
-  }
-  if (pres.master.title_font_size_pt.has_value()) {
-    theme.master_title_size_pt = static_cast<float>(*pres.master.title_font_size_pt);
-  }
-  if (pres.master.body_font_size_pt.has_value()) {
-    theme.master_body_size_pt = static_cast<float>(*pres.master.body_font_size_pt);
-  }
-  theme.master_font_family = pres.master.font_family;
+                               float step_elapsed_ms, const SlideTextScene* scene) {
+  const StageTheme theme = ResolveStageTheme(pres);
   const Color master_bg = pres.master.background_rgb.empty()
                               ? theme.slide_bg
                               : ParseHexColor(pres.master.background_rgb, theme.slide_bg);
@@ -2183,7 +2025,8 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
     }
     const Rect r{static_cast<float>(rp.x) * scale, static_cast<float>(rp.y) * scale,
                  static_cast<float>(rp.w) * scale, static_cast<float>(rp.h) * scale};
-    PaintSlideElementWithRotation(labels, paint, doc, slide, *draw_el, r, scale, theme, draw_el->rotation_deg);
+    PaintSlideElementWithRotation(labels, paint, doc, slide, *draw_el, r, scale, theme, draw_el->rotation_deg,
+                                  scene ? scene->Find(i) : nullptr);
   }
 
   // Slide Master footer + slide number
@@ -2787,7 +2630,7 @@ public:
           }
         }
       }
-      return shared_->screen_blank == 0 && links_.Activate(shared_->controller, pos);
+      return shared_->screen_blank == 0 && stage_text_.Activate(shared_->controller, pos);
     };
 
     const bool is_touch = (ev.device_kind == PointerDeviceKind::Touch);
@@ -2866,7 +2709,7 @@ public:
     auto doc = ControllerAccess::SharedDoc(shared_->controller);
     if (doc && doc->AsPresentation()) {
       const auto stage = ComputeStageRect(node.ContentBounds(), *doc->AsPresentation());
-      links_.Update(shared_->controller, measurer, stage, cur_s == last_slide_ ? cur_step : 0);
+      stage_text_.Update(shared_->controller, measurer, stage, cur_s == last_slide_ ? cur_step : 0);
     }
     if (initialized_ && cur_s != last_slide_) {
       prev_slide_ = last_slide_;
@@ -3043,7 +2886,7 @@ private:
   std::size_t last_slide_ = 0;
   std::size_t prev_slide_ = 0;
   int last_revealed_step_ = 0;
-  SlideLinks links_;
+  StageText stage_text_;
   std::uint64_t obs_doc_rev_ = 0;
   float trans_progress_ = 1.0F;
   float step_elapsed_ms_ = 0.0F;

@@ -73,10 +73,13 @@ struct SlidePaintLabels {
 
 SlidePaintLabels UseSlidePaintLabels();
 
+struct SlideTextScene;
+
 void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& paint, const OfficeDocument& doc,
                                const Slide& slide, const Presentation& pres, Rect stage_rect,
                                std::optional<std::size_t> skip_element,
-                               std::optional<std::size_t> revealed_anim_steps, float step_elapsed_ms);
+                               std::optional<std::size_t> revealed_anim_steps, float step_elapsed_ms,
+                               const SlideTextScene* scene = nullptr);
 
 void PaintSlideContent(const SlidePaintLabels& labels, PaintContext& paint, const OfficeDocument& doc, const Slide& slide,
                        const Presentation& pres, Rect stage_rect,

@@ -1,5 +1,6 @@
 #include "test_support.h"
 #include "../src/internal/controller_access.h"
+#include "../src/internal/slide_text_editor.h"
 #include "../src/internal/document_save.h"
 
 #include <filesystem>
@@ -979,6 +980,33 @@ void TestPhase2UiPrintPreviewRibbonAndFormatPane() {
   session.SetPrintPreviewOpen(true);
   ui.Pump();
   session.SetPrintPreviewOpen(false);
+}
+
+TEST_CASE("Slide text geometry maps list markers, rotated links and line breaks to UTF-16", "[ui][presentation][slide_text]") {
+  auto measurer = TextMeasurer::Create();
+  REQUIRE(measurer);
+  const Rect box{50, 60, 360, 240};
+  const auto object = internal::SlideTransform(box, 27, true);
+  const auto orientation = internal::SlideTransform(box, 90);
+  std::vector<OfficeParagraph> paragraphs(2);
+  paragraphs[0].runs = {{.text = "A\U0001F600", .bold = true}, {.text = " guide", .hyperlink = "#link"}};
+  paragraphs[0].list = ListInfo{.is_ordered = true};
+  paragraphs[0].align = ParagraphAlign::Center;
+  paragraphs[1].runs = {{.text = "ab\ncd"}};
+  paragraphs[1].line_spacing = 1.5;
+  internal::SlideTextLayout layout(*measurer,
+      {box, {110, 0, 240, 360}, {Font::System(22), Color::Black()},
+       {.vertical_align = TextVerticalAlign::Center}, 1, 1, orientation}, paragraphs, object);
+  CHECK(layout.Length() == 15);
+  CHECK(layout.AdjacentOffset(1, true) == 3);
+  CHECK(layout.AdjacentOffset(3, false) == 1);
+  CHECK(layout.LineRange({14}).start == 13);
+  for (TextOffset offset : {0, 1, 3, 7, 10, 14}) {
+    const Rect caret = layout.ToStage(layout.CaretRect({offset}));
+    const Point center{caret.x + caret.width / 2, caret.y + caret.height / 2};
+    CHECK(layout.HitTest(center).offset == offset);
+    if (offset == 7) REQUIRE(layout.LinkAt(center));
+  }
 }
 
 void TestPptInlineEditCaretClickAndTypingRegression() {
