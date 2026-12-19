@@ -286,85 +286,41 @@ bool OfficeController::Redo() const {
 bool OfficeController::RunTransaction(const std::function<bool()>& fn) const {
   if (!fn || !impl_ || !impl_->doc) return false;
   auto& st = *impl_;
-
-  const bool is_outer = (st.transaction_depth == 0);
-  const auto pre_snap = st.Snapshot();
-  const bool pre_dirty = st.dirty;
-  const bool pre_coalesce = st.typing_coalesce_active;
-  const std::size_t pre_sheet = st.active_sheet;
-  const CellSelection pre_cell = st.active_cell;
-  const std::size_t pre_slide = st.active_slide;
-  const auto pre_slide_el = st.selected_slide_element;
-  const auto pre_slide_els = st.selected_slide_elements;
-  const bool pre_doc_mutated = st.transaction_doc_mutated;
-  const bool pre_ui_mutated = st.transaction_ui_mutated;
-  std::vector<internal::ControllerImpl::HistoryEntry> pre_undo;
-  std::vector<internal::ControllerImpl::HistoryEntry> pre_redo;
-  if (is_outer) {
-    pre_undo = st.undo_stack;
-    pre_redo = st.redo_stack;
-    st.transaction_doc_mutated = false;
-    st.transaction_ui_mutated = false;
-  }
-
-  auto rollback = [&]() {
-    st.doc = pre_snap.doc;
-    st.word_selection = pre_snap.selection;
-    st.selected_block = pre_snap.block;
-    st.selected_table_row = pre_snap.row;
-    st.selected_table_col = pre_snap.col;
-    st.dirty = pre_dirty;
-    st.typing_coalesce_active = pre_coalesce;
-    st.active_sheet = pre_sheet;
-    st.active_cell = pre_cell;
-    st.active_slide = pre_slide;
-    st.selected_slide_element = pre_slide_el;
-    st.selected_slide_elements = pre_slide_els;
-    if (is_outer) {
-      st.undo_stack = std::move(pre_undo);
-      st.redo_stack = std::move(pre_redo);
-      st.transaction_doc_mutated = false;
-      st.transaction_ui_mutated = false;
-    } else {
-      st.transaction_doc_mutated = pre_doc_mutated;
-      st.transaction_ui_mutated = pre_ui_mutated;
-    }
-    st.InvalidateDocCaches();
-  };
-
+  // Keep the document shared until the first edit. Nested scopes also need the
+  // previous history, session settings and any events queued by the outer scope.
+  auto before = st;
   ++st.transaction_depth;
-  bool committed = false;
   try {
-    committed = fn();
+    if (!fn()) {
+      st = std::move(before);
+      return false;
+    }
   } catch (...) {
-    --st.transaction_depth;
-    rollback();
+    st = std::move(before);
     throw;
   }
-  --st.transaction_depth;
+  if (--st.transaction_depth != 0) return true;
 
-  if (!committed) {
-    rollback();
-    return false;
-  }
-
-  if (is_outer) {
-    const bool doc_mutated = st.transaction_doc_mutated;
-    const bool ui_mutated = st.transaction_ui_mutated;
-    st.transaction_doc_mutated = false;
-    st.transaction_ui_mutated = false;
-    if (doc_mutated) {
+  const bool doc_changed = std::exchange(st.transaction_doc_mutated, false);
+  const bool ui_changed = std::exchange(st.transaction_ui_mutated, false);
+  const bool meta_changed = std::exchange(st.transaction_meta_mutated, false);
+  const auto edits = std::exchange(st.transaction_cell_edits, {});
+  if (doc_changed) {
+    if (st.doc && st.doc != before.doc) {
       st.typing_coalesce_active = false;
-      st.undo_stack.push_back(pre_snap);
-      if (st.undo_stack.size() > internal::ControllerImpl::kMaxHistory) {
-        st.undo_stack.erase(st.undo_stack.begin());
-      }
+      st.undo_stack.push_back(before.Snapshot());
+      if (st.undo_stack.size() > internal::ControllerImpl::kMaxHistory) st.undo_stack.erase(st.undo_stack.begin());
       st.redo_stack.clear();
-      st.dirty = true;
-      st.NotifyDocChanged(true);
-    } else if (ui_mutated) {
-      st.NotifyUiChanged();
     }
+    if (meta_changed) st.PublishMetaRevision();
+    st.NotifyDocChanged();
+    for (const auto& edit : edits) {
+      st.Emit<OfficeEvents::CellEdited>(edit.row, edit.col, std::string_view(edit.input));
+    }
+  } else if (meta_changed) {
+    st.NotifyMetaChanged();
+  } else if (ui_changed) {
+    st.NotifyUiChanged();
   }
   return true;
 }

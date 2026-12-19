@@ -1157,9 +1157,13 @@ bool SpreadsheetController::EditCell(std::uint32_t row, std::uint32_t col, std::
     return false;
   }
   impl_->dirty = true;
-  const std::string committed(input);
+  std::string committed(input);
   impl_->NotifyDocChanged();
-  impl_->Emit<OfficeEvents::CellEdited>(row, col, std::string_view(committed));
+  if (impl_->transaction_depth > 0) {
+    impl_->transaction_cell_edits.push_back({row, col, std::move(committed)});
+  } else {
+    impl_->Emit<OfficeEvents::CellEdited>(row, col, std::string_view(committed));
+  }
   return true;
 }
 

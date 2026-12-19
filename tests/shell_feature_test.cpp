@@ -473,6 +473,37 @@ TEST_CASE("ClearOffice saves imports as native documents without overwriting the
   CHECK(SaveName("book", DocumentFormat::Xlsx) == "book.xlsx");
 }
 
+TEST_CASE("A rejected command inside a transaction keeps earlier edits and history", "[shell][transaction]") {
+  OfficeController ctrl(OfficeDocument::CreateWord("History"));
+  const auto initial = ctrl.Document()->AsWord()->blocks.size();
+  REQUIRE(ctrl.Word().AddParagraph("Before").has_value());
+  REQUIRE(ctrl.RunTransaction([&] {
+    CHECK(ctrl.Word().AddParagraph("Inside").has_value());
+    CHECK_FALSE(ctrl.Word().AcceptAllTrackedChanges());
+    return true;
+  }));
+  CHECK(ctrl.Document()->AsWord()->blocks.size() == initial + 2);
+  CHECK(ctrl.UndoCount() == 2);
+  REQUIRE(ctrl.Undo());
+  CHECK(ctrl.Document()->AsWord()->blocks.size() == initial + 1);
+  REQUIRE(ctrl.RunTransaction([&] {
+    CHECK_FALSE(ctrl.Word().RejectAllTrackedChanges());
+    return true;
+  }));
+  CHECK(ctrl.UndoCount() == 1);
+  CHECK(ctrl.CanRedo());
+  CHECK_FALSE(ctrl.RunTransaction([&] {
+    ctrl.SetDocumentPassword("changed");
+    ctrl.SetZoom(1.75F);
+    ctrl.SetBackstageOpen(true);
+    return false;
+  }));
+  CHECK_FALSE(ctrl.IsPasswordProtected());
+  CHECK(ctrl.Zoom() == 1.0F);
+  CHECK_FALSE(ctrl.BackstageOpen());
+  CHECK(ctrl.CanRedo());
+}
+
 TEST_CASE("Drafts belong to individual tabs and survive failed recovery", "[shell][recovery]") {
   using namespace clear_office;
   const auto root = std::filesystem::temp_directory_path() / internal::UniqueFileId();

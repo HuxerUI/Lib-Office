@@ -57,6 +57,13 @@ struct ControllerImpl {
   std::size_t transaction_depth = 0;
   bool transaction_doc_mutated = false;
   bool transaction_ui_mutated = false;
+  bool transaction_meta_mutated = false;
+  struct CellEdit {
+    std::uint32_t row;
+    std::uint32_t col;
+    std::string input;
+  };
+  std::vector<CellEdit> transaction_cell_edits;
   bool typing_coalesce_active = false;
   std::size_t typing_coalesce_block = 0;
   std::size_t typing_coalesce_utf16 = 0;
@@ -219,14 +226,20 @@ struct ControllerImpl {
     if (content_changed) Emit<OfficeEvents::DocumentChanged>();
   }
 
+  void PublishMetaRevision() {
+    ++plain_meta_rev;
+    if (meta_rev_state.has_value()) *meta_rev_state = MetaRev{plain_meta_rev};
+  }
+
   void NotifyMetaChanged() {
     InvalidateDocCaches();
-    ++plain_meta_rev;
+    if (transaction_depth > 0) {
+      transaction_meta_mutated = true;
+      return;
+    }
+    PublishMetaRevision();
     ++plain_doc_rev;
     ++plain_ui_rev;
-    if (meta_rev_state.has_value()) {
-      *meta_rev_state = MetaRev{plain_meta_rev};
-    }
     if (doc_rev_state.has_value()) {
       *doc_rev_state = DocRev{plain_doc_rev};
     }
@@ -298,10 +311,7 @@ struct ControllerImpl {
 
   void DetachForCoalescedTyping() {
     if (!doc) return;
-    if (transaction_depth > 0) {
-      transaction_doc_mutated = true;
-    }
-    redo_stack.clear();
+    if (transaction_depth == 0) redo_stack.clear();
     if (doc.use_count() > 1) {
       doc = std::make_shared<OfficeDocument>(*doc);
     }
@@ -311,8 +321,7 @@ struct ControllerImpl {
     if (!doc) return;
     typing_coalesce_active = false;
     if (transaction_depth > 0) {
-      transaction_doc_mutated = true;
-      redo_stack.clear();
+      // Only a successful command calls NotifyDocChanged and commits the edit.
       if (doc.use_count() > 1) {
         doc = std::make_shared<OfficeDocument>(*doc);
       }
@@ -327,7 +336,7 @@ struct ControllerImpl {
   }
 
   void RollbackUndoDetach() {
-    if (undo_stack.empty()) return;
+    if (transaction_depth > 0 || undo_stack.empty()) return;
     doc = std::move(undo_stack.back().doc);
     undo_stack.pop_back();
   }

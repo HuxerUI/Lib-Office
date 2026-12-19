@@ -516,6 +516,23 @@ void TestSessionEvents() {
     ui.Pump();
     EXPECT((events == std::vector<std::string>{"edited", "edited"}));
     events.clear();
+    EXPECT(!session.RunTransaction([&] {
+      EXPECT(sheet.EditCell(1, 1, "rollback"));
+      return false;
+    }));
+    EXPECT(events.empty());
+    EXPECT(session.RunTransaction([&] {
+      EXPECT(sheet.EditCell(1, 1, "one"));
+      EXPECT(!session.RunTransaction([&] {
+        EXPECT(sheet.EditCell(1, 2, "rollback"));
+        return false;
+      }));
+      EXPECT(sheet.EditCell(1, 3, "three"));
+      EXPECT(events.empty());
+      return true;
+    }));
+    EXPECT((events == std::vector<std::string>{"edited", "A1 one", "C1 three"}));
+    events.clear();
     EXPECT(sheet.AddSheet("More") == 2);
     EXPECT(session.Undo());
     EXPECT(sheet.ActiveSheetIndex() == 1);
