@@ -22,6 +22,7 @@
 namespace huxerui::office {
 
 namespace strings = huxerui_office::strings;
+using internal::CanWriteCell;
 using internal::CellEditSource;
 using internal::ControllerAccess;
 using internal::DocumentText;
@@ -31,12 +32,6 @@ namespace {
 
 std::string DefaultSeriesName(std::size_t number) {
   return DocumentText(StringVariant::Format(strings::chart_series_fmt, number), "Series " + std::to_string(number));
-}
-
-bool CanWriteCell(const Worksheet& sheet, std::uint32_t row, std::uint32_t col) {
-  if (!sheet.protection.enabled) return true;
-  const auto* cell = sheet.CellAt(row, col);
-  return cell && !cell->locked;
 }
 
 struct SelectionBounds {

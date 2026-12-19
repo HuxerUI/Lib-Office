@@ -188,26 +188,11 @@ void internal::ControllerAccess::LoadDocument(const OfficeController& ctrl, Offi
   impl_->display_name = std::move(display_name);
   impl_->document_password = std::move(password);
   impl_->history.Reset(true, impl_->document_password, recovered);
-  impl_->selected_block = 0;
-  impl_->selected_table_row = 0;
-  impl_->selected_table_col = 0;
-  impl_->word_selection = {};
-  impl_->word_affinity = TextAffinity::Downstream;
-  impl_->pending_typing_style.reset();
-  impl_->cell_edit.reset();
-  impl_->cell_edit_revision = 0;
-  impl_->active_sheet = 0;
+  impl_->ResetDocumentState();
   if (auto* wb = impl_->doc->AsWorkbook(); wb && !wb->sheets.empty()) {
     impl_->zoom = wb->sheets.front().zoom_percent / 100.0F;
     impl_->show_grid_lines = wb->sheets.front().show_grid_lines;
   }
-  impl_->active_cell = CellSelection{1, 1, 1, 1};
-  impl_->active_slide = 0;
-  impl_->slide_edit.reset();
-  impl_->last_sheet = impl_->active_sheet;
-  impl_->last_cell = impl_->active_cell;
-  impl_->last_slide = impl_->active_slide;
-  impl_->RefreshSearch();
   impl_->NotifyMetaChanged();
 }
 
@@ -227,16 +212,34 @@ OfficeResult<void> OfficeController::LoadStreamingPackage(std::shared_ptr<Office
   return OfficeResult<void>::Success();
 }
 
+void internal::ControllerImpl::ResetDocumentState() {
+  search_query.clear();
+  search_opts = {};
+  search_matches.clear();
+  active_match = 0;
+  FocusWordBlock(0);
+  word_active_page = word_page_count = 1;
+  hf_edit_target = HeaderFooterEditTarget::None;
+  typing_caret_mode = false;
+  cell_edit.reset();
+  cell_edit_revision = 0;
+  formula_trace_cell.reset();
+  active_sheet = last_sheet = 0;
+  active_cell = last_cell = CellSelection{};
+  FocusSlide(0);
+  last_slide = 0;
+  is_presenting = false;
+  slide_master_edit_mode = false;
+  slide_sorter_mode = false;
+}
+
 void OfficeController::Clear() const {
-  impl_->cell_edit.reset();
-  impl_->cell_edit_revision = 0;
-  impl_->slide_edit.reset();
   impl_->doc.reset();
   impl_->streaming_pkg.reset();
   impl_->display_name.clear();
   impl_->document_password.clear();
   impl_->history.Reset(false, impl_->document_password);
-  impl_->search_matches.clear();
+  impl_->ResetDocumentState();
   impl_->NotifyMetaChanged();
 }
 
@@ -835,6 +838,10 @@ bool OfficeController::ReplaceCurrentSearchMatch(std::string_view replacement) c
   if (!impl_->doc || impl_->search_query.empty() || impl_->search_matches.empty()) return false;
   const std::size_t idx = std::min(impl_->active_match, impl_->search_matches.size() - 1);
   const SearchMatch match = impl_->search_matches[idx];
+  if (const auto* book = impl_->doc->AsWorkbook()) {
+    if (match.sheet_index >= book->sheets.size() ||
+        !internal::CanWriteCell(book->sheets[match.sheet_index], match.row, match.col)) return false;
+  }
   const std::string query = impl_->search_query;
   const SearchOptions sopts = impl_->search_opts;
 
@@ -890,6 +897,7 @@ std::size_t OfficeController::ReplaceAll(std::string_view find_text, std::string
     for (auto& sh : wb->sheets) {
       if (options.search_comments) {
         internal::VisitSheetComments(sh, [&](std::optional<std::size_t> index, CellPosition pos, std::string& text) {
+          if (!internal::CanWriteCell(sh, pos.row, pos.col)) return true;
           if (!index) {
             replaced += internal::ReplaceAllMatches(text, find_text, replacement, options);
           } else if (replace_comment(sh.comments[*index])) {
@@ -899,7 +907,9 @@ std::size_t OfficeController::ReplaceAll(std::string_view find_text, std::string
         });
       }
       for (auto& row : sh.rows) {
-        for (auto& cell : row.cells) cell_edits += edit.Cell(cell);
+        for (auto& cell : row.cells) {
+          if (!sh.protection.enabled || !cell.locked) cell_edits += edit.Cell(cell);
+        }
       }
     }
     if (cell_edits) wb->RecalculateFormulas();

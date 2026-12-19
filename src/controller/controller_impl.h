@@ -227,6 +227,8 @@ struct ControllerImpl {
     return plain_ui_rev;
   }
 
+  void ResetDocumentState();
+
   void ResetWordTyping() {
     pending_typing_style.reset();
     history.StopTyping();
