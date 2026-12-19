@@ -1,4 +1,4 @@
-#include "test_support.h"
+#include "ui_test_support.h"
 #include "controller/controller_access.h"
 #include "editor/cell_text_editor.h"
 #include "editor/slide_text_editor.h"
@@ -7,26 +7,13 @@
 #include <filesystem>
 #include <thread>
 
-#include <huxerui/huxerui.h>
-#include <huxerui/testing/ui_test.h>
-
 using namespace huxerui;
 using namespace huxerui::office;
 using namespace huxerui::testing;
 
 namespace {
 
-class OfficeResources final : public PlatformResources {
-public:
-  ResourceConfiguration Configuration() const override { return {}; }
-
-  std::optional<InputStream> OpenRead(std::string_view path) override {
-    auto stream = File(OFFICE_TEST_RESOURCES).Resolve(path).OpenRead();
-    if (stream.Succeeded()) return std::move(stream.Value());
-    if (stream.Error().code == IoErrorCode::NotFound) return std::nullopt;
-    throw std::runtime_error(stream.Error().message);
-  }
-};
+using office_test::OfficeResources;
 
 TEST_CASE("File reference saves retain grants and stage only provider writes", "[save][reference]") {
   struct Reference {

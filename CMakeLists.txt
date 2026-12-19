@@ -173,7 +173,14 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPIL
             find_package(HuxerUI CONFIG QUIET COMPONENTS static testing)
         endif ()
         if (TARGET HuxerUI::testing)
-            add_executable(huxerui_office_event_tests tests/events_test.cpp)
+            add_executable(huxerui_office_event_tests
+                    tests/events_test.cpp
+                    tests/clear_office_test.cpp
+                    examples/clear_office/src/demo/word.cpp
+                    examples/clear_office/src/demo/spreadsheet.cpp
+                    examples/clear_office/src/demo/presentation.cpp)
+            target_include_directories(huxerui_office_event_tests PRIVATE examples/clear_office/src)
+            huxerui_add_resources(huxerui_office_event_tests ROOT examples/clear_office/resources NAMESPACE app)
             target_include_directories(huxerui_office_event_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
             huxerui_use_library(huxerui_office_event_tests TARGET HuxerUI::Office)
             target_link_libraries(huxerui_office_event_tests PRIVATE HuxerUI::huxerui_static HuxerUI::testing Catch2::Catch2WithMain)
