@@ -1,4 +1,5 @@
 #include "document_actions.h"
+#include "demo/documents.h"
 #include "../../../src/core/document_save.h"
 
 #include <app_resources.h>
@@ -396,6 +397,18 @@ void DocumentActions::OpenPicker() const {
       actions.status_toast = StatusToast{app::strings::toast_picker_unavailable};
     }
   });
+}
+
+void DocumentActions::OpenDemosIfIdle() const {
+  if (!session.Tabs().empty() || open_queue->pending || WaitingForFile()) return;
+  auto add = [&](OfficeDocument document, StringResource name) {
+    auto controller = session.NewController();
+    controller.Load(std::move(document), resources->GetString(name));
+    session.Add({std::move(controller)}, false);
+  };
+  add(BuildDemoWordDoc(*resources), app::strings::tab_word_file);
+  add(BuildDemoWorkbook(*resources), app::strings::tab_sheet_file);
+  add(BuildDemoDeck(*resources), app::strings::tab_slide_file);
 }
 
 void DocumentActions::Create(DocumentFormat target_fmt) const {

@@ -436,4 +436,54 @@ TEST_CASE("Shell shortcuts follow the active format and respect modal dialogs",
   host.reset();
 }
 
+TEST_CASE("An idle workspace creates its localized tabs once across resize, theme and shortcut changes",
+          "[scenario][clear][A01-01][A07-03][A08-02][A08-03][A10-08]") {
+  static std::optional<DocumentActions> host;
+  static std::optional<ShellPanels> panels;
+  static int requests;
+  requests = 0;
+  Application application([]() -> View {
+    host = UseDocumentActions();
+    host->OpenDemosIfIdle();
+    host->temporary_directory = File(std::filesystem::temp_directory_path().u8string());
+    host->save_file = [](File, SaveFileOptions) -> Task<SaveFileResult> {
+      ++requests;
+      co_return SaveFileResult{};
+    };
+    panels = ShellPanels{UseState(false), UseState(false), UseState(false)};
+    return OfficeShell(*host, *panels);
+  }, {.show_debug_overlay = false, .application_hooks = {office::Install, InstallFileActivation}});
+  UiTest ui(application, {.viewport = {1300, 800}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const auto session = host->session;
+  REQUIRE(session.Tabs().size() == 3);
+  REQUIRE(session.ActiveIndex() == 0);
+  const auto before = session.Tabs();
+  panels->inspector = true;
+  for (float width : {420.F, 1240.F, 390.F, 1380.F}) {
+    ui.SetWindowMetrics({.viewport = {width, 800}});
+    auto ctrl = before[0].controller;
+    ctrl.SetZoom(width < 500 ? 0.75F : 1.25F);
+    ctrl.SetThemeMode(width < 500 ? OfficeThemeMode::Dark : OfficeThemeMode::Light);
+    ui.Pump(std::chrono::milliseconds(250));
+    CHECK(session.Tabs() == before);
+    CHECK(session.ActiveIndex() == 0);
+    CHECK_FALSE(ctrl.IsDirty());
+  }
+  panels->inspector = false;
+  ui.Pump();
+  for (bool shift : {false, true}) {
+    const auto previous = requests;
+    ui.PressKey(Key::S, {.shift = shift, .control = true});
+    ui.PumpUntil([&] {
+      if (requests == previous) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      return requests > previous;
+    }, {.timeout = std::chrono::seconds(12), .step = std::chrono::milliseconds(2)});
+    CHECK(requests == previous + 1);
+    CHECK(session.Tabs() == before);
+  }
+  panels.reset();
+  host.reset();
+}
+
 } // namespace

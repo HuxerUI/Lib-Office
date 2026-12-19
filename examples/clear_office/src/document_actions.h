@@ -69,6 +69,7 @@ struct DocumentActions {
 
   void ScheduleDraft(const DocumentTab& tab) const;
 
+  void OpenDemosIfIdle() const;
   void Create(DocumentFormat format) const;
 
   void RequestClose(TabId id) const;

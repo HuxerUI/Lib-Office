@@ -820,4 +820,29 @@ TEST_CASE_METHOD(FileActions, "Recovery retains password protection through Save
   CHECK(OfficeDocument::Open(copy).Succeeded());
 }
 
+TEST_CASE_METHOD(FileActions, "Synchronous and asynchronous materialization respect the same per-read limits",
+                 "[scenario][clear][C03-07]") {
+  OfficeController editor(OfficeDocument::CreateWorkbook("Limits"));
+  REQUIRE(editor.Spreadsheet().EditCell(1, 1, "first"));
+  REQUIRE(editor.Spreadsheet().EditCell(2, 1, "second"));
+  const auto input = root.Child("data.xlsx");
+  REQUIRE(editor.Save(input).Succeeded());
+  auto package = OfficePackage::Open(input);
+  REQUIRE(package.Succeeded());
+  for (std::size_t limit : {1, 2, 0, 2}) {
+    const ParseOptions options{.max_cells = limit};
+    const auto expected = package->ReadDocument(options);
+    REQUIRE(expected.Succeeded());
+    std::optional<OfficeResult<OfficeDocument>> result;
+    actions.tasks.Launch([&, options]() -> Task<void> {
+      result = co_await package->ReadDocumentAsync(options);
+    });
+    Wait([&] { return result.has_value(); });
+    REQUIRE(result->Succeeded());
+    CHECK(result.value()->Stats() == expected->Stats());
+    CHECK(result.value()->AsWorkbook()->sheets.front().rows == expected->AsWorkbook()->sheets.front().rows);
+    CHECK(result.value()->SaveToBytes().Succeeded() == (limit == 2));
+  }
+}
+
 } // namespace

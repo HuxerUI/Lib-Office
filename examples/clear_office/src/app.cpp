@@ -1,4 +1,3 @@
-#include "demo/documents.h"
 #include "shell.h"
 
 #include <app_resources.h>
@@ -6,21 +5,6 @@
 using namespace huxerui;
 using namespace huxerui::office;
 using namespace clear_office;
-
-namespace {
-
-void AddDemoDocuments(const DocumentSession& session, const Resources& resources) {
-  auto add = [&](OfficeDocument document, StringResource name) {
-    auto controller = session.NewController();
-    controller.Load(std::move(document), resources.GetString(name));
-    session.Add({std::move(controller)}, false);
-  };
-  add(BuildDemoWordDoc(resources), app::strings::tab_word_file);
-  add(BuildDemoWorkbook(resources), app::strings::tab_sheet_file);
-  add(BuildDemoDeck(resources), app::strings::tab_slide_file);
-}
-
-} // namespace
 
 View App() {
   const auto actions = UseDocumentActions();
@@ -32,9 +16,7 @@ View App() {
   }, owner_win, localized_app_name);
   owner_win.OnCloseRequest([session] { return session.InterceptWindowClose(); });
 
-  if (session.Tabs().empty() && !actions.open_queue->pending && !actions.WaitingForFile()) {
-    AddDemoDocuments(session, *actions.resources);
-  }
+  actions.OpenDemosIfIdle();
   return OfficeShell(actions, ShellPanels{UseState(false), UseState(false), UseState(false)});
 }
 
