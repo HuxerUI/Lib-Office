@@ -437,6 +437,122 @@ TEST_CASE("Word uses the same run for the toolbar and replacement in every text 
   }
 }
 
+TEST_CASE("Word replaces mixed ranges without removing objects or losing clipboard runs", "[word][word_cross]") {
+  auto doc = OfficeDocument::CreateWord();
+  auto& blocks = doc.AsWord()->blocks;
+  blocks.resize(5);
+  blocks[0].paragraph.runs = {{.text = "abc", .bold = true}};
+  blocks[1].paragraph.runs = {{.text = "D"}};
+  blocks[2].kind = BlockKind::Table;
+  auto& cells = blocks[2].table.rows.emplace_back().cells;
+  cells.resize(3);
+  cells[0].paragraphs = {{.runs = {{.text = "EF", .italic = true}}}};
+  cells[0].col_span = 2;
+  cells[1].is_merged_continuation = true;
+  cells[2].paragraphs = {{.runs = {{.text = "G"}}}, {.runs = {{.text = "H"}}}};
+  blocks[3].kind = BlockKind::TextBox;
+  blocks[3].textbox_paragraphs = {{.runs = {{.text = "IJ", .underline = true}}}};
+  blocks[4].paragraph.runs = {{.text = "KL"}};
+  OfficeController c(std::move(doc));
+  const auto word = c.Word();
+  word.SetRangeSelection({3, 1}, {0, 1});
+  const auto before = word.Selection();
+  const auto copied = c.CutSelectionText();
+  CHECK(copied == "bc\nD\nEF\tG\nH\nI");
+  REQUIRE(c.UndoCount() == 1);
+  const auto& cut = c.Document()->AsWord()->blocks;
+  REQUIRE(cut.size() == 4);
+  CHECK(cut[0].paragraph.PlainText() == "a");
+  REQUIRE(cut[1].kind == BlockKind::Table);
+  const auto& row = cut[1].table.rows.at(0);
+  CHECK(row.cells.at(0).PlainText().empty());
+  CHECK(row.cells.at(0).col_span == 2);
+  CHECK(row.cells.at(1).is_merged_continuation);
+  CHECK(row.cells.at(2).PlainText().empty());
+  CHECK(cut[2].textbox_paragraphs.at(0).PlainText() == "J");
+  CHECK(cut[2].textbox_paragraphs.at(0).runs.at(0).underline);
+  CHECK(cut[3].paragraph.PlainText() == "KL");
+  REQUIRE(c.Undo());
+  CHECK(word.Selection() == before);
+  REQUIRE(c.PasteRichAtSelection(copied, false));
+  REQUIRE(c.UndoCount() == 1);
+  CHECK(Para(c, 0).PlainText() == "abc");
+  CHECK(Para(c, 2).PlainText() == "EF\tG");
+  CHECK(Para(c, 2).runs.at(0).italic);
+  CHECK(Para(c, 4).runs.at(0).underline);
+  CHECK(word.Selection().focus_block == 4);
+  CHECK(word.Selection().focus_utf16 == 1);
+  REQUIRE(c.Undo());
+  CHECK(word.Selection() == before);
+  CHECK(c.CopySelectionText() == copied);
+  word.SelectTableCell(2, 0, 1);
+  CHECK(word.Selection().focus_col == 0);
+  REQUIRE(c.PasteTextAtSelection("Z"));
+  CHECK(c.Document()->AsWord()->blocks.at(2).table.rows.at(0).cells.at(0).PlainText() == "ZEF");
+  REQUIRE(c.Undo());
+  word.SetRangeSelection({3, 1}, {0, 1});
+  REQUIRE(c.PasteTextAtSelection("X\r\nY"));
+  CHECK(Para(c, 0).PlainText() == "aX");
+  CHECK(Para(c, 1).PlainText() == "Y");
+  CHECK(c.Document()->AsWord()->blocks.at(2).kind == BlockKind::Table);
+}
+
+TEST_CASE("Word edits only the selected characters across cell boundaries", "[word][word_cross]") {
+  auto doc = OfficeDocument::CreateWord();
+  auto& blocks = doc.AsWord()->blocks;
+  blocks.resize(1);
+  blocks[0].kind = BlockKind::Table;
+  auto& rows = blocks[0].table.rows;
+  rows.resize(2);
+  rows[0].cells.resize(2);
+  rows[0].cells[0].paragraphs = {{.runs = {{.text = "left"}}}};
+  rows[0].cells[1].paragraphs = {{.runs = {{.text = "ab", .italic = true}}}};
+  rows[1].cells.emplace_back().paragraphs = {{.runs = {{.text = "CD"}}}};
+  OfficeController c(std::move(doc));
+  const auto word = c.Word();
+  auto cell = [&](std::size_t r, std::size_t col) -> const OfficeTableCell& {
+    return c.Document()->AsWord()->blocks.at(0).table.rows.at(r).cells.at(col);
+  };
+  word.SetTableCellSelection(0, {1, 0, 1}, {0, 1, 1});
+  auto before = word.Selection();
+  CHECK(c.CopySelectionText() == "b\nC");
+  REQUIRE(word.ToggleBold());
+  CHECK_FALSE(cell(0, 1).paragraphs.at(0).runs.front().bold);
+  CHECK(cell(0, 1).paragraphs.at(0).runs.back().bold);
+  CHECK(cell(1, 0).paragraphs.at(0).runs.front().bold);
+  CHECK_FALSE(cell(1, 0).paragraphs.at(0).runs.back().bold);
+  REQUIRE(c.Undo());
+  REQUIRE(c.PasteRichAtSelection("b\nC", false));
+  CHECK(cell(0, 1).PlainText() == "ab\nC");
+  CHECK(cell(0, 1).paragraphs.at(0).runs.back().italic);
+  CHECK_FALSE(cell(0, 1).paragraphs.at(1).runs.front().italic);
+  CHECK(cell(1, 0).PlainText() == "D");
+  CHECK(word.Selection().focus_col == 1);
+  CHECK(word.Selection().focus_utf16 == 4);
+  REQUIRE(c.Undo());
+  CHECK(word.Selection() == before);
+  REQUIRE(c.PasteTextAtSelection("X"));
+  CHECK(cell(0, 0).PlainText() == "left");
+  CHECK(cell(0, 1).PlainText() == "aX");
+  CHECK(cell(1, 0).PlainText() == "D");
+  REQUIRE(c.Undo());
+  word.SetTableCellSelection(0, {0, 1, 2}, {1, 0, 0});
+  REQUIRE(word.ReplaceSelection(""));
+  CHECK_FALSE(word.Selection().HasRange());
+  CHECK(word.Selection().focus_col == 1);
+  CHECK(word.Selection().focus_utf16 == 2);
+  CHECK(c.UndoCount() == 0);
+  word.SetTableCellSelection(0, {0, 0, 4}, {0, 1, 1});
+  CHECK(word.ActiveRunStyle().italic);
+  REQUIRE(word.ReplaceSelection("x"));
+  CHECK(cell(0, 0).PlainText() == "leftx");
+  CHECK(cell(0, 0).paragraphs.at(0).runs.back().italic);
+  CHECK(cell(0, 1).PlainText() == "b");
+  REQUIRE(c.Undo());
+  CHECK_FALSE(word.ReplaceTableCellRange(0, 3, 0, 0, 1, "invalid"));
+  CHECK(c.UndoCount() == 0);
+}
+
 TEST_CASE("Word selection samples the earliest selected character across paragraphs", "[word][format_edit]") {
   auto doc = OfficeDocument::CreateWord();
   auto& blocks = doc.AsWord()->blocks;

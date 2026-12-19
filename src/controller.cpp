@@ -143,22 +143,17 @@ namespace {
 
 std::vector<OfficeRun> ExtractRunsUtf16Slice(const OfficeParagraph& p, std::size_t u16_s, std::size_t u16_e) {
   std::vector<OfficeRun> out;
-  const std::string plain = p.PlainText();
-  const std::size_t b0 = Utf16OffsetToUtf8Byte(plain, u16_s);
-  const std::size_t b1 = Utf16OffsetToUtf8Byte(plain, u16_e);
-  if (b1 <= b0) return out;
   std::size_t pos = 0;
   for (const auto& r : p.runs) {
     if (r.is_deletion || r.hidden) continue;
-    const std::size_t r_end = pos + r.text.size();
-    const std::size_t cs = std::max(pos, b0);
-    const std::size_t ce = std::min(r_end, b1);
-    if (ce > cs) {
-      OfficeRun sub = r;
-      sub.text = r.text.substr(cs - pos, ce - cs);
-      out.push_back(std::move(sub));
+    const auto end = pos + Utf8ToUtf16Len(r.text);
+    if (end > u16_s && pos < u16_e) {
+      const auto from = Utf16OffsetToUtf8Byte(r.text, std::max(pos, u16_s) - pos);
+      const auto to = Utf16OffsetToUtf8Byte(r.text, std::min(end, u16_e) - pos);
+      if (from < to) out.emplace_back(r).text = r.text.substr(from, to - from);
     }
-    pos = r_end;
+    pos = end;
+    if (pos >= u16_e) break;
   }
   CoalesceRuns(out);
   return out;
@@ -241,6 +236,7 @@ void internal::ControllerAccess::LoadDocument(const OfficeController& ctrl, Offi
   impl_->selected_table_row = 0;
   impl_->selected_table_col = 0;
   impl_->word_selection = {};
+  impl_->word_affinity = TextAffinity::Downstream;
   impl_->pending_typing_style.reset();
   impl_->cell_edit.reset();
   impl_->cell_edit_revision = 0;
@@ -1021,89 +1017,51 @@ std::string OfficeController::CopySelectionText() const {
   if (const WordDocument* w = impl_->doc->AsWord()) {
     impl_->rich_clipboard_lines.clear();
     impl_->rich_clipboard_plain.clear();
-    if (impl_->word_selection.in_table_cell && impl_->word_selection.HasRange() &&
-        impl_->word_selection.anchor_block == impl_->word_selection.focus_block &&
-        impl_->word_selection.focus_block < w->blocks.size() &&
-        w->blocks[impl_->word_selection.focus_block].kind == BlockKind::Table) {
-      const auto& tbl = w->blocks[impl_->word_selection.focus_block].table;
-      const auto [sr, sc, su] = impl_->word_selection.OrderedTableStart();
-      const auto [er, ec, eu] = impl_->word_selection.OrderedTableEnd();
-      if (sr == er && sc == ec && sr < tbl.rows.size() && sc < tbl.rows[sr].cells.size()) {
-        const auto& cell = tbl.rows[sr].cells[sc];
-        const std::string full = cell.PlainText();
-        const std::size_t b0 = Utf16OffsetToUtf8Byte(full, su);
-        const std::size_t b1 = Utf16OffsetToUtf8Byte(full, eu);
-        if (b1 > b0) {
-          std::size_t cur_u16 = 0;
-          for (const auto& cp : cell.paragraphs) {
-            const std::size_t plen = Utf8ToUtf16Len(cp.PlainText());
-            const std::size_t pend = cur_u16 + plen;
-            if (eu > cur_u16 && su < pend) {
-              const std::size_t ls = (su > cur_u16) ? (su - cur_u16) : 0;
-              const std::size_t le = std::min(eu, pend) - cur_u16;
-              impl_->rich_clipboard_lines.push_back(ExtractRunsUtf16Slice(cp, ls, le));
-            }
-            cur_u16 = pend + 1;
-          }
-          impl_->rich_clipboard_plain = full.substr(b0, b1 - b0);
-          return impl_->rich_clipboard_plain;
-        }
-      } else {
-        std::string out;
-        for (std::size_t r = sr; r <= er && r < tbl.rows.size(); ++r) {
-          if (r > sr) out += '\n';
-          const std::size_t cs = (r == sr) ? sc : 0;
-          const std::size_t ce = (r == er) ? ec : (tbl.rows[r].cells.empty() ? 0 : tbl.rows[r].cells.size() - 1);
-          for (std::size_t c = cs; c <= ce && c < tbl.rows[r].cells.size(); ++c) {
-            if (c > cs) out += '\t';
-            const std::string full = tbl.rows[r].cells[c].PlainText();
-            const std::size_t b0 = (r == sr && c == sc) ? Utf16OffsetToUtf8Byte(full, su) : 0;
-            const std::size_t b1 = (r == er && c == ec) ? Utf16OffsetToUtf8Byte(full, eu) : full.size();
-            if (b1 > b0) out.append(full, b0, b1 - b0);
-          }
-        }
-        if (!out.empty()) return out;
-      }
-    }
     if (impl_->word_selection.HasRange()) {
-      const auto [sb, so] = impl_->word_selection.OrderedStart();
-      const auto [eb, eo] = impl_->word_selection.OrderedEnd();
-      if (sb == eb && sb < w->blocks.size() && w->blocks[sb].kind == BlockKind::Paragraph) {
-        const std::string full = w->blocks[sb].paragraph.PlainText();
-        const std::size_t b0 = Utf16OffsetToUtf8Byte(full, so);
-        const std::size_t b1 = Utf16OffsetToUtf8Byte(full, eo);
-        if (b1 > b0) {
-          impl_->rich_clipboard_lines.push_back(ExtractRunsUtf16Slice(w->blocks[sb].paragraph, so, eo));
-          impl_->rich_clipboard_plain = full.substr(b0, b1 - b0);
-          return impl_->rich_clipboard_plain;
+      const auto spans = internal::ResolveWordRange(*w, impl_->word_selection);
+      auto& lines = impl_->rich_clipboard_lines;
+      auto& plain = impl_->rich_clipboard_plain;
+      auto newline = [&] {
+        if (!lines.empty()) plain += '\n';
+        lines.emplace_back();
+      };
+      auto append = [&](const OfficeParagraph& p, std::size_t from, std::size_t to) {
+        for (auto& run : ExtractRunsUtf16Slice(p, from, to)) {
+          plain += run.text;
+          lines.back().push_back(std::move(run));
         }
-      } else if (sb < eb && sb < w->blocks.size()) {
-        std::string out;
-        for (std::size_t bi = sb; bi <= eb && bi < w->blocks.size(); ++bi) {
-          if (w->blocks[bi].kind == BlockKind::Paragraph) {
-            if (!out.empty()) out += '\n';
-            const std::string full = w->blocks[bi].paragraph.PlainText();
-            const std::size_t u0 = (bi == sb) ? so : 0;
-            const std::size_t u1 = (bi == eb) ? eo : Utf8ToUtf16Len(full);
-            const std::size_t b0 = Utf16OffsetToUtf8Byte(full, u0);
-            const std::size_t b1 = Utf16OffsetToUtf8Byte(full, u1);
-            if (b1 > b0) out.append(full, b0, b1 - b0);
-            impl_->rich_clipboard_lines.push_back(ExtractRunsUtf16Slice(w->blocks[bi].paragraph, u0, u1));
-          } else if (w->blocks[bi].kind == BlockKind::Table) {
-            for (const auto& row : w->blocks[bi].table.rows) {
-              if (!out.empty()) out += '\n';
-              for (std::size_t ci = 0; ci < row.cells.size(); ++ci) {
-                if (ci > 0) out += '\t';
-                out += row.cells[ci].PlainText();
-              }
-            }
+      };
+      const internal::WordEditSpan* previous = nullptr;
+      for (const auto& part : spans) {
+        const auto& block = w->blocks[part.first.block];
+        if (previous && previous->first.block == part.first.block && previous->row == part.row) {
+          plain += '\t';
+          lines.back().push_back(OfficeRun{.text = "\t"});
+        } else {
+          newline();
+        }
+        previous = &part;
+        if (block.kind == BlockKind::Paragraph) {
+          for (auto bi = part.first.block; bi <= part.last.block; ++bi) {
+            if (bi != part.first.block) newline();
+            const auto& p = w->blocks[bi].paragraph;
+            append(p, bi == part.first.block ? part.first.utf16 : 0,
+                   bi == part.last.block ? part.last.utf16 : internal::VisibleRunLength(p.runs));
+          }
+        } else {
+          const auto& paragraphs = block.kind == BlockKind::Table ? block.table.rows[part.row].cells[part.col].paragraphs
+                                                                  : block.textbox_paragraphs;
+          if (paragraphs.empty()) continue;
+          const auto [first, from] = internal::LocateParagraph(paragraphs, part.first.utf16);
+          const auto [last, to] = internal::LocateParagraph(paragraphs, part.last.utf16);
+          for (auto i = first; i <= last; ++i) {
+            if (i != first) newline();
+            const auto& p = paragraphs[i];
+            append(p, i == first ? from : 0, i == last ? to : internal::VisibleRunLength(p.runs));
           }
         }
-        if (!out.empty()) {
-          impl_->rich_clipboard_plain = out;
-          return out;
-        }
       }
+      return plain;
     }
     if (impl_->selected_block < w->blocks.size()) {
       const auto& blk = w->blocks[impl_->selected_block];
@@ -1191,47 +1149,6 @@ std::string OfficeController::CutSelectionText() const {
     return copied;
   }
   if (const WordDocument* w = impl_->doc->AsWord()) {
-    if (impl_->word_selection.in_table_cell && impl_->word_selection.HasRange() &&
-        impl_->word_selection.anchor_block == impl_->word_selection.focus_block &&
-        impl_->word_selection.focus_block < w->blocks.size() &&
-        w->blocks[impl_->word_selection.focus_block].kind == BlockKind::Table) {
-      const std::size_t blk_idx = impl_->word_selection.focus_block;
-      const auto [sr, sc, su] = impl_->word_selection.OrderedTableStart();
-      const auto [er, ec, eu] = impl_->word_selection.OrderedTableEnd();
-      if (sr == er && sc == ec) {
-        Word().ReplaceTableCellRange(blk_idx, sr, sc, su, eu, "");
-      } else {
-        impl_->PushUndoAndDetach();
-        auto& tbl = impl_->doc->AsWord()->blocks[blk_idx].table;
-        for (std::size_t r = sr; r <= er && r < tbl.rows.size(); ++r) {
-          const std::size_t cs = (r == sr) ? sc : 0;
-          const std::size_t ce = (r == er) ? ec : (tbl.rows[r].cells.empty() ? 0 : tbl.rows[r].cells.size() - 1);
-          for (std::size_t c = cs; c <= ce && c < tbl.rows[r].cells.size(); ++c) {
-            auto& cell = tbl.rows[r].cells[c];
-            const std::string full = cell.PlainText();
-            const std::size_t b0 = (r == sr && c == sc) ? Utf16OffsetToUtf8Byte(full, su) : 0;
-            const std::size_t b1 = (r == er && c == ec) ? Utf16OffsetToUtf8Byte(full, eu) : full.size();
-            const std::string remaining = full.substr(0, b0) + full.substr(std::min(b1, full.size()));
-            OfficeRun tmpl;
-            if (!cell.paragraphs.empty() && !cell.paragraphs.front().runs.empty()) {
-              tmpl = cell.paragraphs.front().runs.front();
-            }
-            tmpl.text = remaining;
-            cell.paragraphs.clear();
-            cell.paragraphs.push_back(OfficeParagraph{.runs = {std::move(tmpl)}, .align = cell.align});
-          }
-        }
-        impl_->word_selection.anchor_row = impl_->word_selection.focus_row = sr;
-        impl_->word_selection.anchor_col = impl_->word_selection.focus_col = sc;
-        impl_->word_selection.anchor_utf16 = impl_->word_selection.focus_utf16 = su;
-        impl_->word_selection.utf16_start = impl_->word_selection.utf16_end = su;
-        impl_->selected_table_row = sr;
-        impl_->selected_table_col = sc;
-        impl_->dirty = true;
-        impl_->NotifyDocChanged();
-      }
-      return copied;
-    }
     if (impl_->word_selection.HasRange()) {
       Word().ReplaceSelection("");
       return copied;
@@ -1256,32 +1173,7 @@ bool OfficeController::PasteTextAtSelection(std::string_view text) const {
   if (impl_->slide_edit) {
     return internal::ControllerAccess::ReplaceSlideText(*this, impl_->slide_edit->selection.Range(), text);
   }
-  if (const WordDocument* w = impl_->doc->AsWord()) {
-    if (impl_->selected_block < w->blocks.size()) {
-      const auto& blk = w->blocks[impl_->selected_block];
-      if (blk.kind == BlockKind::Paragraph) {
-        return Word().ReplaceSelection(text);
-      }
-      if (blk.kind == BlockKind::TextBox) {
-        const auto& sel = impl_->word_selection;
-        return Word().ReplaceTextBoxRange(impl_->selected_block, sel.utf16_start, sel.utf16_end, text);
-      }
-      if (blk.kind == BlockKind::Table) {
-        const auto [sr, sc, su] = impl_->word_selection.in_table_cell
-                                      ? impl_->word_selection.OrderedTableStart()
-                                      : std::make_tuple(impl_->selected_table_row, impl_->selected_table_col, std::size_t{0});
-        const auto [er, ec, eu] = impl_->word_selection.in_table_cell
-                                      ? impl_->word_selection.OrderedTableEnd()
-                                      : std::make_tuple(impl_->selected_table_row, impl_->selected_table_col, std::size_t{0});
-        if (sr == er && sc == ec) {
-          return Word().ReplaceTableCellRange(impl_->selected_block, sr, sc, su, eu, text);
-        }
-        return Word().EditTableCellText(impl_->selected_block, impl_->selected_table_row,
-                                 impl_->selected_table_col, std::string(text));
-      }
-    }
-    return false;
-  }
+  if (impl_->doc->AsWord()) return Word().ReplaceSelection(text);
   if (impl_->doc->AsWorkbook()) {
     const bool is_tsv = (text.find('\t') != std::string_view::npos || text.find('\n') != std::string_view::npos);
     if (!is_tsv) {
@@ -1368,180 +1260,7 @@ bool OfficeController::PasteRichAtSelection(std::string_view fallback_plain_text
     return internal::ControllerAccess::ReplaceSlideText(*this, impl_->slide_edit->selection.Range(),
                                                         impl_->rich_clipboard_plain, false, false, true);
   }
-  const auto& cur_blocks = impl_->doc->AsWord()->blocks;
-  if (impl_->selected_block >= cur_blocks.size()) return false;
-  const auto lines = impl_->rich_clipboard_lines;
-
-  if (cur_blocks[impl_->selected_block].kind == BlockKind::Paragraph) {
-    // Replace active range first so we have a clean insertion point
-    if (impl_->word_selection.HasRange()) {
-      Word().ReplaceSelection("");
-    }
-    const auto [sb, so] = impl_->word_selection.OrderedStart();
-    if (sb >= impl_->doc->AsWord()->blocks.size() || impl_->doc->AsWord()->blocks[sb].kind != BlockKind::Paragraph) {
-      return false;
-    }
-    impl_->PushUndoAndDetach();
-    auto& blocks = impl_->doc->AsWord()->blocks;
-    auto& p0 = blocks[sb].paragraph;
-    const std::string plain = p0.PlainText();
-    const std::size_t b_split = Utf16OffsetToUtf8Byte(plain, so);
-    std::vector<OfficeRun> prefix, suffix;
-    std::size_t pos = 0;
-    for (const auto& r : p0.runs) {
-      if (r.is_deletion || r.hidden) { prefix.push_back(r); continue; }
-      const std::size_t r_end = pos + r.text.size();
-      if (r_end <= b_split) {
-        prefix.push_back(r);
-      } else if (pos >= b_split) {
-        suffix.push_back(r);
-      } else {
-        OfficeRun l = r; l.text = r.text.substr(0, b_split - pos); prefix.push_back(std::move(l));
-        OfficeRun rr = r; rr.text = r.text.substr(b_split - pos); suffix.push_back(std::move(rr));
-      }
-      pos = r_end;
-    }
-    std::size_t final_blk = sb;
-    std::size_t final_u16 = so;
-    if (lines.size() == 1) {
-      std::size_t added = 0;
-      for (const auto& rr : lines[0]) {
-        added += Utf8ToUtf16Len(rr.text);
-        prefix.push_back(rr);
-      }
-      for (auto& sr : suffix) prefix.push_back(std::move(sr));
-      p0.runs = std::move(prefix);
-      CoalesceRuns(p0.runs);
-      final_u16 = std::min(so, Utf8ToUtf16Len(plain)) + added;
-    } else {
-      for (const auto& rr : lines[0]) prefix.push_back(rr);
-      p0.runs = std::move(prefix);
-      CoalesceRuns(p0.runs);
-      const OfficeParagraph tmpl = p0;
-      for (std::size_t li = 1; li < lines.size(); ++li) {
-        OfficeParagraph np;
-        np.align = tmpl.align;
-        np.indent_left_pt = tmpl.indent_left_pt;
-        np.line_spacing = tmpl.line_spacing;
-        np.line_height = tmpl.line_height;
-        np.runs = lines[li];
-        std::size_t line_u16 = 0;
-        for (const auto& rr : np.runs) line_u16 += Utf8ToUtf16Len(rr.text);
-        if (li + 1 == lines.size()) {
-          for (auto& sr : suffix) np.runs.push_back(std::move(sr));
-          final_u16 = line_u16;
-        }
-        CoalesceRuns(np.runs);
-        blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(sb + li),
-                      DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(np)});
-      }
-      final_blk = sb + lines.size() - 1;
-    }
-    impl_->ResetWordTyping();
-    impl_->selected_block = final_blk;
-    impl_->word_selection = WordSelection{final_blk, final_u16, final_u16, final_blk, final_u16, final_blk, final_u16};
-    impl_->dirty = true;
-    impl_->NotifyDocChanged();
-    return true;
-  }
-
-  if (cur_blocks[impl_->selected_block].kind == BlockKind::Table) {
-    const auto& ro_tbl = cur_blocks[impl_->selected_block].table;
-    if (ro_tbl.rows.empty()) return false;
-    const std::size_t raw_r = impl_->word_selection.in_table_cell ? impl_->word_selection.focus_row : impl_->selected_table_row;
-    const std::size_t raw_c = impl_->word_selection.in_table_cell ? impl_->word_selection.focus_col : impl_->selected_table_col;
-    if (raw_r >= ro_tbl.rows.size() || ro_tbl.rows[raw_r].cells.empty() || raw_c >= ro_tbl.rows[raw_r].cells.size()) {
-      return false;
-    }
-    const std::size_t r = raw_r;
-    const std::size_t c = raw_c;
-    const bool same_cell_sel = impl_->word_selection.in_table_cell &&
-                               impl_->word_selection.anchor_row == impl_->word_selection.focus_row &&
-                               impl_->word_selection.anchor_col == impl_->word_selection.focus_col;
-    const std::size_t su = same_cell_sel ? std::get<2>(impl_->word_selection.OrderedTableStart()) : 0;
-    const std::size_t eu = same_cell_sel ? std::get<2>(impl_->word_selection.OrderedTableEnd()) : 0;
-    if (eu > su) {
-      Word().ReplaceTableCellRange(impl_->selected_block, r, c, su, eu, "");
-      impl_->DetachForCoalescedTyping();
-    } else {
-      impl_->PushUndoAndDetach();
-    }
-    auto& det_blocks = impl_->doc->AsWord()->blocks;
-    if (impl_->selected_block >= det_blocks.size() || det_blocks[impl_->selected_block].kind != BlockKind::Table) {
-      return false;
-    }
-    auto& det_tbl = det_blocks[impl_->selected_block].table;
-    if (r >= det_tbl.rows.size() || c >= det_tbl.rows[r].cells.size()) return false;
-    auto& cell = det_tbl.rows[r].cells[c];
-    if (cell.paragraphs.empty()) cell.paragraphs.emplace_back();
-    std::size_t target_p = 0;
-    std::size_t local_u16 = su;
-    {
-      std::size_t cur_u16 = 0;
-      for (std::size_t pi = 0; pi < cell.paragraphs.size(); ++pi) {
-        const std::size_t plen = Utf8ToUtf16Len(cell.paragraphs[pi].PlainText());
-        if (su <= cur_u16 + plen || pi + 1 == cell.paragraphs.size()) {
-          target_p = pi;
-          local_u16 = std::min(su > cur_u16 ? su - cur_u16 : 0, plen);
-          break;
-        }
-        cur_u16 += plen + 1;
-      }
-    }
-    auto& p0 = cell.paragraphs[target_p];
-    const std::string plain = p0.PlainText();
-    const std::size_t b_split = Utf16OffsetToUtf8Byte(plain, local_u16);
-    std::vector<OfficeRun> prefix, suffix;
-    std::size_t pos = 0;
-    for (const auto& run : p0.runs) {
-      if (run.is_deletion || run.hidden) { prefix.push_back(run); continue; }
-      const std::size_t r_end = pos + run.text.size();
-      if (r_end <= b_split) prefix.push_back(run);
-      else if (pos >= b_split) suffix.push_back(run);
-      else {
-        OfficeRun l = run; l.text = run.text.substr(0, b_split - pos); prefix.push_back(std::move(l));
-        OfficeRun rr = run; rr.text = run.text.substr(b_split - pos); suffix.push_back(std::move(rr));
-      }
-      pos = r_end;
-    }
-    std::size_t added_total = 0;
-    for (std::size_t li = 0; li < lines.size(); ++li) {
-      if (li > 0) added_total += 1;
-      for (const auto& rr : lines[li]) added_total += Utf8ToUtf16Len(rr.text);
-    }
-    if (lines.size() == 1) {
-      for (const auto& rr : lines[0]) prefix.push_back(rr);
-      for (auto& sr : suffix) prefix.push_back(std::move(sr));
-      p0.runs = std::move(prefix);
-      CoalesceRuns(p0.runs);
-    } else {
-      for (const auto& rr : lines[0]) prefix.push_back(rr);
-      p0.runs = std::move(prefix);
-      CoalesceRuns(p0.runs);
-      for (std::size_t li = 1; li < lines.size(); ++li) {
-        OfficeParagraph np;
-        np.align = cell.align;
-        np.runs = lines[li];
-        if (li + 1 == lines.size()) {
-          for (auto& sr : suffix) np.runs.push_back(std::move(sr));
-        }
-        CoalesceRuns(np.runs);
-        cell.paragraphs.insert(cell.paragraphs.begin() + static_cast<std::ptrdiff_t>(target_p + li), std::move(np));
-      }
-    }
-    const std::size_t final_u16 = su + added_total;
-    impl_->ResetWordTyping();
-    impl_->word_selection = WordSelection{
-        .block_index = impl_->selected_block, .utf16_start = final_u16, .utf16_end = final_u16,
-        .anchor_block = impl_->selected_block, .anchor_utf16 = final_u16,
-        .focus_block = impl_->selected_block, .focus_utf16 = final_u16,
-        .in_table_cell = true, .anchor_row = r, .anchor_col = c, .focus_row = r, .focus_col = c,
-    };
-    impl_->dirty = true;
-    impl_->NotifyDocChanged();
-    return true;
-  }
-  return PasteTextAtSelection(fallback_plain_text);
+  return internal::ControllerAccess::ReplaceWordRange(*this, impl_->word_selection, impl_->rich_clipboard_plain, true);
 }
 
 OfficeResult<Bytes> OfficeController::ExportPdfToBytes(PdfExportOptions options) const {

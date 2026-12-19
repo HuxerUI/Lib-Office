@@ -88,8 +88,7 @@ FontWeight ParagraphBaseWeight(const OfficeParagraph& p) {
 
 AttributedText BuildEditableParagraphAttributedText(const OfficeParagraph& p, float scale, bool show_tracked,
                                                     Color default_ink = Color::Rgb(28, 33, 41)) {
-  // Build AttributedText whose PlainText() matches p.PlainText() 1:1 in UTF-16 offsets!
-  // List markers are painted separately in the left gutter so offsets never shift!
+  // Keep layout offsets aligned with the visible runs. List markers are painted in the gutter.
   std::vector<TextSpan> spans;
   const float base_sz = ParagraphBaseFontSize(p) * scale;
   const FontWeight base_w = ParagraphBaseWeight(p);
@@ -427,31 +426,24 @@ inline std::uint64_t HashParagraphKey(const OfficeParagraph& p, const ParagraphL
   return h;
 }
 
-struct WordEditTarget {
-  WordPosition first;
-  WordPosition last;
-  std::size_t row = 0;
-  std::size_t col = 0;
-
-  bool Replace(const OfficeController& controller, std::string_view text) const {
-    if (first.block == last.block && first.utf16 == last.utf16 && text.empty()) return true;
-    const auto kind = controller.Document()->AsWord()->blocks[first.block].kind;
-    if (kind == BlockKind::Table) {
-      return controller.Word().ReplaceTableCellRange(first.block, row, col, first.utf16, last.utf16, text);
+std::string EditableText(std::span<const OfficeParagraph> paragraphs) {
+  std::string text;
+  for (std::size_t i = 0; i < paragraphs.size(); ++i) {
+    if (i) text += '\n';
+    for (const auto& run : paragraphs[i].runs) {
+      if (!run.is_deletion && !run.hidden) text += run.text;
     }
-    if (kind == BlockKind::TextBox) {
-      return controller.Word().ReplaceTextBoxRange(first.block, first.utf16, last.utf16, text);
-    }
-    return ControllerAccess::ReplaceWordRange(controller, first, last, text);
   }
-};
+  return text;
+}
 
 // The controller retains the confirmed selection and runs until the IME commits.
 struct WordComposition {
   OfficeController owner;
   std::shared_ptr<const OfficeDocument> document;
   WordSelection confirmed_selection;
-  WordEditTarget target;
+  WordSelection target;
+  std::vector<WordEditSpan> spans;
   TextRange current;
   TextSelection selection;
   std::optional<OfficeRun> pending;
@@ -470,21 +462,26 @@ struct WordComposition {
     updated = true;
   }
 
-  OfficeParagraph PreviewParagraph(const WordDocument& word) const {
-    const auto& first = target.first;
-    const auto& last = target.last;
+  std::string_view Replacement(const WordEditSpan& part) const {
+    return &part == &spans.front() ? std::string_view{text} : std::string_view{};
+  }
+
+  OfficeParagraph PreviewParagraph(const WordDocument& word, const WordEditSpan& part) const {
+    const auto& first = part.first;
+    const auto& last = part.last;
     auto paragraph = word.blocks[first.block].paragraph;
     auto style = ResolveRangeStyle(first.block, first.utf16, last.block, last.utf16, pending,
         [&](std::size_t i) -> const auto& { return word.blocks[i].paragraph; });
     const auto& tail = first.block == last.block ? paragraph : word.blocks[last.block].paragraph;
-    const std::string_view line = text;
+    const auto line = Replacement(part);
     ReplaceRunRange(paragraph, first.utf16, tail, last.utf16, std::move(style), std::span(&line, 1),
                     ParagraphBreakStyle::SoftBreak);
     return paragraph;
   }
 
-  void PreviewNested(std::vector<OfficeParagraph>& paragraphs) const {
-    ReplaceNestedRange(paragraphs, ParagraphBreakStyle::Word, target.first.utf16, target.last.utf16, text, pending);
+  void PreviewNested(std::vector<OfficeParagraph>& paragraphs, const WordEditSpan& part) const {
+    ReplaceNestedRange(paragraphs, ParagraphBreakStyle::Word, part.first.utf16, part.last.utf16,
+                       Replacement(part), pending);
   }
 };
 
@@ -896,9 +893,25 @@ struct WordLayoutEngine {
       float_wrap.active = false;
     };
 
+    // Spans and layout slots are both in document order. Keep the containers between them in the layout.
+    std::size_t span_index = 0;
+    auto preview_at = [&](std::size_t bi, std::size_t row = 0, std::size_t col = 0) -> const WordEditSpan* {
+      if (!preview) return nullptr;
+      while (span_index < preview->spans.size()) {
+        const auto& part = preview->spans[span_index];
+        if (std::tie(part.last.block, part.row, part.col) < std::tie(bi, row, col)) {
+          ++span_index;
+          continue;
+        }
+        if (part.first.block > bi || part.row != row || part.col != col) return nullptr;
+        if (part.Empty() && preview->Replacement(part).empty()) return nullptr;
+        return &part;
+      }
+      return nullptr;
+    };
     for (std::size_t bi = 0; bi < word.blocks.size(); ++bi) {
-      if (preview && bi > preview->target.first.block && bi <= preview->target.last.block) continue;
-      const bool composing = preview && bi == preview->target.first.block;
+      const auto* composing = preview_at(bi);
+      if (composing && bi > composing->first.block) continue;
       const auto& blk = word.blocks[bi];
       if (blk.kind != BlockKind::Paragraph) clear_float();
       attach_block_footnotes(bi);
@@ -965,7 +978,7 @@ struct WordLayoutEngine {
 
       if (blk.kind == BlockKind::Paragraph) {
         std::optional<OfficeParagraph> provisional;
-        if (composing) provisional = preview->PreviewParagraph(word);
+        if (composing) provisional = preview->PreviewParagraph(word, *composing);
         const auto& para = provisional ? *provisional : blk.paragraph;
         if (page_mode && para.page_break_before && cursor_y > pages.back().content_rect.y + 4.0F) {
           start_new_page();
@@ -1043,7 +1056,7 @@ struct WordLayoutEngine {
         slot.block_index = bi;
         if (!slots.empty()) total_length += 1;
         slot.doc_start = total_length;
-        slot.plain_text = para.PlainText();
+        slot.plain_text = EditableText(std::span(&para, 1));
         total_length += static_cast<TextOffset>(Utf8ToUtf16Len(slot.plain_text));
         slot.doc_end = total_length;
         slot.marker_text = std::move(marker);
@@ -1250,12 +1263,12 @@ struct WordLayoutEngine {
             const bool hdr = row.is_header_row || (has_cell && row.cells[c].is_header);
             cp.is_hdr = hdr;
             std::optional<OfficeTableCell> provisional;
-            if (composing && has_cell && r == preview->target.row && c == preview->target.col) {
+            if (const auto* part = preview_at(bi, r, c); part && has_cell) {
               provisional = row.cells[c];
-              preview->PreviewNested(provisional->paragraphs);
+              preview->PreviewNested(provisional->paragraphs, *part);
             }
             const auto* cell = provisional ? &*provisional : (has_cell ? &row.cells[c] : nullptr);
-            cp.plain = cell ? cell->PlainText() : std::string{};
+            if (cell) cp.plain = EditableText(cell->paragraphs);
             cp.valign = has_cell ? row.cells[c].vertical_align : TableVerticalAlign::Top;
             const Color def_bg = hdr ? Color::Rgb(241, 245, 251)
                                      : ((tbl.banded_rows && (r % 2 == 0)) ? Color::Rgb(250, 251, 253) : Color::White());
@@ -1488,7 +1501,7 @@ struct WordLayoutEngine {
         for (std::size_t r = 0; r < grid.size(); ++r) {
           for (std::size_t c = 0; c < grid[r].size(); ++c) {
             auto& cp = grid[r][c];
-            if (cp.skip) continue;
+            if (cp.skip || c >= tbl.rows[r].cells.size()) continue;
             WordSlot slot;
             slot.is_table_cell = true;
             slot.block_index = bi;
@@ -1529,7 +1542,7 @@ struct WordLayoutEngine {
             slot.table_border_preset = tbl.border_preset;
             slot.table_border_color = border_col;
             slot.table_border_width = border;
-            if (c < tbl.rows[r].cells.size()) {
+            {
               const auto& src_c = tbl.rows[r].cells[c];
               slot.cell_border_top = src_c.border_top_style;
               slot.cell_border_bottom = src_c.border_bottom_style;
@@ -1742,7 +1755,7 @@ struct WordLayoutEngine {
         std::vector<OfficeParagraph> provisional;
         if (composing) {
           provisional = blk.textbox_paragraphs;
-          preview->PreviewNested(provisional);
+          preview->PreviewNested(provisional, *composing);
         }
         const auto& paragraphs = composing ? provisional : blk.textbox_paragraphs;
         std::string txt;
@@ -1756,9 +1769,9 @@ struct WordLayoutEngine {
             sep.foreground = ink;
             tb_spans.push_back(TextSpan("\n").Style(std::move(sep)));
           }
-          txt += paragraphs[pi].PlainText();
           for (const auto& run : paragraphs[pi].runs) {
             if (run.text.empty() || run.is_deletion || run.hidden) continue;
+            txt += run.text;
             const float rsz = run.font_size_pt.has_value()
                                   ? std::clamp(static_cast<float>(*run.font_size_pt), 1.0F, 1638.0F) * point_scale
                                   : 12.0F * z;
@@ -2265,31 +2278,14 @@ public:
     const std::size_t sb = shared_->controller.Word().SelectedBlockIndex();
     const auto tc = shared_->controller.Word().SelectedTableCell();
 
-    const bool need_init = !has_doc_selection_;
-    const bool ext_sel_changed = (ws != synced_ctrl_word_sel_ || sb != synced_sel_block_ || tc != synced_table_cell_);
-
-    const TextSelection prev_sel = doc_selection_;
-    const bool had_sel = has_doc_selection_;
-    if (need_init || ((u_rev != synced_ui_rev_ || d_rev != synced_doc_rev_) && ext_sel_changed)) {
-      doc_selection_ = ComputeSelectionFromController(ws, sb, tc);
+    if (!has_doc_selection_ || d_rev != synced_doc_rev_ || u_rev != synced_ui_rev_) {
+      const auto next = ComputeSelectionFromController(ws, sb, tc);
+      if (has_doc_selection_ && next != doc_selection_) ++local_rev_;
+      doc_selection_ = next;
       has_doc_selection_ = true;
-      affinity_ = doc_selection_.affinity;
-      if (had_sel && doc_selection_ != prev_sel) {
-        ++local_rev_;
-      }
-    } else if (d_rev != synced_doc_rev_) {
-      doc_selection_.anchor = std::clamp<TextOffset>(doc_selection_.anchor, 0, layout_.total_length);
-      doc_selection_.active = std::clamp<TextOffset>(doc_selection_.active, 0, layout_.total_length);
-      if (had_sel && doc_selection_ != prev_sel) {
-        ++local_rev_;
-      }
     }
-
     synced_doc_rev_ = d_rev;
     synced_ui_rev_ = u_rev;
-    synced_ctrl_word_sel_ = ws;
-    synced_sel_block_ = sb;
-    synced_table_cell_ = tc;
   }
 
   TextSelection CurrentDocSelection() const {
@@ -2307,35 +2303,28 @@ public:
                                           shared_->controller.Word().SelectedTableCell());
   }
 
+  WordSelection ModelSelection(TextSelection sel) const {
+    const auto& anchor = layout_.slots[layout_.SlotIndexForDocOffset(sel.anchor)];
+    const auto& focus = layout_.slots[layout_.SlotIndexForDocOffset(sel.active)];
+    const auto a = static_cast<std::size_t>(sel.anchor - anchor.doc_start);
+    const auto f = static_cast<std::size_t>(sel.active - focus.doc_start);
+    const bool same = &anchor == &focus;
+    // Keep each endpoint's cell coordinates even when the other endpoint is in a different block.
+    return {.block_index = focus.block_index,
+            .utf16_start = same ? std::min(a, f) : f, .utf16_end = same ? std::max(a, f) : f,
+            .anchor_block = anchor.block_index, .anchor_utf16 = a,
+            .focus_block = focus.block_index, .focus_utf16 = f,
+            .in_table_cell = anchor.is_table_cell && focus.is_table_cell && anchor.block_index == focus.block_index,
+            .anchor_row = anchor.row, .anchor_col = anchor.col, .focus_row = focus.row, .focus_col = focus.col};
+  }
+
   void SetDocSelection(TextSelection sel, bool notify = true) {
     if (!layout_.valid || layout_.slots.empty()) return;
     sel.anchor = std::clamp<TextOffset>(sel.anchor, 0, layout_.total_length);
     sel.active = std::clamp<TextOffset>(sel.active, 0, layout_.total_length);
     doc_selection_ = sel;
     has_doc_selection_ = true;
-    affinity_ = sel.affinity;
-
-    const std::size_t f_idx = layout_.SlotIndexForDocOffset(sel.active);
-    const std::size_t a_idx = layout_.SlotIndexForDocOffset(sel.anchor);
-    const auto& fs = layout_.slots[f_idx];
-    const auto& as = layout_.slots[a_idx];
-
-    if (as.is_table_cell && fs.is_table_cell && as.block_index == fs.block_index) {
-      const std::size_t la = static_cast<std::size_t>(std::clamp<TextOffset>(sel.anchor - as.doc_start, 0, as.Length()));
-      const std::size_t lf = static_cast<std::size_t>(std::clamp<TextOffset>(sel.active - fs.doc_start, 0, fs.Length()));
-      shared_->controller.Word().SetTableCellSelection(fs.block_index, {as.row, as.col, la}, {fs.row, fs.col, lf});
-    } else {
-      const std::size_t ab = as.block_index;
-      const std::size_t fb = fs.block_index;
-      const std::size_t ao = as.is_table_cell
-                                 ? 0
-                                 : static_cast<std::size_t>(std::clamp<TextOffset>(sel.anchor - as.doc_start, 0, as.Length()));
-      const std::size_t fo = fs.is_table_cell
-                                 ? (sel.active >= sel.anchor ? 1 : 0)
-                                 : static_cast<std::size_t>(std::clamp<TextOffset>(sel.active - fs.doc_start, 0, fs.Length()));
-      shared_->controller.Word().SetRangeSelection({ab, ao}, {fb, fo});
-    }
-
+    ControllerAccess::SetWordSelection(shared_->controller, ModelSelection(sel), sel.affinity);
     RecordControllerSelection();
     ++local_rev_;
     if (notify) {
@@ -2405,7 +2394,7 @@ public:
       if (doc && doc->AsWord() && sl.block_index < doc->AsWord()->blocks.size()) {
         const auto& blk = doc->AsWord()->blocks[sl.block_index];
         auto find_link_in_para = [&](const OfficeParagraph& p, TextOffset u16_off) -> std::string {
-          const std::string plain = p.PlainText();
+          const auto plain = EditableText(std::span(&p, 1));
           const std::size_t byte_off = Utf16OffsetToUtf8Byte(plain, static_cast<std::size_t>(std::max<TextOffset>(0, u16_off)));
           std::size_t pos = 0;
           for (const auto& r : p.runs) {
@@ -2424,7 +2413,7 @@ public:
           const auto& cell = blk.table.rows[sl.row].cells[sl.col];
           TextOffset rem = hit.offset - sl.doc_start;
           for (const auto& cp : cell.paragraphs) {
-            const TextOffset plen = static_cast<TextOffset>(Utf8ToUtf16Len(cp.PlainText()));
+            const TextOffset plen = static_cast<TextOffset>(VisibleRunLength(cp.runs));
             if (rem <= plen) {
               url = find_link_in_para(cp, rem);
               break;
@@ -2572,7 +2561,6 @@ public:
     if (atomic) {
       const auto selection = doc_selection_;
       const auto had_selection = has_doc_selection_;
-      const auto affinity = affinity_;
       const auto local = local_rev_;
       const auto content = content_bump_;
       const auto original = composition_;
@@ -2585,7 +2573,6 @@ public:
         composition_ = original;
         doc_selection_ = selection;
         has_doc_selection_ = had_selection;
-        affinity_ = affinity;
         local_rev_ = local;
         content_bump_ = content;
         ReflowInput();
@@ -2668,7 +2655,9 @@ public:
       auto previous = std::move(*composition_);
       composition_.reset();
       if (previous.updated && previous.IsCurrent()) {
-        previous.owner.RunTransaction([&] { return previous.target.Replace(previous.owner, previous.text); });
+        previous.owner.RunTransaction([&] {
+          return ControllerAccess::ReplaceWordRange(previous.owner, previous.target, previous.text);
+        });
       }
       has_doc_selection_ = false;
       layout_.valid = false;
@@ -2876,18 +2865,7 @@ public:
         if (!shared_->options.editable) return TextInputKeyResult::Unhandled;
         shared_->selected_equation.reset();
         preferred_x_.reset();
-        const std::size_t si = layout_.SlotIndexForDocOffset(sel.active);
-        if (si < layout_.slots.size() && (layout_.slots[si].is_table_cell || layout_.slots[si].is_textbox)) {
-          ReplaceDocRange(sel.Range(), "\n");
-          return TextInputKeyResult::Handled;
-        }
-        if (!sel.IsCollapsed()) {
-          ReplaceDocRange(sel.Range(), "");
-        }
-        const WordSelection ws = shared_->controller.Word().Selection();
-        shared_->controller.Word().SplitParagraphAt(ws.focus_block, ws.focus_utf16);
-        has_doc_selection_ = false;
-        ++content_bump_;
+        ReplaceDocRange(sel.Range(), "\n");
         return TextInputKeyResult::Handled;
       }
       case Key::Backspace: {
@@ -2988,8 +2966,6 @@ public:
             if (shared_->controller.PasteRichAtSelection(*txt, false)) {
               has_doc_selection_ = false;
               ++content_bump_;
-            } else {
-              ReplaceDocRange(sel.Range(), *txt);
             }
           }
         }
@@ -3067,65 +3043,22 @@ private:
   TextSelection ComputeSelectionFromController(const WordSelection& ws, std::size_t sb,
                                                std::pair<std::size_t, std::size_t> tc) const {
     if (!layout_.valid || layout_.slots.empty()) return TextSelection{0, 0};
-    auto resolve_block_offset = [&](std::size_t blk, std::size_t u16, bool prefer_end) -> std::optional<TextOffset> {
-      if (auto ps = layout_.FindParagraphSlot(blk)) {
-        const auto& sl = layout_.slots[*ps];
-        return sl.doc_start + std::clamp<TextOffset>(static_cast<TextOffset>(u16), 0, sl.Length());
-      }
-      if (!prefer_end) {
-        if (auto cs = layout_.FindTableCellSlot(blk, tc.first, tc.second)) {
-          const auto& sl = layout_.slots[*cs];
-          return sl.doc_start + std::clamp<TextOffset>(static_cast<TextOffset>(u16), 0, sl.Length());
-        }
-      }
-      std::optional<std::size_t> first_cell, last_cell;
-      for (std::size_t i = 0; i < layout_.slots.size(); ++i) {
-        if (layout_.slots[i].is_table_cell && layout_.slots[i].block_index == blk) {
-          if (!first_cell) first_cell = i;
-          last_cell = i;
-        }
-      }
-      if (first_cell && last_cell) {
-        return prefer_end ? layout_.slots[*last_cell].doc_end : layout_.slots[*first_cell].doc_start;
-      }
-      return std::nullopt;
+    const auto affinity = ControllerAccess::WordAffinity(shared_->controller);
+    auto resolve = [&](std::size_t block, std::size_t row, std::size_t col, std::size_t offset) {
+      auto i = layout_.FindParagraphSlot(block);
+      if (!i) i = layout_.FindTableCellSlot(block, row, col);
+      if (!i) return std::optional<TextOffset>{};
+      const auto& slot = layout_.slots[*i];
+      const auto local = std::min(offset, static_cast<std::size_t>(slot.Length()));
+      return std::optional<TextOffset>{slot.doc_start + static_cast<TextOffset>(local)};
     };
-
-    if (ws.in_table_cell) {
-      const auto a_slot = layout_.FindTableCellSlot(ws.anchor_block, ws.anchor_row, ws.anchor_col);
-      const auto f_slot = layout_.FindTableCellSlot(ws.focus_block, ws.focus_row, ws.focus_col);
-      if (a_slot && f_slot) {
-        const auto& as = layout_.slots[*a_slot];
-        const auto& fs = layout_.slots[*f_slot];
-        const TextOffset a_off = as.doc_start +
-                                 std::clamp<TextOffset>(static_cast<TextOffset>(ws.anchor_utf16), 0, as.Length());
-        const TextOffset f_off = fs.doc_start +
-                                 std::clamp<TextOffset>(static_cast<TextOffset>(ws.focus_utf16), 0, fs.Length());
-        return TextSelection{a_off, f_off, affinity_};
-      }
+    if (!ws.HasRange() && !ws.in_table_cell) {
+      const auto caret = resolve(sb, tc.first, tc.second, ws.focus_utf16).value_or(0);
+      return {caret, caret, affinity};
     }
-
-    if (!ws.HasRange()) {
-      if (auto cs = layout_.FindTableCellSlot(sb, tc.first, tc.second)) {
-        const auto& sl = layout_.slots[*cs];
-        const TextOffset off = sl.doc_start +
-                               std::clamp<TextOffset>(static_cast<TextOffset>(ws.focus_utf16), 0, sl.Length());
-        return TextSelection{off, off, affinity_};
-      }
-    }
-
-    const bool forward = (ws.anchor_block < ws.focus_block) ||
-                         (ws.anchor_block == ws.focus_block && ws.anchor_utf16 <= ws.focus_utf16);
-    const auto a_off = resolve_block_offset(ws.anchor_block, ws.anchor_utf16, !forward);
-    const auto f_off = resolve_block_offset(ws.focus_block, ws.focus_utf16, forward);
-    if (a_off && f_off) {
-      return TextSelection{*a_off, *f_off, affinity_};
-    }
-    if (auto fallback = layout_.FindParagraphSlot(sb)) {
-      const auto& sl = layout_.slots[*fallback];
-      return TextSelection{sl.doc_start, sl.doc_start, affinity_};
-    }
-    return TextSelection{0, 0, affinity_};
+    const auto anchor = resolve(ws.anchor_block, ws.anchor_row, ws.anchor_col, ws.anchor_utf16);
+    const auto focus = resolve(ws.focus_block, ws.focus_row, ws.focus_col, ws.focus_utf16);
+    return {anchor.value_or(focus.value_or(0)), focus.value_or(anchor.value_or(0)), affinity};
   }
 
   void SelectAllDocument() {
@@ -3136,9 +3069,7 @@ private:
   void WriteSelectionToClipboard(const Clipboard& cb, bool cut) {
     const TextSelection sel = CurrentDocSelection();
     if (sel.IsCollapsed()) return;
-    // Populate internal rich-text clipboard via controller while syncing full slice to system clipboard
-    (void)shared_->controller.CopySelectionText();
-    const std::string text = ExtractDocSlice(sel.Range());
+    const auto text = shared_->controller.CopySelectionText();
     if (!text.empty() && cb.SupportsSynchronousText()) {
       (void)cb.WriteText(text);
     }
@@ -3171,51 +3102,13 @@ private:
     return out;
   }
 
-  std::optional<WordEditTarget> ResolveTarget(TextRange range) const {
-    const auto& first = layout_.slots[layout_.SlotIndexForDocOffset(range.start)];
-    const auto& last = layout_.slots[layout_.SlotIndexForDocOffset(range.end)];
-    const auto* doc = shared_->controller.Document();
-    if (!doc || !doc->AsWord()) return std::nullopt;
-    const auto& blocks = doc->AsWord()->blocks;
-    if (last.block_index >= blocks.size()) return std::nullopt;
-    if (first.is_table_cell || first.is_textbox) {
-      if (&first != &last) return std::nullopt;
-      if (first.is_table_cell) {
-        const auto& rows = blocks[first.block_index].table.rows;
-        if (first.row >= rows.size() || first.col >= rows[first.row].cells.size()) return std::nullopt;
-      }
-    } else {
-      for (auto i = first.block_index; i <= last.block_index; ++i) {
-        if (blocks[i].kind != BlockKind::Paragraph) return std::nullopt;
-      }
-    }
-    return WordEditTarget{
-        {first.block_index, static_cast<std::size_t>(range.start - first.doc_start)},
-        {last.block_index, static_cast<std::size_t>(range.end - last.doc_start)}, first.row, first.col};
-  }
-
   bool ReplaceDocRange(TextRange range, std::string_view text) {
-    if (!layout_.valid || !layout_.ValidRange(range)) return false;
-    if (const auto target = ResolveTarget(range)) {
-      if (!target->Replace(shared_->controller, text)) return false;
-    } else {
-      // Structural separators are not editable characters. Process each affected slot from the end so
-      // inserting paragraph breaks in the first slot cannot invalidate addresses in the remaining slots.
-      const auto first = layout_.SlotIndexForDocOffset(range.start);
-      const auto last = layout_.SlotIndexForDocOffset(range.end);
-      if (first == last || !shared_->controller.RunTransaction([&] {
-            for (auto i = last + 1; i > first;) {
-              const auto& slot = layout_.slots[--i];
-              const auto part = ResolveTarget({std::max(range.start, slot.doc_start), std::min(range.end, slot.doc_end)});
-              if (!part || !part->Replace(shared_->controller, i == first ? text : std::string_view{})) return false;
-            }
-            return true;
-          })) return false;
-    }
+    if (!layout_.valid || layout_.slots.empty() || !layout_.ValidRange(range)) return false;
+    const auto target = ModelSelection({range.start, range.end});
+    if (!ControllerAccess::ReplaceWordRange(shared_->controller, target, text)) return false;
     const auto end = range.start + static_cast<TextOffset>(WordReplacementUtf16Length(text));
     doc_selection_ = {end, end};
     has_doc_selection_ = true;
-    affinity_ = doc_selection_.affinity;
     RecordControllerSelection();
     ++content_bump_;
     return true;
@@ -3224,9 +3117,6 @@ private:
   void RecordControllerSelection() {
     synced_doc_rev_ = ControllerAccess::DocRevision(shared_->controller);
     synced_ui_rev_ = ControllerAccess::UiRevision(shared_->controller);
-    synced_ctrl_word_sel_ = shared_->controller.Word().Selection();
-    synced_sel_block_ = shared_->controller.Word().SelectedBlockIndex();
-    synced_table_cell_ = shared_->controller.Word().SelectedTableCell();
   }
 
   void ReflowInput() {
@@ -3262,30 +3152,42 @@ private:
       ReflowInput();
       return true;
     }
-    if (!ResolveTarget({first, range.start}) || !ResolveTarget({range.end, last})) return false;
-    // Delete from the right so the left endpoint and selected runs stay intact.
-    if (last > range.end && !ReplaceDocRange({range.end, last}, {})) return false;
-    if (first < range.start && !ReplaceDocRange({first, range.start}, {})) return false;
-    sel.anchor -= range.start - first;
-    sel.active -= range.start - first;
-    ReflowInput();
+    // Structural separators survive deletion. Shift the selection only by the text actually removed on its left.
+    if (last > range.end) {
+      if (!ReplaceDocRange({range.end, last}, {})) return false;
+      ReflowInput();
+    }
+    if (first < range.start) {
+      const auto before = layout_.total_length;
+      if (!ReplaceDocRange({first, range.start}, {})) return false;
+      ReflowInput();
+      const auto removed = before - layout_.total_length;
+      sel.anchor -= removed;
+      sel.active -= removed;
+    }
     SetDocSelection(sel, false);
     return true;
   }
 
   bool StartComposition(TextRange target) {
-    const auto address = ResolveTarget(target);
-    if (!address) return false;
+    const auto* doc = shared_->controller.Document();
+    if (!doc || !doc->AsWord()) return false;
+    const auto address = ModelSelection({target.start, target.end});
+    auto spans = ResolveWordRange(*doc->AsWord(), address);
+    if (spans.empty()) return false;
     const auto selection = CurrentDocSelection();
+    auto pending = selection.IsCollapsed() && selection.active == target.start
+                       ? shared_->controller.Word().PendingTypingStyle() : std::nullopt;
+    if (spans.size() > 1 && spans.front().Empty()) pending = WordRangeStyle(*doc->AsWord(), spans, {});
     composition_ = WordComposition{
         .owner = shared_->controller,
         .document = ControllerAccess::SharedDoc(shared_->controller),
         .confirmed_selection = shared_->controller.Word().Selection(),
-        .target = *address,
+        .target = address,
+        .spans = std::move(spans),
         .current = target,
         .selection = selection,
-        .pending = selection.IsCollapsed() && selection.active == target.start
-                       ? shared_->controller.Word().PendingTypingStyle() : std::nullopt,
+        .pending = std::move(pending),
         .text = ExtractDocSlice(target),
     };
     ++local_rev_;
@@ -3296,7 +3198,8 @@ private:
     const auto& preview = *composition_;
     if (finish) text = preview.text;
     if (!preview.IsCurrent()) return false;
-    if ((!finish || preview.updated) && !preview.target.Replace(preview.owner, text)) return false;
+    if ((!finish || preview.updated) && (preview.target.HasRange() || !text.empty()) &&
+        !ControllerAccess::ReplaceWordRange(preview.owner, preview.target, text)) return false;
     const auto selection = preview.selection;
     const auto end = preview.current.start + static_cast<TextOffset>(WordReplacementUtf16Length(text));
     composition_.reset();
@@ -3529,14 +3432,10 @@ private:
   std::uint64_t local_rev_ = 0;
   std::uint64_t geometry_rev_ = 0;
   std::uint64_t content_bump_ = 0;
-  TextAffinity affinity_ = TextAffinity::Downstream;
   TextSelection doc_selection_{0, 0};
   bool has_doc_selection_ = false;
   std::uint64_t synced_doc_rev_ = 0;
   std::uint64_t synced_ui_rev_ = 0;
-  WordSelection synced_ctrl_word_sel_{};
-  std::size_t synced_sel_block_ = 0;
-  std::pair<std::size_t, std::size_t> synced_table_cell_{0, 0};
   std::optional<WordComposition> composition_;
   std::optional<float> preferred_x_;
 };

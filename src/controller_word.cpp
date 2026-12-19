@@ -30,23 +30,78 @@ using internal::ReplaceNestedRange;
 using internal::NestedRunStyle;
 using internal::Utf16OffsetToUtf8Byte;
 using internal::Utf8ToUtf16Len;
+using internal::WordEditSpan;
+
+std::vector<WordEditSpan> internal::ResolveWordRange(const WordDocument& word, const WordSelection& sel) {
+  auto start = std::tuple{sel.anchor_block, sel.anchor_row, sel.anchor_col, sel.anchor_utf16};
+  auto end = std::tuple{sel.focus_block, sel.focus_row, sel.focus_col, sel.focus_utf16};
+  if (end < start) std::swap(start, end);
+  const auto [sb, sr, sc, so] = start;
+  const auto [eb, er, ec, eo] = end;
+  if (eb >= word.blocks.size()) return {};
+
+  std::vector<WordEditSpan> spans;
+  auto append = [&](std::size_t first, std::size_t last, std::size_t row, std::size_t col, std::size_t length) {
+    const auto from = first == sb && row == sr && col == sc ? so : 0;
+    const auto to = last == eb && row == er && col == ec ? std::min(eo, length) : length;
+    const auto first_length = first == last ? length : VisibleRunLength(word.blocks[first].paragraph.runs);
+    spans.push_back({{first, std::min(from, first_length)}, {last, to}, row, col});
+  };
+  auto length = [](const std::vector<OfficeParagraph>& paragraphs) {
+    std::size_t result = paragraphs.empty() ? 0 : paragraphs.size() - 1;
+    for (const auto& p : paragraphs) result += VisibleRunLength(p.runs);
+    return result;
+  };
+  for (auto bi = sb; bi <= eb; ++bi) {
+    const auto& block = word.blocks[bi];
+    if (block.kind == BlockKind::Paragraph) {
+      const auto first = bi;
+      while (bi < eb && word.blocks[bi + 1].kind == BlockKind::Paragraph) ++bi;
+      append(first, bi, 0, 0, VisibleRunLength(word.blocks[bi].paragraph.runs));
+    } else if (block.kind == BlockKind::TextBox) {
+      append(bi, bi, 0, 0, length(block.textbox_paragraphs));
+    } else if (block.kind == BlockKind::Table) {
+      const auto& rows = block.table.rows;
+      for (auto r = bi == sb ? sr : 0; r < rows.size() && (bi < eb || r <= er); ++r) {
+        const auto& cells = rows[r].cells;
+        for (auto c = bi == sb && r == sr ? sc : 0; c < cells.size() && (bi < eb || r < er || c <= ec); ++c) {
+          if (!cells[c].is_merged_continuation) append(bi, bi, r, c, length(cells[c].paragraphs));
+        }
+      }
+    }
+  }
+  if (spans.empty()) return {};
+  const auto& first = spans.front();
+  const auto& last = spans.back();
+  if (first.first.block != sb || first.row != sr || first.col != sc ||
+      last.last.block != eb || last.row != er || last.col != ec) return {};
+  return spans;
+}
+
+OfficeRun internal::WordRangeStyle(const WordDocument& doc, std::span<const WordEditSpan> spans,
+                                   const std::optional<OfficeRun>& pending) {
+  if (spans.empty()) return {};
+  // A selection can start at a cell or paragraph end, before the first selected character.
+  const auto it = std::ranges::find_if_not(spans, &WordEditSpan::Empty);
+  const auto& part = it == spans.end() ? spans.front() : *it;
+  const auto [first, from] = part.first;
+  const auto [last, to] = part.last;
+  const auto& blk = doc.blocks[first];
+  if (blk.kind == BlockKind::Paragraph) {
+    return ResolveRangeStyle(first, from, last, to, pending,
+                             [&](std::size_t i) -> const auto& { return doc.blocks[i].paragraph; });
+  }
+  if (blk.kind == BlockKind::TextBox) {
+    return NestedRunStyle(blk.textbox_paragraphs, from, to, pending);
+  }
+  const auto& row = blk.table.rows[part.row];
+  const auto& cell = row.cells[part.col];
+  auto sampled = NestedRunStyle(cell.paragraphs, from, to, pending);
+  if ((row.is_header_row || cell.is_header) && cell.paragraphs.empty() && !pending) sampled.bold = true;
+  return sampled;
+}
 
 namespace {
-
-template <class Fn>
-void MutateWordRangeRuns(OfficeParagraph& p, const WordSelection& sel, std::size_t block_idx, Fn&& fn) {
-  if (!sel.HasRange()) {
-    MutateRunRange(p, 0, 0, false, std::forward<Fn>(fn));
-    return;
-  }
-  const auto [sb, so] = sel.OrderedStart();
-  const auto [eb, eo] = sel.OrderedEnd();
-  if (block_idx < sb || block_idx > eb) return;
-  const std::size_t u16_len = internal::VisibleRunLength(p.runs);
-  const std::size_t local_s = (block_idx == sb) ? std::min(so, u16_len) : 0;
-  const std::size_t local_e = (block_idx == eb) ? std::min(eo, u16_len) : u16_len;
-  MutateRunRange(p, local_s, local_e, true, std::forward<Fn>(fn));
-}
 
 template <class Fn>
 void MutateNestedRange(std::vector<OfficeParagraph>& paragraphs, std::size_t u16_start, std::size_t u16_end,
@@ -75,57 +130,25 @@ void MutateNestedRange(std::vector<OfficeParagraph>& paragraphs, std::size_t u16
 
 template <class Fn>
 bool MutateSelectedWordBlocks(WordDocument& w, const WordSelection& sel, std::size_t fallback_block, Fn&& fn) {
-  if (sel.in_table_cell && sel.anchor_block == sel.focus_block &&
-      sel.focus_block < w.blocks.size() && w.blocks[sel.focus_block].kind == BlockKind::Table) {
-    auto& tbl = w.blocks[sel.focus_block].table;
-    const auto [sr, sc, su] = sel.OrderedTableStart();
-    const auto [er, ec, eu] = sel.OrderedTableEnd();
-    bool touched = false;
-    if (sr == er && sc == ec) {
-      if (sr < tbl.rows.size() && sc < tbl.rows[sr].cells.size()) {
-        MutateNestedRange(tbl.rows[sr].cells[sc].paragraphs, su, eu, su < eu, fn);
-        touched = true;
-      }
-      return touched;
-    }
-    for (std::size_t r = sr; r <= er && r < tbl.rows.size(); ++r) {
-      const std::size_t c_start = (r == sr) ? sc : 0;
-      const std::size_t c_end = (r == er) ? ec : (tbl.rows[r].cells.empty() ? 0 : tbl.rows[r].cells.size() - 1);
-      for (std::size_t c = c_start; c <= c_end && c < tbl.rows[r].cells.size(); ++c) {
-        auto& cell = tbl.rows[r].cells[c];
-        const std::size_t clen = Utf8ToUtf16Len(cell.PlainText());
-        const std::size_t ls = (r == sr && c == sc) ? std::min(su, clen) : 0;
-        const std::size_t le = (r == er && c == ec) ? std::min(eu, clen) : clen;
-        MutateNestedRange(cell.paragraphs, ls, le, (r == sr && c == sc) || (r == er && c == ec), fn);
-        touched = true;
-      }
-    }
-    return touched;
-  }
   if (sel.HasRange()) {
-    const auto [sb, so] = sel.OrderedStart();
-    const auto [eb, eo] = sel.OrderedEnd();
+    const auto spans = internal::ResolveWordRange(w, sel);
     bool touched = false;
-    for (std::size_t bi = sb; bi <= eb && bi < w.blocks.size(); ++bi) {
-      if (w.blocks[bi].kind == BlockKind::Paragraph) {
-        MutateWordRangeRuns(w.blocks[bi].paragraph, sel, bi, fn);
-        touched = true;
-      } else if (w.blocks[bi].kind == BlockKind::TextBox) {
-        auto& paragraphs = w.blocks[bi].textbox_paragraphs;
-        const auto start = bi == sb ? so : 0;
-        const auto end = bi == eb ? eo : std::numeric_limits<std::size_t>::max();
-        MutateNestedRange(paragraphs, start, end, bi == sb || bi == eb, fn);
-        touched = true;
-      } else if (w.blocks[bi].kind == BlockKind::Table) {
-        for (auto& row : w.blocks[bi].table.rows) {
-          for (auto& cell : row.cells) {
-            for (auto& p : cell.paragraphs) {
-              MutateRunRange(p, 0, 0, false, fn);
-              touched = true;
-            }
-          }
+    for (const auto& part : spans) {
+      if (part.Empty()) continue;
+      auto& block = w.blocks[part.first.block];
+      if (block.kind == BlockKind::Paragraph) {
+        for (auto bi = part.first.block; bi <= part.last.block; ++bi) {
+          auto& p = w.blocks[bi].paragraph;
+          const auto from = bi == part.first.block ? part.first.utf16 : 0;
+          const auto to = bi == part.last.block ? part.last.utf16 : internal::VisibleRunLength(p.runs);
+          if (from < to) MutateRunRange(p, from, to, true, fn);
         }
+      } else {
+        auto& paragraphs = block.kind == BlockKind::Table ? block.table.rows[part.row].cells[part.col].paragraphs
+                                                          : block.textbox_paragraphs;
+        MutateNestedRange(paragraphs, part.first.utf16, part.last.utf16, true, fn);
       }
+      touched = true;
     }
     return touched;
   }
@@ -146,12 +169,6 @@ bool MutateSelectedWordBlocks(WordDocument& w, const WordSelection& sel, std::si
     }
   }
   return false;
-}
-
-OfficeRun ParagraphRangeStyle(const WordDocument& doc, std::size_t first, std::size_t from, std::size_t last,
-                              std::size_t to, const std::optional<OfficeRun>& pending) {
-  return internal::ResolveRangeStyle(first, from, last, to, pending,
-                                     [&](std::size_t i) -> const auto& { return doc.blocks[i].paragraph; });
 }
 
 } // namespace
@@ -217,52 +234,49 @@ WordSelection ParagraphSelection(WordPosition anchor, WordPosition focus) {
   return {focus.block, start, end, anchor.block, anchor.utf16, focus.block, focus.utf16};
 }
 
-bool ReplaceParagraphRange(internal::ControllerImpl& impl, const WordSelection& range,
-                           std::string_view replacement, const OfficeRun* explicit_style = nullptr) {
-  if (!impl.doc || !impl.doc->AsWord()) return false;
-  const auto& cur_blocks = impl.doc->AsWord()->blocks;
-  if (cur_blocks.empty()) return false;
-  const auto [sb_raw, so_raw] = range.OrderedStart();
-  const auto [eb_raw, eo_raw] = range.OrderedEnd();
-  const std::size_t sb = std::min(sb_raw, cur_blocks.size() - 1);
-  const std::size_t eb = std::min(eb_raw, cur_blocks.size() - 1);
-  if (cur_blocks[sb].kind != BlockKind::Paragraph) return false;
+void SetDirectedSelection(internal::ControllerImpl& impl, const WordSelection& selection,
+                          TextAffinity affinity = TextAffinity::Downstream) {
+  const bool moved = impl.word_selection != selection || impl.selected_block != selection.focus_block ||
+                     impl.selected_table_row != selection.focus_row || impl.selected_table_col != selection.focus_col;
+  if (!moved && impl.word_affinity == affinity) return;
+  impl.selected_block = selection.focus_block;
+  impl.selected_table_row = selection.focus_row;
+  impl.selected_table_col = selection.focus_col;
+  impl.word_selection = selection;
+  impl.word_affinity = affinity;
+  if (moved) impl.ResetWordTyping();
+  impl.NotifyUiChanged();
+}
 
+using RichLines = std::span<const std::vector<OfficeRun>>;
+
+WordPosition ApplyParagraphRange(internal::ControllerImpl& impl, const WordEditSpan& part,
+                                 std::string_view replacement, const OfficeRun* explicit_style, RichLines rich) {
+  const auto [sb, start] = part.first;
+  const auto [eb, end] = part.last;
   const auto lines = internal::SplitWordLines(replacement);
-  const bool is_single_word_char =
-      (!explicit_style && sb == eb && so_raw == eo_raw && lines.size() == 1 && !replacement.empty() && replacement.size() <= 4 &&
-       !impl.track_changes_recording &&
-       (static_cast<unsigned char>(replacement[0]) >= 0x80 ||
-        std::isalnum(static_cast<unsigned char>(replacement[0])) != 0));
-  if (is_single_word_char && impl.CanCoalesceTyping(sb, so_raw)) {
-    impl.DetachForCoalescedTyping();
-  } else {
-    impl.PushUndoAndDetach();
-  }
-  if (range.HasRange() || range != impl.word_selection) impl.pending_typing_style.reset();
   auto& blocks = impl.doc->AsWord()->blocks;
   auto& p_start = blocks[sb].paragraph;
   auto caret_style = explicit_style ? *explicit_style
-                                    : ParagraphRangeStyle(*impl.doc->AsWord(), sb, so_raw, eb, eo_raw,
-                                                          impl.pending_typing_style);
+                                    : internal::WordRangeStyle(*impl.doc->AsWord(), std::span(&part, 1),
+                                                               impl.pending_typing_style);
   caret_style.text.clear();
-  const auto start = std::min(so_raw, internal::VisibleRunLength(p_start.runs));
   std::vector<OfficeRun> tracked;
-  if (impl.track_changes_recording && lines.size() == 1) {
+  if (impl.track_changes_recording && lines.size() == 1 && rich.empty()) {
     const auto& creator = impl.doc->Metadata().creator;
     const auto author = creator.empty() ? DocumentText(strings::author_user, "User") : creator;
     const auto locator = "docx:block=" + std::to_string(sb + 1);
     auto& changes = impl.doc->AsWord()->tracked_changes;
-    if (sb == eb && so_raw < eo_raw) {
+    if (sb == eb && start < end) {
       std::string plain;
       for (const auto& run : p_start.runs) {
         if (!run.is_deletion && !run.hidden) plain += run.text;
       }
-      const auto begin = Utf16OffsetToUtf8Byte(plain, so_raw);
-      const auto end = Utf16OffsetToUtf8Byte(plain, eo_raw);
-      if (begin < end) {
+      const auto begin = Utf16OffsetToUtf8Byte(plain, start);
+      const auto stop = Utf16OffsetToUtf8Byte(plain, end);
+      if (begin < stop) {
         auto& del = tracked.emplace_back(caret_style);
-        del.text = plain.substr(begin, end - begin);
+        del.text = plain.substr(begin, stop - begin);
         del.is_deletion = true;
         del.is_insertion = false;
         del.revision_author = author;
@@ -286,35 +300,144 @@ bool ReplaceParagraphRange(internal::ControllerImpl& impl, const WordSelection& 
     }
   }
   const bool leaving_heading = lines.size() > 1 && p_start.heading_level > 0;
-  std::span<const std::vector<OfficeRun>> rich;
   if (!tracked.empty()) rich = std::span(&tracked, 1);
-  auto following = internal::ReplaceRunRange(p_start, start, blocks[eb].paragraph, eo_raw, std::move(caret_style),
+  auto following = internal::ReplaceRunRange(p_start, start, blocks[eb].paragraph, end, std::move(caret_style),
                                              lines, ParagraphBreakStyle::Word, rich);
   if (leaving_heading) impl.pending_typing_style.reset();
   blocks.erase(blocks.begin() + static_cast<std::ptrdiff_t>(sb + 1),
                blocks.begin() + static_cast<std::ptrdiff_t>(eb + 1));
   const auto final_block = sb + following.size();
-  const auto final_u16 = (following.empty() ? start : 0) + Utf8ToUtf16Len(lines.back());
+  const auto added = rich.empty() ? Utf8ToUtf16Len(lines.back()) : internal::VisibleRunLength(rich.back());
+  const auto final_u16 = (following.empty() ? start : 0) + added;
   for (std::size_t i = 0; i < following.size(); ++i) {
     blocks.insert(blocks.begin() + static_cast<std::ptrdiff_t>(sb + i + 1),
                   DocumentBlock{.kind = BlockKind::Paragraph, .paragraph = std::move(following[i])});
   }
 
-  impl.selected_block = final_block;
-  impl.word_selection = WordSelection{final_block, final_u16, final_u16, final_block, final_u16, final_block, final_u16};
-  impl.dirty = true;
-  if (is_single_word_char) {
-    impl.MarkTyping(final_block, final_u16);
+  return {final_block, final_u16};
+}
+
+void ApplyNestedRange(internal::ControllerImpl& impl, const WordEditSpan& part, std::string_view text,
+                      const OfficeRun* explicit_style, RichLines rich) {
+  auto& target = impl.doc->AsWord()->blocks[part.first.block];
+  const bool cell = target.kind == BlockKind::Table;
+  const auto row = part.row;
+  const auto col = part.col;
+  auto& paragraphs = cell ? target.table.rows[row].cells[col].paragraphs : target.textbox_paragraphs;
+  auto style = explicit_style ? std::optional{*explicit_style} : impl.pending_typing_style;
+  if (cell && paragraphs.empty() && !style &&
+      (target.table.rows[row].is_header_row || target.table.rows[row].cells[col].is_header)) {
+    style = OfficeRun{.bold = true};
   }
+  const auto start = part.first.utf16;
+  const auto end = part.last.utf16;
+  const bool leaving_heading = !paragraphs.empty() && text.find_first_of("\r\n") != std::string_view::npos &&
+                               paragraphs[internal::LocateParagraph(paragraphs, start).first].heading_level;
+  ReplaceNestedRange(paragraphs, ParagraphBreakStyle::Word, start, end, text, style, rich);
+  if (leaving_heading) impl.pending_typing_style.reset();
+}
+
+TableTextPosition TableTextAnchor(const WordDocument& word, std::size_t block, TableTextPosition pos) {
+  if (block >= word.blocks.size() || word.blocks[block].kind != BlockKind::Table) return pos;
+  const auto& rows = word.blocks[block].table.rows;
+  if (pos.row >= rows.size() || pos.col >= rows[pos.row].cells.size() ||
+      !rows[pos.row].cells[pos.col].is_merged_continuation) return pos;
+  for (auto r = pos.row + 1; r-- > 0;) {
+    const auto& cells = rows[r].cells;
+    for (auto c = std::min(pos.col + 1, cells.size()); c-- > 0;) {
+      const auto& cell = cells[c];
+      if (!cell.is_merged_continuation && pos.row - r < cell.row_span && pos.col - c < cell.col_span) {
+        return {r, c, pos.utf16};
+      }
+    }
+  }
+  return pos;
+}
+
+WordSelection WordCellSelection(std::size_t block, TableTextPosition anchor, TableTextPosition focus) {
+  auto selection = ParagraphSelection({block, anchor.utf16}, {block, focus.utf16});
+  selection.in_table_cell = true;
+  selection.anchor_row = anchor.row;
+  selection.anchor_col = anchor.col;
+  selection.focus_row = focus.row;
+  selection.focus_col = focus.col;
+  if (anchor.row != focus.row || anchor.col != focus.col) {
+    selection.utf16_start = selection.utf16_end = focus.utf16;
+  }
+  return selection;
+}
+
+bool ReplaceWordSelection(internal::ControllerImpl& impl, const WordSelection& range, std::string_view replacement,
+                          const OfficeRun* explicit_style = nullptr, RichLines rich = {}) {
+  if (!impl.doc || !impl.doc->AsWord()) return false;
+  const auto spans = internal::ResolveWordRange(*impl.doc->AsWord(), range);
+  if (spans.empty()) return false;
+  const auto& first = spans.front();
+  auto caret = first.first;
+  const auto kind = impl.doc->AsWord()->blocks[caret.block].kind;
+  auto collapsed = [&] {
+    const TableTextPosition cell{first.row, first.col, caret.utf16};
+    return kind == BlockKind::Table ? WordCellSelection(caret.block, cell, cell) : ParagraphSelection(caret, caret);
+  };
+  if (replacement.empty() && std::ranges::all_of(spans, &WordEditSpan::Empty)) {
+    if (!range.HasRange()) return false;
+    SetDirectedSelection(impl, collapsed());
+    return true;
+  }
+  const bool typing = kind == BlockKind::Paragraph && !explicit_style && rich.empty() && !range.HasRange() &&
+                      range == impl.word_selection && !impl.track_changes_recording && !replacement.empty() &&
+                      replacement.size() <= 4 && replacement.find_first_of("\r\n") == std::string_view::npos &&
+                      (static_cast<unsigned char>(replacement[0]) >= 0x80 ||
+                       std::isalnum(static_cast<unsigned char>(replacement[0])) != 0);
+  if (typing && impl.CanCoalesceTyping(caret.block, caret.utf16)) impl.DetachForCoalescedTyping();
+  else impl.PushUndoAndDetach();
+  if (range.HasRange() || range != impl.word_selection || !rich.empty()) impl.pending_typing_style.reset();
+
+  std::optional<OfficeRun> inherited;
+  if (!explicit_style && first.Empty() && spans.size() > 1 && !replacement.empty() && rich.empty()) {
+    inherited = internal::WordRangeStyle(*impl.doc->AsWord(), spans, {});
+    explicit_style = &*inherited;
+  }
+  // Work backwards so merging or splitting body paragraphs cannot invalidate later addresses.
+  for (auto it = spans.rbegin(); it != spans.rend(); ++it) {
+    const bool insert = &*it == &first;
+    const auto text = insert ? replacement : std::string_view{};
+    if (it->Empty() && text.empty()) continue;
+    const auto lines = insert ? rich : RichLines{};
+    if (impl.doc->AsWord()->blocks[it->first.block].kind == BlockKind::Paragraph) {
+      const auto end = ApplyParagraphRange(impl, *it, text, insert ? explicit_style : nullptr, lines);
+      if (insert) caret = end;
+    } else {
+      ApplyNestedRange(impl, *it, text, insert ? explicit_style : nullptr, lines);
+      if (insert) caret.utf16 += internal::WordReplacementUtf16Length(text);
+    }
+  }
+  impl.selected_block = caret.block;
+  impl.selected_table_row = first.row;
+  impl.selected_table_col = first.col;
+  impl.word_affinity = TextAffinity::Downstream;
+  impl.word_selection = collapsed();
+  impl.dirty = true;
+  if (typing) impl.MarkTyping(caret.block, caret.utf16);
   impl.NotifyDocChanged();
   return true;
 }
 
 } // namespace
 
-bool internal::ControllerAccess::ReplaceWordRange(const OfficeController& ctrl, WordPosition start, WordPosition end,
-                                                  std::string_view replacement) {
-  return ReplaceParagraphRange(*ctrl.impl_, ParagraphSelection(start, end), replacement);
+void internal::ControllerAccess::SetWordSelection(const OfficeController& ctrl, const WordSelection& selection,
+                                                   TextAffinity affinity) {
+  SetDirectedSelection(*ctrl.impl_, selection, affinity);
+}
+
+TextAffinity internal::ControllerAccess::WordAffinity(const OfficeController& ctrl) {
+  return ctrl.impl_->word_affinity;
+}
+
+bool internal::ControllerAccess::ReplaceWordRange(const OfficeController& ctrl, const WordSelection& selection,
+                                                  std::string_view replacement, bool rich) {
+  return ReplaceWordSelection(*ctrl.impl_, selection, replacement, nullptr,
+                              rich ? RichLines{ctrl.impl_->rich_clipboard_lines} : RichLines{});
 }
 
 void WordController::SetSelection(std::size_t block_index, std::size_t utf16_start,
@@ -323,17 +446,11 @@ void WordController::SetSelection(std::size_t block_index, std::size_t utf16_sta
 }
 
 void WordController::SetRangeSelection(WordPosition anchor, WordPosition focus) const {
-  const auto next = ParagraphSelection(anchor, focus);
-  if (impl_->word_selection != next || impl_->selected_block != focus.block) {
-    impl_->selected_block = focus.block;
-    impl_->word_selection = next;
-    impl_->ResetWordTyping();
-    impl_->NotifyUiChanged();
-  }
+  SetDirectedSelection(*impl_, ParagraphSelection(anchor, focus));
 }
 
 bool WordController::ReplaceSelection(std::string_view replacement) const {
-  return ReplaceParagraphRange(*impl_, impl_->word_selection, replacement);
+  return ReplaceWordSelection(*impl_, impl_->word_selection, replacement);
 }
 
 std::size_t WordController::ActivePage() const {
@@ -352,29 +469,8 @@ OfficeRun WordController::ActiveRunStyle() const {
   if (!impl_->doc || !impl_->doc->AsWord()) return {};
   const auto& doc = *impl_->doc->AsWord();
   const auto& sel = impl_->word_selection;
-  const auto [first, from] = sel.OrderedStart();
-  const auto [last, to] = sel.OrderedEnd();
-  if (first >= doc.blocks.size()) return {};
-  const auto& blk = doc.blocks[first];
-  if (blk.kind == BlockKind::Paragraph) {
-    return ParagraphRangeStyle(doc, first, from, std::min(last, doc.blocks.size() - 1), to, impl_->pending_typing_style);
-  }
-  if (blk.kind == BlockKind::TextBox) {
-    return NestedRunStyle(blk.textbox_paragraphs, from, to, impl_->pending_typing_style);
-  }
-  if (blk.kind == BlockKind::Table) {
-    const auto [r, c, start] = sel.in_table_cell ? sel.OrderedTableStart()
-        : std::tuple{impl_->selected_table_row, impl_->selected_table_col, std::size_t{0}};
-    if (r < blk.table.rows.size() && c < blk.table.rows[r].cells.size()) {
-      const auto& cell = blk.table.rows[r].cells[c];
-      const auto end = sel.anchor_row == sel.focus_row && sel.anchor_col == sel.focus_col ? to : start + 1;
-      auto sampled = NestedRunStyle(cell.paragraphs, start, end, impl_->pending_typing_style);
-      if ((blk.table.rows[r].is_header_row || cell.is_header) && cell.paragraphs.empty() &&
-          !impl_->pending_typing_style) sampled.bold = true;
-      return sampled;
-    }
-  }
-  return {};
+  const auto spans = internal::ResolveWordRange(doc, sel);
+  return internal::WordRangeStyle(doc, spans, impl_->pending_typing_style);
 }
 
 std::optional<OfficeRun> WordController::PendingTypingStyle() const {
@@ -402,7 +498,7 @@ std::optional<std::size_t> WordController::SplitParagraphAt(std::size_t block_in
   const auto& cur = impl_->doc->AsWord()->blocks;
   if (block_index >= cur.size() || cur[block_index].kind != BlockKind::Paragraph) return std::nullopt;
   const WordPosition at{block_index, utf16_offset};
-  if (!ReplaceParagraphRange(*impl_, ParagraphSelection(at, at), "\n")) return std::nullopt;
+  if (!ReplaceWordSelection(*impl_, ParagraphSelection(at, at), "\n")) return std::nullopt;
   return block_index + 1;
 }
 
@@ -415,7 +511,7 @@ std::optional<std::size_t> WordController::MergeParagraphWithPrevious(std::size_
   }
   const auto join = internal::VisibleRunLength(cur[block_index - 1].paragraph.runs);
   const auto range = ParagraphSelection({block_index - 1, join}, {block_index, 0});
-  if (!ReplaceParagraphRange(*impl_, range, "")) return std::nullopt;
+  if (!ReplaceWordSelection(*impl_, range, "")) return std::nullopt;
   return join;
 }
 
@@ -429,92 +525,21 @@ void WordController::SelectTableCell(std::size_t block_index, std::size_t row, s
 }
 
 void WordController::SetTableCellSelection(std::size_t block_index, TableTextPosition anchor, TableTextPosition focus) const {
-  const auto [anchor_row, anchor_col, anchor_utf16] = anchor;
-  const auto [focus_row, focus_col, focus_utf16] = focus;
-  const bool same_cell = (anchor_row == focus_row && anchor_col == focus_col);
-  const std::size_t s = same_cell ? std::min(anchor_utf16, focus_utf16) : focus_utf16;
-  const std::size_t e = same_cell ? std::max(anchor_utf16, focus_utf16) : focus_utf16;
-  const WordSelection next{
-      .block_index = block_index,
-      .utf16_start = s,
-      .utf16_end = e,
-      .anchor_block = block_index,
-      .anchor_utf16 = anchor_utf16,
-      .focus_block = block_index,
-      .focus_utf16 = focus_utf16,
-      .in_table_cell = true,
-      .anchor_row = anchor_row,
-      .anchor_col = anchor_col,
-      .focus_row = focus_row,
-      .focus_col = focus_col,
-  };
-  if (impl_->selected_block != block_index || impl_->selected_table_row != focus_row ||
-      impl_->selected_table_col != focus_col || impl_->word_selection != next) {
-    impl_->selected_block = block_index;
-    impl_->selected_table_row = focus_row;
-    impl_->selected_table_col = focus_col;
-    impl_->word_selection = next;
-    impl_->ResetWordTyping();
-    impl_->NotifyUiChanged();
-  }
+  if (!impl_->doc || !impl_->doc->AsWord()) return;
+  const auto& word = *impl_->doc->AsWord();
+  SetDirectedSelection(*impl_, WordCellSelection(block_index, TableTextAnchor(word, block_index, anchor),
+                                                 TableTextAnchor(word, block_index, focus)));
 }
-
-namespace {
-
-using WordCellPosition = std::pair<std::size_t, std::size_t>;
-
-bool ReplaceNestedWordRange(internal::ControllerImpl& impl, std::size_t block, std::optional<WordCellPosition> cell,
-                            std::size_t start, std::size_t end, std::string_view text,
-                            std::optional<OfficeRun> explicit_style = {}) {
-  if (!impl.doc || !impl.doc->AsWord() || (start == end && text.empty())) return false;
-  if (end < start) std::swap(start, end);
-  const auto& blocks = impl.doc->AsWord()->blocks;
-  if (block >= blocks.size()) return false;
-  const auto [row, col] = cell.value_or(WordCellPosition{});
-  if (cell) {
-    const auto& rows = blocks[block].table.rows;
-    if (blocks[block].kind != BlockKind::Table || row >= rows.size() || col >= rows[row].cells.size()) return false;
-  } else if (blocks[block].kind != BlockKind::TextBox) {
-    return false;
-  }
-
-  impl.PushUndoAndDetach();
-  const auto& sel = impl.word_selection;
-  if (start != end || sel.HasRange() || sel.focus_block != block || sel.focus_utf16 != start ||
-      (cell && (impl.selected_table_row != row || impl.selected_table_col != col))) {
-    impl.pending_typing_style.reset();
-  }
-  auto& target = impl.doc->AsWord()->blocks[block];
-  auto& paragraphs = cell ? target.table.rows[row].cells[col].paragraphs : target.textbox_paragraphs;
-  if (cell && paragraphs.empty() && !explicit_style && !impl.pending_typing_style &&
-      (target.table.rows[row].is_header_row || target.table.rows[row].cells[col].is_header)) {
-    explicit_style = OfficeRun{.bold = true};
-  }
-  const bool leaving_heading = !paragraphs.empty() && text.find_first_of("\r\n") != std::string_view::npos &&
-                               paragraphs[internal::LocateParagraph(paragraphs, start).first].heading_level;
-  ReplaceNestedRange(paragraphs, ParagraphBreakStyle::Word, start, end, text,
-                     explicit_style ? explicit_style : impl.pending_typing_style);
-  if (leaving_heading) impl.pending_typing_style.reset();
-  const auto caret = start + internal::WordReplacementUtf16Length(text);
-  impl.selected_block = block;
-  impl.selected_table_row = row;
-  impl.selected_table_col = col;
-  impl.word_selection = WordSelection{
-      .block_index = block, .utf16_start = caret, .utf16_end = caret,
-      .anchor_block = block, .anchor_utf16 = caret, .focus_block = block, .focus_utf16 = caret,
-      .in_table_cell = cell.has_value(), .anchor_row = row, .anchor_col = col, .focus_row = row, .focus_col = col,
-  };
-  impl.dirty = true;
-  impl.NotifyDocChanged();
-  return true;
-}
-
-} // namespace
 
 bool WordController::ReplaceTableCellRange(std::size_t block_index, std::size_t row, std::size_t col,
                                            std::size_t utf16_start, std::size_t utf16_end,
                                            std::string_view replacement) const {
-  return ReplaceNestedWordRange(*impl_, block_index, WordCellPosition{row, col}, utf16_start, utf16_end, replacement);
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& blocks = impl_->doc->AsWord()->blocks;
+  if (block_index >= blocks.size() || blocks[block_index].kind != BlockKind::Table) return false;
+  const auto start = TableTextAnchor(*impl_->doc->AsWord(), block_index, {row, col, utf16_start});
+  return ReplaceWordSelection(*impl_, WordCellSelection(block_index, start, {start.row, start.col, utf16_end}),
+                              replacement);
 }
 
 std::vector<OutlineItem> WordController::Outline() const {
@@ -832,18 +857,9 @@ bool WordController::SetSelectionHyperlink(std::string url, std::string display_
     return ApplyWordCharStyle(*impl_, *this, [](OfficeRun& r) { r.hyperlink.clear(); });
   }
   const std::string label = display_label.empty() ? url : std::move(display_label);
-  const auto block = impl_->selected_block;
-  const auto& blocks = impl_->doc->AsWord()->blocks;
-  if (block >= blocks.size()) return false;
   auto link = ActiveRunStyle();
   link.hyperlink = std::move(url);
-  if (blocks[block].kind == BlockKind::Table || blocks[block].kind == BlockKind::TextBox) {
-    std::optional<WordCellPosition> cell;
-    if (blocks[block].kind == BlockKind::Table) cell = SelectedTableCell();
-    const auto caret = impl_->word_selection.focus_utf16;
-    return ReplaceNestedWordRange(*impl_, block, cell, caret, caret, label, std::move(link));
-  }
-  return ReplaceParagraphRange(*impl_, impl_->word_selection, label, &link);
+  return ReplaceWordSelection(*impl_, impl_->word_selection, label, &link);
 }
 
 bool WordController::SetLineSpacing(double spacing) const {
@@ -1652,10 +1668,8 @@ bool WordController::MergeTableCells(std::size_t block_index, TableCellRange ran
   impl_->ResetWordTyping();
   impl_->selected_table_row = r0;
   impl_->selected_table_col = c0;
-  impl_->word_selection = WordSelection{
-      .block_index = block_index, .anchor_block = block_index, .focus_block = block_index,
-      .in_table_cell = true, .anchor_row = r0, .anchor_col = c0, .focus_row = r0, .focus_col = c0,
-  };
+  impl_->word_affinity = TextAffinity::Downstream;
+  impl_->word_selection = WordCellSelection(block_index, {r0, c0, 0}, {r0, c0, 0});
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
@@ -2175,7 +2189,11 @@ bool WordController::EditChartBlockData(std::size_t block_index, std::string tit
 
 bool WordController::ReplaceTextBoxRange(std::size_t block_index, std::size_t utf16_start, std::size_t utf16_end,
                                          std::string_view replacement) const {
-  return ReplaceNestedWordRange(*impl_, block_index, {}, utf16_start, utf16_end, replacement);
+  if (!impl_->doc || !impl_->doc->AsWord()) return false;
+  const auto& blocks = impl_->doc->AsWord()->blocks;
+  if (block_index >= blocks.size() || blocks[block_index].kind != BlockKind::TextBox) return false;
+  return ReplaceWordSelection(*impl_, ParagraphSelection({block_index, utf16_start}, {block_index, utf16_end}),
+                              replacement);
 }
 
 std::optional<std::size_t> WordController::InsertHyperlink(std::string label, std::string url) const {

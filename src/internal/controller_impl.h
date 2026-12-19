@@ -45,6 +45,7 @@ struct ControllerImpl {
   struct HistoryEntry {
     std::shared_ptr<OfficeDocument> doc;
     WordSelection selection;
+    TextAffinity affinity;
     std::size_t block;
     std::size_t row;
     std::size_t col;
@@ -87,6 +88,7 @@ struct ControllerImpl {
   std::size_t selected_table_row = 0;
   std::size_t selected_table_col = 0;
   WordSelection word_selection{};
+  TextAffinity word_affinity = TextAffinity::Downstream;
   std::size_t word_active_page = 1;
   std::size_t word_page_count = 1;
   HeaderFooterEditTarget hf_edit_target = HeaderFooterEditTarget::None;
@@ -290,12 +292,14 @@ struct ControllerImpl {
   void FocusWordBlock(std::size_t block) {
     selected_block = block;
     selected_table_row = selected_table_col = 0;
+    word_affinity = TextAffinity::Downstream;
     word_selection = WordSelection{block, 0, 0, block, 0, block, 0};
     ResetWordTyping();
   }
 
   HistoryEntry Snapshot() const {
-    return {doc, word_selection, selected_block, selected_table_row, selected_table_col, slide_edit, pending_typing_style};
+    return {doc, word_selection, word_affinity, selected_block, selected_table_row, selected_table_col,
+            slide_edit, pending_typing_style};
   }
 
   bool RestoreHistory(std::vector<HistoryEntry>& source, std::vector<HistoryEntry>& destination) {
@@ -307,6 +311,7 @@ struct ControllerImpl {
     doc = std::move(entry.doc);
     if (doc->AsWord()) {
       word_selection = entry.selection;
+      word_affinity = entry.affinity;
       selected_block = entry.block;
       selected_table_row = entry.row;
       selected_table_col = entry.col;

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <unordered_map>
 
 #include <huxerui/event.h>
@@ -73,6 +74,21 @@ struct CellEditSession : CellEditBuffer {
   OfficeRun ActiveStyle() const;
 };
 
+// A contiguous body range, one table cell or one text box. Separators between spans are structural.
+struct WordEditSpan {
+  WordPosition first;
+  WordPosition last;
+  std::size_t row = 0;
+  std::size_t col = 0;
+
+  bool Empty() const { return first.block == last.block && first.utf16 == last.utf16; }
+};
+
+std::vector<WordEditSpan> ResolveWordRange(const WordDocument& word, const WordSelection& selection);
+
+OfficeRun WordRangeStyle(const WordDocument& word, std::span<const WordEditSpan> spans,
+                         const std::optional<OfficeRun>& pending);
+
 struct ControllerAccess {
   static const std::optional<SlideTextEdit>& SlideEdit(const OfficeController& ctrl);
 
@@ -136,9 +152,13 @@ struct ControllerAccess {
 
   static std::uint64_t UiRevision(const OfficeController& ctrl);
 
+  static void SetWordSelection(const OfficeController& ctrl, const WordSelection& selection, TextAffinity affinity);
+
+  static TextAffinity WordAffinity(const OfficeController& ctrl);
+
   // The edit target may differ from the selection that undo should restore.
-  static bool ReplaceWordRange(const OfficeController& ctrl, WordPosition start, WordPosition end,
-                               std::string_view replacement);
+  static bool ReplaceWordRange(const OfficeController& ctrl, const WordSelection& selection,
+                               std::string_view replacement, bool rich = false);
 
   static bool EditRunningText(const OfficeController& ctrl, HeaderFooterVariant variant, bool footer,
                               const TextEditingValue& value, TextRange target);

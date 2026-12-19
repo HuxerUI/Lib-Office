@@ -737,6 +737,110 @@ TEST_CASE("Word preedit is excluded from snapshots and finishes only in its owni
   switch_tab = {};
 }
 
+OfficeDocument MixedWordDocument() {
+  auto doc = OfficeDocument::CreateWord();
+  auto& blocks = doc.AsWord()->blocks;
+  blocks.resize(3);
+  blocks[0].paragraph.runs = {{.text = "abc", .bold = true}};
+  blocks[1].kind = BlockKind::Table;
+  auto& cells = blocks[1].table.rows.emplace_back().cells;
+  cells.resize(2);
+  cells[0].paragraphs = {{.runs = {{.text = "DEF", .italic = true}}}};
+  cells[1].paragraphs = {{.runs = {{.text = "ghi", .underline = true}}}};
+  blocks[2].kind = BlockKind::TextBox;
+  blocks[2].textbox_paragraphs = {{.runs = {{.text = "JKL"}}}};
+  return doc;
+}
+
+TEST_CASE("Word mixed selections retain both endpoints through input, rollback and undo", "[ui][word][word_cross]") {
+  using Kind = TextInputCommandKind;
+  session.Load(MixedWordDocument());
+  session.ResetZoom();
+  session.Word().SetLayoutMode(WordLayoutMode::PageLayout);
+  Application app([]() -> View { return WordCanvasView(session, {.page_width = 520}); });
+  UiTest ui(app, {.viewport = {1020, 620}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  ui.TapAt({335, 175}, {.device_kind = PointerDeviceKind::Mouse});
+  ui.Pump();
+  auto cell = [](std::size_t col) -> const OfficeParagraph& {
+    return session.Document()->AsWord()->blocks.at(1).table.rows.at(0).cells.at(col).paragraphs.at(0);
+  };
+  auto box = []() -> const OfficeParagraph& {
+    return session.Document()->AsWord()->blocks.at(2).textbox_paragraphs.at(0);
+  };
+  for (auto range : {TextRange{5, 10}, TextRange{1, 10}, TextRange{9, 14}, TextRange{1, 14}}) {
+    for (bool reverse : {false, true}) {
+      CAPTURE(range.start, range.end, reverse);
+      const TextSelection directed = reverse ? TextSelection{range.end, range.start, TextAffinity::Upstream}
+                                             : TextSelection{range.start, range.end};
+      SendWordInput(ui, {{.kind = Kind::SetSelection, .selection_after = directed}});
+      const auto before = session.Word().Selection();
+      const auto dirty = session.IsDirty();
+      const auto revision = internal::ControllerAccess::DocRevision(session);
+      const auto original = session.CopySelectionText();
+      CHECK(original == std::string("abc\nDEF\tghi\nJKL").substr(range.start, range.end - range.start));
+      SendWordInput(ui, {{.kind = Kind::UpdateComposition, .text = "ni"}});
+      CHECK(ui.ActiveTextInput()->composition == TextRange{range.start, range.start + 2});
+      CHECK(session.Word().Selection() == before);
+      CHECK(session.CopySelectionText() == original);
+      CHECK(session.IsDirty() == dirty);
+      CHECK(internal::ControllerAccess::DocRevision(session) == revision);
+      CHECK(session.UndoCount() == 0);
+      SendWordInput(ui, {{.kind = Kind::FinishComposition},
+                         {.kind = Kind::SetSelection, .selection_after = TextSelection{99, 99}}}, false);
+      CHECK(ui.ActiveTextInput()->composition == TextRange{range.start, range.start + 2});
+      CHECK(session.CopySelectionText() == original);
+      SendWordInput(ui, {{.kind = Kind::CancelComposition}});
+      CHECK(ui.ActiveTextInput()->selection == directed);
+      CHECK(session.IsDirty() == dirty);
+      CHECK(internal::ControllerAccess::DocRevision(session) == revision);
+      CHECK(session.UndoCount() == 0);
+      SendWordInput(ui, {{.kind = Kind::BeginComposition, .target = range},
+                         {.kind = Kind::UpdateComposition, .text = "n"},
+                         {.kind = Kind::UpdateComposition, .text = "\u4f60"}});
+      if (reverse) SendWordInput(ui, {{.kind = Kind::CommitText, .text = "\u4f60"}});
+      else SendWordInput(ui, {{.kind = Kind::FinishComposition}});
+      CHECK_FALSE(ui.ActiveTextInput()->composition);
+      CHECK(ui.ActiveTextInput()->selection == TextSelection{range.start + 1, range.start + 1});
+      CHECK(session.UndoCount() == 1);
+      const auto& body = session.Document()->AsWord()->blocks.at(0).paragraph;
+      CHECK(body.PlainText() == (range.start == 1 ? "a\u4f60" : "abc"));
+      CHECK(body.runs.back().bold);
+      CHECK(cell(0).PlainText() == (range.start == 1 ? "" : range.start == 5 ? "D\u4f60" : "DEF"));
+      if (range.start == 5) CHECK(cell(0).runs.back().italic);
+      CHECK(cell(1).PlainText() == (range.end == 10 ? "i" : range.start == 9 ? "g\u4f60" : ""));
+      if (!cell(1).PlainText().empty()) CHECK(cell(1).runs.back().underline);
+      CHECK(box().PlainText() == (range.end == 14 ? "L" : "JKL"));
+      REQUIRE(session.Undo());
+      ui.Pump();
+      CHECK(session.Word().Selection() == before);
+      CHECK(ui.ActiveTextInput()->selection == directed);
+      CHECK(session.CopySelectionText() == original);
+    }
+  }
+
+  SendWordInput(ui, {{.kind = Kind::SetSelection, .selection_after = TextSelection{10, 1}}});
+  ui.PressKey(Key::Enter);
+  ui.Pump();
+  CHECK(session.UndoCount() == 1);
+  REQUIRE(session.Document()->AsWord()->blocks.size() == 4);
+  CHECK(session.Document()->AsWord()->blocks.at(0).paragraph.PlainText() == "a");
+  CHECK(session.Document()->AsWord()->blocks.at(1).paragraph.PlainText().empty());
+  CHECK(session.Document()->AsWord()->blocks.at(2).table.rows.at(0).cells.at(1).PlainText() == "i");
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{2, 2});
+  REQUIRE(session.Undo());
+  ui.Pump();
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{10, 1});
+  ui.PressKey(Key::Backspace);
+  ui.Pump();
+  CHECK(cell(0).PlainText().empty());
+  CHECK(cell(1).PlainText() == "i");
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{1, 1});
+  REQUIRE(session.Undo());
+  ui.Pump();
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{10, 1});
+}
+
 TEST_CASE("Word input context and caret geometry follow the displayed preedit", "[ui][word][word_input]") {
   struct Endpoint final : PlatformTextInput {
     TextInputState state;
@@ -768,13 +872,16 @@ TEST_CASE("Word input context and caret geometry follow the displayed preedit", 
   UiTest ui(app, {.viewport = {820, 540}, .resource_provider = std::make_shared<OfficeResources>()});
   ui.Pump();
   REQUIRE(host);
-  auto doc = OfficeDocument::CreateWord();
-  doc.AsWord()->blocks.front().paragraph = OfficeParagraph{.runs = {{.text = "a\U0001F600bc"}}};
-  session.Load(std::move(doc));
-  session.ResetZoom();
   auto input = std::make_shared<Endpoint>();
-  auto view = host->CreateOffscreenSession([]() -> View { return WordCanvasView(session, {.page_width = 520}); },
-                                           {820, 540});
+  auto view = host->CreateOffscreenSession([]() -> View {
+    editor = UseOfficeController();
+    if (!editor.Document()) {
+      auto doc = OfficeDocument::CreateWord();
+      doc.AsWord()->blocks.front().paragraph = OfficeParagraph{.runs = {{.text = "a\U0001F600bc"}}};
+      editor.Load(std::move(doc));
+    }
+    return WordCanvasView(editor, {.page_width = 520});
+  }, {820, 540});
   host.reset();
   auto frame = [&] { view.WithFrame([](const RenderFrame&) {}); };
   frame();
@@ -808,6 +915,23 @@ TEST_CASE("Word input context and caret geometry follow the displayed preedit", 
   CHECK(send({.kind = Kind::UpdateComposition, .text = "abcde"}).text == "aabcdebc");
   CHECK(send({.kind = Kind::CancelComposition}).text == "a\U0001F600bc");
   CHECK(input->geometry.caret == caret);
+
+  editor.Load(MixedWordDocument());
+  frame();
+  REQUIRE(view.QueryTextInputContext(id, 0, 100).text == "abc\nDEF\tghi\nJKL");
+  send({.kind = Kind::SetSelection, .selection_after = TextSelection{10, 1}});
+  CHECK(send({.kind = Kind::UpdateComposition, .text = "ni"}).text == "ani\n\ti\nJKL");
+  CHECK(send({.kind = Kind::UpdateComposition, .text = "\U0001F600"}).text == "a\U0001F600\n\ti\nJKL");
+  CHECK(send({.kind = Kind::CancelComposition}).text == "abc\nDEF\tghi\nJKL");
+  send({.kind = Kind::SetSelection, .selection_after = TextSelection{7, 4}});
+  const auto around = send({.kind = Kind::DeleteSurrounding, .delete_before = 2, .delete_after = 2});
+  CHECK(around.text == "ab\nDEF\thi\nJKL");
+  CHECK(around.selection == TextSelection{6, 3});
+  CHECK(editor.Word().ActiveRunStyle().italic);
+  CHECK(editor.UndoCount() == 1);
+  REQUIRE(editor.Undo());
+  frame();
+  CHECK(input->state.selection == TextSelection{7, 4});
   view.SetPlatformTextInput(nullptr);
 }
 
