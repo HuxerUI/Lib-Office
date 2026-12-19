@@ -1,0 +1,313 @@
+ID,Priority,Area,Group,Method,Action,Expected,Smoke,Check,Source,TagOrTestName
+A01-01,P1,ClearOffice,启动与多文件队列,应用集成,无文件冷启动后反复调整窗口大小,三个示例各出现一次，首个标签保持活动,,Tagged,clear_office_test.cpp,[A01-01]
+A01-02,P0,ClearOffice,启动与多文件队列,应用集成,以加密 DOCX 冷启动，输入正确密码,解锁前没有示例标签，之后仅打开来件，标题与内容正确,yes,Tagged,scenarios/file_actions.cpp,[A01-02]
+A01-03,P1,ClearOffice,启动与多文件队列,应用集成,同一批依次传入正常、损坏、正常三份文件,两份有效文件各打开一次，有错误提示，队列最后可重用,,Tagged,scenarios/file_actions.cpp,[A01-03]
+A01-04,P0,ClearOffice,启动与多文件队列,应用集成,队首是加密文件，取消解锁，队尾是普通 XLSX,跳过首件，尾件自动加载，既无空白死窗也无示例抢占,yes,Tagged,scenarios/file_actions.cpp,[A01-04]
+A01-05,P1,ClearOffice,启动与多文件队列,应用集成,解锁等待期间再收到一次系统打开请求,不覆盖当前密码框，按顺序继续处理新请求,,Tagged,scenarios/file_actions.cpp,[A01-05]
+A01-06,P1,ClearOffice,启动与多文件队列,应用集成,连续两次激活同一路径，首个标签已有未保存修改,只切回原标签，输入、历史和脏标记不变,,Tagged,scenarios/file_actions.cpp,[A01-06]
+A01-07,P1,ClearOffice,启动与多文件队列,应用集成,从两个目录分别打开同名同扩展名文件,两标签的内容、保存目标和最近路径相互独立,,Tagged,scenarios/file_actions.cpp,[A01-07]
+A01-08,P1,ClearOffice,启动与多文件队列,应用集成,首个文件打开失败且没有后续请求，再打开有效文件,界面可操作，错误可见，下一次打开不被残留状态阻止,,Tagged,scenarios/file_actions.cpp,[A01-08]
+A02-01,P1,ClearOffice,拖放与外部文档导入,无窗口交互,一次拖入目录、TXT、中文名 DOCX 和大写 XLSX,忽略不支持项，两份有效文档顺序正确,,Tagged,scenarios/file_actions.cpp,[A02-01]
+A02-02,P1,ClearOffice,拖放与外部文档导入,应用集成,打开没有扩展名但带参数和空白的文档 MIME 引用,识别格式，能够打开，保存路径按实际授权决定,,Tagged,scenarios/file_actions.cpp,[A02-02]
+A02-03,P1,ClearOffice,拖放与外部文档导入,应用集成,打开扩展名与内容不一致的 OOXML 文件,依据真实格式加载或明确报错，不按伪扩展名原地写回,,Tagged,scenarios/file_actions.cpp,[A02-03]
+A02-04,P0,ClearOffice,拖放与外部文档导入,应用集成,用只读引用打开表格再修改并保存,只触发另存为，来源内容保持原样,,Tagged,scenarios/file_actions.cpp,[A02-04]
+A02-05,P0,ClearOffice,拖放与外部文档导入,应用集成,导入含等号文本和前导零的 CSV，编辑后 Ctrl+S,等号文本保持字面含义，另存 XLSX，CSV 字节不变,yes,Tagged,scenarios/file_actions.cpp | scenarios/workbook.cpp,[A02-05]
+A02-06,P1,ClearOffice,拖放与外部文档导入,应用集成,导入带引号、内嵌制表符和空尾列的 TSV,重开工作簿后行列和文本准确，不把引号内分隔符拆列,,Tagged,scenarios/file_actions.cpp,[A02-06]
+A02-07,P1,ClearOffice,拖放与外部文档导入,应用集成,导入多点文件名的 Markdown，含任务列表、脚注与公式,文档标题取正确文件名，另存 DOCX 后结构可编辑,,Tagged,scenarios/file_actions.cpp,[A02-07]
+A02-08,P1,ClearOffice,拖放与外部文档导入,应用集成,取消打开选择器，再打开相同文件,首次不加标签或最近记录，第二次仍能成功,,Tagged,scenarios/file_actions.cpp,[A02-08]
+A03-01,P0,ClearOffice,另存为与后续写回,应用集成,把 A 另存为可写 B，改第二处，按 Ctrl+S 后重开 A、B,选择器仅一次，标签改名，A 不变，B 含两处修改,yes,Tagged,scenarios/file_actions.cpp,[A03-01]
+A03-02,P0,ClearOffice,另存为与后续写回,应用集成,另存到可写但没有本地路径的提供方，再按 Ctrl+S,保留目标授权，替换到同一引用，临时文件清理,yes,Tagged,scenarios/file_actions.cpp,[A03-02]
+A03-03,P0,ClearOffice,另存为与后续写回,应用集成,另存成功但提供方未返回目标，继续编辑并保存,首次保存点正确，第二次重新选择，绝不写回旧来源,,Tagged,scenarios/file_actions.cpp,[A03-03]
+A03-04,P0,ClearOffice,另存为与后续写回,应用集成,返回的目标只能读取，随后再次保存,提示选择可写位置，原目标未被尝试覆盖,,Tagged,scenarios/file_actions.cpp,[A03-04]
+A03-05,P1,ClearOffice,另存为与后续写回,应用集成,选择器把建议名自动改成带序号的文件名,标题、最近记录、后续写入均使用实际目标,,Tagged,scenarios/file_actions.cpp,[A03-05]
+A03-06,P1,ClearOffice,另存为与后续写回,应用集成,提供方回传无后缀但可写的目标，再次保存,用首次写入格式判断能否直存，内容可按原格式重开,,Tagged,scenarios/file_actions.cpp,[A03-06]
+A03-07,P0,ClearOffice,另存为与后续写回,应用集成,另存时取消，再在原文档 Ctrl+S,取消不更名、不移动保存点，后续仍写入原目标,,Tagged,scenarios/file_actions.cpp,[A03-07]
+A03-08,P0,ClearOffice,另存为与后续写回,应用集成,DOCM、XLSM、PPTM 另存同类文件再重开,扩展名、宏部件和关系保留，应用不运行宏,,Related,shell_feature_test.cpp,Shell: Auto-recovery draft and macro package preservation
+A04-01,P0,ClearOffice,异步保存与失败,应用集成,暂停第一次写入，继续键入第二版，再放行后重开,磁盘为第一版，界面为第二版且仍脏，再保存后两者一致,yes,Tagged,scenarios/file_actions.cpp,[A04-01]
+A04-02,P0,ClearOffice,异步保存与失败,应用集成,A 保存期间切到 B 并关闭 A 前面的标签,完成回调仅改 A，当前 B 的标题、保存点和光标不变,yes,Tagged,scenarios/file_actions.cpp,[A04-02]
+A04-03,P0,ClearOffice,异步保存与失败,应用集成,连续按 Ctrl+S，再从标题栏点另存为,同一标签仅发起一次写入，结束后允许再保存,,Tagged,scenarios/file_actions.cpp,[A04-03]
+A04-04,P0,ClearOffice,异步保存与失败,应用集成,两个标签同时保存，按相反顺序完成,各自内容、目标、忙碌状态独立，两文件不互串,,Tagged,scenarios/file_actions.cpp,[A04-04]
+A04-05,P0,ClearOffice,异步保存与失败,应用集成,提供方拒绝替换，恢复权限后重试,首次原件可重开、编辑未丢，第二次成功后脏标记才消失,,Tagged,scenarios/file_actions.cpp,[A04-05]
+A04-06,P0,ClearOffice,异步保存与失败,应用集成,临时目录不可写，触发另存为,未弹出成功提示，不改目标，保存锁释放，可重试,,Tagged,scenarios/file_actions.cpp,[A04-06]
+A04-07,P0,ClearOffice,异步保存与失败,应用集成,写入期间撤销到旧保存点，随后写入完成,界面与磁盘不同时仍标脏，重做至磁盘版本才清除,,Tagged,scenarios/file_actions.cpp,[A04-07]
+A04-08,P1,ClearOffice,异步保存与失败,应用集成,保存对话框抛出异常，再对同一文档发起保存,释放临时文件和忙碌状态，错误只提示一次,,Tagged,scenarios/file_actions.cpp,[A04-08]
+A05-01,P0,ClearOffice,关闭标签与退出,无窗口交互,关闭非活动脏标签，选择保存，随后取消文件选择,目标标签仍在且仍脏，其他标签不受影响，可再次关闭,yes,Tagged,scenarios/file_actions.cpp,[A05-01]
+A05-02,P0,ClearOffice,关闭标签与退出,应用集成,三份脏文档退出，依次选择保存、放弃、取消,仅处理已确认的文档，最后一份仍在窗口，磁盘修改与选择一致,yes,Tagged,scenarios/file_actions.cpp,[A05-02]
+A05-03,P0,ClearOffice,关闭标签与退出,应用集成,关窗保存过程中出现新编辑，待写入完成,不得直接关窗，后续改动可见且仍需确认,,Tagged,scenarios/file_actions.cpp,[A05-03]
+A05-04,P0,ClearOffice,关闭标签与退出,应用集成,有文档正在保存时连续点击窗口关闭,写入期间不销毁窗口，结束后正常进入确认流程,,Tagged,scenarios/file_actions.cpp,[A05-04]
+A05-05,P1,ClearOffice,关闭标签与退出,无窗口交互,最后一个干净标签按 Ctrl+W,走正常关闭请求，不创建新示例标签,,Tagged,scenarios/file_actions.cpp,[A05-05]
+A05-06,P0,ClearOffice,关闭标签与退出,无窗口交互,最后一个脏标签点放弃，再模拟窗口的第二次关闭回调,只放行一次，草稿清理，无递归弹窗,,Tagged,scenarios/file_actions.cpp,[A05-06]
+A05-07,P1,ClearOffice,关闭标签与退出,无窗口交互,未保存弹窗出现后按 Esc、返回键、再点窗口关闭,两种取消路径均保留内容，再次关闭仍询问,,Tagged,clear_office_test.cpp | scenarios/file_actions.cpp,[A05-07]
+A05-08,P0,ClearOffice,关闭标签与退出,无窗口交互,放映时关窗选择保存，模拟写入失败后退出放映,失败不退出、不丢备注，编辑态仍可重新保存,,Tagged,scenarios/file_actions.cpp,[A05-08]
+A06-01,P0,ClearOffice,自动恢复的完整生命周期,应用集成,短时间连续修改三次，推进虚拟时钟越过两秒再模拟重启,只保留最新有效快照，恢复后内容完整且提示另存,yes,Tagged,scenarios/file_actions.cpp,[A06-01]
+A06-02,P0,ClearOffice,自动恢复的完整生命周期,应用集成,两标签交替编辑，保存其中一个后模拟重启,仅未保存标签出现恢复提示，已保存草稿不复活,,Tagged,scenarios/file_actions.cpp,[A06-02]
+A06-03,P0,ClearOffice,自动恢复的完整生命周期,应用集成,编辑后在定时器触发前撤销到保存点,等待超过防抖期限也不生成过期草稿,,Tagged,scenarios/file_actions.cpp,[A06-03]
+A06-04,P0,ClearOffice,自动恢复的完整生命周期,应用集成,草稿落盘过程中选择放弃并关闭，再重启,已放弃的内容不因迟到写入重新出现在恢复列表,yes,Tagged,scenarios/file_actions.cpp,[A06-04]
+A06-05,P0,ClearOffice,自动恢复的完整生命周期,应用集成,强制下一次草稿写入失败，再恢复存储并编辑,上一次可用草稿仍可读，新快照可再次成功写入,,Tagged,scenarios/file_actions.cpp,[A06-05]
+A06-06,P0,ClearOffice,自动恢复的完整生命周期,应用集成,恢复加密草稿，输入错误密码、取消、重新解锁并另存,原草稿未提前移除，成功后新文件可用正确密码重开,,Tagged,scenarios/file_actions.cpp,[A06-06]
+A06-07,P1,ClearOffice,自动恢复的完整生命周期,应用集成,多个同名草稿和旧版草稿并存，逐个恢复或忽略,每次只移除指定文件，剩余提示与真实文件相符,,Tagged,scenarios/file_actions.cpp,[A06-07]
+A06-08,P1,ClearOffice,自动恢复的完整生命周期,应用集成,忽略草稿时模拟删除失败,条目保留且有提示，解除占用后可以再次删除,,Tagged,scenarios/file_actions.cpp,[A06-08]
+A07-01,P1,ClearOffice,菜单、焦点与快捷键,无窗口交互,无编辑焦点时 Ctrl+O、Ctrl+N、Ctrl+W 依次触发,每个操作仅执行一次，焦点转入编辑区后仍可用,,Tagged,clear_office_test.cpp,[A07-01]
+A07-02,P1,ClearOffice,菜单、焦点与快捷键,无窗口交互,切到不同文档格式后分别按 Ctrl+N,新标签与当前格式一致，主题继承，历史独立,,Tagged,clear_office_test.cpp,[A07-02]
+A07-03,P1,ClearOffice,菜单、焦点与快捷键,无窗口交互,编辑器聚焦时分别按 Ctrl+S、Ctrl+Shift+S,前者按目标直存，后者总走另存为，无重复触发,,Tagged,clear_office_test.cpp,[A07-03]
+A07-04,P1,ClearOffice,菜单、焦点与快捷键,无窗口交互,打开密码框后按 Ctrl+N、Ctrl+W、F5 和 Esc,前三项不会操作底层文档，Esc 只取消当前弹窗,,Tagged,clear_office_test.cpp,[A07-04]
+A07-05,P1,ClearOffice,菜单、焦点与快捷键,无窗口交互,搜索栏内输入后依次 Esc、继续在正文键入,查询与焦点按预期清除，文本进入正文而非隐藏搜索框,,Related,events_test.cpp,UI: Search comment toggle and options
+A07-06,P1,ClearOffice,菜单、焦点与快捷键,无窗口交互,桌面标签加号与窄屏菜单分别新建 Word、PPT,三个入口中的格式、图标和激活目标匹配,,Related,clear_office_test.cpp,Desktop and compact title menus create and select the same document kinds
+A07-07,P1,ClearOffice,菜单、焦点与快捷键,无窗口交互,打开多于可见宽度的标签，滚动后切换到末尾再关闭前项,活动标签仍可见，拖动滚动条时不会自动抢回,,Related,clear_office_test.cpp,Tab identities survive asynchronous closes and keep window prompts on the right document
+A07-08,P2,ClearOffice,菜单、焦点与快捷键,无窗口交互,在中英文和长文件名下比较品牌栏、活动标签和加号,高度和垂直边距一致，省略号不遮挡关闭热区,,Manual,,
+A08-01,P1,ClearOffice,跨标签和响应式状态,无窗口交互,A 中拉开 Word 大纲，切到 Excel 后按返回,不会因隐藏的大纲吞键，回 A 后面板状态合理,,Related,events_test.cpp,"UI: Responsive Expanded, Medium, Compact, bottom sheets, and OfficeLayoutMode override"
+A08-02,P1,ClearOffice,跨标签和响应式状态,无窗口交互,桌面检查器打开时反复跨过窄屏阈值,只出现一个对应检查器，选区不变，无残留遮罩,,Tagged,clear_office_test.cpp,[A08-02]
+A08-03,P1,ClearOffice,跨标签和响应式状态,无窗口交互,窄屏打开抽屉，切到另一文档格式后再展开,命令与当前文档匹配，旧回调不会修改上一个标签,,Tagged,clear_office_test.cpp,[A08-03]
+A08-04,P1,ClearOffice,跨标签和响应式状态,无窗口交互,单元格编辑中依次打开搜索、检查器和预览再逐层返回,每次只关闭当前最高优先级界面，单元格草稿未被提前取消,,Related,events_test.cpp,Workbook tabs resume independent grid and formula edits
+A08-05,P0,ClearOffice,跨标签和响应式状态,无窗口交互,A 有中文预编辑，切到 B 再投递迟到的提交事件,文字只可能提交到 A 一次，B 的数据和历史不变,,Related,events_test.cpp,Word preedit is excluded from snapshots and finishes only in its owning tab
+A08-06,P1,ClearOffice,跨标签和响应式状态,无窗口交互,A 清空最近记录，切到 B 再新建 C,三个标签均无旧记录，不因切换顺序复活,,Related,clear_office_test.cpp,ClearOffice synchronizes recent files and respects active save guards
+A08-07,P1,ClearOffice,跨标签和响应式状态,无窗口交互,跨标签切换深浅主题，再通过拖放、解锁、恢复打开文档,新标签使用打开时应继承的主题，原有文件内容不变,,Tagged,scenarios/file_actions.cpp,[A08-07]
+A08-08,P2,ClearOffice,跨标签和响应式状态,无窗口交互,切换语言时保留当前文档、状态提示和未保存弹窗,按钮和提示重新本地化，用户文件名与输入不被翻译,,Related,events_test.cpp,UI: Office runtime locale switching (zh-CN / en-US)
+A09-01,P0,ClearOffice,打印和 PDF 工作流,应用集成,单元格仍在编辑时点击打印，捕获提交的打印文档,实际打印内容含新值且仅提交一次，撤销一次可恢复,yes,Tagged,clear_office_test.cpp,[A09-01]
+A09-02,P0,ClearOffice,打印和 PDF 工作流,应用集成,不合法单元格或未完成的输入法组合期间导出 PDF,不启动导出或选择器，保留草稿、选区及可纠正提示,,Tagged,clear_office_test.cpp,[A09-02]
+A09-03,P1,ClearOffice,打印和 PDF 工作流,应用集成,分别模拟无打印服务、忙碌、取消与成功,界面反馈区分各结果，均不误改保存点,,Tagged,scenarios/file_actions.cpp,[A09-03]
+A09-04,P1,ClearOffice,打印和 PDF 工作流,应用集成,系统不支持选择保存位置时点导出 PDF,明确提示不可用，没有虚假成功或遗留文件,,Tagged,scenarios/file_actions.cpp,[A09-04]
+A09-05,P0,ClearOffice,打印和 PDF 工作流,应用集成,A 开始导出后切换到 B，完成保存并打开 PDF,导出内容和名字均来自 A，B 的目标与状态不受影响,,Tagged,scenarios/file_actions.cpp,[A09-05]
+A09-06,P1,ClearOffice,打印和 PDF 工作流,应用集成,取消 PDF 选择器或触发写入异常,临时 PDF 被清理，原文档仍可继续导出,,Tagged,scenarios/file_actions.cpp,[A09-06]
+A09-07,P1,ClearOffice,打印和 PDF 工作流,应用集成,通过标题栏、功能区和 Ctrl+P 打印同一复杂文档,打印设置、页数与可见内容一致，每次只提交一个任务,,Related,events_test.cpp,"UI: Ribbon collapse, print preview, and inspector across formats"
+A09-08,P1,ClearOffice,打印和 PDF 工作流,应用集成,导出多点中文文件名的 PDF，提供方改名,建议名只替换末尾扩展名，反馈采用实际保存名，后续 Ctrl+S 仍保存文档,,Tagged,scenarios/file_actions.cpp,[A09-08]
+A10-01,P1,ClearOffice,示例文档可编辑性,文件读写,中英文示例 DOCX 各保存一次，重开后修改图旁段落,架构图可解码、尺寸正确，正文可编辑，图片关系不丢,,Tagged,clear_office_test.cpp,[A10-01]
+A10-02,P1,ClearOffice,示例文档可编辑性,无窗口交互,在 Word 示例中勾选任务、修改公式并回复批注，逐次撤销,各操作只影响对应对象，复原后无样式或复选框残留,,Tagged,clear_office_test.cpp,[A10-02]
+A10-03,P1,ClearOffice,示例文档可编辑性,文件读写,把示例台账第 5001 行金额增加 100，刷新透视表和汇总后重开,总额和对应分组增加 100，其他组不变，覆盖真实末行,,Tagged,clear_office_test.cpp,[A10-03]
+A10-04,P1,ClearOffice,示例文档可编辑性,模型与控制器,中英文工作簿分别将一条记录从达标状态改为超额,COUNTIF 和指标按本地化条件更新，两个语言版本变化量一致,,Tagged,clear_office_test.cpp,[A10-04]
+A10-05,P1,ClearOffice,示例文档可编辑性,文件读写,修改 PPT 示例中的 SmartArt、连接对象与备注，另存再编辑,副本结构仍可编辑，图形关系、图片和备注保留,,Tagged,clear_office_test.cpp,[A10-05]
+A10-06,P0,ClearOffice,示例文档可编辑性,应用集成,分别保存三个示例到不同路径，关闭应用后从文件重新打开,每份真实文件包含自己的修改，新启动时不混入示例副本,,Tagged,clear_office_test.cpp,[A10-06]
+A10-07,P1,ClearOffice,示例文档可编辑性,无窗口交互,修改一个示例后依次切换另外两个，再回到原标签撤销,选择、视图、历史和脏标记按各文档独立保留,,Tagged,clear_office_test.cpp,[A10-07]
+A10-08,P2,ClearOffice,示例文档可编辑性,压力与时序,反复缩放、切主题和重组界面，记录示例构造次数,同一会话只初始化一次，明确打开外部文件时不白做初始化,,Tagged,clear_office_test.cpp,[A10-08]
+A11-01,P0,ClearOffice,三种格式的完整任务,应用集成,从系统打开一份合同，选区替换、加批注、另存、再编辑、直存并重开,新版正文与批注正确，原件未改，标题、保存目标和最近记录统一,yes,Tagged,scenarios/file_actions.cpp,[A11-01]
+A11-02,P0,ClearOffice,三种格式的完整任务,应用集成,从 CSV 制作汇总表、插图表、保存工作簿，再改来源数值并直存,原 CSV 不变，重开 XLSX 后公式、图表与源值一致,,Tagged,scenarios/file_actions.cpp,[A11-02]
+A11-03,P0,ClearOffice,三种格式的完整任务,应用集成,打开演示文稿，复制并修改一页、加备注、放映、退出、直存并重开,副本独立，备注归属、页序与保存前一致，退出放映不遗失编辑,,Tagged,scenarios/file_actions.cpp,[A11-03]
+A11-04,P0,ClearOffice,三种格式的完整任务,应用集成,三标签分别有 Word 未提交输入、Excel 编辑草稿、PPT 备注，模拟异常退出,只恢复已纳入快照的版本，按标签逐份验证，不重复输入法组合文本,,Tagged,scenarios/file_actions.cpp,[A11-04]
+A11-05,P1,ClearOffice,三种格式的完整任务,无窗口交互,在同一文档中通过功能区、右键菜单、键盘执行相同的复制粘贴与撤销,选择、最终文本、样式和历史深度等价，命令不重复,,Related,events_test.cpp,Grid copy and paste preserve the original rich cell
+A11-06,P1,ClearOffice,三种格式的完整任务,应用集成,打开加密工作簿，解除保护范围、改值、导出 PDF，再保存工作簿,PDF 来自指定版本，保存目标仍为工作簿，文档密码与表保护相互独立,,Tagged,scenarios/file_actions.cpp,[A11-06]
+A11-07,P1,ClearOffice,三种格式的完整任务,应用集成,在 PPT 放映期间收到外部文件激活，随后返回原演示,文件只打开一次，原页和备注未损坏，焦点与可见文档一致,,Tagged,scenarios/file_actions.cpp,[A11-07]
+A11-08,P1,ClearOffice,三种格式的完整任务,应用集成,文件被外部移动或删除后再保存，按提示恢复或另存至新位置,不误写其他已打开文件，失败可恢复，最终内容与目标可核实,,Tagged,scenarios/file_actions.cpp,[A11-08]
+A12-01,P1,ClearOffice,发行包与系统集成,原生环境,Windows 从资源管理器用打开方式启动带空格和中文路径的文件,首份文档直接展示，图标与标题正确，第二次启动复用实例,,Manual,,
+A12-02,P1,ClearOffice,发行包与系统集成,原生环境,macOS 分别从 Finder 冷启动和应用运行中打开多份文档,系统事件只消费一次，Cmd+S 直存授权目标，Cmd+W 关闭正确标签,,Manual,,
+A12-03,P1,ClearOffice,发行包与系统集成,原生环境,Linux 在无开发环境的干净系统运行 AppImage，并打开和打印文档,启动无动态库缺失，打印预览与导出能加载依赖和字体,,Manual,,
+A12-04,P1,ClearOffice,发行包与系统集成,原生环境,从桌面拖入多份支持和不支持的文件，检查焦点与文件授权,实际系统拖放顺序与接收数量可核对，延迟读取不丢权限,,Manual,,
+A12-05,P0,ClearOffice,发行包与系统集成,原生环境,分别在真实保存选择器里取消、改名、覆盖已有目标并再次 Ctrl+S,系统回传名、目标授权和磁盘文件一致，取消不会改原件,,Manual,,
+A12-06,P1,ClearOffice,发行包与系统集成,原生环境,使用中文输入法在三个编辑器候选、选词、失焦和切标签,候选框跟随真实光标，候选不落入其他标签，不重复上屏,,Manual,,
+A12-07,P1,ClearOffice,发行包与系统集成,原生环境,系统打印对话框改纸张、页码范围和方向后取消或打印到虚拟设备,取消无输出，实际页数和打印内容与预览一致,,Manual,,
+A12-08,P2,ClearOffice,发行包与系统集成,原生环境,跨不同 DPI 的显示器移动窗口，切换缩放和系统深浅色,标尺、网格与幻灯片命中准确，弹窗可见，标题栏按钮可用,,Manual,,
+C01-01,P0,Lib · 通用,会话、历史与保存点,模型与控制器,两个会话从相同内容开始，交替编辑、保存和撤销,内容、撤销栈和脏标记分别演进，修改不互相传播,,Tagged,scenarios/sessions.cpp,[C01-01]
+C01-02,P1,Lib · 通用,会话、历史与保存点,模型与控制器,获取 Revision 后修改视图、选择和内容,观察者能感知变化，纯视图操作不改脏状态或撤销深度,,Tagged,scenarios/sessions.cpp,[C01-02]
+C01-03,P0,Lib · 通用,会话、历史与保存点,模型与控制器,事务内先成功编辑，再拒绝一条无效命令，最后提交或回滚,提交仅一条历史，回滚恢复选区和保存点，失败命令不污染后续,,Tagged,scenarios/sessions.cpp,[C01-03]
+C01-04,P1,Lib · 通用,会话、历史与保存点,模型与控制器,撤销两步，执行无效命令，再执行有效的新编辑,无效命令不清空 RedoCount，新分支才清空重做,,Tagged,scenarios/sessions.cpp,[C01-04]
+C01-05,P0,Lib · 通用,会话、历史与保存点,模型与控制器,保存版本后反复撤销、重做并修改密码设置,仅当前内容与保护状态都匹配磁盘时才清除脏标记,,Tagged,scenarios/sessions.cpp,[C01-05]
+C01-06,P1,Lib · 通用,会话、历史与保存点,模型与控制器,反复切换同一个控制器加载 Word、Excel、PPT 并 Clear,清空旧搜索、选区和历史，空会话查询安全，旧文档内容不显示,,Tagged,scenarios/sessions.cpp,[C01-06]
+C01-07,P1,Lib · 通用,会话、历史与保存点,模型与控制器,编辑、删表、删页后反复读取 Stats 再撤销,统计与实际文档一致，旧缓存不会跨版本复用,,Tagged,scenarios/sessions.cpp,[C01-07]
+C01-08,P0,Lib · 通用,会话、历史与保存点,模型与控制器,空会话或错误格式下调用三个子控制器的写操作,返回失败，无崩溃、虚假事件、脏标记或撤销项,,Tagged,scenarios/sessions.cpp,[C01-08]
+C02-01,P1,Lib · 通用,输入来源和读取限制,文件读写,同一份文件分别经本地路径、内存、只读引用和异步入口打开,格式、元数据、主要内容和错误类型一致,,Tagged,scenarios/file_actions.cpp,[C02-01]
+C02-02,P0,Lib · 通用,输入来源和读取限制,文件读写,在现有脏会话中打开受损或不支持的文件,保留原内容、选区、历史与保存目标，不把错误当空文档,,Tagged,scenarios/file_actions.cpp,[C02-02]
+C02-03,P1,Lib · 通用,输入来源和读取限制,文件读写,把 ZIP 条目上限设为恰好等于、少于实际数量,边界成功，超限返回 LimitExceeded 并释放资源,,Tagged,scenarios/packages.cpp,[C02-03]
+C02-04,P1,Lib · 通用,输入来源和读取限制,文件读写,把大 XML 部件读取上限设小，对比随机访问与流式读取,随机读取按约定拒绝，流式逐行能读取相同有效内容,,Tagged,scenarios/packages.cpp,[C02-04]
+C02-05,P0,Lib · 通用,输入来源和读取限制,文件读写,将 max_cells 降到实际规模以下，接着尝试保存,识别不完整模型，评估并阻止无提示覆盖完整原件,,Tagged,scenarios/packages.cpp,[C02-05]
+C02-06,P1,Lib · 通用,输入来源和读取限制,文件读写,组合切换注释、脚注、页眉页脚、修订和隐藏内容解析选项,目标结构按开关出现或消失，其余内容无连带丢失,,Tagged,scenarios/word.cpp,[C02-06]
+C02-07,P1,Lib · 通用,输入来源和读取限制,文件读写,关闭媒体字节提取，加载带音视频和图片的文档后保存,元数据可读，重开后支持的媒体与引用仍完整,,Related,shell_feature_test.cpp,Shell: Video round-trip
+C02-08,P1,Lib · 通用,输入来源和读取限制,文件读写,将带反斜杠和非标准大小写的包分别按严格和兼容模式打开,各模式行为符合开关约定，不把无关损坏误当成兼容差异,,Related,compat/docx_compat_corpus.cpp,"Compat DOCX: WPS backslash paths, BOM, and KSO detection"
+C03-01,P1,Lib · 通用,流式读取与异步结果,文件读写,稀疏表仅第 2、20、80 行有值，从第 3 行读取两条,返回第 20 和 80 行，保留原行号，零上限读到末尾,,Tagged,scenarios/packages.cpp,[C03-01]
+C03-02,P1,Lib · 通用,流式读取与异步结果,文件读写,窗口中夹杂隐藏行，切换 include_hidden_rows 与格式计算,可见数据、原行号和原始值正确，日期与金额只在启用时格式化,,Tagged,scenarios/packages.cpp | scenarios/workbook.cpp,[C03-02]
+C03-03,P1,Lib · 通用,流式读取与异步结果,文件读写,Word 流式读取在首个表格停止，再从头读取,回调中止后无多余块，第二轮内容与全量读取一致,,Tagged,scenarios/packages.cpp,[C03-03]
+C03-04,P1,Lib · 通用,流式读取与异步结果,文件读写,流式读表中途停止并改读另一张表,没有上一轮的列、公式缓存或行号泄漏,,Tagged,scenarios/packages.cpp,[C03-04]
+C03-05,P1,Lib · 通用,流式读取与异步结果,文件读写,PPT 按末页、首页、末页顺序随机读取,尺寸与摘要一致，索引基数正确，反复读取不重复备注和形状,,Tagged,scenarios/packages.cpp,[C03-05]
+C03-06,P1,Lib · 通用,流式读取与异步结果,文件读写,销毁外层包对象后继续使用已取得的读取器,有效读取器按生命周期约定可用，不依赖悬空内存,,Tagged,scenarios/packages.cpp,[C03-06]
+C03-07,P1,Lib · 通用,流式读取与异步结果,文件读写,用 ReadDocumentAsync 和同步读取同一包，分别传解析开关,数据、错误和过滤行为等价，回调不会错用新会话,,Tagged,scenarios/file_actions.cpp,[C03-07]
+C03-08,P1,Lib · 通用,流式读取与异步结果,文件读写,只创建流式会话，读取末页或稀疏末行后切回普通文档,视图模式、统计和可编辑状态切换正确，无旧数据残留,,Tagged,scenarios/packages.cpp,[C03-08]
+C04-01,P0,Lib · 通用,写入、替换与文件保护,文件读写,分别对三格式保存含新编辑的文件，在最终替换点注入失败,原目标字节不变且可重开，临时文件清理，不前移保存点,yes,Tagged,scenarios/sessions.cpp,[C04-01]
+C04-02,P0,Lib · 通用,写入、替换与文件保护,文件读写,读写授权在访问期间失效，重新获取授权后再保存,失败不误报，重试只影响实际授权目标,,Tagged,scenarios/file_actions.cpp,[C04-02]
+C04-03,P0,Lib · 通用,写入、替换与文件保护,文件读写,编辑已有密码文档，用原密码保存、修改密码后保存、移除密码后保存,每一步均能按当前设置正常重开，保存版本和密码状态一致,,Tagged,scenarios/file_actions.cpp,[C04-03]
+C04-04,P0,Lib · 通用,写入、替换与文件保护,文件读写,表格开启编辑时立即保存快照，期间又编辑另一单元格,落盘版本内容自洽，后续输入不被完成回调抹掉,,Related,events_test.cpp,Cell snapshots exclude preedit and saves commit one multiline edit
+C04-05,P1,Lib · 通用,写入、替换与文件保护,文件读写,开关 XML 压缩保存同一内容，分别重新打开,文档语义相同，包条目的压缩属性符合选项,,Tagged,scenarios/packages.cpp,[C04-05]
+C04-06,P1,Lib · 通用,写入、替换与文件保护,文件读写,已有和缺省生产者元数据分别切换 set_default_producer,已有值不被误覆盖，缺省值按开关处理,,Tagged,scenarios/packages.cpp,[C04-06]
+C04-07,P0,Lib · 通用,写入、替换与文件保护,文件读写,读取含附件与自定义 XML 的文件，改一个段落后连存两次,未改部件字节、内容类型和关系仍可追溯，无重名条目,,Related,compat/adversarial_fuzz_corpus.cpp,Compat Probe: OOXML unknown-part round-trip preservation readiness
+C04-08,P1,Lib · 通用,写入、替换与文件保护,文件读写,中文、空格、多个句点和非 BMP 字符构成的目录与文件名,保存与重开均指向同一路径，不产生错误后缀或孤立替换文件,,Tagged,scenarios/packages.cpp,[C04-08]
+C05-01,P1,Lib · 通用,搜索、替换与批注,模型与控制器,三个相同命中循环前进、后退，替换中间项再撤销,活动索引始终合法，跳转到正确文档位置,,Tagged,scenarios/sessions.cpp,[C05-01]
+C05-02,P1,Lib · 通用,搜索、替换与批注,模型与控制器,大小写、全词、通配符和正则同时设定，含无效表达式,优先级符合选项，非法模式不改文档，下一次普通查询可用,,Tagged,scenarios/sessions.cpp,[C05-02]
+C05-03,P0,Lib · 通用,搜索、替换与批注,模型与控制器,查找词与替换词相同或互相包含，命中数超过 max_matches,终止且计数符合约定，不反复替换产物，不遗漏非目标文本,,Tagged,scenarios/sessions.cpp,[C05-03]
+C05-04,P1,Lib · 通用,搜索、替换与批注,模型与控制器,用中日韩字符、组合音标与表情相邻的文本定位第二处命中,高亮、复制、替换使用同一范围，左右字符保持完整,,Tagged,scenarios/sessions.cpp,[C05-04]
+C05-05,P0,Lib · 通用,搜索、替换与批注,模型与控制器,公式表达式、显示值与普通文本均包含同一个数字，再替换,不改写只读公式结果，表达式修改受 search_formulas 控制,,Tagged,scenarios/sessions.cpp,[C05-05]
+C05-06,P1,Lib · 通用,搜索、替换与批注,模型与控制器,同词分布于 PPT 正文、备注、批注及回复，逐项切换开关,命中类型、页码和回复索引正确，只修改指定范围,,Tagged,scenarios/slides.cpp,[C05-06]
+C05-07,P1,Lib · 通用,搜索、替换与批注,模型与控制器,Excel 排序后重命名工作表，编辑批注回复并重开,批注锚点跟随数据，回复仍属于原线程，搜索定位准确,,Tagged,scenarios/workbook.cpp,[C05-07]
+C05-08,P0,Lib · 通用,搜索、替换与批注,模型与控制器,对只读或受保护内容执行批量替换再撤销,拒绝的目标内容不变，成功项计数准确，撤销不损坏原格式,,Tagged,scenarios/sessions.cpp,[C05-08]
+C06-01,P1,Lib · 通用,事件、剪贴板与交互边界,无窗口交互,加载、缩放、搜索、保存、编辑、撤销、重做并记录完整事件序列,仅编辑和历史操作发 DocumentChanged，分别一次,,Tagged,events_test.cpp,[C06-01]
+C06-02,P1,Lib · 通用,事件、剪贴板与交互边界,无窗口交互,在公式栏提交表达式，再批量粘贴矩形区域,单格事件带原始输入与一基坐标，批量操作只通知一次文档变化,,Tagged,events_test.cpp,[C06-02]
+C06-03,P1,Lib · 通用,事件、剪贴板与交互边界,无窗口交互,无效输入、切回同一页或同一表、触摸取消,不发虚假成功编辑或导航事件，实际切换的索引为零基,,Tagged,events_test.cpp,[C06-03]
+C06-04,P1,Lib · 通用,事件、剪贴板与交互边界,无窗口交互,在大纲、普通链接和放映链接上分别点击与组合键点击,回调类型和目标准确，每次一次，组件不擅自启动系统应用,,Related,events_test.cpp,UI: Spreadsheet Ctrl+Click hyperlink activation
+C06-05,P0,Lib · 通用,事件、剪贴板与交互边界,无窗口交互,三个格式分别设置只读视图后尝试输入、粘贴、剪切和拖动,禁止改写的路径均保持内容与历史不变，选中和复制仍可用,,Tagged,events_test.cpp,[C06-05]
+C06-06,P1,Lib · 通用,事件、剪贴板与交互边界,无窗口交互,从富文本复制后用系统剪贴板替换成不同纯文本再粘贴,使用当前文本，不能套用上一次不相关的富文本内容,,Tagged,scenarios/sessions.cpp,[C06-06]
+C06-07,P1,Lib · 通用,事件、剪贴板与交互边界,无窗口交互,跨 Word、Excel、PPT 粘贴带换行、链接和混合格式的文本,受支持属性保留，降级时纯文本完整，无重复换行,,Tagged,scenarios/sessions.cpp,[C06-07]
+C06-08,P1,Lib · 通用,事件、剪贴板与交互边界,无窗口交互,连续框选、触发格式刷、切标签或按 Esc 后再次点击,锁定与单次模式行为一致，旧格式不泄漏至无关文档,,Related,word_feature_test.cpp,"Word: Safety, equation, and format painter regressions"
+W01-01,P0,Lib · Word,长文档编辑和选区,无窗口交互,反向选中跨页、跨样式文本，输入中文并撤销和重做,复原两端位置与方向、原样式和滚动锚点，重做不重复插字,yes,Tagged,scenarios/word.cpp,[W01-01]
+W01-02,P1,Lib · Word,长文档编辑和选区,无窗口交互,选中多行后出现浮动工具条，把指针移到边缘并连续滚动,首个滚轮事件生效，选区留在原文，工具条随可见性更新,,Related,events_test.cpp,Word selection tools preserve focus and let the first wheel event scroll
+W01-03,P0,Lib · Word,长文档编辑和选区,无窗口交互,正文与文本框有相同句子，在其中一个完成输入法替换后切换,只更新原容器及选中片段，另一个容器内容和历史不变,,Related,events_test.cpp,"Word preedit stays local until commit across paragraphs, cells and text boxes"
+W01-04,P1,Lib · Word,长文档编辑和选区,无窗口交互,在中英文、组合音标、表情相邻的换行处按方向键和删除,不截断 UTF 编码，显示光标和模型偏移一致，撤销恢复原字串,,Related,events_test.cpp,UI: Word undo/redo caret and surrogate selection
+W01-05,P1,Lib · Word,长文档编辑和选区,模型与控制器,同一选择依次切上下标、删除线和清除格式，逐步撤销,互斥样式和清除范围准确，前后未选文字不变,,Tagged,scenarios/word.cpp,[W01-05]
+W01-06,P1,Lib · Word,长文档编辑和选区,模型与控制器,用 SetParagraphText 替换首段带超链接和粗体的多组样式文字,保留首个文本片段的样式，非段落目标拒绝，保存后无旧文本残留,,Tagged,scenarios/word.cpp,[W01-06]
+W01-07,P0,Lib · Word,长文档编辑和选区,无窗口交互,分页边界按 Enter 拆段，再退格合并并保存重开,段落样式、普通文字和内联对象顺序一致，无重复或丢字,,Tagged,scenarios/word.cpp,[W01-07]
+W01-08,P1,Lib · Word,长文档编辑和选区,无窗口交互,同一文档双视图中选择一段，切到另一窗格修改后撤销,两视图显示同一版本，滚动独立，命令只执行一次,,Related,word_feature_test.cpp,"Word: Shapes, styles, captions, dtl compare, and split view"
+W02-01,P1,Lib · Word,标尺、分页与环绕,无窗口交互,缩放至 75%、150% 和双页模式，分别拖首行、悬挂和左缩进,命中正确手柄，位移按缩放换算，其他缩进保持约定关系,,Related,events_test.cpp,"UI: Word ruler indent, margin, tab stops, fit width, and dual page"
+W02-02,P1,Lib · Word,标尺、分页与环绕,无窗口交互,标尺拖动中收到指针取消，再在行内单击和拖动,不残留拖动态，不意外新增制表位或更改页边距,,Related,events_test.cpp,"UI: Word ruler indent, margin, tab stops, fit width, and dual page"
+W02-03,P1,Lib · Word,标尺、分页与环绕,无窗口交互,拖制表位越过邻位并拖出标尺，撤销后再保存,无重复位置，删除和恢复对应同一个制表位,,Related,word_feature_test.cpp,"Word: Tab stops resolve, parse, and round-trip"
+W02-04,P1,Lib · Word,标尺、分页与环绕,版式对照,混排中文、英文、图片和公式，分别使用固定值、最小值和倍数行距,行基线、行高和分页与指定基准一致，保存重开不互换单位,,Related,office_test.cpp,Word: Paragraph and table geometry
+W02-05,P1,Lib · Word,标尺、分页与环绕,版式对照,连续标题开启与下段同页、段中不分页，并在页尾插入一行,标题和正文按规则换页，无重复段、空白尾页或裁切,,Related,word_feature_test.cpp,Word: Pagination
+W02-06,P1,Lib · Word,标尺、分页与环绕,版式对照,双栏文档跨栏后插入分页符、脚注和长表格,阅读顺序正确，脚注在所属页，PDF 与打印关键分页一致,,Related,events_test.cpp,UI: Word multi-column layout and footnotes/endnotes inspector
+W02-07,P1,Lib · Word,标尺、分页与环绕,版式对照,含图片、浮动形状与窄栏的页面调整环绕、尺寸和页边距,排版避开排斥区，可用宽度恢复后无旧间隙，命中位置随排版变化,,Related,word_feature_test.cpp,"Word: Square image wrap, line box, and custom table props"
+W02-08,P2,Lib · Word,标尺、分页与环绕,版式对照,横纵向页面切换后隐藏标尺，切换适宽、双页和连续流,内容无累计偏移，返回原缩放时恢复同一阅读位置,,Related,events_test.cpp,"UI: Word ruler indent, margin, tab stops, fit width, and dual page"
+W03-01,P0,Lib · Word,复杂表格与粘贴,文件读写,在含横纵合并和嵌套表格的单元格中编辑，复制后保存重开,合并跨度、嵌套层级与文字归属正确，不产生孤立续接格,,Tagged,scenarios/word.cpp,[W03-01]
+W03-02,P1,Lib · Word,复杂表格与粘贴,版式对照,同一格设置四侧不同边距、竖直居中和独立边框,显示与 PDF 内边界一致，重开后各边数值保留,,Tagged,scenarios/word.cpp,[W03-02]
+W03-03,P1,Lib · Word,复杂表格与粘贴,版式对照,跨三页长表开启重复表头并插入一行多行内容,每页只出现一次表头，单元格首尾文本无遗漏，无空循环页,,Related,word_feature_test.cpp,"Word: Repeating headers, nested tables, cell borders, and endnotes"
+W03-04,P0,Lib · Word,复杂表格与粘贴,无窗口交互,从段落跨入表格反向框选并剪切，随后撤销,只处理选中字符，表格骨架、合并关系与未选文本可恢复,,Related,events_test.cpp,"Word mixed selections retain both endpoints through input, rollback and undo"
+W03-05,P1,Lib · Word,复杂表格与粘贴,无窗口交互,缩放后拖列宽使其触及最小值，取消一次再重新拖动,宽度合法，后续操作不继承旧手势，一次完成对应一条历史,,Related,office_test.cpp,Core: Interactive editing and formatting
+W03-06,P1,Lib · Word,复杂表格与粘贴,模型与控制器,分配列宽、切换表头和隔行底色后修改单格样式,目标对齐、边框与底色生效，撤销可逐层恢复,,Tagged,scenarios/word.cpp,[W03-06]
+W03-07,P0,Lib · Word,复杂表格与粘贴,文件读写,单格含链接、批注、换行和富文本，跨文档粘贴并重开,普通文本不丢，受支持关系指向新包中的有效目标,,Related,word_feature_test.cpp,Word edits retain unchanged cell runs and delimit pending styles by cell
+W03-08,P1,Lib · Word,复杂表格与粘贴,版式对照,单行高度超过一整页并含大图，在表格之后添加尾段,布局能结束，尾段可见，行内容未无故重放或覆盖下一页,,Related,events_test.cpp,UI: Word tall paragraph and table row page overflow
+W04-01,P0,Lib · Word,修订、批注与引用,文件读写,开启修订后跨两段替换，保存重开再逐条接受与拒绝,修订归属正确，最终文本符合选择，未处理记录不受影响,,Tagged,scenarios/word.cpp,[W04-01]
+W04-02,P1,Lib · Word,修订、批注与引用,无窗口交互,隐藏修订和批注后在相邻可见文本中输入，再重新显示,隐藏内容未被误删，光标和选区映射正确，纯显示不改脏状态,,Related,word_feature_test.cpp,Word hidden and deleted runs do not supply the typing style
+W04-03,P0,Lib · Word,修订、批注与引用,模型与控制器,正文、表格、文本框和页脚都有修订，分别全部接受或全部拒绝,每种容器都按相同规则处理，撤销后恢复原始修订集合,,Tagged,scenarios/word.cpp,[W04-03]
+W04-04,P1,Lib · Word,修订、批注与引用,文件读写,对同一批注多次回复、解决、重新打开后删除其中一个线程,作者、回复顺序及解决状态保留，无孤立关系或误删其他线程,,Tagged,scenarios/word.cpp,[W04-04]
+W04-05,P1,Lib · Word,修订、批注与引用,模型与控制器,改标题层级、移动或删除标题，连续更新两次目录,层级、文案与大纲一致，无重复项，陈旧链接被移除或标明无效,,Tagged,scenarios/word.cpp,[W04-05]
+W04-06,P1,Lib · Word,修订、批注与引用,文件读写,在题注前插入图片与新题注，再更新交叉引用并导出,目标书签正确，引用值刷新，PDF 链接落在正确对象,,Related,word_feature_test.cpp,"Word: Shapes, styles, captions, dtl compare, and split view"
+W04-07,P1,Lib · Word,修订、批注与引用,模型与控制器,在已有脚注之间插入、删除和撤销，再加入尾注,引用与正文一一对应，脚注尾注编号相互独立,,Tagged,scenarios/word.cpp,[W04-07]
+W04-08,P1,Lib · Word,修订、批注与引用,文件读写,同一文档包含第一页、偶数页与默认页眉，增加分节并重开,变体和节引用保留，页码字段与普通文字互不覆盖,,Related,word_feature_test.cpp,Word: PDF per-run rich text layout and variant rich headers/footers
+W05-01,P1,Lib · Word,实际模板与导入,文件读写,对含任务、脚注、公式、提示块的 Markdown 逐一切换解析选项,对应结构随开关变化，保留相邻正文与代码，标题优先级正确,,Related,word_feature_test.cpp,Word: CreateWordFromMarkdown via Lib-Markdown AST and DOCX/PDF round-trip
+W05-02,P1,Lib · Word,实际模板与导入,文件读写,Markdown 中在代码块、普通段落和链接里放相同的美元与星号,代码内容不被二次解析成数学或强调，链接目标不变,,Related,word_feature_test.cpp,Word: CreateWordFromMarkdown via Lib-Markdown AST and DOCX/PDF round-trip
+W05-03,P0,Lib · Word,实际模板与导入,文件读写,邮件合并的 CSV 含带引号逗号、换行、空字段和中日韩姓名,每条记录与收件人匹配，保留换行，无跨收件人数据泄漏,,Tagged,scenarios/word.cpp,[W05-03]
+W05-04,P0,Lib · Word,实际模板与导入,文件读写,批量输出多份文档并同时生成合并版，重开首尾结果,模板原件未修改，单份不混入其他记录，合并版顺序和分页正确,,Tagged,scenarios/word.cpp,[W05-04]
+W05-05,P1,Lib · Word,实际模板与导入,模型与控制器,使用相邻占位符、重复字段和缺失列执行合并,相同字段替换一致，缺失列按约定处理，未破坏格式,,Tagged,scenarios/word.cpp,[W05-05]
+W05-06,P1,Lib · Word,实际模板与导入,文件读写,勾选控件、选择下拉项、填写日期，再另存和重开,控件类型仍可编辑，值和显示文字一致,,Related,word_feature_test.cpp,Word: Interactive SDT content controls and floating shape wrap
+W05-07,P1,Lib · Word,实际模板与导入,模型与控制器,两份合同只在重复段中的第二处有变化，执行比较再接受或拒绝,差异定位到正确段落，两种处理分别得到修订版和基础版,,Tagged,scenarios/word.cpp,[W05-07]
+W05-08,P1,Lib · Word,实际模板与导入,无窗口交互,编辑行内公式，再输入未完成表达式、取消并继续正文输入,异常输入不损坏原表达式，正文光标与撤销正常,,Related,events_test.cpp,"UI: Word equation click, edit, and Ribbon stability"
+X01-01,P0,Lib · Excel,工作表重命名与引用,文件读写,Raw 的 A1 为 10，Report 引用 Raw!A1 乘 2，把 Raw 改名 Sales 后将源值改为 12,公式指向 Sales，重算和重开均为 24，不能残留旧引用或 #REF!,yes,Tagged,scenarios/workbook.cpp,[X01-01]
+X01-02,P0,Lib · Excel,工作表重命名与引用,文件读写,工作表名含空格、中文和单引号，公式同时包含同名字符串常量,引用正确转义，仅改真实引用，不改常量、近似表名或外部路径,,Tagged,scenarios/workbook.cpp,[X01-02]
+X01-03,P0,Lib · Excel,工作表重命名与引用,模型与控制器,工作表试图改成已存在名称、空名和仅大小写不同的重名,不会制造歧义或不可重开的工作簿，拒绝时历史与数据不变,,Tagged,scenarios/workbook.cpp,[X01-03]
+X01-04,P0,Lib · Excel,工作表重命名与引用,文件读写,重命名图表和透视表的来源工作表，再更改末行并刷新,图表、来源范围和汇总仍绑定原数据，重开可再刷新,,Tagged,scenarios/workbook.cpp,[X01-04]
+X01-05,P0,Lib · Excel,工作表重命名与引用,文件读写,工作表同时有命名区域、结构化表与跨表引用，重排后撤销重做,引用仍指向正确对象，表顺序与活动表一致,,Tagged,scenarios/workbook.cpp,[X01-05]
+X01-06,P0,Lib · Excel,工作表重命名与引用,模型与控制器,删除被引用的工作表，再新增同名表并撤销,引用失效可见，不静默绑定到无关数据，撤销恢复原引用,,Tagged,scenarios/workbook.cpp,[X01-06]
+X01-07,P1,Lib · Excel,工作表重命名与引用,文件读写,复制一个有条件格式、批注、图表和冻结窗格的工作表,内容与样式保留，修改副本不串改原表，名称和关系独立,,Tagged,scenarios/workbook.cpp,[X01-07]
+X01-08,P1,Lib · Excel,工作表重命名与引用,模型与控制器,尝试删除唯一工作表，移动当前表到本位或越界位置,命令拒绝后选择与历史不变，仍可编辑现有工作表,,Tagged,scenarios/workbook.cpp,[X01-08]
+X02-01,P0,Lib · Excel,结构编辑、排序与保护,文件读写,在带总计的明细中间插行，填写数据并重算、保存、重开,公式范围、合计、批注与图表都包含正确记录，撤销可复原,yes,Tagged,scenarios/workbook.cpp,[X02-01]
+X02-02,P0,Lib · Excel,结构编辑、排序与保护,模型与控制器,在同一范围使用绝对、相对和混合引用，插删行列后填充,结构变动调整真实目标，填充按锚定规则变化，文本常量不变,,Tagged,scenarios/workbook.cpp,[X02-02]
+X02-03,P0,Lib · Excel,结构编辑、排序与保护,文件读写,按带重复键、空值和公式的列排序后重开,唯一业务编号与其余列、样式及批注仍在同一记录,,Tagged,scenarios/workbook.cpp,[X02-03]
+X02-04,P0,Lib · Excel,结构编辑、排序与保护,模型与控制器,先筛选、再排序、移除重复项，随后撤销三次,可见记录和原数据行正确，未选列与筛选条件能恢复,,Tagged,scenarios/workbook.cpp,[X02-04]
+X02-05,P0,Lib · Excel,结构编辑、排序与保护,无窗口交互,向部分锁定范围粘贴、填充、清除、合并并尝试撤销,不允许的命令不部分写入或留下虚假历史,,Tagged,scenarios/workbook.cpp,[X02-05]
+X02-06,P1,Lib · Excel,结构编辑、排序与保护,模型与控制器,表保护仅允许排序或筛选，逐项测试允许和禁止命令,权限逐项生效，取消保护后恢复编辑，拒绝时不改内容,,Tagged,scenarios/workbook.cpp,[X02-06]
+X02-07,P1,Lib · Excel,结构编辑、排序与保护,无窗口交互,嵌套分组、手工隐藏与筛选隐藏叠加，再逐一解除,解除一种隐藏不错误展开其他原因隐藏的行列,,Related,spreadsheet_feature_test.cpp,"Spreadsheet: Outlines, protection, sparklines, and print titles"
+X02-08,P1,Lib · Excel,结构编辑、排序与保护,模型与控制器,反向框选包含数值、日期、文本、错误与空白的稀疏范围,ActiveSelectionMetrics 与正向选择一致，统计口径稳定,,Tagged,scenarios/workbook.cpp,[X02-08]
+X03-01,P1,Lib · Excel,公式、依赖和日期,模型与控制器,数字区上方有标题与空行，在其下点击自动求和，再对首行操作,只汇总正确连续范围，边界操作不写非法地址,,Tagged,scenarios/workbook.cpp,[X03-01]
+X03-02,P0,Lib · Excel,公式、依赖和日期,模型与控制器,两张表形成多层依赖链和共享下游节点，改源值后撤销并重做,增量结果与独立全量重算对照一致，无旧缓存,,Tagged,scenarios/workbook.cpp,[X03-02]
+X03-03,P0,Lib · Excel,公式、依赖和日期,模型与控制器,制造跨表循环引用，再删除其中一条边,可预测地结束并报告错误，修正后依赖结果能恢复,,Tagged,scenarios/workbook.cpp,[X03-03]
+X03-04,P0,Lib · Excel,公式、依赖和日期,文件读写,让公式结果从数字变为文本、错误、空串再回到数字，每步重开,持久化类型、缓存和显示一致，不继续参与错误的数值汇总,,Tagged,scenarios/workbook.cpp,[X03-04]
+X03-05,P1,Lib · Excel,公式、依赖和日期,模型与控制器,数组公式输出区域遇到已有数据或合并格，再清除阻挡,既有数据不会被无声覆盖，按支持范围验证错误与恢复,,Tagged,scenarios/workbook.cpp,[X03-05]
+X03-06,P1,Lib · Excel,公式、依赖和日期,模型与控制器,比较 IF、IFERROR 的选中与未选中分支，包含除零或无效引用,未使用的错误不污染有效结果，错误类型可区分,,Tagged,scenarios/workbook.cpp,[X03-06]
+X03-07,P1,Lib · Excel,公式、依赖和日期,文件读写,用同一日期在 1900 和 1904 日期系统间对照，包含小数日与年末,日期、时间和格式码重开后正确，无整日或年份偏移,,Tagged,scenarios/workbook.cpp,[X03-07]
+X03-08,P1,Lib · Excel,公式、依赖和日期,模型与控制器,财务函数含零利率、短期间、非等间距现金流和无解输入,对照固定的外部结果与容差，无解输入不伪造成正常收益率,,Related,spreadsheet_feature_test.cpp,Spreadsheet: F3 financial TVM/depreciation and date/time functions
+X04-01,P0,Lib · Excel,单元格、公式栏和剪贴板,无窗口交互,编辑到一半切换公式栏显隐，再按 Enter 和撤销,输入缓冲与光标一致，只提交一次，撤销恢复原单元格,,Related,events_test.cpp,"Ribbon and formula bar keep the grid draft, character selection and undo history"
+X04-02,P0,Lib · Excel,单元格、公式栏和剪贴板,无窗口交互,冻结首行首列，放大后滚动，在合并单元格中连续点击输入,定位在同一主单元格，不在被合并的子格产生独立值,,Related,events_test.cpp,A merged cell editor stays in its frozen pane at different zooms
+X04-03,P0,Lib · Excel,单元格、公式栏和剪贴板,无窗口交互,公式编辑中跨表点选引用，按 Esc，再重新选并提交,取消恢复原值，提交引用目标与公式栏一致，不写错工作表,,Related,events_test.cpp,Grid editing shares references with the formula bar
+X04-04,P0,Lib · Excel,单元格、公式栏和剪贴板,无窗口交互,数据验证不通过时依次按 Tab、方向键、切标签与 Ctrl+S,不能静默丢掉无效草稿或标成已保存，纠正后可正常提交,,Related,events_test.cpp,An invalid cell draft survives a click away and can be corrected
+X04-05,P1,Lib · Excel,单元格、公式栏和剪贴板,无窗口交互,在重复文字中选中第二段，切换输入法并替换后撤销,仅替换指定范围，预编辑不泄漏，恢复原富文本样式,,Related,events_test.cpp,Compact formula edits target the selected occurrence in repeated text
+X04-06,P1,Lib · Excel,单元格、公式栏和剪贴板,无窗口交互,向粘贴区域输入含换行、双引号及空尾列的矩形文本,单元格边界正确，不发生意外截断或多写一行,,Tagged,scenarios/workbook.cpp,[X04-06]
+X04-07,P1,Lib · Excel,单元格、公式栏和剪贴板,无窗口交互,筛选后复制可见区域，分别粘贴值、公式与格式,不同粘贴模式只改变对应属性，可见行策略与界面约定一致,,Tagged,scenarios/workbook.cpp,[X04-07]
+X04-08,P1,Lib · Excel,单元格、公式栏和剪贴板,无窗口交互,自定义行高列宽后用 Shift 方向键扩大选择并跨出可见范围,选区锚点不漂移，滚动后活动格和公式栏地址一致,,Related,events_test.cpp,UI: Spreadsheet grid custom dimensions and cell hit-testing
+X05-01,P0,Lib · Excel,透视表、图表与结构化表,模型与控制器,透视表将一个值字段从求和切到计数再切平均，另一个值字段不变,逐项与手算结果比较，标题、总计与值同步，撤销恢复,,Tagged,scenarios/workbook.cpp,[X05-01]
+X05-02,P0,Lib · Excel,透视表、图表与结构化表,模型与控制器,修改透视表来源与目标位置并注入非法配置,有效修改刷新正确范围，失败不损坏旧结果或覆盖无关单元格,,Tagged,scenarios/workbook.cpp,[X05-02]
+X05-03,P1,Lib · Excel,透视表、图表与结构化表,文件读写,筛选器和切片器叠加，源表加入新类别再刷新和重开,保留仍有效的筛选，已删除类别无幽灵汇总,,Tagged,scenarios/workbook.cpp,[X05-03]
+X05-04,P1,Lib · Excel,透视表、图表与结构化表,文件读写,多张透视表共享源数据，改变一张的布局再全部刷新,字段设置互不影响，所有结果使用相同最新数据,,Tagged,scenarios/workbook.cpp,[X05-04]
+X05-05,P1,Lib · Excel,透视表、图表与结构化表,文件读写,在结构化表末尾追加行，重命名表头，再修改总计行,结构化公式引用、汇总行与格式范围一致，重开仍可计算,,Related,spreadsheet_feature_test.cpp,"Spreadsheet: Structured tables, totals row, extended CF rules, and PDF sparklines"
+X05-06,P1,Lib · Excel,透视表、图表与结构化表,文件读写,图表来源含空白、零、负值和日期，编辑源值并另存,原始数据与缓存系列一致，空白不会无故变成零,,Tagged,scenarios/workbook.cpp,[X05-06]
+X05-07,P1,Lib · Excel,透视表、图表与结构化表,版式对照,组合图开启次坐标轴和趋势线，保存重开并导出 PDF,系列类型、轴分配和趋势线绑定正确，图例及坐标不重叠,,Tagged,scenarios/workbook.cpp,[X05-07]
+X05-08,P1,Lib · Excel,透视表、图表与结构化表,无窗口交互,移动、缩放、复制图表后修改副本，再撤销至原状态,锚点与来源范围不串改，原图表仍可选中和刷新,,Related,spreadsheet_feature_test.cpp,"Spreadsheet: Chart edit, resize, move, and refresh"
+X06-01,P0,Lib · Excel,显示、导入和打印区域,文件读写,CSV 中同时含等号开头文本、前导空格与数字样式字符串，切换 interpret_formulas,默认不执行公式，开启后仅对符合约定的字段求值,,Tagged,scenarios/workbook.cpp,[X06-01]
+X06-02,P1,Lib · Excel,显示、导入和打印区域,文件读写,自动检测逗号、分号和制表符，样本内嵌其他分隔符、换行及双引号,引号内符号不影响检测，导入导出后字段边界一致,,Tagged,scenarios/workbook.cpp,[X06-02]
+X06-03,P1,Lib · Excel,显示、导入和打印区域,文件读写,CSV 含 BOM、空首列、空尾列、末行无换行与超长中文字段,首格无多余标记，最后一条记录完整，列数准确,,Tagged,scenarios/workbook.cpp,[X06-03]
+X06-04,P1,Lib · Excel,显示、导入和打印区域,版式对照,同一单元格叠加数据条、图标集和公式条件格式后改值,规则优先级与阈值正确，重算后旧视觉状态消失,,Related,spreadsheet_feature_test.cpp,"Spreadsheet: Icon sets, formula CF, validation, tracer, and page breaks"
+X06-05,P1,Lib · Excel,显示、导入和打印区域,版式对照,单元格自动换行、旋转、缩小字体与合并区域混用后自动调整,行高列宽稳定，屏幕与打印中的关键文本可见,,Related,spreadsheet_feature_test.cpp,"Spreadsheet: Rich runs, rotation, indent, shrink, and border styles"
+X06-06,P1,Lib · Excel,显示、导入和打印区域,文件读写,打印区域超出已用区且含隐藏行列和手工分页，保存重开,分页与区域设置保留，不多出空白尾页或打印隐藏数据,,Related,spreadsheet_feature_test.cpp,Spreadsheet: Worksheet print area
+X06-07,P1,Lib · Excel,显示、导入和打印区域,版式对照,跨页重复标题行和列，同时配合冻结窗格与不同纸张方向,打印每页只重复一次标题，冻结线不会输出到纸面,,Related,spreadsheet_feature_test.cpp,"Spreadsheet: Outlines, protection, sparklines, and print titles"
+X06-08,P1,Lib · Excel,显示、导入和打印区域,模型与控制器,同一工作簿分别开关公式显示、网格线、公式栏与分页预览,查看选项不更改公式内容或数据，保存行为符合各项的持久化约定,,Tagged,scenarios/workbook.cpp,[X06-08]
+P01-01,P1,Lib · PPT,页面增删、顺序与标识,模型与控制器,复制初始幻灯片，在保存前读取两页的 slide_id,原页与副本标识不同，改副本标题不影响原页，另验重开后唯一性,yes,Tagged,scenarios/slides.cpp,[P01-01]
+P01-02,P1,Lib · PPT,页面增删、顺序与标识,模型与控制器,建两页，删除首页，再追加一页,页序从 1 连续编号，保留页与新增页不共用 slide_id,yes,Tagged,scenarios/slides.cpp,[P01-02]
+P01-03,P0,Lib · PPT,页面增删、顺序与标识,模型与控制器,带选中对象和输入草稿时删掉当前末页，立即在新页输入,活动页合法，无旧选区或输入落入其他页，撤销可恢复原页,,Tagged,scenarios/slides.cpp,[P01-03]
+P01-04,P1,Lib · PPT,页面增删、顺序与标识,模型与控制器,仅剩一页时删除、移动到本位或越界,返回失败，页数、活动索引、撤销深度和脏状态均不变,,Tagged,scenarios/slides.cpp,[P01-04]
+P01-05,P0,Lib · PPT,页面增删、顺序与标识,文件读写,重排包含备注、批注、图片与动画的页面后保存重开,每页附属内容随原页面移动，关系、缩略图与展示顺序一致,,Tagged,scenarios/slides.cpp,[P01-05]
+P01-06,P1,Lib · PPT,页面增删、顺序与标识,文件读写,复制含音视频、图表与备注的页面，删除原页再重开,副本资源仍可读，不引用已删除的页面关系,,Tagged,scenarios/slides.cpp,[P01-06]
+P01-07,P1,Lib · PPT,页面增删、顺序与标识,无窗口交互,缩略图拖动重排后切普通视图、排序视图和放映,三个视图显示同一活动页和一致顺序，导航事件不重复,,Tagged,scenarios/slides.cpp,[P01-07]
+P01-08,P1,Lib · PPT,页面增删、顺序与标识,模型与控制器,使用 SetSlideTitle、EditActiveSlideBody 更新标题和含空行正文,标题属性、占位符、段落、搜索结果与导出一致,,Tagged,scenarios/slides.cpp,[P01-08]
+P02-01,P0,Lib · PPT,文字原位编辑,无窗口交互,双击进入编辑，连续点击三处并输入，再切换到下一页返回,光标按各自命中位置移动，文本只改预期位置，样式不扁平化,,Related,events_test.cpp,UI: PPT inline edit caret click and typing regression
+P02-02,P1,Lib · PPT,文字原位编辑,无窗口交互,旋转文本框内混合项目符号、超链接、表情和手动换行，拖动选区,坐标逆变换正确，编号不进入正文，链接仅按约定触发,,Related,events_test.cpp,"Slide text geometry maps list markers, rotated links and line breaks to UTF-16"
+P02-03,P0,Lib · PPT,文字原位编辑,无窗口交互,在多种字号和颜色边界输入中文，取消预编辑再提交,取消后原内容完全一致，提交一次，撤销恢复选择与样式,,Related,events_test.cpp,"In-place slide editing preserves runs, IME state and undo selection"
+P02-04,P0,Lib · PPT,文字原位编辑,无窗口交互,预编辑尚未结束时复制、删除、切换幻灯片，再收到旧输入回调,迟到事件不落到副本或同索引的新元素,,Related,events_test.cpp,"Slide input batches preserve scalar boundaries, composition and history"
+P02-05,P1,Lib · PPT,文字原位编辑,无窗口交互,输入过程中切换粗体和列表，再回车、退格与撤销,文本格式延续符合选择，空段退出列表行为明确，历史可恢复,,Related,events_test.cpp,Slide run formatting follows the selection and rich clipboard
+P02-06,P0,Lib · PPT,文字原位编辑,无窗口交互,在合并表格单元格与文本框间来回粘贴并撤销,两处内容互相隔离，粘贴保留应有富文本和合并结构,,Related,events_test.cpp,Merged slide cells edit in place without flattening runs
+P02-07,P1,Lib · PPT,文字原位编辑,无窗口交互,窄屏旋转或缩放时在文字与缩放柄交界处长按并拖选,只进入一种手势，文本选择不意外缩放形状，取消后可继续编辑,,Related,events_test.cpp,Touch editing near resize handles survives pan and zoom
+P02-08,P1,Lib · PPT,文字原位编辑,无窗口交互,编辑备注时切到标题，再隐藏备注、切页并恢复显示,备注内容、光标和历史归属正确，不覆盖标题或另一页,,Related,events_test.cpp,Speaker notes bind IME edits to the original slide and discard stale edits after reload
+P03-01,P0,Lib · PPT,对象与复杂图形,文件读写,连接两个形状后插入、删掉无关对象并调整层级，再保存,连接线仍跟随原端点，重开后可拖动验证,,Tagged,scenarios/slides.cpp,[P03-01]
+P03-02,P1,Lib · PPT,对象与复杂图形,模型与控制器,选择多个对象时夹杂重复索引或无效索引并执行移动或删除,合法对象只变更一次，非法选择不越界，撤销准确,,Tagged,scenarios/slides.cpp,[P03-02]
+P03-03,P1,Lib · PPT,对象与复杂图形,版式对照,嵌套组旋转、平移再解组，比较子对象四角坐标,屏幕几何在容差内不突变，点击命中与边界框一致,,Related,presentation_feature_test.cpp,Presentation: Nested slide groups
+P03-04,P1,Lib · PPT,对象与复杂图形,模型与控制器,混合图片、文本和图形执行对齐、分布、旋转后逐步撤销,顺序与相对位置可恢复，未选元素坐标不变,,Related,office_test.cpp,"Presentation: Multi-select, align, rotate, and table edit"
+P03-05,P1,Lib · PPT,对象与复杂图形,文件读写,同一图片使用两种裁切，调整其中一份后替换图像并重开,裁切参数按对象保存，不修改共享图片的其他引用,,Related,presentation_feature_test.cpp,"Presentation: Picture crop controller clamping, undo, and PPTX round-trip"
+P03-06,P1,Lib · PPT,对象与复杂图形,文件读写,连续添加、移动和删除 SmartArt 节点，再切布局并重开,节点顺序、文本和受支持样式可编辑，无断开的节点,,Related,presentation_feature_test.cpp,"Presentation: Editable SmartArt layouts, nodes, and OOXML round-trip"
+P03-07,P1,Lib · PPT,对象与复杂图形,版式对照,组合图、渐变形状和半透明图片重叠，调整前后层级再输出,编辑、缩略图、PNG 和打印关键遮挡关系一致,,Related,presentation_feature_test.cpp,"Presentation: Gradient angle, snapping connectors, and media round-trip"
+P03-08,P1,Lib · PPT,对象与复杂图形,文件读写,表格先合并后调整行列尺寸并加入混合字体，重开后再编辑,网格尺寸、边框、内容归属与换行保持一致,,Related,presentation_feature_test.cpp,"Presentation: Rich text, shapes, groups, tables, and charts round-trip"
+P04-01,P1,Lib · PPT,母版、主题与页面布局,文件读写,同一母版的两种版式分别覆写标题字色，修改母版再重开,本地覆写和继承优先级正确，另一版式不受污染,,Related,presentation_feature_test.cpp,Presentation: Slide master placeholder inheritance and reset
+P04-02,P0,Lib · PPT,母版、主题与页面布局,文件读写,恢复母版占位符后保存，检查手工插入的文本框和图片,仅重置对应占位符，不丢自定义对象和正文,,Tagged,scenarios/slides.cpp,[P04-02]
+P04-03,P1,Lib · PPT,母版、主题与页面布局,无窗口交互,母版编辑中切普通页并撤销，检查共享版式的多页,母版变更在相关页同步，普通编辑不会反向修改母版,,Related,presentation_feature_test.cpp,"Presentation: Master, Morph, MotionPath, Audio, PNG, and Handout PDF"
+P04-04,P1,Lib · PPT,母版、主题与页面布局,版式对照,16:9、4:3 和自定义尺寸在宽屏与窄屏切换，开关缩略图、备注,默认适配占满可用区域且保持比例，缩放后可滚动到边缘,,Related,events_test.cpp,UI: Presentation slide stage aspect fit and zoom
+P04-05,P1,Lib · PPT,母版、主题与页面布局,版式对照,隐藏网格、切深色外观、导出白底幻灯片,编辑辅助网格不进入输出，文档主题和宿主主题相互独立,,Tagged,scenarios/slides.cpp,[P04-05]
+P04-06,P1,Lib · PPT,母版、主题与页面布局,文件读写,含缺失字体和中英混排占位符的 PPTX 重开并比较打印,字体替代后文本不异常消失，换行与基准偏差可定位,,Related,office_test.cpp,Presentation: Slide layout inheritance
+P04-07,P1,Lib · PPT,母版、主题与页面布局,模型与控制器,版式索引失效时尝试应用或删除母版对象,无误删，其他版式和历史不被部分更新,,Tagged,scenarios/slides.cpp,[P04-07]
+P04-08,P2,Lib · PPT,母版、主题与页面布局,版式对照,在不同窗口缩放下切换相同幻灯片的缩略图、舞台和备注区,标题、图表与背景比例一致，阴影无单侧偏移或白边,,Related,events_test.cpp,UI: Presentation slide stage aspect fit and zoom
+P05-01,P1,Lib · PPT,放映、动画与媒体,无窗口交互,在非首页进入放映，跳过隐藏页，前进至末尾再退出,活动页与实际展示一致，不越界，退出后焦点可继续编辑,,Tagged,scenarios/slides.cpp,[P05-01]
+P05-02,P1,Lib · PPT,放映、动画与媒体,无窗口交互,触发点击动画后连续按方向键并返回上一页,一次输入只推进一个预期动作，回页后状态按规则恢复,,Related,presentation_feature_test.cpp,Presentation: Animation timeline playback preview
+P05-03,P1,Lib · PPT,放映、动画与媒体,模型与控制器,动画预览中暂停、跳到负时间或超时点、停止后重播,时间被限制在有效区间，停止后不再推进或复用旧计时器,,Tagged,scenarios/slides.cpp,[P05-03]
+P05-04,P1,Lib · PPT,放映、动画与媒体,文件读写,调换带延迟和不同触发方式的动画顺序再编辑对象,目标、顺序、持续时间和触发方式在重开后可复现,,Related,presentation_feature_test.cpp,Presentation: Animation timeline and timing round-trip
+P05-05,P1,Lib · PPT,放映、动画与媒体,版式对照,相邻两页有同名、删除及新增对象，播放 Morph,首尾帧分别匹配两页，未配对对象不跳到无关位置,,Related,presentation_feature_test.cpp,Presentation: Morph interpolation and multi-layout Slide Master round-trip
+P05-06,P1,Lib · PPT,放映、动画与媒体,原生环境,放映中播放跨页音频，切到另一份演示文稿再退出,允许的跨页音频只保留一个实例，不串到其他文档，退出后释放,,Related,events_test.cpp,UI: PPT slideshow Morph transition and cross-slide audio HUD
+P05-07,P1,Lib · PPT,放映、动画与媒体,原生环境,媒体文件缺失或解码不可用，随后跳转到有效媒体页,有可识别的失败状态，仍可翻页和继续播放，退出不挂起,,Related,events_test.cpp,UI: PPT slideshow live media playback popover
+P05-08,P1,Lib · PPT,放映、动画与媒体,无窗口交互,演讲者模式中修改备注缩放、切页并按 Esc,演讲者备注不出现在观众内容中，退出后编辑版本和脏标记不变,,Related,events_test.cpp,UI: PPT Presenter View notes zoom and Picture Crop Inspector
+O01-01,P0,Lib · 输出与兼容,文本、Markdown 和 JSON 导出,模型与控制器,在隐藏工作表、隐藏页、备注和批注中各放唯一标记，逐个关闭导出开关,目标标记在对应输出中完全消失，可见正文仍在,,Tagged,scenarios/slides.cpp,[O01-01]
+O01-02,P1,Lib · 输出与兼容,文本、Markdown 和 JSON 导出,模型与控制器,包含所有页眉页脚变体、脚注和修订的 Word 分别导出文本和 Markdown,每种开关只影响对应内容，插入和删除文本语义明确,,Related,export_test.cpp,Export: Word sections and running headers/footers
+O01-03,P1,Lib · 输出与兼容,文本、Markdown 和 JSON 导出,模型与控制器,在表格中写管道符、反斜线、反引号、换行和空格，导出 Markdown,使用独立解析器还原列数与关键文本，不意外拆表,,Tagged,scenarios/output.cpp,[O01-03]
+O01-04,P1,Lib · 输出与兼容,文本、Markdown 和 JSON 导出,模型与控制器,在标题、作者与段落中混入引号、换行和控制字符,JSON 可由标准解析器读回，Markdown 元数据不会截断后文,,Related,export_test.cpp,"Export: CSV, Markdown, PDF vector, hyperlinks, encryption, and malformed UTF-8"
+O01-05,P1,Lib · 输出与兼容,文本、Markdown 和 JSON 导出,模型与控制器,媒体与样式开关交叉组合，检查嵌套表格、文本框、分组和备注,富文本字段仅按需出现，清单属性正确且不嵌入媒体二进制,,Related,export_test.cpp,Export: Nested styles
+O01-06,P1,Lib · 输出与兼容,文本、Markdown 和 JSON 导出,模型与控制器,给稀疏表配置极小行列上限，另设隐藏表与空列,按各自约定截断，不因大行号越界，不混入其他表头,,Tagged,scenarios/output.cpp,[O01-06]
+O01-07,P1,Lib · 输出与兼容,文本、Markdown 和 JSON 导出,文件读写,同一工作表分别以流式和内存方式导出 CSV，组合分隔符、空行及 CRLF,逐字段和行结束符对照，流式输出不会额外吞行或重复,,Tagged,scenarios/output.cpp,[O01-07]
+O01-08,P1,Lib · 输出与兼容,文本、Markdown 和 JSON 导出,模型与控制器,控制器导出与直接调用导出器使用同一个快照和选项,语义相同，导出不改脏状态、活动表、选择或历史,,Tagged,scenarios/output.cpp,[O01-08]
+O02-01,P1,Lib · 输出与兼容,分块与来源追踪,模型与控制器,用中英混排和表情的长段落，设置很小的字节预算与重叠量,分块保持 UTF-8 完整，重叠范围可解释，去重后能还原原文,,Tagged,scenarios/output.cpp,[O02-01]
+O02-02,P1,Lib · 输出与兼容,分块与来源追踪,模型与控制器,重叠量大于块预算，输入只有一个极长段落,处理能够终止，每步推进，不产生无穷重复块,,Tagged,scenarios/output.cpp,[O02-02]
+O02-03,P1,Lib · 输出与兼容,分块与来源追踪,模型与控制器,文档包含同名标题、空节和连续跨级标题,每块的标题路径和来源范围可以唯一定位到正确段落,,Tagged,scenarios/output.cpp,[O02-03]
+O02-04,P1,Lib · 输出与兼容,分块与来源追踪,文件读写,长表跨多块，切换是否重复首行并混入稀疏数据,表头出现次数符合选项，实际数据行不丢失、不重复,,Related,export_test.cpp,Export: Chunk options
+O02-05,P0,Lib · 输出与兼容,分块与来源追踪,文件读写,隐藏表、隐藏页有批注和回复，分别执行全量与流式分块,禁用隐藏内容时也不泄漏关联文本，启用后定位准确,,Tagged,scenarios/slides.cpp,[O02-05]
+O02-06,P1,Lib · 输出与兼容,分块与来源追踪,文件读写,同一文档对照 Chunk 和 StreamChunks，并在第二块主动结束,序号与来源一致，全量总数正确，流式 total_chunks 为零且停止后无回调,,Tagged,scenarios/output.cpp,[O02-06]
+O02-07,P1,Lib · 输出与兼容,分块与来源追踪,模型与控制器,在同页放普通文本、图片、公式和表格，检查各块标记,has_image、has_formula、has_table 与实际内容一致，字节数与 Markdown 相符,,Tagged,scenarios/output.cpp,[O02-07]
+O02-08,P2,Lib · 输出与兼容,分块与来源追踪,模型与控制器,EstimateTokens 输入空串、混合文本、换行与长串,估值可重复，非空常规文本估值合理，极长输入不会整数回绕,,Tagged,scenarios/output.cpp,[O02-08]
+O03-01,P0,Lib · 输出与兼容,打印快照、PDF 和 PNG,文件读写,生成打印快照后继续编辑或卸载文档，再对旧快照分页并绘制,仍打印创建时内容，不引用已失效的活动文档,yes,Tagged,scenarios/output.cpp,[O03-01]
+O03-02,P1,Lib · 输出与兼容,打印快照、PDF 和 PNG,版式对照,同一 Word 用固定字体与相同纸张导出 PDF 和打印,页数与关键段落基线在容差内，页码、图像和脚注无遗漏,,Related,word_feature_test.cpp,Word: PDF per-run rich text layout and variant rich headers/footers
+O03-03,P1,Lib · 输出与兼容,打印快照、PDF 和 PNG,版式对照,Excel 第二张表设置打印区域并带空洞，缩小纸张使其横纵都溢出,只打印目标表，逐格核对边界数据无缺失或重复,,Related,spreadsheet_feature_test.cpp,Spreadsheet: Worksheet print area
+O03-04,P1,Lib · 输出与兼容,打印快照、PDF 和 PNG,版式对照,PPT 共 7 页，分别选择单页、2、4、6 页讲义,输出为 7、4、2、2 页，顺序正确，最后一页空位不重复旧图,,Tagged,scenarios/output.cpp,[O03-04]
+O03-05,P1,Lib · 输出与兼容,打印快照、PDF 和 PNG,文件读写,开关 PDF 目录、链接、页眉页脚和网格线，使用独立 PDF 读取器,书签目标、链接区域、页码和网格绘制与参数逐项对应,,Related,export_test.cpp,"Export: CSV, Markdown, PDF vector, hyperlinks, encryption, and malformed UTF-8"
+O03-06,P1,Lib · 输出与兼容,打印快照、PDF 和 PNG,文件读写,给定可用字体与缺失字体分别导出中西文 PDF,按约定嵌入或回退，文本可提取，失败时不残留半个目标,,Related,word_feature_test.cpp,Word: PDF per-run rich text layout and variant rich headers/footers
+O03-07,P1,Lib · 输出与兼容,打印快照、PDF 和 PNG,文件读写,指定多个尺寸导出幻灯片 PNG，再请求零尺寸和越界页,解码校验尺寸与代表性内容，非法输入明确失败且不破坏已有文件,,Tagged,scenarios/output.cpp,[O03-07]
+O03-08,P1,Lib · 输出与兼容,打印快照、PDF 和 PNG,模型与控制器,极小打印区域、非有限尺寸与超过十万页的工作表,及时返回约定错误，超页数返回 InvalidPageRange，不分配巨大页面集合,,Related,compat/adversarial_fuzz_corpus.cpp,Compat Stress: High-churn edit/undo/redo and degenerate print pagination
+O04-01,P0,Lib · 输出与兼容,真实文件与跨软件往返,文件读写,对仓库中的 16 份真实文件分别维护关键内容清单，执行无编辑往返,核对段落、公式、备注等文件专属特征，任何样本消失都会明确失败,,Tagged,compat/golden_fixtures_corpus.cpp,[O04-01]
+O04-02,P0,Lib · 输出与兼容,真实文件与跨软件往返,文件读写,逐个样本仅改一个已知位置，再连续保存重开两次,除有意修改与允许的标准化外，其他语义及受支持部件不漂移,,Tagged,compat/golden_fixtures_corpus.cpp,[O04-02]
+O04-03,P1,Lib · 输出与兼容,真实文件与跨软件往返,文件读写,Comments.docx 与 Comments.xlsx 各回复一条已有批注并重开,核对作者、线程、原锚点和新增回复，批注正文不重复,,Tagged,compat/golden_fixtures_corpus.cpp,[O04-03]
+O04-04,P1,Lib · 输出与兼容,真实文件与跨软件往返,文件读写,Data-Bound-Content-Controls.docx 仅改普通正文，对比自定义 XML,绑定部件、数据项标识及关系保留，控件仍可识别,,Tagged,compat/golden_fixtures_corpus.cpp,[O04-04]
+O04-05,P1,Lib · 输出与兼容,真实文件与跨软件往返,文件读写,animation.pptx 仅改标题，比较相关时间轴和动画目标,原目标仍指向正确对象，页面顺序和动画结构未被破坏,,Tagged,compat/golden_fixtures_corpus.cpp,[O04-05]
+O04-06,P1,Lib · 输出与兼容,真实文件与跨软件往返,文件读写,Complex01.xlsx 对已知区域改值，比较公式、名称、格式和关联部件,按样本实有特征建立断言，跨软件重开无修复提示,,Tagged,compat/golden_fixtures_corpus.cpp,[O04-06]
+O04-07,P1,Lib · 输出与兼容,真实文件与跨软件往返,版式对照,补充可再分发的 WPS 和 LibreOffice 样本，在原软件与 Lib 中同尺寸渲染,固定基准版本、字体与纸张，比较分页、换行、图表边界并保存差异,,Manual,,
+O04-08,P0,Lib · 输出与兼容,真实文件与跨软件往返,原生环境,用 Word、Excel、PowerPoint 或可用独立实现打开三类编辑输出,不要求修复文件，关键数据、页数与可编辑对象可核对，避免读写同源掩盖错误,,Tagged,scenarios/slides.cpp,[O04-08]
+O05-01,P0,Lib · 输出与兼容,输入边界、并发与性能,文件读写,分别截短包、移除主部件、损坏单个媒体关系，随后打开有效样本,按损坏范围报错或降级，进程可继续，原始输入不被改写,,Related,compat/adversarial_fuzz_corpus.cpp,"Compat Fuzz: Malformed ZIP, path traversal, corrupt XML, cyclic SmartArt, huge spans, and NaN"
+O05-02,P1,Lib · 输出与兼容,输入边界、并发与性能,文件读写,用同名部件、缺失可选部件和无法解析的引用测试诊断,报告可定位到具体部件，不将错误资源附到其他文档,,Related,compat/adversarial_fuzz_corpus.cpp,Compat Probe: OOXML unknown-part round-trip preservation readiness
+O05-03,P1,Lib · 输出与兼容,输入边界、并发与性能,压力与时序,固定种子生成有界的编辑、保存、撤销和重做序列，对照简化版本模型,每一步内容与保存点符合模型，失败记录种子及最短可复现序列,,Tagged,scenarios/sessions.cpp,[O05-03]
+O05-04,P1,Lib · 输出与兼容,输入边界、并发与性能,压力与时序,让多个独立会话并发读、算、导出同名但不同目录的文件,结果归属不串，临时名称无冲突，与单线程基准一致,,Related,compat/layout_microtex_concurrency_corpus.cpp,"Compat Concurrency: 8-thread concurrent Open, formula recalc, PDF, Markdown, and Save"
+O05-05,P1,Lib · 输出与兼容,输入边界、并发与性能,压力与时序,以十万行稀疏表分别测首屏读取、窗口读取、全表流式遍历,校验行数与末行，单独记录首屏耗时和峰值内存，对比同环境基准,,Related,office_test.cpp,Stress: Large XLSX streaming and DIFAT encryption resilience
+O05-06,P1,Lib · 输出与兼容,输入边界、并发与性能,压力与时序,长 Word 连续滚动、编辑页首后跳到末尾，再回原页,重排后页码与命中仍正确，布局缓存不持续增长,,Manual,,
+O05-07,P2,Lib · 输出与兼容,输入边界、并发与性能,压力与时序,多图演示连续切页、播放、导出并关闭多轮,记录内存、句柄与媒体实例，关闭后没有持续线性增长,,Manual,,
+O05-08,P2,Lib · 输出与兼容,输入边界、并发与性能,压力与时序,慢磁盘与频繁取消下循环打开关闭，结束时销毁窗口,无过期回调访问窗口，无遗留临时文件或挂起任务，记录完成时序,,Manual,,

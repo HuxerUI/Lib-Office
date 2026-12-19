@@ -267,6 +267,8 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+Use the [regression catalog](tests/scenarios/README.md) to find workflows by format, run a specific Catch2 scenario, and check platform behavior manually.
+
 The Catch2 v3 suite ([`tests/`](tests)) verifies OOXML round-trip fidelity, the 334-function formula engine, compatibility corpora, adversarial fuzzing, scale benchmarks, concurrency, PDF/export, and headless UI interactions. Run the [desktop tests](.github/workflows/tests.yml) manually in GitHub Actions for Windows (Release and Debug), macOS (ARM64 and Intel), and Linux. The [release workflow](.github/workflows/release.yml) builds desktop and Android packages on manual dispatch, a `vMAJOR.MINOR.PATCH` tag push, or publication of a GitHub release. Only tag pushes and published releases upload release assets.
 
 ## License
