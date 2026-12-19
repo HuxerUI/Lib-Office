@@ -461,4 +461,45 @@ TEST_CASE("CSV import retains padded identifiers without treating a trailing bla
   CHECK(sheet.CellAt(1, 4));
 }
 
+TEST_CASE("Filtering skips hidden rows for copy and cut without shifting formula origins", "[scenario][spreadsheet][X04-07]") {
+  auto data = OfficeDocument::OpenCsv("Group,Amount\nY,1\nN,8\nY,3\n");
+  REQUIRE(data.Succeeded());
+  OfficeController ctrl(data.Value());
+  auto sheet = ctrl.Spreadsheet();
+  REQUIRE(sheet.EditCell(2, 3, "=B2*2"));
+  REQUIRE(sheet.EditCell(3, 3, "=B3*2"));
+  REQUIRE(sheet.EditCell(4, 3, "=B4*2"));
+  sheet.SelectCell(4, 3);
+  REQUIRE(sheet.SetActiveCellFillColor("112233"));
+  REQUIRE(sheet.ApplyColumnFilter(1, {"Y"}));
+  sheet.SelectRange({{2, 2}, {4, 3}});
+  const auto text = ctrl.CopySelectionText();
+  CHECK(text == "1\t2\n3\t6");
+  for (auto mode : {PasteMode::Values, PasteMode::Formulas, PasteMode::Format}) {
+    CAPTURE(mode);
+    sheet.SelectCell(6, 2);
+    REQUIRE(sheet.PasteSpecial(text, mode));
+    const auto& result = ctrl.Document()->AsWorkbook()->sheets.at(0);
+    const auto* last = result.CellAt(7, 3);
+    REQUIRE(last);
+    CHECK_FALSE(result.CellAt(8, 3));
+    CHECK(last->formula == (mode == PasteMode::Formulas ? "B7*2" : ""));
+    if (mode == PasteMode::Format) {
+      CHECK(last->fill_rgb == "112233");
+      CHECK(last->raw_value.empty());
+    } else {
+      CHECK(last->numeric_value == 6);
+    }
+    REQUIRE(ctrl.Undo());
+  }
+  sheet.SelectRange({{2, 2}, {4, 3}});
+  CHECK(ctrl.CutSelectionText() == text);
+  const auto& cut = ctrl.Document()->AsWorkbook()->sheets.at(0);
+  REQUIRE(cut.CellAt(3, 2));
+  CHECK(cut.CellAt(3, 2)->numeric_value == 8);
+  CHECK_FALSE(cut.CellAt(2, 2));
+  REQUIRE(ctrl.Undo());
+  CHECK(ctrl.Document()->AsWorkbook()->sheets.at(0).CellAt(2, 2)->numeric_value == 1);
+}
+
 } // namespace

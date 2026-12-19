@@ -135,8 +135,6 @@ std::string OfficeController::CopySelectionText() const {
     const auto start = Utf16OffsetToUtf8Byte(text, range.start);
     auto& clip = *impl_->clipboard.sheet_range;
     clip.plain_tsv = text.substr(start, Utf16OffsetToUtf8Byte(text, range.end) - start);
-    clip.src_row = edit->position.row;
-    clip.src_col = edit->position.col;
     clip.row_count = clip.col_count = 1;
     OfficeCell cell;
     std::vector<OfficeRun> runs;
@@ -199,56 +197,43 @@ std::string OfficeController::CopySelectionText() const {
       constexpr std::uint64_t kMaxCopyCells = 100'000;
 
       auto& clip = *impl_->clipboard.sheet_range;
-      clip.has_rich_text = false;
-      clip.src_row = r0;
-      clip.src_col = c0;
-      if (total_cells <= kMaxCopyCells) {
-        clip.row_count = eff_r1 - r0 + 1;
-        clip.col_count = eff_c1 - c0 + 1;
-        clip.cells.assign(clip.row_count, std::vector<std::optional<OfficeCell>>(clip.col_count));
-        for (std::uint32_t r = r0; r <= eff_r1; ++r) {
-          for (std::uint32_t c = c0; c <= eff_c1; ++c) {
-            if (const OfficeCell* cell = sh.CellAt(r, c)) {
-              clip.cells[r - r0][c - c0] = *cell;
-              if (internal::HasCellRichText(*cell)) clip.has_rich_text = true;
-            }
-          }
-        }
-      } else {
-        clip.row_count = 0;
-        clip.col_count = 0;
-        clip.cells.clear();
-      }
-
-      if (r0 == r1 && c0 == c1) {
-        const OfficeCell* c = sh.CellAt(r0, c0);
-        clip.plain_tsv = c ? c->FormulaBarText() : std::string{};
-        return clip.plain_tsv;
-      }
-      if (total_cells > kMaxCopyCells) {
-        clip.plain_tsv.clear();
-        return {};
-      }
+      clip = {};
+      if (total_cells > kMaxCopyCells) return {};
+      const bool filtered = !sh.active_column_filters.empty() && r0 != r1;
+      const auto width = eff_c1 - c0 + 1;
       std::string tsv;
-      for (std::uint32_t r = r0; r <= eff_r1; ++r) {
-        if (r > r0) tsv += '\n';
-        for (std::uint32_t c = c0; c <= eff_c1; ++c) {
-          if (c > c0) tsv += '\t';
-          if (const OfficeCell* cell = sh.CellAt(r, c)) {
-            const auto value = cell->DisplayText();
-            if (value.find_first_of("\t\r\n\"") == value.npos) {
-              tsv += value;
-            } else {
-              tsv += '"';
-              for (const char ch : value) {
-                tsv += ch;
-                if (ch == '"') tsv += ch;
-              }
-              tsv += '"';
+      auto row = std::ranges::lower_bound(sh.rows, r0, {}, &SheetRow::row_index);
+      for (std::uint32_t offset = 0; offset <= eff_r1 - r0; ++offset) {
+        const auto r = r0 + offset;
+        const SheetRow* current = row != sh.rows.end() && row->row_index == r ? &*row++ : nullptr;
+        if (filtered && current && current->hidden) continue;
+        if (!clip.cells.empty()) tsv += '\n';
+        auto& dest = clip.cells.emplace_back(width);
+        for (std::uint32_t col = 0; col < width; ++col) {
+          if (col) tsv += '\t';
+          const auto* cell = sh.CellAt(r, c0 + col);
+          if (!cell) continue;
+          dest[col] = *cell;
+          if (internal::HasCellRichText(*cell)) clip.has_rich_text = true;
+          if (r0 == r1 && c0 == c1) {
+            tsv = cell->FormulaBarText();
+            continue;
+          }
+          const auto value = cell->DisplayText();
+          if (value.find_first_of("\t\r\n\"") == value.npos) {
+            tsv += value;
+          } else {
+            tsv += '"';
+            for (const char ch : value) {
+              tsv += ch;
+              if (ch == '"') tsv += ch;
             }
+            tsv += '"';
           }
         }
       }
+      clip.row_count = static_cast<std::uint32_t>(clip.cells.size());
+      clip.col_count = width;
       clip.plain_tsv = tsv;
       return tsv;
     }

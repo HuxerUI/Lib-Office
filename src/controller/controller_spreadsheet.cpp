@@ -1920,23 +1920,20 @@ bool SpreadsheetController::ClearActiveCell() const {
     return CommitFormulaBar({});
   }
   const auto& ws_chk = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  if (ws_chk.protection.enabled) {
-    for (std::uint32_t r = r0; r <= r1; ++r) {
-      for (std::uint32_t c = c0; c <= c1; ++c) {
-        const OfficeCell* existing = ws_chk.CellAt(r, c);
-        if (existing && existing->locked) return false;
-      }
+  std::vector<CellPosition> targets;
+  for (const auto& row : ws_chk.rows) {
+    if (row.row_index < r0 || row.row_index > r1) continue;
+    if (r0 != r1 && !ws_chk.active_column_filters.empty() && row.hidden) continue;
+    for (const auto& cell : row.cells) {
+      if (cell.col < c0 || cell.col > c1) continue;
+      if (ws_chk.protection.enabled && cell.locked) return false;
+      targets.push_back({row.row_index, cell.col});
     }
   }
+  if (targets.empty()) return false;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  for (std::uint32_t r = r0; r <= r1; ++r) {
-    for (std::uint32_t c = c0; c <= c1; ++c) {
-      if (ws.CellAt(r, c) != nullptr) {
-        ws.SetCellInput(r, c, {});
-      }
-    }
-  }
+  for (const auto& cell : targets) ws.SetCellInput(cell.row, cell.col, {});
   impl_->doc->AsWorkbook()->RecalculateFormulas();
   impl_->NotifyDocChanged();
   return true;
@@ -2512,8 +2509,8 @@ bool internal::ControllerImpl::PasteCopiedSheetRange(std::optional<PasteMode> mo
       }
       if (mode != PasteMode::Format) {
         if (mode != PasteMode::Values && !src->formula.empty()) {
-          const int dr = static_cast<int>(row) - static_cast<int>(clip.src_row + r);
-          const int dc = static_cast<int>(col) - static_cast<int>(clip.src_col + c);
+          const int dr = static_cast<int>(row) - static_cast<int>(src->row);
+          const int dc = static_cast<int>(col) - static_cast<int>(src->col);
           ws.SetCellInput(row, col, "=" + ShiftFormulaForPaste(src->formula, dr, dc));
         } else if (src->type == CellValueType::String ||
                    (!src->formula.empty() && !src->numeric_value && !src->bool_value)) {
