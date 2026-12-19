@@ -25,10 +25,17 @@ This repository also ships **ClearOffice / 清办** ([`examples/clear_office`](e
 
 [**ClearOffice**](examples/clear_office) (**清办**) is a multi-tab cross-platform office suite powered by `HuxerUI::Office`:
 
-- Multi-document tab bar with drag-and-drop and direct open for `.docx`, `.xlsx`, `.pptx`, `.docm`, `.xlsm`, `.pptm`, `.csv`, `.tsv`, and `.md`
+- Multi-document tab bar with drag-and-drop and direct open for `.docx`, `.xlsx`, `.pptx`, `.docm`, `.xlsm`, `.pptm`, `.csv`, `.tsv`, `.md`, and `.markdown`
 - Unified Light / Dark / EyeCare themes, Ribbon toolbar, Formula Bar with live reference highlighting & autocomplete, Search & Replace, Outline, Inspector (Markdown / JSON / LLM chunks), and native OS printing
-- Unsaved-change close confirmation, direct save (`Ctrl+S`) / Save As (`Ctrl+Shift+S`), and crash auto-recovery drafts
-- Password prompt dialog for encrypted OOXML packages
+- Password prompts for encrypted OOXML packages and confirmation before closing a tab with unsaved changes
+
+### Saving and recovery
+
+`Ctrl+S` saves a local Office document in place. For a new or recovered document, ClearOffice opens the save dialog. CSV and TSV imports save as `.xlsx` and Markdown imports save as `.docx`, preserving the source files.
+
+`Ctrl+Shift+S` always opens Save As. The system picker reports success without returning the destination path, so subsequent saves ask for a destination again. Cancelling the dialog keeps unsaved changes.
+
+Each tab writes its own recovery draft after two seconds without edits. On restart, ClearOffice offers the drafts one at a time. Restoring a draft opens a separate tab and keeps the draft on disk until you save or explicitly discard it. Protected drafts require the original password.
 
 ### Download
 
