@@ -175,4 +175,279 @@ TEST_CASE("Structural edits move anchored references, ranges and dependents", "[
   CHECK(ctrl.Document()->AsWorkbook()->sheets[1].CellAt(1, 1)->formula == "Raw!$A$2+Raw!A$1");
 }
 
+TEST_CASE("Protected range operations reject the entire write before touching unlocked cells", "[scenario][X02-05]") {
+  OfficeController ctrl(OfficeDocument::CreateWorkbook());
+  auto grid = ctrl.Spreadsheet();
+  REQUIRE(grid.EditCell(1, 1, "123"));
+  REQUIRE(grid.EditCell(2, 1, "456"));
+  grid.SelectCell(1, 1);
+  REQUIRE(grid.SetActiveCellLocked(false));
+  REQUIRE(grid.ProtectActiveSheet("guard"));
+  grid.SelectRange({{1, 1}, {2, 1}});
+  const auto depth = ctrl.UndoCount();
+  SECTION("Merge") { CHECK_FALSE(grid.ToggleMergeAndCenterSelection()); }
+  SECTION("Clear") { CHECK_FALSE(grid.ClearActiveCell()); }
+  SECTION("Fill") { CHECK_FALSE(grid.AutoFill("A1", "A1:A2")); }
+  SECTION("Paste") { CHECK_FALSE(ctrl.PasteTextAtSelection("a\nb")); }
+  CHECK(ctrl.UndoCount() == depth);
+  auto& sheet = ctrl.Document()->AsWorkbook()->sheets[0];
+  CHECK(sheet.merged_ranges.empty());
+  REQUIRE(sheet.CellAt(1, 1));
+  REQUIRE(sheet.CellAt(2, 1));
+  CHECK(sheet.CellAt(1, 1)->raw_value == "123");
+  CHECK(sheet.CellAt(2, 1)->raw_value == "456");
+}
+
+TEST_CASE("Sort and filter permissions are independent", "[scenario][X02-06]") {
+  for (const bool sort : {false, true}) {
+    auto doc = OfficeDocument::OpenCsv("Group,Value\nB,10\nA,20\n");
+    REQUIRE(doc.Succeeded());
+    OfficeController ctrl(std::move(doc.Value()));
+    auto grid = ctrl.Spreadsheet();
+    grid.SelectCell(1, 1);
+    REQUIRE(grid.ProtectActiveSheet("guard", sort, !sort));
+    CHECK(grid.SortActiveSheetByColumn(true) == sort);
+    CHECK(grid.ApplyColumnFilter(1, {"A"}) == !sort);
+    CHECK_FALSE(grid.UnprotectActiveSheet("wrong"));
+    REQUIRE(grid.UnprotectActiveSheet("guard"));
+    CHECK(grid.EditCell(2, 1, "C"));
+  }
+}
+
+TEST_CASE("Selection totals are independent of drag direction and empty gaps", "[scenario][X02-08]") {
+  OfficeController ctrl(OfficeDocument::CreateWorkbook());
+  auto grid = ctrl.Spreadsheet();
+  REQUIRE(grid.EditCell(1, 1, "10"));
+  REQUIRE(grid.EditCell(3, 2, "-3"));
+  REQUIRE(grid.EditCell(4, 2, "=1/0"));
+  REQUIRE(grid.EditCell(1, 3, "Label"));
+  grid.SelectRange({{1, 1}, {7, 3}});
+  const auto metrics = grid.ActiveSelectionMetrics();
+  grid.SelectRange({{7, 3}, {1, 1}});
+  CHECK(grid.ActiveSelectionMetrics() == metrics);
+  CHECK(metrics.non_empty_count == 4);
+  CHECK(metrics.numeric_count == 2);
+  CHECK(metrics.average == 3.5);
+  CHECK(metrics.min_value == -3);
+  CHECK(metrics.max_value == 10);
+  CHECK(metrics.sum == 7);
+}
+
+TEST_CASE("AutoSum stops at a gap and refuses a first-row target", "[scenario][X03-01]") {
+  OfficeController ctrl(OfficeDocument::CreateWorkbook());
+  auto grid = ctrl.Spreadsheet();
+  CHECK_FALSE(grid.AutoSumActiveCell());
+  REQUIRE(grid.EditCell(1, 1, "999"));
+  REQUIRE(grid.EditCell(3, 1, "10"));
+  REQUIRE(grid.EditCell(4, 1, "12"));
+  grid.SelectCell(5, 1);
+  REQUIRE(grid.AutoSumActiveCell());
+  const auto* sum = ctrl.Document()->AsWorkbook()->sheets[0].CellByRef("A5");
+  REQUIRE(sum);
+  CHECK(sum->formula == "SUM(A3:A4)");
+  CHECK(sum->numeric_value == 22);
+}
+
+TEST_CASE("Dependent formulas recover from cycles and agree with full recalculation", "[scenario][X03-02][X03-03]") {
+  OfficeController ctrl(OfficeDocument::CreateWorkbook());
+  auto grid = ctrl.Spreadsheet();
+  REQUIRE(grid.RenameActiveSheet("Input"));
+  REQUIRE(grid.EditCell(1, 1, "2"));
+  REQUIRE(grid.EditCell(1, 2, "=A1*3"));
+  REQUIRE(grid.AddSheet("Calc"));
+  REQUIRE(grid.EditCell(1, 1, "=Input!A1+Input!B1"));
+  REQUIRE(grid.EditCell(1, 2, "=A1+Input!B1"));
+  auto check = [&](int n) {
+    auto copy = *ctrl.Document()->AsWorkbook();
+    copy.RecalculateFormulas();
+    auto& report = ctrl.Document()->AsWorkbook()->sheets[1];
+    CHECK(report.CellByRef("A1")->numeric_value == n * 4);
+    CHECK(report.CellByRef("B1")->numeric_value == n * 7);
+    CHECK(copy.sheets[1].CellByRef("B1")->numeric_value == report.CellByRef("B1")->numeric_value);
+  };
+  check(2);
+  grid.SetActiveSheet(0);
+  REQUIRE(grid.EditCell(1, 1, "5"));
+  check(5);
+  REQUIRE(ctrl.Undo());
+  check(2);
+  REQUIRE(ctrl.Redo());
+  check(5);
+  REQUIRE(grid.EditCell(1, 1, "=Calc!A1"));
+  CHECK_FALSE(ctrl.Document()->AsWorkbook()->sheets[1].CellByRef("A1")->numeric_value);
+  REQUIRE(grid.EditCell(1, 1, "7"));
+  check(7);
+}
+
+TEST_CASE("Typed formula results and lazy error branches survive saving", "[scenario][X03-04][X03-06]") {
+  auto doc = OfficeDocument::CreateWorkbook();
+  for (auto [input, expected] : {std::pair{"=IF(1,42,1/0)", "42"}, {"=\"Text\"", "Text"},
+                                 {"=1/0", "#DIV/0!"}, {"=\"\"", ""}, {"=IFERROR(1/0,9)", "9"}}) {
+    CAPTURE(input);
+    REQUIRE(doc.SetCellInput(0, 1, 1, input));
+    auto data = doc.SaveToBytes();
+    REQUIRE(data.Succeeded());
+    auto opened = OfficeDocument::Open(data.Value());
+    REQUIRE(opened.Succeeded());
+    auto cell = opened->AsWorkbook()->sheets.front().CellByRef("A1");
+    REQUIRE(cell);
+    CHECK(std::string(cell->DisplayText()) == expected);
+    CHECK(cell->formula == input + 1);
+    doc = std::move(opened.Value());
+  }
+}
+
+TEST_CASE("Refreshing pivot measures preserves the other measures and other reports", "[scenario][X05-01][X05-03][X05-04]") {
+  auto doc = OfficeDocument::OpenCsv("Region,Qty,Price\nEast,1,10\nEast,3,20\nWest,4,50\n");
+  REQUIRE(doc.Succeeded());
+  OfficeController ctrl(std::move(doc.Value()));
+  auto grid = ctrl.Spreadsheet();
+  PivotTable pivot{.source_range = "A1:C4", .row_fields = {"Region"},
+                   .value_fields = {{.field_name = "Qty"}, {.field_name = "Price"}}};
+  REQUIRE(grid.CreatePivotTable(pivot, true));
+  REQUIRE(grid.CreatePivotTable(pivot, true));
+  auto pair = [&](std::size_t index, double qty, double price) {
+    auto& report = ctrl.Document()->AsWorkbook()->sheets[index];
+    REQUIRE(report.CellByRef("B2"));
+    REQUIRE(report.CellByRef("C2"));
+    CHECK(report.CellByRef("B2")->numeric_value == qty);
+    CHECK(report.CellByRef("C2")->numeric_value == price);
+  };
+  pair(1, 4, 30);
+  REQUIRE(grid.SetPivotValueAggregation(0, 0, PivotAggregation::Count));
+  pair(2, 2, 30);
+  REQUIRE(grid.SetPivotValueAggregation(0, 1, PivotAggregation::Average));
+  pair(2, 2, 15);
+  REQUIRE(ctrl.Undo());
+  pair(2, 2, 30);
+  REQUIRE(grid.SetPivotSlicerFilter(0, "Region", {"East"}));
+  grid.SetActiveSheet(0);
+  REQUIRE(grid.EditCell(3, 3, "45"));
+  REQUIRE(grid.EditCell(4, 1, "North"));
+  REQUIRE(grid.RefreshAllPivotTables() == 2);
+  pair(1, 4, 55);
+  pair(2, 2, 55);
+  const auto& sheets = ctrl.Document()->AsWorkbook()->sheets;
+  CHECK(sheets[1].CellByRef("A3")->raw_value == "North");
+  CHECK(sheets[2].CellByRef("A3")->raw_value != "North");
+}
+
+TEST_CASE("Pivot relocation clears the old footprint and never overwrites unrelated values", "[scenario][X05-02]") {
+  auto doc = OfficeDocument::OpenCsv("Region,Value\nEast,1\nWest,2\n");
+  REQUIRE(doc.Succeeded());
+  OfficeController ctrl(std::move(doc.Value()));
+  auto grid = ctrl.Spreadsheet();
+  PivotTable spec{.source_range = "A1:B3", .row_fields = {"Region"}, .value_fields = {{.field_name = "Value"}}};
+  REQUIRE(grid.CreatePivotTable(spec, true));
+  REQUIRE(grid.EditCell(1, 5, "Keep"));
+  auto target = [&]() -> const Worksheet& { return ctrl.Document()->AsWorkbook()->sheets[1]; };
+  const auto before = target();
+  spec.target_col = 5;
+  CHECK_FALSE(grid.UpdatePivotTable(0, spec));
+  CHECK(target() == before);
+  spec.target_col = 8;
+  REQUIRE(grid.UpdatePivotTable(0, spec));
+  REQUIRE(target().CellByRef("E1"));
+  CHECK(target().CellByRef("E1")->raw_value == "Keep");
+  REQUIRE(target().CellByRef("H1"));
+  CHECK(target().CellByRef("H1")->raw_value == "Region");
+  CHECK((!target().CellByRef("A1") || target().CellByRef("A1")->DisplayText().empty()));
+  spec.source_range = "Invalid";
+  const auto moved = target();
+  CHECK_FALSE(grid.UpdatePivotTable(0, spec));
+  CHECK(target() == moved);
+}
+
+TEST_CASE("Chart bindings follow inserted data and keep the requested display settings", "[scenario][X05-06][X05-07]") {
+  auto doc = OfficeDocument::OpenCsv("Quarter,Profit\nQ1,0\nQ2,-4\nQ3,8\n");
+  REQUIRE(doc.Succeeded());
+  OfficeController ctrl(std::move(doc.Value()));
+  auto grid = ctrl.Spreadsheet();
+  grid.SelectRange({{1, 1}, {4, 2}});
+  REQUIRE(grid.InsertChartFromSelection(ChartKind::Bar));
+  REQUIRE(grid.SetSheetChartTrendline(0, true));
+  grid.SelectCell(3, 1);
+  REQUIRE(grid.InsertRowAtSelection());
+  REQUIRE(grid.EditCell(3, 1, "Extra"));
+  REQUIRE(grid.EditCell(3, 2, "10"));
+  auto& charts = ctrl.Document()->AsWorkbook()->sheets[0].charts;
+  REQUIRE(charts.size() == 1);
+  CHECK(charts[0].show_trendline);
+  CHECK(charts[0].source_range == "A1:B5");
+  CHECK(charts[0].values == std::vector<double>{0, 10, -4, 8});
+  REQUIRE(ctrl.Undo());
+  CHECK(ctrl.Document()->AsWorkbook()->sheets[0].charts[0].values == std::vector<double>{0, -4, 8});
+}
+
+TEST_CASE("CSV imports keep literal formulas separate from opt-in evaluation", "[scenario][X06-01]") {
+  for (bool eval : {false, true}) {
+    auto doc = OfficeDocument::OpenCsv("=3+4, =4+5,00123\n", {.interpret_formulas = eval});
+    REQUIRE(doc.Succeeded());
+    auto& sheet = doc->AsWorkbook()->sheets[0];
+    CHECK(sheet.CellByRef("A1")->formula.empty() == !eval);
+    CHECK(sheet.CellByRef("A1")->raw_value == (eval ? "7" : "=3+4"));
+    CHECK(sheet.CellByRef("B1")->formula.empty());
+    CHECK(sheet.CellByRef("C1")->raw_value == "00123");
+  }
+}
+
+TEST_CASE("CSV detects real separators outside escaped fields and preserves trailing columns", "[scenario][X06-02][X06-03]") {
+  for (const char sep : {',', ';', '\t'}) {
+    CAPTURE(sep);
+    std::string text = "\xEF\xBB\xBF";
+    text += sep;
+    text += "\"first,,;\t\nsecond \"\"quoted\"\"\"";
+    text += sep;
+    text += std::string(9000, 'x') + "中文";
+    text += sep;
+    auto doc = OfficeDocument::OpenCsv(text);
+    REQUIRE(doc.Succeeded());
+    const auto& sheet = doc->AsWorkbook()->sheets.front();
+    CHECK(sheet.max_col == 4);
+    CHECK(OfficeExporter::SheetToCsv(sheet, {.delimiter = sep}).ends_with(std::string(1, sep) + "\n"));
+    REQUIRE(sheet.CellByRef("B1"));
+    CHECK(sheet.CellByRef("B1")->raw_value == "first,,;\t\nsecond \"quoted\"");
+    REQUIRE(sheet.CellByRef("C1"));
+    CHECK(sheet.CellByRef("C1")->raw_value.ends_with("中文"));
+  }
+}
+
+TEST_CASE("Formula visibility and page break preview never rewrite cell contents", "[scenario][X06-08]") {
+  OfficeController ctrl(OfficeDocument::CreateWorkbook());
+  auto grid = ctrl.Spreadsheet();
+  REQUIRE(grid.EditCell(1, 1, "=2+3"));
+  const auto depth = ctrl.UndoCount();
+  for (bool visible : {false, true}) {
+    grid.SetShowFormulaBar(visible);
+    grid.SetShowFormulas(visible);
+    grid.SetPageBreakPreviewMode(visible);
+    CHECK(grid.ShowFormulaBar() == visible);
+    CHECK(grid.ShowFormulas() == visible);
+    CHECK(grid.PageBreakPreviewMode() == visible);
+    CHECK(ctrl.Document()->AsWorkbook()->sheets.front().CellByRef("A1")->formula == "2+3");
+    CHECK(ctrl.UndoCount() == depth);
+  }
+}
+
+TEST_CASE("Quoted TSV survives plain and transposed paste without overwriting the following row", "[scenario][X04-06]") {
+  OfficeController ctrl(OfficeDocument::CreateWorkbook());
+  auto grid = ctrl.Spreadsheet();
+  REQUIRE(grid.EditCell(3, 1, "Keep"));
+  grid.SelectCell(1, 1);
+  const std::string tsv = "\"A\tB\"\t\"one\ntwo\"\t\r\n\"say \"\"hi\"\"\"\t12\tend\r\n";
+  REQUIRE(ctrl.PasteTextAtSelection(tsv));
+  CHECK(grid.ActiveCellSelection() == CellSelection{1, 1, 2, 3});
+  auto& sheet = ctrl.Document()->AsWorkbook()->sheets.front();
+  CHECK(sheet.CellByRef("A1")->raw_value == "A\tB");
+  CHECK(sheet.CellByRef("B1")->raw_value == "one\ntwo");
+  CHECK(sheet.CellByRef("A2")->raw_value == "say \"hi\"");
+  CHECK(sheet.CellByRef("A3")->raw_value == "Keep");
+  CHECK(ctrl.CopySelectionText() == "\"A\tB\"\t\"one\ntwo\"\t\n\"say \"\"hi\"\"\"\t12\tend");
+  grid.SelectCell(4, 1);
+  REQUIRE(grid.PasteSpecial(tsv, PasteMode::Transpose));
+  const auto& pasted = ctrl.Document()->AsWorkbook()->sheets.front();
+  CHECK(pasted.CellByRef("A5")->raw_value == "one\ntwo");
+  CHECK(pasted.CellByRef("B6")->raw_value == "end");
+}
+
 } // namespace

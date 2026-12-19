@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <utility>
 
 namespace huxerui::office {
 
@@ -734,6 +735,7 @@ bool SpreadsheetController::ToggleMergeAndCenterSelection() const {
   const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
 
   const auto& cur_ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+  if (cur_ws.protection.enabled) return false;
   bool overlaps = false;
   for (const auto& mr : cur_ws.merged_ranges) {
     if (mr.start_row <= r1 && mr.end_row >= r0 && mr.start_col <= c1 && mr.end_col >= c0) {
@@ -2451,24 +2453,30 @@ std::string ShiftFormulaForPaste(std::string_view formula, int dr, int dc) {
 
 std::vector<std::vector<std::string>> SplitTsvGrid(std::string_view text) {
   std::vector<std::vector<std::string>> rows;
-  std::size_t lp = 0;
-  while (lp <= text.size()) {
-    const std::size_t nl = text.find('\n', lp);
-    std::string_view line = (nl == std::string_view::npos) ? text.substr(lp) : text.substr(lp, nl - lp);
-    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-    if (nl == std::string_view::npos && line.empty() && !rows.empty()) break;
-    std::vector<std::string> cols;
-    std::size_t cp = 0;
-    while (cp <= line.size()) {
-      const std::size_t tb = line.find('\t', cp);
-      std::string_view val = (tb == std::string_view::npos) ? line.substr(cp) : line.substr(cp, tb - cp);
-      cols.emplace_back(val);
-      if (tb == std::string_view::npos) break;
-      cp = tb + 1;
+  std::vector<std::string> fields;
+  std::string field;
+  bool quoted = false;
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    const char ch = text[i];
+    if (quoted) {
+      if (ch != '"') field += ch;
+      else if (i + 1 < text.size() && text[i + 1] == '"') { field += ch; ++i; }
+      else quoted = false;
+    } else if (ch == '"' && field.empty()) {
+      quoted = true;
+    } else if (ch == '\t' || ch == '\n' || ch == '\r') {
+      fields.push_back(std::exchange(field, {}));
+      if (ch == '\t') continue;
+      rows.push_back(std::exchange(fields, {}));
+      if (ch == '\r' && i + 1 < text.size() && text[i + 1] == '\n') ++i;
+    } else {
+      field += ch;
     }
-    rows.push_back(std::move(cols));
-    if (nl == std::string_view::npos) break;
-    lp = nl + 1;
+  }
+  if (quoted) return {};
+  if (!text.empty() && text.back() != '\r' && text.back() != '\n') {
+    fields.push_back(std::move(field));
+    rows.push_back(std::move(fields));
   }
   return rows;
 }
@@ -2536,59 +2544,53 @@ bool SpreadsheetController::PasteSpecial(std::string_view clipboard_text, PasteM
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   if (impl_->clipboard.sheet_range->Matches(clipboard_text)) return impl_->PasteCopiedSheetRange(mode);
   if (mode == PasteMode::Format) return OfficeController(impl_).ApplyCopiedFormatToSelection();
-  if (mode == PasteMode::Transpose) {
-    const auto base_r = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-    const auto base_c = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-    if (clipboard_text.empty()) return false;
-    const auto grid = SplitTsvGrid(clipboard_text);
-    if (grid.empty()) return false;
-    std::size_t max_cols = 0;
-    for (const auto& row : grid) max_cols = std::max(max_cols, row.size());
-    if (max_cols == 0) return false;
-    const auto& target = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-    if (target.protection.enabled) {
-      for (std::size_t ro = 0; ro < grid.size(); ++ro) {
-        for (std::size_t co = 0; co < grid[ro].size(); ++co) {
-          if (!CanWriteCell(target, base_r + static_cast<std::uint32_t>(co),
-                            base_c + static_cast<std::uint32_t>(ro))) return false;
-        }
+  return impl_->PasteSheetText(clipboard_text, mode == PasteMode::Transpose, mode == PasteMode::Values);
+}
+
+bool internal::ControllerImpl::PasteSheetText(std::string_view text, bool transpose, bool values_only) {
+  if (text.empty() || !doc || !doc->AsWorkbook() || active_sheet >= doc->AsWorkbook()->sheets.size()) return false;
+  if (!transpose && text.find_first_of("\t\r\n") == text.npos) {
+    if (values_only && text.starts_with('=')) text.remove_prefix(1);
+    return !text.empty() && WriteCell(active_cell.anchor_row, active_cell.anchor_col, text);
+  }
+  const auto grid = SplitTsvGrid(text);
+  if (grid.empty()) return false;
+  const auto base_r = std::min(active_cell.anchor_row, active_cell.end_row);
+  const auto base_c = std::min(active_cell.anchor_col, active_cell.end_col);
+  std::size_t width = 0;
+  for (const auto& row : grid) width = std::max(width, row.size());
+  const auto height = transpose ? width : grid.size();
+  width = transpose ? grid.size() : width;
+  if (!base_r || !base_c || base_r > 1048576 || base_c > 16384 ||
+      height > 1048577U - base_r || width > 16385U - base_c) return false;
+  auto visit = [&](auto apply) {
+    for (std::size_t r = 0; r < grid.size(); ++r) {
+      for (std::size_t c = 0; c < grid[r].size(); ++c) {
+        const auto row = base_r + static_cast<std::uint32_t>(transpose ? c : r);
+        const auto col = base_c + static_cast<std::uint32_t>(transpose ? r : c);
+        if (!apply(row, col, std::string_view(grid[r][c]))) return false;
       }
     }
-    impl_->PushUndoAndDetach();
-    auto& wb = *impl_->doc->AsWorkbook();
-    auto& ws = wb.sheets[impl_->active_sheet];
-    for (std::size_t ro = 0; ro < grid.size(); ++ro) {
-      for (std::size_t co = 0; co < grid[ro].size(); ++co) {
-        ws.SetCellInput(base_r + static_cast<std::uint32_t>(co),
-                        base_c + static_cast<std::uint32_t>(ro), grid[ro][co]);
-      }
-    }
-    wb.RecalculateFormulas();
-    impl_->active_cell = CellSelection{base_r, base_c,
-                                       base_r + static_cast<std::uint32_t>(max_cols) - 1,
-                                       base_c + static_cast<std::uint32_t>(grid.size()) - 1};
-    impl_->NotifyDocChanged();
     return true;
+  };
+  const auto& target = doc->AsWorkbook()->sheets[active_sheet];
+  if (target.protection.enabled && !visit([&](auto row, auto col, auto) {
+        return CanWriteCell(target, row, col);
+      })) return false;
+  PushUndoAndDetach();
+  auto& book = *doc->AsWorkbook();
+  if (!visit([&](auto row, auto col, std::string_view value) {
+        if (values_only && value.starts_with('=')) value.remove_prefix(1);
+        return book.sheets[active_sheet].SetCellInput(row, col, value);
+      })) {
+    RollbackUndoDetach();
+    return false;
   }
-
-  if (mode == PasteMode::Values) {
-    if (clipboard_text.empty()) return false;
-    std::string out;
-    out.reserve(clipboard_text.size());
-    bool at_cell_start = true;
-    for (char ch : clipboard_text) {
-      if (at_cell_start && ch == '=') {
-        at_cell_start = false;
-        continue;
-      }
-      out.push_back(ch);
-      at_cell_start = (ch == '\t' || ch == '\n');
-    }
-    return OfficeController(impl_).PasteTextAtSelection(out);
-  }
-
-  if (clipboard_text.empty()) return false;
-  return OfficeController(impl_).PasteTextAtSelection(clipboard_text);
+  book.RecalculateFormulas();
+  active_cell = CellSelection{base_r, base_c, base_r + static_cast<std::uint32_t>(height) - 1,
+                              base_c + static_cast<std::uint32_t>(width) - 1};
+  NotifyDocChanged();
+  return true;
 }
 
 std::optional<std::size_t> SpreadsheetController::ImportCsv(std::string_view csv_text,
@@ -3165,7 +3167,8 @@ void ClearPivotRegion(Worksheet& dst, const PivotTable& pt) {
   }
 }
 
-bool MaterializePivotTable(Workbook& wb, std::size_t dst_sheet_idx, PivotTable& pt) {
+bool MaterializePivotTable(Workbook& wb, std::size_t dst_sheet_idx, PivotTable& pt,
+                           const PivotTable* previous = nullptr) {
   if (dst_sheet_idx >= wb.sheets.size() || pt.source_sheet_index >= wb.sheets.size()) return false;
   auto rng = CellAddress::ParseRange(pt.source_range);
   if (!rng) return false;
@@ -3263,10 +3266,26 @@ bool MaterializePivotTable(Workbook& wb, std::size_t dst_sheet_idx, PivotTable& 
   if (col_keys.empty()) col_keys.push_back("All");
 
   Worksheet& dst = wb.sheets[dst_sheet_idx];
-  ClearPivotRegion(dst, pt);
-
   const std::uint32_t tr = std::max<std::uint32_t>(1, pt.target_row);
   const std::uint32_t tc = std::max<std::uint32_t>(1, pt.target_col);
+  const auto height = row_keys.size() + 1 + pt.show_grand_totals;
+  const auto width = 1 + (col_keys.size() + (pt.show_grand_totals && !col_cols.empty())) * val_fields.size();
+  if (tr > 1048576 || tc > 16384 || height > 1048577U - tr || width > 16385U - tc) return false;
+
+  // Only cells already owned by this report may be overwritten when its footprint changes.
+  for (const auto& row : dst.rows) {
+    if (row.row_index < tr || row.row_index - tr >= height) continue;
+    for (const auto& cell : row.cells) {
+      if (cell.col < tc || cell.col - tc >= width) continue;
+      if (previous && row.row_index >= previous->target_row &&
+          row.row_index - previous->target_row < previous->last_row_count && cell.col >= previous->target_col &&
+          cell.col - previous->target_col < previous->last_col_count) continue;
+      if (!cell.formula.empty() || !cell.DisplayText().empty()) return false;
+    }
+  }
+  if (previous) ClearPivotRegion(dst, *previous);
+  pt.target_row = tr;
+  pt.target_col = tc;
 
   auto set_styled = [&](std::uint32_t r, std::uint32_t c, const std::string& text,
                         bool bold, const std::string& fill_rgb, bool is_num = false, double num_val = 0.0) {
@@ -3401,9 +3420,7 @@ bool SpreadsheetController::UpdatePivotTable(std::size_t pivot_index, PivotTable
   impl_->PushUndoAndDetach();
   auto& wb = *impl_->doc->AsWorkbook();
   auto& existing = wb.sheets[impl_->active_sheet].pivot_tables[pivot_index];
-  spec.last_row_count = existing.last_row_count;
-  spec.last_col_count = existing.last_col_count;
-  if (!MaterializePivotTable(wb, impl_->active_sheet, spec)) {
+  if (!MaterializePivotTable(wb, impl_->active_sheet, spec, &existing)) {
     impl_->RollbackUndoDetach();
     return false;
   }
@@ -3422,7 +3439,10 @@ bool SpreadsheetController::SetPivotSlicerFilter(std::size_t pivot_index, std::s
   auto& pt = wb.sheets[impl_->active_sheet].pivot_tables[pivot_index];
   if (allowed_values.empty()) pt.filter_selections.erase(field_name);
   else pt.filter_selections[std::move(field_name)] = std::move(allowed_values);
-  MaterializePivotTable(wb, impl_->active_sheet, pt);
+  if (!MaterializePivotTable(wb, impl_->active_sheet, pt, &pt)) {
+    impl_->RollbackUndoDetach();
+    return false;
+  }
   impl_->NotifyDocChanged();
   return true;
 }
@@ -3437,7 +3457,7 @@ std::size_t SpreadsheetController::RefreshAllPivotTables() const {
   std::size_t refreshed = 0;
   for (std::size_t si = 0; si < wb.sheets.size(); ++si) {
     for (auto& pt : wb.sheets[si].pivot_tables) {
-      if (MaterializePivotTable(wb, si, pt)) ++refreshed;
+      if (MaterializePivotTable(wb, si, pt, &pt)) ++refreshed;
     }
   }
   if (refreshed > 0) {

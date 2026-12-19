@@ -569,7 +569,7 @@ std::string NormalizeCsvText(std::string_view raw) {
 } // namespace
 
 OfficeResult<OfficeDocument> OfficeDocument::OpenCsv(std::string_view csv_text, CsvImportOptions options) {
-  const std::string normalized = NormalizeCsvText(csv_text);
+  std::string normalized = NormalizeCsvText(csv_text);
   const char delim = (options.delimiter != '\0') ? options.delimiter : DetectCsvDelimiter(normalized);
 
   OfficeDocument doc = OfficeDocument::CreateWorkbook(
@@ -583,6 +583,7 @@ OfficeResult<OfficeDocument> OfficeDocument::OpenCsv(std::string_view csv_text, 
   }
 
   try {
+    if (normalized.back() == delim) normalized += '\n';
     std::istringstream iss(normalized);
     const rapidcsv::Document rdoc(
         iss,
@@ -600,7 +601,8 @@ OfficeResult<OfficeDocument> OfficeDocument::OpenCsv(std::string_view csv_text, 
       sr.cells.reserve(fields.size());
       for (std::size_t ci = 0; ci < fields.size(); ++ci) {
         const std::string& val = fields[ci];
-        if (val.empty()) continue;
+        // Keep one explicit trailing field so a CSV round trip retains the record width.
+        if (val.empty() && (ci + 1 != fields.size() || fields.size() == 1)) continue;
         const std::uint32_t col_idx = static_cast<std::uint32_t>(ci + 1);
         OfficeCell cell;
         cell.row = row_idx;

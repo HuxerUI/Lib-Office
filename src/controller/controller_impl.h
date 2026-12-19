@@ -70,6 +70,8 @@ struct ControllerImpl {
 
   bool PasteCopiedSheetRange(std::optional<PasteMode> mode);
 
+  bool PasteSheetText(std::string_view text, bool transpose, bool values_only);
+
   bool WriteCell(std::uint32_t row, std::uint32_t col, std::string_view input,
                  std::vector<OfficeRun> runs = {}, bool format_only = false);
 

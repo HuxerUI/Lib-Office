@@ -234,7 +234,19 @@ std::string OfficeController::CopySelectionText() const {
         if (r > r0) tsv += '\n';
         for (std::uint32_t c = c0; c <= eff_c1; ++c) {
           if (c > c0) tsv += '\t';
-          if (const OfficeCell* cell = sh.CellAt(r, c)) tsv += cell->DisplayText();
+          if (const OfficeCell* cell = sh.CellAt(r, c)) {
+            const auto value = cell->DisplayText();
+            if (value.find_first_of("\t\r\n\"") == value.npos) {
+              tsv += value;
+            } else {
+              tsv += '"';
+              for (const char ch : value) {
+                tsv += ch;
+                if (ch == '"') tsv += ch;
+              }
+              tsv += '"';
+            }
+          }
         }
       }
       clip.plain_tsv = tsv;
@@ -286,55 +298,7 @@ bool OfficeController::PasteTextAtSelection(std::string_view text) const {
   }
   if (impl_->doc->AsWord()) return Word().ReplaceSelection(text);
   if (impl_->doc->AsWorkbook()) {
-    const bool is_tsv = (text.find('\t') != std::string_view::npos || text.find('\n') != std::string_view::npos);
-    if (!is_tsv) {
-      return impl_->WriteCell(impl_->active_cell.anchor_row, impl_->active_cell.anchor_col, text);
-    }
-    if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-    const auto& ws0 = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-    const std::uint32_t base_r = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-    const std::uint32_t base_c = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-    if (ws0.protection.enabled) {
-      const OfficeCell* anchor_cell = ws0.CellAt(base_r, base_c);
-      if (!anchor_cell || anchor_cell->locked) return false;
-    }
-    impl_->PushUndoAndDetach();
-    auto& wb = *impl_->doc->AsWorkbook();
-    auto& ws = wb.sheets[impl_->active_sheet];
-    std::uint32_t max_r = base_r;
-    std::uint32_t max_c = base_c;
-    std::size_t lp = 0;
-    std::uint32_t row_off = 0;
-    while (lp <= text.size()) {
-      const std::size_t nl = text.find('\n', lp);
-      std::string_view line = (nl == std::string_view::npos) ? text.substr(lp) : text.substr(lp, nl - lp);
-      if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-      if (nl == std::string_view::npos && line.empty() && row_off > 0) break;
-      std::size_t cp = 0;
-      std::uint32_t col_off = 0;
-      while (cp <= line.size()) {
-        const std::size_t tb = line.find('\t', cp);
-        std::string_view val = (tb == std::string_view::npos) ? line.substr(cp) : line.substr(cp, tb - cp);
-        const std::uint32_t tr = base_r + row_off;
-        const std::uint32_t tc = base_c + col_off;
-        const OfficeCell* ex = ws.CellAt(tr, tc);
-        if (!ws.protection.enabled || (ex && !ex->locked)) {
-          ws.SetCellInput(tr, tc, val);
-        }
-        max_r = std::max(max_r, tr);
-        max_c = std::max(max_c, tc);
-        if (tb == std::string_view::npos) break;
-        cp = tb + 1;
-        ++col_off;
-      }
-      if (nl == std::string_view::npos) break;
-      lp = nl + 1;
-      ++row_off;
-    }
-    wb.RecalculateFormulas();
-    impl_->active_cell = CellSelection{base_r, base_c, max_r, max_c};
-    impl_->NotifyDocChanged();
-    return true;
+    return impl_->PasteSheetText(text, false, false);
   }
   if (impl_->doc->AsPresentation()) {
     return Presentation().EditActiveSlideBody(std::string(text));
