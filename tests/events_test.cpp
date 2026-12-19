@@ -1,4 +1,7 @@
 #include "test_support.h"
+#include "../src/internal/document_save.h"
+
+#include <thread>
 
 #include <huxerui/huxerui.h>
 #include <huxerui/testing/ui_test.h>
@@ -20,6 +23,87 @@ public:
     throw std::runtime_error(stream.Error().message);
   }
 };
+
+TEST_CASE("File reference saves retain grants and stage only provider writes", "[save][reference]") {
+  struct Reference {
+    FileType type = FileType::File;
+    bool writable = true;
+    std::optional<File> local;
+    std::optional<File>& staged;
+    bool accept = true;
+
+    FileType Type() const { return type; }
+
+    bool CanWrite() const { return writable; }
+
+    std::optional<File> AsFile() const { return local; }
+
+    Task<bool> ReplaceWithAsync(File source) const {
+      staged = source;
+      auto result = co_await OfficeDocument::OpenAsync(source);
+      co_return accept && result.Succeeded() && result->Format() == DocumentFormat::Docx;
+    }
+  };
+
+  static TaskScope tasks;
+  Application app([]() -> View {
+    tasks = UseTaskScope();
+    return Text("Save");
+  });
+  UiTest ui(app, {.viewport = {300, 200}});
+  ui.Pump();
+
+  const auto root = std::filesystem::temp_directory_path() / internal::UniqueFileId();
+  const File directory(root.u8string());
+  REQUIRE(directory.CreateDirectory());
+  const auto document = OfficeDocument::CreateWord("Reference");
+  std::optional<File> staged;
+  Reference reference{.staged = staged};
+  auto save = [&] {
+    std::optional<OfficeResult<void>> result;
+    tasks.Launch([&]() -> Task<void> {
+      result = co_await internal::SaveReferenceAsync(document, reference, {}, [&] { return directory; });
+    });
+    ui.PumpUntil([&] {
+      if (!result) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      return result.has_value();
+    }, {.timeout = std::chrono::seconds(10), .step = std::chrono::milliseconds(2)});
+    return std::move(*result);
+  };
+
+  reference.local = directory.Child("local.docx");
+  REQUIRE(reference.local->WriteString("original"));
+  reference.writable = false;
+  CHECK_FALSE(save().Succeeded());
+  CHECK(reference.local->ReadString().Value() == "original");
+  reference.writable = true;
+  REQUIRE(save().Succeeded());
+  CHECK(OfficeDocument::Open(*reference.local).Succeeded());
+  CHECK(reference.local->Delete());
+  reference.local = directory;
+  CHECK_FALSE(save().Succeeded());
+  CHECK_FALSE(staged);
+
+  reference.local.reset();
+  reference.type = FileType::Directory;
+  CHECK_FALSE(save().Succeeded());
+  reference.type = FileType::File;
+  reference.writable = false;
+  CHECK_FALSE(save().Succeeded());
+  CHECK_FALSE(staged);
+  reference.writable = true;
+  REQUIRE(save().Succeeded());
+  REQUIRE(staged);
+  CHECK_FALSE(staged->Exists());
+  staged.reset();
+  reference.accept = false;
+  const auto failed = save();
+  REQUIRE_FALSE(failed.Succeeded());
+  CHECK(failed.Error().code == OfficeErrorCode::IoError);
+  REQUIRE(staged);
+  CHECK_FALSE(staged->Exists());
+  CHECK(std::filesystem::remove(root));
+}
 
 OfficeController session;
 std::vector<std::string> events;

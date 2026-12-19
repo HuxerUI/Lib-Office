@@ -201,11 +201,20 @@ public:
   /// @return Success or OfficeError.
   OfficeResult<void> Save(const File& destination, WriteOptions options = {}) const;
 
-  /// @brief Saves the active document asynchronously on a worker thread and clears IsDirty() on success.
+  /// @brief Saves asynchronously and clears IsDirty() only if the saved document and password are still current.
   /// @param destination Target file path retained by the task.
   /// @param options Packaging options.
   /// @return Task yielding success or OfficeError on the application thread.
   Task<OfficeResult<void>> SaveAsync(File destination, WriteOptions options = {}) const;
+
+  /// @brief Saves the current document through a writable file reference without showing a picker.
+  ///
+  /// Uses the same local or provider replacement semantics as OfficeDocument::SaveAsync(FileReference, WriteOptions).
+  /// IsDirty() is cleared only if the write succeeds and the saved document and password are still current.
+  /// @param destination Writable file reference retained by the task.
+  /// @param options Packaging options. An empty password uses the session password.
+  /// @return Task yielding success or OfficeError on the application thread.
+  Task<OfficeResult<void>> SaveAsync(FileReference destination, WriteOptions options = {}) const;
 
   /// @brief Returns the active session encryption password, or empty when unprotected.
   /// @return Current UTF-8 password applied automatically when saving without an explicit WriteOptions::password.

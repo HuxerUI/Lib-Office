@@ -457,18 +457,23 @@ void TestRunTransactionCommitRollbackNestedAndExceptions() {
 TEST_CASE("ClearOffice saves imports as native documents without overwriting their sources", "[shell][save]") {
   using namespace clear_office;
   for (const auto* input : {"data.csv", "data.TSV"}) {
-    CHECK_FALSE(InPlaceTarget(File(input), DocumentFormat::Xlsx));
+    CHECK_FALSE(CanSaveInPlace(LowerExtension(input), DocumentFormat::Xlsx, true));
     CHECK(SaveName(input, DocumentFormat::Xlsx) == "data.xlsx");
   }
   for (const auto* input : {"notes.md", "notes.MARKDOWN"}) {
-    CHECK_FALSE(InPlaceTarget(File(input), DocumentFormat::Docx));
+    CHECK_FALSE(CanSaveInPlace(LowerExtension(input), DocumentFormat::Docx, true));
     CHECK(SaveName(input, DocumentFormat::Docx) == "notes.docx");
   }
-  CHECK_FALSE(InPlaceTarget(File("report.xlsx"), DocumentFormat::Docx));
-  CHECK_FALSE(InPlaceTarget(std::nullopt, DocumentFormat::Pptx));
-  CHECK(InPlaceTarget(File("report.DOCX"), DocumentFormat::Docx));
-  CHECK(InPlaceTarget(File("report.xlsm"), DocumentFormat::Xlsx));
-  CHECK(InPlaceTarget(File("report.PPTM"), DocumentFormat::Pptx));
+  CHECK_FALSE(CanSaveInPlace("xlsx", DocumentFormat::Docx, true));
+  CHECK_FALSE(CanSaveInPlace("", DocumentFormat::Pptx, true));
+  CHECK_FALSE(CanSaveInPlace("docx", DocumentFormat::Docx, false));
+  CHECK_FALSE(CanSaveInPlace("docx", DocumentFormat::Docx, false, File("report.docx")));
+  CHECK_FALSE(CanSaveInPlace("xlsx", DocumentFormat::Xlsx, true, File("report.csv")));
+  CHECK_FALSE(CanSaveInPlace("md", DocumentFormat::Docx, true, File("report.docx")));
+  CHECK(CanSaveInPlace("docx", DocumentFormat::Docx, true, File("report.DOCX")));
+  CHECK(CanSaveInPlace("xlsx", DocumentFormat::Xlsx, true));
+  CHECK(CanSaveInPlace("xlsm", DocumentFormat::Xlsx, true));
+  CHECK(CanSaveInPlace("pptm", DocumentFormat::Pptx, true));
   CHECK(SaveName("../report.Q1.PPTM", DocumentFormat::Pptx) == "report.Q1.pptm");
   CHECK(SaveName("book", DocumentFormat::Xlsx) == "book.xlsx");
 }

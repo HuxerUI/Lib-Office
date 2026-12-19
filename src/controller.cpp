@@ -352,9 +352,10 @@ OfficeResult<void> OfficeController::Save(const File& destination, WriteOptions 
   return res;
 }
 
-Task<OfficeResult<void>> OfficeController::SaveAsync(File destination,
-                                                     WriteOptions options) const {
-  const OfficeController session = *this;
+namespace {
+
+template <class Destination>
+Task<OfficeResult<void>> SaveSessionAsync(OfficeController session, Destination destination, WriteOptions options) {
   const auto snapshot = internal::ControllerAccess::SharedDoc(session);
   if (!snapshot) {
     co_return OfficeResult<void>::Failure(
@@ -362,9 +363,19 @@ Task<OfficeResult<void>> OfficeController::SaveAsync(File destination,
   }
   const auto password = session.DocumentPassword();
   if (options.password.empty()) options.password = password;
-  auto res = co_await snapshot->SaveAsync(std::move(destination), options);
+  auto res = co_await snapshot->SaveAsync(std::move(destination), std::move(options));
   if (res.Succeeded()) internal::ControllerAccess::MarkSaved(session, snapshot, password);
   co_return res;
+}
+
+} // namespace
+
+Task<OfficeResult<void>> OfficeController::SaveAsync(File destination, WriteOptions options) const {
+  return SaveSessionAsync(*this, std::move(destination), std::move(options));
+}
+
+Task<OfficeResult<void>> OfficeController::SaveAsync(FileReference destination, WriteOptions options) const {
+  return SaveSessionAsync(*this, std::move(destination), std::move(options));
 }
 
 std::string OfficeController::DocumentPassword() const {

@@ -1885,12 +1885,8 @@ std::string ExtensionFromMimeType(std::string_view mime) {
 }
 
 std::string ResolveOfficeExtension(const FileReference& file) {
-  const auto name = file.Name();
-  if (const auto dot = name.rfind('.'); dot != std::string::npos && dot + 1 < name.size()) {
-    std::string ext = name.substr(dot + 1);
-    std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (std::ranges::find(kOfficeExtensions, ext) != kOfficeExtensions.end()) return ext;
-  }
+  const auto ext = clear_office::LowerExtension(file.Name());
+  if (std::ranges::find(kOfficeExtensions, ext) != kOfficeExtensions.end()) return ext;
   if (const auto mime = file.ContentType(); mime && !mime->empty()) {
     return ExtensionFromMimeType(*mime);
   }
@@ -1971,15 +1967,12 @@ StatusToast PrintFailure(print::PrintErrorCode code) {
 }
 
 struct PendingUnlock {
-  std::optional<FileReference> file;
-  std::optional<File> source;
+  std::shared_ptr<const FileReference> file;
   std::string name;
   bool wrong_password = false;
   std::optional<File> draft;
 
-  bool operator==(const PendingUnlock& other) const {
-    return name == other.name && wrong_password == other.wrong_password && source == other.source && draft == other.draft;
-  }
+  bool operator==(const PendingUnlock&) const = default;
 };
 
 Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController session_anchor,
@@ -1996,7 +1989,7 @@ Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController s
     const std::string name = file.Name();
     if (source) {
       const DocumentTabs& list = tabs;
-      const auto existing = std::ranges::find(list, source, &DocumentTab::source);
+      const auto existing = std::ranges::find(list, source, &DocumentTab::LocalSource);
       if (existing != list.end()) {
         active_tab = static_cast<std::size_t>(existing - list.begin());
         status = StatusToast{app::strings::toast_opened, name};
@@ -2026,7 +2019,7 @@ Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController s
     }
     if (!loaded.Succeeded()) {
       if (loaded.Error().code == OfficeErrorCode::EncryptedDocument) {
-        pending_unlock = PendingUnlock{std::move(file), source, name, false};
+        pending_unlock = PendingUnlock{std::make_shared<FileReference>(std::move(file)), name};
         status = std::optional<StatusToast>{};
         break;
       }
@@ -2042,7 +2035,7 @@ Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController s
     controller.RecordRecentDocument(name, rec_path, controller.Format());
     tabs.Update([&](DocumentTabs& list) {
       for (const auto& t : list) t.controller.RecordRecentDocument(name, rec_path, controller.Format());
-      list.push_back({std::move(controller), source});
+      list.push_back({std::move(controller), std::make_shared<FileReference>(std::move(file))});
     });
     active_tab = tabs->size() - 1;
     status = StatusToast{app::strings::toast_opened, name};
@@ -2590,12 +2583,13 @@ View ClearOfficeAppRoot() {
                       DocumentTab tab, bool save_as, bool close_after) {
     if (tab.files->saving) return;
     const auto format = tab.controller.Format();
-    const auto target = save_as ? std::nullopt : clear_office::InPlaceTarget(tab.source, format);
-    if (!target && (!file_picker || !file_picker->CanSaveFiles())) {
+    const bool in_place = !save_as && tab.source && clear_office::CanSaveInPlace(
+        ResolveOfficeExtension(*tab.source), format, tab.source->CanWrite(), tab.LocalSource());
+    if (!in_place && (!file_picker || !file_picker->CanSaveFiles())) {
       status_toast = StatusToast{app::strings::toast_picker_unavailable};
       return;
     }
-    tasks.Launch([tab, target, format, close_after, file_picker, application, resources, doc_tabs,
+    tasks.Launch([tab, in_place, format, close_after, file_picker, application, resources, doc_tabs,
                   status_toast, close_tab_immediately]() -> Task<void> {
       using internal::ControllerAccess;
       const auto& ctrl = tab.controller;
@@ -2603,8 +2597,8 @@ View ClearOfficeAppRoot() {
       std::string name = ctrl.DisplayName();
       try {
         clear_office::SaveGuard guard(*tab.files);
-        if (target) {
-          const auto saved = co_await ctrl.SaveAsync(*target);
+        if (in_place) {
+          const auto saved = co_await ctrl.SaveAsync(*tab.source);
           if (!saved.Succeeded()) {
             status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(saved.Error().code)};
             co_return;
@@ -2653,8 +2647,10 @@ View ClearOfficeAppRoot() {
         co_return;
       }
       const DocumentTabs& list = doc_tabs;
-      if (target) {
-        for (const auto& item : list) item.controller.RecordRecentDocument(name, target->Path(), format);
+      if (in_place) {
+        const auto local = tab.LocalSource();
+        const auto path = local ? local->Path() : name;
+        for (const auto& item : list) item.controller.RecordRecentDocument(name, path, format);
       }
       status_toast = StatusToast{app::strings::toast_saved, name};
       if (ctrl.IsDirty()) co_return;
@@ -2971,14 +2967,15 @@ View ClearOfficeAppRoot() {
         status_toast = StatusToast{app::strings::toast_open_failed, req.name, OfficeErrorText(loaded.Error().code)};
         co_return;
       }
-      DocumentTab tab{session_anchor.CreateSession(), req.source};
+      DocumentTab tab{session_anchor.CreateSession(), req.file};
       internal::ControllerAccess::LoadDocument(tab.controller, std::move(loaded.Value()), req.name,
                                                password, req.draft.has_value());
       tab.controller.SetThemeMode(theme_mode);
       tab.files->draft = req.draft;
       doc_tabs.Update([&](DocumentTabs& list) {
         if (!req.draft) {
-          const auto path = req.source ? req.source->Path() : req.name;
+          const auto local = tab.LocalSource();
+          const auto path = local ? local->Path() : req.name;
           const auto format = tab.controller.Format();
           tab.controller.RecordRecentDocument(req.name, path, format);
           for (const auto& item : list) item.controller.RecordRecentDocument(req.name, path, format);

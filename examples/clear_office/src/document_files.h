@@ -31,8 +31,12 @@ struct TabFiles {
 
 struct DocumentTab {
   OfficeController controller;
-  std::optional<File> source;
+  std::shared_ptr<const huxerui::FileReference> source;
   std::shared_ptr<TabFiles> files = std::make_shared<TabFiles>();
+
+  std::optional<File> LocalSource() const {
+    return source ? source->AsFile() : std::nullopt;
+  }
 
   bool operator==(const DocumentTab&) const = default;
 };
@@ -44,22 +48,33 @@ struct SaveGuard {
   TabFiles& files;
 };
 
-inline std::string NativeExtension(DocumentFormat format, std::string_view name = {}) {
-  std::string ext = format == DocumentFormat::Xlsx ? "xlsx" : format == DocumentFormat::Pptx ? "pptx" : "docx";
-  if (name.size() >= 5 && name[name.size() - 5] == '.') {
-    std::string suffix(name.substr(name.size() - 4));
-    std::ranges::transform(suffix, suffix.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (suffix.back() == 'm' && suffix.compare(0, 3, ext, 0, 3) == 0) return suffix;
-  }
+inline std::string LowerExtension(std::string_view name) {
+  const auto dot = name.rfind('.');
+  if (dot == std::string_view::npos) return {};
+  std::string ext(name.substr(dot + 1));
+  std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   return ext;
 }
 
-inline std::optional<File> InPlaceTarget(const std::optional<File>& source, DocumentFormat format) {
-  if (!source) return std::nullopt;
-  std::string name = source->Name();
-  std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  if (!name.ends_with("." + NativeExtension(format, name))) return std::nullopt;
-  return source;
+inline bool MatchesFormat(std::string_view extension, DocumentFormat format) {
+  switch (format) {
+    case DocumentFormat::Docx: return extension == "docx" || extension == "docm";
+    case DocumentFormat::Xlsx: return extension == "xlsx" || extension == "xlsm";
+    case DocumentFormat::Pptx: return extension == "pptx" || extension == "pptm";
+    default: return false;
+  }
+}
+
+inline std::string NativeExtension(DocumentFormat format, std::string_view name = {}) {
+  const auto ext = LowerExtension(name);
+  if (MatchesFormat(ext, format)) return ext;
+  return format == DocumentFormat::Xlsx ? "xlsx" : format == DocumentFormat::Pptx ? "pptx" : "docx";
+}
+
+inline bool CanSaveInPlace(std::string_view resolved_extension, DocumentFormat format, bool writable,
+                           const std::optional<File>& local = std::nullopt) {
+  if (!writable || !MatchesFormat(resolved_extension, format)) return false;
+  return !local || MatchesFormat(LowerExtension(local->Name()), format);
 }
 
 inline std::string SaveName(std::string name, DocumentFormat format) {

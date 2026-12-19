@@ -1,8 +1,10 @@
+#include <huxerui/app.h>
 #include <huxerui/office/document.h>
 #include <huxerui/office/export.h>
 #include <huxerui/office/package.h>
 
 #include "internal/comments.h"
+#include "internal/document_save.h"
 #include "internal/document_text.h"
 #include "internal/number_format.h"
 #include "internal/formula_engine.h"
@@ -1336,6 +1338,12 @@ Task<OfficeResult<void>> OfficeDocument::SaveAsync(File destination,
          {}, std::nullopt});
   }
   co_return OfficeResult<void>::Success();
+}
+
+Task<OfficeResult<void>> OfficeDocument::SaveAsync(FileReference destination, WriteOptions options) const {
+  return internal::SaveReferenceAsync(*this, std::move(destination), std::move(options), [] {
+    return UseApplication().Directories().temporary_directory;
+  });
 }
 
 } // namespace huxerui::office

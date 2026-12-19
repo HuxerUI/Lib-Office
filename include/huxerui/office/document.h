@@ -266,7 +266,7 @@ public:
   OfficeResult<Bytes> SaveToBytes(WriteOptions options = {}) const;
 
   /// @brief Serializes and writes this document to a local file synchronously.
-  /// @param destination Target file path whose parent directory must exist.
+  /// @param destination Target file path. Missing parent directories are created as needed.
   /// @param options Packaging options.
   /// @return Success or OfficeError.
   OfficeResult<void> Save(const File& destination, WriteOptions options = {}) const;
@@ -276,6 +276,16 @@ public:
   /// @param options Packaging options.
   /// @return Task yielding success or OfficeError on the application thread.
   Task<OfficeResult<void>> SaveAsync(File destination, WriteOptions options = {}) const;
+
+  /// @brief Writes an OOXML package to an existing writable file reference.
+  ///
+  /// A local path is replaced atomically while the reference retains its access grant. For a provider
+  /// without a path, the task stages the package in the application's temporary directory and calls
+  /// FileReference::ReplaceWithAsync(). Provider replacement can leave partial content on failure.
+  /// @param destination Writable file reference retained through completion. No picker is presented.
+  /// @param options Packaging and encryption options.
+  /// @return Task yielding success or OfficeError for an invalid target, serialization failure or I/O error.
+  Task<OfficeResult<void>> SaveAsync(FileReference destination, WriteOptions options = {}) const;
 
   bool operator==(const OfficeDocument& other) const {
     return content_ == other.content_ && producer_ == other.producer_ && metadata_ == other.metadata_ &&

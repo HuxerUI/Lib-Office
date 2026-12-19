@@ -31,7 +31,7 @@ This repository also ships **ClearOffice / 清办** ([`examples/clear_office`](e
 
 ### Saving and recovery
 
-`Ctrl+S` saves a local Office document in place. For a new or recovered document, ClearOffice opens the save dialog. CSV and TSV imports save as `.xlsx` and Markdown imports save as `.docx`, preserving the source files.
+`Ctrl+S` saves a writable Office document back to its original location, including a document provider that exposes no local path. For a new, recovered or read-only document, ClearOffice opens the save dialog. CSV and TSV imports save as `.xlsx` and Markdown imports save as `.docx`, preserving the source files.
 
 `Ctrl+Shift+S` always opens Save As. The system picker reports success without returning the destination path, so subsequent saves ask for a destination again. Cancelling the dialog keeps unsaved changes.
 
@@ -219,6 +219,7 @@ OfficeResult<double> SumColumnB(const huxerui::File& path) {
 ## Session Model, Transactions & Events
 
 - [`OfficeController`](include/huxerui/office/controller.h) owns the active document, undo/redo history, search state, and view state. Copies share a session; call `CreateSession()` for independent tabs.
+- Pass a writable `FileReference` to `OfficeDocument::SaveAsync()` or `OfficeController::SaveAsync()` to save without a picker. Local files use atomic replacement. For references without a local path, the SDK copies a staged file through `ReplaceWithAsync()`. A provider failure can leave partial content, so retain your recovery draft until the save succeeds.
 - Use `RunTransaction()` to group multiple mutations into a single atomic undo step with automatic rollback on `false` return or exception.
 - Use `.Word()`, `.Spreadsheet()`, or `.Presentation()` for format-specific commands, and `Document()->AsWord()` / `AsWorkbook()` / `AsPresentation()` to inspect the underlying model.
 - Mount handlers on views with `.On<OfficeEvents::DocumentChanged>(...)`, `CellEdited`, `CellSelected`, `SheetChanged`, `SlideChanged`, `OutlineSelected`, and `LinkActivated` (see [`view.h`](include/huxerui/office/view.h)).
