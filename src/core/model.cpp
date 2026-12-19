@@ -608,7 +608,7 @@ OfficeResult<OfficeDocument> OfficeDocument::OpenCsv(std::string_view csv_text, 
         cell.row = row_idx;
         cell.col = col_idx;
         cell.ref = CellAddress::Format(row_idx, col_idx);
-        if (options.interpret_formulas && val.front() == '=' && val.size() > 1) {
+        if (options.interpret_formulas && val.size() > 1 && val.front() == '=') {
           has_formulas = true;
           cell.type = CellValueType::Formula;
           cell.formula = val.substr(1);
@@ -624,7 +624,8 @@ OfficeResult<OfficeDocument> OfficeDocument::OpenCsv(std::string_view csv_text, 
           } else {
             char* endp = nullptr;
             const double dv = std::strtod(val.c_str(), &endp);
-            if (endp != val.c_str() && endp && *endp == '\0' && std::isfinite(dv)) {
+            const bool padded = val.size() > 1 && val[0] == '0' && val[1] >= '0' && val[1] <= '9';
+            if (!padded && endp != val.c_str() && endp && *endp == '\0' && std::isfinite(dv)) {
               cell.type = CellValueType::Number;
               cell.numeric_value = dv;
               cell.raw_value = val;

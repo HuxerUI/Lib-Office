@@ -450,4 +450,15 @@ TEST_CASE("Quoted TSV survives plain and transposed paste without overwriting th
   CHECK(pasted.CellByRef("B6")->raw_value == "end");
 }
 
+TEST_CASE("CSV import retains padded identifiers without treating a trailing blank as a formula", "[scenario][A02-05][X06-08]") {
+  const auto doc = OfficeDocument::OpenCsv("0012,0.25,=1+2,\n", {.interpret_formulas = true});
+  REQUIRE(doc.Succeeded());
+  const auto& sheet = doc->AsWorkbook()->sheets.at(0);
+  CHECK(sheet.CellAt(1, 1)->type == CellValueType::String);
+  CHECK(sheet.CellAt(1, 1)->raw_value == "0012");
+  CHECK(sheet.CellAt(1, 2)->numeric_value == 0.25);
+  CHECK(sheet.CellAt(1, 3)->formula == "1+2");
+  CHECK(sheet.CellAt(1, 4));
+}
+
 } // namespace
