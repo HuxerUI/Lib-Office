@@ -1,7 +1,7 @@
 #include "compat_support.h"
 
-#include "internal/microtex_backend.h"
-#include "internal/para_layout.h"
+#include "render/microtex_backend.h"
+#include "render/para_layout.h"
 
 #include <atomic>
 #include <chrono>

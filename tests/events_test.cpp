@@ -1,8 +1,8 @@
 #include "test_support.h"
-#include "../src/internal/controller_access.h"
-#include "../src/internal/cell_text_editor.h"
-#include "../src/internal/slide_text_editor.h"
-#include "../src/internal/document_save.h"
+#include "controller/controller_access.h"
+#include "editor/cell_text_editor.h"
+#include "editor/slide_text_editor.h"
+#include "core/document_save.h"
 
 #include <filesystem>
 #include <thread>

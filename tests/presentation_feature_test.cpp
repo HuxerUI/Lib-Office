@@ -1,8 +1,8 @@
 #include "test_support.h"
 
-#include "internal/rich_text.h"
-#include "internal/slide_theme.h"
-#include "internal/zip.h"
+#include "editor/rich_text.h"
+#include "render/slide_theme.h"
+#include "ooxml/zip.h"
 
 #include <huxerui/paint.h>
 

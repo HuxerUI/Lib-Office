@@ -1,9 +1,9 @@
 #include "test_support.h"
 #include "../examples/clear_office/src/document_files.h"
-#include "internal/paint.h"
-#include "internal/video.h"
-#include "internal/view_chrome.h"
-#include "internal/zip.h"
+#include "render/paint.h"
+#include "core/video.h"
+#include "view/view_chrome.h"
+#include "ooxml/zip.h"
 
 #include <chrono>
 #include <cmath>

@@ -2,8 +2,8 @@
 
 #include <huxerui/office.h>
 
-#include "../../../src/internal/controller_access.h"
-#include "../../../src/internal/temporary_file.h"
+#include "../../../src/controller/controller_access.h"
+#include "../../../src/core/temporary_file.h"
 
 #include <algorithm>
 #include <cctype>

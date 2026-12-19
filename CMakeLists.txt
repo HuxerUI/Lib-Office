@@ -174,6 +174,7 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPIL
         endif ()
         if (TARGET HuxerUI::testing)
             add_executable(huxerui_office_event_tests tests/events_test.cpp)
+            target_include_directories(huxerui_office_event_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
             huxerui_use_library(huxerui_office_event_tests TARGET HuxerUI::Office)
             target_link_libraries(huxerui_office_event_tests PRIVATE HuxerUI::huxerui_static HuxerUI::testing Catch2::Catch2WithMain)
             # The native selection menu reads the SDK strings from the same package as the Office UI.

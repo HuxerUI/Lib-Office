@@ -1,9 +1,9 @@
 #include <huxerui/office.h>
 
-#include "internal/number_format.h"
-#include "internal/ooxml_crypto.h"
-#include "internal/word_fields.h"
-#include "internal/zip.h"
+#include "spreadsheet/number_format.h"
+#include "ooxml/ooxml_crypto.h"
+#include "core/word_fields.h"
+#include "ooxml/zip.h"
 #include "test_support.h"
 
 #include <chrono>

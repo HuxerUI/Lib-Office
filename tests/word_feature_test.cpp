@@ -1,7 +1,7 @@
 #include "test_support.h"
 
-#include "internal/para_layout.h"
-#include "internal/text_util.h"
+#include "render/para_layout.h"
+#include "core/text_util.h"
 
 #include <filesystem>
 #include <string>
