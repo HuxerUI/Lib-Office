@@ -174,14 +174,17 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPIL
         endif ()
         if (TARGET HuxerUI::testing)
             add_executable(huxerui_office_event_tests
-                    tests/events_test.cpp
-                    tests/clear_office_test.cpp
+                    # Only the example components need code generation. Test fixtures create their own UI roots.
+                    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/tests/events_test.cpp>"
+                    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/tests/clear_office_test.cpp>"
+                    examples/clear_office/src/title_bar.cpp
                     examples/clear_office/src/document_actions.cpp
                     examples/clear_office/src/document_session.cpp
                     examples/clear_office/src/demo/word.cpp
                     examples/clear_office/src/demo/spreadsheet.cpp
                     examples/clear_office/src/demo/presentation.cpp)
             target_include_directories(huxerui_office_event_tests PRIVATE examples/clear_office/src)
+            huxerui_enable_codegen(huxerui_office_event_tests)
             huxerui_add_resources(huxerui_office_event_tests ROOT examples/clear_office/resources NAMESPACE app)
             target_include_directories(huxerui_office_event_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
             huxerui_use_library(huxerui_office_event_tests TARGET HuxerUI::Office)

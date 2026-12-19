@@ -1,5 +1,5 @@
 #include "ui_test_support.h"
-#include "document_actions.h"
+#include "shell.h"
 
 #include <filesystem>
 #include <thread>
@@ -24,11 +24,11 @@ TEST_CASE("ClearOffice demos build with localized formulas, media and editable s
     resources = UseService<Resources>();
     return Text("Demo");
   });
-  UiTest ui(application, {.viewport = {640, 480}, .resource_provider = std::make_shared<OfficeResources>()});
-  ui.Pump();
   for (const auto* locale : {"en-US", "zh-CN"}) {
     CAPTURE(locale);
-    ui.UpdateResourceConfiguration({.locale = Locale::FromLanguageTag(locale)});
+    UiTest ui(application, {.viewport = {640, 480},
+                            .resources = {.locale = Locale::FromLanguageTag(locale)},
+                            .resource_provider = std::make_shared<OfficeResources>()});
     ui.Pump();
     const auto word = BuildDemoWordDoc(*resources);
     REQUIRE(word.Media().size() == 1);
@@ -36,6 +36,7 @@ TEST_CASE("ClearOffice demos build with localized formulas, media and editable s
     const auto excel = BuildDemoWorkbook(*resources);
     const auto& sheets = excel.AsWorkbook()->sheets;
     REQUIRE(sheets.size() == 5);
+    CHECK(sheets[3].name == (std::string(locale) == "zh-CN" ? "明细台账（5,000 行）" : "Ledger (5,000 Rows)"));
     REQUIRE(sheets[4].pivot_tables.size() == 1);
     CHECK(sheets[4].pivot_tables.front().source_range == sheets[3].auto_filter_ref);
     CHECK(sheets[3].rows.size() == 5001);
@@ -48,8 +49,8 @@ TEST_CASE("ClearOffice demos build with localized formulas, media and editable s
     CHECK(slides[4].transition == SlideTransitionEffect::Morph);
     CHECK(std::ranges::any_of(slides[2].elements, [](const auto& e) { return e.smart_art.has_value(); }));
     CHECK(std::ranges::count(slides[6].elements, SlideShapeKind::Connector, &SlideElement::shape_kind) == 2);
+    resources.reset();
   }
-  resources.reset();
 }
 
 TEST_CASE("Tab identities survive asynchronous closes and keep window prompts on the right document", "[clear][tabs]") {
@@ -118,7 +119,7 @@ TEST_CASE("Draft recovery can be retried after failure, cancellation or a wrong 
   Application application([]() -> View {
     host = UseDocumentActions();
     return Text("Recovery");
-  }, {.application_hooks = {InstallFileActivation}});
+  }, {.show_debug_overlay = false, .application_hooks = {InstallFileActivation}});
   UiTest ui(application, {.viewport = {640, 480}, .resource_provider = std::make_shared<OfficeResources>()});
   ui.Pump();
   const auto actions = *host;
@@ -166,7 +167,7 @@ TEST_CASE("Print and PDF preparation commit the active spreadsheet draft", "[cle
   Application application([]() -> View {
     host = UseDocumentActions();
     return Text("Output");
-  }, {.application_hooks = {InstallFileActivation}});
+  }, {.show_debug_overlay = false, .application_hooks = {InstallFileActivation}});
   UiTest ui(application, {.viewport = {640, 480}, .resource_provider = std::make_shared<OfficeResources>()});
   ui.Pump();
   const auto actions = *host;
@@ -179,6 +180,49 @@ TEST_CASE("Print and PDF preparation commit the active spreadsheet draft", "[cle
   CHECK_FALSE(internal::ControllerAccess::CellEdit(ctrl));
   CHECK(ctrl.ExportPdfToBytes().Succeeded());
   host.reset();
+}
+
+TEST_CASE("Desktop and compact title menus create and select the same document kinds", "[clear][title]") {
+  static std::optional<DocumentActions> host;
+  static bool compact;
+  Application application([]() -> View {
+    host = UseDocumentActions();
+    if (host->session.Tabs().empty()) host->Create(DocumentFormat::Docx);
+    ShellPanels panels{UseState(false), UseState(false), UseState(false)};
+    const auto mode = compact ? OfficeThemeMode::Dark : OfficeThemeMode::Light;
+    const auto viewport = compact ? ViewportClass::Compact : ViewportClass::Expanded;
+    return Column {
+      OfficeTitleBar(*host, panels, ResolveShellPalette(mode, DocumentFormat::Docx), viewport, {}),
+      Spacer(),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+  }, {.show_debug_overlay = false, .application_hooks = {InstallFileActivation}});
+  for (const bool small : {false, true}) {
+    compact = small;
+    CAPTURE(small);
+    UiTest ui(application, {.viewport = {small ? 400.0F : 1280.0F, 640},
+                            .resources = {.locale = Locale::FromLanguageTag(small ? "zh-CN" : "en-US")},
+                            .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    const auto button = ui.Find(UiSelector::Key(small ? "clear.mobile.doc_switcher" : "clear.tabs.new"));
+    REQUIRE(button.Exists());
+    button.Tap();
+    ui.PumpAndSettle();
+    const auto create = ui.Find(UiSelector::Text(small ? "新建电子表格 (.xlsx)" : "New Spreadsheet (.xlsx)"));
+    REQUIRE(create.Exists());
+    create.Tap();
+    ui.PumpAndSettle();
+    REQUIRE(host->session.Tabs().size() == 2);
+    CHECK(host->session.Tabs()[host->session.ActiveIndex()].controller.Format() == DocumentFormat::Xlsx);
+    if (small) {
+      ui.Find(UiSelector::Key("clear.mobile.more")).Tap();
+      ui.PumpAndSettle();
+      CHECK(host->resources->GetString(app::strings::action_export_pdf) == "导出 PDF");
+      CHECK(ui.Find(UiSelector::Key("clear.mobile.more_popup")).Exists());
+      CHECK(ui.Find(UiSelector::Text("Export PDF")).Count() == 0);
+      CHECK(ui.Find(UiSelector::Text("导出 PDF")).Exists());
+    }
+    host.reset();
+  }
 }
 
 } // namespace

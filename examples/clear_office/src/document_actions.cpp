@@ -408,6 +408,14 @@ void DocumentActions::Save(TabId id, bool save_as, CloseTarget close_after) cons
   tasks.Launch(SaveDocument(*this, tab, in_place, close_after));
 }
 
+bool DocumentActions::CanStepHistory(const OfficeController& controller, bool redo) {
+  return internal::ControllerAccess::CanStepHistory(controller, redo);
+}
+
+void DocumentActions::StepHistory(const OfficeController& controller, bool redo) {
+  internal::ControllerAccess::StepHistory(controller, redo);
+}
+
 bool DocumentActions::PrepareOutput(const OfficeController& controller) const {
   if (internal::ControllerAccess::CommitCellEdit(controller)) return true;
   status_toast = StatusToast{app::strings::toast_cell_edit_invalid};

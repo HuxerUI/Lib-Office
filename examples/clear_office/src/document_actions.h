@@ -74,6 +74,10 @@ struct DocumentActions {
 
   void Save(TabId id, bool save_as = false, CloseTarget close_after = CloseTarget::None) const;
 
+  static bool CanStepHistory(const OfficeController& controller, bool redo);
+
+  static void StepHistory(const OfficeController& controller, bool redo);
+
   bool PrepareOutput(const OfficeController& controller) const;
 
   void Print(const OfficeController& controller) const;
