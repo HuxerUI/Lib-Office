@@ -18,7 +18,8 @@ std::string EscapeMdCell(std::string_view s) {
   std::string out;
   out.reserve(s.size() + 8);
   for (char c : s) {
-    if (c == '|') out.append("\\|");
+    if (c == '\\') out.append("\\\\");
+    else if (c == '|') out.append("\\|");
     else if (c == '\r') continue;
     else if (c == '\n') out.append("<br>");
     else out.push_back(c);
@@ -378,6 +379,7 @@ public:
     }
     AppendText(p.PlainText(), md);
     chunk_.has_image |= !p.image_ids.empty();
+    chunk_.has_formula |= !p.math_expressions.empty();
     return true;
   }
 
@@ -532,7 +534,11 @@ DocumentChunk SlideChunk(const Slide& slide, const OfficeDocument* doc, const Ch
       chunk.has_table = true;
       chunk.markdown += RenderTableMd(*el.table, false);
     } else {
-      for (const auto& p : el.paragraphs) chunk.markdown.append(RenderParagraphMd(p, doc, {})).push_back('\n');
+      for (const auto& p : el.paragraphs) {
+        chunk.has_formula |= !p.math_expressions.empty();
+        chunk.has_image |= !p.image_ids.empty();
+        chunk.markdown.append(RenderParagraphMd(p, doc, {})).push_back('\n');
+      }
     }
     for (const auto& child : el.children) self(self, child);
   };

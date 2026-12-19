@@ -146,6 +146,7 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPIL
                 tests/scenarios/packages.cpp
                 tests/scenarios/sessions.cpp
                 tests/scenarios/word.cpp
+                tests/scenarios/output.cpp
                 tests/shell_feature_test.cpp)
         target_compile_features(huxerui_office_tests PRIVATE cxx_std_20)
         target_include_directories(huxerui_office_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
