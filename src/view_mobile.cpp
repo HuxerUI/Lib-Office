@@ -1,6 +1,7 @@
 #include "internal/view_mobile.h"
 
 #include "internal/controller_access.h"
+#include "internal/text_format_actions.h"
 #include "internal/document_text.h"
 #include "internal/view_chrome.h"
 #include "internal/view_surfaces.h"
@@ -39,13 +40,10 @@ namespace strings = huxerui_office::strings;
 
 namespace {
 
-struct ActiveTextStyleState {
-  bool bold = false;
-  bool italic = false;
-  bool underline = false;
-  bool strikethrough = false;
-  double font_size_pt = 11.0;
-};
+std::string FontSizeLabel(const OfficeRun& style, DocumentFormat format) {
+  const auto size = style.font_size_pt.value_or(format == DocumentFormat::Pptx ? 18.0 : 11.0);
+  return std::to_string(static_cast<int>(std::round(size))) + " pt";
+}
 
 Indication TouchRipple(const OfficePalette& pal, bool accented = false) {
   const Color tint = accented ? Color::Rgb(255, 255, 255, 0.22F)
@@ -79,98 +77,6 @@ ThemeDefinition MakeSheetTheme(const OfficePalette& pal) {
   };
   def.Set(std::move(popup_style));
   return def;
-}
-
-ActiveTextStyleState ReadActiveTextStyle(const OfficeController& ctrl) {
-  ActiveTextStyleState st;
-  const DocumentFormat fmt = ctrl.Format();
-  if (fmt == DocumentFormat::Docx) {
-    const OfficeRun run = ctrl.Word().ActiveRunStyle();
-    st.bold = run.bold;
-    st.italic = run.italic;
-    st.underline = run.underline;
-    st.strikethrough = run.strikethrough;
-    st.font_size_pt = run.font_size_pt.value_or(11.0);
-  } else if (fmt == DocumentFormat::Xlsx) {
-    const OfficeDocument* doc = ctrl.Document();
-    const Workbook* wb = doc ? doc->AsWorkbook() : nullptr;
-    const std::size_t si = ctrl.Spreadsheet().ActiveSheetIndex();
-    const CellSelection sel = ctrl.Spreadsheet().ActiveCellSelection();
-    if (wb && si < wb->sheets.size()) {
-      if (const OfficeCell* c = wb->sheets[si].CellAt(sel.anchor_row, sel.anchor_col)) {
-        st.bold = c->bold;
-        st.italic = c->italic;
-        st.underline = c->underline;
-        st.font_size_pt = c->font_size_pt.value_or(11.0);
-      }
-    }
-    if (const auto* edit = ControllerAccess::CellEdit(ctrl); edit && edit->CanFormat()) {
-      const auto style = edit->ActiveStyle();
-      st.bold = style.bold;
-      st.italic = style.italic;
-      st.underline = style.underline;
-      if (style.font_size_pt) st.font_size_pt = *style.font_size_pt;
-    }
-  } else if (fmt == DocumentFormat::Pptx) {
-    const auto style = ControllerAccess::ActiveSlideStyle(ctrl);
-    st.font_size_pt = style.run.font_size_pt.value_or(18.0);
-    st.bold = style.run.bold;
-    st.italic = style.run.italic;
-    st.underline = style.run.underline;
-  }
-  return st;
-}
-
-void ApplyTextFormatToggle(const OfficeController& ctrl, int kind) {
-  const DocumentFormat fmt = ctrl.Format();
-  if (fmt == DocumentFormat::Docx) {
-    if (kind == 0) ctrl.Word().ToggleBold();
-    else if (kind == 1) ctrl.Word().ToggleItalic();
-    else if (kind == 2) ctrl.Word().ToggleUnderline();
-    else if (kind == 3) ctrl.Word().ToggleStrike();
-  } else if (fmt == DocumentFormat::Xlsx) {
-    if (kind == 0) ctrl.Spreadsheet().ToggleActiveCellBold();
-    else if (kind == 1) ctrl.Spreadsheet().ToggleActiveCellItalic();
-    else if (kind == 2) ctrl.Spreadsheet().ToggleActiveCellUnderline();
-  } else if (fmt == DocumentFormat::Pptx) {
-    if (kind == 0) ControllerAccess::FormatSlideText(ctrl, SlideTextToggle::Bold);
-    else if (kind == 1) ControllerAccess::FormatSlideText(ctrl, SlideTextToggle::Italic);
-    else if (kind == 2) ControllerAccess::FormatSlideText(ctrl, SlideTextToggle::Underline);
-  }
-}
-
-void ApplyFontSizeDelta(const OfficeController& ctrl, double delta) {
-  const DocumentFormat fmt = ctrl.Format();
-  const double cur = ReadActiveTextStyle(ctrl).font_size_pt;
-  if (fmt == DocumentFormat::Docx) {
-    ctrl.Word().AdjustFontSize(delta);
-  } else if (fmt == DocumentFormat::Xlsx) {
-    ctrl.Spreadsheet().SetActiveCellFontSize(std::clamp(cur + delta, 8.0, 72.0));
-  } else if (fmt == DocumentFormat::Pptx) {
-    ControllerAccess::FormatSlideText(ctrl, SlideTextToggle::None, {.font_size_pt = std::clamp(cur + delta, 10.0, 96.0)});
-  }
-}
-
-void ApplyTextColorHex(const OfficeController& ctrl, std::string rgb) {
-  const DocumentFormat fmt = ctrl.Format();
-  if (fmt == DocumentFormat::Docx) {
-    ctrl.Word().SetColor(std::move(rgb));
-  } else if (fmt == DocumentFormat::Xlsx) {
-    ctrl.Spreadsheet().SetActiveCellTextColor(std::move(rgb));
-  } else if (fmt == DocumentFormat::Pptx) {
-    ControllerAccess::FormatSlideText(ctrl, SlideTextToggle::None, {.text_rgb = std::move(rgb)});
-  }
-}
-
-void ApplyAlign(const OfficeController& ctrl, ParagraphAlign align) {
-  const DocumentFormat fmt = ctrl.Format();
-  if (fmt == DocumentFormat::Docx) {
-    ctrl.Word().SetAlign(align);
-  } else if (fmt == DocumentFormat::Xlsx) {
-    ctrl.Spreadsheet().SetActiveCellAlign(align);
-  } else if (fmt == DocumentFormat::Pptx) {
-    ControllerAccess::FormatSlideText(ctrl, SlideTextToggle::None, {.align = align});
-  }
 }
 
 View SheetContentContainer(const BottomSheetContext& sheet, std::string title, std::string done_label,
@@ -252,14 +158,14 @@ View TouchListRow(std::string label, IconKind icon, const OfficePalette& pal,
 View FormatBottomSheetBody(BottomSheetContext sheet, OfficeController controller) {
   const DocumentFormat fmt = controller.Format();
   const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
-  const ActiveTextStyleState style_st = ReadActiveTextStyle(controller);
+  const auto style_st = TextFormatActions(controller).ActiveRun();
 
   Views body;
   body.Add(
       Row {
-        TouchActionTile("B", IconKind::Brush, pal, [controller] { ApplyTextFormatToggle(controller, 0); }, style_st.bold),
-        TouchActionTile("I", IconKind::Brush, pal, [controller] { ApplyTextFormatToggle(controller, 1); }, style_st.italic),
-        TouchActionTile("U", IconKind::Brush, pal, [controller] { ApplyTextFormatToggle(controller, 2); }, style_st.underline),
+        TouchActionTile("B", IconKind::Brush, pal, [controller] { TextFormatActions(controller).Toggle(TextToggle::Bold); }, style_st.bold),
+        TouchActionTile("I", IconKind::Brush, pal, [controller] { TextFormatActions(controller).Toggle(TextToggle::Italic); }, style_st.italic),
+        TouchActionTile("U", IconKind::Brush, pal, [controller] { TextFormatActions(controller).Toggle(TextToggle::Underline); }, style_st.underline),
       }.With(Spacing(8.0F)));
 
   body.Add(
@@ -268,12 +174,12 @@ View FormatBottomSheetBody(BottomSheetContext sheet, OfficeController controller
             .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::Medium), pal.ink})
             .With(Grow()),
         MiniToggle("-", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                   [controller] { ApplyFontSizeDelta(controller, -1.0); }, 38.0F),
-        Text(std::to_string(static_cast<int>(std::round(style_st.font_size_pt))) + " pt")
+                   [controller] { TextFormatActions(controller).AdjustFontSize(-1.0); }, 38.0F),
+        Text(FontSizeLabel(style_st, controller.Format()))
             .Style(TextStyle{Font::System(13.0F).WithWeight(FontWeight::SemiBold), pal.ink})
             .With(Padding(EdgeInsets::Symmetric(10.0F, 0.0F))),
         MiniToggle("+", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                   [controller] { ApplyFontSizeDelta(controller, 1.0); }, 38.0F),
+                   [controller] { TextFormatActions(controller).AdjustFontSize(1.0); }, 38.0F),
       }.With(CrossAlign(CrossAxisAlignment::Center),
              Padding(EdgeInsets::Symmetric(12.0F, 8.0F)),
              Background(pal.surface_alt),
@@ -281,9 +187,9 @@ View FormatBottomSheetBody(BottomSheetContext sheet, OfficeController controller
 
   body.Add(
       Row {
-        TouchActionTile("L", IconKind::AlignLeft, pal, [controller] { ApplyAlign(controller, ParagraphAlign::Left); }),
-        TouchActionTile("C", IconKind::AlignCenter, pal, [controller] { ApplyAlign(controller, ParagraphAlign::Center); }),
-        TouchActionTile("R", IconKind::AlignRight, pal, [controller] { ApplyAlign(controller, ParagraphAlign::Right); }),
+        TouchActionTile("L", IconKind::AlignLeft, pal, [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Left); }),
+        TouchActionTile("C", IconKind::AlignCenter, pal, [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Center); }),
+        TouchActionTile("R", IconKind::AlignRight, pal, [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Right); }),
       }.With(Spacing(8.0F)));
 
   static constexpr std::array<std::pair<const char*, Color>, 6> kSwatches = {{
@@ -306,7 +212,7 @@ View FormatBottomSheetBody(BottomSheetContext sheet, OfficeController controller
             CornerRadius(14.0F),
             TouchRipple(pal, true),
             PointerCursor(PointerCursorKind::Hand))
-            .OnClick([controller, h] { ApplyTextColorHex(controller, h); }));
+            .OnClick([controller, h] { TextFormatActions(controller).SetColor(h); }));
   }
   body.Add(Row { std::move(sw_row) }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)));
 
@@ -576,7 +482,7 @@ std::vector<OfficeMenuOption> BuildMediumFileMenuOptions(const OfficeController&
 View FormatPopupCard(PopupContext ctx, OfficeController controller) {
   const DocumentFormat fmt = controller.Format();
   const OfficePalette pal = PaletteFor(fmt, controller.ThemeMode());
-  const ActiveTextStyleState style_st = ReadActiveTextStyle(controller);
+  const auto style_st = TextFormatActions(controller).ActiveRun();
 
   static constexpr std::array<std::pair<const char*, Color>, 6> kSwatches = {{
       {"111827", Color::Rgb(17, 24, 39)},
@@ -598,7 +504,7 @@ View FormatPopupCard(PopupContext ctx, OfficeController controller) {
             CornerRadius(12.0F),
             TouchRipple(pal, true),
             PointerCursor(PointerCursorKind::Hand))
-            .OnClick([controller, h] { ApplyTextColorHex(controller, h); }));
+            .OnClick([controller, h] { TextFormatActions(controller).SetColor(h); }));
   }
 
   Views body;
@@ -615,17 +521,17 @@ View FormatPopupCard(PopupContext ctx, OfficeController controller) {
   body.Add(Row {
     Text(Tr(strings::mob_font_size)).Style(TextStyle{Font::System(12.0F), pal.ink_secondary}).With(Grow()),
     MiniToggle("-", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-               [controller] { ApplyFontSizeDelta(controller, -1.0); }, 34.0F),
-    Text(std::to_string(static_cast<int>(std::round(style_st.font_size_pt))) + " pt")
+               [controller] { TextFormatActions(controller).AdjustFontSize(-1.0); }, 34.0F),
+    Text(FontSizeLabel(style_st, controller.Format()))
         .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink})
         .With(Padding(EdgeInsets::Symmetric(8.0F, 0.0F))),
     MiniToggle("+", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-               [controller] { ApplyFontSizeDelta(controller, 1.0); }, 34.0F),
+               [controller] { TextFormatActions(controller).AdjustFontSize(1.0); }, 34.0F),
   }.With(CrossAlign(CrossAxisAlignment::Center)));
   body.Add(Row {
-    TouchActionTile("L", IconKind::AlignLeft, pal, [controller] { ApplyAlign(controller, ParagraphAlign::Left); }),
-    TouchActionTile("C", IconKind::AlignCenter, pal, [controller] { ApplyAlign(controller, ParagraphAlign::Center); }),
-    TouchActionTile("R", IconKind::AlignRight, pal, [controller] { ApplyAlign(controller, ParagraphAlign::Right); }),
+    TouchActionTile("L", IconKind::AlignLeft, pal, [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Left); }),
+    TouchActionTile("C", IconKind::AlignCenter, pal, [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Center); }),
+    TouchActionTile("R", IconKind::AlignRight, pal, [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Right); }),
   }.With(Spacing(6.0F)));
   body.Add(Row { std::move(sw_row) }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)));
   if (fmt == DocumentFormat::Xlsx) {
@@ -836,7 +742,7 @@ View CompactImeAccessoryBarInner(OfficeController controller) {
   auto ime_ins_anchor = UseViewHandle();
   auto win = UseWindow();
 
-  const ActiveTextStyleState style_st = ReadActiveTextStyle(controller);
+  const auto style_st = TextFormatActions(controller).ActiveRun();
   auto ime_text_btn = [&](std::string key, std::string label, bool active, FontWeight weight,
                           FontSlant slant, TextDecoration deco, std::function<void()> on_tap,
                           float min_w = 34.0F) {
@@ -907,24 +813,24 @@ View CompactImeAccessoryBarInner(OfficeController controller) {
       ime_ins_anchor));
   tools.Add(Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(pal.hairline)));
   tools.Add(ime_text_btn("office.mobile.ime.bold", "B", style_st.bold, FontWeight::Bold, FontSlant::Normal,
-                         TextDecoration::None, [controller] { ApplyTextFormatToggle(controller, 0); }, 32.0F));
+                         TextDecoration::None, [controller] { TextFormatActions(controller).Toggle(TextToggle::Bold); }, 32.0F));
   tools.Add(ime_text_btn("office.mobile.ime.italic", "I", style_st.italic, FontWeight::SemiBold, FontSlant::Italic,
-                         TextDecoration::None, [controller] { ApplyTextFormatToggle(controller, 1); }, 32.0F));
+                         TextDecoration::None, [controller] { TextFormatActions(controller).Toggle(TextToggle::Italic); }, 32.0F));
   tools.Add(ime_text_btn("office.mobile.ime.underline", "U", style_st.underline, FontWeight::SemiBold,
                          FontSlant::Normal, TextDecoration::Underline,
-                         [controller] { ApplyTextFormatToggle(controller, 2); }, 32.0F));
+                         [controller] { TextFormatActions(controller).Toggle(TextToggle::Underline); }, 32.0F));
   if (fmt == DocumentFormat::Docx) {
     tools.Add(ime_text_btn("office.mobile.ime.size_down", "A-", false, FontWeight::Medium, FontSlant::Normal,
-                           TextDecoration::None, [controller] { ApplyFontSizeDelta(controller, -1.0); }, 34.0F));
+                           TextDecoration::None, [controller] { TextFormatActions(controller).AdjustFontSize(-1.0); }, 34.0F));
     tools.Add(ime_text_btn("office.mobile.ime.size_up", "A+", false, FontWeight::SemiBold, FontSlant::Normal,
-                           TextDecoration::None, [controller] { ApplyFontSizeDelta(controller, 1.0); }, 34.0F));
+                           TextDecoration::None, [controller] { TextFormatActions(controller).AdjustFontSize(1.0); }, 34.0F));
     tools.Add(ime_icon_btn("office.mobile.ime.bullet", IconKind::BulletList, false,
                            [controller] { controller.Word().ToggleList(false); }));
     tools.Add(ime_icon_btn("office.mobile.ime.numlist", IconKind::NumberList, false,
                            [controller] { controller.Word().ToggleList(true); }));
     tools.Add(ime_text_btn("office.mobile.ime.strike", "S", style_st.strikethrough, FontWeight::Medium,
                            FontSlant::Normal, TextDecoration::StrikeThrough,
-                           [controller] { ApplyTextFormatToggle(controller, 3); }, 32.0F));
+                           [controller] { TextFormatActions(controller).Toggle(TextToggle::Strike); }, 32.0F));
   } else if (fmt == DocumentFormat::Xlsx) {
     tools.Add(ime_icon_btn("office.mobile.ime.autosum", IconKind::AutoSum, false,
                            [controller] { controller.Spreadsheet().AutoSumActiveCell(); }));
@@ -940,9 +846,9 @@ View CompactImeAccessoryBarInner(OfficeController controller) {
                            [controller] { controller.Spreadsheet().InsertColumnAtSelection(); }));
   } else if (fmt == DocumentFormat::Pptx) {
     tools.Add(ime_text_btn("office.mobile.ime.size_down", "A-", false, FontWeight::Medium, FontSlant::Normal,
-                           TextDecoration::None, [controller] { ApplyFontSizeDelta(controller, -1.0); }, 34.0F));
+                           TextDecoration::None, [controller] { TextFormatActions(controller).AdjustFontSize(-1.0); }, 34.0F));
     tools.Add(ime_text_btn("office.mobile.ime.size_up", "A+", false, FontWeight::SemiBold, FontSlant::Normal,
-                           TextDecoration::None, [controller] { ApplyFontSizeDelta(controller, 1.0); }, 34.0F));
+                           TextDecoration::None, [controller] { TextFormatActions(controller).AdjustFontSize(1.0); }, 34.0F));
     tools.Add(ime_icon_btn("office.mobile.ime.shape", IconKind::TextBox, false,
                            [controller] { controller.Presentation().AddShape(SlideShapeKind::RoundedRect); }));
     tools.Add(ime_icon_btn("office.mobile.ime.slide", IconKind::SlidePlus, false,
@@ -1287,7 +1193,7 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
 
   const bool can_undo = ControllerAccess::CanStepHistory(controller, false);
   const bool can_redo = ControllerAccess::CanStepHistory(controller, true);
-  const ActiveTextStyleState style_st = ReadActiveTextStyle(controller);
+  const auto style_st = TextFormatActions(controller).ActiveRun();
 
   const std::string open_lbl = Tr(strings::menu_file_open);
   const std::string save_as_lbl = Tr(strings::menu_file_save_as);
@@ -1317,7 +1223,7 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
   const std::string lbl_gridlines = Tr(strings::btn_gridlines);
   const std::string lbl_freeze = Tr(strings::btn_freeze);
   const std::string lbl_notes = Tr(strings::btn_notes);
-  const std::string size_str = std::to_string(static_cast<int>(std::round(style_st.font_size_pt))) + " pt";
+  const std::string size_str = FontSizeLabel(style_st, controller.Format());
 
   Views bar;
   bar.Add(
@@ -1348,20 +1254,21 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
   bar.Add(MiniIconToggle(IconKind::Redo, pal, false, can_redo, [controller] { ControllerAccess::StepHistory(controller, true); }, 28.0F));
   bar.Add(Column {}.With(Frame{.width = 1.0F, .height = 20.0F}, Background(pal.hairline)));
 
-  bar.Add(MiniToggle("B", pal, style_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                     [controller] { ApplyTextFormatToggle(controller, 0); }, 28.0F));
-  bar.Add(MiniToggle("I", pal, style_st.italic, true, FontWeight::SemiBold, FontSlant::Italic, TextDecoration::None,
-                     [controller] { ApplyTextFormatToggle(controller, 1); }, 28.0F));
-  bar.Add(MiniToggle("U", pal, style_st.underline, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::Underline,
-                     [controller] { ApplyTextFormatToggle(controller, 2); }, 28.0F));
+  const bool can_format = TextFormatActions(controller).CanFormat();
+  bar.Add(MiniToggle("B", pal, style_st.bold, can_format, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                     [controller] { TextFormatActions(controller).Toggle(TextToggle::Bold); }, 28.0F));
+  bar.Add(MiniToggle("I", pal, style_st.italic, can_format, FontWeight::SemiBold, FontSlant::Italic, TextDecoration::None,
+                     [controller] { TextFormatActions(controller).Toggle(TextToggle::Italic); }, 28.0F));
+  bar.Add(MiniToggle("U", pal, style_st.underline, can_format, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::Underline,
+                     [controller] { TextFormatActions(controller).Toggle(TextToggle::Underline); }, 28.0F));
 
   bar.Add(MiniToggle("-", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                     [controller] { ApplyFontSizeDelta(controller, -1.0); }, 24.0F));
+                     [controller] { TextFormatActions(controller).AdjustFontSize(-1.0); }, 24.0F));
   bar.Add(Text(size_str)
               .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::Medium), pal.ink})
               .With(Padding(EdgeInsets::Symmetric(4.0F, 0.0F))));
   bar.Add(MiniToggle("+", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                     [controller] { ApplyFontSizeDelta(controller, 1.0); }, 24.0F));
+                     [controller] { TextFormatActions(controller).AdjustFontSize(1.0); }, 24.0F));
 
   bar.Add(Column {}.With(Frame{.width = 1.0F, .height = 20.0F}, Background(pal.hairline)));
 
@@ -1460,11 +1367,11 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
           .OnClick([popup, more_anchor, pal, controller, fmt, lbl_align, lbl_track, lbl_gridlines, lbl_freeze, lbl_notes] {
             std::vector<OfficeMenuOption> opts;
             opts.push_back({.label = lbl_align + ": Left", .icon = IconKind::AlignLeft,
-                            .on_select = [controller] { ApplyAlign(controller, ParagraphAlign::Left); }});
+                            .on_select = [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Left); }});
             opts.push_back({.label = lbl_align + ": Center", .icon = IconKind::AlignCenter,
-                            .on_select = [controller] { ApplyAlign(controller, ParagraphAlign::Center); }});
+                            .on_select = [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Center); }});
             opts.push_back({.label = lbl_align + ": Right", .icon = IconKind::AlignRight,
-                            .on_select = [controller] { ApplyAlign(controller, ParagraphAlign::Right); }});
+                            .on_select = [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Right); }});
             opts.push_back({.is_divider = true});
             if (fmt == DocumentFormat::Docx) {
               opts.push_back({.label = lbl_track, .icon = IconKind::TrackEdit,

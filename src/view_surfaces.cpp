@@ -1,6 +1,7 @@
 #include <huxerui/office/view.h>
 
 #include "internal/controller_access.h"
+#include "internal/text_format_actions.h"
 #include "internal/document_text.h"
 #include "internal/paint.h"
 #include "internal/text_util.h"
@@ -281,37 +282,37 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
   auto open_selection_mini_bar = [mini_popup, mini_layer, dismiss_mini, pal, controller, copy_to_clip](Point pos) {
     dismiss_mini();
     *mini_layer = mini_popup.ShowAt(pos, [pal, controller, copy_to_clip](PopupContext ctx) -> View {
-      const OfficeRun run_st = controller.Word().ActiveRunStyle();
+      const OfficeRun run_st = TextFormatActions(controller).ActiveRun();
       return OfficePopoverShell(
           Row {
             MiniToggle("B", pal, run_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                       [controller] { controller.Word().ToggleBold(); }),
+                       [controller] { TextFormatActions(controller).Toggle(TextToggle::Bold); }),
             MiniToggle("I", pal, run_st.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
-                       [controller] { controller.Word().ToggleItalic(); }),
+                       [controller] { TextFormatActions(controller).Toggle(TextToggle::Italic); }),
             MiniToggle("U", pal, run_st.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
-                       [controller] { controller.Word().ToggleUnderline(); }),
+                       [controller] { TextFormatActions(controller).Toggle(TextToggle::Underline); }),
             MiniToggle("S", pal, run_st.strikethrough, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::StrikeThrough,
-                       [controller] { controller.Word().ToggleStrike(); }),
+                       [controller] { TextFormatActions(controller).Toggle(TextToggle::Strike); }),
             Column {}.With(Frame{.width = 1.0F, .height = 16.0F}, Background(pal.hairline)),
             MiniToggle("A+", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-                       [controller] { controller.Word().AdjustFontSize(2.0); }, 26.0F),
+                       [controller] { TextFormatActions(controller).AdjustFontSize(2.0); }, 26.0F),
             MiniToggle("A-", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
-                       [controller] { controller.Word().AdjustFontSize(-2.0); }, 26.0F),
+                       [controller] { TextFormatActions(controller).AdjustFontSize(-2.0); }, 26.0F),
             MiniIconToggle(IconKind::Highlighter, pal, !run_st.highlight.empty(), true,
                            [controller, hl = run_st.highlight] {
                              controller.Word().SetHighlight(hl.empty() ? "FFF59D" : "");
                            }, 24.0F),
             MiniToggle("A", pal, !run_st.color_rgb.empty(), true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
                        [controller, col = run_st.color_rgb] {
-                         controller.Word().SetColor(col.empty() ? "C00000" : "");
+                         TextFormatActions(controller).SetColor(col.empty() ? "C00000" : "");
                        }, 24.0F),
             Column {}.With(Frame{.width = 1.0F, .height = 16.0F}, Background(pal.hairline)),
             MiniIconToggle(IconKind::AlignLeft, pal, false, true,
-                           [controller] { controller.Word().SetAlign(ParagraphAlign::Left); }, 24.0F),
+                           [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Left); }, 24.0F),
             MiniIconToggle(IconKind::AlignCenter, pal, false, true,
-                           [controller] { controller.Word().SetAlign(ParagraphAlign::Center); }, 24.0F),
+                           [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Center); }, 24.0F),
             MiniIconToggle(IconKind::AlignRight, pal, false, true,
-                           [controller] { controller.Word().SetAlign(ParagraphAlign::Right); }, 24.0F),
+                           [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Right); }, 24.0F),
             MiniIconToggle(IconKind::Copy, pal, false, true,
                            [copy_to_clip, ctx] {
                              copy_to_clip(false);
@@ -349,30 +350,30 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
                              l_toc_cfg = Tr(strings::ctx_edit_toc),
                              l_play_vid = Tr(strings::ctx_play_video)](std::size_t blk_idx, Point pos) {
     auto mini = [pal, controller](const PopupContext&) -> View {
-      const OfficeRun run_st = controller.Word().ActiveRunStyle();
+      const OfficeRun run_st = TextFormatActions(controller).ActiveRun();
       return Row {
         MiniToggle("B", pal, run_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                   [controller] { controller.Word().ToggleBold(); }),
+                   [controller] { TextFormatActions(controller).Toggle(TextToggle::Bold); }),
         MiniToggle("I", pal, run_st.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
-                   [controller] { controller.Word().ToggleItalic(); }),
+                   [controller] { TextFormatActions(controller).Toggle(TextToggle::Italic); }),
         MiniToggle("U", pal, run_st.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
-                   [controller] { controller.Word().ToggleUnderline(); }),
+                   [controller] { TextFormatActions(controller).Toggle(TextToggle::Underline); }),
         MiniToggle("S", pal, run_st.strikethrough, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::StrikeThrough,
-                   [controller] { controller.Word().ToggleStrike(); }),
+                   [controller] { TextFormatActions(controller).Toggle(TextToggle::Strike); }),
         MiniToggle("A+", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-                   [controller] { controller.Word().AdjustFontSize(2.0); }, 25.0F),
+                   [controller] { TextFormatActions(controller).AdjustFontSize(2.0); }, 25.0F),
         MiniToggle("A-", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
-                   [controller] { controller.Word().AdjustFontSize(-2.0); }, 25.0F),
+                   [controller] { TextFormatActions(controller).AdjustFontSize(-2.0); }, 25.0F),
         MiniIconToggle(IconKind::Highlighter, pal, !run_st.highlight.empty(), true,
                        [controller, hl = run_st.highlight] {
                          controller.Word().SetHighlight(hl.empty() ? "FFF59D" : "");
                        }, 23.0F),
         MiniIconToggle(IconKind::AlignLeft, pal, false, true,
-                       [controller] { controller.Word().SetAlign(ParagraphAlign::Left); }, 23.0F),
+                       [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Left); }, 23.0F),
         MiniIconToggle(IconKind::AlignCenter, pal, false, true,
-                       [controller] { controller.Word().SetAlign(ParagraphAlign::Center); }, 23.0F),
+                       [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Center); }, 23.0F),
         MiniIconToggle(IconKind::AlignRight, pal, false, true,
-                       [controller] { controller.Word().SetAlign(ParagraphAlign::Right); }, 23.0F),
+                       [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Right); }, 23.0F),
       }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center));
     };
     std::vector<OfficeMenuOption> opts = {
@@ -499,7 +500,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
       }, PopupOptions{});
     }});
     opts.push_back({.label = l_link, .icon = IconKind::Link, .on_select = [ctx_popup, pal, controller, pos] {
-      const OfficeRun cur_r = controller.Word().ActiveRunStyle();
+      const OfficeRun cur_r = TextFormatActions(controller).ActiveRun();
       const std::string sel_t = ControllerAccess::ReadWordSelectionText(controller);
       ctx_popup.ShowAt(pos, [controller, pal, u = cur_r.hyperlink, l = sel_t](PopupContext ctx) -> View {
         return OfficePopoverShell(HyperlinkPopoverBody(controller, pal, ctx, u, l), 276.0F, pal);
@@ -548,7 +549,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
       }
     }
     auto mini = [pal, controller, blk_idx, r, c](const PopupContext& ctx) -> View {
-      const OfficeRun run_st = controller.Word().ActiveRunStyle();
+      const OfficeRun run_st = TextFormatActions(controller).ActiveRun();
       Views swatches;
       for (const char* hex : {"E8F0FE", "E6F4EA", "FEF7E0", "FCE8E6", "F1F3F4", ""}) {
         const bool clear = (hex[0] == '\0');
@@ -566,11 +567,11 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
       return Column {
         Row {
           MiniToggle("B", pal, run_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                     [controller] { controller.Word().ToggleBold(); }),
+                     [controller] { TextFormatActions(controller).Toggle(TextToggle::Bold); }),
           MiniToggle("I", pal, run_st.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
-                     [controller] { controller.Word().ToggleItalic(); }),
+                     [controller] { TextFormatActions(controller).Toggle(TextToggle::Italic); }),
           MiniToggle("U", pal, run_st.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
-                     [controller] { controller.Word().ToggleUnderline(); }),
+                     [controller] { TextFormatActions(controller).Toggle(TextToggle::Underline); }),
           MiniIconToggle(IconKind::Highlighter, pal, !run_st.highlight.empty(), true,
                          [controller, hl = run_st.highlight] {
                            controller.Word().SetHighlight(hl.empty() ? "FFF59D" : "");
@@ -1241,19 +1242,21 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
     }
 
     auto mini = [pal, controller](const PopupContext&) -> View {
+      const TextFormatActions actions(controller);
+      const auto run = actions.ActiveRun();
       return Row {
-        MiniToggle("B", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                   [controller] { controller.Spreadsheet().ToggleActiveCellBold(); }),
-        MiniToggle("I", pal, false, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
-                   [controller] { controller.Spreadsheet().ToggleActiveCellItalic(); }),
-        MiniToggle("U", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
-                   [controller] { controller.Spreadsheet().ToggleActiveCellUnderline(); }),
+        MiniToggle("B", pal, run.bold, actions.CanFormat(), FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                   [controller] { TextFormatActions(controller).Toggle(TextToggle::Bold); }),
+        MiniToggle("I", pal, run.italic, actions.CanFormat(), FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
+                   [controller] { TextFormatActions(controller).Toggle(TextToggle::Italic); }),
+        MiniToggle("U", pal, run.underline, actions.CanFormat(), FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
+                   [controller] { TextFormatActions(controller).Toggle(TextToggle::Underline); }),
         MiniIconToggle(IconKind::AlignLeft, pal, false, true,
-                       [controller] { controller.Spreadsheet().SetActiveCellAlign(ParagraphAlign::Left); }, 24.0F),
+                       [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Left); }, 24.0F),
         MiniIconToggle(IconKind::AlignCenter, pal, false, true,
-                       [controller] { controller.Spreadsheet().SetActiveCellAlign(ParagraphAlign::Center); }, 24.0F),
+                       [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Center); }, 24.0F),
         MiniIconToggle(IconKind::AlignRight, pal, false, true,
-                       [controller] { controller.Spreadsheet().SetActiveCellAlign(ParagraphAlign::Right); }, 24.0F),
+                       [controller] { TextFormatActions(controller).SetAlign(ParagraphAlign::Right); }, 24.0F),
         MiniToggle("%", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
                    [controller] { controller.Spreadsheet().FormatNumber(NumberFormatPreset::Percent); }, 24.0F),
       }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center));
