@@ -2190,8 +2190,8 @@ View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, Sh
   auto more_anchor = UseViewHandle();
   auto scene = UseSceneTransition();
   const DocumentFormat fmt = current.Format();
-  const bool can_undo = current.CanUndo();
-  const bool can_redo = current.CanRedo();
+  const bool can_undo = internal::ControllerAccess::CanStepHistory(current, false);
+  const bool can_redo = internal::ControllerAccess::CanStepHistory(current, true);
 
   auto icon_btn = [&](std::string key, ImageResource icon, bool active, bool enabled, std::function<void()> on_tap,
                       std::optional<ViewHandle> anchor = std::nullopt) {
@@ -2414,8 +2414,8 @@ View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, Sh
                   .dismiss_on_cancel = true,
               });
         }),
-    icon_btn("clear.mobile.undo", app::images::undo, false, can_undo, [current] { current.Undo(); }),
-    icon_btn("clear.mobile.redo", app::images::redo, false, can_redo, [current] { current.Redo(); }),
+    icon_btn("clear.mobile.undo", app::images::undo, false, can_undo, [current] { internal::ControllerAccess::StepHistory(current, false); }),
+    icon_btn("clear.mobile.redo", app::images::redo, false, can_redo, [current] { internal::ControllerAccess::StepHistory(current, true); }),
     icon_btn("clear.mobile.search", app::images::search, show_search, true, [show_search] { show_search = !show_search; }),
     icon_btn("clear.mobile.more", app::images::more, show_inspector, true, show_file_and_more_menu, more_anchor),
   }.With(PreventFocusChange{}, Grow(), Spacing(2.0F), Padding(EdgeInsets{.right = 2.0F}), CrossAlign(CrossAxisAlignment::Center));

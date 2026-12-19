@@ -174,8 +174,8 @@ View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks 
   }
   const std::size_t cur_tab = word_hf_active ? (tabs.size() - 1) : std::min<std::size_t>(active_tab, tabs.size() - 1);
 
-  const bool can_undo = controller.CanUndo();
-  const bool can_redo = controller.CanRedo();
+  const bool can_undo = ControllerAccess::CanStepHistory(controller, false);
+  const bool can_redo = ControllerAccess::CanStepHistory(controller, true);
   const bool has_fmt_copied = controller.HasCopiedFormat();
 
   auto do_copy = [controller, clipboard_buf, app_handle] {
@@ -691,11 +691,11 @@ View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks 
     groups.Add(RibbonGroup(
         Row {
           FlatToolBtn(OfficeIcon(IconKind::Undo, can_undo ? pal.ink : pal.ink_disabled, 16.0F),
-                      Tr(strings::btn_undo), pal, false, can_undo, [controller] { controller.Undo(); }),
+                      Tr(strings::btn_undo), pal, false, can_undo, [controller] { ControllerAccess::StepHistory(controller, false); }),
           FlatToolBtn(OfficeIcon(IconKind::Redo, can_redo ? pal.ink : pal.ink_disabled, 16.0F),
-                      Tr(strings::btn_redo), pal, false, can_redo, [controller] { controller.Redo(); }),
+                      Tr(strings::btn_redo), pal, false, can_redo, [controller] { ControllerAccess::StepHistory(controller, true); }),
           FlatToolBtn(OfficeIcon(IconKind::Copy, pal.ink, 15.0F), Tr(strings::btn_copy), pal, false, true, do_copy),
-          fmt == DocumentFormat::Xlsx
+          fmt == DocumentFormat::Xlsx && !ControllerAccess::CellEdit(controller)
               ? FlatToolBtn(OfficeIcon(IconKind::Paste, pal.ink, 15.0F), Tr(strings::btn_paste), pal, false, true,
                             [popup, paste_anchor, pal, controller, clipboard_buf, app_handle, do_paste,
                              l_all = Tr(strings::btn_paste), l_val = Tr(strings::paste_values),
@@ -990,6 +990,17 @@ View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks 
           if (c->font_size_pt.has_value()) cell_size = *c->font_size_pt;
         }
       }
+      const auto* draft = ControllerAccess::CellEdit(controller);
+      const bool can_format = !draft || draft->CanFormat();
+      if (draft && can_format) {
+        const auto style = draft->ActiveStyle();
+        cell_bold = style.bold;
+        cell_italic = style.italic;
+        cell_under = style.underline;
+        if (!style.font_family.empty()) cell_font = style.font_family;
+        if (style.font_size_pt) cell_size = *style.font_size_pt;
+        if (!style.color_rgb.empty()) cell_text_col = style.color_rgb;
+      }
       const bool cell_merged = controller.Spreadsheet().IsActiveSelectionMerged();
 
       groups.Add(RibbonGroup(
@@ -1024,11 +1035,11 @@ View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks 
                              }, 25.0F).With(cell_border_anchor),
             }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)),
             Row {
-              MiniToggle("B", pal, cell_bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+              MiniToggle("B", pal, cell_bold, can_format, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
                          [controller] { controller.Spreadsheet().ToggleActiveCellBold(); }),
-              MiniToggle("I", pal, cell_italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
+              MiniToggle("I", pal, cell_italic, can_format, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
                          [controller] { controller.Spreadsheet().ToggleActiveCellItalic(); }),
-              MiniToggle("U", pal, cell_under, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
+              MiniToggle("U", pal, cell_under, can_format, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
                          [controller] { controller.Spreadsheet().ToggleActiveCellUnderline(); }),
               IconColorSplitBtn(
                   IconKind::FillBucket,
@@ -2444,8 +2455,8 @@ View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks 
   const bool fp_locked = controller.FormatPainterLocked();
   // Quick Access Toolbar (QAT) & Ribbon Collapse Toggle
   tab_row.Add(Row {
-    MiniIconToggle(IconKind::Undo, pal, false, can_undo, [controller] { controller.Undo(); }),
-    MiniIconToggle(IconKind::Redo, pal, false, can_redo, [controller] { controller.Redo(); }),
+    MiniIconToggle(IconKind::Undo, pal, false, can_undo, [controller] { ControllerAccess::StepHistory(controller, false); }),
+    MiniIconToggle(IconKind::Redo, pal, false, can_redo, [controller] { ControllerAccess::StepHistory(controller, true); }),
     MiniIconToggle(IconKind::Brush, pal, fp_locked || has_fmt_copied, true,
                    [controller, fp_locked, has_fmt_copied] {
                      if (!has_fmt_copied) {
@@ -2487,7 +2498,8 @@ View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks 
         Background(pal.ribbon_tray),
         CrossAlign(CrossAxisAlignment::Stretch)));
   }
-  return Column { std::move(ribbon_col) }.With(CrossAlign(CrossAxisAlignment::Stretch));
+  return Column { std::move(ribbon_col) }.With(PreventFocusChange{ControllerAccess::CellEdit(controller) != nullptr},
+                                              CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 } // namespace

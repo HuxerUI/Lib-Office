@@ -1,5 +1,6 @@
 #include "test_support.h"
 #include "../src/internal/controller_access.h"
+#include "../src/internal/cell_text_editor.h"
 #include "../src/internal/slide_text_editor.h"
 #include "../src/internal/document_save.h"
 
@@ -597,6 +598,319 @@ void TestGridScroll() {
   check(180, 0, false, "B3");
   check(0, -44, false, "B2");
   check(0, -180, true, "A2");
+}
+
+TEST_CASE("Rich cell layout measures mixed runs and wraps at the displayed width", "[ui][spreadsheet][cell_layout]") {
+  auto measurer = TextMeasurer::Create();
+  REQUIRE(measurer);
+  const TextStyle base{Font::System(12), Color::Black()};
+  OfficeRun large{.text = "W\u4E2D\U0001F600"};
+  large.font_size_pt = 24;
+  const std::vector<OfficeRun> runs{large, {.text = " small words", .italic = true}};
+  const auto text = large.text + runs.back().text;
+  const auto rich = internal::LayoutCellText(*measurer, text, runs, base, 480, {}, 1);
+  const auto plain = internal::LayoutCellText(*measurer, text, {}, base, 480, {}, 1);
+  CHECK(rich.CaretRect({4}).x > plain.CaretRect({4}).x);
+  CHECK(rich.NextCaretOffset(2) == 4);
+  const auto caret = rich.CaretRect({4});
+  CHECK(rich.HitTest({caret.x, caret.y + caret.height / 2}).offset == 4);
+  const auto wrapped = internal::LayoutCellText(*measurer, text, runs, base, 90, {.wrap = TextWrap::Word}, 1);
+  CHECK(wrapped.Lines().size() > 1);
+  CHECK(wrapped.Metrics().size.height > rich.Metrics().size.height);
+}
+
+TEST_CASE("Rich cell hit testing and atomic input batches", "[ui][spreadsheet][grid_edit]") {
+  static float first_width;
+  Application app([]() -> View {
+    editor = UseOfficeController();
+    if (!editor.Document()) {
+      editor.Load(OfficeDocument::CreateWorkbook());
+      OfficeRun large{.text = "W\U0001F600", .bold = true};
+      large.font_size_pt = 24;
+      editor.Spreadsheet().SetActiveCellRichRuns({large, {.text = " small", .italic = true}});
+      editor.SetThemeMode(OfficeThemeMode::Dark);
+    }
+    const auto& cell = *editor.Document()->AsWorkbook()->sheets.front().CellAt(1, 1);
+    auto layout = internal::LayoutCellText(UseTextMeasurer(), cell.raw_value, cell.rich_runs,
+                                          {Font::System(14), Color::White()}, 225, {}, 1);
+    first_width = layout.CaretRect({1}).x;
+    return SpreadsheetGridView(editor, {.row_height = 60, .default_col_width = 230, .row_header_width = 60});
+  });
+  UiTest ui(app, {.viewport = {480, 360}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.TapAt({120, 90});
+  ui.PressKey(Key::F2);
+  ui.Pump();
+  REQUIRE(ui.ActiveTextInput());
+  const auto id = ui.ActiveTextInput()->session_id;
+  const auto bounds = ui.Find(UiSelector::Key("office.sheet.editor")).One().bounds;
+  const Point start{bounds.x + 3, bounds.y + bounds.height / 2};
+  ui.TapAt({start.x + first_width, start.y}, {.device_kind = PointerDeviceKind::Mouse});
+  ui.Pump();
+  CHECK(ui.ActiveTextInput()->selection.active == 1);
+  ui.Pump(std::chrono::milliseconds(650));
+  ui.Drag(start, {start.x + 200, start.y}, {.segments = 4, .pointer = {.device_kind = PointerDeviceKind::Mouse}});
+  ui.Pump();
+  REQUIRE(ui.ActiveTextInput());
+  CHECK(ui.ActiveTextInput()->selection.anchor == 0);
+  CHECK(ui.ActiveTextInput()->selection.active == 9);
+  ui.TapAt(start, {.device_kind = PointerDeviceKind::Touch});
+  ui.Pump();
+  REQUIRE(ui.ActiveTextInput()->selection.Range() == TextRange{0, 0});
+  using Kind = TextInputCommandKind;
+  auto send = [&](std::vector<TextInputCommand> commands, TextInputResultCode expected = TextInputResultCode::Ok) {
+    const auto result = ui.SendTextInput({id, std::move(commands)});
+    REQUIRE(result.result_code == expected);
+    ui.Pump();
+  };
+  const auto* edit = internal::ControllerAccess::CellEdit(editor);
+  REQUIRE(edit);
+  const auto original = edit->rich_runs;
+  send({{.kind = Kind::CommitText, .text = "X"},
+        {.kind = Kind::SetSelection, .selection_after = TextSelection{3, 3}}}, TextInputResultCode::Rejected);
+  CHECK(edit->rich_runs == original);
+  CHECK(edit->value.text == "W\U0001F600 small");
+  send({{.kind = Kind::SetSelection, .selection_after = TextSelection{1, 3}},
+        {.kind = Kind::BeginComposition, .target = TextRange{1, 3}},
+        {.kind = Kind::UpdateComposition, .text = "ni"}});
+  send({{.kind = Kind::UpdateComposition, .coordinate_space = TextInputCoordinateSpace::Composition,
+         .target = TextRange{0, 2}, .text = "\u4F60"}});
+  CHECK(edit->value.text == "W\u4F60 small");
+  send({{.kind = Kind::CancelComposition}});
+  CHECK(edit->value.selection == TextSelection{1, 3});
+  CHECK(edit->rich_runs == original);
+  ui.PressKey(Key::ArrowRight);
+  ui.PressKey(Key::Backspace);
+  ui.Pump();
+  CHECK(edit->value.text == "W small");
+  REQUIRE(edit->rich_runs.size() == 2);
+  CHECK(edit->rich_runs.front().bold);
+  CHECK(edit->rich_runs.back().italic);
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  send({{.kind = Kind::SetSelection, .selection_after = TextSelection{3, 4}},
+        {.kind = Kind::DeleteSurrounding, .delete_before = 1}}, TextInputResultCode::Rejected);
+  CHECK(edit->rich_runs == original);
+  send({{.kind = Kind::SetSelection, .selection_after = TextSelection{3, 4}},
+        {.kind = Kind::DeleteSurrounding, .delete_before = 1, .delete_after = 1,
+         .delete_unit = TextInputUnit::UnicodeCodePoint}});
+  CHECK(edit->value.text == "W mall");
+  CHECK(edit->value.selection.Range() == TextRange{1, 2});
+  REQUIRE(edit->rich_runs.size() == 2);
+  CHECK(edit->rich_runs.front().text == "W");
+  CHECK(edit->rich_runs.back().text == " mall");
+  CHECK(edit->rich_runs.back().italic);
+  ui.PressKey(Key::Escape);
+  ui.Pump();
+  CHECK_FALSE(internal::ControllerAccess::CellEdit(editor));
+}
+
+TEST_CASE("Cell formatting, typing and undo share a draft without changing document history", "[ui][spreadsheet][cell_style]") {
+  Application app([]() -> View {
+    editor = UseOfficeController();
+    if (!editor.Document()) {
+      auto doc = OfficeDocument::CreateWorkbook();
+      doc.AsWorkbook()->sheets.front().SetCellInput(1, 1, "AlphaBeta");
+      editor.Load(std::move(doc));
+    }
+    return Column {
+      SpreadsheetFormulaBar(editor),
+      SpreadsheetGridView(editor, {.row_height = 44, .default_col_width = 180, .row_header_width = 90}),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+  });
+  UiTest ui(app, {.viewport = {820, 510}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.TapAt({180, 94});
+  ui.PressKey(Key::F2);
+  ui.Pump();
+  using Access = internal::ControllerAccess;
+  using Kind = TextInputCommandKind;
+  const auto sheet = editor.Spreadsheet();
+  const auto* edit = Access::CellEdit(editor);
+  REQUIRE(edit);
+  auto send = [&](std::vector<TextInputCommand> commands) {
+    REQUIRE(ui.ActiveTextInput());
+    const auto result = ui.SendTextInput({ui.ActiveTextInput()->session_id, std::move(commands)});
+    REQUIRE(result.result_code == TextInputResultCode::Ok);
+    ui.Pump();
+  };
+  send({{.kind = Kind::SetSelection, .selection_after = TextSelection{9, 5}}});
+  const auto revision = Access::CellEditRevision(editor);
+  ui.PressKey(Key::B, {.control = true});
+  ui.Pump();
+  REQUIRE(edit->rich_runs.size() == 2);
+  CHECK(editor.IsDirty());
+  CHECK(Access::CellEditRevision(editor) > revision);
+  CHECK(edit->rich_runs[0].text == "Alpha");
+  CHECK_FALSE(edit->rich_runs[0].bold);
+  CHECK(edit->rich_runs[1].bold);
+  CHECK(Access::CanStepHistory(editor, false));
+  CHECK_FALSE(editor.CanUndo());
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  CHECK_FALSE(editor.IsDirty());
+  CHECK(edit->rich_runs.empty());
+  CHECK(edit->value.selection == TextSelection{9, 5});
+  ui.PressKey(Key::Y, {.control = true});
+  ui.PressKey(Key::I, {.control = true});
+  ui.PressKey(Key::U, {.control = true});
+  REQUIRE(sheet.SetActiveCellFontFamily("Consolas"));
+  REQUIRE(sheet.SetActiveCellFontSize(20));
+  REQUIRE(sheet.SetActiveCellTextColor("336699"));
+  ui.Pump();
+  REQUIRE(edit->rich_runs.size() == 2);
+  const auto style = edit->ActiveStyle();
+  CHECK(style.bold);
+  CHECK(style.italic);
+  CHECK(style.underline);
+  CHECK(style.font_family == "Consolas");
+  CHECK(style.font_size_pt == 20);
+  CHECK(style.color_rgb == "336699");
+  CHECK(edit->rich_runs.front().color_rgb.empty());
+  CHECK(editor.Document()->AsWorkbook()->sheets.front().CellAt(1, 1)->rich_runs.empty());
+  send({{.kind = Kind::SetSelection, .selection_after = TextSelection{0, 0}}});
+  REQUIRE(sheet.ToggleActiveCellItalic());
+  send({{.kind = Kind::UpdateComposition, .text = "ni"}});
+  CHECK_FALSE(Access::CanStepHistory(editor, false));
+  send({{.kind = Kind::CommitText, .text = "\u4F60"}});
+  REQUIRE(edit->rich_runs.size() == 3);
+  CHECK(edit->rich_runs.front().text == "\u4F60");
+  CHECK(edit->rich_runs.front().italic);
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  CHECK(edit->value.text == "AlphaBeta");
+  CHECK_FALSE(edit->value.composition);
+  ui.PressKey(Key::Enter);
+  ui.Pump();
+  REQUIRE_FALSE(Access::CellEdit(editor));
+  CHECK(editor.UndoCount() == 1);
+  REQUIRE(editor.Undo());
+  CHECK(editor.Document()->AsWorkbook()->sheets.front().CellAt(1, 1)->rich_runs.empty());
+  REQUIRE(editor.Redo());
+  const auto* cell = editor.Document()->AsWorkbook()->sheets.front().CellAt(1, 1);
+  REQUIRE(cell->rich_runs.size() == 2);
+  CHECK(cell->rich_runs.back().font_size_pt == 20);
+}
+
+TEST_CASE("Cell style-only saves preserve literal strings and ignore numeric and formula drafts", "[ui][spreadsheet][cell_style]") {
+  using Access = internal::ControllerAccess;
+  OfficeController ctrl;
+  ctrl.Load(OfficeDocument::CreateWorkbook());
+  auto sheet = ctrl.Spreadsheet();
+  REQUIRE(sheet.SetActiveCellRichRuns({{.text = "001", .bold = true}}));
+  const auto original = ctrl.SaveToBytes();
+  REQUIRE(original.Succeeded());
+  auto loaded = OfficeDocument::Open(original.Value());
+  REQUIRE(loaded.Succeeded());
+  ctrl.Load(std::move(loaded.Value()));
+  auto selected = TextEditingValue::FromText("001");
+  selected.selection = {0, 2};
+  Access::UpdateCellEdit(ctrl, selected, internal::CellEditSource::Grid);
+  REQUIRE(sheet.SetActiveCellTextColor("AA1100"));
+  REQUIRE(ctrl.IsDirty());
+  auto check = [](const OfficeDocument& doc) {
+    const auto* cell = doc.AsWorkbook()->sheets.front().CellAt(1, 1);
+    REQUIRE(cell);
+    CHECK(cell->type == CellValueType::String);
+    CHECK(cell->raw_value == "001");
+    REQUIRE(cell->rich_runs.size() == 2);
+    CHECK(cell->rich_runs.front().text == "00");
+    CHECK(cell->rich_runs.front().color_rgb == "AA1100");
+    CHECK(cell->rich_runs.back().color_rgb.empty());
+  };
+  const auto bytes = ctrl.SaveToBytes();
+  REQUIRE(bytes.Succeeded());
+  const auto reopened = OfficeDocument::Open(bytes.Value());
+  REQUIRE(reopened.Succeeded());
+  check(reopened.Value());
+  internal::TemporaryFile recovery(File(std::filesystem::temp_directory_path().u8string()), "xlsx");
+  REQUIRE(ctrl.SaveRecoveryDraft(recovery.file).Succeeded());
+  const auto recovered = OfficeDocument::Open(recovery.file);
+  REQUIRE(recovered.Succeeded());
+  check(recovered.Value());
+  CHECK_FALSE(ctrl.CanUndo());
+  REQUIRE(Access::CommitCellEdit(ctrl));
+  check(*ctrl.Document());
+  CHECK(ctrl.UndoCount() == 1);
+  REQUIRE(ctrl.Undo());
+  CHECK(ctrl.Document()->AsWorkbook()->sheets.front().CellAt(1, 1)->rich_runs.size() == 1);
+  for (const auto* input : {"=1+2", "123", "TRUE"}) {
+    Access::UpdateCellEdit(ctrl, TextEditingValue::FromText(input), internal::CellEditSource::Overwrite);
+    CHECK_FALSE(sheet.ToggleActiveCellBold());
+    CHECK_FALSE(sheet.SetActiveCellFontSize(14));
+    CHECK(Access::StepHistory(ctrl, false));
+    CHECK_FALSE(Access::CellEdit(ctrl)->Changed());
+    CHECK_FALSE(Access::StepHistory(ctrl, false));
+    Access::CancelCellEdit(ctrl);
+  }
+}
+
+TEST_CASE("Ribbon and formula bar keep the grid draft, character selection and undo history", "[ui][spreadsheet][cell_style]") {
+  Application app([]() -> View {
+    editor = UseOfficeController();
+    if (!editor.Document()) {
+      auto doc = OfficeDocument::CreateWorkbook();
+      doc.AsWorkbook()->sheets.front().SetCellInput(1, 1, "left right");
+      editor.Load(std::move(doc));
+    }
+    return Column {
+      OfficeRibbonView(editor),
+      SpreadsheetFormulaBar(editor),
+      SpreadsheetGridView(editor, {.row_height = 44, .default_col_width = 180, .row_header_width = 90}).Key("grid"),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+  });
+  UiTest ui(app, {.viewport = {1440, 800}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const auto bounds = ui.Find(UiSelector::Key("grid")).One().bounds;
+  ui.TapAt({bounds.x + 180, bounds.y + 66});
+  ui.PressKey(Key::F2);
+  ui.Pump();
+  using Access = internal::ControllerAccess;
+  using Kind = TextInputCommandKind;
+  auto select = [&](TextSelection selection) {
+    REQUIRE(ui.ActiveTextInput());
+    auto result = ui.SendTextInput({ui.ActiveTextInput()->session_id, {
+        {.kind = Kind::SetSelection, .selection_after = selection}}});
+    REQUIRE(result.result_code == TextInputResultCode::Ok);
+    ui.Pump();
+  };
+  select({5, 10});
+  const auto id = ui.ActiveTextInput()->session_id;
+  ui.Find(UiSelector::Text("I")).Tap();
+  ui.Pump();
+  REQUIRE(ui.ActiveTextInput());
+  CHECK(ui.ActiveTextInput()->session_id == id);
+  const auto* edit = Access::CellEdit(editor);
+  REQUIRE(edit);
+  REQUIRE(edit->rich_runs.size() == 2);
+  CHECK(edit->rich_runs.back().italic);
+  CHECK(edit->value.selection == TextSelection{5, 10});
+  CHECK(editor.CopySelectionText() == "right");
+  select({0, 4});
+  REQUIRE(editor.PasteRichAtSelection("right"));
+  ui.Pump();
+  REQUIRE(edit->rich_runs.size() == 3);
+  CHECK(edit->rich_runs.front().italic);
+  CHECK(edit->value.text == "right right");
+  select({0, 5});
+  CHECK(editor.CutSelectionText() == "right");
+  ui.Pump();
+  CHECK(edit->value.text == " right");
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  CHECK(edit->value.text == "right right");
+  ui.Find(UiSelector::Key("office.sheet.formula")).Tap();
+  ui.Pump();
+  select({0, 5});
+  REQUIRE_FALSE(edit->in_grid);
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  CHECK(edit->value.text == "left right");
+  CHECK_FALSE(editor.CanUndo());
+  REQUIRE(edit->rich_runs.size() == 2);
+  CHECK(edit->rich_runs.back().italic);
+  ui.PressKey(Key::Escape);
+  ui.Pump();
+  CHECK_FALSE(Access::CellEdit(editor));
+  CHECK_FALSE(editor.IsDirty());
 }
 
 TEST_CASE("Grid editing follows the cell and preserves selection while scrolling", "[ui][spreadsheet][grid_edit]") {

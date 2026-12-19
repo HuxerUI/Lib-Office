@@ -1155,15 +1155,23 @@ bool SpreadsheetController::SetActiveSheetTabColor(std::string rgb) const {
 }
 
 bool internal::ControllerImpl::WriteCell(std::uint32_t row, std::uint32_t col, std::string_view input,
-                                         std::vector<OfficeRun> runs) {
+                                         std::vector<OfficeRun> runs, bool format_only) {
   const auto* wb = doc ? doc->AsWorkbook() : nullptr;
   if (!wb || active_sheet >= wb->sheets.size() || !CanWriteCell(wb->sheets[active_sheet], row, col)) return false;
   PushUndoAndDetach();
-  if (!doc->SetCellInput(active_sheet, row, col, input)) {
+  if (format_only) {
+    // A string such as "001" must keep its type and literal spelling after a style-only change.
+    auto* cell = doc->AsWorkbook()->sheets[active_sheet].MutableCellAt(row, col);
+    if (!cell || cell->type != CellValueType::String || !cell->formula.empty() || cell->raw_value != input) {
+      RollbackUndoDetach();
+      return false;
+    }
+    cell->rich_runs = std::move(runs);
+  } else if (!doc->SetCellInput(active_sheet, row, col, input)) {
     RollbackUndoDetach();
     return false;
   }
-  if (!runs.empty()) {
+  if (!format_only && !runs.empty()) {
     auto* cell = doc->AsWorkbook()->sheets[active_sheet].MutableCellAt(row, col);
     if (cell && cell->type == CellValueType::String) cell->rich_runs = std::move(runs);
   }
@@ -1202,11 +1210,55 @@ bool SpreadsheetController::CommitFormulaBar(std::string_view input) const {
   return EditCell(impl_->active_cell.anchor_row, impl_->active_cell.anchor_col, input);
 }
 
+namespace {
+
+template <class Fn>
+bool FormatCellDraft(const OfficeController& controller, Fn apply) {
+  const auto* edit = ControllerAccess::CellEdit(controller);
+  if (!edit || !edit->CanFormat()) return false;
+  const auto* doc = controller.Document();
+  const auto* book = doc ? doc->AsWorkbook() : nullptr;
+  if (!book || edit->sheet >= book->sheets.size()) return false;
+  const auto& sheet = book->sheets[edit->sheet];
+  if (!CanWriteCell(sheet, edit->position.row, edit->position.col)) return false;
+  internal::CellEditBuffer next = *edit;
+  const auto style = edit->ActiveStyle();
+  const auto selection = edit->value.selection;
+  if (selection.IsCollapsed()) {
+    next.typing_style = style;
+    apply(*next.typing_style, style);
+  } else {
+    OfficeParagraph p{.runs = std::move(next.rich_runs)};
+    if (p.runs.empty()) {
+      p.runs.push_back(edit->base_style);
+      p.runs.front().text = edit->value.text;
+    }
+    const auto range = selection.Range();
+    internal::MutateRunRange(p, range.start, range.end, true, [&](OfficeRun& run) { apply(run, style); });
+    next.rich_runs = std::move(p.runs);
+    next.typing_style.reset();
+  }
+  ControllerAccess::PublishCellEdit(controller, std::move(next));
+  return true;
+}
+
+} // namespace
+
 bool SpreadsheetController::ToggleActiveCellBold() const {
+  if (impl_->cell_edit) {
+    return FormatCellDraft(OfficeController(impl_), [](OfficeRun& run, const OfficeRun& style) {
+      run.bold = !style.bold;
+    });
+  }
   return ToggleCellStyle(*impl_, &OfficeCell::bold);
 }
 
 bool SpreadsheetController::ToggleActiveCellItalic() const {
+  if (impl_->cell_edit) {
+    return FormatCellDraft(OfficeController(impl_), [](OfficeRun& run, const OfficeRun& style) {
+      run.italic = !style.italic;
+    });
+  }
   return ToggleCellStyle(*impl_, &OfficeCell::italic);
 }
 
@@ -1228,6 +1280,11 @@ bool SpreadsheetController::SetActiveCellFillColor(std::string fill_rgb) const {
 }
 
 bool SpreadsheetController::SetActiveCellTextColor(std::string text_rgb) const {
+  if (impl_->cell_edit) {
+    return FormatCellDraft(OfficeController(impl_), [&](OfficeRun& run, const OfficeRun&) {
+      run.color_rgb = text_rgb;
+    });
+  }
   return EditExistingCells(*impl_, [&](OfficeCell& cell) { cell.text_rgb = text_rgb; });
 }
 
@@ -1615,12 +1672,12 @@ std::uint64_t ControllerAccess::CellEditRevision(const OfficeController& ctrl) {
 
 namespace {
 
-void EditCellRuns(std::vector<OfficeRun>& runs, const TextEditingValue& before, const TextEditingValue& after) {
+void EditCellRuns(std::vector<OfficeRun>& runs, const TextEditingValue& before, const TextEditingValue& after,
+                  TextRange range) {
   if (runs.empty() || before.text == after.text) return;
   // The selection disambiguates repeated text which a prefix/suffix comparison alone cannot locate.
   const std::string_view old = before.text;
   const std::string_view text = after.text;
-  const auto range = before.selection.Range();
   auto start = internal::Utf16OffsetToUtf8Byte(old, range.start);
   auto end = internal::Utf16OffsetToUtf8Byte(old, range.end);
   if (start == end && text.size() < old.size() && after.selection.IsCollapsed()) {
@@ -1641,6 +1698,102 @@ void EditCellRuns(std::vector<OfficeRun>& runs, const TextEditingValue& before, 
 
 } // namespace
 
+bool internal::CellEditSession::CanFormat() const {
+  if (value.composition) return false;
+  if (value.text.empty()) return true;
+  if (!overwrites_rich_text && value.text == original_text) return original_string;
+  if (value.text.front() == '=') return false;
+  OfficeCell parsed;
+  UpdateCellLiteral(parsed, value.text);
+  return parsed.type == CellValueType::String;
+}
+
+OfficeRun internal::CellEditSession::ActiveStyle() const {
+  if (typing_style) return *typing_style;
+  if (rich_runs.empty()) return base_style;
+  const auto selection = Confirmed().selection;
+  auto offset = selection.Range().start;
+  if (selection.IsCollapsed() && offset > 0) --offset;
+  auto run = SampleRunAtParagraphOffset(OfficeParagraph{.runs = rich_runs}, offset);
+  run.text.clear();
+  return run;
+}
+
+void internal::CellEditBuffer::Update(TextEditingValue next, std::optional<TextRange> target) {
+  if (next.composition) {
+    if (!before_composition) {
+      before_composition = value;
+      composition_target = target.value_or(value.selection.Range());
+    }
+  } else {
+    const auto& before = Confirmed();
+    const auto range = composition_target.value_or(target.value_or(before.selection.Range()));
+    EditCellRuns(rich_runs, before, next, range);
+    if (typing_style && before.text != next.text) {
+      const auto first = Utf16OffsetToUtf8Byte(before.text, range.start);
+      const auto last = Utf16OffsetToUtf8Byte(before.text, range.end);
+      const auto old = std::string_view(before.text);
+      const auto inserted = std::string_view(next.text);
+      if (range.start == range.end && next.text.size() > old.size() &&
+          inserted.starts_with(old.substr(0, first)) && inserted.ends_with(old.substr(last))) {
+        if (rich_runs.empty()) {
+          rich_runs.push_back(base_style);
+          rich_runs.front().text = next.text;
+        }
+        const auto added = Utf8ToUtf16Len(inserted.substr(first, inserted.size() - old.size()));
+        OfficeParagraph p{.runs = std::move(rich_runs)};
+        MutateRunRange(p, range.start, range.start + added, true, [&](OfficeRun& run) {
+          auto text = std::move(run.text);
+          run = *typing_style;
+          run.text = std::move(text);
+        });
+        rich_runs = std::move(p.runs);
+      } else {
+        typing_style.reset();
+      }
+    } else if (next.selection != before.selection) {
+      typing_style.reset();
+    }
+    before_composition.reset();
+    composition_target.reset();
+  }
+  value = std::move(next);
+}
+
+std::vector<OfficeRun> internal::CellEditBuffer::PreviewRuns() const {
+  CellEditBuffer preview = *this;
+  auto next = value;
+  next.composition.reset();
+  preview.Update(std::move(next));
+  return std::move(preview.rich_runs);
+}
+
+void ControllerAccess::PublishCellEdit(const OfficeController& ctrl, CellEditBuffer next) {
+  auto& state = *ctrl.impl_;
+  if (!state.cell_edit) return;
+  auto& edit = *state.cell_edit;
+  if (edit.original_runs.empty() && next.rich_runs.size() == 1) {
+    auto style = next.rich_runs.front();
+    style.text.clear();
+    if (style == next.base_style) next.rich_runs.clear();
+  }
+  if (edit.Confirmed().text != next.Confirmed().text || edit.rich_runs != next.rich_runs ||
+      edit.overwrites_rich_text != next.overwrites_rich_text) {
+    CellEditBuffer previous = edit;
+    if (previous.before_composition) {
+      previous.value = std::move(*previous.before_composition);
+      previous.before_composition.reset();
+      previous.composition_target.reset();
+    }
+    edit.undo.push_back(std::move(previous));
+    if (edit.undo.size() > ControllerImpl::kMaxHistory) edit.undo.erase(edit.undo.begin());
+    edit.redo.clear();
+    ++state.cell_edit_revision;
+  }
+  static_cast<CellEditBuffer&>(edit) = std::move(next);
+  state.NotifyUiChanged();
+}
+
 void ControllerAccess::UpdateCellEdit(const OfficeController& ctrl, TextEditingValue value, CellEditSource source,
                                       bool pick_references) {
   const bool in_grid = source != CellEditSource::FormulaBar;
@@ -1653,28 +1806,65 @@ void ControllerAccess::UpdateCellEdit(const OfficeController& ctrl, TextEditingV
     edit.original_text = ctrl.Spreadsheet().ActiveFormulaBarText();
     edit.value = TextEditingValue::FromText(edit.original_text);
     const auto* cell = state.doc->AsWorkbook()->sheets[edit.sheet].CellAt(edit.position.row, edit.position.col);
-    if (cell && HasCellRichText(*cell)) {
-      if (source == CellEditSource::Overwrite) edit.overwrites_rich_text = true;
-      else edit.rich_runs = cell->rich_runs;
+    if (cell) {
+      edit.original_string = cell->type == CellValueType::String && cell->formula.empty();
+      edit.base_style.bold = cell->bold;
+      edit.base_style.italic = cell->italic;
+      edit.base_style.underline = cell->underline;
+      edit.base_style.font_family = cell->font_family;
+      edit.base_style.font_size_pt = cell->font_size_pt;
+      edit.base_style.color_rgb = cell->text_rgb;
+      if (HasCellRichText(*cell)) edit.original_runs = edit.rich_runs = cell->rich_runs;
     }
   } else if (state.cell_edit->value == value && state.cell_edit->in_grid == in_grid &&
              state.cell_edit->pick_references == pick_references) {
     return;
   }
   auto& edit = *state.cell_edit;
-  if (value.composition) {
-    if (!edit.before_composition) edit.before_composition = edit.value;
-  } else {
-    if (edit.Confirmed().text != value.text || source == CellEditSource::Overwrite) {
-      EditCellRuns(edit.rich_runs, edit.Confirmed(), value);
-      ++state.cell_edit_revision;
-    }
-    edit.before_composition.reset();
+  CellEditBuffer next = edit;
+  if (source == CellEditSource::Overwrite && !edit.rich_runs.empty()) {
+    next.overwrites_rich_text = true;
+    next.rich_runs.clear();
   }
-  edit.value = std::move(value);
+  next.Update(std::move(value));
   edit.in_grid = in_grid;
   edit.pick_references = pick_references;
+  PublishCellEdit(ctrl, std::move(next));
+}
+
+bool ControllerAccess::CanStepHistory(const OfficeController& ctrl, bool redo) {
+  const auto* edit = CellEdit(ctrl);
+  if (!edit) return redo ? ctrl.CanRedo() : ctrl.CanUndo();
+  return !edit->value.composition && !(redo ? edit->redo : edit->undo).empty();
+}
+
+bool ControllerAccess::StepHistory(const OfficeController& ctrl, bool redo) {
+  auto& state = *ctrl.impl_;
+  if (!state.cell_edit) return redo ? ctrl.Redo() : ctrl.Undo();
+  auto& edit = *state.cell_edit;
+  auto& source = redo ? edit.redo : edit.undo;
+  if (edit.value.composition || source.empty()) return false;
+  auto& current = static_cast<CellEditBuffer&>(edit);
+  (redo ? edit.undo : edit.redo).push_back(std::move(current));
+  current = std::move(source.back());
+  source.pop_back();
+  ++state.cell_edit_revision;
   state.NotifyUiChanged();
+  return true;
+}
+
+bool ControllerAccess::HandleCellEditKey(const OfficeController& ctrl, const KeyEvent& event) {
+  if (event.type != KeyEventType::Down || !(event.modifiers.control || event.modifiers.meta) ||
+      event.modifiers.alt || !CellEdit(ctrl)) return false;
+  switch (event.key) {
+    case Key::Y:
+    case Key::Z: StepHistory(ctrl, event.key == Key::Y || event.modifiers.shift); break;
+    case Key::B: ctrl.Spreadsheet().ToggleActiveCellBold(); break;
+    case Key::I: ctrl.Spreadsheet().ToggleActiveCellItalic(); break;
+    case Key::U: ctrl.Spreadsheet().ToggleActiveCellUnderline(); break;
+    default: return false;
+  }
+  return true;
 }
 
 bool ControllerAccess::CellEditValid(const OfficeController& ctrl) {
@@ -1706,14 +1896,15 @@ bool ControllerAccess::CommitCellEdit(const OfficeController& ctrl) {
     return true;
   }
   const auto [row, col] = edit.position;
+  const bool format_only = edit.original_string && !edit.overwrites_rich_text && edit.original_text == edit.value.text;
   auto sheet = ctrl.Spreadsheet();
   // Publish one edit, including any row height change. A rejected write retains the draft.
   return ctrl.RunTransaction([&] {
     const auto text = std::move(state.cell_edit->value.text);
     auto runs = std::move(state.cell_edit->rich_runs);
     state.cell_edit.reset();
-    if (!state.WriteCell(row, col, text, std::move(runs))) return false;
-    if (text.find('\n') != std::string::npos) sheet.AutoFitSheetRow(row);
+    if (!state.WriteCell(row, col, text, std::move(runs), format_only)) return false;
+    if (!format_only && text.find('\n') != std::string::npos) sheet.AutoFitSheetRow(row);
     return true;
   });
 }
@@ -1730,6 +1921,7 @@ std::shared_ptr<const OfficeDocument> ControllerAccess::SnapshotWithCellEdit(con
   snapshot.impl_->cell_edit = *edit;
   snapshot.impl_->cell_edit->value = edit->Confirmed();
   snapshot.impl_->cell_edit->before_composition.reset();
+  snapshot.impl_->cell_edit->composition_target.reset();
   if (!CommitCellEdit(snapshot)) return {};
   return snapshot.impl_->doc;
 }
@@ -1828,15 +2020,30 @@ void SpreadsheetController::SetShowFormulas(bool show) const {
 }
 
 bool SpreadsheetController::ToggleActiveCellUnderline() const {
+  if (impl_->cell_edit) {
+    return FormatCellDraft(OfficeController(impl_), [](OfficeRun& run, const OfficeRun& style) {
+      run.underline = !style.underline;
+    });
+  }
   return ToggleCellStyle(*impl_, &OfficeCell::underline);
 }
 
 bool SpreadsheetController::SetActiveCellFontFamily(std::string family) const {
+  if (impl_->cell_edit) {
+    return FormatCellDraft(OfficeController(impl_), [&](OfficeRun& run, const OfficeRun&) {
+      run.font_family = family;
+    });
+  }
   return EditExistingCells(*impl_, [&](OfficeCell& cell) { cell.font_family = family; });
 }
 
 bool SpreadsheetController::SetActiveCellFontSize(double size_pt) const {
   const double clamped = std::clamp(size_pt, 8.0, 36.0);
+  if (impl_->cell_edit) {
+    return FormatCellDraft(OfficeController(impl_), [&](OfficeRun& run, const OfficeRun&) {
+      run.font_size_pt = clamped;
+    });
+  }
   return EditExistingCells(*impl_, [&](OfficeCell& cell) { cell.font_size_pt = clamped; });
 }
 

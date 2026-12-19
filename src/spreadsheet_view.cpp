@@ -1,3 +1,4 @@
+#include "internal/cell_text_editor.h"
 #include "internal/cell_value.h"
 #include "internal/worksheet_geometry.h"
 #include "internal/view_surfaces.h"
@@ -41,16 +42,6 @@ TextVerticalAlign ToTextVerticalAlign(TableVerticalAlign va) {
     case TableVerticalAlign::Bottom: return TextVerticalAlign::Bottom;
     default: return TextVerticalAlign::Center;
   }
-}
-
-Font MakeCellFont(std::string_view family, float size_px, FontWeight weight, FontSlant slant) {
-  if (family == "Consolas" || family == "Courier New" || family == "Cascadia Mono" || family == "Monospace") {
-    return Font::Monospace(size_px).WithWeight(weight).WithSlant(slant);
-  }
-  if (!family.empty() && family != "System") {
-    return Font::Named(std::string(family), size_px).WithWeight(weight).WithSlant(slant);
-  }
-  return Font::System(size_px).WithWeight(weight).WithSlant(slant);
 }
 
 const MergedRange* FindMergedRange(const Worksheet& ws, std::uint32_t r, std::uint32_t c) {
@@ -135,6 +126,8 @@ struct GridTextKey {
   std::uint8_t align = 0;
   std::uint8_t wrap = 0;
   std::uint32_t rgba = 0;
+  std::vector<OfficeRun> runs;
+  float zoom = 1;
 
   bool operator==(const GridTextKey&) const = default;
 };
@@ -157,6 +150,7 @@ struct GridTextKeyHash {
         (static_cast<std::uint64_t>(k.align) << 8) |
         static_cast<std::uint64_t>(k.wrap));
     mix(k.rgba);
+    mix(k.runs.size());
     return static_cast<std::size_t>(h);
   }
 };
@@ -329,16 +323,10 @@ const OfficeCell* LookupCell(const Worksheet& ws,
 struct CellText {
   Rect rect{};
   Rect clip_rect{};
-  std::string value;
   TextStyle style;
   TextLayoutOptions options;
   GridTextKey key;
   int rotation_deg = 0;
-  std::vector<OfficeRun> rich_runs;
-  std::string default_family;
-  float base_font_px = 12.0F;
-  Color default_color = Color::Black();
-  float zoom = 1.0F;
 };
 
 struct ResolvedCellVisual {
@@ -1628,7 +1616,7 @@ public:
       }
       // Paint after cell backgrounds so neighbouring blank cells can carry overflowing text.
       for (auto& text : cell_text) {
-        if (text.rich_runs.empty() && (text.rotation_deg == 0 || text.rotation_deg == 255)) {
+        if (text.rotation_deg == 0 || text.rotation_deg == 255) {
           if (auto it = text_cache_.find(text.key); it != text_cache_.end()) {
             const bool fits = (it->second.min_x >= -0.5F &&
                                it->second.max_x <= text.rect.width + 0.5F &&
@@ -1650,42 +1638,7 @@ public:
           }
         }
         paint.PushClip(text.clip_rect);
-        if (!text.rich_runs.empty()) {
-          float rx = text.rect.x;
-          for (const auto& run : text.rich_runs) {
-            if (run.text.empty()) continue;
-            const float rsz = run.font_size_pt.has_value()
-                                  ? static_cast<float>(*run.font_size_pt / 0.75) * text.zoom
-                                  : text.base_font_px;
-            const std::string rfam = run.font_family.empty() ? text.default_family : run.font_family;
-            const Color rcol = run.color_rgb.empty() ? text.default_color : ParseHexColor(run.color_rgb, text.default_color);
-            const TextStyle rst{
-                MakeCellFont(rfam, rsz, run.bold ? FontWeight::Bold : FontWeight::Regular,
-                             run.italic ? FontSlant::Italic : FontSlant::Normal),
-                rcol,
-                run.underline ? TextDecoration::Underline
-                              : (run.strikethrough ? TextDecoration::StrikeThrough : TextDecoration::None)};
-            const float avail = std::max(0.0F, (text.rect.x + text.rect.width) - rx);
-            paint.DrawText({rx, text.rect.y, avail, text.rect.height}, run.text, rst,
-                           TextLayoutOptions{.align = TextAlign::Leading,
-                                             .vertical_align = text.options.vertical_align,
-                                             .wrap = TextWrap::NoWrap});
-            float adv = 0.0F;
-            for (std::size_t bi = 0; bi < run.text.size();) {
-              const unsigned char ch = static_cast<unsigned char>(run.text[bi]);
-              if (ch < 0x80U) {
-                adv += 0.56F * rsz;
-                ++bi;
-              } else {
-                const std::size_t clen = ((ch & 0xE0U) == 0xC0U) ? 2 : (((ch & 0xF0U) == 0xE0U) ? 3 : 4);
-                adv += 1.0F * rsz;
-                bi += std::min(clen, run.text.size() - bi);
-              }
-            }
-            rx += std::max(4.0F, adv);
-            if (rx >= text.rect.x + text.rect.width) break;
-          }
-        } else if (text.rotation_deg != 0 && text.rotation_deg != 255) {
+        if (text.rotation_deg != 0 && text.rotation_deg != 255) {
           const float rad = -static_cast<float>(text.rotation_deg) * 3.14159265F / 180.0F;
           const float cs = std::cos(rad);
           const float sn = std::sin(rad);
@@ -2760,7 +2713,7 @@ private:
       it->second.last_gen = text_cache_gen_;
       return;
     }
-    TextLayout tl = measurer.CreateTextLayout(AttributedText(key.text), style, width, opts);
+    TextLayout tl = LayoutCellText(measurer, key.text, key.runs, style, width, opts, key.zoom);
     const Size sz = tl.Metrics().size;
     // TextLayoutMetrics::size.width is clamped to the supplied max width even in NoWrap mode;
     // read unclipped line bounds so overflowing cells always keep PushClip.
@@ -2986,18 +2939,14 @@ private:
     ct.rect = rect;
     ct.clip_rect = (cell->text_rotation_deg != 0 || cell->shrink_to_fit) ? cell_clip : rect;
     ct.key = MakeGridTextKey(render_text, fam, csz, rect.width, fw, fs, fd, txt_c, ta, tw);
-    ct.value = std::move(render_text);
     ct.style = style;
     ct.options = {.align = ta,
                   .vertical_align = ToTextVerticalAlign(cell->vertical_align),
                   .wrap = tw};
     ct.rotation_deg = cell->text_rotation_deg;
     if (cell->text_rotation_deg == 0 && internal::HasCellRichText(*cell)) {
-      ct.rich_runs = cell->rich_runs;
-      ct.default_family = fam;
-      ct.base_font_px = csz;
-      ct.default_color = txt_c;
-      ct.zoom = m.zoom;
+      ct.key.runs = cell->rich_runs;
+      ct.key.zoom = m.zoom;
     }
     out.text = std::move(ct);
     return out;
@@ -3062,7 +3011,7 @@ private:
       const ResolvedCellVisual vis = ResolveCellVisual(
           ws, m, pal, row_lookup.get(), cf_precomp_, has_cf_precomp, show_formulas, has_autofilter, af_max_col,
           r, c, 0.0F, 0.0F, w, h, is_merged, cell);
-      if (vis.text && vis.text->rich_runs.empty()) {
+      if (vis.text) {
         WarmText(measurer, vis.text->key, vis.text->style, vis.text->rect.width,
                  TextLayoutOptions{.align = vis.text->options.align, .wrap = vis.text->options.wrap});
       }
@@ -3177,39 +3126,13 @@ View CellEditor(std::shared_ptr<SpreadsheetSharedState> shared, CellPosition pos
   const auto controller = shared->controller;
   const auto* edit = ControllerAccess::CellEdit(controller);
   if (!edit) return {};
-  auto val = UseState(edit->value);
-  const TextEditingValue& shown = val;
-  if (shown != edit->value) val = edit->value;
   auto tf_handle = UseViewHandle();
   const std::uint64_t cur_key = (static_cast<std::uint64_t>(row) << 32) | col;
 
   const bool is_dark = (shared->controller.ThemeMode() == OfficeThemeMode::Dark);
-  const Color edit_accent = is_dark ? Color::Rgb(52, 168, 108) : Color::Rgb(33, 115, 70);
-  TextFieldStyle tf = TextFieldStyle::Default();
-  tf.variant = TextFieldVariant::Outlined;
-  tf.show_label = false;
-  tf.text_style = TextStyle{Font::System(12.0F * shared->controller.Zoom()),
-                            is_dark ? Color::Rgb(229, 234, 242) : Color::Rgb(31, 35, 40)};
-  tf.caret = edit_accent;
-  tf.selection = Color{edit_accent.red, edit_accent.green, edit_accent.blue, 0.22F};
-  tf.border_width = 2.0F;
-  tf.focused_border_width = 2.0F;
-  tf.padding = EdgeInsets::Symmetric(5.0F, 1.0F);
-  const bool valid_ok = ControllerAccess::CellEditValid(controller);
-  const Color edit_border = valid_ok ? edit_accent : Color::Rgb(217, 48, 37);
-  tf.outlined.background = is_dark ? Color::Rgb(30, 34, 42) : Color::White();
-  tf.outlined.border = edit_border;
-  tf.outlined.focused_border = edit_border;
-  tf.outlined.corner_radii = CornerRadii{0.0F};
-  tf.outlined.minimum_height = std::max(22.0F, rect.height);
-  ThemeDefinition def;
-  def.Set(std::move(tf));
-
-  auto update = [val, controller](const TextEditingValue& v) {
+  auto update = [controller](const TextEditingValue& v) {
     const auto* current = ControllerAccess::CellEdit(controller);
-    if (!current || !current->in_grid) return;
-    val = v;
-    ControllerAccess::UpdateCellEdit(controller, v, CellEditSource::Grid);
+    if (current && current->in_grid) ControllerAccess::UpdateCellEdit(controller, v, CellEditSource::Grid);
   };
   auto finish = [shared, controller](bool commit, int move_dr, int move_dc) {
     const auto* current = ControllerAccess::CellEdit(controller);
@@ -3222,41 +3145,26 @@ View CellEditor(std::shared_ptr<SpreadsheetSharedState> shared, CellPosition pos
 
   const std::vector<std::string> valid_opts = shared->controller.Spreadsheet().CellValidationOptions(row, col);
   Views box;
-  box.Add(Theme(def,
-                TextField(val)
-                    .Key("office.sheet.editor")
-                    .OnChanged(update)
-                    .OnSubmitted([finish] { finish(true, 1, 0); })
-                    .With(Frame{.width = std::max(24.0F, rect.width),
-                                .height = std::max(24.0F, rect.height)},
-                          tf_handle,
-                          AutoFocusOnceModifier{tf_handle, controller, cur_key})
-                    .On<ViewEvents::KeyIntercept>([finish, val, update](const KeyEvent& ev) {
-                      if (ev.type != KeyEventType::Down || val->composition) return false;
-                      if (ev.key == Key::Enter && ev.modifiers.alt) {
-                        TextEditingValue next = val;
-                        const TextRange range = next.selection.Range();
-                        const auto start = Utf16OffsetToUtf8Byte(next.text, range.start);
-                        const auto end = Utf16OffsetToUtf8Byte(next.text, range.end);
-                        next.text.replace(start, end - start, "\n");
-                        next.selection = {range.start + 1, range.start + 1};
-                        update(next);
-                        return true;
-                      }
-                      if (ev.key == Key::Enter) {
-                        finish(true, ev.modifiers.shift ? -1 : 1, 0);
-                        return true;
-                      }
-                      if (ev.key == Key::Escape) {
-                        finish(false, 0, 0);
-                        return true;
-                      }
-                      if (ev.key == Key::Tab) {
-                        finish(true, 0, ev.modifiers.shift ? -1 : 1);
-                        return true;
-                      }
-                      return false;
-                    })));
+  box.Add(CellTextField(controller, position, tf_handle)
+      .With(Frame{.width = std::max(24.0F, rect.width), .height = std::max(24.0F, rect.height)},
+            AutoFocusOnceModifier{tf_handle, controller, cur_key})
+      .On<ViewEvents::KeyIntercept>([finish, controller](const KeyEvent& ev) {
+        const auto* current = ControllerAccess::CellEdit(controller);
+        if (!current || ev.type != KeyEventType::Down || current->value.composition) return false;
+        if (ev.key == Key::Enter && !ev.modifiers.alt) {
+          finish(true, ev.modifiers.shift ? -1 : 1, 0);
+          return true;
+        }
+        if (ev.key == Key::Escape) {
+          finish(false, 0, 0);
+          return true;
+        }
+        if (ev.key == Key::Tab) {
+          finish(true, 0, ev.modifiers.shift ? -1 : 1);
+          return true;
+        }
+        return false;
+      }));
   if (!valid_opts.empty()) {
     const Color dd_bg = is_dark ? Color::Rgb(34, 41, 55) : Color::White();
     const Color dd_ink = is_dark ? Color::Rgb(229, 234, 242) : Color::Rgb(31, 35, 40);
@@ -3393,11 +3301,11 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
             return true;
           }
           if (ev.key == Key::Z && shared->options.editable) {
-            if (ev.modifiers.shift) controller.Redo();
-            else controller.Undo();
+            if (ev.modifiers.shift) ControllerAccess::StepHistory(controller, true);
+            else ControllerAccess::StepHistory(controller, false);
             return true;
           }
-          if (ev.key == Key::Y && shared->options.editable) { controller.Redo(); return true; }
+          if (ev.key == Key::Y && shared->options.editable) { ControllerAccess::StepHistory(controller, true); return true; }
           if (ev.key == Key::B && shared->options.editable) { controller.Spreadsheet().ToggleActiveCellBold(); return true; }
           if (ev.key == Key::I && shared->options.editable) { controller.Spreadsheet().ToggleActiveCellItalic(); return true; }
           if (ev.key == Key::U && shared->options.editable) { controller.Spreadsheet().ToggleActiveCellUnderline(); return true; }

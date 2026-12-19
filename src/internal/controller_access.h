@@ -35,22 +35,42 @@ struct SlideTextEdit {
 
 enum class CellEditSource { FormulaBar, Grid, Overwrite };
 
-struct CellEditSession {
-  std::size_t sheet = 0;
-  CellPosition position;
-  std::string original_text;
+struct CellEditBuffer {
   TextEditingValue value;
   std::optional<TextEditingValue> before_composition;
+  std::optional<TextRange> composition_target;
   std::vector<OfficeRun> rich_runs;
+  OfficeRun base_style;
+  std::optional<OfficeRun> typing_style;
   bool overwrites_rich_text = false;
-  bool in_grid = false;
-  bool pick_references = false;
 
   const TextEditingValue& Confirmed() const {
     return before_composition ? *before_composition : value;
   }
 
-  bool Changed() const { return overwrites_rich_text || Confirmed().text != original_text; }
+  void Update(TextEditingValue next, std::optional<TextRange> target = {});
+
+  std::vector<OfficeRun> PreviewRuns() const;
+};
+
+struct CellEditSession : CellEditBuffer {
+  std::size_t sheet = 0;
+  CellPosition position;
+  std::string original_text;
+  std::vector<OfficeRun> original_runs;
+  std::vector<CellEditBuffer> undo;
+  std::vector<CellEditBuffer> redo;
+  bool original_string = false;
+  bool in_grid = false;
+  bool pick_references = false;
+
+  bool Changed() const {
+    return overwrites_rich_text || Confirmed().text != original_text || rich_runs != original_runs;
+  }
+
+  bool CanFormat() const;
+
+  OfficeRun ActiveStyle() const;
 };
 
 struct ControllerAccess {
@@ -89,6 +109,14 @@ struct ControllerAccess {
 
   static void UpdateCellEdit(const OfficeController& ctrl, TextEditingValue value,
                              CellEditSource source = CellEditSource::FormulaBar, bool pick_references = true);
+
+  static void PublishCellEdit(const OfficeController& ctrl, CellEditBuffer next);
+
+  static bool CanStepHistory(const OfficeController& ctrl, bool redo);
+
+  static bool StepHistory(const OfficeController& ctrl, bool redo);
+
+  static bool HandleCellEditKey(const OfficeController& ctrl, const KeyEvent& event);
 
   static bool CellEditValid(const OfficeController& ctrl);
 

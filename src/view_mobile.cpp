@@ -104,6 +104,13 @@ ActiveTextStyleState ReadActiveTextStyle(const OfficeController& ctrl) {
         st.font_size_pt = c->font_size_pt.value_or(11.0);
       }
     }
+    if (const auto* edit = ControllerAccess::CellEdit(ctrl); edit && edit->CanFormat()) {
+      const auto style = edit->ActiveStyle();
+      st.bold = style.bold;
+      st.italic = style.italic;
+      st.underline = style.underline;
+      if (style.font_size_pt) st.font_size_pt = *style.font_size_pt;
+    }
   } else if (fmt == DocumentFormat::Pptx) {
     const auto style = ControllerAccess::ActiveSlideStyle(ctrl);
     st.font_size_pt = style.run.font_size_pt.value_or(18.0);
@@ -803,8 +810,8 @@ View CompactTopBarInner(OfficeController controller, OfficeRibbonCallbacks callb
 
   items.Add(
       Row {
-        MiniIconToggle(IconKind::Undo, pal, false, controller.CanUndo(), [controller] { controller.Undo(); }, 36.0F),
-        MiniIconToggle(IconKind::Redo, pal, false, controller.CanRedo(), [controller] { controller.Redo(); }, 36.0F),
+        MiniIconToggle(IconKind::Undo, pal, false, ControllerAccess::CanStepHistory(controller, false), [controller] { ControllerAccess::StepHistory(controller, false); }, 36.0F),
+        MiniIconToggle(IconKind::Redo, pal, false, ControllerAccess::CanStepHistory(controller, true), [controller] { ControllerAccess::StepHistory(controller, true); }, 36.0F),
       }.Key("office.mobile.top.undo_redo")
           .With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)));
 
@@ -1278,8 +1285,8 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
   auto insert_anchor = UseViewHandle();
   auto more_anchor = UseViewHandle();
 
-  const bool can_undo = controller.CanUndo();
-  const bool can_redo = controller.CanRedo();
+  const bool can_undo = ControllerAccess::CanStepHistory(controller, false);
+  const bool can_redo = ControllerAccess::CanStepHistory(controller, true);
   const ActiveTextStyleState style_st = ReadActiveTextStyle(controller);
 
   const std::string open_lbl = Tr(strings::menu_file_open);
@@ -1337,8 +1344,8 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
           }));
 
   bar.Add(Column {}.With(Frame{.width = 1.0F, .height = 20.0F}, Background(pal.hairline)));
-  bar.Add(MiniIconToggle(IconKind::Undo, pal, false, can_undo, [controller] { controller.Undo(); }, 28.0F));
-  bar.Add(MiniIconToggle(IconKind::Redo, pal, false, can_redo, [controller] { controller.Redo(); }, 28.0F));
+  bar.Add(MiniIconToggle(IconKind::Undo, pal, false, can_undo, [controller] { ControllerAccess::StepHistory(controller, false); }, 28.0F));
+  bar.Add(MiniIconToggle(IconKind::Redo, pal, false, can_redo, [controller] { ControllerAccess::StepHistory(controller, true); }, 28.0F));
   bar.Add(Column {}.With(Frame{.width = 1.0F, .height = 20.0F}, Background(pal.hairline)));
 
   bar.Add(MiniToggle("B", pal, style_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
@@ -1820,6 +1827,7 @@ View BuildCompactFormulaBarView(OfficeController controller) {
                   })
                   .OnSubmitted(commit)
                   .On<ViewEvents::KeyIntercept>([controller, draft_val](const KeyEvent& ev) {
+                    if (ControllerAccess::HandleCellEditKey(controller, ev)) return true;
                     if (ev.type != KeyEventType::Down || ev.key != Key::Tab || draft_val->composition) return false;
                     if (ControllerAccess::CommitCellEdit(controller)) {
                       controller.Spreadsheet().MoveCellSelection(0, ev.modifiers.shift ? -1 : 1);

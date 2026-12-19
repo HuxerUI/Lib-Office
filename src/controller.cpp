@@ -164,6 +164,40 @@ std::vector<OfficeRun> ExtractRunsUtf16Slice(const OfficeParagraph& p, std::size
   return out;
 }
 
+bool ReplaceCellSelection(const OfficeController& controller, std::string_view text,
+                          std::span<const OfficeRun> runs = {}) {
+  const auto* edit = internal::ControllerAccess::CellEdit(controller);
+  if (!edit || edit->value.composition) return false;
+  const auto range = edit->value.selection.Range();
+  const auto& old = edit->value.text;
+  const auto first = Utf16OffsetToUtf8Byte(old, range.start);
+  const auto last = Utf16OffsetToUtf8Byte(old, range.end);
+  auto value = edit->value;
+  value.text.replace(first, last - first, text);
+  const auto end = range.start + static_cast<TextOffset>(Utf8ToUtf16Len(text));
+  value.selection = {end, end};
+  internal::CellEditBuffer next = *edit;
+  if (runs.empty() || !edit->in_grid || !edit->CanFormat()) {
+    next.Update(std::move(value));
+  } else {
+    OfficeParagraph p{.runs = edit->rich_runs};
+    if (p.runs.empty()) {
+      p.runs.push_back(edit->base_style);
+      p.runs.front().text = old;
+    }
+    auto prefix = ExtractRunsUtf16Slice(p, 0, range.start);
+    const auto suffix = ExtractRunsUtf16Slice(p, range.end, Utf8ToUtf16Len(old));
+    prefix.insert(prefix.end(), runs.begin(), runs.end());
+    prefix.insert(prefix.end(), suffix.begin(), suffix.end());
+    CoalesceRuns(prefix);
+    next.rich_runs = std::move(prefix);
+    next.typing_style.reset();
+    next.value = std::move(value);
+  }
+  internal::ControllerAccess::PublishCellEdit(controller, std::move(next));
+  return true;
+}
+
 } // namespace
 
 void Install(ApplicationContext& context) {
@@ -947,6 +981,26 @@ std::size_t OfficeController::ReplaceAll(std::string_view find_text, std::string
 
 std::string OfficeController::CopySelectionText() const {
   if (!impl_->doc) return {};
+  if (const auto& edit = impl_->cell_edit) {
+    if (edit->value.composition || edit->value.selection.IsCollapsed()) return {};
+    const auto range = edit->value.selection.Range();
+    const auto& text = edit->value.text;
+    const auto start = Utf16OffsetToUtf8Byte(text, range.start);
+    auto& clip = *impl_->copied_sheet_range;
+    clip.plain_tsv = text.substr(start, Utf16OffsetToUtf8Byte(text, range.end) - start);
+    clip.src_row = edit->position.row;
+    clip.src_col = edit->position.col;
+    clip.row_count = clip.col_count = 1;
+    OfficeCell cell;
+    std::vector<OfficeRun> runs;
+    if (edit->in_grid && !edit->rich_runs.empty()) {
+      runs = ExtractRunsUtf16Slice(OfficeParagraph{.runs = edit->rich_runs}, range.start, range.end);
+    }
+    clip.has_rich_text = !runs.empty();
+    internal::SetCellString(cell, clip.plain_tsv, std::move(runs));
+    clip.cells = {{std::move(cell)}};
+    return clip.plain_tsv;
+  }
   if (impl_->slide_edit) {
     const auto* paragraphs = internal::ControllerAccess::SlideParagraphs(*this);
     if (!paragraphs || paragraphs->empty() || impl_->slide_edit->selection.IsCollapsed()) return {};
@@ -1126,9 +1180,12 @@ std::string OfficeController::CopySelectionText() const {
 }
 
 std::string OfficeController::CutSelectionText() const {
-  if (!internal::ControllerAccess::CommitCellEdit(*this)) return {};
   std::string copied = CopySelectionText();
   if (!impl_->doc || copied.empty()) return copied;
+  if (impl_->cell_edit) {
+    ReplaceCellSelection(*this, {});
+    return copied;
+  }
   if (impl_->slide_edit) {
     internal::ControllerAccess::ReplaceSlideText(*this, impl_->slide_edit->selection.Range(), {});
     return copied;
@@ -1194,7 +1251,8 @@ std::string OfficeController::CutSelectionText() const {
 }
 
 bool OfficeController::PasteTextAtSelection(std::string_view text) const {
-  if (!impl_->doc || text.empty() || !internal::ControllerAccess::CommitCellEdit(*this)) return false;
+  if (!impl_->doc || text.empty()) return false;
+  if (impl_->cell_edit) return ReplaceCellSelection(*this, text);
   if (impl_->slide_edit) {
     return internal::ControllerAccess::ReplaceSlideText(*this, impl_->slide_edit->selection.Range(), text);
   }
@@ -1287,7 +1345,13 @@ bool OfficeController::HasRichClipboard() const {
 bool OfficeController::PasteRichAtSelection(std::string_view fallback_plain_text, bool plain_only) const {
   if (!impl_->doc) return false;
   if (!plain_only && impl_->doc->AsWorkbook() && impl_->copied_sheet_range->Matches(fallback_plain_text)) {
-    if (!internal::ControllerAccess::CommitCellEdit(*this)) return false;
+    if (impl_->cell_edit) {
+      const auto& clip = *impl_->copied_sheet_range;
+      if (clip.has_rich_text && clip.row_count == 1 && clip.col_count == 1 && clip.cells.front().front()) {
+        return ReplaceCellSelection(*this, clip.plain_tsv, clip.cells.front().front()->rich_runs);
+      }
+      return PasteTextAtSelection(clip.plain_tsv);
+    }
     return impl_->PasteCopiedSheetRange(std::nullopt);
   }
   const bool use_rich = !plain_only && (impl_->doc->AsWord() || impl_->slide_edit) &&

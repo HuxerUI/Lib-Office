@@ -112,7 +112,8 @@ struct ControllerImpl {
 
   bool PasteCopiedSheetRange(std::optional<PasteMode> mode);
 
-  bool WriteCell(std::uint32_t row, std::uint32_t col, std::string_view input, std::vector<OfficeRun> runs = {});
+  bool WriteCell(std::uint32_t row, std::uint32_t col, std::string_view input,
+                 std::vector<OfficeRun> runs = {}, bool format_only = false);
 
   std::size_t active_sheet = 0;
   CellSelection active_cell{1, 1, 1, 1};

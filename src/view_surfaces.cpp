@@ -986,6 +986,7 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
                 }
               })
               .On<ViewEvents::KeyIntercept>([controller, cancel, input_val](const KeyEvent& ev) {
+                if (ControllerAccess::HandleCellEditKey(controller, ev)) return true;
                 if (ev.type != KeyEventType::Down || input_val->composition) return false;
                 if (ev.key == Key::Escape) {
                   cancel();
