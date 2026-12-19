@@ -1,5 +1,6 @@
 #include "internal/number_format.h"
 
+#include "internal/cell_value.h"
 #include "internal/text_util.h"
 
 #include <huxerui/office/spreadsheet/model.h>
@@ -176,10 +177,11 @@ std::string FormatWithCommas(double value, int decimals) {
 }
 
 void UpdateCellLiteral(OfficeCell& cell, std::string_view input) {
-  cell.numeric_value.reset();
-  cell.bool_value.reset();
-  cell.has_cached_value = false;
-  const auto lower = ToLowerAscii(input);
+  // The caller may be passing a view of the cell's current value.
+  std::string tmp(input);
+  ClearCellValue(cell);
+  if (tmp.empty()) return;
+  const auto lower = ToLowerAscii(tmp);
   if (lower == "true" || lower == "false") {
     const bool b = lower == "true";
     cell.type = CellValueType::Boolean;
@@ -187,7 +189,6 @@ void UpdateCellLiteral(OfficeCell& cell, std::string_view input) {
     cell.raw_value = b ? "TRUE" : "FALSE";
     cell.formatted_value = cell.raw_value;
   } else {
-    const std::string tmp(input);
     char* end = nullptr;
     const double v = std::strtod(tmp.c_str(), &end);
     if (end != tmp.c_str() && *end == '\0' && std::isfinite(v)) {
@@ -197,8 +198,8 @@ void UpdateCellLiteral(OfficeCell& cell, std::string_view input) {
       cell.formatted_value = cell.raw_value;
     } else {
       cell.type = CellValueType::String;
-      cell.raw_value = tmp;
-      cell.formatted_value = tmp;
+      cell.raw_value = std::move(tmp);
+      cell.formatted_value = cell.raw_value;
     }
   }
 }

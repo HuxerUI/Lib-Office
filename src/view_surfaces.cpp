@@ -698,7 +698,8 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
   const TextEditingValue& displayed = input_val;
   const std::string& prev_addr = synced_addr;
   if (edit) {
-    if (displayed != edit->value) input_val = edit->value;
+    const auto& formula_value = edit->in_grid ? edit->Confirmed() : edit->value;
+    if (displayed != formula_value) input_val = formula_value;
   } else if (displayed.text != formula_text || prev_addr != addr) {
     input_val = TextEditingValue::FromText(formula_text);
   }
@@ -1170,7 +1171,7 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
         }},
         {.label = l_paste, .shortcut = "Ctrl+V", .icon = IconKind::Paste, .on_select = [controller, app_handle] {
           if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
-            if (auto sys = cb->ReadText(); sys && !sys->empty()) controller.PasteTextAtSelection(*sys);
+            if (auto sys = cb->ReadText(); sys && !sys->empty()) controller.PasteRichAtSelection(*sys);
           }
         }},
         {.label = l_paste_val, .icon = IconKind::Paste, .on_select = [controller, app_handle] {

@@ -686,6 +686,168 @@ TEST_CASE("Grid editing shares references with the formula bar", "[ui][spreadshe
   CHECK(editor.Spreadsheet().ActiveFormulaDraft().empty());
 }
 
+TEST_CASE("Grid and formula bar edits preserve rich text through recovery and save", "[ui][spreadsheet][rich_cell]") {
+  Application app([]() -> View {
+    editor = UseOfficeController();
+    if (!editor.Document()) {
+      editor.Load(OfficeDocument::CreateWorkbook());
+      editor.Spreadsheet().SetActiveCellRichRuns({{.text = "Alpha", .bold = true}, {.text = "Beta", .italic = true}});
+    }
+    return Column {
+      SpreadsheetFormulaBar(editor),
+      SpreadsheetGridView(editor, {.row_height = 44.0F, .default_col_width = 180.0F, .row_header_width = 90.0F}),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+  });
+  UiTest ui(app, {.viewport = {800, 510}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const auto sheet = editor.Spreadsheet();
+  auto check = [](const OfficeDocument& doc, const std::string& first, const std::string& second) {
+    const auto* cell = doc.AsWorkbook()->sheets.front().CellAt(1, 1);
+    REQUIRE(cell);
+    CHECK(cell->FormulaBarText() == first + second);
+    REQUIRE(cell->rich_runs.size() == 2);
+    CHECK(cell->rich_runs.front().text == first);
+    CHECK(cell->rich_runs.front().bold);
+    CHECK(cell->rich_runs.back().text == second);
+    CHECK(cell->rich_runs.back().italic);
+  };
+  auto send = [&](std::vector<TextInputCommand> commands) {
+    REQUIRE(ui.ActiveTextInput());
+    const auto result = ui.SendTextInput({ui.ActiveTextInput()->session_id, std::move(commands)});
+    REQUIRE(result.result_code == TextInputResultCode::Ok);
+    ui.Pump();
+  };
+  using Kind = TextInputCommandKind;
+  const auto undo = editor.UndoCount();
+  ui.TapAt({180, 94});
+  ui.PressKey(Key::F2);
+  ui.Pump();
+  send({{.kind = Kind::SetSelection, .selection_after = TextSelection{5, 9}},
+        {.kind = Kind::CommitText, .text = "New"}});
+  auto bytes = editor.SaveToBytes();
+  REQUIRE(bytes.Succeeded());
+  auto snapshot = OfficeDocument::Open(bytes.Value());
+  REQUIRE(snapshot.Succeeded());
+  check(snapshot.Value(), "Alpha", "New");
+  check(*editor.Document(), "Alpha", "Beta");
+  CHECK(editor.UndoCount() == undo);
+  send({{.kind = Kind::BeginComposition, .target = TextRange{8, 8}},
+        {.kind = Kind::UpdateComposition, .text = "ni"}});
+  internal::TemporaryFile recovery(File(std::filesystem::temp_directory_path().u8string()), "xlsx");
+  REQUIRE(editor.SaveRecoveryDraft(recovery.file).Succeeded());
+  auto recovered = OfficeDocument::Open(recovery.file);
+  REQUIRE(recovered.Succeeded());
+  check(recovered.Value(), "Alpha", "New");
+  send({{.kind = Kind::CommitText, .text = "\u4f60"}});
+  ui.PressKey(Key::Enter);
+  ui.Pump();
+  check(*editor.Document(), "Alpha", "New\u4f60");
+  REQUIRE(editor.UndoCount() == undo + 1);
+  REQUIRE(editor.Undo());
+  check(*editor.Document(), "Alpha", "Beta");
+  REQUIRE(editor.Redo());
+  check(*editor.Document(), "Alpha", "New\u4f60");
+  sheet.SelectCell(1, 1);
+  ui.Pump();
+  ui.Find(UiSelector::Key("office.sheet.formula")).Tap();
+  ui.Pump();
+  send({{.kind = Kind::SetSelection, .selection_after = TextSelection{5, 0}},
+        {.kind = Kind::CommitText, .text = "\U0001F600"}});
+  REQUIRE(editor.Save(recovery.file).Succeeded());
+  auto saved = OfficeDocument::Open(recovery.file);
+  REQUIRE(saved.Succeeded());
+  check(saved.Value(), "\U0001F600", "New\u4f60");
+  CHECK_FALSE(editor.IsDirty());
+}
+
+TEST_CASE("Type-to-replace removes run formatting and Escape restores it", "[ui][spreadsheet][rich_cell]") {
+  Application app([]() -> View {
+    editor = UseOfficeController();
+    if (!editor.Document()) {
+      editor.Load(OfficeDocument::CreateWorkbook());
+      editor.SetThemeMode(OfficeThemeMode::Dark);
+      editor.Spreadsheet().SetActiveCellRichRuns({{.text = "5", .bold = true}});
+      editor.Spreadsheet().SetActiveCellFillColor("336699");
+    }
+    return SpreadsheetGridView(editor, {.row_height = 44.0F, .default_col_width = 180.0F, .row_header_width = 90.0F});
+  });
+  UiTest ui(app, {.viewport = {400, 420}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.TapAt({180, 66});
+  auto type = [&] {
+    ui.SendKey(KeyEvent{.type = KeyEventType::Down, .key = Key::Digit5, .text = "5"});
+    ui.Pump();
+    REQUIRE(ui.ActiveTextInput());
+  };
+  auto cell = [&]() -> const OfficeCell& { return *editor.Document()->AsWorkbook()->sheets.front().CellAt(1, 1); };
+  const auto undo = editor.UndoCount();
+  type();
+  ui.PressKey(Key::Escape);
+  ui.Pump();
+  CHECK(cell().rich_runs.size() == 1);
+  CHECK(editor.UndoCount() == undo);
+  type();
+  ui.PressKey(Key::Tab);
+  ui.Pump();
+  CHECK(cell().rich_runs.empty());
+  CHECK(cell().numeric_value == 5);
+  CHECK(cell().fill_rgb == "336699");
+  REQUIRE(editor.Undo());
+  CHECK(cell().type == CellValueType::String);
+  CHECK(cell().rich_runs.size() == 1);
+}
+
+TEST_CASE("Grid copy and paste preserve the original rich cell", "[ui][spreadsheet][rich_cell]") {
+  Application app([]() -> View {
+    editor = UseOfficeController();
+    if (!editor.Document()) {
+      editor.Load(OfficeDocument::CreateWorkbook());
+      editor.Spreadsheet().SetActiveCellRichRuns({{.text = "Alpha", .bold = true}, {.text = "Beta", .italic = true}});
+    }
+    return SpreadsheetGridView(editor, {.row_height = 44.0F, .default_col_width = 180.0F, .row_header_width = 90.0F});
+  });
+  UiTest ui(app, {.viewport = {800, 480}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.TapAt({180, 66});
+  ui.PressKey(Key::C, {.control = true});
+  ui.Pump();
+  REQUIRE(editor.HasRichClipboard());
+  ui.TapAt({360, 66});
+  ui.PressKey(Key::V, {.control = true});
+  ui.Pump();
+  const auto& sheet = editor.Document()->AsWorkbook()->sheets.front();
+  REQUIRE(sheet.CellAt(1, 2));
+  CHECK(sheet.CellAt(1, 2)->rich_runs == sheet.CellAt(1, 1)->rich_runs);
+  CHECK(sheet.CellAt(1, 2)->raw_value == "AlphaBeta");
+}
+
+TEST_CASE("Compact formula edits target the selected occurrence in repeated text", "[ui][spreadsheet][rich_cell]") {
+  Application app([]() -> View {
+    editor = UseOfficeController();
+    if (!editor.Document()) {
+      editor.Load(OfficeDocument::CreateWorkbook());
+      editor.Spreadsheet().SetActiveCellRichRuns({{.text = "A", .bold = true}, {.text = "A", .italic = true}});
+    }
+    return OfficeView(editor);
+  });
+  UiTest ui(app, {.viewport = {390, 844}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Find(UiSelector::Key("office.mobile.fx.input")).Tap();
+  ui.Pump();
+  REQUIRE(ui.ActiveTextInput());
+  using Kind = TextInputCommandKind;
+  const auto id = ui.ActiveTextInput()->session_id;
+  ui.SendTextInput({id, {{.kind = Kind::SetSelection, .selection_after = TextSelection{0, 1}}}});
+  ui.Pump();
+  ui.SendTextInput({id, {{.kind = Kind::CommitText, .text = ""}}});
+  ui.Pump();
+  ui.Find(UiSelector::Key("office.mobile.fx.commit")).Tap();
+  ui.Pump();
+  const auto* cell = editor.Document()->AsWorkbook()->sheets.front().CellAt(1, 1);
+  REQUIRE(cell);
+  CHECK(cell->raw_value == "A");
+  REQUIRE(cell->rich_runs.size() == 1);
+  CHECK(cell->rich_runs.front().italic);
+  CHECK_FALSE(cell->rich_runs.front().bold);
+}
+
 TEST_CASE("Workbook tabs resume independent grid and formula edits", "[ui][spreadsheet][grid_edit]") {
   static std::function<void()> switch_tab;
   Application app([]() -> View {

@@ -3659,6 +3659,7 @@ private:
 };
 
 void ApplyFormulaResult(OfficeCell& cell, const FormulaVal& result, std::string_view number_format = {}) {
+  cell.rich_runs.clear();
   cell.type = result.IsError() ? CellValueType::Error : CellValueType::Formula;
   cell.numeric_value.reset();
   cell.bool_value.reset();

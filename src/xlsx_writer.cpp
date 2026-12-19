@@ -1,3 +1,4 @@
+#include "internal/cell_value.h"
 #include "internal/format_writers.h"
 #include "internal/comments.h"
 #include "internal/drawing_theme.h"
@@ -58,10 +59,10 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     sst_map.emplace(s, id);
     return id;
   };
-  auto intern_rich = [&](const std::string& plain, const std::vector<OfficeRun>& runs) -> std::size_t {
-    if (runs.empty()) return intern(plain);
+  auto intern_rich = [&](const OfficeCell& cell) -> std::size_t {
+    if (!internal::HasCellRichText(cell)) return intern(std::string(cell.DisplayText()));
     const std::size_t id = sst.size();
-    sst.push_back(SstEntry{plain, runs});
+    sst.push_back(SstEntry{cell.raw_value, cell.rich_runs});
     return id;
   };
 
@@ -447,10 +448,10 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         } else if (c.type == CellValueType::Error) {
           cn.append_attribute("t") = "e";
           cn.append_child("v").text().set(c.raw_value.c_str());
-        } else if (!is_empty_val || !c.rich_runs.empty()) {
+        } else if (!is_empty_val) {
           cn.append_attribute("t") = "s";
           cn.append_child("v").text().set(
-              static_cast<unsigned long long>(intern_rich(std::string(c.DisplayText()), c.rich_runs)));
+              static_cast<unsigned long long>(intern_rich(c)));
         }
         if (!c.hyperlink.empty()) sheet_links.emplace_back(ref, c.hyperlink);
       }

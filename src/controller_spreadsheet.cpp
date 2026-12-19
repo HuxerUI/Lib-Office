@@ -1,9 +1,12 @@
+#include "internal/cell_value.h"
 #include "internal/controller_access.h"
 #include "internal/comments.h"
 #include "internal/controller_impl.h"
 #include "internal/document_text.h"
 #include "internal/number_format.h"
 #include "internal/print_area.h"
+#include "internal/rich_text.h"
+#include "internal/text_util.h"
 
 #include <mbedtls/sha256.h>
 
@@ -15,8 +18,10 @@
 namespace huxerui::office {
 
 namespace strings = huxerui_office::strings;
+using internal::CellEditSource;
 using internal::ControllerAccess;
 using internal::DocumentText;
+using internal::EnsureSheetCell;
 
 namespace {
 
@@ -337,18 +342,6 @@ void ReindexRows(Worksheet& sheet, std::vector<SheetRow>& rows, std::uint32_t fi
   });
 }
 
-OfficeCell* EnsureSheetCell(Worksheet& ws, std::uint32_t r, std::uint32_t c) {
-  if (OfficeCell* existing = ws.MutableCellAt(r, c)) return existing;
-  ws.SetCellInput(r, c, " ");
-  if (OfficeCell* created = ws.MutableCellAt(r, c)) {
-    created->raw_value.clear();
-    created->formatted_value.clear();
-    created->type = CellValueType::Empty;
-    return created;
-  }
-  return nullptr;
-}
-
 bool SplitTrailingInteger(std::string_view text, std::string& prefix, std::int64_t& num) {
   if (text.empty()) return false;
   std::size_t p = text.size();
@@ -363,7 +356,7 @@ bool SplitTrailingInteger(std::string_view text, std::string& prefix, std::int64
   }
 }
 
-void CopyCellStyle(OfficeCell& dst, const OfficeCell& src) {
+void CopyCellFormatOnly(const OfficeCell& src, OfficeCell& dst) {
   dst.bold = src.bold;
   dst.italic = src.italic;
   dst.underline = src.underline;
@@ -374,11 +367,39 @@ void CopyCellStyle(OfficeCell& dst, const OfficeCell& src) {
   dst.align = src.align;
   dst.vertical_align = src.vertical_align;
   dst.wrap_text = src.wrap_text;
+  dst.shrink_to_fit = src.shrink_to_fit;
+  dst.text_rotation_deg = src.text_rotation_deg;
+  dst.indent_level = src.indent_level;
+  dst.number_format = src.number_format;
   dst.border_top = src.border_top;
   dst.border_bottom = src.border_bottom;
   dst.border_left = src.border_left;
   dst.border_right = src.border_right;
+  dst.border_top_style = src.border_top_style;
+  dst.border_bottom_style = src.border_bottom_style;
+  dst.border_left_style = src.border_left_style;
+  dst.border_right_style = src.border_right_style;
+  dst.border_diag_down_style = src.border_diag_down_style;
+  dst.border_diag_up_style = src.border_diag_up_style;
   dst.border_rgb = src.border_rgb;
+}
+
+void FillCellText(Worksheet& sheet, std::uint32_t row, std::uint32_t col, const OfficeCell& source,
+                  bool increment, int step) {
+  std::string text = source.FormulaBarText();
+  std::string prefix;
+  std::int64_t number = 0;
+  if (increment && SplitTrailingInteger(text, prefix, number)) text = prefix + std::to_string(number + step);
+  if (source.type == CellValueType::String && source.formula.empty()) {
+    OfficeParagraph edited;
+    if (internal::HasCellRichText(source)) {
+      edited.runs = source.rich_runs;
+      internal::ApplyDeltaEditPreservingRuns(edited, text);
+    }
+    internal::SetCellString(*EnsureSheetCell(sheet, row, col), std::move(text), std::move(edited.runs));
+  } else {
+    sheet.SetCellInput(row, col, text);
+  }
 }
 
 } // namespace
@@ -453,15 +474,9 @@ bool SpreadsheetController::AutoFill(CellRange source, CellRange destination) co
           std::snprintf(buf, sizeof(buf), "%.12g", val);
           ws.SetCellInput(r, c, buf);
         } else {
-          std::string pref;
-          std::int64_t base_n = 0;
-          if (src_h == 1 && SplitTrailingInteger(tmpl->DisplayText(), pref, base_n)) {
-            ws.SetCellInput(r, c, pref + std::to_string(base_n + step_idx));
-          } else {
-            ws.SetCellInput(r, c, tmpl->FormulaBarText());
-          }
+          FillCellText(ws, r, c, *tmpl, src_h == 1, step_idx);
         }
-        if (OfficeCell* dst_cell = ws.MutableCellAt(r, c)) CopyCellStyle(*dst_cell, *tmpl);
+        if (OfficeCell* dst_cell = ws.MutableCellAt(r, c)) CopyCellFormatOnly(*tmpl, *dst_cell);
       } else {
         const std::uint32_t sr_off = (r >= src_r0 && r <= src_r1) ? (r - src_r0) : 0;
         const int step_idx = static_cast<int>(c) - static_cast<int>(src_c0);
@@ -483,15 +498,9 @@ bool SpreadsheetController::AutoFill(CellRange source, CellRange destination) co
           std::snprintf(buf, sizeof(buf), "%.12g", val);
           ws.SetCellInput(r, c, buf);
         } else {
-          std::string pref;
-          std::int64_t base_n = 0;
-          if (src_w == 1 && SplitTrailingInteger(tmpl->DisplayText(), pref, base_n)) {
-            ws.SetCellInput(r, c, pref + std::to_string(base_n + step_idx));
-          } else {
-            ws.SetCellInput(r, c, tmpl->FormulaBarText());
-          }
+          FillCellText(ws, r, c, *tmpl, src_w == 1, step_idx);
         }
-        if (OfficeCell* dst_cell = ws.MutableCellAt(r, c)) CopyCellStyle(*dst_cell, *tmpl);
+        if (OfficeCell* dst_cell = ws.MutableCellAt(r, c)) CopyCellFormatOnly(*tmpl, *dst_cell);
       }
     }
   }
@@ -726,6 +735,7 @@ bool SpreadsheetController::IsActiveSelectionMerged() const {
 bool SpreadsheetController::ToggleMergeAndCenterSelection() const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return false;
   const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
 
   const auto& cur_ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
@@ -749,23 +759,19 @@ bool SpreadsheetController::ToggleMergeAndCenterSelection() const {
     }
     ws.merged_ranges = std::move(kept);
   } else {
-    // Preserve top-left (or first non-empty) value in top-left cell and clear subordinate cells
-    std::string preserved;
-    if (const OfficeCell* tl = ws.CellAt(r0, c0); tl && !tl->FormulaBarText().empty()) {
-      preserved = tl->FormulaBarText();
-    }
+    const auto* top = ws.CellAt(r0, c0);
+    const bool keep_top = top && !top->FormulaBarText().empty();
+    std::optional<OfficeCell> preserved;
     for (std::uint32_t r = r0; r <= r1; ++r) {
       for (std::uint32_t c = c0; c <= c1; ++c) {
         if (r == r0 && c == c0) continue;
-        if (preserved.empty()) {
-          if (const OfficeCell* sub = ws.CellAt(r, c); sub && !sub->FormulaBarText().empty()) {
-            preserved = sub->FormulaBarText();
-          }
+        if (!keep_top && !preserved) {
+          if (const auto* sub = ws.CellAt(r, c); sub && !sub->FormulaBarText().empty()) preserved = *sub;
         }
-        ws.SetCellInput(r, c, "");
+        ws.SetCellInput(r, c, {});
       }
     }
-    if (!preserved.empty()) ws.SetCellInput(r0, c0, preserved);
+    if (preserved) FillCellText(ws, r0, c0, *preserved, false, 0);
     if (OfficeCell* anchor = EnsureSheetCell(ws, r0, c0)) {
       anchor->align = ParagraphAlign::Center;
       anchor->vertical_align = TableVerticalAlign::Center;
@@ -855,24 +861,21 @@ bool SpreadsheetController::SetDiagonalBorders(CellBorderStyle diag_down, CellBo
 bool SpreadsheetController::SetActiveCellRichRuns(std::vector<OfficeRun> runs) const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-  impl_->PushUndoAndDetach();
-  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   const std::uint32_t r = impl_->active_cell.anchor_row;
   const std::uint32_t c = impl_->active_cell.anchor_col;
-  OfficeCell* cell = EnsureSheetCell(ws, r, c);
+  if (!CanWriteCell(impl_->doc->AsWorkbook()->sheets[impl_->active_sheet], r, c)) return false;
+  if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return false;
+  impl_->PushUndoAndDetach();
+  auto& wb = *impl_->doc->AsWorkbook();
+  OfficeCell* cell = EnsureSheetCell(wb.sheets[impl_->active_sheet], r, c);
   if (!cell) {
     impl_->RollbackUndoDetach();
     return false;
   }
   std::string plain;
   for (const auto& run : runs) plain.append(run.text);
-  cell->type = plain.empty() ? CellValueType::Empty : CellValueType::String;
-  cell->raw_value = plain;
-  cell->formatted_value = plain;
-  cell->formula.clear();
-  cell->numeric_value.reset();
-  cell->bool_value.reset();
-  cell->rich_runs = std::move(runs);
+  internal::SetCellString(*cell, std::move(plain), std::move(runs));
+  wb.RecalculateFormulas();
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
@@ -1151,26 +1154,29 @@ bool SpreadsheetController::SetActiveSheetTabColor(std::string rgb) const {
   return true;
 }
 
-namespace {
-
-bool WriteCell(internal::ControllerImpl& state, std::uint32_t row, std::uint32_t col, std::string_view input) {
-  state.PushUndoAndDetach();
-  if (!state.doc->SetCellInput(state.active_sheet, row, col, input)) {
-    state.RollbackUndoDetach();
+bool internal::ControllerImpl::WriteCell(std::uint32_t row, std::uint32_t col, std::string_view input,
+                                         std::vector<OfficeRun> runs) {
+  const auto* wb = doc ? doc->AsWorkbook() : nullptr;
+  if (!wb || active_sheet >= wb->sheets.size() || !CanWriteCell(wb->sheets[active_sheet], row, col)) return false;
+  PushUndoAndDetach();
+  if (!doc->SetCellInput(active_sheet, row, col, input)) {
+    RollbackUndoDetach();
     return false;
   }
-  state.dirty = true;
+  if (!runs.empty()) {
+    auto* cell = doc->AsWorkbook()->sheets[active_sheet].MutableCellAt(row, col);
+    if (cell && cell->type == CellValueType::String) cell->rich_runs = std::move(runs);
+  }
+  dirty = true;
   std::string committed(input);
-  state.NotifyDocChanged();
-  if (state.transaction_depth > 0) {
-    state.transaction_cell_edits.push_back({row, col, std::move(committed)});
+  NotifyDocChanged();
+  if (transaction_depth > 0) {
+    transaction_cell_edits.push_back({row, col, std::move(committed)});
   } else {
-    state.Emit<OfficeEvents::CellEdited>(row, col, std::string_view(committed));
+    Emit<OfficeEvents::CellEdited>(row, col, std::string_view(committed));
   }
   return true;
 }
-
-} // namespace
 
 bool SpreadsheetController::EditCell(std::uint32_t row, std::uint32_t col, std::string_view input) const {
   const auto* wb = impl_->doc ? impl_->doc->AsWorkbook() : nullptr;
@@ -1179,10 +1185,17 @@ bool SpreadsheetController::EditCell(std::uint32_t row, std::uint32_t col, std::
   if (impl_->cell_edit && impl_->cell_edit->position == CellPosition{row, col}) {
     const OfficeController ctrl(impl_);
     if (impl_->cell_edit->value.composition) return false;
-    ControllerAccess::UpdateCellEdit(ctrl, TextEditingValue::FromText(std::string(input)), impl_->cell_edit->in_grid);
+    const auto source = impl_->cell_edit->in_grid ? CellEditSource::Grid : CellEditSource::FormulaBar;
+    ControllerAccess::UpdateCellEdit(ctrl, TextEditingValue::FromText(std::string(input)), source);
     return ControllerAccess::CommitCellEdit(ctrl);
   }
-  return WriteCell(*impl_, row, col, input);
+  const auto* cell = wb->sheets[impl_->active_sheet].CellAt(row, col);
+  if (cell && internal::HasCellRichText(*cell) && !input.empty() && !input.starts_with('=')) {
+    OfficeParagraph edited{.runs = cell->rich_runs};
+    internal::ApplyDeltaEditPreservingRuns(edited, input);
+    return impl_->WriteCell(row, col, input, std::move(edited.runs));
+  }
+  return impl_->WriteCell(row, col, input);
 }
 
 bool SpreadsheetController::CommitFormulaBar(std::string_view input) const {
@@ -1205,16 +1218,8 @@ bool SpreadsheetController::SetActiveCellFillColor(std::string fill_rgb) const {
   const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
-      if (OfficeCell* cell = ws.MutableCellAt(r, c)) {
-        cell->fill_rgb = fill_rgb;
-      } else if (!fill_rgb.empty()) {
-        ws.SetCellInput(r, c, " ");
-        if (OfficeCell* created = ws.MutableCellAt(r, c)) {
-          created->raw_value.clear();
-          created->formatted_value.clear();
-          created->fill_rgb = fill_rgb;
-        }
-      }
+      auto* cell = fill_rgb.empty() ? ws.MutableCellAt(r, c) : EnsureSheetCell(ws, r, c);
+      if (cell) cell->fill_rgb = fill_rgb;
     }
   }
   impl_->dirty = true;
@@ -1608,16 +1613,50 @@ std::uint64_t ControllerAccess::CellEditRevision(const OfficeController& ctrl) {
   return ctrl.impl_->cell_edit_revision;
 }
 
-void ControllerAccess::UpdateCellEdit(const OfficeController& ctrl, TextEditingValue value, bool in_grid,
+namespace {
+
+void EditCellRuns(std::vector<OfficeRun>& runs, const TextEditingValue& before, const TextEditingValue& after) {
+  if (runs.empty() || before.text == after.text) return;
+  // The selection disambiguates repeated text which a prefix/suffix comparison alone cannot locate.
+  const std::string_view old = before.text;
+  const std::string_view text = after.text;
+  const auto range = before.selection.Range();
+  auto start = internal::Utf16OffsetToUtf8Byte(old, range.start);
+  auto end = internal::Utf16OffsetToUtf8Byte(old, range.end);
+  if (start == end && text.size() < old.size() && after.selection.IsCollapsed()) {
+    start = internal::Utf16OffsetToUtf8Byte(text, after.selection.active);
+    end = start + (old.size() - text.size());
+  }
+  const auto suffix = old.substr(end);
+  if (!old.empty() && text.size() >= start + suffix.size() &&
+      text.starts_with(old.substr(0, start)) && text.ends_with(suffix)) {
+    const std::pair match{start, end};
+    internal::ReplaceRunMatches(runs, std::span(&match, 1), text.substr(start, text.size() - start - suffix.size()));
+    return;
+  }
+  OfficeParagraph edited{.runs = std::move(runs)};
+  internal::ApplyDeltaEditPreservingRuns(edited, text);
+  runs = std::move(edited.runs);
+}
+
+} // namespace
+
+void ControllerAccess::UpdateCellEdit(const OfficeController& ctrl, TextEditingValue value, CellEditSource source,
                                       bool pick_references) {
+  const bool in_grid = source != CellEditSource::FormulaBar;
   auto& state = *ctrl.impl_;
-  if (!state.doc || !state.doc->AsWorkbook()) return;
+  if (!state.doc || !state.doc->AsWorkbook() || state.active_sheet >= state.doc->AsWorkbook()->sheets.size()) return;
   if (!state.cell_edit) {
     auto& edit = state.cell_edit.emplace();
     edit.sheet = state.active_sheet;
     edit.position = {state.active_cell.anchor_row, state.active_cell.anchor_col};
     edit.original_text = ctrl.Spreadsheet().ActiveFormulaBarText();
     edit.value = TextEditingValue::FromText(edit.original_text);
+    const auto* cell = state.doc->AsWorkbook()->sheets[edit.sheet].CellAt(edit.position.row, edit.position.col);
+    if (cell && HasCellRichText(*cell)) {
+      if (source == CellEditSource::Overwrite) edit.overwrites_rich_text = true;
+      else edit.rich_runs = cell->rich_runs;
+    }
   } else if (state.cell_edit->value == value && state.cell_edit->in_grid == in_grid &&
              state.cell_edit->pick_references == pick_references) {
     return;
@@ -1626,7 +1665,10 @@ void ControllerAccess::UpdateCellEdit(const OfficeController& ctrl, TextEditingV
   if (value.composition) {
     if (!edit.before_composition) edit.before_composition = edit.value;
   } else {
-    if (edit.Confirmed().text != value.text) ++state.cell_edit_revision;
+    if (edit.Confirmed().text != value.text || source == CellEditSource::Overwrite) {
+      EditCellRuns(edit.rich_runs, edit.Confirmed(), value);
+      ++state.cell_edit_revision;
+    }
     edit.before_composition.reset();
   }
   edit.value = std::move(value);
@@ -1668,8 +1710,9 @@ bool ControllerAccess::CommitCellEdit(const OfficeController& ctrl) {
   // Publish one edit, including any row height change. A rejected write retains the draft.
   return ctrl.RunTransaction([&] {
     const auto text = std::move(state.cell_edit->value.text);
+    auto runs = std::move(state.cell_edit->rich_runs);
     state.cell_edit.reset();
-    if (!WriteCell(state, row, col, text)) return false;
+    if (!state.WriteCell(row, col, text, std::move(runs))) return false;
     if (text.find('\n') != std::string::npos) sheet.AutoFitSheetRow(row);
     return true;
   });
@@ -1697,7 +1740,7 @@ void SpreadsheetController::SetFormulaEditingDraft(bool active, std::string draf
     ControllerAccess::CancelCellEdit(ctrl);
     return;
   }
-  ControllerAccess::UpdateCellEdit(ctrl, TextEditingValue::FromText(std::move(draft)), false, active);
+  ControllerAccess::UpdateCellEdit(ctrl, TextEditingValue::FromText(std::move(draft)), CellEditSource::FormulaBar, active);
 }
 
 bool SpreadsheetController::IsFormulaReferencePickActive() const {
@@ -1719,7 +1762,7 @@ bool SpreadsheetController::AppendFormulaReference(std::string_view ref) const {
   if (!IsFormulaReferencePickActive() || ref.empty()) return false;
   const auto& edit = *impl_->cell_edit;
   ControllerAccess::UpdateCellEdit(OfficeController(impl_), TextEditingValue::FromText(edit.value.text + std::string(ref)),
-                                   edit.in_grid);
+                                   edit.in_grid ? CellEditSource::Grid : CellEditSource::FormulaBar);
   return true;
 }
 
@@ -2350,34 +2393,6 @@ std::string ShiftFormulaForPaste(std::string_view formula, int dr, int dc) {
   return out;
 }
 
-void CopyCellFormatOnly(const OfficeCell& src, OfficeCell& dst) {
-  dst.bold = src.bold;
-  dst.italic = src.italic;
-  dst.underline = src.underline;
-  dst.font_family = src.font_family;
-  dst.font_size_pt = src.font_size_pt;
-  dst.fill_rgb = src.fill_rgb;
-  dst.text_rgb = src.text_rgb;
-  dst.align = src.align;
-  dst.vertical_align = src.vertical_align;
-  dst.wrap_text = src.wrap_text;
-  dst.shrink_to_fit = src.shrink_to_fit;
-  dst.text_rotation_deg = src.text_rotation_deg;
-  dst.indent_level = src.indent_level;
-  dst.number_format = src.number_format;
-  dst.border_top = src.border_top;
-  dst.border_bottom = src.border_bottom;
-  dst.border_left = src.border_left;
-  dst.border_right = src.border_right;
-  dst.border_top_style = src.border_top_style;
-  dst.border_bottom_style = src.border_bottom_style;
-  dst.border_left_style = src.border_left_style;
-  dst.border_right_style = src.border_right_style;
-  dst.border_diag_down_style = src.border_diag_down_style;
-  dst.border_diag_up_style = src.border_diag_up_style;
-  dst.border_rgb = src.border_rgb;
-}
-
 std::vector<std::vector<std::string>> SplitTsvGrid(std::string_view text) {
   std::vector<std::vector<std::string>> rows;
   std::size_t lp = 0;
@@ -2404,83 +2419,86 @@ std::vector<std::vector<std::string>> SplitTsvGrid(std::string_view text) {
 
 } // namespace
 
+bool internal::ControllerImpl::PasteCopiedSheetRange(std::optional<PasteMode> mode) {
+  const auto& clip = *copied_sheet_range;
+  if (!doc || !doc->AsWorkbook() || active_sheet >= doc->AsWorkbook()->sheets.size() || clip.cells.empty()) return false;
+  const bool transpose = mode == PasteMode::Transpose;
+  const bool copy_style = !mode || transpose || mode == PasteMode::Format;
+  const auto base_r = std::min(active_cell.anchor_row, active_cell.end_row);
+  const auto base_c = std::min(active_cell.anchor_col, active_cell.end_col);
+  const auto height = transpose ? clip.col_count : clip.row_count;
+  const auto width = transpose ? clip.row_count : clip.col_count;
+  constexpr auto max_index = std::numeric_limits<std::uint32_t>::max();
+  if (!base_r || !base_c || height - 1 > max_index - base_r || width - 1 > max_index - base_c) return false;
+  const auto& target = doc->AsWorkbook()->sheets[active_sheet];
+  if (target.protection.enabled && !(mode == PasteMode::Format && target.protection.allow_format_cells)) {
+    for (std::uint32_t r = 0; r < height; ++r) {
+      for (std::uint32_t c = 0; c < width; ++c) {
+        if (!CanWriteCell(target, base_r + r, base_c + c)) return false;
+      }
+    }
+  }
+
+  PushUndoAndDetach();
+  auto& wb = *doc->AsWorkbook();
+  auto& ws = wb.sheets[active_sheet];
+  for (std::uint32_t r = 0; r < clip.row_count; ++r) {
+    for (std::uint32_t c = 0; c < clip.col_count; ++c) {
+      const auto row = base_r + (transpose ? c : r);
+      const auto col = base_c + (transpose ? r : c);
+      const auto& src = clip.cells[r][c];
+      if (!src) {
+        if (mode != PasteMode::Format) ws.SetCellInput(row, col, {});
+        continue;
+      }
+      if (mode != PasteMode::Format) {
+        if (mode != PasteMode::Values && !src->formula.empty()) {
+          const int dr = static_cast<int>(row) - static_cast<int>(clip.src_row + r);
+          const int dc = static_cast<int>(col) - static_cast<int>(clip.src_col + c);
+          ws.SetCellInput(row, col, "=" + ShiftFormulaForPaste(src->formula, dr, dc));
+        } else if (src->type == CellValueType::String ||
+                   (!src->formula.empty() && !src->numeric_value && !src->bool_value)) {
+          auto* dst = EnsureSheetCell(ws, row, col);
+          const bool rich = copy_style && HasCellRichText(*src);
+          SetCellString(*dst, std::string(src->DisplayText()), rich ? src->rich_runs : std::vector<OfficeRun>{});
+        } else {
+          ws.SetCellInput(row, col, src->raw_value);
+        }
+      }
+      if (copy_style) CopyCellFormatOnly(*src, *EnsureSheetCell(ws, row, col));
+    }
+  }
+  if (mode != PasteMode::Format) wb.RecalculateFormulas();
+  active_cell = CellSelection{base_r, base_c, base_r + height - 1, base_c + width - 1};
+  dirty = true;
+  NotifyDocChanged();
+  return true;
+}
+
 bool SpreadsheetController::PasteSpecial(std::string_view clipboard_text, PasteMode mode) const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-  const auto& ws_prot = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection;
-  if (ws_prot.enabled && (mode == PasteMode::Format ? !ws_prot.allow_format_cells : true)) {
-    const OfficeCell* anchor = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].CellAt(
-        std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row),
-        std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col));
-    if (!anchor || anchor->locked) return false;
-  }
-
-  const auto& clip = impl_->copied_sheet_range;
-  const bool use_internal =
-      (clip.row_count > 0 && clip.col_count > 0 &&
-       (clipboard_text.empty() || clipboard_text == clip.plain_tsv));
-
-  const std::uint32_t base_r = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-  const std::uint32_t base_c = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-
-  if (mode == PasteMode::Format) {
-    if (!use_internal) {
-      return OfficeController(impl_).ApplyCopiedFormatToSelection();
-    }
-    impl_->PushUndoAndDetach();
-    auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-    for (std::uint32_t ro = 0; ro < clip.row_count; ++ro) {
-      for (std::uint32_t co = 0; co < clip.col_count; ++co) {
-        if (!clip.cells[ro][co].has_value()) continue;
-        OfficeCell* dst = EnsureSheetCell(ws, base_r + ro, base_c + co);
-        if (dst) CopyCellFormatOnly(*clip.cells[ro][co], *dst);
-      }
-    }
-    impl_->active_cell = CellSelection{base_r, base_c, base_r + clip.row_count - 1, base_c + clip.col_count - 1};
-    impl_->dirty = true;
-    impl_->NotifyDocChanged();
-    return true;
-  }
-
+  if (impl_->copied_sheet_range->Matches(clipboard_text)) return impl_->PasteCopiedSheetRange(mode);
+  if (mode == PasteMode::Format) return OfficeController(impl_).ApplyCopiedFormatToSelection();
   if (mode == PasteMode::Transpose) {
-    if (use_internal) {
-      impl_->PushUndoAndDetach();
-      auto& wb = *impl_->doc->AsWorkbook();
-      auto& ws = wb.sheets[impl_->active_sheet];
-      for (std::uint32_t ro = 0; ro < clip.row_count; ++ro) {
-        for (std::uint32_t co = 0; co < clip.col_count; ++co) {
-          const std::uint32_t dst_r = base_r + co;
-          const std::uint32_t dst_c = base_c + ro;
-          if (!clip.cells[ro][co].has_value()) {
-            ws.SetCellInput(dst_r, dst_c, "");
-            continue;
-          }
-          const OfficeCell& src = *clip.cells[ro][co];
-          if (!src.formula.empty()) {
-            const int dr = static_cast<int>(dst_r) - static_cast<int>(clip.src_row + ro);
-            const int dc = static_cast<int>(dst_c) - static_cast<int>(clip.src_col + co);
-            ws.SetCellInput(dst_r, dst_c, "=" + ShiftFormulaForPaste(src.formula, dr, dc));
-          } else {
-            ws.SetCellInput(dst_r, dst_c, src.DisplayText());
-          }
-          if (OfficeCell* dst = ws.MutableCellAt(dst_r, dst_c)) {
-            CopyCellFormatOnly(src, *dst);
-          }
-        }
-      }
-      wb.RecalculateFormulas();
-      impl_->active_cell = CellSelection{base_r, base_c, base_r + clip.col_count - 1, base_c + clip.row_count - 1};
-      impl_->dirty = true;
-      impl_->NotifyDocChanged();
-      return true;
-    }
+    const auto base_r = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
+    const auto base_c = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
     if (clipboard_text.empty()) return false;
     const auto grid = SplitTsvGrid(clipboard_text);
     if (grid.empty()) return false;
     std::size_t max_cols = 0;
     for (const auto& row : grid) max_cols = std::max(max_cols, row.size());
     if (max_cols == 0) return false;
+    const auto& target = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
+    if (target.protection.enabled) {
+      for (std::size_t ro = 0; ro < grid.size(); ++ro) {
+        for (std::size_t co = 0; co < grid[ro].size(); ++co) {
+          if (!CanWriteCell(target, base_r + static_cast<std::uint32_t>(co),
+                            base_c + static_cast<std::uint32_t>(ro))) return false;
+        }
+      }
+    }
     impl_->PushUndoAndDetach();
     auto& wb = *impl_->doc->AsWorkbook();
     auto& ws = wb.sheets[impl_->active_sheet];
@@ -2500,30 +2518,6 @@ bool SpreadsheetController::PasteSpecial(std::string_view clipboard_text, PasteM
   }
 
   if (mode == PasteMode::Values) {
-    if (use_internal) {
-      impl_->PushUndoAndDetach();
-      auto& wb = *impl_->doc->AsWorkbook();
-      auto& ws = wb.sheets[impl_->active_sheet];
-      for (std::uint32_t ro = 0; ro < clip.row_count; ++ro) {
-        for (std::uint32_t co = 0; co < clip.col_count; ++co) {
-          const std::uint32_t dst_r = base_r + ro;
-          const std::uint32_t dst_c = base_c + co;
-          if (!clip.cells[ro][co].has_value()) {
-            ws.SetCellInput(dst_r, dst_c, "");
-            continue;
-          }
-          const OfficeCell& src = *clip.cells[ro][co];
-          std::string val(src.DisplayText());
-          if (!val.empty() && val.front() == '=') val.erase(val.begin());
-          ws.SetCellInput(dst_r, dst_c, val);
-        }
-      }
-      wb.RecalculateFormulas();
-      impl_->active_cell = CellSelection{base_r, base_c, base_r + clip.row_count - 1, base_c + clip.col_count - 1};
-      impl_->dirty = true;
-      impl_->NotifyDocChanged();
-      return true;
-    }
     if (clipboard_text.empty()) return false;
     std::string out;
     out.reserve(clipboard_text.size());
@@ -2539,35 +2533,6 @@ bool SpreadsheetController::PasteSpecial(std::string_view clipboard_text, PasteM
     return OfficeController(impl_).PasteTextAtSelection(out);
   }
 
-  // PasteMode::Formulas
-  if (use_internal) {
-    impl_->PushUndoAndDetach();
-    auto& wb = *impl_->doc->AsWorkbook();
-    auto& ws = wb.sheets[impl_->active_sheet];
-    for (std::uint32_t ro = 0; ro < clip.row_count; ++ro) {
-      for (std::uint32_t co = 0; co < clip.col_count; ++co) {
-        const std::uint32_t dst_r = base_r + ro;
-        const std::uint32_t dst_c = base_c + co;
-        if (!clip.cells[ro][co].has_value()) {
-          ws.SetCellInput(dst_r, dst_c, "");
-          continue;
-        }
-        const OfficeCell& src = *clip.cells[ro][co];
-        if (!src.formula.empty()) {
-          const int dr = static_cast<int>(dst_r) - static_cast<int>(clip.src_row + ro);
-          const int dc = static_cast<int>(dst_c) - static_cast<int>(clip.src_col + co);
-          ws.SetCellInput(dst_r, dst_c, "=" + ShiftFormulaForPaste(src.formula, dr, dc));
-        } else {
-          ws.SetCellInput(dst_r, dst_c, src.DisplayText());
-        }
-      }
-    }
-    wb.RecalculateFormulas();
-    impl_->active_cell = CellSelection{base_r, base_c, base_r + clip.row_count - 1, base_c + clip.col_count - 1};
-    impl_->dirty = true;
-    impl_->NotifyDocChanged();
-    return true;
-  }
   if (clipboard_text.empty()) return false;
   return OfficeController(impl_).PasteTextAtSelection(clipboard_text);
 }
@@ -2834,17 +2799,7 @@ bool SpreadsheetController::SetActiveCellLocked(bool locked, bool formula_hidden
   const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
   for (std::uint32_t r = r0; r <= r1; ++r) {
     for (std::uint32_t c = c0; c <= c1; ++c) {
-      OfficeCell* cell = ws.MutableCellAt(r, c);
-      if (!cell) {
-        ws.SetCellInput(r, c, " ");
-        cell = ws.MutableCellAt(r, c);
-        if (cell) {
-          cell->raw_value.clear();
-          cell->formatted_value.clear();
-          cell->type = CellValueType::Empty;
-        }
-      }
-      if (cell) {
+      if (auto* cell = EnsureSheetCell(ws, r, c)) {
         cell->locked = locked;
         cell->formula_hidden = formula_hidden;
       }

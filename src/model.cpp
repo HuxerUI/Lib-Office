@@ -3,6 +3,7 @@
 #include <huxerui/office/export.h>
 #include <huxerui/office/package.h>
 
+#include "internal/cell_value.h"
 #include "internal/comments.h"
 #include "internal/document_save.h"
 #include "internal/document_text.h"
@@ -261,68 +262,87 @@ const OfficeCell* Worksheet::CellByRef(std::string_view a1_ref) const noexcept {
   return nullptr;
 }
 
-bool Worksheet::SetCellInput(std::uint32_t row, std::uint32_t col, std::string_view input) {
-  if (row == 0 || col == 0) return false;
-
-  // Locate or insert SheetRow in sorted order
+OfficeCell* internal::EnsureSheetCell(Worksheet& sheet, std::uint32_t row, std::uint32_t col) {
+  if (row == 0 || col == 0) return nullptr;
+  auto& rows = sheet.rows;
   auto row_it = std::lower_bound(rows.begin(), rows.end(), row,
                                  [](const SheetRow& r, std::uint32_t idx) { return r.row_index < idx; });
-  if (input.empty()) {
-    if (row_it != rows.end() && row_it->row_index == row) {
-      auto& cells = row_it->cells;
-      auto cell = std::find_if(cells.begin(), cells.end(), [col](const OfficeCell& c) { return c.col == col; });
-      if (cell != cells.end()) {
-        if (cell->comment.empty()) {
-          cells.erase(cell);
-        } else {
-          cell->raw_value.clear();
-          cell->formatted_value.clear();
-          cell->formula.clear();
-          cell->numeric_value.reset();
-          cell->bool_value.reset();
-          cell->has_cached_value = false;
-          cell->type = CellValueType::Empty;
-        }
-      }
-      if (cells.empty()) rows.erase(row_it);
-    }
-    RecalculateFormulas();
-    return true;
-  }
-
   if (row_it == rows.end() || row_it->row_index != row) {
     row_it = rows.insert(row_it, SheetRow{.row_index = row});
   }
-
   auto& cells = row_it->cells;
   auto cell_it = std::lower_bound(cells.begin(), cells.end(), col,
                                   [](const OfficeCell& c, std::uint32_t ci) { return c.col < ci; });
   if (cell_it == cells.end() || cell_it->col != col) {
     cell_it = cells.insert(cell_it, OfficeCell{.row = row, .col = col, .ref = CellAddress::Format(row, col)});
   }
+  sheet.max_row = std::max(sheet.max_row, row);
+  sheet.max_col = std::max(sheet.max_col, col);
+  return &*cell_it;
+}
 
-  OfficeCell& cell = *cell_it;
+void internal::ClearCellValue(OfficeCell& cell) {
+  cell.type = CellValueType::Empty;
+  cell.raw_value.clear();
+  cell.formatted_value.clear();
   cell.formula.clear();
   cell.numeric_value.reset();
   cell.bool_value.reset();
   cell.has_cached_value = false;
   cell.is_spilled = false;
+  cell.rich_runs.clear();
+}
 
-  if (input.front() == '=') {
-    cell.type = CellValueType::Formula;
-    cell.formula = std::string(input.substr(1));
-    internal::EvaluateFormulaToCell(*this, cell, input);
-    cell.has_cached_value = true;
-  } else {
-    internal::UpdateCellLiteral(cell, input);
+void internal::SetCellString(OfficeCell& cell, std::string text, std::vector<OfficeRun> runs) {
+  ClearCellValue(cell);
+  if (text.empty()) return;
+  cell.type = CellValueType::String;
+  cell.raw_value = std::move(text);
+  cell.formatted_value = cell.raw_value;
+  cell.rich_runs = std::move(runs);
+}
+
+bool internal::HasCellRichText(const OfficeCell& cell) {
+  if (cell.rich_runs.empty() || cell.type != CellValueType::String || !cell.formula.empty() ||
+      cell.raw_value.empty() || cell.DisplayText() != cell.raw_value) return false;
+  std::string_view remaining = cell.raw_value;
+  for (const auto& run : cell.rich_runs) {
+    if (!remaining.starts_with(run.text)) return false;
+    remaining.remove_prefix(run.text.size());
   }
+  return remaining.empty();
+}
 
-  max_row = std::max(max_row, row);
-  max_col = std::max(max_col, col);
+bool Worksheet::SetCellInput(std::uint32_t row, std::uint32_t col, std::string_view input) {
+  if (row == 0 || col == 0) return false;
+  if (input.empty()) {
+    auto row_it = std::lower_bound(rows.begin(), rows.end(), row,
+                                   [](const SheetRow& r, std::uint32_t idx) { return r.row_index < idx; });
+    if (row_it != rows.end() && row_it->row_index == row) {
+      auto& cells = row_it->cells;
+      auto cell = std::find_if(cells.begin(), cells.end(), [col](const OfficeCell& c) { return c.col == col; });
+      if (cell != cells.end()) {
+        internal::ClearCellValue(*cell);
+        // Drop only an unformatted placeholder. Cell metadata and row geometry survive Delete.
+        if (*cell == OfficeCell{.row = row, .col = col, .ref = cell->ref}) cells.erase(cell);
+      }
+      if (*row_it == SheetRow{.row_index = row}) rows.erase(row_it);
+    }
+  } else {
+    OfficeCell& cell = *internal::EnsureSheetCell(*this, row, col);
+    if (input.front() == '=') {
+      std::string expression(input);
+      internal::ClearCellValue(cell);
+      cell.formula = expression.substr(1);
+      internal::EvaluateFormulaToCell(*this, cell, expression);
+      cell.has_cached_value = true;
+    } else {
+      internal::UpdateCellLiteral(cell, input);
+    }
+  }
   RecalculateFormulas();
   return true;
 }
-
 
 void Worksheet::InsertRow(std::uint32_t row_index) {
   if (row_index == 0) row_index = 1;

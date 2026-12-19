@@ -1,3 +1,4 @@
+#include "internal/cell_value.h"
 #include "internal/worksheet_geometry.h"
 #include "internal/view_surfaces.h"
 #include "internal/controller_access.h"
@@ -101,8 +102,8 @@ struct SpreadsheetSharedState {
     edit_revision.Update([](std::uint64_t& revision) { ++revision; });
   }
 
-  void BeginEdit(std::string seed) {
-    ControllerAccess::UpdateCellEdit(controller, TextEditingValue::FromText(std::move(seed)), true);
+  void BeginEdit(std::string seed, CellEditSource source = CellEditSource::Grid) {
+    ControllerAccess::UpdateCellEdit(controller, TextEditingValue::FromText(std::move(seed)), source);
     RefreshEdit();
   }
 
@@ -2991,7 +2992,7 @@ private:
                   .vertical_align = ToTextVerticalAlign(cell->vertical_align),
                   .wrap = tw};
     ct.rotation_deg = cell->text_rotation_deg;
-    if (!show_formulas && !cell->rich_runs.empty() && cell->text_rotation_deg == 0) {
+    if (cell->text_rotation_deg == 0 && internal::HasCellRichText(*cell)) {
       ct.rich_runs = cell->rich_runs;
       ct.default_family = fam;
       ct.base_font_px = csz;
@@ -3208,7 +3209,7 @@ View CellEditor(std::shared_ptr<SpreadsheetSharedState> shared, CellPosition pos
     const auto* current = ControllerAccess::CellEdit(controller);
     if (!current || !current->in_grid) return;
     val = v;
-    ControllerAccess::UpdateCellEdit(controller, v, true);
+    ControllerAccess::UpdateCellEdit(controller, v, CellEditSource::Grid);
   };
   auto finish = [shared, controller](bool commit, int move_dr, int move_dc) {
     const auto* current = ControllerAccess::CellEdit(controller);
@@ -3384,8 +3385,10 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
           if (ev.key == Key::V && shared->options.editable) {
             if (shared->clipboard && shared->clipboard->SupportsSynchronousText()) {
               if (auto sys = shared->clipboard->ReadText(); sys && !sys->empty()) {
-                controller.PasteTextAtSelection(*sys);
+                controller.PasteRichAtSelection(*sys);
               }
+            } else if (controller.HasRichClipboard()) {
+              controller.PasteRichAtSelection({});
             }
             return true;
           }
@@ -3515,7 +3518,7 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
         if (shared->options.editable && !ctrl && !ev.modifiers.alt && !ev.text.empty()) {
           const unsigned char c0 = static_cast<unsigned char>(ev.text[0]);
           if (c0 >= 32U && c0 != 127U) {
-            shared->BeginEdit(ev.text);
+            shared->BeginEdit(ev.text, CellEditSource::Overwrite);
             return true;
           }
         }

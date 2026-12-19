@@ -1720,7 +1720,8 @@ View BuildCompactFormulaBarView(OfficeController controller) {
 
   const TextEditingValue& shown = draft_val;
   if (edit) {
-    if (shown != edit->value) draft_val = edit->value;
+    const auto& formula_value = edit->in_grid ? edit->Confirmed() : edit->value;
+    if (shown != formula_value) draft_val = formula_value;
   } else if (shown.text != live_text) {
     draft_val = TextEditingValue::FromText(live_text);
   }

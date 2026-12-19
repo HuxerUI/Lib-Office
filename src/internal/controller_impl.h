@@ -101,7 +101,18 @@ struct ControllerImpl {
     std::uint32_t col_count = 0;
     std::vector<std::vector<std::optional<OfficeCell>>> cells;
     std::string plain_tsv;
-  } copied_sheet_range;
+    bool has_rich_text = false;
+
+    bool Matches(std::string_view text) const {
+      return row_count && col_count && (text.empty() || text == plain_tsv);
+    }
+  };
+
+  std::shared_ptr<CopiedSheetRange> copied_sheet_range = std::make_shared<CopiedSheetRange>();
+
+  bool PasteCopiedSheetRange(std::optional<PasteMode> mode);
+
+  bool WriteCell(std::uint32_t row, std::uint32_t col, std::string_view input, std::vector<OfficeRun> runs = {});
 
   std::size_t active_sheet = 0;
   CellSelection active_cell{1, 1, 1, 1};

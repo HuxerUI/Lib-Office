@@ -739,6 +739,211 @@ void TestCsvImportAndPasteSpecial() {
   EXPECT(Near(*ActiveSheet(ctrl).CellAt(10, 5)->numeric_value, 3.0));
 }
 
+TEST_CASE("Rich cell edits survive replacement, conversion and clearing", "[spreadsheet][rich_cell]") {
+  OfficeController ctrl(OfficeDocument::CreateWorkbook());
+  const auto sheet = ctrl.Spreadsheet();
+  REQUIRE(sheet.EditCell(1, 2, "=LEN(A1)"));
+  REQUIRE(sheet.SetActiveCellRichRuns({{.text = "Alpha", .bold = true}, {.text = "Beta", .italic = true}}));
+  REQUIRE(sheet.SetActiveCellFillColor("AABBCC"));
+  REQUIRE(sheet.SetActiveCellComment("Editor", "Keep this comment"));
+  auto cell = [&]() -> const OfficeCell& { return *ActiveSheet(ctrl).CellAt(1, 1); };
+  CHECK(ActiveSheet(ctrl).CellAt(1, 2)->numeric_value == 9);
+  REQUIRE(sheet.CommitFormulaBar("AlphaNew"));
+  CHECK(cell().raw_value == "AlphaNew");
+  REQUIRE(cell().rich_runs.size() == 2);
+  CHECK(cell().rich_runs.front().bold);
+  CHECK(cell().rich_runs.back().text == "New");
+  CHECK(cell().rich_runs.back().italic);
+  CHECK(ActiveSheet(ctrl).CellAt(1, 2)->numeric_value == 8);
+  REQUIRE(ctrl.Undo());
+  CHECK(cell().rich_runs.back().text == "Beta");
+  REQUIRE(ctrl.Redo());
+  CHECK(cell().rich_runs.back().text == "New");
+
+  for (const auto& input : {"42", "TRUE", "=6*7"}) {
+    REQUIRE(sheet.EditCell(1, 1, input));
+    CHECK(cell().rich_runs.empty());
+    CHECK(cell().FormulaBarText() == input);
+    CHECK(cell().fill_rgb == "AABBCC");
+    CHECK(cell().comment == "Keep this comment");
+    REQUIRE(ctrl.Undo());
+  }
+  REQUIRE(sheet.ClearActiveCell());
+  CHECK(cell().type == CellValueType::Empty);
+  CHECK(cell().rich_runs.empty());
+  CHECK(cell().raw_value.empty());
+  CHECK(cell().formatted_value.empty());
+  CHECK(cell().fill_rgb == "AABBCC");
+  CHECK(cell().comment == "Keep this comment");
+  auto saved = ctrl.SaveToBytes();
+  REQUIRE(saved.Succeeded());
+  auto reopened = OfficeDocument::Open(saved.Value());
+  REQUIRE(reopened.Succeeded());
+  const auto* blank = reopened->AsWorkbook()->sheets.front().CellAt(1, 1);
+  REQUIRE(blank);
+  CHECK(blank->DisplayText().empty());
+  CHECK(blank->fill_rgb == "AABBCC");
+  CHECK(blank->comment == "Keep this comment");
+  CHECK(blank->rich_runs.empty());
+}
+
+TEST_CASE("Workbook clipboard preserves rich text only for content copies", "[spreadsheet][rich_cell]") {
+  OfficeController source(OfficeDocument::CreateWorkbook());
+  const auto sheet = source.Spreadsheet();
+  REQUIRE(sheet.SetActiveCellRichRuns({{.text = "Alpha", .bold = true}, {.text = "\nBeta", .italic = true}}));
+  REQUIRE(sheet.SetActiveCellFillColor("112233"));
+  sheet.SelectCell(1, 2);
+  REQUIRE(sheet.SetActiveCellRichRuns({{.text = "=literal", .underline = true}}));
+  sheet.SelectRange({{1, 1}, {1, 2}});
+  const auto text = source.CopySelectionText();
+  CHECK(source.HasRichClipboard());
+  auto target = source.CreateSession();
+  target.Load(OfficeDocument::CreateWorkbook());
+  const auto grid = target.Spreadsheet();
+  REQUIRE(target.PasteRichAtSelection(text));
+  auto at = [&](std::uint32_t row, std::uint32_t col) -> const OfficeCell& {
+    return *ActiveSheet(target).CellAt(row, col);
+  };
+  CHECK(at(1, 1).rich_runs == ActiveSheet(source).CellAt(1, 1)->rich_runs);
+  CHECK(at(1, 1).fill_rgb == "112233");
+  CHECK(at(1, 2).type == CellValueType::String);
+  CHECK(at(1, 2).raw_value == "=literal");
+  CHECK(target.UndoCount() == 1);
+  REQUIRE(target.Undo());
+  CHECK(ActiveSheet(target).rows.empty());
+  REQUIRE(target.Redo());
+  grid.SelectCell(3, 1);
+  REQUIRE(grid.PasteSpecial(text, PasteMode::Transpose));
+  REQUIRE(at(3, 1).rich_runs.size() == 2);
+  CHECK(at(3, 1).rich_runs[1].italic);
+  REQUIRE(at(4, 1).rich_runs.size() == 1);
+  CHECK(at(4, 1).rich_runs.front().underline);
+  grid.SelectCell(1, 1);
+  REQUIRE(grid.SetActiveCellFillColor("AABBCC"));
+  REQUIRE(grid.PasteSpecial(text, PasteMode::Values));
+  CHECK(at(1, 1).raw_value == "Alpha\nBeta");
+  CHECK(at(1, 1).rich_runs.empty());
+  CHECK(at(1, 1).fill_rgb == "AABBCC");
+  CHECK(at(1, 2).rich_runs.empty());
+  CHECK(at(1, 2).formula.empty());
+  CHECK(at(1, 2).raw_value == "=literal");
+  grid.SelectCell(3, 1);
+  REQUIRE(grid.PasteSpecial(text, PasteMode::Format));
+  CHECK(at(3, 1).rich_runs.size() == 2);
+  grid.SelectCell(3, 1);
+  REQUIRE(target.PasteRichAtSelection("external"));
+  CHECK(at(3, 1).raw_value == "external");
+  CHECK(at(3, 1).rich_runs.empty());
+  grid.SelectCell(4, 1);
+  REQUIRE(target.PasteRichAtSelection("plain", true));
+  CHECK(at(4, 1).rich_runs.empty());
+  CHECK(at(4, 1).raw_value == "plain");
+}
+
+TEST_CASE("A protected paste leaves the entire rich range unchanged", "[spreadsheet][rich_cell]") {
+  auto book = OfficeDocument::CreateWorkbook();
+  auto& sheet = book.AsWorkbook()->sheets.front();
+  REQUIRE(sheet.SetCellInput(1, 1, "first"));
+  REQUIRE(sheet.SetCellInput(1, 2, "second"));
+  REQUIRE(sheet.SetCellInput(2, 1, "target"));
+  sheet.MutableCellAt(1, 1)->rich_runs = {{.text = "first", .bold = true}};
+  sheet.MutableCellAt(2, 1)->locked = false;
+  sheet.protection.enabled = true;
+  OfficeController ctrl(std::move(book));
+  const auto grid = ctrl.Spreadsheet();
+  grid.SelectRange({{1, 1}, {1, 2}});
+  const auto copied = ctrl.CopySelectionText();
+  grid.SelectCell(2, 1);
+  CHECK_FALSE(ctrl.PasteRichAtSelection(copied));
+  CHECK_FALSE(grid.PasteSpecial(copied, PasteMode::Values));
+  CHECK_FALSE(grid.PasteSpecial("a\nb", PasteMode::Transpose));
+  CHECK(ActiveSheet(ctrl).CellAt(2, 1)->raw_value == "target");
+  CHECK_FALSE(ctrl.CanUndo());
+  CHECK_FALSE(ctrl.IsDirty());
+}
+
+TEST_CASE("Search replaces each rich cell match with the corresponding style", "[spreadsheet][rich_cell]") {
+  OfficeController ctrl(OfficeDocument::CreateWorkbook());
+  const auto sheet = ctrl.Spreadsheet();
+  REQUIRE(sheet.SetActiveCellRichRuns({{.text = "cat", .bold = true}, {.text = "\u4e2d", .underline = true},
+                                       {.text = "cat", .italic = true}}));
+  auto cell = [&]() -> const OfficeCell& { return *ActiveSheet(ctrl).CellAt(1, 1); };
+  ctrl.SetSearchQuery("cat");
+  REQUIRE(ctrl.ReplaceCurrentSearchMatch("kitten"));
+  CHECK(cell().raw_value == "kitten\u4e2dcat");
+  REQUIRE(cell().rich_runs.size() == 3);
+  CHECK(cell().rich_runs.front().bold);
+  CHECK(cell().rich_runs.back().text == "cat");
+  REQUIRE(ctrl.Undo());
+  REQUIRE(ctrl.ReplaceAll("cat", "dog") == 2);
+  CHECK(cell().raw_value == "dog\u4e2ddog");
+  REQUIRE(cell().rich_runs.size() == 3);
+  CHECK(cell().rich_runs.front().bold);
+  CHECK(cell().rich_runs[1].underline);
+  CHECK(cell().rich_runs.back().italic);
+  REQUIRE(ctrl.ReplaceAll("g\u4e2dd", "X") == 1);
+  CHECK(cell().raw_value == "doXog");
+  REQUIRE(cell().rich_runs.size() == 2);
+  CHECK(cell().rich_runs.front().text == "doX");
+  CHECK(cell().rich_runs.back().text == "og");
+  const auto bytes = ctrl.SaveToBytes();
+  REQUIRE(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  REQUIRE(reopened.Succeeded());
+  const auto* saved = reopened->AsWorkbook()->sheets.front().CellAt(1, 1);
+  REQUIRE(saved);
+  CHECK(saved->raw_value == "doXog");
+  REQUIRE(saved->rich_runs.size() == 2);
+  CHECK(saved->rich_runs[0].bold);
+  CHECK(saved->rich_runs[1].italic);
+  REQUIRE(ctrl.ReplaceAll("doXog", "100") == 1);
+  CHECK(cell().rich_runs.empty());
+  CHECK(cell().numeric_value == 100);
+}
+
+TEST_CASE("Filling and merging cells carries the source character styles", "[spreadsheet][rich_cell]") {
+  OfficeController ctrl(OfficeDocument::CreateWorkbook());
+  const auto sheet = ctrl.Spreadsheet();
+  REQUIRE(sheet.SetActiveCellRichRuns({{.text = "Item ", .bold = true}, {.text = "1", .italic = true}}));
+  REQUIRE(sheet.AutoFill("A1", "A1:A2"));
+  REQUIRE(sheet.AutoFill("A1", "A1:B1"));
+  for (const auto pos : {CellPosition{2, 1}, CellPosition{1, 2}}) {
+    const auto* cell = ActiveSheet(ctrl).CellAt(pos.row, pos.col);
+    REQUIRE(cell);
+    CHECK(cell->raw_value == "Item 2");
+    REQUIRE(cell->rich_runs.size() == 2);
+    CHECK(cell->rich_runs.front().bold);
+    CHECK(cell->rich_runs.back().text == "2");
+    CHECK(cell->rich_runs.back().italic);
+  }
+  REQUIRE(sheet.ClearActiveCell());
+  sheet.SelectRange({{1, 1}, {2, 1}});
+  REQUIRE(sheet.ToggleMergeAndCenterSelection());
+  const auto* anchor = ActiveSheet(ctrl).CellAt(1, 1);
+  REQUIRE(anchor);
+  CHECK(anchor->raw_value == "Item 2");
+  REQUIRE(anchor->rich_runs.size() == 2);
+  CHECK(anchor->rich_runs[1].italic);
+}
+
+TEST_CASE("Direct worksheet writes cannot serialize obsolete rich text", "[spreadsheet][rich_cell]") {
+  auto doc = OfficeDocument::CreateWorkbook();
+  auto& sheet = doc.AsWorkbook()->sheets.front();
+  REQUIRE(sheet.SetCellInput(1, 1, "old"));
+  sheet.MutableCellAt(1, 1)->rich_runs = {{.text = "old", .bold = true}};
+  REQUIRE(sheet.SetCellInput(1, 1, "new"));
+  CHECK(sheet.CellAt(1, 1)->rich_runs.empty());
+  sheet.MutableCellAt(1, 1)->rich_runs = {{.text = "stale", .bold = true}};
+  const auto bytes = doc.SaveToBytes();
+  REQUIRE(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  REQUIRE(reopened.Succeeded());
+  const auto* saved = reopened->AsWorkbook()->sheets.front().CellAt(1, 1);
+  REQUIRE(saved);
+  CHECK(saved->raw_value == "new");
+  CHECK(saved->rich_runs.empty());
+}
+
 void TestCellRichRunsRotationIndentShrinkAndBorderStyles() {
   OfficeController ctrl(OfficeDocument::CreateWorkbook("RichCellStyles"));
   auto s = ctrl.Spreadsheet();

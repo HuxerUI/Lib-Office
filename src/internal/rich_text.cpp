@@ -138,6 +138,33 @@ void ApplyDeltaEditPreservingRuns(OfficeParagraph& p, std::string_view new_text)
   CoalesceRuns(p.runs);
 }
 
+void ReplaceRunMatches(std::vector<OfficeRun>& runs, std::span<const std::pair<std::size_t, std::size_t>> matches,
+                       std::string_view replacement) {
+  if (runs.empty() || matches.empty()) return;
+  auto match = matches.begin();
+  std::size_t offset = 0;
+  std::size_t cursor = 0;
+  for (auto& run : runs) {
+    const auto text = std::move(run.text);
+    run.text.clear();
+    const auto end = offset + text.size();
+    // A cross-run replacement inherits the first matched character's style.
+    while (match != matches.end() &&
+           (match->first < end || (match->first == end && match->second == end))) {
+      if (cursor < match->first) run.text.append(text, cursor - offset, match->first - cursor);
+      run.text += replacement;
+      cursor = match->second;
+      ++match;
+    }
+    if (cursor < end) {
+      run.text.append(text, cursor - offset);
+      cursor = end;
+    }
+    offset = end;
+  }
+  CoalesceRuns(runs);
+}
+
 void MutateRunRange(OfficeParagraph& p, std::size_t u16_start, std::size_t u16_end, bool has_range,
                     const std::function<void(OfficeRun&)>& fn) {
   if (p.runs.empty()) p.runs.push_back(OfficeRun{});

@@ -1,3 +1,4 @@
+#include "internal/cell_value.h"
 #include "internal/comments.h"
 #include "internal/controller_access.h"
 #include "internal/controller_impl.h"
@@ -181,6 +182,7 @@ OfficeController OfficeController::CreateSession() const {
   next.impl_->meta_rev_state = impl_->meta_rev_state;
   next.impl_->doc_rev_state = impl_->doc_rev_state;
   next.impl_->ui_rev_state = impl_->ui_rev_state;
+  next.impl_->copied_sheet_range = impl_->copied_sheet_range;
   return next;
 }
 
@@ -762,21 +764,28 @@ struct SearchReplacement {
     if (!cell.formula.empty()) {
       if (!options.search_formulas) return 0;
       const auto count = Text(cell.formula);
-      if (count && cell.formula.empty()) {
-        cell.type = CellValueType::Empty;
-        cell.numeric_value.reset();
-        cell.bool_value.reset();
-        cell.has_cached_value = false;
-        cell.raw_value.clear();
-        cell.formatted_value.clear();
-      }
+      if (count && cell.formula.empty()) internal::ClearCellValue(cell);
       return count;
+    }
+    if (internal::HasCellRichText(cell)) {
+      auto matches = internal::FindQuerySpans(cell.raw_value, query, options);
+      if (matches.empty()) return 0;
+      if (first_only) matches.resize(1);
+      auto runs = std::move(cell.rich_runs);
+      internal::ReplaceRunMatches(runs, matches, replacement);
+      std::string text;
+      for (const auto& run : runs) text += run.text;
+      internal::UpdateCellLiteral(cell, text);
+      if (cell.type == CellValueType::String) cell.rich_runs = std::move(runs);
+      return matches.size();
     }
     const auto count = Text(cell.raw_value);
     if (count) {
-      cell.formatted_value = cell.raw_value;
-      if (cell.numeric_value || cell.bool_value) {
+      if (cell.numeric_value || cell.bool_value || cell.raw_value.empty()) {
         internal::UpdateCellLiteral(cell, cell.raw_value);
+      } else {
+        cell.rich_runs.clear();
+        cell.formatted_value = cell.raw_value;
       }
     }
     return count;
@@ -1066,7 +1075,8 @@ std::string OfficeController::CopySelectionText() const {
           static_cast<std::uint64_t>(eff_r1 - r0 + 1) * static_cast<std::uint64_t>(eff_c1 - c0 + 1);
       constexpr std::uint64_t kMaxCopyCells = 100'000;
 
-      auto& clip = impl_->copied_sheet_range;
+      auto& clip = *impl_->copied_sheet_range;
+      clip.has_rich_text = false;
       clip.src_row = r0;
       clip.src_col = c0;
       if (total_cells <= kMaxCopyCells) {
@@ -1077,6 +1087,7 @@ std::string OfficeController::CopySelectionText() const {
           for (std::uint32_t c = c0; c <= eff_c1; ++c) {
             if (const OfficeCell* cell = sh.CellAt(r, c)) {
               clip.cells[r - r0][c - c0] = *cell;
+              if (internal::HasCellRichText(*cell)) clip.has_rich_text = true;
             }
           }
         }
@@ -1212,7 +1223,7 @@ bool OfficeController::PasteTextAtSelection(std::string_view text) const {
   if (impl_->doc->AsWorkbook()) {
     const bool is_tsv = (text.find('\t') != std::string_view::npos || text.find('\n') != std::string_view::npos);
     if (!is_tsv) {
-      return Spreadsheet().CommitFormulaBar(text);
+      return impl_->WriteCell(impl_->active_cell.anchor_row, impl_->active_cell.anchor_col, text);
     }
     if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
     const auto& ws0 = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
@@ -1269,11 +1280,16 @@ bool OfficeController::PasteTextAtSelection(std::string_view text) const {
 
 bool OfficeController::HasRichClipboard() const {
   (void)impl_->ObserveUi();
+  if (impl_->doc && impl_->doc->AsWorkbook()) return impl_->copied_sheet_range->has_rich_text;
   return !impl_->rich_clipboard_lines.empty();
 }
 
 bool OfficeController::PasteRichAtSelection(std::string_view fallback_plain_text, bool plain_only) const {
   if (!impl_->doc) return false;
+  if (!plain_only && impl_->doc->AsWorkbook() && impl_->copied_sheet_range->Matches(fallback_plain_text)) {
+    if (!internal::ControllerAccess::CommitCellEdit(*this)) return false;
+    return impl_->PasteCopiedSheetRange(std::nullopt);
+  }
   const bool use_rich = !plain_only && (impl_->doc->AsWord() || impl_->slide_edit) &&
                         !impl_->rich_clipboard_lines.empty() &&
                         (fallback_plain_text.empty() || fallback_plain_text == impl_->rich_clipboard_plain);

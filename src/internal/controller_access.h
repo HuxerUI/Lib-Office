@@ -33,12 +33,16 @@ struct SlideTextEdit {
   bool operator==(const SlideTextEdit&) const = default;
 };
 
+enum class CellEditSource { FormulaBar, Grid, Overwrite };
+
 struct CellEditSession {
   std::size_t sheet = 0;
   CellPosition position;
   std::string original_text;
   TextEditingValue value;
   std::optional<TextEditingValue> before_composition;
+  std::vector<OfficeRun> rich_runs;
+  bool overwrites_rich_text = false;
   bool in_grid = false;
   bool pick_references = false;
 
@@ -46,7 +50,7 @@ struct CellEditSession {
     return before_composition ? *before_composition : value;
   }
 
-  bool Changed() const { return Confirmed().text != original_text; }
+  bool Changed() const { return overwrites_rich_text || Confirmed().text != original_text; }
 };
 
 struct ControllerAccess {
@@ -83,8 +87,8 @@ struct ControllerAccess {
 
   static const CellEditSession* CellEdit(const OfficeController& ctrl);
 
-  static void UpdateCellEdit(const OfficeController& ctrl, TextEditingValue value, bool in_grid = false,
-                             bool pick_references = true);
+  static void UpdateCellEdit(const OfficeController& ctrl, TextEditingValue value,
+                             CellEditSource source = CellEditSource::FormulaBar, bool pick_references = true);
 
   static bool CellEditValid(const OfficeController& ctrl);
 
