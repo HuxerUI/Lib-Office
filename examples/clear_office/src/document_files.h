@@ -11,8 +11,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <type_traits>
-#include <utility>
 
 namespace clear_office {
 
@@ -31,28 +29,12 @@ struct TabFiles {
   }
 };
 
-struct PickerSave {
-  bool saved;
-  std::shared_ptr<const huxerui::FileReference> destination;
-
-  std::string NameOr(const std::string& fallback) const {
-    if (destination) {
-      if (auto name = destination->Name(); !name.empty()) return name;
-      if (const auto file = destination->AsFile()) return file->Name();
-    }
-    return fallback;
+inline std::string SavedFileName(const huxerui::SaveFileResult& result, const std::string& fallback) {
+  if (result.destination) {
+    if (auto name = result.destination->Name(); !name.empty()) return name;
+    if (const auto file = result.destination->AsFile()) return file->Name();
   }
-};
-
-template <class Result>
-PickerSave PickerOutcome(Result result) {
-  if constexpr (std::is_same_v<Result, bool>) {
-    // The packaged 0.8.0 SDK reports only whether the export succeeded.
-    return {result, {}};
-  } else {
-    if (!result.saved || !result.destination) return {result.saved, {}};
-    return {true, std::make_shared<huxerui::FileReference>(std::move(*result.destination))};
-  }
+  return fallback;
 }
 
 struct DocumentTab {
@@ -65,13 +47,14 @@ struct DocumentTab {
     return source ? source->AsFile() : std::nullopt;
   }
 
-  void FinishSaveAs(const PickerSave& result, const std::string& suggested_name,
+  void FinishSaveAs(const huxerui::SaveFileResult& result, const std::string& suggested_name,
                     const std::shared_ptr<const huxerui::office::OfficeDocument>& snapshot,
                     std::string_view password) {
     if (!result.saved || !snapshot) return;
-    source = result.destination;
+    source = result.destination ? std::make_shared<huxerui::FileReference>(*result.destination) : nullptr;
     saved_as_format = source ? snapshot->Format() : DocumentFormat::Unknown;
-    huxerui::office::internal::ControllerAccess::MarkSaved(controller, snapshot, password, result.NameOr(suggested_name));
+    huxerui::office::internal::ControllerAccess::MarkSaved(controller, snapshot, password,
+                                                         SavedFileName(result, suggested_name));
   }
 
   bool operator==(const DocumentTab&) const = default;

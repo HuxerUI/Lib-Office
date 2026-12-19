@@ -33,7 +33,7 @@ This repository also ships **ClearOffice / 清办** ([`examples/clear_office`](e
 
 `Ctrl+S` saves a writable Office document back to its original location, including a document provider that exposes no local path. For a new, recovered or read-only document, ClearOffice opens the save dialog. CSV and TSV imports save as `.xlsx` and Markdown imports save as `.docx`, preserving the source files.
 
-`Ctrl+Shift+S` opens Save As. When the picker returns the saved file, ClearOffice renames the tab and directs subsequent saves to that file. Cancellation or failure leaves the current name, destination and unsaved edits intact. If the platform or SDK only confirms the export or returns a read-only reference, the next save asks for a destination again.
+`Ctrl+Shift+S` opens Save As. When the picker returns the saved file, ClearOffice renames the tab and directs subsequent saves to that file. Cancellation or failure leaves the current name, destination and unsaved edits intact. If the picker returns no destination or a read-only reference, the next save asks for a destination again.
 
 Each tab writes its own recovery draft after two seconds without edits. On restart, ClearOffice offers the drafts one at a time. Restoring a draft opens a separate tab and keeps the draft on disk until you save or explicitly discard it. Protected drafts require the original password.
 
@@ -50,6 +50,8 @@ Prebuilt installers and [`SHA256SUMS.txt`](https://github.com/HuxerUI/Lib-Office
 | Android arm64 | [APK (`.apk`)](https://github.com/HuxerUI/Lib-Office/releases/latest/download/ClearOffice-android-arm64-v8a.apk) | Debug-signed APK (arm64-v8a) |
 
 ### Run from Source
+
+To build ClearOffice and run its save tests, use a [HuxerUI source checkout](https://github.com/HuxerUI/HuxerUI) or SDK that provides `Task<SaveFileResult>` as the return type of `FilePicker::SaveFileAsync()`.
 
 Replace `windows` with `macos`, `linux`, or `android` for your target platform:
 

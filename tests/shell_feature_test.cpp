@@ -587,12 +587,12 @@ TEST_CASE("Save As changes the tab name without resetting history or losing late
   const auto revision = ControllerAccess::MetaRevision(ctrl);
   const auto undo = ctrl.UndoCount();
 
-  tab.FinishSaveAs(PickerOutcome(false), "cancelled.docx", snapshot, {});
+  tab.FinishSaveAs(SaveFileResult{}, "cancelled.docx", snapshot, {});
   CHECK(ctrl.DisplayName() == "original.docx");
   CHECK(ctrl.IsDirty());
   CHECK(ControllerAccess::MetaRevision(ctrl) == revision);
 
-  tab.FinishSaveAs(PickerOutcome(true), "copy.docx", snapshot, {});
+  tab.FinishSaveAs(SaveFileResult{.saved = true}, "copy.docx", snapshot, {});
   CHECK(ctrl.DisplayName() == "copy.docx");
   CHECK_FALSE(ctrl.IsDirty());
   CHECK_FALSE(tab.source);
@@ -601,7 +601,7 @@ TEST_CASE("Save As changes the tab name without resetting history or losing late
   CHECK(ctrl.UndoCount() == undo);
 
   REQUIRE(ctrl.Word().AddParagraph("typed during save").has_value());
-  tab.FinishSaveAs(PickerOutcome(true), "second.docx", snapshot, {});
+  tab.FinishSaveAs(SaveFileResult{.saved = true}, "second.docx", snapshot, {});
   CHECK(ctrl.DisplayName() == "second.docx");
   CHECK(ctrl.IsDirty());
   CHECK(ctrl.UndoCount() == undo + 1);

@@ -2631,7 +2631,7 @@ View App() {
               .filter = FilePickerFilter{.name = resources->GetString(app::strings::filter_office_document),
                                          .extensions = {ext}},
           };
-          const auto result = clear_office::PickerOutcome(co_await file_picker->SaveFileAsync(tmp.file, opts));
+          const auto result = co_await file_picker->SaveFileAsync(tmp.file, opts);
           if (!result.saved) {
             status_toast = StatusToast{app::strings::toast_save_incomplete};
             co_return;
@@ -2704,8 +2704,8 @@ View App() {
             .suggested_name = pdf_name,
             .filter = FilePickerFilter{.name = "PDF Document", .extensions = {"pdf"}},
         };
-        const auto result = clear_office::PickerOutcome(co_await file_picker->SaveFileAsync(tmp_file, opts));
-        status_toast = result.saved ? StatusToast{app::strings::toast_saved, result.NameOr(pdf_name)}
+        const auto result = co_await file_picker->SaveFileAsync(tmp_file, opts);
+        status_toast = result.saved ? StatusToast{app::strings::toast_saved, clear_office::SavedFileName(result, pdf_name)}
                                     : StatusToast{app::strings::toast_save_incomplete};
       });
     } else {
