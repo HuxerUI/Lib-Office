@@ -466,6 +466,413 @@ TEST_CASE("Word typing style follows the restored caret and selection", "[ui][wo
   CHECK(runs()[1].underline);
 }
 
+void SendWordInput(UiTest& ui, std::vector<TextInputCommand> commands, bool accept = true) {
+  REQUIRE(ui.ActiveTextInput());
+  const auto result = ui.SendTextInput({ui.ActiveTextInput()->session_id, std::move(commands)});
+  REQUIRE(result.result_code == (accept ? TextInputResultCode::Ok : TextInputResultCode::Rejected));
+  ui.Pump();
+}
+
+TEST_CASE("Word input batches validate resulting offsets and roll back as a unit", "[ui][word][word_input]") {
+  auto doc = OfficeDocument::CreateWord();
+  auto& p = doc.AsWord()->blocks.front().paragraph;
+  p = OfficeParagraph{.runs = {{.text = "A\U0001F600b", .bold = true}, {.text = "cD", .italic = true}}};
+  session.Load(std::move(doc));
+  session.ResetZoom();
+  session.Word().SetLayoutMode(WordLayoutMode::PageLayout);
+  Application app(WordPages);
+  UiTest ui(app, {.viewport = {660, 800}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  ui.TapAt({252, 150});
+  using Kind = TextInputCommandKind;
+  auto paragraph = []() -> const auto& { return session.Document()->AsWord()->blocks.front().paragraph; };
+  const auto before = paragraph();
+  SendWordInput(ui, {{.kind = Kind::SetSelection, .selection_after = TextSelection{5, 3}}});
+  SendWordInput(ui, {{.kind = Kind::CommitText, .text = "\xED\xA0\x80"}}, false);
+  SendWordInput(ui, {{.kind = Kind::UpdateComposition, .text = "\xF0\x9F"}}, false);
+  SendWordInput(ui, {{.kind = Kind::BeginComposition}}, false);
+  SendWordInput(ui, {{.kind = Kind::DeleteSurrounding, .delete_after = -1}}, false);
+  SendWordInput(ui, {{.kind = Kind::CommitText, .target = TextRange{2, 3}, .text = "z"}}, false);
+  SendWordInput(ui, {{.kind = Kind::DeleteSurrounding, .delete_before = 1}}, false);
+  SendWordInput(ui, {{.kind = Kind::CommitText, .text = "X"},
+        {.kind = Kind::SetSelection, .selection_after = TextSelection{99, 99}}}, false);
+  CHECK(paragraph() == before);
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{5, 3});
+  CHECK_FALSE(session.IsDirty());
+  CHECK(session.UndoCount() == 0);
+
+  SendWordInput(ui, {{.kind = Kind::DeleteSurrounding, .delete_before = 1, .delete_after = 1,
+         .delete_unit = TextInputUnit::UnicodeCodePoint}});
+  CHECK(paragraph().PlainText() == "Abc");
+  REQUIRE(paragraph().runs.size() == 2);
+  CHECK(paragraph().runs[0].bold);
+  CHECK(paragraph().runs[1].italic);
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{3, 1});
+  REQUIRE(session.UndoCount() == 1);
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  CHECK(paragraph() == before);
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{5, 3});
+
+  SendWordInput(ui, {{.kind = Kind::SetSelection, .selection_after = TextSelection{1, 1}}});
+  REQUIRE(session.Word().ToggleUnderline());
+  const auto style = session.Word().PendingTypingStyle();
+  REQUIRE(style);
+  SendWordInput(ui, {{.kind = Kind::CommitText, .text = "x"},
+        {.kind = Kind::CommitText, .target = TextRange{3, 4}, .text = "y"}}, false);
+  CHECK(session.Word().PendingTypingStyle() == style);
+  CHECK(session.CanRedo());
+  CHECK(paragraph() == before);
+
+  SendWordInput(ui, {{.kind = Kind::CommitText, .target = TextRange{0, 6}, .text = "ab\nxy"},
+        {.kind = Kind::CommitText, .target = TextRange{3, 5}, .selection_after = TextSelection{4, 3}, .text = "Q"}});
+  REQUIRE(session.Document()->AsWord()->blocks.size() == 2);
+  CHECK(paragraph().PlainText() == "ab");
+  CHECK(session.Document()->AsWord()->blocks[1].paragraph.PlainText() == "Q");
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{4, 3});
+  REQUIRE(session.UndoCount() == 1);
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  CHECK(paragraph() == before);
+  CHECK(session.Word().PendingTypingStyle() == style);
+}
+
+TEST_CASE("Word preedit stays local until commit across paragraphs, cells and text boxes", "[ui][word][word_input]") {
+  using Kind = TextInputCommandKind;
+  for (const auto kind : {BlockKind::Paragraph, BlockKind::Table, BlockKind::TextBox}) {
+    CAPTURE(kind);
+    auto doc = OfficeDocument::CreateWord();
+    auto& block = doc.AsWord()->blocks.front();
+    block.kind = kind;
+    const OfficeParagraph original{.runs = {{.text = "abc", .bold = true}, {.text = "DEF", .italic = true}}};
+    if (kind == BlockKind::Table) block.table.rows.emplace_back().cells.emplace_back().paragraphs = {original};
+    else if (kind == BlockKind::TextBox) block.textbox_paragraphs = {original};
+    else block.paragraph = original;
+    session.Load(std::move(doc));
+    session.ResetZoom();
+    session.Word().SetLayoutMode(WordLayoutMode::PageLayout);
+    Application app([]() -> View { return WordCanvasView(session, {.page_width = 520}); });
+    UiTest ui(app, {.viewport = {1020, 620}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    ui.TapAt({335, 175}, {.device_kind = PointerDeviceKind::Mouse});
+    ui.Pump();
+    auto paragraph = [&]() -> const OfficeParagraph& {
+      const auto& b = session.Document()->AsWord()->blocks.front();
+      if (kind == BlockKind::Table) return b.table.rows[0].cells[0].paragraphs.front();
+      if (kind == BlockKind::TextBox) return b.textbox_paragraphs.front();
+      return b.paragraph;
+    };
+    SendWordInput(ui, {{.kind = Kind::SetSelection, .selection_after = TextSelection{5, 1}}});
+    const auto before = session.Word().Selection();
+    const auto revision = internal::ControllerAccess::DocRevision(session);
+    SendWordInput(ui, {{.kind = Kind::UpdateComposition, .text = "ni"}});
+    CHECK(ui.ActiveTextInput()->composition == TextRange{1, 3});
+    CHECK(ui.ActiveTextInput()->selection == TextSelection{3, 3});
+    CHECK(session.Word().Selection() == before);
+    CHECK(paragraph() == original);
+    CHECK_FALSE(session.IsDirty());
+    CHECK(session.UndoCount() == 0);
+    SendWordInput(ui, {{.kind = Kind::CancelComposition}});
+    CHECK_FALSE(ui.ActiveTextInput()->composition);
+    CHECK(ui.ActiveTextInput()->selection == TextSelection{5, 1});
+    CHECK(paragraph() == original);
+    CHECK(internal::ControllerAccess::DocRevision(session) == revision);
+    CHECK_FALSE(session.IsDirty());
+    CHECK(session.UndoCount() == 0);
+
+    SendWordInput(ui, {{.kind = Kind::BeginComposition, .target = TextRange{1, 5}},
+                       {.kind = Kind::UpdateComposition, .text = "n"},
+                       {.kind = Kind::UpdateComposition, .text = "ni"}});
+    CHECK(paragraph() == original);
+    SendWordInput(ui, {{.kind = Kind::UpdateComposition, .coordinate_space = TextInputCoordinateSpace::Composition,
+                        .target = TextRange{1, 2}, .text = "\U0001F600"}});
+    CHECK(ui.ActiveTextInput()->composition == TextRange{1, 4});
+    const auto state = *ui.ActiveTextInput();
+    SendWordInput(ui, {{.kind = Kind::UpdateComposition, .target = TextRange{1, 2}, .text = "bad"}}, false);
+    SendWordInput(ui, {{.kind = Kind::CommitText, .target = TextRange{1, 2}, .text = "bad"}}, false);
+    SendWordInput(ui, {{.kind = Kind::UpdateComposition, .coordinate_space = TextInputCoordinateSpace::Composition,
+                        .target = TextRange{2, 3}, .text = "bad"}}, false);
+    CHECK(ui.ActiveTextInput()->content_revision == state.content_revision);
+    SendWordInput(ui, {{.kind = Kind::DeleteSurrounding, .delete_before = 1}}, false);
+    SendWordInput(ui, {{.kind = Kind::DeleteSurrounding, .delete_after = 1}}, false);
+    SendWordInput(ui, {{.kind = Kind::CommitText, .text = "bad"},
+                       {.kind = Kind::SetSelection, .selection_after = TextSelection{99, 99}}}, false);
+    CHECK(ui.ActiveTextInput()->composition == TextRange{1, 4});
+    CHECK(ui.ActiveTextInput()->selection == TextSelection{4, 4});
+    CHECK(session.Word().Selection() == before);
+    CHECK_FALSE(session.IsDirty());
+    CHECK(session.UndoCount() == 0);
+    SendWordInput(ui, {{.kind = Kind::DeleteSurrounding, .delete_before = 1,
+                        .delete_unit = TextInputUnit::UnicodeCodePoint}});
+    CHECK(ui.ActiveTextInput()->composition == TextRange{1, 2});
+    SendWordInput(ui, {{.kind = Kind::FinishComposition}});
+    CHECK_FALSE(ui.ActiveTextInput()->composition);
+    CHECK(paragraph().PlainText() == "anF");
+    CHECK(paragraph().runs.front().bold);
+    CHECK(paragraph().runs.back().italic);
+    REQUIRE(session.UndoCount() == 1);
+    ui.PressKey(Key::Z, {.control = true});
+    ui.Pump();
+    CHECK(paragraph() == original);
+    CHECK(ui.ActiveTextInput()->selection == TextSelection{5, 1});
+
+    SendWordInput(ui, {{.kind = Kind::UpdateComposition, .text = "ni"}});
+    SendWordInput(ui, {{.kind = Kind::UpdateComposition, .text = "nin"}});
+    SendWordInput(ui, {{.kind = Kind::CommitText, .text = "\u60A8"}});
+    CHECK(paragraph().PlainText() == "a\u60A8F");
+    CHECK(paragraph().runs.front().text == "a\u60A8");
+    CHECK(paragraph().runs.back().italic);
+    CHECK(ui.ActiveTextInput()->selection == TextSelection{2, 2});
+    CHECK(session.UndoCount() == 1);
+    ui.PressKey(Key::Z, {.control = true});
+    ui.Pump();
+    CHECK(paragraph() == original);
+    CHECK(ui.ActiveTextInput()->selection == TextSelection{5, 1});
+  }
+}
+
+TEST_CASE("A Word IME commit separates ordinary typing and restores the pending style", "[ui][word][word_input]") {
+  using Kind = TextInputCommandKind;
+  auto doc = OfficeDocument::CreateWord();
+  doc.AsWord()->blocks.front().paragraph = OfficeParagraph{.runs = {{.text = "x"}}};
+  session.Load(std::move(doc));
+  session.ResetZoom();
+  Application app(WordPages);
+  UiTest ui(app, {.viewport = {660, 800}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  ui.TapAt({252, 150});
+  SendWordInput(ui, {{.kind = Kind::SetSelection, .selection_after = TextSelection{1, 1}}});
+  REQUIRE(session.Word().ToggleUnderline());
+  SendWordInput(ui, {{.kind = Kind::CommitText, .text = "a"}});
+  SendWordInput(ui, {{.kind = Kind::CommitText, .text = "b"}});
+  CHECK(session.UndoCount() == 1);
+  SendWordInput(ui, {{.kind = Kind::UpdateComposition, .text = "ni"}});
+  SendWordInput(ui, {{.kind = Kind::CommitText, .text = "\u4F60"}});
+  CHECK(session.UndoCount() == 2);
+  const auto& p = session.Document()->AsWord()->blocks[0].paragraph;
+  CHECK(p.PlainText() == "xab\u4F60");
+  CHECK(p.runs.back().underline);
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  CHECK(session.Document()->AsWord()->blocks[0].paragraph.PlainText() == "xab");
+  CHECK(session.Word().ActiveRunStyle().underline);
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{3, 3});
+  ui.PressKey(Key::Y, {.control = true});
+  ui.Pump();
+  CHECK(session.Document()->AsWord()->blocks[0].paragraph.PlainText() == "xab\u4F60");
+  CHECK_FALSE(ui.ActiveTextInput()->composition);
+}
+
+TEST_CASE("Word preedit is excluded from snapshots and finishes only in its owning tab", "[ui][word][word_input]") {
+  using Kind = TextInputCommandKind;
+  static std::function<void()> switch_tab;
+  Application app([]() -> View {
+    auto second = UseState(false);
+    auto a = UseOfficeController();
+    auto b = UseOfficeController();
+    if (!a.Document()) {
+      a.Load(OfficeDocument::CreateWord("first"));
+      a.SetThemeMode(OfficeThemeMode::Dark);
+      b.Load(OfficeDocument::CreateWord("second"));
+    }
+    switch_tab = [second] { second = !static_cast<bool>(second); };
+    editor = second ? b : a;
+    return WordCanvasView(editor, {.page_width = 420});
+  });
+  UiTest ui(app, {.viewport = {420, 680}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  ui.TapAt({162, 144}, {.device_kind = PointerDeviceKind::Mouse});
+  ui.Pump();
+  const auto first = editor;
+  auto preview = [&](std::string text) {
+    REQUIRE(ui.ActiveTextInput());
+    const auto result = ui.SendTextInput({ui.ActiveTextInput()->session_id, {
+        {.kind = Kind::SetSelection, .selection_after = TextSelection{5, 5}},
+        {.kind = Kind::UpdateComposition, .text = std::move(text)},
+    }});
+    REQUIRE(result.result_code == TextInputResultCode::Ok);
+    ui.Pump();
+    REQUIRE(ui.ActiveTextInput()->composition);
+  };
+  preview("ni");
+  const File directory(std::filesystem::temp_directory_path().u8string());
+  internal::TemporaryFile draft(directory, "docx");
+  internal::TemporaryFile destination(directory, "docx");
+  REQUIRE(first.SaveRecoveryDraft(draft.file).Succeeded());
+  REQUIRE(first.Save(destination.file).Succeeded());
+  ui.Pump();
+  for (const auto& file : {draft.file, destination.file}) {
+    const auto loaded = OfficeDocument::Open(file);
+    REQUIRE(loaded.Succeeded());
+    CHECK(loaded->AsWord()->blocks.front().paragraph.PlainText() == "first");
+  }
+  CHECK(ui.ActiveTextInput()->composition == TextRange{5, 7});
+  ui.PressKey(Key::Escape);
+  ui.Pump();
+  CHECK_FALSE(ui.ActiveTextInput()->composition);
+  CHECK_FALSE(first.IsDirty());
+  CHECK(first.UndoCount() == 0);
+  REQUIRE(ui.SendTextInput({ui.ActiveTextInput()->session_id, {
+      {.kind = Kind::SetSelection, .selection_after = TextSelection{5, 0}},
+      {.kind = Kind::UpdateComposition, .text = "a"},
+  }}).result_code == TextInputResultCode::Ok);
+  ui.Pump();
+  REQUIRE(first.Save(destination.file).Succeeded());
+  ui.Pump();
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  CHECK_FALSE(ui.ActiveTextInput()->composition);
+  CHECK(first.UndoCount() == 0);
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{5, 0});
+
+  preview("\u4F60");
+  switch_tab();
+  ui.Pump();
+  CHECK(first.Document()->AsWord()->blocks.front().paragraph.PlainText() == "first\u4F60");
+  CHECK(first.UndoCount() == 1);
+  CHECK(editor.Document()->AsWord()->blocks.front().paragraph.PlainText() == "second");
+  CHECK_FALSE(editor.IsDirty());
+  CHECK_FALSE(editor.CanUndo());
+  if (ui.ActiveTextInput()) CHECK_FALSE(ui.ActiveTextInput()->composition);
+  switch_tab = {};
+}
+
+TEST_CASE("Word input context and caret geometry follow the displayed preedit", "[ui][word][word_input]") {
+  struct Endpoint final : PlatformTextInput {
+    TextInputState state;
+    TextInputGeometry geometry;
+
+    void Start(TextInputSessionId id, const TextInputConfiguration&, const TextInputState& value,
+               const TextInputGeometry& caret) override {
+      Update(id, value, caret);
+    }
+
+    void Update(TextInputSessionId, const TextInputState& value, const TextInputGeometry& caret) override {
+      state = value;
+      geometry = caret;
+    }
+
+    void Restart(TextInputSessionId id, const TextInputConfiguration&, const TextInputState& value,
+                 const TextInputGeometry& caret) override {
+      Update(id, value, caret);
+    }
+
+    void Stop(TextInputSessionId) override {}
+  };
+
+  static std::optional<ApplicationHandle> host;
+  Application app([]() -> View {
+    host = UseApplication();
+    return Column{};
+  });
+  UiTest ui(app, {.viewport = {820, 540}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  REQUIRE(host);
+  auto doc = OfficeDocument::CreateWord();
+  doc.AsWord()->blocks.front().paragraph = OfficeParagraph{.runs = {{.text = "a\U0001F600bc"}}};
+  session.Load(std::move(doc));
+  session.ResetZoom();
+  auto input = std::make_shared<Endpoint>();
+  auto view = host->CreateOffscreenSession([]() -> View { return WordCanvasView(session, {.page_width = 520}); },
+                                           {820, 540});
+  host.reset();
+  auto frame = [&] { view.WithFrame([](const RenderFrame&) {}); };
+  frame();
+  view.SetPlatformTextInput(input);
+  for (auto type : {PointerEventType::Down, PointerEventType::Up}) {
+    view.SendPointerEvent({.type = type, .pointer_id = 1, .position = {248, 172},
+                           .changed_button = PointerButton::Primary,
+                           .pressed_buttons = type == PointerEventType::Down ? PointerButton::Primary : PointerButton::None});
+    frame();
+  }
+  const auto id = input->state.session_id;
+  REQUIRE(id);
+  auto send = [&](TextInputCommand command) {
+    REQUIRE(view.SendTextInputCommands({id, {std::move(command)}}).result_code == TextInputResultCode::Ok);
+    const auto context = view.QueryTextInputContext(id, 0, 100);
+    REQUIRE(context.result_code == TextInputResultCode::Ok);
+    frame();
+    REQUIRE(input->geometry.result_code == TextInputResultCode::Ok);
+    return context;
+  };
+  using Kind = TextInputCommandKind;
+  send({.kind = Kind::SetSelection, .selection_after = TextSelection{1, 1}});
+  const auto caret = input->geometry.caret;
+  CHECK(view.QueryTextInputContext(id, 2, 1).text == "\U0001F600");
+  CHECK(view.QueryTextInputContext(id, 1, 1).text == "\U0001F600");
+  CHECK(view.QueryTextInputContext(id, 2, 0).text.empty());
+  const auto context = send({.kind = Kind::UpdateComposition, .target = TextRange{1, 3}, .text = "abc"});
+  CHECK(context.text == "aabcbc");
+  CHECK(context.composition == TextRange{1, 4});
+  CHECK(input->geometry.caret.x > caret.x);
+  CHECK(send({.kind = Kind::UpdateComposition, .text = "abcde"}).text == "aabcdebc");
+  CHECK(send({.kind = Kind::CancelComposition}).text == "a\U0001F600bc");
+  CHECK(input->geometry.caret == caret);
+  view.SetPlatformTextInput(nullptr);
+}
+
+TEST_CASE("Word focus loss keeps the provisional text exactly once", "[ui][word][word_input]") {
+  Application app([]() -> View {
+    editor = UseOfficeController();
+    if (!editor.Document()) editor.Load(OfficeDocument::CreateWord("abc"));
+    auto field = UseState(TextEditingValue{});
+    return Column{
+        TextField(field).Key("other.field").With(Frame{.height = 40.0F}),
+        WordCanvasView(editor, {.page_width = 520}).With(Grow()),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+  });
+  UiTest ui(app, {.viewport = {820, 540}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  ui.TapAt({248, 180}, {.device_kind = PointerDeviceKind::Mouse});
+  ui.Pump();
+  REQUIRE(ui.ActiveTextInput());
+  REQUIRE(ui.SendTextInput({ui.ActiveTextInput()->session_id, {
+      {.kind = TextInputCommandKind::UpdateComposition, .target = TextRange{1, 2}, .text = "xyz"},
+  }}).result_code == TextInputResultCode::Ok);
+  ui.Pump();
+  CHECK_FALSE(editor.IsDirty());
+  ui.Find(UiSelector::Key("other.field")).Tap();
+  ui.Pump();
+  CHECK(editor.Document()->AsWord()->blocks[0].paragraph.PlainText() == "axyzc");
+  CHECK(editor.UndoCount() == 1);
+  REQUIRE(editor.Undo());
+  CHECK(editor.Document()->AsWord()->blocks[0].paragraph.PlainText() == "abc");
+}
+
+TEST_CASE("Word preedit spans paragraphs and ignores stale targets after reload", "[ui][word][word_input]") {
+  using Kind = TextInputCommandKind;
+  Application app([]() -> View {
+    editor = UseOfficeController();
+    if (!editor.Document()) {
+      auto doc = OfficeDocument::CreateWord("ABC");
+      doc.AppendParagraph("def");
+      editor.Load(std::move(doc));
+    }
+    return WordCanvasView(editor, {.page_width = 520});
+  });
+  UiTest ui(app, {.viewport = {820, 540}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  ui.TapAt({248, 172}, {.device_kind = PointerDeviceKind::Mouse});
+  ui.Pump();
+  SendWordInput(ui, {{.kind = Kind::SetSelection, .selection_after = TextSelection{5, 1}},
+        {.kind = Kind::UpdateComposition, .text = "ni"}});
+  CHECK(editor.Document()->AsWord()->blocks.size() == 2);
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{3, 3});
+  SendWordInput(ui, {{.kind = Kind::FinishComposition}});
+  REQUIRE(editor.Document()->AsWord()->blocks.size() == 1);
+  CHECK(editor.Document()->AsWord()->blocks[0].paragraph.PlainText() == "Anief");
+  REQUIRE(editor.Undo());
+  ui.Pump();
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{5, 1});
+  SendWordInput(ui, {{.kind = Kind::UpdateComposition, .text = "abc"}});
+  editor.Load(OfficeDocument::CreateWord("fresh"));
+  ui.Pump();
+  CHECK_FALSE(ui.ActiveTextInput()->composition);
+  CHECK(editor.Document()->AsWord()->blocks.front().paragraph.PlainText() == "fresh");
+  CHECK_FALSE(editor.IsDirty());
+  CHECK_FALSE(editor.CanUndo());
+}
+
 void TestWordOverflow() {
   for (bool table : {false, true}) {
     auto doc = OfficeDocument::CreateWord();
