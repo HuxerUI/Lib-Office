@@ -70,6 +70,15 @@ std::shared_ptr<const OfficeDocument> ControllerAccess::SharedDoc(const OfficeCo
   return ctrl.impl_->doc;
 }
 
+bool ControllerAccess::MarkSaved(const OfficeController& ctrl,
+                                 const std::shared_ptr<const OfficeDocument>& snapshot, std::string_view password) {
+  auto& state = *ctrl.impl_;
+  if (!snapshot || state.doc != snapshot || state.document_password != password) return false;
+  state.dirty = false;
+  state.NotifyDocChanged(false);
+  return true;
+}
+
 std::shared_ptr<const std::unordered_map<std::uint32_t, std::size_t>>
 ControllerAccess::SheetRowLookup(const OfficeController& ctrl, std::size_t sheet_index) {
   (void)ctrl.impl_->ObserveDoc();
@@ -384,20 +393,16 @@ OfficeResult<void> OfficeController::Save(const File& destination, WriteOptions 
 
 Task<OfficeResult<void>> OfficeController::SaveAsync(File destination,
                                                      WriteOptions options) const {
-  auto impl = impl_;
-  if (!impl || !impl->doc) {
+  const OfficeController session = *this;
+  const auto snapshot = internal::ControllerAccess::SharedDoc(session);
+  if (!snapshot) {
     co_return OfficeResult<void>::Failure(
         {OfficeErrorCode::InvalidArgument, "No document loaded", {}, std::nullopt});
   }
-  if (options.password.empty() && !impl->document_password.empty()) {
-    options.password = impl->document_password;
-  }
-  auto snap = impl->doc;
-  auto res = co_await snap->SaveAsync(std::move(destination), options);
-  if (res.Succeeded() && impl->doc == snap) {
-    impl->dirty = false;
-    impl->NotifyDocChanged(false);
-  }
+  const auto password = session.DocumentPassword();
+  if (options.password.empty()) options.password = password;
+  auto res = co_await snapshot->SaveAsync(std::move(destination), options);
+  if (res.Succeeded()) internal::ControllerAccess::MarkSaved(session, snapshot, password);
   co_return res;
 }
 

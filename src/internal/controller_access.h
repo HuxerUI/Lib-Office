@@ -23,6 +23,9 @@ struct ControllerAccess {
 
   static std::shared_ptr<const OfficeDocument> SharedDoc(const OfficeController& ctrl);
 
+  static bool MarkSaved(const OfficeController& ctrl, const std::shared_ptr<const OfficeDocument>& snapshot,
+                        std::string_view password);
+
   static std::shared_ptr<const std::unordered_map<std::uint32_t, std::size_t>>
   SheetRowLookup(const OfficeController& ctrl, std::size_t sheet_index);
 

@@ -1865,12 +1865,7 @@ ShellPalette ResolveShellPalette(OfficeThemeMode mode, DocumentFormat fmt) {
   };
 }
 
-struct DocumentTab {
-  OfficeController controller;
-  std::optional<File> source;
-
-  bool operator==(const DocumentTab&) const = default;
-};
+using clear_office::DocumentTab;
 
 using DocumentTabs = std::vector<DocumentTab>;
 
@@ -2513,7 +2508,7 @@ View ClearOfficeAppRoot() {
   }
   const std::size_t safe_idx = std::min<std::size_t>(active_tab, tabs_snap.size() - 1);
   OfficeController current = tabs_snap[safe_idx].controller;
-  const auto current_source = clear_office::InPlaceTarget(tabs_snap[safe_idx].source, current.Format());
+  const auto application = UseApplication();
   const DocumentFormat fmt = current.Format();
   const bool presenting = current.Presentation().IsPresenting();
   const OfficeThemeMode theme_mode = current.ThemeMode();
@@ -2575,70 +2570,9 @@ View ClearOfficeAppRoot() {
     active_tab = doc_tabs->size() - 1;
   };
 
-  auto save_as_current = [file_picker, tasks, resources, current, fmt, status_toast, doc_tabs] {
-    if (file_picker && file_picker->CanSaveFiles()) {
-      tasks.Launch([file_picker, resources, current, fmt, status_toast, doc_tabs]() -> Task<void> {
-        const std::string fallback = resources->GetString(app::strings::untitled_word_file);
-        const auto name = clear_office::SaveName(current.DisplayName().empty() ? fallback : current.DisplayName(), fmt);
-        const auto ext = clear_office::NativeExtension(fmt, name);
-        std::error_code ec;
-        auto temp_path = std::filesystem::temp_directory_path(ec) / ("huxerui_office_" + name);
-        File temp_file(temp_path.string());
-        auto saved = co_await current.SaveAsync(temp_file);
-        if (!saved.Succeeded()) {
-          status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(saved.Error().code)};
-          co_return;
-        }
-        SaveFileOptions opts{
-            .suggested_name = name,
-            .filter = FilePickerFilter{
-                .name = resources->GetString(app::strings::filter_office_document),
-                .extensions = {ext},
-            },
-        };
-        const bool exported = co_await file_picker->SaveFileAsync(temp_file, opts);
-        if (exported) {
-          (void)OfficeController::ClearRecoveryDraft(RecoveryDraftFileForFormat(fmt));
-          const DocumentTabs& list = doc_tabs;
-          for (const auto& t : list) t.controller.RecordRecentDocument(name, name, fmt);
-        }
-        status_toast = exported
-                           ? StatusToast{app::strings::toast_saved, name}
-                           : StatusToast{app::strings::toast_save_cancelled};
-      });
-    } else {
-      auto bytes = current.SaveToBytes();
-      if (bytes.Succeeded()) {
-        status_toast = StatusToast{app::strings::toast_exported, current.DisplayName(), std::to_string(bytes.Value().size())};
-      } else {
-        status_toast = StatusToast{app::strings::toast_export_failed, OfficeErrorText(bytes.Error().code)};
-      }
-    }
-  };
-
-  auto save_current = [tasks, current, current_source, fmt, status_toast, doc_tabs, save_as_current] {
-    if (current_source.has_value()) {
-      const File target = *current_source;
-      tasks.Launch([current, target, fmt, status_toast, doc_tabs]() -> Task<void> {
-        auto saved = co_await current.SaveAsync(target);
-        if (!saved.Succeeded()) {
-          status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(saved.Error().code)};
-          co_return;
-        }
-        (void)OfficeController::ClearRecoveryDraft(RecoveryDraftFileForFormat(fmt));
-        const std::string name = current.DisplayName().empty() ? target.Path() : current.DisplayName();
-        const DocumentTabs& list = doc_tabs;
-        for (const auto& t : list) t.controller.RecordRecentDocument(name, target.Path(), fmt);
-        status_toast = StatusToast{app::strings::toast_saved, name};
-      });
-      return;
-    }
-    save_as_current();
-  };
-
   auto close_tab_immediately = [doc_tabs, active_tab](std::size_t idx) {
     DocumentTabs list = doc_tabs;
-    if (list.size() <= 1 || idx >= list.size()) return;
+    if (list.size() <= 1 || idx >= list.size() || list[idx].files->saving) return;
     list.erase(list.begin() + static_cast<std::ptrdiff_t>(idx));
     const std::size_t cur = active_tab;
     doc_tabs = std::move(list);
@@ -2647,13 +2581,94 @@ View ClearOfficeAppRoot() {
 
   auto request_close_tab = [doc_tabs, pending_close_tab, close_tab_immediately](std::size_t idx) {
     const DocumentTabs& list = doc_tabs;
-    if (list.size() <= 1 || idx >= list.size()) return;
+    if (list.size() <= 1 || idx >= list.size() || list[idx].files->saving) return;
     if (list[idx].controller.IsDirty()) {
       pending_close_tab = idx;
       return;
     }
     close_tab_immediately(idx);
   };
+
+  auto save_tab = [tasks, file_picker, application, resources, doc_tabs, status_toast, close_tab_immediately](
+                      DocumentTab tab, bool save_as, bool close_after) {
+    if (tab.files->saving) return;
+    const auto format = tab.controller.Format();
+    const auto target = save_as ? std::nullopt : clear_office::InPlaceTarget(tab.source, format);
+    if (!target && (!file_picker || !file_picker->CanSaveFiles())) {
+      status_toast = StatusToast{app::strings::toast_picker_unavailable};
+      return;
+    }
+    tasks.Launch([tab, target, format, close_after, file_picker, application, resources, doc_tabs,
+                  status_toast, close_tab_immediately]() -> Task<void> {
+      using internal::ControllerAccess;
+      const auto& ctrl = tab.controller;
+      if (tab.files->saving) co_return;
+      std::string name = ctrl.DisplayName();
+      try {
+        clear_office::SaveGuard guard(*tab.files);
+        if (target) {
+          const auto saved = co_await ctrl.SaveAsync(*target);
+          if (!saved.Succeeded()) {
+            status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(saved.Error().code)};
+            co_return;
+          }
+        } else {
+          const auto snapshot = ControllerAccess::SharedDoc(ctrl);
+          if (!snapshot) co_return;
+          const auto password = ctrl.DocumentPassword();
+          if (name.empty()) {
+            name = resources->GetString(format == DocumentFormat::Xlsx ? app::strings::untitled_sheet_file
+                                        : format == DocumentFormat::Pptx ? app::strings::untitled_slide_file
+                                                                         : app::strings::untitled_word_file);
+          }
+          name = clear_office::SaveName(name, format);
+          const auto ext = clear_office::NativeExtension(format, name);
+          const auto directory = application.Directories().temporary_directory;
+          if (!directory.CreateDirectories()) {
+            status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(OfficeErrorCode::IoError)};
+            co_return;
+          }
+          internal::TemporaryFile tmp(directory, ext);
+          const auto saved = co_await snapshot->SaveAsync(tmp.file, WriteOptions{.password = password});
+          if (!saved.Succeeded()) {
+            status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(saved.Error().code)};
+            co_return;
+          }
+          SaveFileOptions opts{
+              .suggested_name = name,
+              .filter = FilePickerFilter{.name = resources->GetString(app::strings::filter_office_document),
+                                         .extensions = {ext}},
+          };
+          if (!(co_await file_picker->SaveFileAsync(tmp.file, opts))) {
+            status_toast = StatusToast{app::strings::toast_save_cancelled};
+            co_return;
+          }
+          ControllerAccess::MarkSaved(ctrl, snapshot, password);
+          // The picker returns no destination. Never send subsequent saves back to the original file.
+          doc_tabs.Update([&](DocumentTabs& list) {
+            for (auto& item : list) {
+              if (item.controller == ctrl) item.source.reset();
+            }
+          });
+        }
+      } catch (const std::exception&) {
+        status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(OfficeErrorCode::IoError)};
+        co_return;
+      }
+      const DocumentTabs& list = doc_tabs;
+      if (target) {
+        for (const auto& item : list) item.controller.RecordRecentDocument(name, target->Path(), format);
+      }
+      status_toast = StatusToast{app::strings::toast_saved, name};
+      if (ctrl.IsDirty()) co_return;
+      (void)OfficeController::ClearRecoveryDraft(RecoveryDraftFileForFormat(format));
+      const auto found = std::ranges::find(list, ctrl, &DocumentTab::controller);
+      if (close_after && found != list.end()) close_tab_immediately(static_cast<std::size_t>(found - list.begin()));
+    });
+  };
+
+  auto save_current = [save_tab, tab = tabs_snap[safe_idx]] { save_tab(tab, false, false); };
+  auto save_as_current = [save_tab, tab = tabs_snap[safe_idx]] { save_tab(tab, true, false); };
 
   auto print_current = [print_service, tasks, owner_win, current, status_toast] {
     if (!print_service) {
@@ -3098,47 +3113,9 @@ View ClearOfficeAppRoot() {
           Text(unsaved_save).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
         }.With(Padding(EdgeInsets::Symmetric(16.0F, 6.0F)), Background(pal.accent), CornerRadius(5.0F),
                PointerCursor(PointerCursorKind::Hand))
-            .OnClick([pending_close_tab, tasks, file_picker, resources, status_toast, close_tab_immediately, target_i,
-                      target_ctrl = tabs_snap[target_i].controller, target_src = tabs_snap[target_i].source] {
+            .OnClick([pending_close_tab, save_tab, tab = tabs_snap[target_i]] {
               pending_close_tab = std::optional<std::size_t>{};
-              const DocumentFormat tfmt = target_ctrl.Format();
-              if (const auto target = clear_office::InPlaceTarget(target_src, tfmt)) {
-                const File dst = *target;
-                tasks.Launch([target_ctrl, dst, tfmt, status_toast, close_tab_immediately, target_i]() -> Task<void> {
-                  auto res = co_await target_ctrl.SaveAsync(dst);
-                  if (res.Succeeded()) {
-                    (void)OfficeController::ClearRecoveryDraft(RecoveryDraftFileForFormat(tfmt));
-                    status_toast = StatusToast{app::strings::toast_saved, target_ctrl.DisplayName()};
-                    close_tab_immediately(target_i);
-                  } else {
-                    status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(res.Error().code)};
-                  }
-                });
-              } else if (file_picker && file_picker->CanSaveFiles()) {
-                tasks.Launch([file_picker, resources, target_ctrl, tfmt, status_toast, close_tab_immediately, target_i]() -> Task<void> {
-                  const auto fallback = resources->GetString(app::strings::untitled_word_file);
-                  const auto name = clear_office::SaveName(target_ctrl.DisplayName().empty() ? fallback : target_ctrl.DisplayName(), tfmt);
-                  const auto ext = clear_office::NativeExtension(tfmt, name);
-                  std::error_code ec;
-                  File temp_file((std::filesystem::temp_directory_path(ec) / ("huxerui_office_" + name)).string());
-                  auto saved = co_await target_ctrl.SaveAsync(temp_file);
-                  if (!saved.Succeeded()) {
-                    status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(saved.Error().code)};
-                    co_return;
-                  }
-                  SaveFileOptions opts{
-                      .suggested_name = name,
-                      .filter = FilePickerFilter{.name = resources->GetString(app::strings::filter_office_document), .extensions = {ext}},
-                  };
-                  if (co_await file_picker->SaveFileAsync(temp_file, opts)) {
-                    (void)OfficeController::ClearRecoveryDraft(RecoveryDraftFileForFormat(tfmt));
-                    status_toast = StatusToast{app::strings::toast_saved, name};
-                    close_tab_immediately(target_i);
-                  }
-                });
-              } else {
-                close_tab_immediately(target_i);
-              }
+              save_tab(tab, false, true);
             }),
       }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
     }.With(

@@ -2,6 +2,9 @@
 
 #include <huxerui/office.h>
 
+#include "../../../src/internal/controller_access.h"
+#include "../../../src/internal/temporary_file.h"
+
 #include <algorithm>
 #include <cctype>
 #include <optional>
@@ -11,6 +14,26 @@ namespace clear_office {
 
 using huxerui::File;
 using huxerui::office::DocumentFormat;
+using huxerui::office::OfficeController;
+
+struct TabFiles {
+  bool saving = false;
+};
+
+struct DocumentTab {
+  OfficeController controller;
+  std::optional<File> source;
+  std::shared_ptr<TabFiles> files = std::make_shared<TabFiles>();
+
+  bool operator==(const DocumentTab&) const = default;
+};
+
+struct SaveGuard {
+  explicit SaveGuard(TabFiles& state) : files(state) { files.saving = true; }
+  ~SaveGuard() { files.saving = false; }
+
+  TabFiles& files;
+};
 
 inline std::string NativeExtension(DocumentFormat format, std::string_view name = {}) {
   std::string ext = format == DocumentFormat::Xlsx ? "xlsx" : format == DocumentFormat::Pptx ? "pptx" : "docx";

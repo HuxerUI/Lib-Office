@@ -473,6 +473,35 @@ TEST_CASE("ClearOffice saves imports as native documents without overwriting the
   CHECK(SaveName("book", DocumentFormat::Xlsx) == "book.xlsx");
 }
 
+TEST_CASE("Picker cancellation and concurrent edits preserve the unsaved state", "[shell][save]") {
+  using internal::ControllerAccess;
+  clear_office::DocumentTab tab;
+  const auto& ctrl = tab.controller;
+  ctrl.Load(OfficeDocument::CreateWord("Test"));
+  ctrl.SetDocumentPassword("first");
+  const auto snapshot = ControllerAccess::SharedDoc(ctrl);
+  const auto directory = File(std::filesystem::temp_directory_path().u8string());
+  std::optional<File> staged;
+  {
+    clear_office::SaveGuard guard(*tab.files);
+    CHECK(tab.files->saving);
+    internal::TemporaryFile temporary(directory, "docx");
+    staged = temporary.file;
+    REQUIRE(snapshot->Save(*staged).Succeeded());
+    CHECK(ctrl.IsDirty());
+  }
+  CHECK_FALSE(tab.files->saving);
+  CHECK_FALSE(staged->Exists());
+  ctrl.SetDocumentPassword("second");
+  CHECK_FALSE(ControllerAccess::MarkSaved(ctrl, snapshot, "first"));
+  CHECK(ctrl.IsDirty());
+  CHECK(ControllerAccess::MarkSaved(ctrl, snapshot, "second"));
+  CHECK_FALSE(ctrl.IsDirty());
+  REQUIRE(ctrl.Word().AddParagraph("edit").has_value());
+  CHECK_FALSE(ControllerAccess::MarkSaved(ctrl, snapshot, "second"));
+  CHECK(ctrl.IsDirty());
+}
+
 TEST_CASE("Saving replaces a complete file and cleans up a failed replacement", "[shell][save]") {
   const auto root = std::filesystem::temp_directory_path() /
                     ("office-save-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
