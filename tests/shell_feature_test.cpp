@@ -4,6 +4,7 @@
 #include "internal/view_chrome.h"
 #include "internal/zip.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -451,6 +452,32 @@ void TestRunTransactionCommitRollbackNestedAndExceptions() {
 }
 
 } // namespace
+
+TEST_CASE("Saving replaces a complete file and cleans up a failed replacement", "[shell][save]") {
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("office-save-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(root));
+  const File target((root / u8"\u62a5\u544a.docx").u8string());
+  REQUIRE(target.WriteString("original"));
+  OfficeController controller;
+  controller.Load(OfficeDocument::CreateWord("Report"));
+  controller.SetDocumentPassword("edited");
+  const auto blocked = root / "blocked.docx";
+  REQUIRE(std::filesystem::create_directory(blocked));
+  const auto failed = controller.Save(File(blocked.u8string()));
+  REQUIRE_FALSE(failed.Succeeded());
+  CHECK(failed.Error().code == OfficeErrorCode::IoError);
+  CHECK(controller.IsDirty());
+  CHECK(target.ReadString().Value() == "original");
+  CHECK(std::filesystem::remove(blocked));
+  controller.SetDocumentPassword("");
+  REQUIRE(controller.Save(target).Succeeded());
+  CHECK_FALSE(controller.IsDirty());
+  CHECK(OfficeDocument::Open(target).Succeeded());
+  CHECK(target.Delete());
+  CHECK(std::filesystem::is_empty(root));
+  CHECK(std::filesystem::remove(root));
+}
 
 TEST_CASE("Shell: Paint conversions", "[shell]") { TestPaintConversions(); }
 TEST_CASE("Shell: Video round-trip", "[shell]") { TestVideoRoundTrip(); }

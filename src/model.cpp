@@ -49,21 +49,26 @@ std::string MakeTempSiblingPath(const std::string& dest_path) {
          std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
 }
 
-bool AtomicWriteBytes(const File& destination, const Bytes& data) {
-  const std::string& dest_path = destination.Path();
-  if (dest_path.empty()) return false;
-  const std::string tmp_path = MakeTempSiblingPath(dest_path);
-  File tmp_file(tmp_path);
-  if (tmp_file.WriteBytes(data)) {
-    std::error_code ec;
-    std::filesystem::rename(Utf8ToFsPath(tmp_path), Utf8ToFsPath(dest_path), ec);
-    if (!ec) return true;
-    std::error_code rm_ec;
-    std::filesystem::remove(Utf8ToFsPath(tmp_path), rm_ec);
-  }
-  return destination.WriteBytes(data);
-}
+class PendingWrite {
+ public:
+  explicit PendingWrite(const File& destination) : file(MakeTempSiblingPath(destination.Path())) {}
 
+  ~PendingWrite() {
+    if (!committed_) (void)file.Delete();
+  }
+
+  bool Commit(const File& destination) {
+    std::error_code ec;
+    std::filesystem::rename(Utf8ToFsPath(file.Path()), Utf8ToFsPath(destination.Path()), ec);
+    committed_ = !ec;
+    return committed_;
+  }
+
+  const File file;
+
+ private:
+  bool committed_ = false;
+};
 
 } // namespace
 
@@ -1335,7 +1340,8 @@ Slide Slide::InterpolateMorph(const Slide& from, const Slide& to, double progres
 OfficeResult<void> OfficeDocument::Save(const File& destination, WriteOptions options) const {
   auto bytes = SaveToBytes(options);
   if (!bytes.Succeeded()) return OfficeResult<void>::Failure(std::move(bytes.Error()));
-  if (!AtomicWriteBytes(destination, bytes.Value())) {
+  PendingWrite pending(destination);
+  if (destination.Path().empty() || !pending.file.WriteBytes(bytes.Value()) || !pending.Commit(destination)) {
     return OfficeResult<void>::Failure(
         {OfficeErrorCode::IoError, "Failed writing OOXML file: " + destination.Path(), {}, std::nullopt});
   }
@@ -1349,24 +1355,9 @@ Task<OfficeResult<void>> OfficeDocument::SaveAsync(File destination,
     return doc.SaveToBytes(opts);
   });
   if (!bytes.Succeeded()) co_return OfficeResult<void>::Failure(std::move(bytes.Error()));
-  const std::string dest_path = destination.Path();
-  const std::string tmp_path = MakeTempSiblingPath(dest_path);
-  bool ok = false;
-  if (!dest_path.empty()) {
-    File tmp_file(tmp_path);
-    if (co_await tmp_file.WriteBytesAsync(bytes.Value())) {
-      std::error_code ec;
-      std::filesystem::rename(Utf8ToFsPath(tmp_path), Utf8ToFsPath(dest_path), ec);
-      if (!ec) {
-        ok = true;
-      } else {
-        std::error_code rm_ec;
-        std::filesystem::remove(Utf8ToFsPath(tmp_path), rm_ec);
-      }
-    }
-  }
-  if (!ok) ok = co_await destination.WriteBytesAsync(bytes.Value());
-  if (!ok) {
+  PendingWrite pending(destination);
+  if (destination.Path().empty() || !(co_await pending.file.WriteBytesAsync(bytes.Value())) ||
+      !pending.Commit(destination)) {
     co_return OfficeResult<void>::Failure(
         {OfficeErrorCode::IoError, "Failed writing OOXML file asynchronously: " + destination.Path(),
          {}, std::nullopt});
