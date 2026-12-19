@@ -135,6 +135,15 @@ struct FormulaEvalContext {
   std::function<int(const FormulaVal&, const FormulaVal&)> compare_vals;
   std::function<int(const FormulaVal&, const FormulaVal&)> compare_vals_strict;
   std::function<FormulaVal(const LambdaDef&, const std::vector<FormulaVal>&)> invoke_lambda;
+
+  bool EvalNumArg(const std::vector<std::string_view>& raw_args, std::size_t idx, double& out,
+                FormulaVal& err_out, std::optional<double> def_val = std::nullopt) const;
+
+  bool CollectAllNumbers(const std::vector<std::string_view>& raw_args, std::size_t start_idx,
+                         std::vector<double>& out, FormulaVal& err_out) const;
+
+  bool CollectPairedNumbers(std::string_view a1, std::string_view a2, std::vector<double>& v1,
+                            std::vector<double>& v2, FormulaVal& err_out) const;
 };
 
 std::int64_t DaysFromCivilDate(int y, int m, int d);

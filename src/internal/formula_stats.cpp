@@ -17,96 +17,6 @@ constexpr double kPi = 3.1415926535897932384626433832795;
 constexpr double kSqrt2 = 1.4142135623730950488016887242097;
 constexpr double kInvSqrt2Pi = 0.3989422804014326779399460599344;
 
-bool EvalNumArg(const std::vector<std::string_view>& raw_args, std::size_t idx,
-                const FormulaEvalContext& ctx, double& out, FormulaVal& err_out,
-                std::optional<double> def_val = std::nullopt) {
-  if (idx >= raw_args.size() || raw_args[idx].empty()) {
-    if (def_val.has_value()) {
-      out = *def_val;
-      return true;
-    }
-    err_out = FormulaVal::FromErr("#VALUE!");
-    return false;
-  }
-  const FormulaVal v = ctx.eval_arg(raw_args[idx]);
-  if (v.IsError()) {
-    err_out = v;
-    return false;
-  }
-  bool ok = false;
-  const double n = v.AsNumber(ok);
-  if (!ok || !std::isfinite(n)) {
-    err_out = FormulaVal::FromErr("#VALUE!");
-    return false;
-  }
-  out = n;
-  return true;
-}
-
-bool CollectAllNumbers(const std::vector<std::string_view>& raw_args, std::size_t start_idx,
-                       const FormulaEvalContext& ctx, std::vector<double>& out, FormulaVal& err_out) {
-  for (std::size_t i = start_idx; i < raw_args.size(); ++i) {
-    if (raw_args[i].empty()) continue;
-    const auto rngs = ctx.parse_ranges_3d(raw_args[i]);
-    if (!rngs.empty()) {
-      for (const auto& rng : rngs) {
-        std::string rerr;
-        auto rv = ctx.read_range_numbers(rng, &rerr);
-        if (!rerr.empty()) {
-          err_out = FormulaVal::FromErr(rerr);
-          return false;
-        }
-        out.insert(out.end(), rv.begin(), rv.end());
-      }
-      continue;
-    }
-    const auto mat = ctx.arg_to_matrix(raw_args[i]);
-    for (const auto& row : mat) {
-      for (const auto& cell : row) {
-        if (cell.IsError()) {
-          err_out = cell;
-          return false;
-        }
-        if (cell.kind == FormulaVal::Kind::Number && std::isfinite(cell.num)) {
-          out.push_back(cell.num);
-        } else if (mat.size() == 1 && row.size() == 1) {
-          bool ok = false;
-          const double n = cell.AsNumber(ok);
-          if (ok && std::isfinite(n)) out.push_back(n);
-        }
-      }
-    }
-  }
-  return true;
-}
-
-bool CollectPairedNumbers(std::string_view a1, std::string_view a2, const FormulaEvalContext& ctx,
-                          std::vector<double>& v1, std::vector<double>& v2, FormulaVal& err_out) {
-  auto flatten = [&](std::string_view a, std::vector<FormulaVal>& flat) {
-    const auto m = ctx.arg_to_matrix(a);
-    for (const auto& r : m) {
-      for (const auto& c : r) flat.push_back(c);
-    }
-  };
-  std::vector<FormulaVal> f1, f2;
-  flatten(a1, f1);
-  flatten(a2, f2);
-  if (f1.size() != f2.size()) {
-    err_out = FormulaVal::FromErr("#N/A");
-    return false;
-  }
-  for (std::size_t i = 0; i < f1.size(); ++i) {
-    if (f1[i].IsError()) { err_out = f1[i]; return false; }
-    if (f2[i].IsError()) { err_out = f2[i]; return false; }
-    if (f1[i].kind == FormulaVal::Kind::Number && f2[i].kind == FormulaVal::Kind::Number &&
-        std::isfinite(f1[i].num) && std::isfinite(f2[i].num)) {
-      v1.push_back(f1[i].num);
-      v2.push_back(f2[i].num);
-    }
-  }
-  return true;
-}
-
 bool MatrixToDoubleGrid(const std::vector<std::vector<FormulaVal>>& m,
                         std::vector<std::vector<double>>& out, FormulaVal& err_out) {
   if (m.empty() || m.front().empty()) {
@@ -343,7 +253,7 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
   if (fn == "stdev.s" || fn == "stdev.p" || fn == "var.s" || fn == "var.p" || fn == "varp") {
     FormulaVal err;
     std::vector<double> nums;
-    if (!CollectAllNumbers(raw_args, 0, ctx, nums, err)) return err;
+    if (!ctx.CollectAllNumbers(raw_args, 0, nums, err)) return err;
     const bool sample = (fn == "stdev.s" || fn == "var.s");
     if (sample ? (nums.size() < 2) : nums.empty()) return FormulaVal::FromErr("#DIV/0!");
     double mean = 0.0;
@@ -361,10 +271,10 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     std::vector<double> vals;
-    if (!CollectAllNumbers({raw_args[0]}, 0, ctx, vals, err)) return err;
+    if (!ctx.CollectAllNumbers({raw_args[0]}, 0, vals, err)) return err;
     if (vals.empty()) return FormulaVal::FromErr("#NUM!");
     double k = 0.0;
-    if (!EvalNumArg(raw_args, 1, ctx, k, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 1, k, err)) return err;
     std::sort(vals.begin(), vals.end());
     const std::size_t n = vals.size();
     const bool exc = (fn == "percentile.exc" || fn == "quartile.exc");
@@ -399,10 +309,10 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     std::vector<double> vals;
-    if (!CollectAllNumbers({raw_args[0]}, 0, ctx, vals, err)) return err;
+    if (!ctx.CollectAllNumbers({raw_args[0]}, 0, vals, err)) return err;
     if (vals.empty()) return FormulaVal::FromErr("#NUM!");
     double x = 0.0, sig_d = 3.0;
-    if (!EvalNumArg(raw_args, 1, ctx, x, err) || !EvalNumArg(raw_args, 2, ctx, sig_d, err, 3.0)) return err;
+    if (!ctx.EvalNumArg(raw_args, 1, x, err) || !ctx.EvalNumArg(raw_args, 2, sig_d, err, 3.0)) return err;
     const int sig = static_cast<int>(std::trunc(sig_d));
     if (sig < 1) return FormulaVal::FromErr("#NUM!");
     std::sort(vals.begin(), vals.end());
@@ -432,9 +342,9 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double target = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, target, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, target, err)) return err;
     std::vector<double> vals;
-    if (!CollectAllNumbers({raw_args[1]}, 0, ctx, vals, err)) return err;
+    if (!ctx.CollectAllNumbers({raw_args[1]}, 0, vals, err)) return err;
     bool ascending = false;
     if (raw_args.size() >= 3 && !raw_args[2].empty()) ascending = ctx.eval_arg(raw_args[2]).AsBool();
     std::size_t before = 0, ties = 0;
@@ -451,7 +361,7 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
   if (fn == "mode" || fn == "mode.sngl") {
     FormulaVal err;
     std::vector<double> vals;
-    if (!CollectAllNumbers(raw_args, 0, ctx, vals, err)) return err;
+    if (!ctx.CollectAllNumbers(raw_args, 0, vals, err)) return err;
     if (vals.size() < 2) return FormulaVal::FromErr("#N/A");
     std::size_t best_cnt = 1;
     double best_val = vals[0];
@@ -472,7 +382,7 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
   if (fn == "geomean" || fn == "harmean" || fn == "devsq" || fn == "avedev" || fn == "skew" || fn == "kurt") {
     FormulaVal err;
     std::vector<double> vals;
-    if (!CollectAllNumbers(raw_args, 0, ctx, vals, err)) return err;
+    if (!ctx.CollectAllNumbers(raw_args, 0, vals, err)) return err;
     if (vals.empty()) return FormulaVal::FromErr("#NUM!");
     const std::size_t n = vals.size();
     const double nd = static_cast<double>(n);
@@ -538,9 +448,9 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     std::vector<double> vals;
-    if (!CollectAllNumbers({raw_args[0]}, 0, ctx, vals, err)) return err;
+    if (!ctx.CollectAllNumbers({raw_args[0]}, 0, vals, err)) return err;
     double pct = 0.0;
-    if (!EvalNumArg(raw_args, 1, ctx, pct, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 1, pct, err)) return err;
     if (vals.empty() || pct < 0.0 || pct >= 1.0) return FormulaVal::FromErr("#NUM!");
     std::sort(vals.begin(), vals.end());
     const std::size_t trim = static_cast<std::size_t>(std::floor(static_cast<double>(vals.size()) * pct * 0.5));
@@ -555,8 +465,8 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     std::vector<double> data, bins;
-    if (!CollectAllNumbers({raw_args[0]}, 0, ctx, data, err) ||
-        !CollectAllNumbers({raw_args[1]}, 0, ctx, bins, err)) {
+    if (!ctx.CollectAllNumbers({raw_args[0]}, 0, data, err) ||
+        !ctx.CollectAllNumbers({raw_args[1]}, 0, bins, err)) {
       return err;
     }
     std::vector<std::size_t> order(bins.size());
@@ -586,7 +496,7 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     std::vector<double> ys, xs;
-    if (!CollectPairedNumbers(raw_args[0], raw_args[1], ctx, ys, xs, err)) return err;
+    if (!ctx.CollectPairedNumbers(raw_args[0], raw_args[1], ys, xs, err)) return err;
     const std::size_t n = xs.size();
     const bool is_cov_p = (fn == "covariance.p" || fn == "covar");
     if (fn == "steyx" && n < 3) return FormulaVal::FromErr("#DIV/0!");
@@ -781,7 +691,7 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double z = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, z, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, z, err)) return err;
     bool cumulative = true;
     if (fn == "norm.s.dist") {
       if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
@@ -793,8 +703,8 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.size() < 4) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double x = 0.0, mean = 0.0, sd = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, x, err) || !EvalNumArg(raw_args, 1, ctx, mean, err) ||
-        !EvalNumArg(raw_args, 2, ctx, sd, err)) {
+    if (!ctx.EvalNumArg(raw_args, 0, x, err) || !ctx.EvalNumArg(raw_args, 1, mean, err) ||
+        !ctx.EvalNumArg(raw_args, 2, sd, err)) {
       return err;
     }
     if (sd <= 0.0) return FormulaVal::FromErr("#NUM!");
@@ -806,7 +716,7 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double p = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, p, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, p, err)) return err;
     if (p <= 0.0 || p >= 1.0) return FormulaVal::FromErr("#NUM!");
     return FormulaVal::FromNum(NormSInv(p));
   }
@@ -814,8 +724,8 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double p = 0.0, mean = 0.0, sd = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, p, err) || !EvalNumArg(raw_args, 1, ctx, mean, err) ||
-        !EvalNumArg(raw_args, 2, ctx, sd, err)) {
+    if (!ctx.EvalNumArg(raw_args, 0, p, err) || !ctx.EvalNumArg(raw_args, 1, mean, err) ||
+        !ctx.EvalNumArg(raw_args, 2, sd, err)) {
       return err;
     }
     if (p <= 0.0 || p >= 1.0 || sd <= 0.0) return FormulaVal::FromErr("#NUM!");
@@ -825,8 +735,8 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double alpha = 0.0, sd = 0.0, sz = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, alpha, err) || !EvalNumArg(raw_args, 1, ctx, sd, err) ||
-        !EvalNumArg(raw_args, 2, ctx, sz, err)) {
+    if (!ctx.EvalNumArg(raw_args, 0, alpha, err) || !ctx.EvalNumArg(raw_args, 1, sd, err) ||
+        !ctx.EvalNumArg(raw_args, 2, sz, err)) {
       return err;
     }
     const double size = std::trunc(sz);
@@ -839,7 +749,7 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double x = 0.0, df_d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, x, err) || !EvalNumArg(raw_args, 1, ctx, df_d, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, x, err) || !ctx.EvalNumArg(raw_args, 1, df_d, err)) return err;
     const double df = std::trunc(df_d);
     if (df < 1.0) return FormulaVal::FromErr("#NUM!");
     const bool cumulative = ctx.eval_arg(raw_args[2]).AsBool();
@@ -849,7 +759,7 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.size() < (fn == "tdist" ? 3U : 2U)) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double x = 0.0, df_d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, x, err) || !EvalNumArg(raw_args, 1, ctx, df_d, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, x, err) || !ctx.EvalNumArg(raw_args, 1, df_d, err)) return err;
     const double df = std::trunc(df_d);
     if (df < 1.0) return FormulaVal::FromErr("#NUM!");
     if (fn == "t.dist.rt") return FormulaVal::FromNum(1.0 - StudentTCdf(x, df));
@@ -857,7 +767,7 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     int tails = 2;
     if (fn == "tdist") {
       double t_d = 0.0;
-      if (!EvalNumArg(raw_args, 2, ctx, t_d, err)) return err;
+      if (!ctx.EvalNumArg(raw_args, 2, t_d, err)) return err;
       tails = static_cast<int>(std::trunc(t_d));
       if (tails != 1 && tails != 2) return FormulaVal::FromErr("#NUM!");
     }
@@ -868,7 +778,7 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double p = 0.0, df_d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, p, err) || !EvalNumArg(raw_args, 1, ctx, df_d, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, p, err) || !ctx.EvalNumArg(raw_args, 1, df_d, err)) return err;
     const double df = std::trunc(df_d);
     if (p <= 0.0 || p >= 1.0 || df < 1.0) return FormulaVal::FromErr("#NUM!");
     if (fn == "t.inv") return FormulaVal::FromNum(StudentTInv(p, df));
@@ -880,7 +790,7 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.size() < (fn == "chisq.dist" ? 3U : 2U)) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double x = 0.0, df_d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, x, err) || !EvalNumArg(raw_args, 1, ctx, df_d, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, x, err) || !ctx.EvalNumArg(raw_args, 1, df_d, err)) return err;
     const double df = std::trunc(df_d);
     if (x < 0.0 || df < 1.0) return FormulaVal::FromErr("#NUM!");
     if (fn == "chisq.dist.rt" || fn == "chidist") {
@@ -898,8 +808,8 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.size() < 4) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double s_d = 0.0, n_d = 0.0, p = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, s_d, err) || !EvalNumArg(raw_args, 1, ctx, n_d, err) ||
-        !EvalNumArg(raw_args, 2, ctx, p, err)) {
+    if (!ctx.EvalNumArg(raw_args, 0, s_d, err) || !ctx.EvalNumArg(raw_args, 1, n_d, err) ||
+        !ctx.EvalNumArg(raw_args, 2, p, err)) {
       return err;
     }
     const int k = static_cast<int>(std::trunc(s_d));
@@ -923,7 +833,7 @@ std::optional<FormulaVal> TryEvalStatsMatrixFunction(std::string_view fn,
     if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double x_d = 0.0, mean = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, x_d, err) || !EvalNumArg(raw_args, 1, ctx, mean, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, x_d, err) || !ctx.EvalNumArg(raw_args, 1, mean, err)) return err;
     const int k = static_cast<int>(std::trunc(x_d));
     if (k < 0 || mean < 0.0 || k > 100000) return FormulaVal::FromErr("#NUM!");
     const bool cumulative = ctx.eval_arg(raw_args[2]).AsBool();

@@ -21,32 +21,6 @@ std::string_view TrimSv(std::string_view s) {
   return s;
 }
 
-bool EvalNumArg(const std::vector<std::string_view>& raw_args, std::size_t idx,
-                const FormulaEvalContext& ctx, double& out, FormulaVal& err_out,
-                std::optional<double> def_val = std::nullopt) {
-  if (idx >= raw_args.size() || raw_args[idx].empty()) {
-    if (def_val.has_value()) {
-      out = *def_val;
-      return true;
-    }
-    err_out = FormulaVal::FromErr("#VALUE!");
-    return false;
-  }
-  const FormulaVal v = ctx.eval_arg(raw_args[idx]);
-  if (v.IsError()) {
-    err_out = v;
-    return false;
-  }
-  bool ok = false;
-  const double n = v.AsNumber(ok);
-  if (!ok || !std::isfinite(n)) {
-    err_out = FormulaVal::FromErr("#VALUE!");
-    return false;
-  }
-  out = n;
-  return true;
-}
-
 bool CollectNumericSeries(std::string_view arg, const FormulaEvalContext& ctx,
                           std::vector<double>& out, FormulaVal& err_out) {
   const auto mat = ctx.arg_to_matrix(arg);
@@ -405,9 +379,9 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0, type_d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, a0, err) || !EvalNumArg(raw_args, 1, ctx, a1, err) ||
-        !EvalNumArg(raw_args, 2, ctx, a2, err) || !EvalNumArg(raw_args, 3, ctx, a3, err, 0.0) ||
-        !EvalNumArg(raw_args, 4, ctx, type_d, err, 0.0)) {
+    if (!ctx.EvalNumArg(raw_args, 0, a0, err) || !ctx.EvalNumArg(raw_args, 1, a1, err) ||
+        !ctx.EvalNumArg(raw_args, 2, a2, err) || !ctx.EvalNumArg(raw_args, 3, a3, err, 0.0) ||
+        !ctx.EvalNumArg(raw_args, 4, type_d, err, 0.0)) {
       return err;
     }
     const int type = (std::fabs(type_d) > 1e-12) ? 1 : 0;
@@ -424,9 +398,9 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double rate = 0.0, pmt = 0.0, pv = 0.0, fv = 0.0, type_d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, rate, err) || !EvalNumArg(raw_args, 1, ctx, pmt, err) ||
-        !EvalNumArg(raw_args, 2, ctx, pv, err) || !EvalNumArg(raw_args, 3, ctx, fv, err, 0.0) ||
-        !EvalNumArg(raw_args, 4, ctx, type_d, err, 0.0)) {
+    if (!ctx.EvalNumArg(raw_args, 0, rate, err) || !ctx.EvalNumArg(raw_args, 1, pmt, err) ||
+        !ctx.EvalNumArg(raw_args, 2, pv, err) || !ctx.EvalNumArg(raw_args, 3, fv, err, 0.0) ||
+        !ctx.EvalNumArg(raw_args, 4, type_d, err, 0.0)) {
       return err;
     }
     const int type = (std::fabs(type_d) > 1e-12) ? 1 : 0;
@@ -448,9 +422,9 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double nper = 0.0, pmt = 0.0, pv = 0.0, fv = 0.0, type_d = 0.0, guess = 0.1;
-    if (!EvalNumArg(raw_args, 0, ctx, nper, err) || !EvalNumArg(raw_args, 1, ctx, pmt, err) ||
-        !EvalNumArg(raw_args, 2, ctx, pv, err) || !EvalNumArg(raw_args, 3, ctx, fv, err, 0.0) ||
-        !EvalNumArg(raw_args, 4, ctx, type_d, err, 0.0) || !EvalNumArg(raw_args, 5, ctx, guess, err, 0.1)) {
+    if (!ctx.EvalNumArg(raw_args, 0, nper, err) || !ctx.EvalNumArg(raw_args, 1, pmt, err) ||
+        !ctx.EvalNumArg(raw_args, 2, pv, err) || !ctx.EvalNumArg(raw_args, 3, fv, err, 0.0) ||
+        !ctx.EvalNumArg(raw_args, 4, type_d, err, 0.0) || !ctx.EvalNumArg(raw_args, 5, guess, err, 0.1)) {
       return err;
     }
     if (nper <= 0.0) return FormulaVal::FromErr("#NUM!");
@@ -482,9 +456,9 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     if (raw_args.size() < 4) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double rate = 0.0, per = 0.0, nper = 0.0, pv = 0.0, fv = 0.0, type_d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, rate, err) || !EvalNumArg(raw_args, 1, ctx, per, err) ||
-        !EvalNumArg(raw_args, 2, ctx, nper, err) || !EvalNumArg(raw_args, 3, ctx, pv, err) ||
-        !EvalNumArg(raw_args, 4, ctx, fv, err, 0.0) || !EvalNumArg(raw_args, 5, ctx, type_d, err, 0.0)) {
+    if (!ctx.EvalNumArg(raw_args, 0, rate, err) || !ctx.EvalNumArg(raw_args, 1, per, err) ||
+        !ctx.EvalNumArg(raw_args, 2, nper, err) || !ctx.EvalNumArg(raw_args, 3, pv, err) ||
+        !ctx.EvalNumArg(raw_args, 4, fv, err, 0.0) || !ctx.EvalNumArg(raw_args, 5, type_d, err, 0.0)) {
       return err;
     }
     const int type = (std::fabs(type_d) > 1e-12) ? 1 : 0;
@@ -498,9 +472,9 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     if (raw_args.size() < 6) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double rate = 0.0, nper = 0.0, pv = 0.0, sp_d = 0.0, ep_d = 0.0, type_d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, rate, err) || !EvalNumArg(raw_args, 1, ctx, nper, err) ||
-        !EvalNumArg(raw_args, 2, ctx, pv, err) || !EvalNumArg(raw_args, 3, ctx, sp_d, err) ||
-        !EvalNumArg(raw_args, 4, ctx, ep_d, err) || !EvalNumArg(raw_args, 5, ctx, type_d, err)) {
+    if (!ctx.EvalNumArg(raw_args, 0, rate, err) || !ctx.EvalNumArg(raw_args, 1, nper, err) ||
+        !ctx.EvalNumArg(raw_args, 2, pv, err) || !ctx.EvalNumArg(raw_args, 3, sp_d, err) ||
+        !ctx.EvalNumArg(raw_args, 4, ep_d, err) || !ctx.EvalNumArg(raw_args, 5, type_d, err)) {
       return err;
     }
     const int sp = static_cast<int>(std::trunc(sp_d));
@@ -528,7 +502,7 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     std::vector<double> cfs;
     double fin_r = 0.0, reinv_r = 0.0;
     if (!CollectNumericSeries(raw_args[0], ctx, cfs, err) ||
-        !EvalNumArg(raw_args, 1, ctx, fin_r, err) || !EvalNumArg(raw_args, 2, ctx, reinv_r, err)) {
+        !ctx.EvalNumArg(raw_args, 1, fin_r, err) || !ctx.EvalNumArg(raw_args, 2, reinv_r, err)) {
       return err;
     }
     if (cfs.size() < 2) return FormulaVal::FromErr("#DIV/0!");
@@ -555,7 +529,7 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double rate = 0.0, npery_d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, rate, err) || !EvalNumArg(raw_args, 1, ctx, npery_d, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, rate, err) || !ctx.EvalNumArg(raw_args, 1, npery_d, err)) return err;
     const double npery = std::trunc(npery_d);
     if (rate <= 0.0 || npery < 1.0) return FormulaVal::FromErr("#NUM!");
     if (fn == "effect") {
@@ -569,9 +543,9 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     if (raw_args.size() < 4) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double cost = 0.0, salvage = 0.0, life = 0.0, period = 0.0, factor = 2.0;
-    if (!EvalNumArg(raw_args, 0, ctx, cost, err) || !EvalNumArg(raw_args, 1, ctx, salvage, err) ||
-        !EvalNumArg(raw_args, 2, ctx, life, err) || !EvalNumArg(raw_args, 3, ctx, period, err) ||
-        !EvalNumArg(raw_args, 4, ctx, factor, err, 2.0)) {
+    if (!ctx.EvalNumArg(raw_args, 0, cost, err) || !ctx.EvalNumArg(raw_args, 1, salvage, err) ||
+        !ctx.EvalNumArg(raw_args, 2, life, err) || !ctx.EvalNumArg(raw_args, 3, period, err) ||
+        !ctx.EvalNumArg(raw_args, 4, factor, err, 2.0)) {
       return err;
     }
     if (cost < 0.0 || salvage < 0.0 || life <= 0.0 || period <= 0.0 || period > life + 1e-9 || factor <= 0.0) {
@@ -585,8 +559,8 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     if (raw_args.size() < 4) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double cost = 0.0, salvage = 0.0, life = 0.0, per = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, cost, err) || !EvalNumArg(raw_args, 1, ctx, salvage, err) ||
-        !EvalNumArg(raw_args, 2, ctx, life, err) || !EvalNumArg(raw_args, 3, ctx, per, err)) {
+    if (!ctx.EvalNumArg(raw_args, 0, cost, err) || !ctx.EvalNumArg(raw_args, 1, salvage, err) ||
+        !ctx.EvalNumArg(raw_args, 2, life, err) || !ctx.EvalNumArg(raw_args, 3, per, err)) {
       return err;
     }
     if (life <= 0.0 || per <= 0.0 || per > life + 1e-9) return FormulaVal::FromErr("#NUM!");
@@ -598,9 +572,9 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     if (raw_args.size() < 4) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double cost = 0.0, salvage = 0.0, life = 0.0, period_d = 0.0, month_d = 12.0;
-    if (!EvalNumArg(raw_args, 0, ctx, cost, err) || !EvalNumArg(raw_args, 1, ctx, salvage, err) ||
-        !EvalNumArg(raw_args, 2, ctx, life, err) || !EvalNumArg(raw_args, 3, ctx, period_d, err) ||
-        !EvalNumArg(raw_args, 4, ctx, month_d, err, 12.0)) {
+    if (!ctx.EvalNumArg(raw_args, 0, cost, err) || !ctx.EvalNumArg(raw_args, 1, salvage, err) ||
+        !ctx.EvalNumArg(raw_args, 2, life, err) || !ctx.EvalNumArg(raw_args, 3, period_d, err) ||
+        !ctx.EvalNumArg(raw_args, 4, month_d, err, 12.0)) {
       return err;
     }
     const int period = static_cast<int>(std::trunc(period_d));
@@ -629,9 +603,9 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     if (raw_args.size() < 5) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double cost = 0.0, salvage = 0.0, life = 0.0, sp = 0.0, ep = 0.0, factor = 2.0;
-    if (!EvalNumArg(raw_args, 0, ctx, cost, err) || !EvalNumArg(raw_args, 1, ctx, salvage, err) ||
-        !EvalNumArg(raw_args, 2, ctx, life, err) || !EvalNumArg(raw_args, 3, ctx, sp, err) ||
-        !EvalNumArg(raw_args, 4, ctx, ep, err) || !EvalNumArg(raw_args, 5, ctx, factor, err, 2.0)) {
+    if (!ctx.EvalNumArg(raw_args, 0, cost, err) || !ctx.EvalNumArg(raw_args, 1, salvage, err) ||
+        !ctx.EvalNumArg(raw_args, 2, life, err) || !ctx.EvalNumArg(raw_args, 3, sp, err) ||
+        !ctx.EvalNumArg(raw_args, 4, ep, err) || !ctx.EvalNumArg(raw_args, 5, factor, err, 2.0)) {
       return err;
     }
     bool no_switch = false;
@@ -648,7 +622,7 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     FormulaVal err;
     double principal = 0.0;
     std::vector<double> rates;
-    if (!EvalNumArg(raw_args, 0, ctx, principal, err) || !CollectNumericSeries(raw_args[1], ctx, rates, err)) {
+    if (!ctx.EvalNumArg(raw_args, 0, principal, err) || !CollectNumericSeries(raw_args[1], ctx, rates, err)) {
       return err;
     }
     double val = principal;
@@ -661,7 +635,7 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double start_d = 0.0, days_d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, start_d, err) || !EvalNumArg(raw_args, 1, ctx, days_d, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, start_d, err) || !ctx.EvalNumArg(raw_args, 1, days_d, err)) return err;
     std::array<bool, 7> is_weekend{};
     is_weekend[5] = is_weekend[6] = true; // default Sat/Sun
     std::size_t hol_idx = 2;
@@ -694,7 +668,7 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double f0 = 0.0, f1 = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, f0, err) || !EvalNumArg(raw_args, 1, ctx, f1, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, f0, err) || !ctx.EvalNumArg(raw_args, 1, f1, err)) return err;
     if (std::fabs(f0) > 10'000'000.0 || std::fabs(f1) > 10'000'000.0) return FormulaVal::FromErr("#VALUE!");
     std::array<bool, 7> is_weekend{};
     is_weekend[5] = is_weekend[6] = true;
@@ -734,14 +708,14 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double ser = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, ser, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, ser, err)) return err;
     int y = 0, m = 0, d = 0;
     CivilFromExcelSerial(std::floor(ser), y, m, d);
     if (fn == "isoweeknum") {
       return FormulaVal::FromNum(static_cast<double>(IsoWeekNumber(y, m, d)));
     }
     double rt_d = 1.0;
-    if (!EvalNumArg(raw_args, 1, ctx, rt_d, err, 1.0)) return err;
+    if (!ctx.EvalNumArg(raw_args, 1, rt_d, err, 1.0)) return err;
     const int rt = static_cast<int>(std::trunc(rt_d));
     if (rt == 21) return FormulaVal::FromNum(static_cast<double>(IsoWeekNumber(y, m, d)));
     int week_start_sun0 = -1; // 0=Sun, 1=Mon, ..., 6=Sat
@@ -763,7 +737,7 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double s1 = 0.0, s2 = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, s1, err) || !EvalNumArg(raw_args, 1, ctx, s2, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, s1, err) || !ctx.EvalNumArg(raw_args, 1, s2, err)) return err;
     bool european = false;
     if (raw_args.size() >= 3 && !raw_args[2].empty()) european = ctx.eval_arg(raw_args[2]).AsBool();
     return FormulaVal::FromNum(Days360Calc(s1, s2, european));
@@ -774,8 +748,8 @@ std::optional<FormulaVal> TryEvalFinancialDateFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double s1 = 0.0, s2 = 0.0, basis_d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, s1, err) || !EvalNumArg(raw_args, 1, ctx, s2, err) ||
-        !EvalNumArg(raw_args, 2, ctx, basis_d, err, 0.0)) {
+    if (!ctx.EvalNumArg(raw_args, 0, s1, err) || !ctx.EvalNumArg(raw_args, 1, s2, err) ||
+        !ctx.EvalNumArg(raw_args, 2, basis_d, err, 0.0)) {
       return err;
     }
     const int basis = static_cast<int>(std::trunc(basis_d));

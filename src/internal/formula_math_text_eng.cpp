@@ -26,96 +26,6 @@ std::string_view TrimSv(std::string_view s) {
   return s;
 }
 
-bool EvalNumArg(const std::vector<std::string_view>& raw_args, std::size_t idx,
-                const FormulaEvalContext& ctx, double& out, FormulaVal& err_out,
-                std::optional<double> def_val = std::nullopt) {
-  if (idx >= raw_args.size() || raw_args[idx].empty()) {
-    if (def_val.has_value()) {
-      out = *def_val;
-      return true;
-    }
-    err_out = FormulaVal::FromErr("#VALUE!");
-    return false;
-  }
-  const FormulaVal v = ctx.eval_arg(raw_args[idx]);
-  if (v.IsError()) {
-    err_out = v;
-    return false;
-  }
-  bool ok = false;
-  const double n = v.AsNumber(ok);
-  if (!ok || !std::isfinite(n)) {
-    err_out = FormulaVal::FromErr("#VALUE!");
-    return false;
-  }
-  out = n;
-  return true;
-}
-
-bool CollectAllNumbers(const std::vector<std::string_view>& raw_args, std::size_t start_idx,
-                       const FormulaEvalContext& ctx, std::vector<double>& out, FormulaVal& err_out) {
-  for (std::size_t i = start_idx; i < raw_args.size(); ++i) {
-    if (raw_args[i].empty()) continue;
-    const auto rngs = ctx.parse_ranges_3d(raw_args[i]);
-    if (!rngs.empty()) {
-      for (const auto& rng : rngs) {
-        std::string rerr;
-        auto rv = ctx.read_range_numbers(rng, &rerr);
-        if (!rerr.empty()) {
-          err_out = FormulaVal::FromErr(rerr);
-          return false;
-        }
-        out.insert(out.end(), rv.begin(), rv.end());
-      }
-      continue;
-    }
-    const auto mat = ctx.arg_to_matrix(raw_args[i]);
-    for (const auto& row : mat) {
-      for (const auto& cell : row) {
-        if (cell.IsError()) {
-          err_out = cell;
-          return false;
-        }
-        if (cell.kind == FormulaVal::Kind::Number && std::isfinite(cell.num)) {
-          out.push_back(cell.num);
-        } else if (mat.size() == 1 && row.size() == 1) {
-          bool ok = false;
-          const double n = cell.AsNumber(ok);
-          if (ok && std::isfinite(n)) out.push_back(n);
-        }
-      }
-    }
-  }
-  return true;
-}
-
-bool CollectPairedNumbers(std::string_view a1, std::string_view a2, const FormulaEvalContext& ctx,
-                          std::vector<double>& v1, std::vector<double>& v2, FormulaVal& err_out) {
-  auto flatten = [&](std::string_view a, std::vector<FormulaVal>& flat) {
-    const auto m = ctx.arg_to_matrix(a);
-    for (const auto& r : m) {
-      for (const auto& c : r) flat.push_back(c);
-    }
-  };
-  std::vector<FormulaVal> f1, f2;
-  flatten(a1, f1);
-  flatten(a2, f2);
-  if (f1.size() != f2.size()) {
-    err_out = FormulaVal::FromErr("#N/A");
-    return false;
-  }
-  for (std::size_t i = 0; i < f1.size(); ++i) {
-    if (f1[i].IsError()) { err_out = f1[i]; return false; }
-    if (f2[i].IsError()) { err_out = f2[i]; return false; }
-    if (f1[i].kind == FormulaVal::Kind::Number && f2[i].kind == FormulaVal::Kind::Number &&
-        std::isfinite(f1[i].num) && std::isfinite(f2[i].num)) {
-      v1.push_back(f1[i].num);
-      v2.push_back(f2[i].num);
-    }
-  }
-  return true;
-}
-
 std::string EncodeUtf8CodePoint(std::uint32_t cp) {
   std::string out;
   if (cp <= 0x7FU) {
@@ -393,7 +303,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double n = 0.0, mult = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, n, err) || !EvalNumArg(raw_args, 1, ctx, mult, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, n, err) || !ctx.EvalNumArg(raw_args, 1, mult, err)) return err;
     if (std::fabs(mult) < 1e-18) return FormulaVal::FromNum(0.0);
     if ((n > 0.0 && mult < 0.0) || (n < 0.0 && mult > 0.0)) return FormulaVal::FromErr("#NUM!");
     return FormulaVal::FromNum(std::round(n / mult) * mult);
@@ -402,8 +312,8 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double n = 0.0, sig = 1.0, mode = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, n, err) || !EvalNumArg(raw_args, 1, ctx, sig, err, 1.0) ||
-        !EvalNumArg(raw_args, 2, ctx, mode, err, 0.0)) {
+    if (!ctx.EvalNumArg(raw_args, 0, n, err) || !ctx.EvalNumArg(raw_args, 1, sig, err, 1.0) ||
+        !ctx.EvalNumArg(raw_args, 2, mode, err, 0.0)) {
       return err;
     }
     sig = std::fabs(sig);
@@ -420,7 +330,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double n = 0.0, d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, n, err) || !EvalNumArg(raw_args, 1, ctx, d, err, 0.0)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, n, err) || !ctx.EvalNumArg(raw_args, 1, d, err, 0.0)) return err;
     const double factor = std::pow(10.0, std::trunc(d));
     return FormulaVal::FromNum(std::trunc(n * factor) / factor);
   }
@@ -428,7 +338,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double a = 0.0, b = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, a, err) || !EvalNumArg(raw_args, 1, ctx, b, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, a, err) || !ctx.EvalNumArg(raw_args, 1, b, err)) return err;
     if (std::fabs(b) < 1e-18) return FormulaVal::FromErr("#DIV/0!");
     return FormulaVal::FromNum(std::trunc(a / b));
   }
@@ -436,7 +346,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double n = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, n, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, n, err)) return err;
     if (n == 0.0) return FormulaVal::FromNum(fn == "even" ? 0.0 : 1.0);
     const double sign = (n < 0.0) ? -1.0 : 1.0;
     double a = std::ceil(std::fabs(n));
@@ -453,7 +363,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
   if (fn == "gcd" || fn == "lcm") {
     FormulaVal err;
     std::vector<double> vals;
-    if (!CollectAllNumbers(raw_args, 0, ctx, vals, err)) return err;
+    if (!ctx.CollectAllNumbers(raw_args, 0, vals, err)) return err;
     if (vals.empty()) return FormulaVal::FromErr("#VALUE!");
     std::int64_t acc = (fn == "gcd") ? 0 : 1;
     for (double v : vals) {
@@ -474,7 +384,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double n_d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, n_d, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, n_d, err)) return err;
     const int n = static_cast<int>(std::trunc(n_d));
     if (fn == "fact") {
       if (n < 0 || n > 170) return FormulaVal::FromErr("#NUM!");
@@ -492,7 +402,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double n_d = 0.0, k_d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, n_d, err) || !EvalNumArg(raw_args, 1, ctx, k_d, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, n_d, err) || !ctx.EvalNumArg(raw_args, 1, k_d, err)) return err;
     const int n = static_cast<int>(std::trunc(n_d));
     const int k = static_cast<int>(std::trunc(k_d));
     if (fn == "combina") {
@@ -517,7 +427,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
   if (fn == "sumsq") {
     FormulaVal err;
     std::vector<double> vals;
-    if (!CollectAllNumbers(raw_args, 0, ctx, vals, err)) return err;
+    if (!ctx.CollectAllNumbers(raw_args, 0, vals, err)) return err;
     double s = 0.0;
     for (double v : vals) s += v * v;
     return FormulaVal::FromNum(s);
@@ -526,7 +436,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     std::vector<double> xs, ys;
-    if (!CollectPairedNumbers(raw_args[0], raw_args[1], ctx, xs, ys, err)) return err;
+    if (!ctx.CollectPairedNumbers(raw_args[0], raw_args[1], xs, ys, err)) return err;
     double s = 0.0;
     for (std::size_t i = 0; i < xs.size(); ++i) {
       if (fn == "sumx2my2") s += xs[i] * xs[i] - ys[i] * ys[i];
@@ -542,7 +452,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double x = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, x, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, x, err)) return err;
     if (fn == "degrees") return FormulaVal::FromNum(x * (180.0 / kPi));
     if (fn == "radians") return FormulaVal::FromNum(x * (kPi / 180.0));
     if (fn == "asin") return (x >= -1.0 && x <= 1.0) ? FormulaVal::FromNum(std::asin(x)) : FormulaVal::FromErr("#NUM!");
@@ -560,7 +470,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double x = 0.0, y = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, x, err) || !EvalNumArg(raw_args, 1, ctx, y, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, x, err) || !ctx.EvalNumArg(raw_args, 1, y, err)) return err;
     if (std::fabs(x) < 1e-18 && std::fabs(y) < 1e-18) return FormulaVal::FromErr("#DIV/0!");
     return FormulaVal::FromNum(std::atan2(y, x));
   }
@@ -570,7 +480,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double n_d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, n_d, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, n_d, err)) return err;
     int n = static_cast<int>(std::trunc(n_d));
     if (n < 0 || n > 3999) return FormulaVal::FromErr("#VALUE!");
     if (n == 0) return FormulaVal::FromStr({});
@@ -617,8 +527,8 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double n_d = 0.0, rad_d = 0.0, min_d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, n_d, err) || !EvalNumArg(raw_args, 1, ctx, rad_d, err) ||
-        !EvalNumArg(raw_args, 2, ctx, min_d, err, 0.0)) {
+    if (!ctx.EvalNumArg(raw_args, 0, n_d, err) || !ctx.EvalNumArg(raw_args, 1, rad_d, err) ||
+        !ctx.EvalNumArg(raw_args, 2, min_d, err, 0.0)) {
       return err;
     }
     const int radix = static_cast<int>(std::trunc(rad_d));
@@ -648,7 +558,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (tv.IsError()) return tv;
     FormulaVal err;
     double rad_d = 0.0;
-    if (!EvalNumArg(raw_args, 1, ctx, rad_d, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 1, rad_d, err)) return err;
     const int radix = static_cast<int>(std::trunc(rad_d));
     if (radix < 2 || radix > 36) return FormulaVal::FromErr("#NUM!");
     const std::string raw_s = tv.AsString();
@@ -718,7 +628,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.size() >= 2 && !raw_args[1].empty()) {
       FormulaVal err;
       double fd = 0.0;
-      if (!EvalNumArg(raw_args, 1, ctx, fd, err)) return err;
+      if (!ctx.EvalNumArg(raw_args, 1, fd, err)) return err;
       fmt = static_cast<int>(std::trunc(fd));
       if (fmt != 0 && fmt != 1) return FormulaVal::FromErr("#VALUE!");
     }
@@ -731,7 +641,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.size() >= 2 && !raw_args[1].empty()) {
       FormulaVal err;
       double fd = 0.0;
-      if (!EvalNumArg(raw_args, 1, ctx, fd, err)) return err;
+      if (!ctx.EvalNumArg(raw_args, 1, fd, err)) return err;
       fmt = static_cast<int>(std::trunc(fd));
       if (fmt != 0 && fmt != 1) return FormulaVal::FromErr("#VALUE!");
     }
@@ -759,7 +669,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double n_d = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, n_d, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, n_d, err)) return err;
     const std::int64_t cp = static_cast<std::int64_t>(std::trunc(n_d));
     if (cp < 1 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return FormulaVal::FromErr("#VALUE!");
     return FormulaVal::FromStr(EncodeUtf8CodePoint(static_cast<std::uint32_t>(cp)));
@@ -768,7 +678,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double n = 0.0, dec_d = 2.0;
-    if (!EvalNumArg(raw_args, 0, ctx, n, err) || !EvalNumArg(raw_args, 1, ctx, dec_d, err, 2.0)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, n, err) || !ctx.EvalNumArg(raw_args, 1, dec_d, err, 2.0)) return err;
     const int dec = std::clamp(static_cast<int>(std::trunc(dec_d)), -15, 15);
     if (fn == "fixed") {
       bool no_commas = false;
@@ -1023,7 +933,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (fn.starts_with("dec2")) {
       FormulaVal err;
       double d = 0.0;
-      if (!EvalNumArg(raw_args, 0, ctx, d, err)) return err;
+      if (!ctx.EvalNumArg(raw_args, 0, d, err)) return err;
       val = static_cast<std::int64_t>(std::trunc(d));
     } else {
       const FormulaVal v = ctx.eval_arg(raw_args[0]);
@@ -1036,7 +946,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.size() >= 2 && !raw_args[1].empty()) {
       FormulaVal err;
       double pd = 0.0;
-      if (!EvalNumArg(raw_args, 1, ctx, pd, err)) return err;
+      if (!ctx.EvalNumArg(raw_args, 1, pd, err)) return err;
       places = static_cast<int>(std::trunc(pd));
     }
     const int out_radix = fn.ends_with("2hex") ? 16 : (fn.ends_with("2oct") ? 8 : 2);
@@ -1050,7 +960,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double a = 0.0, b = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, a, err) || !EvalNumArg(raw_args, 1, ctx, b, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, a, err) || !ctx.EvalNumArg(raw_args, 1, b, err)) return err;
     constexpr double kMaxBit48 = 281474976710655.0; // 2^48 - 1
     if (a < 0.0 || a > kMaxBit48 || std::floor(a) != a) return FormulaVal::FromErr("#NUM!");
     const std::uint64_t ua = static_cast<std::uint64_t>(a);
@@ -1081,7 +991,7 @@ std::optional<FormulaVal> TryEvalMathTextEngFunction(std::string_view fn,
     if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
     FormulaVal err;
     double val = 0.0;
-    if (!EvalNumArg(raw_args, 0, ctx, val, err)) return err;
+    if (!ctx.EvalNumArg(raw_args, 0, val, err)) return err;
     const FormulaVal fv = ctx.eval_arg(raw_args[1]);
     const FormulaVal tv = ctx.eval_arg(raw_args[2]);
     if (fv.IsError()) return fv;

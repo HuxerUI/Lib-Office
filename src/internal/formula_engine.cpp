@@ -82,6 +82,95 @@ bool MatchWildcardAsciiCi(std::string_view text, std::string_view pattern) {
   return pi == p.size();
 }
 
+bool FormulaEvalContext::EvalNumArg(const std::vector<std::string_view>& raw_args, std::size_t idx, double& out,
+                                   FormulaVal& err_out, std::optional<double> def_val) const {
+  if (idx >= raw_args.size() || raw_args[idx].empty()) {
+    if (def_val.has_value()) {
+      out = *def_val;
+      return true;
+    }
+    err_out = FormulaVal::FromErr("#VALUE!");
+    return false;
+  }
+  const FormulaVal v = eval_arg(raw_args[idx]);
+  if (v.IsError()) {
+    err_out = v;
+    return false;
+  }
+  bool ok = false;
+  const double n = v.AsNumber(ok);
+  if (!ok || !std::isfinite(n)) {
+    err_out = FormulaVal::FromErr("#VALUE!");
+    return false;
+  }
+  out = n;
+  return true;
+}
+
+bool FormulaEvalContext::CollectAllNumbers(const std::vector<std::string_view>& raw_args, std::size_t start_idx,
+                                            std::vector<double>& out, FormulaVal& err_out) const {
+  for (std::size_t i = start_idx; i < raw_args.size(); ++i) {
+    if (raw_args[i].empty()) continue;
+    const auto rngs = parse_ranges_3d(raw_args[i]);
+    if (!rngs.empty()) {
+      for (const auto& rng : rngs) {
+        std::string rerr;
+        auto rv = read_range_numbers(rng, &rerr);
+        if (!rerr.empty()) {
+          err_out = FormulaVal::FromErr(rerr);
+          return false;
+        }
+        out.insert(out.end(), rv.begin(), rv.end());
+      }
+      continue;
+    }
+    const auto mat = arg_to_matrix(raw_args[i]);
+    for (const auto& row : mat) {
+      for (const auto& cell : row) {
+        if (cell.IsError()) {
+          err_out = cell;
+          return false;
+        }
+        if (cell.kind == FormulaVal::Kind::Number && std::isfinite(cell.num)) {
+          out.push_back(cell.num);
+        } else if (mat.size() == 1 && row.size() == 1) {
+          bool ok = false;
+          const double n = cell.AsNumber(ok);
+          if (ok && std::isfinite(n)) out.push_back(n);
+        }
+      }
+    }
+  }
+  return true;
+}
+
+bool FormulaEvalContext::CollectPairedNumbers(std::string_view a1, std::string_view a2, std::vector<double>& v1,
+                                               std::vector<double>& v2, FormulaVal& err_out) const {
+  auto flatten = [&](std::string_view a, std::vector<FormulaVal>& flat) {
+    const auto m = arg_to_matrix(a);
+    for (const auto& r : m) {
+      for (const auto& c : r) flat.push_back(c);
+    }
+  };
+  std::vector<FormulaVal> f1, f2;
+  flatten(a1, f1);
+  flatten(a2, f2);
+  if (f1.size() != f2.size()) {
+    err_out = FormulaVal::FromErr("#N/A");
+    return false;
+  }
+  for (std::size_t i = 0; i < f1.size(); ++i) {
+    if (f1[i].IsError()) { err_out = f1[i]; return false; }
+    if (f2[i].IsError()) { err_out = f2[i]; return false; }
+    if (f1[i].kind == FormulaVal::Kind::Number && f2[i].kind == FormulaVal::Kind::Number &&
+        std::isfinite(f1[i].num) && std::isfinite(f2[i].num)) {
+      v1.push_back(f1[i].num);
+      v2.push_back(f2[i].num);
+    }
+  }
+  return true;
+}
+
 } // namespace internal
 
 namespace {
@@ -625,14 +714,6 @@ private:
     return false;
   }
 
-  bool MatchCriteria(const Worksheet* ws, const OfficeCell* cell, const FormulaVal& crit) const {
-    if (!cell) return MatchCriteriaVal(FormulaVal::FromStr({}), true, crit);
-    const Worksheet* target = ws ? ws : &sheet_;
-    const FormulaVal cv = cell->formula.empty() ? CellToVal(cell) : EvalCellRef(target, cell->row, cell->col);
-    const bool empty = (cell->formula.empty() && cell->DisplayText().empty());
-    return MatchCriteriaVal(cv, empty, crit);
-  }
-
   bool MatchCriteriaAt(const Worksheet* ws, std::uint32_t r, std::uint32_t c, const FormulaVal& crit) const {
     if (!ws) return false;
     const OfficeCell* cell = ws->CellAt(r, c);
@@ -1152,73 +1233,24 @@ private:
       return FormulaVal::FromLambda(std::move(def));
     }
 
-    // Higher-order LAMBDA array combinators: MAP, REDUCE, SCAN, BYROW, BYCOL
-    if (fn == "xmatch" || fn == "sortby" || fn == "expand" || fn == "wraprows" || fn == "wrapcols" ||
-        fn == "groupby" || fn == "pivotby" || fn == "aggregate" || fn == "address" || fn == "formulatext" ||
-        fn == "sheet" || fn == "sheets" || fn == "hyperlink" || fn == "areas" ||
-        fn == "rand" || fn == "randbetween" || fn == "randarray") {
-      if (auto res = internal::TryEvalLookupArrayFunction(fn, raw_args, MakeEvalContext())) {
-        return *res;
-      }
+    if (auto result = EvalHigherOrder(fn, raw_args)) return *result;
+    if (auto result = EvalArray(fn, raw_args)) return *result;
+    if (auto result = EvalPaired(fn, raw_args)) return *result;
+    if (auto result = EvalLogical(fn, raw_args)) return *result;
+    if (auto result = EvalReference(fn, raw_args)) return *result;
+    if (auto result = EvalDateTime(fn, raw_args)) return *result;
+    if (auto result = EvalText(fn, raw_args)) return *result;
+    if (auto result = EvalTextSearch(fn, raw_args)) return *result;
+    if (auto result = EvalStatistics(fn, raw_args)) return *result;
+    const auto ctx = MakeEvalContext();
+    for (auto evaluate : {internal::TryEvalLookupArrayFunction, internal::TryEvalFinancialDateFunction,
+                          internal::TryEvalStatsMatrixFunction, internal::TryEvalMathTextEngFunction}) {
+      if (auto value = evaluate(fn, raw_args, ctx)) return *value;
     }
-    if (fn == "pmt" || fn == "pv" || fn == "fv" || fn == "nper" || fn == "rate" ||
-        fn == "ipmt" || fn == "ppmt" || fn == "cumipmt" || fn == "cumprinc" || fn == "mirr" ||
-        fn == "effect" || fn == "nominal" || fn == "ddb" || fn == "syd" || fn == "db" ||
-        fn == "vdb" || fn == "fvschedule" ||
-        fn == "workday" || fn == "workday.intl" || fn == "networkdays" || fn == "networkdays.intl" ||
-        fn == "weeknum" || fn == "isoweeknum" || fn == "days360" || fn == "yearfrac" ||
-        fn == "datevalue" || fn == "timevalue") {
-      if (auto res = internal::TryEvalFinancialDateFunction(fn, raw_args, MakeEvalContext())) {
-        return *res;
-      }
-    }
-    if (fn == "stdev.s" || fn == "stdev.p" || fn == "var.s" || fn == "var.p" || fn == "varp" ||
-        fn == "percentile.inc" || fn == "percentile.exc" ||
-        fn == "quartile" || fn == "quartile.inc" || fn == "quartile.exc" ||
-        fn == "percentrank" || fn == "percentrank.inc" || fn == "percentrank.exc" ||
-        fn == "rank.eq" || fn == "rank.avg" || fn == "mode" || fn == "mode.sngl" ||
-        fn == "geomean" || fn == "harmean" || fn == "trimmean" || fn == "devsq" ||
-        fn == "avedev" || fn == "skew" || fn == "kurt" || fn == "frequency" ||
-        fn == "slope" || fn == "intercept" || fn == "rsq" || fn == "steyx" ||
-        fn == "covariance.p" || fn == "covar" || fn == "covariance.s" ||
-        fn == "linest" || fn == "trend" || fn == "growth" ||
-        fn == "norm.s.dist" || fn == "normsdist" || fn == "norm.dist" || fn == "normdist" ||
-        fn == "norm.s.inv" || fn == "normsinv" || fn == "norm.inv" || fn == "norminv" ||
-        fn == "confidence.norm" || fn == "confidence" ||
-        fn == "t.dist" || fn == "t.dist.2t" || fn == "t.dist.rt" || fn == "tdist" ||
-        fn == "t.inv" || fn == "t.inv.2t" || fn == "tinv" ||
-        fn == "chisq.dist" || fn == "chisq.dist.rt" || fn == "chidist" ||
-        fn == "binom.dist" || fn == "binomdist" || fn == "poisson.dist" || fn == "poisson" ||
-        fn == "mmult" || fn == "mdeterm" || fn == "minverse") {
-      if (auto res = internal::TryEvalStatsMatrixFunction(fn, raw_args, MakeEvalContext())) {
-        return *res;
-      }
-    }
-    if (fn == "mround" || fn == "ceiling.math" || fn == "floor.math" || fn == "trunc" || fn == "quotient" ||
-        fn == "even" || fn == "odd" || fn == "gcd" || fn == "lcm" || fn == "fact" || fn == "factdouble" ||
-        fn == "combin" || fn == "combina" || fn == "permut" ||
-        fn == "sumsq" || fn == "sumx2my2" || fn == "sumx2py2" || fn == "sumxmy2" ||
-        fn == "degrees" || fn == "radians" || fn == "asin" || fn == "acos" || fn == "atan" || fn == "atan2" ||
-        fn == "sinh" || fn == "cosh" || fn == "tanh" || fn == "asinh" || fn == "acosh" || fn == "atanh" ||
-        fn == "roman" || fn == "arabic" || fn == "base" || fn == "decimal" ||
-        fn == "numbervalue" || fn == "valuetotext" || fn == "arraytotext" ||
-        fn == "unicode" || fn == "unichar" || fn == "fixed" || fn == "dollar" || fn == "t" || fn == "n" ||
-        fn == "encodeurl" || fn == "iserr" || fn == "isna" || fn == "isformula" || fn == "iseven" ||
-        fn == "isodd" || fn == "isref" || fn == "error.type" || fn == "type" || fn == "cell" ||
-        fn == "dsum" || fn == "daverage" || fn == "dcount" || fn == "dcounta" || fn == "dmax" ||
-        fn == "dmin" || fn == "dget" || fn == "dproduct" || fn == "dstdev" || fn == "dstdevp" ||
-        fn == "dvar" || fn == "dvarp" ||
-        fn == "dec2hex" || fn == "dec2bin" || fn == "dec2oct" ||
-        fn == "hex2dec" || fn == "bin2dec" || fn == "oct2dec" ||
-        fn == "bin2hex" || fn == "hex2bin" || fn == "bin2oct" || fn == "oct2bin" ||
-        fn == "oct2hex" || fn == "hex2oct" ||
-        fn == "bitand" || fn == "bitor" || fn == "bitxor" || fn == "bitlshift" || fn == "bitrshift" ||
-        fn == "convert") {
-      if (auto res = internal::TryEvalMathTextEngFunction(fn, raw_args, MakeEvalContext())) {
-        return *res;
-      }
-    }
+    return EvalNumeric(fn, raw_args);
+  }
 
+  std::optional<FormulaVal> EvalHigherOrder(const std::string& fn, const std::vector<std::string_view>& raw_args) {
     if (fn == "map") {
       if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
       const FormulaVal lf = EvalSub(raw_args.back());
@@ -1301,7 +1333,10 @@ private:
         return FormulaVal::FromMatrix({std::move(row_out)});
       }
     }
+    return std::nullopt;
+  }
 
+  std::optional<FormulaVal> EvalArray(const std::string& fn, const std::vector<std::string_view>& raw_args) {
     // Dynamic range reference: OFFSET(reference, rows, cols, [height], [width])
     if (fn == "offset") {
       if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
@@ -1480,7 +1515,192 @@ private:
       for (auto& v : flat) col_mat.push_back({std::move(v)});
       return FormulaVal::FromMatrix(std::move(col_mat));
     }
+    // Dynamic array functions: SEQUENCE / TRANSPOSE / UNIQUE / SORT / FILTER (real multi-cell spill!)
+    if (fn == "sequence") {
+      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
+      bool ok = false;
+      const int rows_n = static_cast<int>(std::llround(EvalSub(raw_args[0]).AsNumber(ok)));
+      if (!ok || rows_n < 1 || rows_n > 500) return FormulaVal::FromErr("#VALUE!");
+      int cols_n = 1;
+      if (raw_args.size() >= 2 && !raw_args[1].empty()) {
+        cols_n = static_cast<int>(std::llround(EvalSub(raw_args[1]).AsNumber(ok)));
+        if (!ok || cols_n < 1 || cols_n > 100) return FormulaVal::FromErr("#VALUE!");
+      }
+      double start_v = 1.0, step_v = 1.0;
+      if (raw_args.size() >= 3 && !raw_args[2].empty()) {
+        start_v = EvalSub(raw_args[2]).AsNumber(ok);
+        if (!ok) return FormulaVal::FromErr("#VALUE!");
+      }
+      if (raw_args.size() >= 4 && !raw_args[3].empty()) {
+        step_v = EvalSub(raw_args[3]).AsNumber(ok);
+        if (!ok) return FormulaVal::FromErr("#VALUE!");
+      }
+      std::vector<std::vector<FormulaVal>> mat(static_cast<std::size_t>(rows_n),
+                                               std::vector<FormulaVal>(static_cast<std::size_t>(cols_n)));
+      double cur = start_v;
+      for (int r = 0; r < rows_n; ++r) {
+        for (int c = 0; c < cols_n; ++c) {
+          mat[static_cast<std::size_t>(r)][static_cast<std::size_t>(c)] = FormulaVal::FromNum(cur);
+          cur += step_v;
+        }
+      }
+      return FormulaVal::FromMatrix(std::move(mat));
+    }
+    if (fn == "transpose") {
+      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
+      const CellRangeSpec rng = ParseRangeSpec(raw_args[0]);
+      std::vector<std::vector<FormulaVal>> src_mat;
+      if (rng.valid && rng.sheet) {
+        if (RangeExceedsLimit(rng, 5000)) return FormulaVal::FromErr("#VALUE!");
+        const std::size_t nr = static_cast<std::size_t>(rng.r2 - rng.r1 + 1);
+        const std::size_t nc = static_cast<std::size_t>(rng.c2 - rng.c1 + 1);
+        src_mat.assign(nr, std::vector<FormulaVal>(nc));
+        for (std::size_t r = 0; r < nr; ++r) {
+          for (std::size_t c = 0; c < nc; ++c) {
+            src_mat[r][c] = EvalCellRef(rng.sheet, rng.r1 + static_cast<std::uint32_t>(r),
+                                        rng.c1 + static_cast<std::uint32_t>(c));
+          }
+        }
+      } else {
+        src_mat = ArgToMatrix(raw_args[0]);
+        if (src_mat.empty() || src_mat.front().empty()) return FormulaVal::FromErr("#VALUE!");
+        if (src_mat.size() == 1 && src_mat[0].size() == 1 && src_mat[0][0].IsError()) return src_mat[0][0];
+      }
+      const std::size_t nr = src_mat.size();
+      const std::size_t nc = src_mat.front().size();
+      if (nr * nc > 5000) return FormulaVal::FromErr("#VALUE!");
+      std::vector<std::vector<FormulaVal>> mat(nc, std::vector<FormulaVal>(nr));
+      for (std::size_t r = 0; r < nr; ++r) {
+        for (std::size_t c = 0; c < nc && c < src_mat[r].size(); ++c) {
+          mat[c][r] = std::move(src_mat[r][c]);
+        }
+      }
+      return FormulaVal::FromMatrix(std::move(mat));
+    }
+    if (fn == "unique" || fn == "sort" || fn == "filter") {
+      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
+      const CellRangeSpec rng = ParseRangeSpec(raw_args[0]);
+      std::vector<std::vector<FormulaVal>> src_mat;
+      if (rng.valid && rng.sheet) {
+        if (RangeExceedsLimit(rng, 50000)) return FormulaVal::FromErr("#VALUE!");
+        const std::size_t nr0 = static_cast<std::size_t>(rng.r2 - rng.r1 + 1);
+        const std::size_t nc0 = static_cast<std::size_t>(rng.c2 - rng.c1 + 1);
+        src_mat.assign(nr0, std::vector<FormulaVal>(nc0));
+        for (std::size_t r = 0; r < nr0; ++r) {
+          for (std::size_t c = 0; c < nc0; ++c) {
+            src_mat[r][c] = EvalCellRef(rng.sheet, rng.r1 + static_cast<std::uint32_t>(r),
+                                        rng.c1 + static_cast<std::uint32_t>(c));
+          }
+        }
+      } else {
+        src_mat = ArgToMatrix(raw_args[0]);
+        if (src_mat.empty() || src_mat.front().empty()) return FormulaVal::FromErr("#VALUE!");
+        if (src_mat.size() == 1 && src_mat[0].size() == 1 && src_mat[0][0].IsError()) return src_mat[0][0];
+      }
+      const std::size_t nr = src_mat.size();
+      const std::size_t nc = src_mat.front().size();
+      std::vector<std::vector<FormulaVal>> rows_out;
+      if (fn == "filter") {
+        if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
+        const std::string_view cond_expr = TrimSv(raw_args[1]);
+        std::string_view cmp_op;
+        std::size_t op_pos = std::string_view::npos;
+        for (std::string_view op : {"<>", ">=", "<=", "=", ">", "<"}) {
+          const std::size_t p = cond_expr.find(op);
+          if (p != std::string_view::npos) { cmp_op = op; op_pos = p; break; }
+        }
+        CellRangeSpec cond_rng;
+        FormulaVal rhs_val;
+        bool has_inline_cmp = false;
+        if (op_pos != std::string_view::npos) {
+          cond_rng = ParseRangeSpec(cond_expr.substr(0, op_pos));
+          if (cond_rng.valid && cond_rng.sheet) {
+            rhs_val = EvalSub(cond_expr.substr(op_pos + cmp_op.size()));
+            if (rhs_val.IsError()) return rhs_val;
+            has_inline_cmp = true;
+          }
+        }
+        std::vector<std::vector<FormulaVal>> cond_mat;
+        if (!has_inline_cmp) {
+          cond_rng = ParseRangeSpec(cond_expr);
+          if (!cond_rng.valid || !cond_rng.sheet) {
+            cond_mat = ArgToMatrix(cond_expr);
+            if (cond_mat.size() < nr) return FormulaVal::FromErr("#VALUE!");
+          }
+        }
+        if (cond_mat.empty()) {
+          const std::size_t cond_rows = static_cast<std::size_t>(cond_rng.r2 - cond_rng.r1) + 1;
+          if (cond_rows < nr) return FormulaVal::FromErr("#VALUE!");
+        }
+        for (std::size_t dr = 0; dr < nr; ++dr) {
+          const FormulaVal cv = cond_mat.empty()
+              ? EvalCellRef(cond_rng.sheet, cond_rng.r1 + static_cast<std::uint32_t>(dr), cond_rng.c1)
+              : cond_mat[dr][0];
+          bool keep = false;
+          if (has_inline_cmp) {
+            const int cmp = CompareVals(cv, rhs_val);
+            if (cmp_op == "=") keep = (cmp == 0);
+            else if (cmp_op == "<>") keep = (cmp != 0);
+            else if (cmp_op == ">") keep = (cmp > 0);
+            else if (cmp_op == "<") keep = (cmp < 0);
+            else if (cmp_op == ">=") keep = (cmp >= 0);
+            else if (cmp_op == "<=") keep = (cmp <= 0);
+          } else {
+            keep = cv.AsBool();
+          }
+          if (keep) {
+            rows_out.push_back(src_mat[dr]);
+          }
+        }
+        if (rows_out.empty()) {
+          return raw_args.size() >= 3 ? EvalSub(raw_args[2]) : FormulaVal::FromErr("#CALC!");
+        }
+      } else {
+        std::vector<std::string> seen_keys;
+        for (std::size_t dr = 0; dr < nr; ++dr) {
+          std::vector<FormulaVal> row_v;
+          std::string key;
+          bool any_non_empty = false;
+          for (std::size_t dc = 0; dc < nc && dc < src_mat[dr].size(); ++dc) {
+            const FormulaVal& v = src_mat[dr][dc];
+            const std::string s = v.AsString();
+            if (!s.empty()) any_non_empty = true;
+            if (dc > 0) key.push_back('\x1F');
+            key += s;
+            row_v.push_back(v);
+          }
+          if (!any_non_empty) continue;
+          if (fn == "unique") {
+            if (std::find(seen_keys.begin(), seen_keys.end(), key) != seen_keys.end()) continue;
+            seen_keys.push_back(std::move(key));
+          }
+          rows_out.push_back(std::move(row_v));
+        }
+        if (fn == "sort" && rows_out.size() > 1) {
+          std::size_t sort_col = 0;
+          if (raw_args.size() >= 2 && !raw_args[1].empty()) {
+            bool ok = false;
+            const int sc = static_cast<int>(std::llround(EvalSub(raw_args[1]).AsNumber(ok)));
+            if (ok && sc >= 1 && static_cast<std::size_t>(sc) <= nc) sort_col = static_cast<std::size_t>(sc - 1);
+          }
+          bool desc = false;
+          if (raw_args.size() >= 3 && !raw_args[2].empty()) {
+            bool ok = false;
+            desc = (EvalSub(raw_args[2]).AsNumber(ok) < 0.0);
+          }
+          std::stable_sort(rows_out.begin(), rows_out.end(), [&](const auto& a, const auto& b) {
+            const int c = CompareValsStrict(a[sort_col], b[sort_col]);
+            return desc ? (c > 0) : (c < 0);
+          });
+        }
+      }
+      if (rows_out.empty()) return FormulaVal::FromStr({});
+      return FormulaVal::FromMatrix(std::move(rows_out));
+    }
+    return std::nullopt;
+  }
 
+  std::optional<FormulaVal> EvalPaired(const std::string& fn, const std::vector<std::string_view>& raw_args) {
     // Financial & Statistical paired-array functions: XNPV, XIRR, CORREL, FORECAST.LINEAR
     if (fn == "xnpv" || fn == "xirr") {
       auto read_num_vec = [&](std::string_view a, std::vector<double>& out) -> bool {
@@ -1600,7 +1820,10 @@ private:
         return FormulaVal::FromNum(intercept + slope * x_target);
       }
     }
+    return std::nullopt;
+  }
 
+  std::optional<FormulaVal> EvalLogical(const std::string& fn, const std::vector<std::string_view>& raw_args) {
     // Lexical variable binding: LET(name1, val1, [name2, val2, ...], calculation)
     if (fn == "let") {
       if (raw_args.size() < 3 || (raw_args.size() % 2) == 0) return FormulaVal::FromErr("#VALUE!");
@@ -1815,6 +2038,10 @@ private:
       if (!ok) return FormulaVal::FromErr("#VALUE!");
       return EvalSub(raw_args[static_cast<std::size_t>(idx)]);
     }
+    return std::nullopt;
+  }
+
+  std::optional<FormulaVal> EvalReference(const std::string& fn, const std::vector<std::string_view>& raw_args) {
     if (fn == "row" || fn == "column") {
       if (raw_args.empty()) {
         const std::uint32_t v = (fn == "row") ? cur_row_ : cur_col_;
@@ -1852,6 +2079,129 @@ private:
       }
       return FormulaVal::FromNum(static_cast<double>(blanks));
     }
+    if (fn == "xlookup") {
+      if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
+      const FormulaVal needle = EvalSub(raw_args[0]);
+      if (needle.IsError()) return needle;
+      const CellRangeSpec lr = ParseRangeSpec(raw_args[1]);
+      const CellRangeSpec rr = ParseRangeSpec(raw_args[2]);
+      if (!lr.valid || !lr.sheet || !rr.valid || !rr.sheet) return FormulaVal::FromErr("#REF!");
+      const bool by_row = (lr.r2 - lr.r1) >= (lr.c2 - lr.c1);
+      const std::uint32_t n = by_row ? (lr.r2 - lr.r1 + 1) : (lr.c2 - lr.c1 + 1);
+      for (std::uint32_t i = 0; i < n; ++i) {
+        const FormulaVal lv = by_row ? EvalCellRef(lr.sheet, lr.r1 + i, lr.c1) : EvalCellRef(lr.sheet, lr.r1, lr.c1 + i);
+        if (CompareVals(lv, needle) == 0) {
+          return by_row ? EvalCellRef(rr.sheet, rr.r1 + i, rr.c1) : EvalCellRef(rr.sheet, rr.r1, rr.c1 + i);
+        }
+      }
+      if (raw_args.size() >= 4 && !raw_args[3].empty()) return EvalSub(raw_args[3]);
+      return FormulaVal::FromErr("#N/A");
+    }
+
+    if (fn == "index") {
+      if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
+      const CellRangeSpec rng = ParseRangeSpec(raw_args[0]);
+      if (!rng.valid || !rng.sheet) return FormulaVal::FromErr("#REF!");
+      bool ok_r = false;
+      const int rn = static_cast<int>(std::llround(EvalSub(raw_args[1]).AsNumber(ok_r)));
+      int cn = 1;
+      if (raw_args.size() >= 3 && !raw_args[2].empty()) {
+        bool ok_c = false;
+        cn = static_cast<int>(std::llround(EvalSub(raw_args[2]).AsNumber(ok_c)));
+        if (!ok_c) return FormulaVal::FromErr("#VALUE!");
+      }
+      if (!ok_r || rn < 1 || cn < 1) return FormulaVal::FromErr("#REF!");
+      const std::uint32_t rr = rng.r1 + static_cast<std::uint32_t>(rn - 1);
+      const std::uint32_t cc = rng.c1 + static_cast<std::uint32_t>(cn - 1);
+      if (rr > rng.r2 || cc > rng.c2) return FormulaVal::FromErr("#REF!");
+      return EvalCellRef(rng.sheet, rr, cc);
+    }
+
+    if (fn == "match") {
+      if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
+      const FormulaVal needle = EvalSub(raw_args[0]);
+      if (needle.IsError()) return needle;
+      const CellRangeSpec rng = ParseRangeSpec(raw_args[1]);
+      if (!rng.valid || !rng.sheet) return FormulaVal::FromErr("#REF!");
+      int match_type = 1;
+      if (raw_args.size() >= 3 && !raw_args[2].empty()) {
+        bool ok = false;
+        match_type = static_cast<int>(std::llround(EvalSub(raw_args[2]).AsNumber(ok)));
+        if (!ok) return FormulaVal::FromErr("#VALUE!");
+      }
+      const bool by_row = (rng.r2 - rng.r1) >= (rng.c2 - rng.c1);
+      const std::uint32_t n = by_row ? (rng.r2 - rng.r1 + 1) : (rng.c2 - rng.c1 + 1);
+      std::optional<std::uint32_t> best;
+      for (std::uint32_t i = 0; i < n; ++i) {
+        const FormulaVal cv = by_row ? EvalCellRef(rng.sheet, rng.r1 + i, rng.c1) : EvalCellRef(rng.sheet, rng.r1, rng.c1 + i);
+        const int cmp = CompareVals(cv, needle);
+        if (cmp == 0) return FormulaVal::FromNum(static_cast<double>(i + 1));
+        if (match_type > 0 && cmp < 0) best = i + 1;
+        else if (match_type < 0 && cmp > 0) best = i + 1;
+      }
+      if (match_type != 0 && best.has_value()) return FormulaVal::FromNum(static_cast<double>(*best));
+      return FormulaVal::FromErr("#N/A");
+    }
+
+    if (fn == "hlookup") {
+      if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
+      const FormulaVal needle = EvalSub(raw_args[0]);
+      if (needle.IsError()) return needle;
+      const CellRangeSpec tbl = ParseRangeSpec(raw_args[1]);
+      if (!tbl.valid || !tbl.sheet) return FormulaVal::FromErr("#REF!");
+      bool ok_ri = false;
+      const int row_idx = static_cast<int>(std::llround(EvalSub(raw_args[2]).AsNumber(ok_ri)));
+      if (!ok_ri || row_idx < 1 || tbl.r1 + static_cast<std::uint32_t>(row_idx - 1) > tbl.r2) {
+        return FormulaVal::FromErr("#REF!");
+      }
+      const std::uint32_t ret_row = tbl.r1 + static_cast<std::uint32_t>(row_idx - 1);
+      bool approx = false;
+      if (raw_args.size() >= 4 && !raw_args[3].empty()) approx = EvalSub(raw_args[3]).AsBool();
+      std::optional<std::uint32_t> best_col;
+      for (std::uint32_t c = tbl.c1; c <= tbl.c2; ++c) {
+        const int cmp = CompareVals(EvalCellRef(tbl.sheet, tbl.r1, c), needle);
+        if (cmp == 0) return EvalCellRef(tbl.sheet, ret_row, c);
+        if (approx && cmp < 0) best_col = c;
+      }
+      if (approx && best_col.has_value()) return EvalCellRef(tbl.sheet, ret_row, *best_col);
+      return FormulaVal::FromErr("#N/A");
+    }
+    // VLOOKUP(lookup_val, table_array, col_index_num, [range_lookup])
+    if (fn == "vlookup") {
+      if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
+      const FormulaVal needle = EvalSub(raw_args[0]);
+      if (needle.IsError()) return needle;
+      const CellRangeSpec tbl = ParseRangeSpec(raw_args[1]);
+      if (!tbl.valid || !tbl.sheet) return FormulaVal::FromErr("#REF!");
+      const FormulaVal col_v = EvalSub(raw_args[2]);
+      if (col_v.IsError()) return col_v;
+      bool ok_ci = false;
+      const int col_idx = static_cast<int>(std::llround(col_v.AsNumber(ok_ci)));
+      if (!ok_ci || col_idx < 1 || tbl.c1 + static_cast<std::uint32_t>(col_idx - 1) > tbl.c2) {
+        return FormulaVal::FromErr("#REF!");
+      }
+      const std::uint32_t ret_col = tbl.c1 + static_cast<std::uint32_t>(col_idx - 1);
+      bool approx = false;
+      if (raw_args.size() >= 4 && !raw_args[3].empty()) {
+        const FormulaVal rl = EvalSub(raw_args[3]);
+        approx = rl.AsBool();
+      }
+      std::optional<std::uint32_t> best_row;
+      for (std::uint32_t r = tbl.r1; r <= tbl.r2; ++r) {
+        const FormulaVal key = EvalCellRef(tbl.sheet, r, tbl.c1);
+        const int cmp = CompareVals(key, needle);
+        if (cmp == 0) {
+          return EvalCellRef(tbl.sheet, r, ret_col);
+        }
+        if (approx && cmp < 0) best_row = r;
+      }
+      if (approx && best_row.has_value()) return EvalCellRef(tbl.sheet, *best_row, ret_col);
+      return FormulaVal::FromErr("#N/A");
+    }
+    return std::nullopt;
+  }
+
+  std::optional<FormulaVal> EvalDateTime(const std::string& fn, const std::vector<std::string_view>& raw_args) {
     // Date & Time functions
     if (fn == "date") {
       if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
@@ -1934,32 +2284,6 @@ private:
       }
       return FormulaVal::FromErr("#NUM!");
     }
-    if (fn == "networkdays") {
-      if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
-      bool ok1 = false, ok2 = false;
-      const double f0 = std::floor(EvalSub(raw_args[0]).AsNumber(ok1));
-      const double f1 = std::floor(EvalSub(raw_args[1]).AsNumber(ok2));
-      if (!ok1 || !ok2 || !std::isfinite(f0) || !std::isfinite(f1) ||
-          std::fabs(f0) > 10000000.0 || std::fabs(f1) > 10000000.0) {
-        return FormulaVal::FromErr("#VALUE!");
-      }
-      std::int64_t d0 = static_cast<std::int64_t>(f0);
-      std::int64_t d1 = static_cast<std::int64_t>(f1);
-      const int sign = (d1 >= d0) ? 1 : -1;
-      if (d1 < d0) std::swap(d0, d1);
-      const std::int64_t total_days = d1 - d0 + 1;
-      const std::int64_t full_weeks = total_days / 7;
-      const std::int64_t rem_days = total_days % 7;
-      std::int64_t workdays = full_weeks * 5;
-      for (std::int64_t off = 0; off < rem_days; ++off) {
-        int y = 0, m = 0, d = 0;
-        CivilFromExcelSerial(static_cast<double>(d0 + off), y, m, d);
-        const std::int64_t z = DaysFromCivilDate(y, m, d);
-        const int dow = static_cast<int>((z >= -4 ? (z + 4) % 7 : (z + 5) % 7 + 6));
-        if (dow != 0 && dow != 6) ++workdays;
-      }
-      return FormulaVal::FromNum(static_cast<double>(workdays * sign));
-    }
     if (fn == "time") {
       if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
       bool ok1 = false, ok2 = false, ok3 = false;
@@ -1981,6 +2305,36 @@ private:
       if (fn == "minute") return FormulaVal::FromNum(static_cast<double>((total_sec % 3600) / 60));
       return FormulaVal::FromNum(static_cast<double>(total_sec % 60));
     }
+    if (fn == "today" || fn == "now") {
+      const auto now_tp = std::chrono::system_clock::now();
+      const std::time_t tt = std::chrono::system_clock::to_time_t(now_tp);
+      std::tm local_tm{};
+#if defined(_WIN32)
+      localtime_s(&local_tm, &tt);
+#else
+      localtime_r(&tt, &local_tm);
+#endif
+      // Excel serial date (days since 1899-12-30)
+      const int y = local_tm.tm_year + 1900;
+      const int m = local_tm.tm_mon + 1;
+      const int d = local_tm.tm_mday;
+      auto days_from_civil = [](int yr, int mo, int dy) -> std::int64_t {
+        yr -= (mo <= 2) ? 1 : 0;
+        const std::int64_t era = (yr >= 0 ? yr : yr - 399) / 400;
+        const unsigned yoe = static_cast<unsigned>(yr - era * 400);
+        const unsigned doy = (153U * static_cast<unsigned>(mo + (mo > 2 ? -3 : 9)) + 2U) / 5U + static_cast<unsigned>(dy) - 1U;
+        const unsigned doe = yoe * 365U + yoe / 4U - yoe / 100U + doy;
+        return era * 146097 + static_cast<std::int64_t>(doe) - 719468;
+      };
+      const double serial_day = static_cast<double>(days_from_civil(y, m, d) - days_from_civil(1899, 12, 30));
+      if (fn == "today") return FormulaVal::FromNum(serial_day);
+      const double frac = (local_tm.tm_hour * 3600.0 + local_tm.tm_min * 60.0 + local_tm.tm_sec) / 86400.0;
+      return FormulaVal::FromNum(serial_day + frac);
+    }
+    return std::nullopt;
+  }
+
+  std::optional<FormulaVal> EvalText(const std::string& fn, const std::vector<std::string_view>& raw_args) {
     // Extended text functions
     if (fn == "text") {
       if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
@@ -2073,453 +2427,6 @@ private:
       for (unsigned char ch : s) if (ch >= 32) out.push_back(static_cast<char>(ch));
       return FormulaVal::FromStr(std::move(out));
     }
-    // Multi-criteria conditional stats: AVERAGEIFS / MAXIFS / MINIFS
-    if (fn == "averageifs" || fn == "maxifs" || fn == "minifs") {
-      if (raw_args.size() < 3 || (raw_args.size() % 2) == 0) return FormulaVal::FromErr("#VALUE!");
-      const CellRangeSpec target_rng = ParseRangeSpec(raw_args[0]);
-      if (!target_rng.valid || !target_rng.sheet) return FormulaVal::FromErr("#REF!");
-      if (RangeExceedsLimit(target_rng)) return FormulaVal::FromErr("#VALUE!");
-      std::vector<std::pair<CellRangeSpec, FormulaVal>> pairs;
-      for (std::size_t i = 1; i + 1 < raw_args.size(); i += 2) {
-        const CellRangeSpec cr = ParseRangeSpec(raw_args[i]);
-        if (!cr.valid || !cr.sheet) return FormulaVal::FromErr("#REF!");
-        pairs.emplace_back(cr, EvalSub(raw_args[i + 1]));
-      }
-      std::vector<double> matched;
-      for (std::uint32_t dr = 0; dr <= (target_rng.r2 - target_rng.r1); ++dr) {
-        for (std::uint32_t dc = 0; dc <= (target_rng.c2 - target_rng.c1); ++dc) {
-          bool ok = true;
-          for (const auto& [cr, cv] : pairs) {
-            if (!MatchCriteriaAt(cr.sheet, cr.r1 + dr, cr.c1 + dc, cv)) { ok = false; break; }
-          }
-          if (!ok) continue;
-          const FormulaVal tv = EvalCellRef(target_rng.sheet, target_rng.r1 + dr, target_rng.c1 + dc);
-          if (tv.kind == FormulaVal::Kind::Number) matched.push_back(tv.num);
-        }
-      }
-      if (matched.empty()) {
-        return fn == "averageifs" ? FormulaVal::FromErr("#DIV/0!") : FormulaVal::FromNum(0.0);
-      }
-      if (fn == "maxifs") return FormulaVal::FromNum(*std::max_element(matched.begin(), matched.end()));
-      if (fn == "minifs") return FormulaVal::FromNum(*std::min_element(matched.begin(), matched.end()));
-      double s = 0.0;
-      for (double v : matched) s += v;
-      return FormulaVal::FromNum(s / static_cast<double>(matched.size()));
-    }
-    // Order & ranking stats: LARGE / SMALL / RANK / PERCENTILE
-    if (fn == "large" || fn == "small" || fn == "percentile") {
-      if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
-      const CellRangeSpec rng = ParseRangeSpec(raw_args[0]);
-      if (!rng.valid || !rng.sheet) return FormulaVal::FromErr("#REF!");
-      auto vals = ReadRangeNumbers(rng);
-      if (vals.empty()) return FormulaVal::FromErr("#NUM!");
-      std::sort(vals.begin(), vals.end());
-      bool ok = false;
-      const double k = EvalSub(raw_args[1]).AsNumber(ok);
-      if (!ok) return FormulaVal::FromErr("#VALUE!");
-      if (fn == "percentile") {
-        if (k < 0.0 || k > 1.0) return FormulaVal::FromErr("#NUM!");
-        const double pos = k * static_cast<double>(vals.size() - 1);
-        const std::size_t lo = static_cast<std::size_t>(std::floor(pos));
-        const std::size_t hi = std::min(vals.size() - 1, lo + 1);
-        const double frac = pos - static_cast<double>(lo);
-        return FormulaVal::FromNum(vals[lo] * (1.0 - frac) + vals[hi] * frac);
-      }
-      const int ki = static_cast<int>(std::llround(k));
-      if (ki < 1 || static_cast<std::size_t>(ki) > vals.size()) return FormulaVal::FromErr("#NUM!");
-      return FormulaVal::FromNum(fn == "small" ? vals[static_cast<std::size_t>(ki - 1)]
-                                               : vals[vals.size() - static_cast<std::size_t>(ki)]);
-    }
-    if (fn == "rank") {
-      if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
-      bool ok = false;
-      const double target = EvalSub(raw_args[0]).AsNumber(ok);
-      if (!ok) return FormulaVal::FromErr("#VALUE!");
-      const CellRangeSpec rng = ParseRangeSpec(raw_args[1]);
-      if (!rng.valid || !rng.sheet) return FormulaVal::FromErr("#REF!");
-      bool ascending = false;
-      if (raw_args.size() >= 3 && !raw_args[2].empty()) ascending = EvalSub(raw_args[2]).AsBool();
-      auto vals = ReadRangeNumbers(rng);
-      std::size_t rank = 1;
-      bool found = false;
-      for (double v : vals) {
-        if (std::fabs(v - target) < 1e-12) found = true;
-        else if (ascending ? (v < target) : (v > target)) ++rank;
-      }
-      return found ? FormulaVal::FromNum(static_cast<double>(rank)) : FormulaVal::FromErr("#N/A");
-    }
-    // Dynamic array functions: SEQUENCE / TRANSPOSE / UNIQUE / SORT / FILTER (real multi-cell spill!)
-    if (fn == "sequence") {
-      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
-      bool ok = false;
-      const int rows_n = static_cast<int>(std::llround(EvalSub(raw_args[0]).AsNumber(ok)));
-      if (!ok || rows_n < 1 || rows_n > 500) return FormulaVal::FromErr("#VALUE!");
-      int cols_n = 1;
-      if (raw_args.size() >= 2 && !raw_args[1].empty()) {
-        cols_n = static_cast<int>(std::llround(EvalSub(raw_args[1]).AsNumber(ok)));
-        if (!ok || cols_n < 1 || cols_n > 100) return FormulaVal::FromErr("#VALUE!");
-      }
-      double start_v = 1.0, step_v = 1.0;
-      if (raw_args.size() >= 3 && !raw_args[2].empty()) {
-        start_v = EvalSub(raw_args[2]).AsNumber(ok);
-        if (!ok) return FormulaVal::FromErr("#VALUE!");
-      }
-      if (raw_args.size() >= 4 && !raw_args[3].empty()) {
-        step_v = EvalSub(raw_args[3]).AsNumber(ok);
-        if (!ok) return FormulaVal::FromErr("#VALUE!");
-      }
-      std::vector<std::vector<FormulaVal>> mat(static_cast<std::size_t>(rows_n),
-                                               std::vector<FormulaVal>(static_cast<std::size_t>(cols_n)));
-      double cur = start_v;
-      for (int r = 0; r < rows_n; ++r) {
-        for (int c = 0; c < cols_n; ++c) {
-          mat[static_cast<std::size_t>(r)][static_cast<std::size_t>(c)] = FormulaVal::FromNum(cur);
-          cur += step_v;
-        }
-      }
-      return FormulaVal::FromMatrix(std::move(mat));
-    }
-    if (fn == "transpose") {
-      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
-      const CellRangeSpec rng = ParseRangeSpec(raw_args[0]);
-      std::vector<std::vector<FormulaVal>> src_mat;
-      if (rng.valid && rng.sheet) {
-        if (RangeExceedsLimit(rng, 5000)) return FormulaVal::FromErr("#VALUE!");
-        const std::size_t nr = static_cast<std::size_t>(rng.r2 - rng.r1 + 1);
-        const std::size_t nc = static_cast<std::size_t>(rng.c2 - rng.c1 + 1);
-        src_mat.assign(nr, std::vector<FormulaVal>(nc));
-        for (std::size_t r = 0; r < nr; ++r) {
-          for (std::size_t c = 0; c < nc; ++c) {
-            src_mat[r][c] = EvalCellRef(rng.sheet, rng.r1 + static_cast<std::uint32_t>(r),
-                                        rng.c1 + static_cast<std::uint32_t>(c));
-          }
-        }
-      } else {
-        src_mat = ArgToMatrix(raw_args[0]);
-        if (src_mat.empty() || src_mat.front().empty()) return FormulaVal::FromErr("#VALUE!");
-        if (src_mat.size() == 1 && src_mat[0].size() == 1 && src_mat[0][0].IsError()) return src_mat[0][0];
-      }
-      const std::size_t nr = src_mat.size();
-      const std::size_t nc = src_mat.front().size();
-      if (nr * nc > 5000) return FormulaVal::FromErr("#VALUE!");
-      std::vector<std::vector<FormulaVal>> mat(nc, std::vector<FormulaVal>(nr));
-      for (std::size_t r = 0; r < nr; ++r) {
-        for (std::size_t c = 0; c < nc && c < src_mat[r].size(); ++c) {
-          mat[c][r] = std::move(src_mat[r][c]);
-        }
-      }
-      return FormulaVal::FromMatrix(std::move(mat));
-    }
-    if (fn == "unique" || fn == "sort" || fn == "filter") {
-      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
-      const CellRangeSpec rng = ParseRangeSpec(raw_args[0]);
-      std::vector<std::vector<FormulaVal>> src_mat;
-      if (rng.valid && rng.sheet) {
-        if (RangeExceedsLimit(rng, 50000)) return FormulaVal::FromErr("#VALUE!");
-        const std::size_t nr0 = static_cast<std::size_t>(rng.r2 - rng.r1 + 1);
-        const std::size_t nc0 = static_cast<std::size_t>(rng.c2 - rng.c1 + 1);
-        src_mat.assign(nr0, std::vector<FormulaVal>(nc0));
-        for (std::size_t r = 0; r < nr0; ++r) {
-          for (std::size_t c = 0; c < nc0; ++c) {
-            src_mat[r][c] = EvalCellRef(rng.sheet, rng.r1 + static_cast<std::uint32_t>(r),
-                                        rng.c1 + static_cast<std::uint32_t>(c));
-          }
-        }
-      } else {
-        src_mat = ArgToMatrix(raw_args[0]);
-        if (src_mat.empty() || src_mat.front().empty()) return FormulaVal::FromErr("#VALUE!");
-        if (src_mat.size() == 1 && src_mat[0].size() == 1 && src_mat[0][0].IsError()) return src_mat[0][0];
-      }
-      const std::size_t nr = src_mat.size();
-      const std::size_t nc = src_mat.front().size();
-      std::vector<std::vector<FormulaVal>> rows_out;
-      if (fn == "filter") {
-        if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
-        const std::string_view cond_expr = TrimSv(raw_args[1]);
-        std::string_view cmp_op;
-        std::size_t op_pos = std::string_view::npos;
-        for (std::string_view op : {"<>", ">=", "<=", "=", ">", "<"}) {
-          const std::size_t p = cond_expr.find(op);
-          if (p != std::string_view::npos) { cmp_op = op; op_pos = p; break; }
-        }
-        CellRangeSpec cond_rng;
-        FormulaVal rhs_val;
-        bool has_inline_cmp = false;
-        if (op_pos != std::string_view::npos) {
-          cond_rng = ParseRangeSpec(cond_expr.substr(0, op_pos));
-          if (cond_rng.valid && cond_rng.sheet) {
-            rhs_val = EvalSub(cond_expr.substr(op_pos + cmp_op.size()));
-            if (rhs_val.IsError()) return rhs_val;
-            has_inline_cmp = true;
-          }
-        }
-        std::vector<std::vector<FormulaVal>> cond_mat;
-        if (!has_inline_cmp) {
-          cond_rng = ParseRangeSpec(cond_expr);
-          if (!cond_rng.valid || !cond_rng.sheet) {
-            cond_mat = ArgToMatrix(cond_expr);
-            if (cond_mat.size() < nr) return FormulaVal::FromErr("#VALUE!");
-          }
-        }
-        if (cond_mat.empty()) {
-          const std::size_t cond_rows = static_cast<std::size_t>(cond_rng.r2 - cond_rng.r1) + 1;
-          if (cond_rows < nr) return FormulaVal::FromErr("#VALUE!");
-        }
-        for (std::size_t dr = 0; dr < nr; ++dr) {
-          const FormulaVal cv = cond_mat.empty()
-              ? EvalCellRef(cond_rng.sheet, cond_rng.r1 + static_cast<std::uint32_t>(dr), cond_rng.c1)
-              : cond_mat[dr][0];
-          bool keep = false;
-          if (has_inline_cmp) {
-            const int cmp = CompareVals(cv, rhs_val);
-            if (cmp_op == "=") keep = (cmp == 0);
-            else if (cmp_op == "<>") keep = (cmp != 0);
-            else if (cmp_op == ">") keep = (cmp > 0);
-            else if (cmp_op == "<") keep = (cmp < 0);
-            else if (cmp_op == ">=") keep = (cmp >= 0);
-            else if (cmp_op == "<=") keep = (cmp <= 0);
-          } else {
-            keep = cv.AsBool();
-          }
-          if (keep) {
-            rows_out.push_back(src_mat[dr]);
-          }
-        }
-        if (rows_out.empty()) {
-          return raw_args.size() >= 3 ? EvalSub(raw_args[2]) : FormulaVal::FromErr("#CALC!");
-        }
-      } else {
-        std::vector<std::string> seen_keys;
-        for (std::size_t dr = 0; dr < nr; ++dr) {
-          std::vector<FormulaVal> row_v;
-          std::string key;
-          bool any_non_empty = false;
-          for (std::size_t dc = 0; dc < nc && dc < src_mat[dr].size(); ++dc) {
-            const FormulaVal& v = src_mat[dr][dc];
-            const std::string s = v.AsString();
-            if (!s.empty()) any_non_empty = true;
-            if (dc > 0) key.push_back('\x1F');
-            key += s;
-            row_v.push_back(v);
-          }
-          if (!any_non_empty) continue;
-          if (fn == "unique") {
-            if (std::find(seen_keys.begin(), seen_keys.end(), key) != seen_keys.end()) continue;
-            seen_keys.push_back(std::move(key));
-          }
-          rows_out.push_back(std::move(row_v));
-        }
-        if (fn == "sort" && rows_out.size() > 1) {
-          std::size_t sort_col = 0;
-          if (raw_args.size() >= 2 && !raw_args[1].empty()) {
-            bool ok = false;
-            const int sc = static_cast<int>(std::llround(EvalSub(raw_args[1]).AsNumber(ok)));
-            if (ok && sc >= 1 && static_cast<std::size_t>(sc) <= nc) sort_col = static_cast<std::size_t>(sc - 1);
-          }
-          bool desc = false;
-          if (raw_args.size() >= 3 && !raw_args[2].empty()) {
-            bool ok = false;
-            desc = (EvalSub(raw_args[2]).AsNumber(ok) < 0.0);
-          }
-          std::stable_sort(rows_out.begin(), rows_out.end(), [&](const auto& a, const auto& b) {
-            const int c = CompareValsStrict(a[sort_col], b[sort_col]);
-            return desc ? (c > 0) : (c < 0);
-          });
-        }
-      }
-      if (rows_out.empty()) return FormulaVal::FromStr({});
-      return FormulaVal::FromMatrix(std::move(rows_out));
-    }
-
-    if (fn == "today" || fn == "now") {
-      const auto now_tp = std::chrono::system_clock::now();
-      const std::time_t tt = std::chrono::system_clock::to_time_t(now_tp);
-      std::tm local_tm{};
-#if defined(_WIN32)
-      localtime_s(&local_tm, &tt);
-#else
-      localtime_r(&tt, &local_tm);
-#endif
-      // Excel serial date (days since 1899-12-30)
-      const int y = local_tm.tm_year + 1900;
-      const int m = local_tm.tm_mon + 1;
-      const int d = local_tm.tm_mday;
-      auto days_from_civil = [](int yr, int mo, int dy) -> std::int64_t {
-        yr -= (mo <= 2) ? 1 : 0;
-        const std::int64_t era = (yr >= 0 ? yr : yr - 399) / 400;
-        const unsigned yoe = static_cast<unsigned>(yr - era * 400);
-        const unsigned doy = (153U * static_cast<unsigned>(mo + (mo > 2 ? -3 : 9)) + 2U) / 5U + static_cast<unsigned>(dy) - 1U;
-        const unsigned doe = yoe * 365U + yoe / 4U - yoe / 100U + doy;
-        return era * 146097 + static_cast<std::int64_t>(doe) - 719468;
-      };
-      const double serial_day = static_cast<double>(days_from_civil(y, m, d) - days_from_civil(1899, 12, 30));
-      if (fn == "today") return FormulaVal::FromNum(serial_day);
-      const double frac = (local_tm.tm_hour * 3600.0 + local_tm.tm_min * 60.0 + local_tm.tm_sec) / 86400.0;
-      return FormulaVal::FromNum(serial_day + frac);
-    }
-
-    if (fn == "sumifs" || fn == "countifs" || fn == "averageif") {
-      if (fn == "averageif") {
-        if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
-        const CellRangeSpec cr = ParseRangeSpec(raw_args[0]);
-        if (!cr.valid || !cr.sheet) return FormulaVal::FromErr("#REF!");
-        if (RangeExceedsLimit(cr)) return FormulaVal::FromErr("#VALUE!");
-        const FormulaVal crit = EvalSub(raw_args[1]);
-        if (crit.IsError()) return crit;
-        CellRangeSpec ar = cr;
-        if (raw_args.size() >= 3 && !raw_args[2].empty()) {
-          ar = ParseRangeSpec(raw_args[2]);
-          if (!ar.valid || !ar.sheet) return FormulaVal::FromErr("#REF!");
-        }
-        double sum = 0.0;
-        std::size_t hits = 0;
-        for (std::uint32_t dr = 0; dr <= (cr.r2 - cr.r1); ++dr) {
-          for (std::uint32_t dc = 0; dc <= (cr.c2 - cr.c1); ++dc) {
-            if (!MatchCriteriaAt(cr.sheet, cr.r1 + dr, cr.c1 + dc, crit)) continue;
-            const FormulaVal av = EvalCellRef(ar.sheet, ar.r1 + dr, ar.c1 + dc);
-            if (av.IsError()) return av;
-            if (av.kind == FormulaVal::Kind::Number) {
-              sum += av.num;
-              ++hits;
-            }
-          }
-        }
-        if (hits == 0) return FormulaVal::FromErr("#DIV/0!");
-        return FormulaVal::FromNum(sum / static_cast<double>(hits));
-      }
-      const bool is_sum = (fn == "sumifs");
-      const std::size_t min_args = is_sum ? 3 : 2;
-      if (raw_args.size() < min_args || ((raw_args.size() - (is_sum ? 1 : 0)) % 2 != 0)) {
-        return FormulaVal::FromErr("#VALUE!");
-      }
-      CellRangeSpec sum_rng;
-      std::size_t start = 0;
-      if (is_sum) {
-        sum_rng = ParseRangeSpec(raw_args[0]);
-        if (!sum_rng.valid || !sum_rng.sheet) return FormulaVal::FromErr("#REF!");
-        start = 1;
-      }
-      std::vector<std::pair<CellRangeSpec, FormulaVal>> pairs;
-      for (std::size_t i = start; i + 1 < raw_args.size(); i += 2) {
-        CellRangeSpec r = ParseRangeSpec(raw_args[i]);
-        if (!r.valid || !r.sheet) return FormulaVal::FromErr("#REF!");
-        FormulaVal cv = EvalSub(raw_args[i + 1]);
-        if (cv.IsError()) return cv;
-        pairs.emplace_back(r, std::move(cv));
-      }
-      const CellRangeSpec& base = is_sum ? sum_rng : pairs.front().first;
-      if (RangeExceedsLimit(base)) return FormulaVal::FromErr("#VALUE!");
-      double total = 0.0;
-      std::size_t hits = 0;
-      for (std::uint32_t dr = 0; dr <= (base.r2 - base.r1); ++dr) {
-        for (std::uint32_t dc = 0; dc <= (base.c2 - base.c1); ++dc) {
-          bool ok = true;
-          for (const auto& [pr, pv] : pairs) {
-            if (!MatchCriteriaAt(pr.sheet, pr.r1 + dr, pr.c1 + dc, pv)) {
-              ok = false;
-              break;
-            }
-          }
-          if (!ok) continue;
-          ++hits;
-          if (is_sum) {
-            const FormulaVal sv = EvalCellRef(sum_rng.sheet, sum_rng.r1 + dr, sum_rng.c1 + dc);
-            if (sv.IsError()) return sv;
-            if (sv.kind == FormulaVal::Kind::Number) total += sv.num;
-          }
-        }
-      }
-      return FormulaVal::FromNum(is_sum ? total : static_cast<double>(hits));
-    }
-
-    if (fn == "xlookup") {
-      if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
-      const FormulaVal needle = EvalSub(raw_args[0]);
-      if (needle.IsError()) return needle;
-      const CellRangeSpec lr = ParseRangeSpec(raw_args[1]);
-      const CellRangeSpec rr = ParseRangeSpec(raw_args[2]);
-      if (!lr.valid || !lr.sheet || !rr.valid || !rr.sheet) return FormulaVal::FromErr("#REF!");
-      const bool by_row = (lr.r2 - lr.r1) >= (lr.c2 - lr.c1);
-      const std::uint32_t n = by_row ? (lr.r2 - lr.r1 + 1) : (lr.c2 - lr.c1 + 1);
-      for (std::uint32_t i = 0; i < n; ++i) {
-        const FormulaVal lv = by_row ? EvalCellRef(lr.sheet, lr.r1 + i, lr.c1) : EvalCellRef(lr.sheet, lr.r1, lr.c1 + i);
-        if (CompareVals(lv, needle) == 0) {
-          return by_row ? EvalCellRef(rr.sheet, rr.r1 + i, rr.c1) : EvalCellRef(rr.sheet, rr.r1, rr.c1 + i);
-        }
-      }
-      if (raw_args.size() >= 4 && !raw_args[3].empty()) return EvalSub(raw_args[3]);
-      return FormulaVal::FromErr("#N/A");
-    }
-
-    if (fn == "index") {
-      if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
-      const CellRangeSpec rng = ParseRangeSpec(raw_args[0]);
-      if (!rng.valid || !rng.sheet) return FormulaVal::FromErr("#REF!");
-      bool ok_r = false;
-      const int rn = static_cast<int>(std::llround(EvalSub(raw_args[1]).AsNumber(ok_r)));
-      int cn = 1;
-      if (raw_args.size() >= 3 && !raw_args[2].empty()) {
-        bool ok_c = false;
-        cn = static_cast<int>(std::llround(EvalSub(raw_args[2]).AsNumber(ok_c)));
-        if (!ok_c) return FormulaVal::FromErr("#VALUE!");
-      }
-      if (!ok_r || rn < 1 || cn < 1) return FormulaVal::FromErr("#REF!");
-      const std::uint32_t rr = rng.r1 + static_cast<std::uint32_t>(rn - 1);
-      const std::uint32_t cc = rng.c1 + static_cast<std::uint32_t>(cn - 1);
-      if (rr > rng.r2 || cc > rng.c2) return FormulaVal::FromErr("#REF!");
-      return EvalCellRef(rng.sheet, rr, cc);
-    }
-
-    if (fn == "match") {
-      if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
-      const FormulaVal needle = EvalSub(raw_args[0]);
-      if (needle.IsError()) return needle;
-      const CellRangeSpec rng = ParseRangeSpec(raw_args[1]);
-      if (!rng.valid || !rng.sheet) return FormulaVal::FromErr("#REF!");
-      int match_type = 1;
-      if (raw_args.size() >= 3 && !raw_args[2].empty()) {
-        bool ok = false;
-        match_type = static_cast<int>(std::llround(EvalSub(raw_args[2]).AsNumber(ok)));
-        if (!ok) return FormulaVal::FromErr("#VALUE!");
-      }
-      const bool by_row = (rng.r2 - rng.r1) >= (rng.c2 - rng.c1);
-      const std::uint32_t n = by_row ? (rng.r2 - rng.r1 + 1) : (rng.c2 - rng.c1 + 1);
-      std::optional<std::uint32_t> best;
-      for (std::uint32_t i = 0; i < n; ++i) {
-        const FormulaVal cv = by_row ? EvalCellRef(rng.sheet, rng.r1 + i, rng.c1) : EvalCellRef(rng.sheet, rng.r1, rng.c1 + i);
-        const int cmp = CompareVals(cv, needle);
-        if (cmp == 0) return FormulaVal::FromNum(static_cast<double>(i + 1));
-        if (match_type > 0 && cmp < 0) best = i + 1;
-        else if (match_type < 0 && cmp > 0) best = i + 1;
-      }
-      if (match_type != 0 && best.has_value()) return FormulaVal::FromNum(static_cast<double>(*best));
-      return FormulaVal::FromErr("#N/A");
-    }
-
-    if (fn == "hlookup") {
-      if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
-      const FormulaVal needle = EvalSub(raw_args[0]);
-      if (needle.IsError()) return needle;
-      const CellRangeSpec tbl = ParseRangeSpec(raw_args[1]);
-      if (!tbl.valid || !tbl.sheet) return FormulaVal::FromErr("#REF!");
-      bool ok_ri = false;
-      const int row_idx = static_cast<int>(std::llround(EvalSub(raw_args[2]).AsNumber(ok_ri)));
-      if (!ok_ri || row_idx < 1 || tbl.r1 + static_cast<std::uint32_t>(row_idx - 1) > tbl.r2) {
-        return FormulaVal::FromErr("#REF!");
-      }
-      const std::uint32_t ret_row = tbl.r1 + static_cast<std::uint32_t>(row_idx - 1);
-      bool approx = false;
-      if (raw_args.size() >= 4 && !raw_args[3].empty()) approx = EvalSub(raw_args[3]).AsBool();
-      std::optional<std::uint32_t> best_col;
-      for (std::uint32_t c = tbl.c1; c <= tbl.c2; ++c) {
-        const int cmp = CompareVals(EvalCellRef(tbl.sheet, tbl.r1, c), needle);
-        if (cmp == 0) return EvalCellRef(tbl.sheet, ret_row, c);
-        if (approx && cmp < 0) best_col = c;
-      }
-      if (approx && best_col.has_value()) return EvalCellRef(tbl.sheet, ret_row, *best_col);
-      return FormulaVal::FromErr("#N/A");
-    }
-
     if (fn == "mid") {
       if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
       const FormulaVal sv = EvalSub(raw_args[0]);
@@ -2603,6 +2510,71 @@ private:
       const std::size_t cp_pos = static_cast<std::size_t>(it - starts.begin());
       return FormulaVal::FromNum(static_cast<double>(cp_pos + 1));
     }
+    // String functions: CONCAT / CONCATENATE / LEFT / RIGHT / LEN / UPPER / LOWER
+    if (fn == "concat" || fn == "concatenate") {
+      std::string out;
+      for (std::string_view arg : raw_args) {
+        if (arg.find(':') != std::string_view::npos) {
+          const CellRangeSpec rng = ParseRangeSpec(arg);
+          if (!rng.valid || !rng.sheet) return FormulaVal::FromErr("#REF!");
+          if (RangeExceedsLimit(rng)) return FormulaVal::FromErr("#VALUE!");
+          for (std::uint32_t r = rng.r1; r <= rng.r2; ++r) {
+            for (std::uint32_t c = rng.c1; c <= rng.c2; ++c) {
+              const FormulaVal cv = EvalCellRef(rng.sheet, r, c);
+              if (cv.IsError()) return cv;
+              const std::string s = cv.AsString();
+              if (out.size() + s.size() > kMaxFormulaStringBytes) return FormulaVal::FromErr("#VALUE!");
+              out += s;
+            }
+          }
+        } else {
+          const FormulaVal v = EvalSub(arg);
+          if (v.IsError()) return v;
+          const std::string s = v.AsString();
+          if (out.size() + s.size() > kMaxFormulaStringBytes) return FormulaVal::FromErr("#VALUE!");
+          out += s;
+        }
+      }
+      return FormulaVal::FromStr(std::move(out));
+    }
+    if (fn == "left" || fn == "right") {
+      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
+      const FormulaVal sv = EvalSub(raw_args[0]);
+      if (sv.IsError()) return sv;
+      const std::string s = sv.AsString();
+      std::size_t n = 1;
+      if (raw_args.size() >= 2) {
+        bool ok = false;
+        const int nv = static_cast<int>(std::llround(EvalSub(raw_args[1]).AsNumber(ok)));
+        if (!ok || nv < 0) return FormulaVal::FromErr("#VALUE!");
+        n = static_cast<std::size_t>(nv);
+      }
+      const auto starts = Utf8CodepointStarts(s);
+      if (n >= starts.size()) return FormulaVal::FromStr(s);
+      if (fn == "left") return FormulaVal::FromStr(Utf8CodepointSubstr(s, 0, n));
+      return FormulaVal::FromStr(Utf8CodepointSubstr(s, starts.size() - n, n));
+    }
+    if (fn == "len") {
+      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
+      const FormulaVal sv = EvalSub(raw_args[0]);
+      if (sv.IsError()) return sv;
+      return FormulaVal::FromNum(static_cast<double>(Utf8CodepointCount(sv.AsString())));
+    }
+    if (fn == "upper" || fn == "lower") {
+      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
+      const FormulaVal sv = EvalSub(raw_args[0]);
+      if (sv.IsError()) return sv;
+      std::string s = sv.AsString();
+      for (char& ch : s) {
+        const unsigned char u = static_cast<unsigned char>(ch);
+        ch = static_cast<char>(fn == "upper" ? std::toupper(u) : std::tolower(u));
+      }
+      return FormulaVal::FromStr(std::move(s));
+    }
+    return std::nullopt;
+  }
+
+  std::optional<FormulaVal> EvalTextSearch(const std::string& fn, const std::vector<std::string_view>& raw_args) {
     if (fn == "textbefore" || fn == "textafter") {
       if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
       const FormulaVal tv = EvalSub(raw_args[0]);
@@ -2899,6 +2871,158 @@ private:
       }
       return FormulaVal::FromStr(std::move(out));
     }
+    return std::nullopt;
+  }
+
+  std::optional<FormulaVal> EvalStatistics(const std::string& fn, const std::vector<std::string_view>& raw_args) {
+    // Multi-criteria conditional stats: AVERAGEIFS / MAXIFS / MINIFS
+    if (fn == "averageifs" || fn == "maxifs" || fn == "minifs") {
+      if (raw_args.size() < 3 || (raw_args.size() % 2) == 0) return FormulaVal::FromErr("#VALUE!");
+      const CellRangeSpec target_rng = ParseRangeSpec(raw_args[0]);
+      if (!target_rng.valid || !target_rng.sheet) return FormulaVal::FromErr("#REF!");
+      if (RangeExceedsLimit(target_rng)) return FormulaVal::FromErr("#VALUE!");
+      std::vector<std::pair<CellRangeSpec, FormulaVal>> pairs;
+      for (std::size_t i = 1; i + 1 < raw_args.size(); i += 2) {
+        const CellRangeSpec cr = ParseRangeSpec(raw_args[i]);
+        if (!cr.valid || !cr.sheet) return FormulaVal::FromErr("#REF!");
+        pairs.emplace_back(cr, EvalSub(raw_args[i + 1]));
+      }
+      std::vector<double> matched;
+      for (std::uint32_t dr = 0; dr <= (target_rng.r2 - target_rng.r1); ++dr) {
+        for (std::uint32_t dc = 0; dc <= (target_rng.c2 - target_rng.c1); ++dc) {
+          bool ok = true;
+          for (const auto& [cr, cv] : pairs) {
+            if (!MatchCriteriaAt(cr.sheet, cr.r1 + dr, cr.c1 + dc, cv)) { ok = false; break; }
+          }
+          if (!ok) continue;
+          const FormulaVal tv = EvalCellRef(target_rng.sheet, target_rng.r1 + dr, target_rng.c1 + dc);
+          if (tv.kind == FormulaVal::Kind::Number) matched.push_back(tv.num);
+        }
+      }
+      if (matched.empty()) {
+        return fn == "averageifs" ? FormulaVal::FromErr("#DIV/0!") : FormulaVal::FromNum(0.0);
+      }
+      if (fn == "maxifs") return FormulaVal::FromNum(*std::max_element(matched.begin(), matched.end()));
+      if (fn == "minifs") return FormulaVal::FromNum(*std::min_element(matched.begin(), matched.end()));
+      double s = 0.0;
+      for (double v : matched) s += v;
+      return FormulaVal::FromNum(s / static_cast<double>(matched.size()));
+    }
+    // Order & ranking stats: LARGE / SMALL / RANK / PERCENTILE
+    if (fn == "large" || fn == "small" || fn == "percentile") {
+      if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
+      const CellRangeSpec rng = ParseRangeSpec(raw_args[0]);
+      if (!rng.valid || !rng.sheet) return FormulaVal::FromErr("#REF!");
+      auto vals = ReadRangeNumbers(rng);
+      if (vals.empty()) return FormulaVal::FromErr("#NUM!");
+      std::sort(vals.begin(), vals.end());
+      bool ok = false;
+      const double k = EvalSub(raw_args[1]).AsNumber(ok);
+      if (!ok) return FormulaVal::FromErr("#VALUE!");
+      if (fn == "percentile") {
+        if (k < 0.0 || k > 1.0) return FormulaVal::FromErr("#NUM!");
+        const double pos = k * static_cast<double>(vals.size() - 1);
+        const std::size_t lo = static_cast<std::size_t>(std::floor(pos));
+        const std::size_t hi = std::min(vals.size() - 1, lo + 1);
+        const double frac = pos - static_cast<double>(lo);
+        return FormulaVal::FromNum(vals[lo] * (1.0 - frac) + vals[hi] * frac);
+      }
+      const int ki = static_cast<int>(std::llround(k));
+      if (ki < 1 || static_cast<std::size_t>(ki) > vals.size()) return FormulaVal::FromErr("#NUM!");
+      return FormulaVal::FromNum(fn == "small" ? vals[static_cast<std::size_t>(ki - 1)]
+                                               : vals[vals.size() - static_cast<std::size_t>(ki)]);
+    }
+    if (fn == "rank") {
+      if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
+      bool ok = false;
+      const double target = EvalSub(raw_args[0]).AsNumber(ok);
+      if (!ok) return FormulaVal::FromErr("#VALUE!");
+      const CellRangeSpec rng = ParseRangeSpec(raw_args[1]);
+      if (!rng.valid || !rng.sheet) return FormulaVal::FromErr("#REF!");
+      bool ascending = false;
+      if (raw_args.size() >= 3 && !raw_args[2].empty()) ascending = EvalSub(raw_args[2]).AsBool();
+      auto vals = ReadRangeNumbers(rng);
+      std::size_t rank = 1;
+      bool found = false;
+      for (double v : vals) {
+        if (std::fabs(v - target) < 1e-12) found = true;
+        else if (ascending ? (v < target) : (v > target)) ++rank;
+      }
+      return found ? FormulaVal::FromNum(static_cast<double>(rank)) : FormulaVal::FromErr("#N/A");
+    }
+    if (fn == "sumifs" || fn == "countifs" || fn == "averageif") {
+      if (fn == "averageif") {
+        if (raw_args.size() < 2) return FormulaVal::FromErr("#VALUE!");
+        const CellRangeSpec cr = ParseRangeSpec(raw_args[0]);
+        if (!cr.valid || !cr.sheet) return FormulaVal::FromErr("#REF!");
+        if (RangeExceedsLimit(cr)) return FormulaVal::FromErr("#VALUE!");
+        const FormulaVal crit = EvalSub(raw_args[1]);
+        if (crit.IsError()) return crit;
+        CellRangeSpec ar = cr;
+        if (raw_args.size() >= 3 && !raw_args[2].empty()) {
+          ar = ParseRangeSpec(raw_args[2]);
+          if (!ar.valid || !ar.sheet) return FormulaVal::FromErr("#REF!");
+        }
+        double sum = 0.0;
+        std::size_t hits = 0;
+        for (std::uint32_t dr = 0; dr <= (cr.r2 - cr.r1); ++dr) {
+          for (std::uint32_t dc = 0; dc <= (cr.c2 - cr.c1); ++dc) {
+            if (!MatchCriteriaAt(cr.sheet, cr.r1 + dr, cr.c1 + dc, crit)) continue;
+            const FormulaVal av = EvalCellRef(ar.sheet, ar.r1 + dr, ar.c1 + dc);
+            if (av.IsError()) return av;
+            if (av.kind == FormulaVal::Kind::Number) {
+              sum += av.num;
+              ++hits;
+            }
+          }
+        }
+        if (hits == 0) return FormulaVal::FromErr("#DIV/0!");
+        return FormulaVal::FromNum(sum / static_cast<double>(hits));
+      }
+      const bool is_sum = (fn == "sumifs");
+      const std::size_t min_args = is_sum ? 3 : 2;
+      if (raw_args.size() < min_args || ((raw_args.size() - (is_sum ? 1 : 0)) % 2 != 0)) {
+        return FormulaVal::FromErr("#VALUE!");
+      }
+      CellRangeSpec sum_rng;
+      std::size_t start = 0;
+      if (is_sum) {
+        sum_rng = ParseRangeSpec(raw_args[0]);
+        if (!sum_rng.valid || !sum_rng.sheet) return FormulaVal::FromErr("#REF!");
+        start = 1;
+      }
+      std::vector<std::pair<CellRangeSpec, FormulaVal>> pairs;
+      for (std::size_t i = start; i + 1 < raw_args.size(); i += 2) {
+        CellRangeSpec r = ParseRangeSpec(raw_args[i]);
+        if (!r.valid || !r.sheet) return FormulaVal::FromErr("#REF!");
+        FormulaVal cv = EvalSub(raw_args[i + 1]);
+        if (cv.IsError()) return cv;
+        pairs.emplace_back(r, std::move(cv));
+      }
+      const CellRangeSpec& base = is_sum ? sum_rng : pairs.front().first;
+      if (RangeExceedsLimit(base)) return FormulaVal::FromErr("#VALUE!");
+      double total = 0.0;
+      std::size_t hits = 0;
+      for (std::uint32_t dr = 0; dr <= (base.r2 - base.r1); ++dr) {
+        for (std::uint32_t dc = 0; dc <= (base.c2 - base.c1); ++dc) {
+          bool ok = true;
+          for (const auto& [pr, pv] : pairs) {
+            if (!MatchCriteriaAt(pr.sheet, pr.r1 + dr, pr.c1 + dc, pv)) {
+              ok = false;
+              break;
+            }
+          }
+          if (!ok) continue;
+          ++hits;
+          if (is_sum) {
+            const FormulaVal sv = EvalCellRef(sum_rng.sheet, sum_rng.r1 + dr, sum_rng.c1 + dc);
+            if (sv.IsError()) return sv;
+            if (sv.kind == FormulaVal::Kind::Number) total += sv.num;
+          }
+        }
+      }
+      return FormulaVal::FromNum(is_sum ? total : static_cast<double>(hits));
+    }
     if (fn == "sumproduct") {
       if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
       std::vector<std::vector<double>> vecs;
@@ -2962,102 +3086,6 @@ private:
       }
       return FormulaVal::FromNum(fn == "countif" ? static_cast<double>(hits) : total);
     }
-
-    // VLOOKUP(lookup_val, table_array, col_index_num, [range_lookup])
-    if (fn == "vlookup") {
-      if (raw_args.size() < 3) return FormulaVal::FromErr("#VALUE!");
-      const FormulaVal needle = EvalSub(raw_args[0]);
-      if (needle.IsError()) return needle;
-      const CellRangeSpec tbl = ParseRangeSpec(raw_args[1]);
-      if (!tbl.valid || !tbl.sheet) return FormulaVal::FromErr("#REF!");
-      const FormulaVal col_v = EvalSub(raw_args[2]);
-      if (col_v.IsError()) return col_v;
-      bool ok_ci = false;
-      const int col_idx = static_cast<int>(std::llround(col_v.AsNumber(ok_ci)));
-      if (!ok_ci || col_idx < 1 || tbl.c1 + static_cast<std::uint32_t>(col_idx - 1) > tbl.c2) {
-        return FormulaVal::FromErr("#REF!");
-      }
-      const std::uint32_t ret_col = tbl.c1 + static_cast<std::uint32_t>(col_idx - 1);
-      bool approx = false;
-      if (raw_args.size() >= 4 && !raw_args[3].empty()) {
-        const FormulaVal rl = EvalSub(raw_args[3]);
-        approx = rl.AsBool();
-      }
-      std::optional<std::uint32_t> best_row;
-      for (std::uint32_t r = tbl.r1; r <= tbl.r2; ++r) {
-        const FormulaVal key = EvalCellRef(tbl.sheet, r, tbl.c1);
-        const int cmp = CompareVals(key, needle);
-        if (cmp == 0) {
-          return EvalCellRef(tbl.sheet, r, ret_col);
-        }
-        if (approx && cmp < 0) best_row = r;
-      }
-      if (approx && best_row.has_value()) return EvalCellRef(tbl.sheet, *best_row, ret_col);
-      return FormulaVal::FromErr("#N/A");
-    }
-
-    // String functions: CONCAT / CONCATENATE / LEFT / RIGHT / LEN / UPPER / LOWER
-    if (fn == "concat" || fn == "concatenate") {
-      std::string out;
-      for (std::string_view arg : raw_args) {
-        if (arg.find(':') != std::string_view::npos) {
-          const CellRangeSpec rng = ParseRangeSpec(arg);
-          if (!rng.valid || !rng.sheet) return FormulaVal::FromErr("#REF!");
-          if (RangeExceedsLimit(rng)) return FormulaVal::FromErr("#VALUE!");
-          for (std::uint32_t r = rng.r1; r <= rng.r2; ++r) {
-            for (std::uint32_t c = rng.c1; c <= rng.c2; ++c) {
-              const FormulaVal cv = EvalCellRef(rng.sheet, r, c);
-              if (cv.IsError()) return cv;
-              const std::string s = cv.AsString();
-              if (out.size() + s.size() > kMaxFormulaStringBytes) return FormulaVal::FromErr("#VALUE!");
-              out += s;
-            }
-          }
-        } else {
-          const FormulaVal v = EvalSub(arg);
-          if (v.IsError()) return v;
-          const std::string s = v.AsString();
-          if (out.size() + s.size() > kMaxFormulaStringBytes) return FormulaVal::FromErr("#VALUE!");
-          out += s;
-        }
-      }
-      return FormulaVal::FromStr(std::move(out));
-    }
-    if (fn == "left" || fn == "right") {
-      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
-      const FormulaVal sv = EvalSub(raw_args[0]);
-      if (sv.IsError()) return sv;
-      const std::string s = sv.AsString();
-      std::size_t n = 1;
-      if (raw_args.size() >= 2) {
-        bool ok = false;
-        const int nv = static_cast<int>(std::llround(EvalSub(raw_args[1]).AsNumber(ok)));
-        if (!ok || nv < 0) return FormulaVal::FromErr("#VALUE!");
-        n = static_cast<std::size_t>(nv);
-      }
-      const auto starts = Utf8CodepointStarts(s);
-      if (n >= starts.size()) return FormulaVal::FromStr(s);
-      if (fn == "left") return FormulaVal::FromStr(Utf8CodepointSubstr(s, 0, n));
-      return FormulaVal::FromStr(Utf8CodepointSubstr(s, starts.size() - n, n));
-    }
-    if (fn == "len") {
-      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
-      const FormulaVal sv = EvalSub(raw_args[0]);
-      if (sv.IsError()) return sv;
-      return FormulaVal::FromNum(static_cast<double>(Utf8CodepointCount(sv.AsString())));
-    }
-    if (fn == "upper" || fn == "lower") {
-      if (raw_args.empty()) return FormulaVal::FromErr("#VALUE!");
-      const FormulaVal sv = EvalSub(raw_args[0]);
-      if (sv.IsError()) return sv;
-      std::string s = sv.AsString();
-      for (char& ch : s) {
-        const unsigned char u = static_cast<unsigned char>(ch);
-        ch = static_cast<char>(fn == "upper" ? std::toupper(u) : std::tolower(u));
-      }
-      return FormulaVal::FromStr(std::move(s));
-    }
-
     // COUNTA counts non-empty cells across ranges (incl. 3D) & scalar/array args
     if (fn == "counta") {
       std::size_t cnt = 0;
@@ -3167,7 +3195,10 @@ private:
       const double var = sq / denom;
       return FormulaVal::FromNum((op == 7 || op == 8) ? std::sqrt(var) : var);
     }
+    return std::nullopt;
+  }
 
+  FormulaVal EvalNumeric(const std::string& fn, const std::vector<std::string_view>& raw_args) {
     // Numeric / aggregate functions (supports 3D sheet ranges, whole-col/row, spill #, and array expressions)
     std::vector<double> nums;
     for (std::string_view arg : raw_args) {
@@ -3260,17 +3291,6 @@ private:
       if (std::fabs(nums[1]) < 1e-18) return FormulaVal::FromErr("#DIV/0!");
       return FormulaVal::FromNum(nums[0] - nums[1] * std::floor(nums[0] / nums[1]));
     }
-    if (fn == "pmt" && nums.size() >= 3) {
-      const double rate = nums[0];
-      const double nper = nums[1];
-      const double pv = nums[2];
-      const double fv = (nums.size() >= 4) ? nums[3] : 0.0;
-      if (std::fabs(nper) < 1e-12) return FormulaVal::FromErr("#NUM!");
-      if (std::fabs(rate) < 1e-12) return FormulaVal::FromNum(-(pv + fv) / nper);
-      const double pow_v = std::pow(1.0 + rate, nper);
-      if (!std::isfinite(pow_v) || std::fabs(pow_v - 1.0) < 1e-18) return FormulaVal::FromErr("#NUM!");
-      return FormulaVal::FromNum(-(pv * pow_v + fv) * rate / (pow_v - 1.0));
-    }
     if (fn == "npv" && nums.size() >= 2) {
       const double rate = nums[0];
       if (std::fabs(1.0 + rate) < 1e-15) return FormulaVal::FromErr("#DIV/0!");
@@ -3336,20 +3356,6 @@ private:
     if (fn == "floor" && nums.size() >= 2) {
       if (std::fabs(nums[1]) < 1e-18) return FormulaVal::FromErr("#DIV/0!");
       return FormulaVal::FromNum(std::floor(nums[0] / nums[1]) * nums[1]);
-    }
-    if (fn == "fv" && nums.size() >= 3) {
-      const double rate = nums[0], nper = nums[1], pmt = nums[2];
-      const double pv = nums.size() >= 4 ? nums[3] : 0.0;
-      if (std::fabs(rate) < 1e-12) return FormulaVal::FromNum(-(pv + pmt * nper));
-      const double pow_v = std::pow(1.0 + rate, nper);
-      return FormulaVal::FromNum(-(pv * pow_v + pmt * (pow_v - 1.0) / rate));
-    }
-    if (fn == "pv" && nums.size() >= 3) {
-      const double rate = nums[0], nper = nums[1], pmt = nums[2];
-      const double fv = nums.size() >= 4 ? nums[3] : 0.0;
-      if (std::fabs(rate) < 1e-12) return FormulaVal::FromNum(-(fv + pmt * nper));
-      const double pow_v = std::pow(1.0 + rate, nper);
-      return FormulaVal::FromNum(-(fv + pmt * (pow_v - 1.0) / rate) / pow_v);
     }
     if (fn == "sln" && nums.size() >= 3) {
       if (std::fabs(nums[2]) < 1e-12) return FormulaVal::FromErr("#DIV/0!");
