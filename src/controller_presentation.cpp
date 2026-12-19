@@ -1,5 +1,6 @@
 #include "internal/controller_impl.h"
 #include "internal/rich_text.h"
+#include "internal/text_util.h"
 #include "internal/document_text.h"
 #include "internal/video.h"
 
@@ -1085,6 +1086,55 @@ bool PresentationController::AddShape(SlideShapeKind kind, std::string text,
   impl_->NotifyDocChanged();
   return true;
 }
+
+namespace internal {
+
+const std::optional<SlideTextEdit>& ControllerAccess::SlideEdit(const OfficeController& ctrl) {
+  (void)ctrl.impl_->ObserveUi();
+  return ctrl.impl_->slide_edit;
+}
+
+void ControllerAccess::SetSlideEdit(const OfficeController& ctrl, std::optional<SlideTextEdit> edit) {
+  auto& state = *ctrl.impl_;
+  if (state.slide_edit == edit) return;
+  state.typing_coalesce_active = false;
+  state.slide_edit = std::move(edit);
+  state.NotifyUiChanged();
+}
+
+const std::vector<OfficeParagraph>* ControllerAccess::SlideParagraphs(const OfficeController& ctrl) {
+  const auto& edit = SlideEdit(ctrl);
+  const auto* doc = ctrl.Document();
+  const auto* deck = doc ? doc->AsPresentation() : nullptr;
+  if (!edit || !deck || edit->slide >= deck->slides.size()) return nullptr;
+  const auto& elements = deck->slides[edit->slide].elements;
+  if (edit->element >= elements.size()) return nullptr;
+  return &elements[edit->element].paragraphs;
+}
+
+bool ControllerAccess::ReplaceSlideText(const OfficeController& ctrl, TextRange range, std::string_view text,
+                                        bool soft_break, bool typing) {
+  auto& state = *ctrl.impl_;
+  if (!SlideParagraphs(ctrl) || range.start < 0 || range.start > range.end) return false;
+  if (range.start == range.end && text.empty()) return true;
+  auto& edit = *state.slide_edit;
+  typing = typing && range.start == range.end && text.find_first_of("\r\n") == std::string_view::npos;
+  if (typing && state.CanCoalesceTyping(edit.element, range.start)) state.DetachForCoalescedTyping();
+  else state.PushUndoAndDetach(true);
+  auto& slide = state.doc->AsPresentation()->slides[edit.slide];
+  auto& element = slide.elements[edit.element];
+  const auto style = soft_break ? ParagraphBreakStyle::SoftBreak : ParagraphBreakStyle::Inherit;
+  ReplaceNestedRange(element.paragraphs, style, range.start, range.end, text, edit.typing_style);
+  if (element.kind == SlideElementKind::Title) slide.title = element.PlainText();
+  const auto caret = range.start + static_cast<TextOffset>(WordReplacementUtf16Length(text));
+  edit.selection = {caret, caret};
+  if (typing) state.MarkTyping(edit.element, caret);
+  state.dirty = true;
+  state.NotifyDocChanged();
+  return true;
+}
+
+} // namespace internal
 
 bool PresentationController::EditElementText(std::size_t element_index, std::string text) const {
   if (!impl_->doc || !impl_->doc->AsPresentation()) return false;

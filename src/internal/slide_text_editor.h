@@ -1,5 +1,7 @@
 #pragma once
 
+#include "internal/controller_access.h"
+
 #include <huxerui/office/controller.h>
 #include <huxerui/paint.h>
 #include <huxerui/text_input.h>
@@ -27,7 +29,13 @@ public:
 
   void Paint(PaintContext& paint) const;
 
-  bool Contains(Point stage_point) const;
+  bool Contains(Point stage_point, float inset = 0) const;
+
+  void Reflow(std::span<const OfficeParagraph> paragraphs);
+
+  std::optional<TextSelection> selection;
+  std::optional<TextRange> composition;
+  bool show_caret = true;
 
   const std::string* LinkAt(Point stage_point) const;
 
@@ -40,6 +48,8 @@ public:
   TextOffset AdjacentOffset(TextOffset offset, bool forward) const;
 
   TextRange LineRange(TextPosition position) const;
+
+  TextPosition Vertical(TextPosition position, bool down) const;
 
   Rect ToStage(Rect rect) const;
 
@@ -69,11 +79,92 @@ private:
 };
 
 struct SlideTextScene {
-  std::vector<std::optional<SlideTextLayout>> elements;
+  std::vector<std::shared_ptr<SlideTextLayout>> elements;
 
-  const SlideTextLayout* Find(std::size_t index) const {
-    return index < elements.size() && elements[index] ? &*elements[index] : nullptr;
+  std::shared_ptr<SlideTextLayout> Find(std::size_t index) const {
+    return index < elements.size() ? elements[index] : nullptr;
   }
+};
+
+class SlideTextClient final : public TextInputClient, public TextSelectionClient {
+public:
+  explicit SlideTextClient(OfficeController controller);
+
+  void Attach(std::shared_ptr<SlideTextLayout> layout, Point origin);
+
+  bool Active() const;
+
+  void Close();
+
+  bool Contains(Point position) const;
+
+  void PlaceCaret(Point position, bool extend);
+
+  bool Tick(double seconds, bool focused);
+
+  TextInputConfiguration Configuration() const override;
+
+  TextInputState State() const override;
+
+  TextInputState BeginTextInput(TextInputSessionId session) override;
+
+  void EndTextInput(TextInputSessionId session, TextInputEndReason reason) override;
+
+  TextInputApplyResult ApplyTextInput(const TextInputCommandBatch& batch) override;
+
+  TextInputContext QueryTextInputContext(TextInputSessionId id, TextOffset start, TextOffset length) const override;
+
+  TextInputGeometry QueryTextInputGeometry(TextInputSessionId id, TextRange range) const override;
+
+  TextInputPositionResult QueryTextInputPosition(TextInputSessionId id, Point point) const override;
+
+  TextInputKeyResult HandleTextKey(const KeyEvent& event) override;
+
+  bool ClearSelection() override;
+
+  bool SelectWord(Point position) override;
+
+  bool ExtendSelection(Point position, bool start_handle) override;
+
+  std::optional<TextSelectionGeometry> QuerySelectionGeometry() const override;
+
+  Color SelectionHandleColor() const noexcept override;
+
+private:
+  struct Composition {
+    TextRange original;
+    TextRange current;
+    TextSelection selection;
+    std::vector<OfficeParagraph> paragraphs;
+    std::uint64_t revision;
+  };
+
+  TextSelection Selection() const;
+
+  void Select(TextSelection selection);
+
+  void Update();
+
+  bool Replace(TextRange range, std::string_view text, bool soft = false, bool typing = false);
+
+  bool Apply(const TextInputCommand& command);
+
+  void CancelComposition();
+
+  Point Local(Point position) const;
+
+  Rect NodeRect(Rect rect) const;
+
+  bool Valid(TextOffset offset) const;
+
+  OfficeController controller_;
+  std::shared_ptr<SlideTextLayout> layout_;
+  Point origin_;
+  TextInputSessionId session_ = 0;
+  std::uint64_t revision_ = 0;
+  std::uint64_t content_revision_ = 0;
+  std::optional<Composition> composition_;
+  double elapsed_ = 0;
 };
 
 } // namespace huxerui::office::internal

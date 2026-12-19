@@ -1009,6 +1009,102 @@ TEST_CASE("Slide text geometry maps list markers, rotated links and line breaks 
   }
 }
 
+View RichSlideStage() {
+  editor = UseOfficeController();
+  if (!editor.Document()) {
+    auto deck = OfficeDocument::CreatePresentation();
+    auto& slide = deck.AsPresentation()->slides.front();
+    slide.elements.clear();
+    SlideElement el;
+    el.kind = SlideElementKind::Title;
+    el.x_pt = 80;
+    el.y_pt = 100;
+    el.width_pt = 640;
+    el.height_pt = 220;
+    el.font_size_pt = 32;
+    el.align = ParagraphAlign::Left;
+    el.paragraphs = {{.runs = {{.text = "Alpha ", .bold = true, .color_rgb = "115599"},
+                               {.text = "Beta", .italic = true, .hyperlink = "#guide"}}}};
+    slide.title = el.PlainText();
+    slide.elements.push_back(std::move(el));
+    editor.Load(std::move(deck));
+  }
+  return SlideStageView(editor);
+}
+
+TEST_CASE("In-place slide editing preserves runs, IME state and undo selection", "[ui][presentation][slide_text]") {
+  Application app(RichSlideStage);
+  UiTest ui(app, {.viewport = {1020, 620}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const auto bounds = ui.Find(UiSelector::Key("office.slide.stage")).One().bounds;
+  auto point = [&](float x) {
+    const float scale = bounds.width / static_cast<float>(editor.Document()->AsPresentation()->slide_width_pt);
+    return Point{bounds.x + x * scale, bounds.y + 210 * scale};
+  };
+  auto slide = []() -> const Slide& { return editor.Document()->AsPresentation()->slides.front(); };
+  const auto original = slide().elements.front().paragraphs;
+  INFO("Stage " << bounds.width << "x" << bounds.height << " at " << bounds.x << "," << bounds.y);
+  ui.TapAt(point(91), {.device_kind = PointerDeviceKind::Mouse});
+  ui.TapAt(point(91), {.device_kind = PointerDeviceKind::Mouse});
+  ui.Pump();
+  auto input = ui.ActiveTextInput();
+  INFO("selected " << editor.Presentation().SelectedElementIndex().has_value() << ", editing " << internal::ControllerAccess::SlideEdit(editor).has_value());
+  REQUIRE(input);
+  CHECK(input->selection.active == 0);
+  CHECK_FALSE(ui.Find(UiSelector::Type<TextField>()).Exists());
+  ui.TapAt(point(500));
+  ui.Pump();
+  REQUIRE(ui.ActiveTextInput());
+  CHECK(ui.ActiveTextInput()->selection.active == 10);
+  ui.Drag(point(92), point(520), {.segments = 4, .pointer = {.device_kind = PointerDeviceKind::Mouse}});
+  ui.Pump();
+  REQUIRE(ui.ActiveTextInput());
+  CHECK(ui.ActiveTextInput()->selection.Range() == TextRange{0, 10});
+  auto send = [&](TextInputCommand command) {
+    REQUIRE(ui.ActiveTextInput());
+    const auto result = ui.SendTextInput({ui.ActiveTextInput()->session_id, {std::move(command)}});
+    REQUIRE(result.result_code == TextInputResultCode::Ok);
+    ui.Pump();
+  };
+  send({.kind = TextInputCommandKind::BeginComposition});
+  send({.kind = TextInputCommandKind::UpdateComposition, .text = "zhong"});
+  CHECK(slide().elements.front().paragraphs == original);
+  CHECK_FALSE(editor.CanUndo());
+  send({.kind = TextInputCommandKind::CancelComposition});
+  CHECK(slide().elements.front().paragraphs == original);
+  send({.kind = TextInputCommandKind::SetSelection, .selection_after = TextSelection{2, 2}});
+  send({.kind = TextInputCommandKind::BeginComposition});
+  send({.kind = TextInputCommandKind::UpdateComposition, .text = "zh"});
+  send({.kind = TextInputCommandKind::CommitText, .text = "\u4e2d"});
+  CHECK(slide().title == "Al\u4e2dpha Beta");
+  CHECK(slide().elements.front().paragraphs.front().runs.back().hyperlink == "#guide");
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  REQUIRE(ui.ActiveTextInput());
+  CHECK(ui.ActiveTextInput()->selection.active == 2);
+  CHECK(slide().elements.front().paragraphs == original);
+  ui.PressKey(Key::Y, {.control = true});
+  ui.Pump();
+  CHECK(ui.ActiveTextInput()->selection.active == 3);
+  send({.kind = TextInputCommandKind::CommitText, .text = "\U0001F600"});
+  ui.PressKey(Key::Backspace);
+  ui.Pump();
+  CHECK(slide().title == "Al\u4e2dpha Beta");
+  ui.PressKey(Key::Enter, {.shift = true});
+  ui.Pump();
+  CHECK(slide().elements.front().paragraphs.size() == 1);
+  ui.PressKey(Key::Enter);
+  ui.Pump();
+  CHECK(slide().elements.front().paragraphs.size() == 2);
+  ui.PressKey(Key::Escape);
+  ui.Pump();
+  CHECK_FALSE(ui.ActiveTextInput());
+  REQUIRE(editor.Presentation().SelectedElementIndex() == 0);
+  ui.PressKey(Key::Delete);
+  ui.Pump();
+  CHECK(slide().elements.empty());
+}
+
 void TestPptInlineEditCaretClickAndTypingRegression() {
   auto deck = OfficeDocument::CreatePresentation("InlineDeck");
   auto& pres = *deck.AsPresentation();
@@ -1036,7 +1132,6 @@ void TestPptInlineEditCaretClickAndTypingRegression() {
       stage.y + stage.height * static_cast<float>((120.0 + 90.0) / pres.slide_height_pt),
   };
 
-  // Double-tap element to enter inline TextField editing
   ui.TapAt(box_center);
   ui.TapAt(box_center);
   ui.Pump();
@@ -1044,7 +1139,6 @@ void TestPptInlineEditCaretClickAndTypingRegression() {
   EXPECT(input.has_value());
   if (!input) return;
 
-  // Clicking inside the inline TextField to move the caret must keep editing active
   ui.TapAt({box_center.x - 40.0F, box_center.y});
   ui.Pump();
   auto after_click = ui.ActiveTextInput();

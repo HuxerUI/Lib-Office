@@ -15,7 +15,26 @@ enum class WordRulerHandle {
   LeftMargin, RightMargin, TopMargin, BottomMargin, FirstLine, LeftIndent, RightIndent,
 };
 
+struct SlideTextEdit {
+  std::size_t slide = 0;
+  std::size_t element = 0;
+  std::optional<std::pair<std::size_t, std::size_t>> cell;
+  TextSelection selection;
+  std::optional<OfficeRun> typing_style;
+
+  bool operator==(const SlideTextEdit&) const = default;
+};
+
 struct ControllerAccess {
+  static const std::optional<SlideTextEdit>& SlideEdit(const OfficeController& ctrl);
+
+  static void SetSlideEdit(const OfficeController& ctrl, std::optional<SlideTextEdit> edit);
+
+  static const std::vector<OfficeParagraph>* SlideParagraphs(const OfficeController& ctrl);
+
+  static bool ReplaceSlideText(const OfficeController& ctrl, TextRange range, std::string_view text,
+                               bool soft_break = false, bool typing = false);
+
   static void BindEvents(const OfficeController& ctrl, EventEmitter events);
 
   static void ActivateLink(const OfficeController& ctrl, std::string_view target);

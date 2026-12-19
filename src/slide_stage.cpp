@@ -435,7 +435,7 @@ public:
       const auto rp = ResolveElementRectPt(slide, i, width, height, &pres->master);
       const Rect box{static_cast<float>(rp.x) * scale, static_cast<float>(rp.y) * scale,
                      static_cast<float>(rp.w) * scale, static_cast<float>(rp.h) * scale};
-      scene_.elements[i].emplace(measurer, BuildSlideText(slide, element, box, scale, theme), element.paragraphs,
+      scene_.elements[i] = std::make_shared<SlideTextLayout>(measurer, BuildSlideText(slide, element, box, scale, theme), element.paragraphs,
                                  SlideTransform(box, element.rotation_deg, element.flip_horizontal, element.flip_vertical));
     }
   }
@@ -903,12 +903,26 @@ struct StageSharedState {
   PopupHandle edit_popup;
   State<PointerCursorKind> cursor_kind;
   Point window_origin{};
-  float stage_width = 0.0F;
+  StageText text;
+  std::shared_ptr<SlideTextClient> client;
+  Point origin;
+
+  void BeginText(std::size_t element, std::optional<Point> position) {
+    const auto layout = text.Scene().Find(element);
+    if (!editable || !layout) return;
+    controller.Presentation().SelectElement(element);
+    const auto end = layout->Length();
+    ControllerAccess::SetSlideEdit(controller, SlideTextEdit{
+        .slide = controller.Presentation().ActiveSlideIndex(), .element = element, .selection = {end, end}});
+    client->Attach(layout, origin);
+    if (position) client->PlaceCaret(*position, false);
+    (void)stage_handle.RequestFocus(false);
+  }
+
   std::weak_ptr<const OfficeDocument> stage_document;
   std::size_t stage_slide = 0;
   std::optional<LayerId> active_edit_layer;
   bool inline_edit_active = false;
-  std::function<void(std::size_t, std::size_t, std::string, Rect, float, TextAlign)> open_inline_editor;
   std::function<void(std::size_t, std::size_t, std::size_t, std::size_t, std::string, Rect)> open_table_cell_editor;
   std::function<void()> close_inline_editor;
 };
@@ -962,10 +976,26 @@ public:
     return HitTest(node, point);
   }
 
+  std::shared_ptr<TextInputClient> GetTextInputClient() noexcept override {
+    return shared_->editable && shared_->client->Active() ? shared_->client : nullptr;
+  }
+
+  TextSelectionClient* GetTextSelectionClient() noexcept override {
+    return shared_->editable && shared_->client->Active() ? shared_->client.get() : nullptr;
+  }
+
   PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer& measurer) override {
-    stage_text_.Update(shared_->controller, measurer, node.ContentBounds());
+    shared_->text.Update(shared_->controller, measurer, node.ContentBounds());
     shared_->window_origin = node.LocalToWindow(Point{0.0F, 0.0F});
-    shared_->stage_width = node.ContentBounds().width;
+    const Rect bounds = node.ContentBounds();
+    shared_->origin = {bounds.x, bounds.y};
+    const auto& edit = ControllerAccess::SlideEdit(shared_->controller);
+    shared_->client->Attach(edit ? shared_->text.Scene().Find(edit->element) : nullptr, shared_->origin);
+    const auto revision = shared_->client->State().revision;
+    if (revision != text_revision_) {
+      text_revision_ = revision;
+      dirty_paint_ = true;
+    }
     const std::uint64_t d_rev = ControllerAccess::DocRevision(shared_->controller);
     const std::uint64_t u_rev = ControllerAccess::UiRevision(shared_->controller);
     const bool changed = (d_rev != obs_doc_rev_ || u_rev != obs_ui_rev_ || dirty_paint_);
@@ -979,7 +1009,6 @@ public:
                  doc && doc->AsPresentation() && !doc->AsPresentation()->slides.empty()) {
         const auto& pres = *doc->AsPresentation();
         const std::size_t s_idx = std::min(shared_->controller.Presentation().ActiveSlideIndex(), pres.slides.size() - 1);
-        const Rect bounds = node.ContentBounds();
         const double slide_w = std::max(100.0, pres.slide_width_pt);
         const double slide_h = std::max(100.0, pres.slide_height_pt);
         const float scale = static_cast<float>(bounds.width / slide_w);
@@ -998,10 +1027,13 @@ public:
       InvalidatePaint();
       return {.needs_frame = still_playing};
     }
-    return {.needs_frame = false};
+    if (shared_->client->Tick(frame.delta_time, focused_)) InvalidatePaint();
+    return {.needs_frame = focused_ && shared_->client->Active()};
   }
 
   void OnFocusChanged(ViewNode&, bool focused, bool) override {
+    focused_ = focused;
+    if (!focused) text_drag_.reset();
     if (!focused && drag_pointer_id_) {
       drag_mode_ = StageDragMode::None;
       drag_pointer_id_.reset();
@@ -1020,6 +1052,10 @@ public:
       return;
     }
     last_hover_pos_ = event.position;
+    if (shared_->client->Contains(event.position)) {
+      SetCursor(PointerCursorKind::Text);
+      return;
+    }
     if (drag_pointer_id_) {
       SetCursor(CursorForDragMode(drag_mode_));
       return;
@@ -1088,15 +1124,10 @@ public:
         }
         return;
       }
-      if (IsTextEditableSlideElement(el.kind) && shared_->open_inline_editor) {
-        const float fs = el.font_size_pt.has_value()
-                             ? static_cast<float>(*el.font_size_pt) * scale
-                             : ((el.kind == SlideElementKind::Title) ? 24.0F * scale : 14.0F * scale);
-        TextAlign ta = TextAlign::Leading;
-        if (el.align == ParagraphAlign::Center || el.kind == SlideElementKind::Shape) ta = TextAlign::Center;
-        else if (el.align == ParagraphAlign::Right) ta = TextAlign::Trailing;
-        shared_->open_inline_editor(s_idx, el_idx, el.PlainText(), to_px(rp),
-                                    std::clamp(fs, 11.0F, 32.0F), ta);
+      if (IsTextEditableSlideElement(el.kind)) {
+        shared_->BeginText(el_idx, pos);
+        last_click_el_.reset();
+        return;
       }
       if (shared_->callbacks.on_double_click_element) {
         shared_->callbacks.on_double_click_element(el_idx, to_px(rp));
@@ -1147,6 +1178,36 @@ public:
     };
 
     const bool is_touch = (event.device_kind == PointerDeviceKind::Touch);
+    auto& client = *shared_->client;
+    if (text_drag_ && event.pointer_id == *text_drag_) {
+      if (event.type == PointerEventType::Move) {
+        client.PlaceCaret(event.position, true);
+        InvalidatePaint();
+      }
+      if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) text_drag_.reset();
+      return PointerResult::Handled;
+    }
+    if (client.Active() && !is_touch && event.type == PointerEventType::Down) {
+      if (client.Contains(event.position) && !event.modifiers.control && !event.modifiers.meta) {
+        (void)shared_->stage_handle.RequestFocus(false);
+        if (event.changed_button == PointerButton::Secondary) return PointerResult::Ignored;
+        const auto now = std::chrono::steady_clock::now();
+        const auto distance = std::hypot(event.position.x - last_text_point_.x, event.position.y - last_text_point_.y);
+        if (now - last_text_click_ < std::chrono::milliseconds(420) && distance < 5) {
+          client.SelectWord(event.position);
+          last_text_click_ = {};
+        } else {
+          client.PlaceCaret(event.position, event.modifiers.shift);
+          last_text_click_ = now;
+          last_text_point_ = event.position;
+        }
+        text_drag_ = event.pointer_id;
+        InvalidatePaint();
+        return PointerResult::Capture;
+      }
+      client.Close();
+      last_click_el_.reset();
+    }
     if (is_touch && event.type == PointerEventType::Down) {
       const bool second_finger =
           (touch_stage_pending_.has_value() && touch_stage_pending_->pointer_id != event.pointer_id) ||
@@ -1246,7 +1307,13 @@ public:
           return PointerResult::Handled;
         }
         (void)shared_->stage_handle.RequestFocus(false);
-        if (p.ctrl_or_meta && stage_text_.Activate(shared_->controller, p.down_pos)) {
+        if (client.Contains(p.down_pos) && !p.ctrl_or_meta) {
+          client.PlaceCaret(p.down_pos, p.shift);
+          InvalidatePaint();
+          return PointerResult::Handled;
+        }
+        if (client.Active()) client.Close();
+        if (p.ctrl_or_meta && shared_->text.Activate(shared_->controller, p.down_pos)) {
           return PointerResult::Handled;
         }
         if (!shared_->editable) return PointerResult::Handled;
@@ -1346,7 +1413,7 @@ public:
         }
 
         // Mouse: Ctrl/Cmd+Click hyperlink defers to Up so Down -> Cancel does not navigate.
-        if ((event.modifiers.control || event.modifiers.meta) && stage_text_.HitTest(event.position) != nullptr) {
+        if ((event.modifiers.control || event.modifiers.meta) && shared_->text.HitTest(event.position) != nullptr) {
           touch_stage_pending_ = TouchStagePending{
               .pointer_id = event.pointer_id,
               .down_pos = event.position,
@@ -1539,7 +1606,7 @@ public:
       return;
     }
     PaintSlideContentWithAnim(labels_, paint, *doc, slide, pres, bounds, skip_live, std::nullopt, -1.0F,
-                              &stage_text_.Scene());
+                              &shared_->text.Scene());
 
     paint.PushClip(bounds);
     paint.PushTransform({.translate_x = bounds.x, .translate_y = bounds.y});
@@ -1619,6 +1686,13 @@ public:
         }
         const Rect sr{static_cast<float>(rp.x) * scale, static_cast<float>(rp.y) * scale,
                       static_cast<float>(rp.w) * scale, static_cast<float>(rp.h) * scale};
+        if (shared_->client->Active() && primary_sel == idx) {
+          const auto& el = slide.elements[idx];
+          paint.PushTransform(SlideTransform(sr, el.rotation_deg, el.flip_horizontal, el.flip_vertical));
+          paint.DrawBorder(sr, ppt_sel, StrokeStyle{.width = 1.0F});
+          paint.PopTransform();
+          continue;
+        }
         paint.DrawBorder(sr, (primary_sel && *primary_sel == idx) ? ppt_sel : handle_stroke,
                          StrokeStyle{.width = (primary_sel && *primary_sel == idx) ? 1.35F : 1.0F});
         if (primary_sel && *primary_sel == idx) {
@@ -1834,7 +1908,11 @@ private:
 
   std::shared_ptr<StageSharedState> shared_;
   SlidePaintLabels labels_;
-  StageText stage_text_;
+  std::optional<std::int64_t> text_drag_;
+  std::chrono::steady_clock::time_point last_text_click_{};
+  Point last_text_point_{};
+  bool focused_ = false;
+  std::uint64_t text_revision_ = 0;
   std::uint64_t obs_doc_rev_ = 0;
   std::uint64_t obs_ui_rev_ = 0;
   bool dirty_paint_ = false;
@@ -2026,7 +2104,7 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
     const Rect r{static_cast<float>(rp.x) * scale, static_cast<float>(rp.y) * scale,
                  static_cast<float>(rp.w) * scale, static_cast<float>(rp.h) * scale};
     PaintSlideElementWithRotation(labels, paint, doc, slide, *draw_el, r, scale, theme, draw_el->rotation_deg,
-                                  scene ? scene->Find(i) : nullptr);
+                                  scene ? scene->Find(i).get() : nullptr);
   }
 
   // Slide Master footer + slide number
@@ -2094,65 +2172,6 @@ void SlideAutoFocusExtension::Update(ViewNode&, const SlideAutoFocusModifier& mo
     token_ = mod.token;
     done_ = false;
   }
-}
-
-[[huxerui::composable]]
-View PopupSlideTextEditor(PopupContext ctx, std::shared_ptr<StageSharedState> shared,
-                          std::size_t slide_index, std::size_t element_index,
-                          std::string initial_text, Rect rect, float font_size, TextAlign align,
-                          std::shared_ptr<bool> finalized) {
-  auto val = UseState(TextEditingValue::FromText(initial_text));
-  auto tf_handle = UseViewHandle();
-  const std::uint64_t cur_key = (static_cast<std::uint64_t>(slide_index) << 32) |
-                                (static_cast<std::uint64_t>(element_index) + 1);
-
-  TextFieldStyle tf = TextFieldStyle::Default();
-  tf.variant = TextFieldVariant::Outlined;
-  tf.show_label = false;
-  tf.text_style = TextStyle{Font::System(font_size), Color::Rgb(24, 32, 46)};
-  tf.caret = Color::Rgb(210, 71, 38);
-  tf.selection = Color::Rgb(210, 71, 38, 0.22F);
-  tf.border_width = 2.0F;
-  tf.focused_border_width = 2.0F;
-  tf.padding = EdgeInsets::Symmetric(6.0F, 4.0F);
-  tf.outlined.background = Color::Rgb(255, 255, 255, 0.96F);
-  tf.outlined.border = Color::Rgb(210, 71, 38);
-  tf.outlined.focused_border = Color::Rgb(210, 71, 38);
-  tf.outlined.corner_radii = CornerRadii{2.0F};
-  tf.outlined.minimum_height = std::max(28.0F, rect.height);
-  ThemeDefinition def;
-  def.Set(std::move(tf));
-
-  return Theme(def,
-               TextField(val)
-                   .Align(align)
-                   .LineLimits(TextFieldLineLimits::MultiLine(1, 8))
-                   .OnChanged([shared, slide_index, element_index, val](const TextEditingValue& v) {
-                     const bool text_changed = val->text != v.text;
-                     val = v;
-                     if (text_changed &&
-                         shared->controller.Presentation().ActiveSlideIndex() == slide_index &&
-                         shared->controller.Presentation().EditElementText(element_index, v.text)) {
-                       shared->stage_document = ControllerAccess::SharedDoc(shared->controller);
-                     }
-                   })
-                   .With(Frame{.width = std::max(96.0F, rect.width),
-                               .height = std::max(32.0F, rect.height)},
-                         tf_handle,
-                         SlideAutoFocusModifier{tf_handle, cur_key})
-                   .On<ViewEvents::KeyDown>([ctx, shared, finalized](const KeyEvent& ev) {
-                     if (ev.key == Key::Escape) {
-                       if (!*finalized) {
-                         *finalized = true;
-                         shared->inline_edit_active = false;
-                         shared->active_edit_layer.reset();
-                       }
-                       (void)ctx.Dismiss();
-                       (void)shared->stage_handle.RequestFocus(false);
-                       return true;
-                     }
-                     return false;
-                   }));
 }
 
 [[huxerui::composable]]
@@ -2236,6 +2255,11 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
       .cursor_kind = cursor_kind,
   }));
   std::shared_ptr<StageSharedState> shared = shared_state;
+  if (!shared->client || shared->controller != controller) {
+    if (shared->client && shared->client->Active()) shared->client->Close();
+    shared->client = std::make_shared<SlideTextClient>(controller);
+  }
+  if (!editable && shared->client->Active()) shared->client->Close();
   shared->controller = controller;
   shared->editable = editable;
   shared->callbacks = std::move(callbacks);
@@ -2256,53 +2280,6 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
       } else {
         s->inline_edit_active = false;
       }
-    };
-  }
-  if (!shared->open_inline_editor) {
-    shared->open_inline_editor = [weak_shared](std::size_t si, std::size_t ei, std::string init_txt,
-                                               Rect rect, float fs, TextAlign ta) {
-      auto s = weak_shared.lock();
-      if (!s || !s->editable) return;
-      if (s->close_inline_editor) s->close_inline_editor();
-
-      auto finalized = std::make_shared<bool>(false);
-      auto layer_box = std::make_shared<std::optional<LayerId>>();
-
-      PopupOptions pop_opts;
-      pop_opts.placement = {AnchorSide::Below, AnchorAlignment::Start};
-      pop_opts.gap = 0.0F;
-      pop_opts.viewport_margin = 4.0F;
-      pop_opts.dismiss_on_outside_press = true;
-      pop_opts.dismiss_on_cancel = true;
-      pop_opts.on_dismiss_request = [weak_shared, finalized, layer_box] {
-        auto st = weak_shared.lock();
-        if (!st) return;
-        if (!*finalized) {
-          *finalized = true;
-          st->inline_edit_active = false;
-          st->active_edit_layer.reset();
-        }
-        if (*layer_box) {
-          (void)st->edit_popup.Dismiss(**layer_box);
-        }
-        (void)st->stage_handle.RequestFocus(false);
-      };
-
-      const Point win_pt{
-          std::max(4.0F, s->window_origin.x + rect.x),
-          std::max(4.0F, s->window_origin.y + rect.y),
-      };
-      s->stage_document = ControllerAccess::SharedDoc(s->controller);
-      s->stage_slide = si;
-      const LayerId lid = s->edit_popup.ShowAt(
-          win_pt,
-          [s, si, ei, init_txt = std::move(init_txt), rect, fs, ta, finalized](PopupContext ctx) -> View {
-            return PopupSlideTextEditor(ctx, s, si, ei, init_txt, rect, fs, ta, finalized);
-          },
-          std::move(pop_opts));
-      *layer_box = lid;
-      s->active_edit_layer = lid;
-      s->inline_edit_active = true;
     };
   }
   if (!shared->open_table_cell_editor) {
@@ -2355,6 +2332,7 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
   }
   Lifecycle([weak_shared] {
     return [weak_shared] {
+      if (auto s = weak_shared.lock(); s && s->client->Active()) s->client->Close();
       if (auto s = weak_shared.lock(); s && s->inline_edit_active && s->close_inline_editor) {
         s->close_inline_editor();
       }
@@ -2393,7 +2371,7 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
         }
       })
       .On<ViewEvents::KeyDown>([shared, controller](const KeyEvent& ev) {
-        if (shared->inline_edit_active) return false;
+        if (shared->inline_edit_active || shared->client->Active()) return false;
         const bool ctrl = (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt;
         if (ev.key == Key::F5) {
           if (ev.modifiers.shift) controller.Presentation().SetPresenting(true);
@@ -2428,19 +2406,8 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
           controller.Presentation().SelectElement(std::nullopt);
           return true;
         }
-        if (ev.key == Key::Enter && IsTextEditableSlideElement(sl.elements[*sel].kind)) {
-          const auto& el = sl.elements[*sel];
-          const float scale = static_cast<float>(shared->stage_width / std::max(100.0, p.slide_width_pt));
-          const RectPt rp = ResolveElementRectPt(sl, *sel, p.slide_width_pt, p.slide_height_pt, &p.master);
-          if (shared->open_inline_editor) {
-            shared->open_inline_editor(
-                si, *sel, el.PlainText(),
-                Rect{static_cast<float>(rp.x) * scale, static_cast<float>(rp.y) * scale,
-                     static_cast<float>(rp.w) * scale, static_cast<float>(rp.h) * scale},
-                std::clamp((el.kind == SlideElementKind::Title ? 24.0F : 14.0F) * scale, 11.0F, 32.0F),
-                (el.align == ParagraphAlign::Center || el.kind == SlideElementKind::Shape)
-                    ? TextAlign::Center : TextAlign::Leading);
-          }
+        if ((ev.key == Key::Enter || ev.key == Key::F2) && IsTextEditableSlideElement(sl.elements[*sel].kind)) {
+          shared->BeginText(*sel, std::nullopt);
           return true;
         }
         if (ev.key == Key::Delete || ev.key == Key::Backspace) {

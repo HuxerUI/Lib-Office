@@ -1,5 +1,7 @@
 #pragma once
 
+#include "internal/controller_access.h"
+
 #include <huxerui/office/view.h>
 #include <huxerui/state.h>
 #include <huxerui/text_input.h>
@@ -46,6 +48,7 @@ struct ControllerImpl {
     std::size_t block;
     std::size_t row;
     std::size_t col;
+    std::optional<SlideTextEdit> slide_edit;
   };
 
   std::vector<HistoryEntry> undo_stack;
@@ -111,6 +114,7 @@ struct ControllerImpl {
   bool page_break_preview = false;
 
   std::size_t active_slide = 0;
+  std::optional<SlideTextEdit> slide_edit;
   std::optional<std::size_t> selected_slide_element;
   std::vector<std::size_t> selected_slide_elements;
   bool show_speaker_notes = true;
@@ -266,7 +270,7 @@ struct ControllerImpl {
   }
 
   HistoryEntry Snapshot() const {
-    return {doc, word_selection, selected_block, selected_table_row, selected_table_col};
+    return {doc, word_selection, selected_block, selected_table_row, selected_table_col, slide_edit};
   }
 
   bool RestoreHistory(std::vector<HistoryEntry>& source, std::vector<HistoryEntry>& destination) {
@@ -281,13 +285,20 @@ struct ControllerImpl {
       selected_block = entry.block;
       selected_table_row = entry.row;
       selected_table_col = entry.col;
+    } else if (doc->AsPresentation()) {
+      slide_edit = std::move(entry.slide_edit);
+      if (slide_edit) {
+        active_slide = slide_edit->slide;
+        selected_slide_element = slide_edit->element;
+        selected_slide_elements = {slide_edit->element};
+      }
     }
     dirty = true;
     NotifyDocChanged();
     return true;
   }
 
-  bool CanCoalesceWordTyping(std::size_t block, std::size_t utf16) const {
+  bool CanCoalesceTyping(std::size_t block, std::size_t utf16) const {
     if (!typing_coalesce_active || undo_stack.empty()) return false;
     if (block != typing_coalesce_block || utf16 != typing_coalesce_utf16) return false;
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -295,7 +306,7 @@ struct ControllerImpl {
     return elapsed.count() >= 0 && elapsed.count() <= 650;
   }
 
-  void MarkWordTyping(std::size_t block, std::size_t utf16) {
+  void MarkTyping(std::size_t block, std::size_t utf16) {
     typing_coalesce_active = true;
     typing_coalesce_block = block;
     typing_coalesce_utf16 = utf16;
@@ -310,7 +321,7 @@ struct ControllerImpl {
     }
   }
 
-  void PushUndoAndDetach() {
+  void PushUndoAndDetach(bool keep_slide_edit = false) {
     if (!doc) return;
     typing_coalesce_active = false;
     if (transaction_depth > 0) {
@@ -321,6 +332,7 @@ struct ControllerImpl {
       return;
     }
     undo_stack.push_back(Snapshot());
+    if (!keep_slide_edit) slide_edit.reset();
     if (undo_stack.size() > kMaxHistory) {
       undo_stack.erase(undo_stack.begin());
     }

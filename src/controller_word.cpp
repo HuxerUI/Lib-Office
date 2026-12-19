@@ -276,7 +276,7 @@ bool ReplaceParagraphRange(internal::ControllerImpl& impl, const WordSelection& 
   const bool can_coalesce_ime =
       coalesce_edit && sb == eb && lines.size() == 1 && !impl.track_changes_recording &&
       impl.typing_coalesce_active && !impl.undo_stack.empty() && impl.typing_coalesce_block == sb;
-  if (can_coalesce_ime || (is_single_word_char && impl.CanCoalesceWordTyping(sb, so_raw))) {
+  if (can_coalesce_ime || (is_single_word_char && impl.CanCoalesceTyping(sb, so_raw))) {
     impl.DetachForCoalescedTyping();
   } else {
     impl.PushUndoAndDetach();
@@ -392,7 +392,7 @@ bool ReplaceParagraphRange(internal::ControllerImpl& impl, const WordSelection& 
   impl.word_selection = WordSelection{final_block, final_u16, final_u16, final_block, final_u16, final_block, final_u16};
   impl.dirty = true;
   if (is_single_word_char || (coalesce_edit && sb == eb && lines.size() == 1 && !impl.track_changes_recording)) {
-    impl.MarkWordTyping(final_block, final_u16);
+    impl.MarkTyping(final_block, final_u16);
   }
   impl.NotifyDocChanged();
   return true;

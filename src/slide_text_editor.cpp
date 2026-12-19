@@ -1,5 +1,6 @@
 #include "internal/slide_text_editor.h"
 #include "internal/paint.h"
+#include "internal/rich_text.h"
 #include "internal/text_util.h"
 
 #include <algorithm>
@@ -122,6 +123,9 @@ SlideTextLayout::SlideTextLayout(TextMeasurer& measurer, const SlideTextBox& box
 void SlideTextLayout::Paint(PaintContext& paint) const {
   paint.PushClip(box_.clip);
   paint.PushTransform(box_.orientation);
+  if (selection && !selection->IsCollapsed()) {
+    for (auto rect : RangeRects(selection->Range())) paint.DrawRect(rect, Color::Rgb(51, 126, 234, 0.30F));
+  }
   for (const auto& p : paragraphs_) {
     if (p.line_offsets.empty()) {
       paint.DrawText(p.origin, p.layout);
@@ -137,12 +141,33 @@ void SlideTextLayout::Paint(PaintContext& paint) const {
       paint.PopClip();
     }
   }
+  if (composition) {
+    for (auto rect : RangeRects(*composition)) {
+      paint.DrawRect({rect.x, rect.y + rect.height - 1, rect.width, 1}, box_.style.foreground);
+    }
+  }
+  if (selection && selection->IsCollapsed() && show_caret) {
+    auto rect = CaretRect({selection->active, selection->affinity});
+    rect.width = std::max(rect.width, 1.5F);
+    paint.DrawRect(rect, box_.style.foreground);
+  }
   paint.PopTransform();
   paint.PopClip();
 }
 
-bool SlideTextLayout::Contains(Point point) const {
-  return box_.clip.Contains(object_.Inverse(point).value_or(point));
+void SlideTextLayout::Reflow(std::span<const OfficeParagraph> paragraphs) {
+  if (auto measurer = TextMeasurer::Create()) {
+    *this = SlideTextLayout(*measurer, box_, paragraphs, object_);
+  }
+}
+
+bool SlideTextLayout::Contains(Point point, float inset) const {
+  Rect inner = box_.clip;
+  inner.x += inset;
+  inner.y += inset;
+  inner.width -= 2 * inset;
+  inner.height -= 2 * inset;
+  return inner.Contains(object_.Inverse(point).value_or(point));
 }
 
 Point SlideTextLayout::ToLocal(Point point) const {
@@ -244,6 +269,386 @@ TextRange SlideTextLayout::LineRange(TextPosition position) const {
   position.offset = std::clamp(position.offset, p.start, p.end) - p.start + p.marker;
   const auto line = p.layout.Lines()[p.layout.LineIndex(position)].range;
   return {std::max(p.start, line.start + p.start - p.marker), line.end + p.start - p.marker};
+}
+
+SlideTextClient::SlideTextClient(OfficeController controller) : controller_(std::move(controller)) {}
+
+void SlideTextClient::Attach(std::shared_ptr<SlideTextLayout> layout, Point origin) {
+  if (!ControllerAccess::SlideEdit(controller_)) layout.reset();
+  if (layout != layout_) {
+    if (layout_) {
+      layout_->selection.reset();
+      layout_->composition.reset();
+    }
+    layout_ = std::move(layout);
+    if (composition_ && (!layout_ || composition_->revision != ControllerAccess::DocRevision(controller_))) {
+      composition_.reset();
+    }
+    if (layout_ && composition_) layout_->Reflow(composition_->paragraphs);
+    ++content_revision_;
+    Update();
+  }
+  if (origin != origin_) {
+    origin_ = origin;
+    ++revision_;
+  }
+  if (layout_ && layout_->selection != Selection()) Update();
+}
+
+bool SlideTextClient::Active() const {
+  return layout_ && ControllerAccess::SlideEdit(controller_).has_value();
+}
+
+void SlideTextClient::Close() {
+  CancelComposition();
+  ControllerAccess::SetSlideEdit(controller_, {});
+  Attach({}, {});
+}
+
+Point SlideTextClient::Local(Point point) const {
+  return {point.x - origin_.x, point.y - origin_.y};
+}
+
+Rect SlideTextClient::NodeRect(Rect rect) const {
+  rect = layout_->ToStage(rect);
+  rect.x += origin_.x;
+  rect.y += origin_.y;
+  return rect;
+}
+
+bool SlideTextClient::Contains(Point position) const {
+  return Active() && layout_->Contains(Local(position), 3.0F);
+}
+
+void SlideTextClient::PlaceCaret(Point position, bool extend) {
+  if (!Active()) return;
+  CancelComposition();
+  const auto hit = layout_->HitTest(Local(position));
+  Select({extend ? Selection().anchor : hit.offset, hit.offset, hit.affinity});
+}
+
+bool SlideTextClient::Tick(double seconds, bool focused) {
+  if (!Active()) return false;
+  elapsed_ = std::fmod(elapsed_ + seconds, 1.0);
+  const bool visible = focused && elapsed_ < 0.55;
+  return std::exchange(layout_->show_caret, visible) != visible;
+}
+
+TextSelection SlideTextClient::Selection() const {
+  if (composition_) return composition_->selection;
+  const auto& edit = ControllerAccess::SlideEdit(controller_);
+  return edit ? edit->selection : TextSelection{};
+}
+
+void SlideTextClient::Select(TextSelection selection) {
+  if (!Active() || !Valid(selection.anchor) || !Valid(selection.active)) return;
+  if (composition_) {
+    composition_->selection = selection;
+  } else {
+    auto edit = *ControllerAccess::SlideEdit(controller_);
+    if (edit.selection != selection) edit.typing_style.reset();
+    edit.selection = selection;
+    ControllerAccess::SetSlideEdit(controller_, std::move(edit));
+  }
+  Update();
+}
+
+void SlideTextClient::Update() {
+  ++revision_;
+  if (!Active()) return;
+  layout_->selection = Selection();
+  layout_->composition = composition_ ? std::optional{composition_->current} : std::nullopt;
+  layout_->show_caret = true;
+  elapsed_ = 0;
+}
+
+bool SlideTextClient::Valid(TextOffset offset) const {
+  if (!layout_ || offset < 0 || offset > layout_->Length()) return false;
+  const auto& text = layout_->Text();
+  const auto byte = Utf16OffsetToUtf8Byte(text, offset);
+  return Utf8ToUtf16Len(std::string_view(text).substr(0, byte)) == static_cast<std::size_t>(offset);
+}
+
+TextInputConfiguration SlideTextClient::Configuration() const {
+  return {.action = TextInputAction::Newline, .multiline = true};
+}
+
+TextInputState SlideTextClient::State() const {
+  return {session_, revision_, content_revision_, Selection(), composition_ ? std::optional{composition_->current} : std::nullopt};
+}
+
+TextInputState SlideTextClient::BeginTextInput(TextInputSessionId session) {
+  session_ = session;
+  Update();
+  return State();
+}
+
+void SlideTextClient::EndTextInput(TextInputSessionId session, TextInputEndReason) {
+  if (session_ != session) return;
+  session_ = 0;
+  CancelComposition();
+}
+
+TextInputContext SlideTextClient::QueryTextInputContext(TextInputSessionId id, TextOffset start, TextOffset length) const {
+  if (!Active() || id != session_) return {TextInputResultCode::SessionMismatch, id};
+  if (length < 0 || !Valid(start)) return {TextInputResultCode::Rejected, id};
+  const auto end = start + std::min(length, layout_->Length() - start);
+  if (!Valid(end)) return {TextInputResultCode::Rejected, id};
+  const auto& text = layout_->Text();
+  const auto first = Utf16OffsetToUtf8Byte(text, start);
+  return {TextInputResultCode::Ok, id, start, layout_->Length(),
+          text.substr(first, Utf16OffsetToUtf8Byte(text, end) - first), Selection(), State().composition};
+}
+
+TextInputGeometry SlideTextClient::QueryTextInputGeometry(TextInputSessionId id, TextRange range) const {
+  if (!Active() || id != session_) return {TextInputResultCode::SessionMismatch, id};
+  if (!Valid(range.start) || !Valid(range.end) || range.start > range.end) return {TextInputResultCode::Rejected, id};
+  auto rects = layout_->RangeRects(range);
+  for (auto& rect : rects) rect = NodeRect(rect);
+  return {TextInputResultCode::Ok, id, NodeRect(layout_->CaretRect({range.end, Selection().affinity})), std::move(rects)};
+}
+
+TextInputPositionResult SlideTextClient::QueryTextInputPosition(TextInputSessionId id, Point point) const {
+  if (!Active() || id != session_) return {TextInputResultCode::SessionMismatch, id};
+  return {TextInputResultCode::Ok, id, layout_->HitTest(Local(point))};
+}
+
+bool SlideTextClient::Replace(TextRange range, std::string_view text, bool soft, bool typing) {
+  if (!ControllerAccess::ReplaceSlideText(controller_, range, text, soft, typing)) return false;
+  if (const auto* paragraphs = ControllerAccess::SlideParagraphs(controller_)) layout_->Reflow(*paragraphs);
+  ++content_revision_;
+  Update();
+  return true;
+}
+
+void SlideTextClient::CancelComposition() {
+  if (!composition_) return;
+  composition_.reset();
+  if (Active()) {
+    if (const auto* paragraphs = ControllerAccess::SlideParagraphs(controller_)) layout_->Reflow(*paragraphs);
+  }
+  ++content_revision_;
+  Update();
+}
+
+bool SlideTextClient::Apply(const TextInputCommand& cmd) {
+  const auto sel = Selection();
+  auto target = cmd.target.value_or(composition_ ? composition_->current : sel.Range());
+  if (cmd.target && cmd.coordinate_space == TextInputCoordinateSpace::Composition) {
+    if (!composition_ || target.start < 0 || target.end > composition_->current.end - composition_->current.start) return false;
+    target.start += composition_->current.start;
+    target.end += composition_->current.start;
+  }
+  if (target.start > target.end || !Valid(target.start) || !Valid(target.end)) return false;
+  switch (cmd.kind) {
+    case TextInputCommandKind::SetSelection:
+      if (!cmd.selection_after) return false;
+      break;
+    case TextInputCommandKind::BeginComposition:
+    case TextInputCommandKind::UpdateComposition: {
+      if (!composition_) {
+        const auto* paragraphs = ControllerAccess::SlideParagraphs(controller_);
+        if (!paragraphs) return false;
+        composition_ = Composition{target, target, sel, *paragraphs, ControllerAccess::DocRevision(controller_)};
+      }
+      if (cmd.kind == TextInputCommandKind::UpdateComposition) {
+        if (target.start < composition_->current.start || target.end > composition_->current.end) return false;
+        ReplaceNestedRange(composition_->paragraphs, ParagraphBreakStyle::Inherit, target.start, target.end,
+                           cmd.text, ControllerAccess::SlideEdit(controller_)->typing_style);
+        const auto end = target.start + static_cast<TextOffset>(WordReplacementUtf16Length(cmd.text));
+        composition_->current.end += end - target.end;
+        composition_->selection = {end, end};
+        layout_->Reflow(composition_->paragraphs);
+        ++content_revision_;
+      }
+      Update();
+      break;
+    }
+    case TextInputCommandKind::CancelComposition:
+      CancelComposition();
+      break;
+    case TextInputCommandKind::FinishComposition:
+    case TextInputCommandKind::CommitText: {
+      const bool finish = cmd.kind == TextInputCommandKind::FinishComposition;
+      if (!composition_ && finish) return true;
+      if (composition_) {
+        const auto range = composition_->original;
+        const auto current = composition_->current;
+        const auto preview = QueryTextInputContext(session_, current.start, current.end - current.start);
+        composition_.reset();
+        if (!Replace(range, finish ? preview.text : cmd.text)) return false;
+      } else if (!Replace(target, cmd.text, false, true)) return false;
+      break;
+    }
+    case TextInputCommandKind::DeleteSurrounding: {
+      if (cmd.delete_before < 0 || cmd.delete_after < 0) return false;
+      CancelComposition();
+      auto range = Selection().Range();
+      if (range.start == range.end) {
+        for (TextOffset i = 0; i < cmd.delete_before && range.start > 0; ++i) {
+          range.start = layout_->AdjacentOffset(range.start, false);
+        }
+        for (TextOffset i = 0; i < cmd.delete_after && range.end < layout_->Length(); ++i) {
+          range.end = layout_->AdjacentOffset(range.end, true);
+        }
+      }
+      if (!Replace(range, {})) return false;
+      break;
+    }
+  }
+  if (cmd.selection_after) {
+    if (!Valid(cmd.selection_after->anchor) || !Valid(cmd.selection_after->active)) return false;
+    Select(*cmd.selection_after);
+  }
+  return true;
+}
+
+TextInputApplyResult SlideTextClient::ApplyTextInput(const TextInputCommandBatch& batch) {
+  if (!Active() || !session_ || session_ != batch.session_id) return {TextInputResultCode::SessionMismatch};
+  for (const auto& cmd : batch.commands) {
+    if (!Apply(cmd)) return {TextInputResultCode::Rejected};
+  }
+  return {TextInputResultCode::Ok};
+}
+
+TextPosition SlideTextLayout::Vertical(TextPosition position, bool down) const {
+  const auto& p = At(position.offset);
+  const auto caret = CaretRect(position);
+  auto index = static_cast<std::size_t>(&p - paragraphs_.data());
+  const auto line = p.layout.LineIndex({position.offset - p.start + p.marker, position.affinity});
+  std::size_t target = line;
+  if (down) {
+    if (line + 1 < p.layout.Lines().size()) ++target;
+    else if (index + 1 < paragraphs_.size()) { ++index; target = 0; }
+    else return {Length()};
+  } else {
+    if (line > 0) --target;
+    else if (index > 0) target = paragraphs_[--index].layout.Lines().size() - 1;
+    else return {};
+  }
+  const auto& next = paragraphs_[index];
+  const auto bounds = next.layout.Lines()[target].bounds;
+  auto hit = next.layout.HitTest({caret.x - next.origin.x - LineOffset(next.line_offsets, target).x,
+                                  bounds.y + bounds.height * 0.5F});
+  hit.offset = std::clamp(next.start + hit.offset - next.marker, next.start, next.end);
+  return hit;
+}
+
+TextInputKeyResult SlideTextClient::HandleTextKey(const KeyEvent& event) {
+  using Result = TextInputKeyResult;
+  if (!Active() || event.type != KeyEventType::Down) return Result::Unhandled;
+  if (event.key == Key::Escape) {
+    if (composition_) CancelComposition();
+    else Close();
+    return Result::Handled;
+  }
+  if (composition_) return Result::Unhandled;
+  const auto sel = Selection();
+  auto range = sel.Range();
+  const bool ctrl = event.modifiers.control || event.modifiers.meta;
+  const bool shift = event.modifiers.shift;
+  if (ctrl && event.key == Key::A) {
+    Select({0, layout_->Length()});
+    return Result::Handled;
+  }
+  if (ctrl && (event.key == Key::Z || event.key == Key::Y)) {
+    if (shift || event.key == Key::Y) controller_.Redo();
+    else controller_.Undo();
+    if (const auto* paragraphs = ControllerAccess::SlideParagraphs(controller_)) layout_->Reflow(*paragraphs);
+    ++content_revision_;
+    Update();
+    return Result::Handled;
+  }
+  TextPosition pos{sel.active, sel.affinity};
+  switch (event.key) {
+    case Key::ArrowLeft:
+    case Key::ArrowRight: {
+      const bool right = event.key == Key::ArrowRight;
+      pos.offset = !shift && !sel.IsCollapsed() ? (right ? range.end : range.start)
+                                                : layout_->AdjacentOffset(pos.offset, right);
+      pos.affinity = right ? TextAffinity::Upstream : TextAffinity::Downstream;
+      break;
+    }
+    case Key::Home:
+    case Key::End: {
+      const auto line = ctrl ? TextRange{0, layout_->Length()} : layout_->LineRange(pos);
+      pos = event.key == Key::Home ? TextPosition{line.start} : TextPosition{line.end, TextAffinity::Upstream};
+      break;
+    }
+    case Key::ArrowUp:
+    case Key::ArrowDown:
+      pos = layout_->Vertical(pos, event.key == Key::ArrowDown);
+      break;
+    case Key::Backspace:
+    case Key::Delete:
+      if (sel.IsCollapsed()) {
+        if (event.key == Key::Backspace) range.start = layout_->AdjacentOffset(range.start, false);
+        else range.end = layout_->AdjacentOffset(range.end, true);
+      }
+      Replace(range, {});
+      return Result::Handled;
+    case Key::Enter:
+      Replace(range, "\n", shift);
+      return Result::Handled;
+    default:
+      if (ctrl || event.modifiers.alt || event.text.empty() || static_cast<unsigned char>(event.text.front()) < 32) {
+        return Result::Unhandled;
+      }
+      Replace(range, event.text, false, true);
+      return Result::Handled;
+  }
+  Select({shift ? sel.anchor : pos.offset, pos.offset, pos.affinity});
+  return Result::Handled;
+}
+
+bool SlideTextClient::ClearSelection() {
+  if (!Active() || Selection().IsCollapsed()) return false;
+  const auto pos = Selection().active;
+  Select({pos, pos});
+  return true;
+}
+
+bool SlideTextClient::SelectWord(Point position) {
+  if (!Active() || !layout_->Length()) return false;
+  const auto hit = layout_->HitTest(Local(position));
+  auto start = hit.offset == layout_->Length() ? layout_->AdjacentOffset(hit.offset, false) : hit.offset;
+  auto end = layout_->AdjacentOffset(start, true);
+  const auto& text = layout_->Text();
+  const auto word = [&](TextOffset pos) {
+    const auto byte = Utf16OffsetToUtf8Byte(text, pos);
+    if (byte >= text.size()) return false;
+    const auto ch = static_cast<unsigned char>(text[byte]);
+    return std::isalnum(ch) || ch == '_';
+  };
+  if (word(start)) {
+    while (start > 0 && word(start - 1)) --start;
+    while (end < layout_->Length() && word(end)) end = layout_->AdjacentOffset(end, true);
+  }
+  Select({start, end});
+  return true;
+}
+
+bool SlideTextClient::ExtendSelection(Point position, bool start_handle) {
+  if (!Active()) return false;
+  const auto hit = layout_->HitTest(Local(position));
+  const auto range = Selection().Range();
+  Select({start_handle ? range.end : range.start, hit.offset, hit.affinity});
+  return true;
+}
+
+std::optional<TextSelectionGeometry> SlideTextClient::QuerySelectionGeometry() const {
+  if (!Active()) return {};
+  const auto range = Selection().Range();
+  TextSelectionGeometry geometry;
+  geometry.start = NodeRect(layout_->CaretRect({range.start}));
+  geometry.end = NodeRect(layout_->CaretRect({range.end, TextAffinity::Upstream}));
+  const auto rects = layout_->RangeRects(range);
+  if (!rects.empty()) geometry.toolbar_anchor = NodeRect(rects.front());
+  return geometry;
+}
+
+Color SlideTextClient::SelectionHandleColor() const noexcept {
+  return Color::Rgb(210, 71, 38);
 }
 
 } // namespace huxerui::office::internal

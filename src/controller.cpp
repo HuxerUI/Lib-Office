@@ -54,6 +54,11 @@ void ControllerImpl::PublishNavigation() {
     const auto count = doc->AsPresentation()->slides.size();
     active_slide = count ? count - 1 : 0;
   }
+  if (slide_edit && (slide_edit->slide != active_slide || slide_edit->element != selected_slide_element ||
+                     selected_slide_elements.size() > 1 || is_presenting || anim_preview_playing)) {
+    slide_edit.reset();
+    typing_coalesce_active = false;
+  }
   const auto sheet = active_sheet;
   const auto slide = active_slide;
   const auto cell = active_cell;
@@ -214,6 +219,7 @@ void internal::ControllerAccess::LoadDocument(const OfficeController& ctrl, Offi
   }
   impl_->active_cell = CellSelection{1, 1, 1, 1};
   impl_->active_slide = 0;
+  impl_->slide_edit.reset();
   impl_->last_sheet = impl_->active_sheet;
   impl_->last_cell = impl_->active_cell;
   impl_->last_slide = impl_->active_slide;
