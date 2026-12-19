@@ -473,6 +473,36 @@ TEST_CASE("ClearOffice saves imports as native documents without overwriting the
   CHECK(SaveName("book", DocumentFormat::Xlsx) == "book.xlsx");
 }
 
+TEST_CASE("Protected recovery retains the password and a failed restore leaves the session intact", "[shell][recovery]") {
+  const auto root = std::filesystem::temp_directory_path() / (u8"\u8349\u7a3f-" +
+                    std::filesystem::path(internal::UniqueFileId()).u8string());
+  REQUIRE(std::filesystem::create_directory(root));
+  const File directory(root.u8string());
+  const auto draft = directory.Child("draft.docx");
+  OfficeController ctrl;
+  internal::ControllerAccess::LoadDocument(ctrl, OfficeDocument::CreateWord("Protected"), "test.docx", "secret", false);
+  CHECK_FALSE(ctrl.IsDirty());
+  REQUIRE(ctrl.SaveRecoveryDraft(draft).Succeeded());
+  CHECK(OfficeController::HasRecoveryDraft(draft));
+  OfficeController restored;
+  restored.Load(OfficeDocument::CreateWord("Existing"), "old.docx");
+  REQUIRE_FALSE(restored.RestoreRecoveryDraft(draft).Succeeded());
+  CHECK(restored.DisplayName() == "old.docx");
+  CHECK_FALSE(restored.IsDirty());
+  CHECK(OfficeController::HasRecoveryDraft(draft));
+  restored.SetDocumentPassword("secret");
+  REQUIRE(restored.RestoreRecoveryDraft(draft, "restored.docx").Succeeded());
+  CHECK(restored.IsDirty());
+  CHECK(restored.DocumentPassword() == "secret");
+  REQUIRE(restored.SaveRecoveryDraft(draft).Succeeded());
+  const auto locked = OfficeDocument::Open(draft);
+  REQUIRE_FALSE(locked.Succeeded());
+  CHECK(locked.Error().code == OfficeErrorCode::EncryptedDocument);
+  CHECK(OfficeController::ClearRecoveryDraft(draft));
+  CHECK_FALSE(OfficeController::ClearRecoveryDraft(directory));
+  CHECK(std::filesystem::remove(root));
+}
+
 TEST_CASE("Picker cancellation and concurrent edits preserve the unsaved state", "[shell][save]") {
   using internal::ControllerAccess;
   clear_office::DocumentTab tab;

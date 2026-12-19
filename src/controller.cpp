@@ -6,7 +6,6 @@
 #include "internal/text_util.h"
 
 #include <cmath>
-#include <filesystem>
 #include <utility>
 
 #include <huxerui/lifecycle.h>
@@ -176,14 +175,20 @@ OfficeController OfficeController::CreateSession() const {
 }
 
 void OfficeController::Load(OfficeDocument doc, std::string display_name) const {
+  internal::ControllerAccess::LoadDocument(*this, std::move(doc), std::move(display_name), {}, false);
+}
+
+void internal::ControllerAccess::LoadDocument(const OfficeController& ctrl, OfficeDocument doc, std::string display_name,
+                                              std::string password, bool recovered) {
+  const auto& impl_ = ctrl.impl_;
   impl_->streaming_pkg.reset();
   if (display_name.empty()) {
     display_name = !doc.Metadata().title.empty() ? doc.Metadata().title : DocumentText(strings::doc_untitled, "Untitled");
   }
   impl_->doc = std::make_shared<OfficeDocument>(std::move(doc));
   impl_->display_name = std::move(display_name);
-  impl_->document_password.clear();
-  impl_->dirty = false;
+  impl_->document_password = std::move(password);
+  impl_->dirty = recovered;
   impl_->undo_stack.clear();
   impl_->redo_stack.clear();
   impl_->selected_block = 0;
@@ -419,8 +424,12 @@ bool OfficeController::IsPasswordProtected() const {
 void OfficeController::SetDocumentPassword(std::string password) const {
   if (impl_->document_password == password) return;
   impl_->document_password = std::move(password);
-  if (impl_->doc) impl_->dirty = true;
-  impl_->NotifyUiChanged();
+  if (impl_->doc) {
+    impl_->dirty = true;
+    impl_->NotifyDocChanged();
+  } else {
+    impl_->NotifyUiChanged();
+  }
 }
 
 std::string OfficeController::ExportMarkdown(MarkdownOptions options) const {
@@ -1456,21 +1465,19 @@ OfficeResult<void> OfficeController::RestoreRecoveryDraft(const File& draft_file
   if (!impl_->document_password.empty()) popts.open.password = impl_->document_password;
   auto opened = OfficeDocument::Open(draft_file, popts);
   if (!opened.Succeeded()) return OfficeResult<void>::Failure(opened.Error());
-  Load(std::move(opened.Value()), display_name.empty() ? "Recovered Document" : std::move(display_name));
-  impl_->dirty = true;
-  impl_->NotifyMetaChanged();
+  if (display_name.empty()) display_name = "Recovered Document";
+  internal::ControllerAccess::LoadDocument(*this, std::move(opened.Value()), std::move(display_name),
+                                           std::move(popts.open.password), true);
   return OfficeResult<void>::Success();
 }
 
 bool OfficeController::HasRecoveryDraft(const File& draft_file) noexcept {
-  std::error_code ec;
-  return std::filesystem::is_regular_file(draft_file.Path(), ec) &&
-         std::filesystem::file_size(draft_file.Path(), ec) > 0;
+  const auto info = draft_file.Stat();
+  return info.Succeeded() && info->type == FileType::File && info->size != 0;
 }
 
 bool OfficeController::ClearRecoveryDraft(const File& draft_file) noexcept {
-  std::error_code ec;
-  return std::filesystem::remove(draft_file.Path(), ec);
+  return draft_file.IsFile() && draft_file.Delete();
 }
 
 OfficeController UseOfficeController(const std::source_location& location) {

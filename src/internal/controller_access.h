@@ -23,6 +23,9 @@ struct ControllerAccess {
 
   static std::shared_ptr<const OfficeDocument> SharedDoc(const OfficeController& ctrl);
 
+  static void LoadDocument(const OfficeController& ctrl, OfficeDocument doc, std::string name,
+                           std::string password, bool recovered);
+
   static bool MarkSaved(const OfficeController& ctrl, const std::shared_ptr<const OfficeDocument>& snapshot,
                         std::string_view password);
 

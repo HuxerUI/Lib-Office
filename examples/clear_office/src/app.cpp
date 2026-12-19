@@ -3184,8 +3184,7 @@ View ClearOfficeAppRoot() {
         co_return;
       }
       OfficeController controller = session_anchor.CreateSession();
-      controller.Load(std::move(loaded.Value()), req.name);
-      controller.SetDocumentPassword(pw);
+      internal::ControllerAccess::LoadDocument(controller, std::move(loaded.Value()), req.name, pw, false);
       const std::string rec_path = req.source ? req.source->Path() : req.name;
       controller.RecordRecentDocument(req.name, rec_path, controller.Format());
       doc_tabs.Update([&](DocumentTabs& list) {
