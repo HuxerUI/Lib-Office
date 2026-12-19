@@ -225,7 +225,7 @@ struct PdfRenderContext {
       return it->second < images.size() ? &images[it->second] : nullptr;
     }
     auto bytes = internal::PackageImpl::ReadMedia(doc, media_id);
-    if (!bytes.Succeeded() || bytes.Value().empty()) {
+    if (!bytes.Succeeded() || bytes->empty()) {
       media_to_index[key] = static_cast<std::size_t>(-1);
       return nullptr;
     }

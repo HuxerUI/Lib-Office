@@ -537,7 +537,7 @@ OfficeResult<OfficeDocument> OfficeDocument::CreateWordFromMarkdown(const File& 
     else if (raw.Error().code == IoErrorCode::TooLarge) code = OfficeErrorCode::LimitExceeded;
     return OfficeResult<OfficeDocument>::Failure({code, raw.Error().message, {}, raw.Error()});
   }
-  const std::string_view sv(reinterpret_cast<const char*>(raw.Value().data()), raw.Value().size());
+  const std::string_view sv(reinterpret_cast<const char*>(raw->data()), raw->size());
   if (options.title.empty()) {
     const std::filesystem::path p = Utf8ToFsPath(file.Path());
     const auto stem = p.stem().u8string();

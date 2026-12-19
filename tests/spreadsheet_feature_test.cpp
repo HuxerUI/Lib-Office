@@ -54,7 +54,7 @@ void TestStructuredSheets() {
   auto opened = OfficeDocument::Open(bytes.Value());
   EXPECT(opened.Succeeded());
   if (!opened.Succeeded()) return;
-  const auto& tabs = opened.Value().AsWorkbook()->sheets;
+  const auto& tabs = opened->AsWorkbook()->sheets;
   EXPECT(tabs.size() == 2);
   if (tabs.size() != 2) return;
   EXPECT(tabs[0].default_row_height_pt == 13 && tabs[0].rows.size() == 1 && tabs[0].rows.front().height_pt == 6);
@@ -356,7 +356,7 @@ void TestXlsxChartPersistenceAndMultiSeries() {
   EXPECT(saved.Succeeded());
   auto opened = OfficeDocument::Open(saved.Value());
   EXPECT(opened.Succeeded());
-  const Workbook* wb = opened.Value().AsWorkbook();
+  const Workbook* wb = opened->AsWorkbook();
   EXPECT(wb != nullptr && !wb->sheets.empty());
   const Worksheet& ws = wb->sheets[0];
   EXPECT(ws.charts.size() == 2);
@@ -399,7 +399,7 @@ void TestWorksheetPrintArea() {
       .printable_area = {30, 20, 540, 251},
   };
   auto pages = ctrl.BuildPrintableDocument().paginate(geometry);
-  EXPECT(pages.Succeeded() && pages.Value().size() == 42);
+  EXPECT(pages.Succeeded() && pages->size() == 42);
   EXPECT(!grid.SetActiveSheetPrintArea("A0:B1"));
   EXPECT(!grid.SetActiveSheetPrintArea("$$A$1:B1"));
   EXPECT(!grid.SetActiveSheetPrintArea("A1:XFD1048577"));
@@ -411,7 +411,7 @@ void TestWorksheetPrintArea() {
   EXPECT(ctrl.Undo() && ActiveSheet(ctrl).print_area_ref.empty());
   EXPECT(ctrl.Redo());
   pages = snapshot.paginate(geometry);
-  EXPECT(pages.Succeeded() && pages.Value().size() == 1);
+  EXPECT(pages.Succeeded() && pages->size() == 1);
 
   auto bytes = ctrl.SaveToBytes();
   EXPECT(bytes.Succeeded());
@@ -419,13 +419,13 @@ void TestWorksheetPrintArea() {
   auto parsed = OfficeDocument::Open(bytes.Value());
   EXPECT(parsed.Succeeded());
   if (!parsed.Succeeded()) return;
-  const auto& sheets = parsed.Value().AsWorkbook()->sheets;
+  const auto& sheets = parsed->AsWorkbook()->sheets;
   EXPECT(sheets.size() == 2 && sheets[0].print_area_ref.empty() && sheets[1].print_area_ref == "L201:M210");
   ctrl.Load(std::move(parsed.Value()));
   grid.SetActiveSheet(1);
   EXPECT(grid.SetActiveSheetPrintArea(""));
   pages = ctrl.BuildPrintableDocument().paginate(geometry);
-  EXPECT(pages.Succeeded() && pages.Value().size() == 42);
+  EXPECT(pages.Succeeded() && pages->size() == 42);
   EXPECT(!snapshot.paginate({.paper_size = {40, 40}, .printable_area = {0, 0, 40, 40}}).Succeeded());
   EXPECT(grid.SetActiveSheetPrintArea("A1:XFD1048576"));
   pages = ctrl.BuildPrintableDocument().paginate(geometry);
@@ -467,7 +467,7 @@ void TestUtf8TextFormulasAndValidationFilterRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rws = reopened.Value().AsWorkbook()->sheets.front();
+  const auto& rws = reopened->AsWorkbook()->sheets.front();
   EXPECT(rws.validations.size() == 1);
   if (!rws.validations.empty()) {
     EXPECT(rws.validations[0].start_row == 2 && rws.validations[0].end_row == 5 &&
@@ -638,9 +638,9 @@ void TestCsvImportAndPasteSpecial() {
       "APAC,\"Line 1\nLine \"\"2\"\"\",12500,=SUM(C2:C2)\r\n"
       "EMEA,\"Paris, France\",8400,Active\r\n";
   auto parsed = OfficeDocument::OpenCsv(csv_bom, CsvImportOptions{.sheet_name = "Sales"});
-  EXPECT(parsed.Succeeded() && parsed.Value().AsWorkbook() != nullptr);
-  if (parsed.Succeeded() && parsed.Value().AsWorkbook()) {
-    const auto& ws = parsed.Value().AsWorkbook()->sheets[0];
+  EXPECT(parsed.Succeeded() && parsed->AsWorkbook() != nullptr);
+  if (parsed.Succeeded() && parsed->AsWorkbook()) {
+    const auto& ws = parsed->AsWorkbook()->sheets[0];
     EXPECT(ws.name == "Sales");
     EXPECT(ws.CellAt(1, 1) && ws.CellAt(1, 1)->DisplayText() == "Region");
     EXPECT(ws.CellAt(2, 2) && ws.CellAt(2, 2)->DisplayText() == "Line 1\nLine \"2\"");
@@ -652,15 +652,15 @@ void TestCsvImportAndPasteSpecial() {
   // 2. Formula evaluation opt-in + TSV & semicolon auto-detection
   auto parsed_fml = OfficeDocument::OpenCsv("A;B;Total\n10;25;=A2+B2\n",
                                             CsvImportOptions{.interpret_formulas = true});
-  EXPECT(parsed_fml.Succeeded() && parsed_fml.Value().AsWorkbook() != nullptr);
-  if (parsed_fml.Succeeded() && parsed_fml.Value().AsWorkbook()) {
-    const auto& ws = parsed_fml.Value().AsWorkbook()->sheets[0];
+  EXPECT(parsed_fml.Succeeded() && parsed_fml->AsWorkbook() != nullptr);
+  if (parsed_fml.Succeeded() && parsed_fml->AsWorkbook()) {
+    const auto& ws = parsed_fml->AsWorkbook()->sheets[0];
     EXPECT(ws.CellAt(2, 3) && ws.CellAt(2, 3)->numeric_value && Near(*ws.CellAt(2, 3)->numeric_value, 35.0));
   }
   auto parsed_tsv = OfficeDocument::OpenCsv("Item\tQty\tPrice\nPen\t4\t2.5\n");
-  EXPECT(parsed_tsv.Succeeded() && parsed_tsv.Value().AsWorkbook() != nullptr);
-  if (parsed_tsv.Succeeded() && parsed_tsv.Value().AsWorkbook()) {
-    const auto& ws = parsed_tsv.Value().AsWorkbook()->sheets[0];
+  EXPECT(parsed_tsv.Succeeded() && parsed_tsv->AsWorkbook() != nullptr);
+  if (parsed_tsv.Succeeded() && parsed_tsv->AsWorkbook()) {
+    const auto& ws = parsed_tsv->AsWorkbook()->sheets[0];
     EXPECT(ws.CellAt(2, 1) && ws.CellAt(2, 1)->DisplayText() == "Pen");
     EXPECT(ws.CellAt(2, 3) && ws.CellAt(2, 3)->numeric_value && Near(*ws.CellAt(2, 3)->numeric_value, 2.5));
   }
@@ -782,9 +782,9 @@ void TestCellRichRunsRotationIndentShrinkAndBorderStyles() {
   auto saved = ctrl.SaveToBytes();
   EXPECT(saved.Succeeded());
   auto opened = OfficeDocument::Open(saved.Value());
-  EXPECT(opened.Succeeded() && opened.Value().AsWorkbook() != nullptr);
-  if (opened.Succeeded() && opened.Value().AsWorkbook()) {
-    const auto& ws = opened.Value().AsWorkbook()->sheets[0];
+  EXPECT(opened.Succeeded() && opened->AsWorkbook() != nullptr);
+  if (opened.Succeeded() && opened->AsWorkbook()) {
+    const auto& ws = opened->AsWorkbook()->sheets[0];
     const auto* c11 = ws.CellAt(1, 1);
     EXPECT(c11 != nullptr && c11->DisplayText() == "Total: $12,500");
     EXPECT(c11 != nullptr && c11->rich_runs.size() == 2);
@@ -872,14 +872,14 @@ void TestOutlinesProtectionSparklinesAndPrintTitles() {
   EXPECT(bytes.Succeeded());
   auto pkg = OfficePackage::Open(bytes.Value());
   EXPECT(pkg.Succeeded());
-  auto wb_xml = pkg.Value().ReadPart("xl/workbook.xml");
+  auto wb_xml = pkg->ReadPart("xl/workbook.xml");
   EXPECT(wb_xml.Succeeded());
-  const std::string wb_str(reinterpret_cast<const char*>(wb_xml.Value().data()), wb_xml.Value().size());
+  const std::string wb_str(reinterpret_cast<const char*>(wb_xml->data()), wb_xml->size());
   EXPECT(wb_str.find("_xlnm.Print_Titles") != std::string::npos);
 
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rws = reopened.Value().AsWorkbook()->sheets[0];
+  const auto& rws = reopened->AsWorkbook()->sheets[0];
   EXPECT(rws.protection.enabled);
   EXPECT(!rws.protection.password_hash.empty());
   EXPECT(rws.protection.allow_sort && rws.protection.allow_filter);
@@ -900,7 +900,7 @@ void TestOutlinesProtectionSparklinesAndPrintTitles() {
 
   // 6. Export multi-page PDF with Print Titles
   auto pdf = OfficeExporter::ToPdf(reopened.Value());
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 500);
+  EXPECT(pdf.Succeeded() && pdf->size() > 500);
 }
 
 void TestIconSetsFormulaCfValidationTracerAndPageBreakPreview() {
@@ -993,7 +993,7 @@ void TestIconSetsFormulaCfValidationTracerAndPageBreakPreview() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rws = reopened.Value().AsWorkbook()->sheets[0];
+  const auto& rws = reopened->AsWorkbook()->sheets[0];
   EXPECT(rws.conditional_rules.size() == 2);
   EXPECT(rws.conditional_rules[0].kind == ConditionalRuleKind::IconSet);
   EXPECT(rws.conditional_rules[1].kind == ConditionalRuleKind::Formula);
@@ -1081,7 +1081,7 @@ void TestPivotTableEngineSlicerFilterAndRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rpws = reopened.Value().AsWorkbook()->sheets[1];
+  const auto& rpws = reopened->AsWorkbook()->sheets[1];
   EXPECT(rpws.pivot_tables.size() == 1);
   EXPECT(rpws.pivot_tables[0].name == "RegionalSales");
   EXPECT(rpws.pivot_tables[0].filter_selections.at("Product").size() == 1);
@@ -1265,8 +1265,8 @@ void TestModernExcelFunctionsLetAndTextSplitBeforeAfter() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  auto& rws = reopened.Value().AsWorkbook()->sheets[0];
-  rws.RecalculateFormulas(reopened.Value().AsWorkbook());
+  auto& rws = reopened->AsWorkbook()->sheets[0];
+  rws.RecalculateFormulas(reopened->AsWorkbook());
   EXPECT(rws.CellAt(3, 2) && Near(rws.CellAt(3, 2)->numeric_value.value_or(0.0), 125.0));
   EXPECT(rws.CellAt(5, 3) && rws.CellAt(5, 3)->DisplayText() == "浦东新区");
   EXPECT(rws.CellAt(5, 6) && rws.CellAt(5, 6)->DisplayText() == "-");
@@ -1327,7 +1327,7 @@ void TestComboChartAndSecondaryAxisAcrossFormatsAndPdf() {
   auto xreopened = OfficeDocument::Open(xbytes.Value());
   EXPECT(xreopened.Succeeded());
   {
-    const auto& rch = xreopened.Value().AsWorkbook()->sheets[0].charts[0];
+    const auto& rch = xreopened->AsWorkbook()->sheets[0].charts[0];
     EXPECT(rch.kind == ChartKind::Combo);
     EXPECT(rch.HasSecondaryAxis());
     EXPECT(rch.extra_series.size() == 1);
@@ -1342,7 +1342,7 @@ void TestComboChartAndSecondaryAxisAcrossFormatsAndPdf() {
   // Vector PDF export with Combo / Dual-Axis chart
   auto pdf = OfficeExporter::ToPdf(*ctrl.Document());
   EXPECT(pdf.Succeeded());
-  EXPECT(pdf.Value().size() > 1000);
+  EXPECT(pdf->size() > 1000);
 
   // DOCX & PPTX combo chart round-trip
   OfficeChart combo_ch = ctrl.Document()->AsWorkbook()->sheets[0].charts[0];
@@ -1357,7 +1357,7 @@ void TestComboChartAndSecondaryAxisAcrossFormatsAndPdf() {
     auto wop = OfficeDocument::Open(wb.Value());
     EXPECT(wop.Succeeded());
     bool found_combo = false;
-    for (const auto& b : wop.Value().AsWord()->blocks) {
+    for (const auto& b : wop->AsWord()->blocks) {
       if (b.kind == BlockKind::Chart && b.chart.kind == ChartKind::Combo && b.chart.HasSecondaryAxis() &&
           b.chart.primary_axis_title == "Revenue ($K)" && b.chart.secondary_axis_title == "Margin (%)") {
         found_combo = true;
@@ -1376,7 +1376,7 @@ void TestComboChartAndSecondaryAxisAcrossFormatsAndPdf() {
     auto pop = OfficeDocument::Open(pb.Value());
     EXPECT(pop.Succeeded());
     bool found_combo = false;
-    for (const auto& e : pop.Value().AsPresentation()->slides[0].elements) {
+    for (const auto& e : pop->AsPresentation()->slides[0].elements) {
       if (e.kind == SlideElementKind::Chart && e.chart.has_value() && e.chart->kind == ChartKind::Combo &&
           e.chart->HasSecondaryAxis() && e.chart->primary_axis_title == "Revenue ($K)" &&
           e.chart->secondary_axis_title == "Margin (%)") {
@@ -1503,7 +1503,7 @@ void TestExtendedChartsDoughnutRadarStackedLabelsAndTrendline() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rcharts = reopened.Value().AsWorkbook()->sheets[0].charts;
+  const auto& rcharts = reopened->AsWorkbook()->sheets[0].charts;
   EXPECT(rcharts.size() == 3);
   if (rcharts.size() == 3) {
     EXPECT(rcharts[0].kind == ChartKind::Doughnut && rcharts[0].show_data_labels);
@@ -1513,7 +1513,7 @@ void TestExtendedChartsDoughnutRadarStackedLabelsAndTrendline() {
 
   // Export vector PDF with all 3 extended chart types
   auto pdf = OfficeExporter::ToPdf(reopened.Value());
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
+  EXPECT(pdf.Succeeded() && pdf->size() > 800);
 }
 
 void TestModernExcelOffsetVstackTakeXirrCorrelAndLambda() {
@@ -1623,11 +1623,11 @@ void TestStructuredTablesTotalsExtendedConditionalRulesAndPdfSparklines() {
   EXPECT(bytes.Succeeded());
   auto pkg = OfficePackage::Open(bytes.Value());
   EXPECT(pkg.Succeeded());
-  EXPECT(pkg.Value().ReadPart("xl/tables/table1.xml").Succeeded());
+  EXPECT(pkg->ReadPart("xl/tables/table1.xml").Succeeded());
 
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rws = reopened.Value().AsWorkbook()->sheets[0];
+  const auto& rws = reopened->AsWorkbook()->sheets[0];
   EXPECT(rws.tables.size() == 1 && rws.tables[0].name == "SalesTbl" && rws.tables[0].totals);
   EXPECT(rws.conditional_rules.size() == 4);
   if (rws.conditional_rules.size() == 4) {
@@ -1641,7 +1641,7 @@ void TestStructuredTablesTotalsExtendedConditionalRulesAndPdfSparklines() {
 
   // 5. Export vector PDF exercising table styling + extended CF rules + sparkline rendering
   auto pdf = OfficeExporter::ToPdf(reopened.Value());
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 900);
+  EXPECT(pdf.Succeeded() && pdf->size() > 900);
 
   // 6. Toggle totals OFF and RemoveTable cleanly
   EXPECT(sh.ToggleTableTotalsRow(0, false));
@@ -1690,9 +1690,9 @@ void TestSpreadsheetSchemaOrderScatterChainedArrayAndProtectionRegressions() {
   EXPECT(saved.Succeeded());
   auto pkg = OfficePackage::Open(saved.Value());
   EXPECT(pkg.Succeeded());
-  auto sxml = pkg.Value().ReadPart("xl/worksheets/sheet1.xml");
+  auto sxml = pkg->ReadPart("xl/worksheets/sheet1.xml");
   EXPECT(sxml.Succeeded());
-  const std::string sstr(reinterpret_cast<const char*>(sxml.Value().data()), sxml.Value().size());
+  const std::string sstr(reinterpret_cast<const char*>(sxml->data()), sxml->size());
   // Valid XML: only 1 showInputMessage and 1 showErrorMessage, and <extLst> comes AFTER <hyperlinks> and <drawing>
   EXPECT(sstr.find("showInputMessage=\"1\"") != std::string::npos);
   const std::size_t first_in = sstr.find("showInputMessage");
@@ -1703,15 +1703,15 @@ void TestSpreadsheetSchemaOrderScatterChainedArrayAndProtectionRegressions() {
   const std::size_t pos_ext = sstr.find("<extLst>");
   EXPECT(pos_hl != std::string::npos && pos_ext != std::string::npos && pos_hl < pos_ext);
 
-  auto cxml = pkg.Value().ReadPart("xl/charts/chart1.xml");
+  auto cxml = pkg->ReadPart("xl/charts/chart1.xml");
   EXPECT(cxml.Succeeded());
-  const std::string cstr(reinterpret_cast<const char*>(cxml.Value().data()), cxml.Value().size());
+  const std::string cstr(reinterpret_cast<const char*>(cxml->data()), cxml->size());
   EXPECT(cstr.find("<c:xVal>") != std::string::npos && cstr.find("<c:yVal>") != std::string::npos);
   EXPECT(cstr.find("<c:catAx>") == std::string::npos);
 
   auto reopened = OfficeDocument::Open(saved.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rch = reopened.Value().AsWorkbook()->sheets[0].charts[0];
+  const auto& rch = reopened->AsWorkbook()->sheets[0].charts[0];
   EXPECT(rch.kind == ChartKind::Scatter);
   EXPECT(rch.categories.size() == 3 && rch.values.size() == 3);
   EXPECT(Near(rch.values[2], 40.0));

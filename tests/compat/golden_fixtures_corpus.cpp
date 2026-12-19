@@ -54,22 +54,22 @@ void RunGoldenFixture(const std::filesystem::path& path) {
   const OfficeDocument& doc = opened.Value();
   // 1. Streaming reader verification
   if (doc.Format() == DocumentFormat::Docx) {
-    auto r = pkg.Value().OpenWordReader();
+    auto r = pkg->OpenWordReader();
     EXPECT(r.Succeeded());
     if (r.Succeeded()) {
-      EXPECT(r.Value().StreamBlocks([](const DocumentBlock&) { return true; }).Succeeded());
+      EXPECT(r->StreamBlocks([](const DocumentBlock&) { return true; }).Succeeded());
     }
   } else if (doc.Format() == DocumentFormat::Xlsx) {
-    auto r = pkg.Value().OpenWorkbookReader();
+    auto r = pkg->OpenWorkbookReader();
     EXPECT(r.Succeeded());
-    if (r.Succeeded() && !r.Value().Sheets().empty()) {
-      EXPECT(r.Value().StreamRows(0, [](const SheetRow&) { return true; }).Succeeded());
+    if (r.Succeeded() && !r->Sheets().empty()) {
+      EXPECT(r->StreamRows(0, [](const SheetRow&) { return true; }).Succeeded());
     }
   } else if (doc.Format() == DocumentFormat::Pptx) {
-    auto r = pkg.Value().OpenPresentationReader();
+    auto r = pkg->OpenPresentationReader();
     EXPECT(r.Succeeded());
-    if (r.Succeeded() && r.Value().SlideCount() > 0) {
-      EXPECT(r.Value().ReadSlide(0).Succeeded());
+    if (r.Succeeded() && r->SlideCount() > 0) {
+      EXPECT(r->ReadSlide(0).Succeeded());
     }
   }
 
@@ -81,10 +81,10 @@ void RunGoldenFixture(const std::filesystem::path& path) {
   const auto chunks = DocumentChunker().Chunk(doc);
   EXPECT(!DocumentChunker::ToJson(chunks).empty());
   auto pdf = OfficeExporter::ToPdf(doc);
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 100);
+  EXPECT(pdf.Succeeded() && pdf->size() > 100);
   if (doc.Format() == DocumentFormat::Pptx && !doc.AsPresentation()->slides.empty()) {
     auto png = OfficeExporter::SlideToPng(doc, 0, 320, 180);
-    EXPECT(png.Succeeded() && png.Value().size() > 64);
+    EXPECT(png.Succeeded() && png->size() > 64);
   }
 
   // 3. Print pagination on standard A4 printable area
@@ -93,7 +93,7 @@ void RunGoldenFixture(const std::filesystem::path& path) {
   a4.paper_size = {595.3F, 841.9F};
   a4.printable_area = {36.0F, 36.0F, 523.3F, 769.9F};
   auto pages = printable.paginate(a4);
-  EXPECT(pages.Succeeded() && !pages.Value().empty());
+  EXPECT(pages.Succeeded() && !pages->empty());
 
   // 4. Save -> Reopen round-trip + unknown-part preservation & XML uniqueness check
   auto saved = doc.SaveToBytes();
@@ -102,23 +102,23 @@ void RunGoldenFixture(const std::filesystem::path& path) {
     auto reopened = OfficeDocument::Open(saved.Value());
     EXPECT(reopened.Succeeded());
     if (reopened.Succeeded()) {
-      EXPECT(reopened.Value().Format() == doc.Format());
+      EXPECT(reopened->Format() == doc.Format());
     }
     auto src_store = internal::ZipStore::OpenMemorySpan(raw);
     auto dst_store = internal::ZipStore::OpenMemorySpan(saved.Value());
     EXPECT(src_store.Succeeded() && dst_store.Succeeded());
     if (src_store.Succeeded() && dst_store.Succeeded()) {
       // Every customXml/* part present in a real Microsoft fixture must survive round-trip
-      for (const auto& ent : src_store.Value().Entries()) {
+      for (const auto& ent : src_store->Entries()) {
         if (!ent.is_directory && ent.lower_name.starts_with("customxml/")) {
-          CHECK(dst_store.Value().FindEntry(ent.normalized_name, true) != nullptr);
+          CHECK(dst_store->FindEntry(ent.normalized_name, true) != nullptr);
         }
       }
       // Every PPTX presProps / viewProps / tableStyles must survive round-trip
       if (doc.Format() == DocumentFormat::Pptx) {
         for (const char* p : {"ppt/presProps.xml", "ppt/viewProps.xml", "ppt/tableStyles.xml"}) {
-          if (src_store.Value().FindEntry(p, true) != nullptr) {
-            CHECK(dst_store.Value().FindEntry(p, true) != nullptr);
+          if (src_store->FindEntry(p, true) != nullptr) {
+            CHECK(dst_store->FindEntry(p, true) != nullptr);
           }
         }
       }

@@ -430,7 +430,7 @@ OfficeResult<std::string> VideoParts::Add(const OfficeVideo& video, const std::s
   auto data = VideoAccess::Read(doc, video);
   if (!data.Succeeded()) return Result::Failure(std::move(data.Error()));
   const auto mime = VideoAccess::Mime(doc, video);
-  if (!mime.starts_with("video/") || data.Value().empty()) {
+  if (!mime.starts_with("video/") || data->empty()) {
     return Result::Failure({OfficeErrorCode::InvalidArgument, "Invalid embedded video", video.media_id});
   }
   auto suffix = VideoAccess::Extension(mime);

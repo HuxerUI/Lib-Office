@@ -2163,7 +2163,7 @@ public:
           auto it = shared_->drawing_image_cache.find(drawing.image_id);
           if (it == shared_->drawing_image_cache.end()) {
             auto bytes = PackageImpl::ReadMedia(*doc, drawing.image_id);
-            if (bytes.Succeeded() && !bytes.Value().empty()) {
+            if (bytes.Succeeded() && !bytes->empty()) {
               try {
                 it = shared_->drawing_image_cache.emplace(drawing.image_id, ImageAsset::CopyEncoded(bytes.Value())).first;
               } catch (...) {}

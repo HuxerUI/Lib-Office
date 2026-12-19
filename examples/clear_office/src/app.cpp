@@ -2018,7 +2018,7 @@ Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController s
       } else {
         std::string stem = name;
         if (const auto dot = stem.find_last_of('.'); dot != std::string::npos) stem = stem.substr(0, dot);
-        const std::string_view sv(reinterpret_cast<const char*>(raw.Value().data()), raw.Value().size());
+        const std::string_view sv(reinterpret_cast<const char*>(raw->data()), raw->size());
         loaded = OfficeDocument::CreateWordFromMarkdown(sv, MarkdownImportOptions{.title = std::move(stem)});
       }
     } else {
@@ -2679,7 +2679,7 @@ View ClearOfficeAppRoot() {
             owner_win, current.BuildPrintableDocument(), current.DefaultPrintOptions());
         if (!result.Succeeded()) {
           status_toast = PrintFailure(result.Error().code);
-        } else if (result.Value().outcome == print::SubmissionOutcome::Cancelled) {
+        } else if (result->outcome == print::SubmissionOutcome::Cancelled) {
           status_toast = StatusToast{app::strings::toast_print_cancelled};
         } else {
           status_toast = StatusToast{app::strings::toast_printed};
@@ -2714,7 +2714,7 @@ View ClearOfficeAppRoot() {
     } else {
       auto bytes = current.ExportPdfToBytes();
       if (bytes.Succeeded()) {
-        status_toast = StatusToast{app::strings::toast_exported, pdf_name, std::to_string(bytes.Value().size())};
+        status_toast = StatusToast{app::strings::toast_exported, pdf_name, std::to_string(bytes->size())};
       } else {
         status_toast = StatusToast{app::strings::toast_export_failed, OfficeErrorText(bytes.Error().code)};
       }

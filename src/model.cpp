@@ -521,13 +521,13 @@ std::string Slide::NotesText() const {
 OfficeResult<OfficeDocument> OfficeDocument::Open(const File& file, ParseOptions options) {
   auto pkg = OfficePackage::Open(file, options.open);
   if (!pkg.Succeeded()) return OfficeResult<OfficeDocument>::Failure(std::move(pkg.Error()));
-  return pkg.Value().ReadDocument(options);
+  return pkg->ReadDocument(options);
 }
 
 OfficeResult<OfficeDocument> OfficeDocument::Open(std::span<const std::byte> bytes, ParseOptions options) {
   auto pkg = OfficePackage::Open(bytes, options.open);
   if (!pkg.Succeeded()) return OfficeResult<OfficeDocument>::Failure(std::move(pkg.Error()));
-  return pkg.Value().ReadDocument(options);
+  return pkg->ReadDocument(options);
 }
 
 Task<OfficeResult<OfficeDocument>> OfficeDocument::OpenAsync(File file,
@@ -541,7 +541,7 @@ Task<OfficeResult<OfficeDocument>> OfficeDocument::OpenAsync(FileReference file,
                                                              ParseOptions options) {
   auto pkg = co_await OfficePackage::OpenAsync(std::move(file), options.open);
   if (!pkg.Succeeded()) co_return OfficeResult<OfficeDocument>::Failure(std::move(pkg.Error()));
-  co_return co_await pkg.Value().ReadDocumentAsync(std::move(options));
+  co_return co_await pkg->ReadDocumentAsync(std::move(options));
 }
 
 namespace {
@@ -683,7 +683,7 @@ OfficeResult<OfficeDocument> OfficeDocument::OpenCsv(const File& file, CsvImport
     else if (raw.Error().code == IoErrorCode::TooLarge) code = OfficeErrorCode::LimitExceeded;
     return OfficeResult<OfficeDocument>::Failure({code, raw.Error().message, {}, raw.Error()});
   }
-  const std::string_view sv(reinterpret_cast<const char*>(raw.Value().data()), raw.Value().size());
+  const std::string_view sv(reinterpret_cast<const char*>(raw->data()), raw->size());
   if (options.sheet_name.empty()) {
     const std::filesystem::path p = Utf8ToFsPath(file.Path());
     const auto stem = p.stem().u8string();

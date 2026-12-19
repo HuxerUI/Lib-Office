@@ -2451,10 +2451,10 @@ std::optional<std::size_t> SpreadsheetController::ImportCsv(std::string_view csv
                                                             CsvImportOptions options) const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return std::nullopt;
   auto parsed = OfficeDocument::OpenCsv(csv_text, options);
-  if (!parsed.Succeeded() || !parsed.Value().AsWorkbook() || parsed.Value().AsWorkbook()->sheets.empty()) {
+  if (!parsed.Succeeded() || !parsed->AsWorkbook() || parsed->AsWorkbook()->sheets.empty()) {
     return std::nullopt;
   }
-  Worksheet imported = std::move(parsed.Value().AsWorkbook()->sheets[0]);
+  Worksheet imported = std::move(parsed->AsWorkbook()->sheets[0]);
 
   impl_->PushUndoAndDetach();
   auto& wb = *impl_->doc->AsWorkbook();

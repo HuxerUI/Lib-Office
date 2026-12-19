@@ -178,7 +178,7 @@ void TestMultiThreadedConcurrentDocumentPipeline() {
         auto md = OfficeExporter::ToMarkdown(opened.Value());
         auto js = OfficeExporter::ToJson(opened.Value());
         auto pdf = OfficeExporter::ToPdf(opened.Value());
-        auto saved = opened.Value().SaveToBytes();
+        auto saved = opened->SaveToBytes();
         if (md.empty() || js.empty() || !pdf.Succeeded() || !saved.Succeeded()) {
           ++failures;
         }
@@ -208,14 +208,14 @@ void TestEnterpriseScaleBenchmarksAndRegression() {
     auto saved = ctrl.Document()->SaveToBytes();
     EXPECT(saved.Succeeded());
     auto reopened = OfficeDocument::Open(saved.Value());
-    EXPECT(reopened.Succeeded() && reopened.Value().AsWord()->blocks.size() >= 305);
+    EXPECT(reopened.Succeeded() && reopened->AsWord()->blocks.size() >= 305);
 
     std::vector<std::unordered_map<std::string, std::string>> recs;
     for (int r = 0; r < 10; ++r) recs.push_back({{"Account", "Enterprise-" + std::to_string(r + 1)}});
     auto merged = WordController::MailMerge(reopened.Value(), recs);
     EXPECT(merged.size() == 10);
     auto pdf = OfficeExporter::ToPdf(merged.front());
-    EXPECT(pdf.Succeeded() && pdf.Value().size() > 2000);
+    EXPECT(pdf.Succeeded() && pdf->size() > 2000);
     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     std::cout << "    -> Word 300-para + 5-table + 10x MailMerge + PDF: " << ms << " ms\n";
     EXPECT(ms < 15000.0);
@@ -261,10 +261,10 @@ void TestEnterpriseScaleBenchmarksAndRegression() {
     EXPECT(saved.Succeeded());
     auto pkg = OfficePackage::Open(saved.Value());
     EXPECT(pkg.Succeeded());
-    auto reader = pkg.Value().OpenWorkbookReader();
+    auto reader = pkg->OpenWorkbookReader();
     EXPECT(reader.Succeeded());
     std::size_t streamed_rows = 0;
-    auto st = reader.Value().StreamRows(0, [&](const SheetRow&) {
+    auto st = reader->StreamRows(0, [&](const SheetRow&) {
       ++streamed_rows;
       return true;
     });
@@ -297,9 +297,9 @@ void TestEnterpriseScaleBenchmarksAndRegression() {
     auto saved = ctrl.Document()->SaveToBytes();
     EXPECT(saved.Succeeded());
     auto reopened = OfficeDocument::Open(saved.Value());
-    EXPECT(reopened.Succeeded() && reopened.Value().AsPresentation()->slides.size() == 40);
+    EXPECT(reopened.Succeeded() && reopened->AsPresentation()->slides.size() == 40);
     auto pdf = OfficeExporter::ToPdf(reopened.Value());
-    EXPECT(pdf.Succeeded() && pdf.Value().size() > 4000);
+    EXPECT(pdf.Succeeded() && pdf->size() > 4000);
     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     std::cout << "    -> PPT 40-slide Morph + Gradients + Save + Reopen + PDF: " << ms << " ms\n";
     EXPECT(ms < 15000.0);

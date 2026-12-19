@@ -1489,7 +1489,7 @@ struct WordLayoutEngine {
           decoded = it->second.asset;
         } else if (asset) {
           auto bytes = PackageImpl::ReadMedia(doc, blk.image_id);
-          if (bytes.Succeeded() && !bytes.Value().empty()) {
+          if (bytes.Succeeded() && !bytes->empty()) {
             try {
               decoded = ImageAsset::CopyEncoded(bytes.Value());
               image_cache.insert_or_assign(blk.image_id, CachedImage{
@@ -5364,7 +5364,7 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
         FileReference ref = files.front();
         drop_tasks.Launch([controller, ref = std::move(ref)]() -> Task<void> {
           auto bytes = co_await ref.ReadBytesAsync();
-          if (!bytes.Succeeded() || bytes.Value().empty()) co_return;
+          if (!bytes.Succeeded() || bytes->empty()) co_return;
           const std::string name = ref.Name();
           const std::string mime = name.ends_with(".jpg") || name.ends_with(".jpeg") ? "image/jpeg" : "image/png";
           controller.Word().InsertImage(std::move(bytes.Value()), name, name, mime);

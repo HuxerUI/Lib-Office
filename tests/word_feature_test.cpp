@@ -61,7 +61,7 @@ void TestParagraphSettingsApplyAndRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rp = reopened.Value().AsWord()->blocks[1].paragraph;
+  const auto& rp = reopened->AsWord()->blocks[1].paragraph;
   EXPECT(Near(rp.indent_right_pt, 12.0));
   EXPECT(Near(rp.first_line_indent_pt, -24.0));
   EXPECT(rp.keep_lines_together);
@@ -168,7 +168,7 @@ void TestTabStopsResolveParseAndRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rts = reopened.Value().AsWord()->blocks[2].paragraph.tab_stops;
+  const auto& rts = reopened->AsWord()->blocks[2].paragraph.tab_stops;
   EXPECT(rts.size() == 2);
   EXPECT(Near(rts[1].position_pt, 432.0) && rts[1].align == TabAlign::Decimal);
 
@@ -222,7 +222,7 @@ void TestSquareImageWrapLineBoxAndCustomTableProps() {
   EXPECT(saved.Succeeded());
   auto reopened = OfficeDocument::Open(saved.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rt = reopened.Value().AsWord()->blocks[ti].table;
+  const auto& rt = reopened->AsWord()->blocks[ti].table;
   EXPECT(rt.border_preset == TableBorderPreset::Custom);
   EXPECT(rt.EffectiveBorders() == tp.custom_borders);
   EXPECT(rt.table_align == ParagraphAlign::Center);
@@ -259,7 +259,7 @@ void TestFontSettingsAndAdvancedSearchReplace() {
   EXPECT(saved.Succeeded());
   auto reopened = OfficeDocument::Open(saved.Value());
   EXPECT(reopened.Succeeded());
-  const OfficeRun& rr = reopened.Value().AsWord()->blocks[1].paragraph.runs.front();
+  const OfficeRun& rr = reopened->AsWord()->blocks[1].paragraph.runs.front();
   EXPECT(Near(rr.char_spacing_pt, 2.5));
   EXPECT(rr.char_scale_percent == 120);
 
@@ -421,7 +421,7 @@ void TestWordPagination() {
     auto result = OfficeController(doc).BuildPrintableDocument().paginate(
         {.paper_size = {320, 140}, .printable_area = {10, 20, 300, 100}});
     EXPECT(result.Succeeded());
-    return result.Succeeded() ? result.Value().size() : 0u;
+    return result.Succeeded() ? result->size() : 0u;
   };
   doc.AppendParagraph(lines(4));
   doc.AppendParagraph(lines(6));
@@ -487,7 +487,7 @@ void TestWordTableCutAndHighFidelityChartTextBoxBookmarks() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const WordDocument* rw = reopened.Value().AsWord();
+  const WordDocument* rw = reopened->AsWord();
   EXPECT(rw != nullptr);
   bool found_chart = false;
   bool found_tb = false;
@@ -524,9 +524,9 @@ void TestWordTableCutAndHighFidelityChartTextBoxBookmarks() {
   EXPECT(mbytes.Succeeded());
   auto mpkg = OfficePackage::Open(mbytes.Value());
   EXPECT(mpkg.Succeeded());
-  auto doc_xml = mpkg.Value().ReadPart("word/document.xml");
+  auto doc_xml = mpkg->ReadPart("word/document.xml");
   EXPECT(doc_xml.Succeeded());
-  std::string dxml(reinterpret_cast<const char*>(doc_xml.Value().data()), doc_xml.Value().size());
+  std::string dxml(reinterpret_cast<const char*>(doc_xml->data()), doc_xml->size());
   EXPECT(dxml.find("<m:oMath>") != std::string::npos);
   EXPECT(dxml.find("<m:f>") != std::string::npos);
   EXPECT(dxml.find("<m:rad>") != std::string::npos);
@@ -535,7 +535,7 @@ void TestWordTableCutAndHighFidelityChartTextBoxBookmarks() {
   auto mreopened = OfficeDocument::Open(mbytes.Value());
   EXPECT(mreopened.Succeeded());
   bool found_math = false;
-  for (const auto& b : mreopened.Value().AsWord()->blocks) {
+  for (const auto& b : mreopened->AsWord()->blocks) {
     if (b.kind == BlockKind::Paragraph && b.paragraph.math_expressions.size() == 2 &&
         b.paragraph.math_expressions[0].find("sqrt(b^2") != std::string::npos &&
         b.paragraph.math_expressions[0].find("2a") != std::string::npos &&
@@ -558,15 +558,15 @@ void TestWordTableCutAndHighFidelityChartTextBoxBookmarks() {
   EXPECT(eq_bytes.Succeeded());
   auto eq_pkg = OfficePackage::Open(eq_bytes.Value());
   EXPECT(eq_pkg.Succeeded());
-  auto eq_xml_b = eq_pkg.Value().ReadPart("word/document.xml");
+  auto eq_xml_b = eq_pkg->ReadPart("word/document.xml");
   EXPECT(eq_xml_b.Succeeded());
-  std::string eq_xml(reinterpret_cast<const char*>(eq_xml_b.Value().data()), eq_xml_b.Value().size());
+  std::string eq_xml(reinterpret_cast<const char*>(eq_xml_b->data()), eq_xml_b->size());
   EXPECT(eq_xml.find("<m:sSubSup>") != std::string::npos);
   EXPECT(eq_xml.find("<m:f>") != std::string::npos);
   auto eq_pdf = OfficeExporter::ToPdf(*eq_ctrl.Document());
   EXPECT(eq_pdf.Succeeded());
-  EXPECT(eq_pdf.Value().size() > 500);
-  const std::string eq_pdf_str(reinterpret_cast<const char*>(eq_pdf.Value().data()), eq_pdf.Value().size());
+  EXPECT(eq_pdf->size() > 500);
+  const std::string eq_pdf_str(reinterpret_cast<const char*>(eq_pdf->data()), eq_pdf->size());
   EXPECT(eq_pdf_str.find("/HUXMTH+FM1") != std::string::npos);
 
   // MicroTeX full LaTeX matrix + native OOXML <m:m><m:mr> round-trip
@@ -576,15 +576,15 @@ void TestWordTableCutAndHighFidelityChartTextBoxBookmarks() {
   EXPECT(mat_bytes.Succeeded());
   auto mat_pkg = OfficePackage::Open(mat_bytes.Value());
   EXPECT(mat_pkg.Succeeded());
-  auto mat_xml_b = mat_pkg.Value().ReadPart("word/document.xml");
+  auto mat_xml_b = mat_pkg->ReadPart("word/document.xml");
   EXPECT(mat_xml_b.Succeeded());
-  const std::string mat_xml(reinterpret_cast<const char*>(mat_xml_b.Value().data()), mat_xml_b.Value().size());
+  const std::string mat_xml(reinterpret_cast<const char*>(mat_xml_b->data()), mat_xml_b->size());
   EXPECT(mat_xml.find("<m:m>") != std::string::npos);
   EXPECT(mat_xml.find("<m:mr>") != std::string::npos);
   auto mat_reopened = OfficeDocument::Open(mat_bytes.Value());
   EXPECT(mat_reopened.Succeeded());
   bool found_matrix = false;
-  for (const auto& b : mat_reopened.Value().AsWord()->blocks) {
+  for (const auto& b : mat_reopened->AsWord()->blocks) {
     if (b.kind == BlockKind::Paragraph) {
       for (const auto& m : b.paragraph.math_expressions) {
         if (m.find("\\begin{pmatrix}") != std::string::npos) found_matrix = true;
@@ -613,7 +613,7 @@ void TestWordTableCutAndHighFidelityChartTextBoxBookmarks() {
   const auto deep_idx = eq_ctrl.Word().InsertEquation(deep_expr);
   EXPECT(deep_idx.has_value());
   auto deep_pdf = OfficeExporter::ToPdf(*eq_ctrl.Document());
-  EXPECT(deep_pdf.Succeeded() && deep_pdf.Value().size() > 500);
+  EXPECT(deep_pdf.Succeeded() && deep_pdf->size() > 500);
 
   // PCRE2 Unicode/Chinese regex + ReDoS-bounded safety check + Area/Scatter chart round-trip & PDF
   OfficeDocument pcre_doc = OfficeDocument::CreateWord("Regex & Charts");
@@ -637,13 +637,13 @@ void TestWordTableCutAndHighFidelityChartTextBoxBookmarks() {
   auto ch_reopened = OfficeDocument::Open(ch_bytes.Value());
   EXPECT(ch_reopened.Succeeded());
   bool found_area = false, found_scatter = false;
-  for (const auto& b : ch_reopened.Value().AsWord()->blocks) {
+  for (const auto& b : ch_reopened->AsWord()->blocks) {
     if (b.kind == BlockKind::Chart && b.chart.kind == ChartKind::Area) found_area = true;
     if (b.kind == BlockKind::Chart && b.chart.kind == ChartKind::Scatter) found_scatter = true;
   }
   EXPECT(found_area && found_scatter);
   auto ch_pdf = OfficeExporter::ToPdf(*pcre_ctrl.Document());
-  EXPECT(ch_pdf.Succeeded() && ch_pdf.Value().size() > 500);
+  EXPECT(ch_pdf.Succeeded() && ch_pdf->size() > 500);
 }
 
 void TestWordRepeatingHeadersNestedTablesCellBordersAndEndnotes() {
@@ -702,18 +702,18 @@ void TestWordRepeatingHeadersNestedTablesCellBordersAndEndnotes() {
   EXPECT(bytes.Succeeded());
   auto pkg = OfficePackage::Open(bytes.Value());
   EXPECT(pkg.Succeeded());
-  auto dxml_b = pkg.Value().ReadPart("word/document.xml");
+  auto dxml_b = pkg->ReadPart("word/document.xml");
   EXPECT(dxml_b.Succeeded());
-  const std::string dxml(reinterpret_cast<const char*>(dxml_b.Value().data()), dxml_b.Value().size());
+  const std::string dxml(reinterpret_cast<const char*>(dxml_b->data()), dxml_b->size());
   EXPECT(dxml.find("<w:tblHeader") != std::string::npos);
   EXPECT(dxml.find("<w:tcBorders>") != std::string::npos);
   EXPECT(dxml.find("<w:tl2br ") != std::string::npos);
   EXPECT(dxml.find("<w:tr2bl ") != std::string::npos);
-  EXPECT(pkg.Value().ReadPart("word/endnotes.xml").Succeeded());
+  EXPECT(pkg->ReadPart("word/endnotes.xml").Succeeded());
 
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto* rw = reopened.Value().AsWord();
+  const auto* rw = reopened->AsWord();
   EXPECT(rw != nullptr);
   EXPECT(rw->endnotes.size() == 2);
   EXPECT(rw->endnotes[0].PlainText() == "Updated primary endnote.");
@@ -735,7 +735,7 @@ void TestWordRepeatingHeadersNestedTablesCellBordersAndEndnotes() {
   // 6. Export multi-page PDF and verify success + multiple pages
   auto pdf = OfficeExporter::ToPdf(*ctrl.Document());
   EXPECT(pdf.Succeeded());
-  const std::string pdf_str(reinterpret_cast<const char*>(pdf.Value().data()), pdf.Value().size());
+  const std::string pdf_str(reinterpret_cast<const char*>(pdf->data()), pdf->size());
   EXPECT(pdf_str.find("/Count 2") != std::string::npos || pdf_str.find("/Count 3") != std::string::npos);
 }
 
@@ -801,21 +801,21 @@ void TestWordShapesStylesCaptionsDtlCompareAndSplitView() {
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
   bool found_shape = false;
-  for (const auto& blk : reopened.Value().AsWord()->blocks) {
+  for (const auto& blk : reopened->AsWord()->blocks) {
     if (blk.kind == BlockKind::Shape && blk.shape.preset == "rightArrow" && blk.shape.text == "Data Flow") {
       found_shape = true;
     }
   }
   EXPECT(found_shape);
   bool found_h1_style = false;
-  for (const auto& st : reopened.Value().AsWord()->styles) {
+  for (const auto& st : reopened->AsWord()->styles) {
     if (st.style_id == "Heading1" && st.font_family == "Georgia" && st.color_rgb == "1E3A8A") {
       found_h1_style = true;
     }
   }
   EXPECT(found_h1_style);
   auto pdf = OfficeExporter::ToPdf(*ctrl.Document());
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 500);
+  EXPECT(pdf.Succeeded() && pdf->size() > 500);
 
   // 5. Document Compare powered by dtl (BSD-3 Myers O(ND) diff)
   OfficeDocument base = OfficeDocument::CreateWord("Base");
@@ -854,7 +854,7 @@ void TestWordSafetyFormulaAndFormatPainterRegressions() {
   EXPECT(w.InsertEquation(R"(\def\a{\a}\a)").has_value());
   EXPECT(w.InsertEquation("f(x) = \xF0\x9D\x91\xA5^2 + 1").has_value());
   auto pdf = OfficeExporter::ToPdf(*ctrl.Document());
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 200);
+  EXPECT(pdf.Succeeded() && pdf->size() > 200);
 
   // 2. Format Painter across COW detach (previously dereferenced stale blocks reference)
   w.SelectBlock(1);
@@ -909,7 +909,7 @@ void TestWordMultiColumnLayoutBreaksAndPdf() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto* rw = reopened.Value().AsWord();
+  const auto* rw = reopened->AsWord();
   EXPECT(rw != nullptr);
   EXPECT(rw->sections.size() == 2);
   if (rw->sections.size() >= 2) {
@@ -936,7 +936,7 @@ void TestWordMultiColumnLayoutBreaksAndPdf() {
 
   // Verify PDF export renders multi-column document with separator rules cleanly
   auto pdf = OfficeExporter::ToPdf(reopened.Value());
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
+  EXPECT(pdf.Succeeded() && pdf->size() > 800);
 }
 
 void TestWordFootnotesAndEndnotesPageBottomAndOoxmlRoundTrip() {
@@ -965,10 +965,10 @@ void TestWordFootnotesAndEndnotesPageBottomAndOoxmlRoundTrip() {
   auto pkg = OfficePackage::Open(bytes.Value());
   EXPECT(pkg.Succeeded());
   auto read_str = [&](std::string_view part) -> std::string {
-    auto r = pkg.Value().ReadPart(part);
+    auto r = pkg->ReadPart(part);
     EXPECT(r.Succeeded());
     if (!r.Succeeded()) return {};
-    return std::string(reinterpret_cast<const char*>(r.Value().data()), r.Value().size());
+    return std::string(reinterpret_cast<const char*>(r->data()), r->size());
   };
   const std::string doc_xml = read_str("word/document.xml");
   const std::string fn_xml = read_str("word/footnotes.xml");
@@ -983,7 +983,7 @@ void TestWordFootnotesAndEndnotesPageBottomAndOoxmlRoundTrip() {
   // Reopen and verify anchor_block & inline ref IDs survive OOXML round-trip
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto* rw = reopened.Value().AsWord();
+  const auto* rw = reopened->AsWord();
   EXPECT(rw != nullptr);
   EXPECT(rw->footnotes.size() == 2);
   EXPECT(rw->endnotes.size() == 1);
@@ -1011,8 +1011,8 @@ void TestWordFootnotesAndEndnotesPageBottomAndOoxmlRoundTrip() {
 
   // Export multi-page PDF and confirm 2 pages are generated with page-bottom footnotes & endnotes
   auto pdf = OfficeExporter::ToPdf(reopened.Value());
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 1000);
-  const std::string pdf_str(reinterpret_cast<const char*>(pdf.Value().data()), pdf.Value().size());
+  EXPECT(pdf.Succeeded() && pdf->size() > 1000);
+  const std::string pdf_str(reinterpret_cast<const char*>(pdf->data()), pdf->size());
   EXPECT(pdf_str.find("/Count 2") != std::string::npos);
 
   // Delete footnote 0 and verify inline reference removal + renumbering of footnote 2 -> 1
@@ -1067,7 +1067,7 @@ void TestWordMultiLevelNumberingLvlTextAndChineseFormats() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto* rw = reopened.Value().AsWord();
+  const auto* rw = reopened->AsWord();
   EXPECT(rw != nullptr && rw->blocks.size() >= 7);
   if (rw && rw->blocks.size() >= 7) {
     EXPECT(rw->blocks[1].paragraph.list.has_value());
@@ -1082,7 +1082,7 @@ void TestWordMultiLevelNumberingLvlTextAndChineseFormats() {
   }
 
   auto pdf = OfficeExporter::ToPdf(reopened.Value());
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
+  EXPECT(pdf.Succeeded() && pdf->size() > 800);
 }
 
 void TestWordPdfRichRunsAndVariantRichHeadersFooters() {
@@ -1138,8 +1138,8 @@ void TestWordPdfRichRunsAndVariantRichHeadersFooters() {
                                      .paragraph = OfficeParagraph{.runs = {OfficeRun{.text = "Third page body"}}}});
 
   auto pdf = OfficeExporter::ToPdf(doc);
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 1400);
-  const std::string pdf_str(reinterpret_cast<const char*>(pdf.Value().data()), pdf.Value().size());
+  EXPECT(pdf.Succeeded() && pdf->size() > 1400);
+  const std::string pdf_str(reinterpret_cast<const char*>(pdf->data()), pdf->size());
   EXPECT(pdf_str.find("/Count 3") != std::string::npos);
   EXPECT(pdf_str.find("https://example.com") != std::string::npos);
   EXPECT(pdf_str.find("/Subtype /Link") != std::string::npos);
@@ -1188,7 +1188,7 @@ void TestWordContentControlsAndFloatingShapeWrapRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto* rw = reopened.Value().AsWord();
+  const auto* rw = reopened->AsWord();
   EXPECT(rw != nullptr);
   int found_cb = 0, found_dd = 0, found_dt = 0, found_sh = 0;
   for (const auto& blk : rw->blocks) {
@@ -1208,7 +1208,7 @@ void TestWordContentControlsAndFloatingShapeWrapRoundTrip() {
   const std::string md = OfficeExporter::ToMarkdown(reopened.Value());
   EXPECT(md.find("Agree Terms") != std::string::npos && md.find("EMEA") != std::string::npos);
   auto pdf = OfficeExporter::ToPdf(reopened.Value());
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
+  EXPECT(pdf.Succeeded() && pdf->size() > 800);
 }
 
 void TestWordMailMergeDynamicFieldsAndCsvBatchExport() {
@@ -1255,9 +1255,9 @@ void TestWordMailMergeDynamicFieldsAndCsvBatchExport() {
   EXPECT(saved.Succeeded());
   auto pkg = OfficePackage::Open(saved.Value());
   EXPECT(pkg.Succeeded());
-  auto doc_part = pkg.Value().ReadPart("word/document.xml");
+  auto doc_part = pkg->ReadPart("word/document.xml");
   EXPECT(doc_part.Succeeded());
-  const std::string dxml(reinterpret_cast<const char*>(doc_part.Value().data()), doc_part.Value().size());
+  const std::string dxml(reinterpret_cast<const char*>(doc_part->data()), doc_part->size());
   EXPECT(dxml.find("MERGEFIELD CustomerName") != std::string::npos);
   EXPECT(dxml.find("NUMWORDS") != std::string::npos);
 
@@ -1293,8 +1293,8 @@ void TestWordMailMergeDynamicFieldsAndCsvBatchExport() {
   }
   EXPECT(has_pb);
   auto cpdf = OfficeExporter::ToPdf(combined);
-  EXPECT(cpdf.Succeeded() && cpdf.Value().size() > 1000);
-  const std::string cpdf_str(reinterpret_cast<const char*>(cpdf.Value().data()), cpdf.Value().size());
+  EXPECT(cpdf.Succeeded() && cpdf->size() > 1000);
+  const std::string cpdf_str(reinterpret_cast<const char*>(cpdf->data()), cpdf->size());
   EXPECT(cpdf_str.find("/Count 2") != std::string::npos);
 }
 
@@ -1325,14 +1325,14 @@ void TestWordHighlightBookmarkDataIntegrityAndMarginsRegressions() {
   EXPECT(saved.Succeeded());
   auto pkg = OfficePackage::Open(saved.Value());
   EXPECT(pkg.Succeeded());
-  auto doc_xml = pkg.Value().ReadPart("word/document.xml");
+  auto doc_xml = pkg->ReadPart("word/document.xml");
   EXPECT(doc_xml.Succeeded());
-  const std::string xml_s(reinterpret_cast<const char*>(doc_xml.Value().data()), doc_xml.Value().size());
+  const std::string xml_s(reinterpret_cast<const char*>(doc_xml->data()), doc_xml->size());
   EXPECT(xml_s.find("w:highlight w:val=\"yellow\"") != std::string::npos);
   EXPECT(xml_s.find("w:anchor=\"target_sec\"") != std::string::npos);
   auto reopened = OfficeDocument::Open(saved.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rp = reopened.Value().AsWord()->blocks[0].paragraph;
+  const auto& rp = reopened->AsWord()->blocks[0].paragraph;
   EXPECT(rp.runs.size() >= 2);
   EXPECT(rp.runs[0].highlight == "yellow");
   EXPECT(rp.runs[1].hyperlink == "#target_sec");
@@ -1464,9 +1464,9 @@ void TestCreateWordFromMarkdownRoundTripAndFeatures() {
   EXPECT(saved.Succeeded());
   auto reopened = OfficeDocument::Open(saved.Value());
   EXPECT(reopened.Succeeded());
-  EXPECT(reopened.Value().AsWord()->footnotes.size() == 1);
+  EXPECT(reopened->AsWord()->footnotes.size() == 1);
   auto pdf = OfficeExporter::ToPdf(reopened.Value());
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 1000);
+  EXPECT(pdf.Succeeded() && pdf->size() > 1000);
 
   // File overload & error cases
   const std::filesystem::path tmp_md = std::filesystem::temp_directory_path() / "huxerui_office_md_import.md";
@@ -1476,7 +1476,7 @@ void TestCreateWordFromMarkdownRoundTripAndFeatures() {
   EXPECT(md_file.WriteBytes(md_bytes));
   auto from_file = OfficeDocument::CreateWordFromMarkdown(md_file);
   EXPECT(from_file.Succeeded());
-  EXPECT(from_file.Value().Metadata().title == "huxerui_office_md_import");
+  EXPECT(from_file->Metadata().title == "huxerui_office_md_import");
   std::error_code ec;
   std::filesystem::remove(tmp_md, ec);
 

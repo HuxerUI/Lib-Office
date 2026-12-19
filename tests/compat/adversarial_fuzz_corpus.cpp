@@ -67,7 +67,7 @@ void TestMalformedArchivesAndXmlResilience() {
     auto res = OfficeDocument::Open(z.Build(), popts);
     EXPECT(res.Succeeded());
     if (res.Succeeded()) {
-      const auto* w = res.Value().AsWord();
+      const auto* w = res->AsWord();
       EXPECT(w != nullptr && w->blocks.size() == 2);
       EXPECT(w->blocks[0].paragraph.list.has_value() && w->blocks[0].paragraph.list->level <= 16);
       EXPECT(w->blocks[1].table.rows[0].cells.size() <= 17);
@@ -106,7 +106,7 @@ void TestMalformedArchivesAndXmlResilience() {
     auto res = OfficeDocument::Open(z.Build());
     EXPECT(res.Succeeded());
     if (res.Succeeded()) {
-      const auto& ws = res.Value().AsWorkbook()->sheets[0];
+      const auto& ws = res->AsWorkbook()->sheets[0];
       EXPECT(!ws.default_row_height_pt.has_value() ||
              (std::isfinite(*ws.default_row_height_pt) && *ws.default_row_height_pt >= 1.0));
       EXPECT(!ws.default_col_width_px.has_value() ||
@@ -240,7 +240,7 @@ void TestFormulaFuzzAndCryptoLimits() {
     ParseOptions ok_opts;
     ok_opts.open.password = "TopSecret!2026";
     auto ok = OfficeDocument::Open(enc.Value(), ok_opts);
-    EXPECT(ok.Succeeded() && ok.Value().Format() == fmt);
+    EXPECT(ok.Succeeded() && ok->Format() == fmt);
   }
 }
 
@@ -356,24 +356,24 @@ void TestRoundTripPreservationReadinessProbe() {
 
     auto store = internal::ZipStore::OpenMemorySpan(saved.Value());
     REQUIRE(store.Succeeded());
-    CHECK(store.Value().FindEntry("word/vbaProject.bin") != nullptr);
-    CHECK(store.Value().FindEntry("word/theme/theme1.xml") != nullptr);
-    CHECK(store.Value().FindEntry("customXml/item1.xml") != nullptr);
-    CHECK(store.Value().FindEntry("customXml/_rels/item1.xml.rels") != nullptr);
-    CHECK(store.Value().FindEntry("customXml/itemProps1.xml") != nullptr);
-    CHECK(store.Value().FindEntry("docProps/custom.xml") != nullptr);
+    CHECK(store->FindEntry("word/vbaProject.bin") != nullptr);
+    CHECK(store->FindEntry("word/theme/theme1.xml") != nullptr);
+    CHECK(store->FindEntry("customXml/item1.xml") != nullptr);
+    CHECK(store->FindEntry("customXml/_rels/item1.xml.rels") != nullptr);
+    CHECK(store->FindEntry("customXml/itemProps1.xml") != nullptr);
+    CHECK(store->FindEntry("docProps/custom.xml") != nullptr);
 
-    auto ct_s = store.Value().ReadEntryAsString("[Content_Types].xml", 1 << 20);
+    auto ct_s = store->ReadEntryAsString("[Content_Types].xml", 1 << 20);
     REQUIRE(ct_s.Succeeded());
     CHECK(Contains(ct_s.Value(), "/customXml/itemProps1.xml"));
     CHECK(Contains(ct_s.Value(), "/docProps/custom.xml"));
 
-    auto drels_s = store.Value().ReadEntryAsString("word/_rels/document.xml.rels", 1 << 20);
+    auto drels_s = store->ReadEntryAsString("word/_rels/document.xml.rels", 1 << 20);
     REQUIRE(drels_s.Succeeded());
     CHECK(Contains(drels_s.Value(), "../customXml/item1.xml"));
     CHECK(Contains(drels_s.Value(), "theme/theme1.xml"));
 
-    auto rrels_s = store.Value().ReadEntryAsString("_rels/.rels", 1 << 20);
+    auto rrels_s = store->ReadEntryAsString("_rels/.rels", 1 << 20);
     REQUIRE(rrels_s.Succeeded());
     CHECK(Contains(rrels_s.Value(), "docProps/custom.xml"));
 
@@ -381,7 +381,7 @@ void TestRoundTripPreservationReadinessProbe() {
     auto reopened = OfficeDocument::Open(saved.Value());
     REQUIRE(reopened.Succeeded());
     bool found_dept = false;
-    for (const auto& [k, v] : reopened.Value().Metadata().custom_properties) {
+    for (const auto& [k, v] : reopened->Metadata().custom_properties) {
       if (k == "Dept" && v == "Platform") found_dept = true;
     }
     CHECK(found_dept);
@@ -427,9 +427,9 @@ void TestRoundTripPreservationReadinessProbe() {
 
     auto store = internal::ZipStore::OpenMemorySpan(saved.Value());
     REQUIRE(store.Succeeded());
-    CHECK(store.Value().FindEntry("customXml/item1.xml") != nullptr);
-    CHECK(store.Value().FindEntry("xl/embeddings/oleObject1.bin") != nullptr);
-    CHECK(store.Value().FindEntry("xl/calcChain.xml") == nullptr);
+    CHECK(store->FindEntry("customXml/item1.xml") != nullptr);
+    CHECK(store->FindEntry("xl/embeddings/oleObject1.bin") != nullptr);
+    CHECK(store->FindEntry("xl/calcChain.xml") == nullptr);
   }
 
   // 3. PPTX: presProps + viewProps + tableStyles + customXml preserved
@@ -474,11 +474,11 @@ void TestRoundTripPreservationReadinessProbe() {
 
     auto store = internal::ZipStore::OpenMemorySpan(saved.Value());
     REQUIRE(store.Succeeded());
-    CHECK(store.Value().FindEntry("ppt/presProps.xml") != nullptr);
-    CHECK(store.Value().FindEntry("ppt/viewProps.xml") != nullptr);
-    CHECK(store.Value().FindEntry("ppt/tableStyles.xml") != nullptr);
-    CHECK(store.Value().FindEntry("customXml/item1.xml") != nullptr);
-    auto prels_s = store.Value().ReadEntryAsString("ppt/_rels/presentation.xml.rels", 1 << 20);
+    CHECK(store->FindEntry("ppt/presProps.xml") != nullptr);
+    CHECK(store->FindEntry("ppt/viewProps.xml") != nullptr);
+    CHECK(store->FindEntry("ppt/tableStyles.xml") != nullptr);
+    CHECK(store->FindEntry("customXml/item1.xml") != nullptr);
+    auto prels_s = store->ReadEntryAsString("ppt/_rels/presentation.xml.rels", 1 << 20);
     REQUIRE(prels_s.Succeeded());
     CHECK(Contains(prels_s.Value(), "presProps.xml"));
     CHECK(Contains(prels_s.Value(), "viewProps.xml"));

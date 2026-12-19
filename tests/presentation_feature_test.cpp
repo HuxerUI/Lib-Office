@@ -48,7 +48,7 @@ void TestSlideDrawingStyles() {
   auto opened = OfficeDocument::Open(bytes.Value());
   EXPECT(opened.Succeeded());
   if (!opened.Succeeded()) return;
-  const auto& out = opened.Value().AsPresentation()->slides.front().elements;
+  const auto& out = opened->AsPresentation()->slides.front().elements;
   EXPECT(out.size() >= 3);
   if (out.size() < 3) return;
   auto i = out.size() - 3;
@@ -86,13 +86,13 @@ void TestNestedSlideGroups() {
   EXPECT(saved.Succeeded());
   auto opened = OfficeDocument::Open(saved.Value());
   EXPECT(opened.Succeeded());
-  const auto& outer = opened.Value().AsPresentation()->slides.front().elements.back();
+  const auto& outer = opened->AsPresentation()->slides.front().elements.back();
   EXPECT(outer.child_x_pt == -10 && outer.child_height_pt == 120 && outer.flip_vertical);
   EXPECT(outer.children.size() == 1 && outer.children.front().children.size() == 1);
   const auto& pic = outer.children.front().children.front();
   EXPECT(pic.x_pt == -5 && pic.y_pt == 0 && pic.width_pt == 6 && pic.height_pt == 5);
   EXPECT(pic.crop == picture.crop && pic.stroke_rgb == picture.stroke_rgb && pic.has_shadow);
-  EXPECT(!pic.image_id.empty() && opened.Value().SaveToBytes().Succeeded());
+  EXPECT(!pic.image_id.empty() && opened->SaveToBytes().Succeeded());
 }
 
 void TestPrintedSlideCharts() {
@@ -126,10 +126,10 @@ void TestPrintedSlideCharts() {
   auto printable = BuildPrintableDocument(doc);
   pres.slides.clear();
   auto pages = printable.paginate({.paper_size = {260, 260}, .printable_area = {20, 40, 200, 180}});
-  EXPECT(pages.Succeeded() && pages.Value().size() == 2);
-  if (!pages.Succeeded() || pages.Value().size() != 2) return;
+  EXPECT(pages.Succeeded() && pages->size() == 2);
+  if (!pages.Succeeded() || pages->size() != 2) return;
 
-  for (std::size_t i = 0; i < pages.Value().size(); ++i) {
+  for (std::size_t i = 0; i < pages->size(); ++i) {
     Drawing drawing;
     PaintContext paint(drawing, {0, 0, 260, 260});
     pages.Value()[i](paint);
@@ -261,7 +261,7 @@ void TestSlideRichTextShapesGroupTableChartsAndRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const Presentation* pres = reopened.Value().AsPresentation();
+  const Presentation* pres = reopened->AsPresentation();
   EXPECT(pres != nullptr && !pres->slides.empty());
   const auto& els = pres->slides[0].elements;
 
@@ -335,7 +335,7 @@ void TestSlideAnimationsMasterPresenterAndRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const Presentation* pres = reopened.Value().AsPresentation();
+  const Presentation* pres = reopened->AsPresentation();
   EXPECT(pres != nullptr && pres->slides.size() == 2);
   EXPECT(pres->master.logo_text == "HUXERUI");
   EXPECT(pres->master.header_text == "Confidential");
@@ -393,7 +393,7 @@ void TestSlideHyperlinkEastAsiaAndCommentAuthorsRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rs = reopened.Value().AsPresentation()->slides.front();
+  const auto& rs = reopened->AsPresentation()->slides.front();
   bool found_link = false;
   bool found_vmerge = false;
   for (const auto& el : rs.elements) {
@@ -466,16 +466,16 @@ void TestPhase4ExpandedShapesRichTextGridAndTimingRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto pkg = OfficePackage::Open(bytes.Value());
   EXPECT(pkg.Succeeded());
-  auto slide_xml_bytes = pkg.Value().ReadPart("ppt/slides/slide1.xml");
+  auto slide_xml_bytes = pkg->ReadPart("ppt/slides/slide1.xml");
   EXPECT(slide_xml_bytes.Succeeded());
-  std::string sxml(reinterpret_cast<const char*>(slide_xml_bytes.Value().data()), slide_xml_bytes.Value().size());
+  std::string sxml(reinterpret_cast<const char*>(slide_xml_bytes->data()), slide_xml_bytes->size());
   EXPECT(sxml.find("<p:timing>") != std::string::npos);
   EXPECT(sxml.find("presetClass=\"emph\"") != std::string::npos);
   EXPECT(sxml.find("presetClass=\"exit\"") != std::string::npos);
 
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& els = reopened.Value().AsPresentation()->slides.front().elements;
+  const auto& els = reopened->AsPresentation()->slides.front().elements;
   bool has_tri = false, has_dia = false, has_star = false, has_callout = false, has_cloud = false;
   for (const auto& el : els) {
     if (el.shape_kind == SlideShapeKind::Triangle && el.entrance_animation == EntranceAnimation::Pulse) has_tri = true;
@@ -526,9 +526,9 @@ void TestStage8AnimationTimelineAndTimingRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto pkg = OfficePackage::Open(bytes.Value());
   EXPECT(pkg.Succeeded());
-  auto sxml_b = pkg.Value().ReadPart("ppt/slides/slide1.xml");
+  auto sxml_b = pkg->ReadPart("ppt/slides/slide1.xml");
   EXPECT(sxml_b.Succeeded());
-  std::string sxml(reinterpret_cast<const char*>(sxml_b.Value().data()), sxml_b.Value().size());
+  std::string sxml(reinterpret_cast<const char*>(sxml_b->data()), sxml_b->size());
   EXPECT(sxml.find("nodeType=\"withEffect\"") != std::string::npos);
   EXPECT(sxml.find("nodeType=\"afterEffect\"") != std::string::npos);
   EXPECT(sxml.find("dur=\"750\"") != std::string::npos);
@@ -536,7 +536,7 @@ void TestStage8AnimationTimelineAndTimingRoundTrip() {
 
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& els = reopened.Value().AsPresentation()->slides.front().elements;
+  const auto& els = reopened->AsPresentation()->slides.front().elements;
   bool ok_a = false, ok_b = false, ok_c = false;
   for (const auto& el : els) {
     if (el.shape_kind == SlideShapeKind::RoundedRect && el.animation_order == 2 &&
@@ -715,16 +715,16 @@ void TestCustomGeometryAndSmartArtRoundTrip() {
     entries.push_back(std::move(e));
   };
 
-  for (const auto& path : base_pkg.Value().PartNames()) {
+  for (const auto& path : base_pkg->PartNames()) {
     if (path == "ppt/slides/slide1.xml" || path == "ppt/slides/_rels/slide1.xml.rels" ||
         path == "ppt/slides/slide2.xml" || path == "ppt/slides/_rels/slide2.xml.rels") {
       continue;
     }
-    auto part = base_pkg.Value().ReadPart(path);
+    auto part = base_pkg->ReadPart(path);
     EXPECT(part.Succeeded());
     internal::ZipWriteEntry e;
     e.path = path;
-    e.data.assign(part.Value().begin(), part.Value().end());
+    e.data.assign(part->begin(), part->end());
     entries.push_back(std::move(e));
   }
   add_str("ppt/slides/slide1.xml", slide1_xml);
@@ -740,7 +740,7 @@ void TestCustomGeometryAndSmartArtRoundTrip() {
   // 1. Parse and inspect custom geometry + hyperlink + both SmartArt variants
   auto opened = OfficeDocument::Open(custom_pptx.Value());
   EXPECT(opened.Succeeded());
-  const auto* pres = opened.Value().AsPresentation();
+  const auto* pres = opened->AsPresentation();
   EXPECT(pres != nullptr && pres->slides.size() == 2);
 
   const auto& s1 = pres->slides[0].elements;
@@ -773,13 +773,13 @@ void TestCustomGeometryAndSmartArtRoundTrip() {
   EXPECT(s2[0].children[2].PlainText() == "Ship");
 
   // 2. Round-trip save & re-open
-  auto resaved = opened.Value().SaveToBytes();
+  auto resaved = opened->SaveToBytes();
   EXPECT(resaved.Succeeded());
   auto resaved_pkg = OfficePackage::Open(resaved.Value());
   EXPECT(resaved_pkg.Succeeded());
-  auto rslide1 = resaved_pkg.Value().ReadPart("ppt/slides/slide1.xml");
+  auto rslide1 = resaved_pkg->ReadPart("ppt/slides/slide1.xml");
   EXPECT(rslide1.Succeeded());
-  const std::string rs1_str(reinterpret_cast<const char*>(rslide1.Value().data()), rslide1.Value().size());
+  const std::string rs1_str(reinterpret_cast<const char*>(rslide1->data()), rslide1->size());
   EXPECT(rs1_str.find("<a:custGeom>") != std::string::npos);
   EXPECT(rs1_str.find("<a:cubicBezTo>") != std::string::npos);
   EXPECT(rs1_str.find("<a:quadBezTo>") != std::string::npos);
@@ -788,7 +788,7 @@ void TestCustomGeometryAndSmartArtRoundTrip() {
 
   auto reopened = OfficeDocument::Open(resaved.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rs1_els = reopened.Value().AsPresentation()->slides[0].elements;
+  const auto& rs1_els = reopened->AsPresentation()->slides[0].elements;
   EXPECT(rs1_els.size() == 2);
   EXPECT(rs1_els[0].custom_paths.size() == 1);
   EXPECT(rs1_els[0].custom_paths[0].commands.size() == 6);
@@ -797,13 +797,13 @@ void TestCustomGeometryAndSmartArtRoundTrip() {
   // 3. Export to PDF and verify 2 pages, URI link annotation, and vector content stream
   auto pdf = OfficeExporter::ToPdf(opened.Value());
   EXPECT(pdf.Succeeded());
-  const std::string pdf_str(reinterpret_cast<const char*>(pdf.Value().data()), pdf.Value().size());
+  const std::string pdf_str(reinterpret_cast<const char*>(pdf->data()), pdf->size());
   EXPECT(pdf_str.find("https://huxerui.dev") != std::string::npos);
   EXPECT(pdf_str.find("/Subtype /Link") != std::string::npos);
   EXPECT(pdf_str.find("/Count 2") != std::string::npos);
   auto empty_pdf = OfficeExporter::ToPdf(base);
   EXPECT(empty_pdf.Succeeded());
-  EXPECT(pdf.Value().size() > empty_pdf.Value().size());
+  EXPECT(pdf->size() > empty_pdf->size());
 }
 
 void TestSlideMasterMorphMotionPathAudioAndPngHandoutExport() {
@@ -854,7 +854,7 @@ void TestSlideMasterMorphMotionPathAudioAndPngHandoutExport() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto* rp = reopened.Value().AsPresentation();
+  const auto* rp = reopened->AsPresentation();
   EXPECT(rp != nullptr && rp->slides.size() == 4);
   EXPECT(rp->master.elements.size() == 1);
   EXPECT(rp->master.elements[0].fill_rgb == "0F172A");
@@ -875,7 +875,7 @@ void TestSlideMasterMorphMotionPathAudioAndPngHandoutExport() {
 
   // 4. PNG Slide Export via stb_image_write (verify valid PNG signature 89 50 4E 47 0D 0A 1A 0A)
   auto png = OfficeExporter::SlideToPng(*ctrl.Document(), 0, 640, 360);
-  EXPECT(png.Succeeded() && png.Value().size() > 100);
+  EXPECT(png.Succeeded() && png->size() > 100);
   EXPECT(static_cast<unsigned char>(png.Value()[0]) == 0x89 &&
          static_cast<unsigned char>(png.Value()[1]) == 'P' &&
          static_cast<unsigned char>(png.Value()[2]) == 'N' &&
@@ -886,7 +886,7 @@ void TestSlideMasterMorphMotionPathAudioAndPngHandoutExport() {
   hopt.handout_slides_per_page = 4;
   auto hpdf = OfficeExporter::ToPdf(*ctrl.Document(), hopt);
   EXPECT(hpdf.Succeeded());
-  const std::string hpdf_str(reinterpret_cast<const char*>(hpdf.Value().data()), hpdf.Value().size());
+  const std::string hpdf_str(reinterpret_cast<const char*>(hpdf->data()), hpdf->size());
   EXPECT(hpdf_str.find("/Count 1") != std::string::npos);
 
   EXPECT(ppt.DeleteMasterElement(0));
@@ -921,7 +921,7 @@ void TestPresentationSafetyAndAddImageRegressions() {
   bad.fill_rgb = "2563EB";
   nan_deck.AsPresentation()->slides[0].elements.push_back(std::move(bad));
   auto png = OfficeExporter::SlideToPng(nan_deck, 0, 320, 180);
-  EXPECT(png.Succeeded() && png.Value().size() > 64);
+  EXPECT(png.Succeeded() && png->size() > 64);
 }
 
 void TestAnimationTimelinePlaybackPreview() {
@@ -1027,9 +1027,9 @@ void TestSlideMasterPlaceholderInheritanceAndReset() {
   EXPECT(saved.Succeeded());
   auto pkg = OfficePackage::Open(saved.Value());
   EXPECT(pkg.Succeeded());
-  auto mpart = pkg.Value().ReadPart("ppt/slideMasters/slideMaster1.xml");
+  auto mpart = pkg->ReadPart("ppt/slideMasters/slideMaster1.xml");
   EXPECT(mpart.Succeeded());
-  const std::string mxml(reinterpret_cast<const char*>(mpart.Value().data()), mpart.Value().size());
+  const std::string mxml(reinterpret_cast<const char*>(mpart->data()), mpart->size());
   EXPECT(mxml.find("<p:txStyles>") != std::string::npos);
   EXPECT(mxml.find("<p:titleStyle>") != std::string::npos);
   EXPECT(mxml.find("<p:bodyStyle>") != std::string::npos);
@@ -1037,7 +1037,7 @@ void TestSlideMasterPlaceholderInheritanceAndReset() {
 
   auto reopened = OfficeDocument::Open(saved.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rm = reopened.Value().AsPresentation()->master;
+  const auto& rm = reopened->AsPresentation()->master;
   EXPECT(rm.title_font_size_pt.has_value() && Near(*rm.title_font_size_pt, 36.0));
   EXPECT(rm.body_font_size_pt.has_value() && Near(*rm.body_font_size_pt, 18.0));
   EXPECT(rm.title_color_rgb == "0F172A");
@@ -1104,7 +1104,7 @@ void TestEditableSmartArtLayoutsNodesAndRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rels = reopened.Value().AsPresentation()->slides[0].elements;
+  const auto& rels = reopened->AsPresentation()->slides[0].elements;
   const SlideElement* rdiag = nullptr;
   for (const auto& el : rels) {
     if (el.kind == SlideElementKind::Diagram) {
@@ -1129,7 +1129,7 @@ void TestEditableSmartArtLayoutsNodesAndRoundTrip() {
   const std::string md = OfficeExporter::ToMarkdown(reopened.Value());
   EXPECT(md.find("Alpha") != std::string::npos && md.find("Beta") != std::string::npos);
   auto pdf = OfficeExporter::ToPdf(reopened.Value());
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
+  EXPECT(pdf.Succeeded() && pdf->size() > 800);
 }
 
 void TestPptGradientAngleConnectorSnappingAndMediaRoundTrip() {
@@ -1194,9 +1194,9 @@ void TestPptGradientAngleConnectorSnappingAndMediaRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto pkg = OfficePackage::Open(bytes.Value());
   EXPECT(pkg.Succeeded());
-  auto slide_part = pkg.Value().ReadPart("ppt/slides/slide1.xml");
+  auto slide_part = pkg->ReadPart("ppt/slides/slide1.xml");
   EXPECT(slide_part.Succeeded());
-  const std::string sxml(reinterpret_cast<const char*>(slide_part.Value().data()), slide_part.Value().size());
+  const std::string sxml(reinterpret_cast<const char*>(slide_part->data()), slide_part->size());
   EXPECT(sxml.find("<a:gradFill>") != std::string::npos);
   EXPECT(sxml.find("ang=\"8100000\"") != std::string::npos);
   EXPECT(sxml.find("<p:cxnSp>") != std::string::npos);
@@ -1205,7 +1205,7 @@ void TestPptGradientAngleConnectorSnappingAndMediaRoundTrip() {
 
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto& rels = reopened.Value().AsPresentation()->slides[0].elements;
+  const auto& rels = reopened->AsPresentation()->slides[0].elements;
   bool found_grad = false;
   bool found_cxn = false;
   for (const auto& el : rels) {
@@ -1223,7 +1223,7 @@ void TestPptGradientAngleConnectorSnappingAndMediaRoundTrip() {
 
   // 6. Export to PDF (exercises angled gradient bands + flipped elbow connector)
   auto pdf = OfficeExporter::ToPdf(reopened.Value());
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 1000);
+  EXPECT(pdf.Succeeded() && pdf->size() > 1000);
 
   // 7. Deleting a connected shape safely detaches the connector endpoint without dangling indices
   EXPECT(ppt.RemoveElement(idx_a));
@@ -1359,12 +1359,12 @@ void TestPptMorphInterpolationAndMultiLayoutMasterRoundTrip() {
   EXPECT(bytes.Succeeded());
   auto pkg = OfficePackage::Open(bytes.Value());
   EXPECT(pkg.Succeeded());
-  EXPECT(pkg.Value().ReadPart("ppt/slideLayouts/slideLayout1.xml").Succeeded());
-  EXPECT(pkg.Value().ReadPart("ppt/slideLayouts/slideLayout2.xml").Succeeded());
+  EXPECT(pkg->ReadPart("ppt/slideLayouts/slideLayout1.xml").Succeeded());
+  EXPECT(pkg->ReadPart("ppt/slideLayouts/slideLayout2.xml").Succeeded());
 
   auto reopened = OfficeDocument::Open(bytes.Value());
   EXPECT(reopened.Succeeded());
-  const auto* rp = reopened.Value().AsPresentation();
+  const auto* rp = reopened->AsPresentation();
   EXPECT(rp != nullptr);
   EXPECT(rp->master.layouts.size() == 2);
   if (rp->master.layouts.size() == 2) {
@@ -1408,19 +1408,19 @@ void TestPptMorphAlternateContentNotesAndConnectorZOrderRegressions() {
   EXPECT(saved.Succeeded());
   auto pkg = OfficePackage::Open(saved.Value());
   EXPECT(pkg.Succeeded());
-  auto s1xml = pkg.Value().ReadPart("ppt/slides/slide1.xml");
+  auto s1xml = pkg->ReadPart("ppt/slides/slide1.xml");
   EXPECT(s1xml.Succeeded());
-  const std::string s1s(reinterpret_cast<const char*>(s1xml.Value().data()), s1xml.Value().size());
+  const std::string s1s(reinterpret_cast<const char*>(s1xml->data()), s1xml->size());
   EXPECT(s1s.find("mc:AlternateContent") != std::string::npos);
   EXPECT(s1s.find("p159:morph") != std::string::npos);
-  auto n1xml = pkg.Value().ReadPart("ppt/notesSlides/notesSlide1.xml");
+  auto n1xml = pkg->ReadPart("ppt/notesSlides/notesSlide1.xml");
   EXPECT(n1xml.Succeeded());
-  const std::string n1s(reinterpret_cast<const char*>(n1xml.Value().data()), n1xml.Value().size());
+  const std::string n1s(reinterpret_cast<const char*>(n1xml->data()), n1xml->size());
   EXPECT(n1s.find("<p:nvGrpSpPr>") != std::string::npos && n1s.find("<p:grpSpPr/>") != std::string::npos);
 
   auto reopened = OfficeDocument::Open(saved.Value());
   EXPECT(reopened.Succeeded());
-  EXPECT(reopened.Value().AsPresentation()->slides[0].transition == SlideTransitionEffect::Morph);
+  EXPECT(reopened->AsPresentation()->slides[0].transition == SlideTransitionEffect::Morph);
 }
 
 void TestPptPictureCropControllerClampingAndRoundTrip() {
@@ -1453,7 +1453,7 @@ void TestPptPictureCropControllerClampingAndRoundTrip() {
   auto reopened = OfficeDocument::Open(saved.Value());
   EXPECT(reopened.Succeeded());
   bool found_cropped_pic = false;
-  for (const auto& el : reopened.Value().AsPresentation()->slides[0].elements) {
+  for (const auto& el : reopened->AsPresentation()->slides[0].elements) {
     if (el.kind == SlideElementKind::Picture && std::fabs(el.crop.left - 0.10) < 0.01 &&
         std::fabs(el.crop.top - 0.12) < 0.01) {
       found_cropped_pic = true;

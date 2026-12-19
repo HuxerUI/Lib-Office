@@ -109,7 +109,7 @@ void TestVideoRoundTrip() {
       EXPECT(temp.Path().ends_with(".webm"));
       auto data = temp.ReadBytes();
       EXPECT(data.Succeeded() && data.Value() == payload);
-      prepared.Value().reset();
+      prepared->reset();
       EXPECT(!temp.Exists());
       saved = doc.SaveToBytes();
       EXPECT(saved.Succeeded());
@@ -176,18 +176,18 @@ void TestThemesPageModesRecentsBackstageAndTemplates() {
     EXPECT(bytes.Succeeded());
     auto opened = OfficeDocument::Open(bytes.Value());
     EXPECT(opened.Succeeded());
-    EXPECT(opened.Value().Format() == tdoc.Format());
+    EXPECT(opened->Format() == tdoc.Format());
     if (tid == DocumentTemplate::BudgetSheet) {
-      const auto* wb = opened.Value().AsWorkbook();
+      const auto* wb = opened->AsWorkbook();
       EXPECT(wb != nullptr && !wb->sheets.empty());
       const auto* tot = wb->sheets[0].CellAt(5, 2);
       EXPECT(tot != nullptr && tot->numeric_value.has_value() && std::fabs(*tot->numeric_value - 340000.0) < 0.01);
     } else if (tid == DocumentTemplate::PitchDeck) {
-      const auto* pr = opened.Value().AsPresentation();
+      const auto* pr = opened->AsPresentation();
       EXPECT(pr != nullptr && pr->slides.size() == 4);
       EXPECT(pr->master.logo_text == "HUXERUI");
     } else if (tid == DocumentTemplate::BusinessReport) {
-      const auto* w = opened.Value().AsWord();
+      const auto* w = opened->AsWord();
       EXPECT(w != nullptr && w->blocks.size() >= 5);
       EXPECT(w->header_text == "Quarterly Business Report");
     }
@@ -283,8 +283,8 @@ void TestAutoRecoveryDraftAndMacroPackagePreservation() {
     auto pkg = OfficePackage::Open(b.Value());
     EXPECT(pkg.Succeeded());
     std::vector<internal::ZipWriteEntry> entries;
-    for (const auto& pn : pkg.Value().PartNames()) {
-      auto part = pkg.Value().ReadPart(pn);
+    for (const auto& pn : pkg->PartNames()) {
+      auto part = pkg->ReadPart(pn);
       EXPECT(part.Succeeded());
       entries.push_back(internal::ZipWriteEntry{pn, std::move(part.Value()), true});
     }
@@ -300,13 +300,13 @@ void TestAutoRecoveryDraftAndMacroPackagePreservation() {
                                  const std::string& expected_payload, const std::string& expected_ct) {
     auto pkg = OfficePackage::Open(saved);
     EXPECT(pkg.Succeeded());
-    auto vba = pkg.Value().ReadPart(vba_path);
+    auto vba = pkg->ReadPart(vba_path);
     EXPECT(vba.Succeeded());
-    const std::string got(reinterpret_cast<const char*>(vba.Value().data()), vba.Value().size());
+    const std::string got(reinterpret_cast<const char*>(vba->data()), vba->size());
     EXPECT(got == expected_payload);
-    auto ct = pkg.Value().ReadPart("[Content_Types].xml");
+    auto ct = pkg->ReadPart("[Content_Types].xml");
     EXPECT(ct.Succeeded());
-    const std::string ct_str(reinterpret_cast<const char*>(ct.Value().data()), ct.Value().size());
+    const std::string ct_str(reinterpret_cast<const char*>(ct->data()), ct->size());
     EXPECT(ct_str.find(expected_ct) != std::string::npos);
     auto reopened = OfficeDocument::Open(saved);
     EXPECT(reopened.Succeeded());

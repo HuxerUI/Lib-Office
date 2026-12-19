@@ -399,10 +399,10 @@ std::optional<OfficeChart> ParsePptChartPart(const PackageImpl& pkg, const std::
                                                     const DrawingTheme& theme) {
   auto cxml = pkg.ReadXmlPart(chart_path);
   if (!cxml.Succeeded()) return std::nullopt;
-  pugi::xml_node croot = FindChildLocal(cxml.Value().document_element(), "chart");
+  pugi::xml_node croot = FindChildLocal(cxml->document_element(), "chart");
   if (!croot) return std::nullopt;
   OfficeChart ch;
-  if (auto style = FindDescendantLocal(cxml.Value().document_element(), "style")) {
+  if (auto style = FindDescendantLocal(cxml->document_element(), "style")) {
     const auto index = style.attribute("val").as_uint();
     if (index > 0) ch.style_index = index > 100 && index <= 148 ? index - 100 : index;
   }
@@ -955,7 +955,7 @@ void ParseShapeTree(const PackageImpl& pkg,
         // Method A: Follow dataModelExt/@relId inside data*.xml -> slide relationship to drawing*.xml
         if (!data_part.empty()) {
           if (auto dxml = pkg.ReadXmlPart(data_part); dxml.Succeeded()) {
-            if (auto ext = FindDescendantLocal(dxml.Value().document_element(), "dataModelExt")) {
+            if (auto ext = FindDescendantLocal(dxml->document_element(), "dataModelExt")) {
               if (auto drid = AttrLocal(ext, "relId")) {
                 if (auto it = rels.find(std::string(*drid)); it != rels.end() && !it->second.is_external) {
                   drawing_part = it->second.resolved_target;
@@ -980,7 +980,7 @@ void ParseShapeTree(const PackageImpl& pkg,
             vp->push_back(drawing_part);
             if (auto dr_xml = pkg.ReadXmlPart(drawing_part); dr_xml.Succeeded()) {
               const RelationshipMap dr_rels = pkg.LoadRelationships(drawing_part);
-              pugi::xml_node dr_root = dr_xml.Value().document_element();
+              pugi::xml_node dr_root = dr_xml->document_element();
               ResolveSlideTheme(dr_root, theme);
               if (auto dsp_tree = FindChildLocal(dr_root, "spTree")) {
                 ParseShapeTree(pkg, media, extract_media_bytes, fonts_used, dsp_tree, dr_rels, el.children, theme,
@@ -993,7 +993,7 @@ void ParseShapeTree(const PackageImpl& pkg,
         if (el.children.empty() && !data_part.empty()) {
           if (auto dxml = pkg.ReadXmlPart(data_part); dxml.Succeeded()) {
             std::vector<std::string> node_texts;
-            if (auto ptlst = FindDescendantLocal(dxml.Value().document_element(), "ptLst")) {
+            if (auto ptlst = FindDescendantLocal(dxml->document_element(), "ptLst")) {
               for (pugi::xml_node pt : ptlst.children()) {
                 if (pt.type() != pugi::node_element || NodeLocalName(pt) != "pt") continue;
                 const std::string_view ptype = AttrLocal(pt, "type").value_or("node");
@@ -1239,7 +1239,7 @@ void ReadSlideLayers(const PackageImpl& pkg, pugi::xml_node root, const Relation
     auto styles_xml = pkg.ReadXmlPart("ppt/tableStyles.xml");
     if (styles_xml.Succeeded()) {
       auto apply = [&](auto&& self, SlideElement& el) -> void {
-        if (el.table) ApplyTableStyle(*el.table, styles_xml.Value().document_element(), theme);
+        if (el.table) ApplyTableStyle(*el.table, styles_xml->document_element(), theme);
         for (auto& child : el.children) self(self, child);
       };
       for (auto& el : slide.elements) apply(apply, el);
@@ -1266,7 +1266,7 @@ OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr
   auto ctx = std::make_shared<PptxSharedContext>();
   ctx->pkg = std::move(pkg);
   const RelationshipMap pres_rels = ctx->pkg->LoadRelationships(main_path);
-  pugi::xml_node root = xml.Value().document_element();
+  pugi::xml_node root = xml->document_element();
 
   if (auto sz = FindChildLocal(root, "sldSz")) {
     if (auto cx = AttrLocal(sz, "cx")) if (auto v = ParseI64(*cx); v && *v > 0) ctx->width_pt = *v / kEmuPerPoint;
@@ -1286,13 +1286,13 @@ OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr
   }
   if (!master_part.empty()) {
     if (auto mxml = ctx->pkg->ReadXmlPart(master_part); mxml.Succeeded()) {
-      pugi::xml_node mroot = mxml.Value().document_element();
+      pugi::xml_node mroot = mxml->document_element();
       const RelationshipMap mrels = ctx->pkg->LoadRelationships(master_part);
       DrawingTheme mtheme;
       for (const auto& [rid, rel] : mrels) {
         if (!rel.is_external && ToLowerAscii(rel.type).ends_with("/theme")) {
           if (auto txml = ctx->pkg->ReadXmlPart(rel.resolved_target); txml.Succeeded()) {
-            mtheme.Load(txml.Value().document_element());
+            mtheme.Load(txml->document_element());
           }
           break;
         }
@@ -1397,7 +1397,7 @@ OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr
           for (const auto& [lpath, _] : layout_rels) {
             auto lxml = ctx->pkg->ReadXmlPart(lpath);
             if (!lxml.Succeeded()) continue;
-            pugi::xml_node lroot = lxml.Value().document_element();
+            pugi::xml_node lroot = lxml->document_element();
             pugi::xml_node lcsld = FindChildLocal(lroot, "cSld");
             if (!lcsld) continue;
             SlideLayoutTemplate tpl;
@@ -1471,7 +1471,7 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
   Slide slide;
   slide.index = static_cast<std::uint32_t>(slide_index + 1);
   slide.slide_id = sum.slide_id;
-  pugi::xml_node root = xml.Value().document_element();
+  pugi::xml_node root = xml->document_element();
   if (auto show = AttrLocal(root, "show"); show && (*show == "0" || *show == "false")) {
     slide.hidden = true;
   }
@@ -1580,7 +1580,7 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
     if (lt.ends_with("/notesslide")) {
       if (auto nxml = ctx.pkg->ReadXmlPart(rel.resolved_target); nxml.Succeeded()) {
         const RelationshipMap nrels = ctx.pkg->LoadRelationships(rel.resolved_target);
-        if (auto ncsld = FindChildLocal(nxml.Value().document_element(), "cSld")) {
+        if (auto ncsld = FindChildLocal(nxml->document_element(), "cSld")) {
           if (auto ntree = FindChildLocal(ncsld, "spTree")) {
             for (pugi::xml_node sp : ntree.children()) {
               if (sp.type() != pugi::node_element || NodeLocalName(sp) != "sp") continue;
@@ -1606,7 +1606,7 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
       }
     } else if (include_comments && lt.ends_with("/comments")) {
       if (auto cxml = ctx.pkg->ReadXmlPart(rel.resolved_target); cxml.Succeeded()) {
-        for (pugi::xml_node cm : cxml.Value().document_element().children()) {
+        for (pugi::xml_node cm : cxml->document_element().children()) {
           if (cm.type() != pugi::node_element || NodeLocalName(cm) != "cm") continue;
           OfficeComment c;
           c.anchor = "slide:" + std::to_string(slide.index);
@@ -1675,7 +1675,7 @@ OfficeResult<void> ParsePptxPackage(const PackageImpl& pkg,
     auto s = ReadSingleSlide(ctx, i, &doc.Media(), options.extract_media_bytes, &pres.fonts_used,
                              options.include_comments);
     if (!s.Succeeded()) continue;
-    if (s.Value().hidden && !options.include_hidden_content) continue;
+    if (s->hidden && !options.include_hidden_content) continue;
     pres.slides.push_back(std::move(s.Value()));
   }
   return OfficeResult<void>::Success();
@@ -1717,8 +1717,8 @@ OfficeResult<Slide> PresentationReader::ReadSlide(std::size_t slide_index) const
   if (result.Succeeded()) {
     std::lock_guard lock(impl_->summary_mutex);
     auto& summary = impl_->ctx->summaries[slide_index];
-    summary.title_preview = result.Value().title;
-    summary.hidden = result.Value().hidden;
+    summary.title_preview = result->title;
+    summary.hidden = result->hidden;
   }
   return result;
 }

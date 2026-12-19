@@ -247,7 +247,7 @@ void TestExternalComplexPptxPipeline() {
   EXPECT(opened.Succeeded());
   if (!opened.Succeeded()) return;
 
-  const Presentation* pres = opened.Value().AsPresentation();
+  const Presentation* pres = opened->AsPresentation();
   EXPECT(pres != nullptr && pres->slides.size() == 2);
   EXPECT(pres->slides[0].title == "Product Roadmap 路线图");
   EXPECT(Contains(pres->slides[0].NotesText(), "3-stage pipeline"));
@@ -278,23 +278,23 @@ void TestExternalComplexPptxPipeline() {
   // Lazy PresentationReader check
   auto pkg = OfficePackage::Open(raw);
   EXPECT(pkg.Succeeded());
-  auto reader = pkg.Value().OpenPresentationReader();
-  EXPECT(reader.Succeeded() && reader.Value().SlideCount() == 2);
-  auto lazy_s1 = reader.Value().ReadSlide(0);
-  EXPECT(lazy_s1.Succeeded() && lazy_s1.Value().title == "Product Roadmap 路线图");
+  auto reader = pkg->OpenPresentationReader();
+  EXPECT(reader.Succeeded() && reader->SlideCount() == 2);
+  auto lazy_s1 = reader->ReadSlide(0);
+  EXPECT(lazy_s1.Succeeded() && lazy_s1->title == "Product Roadmap 路线图");
 
   // Exports: Markdown, JSON, PDF (standard + 4-up handout), PNG
   const std::string md = OfficeExporter::ToMarkdown(opened.Value());
   EXPECT(Contains(md, "Product Roadmap"));
   EXPECT(Contains(md, "Discover") && Contains(md, "Deliver"));
   auto pdf = OfficeExporter::ToPdf(opened.Value());
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 600);
+  EXPECT(pdf.Succeeded() && pdf->size() > 600);
   PdfExportOptions hopt;
   hopt.handout_slides_per_page = 4;
   auto hpdf = OfficeExporter::ToPdf(opened.Value(), hopt);
   EXPECT(hpdf.Succeeded());
   auto png = OfficeExporter::SlideToPng(opened.Value(), 0, 640, 360);
-  EXPECT(png.Succeeded() && png.Value().size() > 100);
+  EXPECT(png.Succeeded() && png->size() > 100);
 
   // Interactive edits + round-trip
   OfficeController ctrl(std::move(opened.Value()));
@@ -304,7 +304,7 @@ void TestExternalComplexPptxPipeline() {
   EXPECT(saved.Succeeded());
   auto reopened = OfficeDocument::Open(saved.Value(), popts);
   EXPECT(reopened.Succeeded());
-  EXPECT(reopened.Value().AsPresentation()->slides[0].transition == SlideTransitionEffect::Morph);
+  EXPECT(reopened->AsPresentation()->slides[0].transition == SlideTransitionEffect::Morph);
   EXPECT(Contains(OfficeExporter::ToPlainText(reopened.Value()), "KPI Star"));
 }
 

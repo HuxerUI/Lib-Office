@@ -23,7 +23,7 @@ void CheckComments(const OfficeDocument& doc) {
   auto opened = OfficePackage::Open(std::move(saved.Value()));
   EXPECT(opened.Succeeded());
   if (!opened.Succeeded()) return;
-  auto parsed = opened.Value().ReadDocument();
+  auto parsed = opened->ReadDocument();
   EXPECT(parsed.Succeeded());
   if (!parsed.Succeeded()) return;
   const auto& imported = parsed.Value();
@@ -125,7 +125,7 @@ std::vector<DocumentChunk> CheckChunkPaths(const OfficeDocument& doc, bool inclu
   auto opened = OfficePackage::Open(std::move(saved.Value()));
   EXPECT(opened.Succeeded());
   if (!opened.Succeeded()) return {};
-  auto parsed = opened.Value().ReadDocument();
+  auto parsed = opened->ReadDocument();
   EXPECT(parsed.Succeeded());
   if (!parsed.Succeeded()) return {};
   DocumentChunker chunker({.max_chars = 128, .overlap_chars = include ? 4u : 0u,
@@ -239,7 +239,7 @@ TEST_CASE("Export: CSV, Markdown, PDF vector, hyperlinks, encryption, and malfor
   EXPECT(xlsx_bytes.Succeeded());
   auto pkg = OfficePackage::Open(xlsx_bytes.Value());
   EXPECT(pkg.Succeeded());
-  auto wb_reader = pkg.Value().OpenWorkbookReader();
+  auto wb_reader = pkg->OpenWorkbookReader();
   EXPECT(wb_reader.Succeeded());
   std::string streamed_csv;
   auto out_stream = OutputStream::FromWriter([&](std::span<const std::byte> data) -> IoResult<void> {
@@ -278,8 +278,8 @@ TEST_CASE("Export: CSV, Markdown, PDF vector, hyperlinks, encryption, and malfor
     pdf_word.AsWord()->blocks.push_back(DocumentBlock{.kind = BlockKind::Chart, .chart = wch});
 
     auto word_pdf = OfficeExporter::ToPdf(pdf_word);
-    EXPECT(word_pdf.Succeeded() && word_pdf.Value().size() > 300);
-    std::string wp_str(reinterpret_cast<const char*>(word_pdf.Value().data()), word_pdf.Value().size());
+    EXPECT(word_pdf.Succeeded() && word_pdf->size() > 300);
+    std::string wp_str(reinterpret_cast<const char*>(word_pdf->data()), word_pdf->size());
     EXPECT(wp_str.rfind("%PDF-1.4\n", 0) == 0);
     EXPECT(Has(wp_str, "%%EOF"));
     EXPECT(Has(wp_str, "/Type /Page"));
@@ -291,7 +291,7 @@ TEST_CASE("Export: CSV, Markdown, PDF vector, hyperlinks, encryption, and malfor
     auto tmp_pdf = std::filesystem::temp_directory_path() / "huxerui_office_test_phase4.pdf";
     File pdf_file(tmp_pdf.string());
     EXPECT(ctrl.ExportPdf(pdf_file).Succeeded());
-    EXPECT(std::filesystem::exists(tmp_pdf) && std::filesystem::file_size(tmp_pdf) == word_pdf.Value().size());
+    EXPECT(std::filesystem::exists(tmp_pdf) && std::filesystem::file_size(tmp_pdf) == word_pdf->size());
     std::error_code ec;
     std::filesystem::remove(tmp_pdf, ec);
 
@@ -328,7 +328,7 @@ TEST_CASE("Export: CSV, Markdown, PDF vector, hyperlinks, encryption, and malfor
       });
       auto cjk_pdf = OfficeExporter::ToPdf(cjk_word);
       EXPECT(cjk_pdf.Succeeded());
-      std::string cp_str(reinterpret_cast<const char*>(cjk_pdf.Value().data()), cjk_pdf.Value().size());
+      std::string cp_str(reinterpret_cast<const char*>(cjk_pdf->data()), cjk_pdf->size());
       EXPECT(cp_str.rfind("%PDF-1.4\n", 0) == 0 && Has(cp_str, "%%EOF"));
       EXPECT(Has(cp_str, "/Subtype /Image") && Has(cp_str, "/XObject") && Has(cp_str, "/SMask"));
       // On hosts with a system TrueType CJK font (macOS/Windows/Linux desktop), verify compact CIDFontType2 subset
@@ -337,14 +337,14 @@ TEST_CASE("Export: CSV, Markdown, PDF vector, hyperlinks, encryption, and malfor
         EXPECT(Has(cp_str, "/Encoding /Identity-H"));
         EXPECT(Has(cp_str, "/ToUnicode"));
         EXPECT(Has(cp_str, "/FontFile2"));
-        EXPECT(cjk_pdf.Value().size() < 250 * 1024);
+        EXPECT(cjk_pdf->size() < 250 * 1024);
       }
     }
 
     // Spreadsheet PDF export
     auto sheet_pdf = OfficeExporter::ToPdf(book);
     EXPECT(sheet_pdf.Succeeded());
-    std::string sp_str(reinterpret_cast<const char*>(sheet_pdf.Value().data()), sheet_pdf.Value().size());
+    std::string sp_str(reinterpret_cast<const char*>(sheet_pdf->data()), sheet_pdf->size());
     EXPECT(sp_str.rfind("%PDF-1.4\n", 0) == 0 && Has(sp_str, "%%EOF") && Has(sp_str, "/Type /Outlines"));
 
     // Presentation PDF export (16:9 slide geometry + expanded vector shapes)
@@ -356,7 +356,7 @@ TEST_CASE("Export: CSV, Markdown, PDF vector, hyperlinks, encryption, and malfor
     });
     auto deck_pdf = OfficeExporter::ToPdf(deck);
     EXPECT(deck_pdf.Succeeded());
-    std::string dp_str(reinterpret_cast<const char*>(deck_pdf.Value().data()), deck_pdf.Value().size());
+    std::string dp_str(reinterpret_cast<const char*>(deck_pdf->data()), deck_pdf->size());
     EXPECT(dp_str.rfind("%PDF-1.4\n", 0) == 0 && Has(dp_str, "%%EOF") && Has(dp_str, "/MediaBox [0 0 960 540]"));
     EXPECT(Has(dp_str, "/Subtype /Link") && Has(dp_str, "https://huxerui.dev/slides"));
 
@@ -383,7 +383,7 @@ TEST_CASE("Export: CSV, Markdown, PDF vector, hyperlinks, encryption, and malfor
       });
       auto link_pdf = OfficeExporter::ToPdf(link_word, PdfExportOptions{.embed_latin_font = true});
       EXPECT(link_pdf.Succeeded());
-      std::string lp_str(reinterpret_cast<const char*>(link_pdf.Value().data()), link_pdf.Value().size());
+      std::string lp_str(reinterpret_cast<const char*>(link_pdf->data()), link_pdf->size());
       EXPECT(Has(lp_str, "/Annots ["));
       EXPECT(Has(lp_str, "/Subtype /Link"));
       EXPECT(Has(lp_str, "/S /URI /URI (https://huxerui.dev/docs)"));
@@ -398,7 +398,7 @@ TEST_CASE("Export: CSV, Markdown, PDF vector, hyperlinks, encryption, and malfor
       link_book.AsWorkbook()->sheets[0].MutableCellAt(1, 1)->hyperlink = "https://huxerui.dev/sheet";
       auto sb_pdf = OfficeExporter::ToPdf(link_book);
       EXPECT(sb_pdf.Succeeded());
-      std::string sb_str(reinterpret_cast<const char*>(sb_pdf.Value().data()), sb_pdf.Value().size());
+      std::string sb_str(reinterpret_cast<const char*>(sb_pdf->data()), sb_pdf->size());
       EXPECT(Has(sb_str, "/Subtype /Link") && Has(sb_str, "https://huxerui.dev/sheet"));
 
       // ISO 32000-2 V=5 R=6 AES-256-CBC PDF encryption & restricted permissions
@@ -410,7 +410,7 @@ TEST_CASE("Export: CSV, Markdown, PDF vector, hyperlinks, encryption, and malfor
       enc_opts.allow_modify = false;
       auto enc_pdf = OfficeExporter::ToPdf(link_word, enc_opts);
       EXPECT(enc_pdf.Succeeded());
-      std::string ep_str(reinterpret_cast<const char*>(enc_pdf.Value().data()), enc_pdf.Value().size());
+      std::string ep_str(reinterpret_cast<const char*>(enc_pdf->data()), enc_pdf->size());
       EXPECT(ep_str.rfind("%PDF-1.7\n", 0) == 0);
       EXPECT(Has(ep_str, "/Filter /Standard /V 5 /R 6 /Length 256"));
       EXPECT(Has(ep_str, "/CFM /AESV3 /Length 32"));

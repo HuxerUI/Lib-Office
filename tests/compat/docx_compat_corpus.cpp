@@ -368,10 +368,10 @@ void TestExternalComplexDocxPipeline() {
   // Streaming WordReader consistency
   auto pkg = OfficePackage::Open(raw);
   EXPECT(pkg.Succeeded());
-  auto reader = pkg.Value().OpenWordReader();
+  auto reader = pkg->OpenWordReader();
   EXPECT(reader.Succeeded());
   std::size_t streamed_blocks = 0;
-  auto sr = reader.Value().StreamBlocks([&](const DocumentBlock&) { ++streamed_blocks; return true; });
+  auto sr = reader->StreamBlocks([&](const DocumentBlock&) { ++streamed_blocks; return true; });
   EXPECT(sr.Succeeded() && streamed_blocks >= 6);
 
   // Markdown, JSON, LLM Chunking (DOM + Streaming), PDF Export
@@ -386,7 +386,7 @@ void TestExternalComplexDocxPipeline() {
   EXPECT(DocumentChunker().StreamChunks(pkg.Value(), [&](DocumentChunk) { ++streamed_chunks; return true; }).Succeeded());
   EXPECT(streamed_chunks >= 1);
   auto pdf = OfficeExporter::ToPdf(doc);
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
+  EXPECT(pdf.Succeeded() && pdf->size() > 800);
 
   // Interactive edit + Undo/Redo + SaveToBytes + Reopen round-trip
   OfficeController ctrl(std::move(opened.Value()));
@@ -399,7 +399,7 @@ void TestExternalComplexDocxPipeline() {
   const std::string rt_plain = OfficeExporter::ToPlainText(reopened.Value());
   EXPECT(Contains(rt_plain, "Added during compatibility audit"));
   EXPECT(Contains(rt_plain, "Nested Cell L2"));
-  EXPECT(Contains(rt_plain, "CONFIDENTIAL") || !reopened.Value().AsWord()->header_text.empty());
+  EXPECT(Contains(rt_plain, "CONFIDENTIAL") || !reopened->AsWord()->header_text.empty());
 }
 
 void TestWpsQuirkDocx() {
@@ -408,8 +408,8 @@ void TestWpsQuirkDocx() {
   auto opened = OfficeDocument::Open(raw);
   EXPECT(opened.Succeeded());
   if (!opened.Succeeded()) return;
-  EXPECT(opened.Value().Producer().producer == DocumentProducer::WpsOffice);
-  EXPECT(opened.Value().Producer().has_wps_extensions);
+  EXPECT(opened->Producer().producer == DocumentProducer::WpsOffice);
+  EXPECT(opened->Producer().has_wps_extensions);
   EXPECT(Contains(OfficeExporter::ToPlainText(opened.Value()), "WPS 反斜杠路径与 BOM 兼容正文"));
 }
 

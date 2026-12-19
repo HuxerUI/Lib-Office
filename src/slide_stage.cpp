@@ -583,7 +583,7 @@ void PaintSlideElement(const SlidePaintLabels& labels, PaintContext& paint, cons
       }
       auto it = s_img_cache.find(el.image_id);
       if (it == s_img_cache.end()) {
-        if (auto bytes = PackageImpl::ReadMedia(doc, el.image_id); bytes.Succeeded() && !bytes.Value().empty()) {
+        if (auto bytes = PackageImpl::ReadMedia(doc, el.image_id); bytes.Succeeded() && !bytes->empty()) {
           try {
             it = s_img_cache.emplace(el.image_id, ImageAsset::CopyEncoded(bytes.Value())).first;
           } catch (...) {}
@@ -2538,7 +2538,7 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
         FileReference ref = files.front();
         drop_tasks.Launch([controller, ref = std::move(ref)]() -> Task<void> {
           auto bytes = co_await ref.ReadBytesAsync();
-          if (!bytes.Succeeded() || bytes.Value().empty()) co_return;
+          if (!bytes.Succeeded() || bytes->empty()) co_return;
           const std::string name = ref.Name();
           const std::string mime = name.ends_with(".jpg") || name.ends_with(".jpeg") ? "image/jpeg" : "image/png";
           controller.Presentation().AddImage(std::move(bytes.Value()), name, name, mime);

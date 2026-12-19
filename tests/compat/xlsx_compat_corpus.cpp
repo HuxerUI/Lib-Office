@@ -191,9 +191,9 @@ void TestComprehensiveFormulaMatrix() {
   EXPECT(saved.Succeeded());
   auto reopened = OfficeDocument::Open(saved.Value());
   EXPECT(reopened.Succeeded());
-  EXPECT(reopened.Value().AsWorkbook()->sheets.size() == 2);
+  EXPECT(reopened->AsWorkbook()->sheets.size() == 2);
   auto pdf = OfficeExporter::ToPdf(reopened.Value());
-  EXPECT(pdf.Succeeded() && pdf.Value().size() > 800);
+  EXPECT(pdf.Succeeded() && pdf->size() > 800);
 }
 
 void TestExternalWpsQuirkAnd1904Xlsx() {
@@ -277,7 +277,7 @@ void TestExternalWpsQuirkAnd1904Xlsx() {
   auto opened = OfficeDocument::Open(raw);
   EXPECT(opened.Succeeded());
   if (!opened.Succeeded()) return;
-  const Workbook* wb = opened.Value().AsWorkbook();
+  const Workbook* wb = opened->AsWorkbook();
   EXPECT(wb != nullptr && wb->date_system_1904);
   EXPECT(wb->sheets.size() == 2);
   EXPECT(wb->sheets[0].frozen_rows == 1 && wb->sheets[0].frozen_cols == 1);
@@ -290,10 +290,10 @@ void TestExternalWpsQuirkAnd1904Xlsx() {
   // Streaming WorkbookReader consistency
   auto pkg = OfficePackage::Open(raw);
   EXPECT(pkg.Succeeded());
-  auto reader = pkg.Value().OpenWorkbookReader();
+  auto reader = pkg->OpenWorkbookReader();
   EXPECT(reader.Succeeded());
   std::size_t streamed_rows = 0;
-  EXPECT(reader.Value().StreamRows(0, [&](const SheetRow& r) {
+  EXPECT(reader->StreamRows(0, [&](const SheetRow& r) {
     ++streamed_rows;
     if (r.row_index == 3) {
       bool saw_shifted = false;
