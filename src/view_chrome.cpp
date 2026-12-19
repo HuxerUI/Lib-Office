@@ -1,3 +1,4 @@
+#include "internal/slide_theme.h"
 #include <huxerui/office/view.h>
 
 #include "internal/comments.h"
@@ -1731,28 +1732,18 @@ View WordRuler(OfficeController controller, State<WordRulerPage> page, Axis axis
 }
 
 SlideVisualTheme ResolveSlideTheme(SlideTheme id) {
-  if (id == SlideTheme::OfficeBlue) {
-    return {SlideTheme::OfficeBlue, strings::slide_theme_blue, Color::White(), Color::Rgb(43, 87, 154),
-            Color::Rgb(43, 87, 154, 0.25F), Color::Rgb(23, 52, 99), Color::Rgb(58, 69, 84), Color::Rgb(132, 141, 152)};
+  const auto palette = ResolveSlidePalette(id);
+  auto name = strings::slide_theme_coral;
+  switch (id) {
+    case SlideTheme::OfficeBlue: name = strings::slide_theme_blue; break;
+    case SlideTheme::Emerald: name = strings::slide_theme_green; break;
+    case SlideTheme::Midnight: name = strings::slide_theme_midnight; break;
+    case SlideTheme::Royal: name = strings::slide_theme_purple; break;
+    case SlideTheme::Minimal: name = strings::slide_theme_minimal; break;
+    case SlideTheme::WpsCoral: name = strings::slide_theme_coral; break;
   }
-  if (id == SlideTheme::Emerald) {
-    return {SlideTheme::Emerald, strings::slide_theme_green, Color::Rgb(248, 252, 249), Color::Rgb(33, 115, 70),
-            Color::Rgb(33, 115, 70, 0.25F), Color::Rgb(20, 74, 45), Color::Rgb(54, 72, 62), Color::Rgb(116, 138, 126)};
-  }
-  if (id == SlideTheme::Midnight) {
-    return {SlideTheme::Midnight, strings::slide_theme_midnight, Color::Rgb(20, 29, 46), Color::Rgb(79, 142, 247),
-            Color::Rgb(255, 255, 255, 0.18F), Color::White(), Color::Rgb(203, 214, 232), Color::Rgb(142, 158, 184)};
-  }
-  if (id == SlideTheme::Royal) {
-    return {SlideTheme::Royal, strings::slide_theme_purple, Color::Rgb(250, 248, 255), Color::Rgb(109, 40, 217),
-            Color::Rgb(109, 40, 217, 0.22F), Color::Rgb(59, 20, 128), Color::Rgb(74, 64, 96), Color::Rgb(136, 124, 160)};
-  }
-  if (id == SlideTheme::Minimal) {
-    return {SlideTheme::Minimal, strings::slide_theme_minimal, Color::White(), Color::Rgb(55, 65, 81),
-            Color::Rgb(220, 224, 230), Color::Rgb(17, 24, 39), Color::Rgb(75, 85, 99), Color::Rgb(156, 163, 175)};
-  }
-  return {SlideTheme::WpsCoral, strings::slide_theme_coral, Color::White(), Color::Rgb(210, 71, 38),
-          Color::Rgb(210, 71, 38, 0.25F), Color::Rgb(31, 35, 40), Color::Rgb(72, 82, 94), Color::Rgb(132, 141, 152)};
+  return {id, name, palette.slide_bg, palette.stripe, palette.divider, palette.title_ink,
+          palette.body_ink, palette.footer_ink};
 }
 
 namespace {

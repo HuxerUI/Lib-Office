@@ -1,3 +1,4 @@
+#include "internal/slide_theme.h"
 #include <huxerui/office/export.h>
 
 #include "internal/microtex_backend.h"
@@ -47,6 +48,10 @@ struct PdfRgb {
   double g = 0.0;
   double b = 0.0;
 };
+
+PdfRgb SlideRgb(Color color) {
+  return {color.red, color.green, color.blue};
+}
 
 PdfRgb ParseRgbHex(std::string_view hex, PdfRgb fallback = {0.12, 0.14, 0.16}) {
   if (!hex.empty() && hex.front() == '#') hex.remove_prefix(1);
@@ -2239,17 +2244,13 @@ void RenderPresentationToPdfPages(PdfRenderContext& ctx, const Presentation& pre
         const double thumb_h = std::min(slot_h * 0.72, slot_w * (sh / sw));
         const double thumb_w = thumb_h * (sw / sh);
         const double tx = sx + (slot_w - thumb_w) * 0.5;
-        PdfRgb bg{1.0, 1.0, 1.0};
-        if (!slide.background_rgb.empty()) bg = ParseRgbHex(slide.background_rgb, bg);
-        else if (!pres.master.background_rgb.empty()) bg = ParseRgbHex(pres.master.background_rgb, bg);
-        p.FillRect(tx, sy, thumb_w, thumb_h, bg);
+        const auto palette = internal::ResolveSlidePalette(pres, slide);
+        p.FillRect(tx, sy, thumb_w, thumb_h, SlideRgb(palette.slide_bg));
         p.StrokeRect(tx, sy, thumb_w, thumb_h, {0.68, 0.72, 0.78}, 0.8);
-        const PdfRgb accent = !pres.master.accent_rgb.empty()
-            ? ParseRgbHex(pres.master.accent_rgb)
-            : PdfRgb{0.17, 0.34, 0.60};
+        const auto accent = SlideRgb(palette.stripe);
         p.FillRect(tx, sy, thumb_w, 3.0, accent);
         const std::string title = slide.title.empty() ? ("Slide " + std::to_string(si + 1)) : slide.title;
-        p.DrawText(ctx, tx + 8.0, sy + 18.0, title, 9.5, {0.12, 0.16, 0.22}, true);
+        p.DrawText(ctx, tx + 8.0, sy + 18.0, title, 9.5, SlideRgb(palette.title_ink), true);
         double body_y = sy + 30.0;
         for (const auto& el : slide.elements) {
           if (body_y > sy + thumb_h - 8.0) break;
@@ -2261,7 +2262,7 @@ void RenderPresentationToPdfPages(PdfRenderContext& ctx, const Presentation& pre
             while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0U) == 0x80U) --cut;
             return std::string(s.substr(0, cut));
           };
-          p.DrawText(ctx, tx + 8.0, body_y, utf8_trunc(txt, 48), 7.5, {0.30, 0.35, 0.42});
+          p.DrawText(ctx, tx + 8.0, body_y, utf8_trunc(txt, 48), 7.5, SlideRgb(palette.body_ink));
           body_y += 10.0;
         }
         p.DrawText(ctx, tx, sy + thumb_h + 11.0, "Slide " + std::to_string(si + 1), 8.0, {0.42, 0.46, 0.54}, true);
@@ -2288,20 +2289,11 @@ void RenderPresentationToPdfPages(PdfRenderContext& ctx, const Presentation& pre
       bookmarks.push_back(PdfBookmark{.title = bm, .page_index = pages.size() - 1, .y_top_pt = 0.0});
     }
 
-    PdfRgb bg{1.0, 1.0, 1.0};
-    if (!slide.background_rgb.empty()) bg = ParseRgbHex(slide.background_rgb, bg);
-    else if (!pres.master.background_rgb.empty()) bg = ParseRgbHex(pres.master.background_rgb, bg);
-    else if (pres.theme == SlideTheme::Midnight) bg = {0.07, 0.11, 0.19};
-    p.FillRect(0.0, 0.0, sw, sh, bg);
-
-    const PdfRgb accent = !pres.master.accent_rgb.empty()
-        ? ParseRgbHex(pres.master.accent_rgb)
-        : (pres.theme == SlideTheme::OfficeBlue ? PdfRgb{0.17, 0.34, 0.60} : PdfRgb{0.82, 0.28, 0.15});
+    const auto palette = internal::ResolveSlidePalette(pres, slide);
+    p.FillRect(0.0, 0.0, sw, sh, SlideRgb(palette.slide_bg));
+    const auto accent = SlideRgb(palette.stripe);
     p.FillRect(0.0, 0.0, sw, 6.0, accent);
-
-    const PdfRgb default_ink = (pres.theme == SlideTheme::Midnight && slide.background_rgb.empty())
-        ? PdfRgb{0.94, 0.96, 0.98}
-        : PdfRgb{0.12, 0.14, 0.16};
+    const auto default_ink = SlideRgb(palette.body_ink);
 
     auto render_el = [&](auto&& self, const SlideElement& el, double ex, double ey, double ew, double eh) -> void {
       if ((el.kind == SlideElementKind::Group || el.kind == SlideElementKind::Diagram) && !el.children.empty()) {
@@ -2361,7 +2353,9 @@ void RenderPresentationToPdfPages(PdfRenderContext& ctx, const Presentation& pre
       if (!el.paragraphs.empty()) {
         const bool is_title = (el.kind == SlideElementKind::Title);
         const double base_pt = el.font_size_pt.value_or(is_title ? 28.0 : (el.kind == SlideElementKind::Subtitle ? 18.0 : 15.0));
-        const PdfRgb fg = !el.text_rgb.empty() ? ParseRgbHex(el.text_rgb) : default_ink;
+        const auto ink = el.kind == SlideElementKind::Subtitle ? palette.footer_ink
+                       : el.kind == SlideElementKind::Body ? palette.body_ink : palette.title_ink;
+        const auto fg = ParseRgbHex(el.text_rgb, SlideRgb(ink));
         double ty = ey + base_pt + 8.0;
         for (const auto& para : el.paragraphs) {
           std::string t = para.PlainText();
@@ -3017,15 +3011,9 @@ OfficeResult<Bytes> OfficeExporter::SlideToPng(const OfficeDocument& doc,
     fill_rect(x0 + rw - t, y0, t, rh, c);
   };
 
-  PdfRgb bg{1.0, 1.0, 1.0};
-  if (!slide.background_rgb.empty()) bg = ParseRgbHex(slide.background_rgb, bg);
-  else if (!pres->master.background_rgb.empty()) bg = ParseRgbHex(pres->master.background_rgb, bg);
-  else if (pres->theme == SlideTheme::Midnight) bg = {0.07, 0.11, 0.19};
-  fill_rect(0, 0, static_cast<int>(W), static_cast<int>(H), bg);
-
-  const PdfRgb accent = !pres->master.accent_rgb.empty()
-      ? ParseRgbHex(pres->master.accent_rgb)
-      : (pres->theme == SlideTheme::OfficeBlue ? PdfRgb{0.17, 0.34, 0.60} : PdfRgb{0.82, 0.28, 0.15});
+  const auto palette = internal::ResolveSlidePalette(*pres, slide);
+  fill_rect(0, 0, static_cast<int>(W), static_cast<int>(H), SlideRgb(palette.slide_bg));
+  const auto accent = SlideRgb(palette.stripe);
   fill_rect(0, 0, static_cast<int>(W), std::max(4, static_cast<int>(std::lround(6.0 * sy))), accent);
 
   auto draw_el = [&](const SlideElement& el) {

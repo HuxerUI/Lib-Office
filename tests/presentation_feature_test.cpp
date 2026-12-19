@@ -1,6 +1,7 @@
 #include "test_support.h"
 
 #include "internal/rich_text.h"
+#include "internal/slide_theme.h"
 #include "internal/zip.h"
 
 #include <huxerui/paint.h>
@@ -1493,6 +1494,24 @@ TEST_CASE("Presentation: Hyperlink, EastAsia, and comment authors round-trip", "
 TEST_CASE("Presentation: Expanded shapes, rich text, grid, and timing round-trip", "[presentation]") { TestPhase4ExpandedShapesRichTextGridAndTimingRoundTrip(); }
 TEST_CASE("Presentation: Animation timeline and timing round-trip", "[presentation]") { TestStage8AnimationTimelineAndTimingRoundTrip(); }
 TEST_CASE("Presentation: Custom geometry and SmartArt round-trip", "[presentation]") { TestCustomGeometryAndSmartArtRoundTrip(); }
+TEST_CASE("Slide background and accents respect theme, master, layout and slide overrides", "[presentation][theme]") {
+  Presentation pres;
+  pres.theme = SlideTheme::Midnight;
+  Slide slide;
+  auto palette = internal::ResolveSlidePalette(pres, slide);
+  CHECK(palette.slide_bg == Color::Rgb(18, 25, 41));
+  CHECK(palette.stripe == Color::Rgb(96, 165, 250));
+  pres.master.background_rgb = "010203";
+  pres.master.accent_rgb = "123456";
+  palette = internal::ResolveSlidePalette(pres, slide);
+  CHECK(palette.slide_bg == Color::Rgb(1, 2, 3));
+  CHECK(palette.stripe == Color::Rgb(18, 52, 86));
+  slide.inherited_background_rgb = "040506";
+  CHECK(internal::ResolveSlidePalette(pres, slide).slide_bg == Color::Rgb(4, 5, 6));
+  slide.background_rgb = "070809";
+  CHECK(internal::ResolveSlidePalette(pres, slide).slide_bg == Color::Rgb(7, 8, 9));
+}
+
 TEST_CASE("Presentation: Master, Morph, MotionPath, Audio, PNG, and Handout PDF", "[presentation]") { TestSlideMasterMorphMotionPathAudioAndPngHandoutExport(); }
 TEST_CASE("Presentation: Safety and AddImage regressions", "[presentation][regression]") { TestPresentationSafetyAndAddImageRegressions(); }
 TEST_CASE("Presentation: Rich text, shapes, groups, tables, and charts round-trip", "[presentation]") { TestSlideRichTextShapesGroupTableChartsAndRoundTrip(); }
