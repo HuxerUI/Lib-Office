@@ -162,7 +162,7 @@ TEST_CASE("Draft recovery can be retried after failure, cancellation or a wrong 
   host.reset();
 }
 
-TEST_CASE("Print and PDF preparation commit the active spreadsheet draft", "[clear][output]") {
+TEST_CASE("Print and PDF preparation commit the active spreadsheet draft", "[clear][output][scenario][A09-01][A09-02]") {
   static std::optional<DocumentActions> host;
   Application application([]() -> View {
     host = UseDocumentActions();
@@ -170,15 +170,34 @@ TEST_CASE("Print and PDF preparation commit the active spreadsheet draft", "[cle
   }, {.show_debug_overlay = false, .application_hooks = {InstallFileActivation}});
   UiTest ui(application, {.viewport = {640, 480}, .resource_provider = std::make_shared<OfficeResources>()});
   ui.Pump();
-  const auto actions = *host;
+  auto actions = *host;
   actions.Create(DocumentFormat::Xlsx);
   const auto ctrl = actions.session.Tabs().front().controller;
+  int picks = 0;
+  actions.save_file = [&](File, SaveFileOptions) -> Task<SaveFileResult> {
+    ++picks;
+    co_return SaveFileResult{};
+  };
+  auto draft = TextEditingValue::FromText("31");
+  draft.composition = TextRange{0, 2};
+  internal::ControllerAccess::UpdateCellEdit(ctrl, draft);
+  actions.ExportPdf(ctrl);
+  ui.Pump();
+  REQUIRE(actions.status_toast->has_value());
+  CHECK(actions.status_toast->value().label == app::strings::toast_cell_edit_invalid);
+  CHECK(picks == 0);
+  REQUIRE(internal::ControllerAccess::CellEdit(ctrl));
+  CHECK(internal::ControllerAccess::CellEdit(ctrl)->value.composition == draft.composition);
   internal::ControllerAccess::UpdateCellEdit(ctrl, TextEditingValue::FromText("312"));
   REQUIRE(actions.PrepareOutput(ctrl));
   REQUIRE(ctrl.Document()->AsWorkbook()->sheets.front().CellAt(1, 1));
   CHECK(ctrl.Document()->AsWorkbook()->sheets.front().CellAt(1, 1)->numeric_value == 312.0);
   CHECK_FALSE(internal::ControllerAccess::CellEdit(ctrl));
   CHECK(ctrl.ExportPdfToBytes().Succeeded());
+  REQUIRE(actions.PrepareOutput(ctrl));
+  REQUIRE(ctrl.Undo());
+  CHECK_FALSE(ctrl.CanUndo());
+  CHECK_FALSE(ctrl.IsDirty());
   host.reset();
 }
 
