@@ -3,6 +3,7 @@
 #include "editor/cell_text_editor.h"
 #include "editor/slide_text_editor.h"
 #include "core/document_save.h"
+#include "core/temporary_file.h"
 
 #include <filesystem>
 #include <thread>
@@ -2378,7 +2379,91 @@ void TestCommentToggle() {
   session.SetSearchQuery("");
 }
 
+TEST_CASE("Only committed edits and history steps emit document changes",
+          "[ui][events][scenario][C06-01][C06-02]") {
+  internal::TemporaryFile target(File(std::filesystem::temp_directory_path().u8string()), "xlsx");
+  events.clear();
+  session = OfficeController(OfficeDocument::CreateWorkbook());
+  Application app(Workspace);
+  UiTest ui(app, {.viewport = {960, 640}, .resource_provider = std::make_shared<OfficeResources>()});
+  session.Load(OfficeDocument::CreateWorkbook("Reloaded"));
+  session.ZoomIn();
+  session.SetSearchQuery("pending");
+  REQUIRE(session.Save(target.file).Succeeded());
+  ui.Pump();
+  CHECK(events.empty());
+  const auto sheet = session.Spreadsheet();
+  sheet.SelectCell(3, 2);
+  REQUIRE(sheet.CommitFormulaBar("=1+2"));
+  CHECK((events == std::vector<std::string>{"B3", "edited", "B3 =1+2"}));
+  events.clear();
+  REQUIRE(session.PasteTextAtSelection("a\tb\nc\td"));
+  CHECK((events == std::vector<std::string>{"B3:C4", "edited"}));
+  events.clear();
+  REQUIRE(session.Save(target.file).Succeeded());
+  REQUIRE(session.Undo());
+  REQUIRE(session.Redo());
+  CHECK_FALSE(session.IsDirty());
+  CHECK((events == std::vector<std::string>{"edited", "edited"}));
+  events.clear();
+}
+
+TEST_CASE("Read-only canvases reject editing keys and drag mutations",
+          "[ui][scenario][C06-05]") {
+  for (auto format : {DocumentFormat::Docx, DocumentFormat::Xlsx, DocumentFormat::Pptx}) {
+    CAPTURE(format);
+    static OfficeController read_only;
+    read_only = OfficeController{};
+    if (format == DocumentFormat::Docx) {
+      read_only.Load(OfficeDocument::CreateWord("Keep"));
+    } else if (format == DocumentFormat::Xlsx) {
+      read_only.Load(OfficeDocument::CreateWorkbook());
+      REQUIRE(read_only.Spreadsheet().SetActiveCellRichRuns({{.text = "Keep", .bold = true}}));
+      read_only.Load(*read_only.Document());
+    } else {
+      read_only.Load(OfficeDocument::CreatePresentation());
+      REQUIRE(read_only.Presentation().AddTextBox("Keep"));
+      read_only.Load(*read_only.Document());
+    }
+    Application app([]() -> View {
+      if (read_only.Format() == DocumentFormat::Docx) return WordCanvasView(read_only, {.editable = false});
+      if (read_only.Format() == DocumentFormat::Xlsx) return SpreadsheetGridView(read_only, {.editable = false});
+      return SlideStageView(read_only, false);
+    });
+    UiTest ui(app, {.viewport = {960, 640}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.TapAt({120, 45});
+    if (format == DocumentFormat::Docx) {
+      read_only.Word().SetSelection(0, 0, 4);
+      CHECK(read_only.CopySelectionText() == "Keep");
+    } else if (format == DocumentFormat::Xlsx) {
+      ui.PressKey(Key::C, {.control = true});
+      REQUIRE(read_only.HasRichClipboard());
+      CHECK(read_only.CopySelectionText() == "Keep");
+    } else {
+      read_only.Presentation().SelectElement(0);
+      REQUIRE(read_only.Presentation().SelectedElementIndex() == 0);
+    }
+    for (auto key : {Key::X, Key::V, Key::B, Key::D}) ui.PressKey(key, {.control = true});
+    ui.PressKey(Key::Delete);
+    ui.PressKey(Key::A);
+    ui.Drag({220, 150}, {360, 235}, {.segments = 4, .pointer = {.device_kind = PointerDeviceKind::Mouse}});
+    ui.Pump();
+    CHECK_FALSE(read_only.IsDirty());
+    CHECK_FALSE(read_only.CanUndo());
+    if (format == DocumentFormat::Docx) {
+      CHECK(read_only.Document()->AsWord()->blocks.front().paragraph.PlainText() == "Keep");
+    } else if (format == DocumentFormat::Xlsx) {
+      const auto* cell = read_only.Document()->AsWorkbook()->sheets.front().CellAt(1, 1);
+      REQUIRE(cell);
+      CHECK(cell->raw_value == "Keep");
+    } else {
+      CHECK(read_only.Document()->AsPresentation()->slides.front().elements.size() == 1);
+    }
+  }
+}
+
 void TestSessionEvents() {
+  events.clear();
   auto book = OfficeDocument::CreateWorkbook();
   book.AddWorksheet("Other");
   session.Load(std::move(book));
@@ -4592,7 +4677,7 @@ void TestTouchDownCancelNeverTriggersClickAcrossSurfaces() {
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
-TEST_CASE("UI: Session events across sheets and slides", "[ui][events]") { TestSessionEvents(); }
+TEST_CASE("UI: Session events across sheets and slides", "[ui][events][scenario][C06-03]") { TestSessionEvents(); }
 TEST_CASE("UI: Word outline click selection", "[ui][word]") { TestOutline(); }
 TEST_CASE("UI: Word undo/redo caret and surrogate selection", "[ui][word]") { TestWordUndoCaret(); }
 TEST_CASE("UI: Word ruler indent, margin, tab stops, fit width, and dual page", "[ui][word]") { TestWordRuler(); }

@@ -220,4 +220,49 @@ TEST_CASE("A failed final rename preserves each document and its dirty history",
   }
 }
 
+TEST_CASE("New clipboard text cannot inherit stale formatting across document types", "[scenario][C06-06][C06-07]") {
+  auto source = OfficeDocument::CreateWord("First");
+  REQUIRE(source.AppendParagraph("Second"));
+  auto& link = source.AsWord()->blocks.front().paragraph.runs.front();
+  link.hyperlink = "https://example.org/";
+  OfficeController word(std::move(source));
+  word.Word().SetRangeSelection({0, 0}, {1, 6});
+  const auto text = word.CopySelectionText();
+  REQUIRE(text == "First\nSecond");
+  REQUIRE(word.HasRichClipboard());
+  word.Word().SetSelection(1, 0, 6);
+  REQUIRE(word.PasteRichAtSelection("external"));
+  const auto& paragraph = word.Document()->AsWord()->blocks.at(1).paragraph;
+  CHECK(paragraph.PlainText() == "external");
+  REQUIRE_FALSE(paragraph.runs.empty());
+  CHECK_FALSE(paragraph.runs.front().bold);
+  CHECK(paragraph.runs.front().hyperlink.empty());
+
+  OfficeController workbook(OfficeDocument::CreateWorkbook());
+  const auto grid = workbook.Spreadsheet();
+  REQUIRE(grid.SetActiveCellRichRuns({{.text = "Old", .italic = true}}));
+  REQUIRE(workbook.CopySelectionText() == "Old");
+  grid.SelectCell(1, 2);
+  REQUIRE(workbook.PasteRichAtSelection(text));
+  const auto& sheet = workbook.Document()->AsWorkbook()->sheets.front();
+  REQUIRE(sheet.CellAt(1, 2));
+  REQUIRE(sheet.CellAt(2, 2));
+  CHECK(sheet.CellAt(1, 2)->raw_value == "First");
+  CHECK(sheet.CellAt(2, 2)->raw_value == "Second");
+  CHECK(sheet.CellAt(1, 2)->rich_runs.empty());
+  grid.SelectRange({{1, 2}, {2, 2}});
+  const auto cells = workbook.CopySelectionText();
+  CHECK(cells == text);
+
+  OfficeController deck(OfficeDocument::CreatePresentation());
+  REQUIRE(deck.Presentation().AddSlide("Title", "Previous"));
+  REQUIRE(deck.PasteRichAtSelection(cells));
+  const auto& body = deck.Document()->AsPresentation()->slides.back().elements.at(1).paragraphs;
+  REQUIRE(body.size() == 2);
+  CHECK(body[0].PlainText() == "First");
+  CHECK(body[1].PlainText() == "Second");
+  REQUIRE(deck.Undo());
+  CHECK(deck.Document()->AsPresentation()->slides.back().elements.at(1).paragraphs.front().PlainText() == "Previous");
+}
+
 } // namespace
