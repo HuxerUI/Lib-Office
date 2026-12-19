@@ -27,6 +27,116 @@ Bytes ReadFileBytes(const std::filesystem::path& path) {
   return out;
 }
 
+void CheckFixtureContent(const OfficeDocument& doc, const std::string& name, bool edited = false) {
+  if (const auto* book = doc.AsWorkbook()) {
+    const std::size_t count = name == "Comments.xlsx" ? 1 :
+        (name == "Complex01.xlsx" || name == "Spreadsheet.xlsx") ? 2 : 3;
+    REQUIRE(book->sheets.size() == count);
+    for (std::size_t i = 0; i < count; ++i) CHECK(book->sheets[i].name == "Sheet" + std::to_string(i + 1));
+    if (name == "Complex01.xlsx") {
+      const auto* sum = book->sheets.front().CellAt(6, 1);
+      REQUIRE(sum);
+      CHECK(sum->formula.find("SUM(A1:A5)") != std::string::npos);
+    }
+    if (name == "Comments.xlsx") REQUIRE(book->sheets.front().comments.size() == 1);
+  } else if (const auto* deck = doc.AsPresentation()) {
+    CHECK(deck->slides.size() == (name == "animation.pptx" ? 2 : 1));
+    if (!edited && name == "Algn_tab_TabAlignment.pptx") {
+      CHECK(OfficeExporter::ToPlainText(doc).find("Some text") != std::string::npos);
+    }
+  } else {
+    REQUIRE(doc.AsWord());
+    const auto text = OfficeExporter::ToPlainText(doc);
+    if (name == "BadDocProps.docx") CHECK(text.find("Video") != std::string::npos);
+    if (name == "Comments.docx") {
+      CHECK_FALSE(doc.AsWord()->comments.empty());
+      CHECK(text.find("Online Video") != std::string::npos);
+    }
+    if (name == "Data-Bound-Content-Controls.docx") CHECK(doc.Stats().table_count == 1);
+    if (name == "Hyperlink.docx") CHECK(text.find("EricWhite") != std::string::npos);
+    if (name == "May_12_04.docx") CHECK(text.find("IASWR") != std::string::npos);
+  }
+}
+
+void CheckRepeatedEdits(OfficeDocument doc, const OfficePackage& original, const std::string& name) {
+  const std::string marker = "Office regression edit";
+  const std::string reply = "Reply after import";
+  if (auto* word = doc.AsWord()) {
+    REQUIRE(doc.AppendParagraph(marker));
+    if (name == "Comments.docx") word->comments.at(0).replies.push_back(reply);
+  } else if (auto* book = doc.AsWorkbook()) {
+    REQUIRE(doc.SetCellInput(0, 25, 7, marker));
+    if (name == "Comments.xlsx") book->sheets.front().comments.at(0).replies.push_back(reply);
+  } else {
+    REQUIRE(doc.SetSlideTitle(0, marker));
+  }
+  for (int pass = 0; pass < 2; ++pass) {
+    CAPTURE(name, pass);
+    const auto bytes = doc.SaveToBytes();
+    REQUIRE(bytes.Succeeded());
+    auto package = OfficePackage::Open(bytes.Value());
+    REQUIRE(package.Succeeded());
+    auto copy = package->ReadDocument();
+    REQUIRE(copy.Succeeded());
+    doc = std::move(copy.Value());
+    CheckFixtureContent(doc, name, true);
+    if (const auto* word = doc.AsWord()) {
+      REQUIRE_FALSE(word->blocks.empty());
+      CHECK(word->blocks.back().paragraph.PlainText() == marker);
+      if (name == "Comments.docx") {
+        REQUIRE_FALSE(word->comments.at(0).replies.empty());
+        CHECK(word->comments.at(0).replies.back() == reply);
+      }
+      if (name == "Data-Bound-Content-Controls.docx") {
+        std::size_t custom_parts = 0;
+        for (const auto& part : original.PartNames()) {
+          if (!part.starts_with("customXML/")) continue;
+          ++custom_parts;
+          const auto source = original.ReadPart(part);
+          const auto after = package->ReadPart(part);
+          REQUIRE(source.Succeeded());
+          REQUIRE(after.Succeeded());
+          EXPECT(source.Value() == after.Value());
+        }
+        CHECK(custom_parts > 0);
+      }
+    } else if (const auto* book = doc.AsWorkbook()) {
+      const auto& sheet = book->sheets.front();
+      REQUIRE(sheet.CellAt(25, 7));
+      CHECK(sheet.CellAt(25, 7)->raw_value == marker);
+      if (name == "Comments.xlsx") {
+        REQUIRE_FALSE(sheet.comments.at(0).replies.empty());
+        CHECK(sheet.comments.at(0).replies.back() == reply);
+      }
+    } else {
+      CHECK(doc.AsPresentation()->slides.at(0).title == marker);
+      if (name == "animation.pptx") {
+        const auto part = package->ReadPart("ppt/slides/slide2.xml");
+        REQUIRE(part.Succeeded());
+        const std::string_view xml(reinterpret_cast<const char*>(part->data()), part->size());
+        CHECK(xml.find(":timing") != std::string_view::npos);
+        CHECK(xml.find(":spTgt") != std::string_view::npos);
+        CHECK(xml.find(":animMotion") != std::string_view::npos);
+        const auto& elements = doc.AsPresentation()->slides.at(1).elements;
+        const auto picture = std::ranges::find(elements, SlideElementKind::Picture, &SlideElement::kind);
+        REQUIRE(picture != elements.end());
+        CHECK(picture->entrance_animation == EntranceAnimation::MotionPath);
+        auto edited = doc;
+        auto& target = edited.AsPresentation()->slides.at(1).elements.at(picture - elements.begin());
+        target.entrance_animation = EntranceAnimation::Fade;
+        target.animation_duration_ms = 950;
+        const auto changed = edited.SaveToBytes();
+        REQUIRE(changed.Succeeded());
+        const auto reopened = OfficeDocument::Open(changed.Value());
+        REQUIRE(reopened.Succeeded());
+        const auto& modified = reopened->AsPresentation()->slides.at(1).elements.at(picture - elements.begin());
+        CHECK(modified.entrance_animation == EntranceAnimation::Fade);
+        CHECK(modified.animation_duration_ms == 950);
+      }
+    }
+  }
+}
+
 void RunGoldenFixture(const std::filesystem::path& path) {
   const std::string name = path.filename().string();
   const Bytes raw = ReadFileBytes(path);
@@ -52,6 +162,8 @@ void RunGoldenFixture(const std::filesystem::path& path) {
   }
 
   const OfficeDocument& doc = opened.Value();
+  CheckFixtureContent(doc, name);
+  CheckRepeatedEdits(doc, pkg.Value(), name);
   // 1. Streaming reader verification
   if (doc.Format() == DocumentFormat::Docx) {
     auto r = pkg->OpenWordReader();
@@ -103,6 +215,7 @@ void RunGoldenFixture(const std::filesystem::path& path) {
     EXPECT(reopened.Succeeded());
     if (reopened.Succeeded()) {
       EXPECT(reopened->Format() == doc.Format());
+      CheckFixtureContent(reopened.Value(), name);
     }
     auto src_store = internal::ZipStore::OpenMemorySpan(raw);
     auto dst_store = internal::ZipStore::OpenMemorySpan(saved.Value());
@@ -128,7 +241,7 @@ void RunGoldenFixture(const std::filesystem::path& path) {
 
 } // namespace
 
-TEST_CASE("Compat Golden: 16 real Microsoft Open-XML-SDK fixtures full pipeline", "[compat][golden]") {
+TEST_CASE("Compat Golden: 16 real Microsoft Open-XML-SDK fixtures full pipeline", "[compat][golden][scenario][O04-01][O04-02][O04-03][O04-04][O04-05][O04-06]") {
 #ifdef OFFICE_COMPAT_FIXTURES_DIR
   const std::filesystem::path dir(OFFICE_COMPAT_FIXTURES_DIR);
   REQUIRE(std::filesystem::exists(dir));
@@ -141,7 +254,14 @@ TEST_CASE("Compat Golden: 16 real Microsoft Open-XML-SDK fixtures full pipeline"
     }
   }
   std::sort(files.begin(), files.end());
-  REQUIRE(files.size() >= 15);
+  for (const auto* expected : {"Algn_tab_TabAlignment.pptx", "animation.pptx", "BadDocProps.docx",
+                               "basicspreadsheet.xlsx", "Comments.docx", "Comments.xlsx", "Complex01.xlsx",
+                               "Data-Bound-Content-Controls.docx", "Hyperlink.docx", "May_12_04.docx", "MCExecl.xlsx",
+                               "Of16-01.docx", "Of16-01.pptx", "Of16-02.pptx", "Of16-09-UnknownElement.docx",
+                               "Spreadsheet.xlsx"}) {
+    CAPTURE(expected);
+    REQUIRE(std::filesystem::is_regular_file(dir / expected));
+  }
   for (const auto& f : files) {
     DYNAMIC_SECTION("Fixture: " << f.filename().string()) {
       RunGoldenFixture(f);

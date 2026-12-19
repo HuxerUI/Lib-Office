@@ -21,6 +21,8 @@ OfficeResult<void> ParseXlsxPackage(const PackageImpl& pkg,
                                     const ParseOptions& options,
                                     OfficeDocument& doc, bool& truncated);
 
+void ReadSlideTiming(pugi::xml_node root, Slide& slide);
+
 bool MatchesSourceChart(const PackageImpl& pkg, const Slide& slide, const SlideElement& element);
 
 OfficeResult<void> ParsePptxPackage(const PackageImpl& pkg,

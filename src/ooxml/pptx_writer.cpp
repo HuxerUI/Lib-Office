@@ -2,6 +2,7 @@
 #include "ooxml/format_parsers.h"
 #include "core/slide_ids.h"
 #include "ooxml/opc.h"
+#include "ooxml/xml_util.h"
 
 #include <algorithm>
 #include <chrono>
@@ -182,6 +183,79 @@ void EmitDrawingParagraphs(pugi::xml_node tx_body, const std::vector<OfficeParag
     }
   }
 }
+
+// Preserve native effects (including curved motion paths) while their targets and timing are unchanged.
+class SourceTimings {
+public:
+  explicit SourceTimings(const PackageImpl* source) : source_(source) {}
+
+  bool CopyTo(pugi::xml_node root, const Slide& slide, const std::vector<unsigned long long>& ids) {
+    if (!source_) return false;
+    if (!loaded_) LoadParts();
+    const auto part = parts_.find(slide.slide_id);
+    if (part == parts_.end()) return false;
+    auto xml = source_->ReadXmlPart(part->second);
+    if (!xml.Succeeded()) return false;
+    const auto original = xml->document_element();
+    const auto timing = FindChildLocal(original, "timing");
+    if (!timing) return false;
+
+    Slide parsed;
+    std::unordered_map<std::string, unsigned long long> targets;
+    for (std::size_t i = 0; i < slide.elements.size(); ++i) {
+      const auto& el = slide.elements[i];
+      if (!el.children.empty() || (!el.id.empty() && !targets.emplace(el.id, ids[i]).second)) return false;
+      parsed.elements.emplace_back().id = el.id;
+    }
+    ReadSlideTiming(original, parsed);
+    for (std::size_t i = 0; i < slide.elements.size(); ++i) {
+      const auto& a = parsed.elements[i];
+      const auto& b = slide.elements[i];
+      if (a.entrance_animation != b.entrance_animation) return false;
+      if (a.entrance_animation == EntranceAnimation::None) continue;
+      if (a.animation_trigger != b.animation_trigger || a.animation_duration_ms != b.animation_duration_ms ||
+          a.animation_order != b.animation_order || a.animation_delay_ms != b.animation_delay_ms ||
+          b.motion_dx_pt != 0 || b.motion_dy_pt != 0) return false;
+    }
+
+    std::vector<pugi::xml_node> pending{timing};
+    while (!pending.empty()) {
+      const auto node = pending.back();
+      pending.pop_back();
+      for (auto attr : node.attributes()) {
+        if (XmlPrefix(attr.name()) == "r") return false;
+        if (XmlLocalName(attr.name()) != "spid") continue;
+        const auto it = targets.find(attr.value());
+        if (it == targets.end() || !it->second) return false;
+        attr.set_value(it->second);
+      }
+      for (auto child : node.children()) pending.push_back(child);
+    }
+    auto copy = root.append_copy(timing);
+    for (auto attr : original.attributes()) {
+      if (std::string_view(attr.name()).starts_with("xmlns") && !root.attribute(attr.name()) &&
+          !copy.attribute(attr.name())) copy.append_copy(attr);
+    }
+    return true;
+  }
+
+private:
+  void LoadParts() {
+    loaded_ = true;
+    auto xml = source_->ReadXmlPart(source_->MainPartPath());
+    if (!xml.Succeeded()) return;
+    const auto rels = source_->LoadRelationships(source_->MainPartPath());
+    for (auto node : FindChildLocal(xml->document_element(), "sldIdLst").children()) {
+      const auto id = node.attribute("id").value();
+      const auto rel = rels.find(std::string(AttrRelId(node).value_or("")));
+      if (*id && rel != rels.end() && !rel->second.is_external) parts_.emplace(id, rel->second.resolved_target);
+    }
+  }
+
+  const PackageImpl* source_;
+  bool loaded_ = false;
+  std::unordered_map<std::string, std::string> parts_;
+};
 
 } // namespace
 
@@ -679,6 +753,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
   std::size_t next_ppt_chart = 1;
 
   SlideIds slide_ids(*pres);
+  SourceTimings source_timings(source);
   for (std::size_t i = 0; i < pres->slides.size(); ++i) {
     const auto& slide = pres->slides[i];
     const std::string num = std::to_string(i + 1);
@@ -787,6 +862,17 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       if (el.placeholder_index) ph.append_attribute("idx") = *el.placeholder_index;
     };
     auto emit_element = [&](auto&& self, pugi::xml_node parent, const SlideElement& el) -> OfficeResult<void> {
+      if (el.entrance_animation != EntranceAnimation::None) {
+        animated_shapes.push_back(AnimatedShapeInfo{
+            .spid = shape_id,
+            .anim = el.entrance_animation,
+            .trigger = el.animation_trigger,
+            .duration_ms = el.animation_duration_ms,
+            .delay_ms = el.animation_delay_ms,
+            .order = el.animation_order,
+            .seq = animated_shapes.size(),
+        });
+      }
       const double ex = el.x_pt;
       const double ey = el.y_pt;
       const bool positioned = el.width_pt > 0 || el.height_pt > 0;
@@ -1092,15 +1178,6 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
           if (el.animation_duration_ms != 500) meta_descr += "dur=" + std::to_string(el.animation_duration_ms) + ";";
           if (el.animation_delay_ms > 0) meta_descr += "delay=" + std::to_string(el.animation_delay_ms) + ";";
           if (el.animation_order > 0) meta_descr += "ord=" + std::to_string(el.animation_order) + ";";
-          animated_shapes.push_back(AnimatedShapeInfo{
-              .spid = this_sp_id,
-              .anim = el.entrance_animation,
-              .trigger = el.animation_trigger,
-              .duration_ms = el.animation_duration_ms,
-              .delay_ms = el.animation_delay_ms,
-              .order = el.animation_order,
-              .seq = animated_shapes.size(),
-          });
         }
         if (!meta_descr.empty()) cnv.append_attribute("descr") = meta_descr.c_str();
         auto cnv_sp = nv.append_child("p:cNvSpPr");
@@ -1256,7 +1333,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     }
 
     // Native PresentationML <p:timing> click-step animation sequence
-    if (!animated_shapes.empty()) {
+    if (!animated_shapes.empty() && !source_timings.CopyTo(sroot, slide, top_elem_sp_ids)) {
       std::stable_sort(animated_shapes.begin(), animated_shapes.end(),
                        [](const AnimatedShapeInfo& a, const AnimatedShapeInfo& b) {
                          const std::uint32_t oa = a.order ? a.order : 1000000u + static_cast<std::uint32_t>(a.seq);
