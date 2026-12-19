@@ -576,6 +576,44 @@ TEST_CASE("Protected recovery retains the password and a failed restore leaves t
   CHECK(std::filesystem::remove(root));
 }
 
+TEST_CASE("Save As changes the tab name without resetting history or losing later edits", "[shell][save]") {
+  using internal::ControllerAccess;
+  using namespace clear_office;
+  DocumentTab tab;
+  const auto& ctrl = tab.controller;
+  ctrl.Load(OfficeDocument::CreateWord("Title"), "original.docx");
+  REQUIRE(ctrl.Word().AddParagraph("saved").has_value());
+  const auto snapshot = ControllerAccess::SharedDoc(ctrl);
+  const auto revision = ControllerAccess::MetaRevision(ctrl);
+  const auto undo = ctrl.UndoCount();
+
+  tab.FinishSaveAs(PickerOutcome(false), "cancelled.docx", snapshot, {});
+  CHECK(ctrl.DisplayName() == "original.docx");
+  CHECK(ctrl.IsDirty());
+  CHECK(ControllerAccess::MetaRevision(ctrl) == revision);
+
+  tab.FinishSaveAs(PickerOutcome(true), "copy.docx", snapshot, {});
+  CHECK(ctrl.DisplayName() == "copy.docx");
+  CHECK_FALSE(ctrl.IsDirty());
+  CHECK_FALSE(tab.source);
+  CHECK(ControllerAccess::MetaRevision(ctrl) > revision);
+  CHECK(ControllerAccess::SharedDoc(ctrl) == snapshot);
+  CHECK(ctrl.UndoCount() == undo);
+
+  REQUIRE(ctrl.Word().AddParagraph("typed during save").has_value());
+  tab.FinishSaveAs(PickerOutcome(true), "second.docx", snapshot, {});
+  CHECK(ctrl.DisplayName() == "second.docx");
+  CHECK(ctrl.IsDirty());
+  CHECK(ctrl.UndoCount() == undo + 1);
+  CHECK(ctrl.Undo());
+  CHECK(ControllerAccess::SharedDoc(ctrl) == snapshot);
+  CHECK(ctrl.DisplayName() == "second.docx");
+
+  CHECK(CanSaveInPlace("", DocumentFormat::Docx, true, std::nullopt, DocumentFormat::Docx));
+  CHECK_FALSE(CanSaveInPlace("docx", DocumentFormat::Docx, false, std::nullopt, DocumentFormat::Docx));
+  CHECK_FALSE(CanSaveInPlace("", DocumentFormat::Xlsx, true, std::nullopt, DocumentFormat::Docx));
+}
+
 TEST_CASE("Picker cancellation and concurrent edits preserve the unsaved state", "[shell][save]") {
   using internal::ControllerAccess;
   clear_office::DocumentTab tab;

@@ -70,9 +70,16 @@ std::shared_ptr<const OfficeDocument> ControllerAccess::SharedDoc(const OfficeCo
 }
 
 bool ControllerAccess::MarkSaved(const OfficeController& ctrl,
-                                 const std::shared_ptr<const OfficeDocument>& snapshot, std::string_view password) {
+                                 const std::shared_ptr<const OfficeDocument>& snapshot,
+                                 std::string_view password, std::string saved_name) {
   auto& state = *ctrl.impl_;
-  if (!snapshot || state.doc != snapshot || state.document_password != password) return false;
+  if (!snapshot || !state.doc) return false;
+  // Save As changes the tab identity even if the user kept editing while the picker was open.
+  if (!saved_name.empty() && state.display_name != saved_name) {
+    state.display_name = std::move(saved_name);
+    state.PublishMetaRevision();
+  }
+  if (state.doc != snapshot || state.document_password != password) return false;
   state.dirty = false;
   state.NotifyDocChanged(false);
   return true;

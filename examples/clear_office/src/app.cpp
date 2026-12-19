@@ -2413,8 +2413,9 @@ View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, Sh
   }.With(PreventFocusChange{}, Grow(), Spacing(2.0F), Padding(EdgeInsets{.right = 2.0F}), CrossAlign(CrossAxisAlignment::Center));
 }
 
-[[huxerui::composable]]
-View ClearOfficeAppRoot() {
+} // namespace
+
+View App() {
   auto session_anchor = UseOfficeController();
   auto doc_tabs = UseState<DocumentTabs>({});
   auto open_queue = UseService<OpenQueue>();
@@ -2584,7 +2585,7 @@ View ClearOfficeAppRoot() {
     if (tab.files->saving) return;
     const auto format = tab.controller.Format();
     const bool in_place = !save_as && tab.source && clear_office::CanSaveInPlace(
-        ResolveOfficeExtension(*tab.source), format, tab.source->CanWrite(), tab.LocalSource());
+        ResolveOfficeExtension(*tab.source), format, tab.source->CanWrite(), tab.LocalSource(), tab.saved_as_format);
     if (!in_place && (!file_picker || !file_picker->CanSaveFiles())) {
       status_toast = StatusToast{app::strings::toast_picker_unavailable};
       return;
@@ -2630,16 +2631,14 @@ View ClearOfficeAppRoot() {
               .filter = FilePickerFilter{.name = resources->GetString(app::strings::filter_office_document),
                                          .extensions = {ext}},
           };
-          if (!(co_await file_picker->SaveFileAsync(tmp.file, opts))) {
-            status_toast = StatusToast{app::strings::toast_save_cancelled};
+          const auto result = clear_office::PickerOutcome(co_await file_picker->SaveFileAsync(tmp.file, opts));
+          if (!result.saved) {
+            status_toast = StatusToast{app::strings::toast_save_incomplete};
             co_return;
           }
-          ControllerAccess::MarkSaved(ctrl, snapshot, password);
-          // The picker returns no destination. Never send subsequent saves back to the original file.
           doc_tabs.Update([&](DocumentTabs& list) {
-            for (auto& item : list) {
-              if (item.controller == ctrl) item.source.reset();
-            }
+            const auto found = std::ranges::find(list, ctrl, &DocumentTab::controller);
+            if (found != list.end()) found->FinishSaveAs(result, name, snapshot, password);
           });
         }
       } catch (const std::exception&) {
@@ -2647,16 +2646,18 @@ View ClearOfficeAppRoot() {
         co_return;
       }
       const DocumentTabs& list = doc_tabs;
-      if (in_place) {
-        const auto local = tab.LocalSource();
+      const auto found = std::ranges::find(list, ctrl, &DocumentTab::controller);
+      if (found == list.end()) co_return;
+      name = ctrl.DisplayName();
+      if (found->source) {
+        const auto local = found->LocalSource();
         const auto path = local ? local->Path() : name;
         for (const auto& item : list) item.controller.RecordRecentDocument(name, path, format);
       }
       status_toast = StatusToast{app::strings::toast_saved, name};
       if (ctrl.IsDirty()) co_return;
       tab.files->DiscardDraft();
-      const auto found = std::ranges::find(list, ctrl, &DocumentTab::controller);
-      if (close_after && found != list.end()) close_tab_immediately(static_cast<std::size_t>(found - list.begin()));
+      if (close_after) close_tab_immediately(static_cast<std::size_t>(found - list.begin()));
     });
   };
 
@@ -2703,9 +2704,9 @@ View ClearOfficeAppRoot() {
             .suggested_name = pdf_name,
             .filter = FilePickerFilter{.name = "PDF Document", .extensions = {"pdf"}},
         };
-        const bool ok = co_await file_picker->SaveFileAsync(tmp_file, opts);
-        status_toast = ok ? StatusToast{app::strings::toast_saved, pdf_name}
-                          : StatusToast{app::strings::toast_save_cancelled};
+        const auto result = clear_office::PickerOutcome(co_await file_picker->SaveFileAsync(tmp_file, opts));
+        status_toast = result.saved ? StatusToast{app::strings::toast_saved, result.NameOr(pdf_name)}
+                                    : StatusToast{app::strings::toast_save_incomplete};
       });
     } else {
       auto bytes = current.ExportPdfToBytes();
@@ -3067,7 +3068,7 @@ View ClearOfficeAppRoot() {
     return false;
   };
 
-  View shell = Column { std::move(app_rows) }.With(
+  View content = Column { std::move(app_rows) }.With(
       Grow(),
       Background(pal.shell_bg),
       CrossAlign(CrossAxisAlignment::Stretch),
@@ -3077,7 +3078,9 @@ View ClearOfficeAppRoot() {
         for (const auto& f : files) {
           if (IsOfficeFile(f)) open_queue->Add(f);
         }
-      })
+      });
+  // Without a focused editor the window dispatches shortcuts only to its root view.
+  View shell = Stack { Theme { MakeAppPopupTheme(), std::move(content) } }.With(Grow())
       .On<ViewEvents::KeyIntercept>([open_file_in_new_tab, save_current, save_as_current, print_current,
                                      create_blank_tab, request_close_tab, show_search, handle_shell_back,
                                      current, fmt, safe_idx](const KeyEvent& ev) {
@@ -3239,15 +3242,6 @@ View ClearOfficeAppRoot() {
         Background(Color::Rgb(15, 23, 42, 0.45F))),
   }.With(Grow())
       .On<ViewEvents::BackRequested>(cancel_unlock);
-}
-
-} // namespace
-
-View App() {
-  return Theme {
-      MakeAppPopupTheme(),
-      ClearOfficeAppRoot(),
-  };
 }
 
 const Application application{

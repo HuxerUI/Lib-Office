@@ -27,7 +27,7 @@ struct ControllerAccess {
                            std::string password, bool recovered);
 
   static bool MarkSaved(const OfficeController& ctrl, const std::shared_ptr<const OfficeDocument>& snapshot,
-                        std::string_view password);
+                        std::string_view password, std::string saved_name = {});
 
   static std::shared_ptr<const std::unordered_map<std::uint32_t, std::size_t>>
   SheetRowLookup(const OfficeController& ctrl, std::size_t sheet_index);

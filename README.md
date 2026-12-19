@@ -33,7 +33,7 @@ This repository also ships **ClearOffice / 清办** ([`examples/clear_office`](e
 
 `Ctrl+S` saves a writable Office document back to its original location, including a document provider that exposes no local path. For a new, recovered or read-only document, ClearOffice opens the save dialog. CSV and TSV imports save as `.xlsx` and Markdown imports save as `.docx`, preserving the source files.
 
-`Ctrl+Shift+S` always opens Save As. The system picker reports success without returning the destination path, so subsequent saves ask for a destination again. Cancelling the dialog keeps unsaved changes.
+`Ctrl+Shift+S` opens Save As. When the picker returns the saved file, ClearOffice renames the tab and directs subsequent saves to that file. Cancellation or failure leaves the current name, destination and unsaved edits intact. If the platform or SDK only confirms the export or returns a read-only reference, the next save asks for a destination again.
 
 Each tab writes its own recovery draft after two seconds without edits. On restart, ClearOffice offers the drafts one at a time. Restoring a draft opens a separate tab and keeps the draft on disk until you save or explicitly discard it. Protected drafts require the original password.
 
