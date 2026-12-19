@@ -49,6 +49,7 @@ struct ControllerImpl {
     std::size_t row;
     std::size_t col;
     std::optional<SlideTextEdit> slide_edit;
+    std::optional<OfficeRun> pending_typing_style;
   };
 
   std::vector<HistoryEntry> undo_stack;
@@ -281,8 +282,20 @@ struct ControllerImpl {
     return plain_ui_rev;
   }
 
+  void ResetWordTyping() {
+    pending_typing_style.reset();
+    typing_coalesce_active = false;
+  }
+
+  void FocusWordBlock(std::size_t block) {
+    selected_block = block;
+    selected_table_row = selected_table_col = 0;
+    word_selection = WordSelection{block, 0, 0, block, 0, block, 0};
+    ResetWordTyping();
+  }
+
   HistoryEntry Snapshot() const {
-    return {doc, word_selection, selected_block, selected_table_row, selected_table_col, slide_edit};
+    return {doc, word_selection, selected_block, selected_table_row, selected_table_col, slide_edit, pending_typing_style};
   }
 
   bool RestoreHistory(std::vector<HistoryEntry>& source, std::vector<HistoryEntry>& destination) {
@@ -297,6 +310,7 @@ struct ControllerImpl {
       selected_block = entry.block;
       selected_table_row = entry.row;
       selected_table_col = entry.col;
+      pending_typing_style = std::move(entry.pending_typing_style);
     } else if (doc->AsPresentation()) {
       slide_edit = std::move(entry.slide_edit);
       if (slide_edit) {
@@ -373,10 +387,7 @@ struct ControllerImpl {
     const auto& m = search_matches[active_match];
     if (doc->Format() == DocumentFormat::Docx) {
       if (!m.block_index) return;
-      selected_block = *m.block_index;
-      selected_table_row = selected_table_col = 0;
-      word_selection = WordSelection{selected_block, 0, 0, selected_block, 0, selected_block, 0};
-      pending_typing_style.reset();
+      FocusWordBlock(*m.block_index);
     } else if (doc->Format() == DocumentFormat::Xlsx) {
       if (active_sheet != m.sheet_index) active_cell = CellSelection{1, 1, 1, 1};
       active_sheet = m.sheet_index;

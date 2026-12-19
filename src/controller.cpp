@@ -1262,6 +1262,10 @@ bool OfficeController::PasteTextAtSelection(std::string_view text) const {
       if (blk.kind == BlockKind::Paragraph) {
         return Word().ReplaceSelection(text);
       }
+      if (blk.kind == BlockKind::TextBox) {
+        const auto& sel = impl_->word_selection;
+        return Word().ReplaceTextBoxRange(impl_->selected_block, sel.utf16_start, sel.utf16_end, text);
+      }
       if (blk.kind == BlockKind::Table) {
         const auto [sr, sc, su] = impl_->word_selection.in_table_cell
                                       ? impl_->word_selection.OrderedTableStart()
@@ -1433,6 +1437,7 @@ bool OfficeController::PasteRichAtSelection(std::string_view fallback_plain_text
       }
       final_blk = sb + lines.size() - 1;
     }
+    impl_->ResetWordTyping();
     impl_->selected_block = final_blk;
     impl_->word_selection = WordSelection{final_blk, final_u16, final_u16, final_blk, final_u16, final_blk, final_u16};
     impl_->dirty = true;
@@ -1525,6 +1530,7 @@ bool OfficeController::PasteRichAtSelection(std::string_view fallback_plain_text
       }
     }
     const std::size_t final_u16 = su + added_total;
+    impl_->ResetWordTyping();
     impl_->word_selection = WordSelection{
         .block_index = impl_->selected_block, .utf16_start = final_u16, .utf16_end = final_u16,
         .anchor_block = impl_->selected_block, .anchor_utf16 = final_u16,

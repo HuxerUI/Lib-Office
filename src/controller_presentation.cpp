@@ -147,30 +147,6 @@ bool PresentationController::AddTable(std::size_t rows, std::size_t cols) const 
   return true;
 }
 
-namespace {
-
-void ReplaceParagraphText(std::vector<OfficeParagraph>& paragraphs, std::string_view text) {
-  std::string old;
-  for (std::size_t i = 0; i < paragraphs.size(); ++i) {
-    if (i) old += '\n';
-    old += paragraphs[i].PlainText();
-  }
-  if (old == text && !paragraphs.empty()) return;
-  std::size_t prefix = 0;
-  while (prefix < old.size() && prefix < text.size() && old[prefix] == text[prefix]) ++prefix;
-  const auto continuation = [](char c) { return (static_cast<unsigned char>(c) & 0xC0) == 0x80; };
-  while (prefix && prefix < old.size() && continuation(old[prefix])) --prefix;
-  std::size_t a = old.size(), b = text.size();
-  while (a > prefix && b > prefix && old[a - 1] == text[b - 1]) { --a; --b; }
-  while (a < old.size() && continuation(old[a])) { ++a; ++b; }
-  const std::string_view before(old);
-  internal::ReplaceNestedRange(paragraphs, internal::ParagraphBreakStyle::Inherit,
-                               internal::Utf8ToUtf16Len(before.substr(0, prefix)),
-                               internal::Utf8ToUtf16Len(before.substr(0, a)), text.substr(prefix, b - prefix), {});
-}
-
-} // namespace
-
 bool PresentationController::EditActiveTableCell(std::size_t element_index, std::size_t row, std::size_t col,
                                                  std::string text) const {
   if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
@@ -184,7 +160,7 @@ bool PresentationController::EditActiveTableCell(std::size_t element_index, std:
   if (original.is_merged_continuation || original.PlainText() == text) return false;
   impl_->PushUndoAndDetach();
   auto& cell = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index].table->rows[row].cells[col];
-  ReplaceParagraphText(cell.paragraphs, text);
+  internal::ApplyDeltaEditPreservingRuns(cell.paragraphs, text, internal::ParagraphBreakStyle::Inherit);
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
@@ -1165,8 +1141,8 @@ bool ControllerAccess::ReplaceSlideText(const OfficeController& ctrl, TextRange 
   const auto style = soft_break ? ParagraphBreakStyle::SoftBreak : ParagraphBreakStyle::Inherit;
   std::span<const std::vector<OfficeRun>> runs;
   if (rich) runs = state.rich_clipboard_lines;
+  if (rich || range.start != range.end || range.start != edit.selection.active) edit.typing_style.reset();
   ReplaceNestedRange(EditParagraphs(element, edit), style, range.start, range.end, text, edit.typing_style, runs);
-  if (rich) edit.typing_style.reset();
   if (element.kind == SlideElementKind::Title) slide.title = element.PlainText();
   const auto caret = range.start + static_cast<TextOffset>(WordReplacementUtf16Length(text));
   edit.selection = {caret, caret};
@@ -1188,14 +1164,15 @@ SlideTextStyle ControllerAccess::ActiveSlideStyle(const OfficeController& ctrl) 
   const auto& edit = SlideEdit(ctrl);
   const auto* paragraphs = edit ? SlideParagraphs(ctrl) : &element.paragraphs;
   if (paragraphs && !paragraphs->empty()) {
-    const auto [i, offset] = LocateParagraph(*paragraphs, edit ? edit->selection.Range().start : 0);
+    const auto range = edit ? edit->selection.Range() : TextRange{0, 0};
+    const auto i = LocateParagraph(*paragraphs, range.start).first;
     const auto& paragraph = (*paragraphs)[i];
     if (edit && paragraph.align != ParagraphAlign::Default) result.align = paragraph.align;
     result.bullets = paragraph.list.has_value();
-    const auto probe = edit && edit->selection.IsCollapsed() && offset ? offset - 1 : offset;
-    result.run = SampleRunAtParagraphOffset(paragraph, probe);
+    result.run = NestedRunStyle(*paragraphs, range.start, range.end, edit ? edit->typing_style : std::nullopt);
+  } else if (edit && edit->typing_style) {
+    result.run = *edit->typing_style;
   }
-  if (edit && edit->typing_style) result.run = *edit->typing_style;
   if (result.run.color_rgb.empty()) result.run.color_rgb = element.text_rgb;
   if (!result.run.font_size_pt) result.run.font_size_pt = element.font_size_pt;
   return result;
@@ -1296,7 +1273,7 @@ bool PresentationController::EditElementText(std::size_t element_index, std::str
   if (el.kind == SlideElementKind::Title) {
     sl.title = text;
   }
-  ReplaceParagraphText(el.paragraphs, text);
+  internal::ApplyDeltaEditPreservingRuns(el.paragraphs, text, internal::ParagraphBreakStyle::Inherit);
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;

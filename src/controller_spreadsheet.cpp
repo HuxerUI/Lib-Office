@@ -1672,9 +1672,16 @@ std::uint64_t ControllerAccess::CellEditRevision(const OfficeController& ctrl) {
 
 namespace {
 
-void EditCellRuns(std::vector<OfficeRun>& runs, const TextEditingValue& before, const TextEditingValue& after,
-                  TextRange range) {
-  if (runs.empty() || before.text == after.text) return;
+void EditCellRuns(internal::CellEditBuffer& edit, const TextEditingValue& after, TextRange range) {
+  const auto& before = edit.Confirmed();
+  if (before.text == after.text) {
+    if (before.selection != after.selection) edit.typing_style.reset();
+    return;
+  }
+  if (!before.selection.IsCollapsed() || range.start != range.end || range.start != before.selection.active ||
+      after.text.size() <= before.text.size()) edit.typing_style.reset();
+  if (edit.rich_runs.empty() && !edit.typing_style) return;
+
   // The selection disambiguates repeated text which a prefix/suffix comparison alone cannot locate.
   const std::string_view old = before.text;
   const std::string_view text = after.text;
@@ -1685,15 +1692,23 @@ void EditCellRuns(std::vector<OfficeRun>& runs, const TextEditingValue& before, 
     end = start + (old.size() - text.size());
   }
   const auto suffix = old.substr(end);
-  if (!old.empty() && text.size() >= start + suffix.size() &&
-      text.starts_with(old.substr(0, start)) && text.ends_with(suffix)) {
-    const std::pair match{start, end};
-    internal::ReplaceRunMatches(runs, std::span(&match, 1), text.substr(start, text.size() - start - suffix.size()));
-    return;
+  OfficeParagraph p{.runs = std::move(edit.rich_runs)};
+  if (p.runs.empty()) {
+    p.runs.push_back(edit.base_style);
+    p.runs.front().text = old;
   }
-  OfficeParagraph edited{.runs = std::move(runs)};
-  internal::ApplyDeltaEditPreservingRuns(edited, text);
-  runs = std::move(edited.runs);
+  if (text.size() >= start + suffix.size() && text.starts_with(old.substr(0, start)) && text.ends_with(suffix)) {
+    const auto from = internal::Utf8ToUtf16Len(old.substr(0, start));
+    const auto to = from + internal::Utf8ToUtf16Len(old.substr(start, end - start));
+    const auto inserted = text.substr(start, text.size() - start - suffix.size());
+    auto style = internal::ResolveRunStyle(p.runs, from, from != to, edit.typing_style);
+    internal::ReplaceRunRange(p, from, p, to, std::move(style), std::span(&inserted, 1),
+                              internal::ParagraphBreakStyle::SoftBreak);
+  } else {
+    edit.typing_style.reset();
+    internal::ApplyDeltaEditPreservingRuns(p, text);
+  }
+  edit.rich_runs = std::move(p.runs);
 }
 
 } // namespace
@@ -1709,12 +1724,9 @@ bool internal::CellEditSession::CanFormat() const {
 }
 
 OfficeRun internal::CellEditSession::ActiveStyle() const {
-  if (typing_style) return *typing_style;
-  if (rich_runs.empty()) return base_style;
+  if (rich_runs.empty()) return typing_style.value_or(base_style);
   const auto selection = Confirmed().selection;
-  auto offset = selection.Range().start;
-  if (selection.IsCollapsed() && offset > 0) --offset;
-  auto run = SampleRunAtParagraphOffset(OfficeParagraph{.runs = rich_runs}, offset);
+  auto run = ResolveRunStyle(rich_runs, selection.Range().start, !selection.IsCollapsed(), typing_style);
   run.text.clear();
   return run;
 }
@@ -1728,32 +1740,7 @@ void internal::CellEditBuffer::Update(TextEditingValue next, std::optional<TextR
   } else {
     const auto& before = Confirmed();
     const auto range = composition_target.value_or(target.value_or(before.selection.Range()));
-    EditCellRuns(rich_runs, before, next, range);
-    if (typing_style && before.text != next.text) {
-      const auto first = Utf16OffsetToUtf8Byte(before.text, range.start);
-      const auto last = Utf16OffsetToUtf8Byte(before.text, range.end);
-      const auto old = std::string_view(before.text);
-      const auto inserted = std::string_view(next.text);
-      if (range.start == range.end && next.text.size() > old.size() &&
-          inserted.starts_with(old.substr(0, first)) && inserted.ends_with(old.substr(last))) {
-        if (rich_runs.empty()) {
-          rich_runs.push_back(base_style);
-          rich_runs.front().text = next.text;
-        }
-        const auto added = Utf8ToUtf16Len(inserted.substr(first, inserted.size() - old.size()));
-        OfficeParagraph p{.runs = std::move(rich_runs)};
-        MutateRunRange(p, range.start, range.start + added, true, [&](OfficeRun& run) {
-          auto text = std::move(run.text);
-          run = *typing_style;
-          run.text = std::move(text);
-        });
-        rich_runs = std::move(p.runs);
-      } else {
-        typing_style.reset();
-      }
-    } else if (next.selection != before.selection) {
-      typing_style.reset();
-    }
+    EditCellRuns(*this, next, range);
     before_composition.reset();
     composition_target.reset();
   }

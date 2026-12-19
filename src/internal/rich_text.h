@@ -8,16 +8,14 @@
 
 namespace huxerui::office::internal {
 
-enum class ParagraphBreakStyle { Default, Alignment, Inherit, SoftBreak };
-
-struct RunPrefix {
-  std::vector<OfficeRun> runs;
-  OfficeRun caret_style;
-};
+enum class ParagraphBreakStyle { Word, Inherit, SoftBreak };
 
 void CoalesceRuns(std::vector<OfficeRun>& runs);
 
 void ApplyDeltaEditPreservingRuns(OfficeParagraph& p, std::string_view new_text);
+
+void ApplyDeltaEditPreservingRuns(std::vector<OfficeParagraph>& paragraphs, std::string_view new_text,
+                                  ParagraphBreakStyle mode);
 
 // Ordered, non-overlapping byte ranges in the concatenated run text.
 void ReplaceRunMatches(std::vector<OfficeRun>& runs, std::span<const std::pair<std::size_t, std::size_t>> matches,
@@ -26,12 +24,33 @@ void ReplaceRunMatches(std::vector<OfficeRun>& runs, std::span<const std::pair<s
 void MutateRunRange(OfficeParagraph& p, std::size_t u16_start, std::size_t u16_end, bool has_range,
                     const std::function<void(OfficeRun&)>& fn);
 
-OfficeRun SampleRunAtParagraphOffset(const OfficeParagraph& p, std::size_t u16_probe);
+OfficeRun ResolveRunStyle(std::span<const OfficeRun> runs, std::size_t offset, bool has_range,
+                          const std::optional<OfficeRun>& pending = {});
 
-RunPrefix BuildRunPrefix(const OfficeParagraph& paragraph, std::size_t byte_offset, ParagraphBreakStyle style_mode,
-                         const std::optional<OfficeRun>& pending_style);
+std::size_t VisibleRunLength(std::span<const OfficeRun> runs);
 
-std::vector<OfficeRun> BuildRunSuffix(const OfficeParagraph& paragraph, std::size_t utf16_offset);
+// Paragraph separators carry no character style. Prefer the first selected character, even after a break.
+template <class ParagraphAt>
+OfficeRun ResolveRangeStyle(std::size_t first, std::size_t from, std::size_t last, std::size_t to,
+                            const std::optional<OfficeRun>& pending, ParagraphAt paragraph_at) {
+  const auto& runs = paragraph_at(first).runs;
+  if (first != last && from >= VisibleRunLength(runs)) {
+    for (auto i = first + 1; i <= last && (i < last || to > 0); ++i) {
+      const auto& next = paragraph_at(i).runs;
+      if (VisibleRunLength(next)) return ResolveRunStyle(next, 0, true);
+    }
+  }
+  return ResolveRunStyle(runs, from, first != last || from != to, pending);
+}
+
+// Replace the first paragraph in place and return any paragraphs created by line breaks.
+std::vector<OfficeParagraph> ReplaceRunRange(OfficeParagraph& first, std::size_t from, const OfficeParagraph& last,
+                                              std::size_t to, OfficeRun style, std::span<const std::string_view> lines,
+                                              ParagraphBreakStyle mode,
+                                              std::span<const std::vector<OfficeRun>> rich = {});
+
+OfficeRun NestedRunStyle(const std::vector<OfficeParagraph>& paragraphs, std::size_t start, std::size_t end,
+                         const std::optional<OfficeRun>& pending = {});
 
 std::pair<std::size_t, std::size_t> LocateParagraph(const std::vector<OfficeParagraph>& paragraphs,
                                                     std::size_t utf16_offset);

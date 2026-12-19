@@ -423,6 +423,49 @@ void TestWordUndoCaret() {
   EXPECT(session.Word().Selection().anchor_utf16 == 4 && session.Word().Selection().focus_utf16 == 1);
 }
 
+TEST_CASE("Word typing style follows the restored caret and selection", "[ui][word][format_edit]") {
+  auto doc = OfficeDocument::CreateWord();
+  doc.AsWord()->blocks.front().paragraph = OfficeParagraph{
+      .runs = {{.text = "abc", .bold = true}, {.text = "DEF", .italic = true}}};
+  session.Load(std::move(doc));
+  session.ResetZoom();
+  session.Word().SetLayoutMode(WordLayoutMode::PageLayout);
+  Application app(WordPages);
+  UiTest ui(app, {.viewport = {660, 800}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  ui.TapAt({252, 150});
+  using Kind = TextInputCommandKind;
+  auto send = [&](TextInputCommand command) {
+    REQUIRE(ui.ActiveTextInput());
+    REQUIRE(ui.SendTextInput({ui.ActiveTextInput()->session_id, {std::move(command)}}).result_code ==
+            TextInputResultCode::Ok);
+    ui.Pump();
+  };
+  auto runs = []() -> const auto& { return session.Document()->AsWord()->blocks.front().paragraph.runs; };
+  send({.kind = Kind::SetSelection, .selection_after = TextSelection{5, 3}});
+  CHECK(session.Word().ActiveRunStyle().italic);
+  send({.kind = Kind::CommitText, .text = "x"});
+  CHECK(runs().back().text == "xF");
+  ui.PressKey(Key::Z, {.control = true});
+  send({.kind = Kind::SetSelection, .selection_after = TextSelection{3, 3}});
+  CHECK(session.Word().ActiveRunStyle().bold);
+  ui.PressKey(Key::U, {.control = true});
+  send({.kind = Kind::CommitText, .text = "u"});
+  REQUIRE(runs().size() == 3);
+  CHECK(runs()[1].underline);
+  CHECK(runs()[1].bold);
+  send({.kind = Kind::SetSelection, .selection_after = TextSelection{6, 6}});
+  CHECK_FALSE(session.Word().PendingTypingStyle());
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{3, 3});
+  CHECK(session.Word().ActiveRunStyle().underline);
+  send({.kind = Kind::CommitText, .text = "v"});
+  REQUIRE(runs().size() == 3);
+  CHECK(runs()[1].text == "v");
+  CHECK(runs()[1].underline);
+}
+
 void TestWordOverflow() {
   for (bool table : {false, true}) {
     auto doc = OfficeDocument::CreateWord();
@@ -766,6 +809,16 @@ TEST_CASE("Cell formatting, typing and undo share a draft without changing docum
   CHECK(style.color_rgb == "336699");
   CHECK(edit->rich_runs.front().color_rgb.empty());
   CHECK(editor.Document()->AsWorkbook()->sheets.front().CellAt(1, 1)->rich_runs.empty());
+  send({{.kind = Kind::SetSelection, .selection_after = TextSelection{5, 5}}});
+  CHECK_FALSE(edit->ActiveStyle().bold);
+  send({{.kind = Kind::SetSelection, .selection_after = TextSelection{6, 5}}});
+  CHECK(edit->ActiveStyle().bold);
+  send({{.kind = Kind::CommitText, .text = "X"}});
+  CHECK(edit->rich_runs.back().text == "Xeta");
+  CHECK(edit->rich_runs.back().bold);
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  CHECK(edit->value.selection == TextSelection{6, 5});
   send({{.kind = Kind::SetSelection, .selection_after = TextSelection{0, 0}}});
   REQUIRE(sheet.ToggleActiveCellItalic());
   send({{.kind = Kind::UpdateComposition, .text = "ni"}});
@@ -777,6 +830,7 @@ TEST_CASE("Cell formatting, typing and undo share a draft without changing docum
   ui.PressKey(Key::Z, {.control = true});
   ui.Pump();
   CHECK(edit->value.text == "AlphaBeta");
+  CHECK(edit->ActiveStyle().italic);
   CHECK_FALSE(edit->value.composition);
   ui.PressKey(Key::Enter);
   ui.Pump();
@@ -1733,6 +1787,15 @@ TEST_CASE("Slide run formatting follows the selection and rich clipboard", "[ui]
   auto paragraph = []() -> const OfficeParagraph& {
     return editor.Document()->AsPresentation()->slides.front().elements.front().paragraphs.front();
   };
+  select({6, 6});
+  CHECK(internal::ControllerAccess::ActiveSlideStyle(editor).run.bold);
+  select({7, 6});
+  CHECK_FALSE(internal::ControllerAccess::ActiveSlideStyle(editor).run.bold);
+  REQUIRE(editor.PasteTextAtSelection("x"));
+  CHECK(paragraph().runs.back().text == "xeta");
+  CHECK(paragraph().runs.back().italic);
+  REQUIRE(editor.Undo());
+  ui.Pump();
   select({4, 1});
   ui.PressKey(Key::U, {.control = true});
   ui.Pump();

@@ -318,6 +318,257 @@ void TestRichSelectionAcrossSurrogatePair() {
   EXPECT(p.runs.size() == 3 && p.runs[1].bold && p.runs[1].text == copied);
 }
 
+TEST_CASE("Word uses the same run for the toolbar and replacement in every text container", "[word][format_edit]") {
+  for (const auto kind : {BlockKind::Paragraph, BlockKind::Table, BlockKind::TextBox}) {
+    CAPTURE(kind);
+    OfficeParagraph p;
+    p.runs = {{.text = "A\U0001F600", .bold = true}, {.text = "BC", .italic = true}};
+    p.align = ParagraphAlign::Right;
+    p.line_spacing = 2;
+    p.first_line_indent_pt = -10;
+    p.indent_right_pt = 12;
+    p.list = ListInfo{.is_ordered = true, .level = 1};
+    p.bookmarks = {"start"};
+    p.page_break_before = true;
+    auto doc = OfficeDocument::CreateWord();
+    auto& blocks = doc.AsWord()->blocks;
+    blocks.resize(1);
+    auto& block = blocks.front();
+    block.kind = kind;
+    if (kind == BlockKind::Table) block.table.rows.emplace_back().cells.emplace_back().paragraphs = {p};
+    else if (kind == BlockKind::TextBox) block.textbox_paragraphs = {p};
+    else block.paragraph = p;
+
+    OfficeController c(std::move(doc));
+    auto word = c.Word();
+    auto select = [&](std::size_t anchor, std::size_t focus) {
+      if (kind == BlockKind::Table) word.SetTableCellSelection(0, {0, 0, anchor}, {0, 0, focus});
+      else word.SetSelection(0, anchor, focus);
+    };
+    auto replace = [&](std::string_view text) {
+      const auto sel = word.Selection();
+      if (kind == BlockKind::Table) return word.ReplaceTableCellRange(0, 0, 0, sel.anchor_utf16, sel.focus_utf16, text);
+      if (kind == BlockKind::TextBox) return word.ReplaceTextBoxRange(0, sel.anchor_utf16, sel.focus_utf16, text);
+      return word.ReplaceSelection(text);
+    };
+    auto paragraph = [&]() -> const OfficeParagraph& {
+      const auto& b = c.Document()->AsWord()->blocks.front();
+      if (kind == BlockKind::Table) return b.table.rows[0].cells[0].paragraphs.front();
+      if (kind == BlockKind::TextBox) return b.textbox_paragraphs.front();
+      return b.paragraph;
+    };
+
+    select(3, 3);
+    CHECK(word.ActiveRunStyle().bold);
+    REQUIRE(replace("x"));
+    CHECK(paragraph().runs.front().text == "A\U0001F600x");
+    REQUIRE(c.Undo());
+    for (bool reverse : {false, true}) {
+      select(reverse ? 4 : 3, reverse ? 3 : 4);
+      CHECK(word.ActiveRunStyle().italic);
+      REQUIRE(replace("x"));
+      CHECK(paragraph().runs.back().text == "xC");
+      CHECK(paragraph().runs.back().italic);
+      REQUIRE(c.Undo());
+      CHECK(word.Selection().anchor_utf16 == (reverse ? 4 : 3));
+    }
+
+    word.SetTypingCaretMode(true);
+    select(3, 3);
+    REQUIRE(word.ToggleUnderline());
+    REQUIRE(replace("u"));
+    select(5, 5);
+    CHECK_FALSE(word.PendingTypingStyle());
+    REQUIRE(c.Undo());
+    CHECK(word.Selection().focus_utf16 == 3);
+    CHECK(word.ActiveRunStyle().underline);
+    CHECK(word.ActiveRunStyle().bold);
+    REQUIRE(c.Redo());
+    CHECK(word.Selection().focus_utf16 == 5);
+    CHECK_FALSE(word.ActiveRunStyle().underline);
+    REQUIRE(c.Undo());
+    REQUIRE(replace("v"));
+    REQUIRE(paragraph().runs.size() == 3);
+    CHECK(paragraph().runs[1].underline);
+    CHECK(paragraph().runs[1].bold);
+    REQUIRE(c.Undo());
+
+    select(1, 1);
+    REQUIRE(replace("x"));
+    select(5, 5);
+    REQUIRE(word.ToggleUnderline());
+    REQUIRE(c.Undo());
+    CHECK_FALSE(word.PendingTypingStyle());
+    CHECK_FALSE(word.ActiveRunStyle().underline);
+    REQUIRE(replace("y"));
+    CHECK(paragraph().runs.front().text == "Ay\U0001F600");
+    REQUIRE(c.Undo());
+
+    select(4, 3);
+    REQUIRE(c.PasteTextAtSelection("paste"));
+    CHECK(paragraph().runs.back().text == "pasteC");
+    CHECK(paragraph().runs.back().italic);
+    REQUIRE(c.Undo());
+    select(5, 0);
+    REQUIRE(replace(""));
+    CHECK(word.ActiveRunStyle().bold);
+    REQUIRE(replace("z"));
+    CHECK(paragraph().runs.front().bold);
+    REQUIRE(c.Undo());
+    REQUIRE(c.Undo());
+
+    select(5, 5);
+    REQUIRE(replace("\r\n"));
+    CHECK(word.ActiveRunStyle().italic);
+    REQUIRE(replace("z"));
+    const auto& result = c.Document()->AsWord()->blocks;
+    const auto& next = kind == BlockKind::Table ? result[0].table.rows[0].cells[0].paragraphs.at(1)
+                       : kind == BlockKind::TextBox ? result[0].textbox_paragraphs.at(1) : result.at(1).paragraph;
+    CHECK(next.PlainText() == "z");
+    CHECK(next.runs.front().italic);
+    CHECK(next.align == p.align);
+    CHECK(next.line_spacing == p.line_spacing);
+    CHECK(next.first_line_indent_pt == p.first_line_indent_pt);
+    CHECK(next.indent_right_pt == p.indent_right_pt);
+    CHECK(next.list == p.list);
+    CHECK(next.bookmarks.empty());
+    CHECK_FALSE(next.page_break_before);
+    CHECK(paragraph().bookmarks == p.bookmarks);
+  }
+}
+
+TEST_CASE("Word selection samples the earliest selected character across paragraphs", "[word][format_edit]") {
+  auto doc = OfficeDocument::CreateWord();
+  auto& blocks = doc.AsWord()->blocks;
+  blocks.resize(3);
+  blocks[0].paragraph.runs = {{.text = "AB", .bold = true}};
+  blocks[1].paragraph.runs = {{.text = "", .underline = true}};
+  blocks[2].paragraph.runs = {{.text = "CD", .italic = true}};
+  OfficeController c(std::move(doc));
+  auto word = c.Word();
+  word.SetRangeSelection({0, 1}, {2, 1});
+  CHECK(word.ActiveRunStyle().bold);
+  word.SetRangeSelection({2, 1}, {0, 2});
+  CHECK(word.ActiveRunStyle().italic);
+  REQUIRE(word.ReplaceSelection("x"));
+  CHECK(Para(c, 0).runs.back().text == "xD");
+  CHECK(Para(c, 0).runs.back().italic);
+}
+
+TEST_CASE("Word split and merge preserve inline styles and exit headings", "[word][format_edit]") {
+  auto doc = OfficeDocument::CreateWord();
+  auto& blocks = doc.AsWord()->blocks;
+  blocks.resize(1);
+  auto& p = blocks.front().paragraph;
+  p.runs = {{.text = "A", .bold = true, .font_size_pt = 24}, {.text = "B", .italic = true}};
+  p.style_id = "Heading1";
+  p.heading_level = 1;
+  OfficeController c(std::move(doc));
+  const auto word = c.Word();
+  REQUIRE(word.SplitParagraphAt(0, 0));
+  CHECK(Para(c, 0).runs.front().bold);
+  CHECK(Para(c, 1).heading_level == 0);
+  CHECK(Para(c, 1).style_id == "Normal");
+  CHECK(Para(c, 1).runs.front().bold);
+  CHECK(Para(c, 1).runs.back().italic);
+  REQUIRE(word.MergeParagraphWithPrevious(1));
+  CHECK(Para(c, 0).PlainText() == "AB");
+  word.SetSelection(0, 1, 2);
+  REQUIRE(word.ReplaceSelection("\n"));
+  CHECK(Para(c, 1).style_id == "Normal");
+  CHECK_FALSE(word.ActiveRunStyle().bold);
+  CHECK_FALSE(word.ActiveRunStyle().font_size_pt);
+  CHECK(word.ActiveRunStyle().italic);
+}
+
+TEST_CASE("Word formatting and target changes delimit typing history", "[word][format_edit]") {
+  auto c = MakeWordController();
+  auto word = c.Word();
+  word.SetTypingCaretMode(true);
+  word.SetSelection(1, 0, 0);
+  REQUIRE(word.ReplaceSelection("a"));
+  const auto before_format = Para(c, 1);
+  REQUIRE(word.ToggleUnderline());
+  REQUIRE(word.ReplaceSelection("b"));
+  REQUIRE(c.Undo());
+  CHECK(Para(c, 1) == before_format);
+  CHECK(word.ActiveRunStyle().underline);
+  REQUIRE(word.SetSelectionHyperlink("https://example.org", "link"));
+  REQUIRE(c.Undo());
+  CHECK(word.ActiveRunStyle().hyperlink.empty());
+  CHECK(word.ActiveRunStyle().underline);
+  word.SelectBlock(2);
+  CHECK_FALSE(word.PendingTypingStyle());
+  REQUIRE(word.ToggleItalic());
+  REQUIRE(word.AddParagraph("Other"));
+  CHECK_FALSE(word.PendingTypingStyle());
+  CHECK(word.Selection().focus_block == word.SelectedBlockIndex());
+  REQUIRE(c.Undo());
+  CHECK(word.PendingTypingStyle().has_value());
+  REQUIRE(word.InsertTextBox("box"));
+  CHECK_FALSE(word.PendingTypingStyle());
+  REQUIRE(word.ToggleItalic());
+  REQUIRE(word.ReplaceTextBoxRange(word.SelectedBlockIndex(), 1, 1, "z"));
+  CHECK_FALSE(word.ActiveRunStyle().italic);
+  CHECK_FALSE(word.PendingTypingStyle());
+}
+
+TEST_CASE("Word edits retain unchanged cell runs and delimit pending styles by cell", "[word][format_edit]") {
+  auto doc = OfficeDocument::CreateWord();
+  auto& block = doc.AsWord()->blocks.front();
+  block.kind = BlockKind::Table;
+  auto& cells = block.table.rows.emplace_back().cells;
+  cells.resize(2);
+  cells[0].paragraphs = {{.runs = {{.text = "ab", .bold = true}, {.text = "cd", .italic = true}}},
+                         {.runs = {{.text = "ef", .underline = true}}}};
+  OfficeController c(std::move(doc));
+  const auto word = c.Word();
+  REQUIRE(word.EditTableCellText(0, 0, 0, "abXd\nef"));
+  const auto& updated = c.Document()->AsWord()->blocks[0].table.rows[0].cells[0].paragraphs;
+  REQUIRE(updated.size() == 2);
+  CHECK(updated[0].runs.front().bold);
+  CHECK(updated[0].runs.back().text == "Xd");
+  CHECK(updated[0].runs.back().italic);
+  CHECK(updated[1].runs.front().underline);
+  word.SetTypingCaretMode(true);
+  word.SelectTableCell(0, 0, 0);
+  REQUIRE(word.ToggleItalic());
+  word.SelectTableCell(0, 0, 1);
+  CHECK_FALSE(word.PendingTypingStyle());
+  REQUIRE(word.ToggleUnderline());
+  REQUIRE(word.ReplaceTableCellRange(0, 0, 0, 0, 0, "x"));
+  CHECK_FALSE(word.ActiveRunStyle().underline);
+  REQUIRE(c.Undo());
+  CHECK(word.Selection().focus_col == 1);
+  CHECK(word.ActiveRunStyle().underline);
+}
+
+TEST_CASE("Word hidden and deleted runs do not supply the typing style", "[word][format_edit]") {
+  auto doc = OfficeDocument::CreateWord();
+  auto& p = doc.AsWord()->blocks.front().paragraph;
+  p.runs = {{.text = "abc", .bold = true}, {.text = "secret", .hidden = true},
+            {.text = "old", .is_deletion = true}, {.text = "DEF", .italic = true}};
+  OfficeController c(std::move(doc));
+  const auto word = c.Word();
+  word.SetSelection(0, 1, 1);
+  REQUIRE(word.ReplaceSelection("x"));
+  CHECK(Para(c, 0).runs.front().text == "axbc");
+  CHECK(Para(c, 0).runs.at(1).hidden);
+  word.SetSelection(0, 4, 6);
+  CHECK(word.ActiveRunStyle().italic);
+  REQUIRE(word.ReplaceSelection("y"));
+  CHECK(Para(c, 0).runs.back().text == "yF");
+  word.SetTrackChangesRecording(true);
+  word.SetSelection(0, 0, 6);
+  REQUIRE(word.ReplaceSelection(""));
+  CHECK(word.ActiveRunStyle().bold);
+  CHECK(c.Document()->AsWord()->tracked_changes.back().text == "axbcyF");
+  CHECK_FALSE(word.ActiveRunStyle().is_deletion);
+  REQUIRE(word.ReplaceSelection("z"));
+  CHECK(Para(c, 0).runs.back().is_insertion);
+  CHECK(Para(c, 0).runs.back().bold);
+}
+
 void TestNestedRangeReplacement() {
   for (auto kind : {BlockKind::Table, BlockKind::TextBox}) {
     auto doc = OfficeDocument::CreateWord();
@@ -350,7 +601,7 @@ void TestNestedRangeReplacement() {
     EXPECT(paragraphs()[0].PlainText() == "Ax" && paragraphs()[0].runs.front().bold);
     EXPECT(paragraphs()[1].PlainText().empty());
     EXPECT(paragraphs()[2].PlainText() == "yD" && paragraphs()[2].runs.back().italic);
-    EXPECT(paragraphs()[2].align == (kind == BlockKind::Table ? ParagraphAlign::Right : ParagraphAlign::Default));
+    EXPECT(paragraphs()[2].align == ParagraphAlign::Right);
     EXPECT(word.Selection().utf16_end == 5);
     EXPECT(replace(1, 5, ""));
     EXPECT(paragraphs().size() == 1 && paragraphs()[0].PlainText() == "AD");
