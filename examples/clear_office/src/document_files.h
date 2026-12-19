@@ -25,7 +25,7 @@ struct TabFiles {
 
   void DiscardDraft() {
     pending.Cancel();
-    if (draft && OfficeController::ClearRecoveryDraft(*draft)) draft.reset();
+    if (draft && (!draft->Exists() || OfficeController::ClearRecoveryDraft(*draft))) draft.reset();
   }
 };
 
@@ -47,14 +47,15 @@ struct DocumentTab {
     return source ? source->AsFile() : std::nullopt;
   }
 
-  void FinishSaveAs(const huxerui::SaveFileResult& result, const std::string& suggested_name,
-                    const std::shared_ptr<const huxerui::office::OfficeDocument>& snapshot,
-                    std::string_view password) {
-    if (!result.saved || !snapshot) return;
+  bool FinishSaveAs(const huxerui::SaveFileResult& result, const std::string& suggested_name,
+                    const huxerui::office::internal::SaveSnapshot& snapshot) {
+    using huxerui::office::internal::ControllerAccess;
+    if (!result.saved || !ControllerAccess::FinishSave(controller, snapshot, SavedFileName(result, suggested_name))) {
+      return false;
+    }
     source = result.destination ? std::make_shared<huxerui::FileReference>(*result.destination) : nullptr;
-    saved_as_format = source ? snapshot->Format() : DocumentFormat::Unknown;
-    huxerui::office::internal::ControllerAccess::MarkSaved(controller, snapshot, password,
-                                                         SavedFileName(result, suggested_name));
+    saved_as_format = source ? snapshot.document->Format() : DocumentFormat::Unknown;
+    return true;
   }
 
   bool operator==(const DocumentTab&) const = default;

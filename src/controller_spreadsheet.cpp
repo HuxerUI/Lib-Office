@@ -64,7 +64,6 @@ bool EditExistingCells(internal::ControllerImpl& impl, Fn edit) {
   impl.PushUndoAndDetach();
   auto& sheet = impl.doc->AsWorkbook()->sheets[impl.active_sheet];
   ForEachExistingCell(sheet, BoundsOf(impl.active_cell), edit);
-  impl.dirty = true;
   impl.NotifyDocChanged();
   return true;
 }
@@ -222,7 +221,6 @@ bool SpreadsheetController::ToggleFreezeTopRow() const {
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   ws.frozen_rows = (ws.frozen_rows > 0) ? 0 : 1;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -242,7 +240,6 @@ bool SpreadsheetController::ToggleFreezeFirstColumn() const {
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   ws.frozen_cols = (ws.frozen_cols > 0) ? 0 : 1;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -262,7 +259,6 @@ bool SpreadsheetController::FreezeAtActiveCell() const {
     ws.frozen_rows = want_r;
     ws.frozen_cols = want_c;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -276,7 +272,6 @@ bool SpreadsheetController::UnfreezePanes() const {
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   ws.frozen_rows = 0;
   ws.frozen_cols = 0;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -298,7 +293,6 @@ bool SpreadsheetController::MoveSheet(std::size_t from_index, std::size_t to_ind
   } else if (to_index <= impl_->active_sheet && impl_->active_sheet < from_index) {
     ++impl_->active_sheet;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -507,7 +501,6 @@ bool SpreadsheetController::AutoFill(CellRange source, CellRange destination) co
 
   impl_->doc->AsWorkbook()->RecalculateFormulas();
   impl_->active_cell = CellSelection{dst_r0, dst_c0, dst_r1, dst_c1};
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -518,7 +511,6 @@ bool SpreadsheetController::ResizeSheetColumn(std::uint32_t col, double width_pt
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   ws.col_widths_pt[col] = std::clamp(width_pt, 36.0, 480.0);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -540,7 +532,6 @@ bool SpreadsheetController::ResizeSheetRow(std::uint32_t row, double height_pt) 
     ws.rows.insert(it, std::move(sr));
     ws.max_row = std::max(ws.max_row, row);
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -631,7 +622,6 @@ std::size_t SpreadsheetController::SplitSelectionTextToColumns(std::string_view 
     return 0;
   }
   impl_->doc->AsWorkbook()->RecalculateFormulas();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return split_rows;
 }
@@ -651,7 +641,6 @@ bool SpreadsheetController::SetSelectionDataValidation(std::vector<std::string> 
   if (!allowed_values.empty()) {
     vals.push_back(DataValidationRule{r0, c0, r1, c1, std::move(allowed_values)});
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -675,13 +664,11 @@ bool SpreadsheetController::DefineNamedRange(std::string name, std::string refer
   for (auto& dn : names) {
     if (dn.name == name) {
       dn.formula = std::move(reference);
-      impl_->dirty = true;
       impl_->NotifyDocChanged();
       return true;
     }
   }
   names.push_back(DefinedName{.name = std::move(name), .formula = std::move(reference)});
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -695,7 +682,6 @@ bool SpreadsheetController::RemoveNamedRange(std::string_view name) const {
   auto& names = impl_->doc->AsWorkbook()->defined_names;
   names.erase(std::remove_if(names.begin(), names.end(), [&](const DefinedName& dn) { return dn.name == name; }),
               names.end());
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -714,7 +700,6 @@ bool SpreadsheetController::SetActiveSheetPrintArea(std::string a1_range) const 
     return item.name == internal::kPrintAreaName && item.local_sheet_id == impl_->active_sheet;
   });
   book.sheets[impl_->active_sheet].print_area_ref = std::move(a1_range);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -785,7 +770,6 @@ bool SpreadsheetController::ToggleMergeAndCenterSelection() const {
     });
     impl_->doc->AsWorkbook()->RecalculateFormulas();
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -831,7 +815,6 @@ bool SpreadsheetController::SetBorderStyle(CellBorderPreset preset, CellBorderSt
       }
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -853,7 +836,6 @@ bool SpreadsheetController::SetDiagonalBorders(CellBorderStyle diag_down, CellBo
       if (!border_rgb.empty()) cell->border_rgb = border_rgb;
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -876,7 +858,6 @@ bool SpreadsheetController::SetActiveCellRichRuns(std::vector<OfficeRun> runs) c
   for (const auto& run : runs) plain.append(run.text);
   internal::SetCellString(*cell, std::move(plain), std::move(runs));
   wb.RecalculateFormulas();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -893,7 +874,6 @@ bool SpreadsheetController::SetActiveCellTextRotation(int degrees) const {
       if (OfficeCell* cell = EnsureSheetCell(ws, r, c)) cell->text_rotation_deg = normalized;
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -910,7 +890,6 @@ bool SpreadsheetController::SetActiveCellIndent(std::uint8_t level) const {
       if (OfficeCell* cell = EnsureSheetCell(ws, r, c)) cell->indent_level = clamped;
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -939,7 +918,6 @@ bool SpreadsheetController::SetActiveCellVerticalAlign(TableVerticalAlign valign
       if (OfficeCell* cell = EnsureSheetCell(ws, r, c)) cell->vertical_align = valign;
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1005,7 +983,6 @@ bool SpreadsheetController::AdjustActiveCellDecimals(int delta) const {
     impl_->RollbackUndoDetach();
     return false;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1034,7 +1011,6 @@ bool SpreadsheetController::ToggleAutoFilter() const {
     ws.active_column_filters.clear();
     for (auto& sr : ws.rows) sr.hidden = false;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1077,7 +1053,6 @@ bool SpreadsheetController::ApplyColumnFilter(std::uint32_t col, std::vector<std
     }
     sr.hidden = !visible;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1128,7 +1103,6 @@ bool SpreadsheetController::AddConditionalFormatRule(ConditionalRuleKind kind, d
       .fill_rgb = std::move(fill_rgb),
       .text_rgb = std::move(text_rgb),
   });
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1139,7 +1113,6 @@ bool SpreadsheetController::ClearConditionalFormatRules() const {
   if (impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].conditional_rules.empty()) return false;
   impl_->PushUndoAndDetach();
   impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].conditional_rules.clear();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1149,7 +1122,6 @@ bool SpreadsheetController::SetActiveSheetTabColor(std::string rgb) const {
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   impl_->PushUndoAndDetach();
   impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].tab_color_rgb = std::move(rgb);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1175,7 +1147,6 @@ bool internal::ControllerImpl::WriteCell(std::uint32_t row, std::uint32_t col, s
     auto* cell = doc->AsWorkbook()->sheets[active_sheet].MutableCellAt(row, col);
     if (cell && cell->type == CellValueType::String) cell->rich_runs = std::move(runs);
   }
-  dirty = true;
   std::string committed(input);
   NotifyDocChanged();
   if (transaction_depth > 0) {
@@ -1274,7 +1245,6 @@ bool SpreadsheetController::SetActiveCellFillColor(std::string fill_rgb) const {
       if (cell) cell->fill_rgb = fill_rgb;
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1324,7 +1294,6 @@ bool SpreadsheetController::ToggleActiveCellWrapText() const {
       }
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1404,7 +1373,6 @@ std::optional<std::size_t> SpreadsheetController::AddSheet(std::string name) con
   const std::size_t idx = impl_->doc->AddWorksheet(std::move(name)).value();
   impl_->active_sheet = idx;
   impl_->active_cell = CellSelection{1, 1, 1, 1};
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return idx;
 }
@@ -1416,7 +1384,6 @@ bool SpreadsheetController::RenameActiveSheet(std::string new_name) const {
     impl_->RollbackUndoDetach();
     return false;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1427,7 +1394,6 @@ bool SpreadsheetController::InsertRowAtSelection() const {
   if (impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection.enabled) return false;
   impl_->PushUndoAndDetach();
   impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].InsertRow(impl_->active_cell.anchor_row);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1454,7 +1420,6 @@ bool SpreadsheetController::DeleteRowAtSelection() const {
   internal::ShiftSheetComments(ws, &CellPosition::row, target, -1);
   if (ws.max_row > 0) --ws.max_row;
   impl_->doc->AsWorkbook()->RecalculateFormulas();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1477,7 +1442,6 @@ bool SpreadsheetController::InsertColumnAtSelection() const {
   internal::ShiftSheetComments(ws, &CellPosition::col, target, 1);
   ++ws.max_col;
   impl_->doc->AsWorkbook()->RecalculateFormulas();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1535,7 +1499,6 @@ bool SpreadsheetController::SortActiveSheetByColumn(bool ascending) const {
   for (auto& hr : header_rows) ws.rows.push_back(std::move(hr));
   for (auto& dr : data_rows) ws.rows.push_back(std::move(dr));
   ws.RecalculateFormulas(impl_->doc->AsWorkbook());
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1596,7 +1559,6 @@ bool SpreadsheetController::SortActiveSheetMultiColumn(std::uint32_t primary_col
   for (auto& hr : header_rows) ws.rows.push_back(std::move(hr));
   for (auto& dr : data_rows) ws.rows.push_back(std::move(dr));
   ws.RecalculateFormulas(impl_->doc->AsWorkbook());
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1616,7 +1578,6 @@ bool SpreadsheetController::HideActiveRow() const {
       ws.rows.insert(it, SheetRow{.row_index = r, .hidden = true});
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1628,7 +1589,6 @@ bool SpreadsheetController::UnhideAllRows() const {
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   for (auto& sr : ws.rows) sr.hidden = false;
   ws.active_column_filters.clear();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1644,7 +1604,6 @@ bool SpreadsheetController::HideActiveColumn() const {
       ws.hidden_cols.push_back(c);
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1655,7 +1614,6 @@ bool SpreadsheetController::UnhideAllColumns() const {
   if (impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].hidden_cols.empty()) return false;
   impl_->PushUndoAndDetach();
   impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].hidden_cols.clear();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1972,7 +1930,6 @@ bool SpreadsheetController::ClearActiveCell() const {
     }
   }
   impl_->doc->AsWorkbook()->RecalculateFormulas();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2047,7 +2004,6 @@ std::optional<std::size_t> SpreadsheetController::DuplicateActiveSheet() const {
   const std::size_t pos = impl_->active_sheet + 1;
   sheets.insert(sheets.begin() + static_cast<std::ptrdiff_t>(pos), std::move(copy));
   impl_->active_sheet = pos;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return pos;
 }
@@ -2072,7 +2028,6 @@ bool SpreadsheetController::DeleteActiveSheet() const {
   }
   if (impl_->active_sheet >= sheets.size()) impl_->active_sheet = sheets.size() - 1;
   impl_->active_cell = {1, 1, 1, 1};
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2100,7 +2055,6 @@ bool SpreadsheetController::DeleteColumnAtSelection() const {
   internal::ShiftSheetComments(ws, &CellPosition::col, target_col, -1);
   if (ws.max_col > 1) --ws.max_col;
   impl_->doc->AsWorkbook()->RecalculateFormulas();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2141,7 +2095,6 @@ std::size_t SpreadsheetController::RemoveDuplicateRows() const {
   ws.rows = std::move(kept);
   ws.max_row = ws.rows.empty() ? 1 : ws.rows.back().row_index;
   impl_->doc->AsWorkbook()->RecalculateFormulas();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return removed;
 }
@@ -2236,7 +2189,6 @@ bool SpreadsheetController::InsertChartFromSelection(ChartKind kind) const {
     }
   }
   ws.charts.push_back(std::move(chart));
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2248,7 +2200,6 @@ bool SpreadsheetController::RemoveSheetChart(std::size_t chart_index) const {
   impl_->PushUndoAndDetach();
   auto& charts = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts;
   charts.erase(charts.begin() + static_cast<std::ptrdiff_t>(chart_index));
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2262,7 +2213,6 @@ bool SpreadsheetController::MoveSheetChart(std::size_t chart_index, double x_pt,
   auto& ch = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index];
   ch.anchor_x_pt = std::max(4.0, x_pt);
   ch.anchor_y_pt = std::max(4.0, y_pt);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2276,7 +2226,6 @@ bool SpreadsheetController::ResizeSheetChart(std::size_t chart_index, double wid
   auto& ch = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index];
   ch.width_pt = std::clamp(width_pt, 220.0, 960.0);
   ch.height_pt = std::clamp(height_pt, 150.0, 640.0);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2297,7 +2246,6 @@ bool SpreadsheetController::EditSheetChart(std::size_t chart_index, std::string 
     ch.categories = std::move(categories);
     ch.values = std::move(values);
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2379,7 +2327,6 @@ bool SpreadsheetController::RefreshSheetChartFromRange(std::size_t chart_index, 
   ch.categories = std::move(cats);
   ch.values = std::move(vals);
   ch.extra_series = std::move(extras);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2390,7 +2337,6 @@ bool SpreadsheetController::SetSheetChartKind(std::size_t chart_index, ChartKind
   if (chart_index >= impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts.size()) return false;
   impl_->PushUndoAndDetach();
   impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index].kind = kind;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2404,7 +2350,6 @@ bool SpreadsheetController::SetSheetChartDisplayOptions(std::size_t chart_index,
   auto& ch = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index];
   ch.show_data_labels = show_data_labels;
   ch.show_legend = show_legend;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2415,7 +2360,6 @@ bool SpreadsheetController::SetSheetChartTrendline(std::size_t chart_index, bool
   if (chart_index >= impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts.size()) return false;
   impl_->PushUndoAndDetach();
   impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index].show_trendline = show_trendline;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2428,7 +2372,6 @@ bool SpreadsheetController::AddSheetChartSeries(std::size_t chart_index, ChartSe
   impl_->PushUndoAndDetach();
   impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index].extra_series.push_back(
       std::move(series));
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2449,7 +2392,6 @@ bool SpreadsheetController::SetSheetChartSeriesConfig(std::size_t chart_index, s
   if (kind_override.has_value() && *kind_override != ch.EffectivePrimaryKind()) {
     ch.kind = ChartKind::Combo;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2463,7 +2405,6 @@ bool SpreadsheetController::SetSheetChartAxisTitles(std::size_t chart_index, std
   auto& ch = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index];
   ch.primary_axis_title = std::move(primary_title);
   ch.secondary_axis_title = std::move(secondary_title);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2529,7 +2470,6 @@ bool SpreadsheetController::SetActiveCellComment(std::string author, std::string
         .anchor = ref,
     });
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2664,7 +2604,6 @@ bool internal::ControllerImpl::PasteCopiedSheetRange(std::optional<PasteMode> mo
   }
   if (mode != PasteMode::Format) wb.RecalculateFormulas();
   active_cell = CellSelection{base_r, base_c, base_r + height - 1, base_c + width - 1};
-  dirty = true;
   NotifyDocChanged();
   return true;
 }
@@ -2706,7 +2645,6 @@ bool SpreadsheetController::PasteSpecial(std::string_view clipboard_text, PasteM
     impl_->active_cell = CellSelection{base_r, base_c,
                                        base_r + static_cast<std::uint32_t>(max_cols) - 1,
                                        base_c + static_cast<std::uint32_t>(grid.size()) - 1};
-    impl_->dirty = true;
     impl_->NotifyDocChanged();
     return true;
   }
@@ -2762,7 +2700,6 @@ std::optional<std::size_t> SpreadsheetController::ImportCsv(std::string_view csv
   }
   impl_->active_sheet = target_idx;
   impl_->active_cell = CellSelection{1, 1, 1, 1};
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return target_idx;
 }
@@ -2806,7 +2743,6 @@ bool SpreadsheetController::GroupRows(std::uint32_t start_row, std::uint32_t end
     auto& row = EnsureSheetRow(ws, r);
     row.outline_level = static_cast<std::uint8_t>(std::min<int>(7, row.outline_level + 1));
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2834,7 +2770,6 @@ bool SpreadsheetController::UngroupRows(std::uint32_t start_row, std::uint32_t e
       }
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2861,7 +2796,6 @@ bool SpreadsheetController::ToggleRowGroupCollapsed(std::uint32_t start_row, std
       row.hidden = next_collapsed;
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2876,7 +2810,6 @@ bool SpreadsheetController::GroupColumns(std::uint32_t start_col, std::uint32_t 
   for (std::uint32_t c = start_col; c <= end_col; ++c) {
     ws.col_outline_levels[c] = static_cast<std::uint8_t>(std::min<int>(7, ws.col_outline_levels[c] + 1));
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2906,7 +2839,6 @@ bool SpreadsheetController::UngroupColumns(std::uint32_t start_col, std::uint32_
       }
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2941,7 +2873,6 @@ bool SpreadsheetController::ToggleColGroupCollapsed(std::uint32_t start_col, std
     }
   }
   std::sort(ws.hidden_cols.begin(), ws.hidden_cols.end());
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2955,7 +2886,6 @@ bool SpreadsheetController::ProtectActiveSheet(std::string password, bool allow_
   prot.password_hash = HashSheetPasswordSha256(password);
   prot.allow_sort = allow_sort;
   prot.allow_filter = allow_filter;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2972,7 +2902,6 @@ bool SpreadsheetController::UnprotectActiveSheet(std::string password) const {
   auto& prot = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection;
   prot.enabled = false;
   prot.password_hash.clear();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2999,7 +2928,6 @@ bool SpreadsheetController::SetActiveCellLocked(bool locked, bool formula_hidden
       }
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -3018,7 +2946,6 @@ bool SpreadsheetController::AddSparkline(SparklineKind kind, std::string data_ra
   sg.target_cell = std::move(target_cell);
   sg.color_rgb = color_rgb.empty() ? std::string("2563EB") : std::move(color_rgb);
   ws.sparklines.push_back(std::move(sg));
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -3029,7 +2956,6 @@ bool SpreadsheetController::ClearSparklines() const {
   if (impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].sparklines.empty()) return false;
   impl_->PushUndoAndDetach();
   impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].sparklines.clear();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -3041,7 +2967,6 @@ bool SpreadsheetController::SetPrintTitles(std::string repeat_rows, std::string 
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   ws.print_title_rows = std::move(repeat_rows);
   ws.print_title_cols = std::move(repeat_cols);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -3064,7 +2989,6 @@ bool SpreadsheetController::AddFormulaConditionalRule(std::string formula_expr, 
   rule.bold = bold;
   rule.formula_expr = std::move(formula_expr);
   ws.conditional_rules.push_back(std::move(rule));
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -3082,7 +3006,6 @@ bool SpreadsheetController::SetDataValidationRule(DataValidationRule rule) const
            existing.end_row == rule.end_row && existing.end_col == rule.end_col;
   });
   ws.validations.push_back(std::move(rule));
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -3543,7 +3466,6 @@ std::optional<std::size_t> SpreadsheetController::CreatePivotTable(PivotTable sp
   }
   wb.sheets[dst_idx].pivot_tables.push_back(std::move(spec));
   const std::size_t pidx = wb.sheets[dst_idx].pivot_tables.size() - 1;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   if (on_new_sheet) impl_->NotifyUiChanged();
   return pidx;
@@ -3564,7 +3486,6 @@ bool SpreadsheetController::UpdatePivotTable(std::size_t pivot_index, PivotTable
     return false;
   }
   existing = std::move(spec);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -3580,7 +3501,6 @@ bool SpreadsheetController::SetPivotSlicerFilter(std::size_t pivot_index, std::s
   if (allowed_values.empty()) pt.filter_selections.erase(field_name);
   else pt.filter_selections[std::move(field_name)] = std::move(allowed_values);
   MaterializePivotTable(wb, impl_->active_sheet, pt);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -3599,7 +3519,6 @@ std::size_t SpreadsheetController::RefreshAllPivotTables() const {
     }
   }
   if (refreshed > 0) {
-    impl_->dirty = true;
     impl_->NotifyDocChanged();
   } else {
     impl_->RollbackUndoDetach();
@@ -3615,7 +3534,6 @@ bool SpreadsheetController::DeletePivotTable(std::size_t pivot_index) const {
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   ClearPivotRegion(ws, ws.pivot_tables[pivot_index]);
   ws.pivot_tables.erase(ws.pivot_tables.begin() + static_cast<std::ptrdiff_t>(pivot_index));
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -3894,7 +3812,6 @@ std::optional<std::size_t> SpreadsheetController::CreateTableFromSelection(std::
     ws.auto_filter_ref = CellAddress::Format(r0, c0) + ":" + CellAddress::Format(r1, c1);
   }
   const std::size_t idx = ws.tables.size() - 1;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return idx;
 }
@@ -3941,7 +3858,6 @@ bool SpreadsheetController::ToggleTableTotalsRow(std::size_t table_index, bool e
     tbl.totals = false;
   }
   impl_->doc->AsWorkbook()->RecalculateFormulas();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -3953,7 +3869,6 @@ bool SpreadsheetController::RemoveTable(std::size_t table_index) const {
   impl_->PushUndoAndDetach();
   auto& tables = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].tables;
   tables.erase(tables.begin() + static_cast<std::ptrdiff_t>(table_index));
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -3966,7 +3881,6 @@ bool SpreadsheetController::AddConditionalRule(ConditionalRule rule) const {
   if (rule.start_col > rule.end_col) std::swap(rule.start_col, rule.end_col);
   impl_->PushUndoAndDetach();
   impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].conditional_rules.push_back(std::move(rule));
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }

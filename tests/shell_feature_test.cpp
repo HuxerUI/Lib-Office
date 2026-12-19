@@ -535,6 +535,9 @@ TEST_CASE("Drafts belong to individual tabs and survive failed recovery", "[shel
   REQUIRE_FALSE(restored.RestoreRecoveryDraft(broken).Succeeded());
   CHECK(broken.Exists());
   first.files->DiscardDraft();
+  first.files->draft = NewDraft(directory, first.controller);
+  first.files->DiscardDraft();
+  CHECK_FALSE(first.files->draft);
   CHECK(FindDrafts(directory, std::nullopt).size() == 2);
   REQUIRE(restored.RestoreRecoveryDraft(*second.files->draft).Succeeded());
   CHECK(restored.IsDirty());
@@ -576,6 +579,207 @@ TEST_CASE("Protected recovery retains the password and a failed restore leaves t
   CHECK(std::filesystem::remove(root));
 }
 
+TEST_CASE("Undo and redo recognize the loaded and saved versions across document formats", "[shell][savepoint]") {
+  for (const std::string ext : {"docx", "xlsx", "pptx"}) {
+    CAPTURE(ext);
+    OfficeController ctrl(ext == "docx" ? OfficeDocument::CreateWord("Title") :
+                          ext == "xlsx" ? OfficeDocument::CreateWorkbook() : OfficeDocument::CreatePresentation());
+    auto change = [&](std::string text) {
+      if (ext == "docx") return ctrl.Word().ReplaceSelection(text);
+      if (ext == "xlsx") return ctrl.Spreadsheet().EditCell(1, 1, text);
+      return ctrl.Presentation().EditActiveSlideTitle(text);
+    };
+    REQUIRE_FALSE(ctrl.IsDirty());
+    REQUIRE(change("saved"));
+    CHECK(ctrl.IsDirty());
+    REQUIRE(ctrl.Undo());
+    CHECK_FALSE(ctrl.IsDirty());
+    REQUIRE(ctrl.Redo());
+    CHECK(ctrl.IsDirty());
+
+    internal::TemporaryFile file(File(std::filesystem::temp_directory_path().u8string()), ext);
+    REQUIRE(ctrl.Save(file.file).Succeeded());
+    const auto opened = OfficeDocument::Open(file.file);
+    REQUIRE(opened.Succeeded());
+    CHECK_FALSE(opened->Search("saved").empty());
+    CHECK_FALSE(ctrl.IsDirty());
+    REQUIRE(change("later"));
+    REQUIRE(ctrl.Undo());
+    CHECK_FALSE(ctrl.IsDirty());
+    REQUIRE(ctrl.Undo());
+    CHECK(ctrl.IsDirty());
+    REQUIRE(ctrl.Redo());
+    CHECK_FALSE(ctrl.IsDirty());
+    REQUIRE(ctrl.Redo());
+    CHECK(ctrl.IsDirty());
+    REQUIRE(ctrl.Undo());
+    REQUIRE(ctrl.Undo());
+    REQUIRE(change("branch"));
+    CHECK_FALSE(ctrl.CanRedo());
+    CHECK(ctrl.IsDirty());
+  }
+}
+
+TEST_CASE("Word typing, failed edits and transactions preserve the save boundary", "[shell][savepoint]") {
+  OfficeController ctrl(OfficeDocument::CreateWord("A"));
+  const auto word = ctrl.Word();
+  word.SetSelection(0, 1, 1);
+  REQUIRE(word.ReplaceSelection("x"));
+  internal::TemporaryFile target(File(std::filesystem::temp_directory_path().u8string()), "docx");
+  REQUIRE(ctrl.Save(target.file).Succeeded());
+  REQUIRE(word.ReplaceSelection("y"));
+  REQUIRE(ctrl.UndoCount() == 2);
+  REQUIRE(ctrl.Undo());
+  CHECK(ctrl.Document()->AsWord()->blocks.front().paragraph.PlainText() == "Ax");
+  CHECK_FALSE(ctrl.IsDirty());
+  CHECK_FALSE(word.RejectAllTrackedChanges());
+  CHECK(ctrl.CanRedo());
+  CHECK_FALSE(ctrl.IsDirty());
+  CHECK_FALSE(ctrl.RunTransaction([&] {
+    REQUIRE(word.ReplaceSelection("branch"));
+    CHECK(ctrl.IsDirty());
+    return false;
+  }));
+  REQUIRE(ctrl.CanRedo());
+  CHECK_FALSE(ctrl.IsDirty());
+  REQUIRE(ctrl.RunTransaction([&] {
+    REQUIRE(word.ReplaceSelection("a"));
+    return ctrl.RunTransaction([&] { return word.ReplaceSelection("b"); });
+  }));
+  CHECK_FALSE(ctrl.CanRedo());
+  CHECK(ctrl.IsDirty());
+  REQUIRE(ctrl.Undo());
+  CHECK_FALSE(ctrl.IsDirty());
+  REQUIRE(ctrl.Redo());
+  CHECK(ctrl.IsDirty());
+  const auto blocked = std::filesystem::temp_directory_path() / internal::UniqueFileId();
+  REQUIRE(std::filesystem::create_directory(blocked));
+  REQUIRE_FALSE(ctrl.Save(File(blocked.u8string())).Succeeded());
+  CHECK(std::filesystem::remove(blocked));
+  REQUIRE(ctrl.RunTransaction([&] { return ctrl.Undo(); }));
+  CHECK_FALSE(ctrl.IsDirty());
+  CHECK(ctrl.UndoCount() == 1);
+  REQUIRE(ctrl.RunTransaction([&] { return ctrl.Redo(); }));
+  CHECK(ctrl.IsDirty());
+  CHECK(ctrl.UndoCount() == 2);
+}
+
+TEST_CASE("PPT in-place typing keeps the saved text and caret reachable", "[shell][savepoint]") {
+  using internal::ControllerAccess;
+  auto doc = OfficeDocument::CreatePresentation();
+  auto& box = doc.AsPresentation()->slides.front().elements.emplace_back();
+  box.kind = SlideElementKind::TextBox;
+  box.paragraphs = {{.runs = {{.text = "A"}}}};
+  OfficeController ctrl(std::move(doc));
+  ctrl.Presentation().SelectElement(0);
+  ControllerAccess::SetSlideEdit(ctrl, internal::SlideTextEdit{.selection = {1, 1}});
+  REQUIRE(ControllerAccess::ReplaceSlideText(ctrl, {1, 1}, "x", false, true));
+  internal::TemporaryFile file(File(std::filesystem::temp_directory_path().u8string()), "pptx");
+  REQUIRE(ctrl.Save(file.file).Succeeded());
+  REQUIRE(ControllerAccess::ReplaceSlideText(ctrl, {2, 2}, "y", false, true));
+  REQUIRE(ctrl.Undo());
+  CHECK_FALSE(ctrl.IsDirty());
+  REQUIRE(ControllerAccess::SlideEdit(ctrl));
+  CHECK(ControllerAccess::SlideEdit(ctrl)->selection == TextSelection{2, 2});
+  REQUIRE(ControllerAccess::SlideParagraphs(ctrl));
+  CHECK(ControllerAccess::SlideParagraphs(ctrl)->at(0).PlainText() == "Ax");
+  REQUIRE(ctrl.Redo());
+  CHECK(ctrl.IsDirty());
+  REQUIRE(ControllerAccess::SlideParagraphs(ctrl));
+  CHECK(ControllerAccess::SlideParagraphs(ctrl)->at(0).PlainText() == "Axy");
+}
+
+TEST_CASE("Recovery snapshots and byte exports do not move the save point", "[shell][savepoint][recovery]") {
+  OfficeController ctrl(OfficeDocument::CreateWord("Document"));
+  REQUIRE(ctrl.Word().AddParagraph("draft").has_value());
+  internal::TemporaryFile draft(File(std::filesystem::temp_directory_path().u8string()), "docx");
+  REQUIRE(ctrl.SaveRecoveryDraft(draft.file).Succeeded());
+  REQUIRE(ctrl.SaveToBytes().Succeeded());
+  CHECK(ctrl.IsDirty());
+  REQUIRE(ctrl.Undo());
+  CHECK_FALSE(ctrl.IsDirty());
+  REQUIRE(ctrl.Redo());
+  CHECK(ctrl.IsDirty());
+  REQUIRE(ctrl.RestoreRecoveryDraft(draft.file).Succeeded());
+  CHECK(ctrl.IsDirty());
+  CHECK_FALSE(ctrl.CanUndo());
+  REQUIRE(ctrl.Word().AddParagraph("extra").has_value());
+  REQUIRE(ctrl.Undo());
+  CHECK(ctrl.IsDirty());
+  internal::TemporaryFile file(File(std::filesystem::temp_directory_path().u8string()), "docx");
+  REQUIRE(ctrl.Save(file.file).Succeeded());
+  CHECK_FALSE(ctrl.IsDirty());
+  REQUIRE(ctrl.Redo());
+  CHECK(ctrl.IsDirty());
+  REQUIRE(ctrl.Undo());
+  CHECK_FALSE(ctrl.IsDirty());
+}
+
+TEST_CASE("Late saves track the written version and cannot rename a replacement tab", "[shell][savepoint][save]") {
+  using internal::ControllerAccess;
+  clear_office::DocumentTab tab;
+  const auto& ctrl = tab.controller;
+  ctrl.Load(OfficeDocument::CreateWord("A"), "original.docx");
+  REQUIRE(ctrl.Word().ReplaceSelection("x"));
+  const auto snapshot = ControllerAccess::BeginSave(ctrl);
+  REQUIRE(ctrl.Word().ReplaceSelection("y"));
+  REQUIRE(tab.FinishSaveAs({.saved = true}, "copy.docx", snapshot));
+  CHECK(ctrl.IsDirty());
+  REQUIRE(ctrl.Undo());
+  CHECK_FALSE(ctrl.IsDirty());
+  REQUIRE(ctrl.Redo());
+  const auto next = ControllerAccess::BeginSave(ctrl);
+  REQUIRE(ctrl.Undo());
+  CHECK_FALSE(ctrl.IsDirty());
+  REQUIRE(ControllerAccess::FinishSave(ctrl, next));
+  CHECK(ctrl.IsDirty());
+  REQUIRE(ctrl.Redo());
+  CHECK_FALSE(ctrl.IsDirty());
+
+  ctrl.Clear();
+  CHECK_FALSE(ControllerAccess::FinishSave(ctrl, snapshot));
+  ctrl.Load(OfficeDocument::CreateWord("New"), "new.docx");
+  REQUIRE(ctrl.Word().ReplaceSelection("typed"));
+  CHECK_FALSE(tab.FinishSaveAs({.saved = true}, "stale.docx", snapshot));
+  CHECK(ctrl.DisplayName() == "new.docx");
+  CHECK(ctrl.IsDirty());
+  REQUIRE(ctrl.Undo());
+  CHECK_FALSE(ctrl.IsDirty());
+}
+
+TEST_CASE("Excel view changes and cell drafts are independent of saved history", "[shell][savepoint][spreadsheet]") {
+  using internal::ControllerAccess;
+  OfficeController ctrl(OfficeDocument::CreateWorkbook());
+  const auto sheet = ctrl.Spreadsheet();
+  REQUIRE(sheet.EditCell(1, 1, "base"));
+  const auto snapshot = ControllerAccess::BeginSave(ctrl);
+  ctrl.SetZoom(1.5F);
+  sheet.SetShowGridLines(!sheet.ShowGridLines());
+  REQUIRE(ControllerAccess::FinishSave(ctrl, snapshot));
+  CHECK_FALSE(ctrl.IsDirty());
+  sheet.SetFormulaEditingDraft(true, "draft");
+  CHECK(ctrl.IsDirty());
+  internal::TemporaryFile draft(File(std::filesystem::temp_directory_path().u8string()), "xlsx");
+  REQUIRE(ctrl.SaveRecoveryDraft(draft.file).Succeeded());
+  const auto opened = OfficeDocument::Open(draft.file);
+  REQUIRE(opened.Succeeded());
+  const auto* cell = opened->AsWorkbook()->sheets.at(0).CellAt(1, 1);
+  REQUIRE(cell);
+  CHECK(cell->FormulaBarText() == "draft");
+  CHECK(sheet.ActiveFormulaBarText() == "base");
+  REQUIRE(ControllerAccess::StepHistory(ctrl, false));
+  CHECK_FALSE(ctrl.IsDirty());
+  REQUIRE(ControllerAccess::StepHistory(ctrl, true));
+  CHECK(ctrl.IsDirty());
+  ControllerAccess::CancelCellEdit(ctrl);
+  CHECK_FALSE(ctrl.IsDirty());
+  REQUIRE(ctrl.Undo());
+  CHECK(ctrl.IsDirty());
+  ctrl.ZoomIn();
+  REQUIRE(ctrl.Redo());
+  CHECK_FALSE(ctrl.IsDirty());
+}
+
 TEST_CASE("Save As changes the tab name without resetting history or losing later edits", "[shell][save]") {
   using internal::ControllerAccess;
   using namespace clear_office;
@@ -583,31 +787,32 @@ TEST_CASE("Save As changes the tab name without resetting history or losing late
   const auto& ctrl = tab.controller;
   ctrl.Load(OfficeDocument::CreateWord("Title"), "original.docx");
   REQUIRE(ctrl.Word().AddParagraph("saved").has_value());
-  const auto snapshot = ControllerAccess::SharedDoc(ctrl);
+  const auto snapshot = ControllerAccess::BeginSave(ctrl);
   const auto revision = ControllerAccess::MetaRevision(ctrl);
   const auto undo = ctrl.UndoCount();
 
-  tab.FinishSaveAs(SaveFileResult{}, "cancelled.docx", snapshot, {});
+  tab.FinishSaveAs(SaveFileResult{}, "cancelled.docx", snapshot);
   CHECK(ctrl.DisplayName() == "original.docx");
   CHECK(ctrl.IsDirty());
   CHECK(ControllerAccess::MetaRevision(ctrl) == revision);
 
-  tab.FinishSaveAs(SaveFileResult{.saved = true}, "copy.docx", snapshot, {});
+  tab.FinishSaveAs(SaveFileResult{.saved = true}, "copy.docx", snapshot);
   CHECK(ctrl.DisplayName() == "copy.docx");
   CHECK_FALSE(ctrl.IsDirty());
   CHECK_FALSE(tab.source);
   CHECK(ControllerAccess::MetaRevision(ctrl) > revision);
-  CHECK(ControllerAccess::SharedDoc(ctrl) == snapshot);
+  CHECK(ControllerAccess::SharedDoc(ctrl) == snapshot.document);
   CHECK(ctrl.UndoCount() == undo);
 
   REQUIRE(ctrl.Word().AddParagraph("typed during save").has_value());
-  tab.FinishSaveAs(SaveFileResult{.saved = true}, "second.docx", snapshot, {});
+  tab.FinishSaveAs(SaveFileResult{.saved = true}, "second.docx", snapshot);
   CHECK(ctrl.DisplayName() == "second.docx");
   CHECK(ctrl.IsDirty());
   CHECK(ctrl.UndoCount() == undo + 1);
   CHECK(ctrl.Undo());
-  CHECK(ControllerAccess::SharedDoc(ctrl) == snapshot);
+  CHECK(ControllerAccess::SharedDoc(ctrl) == snapshot.document);
   CHECK(ctrl.DisplayName() == "second.docx");
+  CHECK_FALSE(ctrl.IsDirty());
 
   CHECK(CanSaveInPlace("", DocumentFormat::Docx, true, std::nullopt, DocumentFormat::Docx));
   CHECK_FALSE(CanSaveInPlace("docx", DocumentFormat::Docx, false, std::nullopt, DocumentFormat::Docx));
@@ -625,17 +830,17 @@ TEST_CASE("Save As keeps a newer worksheet draft dirty until the next save", "[s
   sheet.SetFormulaEditingDraft(true, "=1+2");
   REQUIRE(ctrl.IsDirty());
   REQUIRE(ControllerAccess::CommitCellEdit(ctrl));
-  const auto snapshot = ControllerAccess::SharedDoc(ctrl);
+  const auto snapshot = ControllerAccess::BeginSave(ctrl);
   sheet.SetActiveSheet(1);
   sheet.SelectCell(2, 3);
   sheet.SetFormulaEditingDraft(false, "after picker opened");
-  tab.FinishSaveAs(SaveFileResult{.saved = true}, "renamed.xlsx", snapshot, {});
+  tab.FinishSaveAs(SaveFileResult{.saved = true}, "renamed.xlsx", snapshot);
   CHECK(ctrl.DisplayName() == "renamed.xlsx");
   CHECK(ctrl.IsDirty());
   CHECK(ctrl.UndoCount() == 1);
   CHECK(sheet.ActiveFormulaBarText().empty());
   CHECK(sheet.ActiveFormulaDraft() == "after picker opened");
-  CHECK_FALSE(snapshot->AsWorkbook()->sheets.at(1).CellAt(2, 3));
+  CHECK_FALSE(snapshot.document->AsWorkbook()->sheets.at(1).CellAt(2, 3));
 
   internal::TemporaryFile destination(File(std::filesystem::temp_directory_path().u8string()), "xlsx");
   REQUIRE(ctrl.Save(destination.file).Succeeded());
@@ -648,6 +853,10 @@ TEST_CASE("Save As keeps a newer worksheet draft dirty until the next save", "[s
   REQUIRE(sheets.at(1).CellAt(2, 3));
   CHECK(sheets.at(0).CellAt(1, 1)->formula == "1+2");
   CHECK(sheets.at(1).CellAt(2, 3)->FormulaBarText() == "after picker opened");
+  REQUIRE(ctrl.Undo());
+  CHECK(ctrl.IsDirty());
+  REQUIRE(ctrl.Redo());
+  CHECK_FALSE(ctrl.IsDirty());
 }
 
 TEST_CASE("Protected cell drafts cannot move to a different sheet or overwrite a snapshot", "[shell][save][spreadsheet]") {
@@ -681,7 +890,7 @@ TEST_CASE("Picker cancellation and concurrent edits preserve the unsaved state",
   const auto& ctrl = tab.controller;
   ctrl.Load(OfficeDocument::CreateWord("Test"));
   ctrl.SetDocumentPassword("first");
-  const auto snapshot = ControllerAccess::SharedDoc(ctrl);
+  const auto snapshot = ControllerAccess::BeginSave(ctrl);
   const auto directory = File(std::filesystem::temp_directory_path().u8string());
   std::optional<File> staged;
   {
@@ -689,18 +898,25 @@ TEST_CASE("Picker cancellation and concurrent edits preserve the unsaved state",
     CHECK(tab.files->saving);
     internal::TemporaryFile temporary(directory, "docx");
     staged = temporary.file;
-    REQUIRE(snapshot->Save(*staged).Succeeded());
+    REQUIRE(snapshot.document->Save(*staged).Succeeded());
     CHECK(ctrl.IsDirty());
   }
   CHECK_FALSE(tab.files->saving);
   CHECK_FALSE(staged->Exists());
   ctrl.SetDocumentPassword("second");
-  CHECK_FALSE(ControllerAccess::MarkSaved(ctrl, snapshot, "first"));
+  REQUIRE(ControllerAccess::FinishSave(ctrl, snapshot));
   CHECK(ctrl.IsDirty());
-  CHECK(ControllerAccess::MarkSaved(ctrl, snapshot, "second"));
+  REQUIRE(ctrl.Word().AddParagraph("new").has_value());
+  REQUIRE(ctrl.Undo());
+  CHECK(ctrl.IsDirty());
+  ctrl.SetDocumentPassword("first");
+  CHECK_FALSE(ctrl.IsDirty());
+  ctrl.SetDocumentPassword("second");
+  const auto second = ControllerAccess::BeginSave(ctrl);
+  REQUIRE(ControllerAccess::FinishSave(ctrl, second));
   CHECK_FALSE(ctrl.IsDirty());
   REQUIRE(ctrl.Word().AddParagraph("edit").has_value());
-  CHECK_FALSE(ControllerAccess::MarkSaved(ctrl, snapshot, "second"));
+  REQUIRE(ControllerAccess::FinishSave(ctrl, second));
   CHECK(ctrl.IsDirty());
 }
 

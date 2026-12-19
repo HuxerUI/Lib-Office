@@ -49,7 +49,6 @@ std::optional<std::size_t> PresentationController::AddSlide(std::string title, s
   impl_->PushUndoAndDetach();
   const std::size_t idx = impl_->doc->AddSlide(std::move(title), std::move(body)).value();
   impl_->active_slide = idx;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return idx;
 }
@@ -65,7 +64,6 @@ std::optional<std::size_t> PresentationController::DuplicateActiveSlide() const 
   slides.insert(slides.begin() + static_cast<std::ptrdiff_t>(insert_pos), std::move(copy));
   for (std::size_t i = 0; i < slides.size(); ++i) slides[i].index = static_cast<std::uint32_t>(i + 1);
   impl_->active_slide = insert_pos;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return insert_pos;
 }
@@ -75,7 +73,6 @@ bool PresentationController::SetLayout(SlideLayout layout) const {
   if (impl_->active_slide >= impl_->doc->AsPresentation()->slides.size()) return false;
   impl_->PushUndoAndDetach();
   impl_->doc->AsPresentation()->slides[impl_->active_slide].layout_name = SlideLayoutName(layout);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -99,7 +96,6 @@ bool PresentationController::AddTextBox(std::string text) const {
   el.paragraphs.push_back(std::move(p));
   sl.elements.push_back(std::move(el));
   impl_->selected_slide_element = sl.elements.size() - 1;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -142,7 +138,6 @@ bool PresentationController::AddTable(std::size_t rows, std::size_t cols) const 
   el.table = std::move(tbl);
   sl.elements.push_back(std::move(el));
   impl_->selected_slide_element = sl.elements.size() - 1;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -161,7 +156,6 @@ bool PresentationController::EditActiveTableCell(std::size_t element_index, std:
   impl_->PushUndoAndDetach();
   auto& cell = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index].table->rows[row].cells[col];
   internal::ApplyDeltaEditPreservingRuns(cell.paragraphs, text, internal::ParagraphBreakStyle::Inherit);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -176,7 +170,6 @@ bool PresentationController::SetTheme(SlideTheme theme) const {
   if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
   impl_->PushUndoAndDetach();
   impl_->doc->AsPresentation()->theme = theme;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -213,7 +206,6 @@ bool PresentationController::SetSelectedElementAnimation(EntranceAnimation anim)
       }
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -235,7 +227,6 @@ bool PresentationController::SetSelectedElementAnimationTiming(AnimationTrigger 
     }
   }
   if (!changed) { impl_->RollbackUndoDetach(); return false; }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -269,7 +260,6 @@ bool PresentationController::MoveElementAnimationOrder(std::size_t element_index
   for (std::size_t k = 0; k < order.size(); ++k) {
     live_els[order[k]].animation_order = static_cast<std::uint32_t>(k + 1);
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -278,7 +268,6 @@ bool PresentationController::UpdateSlideMaster(SlideMaster master) const {
   if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
   impl_->PushUndoAndDetach();
   impl_->doc->AsPresentation()->master = std::move(master);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -309,7 +298,6 @@ bool PresentationController::InsertTableRow(std::size_t element_index, std::size
   }
   const std::size_t pos = std::min(tbl.rows.size(), below ? (row_index + 1) : row_index);
   tbl.rows.insert(tbl.rows.begin() + static_cast<std::ptrdiff_t>(pos), std::move(nr));
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -323,7 +311,6 @@ bool PresentationController::DeleteTableRow(std::size_t element_index, std::size
   impl_->PushUndoAndDetach();
   auto& rows = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index].table->rows;
   rows.erase(rows.begin() + static_cast<std::ptrdiff_t>(row_index));
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -342,7 +329,6 @@ bool PresentationController::InsertTableColumn(std::size_t element_index, std::s
                    OfficeTableCell{.paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = header}}}},
                                    .is_header = r.is_header_row});
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -360,7 +346,6 @@ bool PresentationController::DeleteTableColumn(std::size_t element_index, std::s
       r.cells.erase(r.cells.begin() + static_cast<std::ptrdiff_t>(col_index));
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -375,7 +360,6 @@ bool PresentationController::SetTableCellFill(std::size_t element_index, std::si
   impl_->PushUndoAndDetach();
   impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index]
       .table->rows[row].cells[col].background_rgb = std::move(fill_rgb);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -416,7 +400,6 @@ bool PresentationController::MergeTableCells(std::size_t element_index, TableCel
   anchor.row_span = static_cast<std::uint32_t>(r1 - r0 + 1);
   anchor.is_merged_continuation = false;
   anchor.paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = std::move(merged)}}}};
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -451,7 +434,6 @@ bool PresentationController::AddImage(Bytes encoded_bytes, std::string filename,
   auto& els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
   els.push_back(std::move(el));
   impl_->selected_slide_element = els.size() - 1;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -480,7 +462,6 @@ bool PresentationController::AddVideo(OfficeVideo video, Bytes encoded_bytes) co
   auto& els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
   els.push_back(std::move(el));
   impl_->selected_slide_element = els.size() - 1;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -506,7 +487,6 @@ bool PresentationController::AddChart(ChartKind kind, std::string title) const {
   auto& els = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements;
   els.push_back(std::move(el));
   impl_->selected_slide_element = els.size() - 1;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -527,7 +507,6 @@ bool PresentationController::EditChart(std::size_t element_index, std::string ti
   if (!categories.empty()) ch.categories = std::move(categories);
   if (!values.empty()) ch.values = std::move(values);
   ch.show_data_labels = show_data_labels;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -539,7 +518,6 @@ bool PresentationController::SetChartKind(std::size_t element_index, ChartKind k
   if (!slides[impl_->active_slide].elements[element_index].chart) return false;
   impl_->PushUndoAndDetach();
   impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index].chart->kind = kind;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -610,7 +588,6 @@ bool PresentationController::RemoveElement(std::size_t element_index) const {
     if (*impl_->selected_slide_element == element_index) impl_->selected_slide_element.reset();
     else if (*impl_->selected_slide_element > element_index) *impl_->selected_slide_element -= 1;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -715,7 +692,6 @@ bool PresentationController::MoveElementsBy(const std::vector<std::size_t>& indi
   }
   if (!any) { impl_->RollbackUndoDetach(); return false; }
   ReflowAttachedConnectors(impl_->doc->AsPresentation()->slides[impl_->active_slide]);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -736,7 +712,6 @@ bool PresentationController::RemoveSelectedElements() const {
   ReflowAttachedConnectors(slide);
   impl_->selected_slide_element.reset();
   impl_->selected_slide_elements.clear();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -813,7 +788,6 @@ bool PresentationController::AlignElements(SlideAlignment mode) const {
     }
   }
   ReflowAttachedConnectors(impl_->doc->AsPresentation()->slides[impl_->active_slide]);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -826,7 +800,6 @@ bool PresentationController::RotateElement(std::size_t element_index, double rot
   double deg = std::fmod(rotation_deg, 360.0);
   if (deg < 0.0) deg += 360.0;
   impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index].rotation_deg = deg;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -846,7 +819,6 @@ bool PresentationController::SetElementBounds(std::size_t element_index, SlideBo
   if (el.smart_art.has_value()) el.RebuildSmartArtChildren();
   ReflowAttachedConnectors(impl_->doc->AsPresentation()->slides[impl_->active_slide]);
   impl_->selected_slide_element = element_index;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -876,7 +848,6 @@ bool PresentationController::ReorderElementZ(std::size_t element_index, bool to_
     remap_idx(el.connect_end_element);
   }
   impl_->selected_slide_element = target;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -900,7 +871,6 @@ bool PresentationController::DuplicateElement(std::size_t element_index) const {
   copy.id = std::to_string(els.size() + 50);
   els.push_back(std::move(copy));
   impl_->selected_slide_element = els.size() - 1;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1085,7 +1055,6 @@ bool PresentationController::AddShape(SlideShapeKind kind, std::string text,
   el.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = std::move(text), .bold = true}}});
   sl.elements.push_back(std::move(el));
   impl_->selected_slide_element = sl.elements.size() - 1;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1147,7 +1116,6 @@ bool ControllerAccess::ReplaceSlideText(const OfficeController& ctrl, TextRange 
   const auto caret = range.start + static_cast<TextOffset>(WordReplacementUtf16Length(text));
   edit.selection = {caret, caret};
   if (typing) state.MarkTyping(edit.element, caret);
-  state.dirty = true;
   state.NotifyDocChanged();
   return true;
 }
@@ -1233,7 +1201,6 @@ bool ControllerAccess::FormatSlideText(const OfficeController& ctrl, SlideTextTo
       if (from < to) MutateRunRange(paragraph, from, to, true, change);
     }
   }
-  state.dirty = true;
   state.NotifyDocChanged();
   return true;
 }
@@ -1265,7 +1232,6 @@ bool PresentationController::EditElementText(std::size_t element_index, std::str
     if (!next_nodes.empty()) {
       el.smart_art->nodes = std::move(next_nodes);
       el.RebuildSmartArtChildren();
-      impl_->dirty = true;
       impl_->NotifyDocChanged();
       return true;
     }
@@ -1274,7 +1240,6 @@ bool PresentationController::EditElementText(std::size_t element_index, std::str
     sl.title = text;
   }
   internal::ApplyDeltaEditPreservingRuns(el.paragraphs, text, internal::ParagraphBreakStyle::Inherit);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1291,7 +1256,6 @@ bool PresentationController::StyleElement(std::size_t element_index, const Slide
   if (text_rgb.has_value()) el.text_rgb = std::move(*text_rgb);
   if (font_size_pt.has_value()) el.font_size_pt = std::clamp(*font_size_pt, 8.0, 72.0);
   if (align.has_value()) el.align = *align;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1307,7 +1271,6 @@ bool PresentationController::MoveSlideTo(std::size_t from_index, std::size_t to_
   }
   impl_->active_slide = to_index;
   impl_->selected_slide_element.reset();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1317,7 +1280,6 @@ bool PresentationController::SetTransition(SlideTransitionEffect transition) con
   if (impl_->active_slide >= impl_->doc->AsPresentation()->slides.size()) return false;
   impl_->PushUndoAndDetach();
   impl_->doc->AsPresentation()->slides[impl_->active_slide].transition = transition;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1327,7 +1289,6 @@ bool PresentationController::SetActiveSlideBackground(std::string background_rgb
   if (impl_->active_slide >= impl_->doc->AsPresentation()->slides.size()) return false;
   impl_->PushUndoAndDetach();
   impl_->doc->AsPresentation()->slides[impl_->active_slide].background_rgb = std::move(background_rgb);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1338,7 +1299,6 @@ bool PresentationController::SetAspectRatio(bool widescreen_16_9) const {
   auto& p = *impl_->doc->AsPresentation();
   p.slide_width_pt = widescreen_16_9 ? 960.0 : 720.0;
   p.slide_height_pt = 540.0;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1355,7 +1315,6 @@ bool PresentationController::DeleteActiveSlide() const {
   if (!impl_->doc->DeleteSlide(impl_->active_slide)) { impl_->RollbackUndoDetach(); return false; }
   const std::size_t count = impl_->doc->AsPresentation()->slides.size();
   if (impl_->active_slide >= count) impl_->active_slide = count - 1;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1371,7 +1330,6 @@ bool PresentationController::MoveActiveSlide(int delta) const {
     return false;
   }
   impl_->active_slide = static_cast<std::size_t>(target);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1383,7 +1341,6 @@ bool PresentationController::EditActiveSlideTitle(std::string title) const {
     impl_->RollbackUndoDetach();
     return false;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1395,7 +1352,6 @@ bool PresentationController::EditActiveSlideBody(std::string body_text) const {
     impl_->RollbackUndoDetach();
     return false;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1409,7 +1365,6 @@ bool EditNotes(internal::ControllerImpl& impl, std::size_t index, std::string_vi
   if (deck->slides[index].NotesText() == text) return true;
   impl.PushUndoAndDetach();
   internal::SetNotesText(impl.doc->AsPresentation()->slides[index].notes, text, hint);
-  impl.dirty = true;
   impl.NotifyDocChanged();
   return true;
 }
@@ -1447,7 +1402,6 @@ bool PresentationController::StepElementZ(std::size_t element_index, bool forwar
   }
   impl_->selected_slide_element = target;
   impl_->selected_slide_elements = {target};
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1477,7 +1431,6 @@ bool PresentationController::RotateSelectedElementsBy(double delta_deg) const {
     impl_->RollbackUndoDetach();
     return false;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1488,7 +1441,6 @@ bool PresentationController::ToggleActiveSlideHidden() const {
   impl_->PushUndoAndDetach();
   auto& s = impl_->doc->AsPresentation()->slides[impl_->active_slide];
   s.hidden = !s.hidden;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1514,7 +1466,6 @@ bool PresentationController::SetSelectedElementAppearance(const SlideElementAppe
     }
     if (borderless.has_value()) el.borderless = *borderless;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1533,7 +1484,6 @@ bool PresentationController::SetElementGradient(std::size_t element_index, std::
     if (deg < 0.0) deg += 360.0;
     el.gradient_angle_deg = deg;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1563,7 +1513,6 @@ std::optional<std::size_t> PresentationController::ConnectElements(std::size_t f
   const std::size_t idx = slide.elements.size() - 1;
   impl_->selected_slide_element = idx;
   impl_->selected_slide_elements = {idx};
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return idx;
 }
@@ -1593,7 +1542,6 @@ bool ToggleSelectedRunStyle(internal::ControllerImpl& impl, const std::vector<st
       for (auto& run : paragraph.runs) run.*style = !all_on;
     }
   }
-  impl.dirty = true;
   impl.NotifyDocChanged();
   return true;
 }
@@ -1643,7 +1591,6 @@ bool PresentationController::ToggleSelectedElementBullets(bool ordered) const {
       }
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1667,7 +1614,6 @@ bool PresentationController::GroupSelectedElements() const {
   for (std::size_t idx : sel) {
     if (idx < els.size()) els[idx].group_id = gid;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1693,7 +1639,6 @@ bool PresentationController::UngroupSelectedElements() const {
       el.group_id.clear();
     }
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1727,7 +1672,6 @@ std::optional<std::size_t> PresentationController::AddMasterElement(SlideElement
   auto& els = impl_->doc->AsPresentation()->master.elements;
   if (element.id.empty()) element.id = "master_" + std::to_string(els.size() + 1);
   els.push_back(std::move(element));
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return els.size() - 1;
 }
@@ -1737,7 +1681,6 @@ bool PresentationController::UpdateMasterElement(std::size_t master_element_inde
   if (master_element_index >= impl_->doc->AsPresentation()->master.elements.size()) return false;
   impl_->PushUndoAndDetach();
   impl_->doc->AsPresentation()->master.elements[master_element_index] = std::move(element);
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1748,7 +1691,6 @@ bool PresentationController::DeleteMasterElement(std::size_t master_element_inde
   impl_->PushUndoAndDetach();
   auto& els = impl_->doc->AsPresentation()->master.elements;
   els.erase(els.begin() + static_cast<std::ptrdiff_t>(master_element_index));
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1777,7 +1719,6 @@ bool PresentationController::SetSelectedElementMotionPath(double dx_pt, double d
     impl_->RollbackUndoDetach();
     return false;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1816,7 +1757,6 @@ bool PresentationController::AddAudio(OfficeAudio audio, Bytes encoded_bytes) co
   els.push_back(std::move(el));
   impl_->selected_slide_element = els.size() - 1;
   impl_->selected_slide_elements = {els.size() - 1};
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1969,7 +1909,6 @@ bool PresentationController::ResetSlidePlaceholdersToMaster() const {
     impl_->RollbackUndoDetach();
     return false;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1982,13 +1921,11 @@ std::optional<std::size_t> PresentationController::UpsertMasterLayout(SlideLayou
   for (std::size_t i = 0; i < layouts.size(); ++i) {
     if (layouts[i].name == layout_tpl.name) {
       layouts[i] = std::move(layout_tpl);
-      impl_->dirty = true;
       impl_->NotifyDocChanged();
       return i;
     }
   }
   layouts.push_back(std::move(layout_tpl));
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return layouts.size() - 1;
 }
@@ -2007,7 +1944,6 @@ bool PresentationController::ApplyMasterLayoutToActiveSlide(std::size_t layout_i
     slide.inherited_background_rgb = tpl.background_rgb;
   }
   slide.inherited_elements = tpl.elements;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2040,7 +1976,6 @@ std::optional<std::size_t> PresentationController::AddSmartArt(SmartArtLayout la
   const std::size_t idx = els.size() - 1;
   impl_->selected_slide_element = idx;
   impl_->selected_slide_elements = {idx};
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return idx;
 }
@@ -2054,7 +1989,6 @@ bool PresentationController::SetSmartArtLayout(std::size_t element_index, SmartA
   auto& el = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index];
   el.smart_art->layout = layout;
   el.RebuildSmartArtChildren();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2069,7 +2003,6 @@ bool PresentationController::AddSmartArtNode(std::size_t element_index, std::str
   auto& el = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index];
   el.smart_art->nodes.push_back(SmartArtNode{.text = std::move(text), .fill_rgb = std::move(fill_rgb)});
   el.RebuildSmartArtChildren();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2086,7 +2019,6 @@ bool PresentationController::EditSmartArtNode(std::size_t element_index, std::si
   el.smart_art->nodes[node_index].text = std::move(text);
   if (fill_rgb.has_value()) el.smart_art->nodes[node_index].fill_rgb = std::move(*fill_rgb);
   el.RebuildSmartArtChildren();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2103,7 +2035,6 @@ bool PresentationController::RemoveSmartArtNode(std::size_t element_index, std::
   auto& el = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index];
   el.smart_art->nodes.erase(el.smart_art->nodes.begin() + static_cast<std::ptrdiff_t>(node_index));
   el.RebuildSmartArtChildren();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2120,7 +2051,6 @@ bool PresentationController::MoveSmartArtNode(std::size_t element_index, std::si
   auto& el = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index];
   std::swap(el.smart_art->nodes[node_index], el.smart_art->nodes[static_cast<std::size_t>(target)]);
   el.RebuildSmartArtChildren();
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2146,7 +2076,6 @@ bool PresentationController::SetElementCrop(std::size_t element_index, SlidePict
   }
   impl_->PushUndoAndDetach();
   impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index].crop = crop;
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
 }

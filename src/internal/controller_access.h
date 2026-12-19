@@ -89,6 +89,14 @@ std::vector<WordEditSpan> ResolveWordRange(const WordDocument& word, const WordS
 OfficeRun WordRangeStyle(const WordDocument& word, std::span<const WordEditSpan> spans,
                          const std::optional<OfficeRun>& pending);
 
+// Keep the exact content and session identity until the destination confirms the write.
+struct SaveSnapshot {
+  std::shared_ptr<const OfficeDocument> document;
+  std::uint64_t document_id;
+  std::uint64_t version;
+  std::string password;
+};
+
 struct ControllerAccess {
   static const std::optional<SlideTextEdit>& SlideEdit(const OfficeController& ctrl);
 
@@ -117,8 +125,10 @@ struct ControllerAccess {
   static void LoadDocument(const OfficeController& ctrl, OfficeDocument doc, std::string name,
                            std::string password, bool recovered);
 
-  static bool MarkSaved(const OfficeController& ctrl, const std::shared_ptr<const OfficeDocument>& snapshot,
-                        std::string_view password, std::string saved_name = {});
+  static SaveSnapshot BeginSave(const OfficeController& ctrl);
+
+  // Returns false if a different document has since been loaded into this controller.
+  static bool FinishSave(const OfficeController& ctrl, const SaveSnapshot& snapshot, std::string saved_name = {});
 
   static std::shared_ptr<const std::unordered_map<std::uint32_t, std::size_t>>
   SheetRowLookup(const OfficeController& ctrl, std::size_t sheet_index);

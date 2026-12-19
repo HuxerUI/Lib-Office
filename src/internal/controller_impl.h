@@ -7,6 +7,7 @@
 #include <huxerui/text_input.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -40,10 +41,14 @@ struct ControllerImpl {
   std::shared_ptr<OfficePackage> streaming_pkg;
   std::string display_name;
   std::string document_password;
-  bool dirty = false;
+  std::uint64_t document_id = 0;
+  std::uint64_t content_version = 0;
+  std::uint64_t saved_version = 0;
+  std::string saved_password;
 
   struct HistoryEntry {
     std::shared_ptr<OfficeDocument> doc;
+    std::uint64_t version;
     WordSelection selection;
     TextAffinity affinity;
     std::size_t block;
@@ -58,6 +63,7 @@ struct ControllerImpl {
   static constexpr std::size_t kMaxHistory = 200;
   std::size_t transaction_depth = 0;
   bool transaction_doc_mutated = false;
+  bool transaction_edited = false;
   bool transaction_ui_mutated = false;
   bool transaction_meta_mutated = false;
   struct CellEdit {
@@ -223,14 +229,40 @@ struct ControllerImpl {
     PublishNavigation();
   }
 
-  void NotifyDocChanged(bool content_changed = true, std::optional<std::size_t> focus_match = std::nullopt) {
+  // UI revisions also advance on navigation and history restores. Content identities must survive both,
+  // and must never be reused after a history branch, a reload or a rolled-back transaction.
+  static std::uint64_t NextVersion() {
+    static std::atomic<std::uint64_t> next{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  void ResetHistory(bool recovered = false) {
+    undo_stack.clear();
+    redo_stack.clear();
+    typing_coalesce_active = false;
+    document_id = doc ? NextVersion() : 0;
+    content_version = document_id;
+    saved_version = recovered ? 0 : content_version;
+    saved_password = document_password;
+  }
+
+  void CommitHistory() {
+    if (undo_stack.size() > kMaxHistory) undo_stack.erase(undo_stack.begin());
+    redo_stack.clear();
+  }
+
+  void NotifyDocChanged(std::optional<std::size_t> focus_match = std::nullopt) {
+    content_version = NextVersion();
+    if (transaction_depth == 0) CommitHistory();
+    else transaction_edited = true;
+    PublishDocumentChange(true, focus_match);
+  }
+
+  void PublishDocumentChange(bool content_changed, std::optional<std::size_t> focus_match = std::nullopt) {
     InvalidateDocCaches();
     if (transaction_depth > 0) {
-      if (content_changed) {
-        transaction_doc_mutated = true;
-      } else {
-        transaction_ui_mutated = true;
-      }
+      if (content_changed) transaction_doc_mutated = true;
+      else transaction_meta_mutated = true;
       return;
     }
     if (content_changed && !search_query.empty()) {
@@ -298,8 +330,8 @@ struct ControllerImpl {
   }
 
   HistoryEntry Snapshot() const {
-    return {doc, word_selection, word_affinity, selected_block, selected_table_row, selected_table_col,
-            slide_edit, pending_typing_style};
+    return {doc, content_version, word_selection, word_affinity, selected_block, selected_table_row,
+            selected_table_col, slide_edit, pending_typing_style};
   }
 
   bool RestoreHistory(std::vector<HistoryEntry>& source, std::vector<HistoryEntry>& destination) {
@@ -309,6 +341,7 @@ struct ControllerImpl {
     auto entry = std::move(source.back());
     source.pop_back();
     doc = std::move(entry.doc);
+    content_version = entry.version;
     if (doc->AsWord()) {
       word_selection = entry.selection;
       word_affinity = entry.affinity;
@@ -324,8 +357,7 @@ struct ControllerImpl {
         selected_slide_elements = {slide_edit->element};
       }
     }
-    dirty = true;
-    NotifyDocChanged();
+    PublishDocumentChange(true);
     return true;
   }
 
@@ -346,7 +378,6 @@ struct ControllerImpl {
 
   void DetachForCoalescedTyping() {
     if (!doc) return;
-    if (transaction_depth == 0) redo_stack.clear();
     if (doc.use_count() > 1) {
       doc = std::make_shared<OfficeDocument>(*doc);
     }
@@ -364,10 +395,6 @@ struct ControllerImpl {
     }
     undo_stack.push_back(Snapshot());
     if (!keep_slide_edit) slide_edit.reset();
-    if (undo_stack.size() > kMaxHistory) {
-      undo_stack.erase(undo_stack.begin());
-    }
-    redo_stack.clear();
     doc = std::make_shared<OfficeDocument>(*doc);
   }
 

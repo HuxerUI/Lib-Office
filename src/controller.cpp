@@ -76,19 +76,24 @@ std::shared_ptr<const OfficeDocument> ControllerAccess::SharedDoc(const OfficeCo
   return ctrl.impl_->doc;
 }
 
-bool ControllerAccess::MarkSaved(const OfficeController& ctrl,
-                                 const std::shared_ptr<const OfficeDocument>& snapshot,
-                                 std::string_view password, std::string saved_name) {
+SaveSnapshot ControllerAccess::BeginSave(const OfficeController& ctrl) {
   auto& state = *ctrl.impl_;
-  if (!snapshot || !state.doc) return false;
-  // Save As changes the tab identity even if the user kept editing while the picker was open.
+  // Later keystrokes must be undoable back to this snapshot, even while the picker is open.
+  state.typing_coalesce_active = false;
+  return {state.doc, state.document_id, state.content_version, state.document_password};
+}
+
+bool ControllerAccess::FinishSave(const OfficeController& ctrl, const SaveSnapshot& snapshot, std::string saved_name) {
+  auto& state = *ctrl.impl_;
+  if (!snapshot.document || !state.doc || state.document_id != snapshot.document_id) return false;
   if (!saved_name.empty() && state.display_name != saved_name) {
     state.display_name = std::move(saved_name);
     state.PublishMetaRevision();
   }
-  if (state.doc != snapshot || state.document_password != password) return false;
-  state.dirty = false;
-  state.NotifyDocChanged(false);
+  // The file now contains this version, even if the user edited or undid changes during the write.
+  state.saved_version = snapshot.version;
+  state.saved_password = snapshot.password;
+  state.PublishDocumentChange(false);
   return true;
 }
 
@@ -229,9 +234,7 @@ void internal::ControllerAccess::LoadDocument(const OfficeController& ctrl, Offi
   impl_->doc = std::make_shared<OfficeDocument>(std::move(doc));
   impl_->display_name = std::move(display_name);
   impl_->document_password = std::move(password);
-  impl_->dirty = recovered;
-  impl_->undo_stack.clear();
-  impl_->redo_stack.clear();
+  impl_->ResetHistory(recovered);
   impl_->selected_block = 0;
   impl_->selected_table_row = 0;
   impl_->selected_table_col = 0;
@@ -279,9 +282,7 @@ void OfficeController::Clear() const {
   impl_->streaming_pkg.reset();
   impl_->display_name.clear();
   impl_->document_password.clear();
-  impl_->dirty = false;
-  impl_->undo_stack.clear();
-  impl_->redo_stack.clear();
+  impl_->ResetHistory();
   impl_->search_matches.clear();
   impl_->NotifyMetaChanged();
 }
@@ -290,8 +291,9 @@ bool OfficeController::HasDocument() const { (void)impl_->ObserveMeta(); return 
 
 bool OfficeController::IsDirty() const {
   (void)impl_->ObserveDoc();
-  if (impl_->dirty) return true;
-  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (!impl_->doc) return false;
+  if (impl_->content_version != impl_->saved_version || impl_->document_password != impl_->saved_password) return true;
+  if (!impl_->doc->AsWorkbook()) return false;
   const auto* edit = internal::ControllerAccess::CellEdit(*this);
   return edit && edit->Changed();
 }
@@ -356,18 +358,19 @@ bool OfficeController::RunTransaction(const std::function<bool()>& fn) const {
   if (--st.transaction_depth != 0) return true;
 
   const bool doc_changed = std::exchange(st.transaction_doc_mutated, false);
+  const bool edited = std::exchange(st.transaction_edited, false);
   const bool ui_changed = std::exchange(st.transaction_ui_mutated, false);
   const bool meta_changed = std::exchange(st.transaction_meta_mutated, false);
   const auto edits = std::exchange(st.transaction_cell_edits, {});
   if (doc_changed) {
-    if (st.doc && st.doc != before.doc) {
+    // Restoring a history entry or changing only the password does not create another undo step.
+    if (edited && st.doc && st.document_id == before.document_id && st.content_version != before.content_version) {
       st.typing_coalesce_active = false;
       st.undo_stack.push_back(before.Snapshot());
-      if (st.undo_stack.size() > internal::ControllerImpl::kMaxHistory) st.undo_stack.erase(st.undo_stack.begin());
-      st.redo_stack.clear();
+      st.CommitHistory();
     }
     if (meta_changed) st.PublishMetaRevision();
-    st.NotifyDocChanged();
+    st.PublishDocumentChange(true);
     for (const auto& edit : edits) {
       st.Emit<OfficeEvents::CellEdited>(edit.row, edit.col, std::string_view(edit.input));
     }
@@ -409,11 +412,9 @@ OfficeResult<void> OfficeController::Save(const File& destination, WriteOptions 
     options.password = impl_->document_password;
   }
   if (!internal::ControllerAccess::CommitCellEdit(*this)) return OfficeResult<void>::Failure(PendingCellError());
-  auto res = impl_->doc->Save(destination, options);
-  if (res.Succeeded()) {
-    impl_->dirty = false;
-    impl_->NotifyDocChanged(false);
-  }
+  const auto snapshot = internal::ControllerAccess::BeginSave(*this);
+  auto res = snapshot.document->Save(destination, options);
+  if (res.Succeeded()) internal::ControllerAccess::FinishSave(*this, snapshot);
   return res;
 }
 
@@ -422,15 +423,14 @@ namespace {
 template <class Destination>
 Task<OfficeResult<void>> SaveSessionAsync(OfficeController session, Destination destination, WriteOptions options) {
   if (!internal::ControllerAccess::CommitCellEdit(session)) co_return OfficeResult<void>::Failure(PendingCellError());
-  const auto snapshot = internal::ControllerAccess::SharedDoc(session);
-  if (!snapshot) {
+  const auto snapshot = internal::ControllerAccess::BeginSave(session);
+  if (!snapshot.document) {
     co_return OfficeResult<void>::Failure(
         {OfficeErrorCode::InvalidArgument, "No document loaded", {}, std::nullopt});
   }
-  const auto password = session.DocumentPassword();
-  if (options.password.empty()) options.password = password;
-  auto res = co_await snapshot->SaveAsync(std::move(destination), std::move(options));
-  if (res.Succeeded()) internal::ControllerAccess::MarkSaved(session, snapshot, password);
+  if (options.password.empty()) options.password = snapshot.password;
+  auto res = co_await snapshot.document->SaveAsync(std::move(destination), std::move(options));
+  if (res.Succeeded()) internal::ControllerAccess::FinishSave(session, snapshot);
   co_return res;
 }
 
@@ -458,8 +458,8 @@ void OfficeController::SetDocumentPassword(std::string password) const {
   if (impl_->document_password == password) return;
   impl_->document_password = std::move(password);
   if (impl_->doc) {
-    impl_->dirty = true;
-    impl_->NotifyDocChanged();
+    impl_->typing_coalesce_active = false;
+    impl_->PublishDocumentChange(true);
   } else {
     impl_->NotifyUiChanged();
   }
@@ -915,8 +915,7 @@ bool OfficeController::ReplaceCurrentSearchMatch(std::string_view replacement) c
     impl_->RollbackUndoDetach();
     return false;
   }
-  impl_->dirty = true;
-  impl_->NotifyDocChanged(true, idx);
+  impl_->NotifyDocChanged(idx);
   return true;
 }
 
@@ -970,7 +969,6 @@ std::size_t OfficeController::ReplaceAll(std::string_view find_text, std::string
     impl_->RollbackUndoDetach();
     return 0;
   }
-  impl_->dirty = true;
   impl_->NotifyDocChanged();
   return replaced;
 }
@@ -1222,7 +1220,6 @@ bool OfficeController::PasteTextAtSelection(std::string_view text) const {
     }
     wb.RecalculateFormulas();
     impl_->active_cell = CellSelection{base_r, base_c, max_r, max_c};
-    impl_->dirty = true;
     impl_->NotifyDocChanged();
     return true;
   }

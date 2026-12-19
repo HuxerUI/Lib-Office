@@ -216,13 +216,58 @@ TEST_CASE("Saving with a focused Word editor keeps cross-tab revisions increasin
 
   const auto doc_rev = ControllerAccess::DocRevision(editor);
   const auto ui_rev = ControllerAccess::UiRevision(editor);
-  REQUIRE(ControllerAccess::MarkSaved(editor, ControllerAccess::SharedDoc(editor), {}));
+  REQUIRE(ControllerAccess::FinishSave(editor, ControllerAccess::BeginSave(editor)));
   editor.RecordRecentDocument("saved.docx", "saved.docx", DocumentFormat::Docx);
   other.RecordRecentDocument("saved.docx", "saved.docx", DocumentFormat::Docx);
   CHECK(ControllerAccess::DocRevision(editor) > doc_rev);
   CHECK(ControllerAccess::UiRevision(editor) > ui_rev);
   ui.Pump();
   CHECK_FALSE(editor.IsDirty());
+}
+
+TEST_CASE("Async save preserves the exact Word snapshot while typing continues", "[ui][save][savepoint]") {
+  static TaskScope tasks;
+  Application app([]() -> View {
+    tasks = UseTaskScope();
+    editor = UseOfficeController();
+    if (!editor.Document()) editor.Load(OfficeDocument::CreateWord("A"));
+    return WordCanvasView(editor, {.page_width = 520});
+  });
+  UiTest ui(app, {.viewport = {820, 540}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  ui.TapAt({248, 172}, {.device_kind = PointerDeviceKind::Mouse});
+  ui.Pump();
+  editor.Word().SetSelection(0, 1, 1);
+  REQUIRE(editor.Word().ReplaceSelection("x"));
+  internal::TemporaryFile file(File(std::filesystem::temp_directory_path().u8string()), "docx");
+  std::optional<OfficeResult<void>> result;
+  bool edited_during_save = false;
+  tasks.Launch([&]() -> Task<void> {
+    tasks.Post([&] {
+      edited_during_save = !result && editor.Word().ReplaceSelection("y");
+    });
+    result = co_await editor.SaveAsync(file.file);
+  });
+  ui.PumpUntil([&] {
+    if (!result) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return result.has_value();
+  }, {.timeout = std::chrono::seconds(10), .step = std::chrono::milliseconds(2)});
+  REQUIRE(result);
+  REQUIRE(result->Succeeded());
+  REQUIRE(edited_during_save);
+  const auto reopened = OfficeDocument::Open(file.file);
+  REQUIRE(reopened.Succeeded());
+  CHECK(reopened->AsWord()->blocks.front().paragraph.PlainText() == "Ax");
+  CHECK(editor.Document()->AsWord()->blocks.front().paragraph.PlainText() == "Axy");
+  REQUIRE(editor.IsDirty());
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  CHECK(editor.Document()->AsWord()->blocks.front().paragraph.PlainText() == "Ax");
+  CHECK_FALSE(editor.IsDirty());
+  ui.PressKey(Key::Y, {.control = true});
+  ui.Pump();
+  CHECK(editor.Document()->AsWord()->blocks.front().paragraph.PlainText() == "Axy");
+  CHECK(editor.IsDirty());
 }
 
 TEST_CASE("Word selection tools preserve focus and let the first wheel event scroll", "[ui][word][scroll]") {
@@ -2174,6 +2219,9 @@ TEST_CASE("Cell snapshots exclude preedit and saves commit one multiline edit", 
   REQUIRE(editor.UndoCount() == 1);
   REQUIRE(editor.Undo());
   CHECK(editor.Document()->AsWorkbook()->sheets.front().rows.empty());
+  CHECK(editor.IsDirty());
+  REQUIRE(editor.Redo());
+  CHECK_FALSE(editor.IsDirty());
 }
 
 TEST_CASE("Touch panning and scrollbars keep an edit on its original worksheet", "[ui][spreadsheet][grid_edit]") {

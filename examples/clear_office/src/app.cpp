@@ -2533,7 +2533,7 @@ View App() {
   const OfficeThemeMode theme_mode = current.ThemeMode();
   const ShellPalette pal = ResolveShellPalette(theme_mode, fmt);
 
-  auto schedule_recovery_draft = [tasks, recovery_directory, tab = tabs_snap[safe_idx], status_toast] {
+  auto schedule_recovery_draft = [tasks, recovery_directory, status_toast](const DocumentTab& tab) {
     if (!tab.controller.IsDirty()) {
       tab.files->DiscardDraft();
       return;
@@ -2557,9 +2557,10 @@ View App() {
     });
   };
 
+  auto schedule_current_draft = [schedule_recovery_draft, tab = tabs_snap[safe_idx]] { schedule_recovery_draft(tab); };
   const auto edit_revision = internal::ControllerAccess::CellEditRevision(current);
-  Lifecycle([schedule_recovery_draft, edit_revision] {
-    if (edit_revision != 0) schedule_recovery_draft();
+  Lifecycle([schedule_current_draft, edit_revision] {
+    if (edit_revision != 0) schedule_current_draft();
   }, current, edit_revision);
 
   auto open_file_in_new_tab = [file_picker, tasks, resources, open_queue, status_toast] {
@@ -2618,8 +2619,8 @@ View App() {
     close_tab_immediately(idx);
   };
 
-  auto save_tab = [tasks, file_picker, application, resources, doc_tabs, status_toast, close_tab_immediately, owner_win](
-                      DocumentTab tab, bool save_as, CloseTarget close_after) {
+  auto save_tab = [tasks, file_picker, application, resources, doc_tabs, status_toast, close_tab_immediately,
+                   owner_win, schedule_recovery_draft](DocumentTab tab, bool save_as, CloseTarget close_after) {
     if (tab.files->saving) return;
     const auto format = tab.controller.Format();
     const bool in_place = !save_as && tab.source && clear_office::CanSaveInPlace(
@@ -2629,7 +2630,7 @@ View App() {
       return;
     }
     tasks.Launch([tab, in_place, format, close_after, file_picker, application, resources, doc_tabs,
-                  status_toast, close_tab_immediately, owner_win]() -> Task<void> {
+                  status_toast, close_tab_immediately, owner_win, schedule_recovery_draft]() -> Task<void> {
       using internal::ControllerAccess;
       const auto& ctrl = tab.controller;
       if (tab.files->saving) co_return;
@@ -2647,9 +2648,8 @@ View App() {
             co_return;
           }
         } else {
-          const auto snapshot = ControllerAccess::SharedDoc(ctrl);
-          if (!snapshot) co_return;
-          const auto password = ctrl.DocumentPassword();
+          const auto snapshot = ControllerAccess::BeginSave(ctrl);
+          if (!snapshot.document) co_return;
           if (name.empty()) {
             name = resources->GetString(format == DocumentFormat::Xlsx ? app::strings::untitled_sheet_file
                                         : format == DocumentFormat::Pptx ? app::strings::untitled_slide_file
@@ -2663,7 +2663,7 @@ View App() {
             co_return;
           }
           internal::TemporaryFile tmp(directory, ext);
-          const auto saved = co_await snapshot->SaveAsync(tmp.file, WriteOptions{.password = password});
+          const auto saved = co_await snapshot.document->SaveAsync(tmp.file, WriteOptions{.password = snapshot.password});
           if (!saved.Succeeded()) {
             status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(saved.Error().code)};
             co_return;
@@ -2678,10 +2678,12 @@ View App() {
             status_toast = StatusToast{app::strings::toast_save_incomplete};
             co_return;
           }
+          bool applied = false;
           doc_tabs.Update([&](DocumentTabs& list) {
             const auto found = std::ranges::find(list, ctrl, &DocumentTab::controller);
-            if (found != list.end()) found->FinishSaveAs(result, name, snapshot, password);
+            if (found != list.end()) applied = found->FinishSaveAs(result, name, snapshot);
           });
+          if (!applied) co_return;
         }
       } catch (const std::exception&) {
         status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(OfficeErrorCode::IoError)};
@@ -2697,8 +2699,9 @@ View App() {
         for (const auto& item : list) item.controller.RecordRecentDocument(name, path, format);
       }
       status_toast = StatusToast{app::strings::toast_saved, name};
+      // Undo may have returned to the previous save point while the new version was being written.
+      schedule_recovery_draft(*found);
       if (ctrl.IsDirty()) co_return;
-      tab.files->DiscardDraft();
       if (close_after == CloseTarget::Tab) close_tab_immediately(static_cast<std::size_t>(found - list.begin()));
       if (close_after == CloseTarget::Window) owner_win.Close();
     });
@@ -2938,7 +2941,7 @@ View App() {
   view_opts.presentation.show_thumbnails = true;
   auto build_doc_view = [&]() -> View {
     return OfficeView(current, view_opts)
-        .On<OfficeEvents::DocumentChanged>(schedule_recovery_draft);
+        .On<OfficeEvents::DocumentChanged>(schedule_current_draft);
   };
   View workspace_view = [&]() -> View {
     if (viewport == ViewportClass::Expanded) {
