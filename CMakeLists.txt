@@ -183,6 +183,7 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPIL
                     # Only the example components need code generation. Test fixtures create their own UI roots.
                     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/tests/events_test.cpp>"
                     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/tests/clear_office_test.cpp>"
+                    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/tests/scenarios/file_actions.cpp>"
                     examples/clear_office/src/workspace.cpp
                     examples/clear_office/src/dialogs.cpp
                     examples/clear_office/src/title_bar.cpp
@@ -192,6 +193,11 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPIL
                     examples/clear_office/src/demo/spreadsheet.cpp
                     examples/clear_office/src/demo/presentation.cpp)
             target_include_directories(huxerui_office_event_tests PRIVATE examples/clear_office/src)
+            # The SDK's provider factory is only available in a source SDK.
+            if (EXISTS "${HUXERUI_HOME}/src/io/file_internal.h")
+                target_include_directories(huxerui_office_event_tests PRIVATE "${HUXERUI_HOME}/src/io")
+                target_compile_definitions(huxerui_office_event_tests PRIVATE OFFICE_TEST_FILE_PROVIDER=1)
+            endif ()
             huxerui_enable_codegen(huxerui_office_event_tests)
             huxerui_add_resources(huxerui_office_event_tests ROOT examples/clear_office/resources NAMESPACE app)
             target_include_directories(huxerui_office_event_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

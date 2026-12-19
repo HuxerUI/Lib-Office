@@ -1,4 +1,5 @@
 #include "document_actions.h"
+#include "../../../src/core/document_save.h"
 
 #include <app_resources.h>
 
@@ -9,8 +10,6 @@ namespace clear_office {
 
 using namespace huxerui;
 using namespace huxerui::office;
-
-namespace {
 
 std::string ExtensionFromMimeType(std::string_view mime) {
   const auto semi = mime.find(';');
@@ -30,6 +29,8 @@ std::string ExtensionFromMimeType(std::string_view mime) {
   if (lower == "text/markdown" || lower == "text/x-markdown") return "md";
   return {};
 }
+
+namespace {
 
 std::string ResolveOfficeExtension(const FileReference& file) {
   const auto ext = clear_office::LowerExtension(file.Name());
@@ -83,7 +84,11 @@ Task<OfficeResult<OfficeDocument>> ReadDocument(PendingUnlock request, std::stri
   if (request.draft) co_return co_await OfficeDocument::OpenAsync(*request.draft, options);
   const auto& file = *request.file;
   const auto ext = ResolveOfficeExtension(file);
-  if (ext == "csv" || ext == "tsv") co_return co_await OfficeDocument::OpenCsvAsync(file);
+  if (ext == "csv" || ext == "tsv") {
+    CsvImportOptions csv;
+    if (ext == "tsv") csv.delimiter = '\t';
+    co_return co_await OfficeDocument::OpenCsvAsync(file, csv);
+  }
   if (ext != "md" && ext != "markdown") co_return co_await OfficeDocument::OpenAsync(file, options);
   auto raw = co_await file.ReadBytesAsync();
   if (!raw.Succeeded()) {
@@ -165,15 +170,18 @@ Task<void> SaveDocument(DocumentActions actions, DocumentTab tab, bool in_place,
   std::string name = ctrl.DisplayName();
   try {
     clear_office::SaveGuard guard(*tab.files);
+    const auto snapshot = ControllerAccess::BeginSave(ctrl);
+    if (!snapshot.document) co_return;
+    const WriteOptions options{.password = snapshot.password};
     if (in_place) {
-      const auto saved = co_await ctrl.SaveAsync(*tab.source);
+      const auto saved = co_await internal::SaveReferenceAsync(*snapshot.document, *tab.source, options,
+          [&actions] { return actions.temporary_directory.value(); });
       if (!saved.Succeeded()) {
         actions.status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(saved.Error().code)};
         co_return;
       }
+      if (!ControllerAccess::FinishSave(ctrl, snapshot)) co_return;
     } else {
-      const auto snapshot = ControllerAccess::BeginSave(ctrl);
-      if (!snapshot.document) co_return;
       if (name.empty()) {
         name = actions.resources->GetString(format == DocumentFormat::Xlsx ? app::strings::untitled_sheet_file
                                     : format == DocumentFormat::Pptx ? app::strings::untitled_slide_file
@@ -181,13 +189,13 @@ Task<void> SaveDocument(DocumentActions actions, DocumentTab tab, bool in_place,
       }
       name = clear_office::SaveName(name, format);
       const auto ext = clear_office::NativeExtension(format, name);
-      const auto directory = actions.application.Directories().temporary_directory;
-      if (!directory.CreateDirectories()) {
+      const auto& directory = actions.temporary_directory;
+      if (!directory || !directory->CreateDirectories()) {
         actions.status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(OfficeErrorCode::IoError)};
         co_return;
       }
-      internal::TemporaryFile tmp(directory, ext);
-      const auto saved = co_await snapshot.document->SaveAsync(tmp.file, WriteOptions{.password = snapshot.password});
+      internal::TemporaryFile tmp(*directory, ext);
+      const auto saved = co_await snapshot.document->SaveAsync(tmp.file, options);
       if (!saved.Succeeded()) {
         actions.status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(saved.Error().code)};
         co_return;
@@ -197,7 +205,7 @@ Task<void> SaveDocument(DocumentActions actions, DocumentTab tab, bool in_place,
           .filter = FilePickerFilter{.name = actions.resources->GetString(app::strings::filter_office_document),
                                      .extensions = {ext}},
       };
-      const auto result = co_await actions.file_picker->SaveFileAsync(tmp.file, opts);
+      const auto result = co_await actions.save_file(tmp.file, opts);
       if (!result.saved) {
         actions.status_toast = StatusToast{app::strings::toast_save_incomplete};
         co_return;
@@ -272,8 +280,10 @@ DocumentActions UseDocumentActions() {
   auto recovery_checked = UseState(false);
   auto recovery_drafts = UseState(clear_office::RecoveryQueue{});
   const auto application = UseApplication();
+  std::optional<File> temporary_directory;
   std::optional<File> recovery_directory;
   try {
+    temporary_directory = application.Directories().temporary_directory;
     recovery_directory = application.Directories().data_directory.Child("recovery");
   } catch (const std::logic_error&) {
     // Hosts without application storage can still offer legacy drafts.
@@ -286,9 +296,19 @@ DocumentActions UseDocumentActions() {
     if (!ec) legacy.emplace(temporary.u8string());
     recovery_drafts = clear_office::FindDrafts(recovery_directory, legacy);
   }
-  DocumentActions actions{session, tasks, owner_win, application, resources, file_picker, print_service,
+  DocumentActions actions{session, tasks, owner_win, temporary_directory, resources, {}, {}, print_service,
                           open_queue, status_toast, pending_unlock, unlock_pw, opening, recovery_drafts,
                           recovery_directory};
+  if (file_picker->CanOpenFiles()) {
+    actions.pick_file = [file_picker](FilePickerFilter filter) {
+      return file_picker->OpenFileAsync(std::move(filter));
+    };
+  }
+  if (file_picker->CanSaveFiles()) {
+    actions.save_file = [file_picker](File file, SaveFileOptions options) {
+      return file_picker->SaveFileAsync(std::move(file), std::move(options));
+    };
+  }
   Lifecycle([open_queue, owner_win] {
     open_queue->window = owner_win;
     return [open_queue] { open_queue->window.reset(); };
@@ -360,17 +380,21 @@ void DocumentActions::ScheduleDraft(const DocumentTab& tab) const {
 }
 
 void DocumentActions::OpenPicker() const {
-  if (!file_picker->CanOpenFiles()) {
+  if (!pick_file) {
     status_toast = StatusToast{app::strings::toast_picker_unavailable};
     return;
   }
-  tasks.Launch([file_picker = file_picker, resources = resources, open_queue = open_queue]() -> Task<void> {
+  tasks.Launch([actions = *this]() -> Task<void> {
     FilePickerFilter filter{
-        .name = resources->GetString(app::strings::filter_office_documents),
+        .name = actions.resources->GetString(app::strings::filter_office_documents),
         .extensions = kOfficeExtensions,
     };
-    auto picked = co_await file_picker->OpenFileAsync(filter);
-    if (picked) open_queue->Add(std::move(*picked));
+    try {
+      auto picked = co_await actions.pick_file(std::move(filter));
+      if (picked) actions.open_queue->Add(std::move(*picked));
+    } catch (const std::exception&) {
+      actions.status_toast = StatusToast{app::strings::toast_picker_unavailable};
+    }
   });
 }
 
@@ -401,7 +425,7 @@ void DocumentActions::Save(TabId id, bool save_as, CloseTarget close_after) cons
   const auto format = tab.controller.Format();
   const bool in_place = !save_as && tab.source && clear_office::CanSaveInPlace(
       ResolveOfficeExtension(*tab.source), format, tab.source->CanWrite(), tab.LocalSource(), tab.saved_as_format);
-  if (!in_place && !file_picker->CanSaveFiles()) {
+  if (!in_place && !save_file) {
     status_toast = StatusToast{app::strings::toast_picker_unavailable};
     return;
   }
@@ -460,7 +484,7 @@ void DocumentActions::Print(const OfficeController& current) const {
 }
 
 void DocumentActions::ExportPdf(const OfficeController& current) const {
-  if (!file_picker->CanSaveFiles()) {
+  if (!save_file) {
     status_toast = StatusToast{app::strings::toast_picker_unavailable};
     return;
   }
@@ -470,12 +494,12 @@ void DocumentActions::ExportPdf(const OfficeController& current) const {
   const std::string pdf_name = base + ".pdf";
   tasks.Launch([actions = *this, current, pdf_name]() -> Task<void> {
     try {
-      const auto directory = actions.application.Directories().temporary_directory;
-      if (!directory.CreateDirectories()) {
+      const auto& directory = actions.temporary_directory;
+      if (!directory || !directory->CreateDirectories()) {
         actions.status_toast = StatusToast{app::strings::toast_export_failed, OfficeErrorText(OfficeErrorCode::IoError)};
         co_return;
       }
-      internal::TemporaryFile temporary(directory, "pdf");
+      internal::TemporaryFile temporary(*directory, "pdf");
       const auto& tmp_file = temporary.file;
       auto res = current.ExportPdf(tmp_file);
       if (!res.Succeeded()) {
@@ -486,7 +510,7 @@ void DocumentActions::ExportPdf(const OfficeController& current) const {
           .suggested_name = pdf_name,
           .filter = FilePickerFilter{.name = actions.resources->GetString(app::strings::filter_pdf_document), .extensions = {"pdf"}},
       };
-      const auto result = co_await actions.file_picker->SaveFileAsync(tmp_file, opts);
+      const auto result = co_await actions.save_file(tmp_file, opts);
       actions.status_toast = result.saved ? StatusToast{app::strings::toast_saved, clear_office::SavedFileName(result, pdf_name)}
                                   : StatusToast{app::strings::toast_save_incomplete};
     } catch (const std::exception&) {

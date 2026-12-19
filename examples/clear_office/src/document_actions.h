@@ -40,9 +40,10 @@ struct DocumentActions {
   DocumentSession session;
   huxerui::TaskScope tasks;
   huxerui::WindowHandle owner_win;
-  huxerui::ApplicationHandle application;
+  std::optional<File> temporary_directory;
   std::shared_ptr<huxerui::Resources> resources;
-  std::shared_ptr<huxerui::FilePicker> file_picker;
+  std::function<huxerui::Task<std::optional<huxerui::FileReference>>(huxerui::FilePickerFilter)> pick_file;
+  std::function<huxerui::Task<huxerui::SaveFileResult>(File, huxerui::SaveFileOptions)> save_file;
   std::shared_ptr<huxerui::print::PrintService> print_service;
   std::shared_ptr<OpenQueue> open_queue;
   huxerui::State<std::optional<StatusToast>> status_toast;
@@ -92,6 +93,8 @@ struct DocumentActions {
 };
 
 void InstallFileActivation(huxerui::ApplicationContext& context);
+
+std::string ExtensionFromMimeType(std::string_view mime);
 
 bool IsOfficeFile(const huxerui::FileReference& file);
 
