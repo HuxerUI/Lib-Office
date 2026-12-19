@@ -181,7 +181,7 @@ void PresentationController::SetPresenting(bool presenting) const {
   impl_->is_presenting = presenting;
   if (presenting) {
     impl_->slide_edit.reset();
-    impl_->typing_coalesce_active = false;
+    impl_->history.StopTyping();
   }
   impl_->NotifyMetaChanged();
 }
@@ -1069,7 +1069,7 @@ const std::optional<SlideTextEdit>& ControllerAccess::SlideEdit(const OfficeCont
 void ControllerAccess::SetSlideEdit(const OfficeController& ctrl, std::optional<SlideTextEdit> edit) {
   auto& state = *ctrl.impl_;
   if (state.slide_edit == edit) return;
-  state.typing_coalesce_active = false;
+  state.history.StopTyping();
   state.slide_edit = std::move(edit);
   state.NotifyUiChanged();
 }
@@ -1103,19 +1103,19 @@ bool ControllerAccess::ReplaceSlideText(const OfficeController& ctrl, TextRange 
   if (range.start == range.end && text.empty()) return true;
   auto& edit = *state.slide_edit;
   typing = typing && range.start == range.end && text.find_first_of("\r\n") == std::string_view::npos;
-  if (typing && state.CanCoalesceTyping(edit.element, range.start)) state.DetachForCoalescedTyping();
+  if (typing && state.history.CanCoalesceTyping(edit.element, range.start)) state.DetachForCoalescedTyping();
   else state.PushUndoAndDetach(true);
   auto& slide = state.doc->AsPresentation()->slides[edit.slide];
   auto& element = slide.elements[edit.element];
   const auto style = soft_break ? ParagraphBreakStyle::SoftBreak : ParagraphBreakStyle::Inherit;
   std::span<const std::vector<OfficeRun>> runs;
-  if (rich) runs = state.rich_clipboard_lines;
+  if (rich) runs = state.clipboard.rich_lines;
   if (rich || range.start != range.end || range.start != edit.selection.active) edit.typing_style.reset();
   ReplaceNestedRange(EditParagraphs(element, edit), style, range.start, range.end, text, edit.typing_style, runs);
   if (element.kind == SlideElementKind::Title) slide.title = element.PlainText();
   const auto caret = range.start + static_cast<TextOffset>(WordReplacementUtf16Length(text));
   edit.selection = {caret, caret};
-  if (typing) state.MarkTyping(edit.element, caret);
+  if (typing) state.history.MarkTyping(edit.element, caret);
   state.NotifyDocChanged();
   return true;
 }

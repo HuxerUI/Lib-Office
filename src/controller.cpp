@@ -20,11 +20,22 @@ namespace strings = huxerui_office::strings;
 using internal::DocumentText;
 
 using internal::ApplyDeltaEditPreservingRuns;
-using internal::CoalesceRuns;
-using internal::Utf16OffsetToUtf8Byte;
-using internal::Utf8ToUtf16Len;
 
 namespace internal {
+
+bool ControllerAccess::CanStepHistory(const OfficeController& ctrl, bool redo) {
+  if (const auto* edit = CellEdit(ctrl)) return edit->CanStep(redo);
+  return redo ? ctrl.CanRedo() : ctrl.CanUndo();
+}
+
+bool ControllerAccess::StepHistory(const OfficeController& ctrl, bool redo) {
+  auto& state = *ctrl.impl_;
+  if (!state.cell_edit) return redo ? ctrl.Redo() : ctrl.Undo();
+  if (!state.cell_edit->Step(redo)) return false;
+  ++state.cell_edit_revision;
+  state.NotifyUiChanged();
+  return true;
+}
 
 void ControllerAccess::BindEvents(const OfficeController& ctrl, EventEmitter events) {
   Lifecycle([impl = ctrl.impl_, events] {
@@ -58,7 +69,7 @@ void ControllerImpl::PublishNavigation() {
   if (slide_edit && (slide_edit->slide != active_slide || slide_edit->element != selected_slide_element ||
                      selected_slide_elements.size() > 1 || is_presenting || anim_preview_playing)) {
     slide_edit.reset();
-    typing_coalesce_active = false;
+    history.StopTyping();
   }
   const auto sheet = active_sheet;
   const auto slide = active_slide;
@@ -79,20 +90,19 @@ std::shared_ptr<const OfficeDocument> ControllerAccess::SharedDoc(const OfficeCo
 SaveSnapshot ControllerAccess::BeginSave(const OfficeController& ctrl) {
   auto& state = *ctrl.impl_;
   // Later keystrokes must be undoable back to this snapshot, even while the picker is open.
-  state.typing_coalesce_active = false;
-  return {state.doc, state.document_id, state.content_version, state.document_password};
+  state.history.StopTyping();
+  return {state.doc, state.history.document_id, state.history.content_version, state.document_password};
 }
 
 bool ControllerAccess::FinishSave(const OfficeController& ctrl, const SaveSnapshot& snapshot, std::string saved_name) {
   auto& state = *ctrl.impl_;
-  if (!snapshot.document || !state.doc || state.document_id != snapshot.document_id) return false;
+  if (!snapshot.document || !state.doc || state.history.document_id != snapshot.document_id) return false;
   if (!saved_name.empty() && state.display_name != saved_name) {
     state.display_name = std::move(saved_name);
     state.PublishMetaRevision();
   }
   // The file now contains this version, even if the user edited or undid changes during the write.
-  state.saved_version = snapshot.version;
-  state.saved_password = snapshot.password;
+  state.history.MarkSaved(snapshot);
   state.PublishDocumentChange(false);
   return true;
 }
@@ -144,62 +154,6 @@ void ControllerAccess::SetWordPageMetrics(const OfficeController& ctrl, std::siz
 
 } // namespace internal
 
-namespace {
-
-std::vector<OfficeRun> ExtractRunsUtf16Slice(const OfficeParagraph& p, std::size_t u16_s, std::size_t u16_e) {
-  std::vector<OfficeRun> out;
-  std::size_t pos = 0;
-  for (const auto& r : p.runs) {
-    if (r.is_deletion || r.hidden) continue;
-    const auto end = pos + Utf8ToUtf16Len(r.text);
-    if (end > u16_s && pos < u16_e) {
-      const auto from = Utf16OffsetToUtf8Byte(r.text, std::max(pos, u16_s) - pos);
-      const auto to = Utf16OffsetToUtf8Byte(r.text, std::min(end, u16_e) - pos);
-      if (from < to) out.emplace_back(r).text = r.text.substr(from, to - from);
-    }
-    pos = end;
-    if (pos >= u16_e) break;
-  }
-  CoalesceRuns(out);
-  return out;
-}
-
-bool ReplaceCellSelection(const OfficeController& controller, std::string_view text,
-                          std::span<const OfficeRun> runs = {}) {
-  const auto* edit = internal::ControllerAccess::CellEdit(controller);
-  if (!edit || edit->value.composition) return false;
-  const auto range = edit->value.selection.Range();
-  const auto& old = edit->value.text;
-  const auto first = Utf16OffsetToUtf8Byte(old, range.start);
-  const auto last = Utf16OffsetToUtf8Byte(old, range.end);
-  auto value = edit->value;
-  value.text.replace(first, last - first, text);
-  const auto end = range.start + static_cast<TextOffset>(Utf8ToUtf16Len(text));
-  value.selection = {end, end};
-  internal::CellEditBuffer next = *edit;
-  if (runs.empty() || !edit->in_grid || !edit->CanFormat()) {
-    next.Update(std::move(value));
-  } else {
-    OfficeParagraph p{.runs = edit->rich_runs};
-    if (p.runs.empty()) {
-      p.runs.push_back(edit->base_style);
-      p.runs.front().text = old;
-    }
-    auto prefix = ExtractRunsUtf16Slice(p, 0, range.start);
-    const auto suffix = ExtractRunsUtf16Slice(p, range.end, Utf8ToUtf16Len(old));
-    prefix.insert(prefix.end(), runs.begin(), runs.end());
-    prefix.insert(prefix.end(), suffix.begin(), suffix.end());
-    CoalesceRuns(prefix);
-    next.rich_runs = std::move(prefix);
-    next.typing_style.reset();
-    next.value = std::move(value);
-  }
-  internal::ControllerAccess::PublishCellEdit(controller, std::move(next));
-  return true;
-}
-
-} // namespace
-
 void Install(ApplicationContext& context) {
   print::Install(context);
   media::Install(context);
@@ -216,7 +170,7 @@ OfficeController OfficeController::CreateSession() const {
   next.impl_->meta_rev_state = impl_->meta_rev_state;
   next.impl_->doc_rev_state = impl_->doc_rev_state;
   next.impl_->ui_rev_state = impl_->ui_rev_state;
-  next.impl_->copied_sheet_range = impl_->copied_sheet_range;
+  next.impl_->clipboard.sheet_range = impl_->clipboard.sheet_range;
   return next;
 }
 
@@ -234,7 +188,7 @@ void internal::ControllerAccess::LoadDocument(const OfficeController& ctrl, Offi
   impl_->doc = std::make_shared<OfficeDocument>(std::move(doc));
   impl_->display_name = std::move(display_name);
   impl_->document_password = std::move(password);
-  impl_->ResetHistory(recovered);
+  impl_->history.Reset(true, impl_->document_password, recovered);
   impl_->selected_block = 0;
   impl_->selected_table_row = 0;
   impl_->selected_table_col = 0;
@@ -282,7 +236,7 @@ void OfficeController::Clear() const {
   impl_->streaming_pkg.reset();
   impl_->display_name.clear();
   impl_->document_password.clear();
-  impl_->ResetHistory();
+  impl_->history.Reset(false, impl_->document_password);
   impl_->search_matches.clear();
   impl_->NotifyMetaChanged();
 }
@@ -292,7 +246,7 @@ bool OfficeController::HasDocument() const { (void)impl_->ObserveMeta(); return 
 bool OfficeController::IsDirty() const {
   (void)impl_->ObserveDoc();
   if (!impl_->doc) return false;
-  if (impl_->content_version != impl_->saved_version || impl_->document_password != impl_->saved_password) return true;
+  if (impl_->history.IsDirty(impl_->document_password)) return true;
   if (!impl_->doc->AsWorkbook()) return false;
   const auto* edit = internal::ControllerAccess::CellEdit(*this);
   return edit && edit->Changed();
@@ -323,20 +277,20 @@ DocumentStats OfficeController::Stats() const {
   return impl_->cached_stats;
 }
 
-bool OfficeController::CanUndo() const { (void)impl_->ObserveDoc(); return !impl_->undo_stack.empty(); }
+bool OfficeController::CanUndo() const { return UndoCount() != 0; }
 
-bool OfficeController::CanRedo() const { (void)impl_->ObserveDoc(); return !impl_->redo_stack.empty(); }
+bool OfficeController::CanRedo() const { return RedoCount() != 0; }
 
-std::size_t OfficeController::UndoCount() const { (void)impl_->ObserveDoc(); return impl_->undo_stack.size(); }
+std::size_t OfficeController::UndoCount() const { (void)impl_->ObserveDoc(); return impl_->history.UndoCount(); }
 
-std::size_t OfficeController::RedoCount() const { (void)impl_->ObserveDoc(); return impl_->redo_stack.size(); }
+std::size_t OfficeController::RedoCount() const { (void)impl_->ObserveDoc(); return impl_->history.RedoCount(); }
 
 bool OfficeController::Undo() const {
-  return impl_->RestoreHistory(impl_->undo_stack, impl_->redo_stack);
+  return impl_->RestoreHistory(false);
 }
 
 bool OfficeController::Redo() const {
-  return impl_->RestoreHistory(impl_->redo_stack, impl_->undo_stack);
+  return impl_->RestoreHistory(true);
 }
 
 bool OfficeController::RunTransaction(const std::function<bool()>& fn) const {
@@ -345,7 +299,7 @@ bool OfficeController::RunTransaction(const std::function<bool()>& fn) const {
   // Keep the document shared until the first edit. Nested scopes also need the
   // previous history, session settings and any events queued by the outer scope.
   auto before = st;
-  ++st.transaction_depth;
+  st.history.BeginTransaction();
   try {
     if (!fn()) {
       st = std::move(before);
@@ -355,28 +309,22 @@ bool OfficeController::RunTransaction(const std::function<bool()>& fn) const {
     st = std::move(before);
     throw;
   }
-  if (--st.transaction_depth != 0) return true;
-
-  const bool doc_changed = std::exchange(st.transaction_doc_mutated, false);
-  const bool edited = std::exchange(st.transaction_edited, false);
-  const bool ui_changed = std::exchange(st.transaction_ui_mutated, false);
-  const bool meta_changed = std::exchange(st.transaction_meta_mutated, false);
-  const auto edits = std::exchange(st.transaction_cell_edits, {});
-  if (doc_changed) {
+  const auto changes = st.history.EndTransaction();
+  if (!changes) return true;
+  if (changes->doc_mutated) {
     // Restoring a history entry or changing only the password does not create another undo step.
-    if (edited && st.doc && st.document_id == before.document_id && st.content_version != before.content_version) {
-      st.typing_coalesce_active = false;
-      st.undo_stack.push_back(before.Snapshot());
-      st.CommitHistory();
+    if (changes->edited && st.doc && st.history.document_id == before.history.document_id &&
+        st.history.content_version != before.history.content_version) {
+      st.history.CommitTransaction(before.Snapshot());
     }
-    if (meta_changed) st.PublishMetaRevision();
+    if (changes->meta_mutated) st.PublishMetaRevision();
     st.PublishDocumentChange(true);
-    for (const auto& edit : edits) {
+    for (const auto& edit : changes->cell_edits) {
       st.Emit<OfficeEvents::CellEdited>(edit.row, edit.col, std::string_view(edit.input));
     }
-  } else if (meta_changed) {
+  } else if (changes->meta_mutated) {
     st.NotifyMetaChanged();
-  } else if (ui_changed) {
+  } else if (changes->ui_mutated) {
     st.NotifyUiChanged();
   }
   return true;
@@ -458,7 +406,7 @@ void OfficeController::SetDocumentPassword(std::string password) const {
   if (impl_->document_password == password) return;
   impl_->document_password = std::move(password);
   if (impl_->doc) {
-    impl_->typing_coalesce_active = false;
+    impl_->history.StopTyping();
     impl_->PublishDocumentChange(true);
   } else {
     impl_->NotifyUiChanged();
@@ -971,316 +919,6 @@ std::size_t OfficeController::ReplaceAll(std::string_view find_text, std::string
   }
   impl_->NotifyDocChanged();
   return replaced;
-}
-
-namespace {
-
-struct WordSelectionContent {
-  std::string plain;
-  std::vector<std::vector<OfficeRun>> lines;
-};
-
-WordSelectionContent ReadWordRange(const WordDocument& word, const WordSelection& selection) {
-  WordSelectionContent content;
-  auto& [plain, lines] = content;
-  const auto spans = internal::ResolveWordRange(word, selection);
-  auto newline = [&] {
-    if (!lines.empty()) plain += '\n';
-    lines.emplace_back();
-  };
-  auto append = [&](const OfficeParagraph& p, std::size_t from, std::size_t to) {
-    for (auto& run : ExtractRunsUtf16Slice(p, from, to)) {
-      plain += run.text;
-      lines.back().push_back(std::move(run));
-    }
-  };
-  const internal::WordEditSpan* previous = nullptr;
-  for (const auto& part : spans) {
-    const auto& block = word.blocks[part.first.block];
-    if (previous && previous->first.block == part.first.block && previous->row == part.row) {
-      plain += '\t';
-      lines.back().push_back(OfficeRun{.text = "\t"});
-    } else {
-      newline();
-    }
-    previous = &part;
-    if (block.kind == BlockKind::Paragraph) {
-      for (auto bi = part.first.block; bi <= part.last.block; ++bi) {
-        if (bi != part.first.block) newline();
-        const auto& p = word.blocks[bi].paragraph;
-        append(p, bi == part.first.block ? part.first.utf16 : 0,
-               bi == part.last.block ? part.last.utf16 : internal::VisibleRunLength(p.runs));
-      }
-    } else {
-      const auto& paragraphs = block.kind == BlockKind::Table ? block.table.rows[part.row].cells[part.col].paragraphs
-                                                              : block.textbox_paragraphs;
-      if (paragraphs.empty()) continue;
-      const auto [first, from] = internal::LocateParagraph(paragraphs, part.first.utf16);
-      const auto [last, to] = internal::LocateParagraph(paragraphs, part.last.utf16);
-      for (auto i = first; i <= last; ++i) {
-        if (i != first) newline();
-        const auto& p = paragraphs[i];
-        append(p, i == first ? from : 0, i == last ? to : internal::VisibleRunLength(p.runs));
-      }
-    }
-  }
-  return content;
-}
-
-} // namespace
-
-std::string internal::ControllerAccess::ReadWordSelectionText(const OfficeController& ctrl) {
-  const auto* doc = ctrl.Document();
-  const auto selection = ctrl.Word().Selection();
-  if (!doc || !doc->AsWord() || !selection.HasRange()) return {};
-  return ReadWordRange(*doc->AsWord(), selection).plain;
-}
-
-std::string OfficeController::CopySelectionText() const {
-  if (!impl_->doc) return {};
-  if (const auto& edit = impl_->cell_edit) {
-    if (edit->value.composition || edit->value.selection.IsCollapsed()) return {};
-    const auto range = edit->value.selection.Range();
-    const auto& text = edit->value.text;
-    const auto start = Utf16OffsetToUtf8Byte(text, range.start);
-    auto& clip = *impl_->copied_sheet_range;
-    clip.plain_tsv = text.substr(start, Utf16OffsetToUtf8Byte(text, range.end) - start);
-    clip.src_row = edit->position.row;
-    clip.src_col = edit->position.col;
-    clip.row_count = clip.col_count = 1;
-    OfficeCell cell;
-    std::vector<OfficeRun> runs;
-    if (edit->in_grid && !edit->rich_runs.empty()) {
-      runs = ExtractRunsUtf16Slice(OfficeParagraph{.runs = edit->rich_runs}, range.start, range.end);
-    }
-    clip.has_rich_text = !runs.empty();
-    internal::SetCellString(cell, clip.plain_tsv, std::move(runs));
-    clip.cells = {{std::move(cell)}};
-    return clip.plain_tsv;
-  }
-  if (impl_->slide_edit) {
-    const auto* paragraphs = internal::ControllerAccess::SlideParagraphs(*this);
-    if (!paragraphs || paragraphs->empty() || impl_->slide_edit->selection.IsCollapsed()) return {};
-    const auto range = impl_->slide_edit->selection.Range();
-    const auto [first, start] = internal::LocateParagraph(*paragraphs, range.start);
-    const auto [last, end] = internal::LocateParagraph(*paragraphs, range.end);
-    impl_->rich_clipboard_lines.clear();
-    impl_->rich_clipboard_plain.clear();
-    for (auto i = first; i <= last; ++i) {
-      if (i != first) impl_->rich_clipboard_plain += '\n';
-      const auto& p = (*paragraphs)[i];
-      auto runs = ExtractRunsUtf16Slice(p, i == first ? start : 0, i == last ? end : Utf8ToUtf16Len(p.PlainText()));
-      for (const auto& run : runs) impl_->rich_clipboard_plain += run.text;
-      impl_->rich_clipboard_lines.push_back(std::move(runs));
-    }
-    return impl_->rich_clipboard_plain;
-  }
-  if (const WordDocument* w = impl_->doc->AsWord()) {
-    impl_->rich_clipboard_lines.clear();
-    impl_->rich_clipboard_plain.clear();
-    if (impl_->word_selection.HasRange()) {
-      auto content = ReadWordRange(*w, impl_->word_selection);
-      impl_->rich_clipboard_lines = std::move(content.lines);
-      impl_->rich_clipboard_plain = std::move(content.plain);
-      return impl_->rich_clipboard_plain;
-    }
-    if (impl_->selected_block < w->blocks.size()) {
-      const auto& blk = w->blocks[impl_->selected_block];
-      if (blk.kind == BlockKind::Paragraph) {
-        return blk.paragraph.PlainText();
-      }
-      if (blk.kind == BlockKind::Table && impl_->selected_table_row < blk.table.rows.size() &&
-          impl_->selected_table_col < blk.table.rows[impl_->selected_table_row].cells.size()) {
-        return blk.table.rows[impl_->selected_table_row].cells[impl_->selected_table_col].PlainText();
-      }
-    }
-  } else if (const Workbook* wb = impl_->doc->AsWorkbook()) {
-    if (impl_->active_sheet < wb->sheets.size()) {
-      const auto& sh = wb->sheets[impl_->active_sheet];
-      const CellSelection sel = impl_->active_cell;
-      const std::uint32_t r0 = std::min(sel.anchor_row, sel.end_row);
-      const std::uint32_t r1 = std::max(sel.anchor_row, sel.end_row);
-      const std::uint32_t c0 = std::min(sel.anchor_col, sel.end_col);
-      const std::uint32_t c1 = std::max(sel.anchor_col, sel.end_col);
-      const std::uint32_t eff_r1 = std::min(r1, std::max(r0, std::max(sh.max_row, r0)));
-      const std::uint32_t eff_c1 = std::min(c1, std::max(c0, std::max(sh.max_col, c0)));
-      const std::uint64_t total_cells =
-          static_cast<std::uint64_t>(eff_r1 - r0 + 1) * static_cast<std::uint64_t>(eff_c1 - c0 + 1);
-      constexpr std::uint64_t kMaxCopyCells = 100'000;
-
-      auto& clip = *impl_->copied_sheet_range;
-      clip.has_rich_text = false;
-      clip.src_row = r0;
-      clip.src_col = c0;
-      if (total_cells <= kMaxCopyCells) {
-        clip.row_count = eff_r1 - r0 + 1;
-        clip.col_count = eff_c1 - c0 + 1;
-        clip.cells.assign(clip.row_count, std::vector<std::optional<OfficeCell>>(clip.col_count));
-        for (std::uint32_t r = r0; r <= eff_r1; ++r) {
-          for (std::uint32_t c = c0; c <= eff_c1; ++c) {
-            if (const OfficeCell* cell = sh.CellAt(r, c)) {
-              clip.cells[r - r0][c - c0] = *cell;
-              if (internal::HasCellRichText(*cell)) clip.has_rich_text = true;
-            }
-          }
-        }
-      } else {
-        clip.row_count = 0;
-        clip.col_count = 0;
-        clip.cells.clear();
-      }
-
-      if (r0 == r1 && c0 == c1) {
-        const OfficeCell* c = sh.CellAt(r0, c0);
-        clip.plain_tsv = c ? c->FormulaBarText() : std::string{};
-        return clip.plain_tsv;
-      }
-      if (total_cells > kMaxCopyCells) {
-        clip.plain_tsv.clear();
-        return {};
-      }
-      std::string tsv;
-      for (std::uint32_t r = r0; r <= eff_r1; ++r) {
-        if (r > r0) tsv += '\n';
-        for (std::uint32_t c = c0; c <= eff_c1; ++c) {
-          if (c > c0) tsv += '\t';
-          if (const OfficeCell* cell = sh.CellAt(r, c)) tsv += cell->DisplayText();
-        }
-      }
-      clip.plain_tsv = tsv;
-      return tsv;
-    }
-  } else if (const auto* pr = impl_->doc->AsPresentation()) {
-    if (impl_->active_slide < pr->slides.size()) {
-      return pr->slides[impl_->active_slide].title;
-    }
-  }
-  return {};
-}
-
-std::string OfficeController::CutSelectionText() const {
-  std::string copied = CopySelectionText();
-  if (!impl_->doc || copied.empty()) return copied;
-  if (impl_->cell_edit) {
-    ReplaceCellSelection(*this, {});
-    return copied;
-  }
-  if (impl_->slide_edit) {
-    internal::ControllerAccess::ReplaceSlideText(*this, impl_->slide_edit->selection.Range(), {});
-    return copied;
-  }
-  if (const WordDocument* w = impl_->doc->AsWord()) {
-    if (impl_->word_selection.HasRange()) {
-      Word().ReplaceSelection("");
-      return copied;
-    }
-    if (impl_->selected_block < w->blocks.size()) {
-      const auto& blk = w->blocks[impl_->selected_block];
-      if (blk.kind == BlockKind::Paragraph) {
-        Word().EditParagraphText(impl_->selected_block, {});
-      } else if (blk.kind == BlockKind::Table) {
-        Word().EditTableCellText(impl_->selected_block, impl_->selected_table_row, impl_->selected_table_col, {});
-      }
-    }
-  } else if (impl_->doc->AsWorkbook()) {
-    Spreadsheet().ClearActiveCell();
-  }
-  return copied;
-}
-
-bool OfficeController::PasteTextAtSelection(std::string_view text) const {
-  if (!impl_->doc || text.empty()) return false;
-  if (impl_->cell_edit) return ReplaceCellSelection(*this, text);
-  if (impl_->slide_edit) {
-    return internal::ControllerAccess::ReplaceSlideText(*this, impl_->slide_edit->selection.Range(), text);
-  }
-  if (impl_->doc->AsWord()) return Word().ReplaceSelection(text);
-  if (impl_->doc->AsWorkbook()) {
-    const bool is_tsv = (text.find('\t') != std::string_view::npos || text.find('\n') != std::string_view::npos);
-    if (!is_tsv) {
-      return impl_->WriteCell(impl_->active_cell.anchor_row, impl_->active_cell.anchor_col, text);
-    }
-    if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-    const auto& ws0 = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-    const std::uint32_t base_r = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-    const std::uint32_t base_c = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-    if (ws0.protection.enabled) {
-      const OfficeCell* anchor_cell = ws0.CellAt(base_r, base_c);
-      if (!anchor_cell || anchor_cell->locked) return false;
-    }
-    impl_->PushUndoAndDetach();
-    auto& wb = *impl_->doc->AsWorkbook();
-    auto& ws = wb.sheets[impl_->active_sheet];
-    std::uint32_t max_r = base_r;
-    std::uint32_t max_c = base_c;
-    std::size_t lp = 0;
-    std::uint32_t row_off = 0;
-    while (lp <= text.size()) {
-      const std::size_t nl = text.find('\n', lp);
-      std::string_view line = (nl == std::string_view::npos) ? text.substr(lp) : text.substr(lp, nl - lp);
-      if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-      if (nl == std::string_view::npos && line.empty() && row_off > 0) break;
-      std::size_t cp = 0;
-      std::uint32_t col_off = 0;
-      while (cp <= line.size()) {
-        const std::size_t tb = line.find('\t', cp);
-        std::string_view val = (tb == std::string_view::npos) ? line.substr(cp) : line.substr(cp, tb - cp);
-        const std::uint32_t tr = base_r + row_off;
-        const std::uint32_t tc = base_c + col_off;
-        const OfficeCell* ex = ws.CellAt(tr, tc);
-        if (!ws.protection.enabled || (ex && !ex->locked)) {
-          ws.SetCellInput(tr, tc, val);
-        }
-        max_r = std::max(max_r, tr);
-        max_c = std::max(max_c, tc);
-        if (tb == std::string_view::npos) break;
-        cp = tb + 1;
-        ++col_off;
-      }
-      if (nl == std::string_view::npos) break;
-      lp = nl + 1;
-      ++row_off;
-    }
-    wb.RecalculateFormulas();
-    impl_->active_cell = CellSelection{base_r, base_c, max_r, max_c};
-    impl_->NotifyDocChanged();
-    return true;
-  }
-  if (impl_->doc->AsPresentation()) {
-    return Presentation().EditActiveSlideBody(std::string(text));
-  }
-  return false;
-}
-
-bool OfficeController::HasRichClipboard() const {
-  (void)impl_->ObserveUi();
-  if (impl_->doc && impl_->doc->AsWorkbook()) return impl_->copied_sheet_range->has_rich_text;
-  return !impl_->rich_clipboard_lines.empty();
-}
-
-bool OfficeController::PasteRichAtSelection(std::string_view fallback_plain_text, bool plain_only) const {
-  if (!impl_->doc) return false;
-  if (!plain_only && impl_->doc->AsWorkbook() && impl_->copied_sheet_range->Matches(fallback_plain_text)) {
-    if (impl_->cell_edit) {
-      const auto& clip = *impl_->copied_sheet_range;
-      if (clip.has_rich_text && clip.row_count == 1 && clip.col_count == 1 && clip.cells.front().front()) {
-        return ReplaceCellSelection(*this, clip.plain_tsv, clip.cells.front().front()->rich_runs);
-      }
-      return PasteTextAtSelection(clip.plain_tsv);
-    }
-    return impl_->PasteCopiedSheetRange(std::nullopt);
-  }
-  const bool use_rich = !plain_only && (impl_->doc->AsWord() || impl_->slide_edit) &&
-                        !impl_->rich_clipboard_lines.empty() &&
-                        (fallback_plain_text.empty() || fallback_plain_text == impl_->rich_clipboard_plain);
-  if (!use_rich) {
-    return PasteTextAtSelection(fallback_plain_text);
-  }
-  if (impl_->slide_edit) {
-    return internal::ControllerAccess::ReplaceSlideText(*this, impl_->slide_edit->selection.Range(),
-                                                        impl_->rich_clipboard_plain, false, false, true);
-  }
-  return internal::ControllerAccess::ReplaceWordRange(*this, impl_->word_selection, impl_->rich_clipboard_plain, true);
 }
 
 OfficeResult<Bytes> OfficeController::ExportPdfToBytes(PdfExportOptions options) const {

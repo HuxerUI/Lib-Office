@@ -389,7 +389,7 @@ bool ReplaceWordSelection(internal::ControllerImpl& impl, const WordSelection& r
                       replacement.size() <= 4 && replacement.find_first_of("\r\n") == std::string_view::npos &&
                       (static_cast<unsigned char>(replacement[0]) >= 0x80 ||
                        std::isalnum(static_cast<unsigned char>(replacement[0])) != 0);
-  if (typing && impl.CanCoalesceTyping(caret.block, caret.utf16)) impl.DetachForCoalescedTyping();
+  if (typing && impl.history.CanCoalesceTyping(caret.block, caret.utf16)) impl.DetachForCoalescedTyping();
   else impl.PushUndoAndDetach();
   if (range.HasRange() || range != impl.word_selection || !rich.empty()) impl.pending_typing_style.reset();
 
@@ -417,7 +417,7 @@ bool ReplaceWordSelection(internal::ControllerImpl& impl, const WordSelection& r
   impl.selected_table_col = first.col;
   impl.word_affinity = TextAffinity::Downstream;
   impl.word_selection = collapsed();
-  if (typing) impl.MarkTyping(caret.block, caret.utf16);
+  if (typing) impl.history.MarkTyping(caret.block, caret.utf16);
   impl.NotifyDocChanged();
   return true;
 }
@@ -436,7 +436,7 @@ TextAffinity internal::ControllerAccess::WordAffinity(const OfficeController& ct
 bool internal::ControllerAccess::ReplaceWordRange(const OfficeController& ctrl, const WordSelection& selection,
                                                   std::string_view replacement, bool rich) {
   return ReplaceWordSelection(*ctrl.impl_, selection, replacement, nullptr,
-                              rich ? RichLines{ctrl.impl_->rich_clipboard_lines} : RichLines{});
+                              rich ? RichLines{ctrl.impl_->clipboard.rich_lines} : RichLines{});
 }
 
 void WordController::SetSelection(std::size_t block_index, std::size_t utf16_start,
@@ -481,7 +481,7 @@ void WordController::SetPendingTypingStyle(std::optional<OfficeRun> style) const
   if (impl_->word_selection.HasRange()) style.reset();
   if (style) style->text.clear();
   if (impl_->pending_typing_style != style) {
-    impl_->typing_coalesce_active = false;
+    impl_->history.StopTyping();
     impl_->pending_typing_style = std::move(style);
     impl_->NotifyUiChanged();
   }
@@ -2228,117 +2228,36 @@ bool WordController::ToggleChecklist() const {
   return true;
 }
 
-bool OfficeController::CopyFormatFromSelection() const {
-  if (!impl_->doc) return false;
-  if (const WordDocument* w = impl_->doc->AsWord()) {
-    if (impl_->selected_block >= w->blocks.size()) return false;
-    const auto& blk = w->blocks[impl_->selected_block];
-    if (blk.kind != BlockKind::Paragraph && blk.kind != BlockKind::Table) return false;
-    const OfficeRun r = Word().ActiveRunStyle();
-    const bool is_para = (blk.kind == BlockKind::Paragraph);
-    impl_->copied_format = {
-        .valid = true,
-        .bold = r.bold,
-        .italic = r.italic,
-        .underline = r.underline,
-        .strikethrough = r.strikethrough,
-        .font_family = r.font_family,
-        .font_size_pt = r.font_size_pt,
-        .color_rgb = r.color_rgb,
-        .highlight = r.highlight,
-        .shading_rgb = is_para ? blk.paragraph.shading_rgb : std::string{},
-        .align = is_para ? blk.paragraph.align : ParagraphAlign::Default,
-        .line_spacing = is_para ? blk.paragraph.line_spacing : 1.15,
-        .line_height = is_para ? blk.paragraph.line_height : ParagraphLineHeight{},
-    };
-    impl_->NotifyUiChanged();
-    return true;
+bool internal::ControllerImpl::ApplyCopiedWordFormat() {
+  const auto& f = clipboard.format;
+  const auto& cur = doc->AsWord()->blocks;
+  if (selected_block >= cur.size()) return false;
+  if (cur[selected_block].kind != BlockKind::Paragraph && cur[selected_block].kind != BlockKind::Table) {
+    return false;
   }
-  if (const Workbook* wb = impl_->doc->AsWorkbook()) {
-    if (impl_->active_sheet >= wb->sheets.size()) return false;
-    const OfficeCell* c = wb->sheets[impl_->active_sheet].CellAt(
-        impl_->active_cell.anchor_row, impl_->active_cell.anchor_col);
-    impl_->copied_format = {
-        .valid = true,
-        .bold = c ? c->bold : false,
-        .italic = c ? c->italic : false,
-        .underline = c ? c->underline : false,
-        .font_family = c ? c->font_family : std::string{},
-        .font_size_pt = c ? c->font_size_pt : std::nullopt,
-        .color_rgb = c ? c->text_rgb : std::string{},
-        .shading_rgb = c ? c->fill_rgb : std::string{},
-        .align = c ? c->align : ParagraphAlign::Default,
-    };
-    impl_->NotifyUiChanged();
-    return true;
+  PushUndoAndDetach();
+  auto& blocks = doc->AsWord()->blocks;
+  if (blocks[selected_block].kind == BlockKind::Paragraph && !word_selection.HasRange()) {
+    auto& p = blocks[selected_block].paragraph;
+    p.shading_rgb = f.shading_rgb;
+    p.align = f.align;
+    p.line_spacing = f.line_spacing;
+    p.line_height = f.line_height;
   }
-  return false;
-}
-
-bool OfficeController::ApplyCopiedFormatToSelection() const {
-  if (!impl_->doc || !impl_->copied_format.valid) return false;
-  const auto& f = impl_->copied_format;
-  if (impl_->doc->AsWord()) {
-    const auto& cur = impl_->doc->AsWord()->blocks;
-    if (impl_->selected_block >= cur.size()) return false;
-    if (cur[impl_->selected_block].kind != BlockKind::Paragraph && cur[impl_->selected_block].kind != BlockKind::Table) {
-      return false;
-    }
-    impl_->PushUndoAndDetach();
-    auto& blocks = impl_->doc->AsWord()->blocks;
-    if (blocks[impl_->selected_block].kind == BlockKind::Paragraph && !impl_->word_selection.HasRange()) {
-      auto& p = blocks[impl_->selected_block].paragraph;
-      p.shading_rgb = f.shading_rgb;
-      p.align = f.align;
-      p.line_spacing = f.line_spacing;
-      p.line_height = f.line_height;
-    }
-    const bool ok = MutateSelectedWordBlocks(*impl_->doc->AsWord(), impl_->word_selection, impl_->selected_block,
-                                             [&f](OfficeRun& r) {
-                                               r.bold = f.bold;
-                                               r.italic = f.italic;
-                                               r.underline = f.underline;
-                                               r.strikethrough = f.strikethrough;
-                                               r.font_family = f.font_family;
-                                               r.font_size_pt = f.font_size_pt;
-                                               r.color_rgb = f.color_rgb;
-                                               r.highlight = f.highlight;
-                                             });
-    if (!ok) { impl_->RollbackUndoDetach(); return false; }
-    impl_->NotifyDocChanged();
-    return true;
-  }
-  if (impl_->doc->AsWorkbook()) {
-    if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-    impl_->PushUndoAndDetach();
-    auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-    const std::uint32_t r0 = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-    const std::uint32_t r1 = std::max(impl_->active_cell.anchor_row, impl_->active_cell.end_row);
-    const std::uint32_t c0 = std::min(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-    const std::uint32_t c1 = std::max(impl_->active_cell.anchor_col, impl_->active_cell.end_col);
-    for (std::uint32_t r = r0; r <= r1; ++r) {
-      for (std::uint32_t c = c0; c <= c1; ++c) {
-        if (OfficeCell* cell = ws.MutableCellAt(r, c)) {
-          cell->bold = f.bold;
-          cell->italic = f.italic;
-          cell->underline = f.underline;
-          cell->font_family = f.font_family;
-          cell->font_size_pt = f.font_size_pt;
-          cell->text_rgb = f.color_rgb;
-          cell->fill_rgb = f.shading_rgb;
-          cell->align = f.align;
-        }
-      }
-    }
-    impl_->NotifyDocChanged();
-    return true;
-  }
-  return false;
-}
-
-bool OfficeController::HasCopiedFormat() const {
-  (void)impl_->ObserveUi();
-  return impl_->copied_format.valid;
+  const bool ok = MutateSelectedWordBlocks(*doc->AsWord(), word_selection, selected_block,
+                                           [&f](OfficeRun& r) {
+                                             r.bold = f.bold;
+                                             r.italic = f.italic;
+                                             r.underline = f.underline;
+                                             r.strikethrough = f.strikethrough;
+                                             r.font_family = f.font_family;
+                                             r.font_size_pt = f.font_size_pt;
+                                             r.color_rgb = f.color_rgb;
+                                             r.highlight = f.highlight;
+                                           });
+  if (!ok) { RollbackUndoDetach(); return false; }
+  NotifyDocChanged();
+  return true;
 }
 
 bool WordController::SetPageSize(double width_pt, double height_pt) const {

@@ -1150,8 +1150,8 @@ bool internal::ControllerImpl::WriteCell(std::uint32_t row, std::uint32_t col, s
   }
   std::string committed(input);
   NotifyDocChanged();
-  if (transaction_depth > 0) {
-    transaction_cell_edits.push_back({row, col, std::move(committed)});
+  if (history.InTransaction()) {
+    history.pending.cell_edits.push_back({row, col, std::move(committed)});
   } else {
     Emit<OfficeEvents::CellEdited>(row, col, std::string_view(committed));
   }
@@ -1714,29 +1714,33 @@ std::vector<OfficeRun> internal::CellEditBuffer::PreviewRuns() const {
   return std::move(preview.rich_runs);
 }
 
-void ControllerAccess::PublishCellEdit(const OfficeController& ctrl, CellEditBuffer next) {
-  auto& state = *ctrl.impl_;
-  if (!state.cell_edit) return;
-  auto& edit = *state.cell_edit;
-  if (edit.original_runs.empty() && next.rich_runs.size() == 1) {
+bool internal::CellEditSession::Publish(CellEditBuffer next) {
+  if (original_runs.empty() && next.rich_runs.size() == 1) {
     auto style = next.rich_runs.front();
     style.text.clear();
     if (style == next.base_style) next.rich_runs.clear();
   }
-  if (edit.Confirmed().text != next.Confirmed().text || edit.rich_runs != next.rich_runs ||
-      edit.overwrites_rich_text != next.overwrites_rich_text) {
-    CellEditBuffer previous = edit;
+  const bool changed = Confirmed().text != next.Confirmed().text || rich_runs != next.rich_runs ||
+      overwrites_rich_text != next.overwrites_rich_text;
+  if (changed) {
+    CellEditBuffer previous = *this;
     if (previous.before_composition) {
       previous.value = std::move(*previous.before_composition);
       previous.before_composition.reset();
       previous.composition_target.reset();
     }
-    edit.undo.push_back(std::move(previous));
-    if (edit.undo.size() > ControllerImpl::kMaxHistory) edit.undo.erase(edit.undo.begin());
-    edit.redo.clear();
-    ++state.cell_edit_revision;
+    undo.push_back(std::move(previous));
+    if (undo.size() > DocumentHistory::kMaxHistory) undo.erase(undo.begin());
+    redo.clear();
   }
-  static_cast<CellEditBuffer&>(edit) = std::move(next);
+  static_cast<CellEditBuffer&>(*this) = std::move(next);
+  return changed;
+}
+
+void ControllerAccess::PublishCellEdit(const OfficeController& ctrl, CellEditBuffer next) {
+  auto& state = *ctrl.impl_;
+  if (!state.cell_edit) return;
+  if (state.cell_edit->Publish(std::move(next))) ++state.cell_edit_revision;
   state.NotifyUiChanged();
 }
 
@@ -1778,24 +1782,17 @@ void ControllerAccess::UpdateCellEdit(const OfficeController& ctrl, TextEditingV
   PublishCellEdit(ctrl, std::move(next));
 }
 
-bool ControllerAccess::CanStepHistory(const OfficeController& ctrl, bool redo) {
-  const auto* edit = CellEdit(ctrl);
-  if (!edit) return redo ? ctrl.CanRedo() : ctrl.CanUndo();
-  return !edit->value.composition && !(redo ? edit->redo : edit->undo).empty();
+bool internal::CellEditSession::CanStep(bool forward) const {
+  return !value.composition && !(forward ? redo : undo).empty();
 }
 
-bool ControllerAccess::StepHistory(const OfficeController& ctrl, bool redo) {
-  auto& state = *ctrl.impl_;
-  if (!state.cell_edit) return redo ? ctrl.Redo() : ctrl.Undo();
-  auto& edit = *state.cell_edit;
-  auto& source = redo ? edit.redo : edit.undo;
-  if (edit.value.composition || source.empty()) return false;
-  auto& current = static_cast<CellEditBuffer&>(edit);
-  (redo ? edit.undo : edit.redo).push_back(std::move(current));
+bool internal::CellEditSession::Step(bool forward) {
+  if (!CanStep(forward)) return false;
+  auto& source = forward ? redo : undo;
+  auto& current = static_cast<CellEditBuffer&>(*this);
+  (forward ? undo : redo).push_back(std::move(current));
   current = std::move(source.back());
   source.pop_back();
-  ++state.cell_edit_revision;
-  state.NotifyUiChanged();
   return true;
 }
 
@@ -2439,7 +2436,7 @@ std::vector<std::vector<std::string>> SplitTsvGrid(std::string_view text) {
 } // namespace
 
 bool internal::ControllerImpl::PasteCopiedSheetRange(std::optional<PasteMode> mode) {
-  const auto& clip = *copied_sheet_range;
+  const auto& clip = *clipboard.sheet_range;
   if (!doc || !doc->AsWorkbook() || active_sheet >= doc->AsWorkbook()->sheets.size() || clip.cells.empty()) return false;
   const bool transpose = mode == PasteMode::Transpose;
   const bool copy_style = !mode || transpose || mode == PasteMode::Format;
@@ -2497,7 +2494,7 @@ bool SpreadsheetController::PasteSpecial(std::string_view clipboard_text, PasteM
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-  if (impl_->copied_sheet_range->Matches(clipboard_text)) return impl_->PasteCopiedSheetRange(mode);
+  if (impl_->clipboard.sheet_range->Matches(clipboard_text)) return impl_->PasteCopiedSheetRange(mode);
   if (mode == PasteMode::Format) return OfficeController(impl_).ApplyCopiedFormatToSelection();
   if (mode == PasteMode::Transpose) {
     const auto base_r = std::min(impl_->active_cell.anchor_row, impl_->active_cell.end_row);

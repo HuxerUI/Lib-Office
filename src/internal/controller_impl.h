@@ -1,14 +1,14 @@
 #pragma once
 
+#include "internal/clipboard.h"
 #include "internal/controller_access.h"
+#include "internal/document_history.h"
 
 #include <huxerui/office/view.h>
 #include <huxerui/state.h>
 #include <huxerui/text_input.h>
 
 #include <algorithm>
-#include <atomic>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -41,42 +41,8 @@ struct ControllerImpl {
   std::shared_ptr<OfficePackage> streaming_pkg;
   std::string display_name;
   std::string document_password;
-  std::uint64_t document_id = 0;
-  std::uint64_t content_version = 0;
-  std::uint64_t saved_version = 0;
-  std::string saved_password;
-
-  struct HistoryEntry {
-    std::shared_ptr<OfficeDocument> doc;
-    std::uint64_t version;
-    WordSelection selection;
-    TextAffinity affinity;
-    std::size_t block;
-    std::size_t row;
-    std::size_t col;
-    std::optional<SlideTextEdit> slide_edit;
-    std::optional<OfficeRun> pending_typing_style;
-  };
-
-  std::vector<HistoryEntry> undo_stack;
-  std::vector<HistoryEntry> redo_stack;
-  static constexpr std::size_t kMaxHistory = 200;
-  std::size_t transaction_depth = 0;
-  bool transaction_doc_mutated = false;
-  bool transaction_edited = false;
-  bool transaction_ui_mutated = false;
-  bool transaction_meta_mutated = false;
-  struct CellEdit {
-    std::uint32_t row;
-    std::uint32_t col;
-    std::string input;
-  };
-  std::vector<CellEdit> transaction_cell_edits;
-  bool typing_coalesce_active = false;
-  std::size_t typing_coalesce_block = 0;
-  std::size_t typing_coalesce_utf16 = 0;
-  std::chrono::steady_clock::time_point typing_coalesce_time{};
-
+  DocumentHistory history;
+  OfficeClipboard clipboard;
   float zoom = 1.0F;
 
   std::string search_query;
@@ -100,24 +66,7 @@ struct ControllerImpl {
   HeaderFooterEditTarget hf_edit_target = HeaderFooterEditTarget::None;
   bool typing_caret_mode = false;
   std::optional<OfficeRun> pending_typing_style;
-  std::vector<std::vector<OfficeRun>> rich_clipboard_lines;
-  std::string rich_clipboard_plain;
-
-  struct CopiedSheetRange {
-    std::uint32_t src_row = 1;
-    std::uint32_t src_col = 1;
-    std::uint32_t row_count = 0;
-    std::uint32_t col_count = 0;
-    std::vector<std::vector<std::optional<OfficeCell>>> cells;
-    std::string plain_tsv;
-    bool has_rich_text = false;
-
-    bool Matches(std::string_view text) const {
-      return row_count && col_count && (text.empty() || text == plain_tsv);
-    }
-  };
-
-  std::shared_ptr<CopiedSheetRange> copied_sheet_range = std::make_shared<CopiedSheetRange>();
+  bool ApplyCopiedWordFormat();
 
   bool PasteCopiedSheetRange(std::optional<PasteMode> mode);
 
@@ -156,22 +105,6 @@ struct ControllerImpl {
   bool ribbon_collapsed = false;
   bool format_painter_locked = false;
   std::vector<RecentDocumentEntry> recent_docs;
-
-  struct CopiedFormat {
-    bool valid = false;
-    bool bold = false;
-    bool italic = false;
-    bool underline = false;
-    bool strikethrough = false;
-    std::string font_family;
-    std::optional<double> font_size_pt;
-    std::string color_rgb;
-    std::string highlight;
-    std::string shading_rgb;
-    ParagraphAlign align = ParagraphAlign::Default;
-    double line_spacing = 1.15;
-    ParagraphLineHeight line_height;
-  } copied_format;
 
   // Derived caches invalidated only on document mutation
   mutable DocumentStats cached_stats;
@@ -221,48 +154,24 @@ struct ControllerImpl {
   }
 
   void NotifyUiChanged() {
-    if (transaction_depth > 0) {
-      transaction_ui_mutated = true;
+    if (history.InTransaction()) {
+      history.pending.ui_mutated = true;
       return;
     }
     PublishUiRevision();
     PublishNavigation();
   }
 
-  // UI revisions also advance on navigation and history restores. Content identities must survive both,
-  // and must never be reused after a history branch, a reload or a rolled-back transaction.
-  static std::uint64_t NextVersion() {
-    static std::atomic<std::uint64_t> next{1};
-    return next.fetch_add(1, std::memory_order_relaxed);
-  }
-
-  void ResetHistory(bool recovered = false) {
-    undo_stack.clear();
-    redo_stack.clear();
-    typing_coalesce_active = false;
-    document_id = doc ? NextVersion() : 0;
-    content_version = document_id;
-    saved_version = recovered ? 0 : content_version;
-    saved_password = document_password;
-  }
-
-  void CommitHistory() {
-    if (undo_stack.size() > kMaxHistory) undo_stack.erase(undo_stack.begin());
-    redo_stack.clear();
-  }
-
   void NotifyDocChanged(std::optional<std::size_t> focus_match = std::nullopt) {
-    content_version = NextVersion();
-    if (transaction_depth == 0) CommitHistory();
-    else transaction_edited = true;
+    history.RecordEdit();
     PublishDocumentChange(true, focus_match);
   }
 
   void PublishDocumentChange(bool content_changed, std::optional<std::size_t> focus_match = std::nullopt) {
     InvalidateDocCaches();
-    if (transaction_depth > 0) {
-      if (content_changed) transaction_doc_mutated = true;
-      else transaction_meta_mutated = true;
+    if (history.InTransaction()) {
+      if (content_changed) history.pending.doc_mutated = true;
+      else history.pending.meta_mutated = true;
       return;
     }
     if (content_changed && !search_query.empty()) {
@@ -284,8 +193,8 @@ struct ControllerImpl {
 
   void NotifyMetaChanged() {
     InvalidateDocCaches();
-    if (transaction_depth > 0) {
-      transaction_meta_mutated = true;
+    if (history.InTransaction()) {
+      history.pending.meta_mutated = true;
       return;
     }
     PublishMetaRevision();
@@ -318,7 +227,7 @@ struct ControllerImpl {
 
   void ResetWordTyping() {
     pending_typing_style.reset();
-    typing_coalesce_active = false;
+    history.StopTyping();
   }
 
   void FocusWordBlock(std::size_t block) {
@@ -329,28 +238,24 @@ struct ControllerImpl {
     ResetWordTyping();
   }
 
-  HistoryEntry Snapshot() const {
-    return {doc, content_version, word_selection, word_affinity, selected_block, selected_table_row,
+  DocumentHistory::HistoryEntry Snapshot() const {
+    return {doc, history.content_version, word_selection, word_affinity, selected_block, selected_table_row,
             selected_table_col, slide_edit, pending_typing_style};
   }
 
-  bool RestoreHistory(std::vector<HistoryEntry>& source, std::vector<HistoryEntry>& destination) {
-    if (source.empty() || !doc) return false;
-    typing_coalesce_active = false;
-    destination.push_back(Snapshot());
-    auto entry = std::move(source.back());
-    source.pop_back();
-    doc = std::move(entry.doc);
-    content_version = entry.version;
+  bool RestoreHistory(bool redo) {
+    auto entry = history.Step(Snapshot(), redo);
+    if (!entry) return false;
+    doc = std::move(entry->doc);
     if (doc->AsWord()) {
-      word_selection = entry.selection;
-      word_affinity = entry.affinity;
-      selected_block = entry.block;
-      selected_table_row = entry.row;
-      selected_table_col = entry.col;
-      pending_typing_style = std::move(entry.pending_typing_style);
+      word_selection = entry->selection;
+      word_affinity = entry->affinity;
+      selected_block = entry->block;
+      selected_table_row = entry->row;
+      selected_table_col = entry->col;
+      pending_typing_style = std::move(entry->pending_typing_style);
     } else if (doc->AsPresentation()) {
-      slide_edit = std::move(entry.slide_edit);
+      slide_edit = std::move(entry->slide_edit);
       if (slide_edit) {
         active_slide = slide_edit->slide;
         selected_slide_element = slide_edit->element;
@@ -359,21 +264,6 @@ struct ControllerImpl {
     }
     PublishDocumentChange(true);
     return true;
-  }
-
-  bool CanCoalesceTyping(std::size_t block, std::size_t utf16) const {
-    if (!typing_coalesce_active || undo_stack.empty()) return false;
-    if (block != typing_coalesce_block || utf16 != typing_coalesce_utf16) return false;
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - typing_coalesce_time);
-    return elapsed.count() >= 0 && elapsed.count() <= 650;
-  }
-
-  void MarkTyping(std::size_t block, std::size_t utf16) {
-    typing_coalesce_active = true;
-    typing_coalesce_block = block;
-    typing_coalesce_utf16 = utf16;
-    typing_coalesce_time = std::chrono::steady_clock::now();
   }
 
   void DetachForCoalescedTyping() {
@@ -385,23 +275,21 @@ struct ControllerImpl {
 
   void PushUndoAndDetach(bool keep_slide_edit = false) {
     if (!doc) return;
-    typing_coalesce_active = false;
-    if (transaction_depth > 0) {
+    history.StopTyping();
+    if (history.InTransaction()) {
       // Only a successful command calls NotifyDocChanged and commits the edit.
       if (doc.use_count() > 1) {
         doc = std::make_shared<OfficeDocument>(*doc);
       }
       return;
     }
-    undo_stack.push_back(Snapshot());
+    history.Push(Snapshot());
     if (!keep_slide_edit) slide_edit.reset();
     doc = std::make_shared<OfficeDocument>(*doc);
   }
 
   void RollbackUndoDetach() {
-    if (transaction_depth > 0 || undo_stack.empty()) return;
-    doc = std::move(undo_stack.back().doc);
-    undo_stack.pop_back();
+    history.Rollback(doc);
   }
 
   void RefreshSearch() {

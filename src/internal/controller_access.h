@@ -69,6 +69,12 @@ struct CellEditSession : CellEditBuffer {
     return overwrites_rich_text || Confirmed().text != original_text || rich_runs != original_runs;
   }
 
+  bool Publish(CellEditBuffer next);
+
+  bool CanStep(bool forward) const;
+
+  bool Step(bool forward);
+
   bool CanFormat() const;
 
   OfficeRun ActiveStyle() const;
