@@ -483,6 +483,46 @@ TEST_CASE_METHOD(FileActions, "An imported contract, a CSV report and a presenta
   CHECK(pages->AsPresentation()->slides.back().NotesText() == "Reminder");
 }
 
+TEST_CASE_METHOD(FileActions, "Losing the source directory leaves Save As available without redirecting a sibling",
+                 "[scenario][clear][A11-08]") {
+  const auto parent = root.Child("source");
+  REQUIRE(parent.CreateDirectories());
+  const auto source = parent.Child("report.docx");
+  const auto sibling = root.Child("report.docx");
+  const auto target = root.Child("recovered.docx");
+  REQUIRE(OfficeDocument::CreateWord("Source").Save(source).Succeeded());
+  REQUIRE(OfficeDocument::CreateWord("Sibling").Save(sibling).Succeeded());
+  const auto original = sibling.ReadBytes();
+  REQUIRE(original.Succeeded());
+  Open(source);
+  Open(sibling);
+  Drain();
+  REQUIRE(actions.session.Tabs().size() == 2);
+  const auto tab = actions.session.Tabs().front();
+  REQUIRE(tab.controller.Word().AddParagraph("Unsaved"));
+  REQUIRE(parent.DeleteRecursively());
+  REQUIRE(parent.WriteString("Occupied"));
+  actions.Save(tab.id);
+  Finish(tab);
+  CHECK(tab.controller.IsDirty());
+  CHECK(actions.session.Find(tab.id)->LocalSource() == source);
+  actions.save_file = [&](File file, SaveFileOptions) -> Task<SaveFileResult> {
+    REQUIRE(target.WriteBytes(file.ReadBytes().Value()));
+    co_return SaveFileResult{true, io::MakeLocalFileReference(target, true)};
+  };
+  actions.Save(tab.id, true);
+  Finish(tab);
+  CHECK_FALSE(tab.controller.IsDirty());
+  CHECK(actions.session.Find(tab.id)->LocalSource() == target);
+  CHECK(actions.session.Tabs().back().LocalSource() == sibling);
+  const auto unchanged = sibling.ReadBytes();
+  REQUIRE(unchanged.Succeeded());
+  CHECK((unchanged.Value() == original.Value()));
+  const auto reopened = OfficeDocument::Open(target);
+  REQUIRE(reopened.Succeeded());
+  CHECK(reopened->AsWord()->blocks.back().paragraph.PlainText() == "Unsaved");
+}
+
 TEST_CASE_METHOD(FileActions, "A password-protected workbook supports unprotecting cells and exporting before direct save",
                  "[scenario][clear][A11-06]") {
   auto file = root.Child("locked.xlsx");
@@ -578,6 +618,20 @@ TEST_CASE_METHOD(FileActions, "Staging and picker errors release the save guard 
   Finish(tab);
   CHECK_FALSE(tab.controller.IsDirty());
   CHECK(attempts == 2);
+}
+
+TEST_CASE_METHOD(FileActions, "An unavailable printer leaves the workbook and its save point alone",
+                 "[scenario][clear][A09-03]") {
+  const auto tab = New(DocumentFormat::Xlsx);
+  actions.print_service.reset();
+  REQUIRE(tab.controller.Spreadsheet().EditCell(1, 1, "Print me"));
+  actions.Print(tab.controller);
+  ui.Pump();
+  REQUIRE(actions.status_toast->has_value());
+  CHECK(actions.status_toast->value().label == app::strings::toast_print_unavailable);
+  CHECK(tab.controller.IsDirty());
+  REQUIRE(tab.controller.Undo());
+  CHECK_FALSE(tab.controller.IsDirty());
 }
 
 TEST_CASE_METHOD(FileActions, "PDF export follows its initiating tab without moving its save point",

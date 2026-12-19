@@ -185,8 +185,14 @@ TEST_CASE("Print and PDF preparation commit the active spreadsheet draft", "[cle
 TEST_CASE("Desktop and compact title menus create and select the same document kinds", "[clear][title]") {
   static std::optional<DocumentActions> host;
   static bool compact;
+  static int opens;
+  opens = 0;
   Application application([]() -> View {
     host = UseDocumentActions();
+    host->pick_file = [](FilePickerFilter) -> Task<std::optional<FileReference>> {
+      ++opens;
+      co_return std::nullopt;
+    };
     if (host->session.Tabs().empty()) host->Create(DocumentFormat::Docx);
     ShellPanels panels{UseState(false), UseState(false), UseState(false)};
     const auto mode = compact ? OfficeThemeMode::Dark : OfficeThemeMode::Light;
@@ -389,8 +395,14 @@ TEST_CASE("Both locales keep the demo files editable after saving and reopening"
 TEST_CASE("Shell shortcuts follow the active format and respect modal dialogs",
           "[scenario][clear][A05-07][A07-01][A07-02][A07-04][A10-07]") {
   static std::optional<DocumentActions> host;
+  static int opens;
+  opens = 0;
   Application application([]() -> View {
     host = UseDocumentActions();
+    host->pick_file = [](FilePickerFilter) -> Task<std::optional<FileReference>> {
+      ++opens;
+      co_return std::nullopt;
+    };
     if (host->session.Tabs().empty()) host->Create(DocumentFormat::Docx);
     return OfficeShell(*host, ShellPanels{UseState(false), UseState(false), UseState(false)});
   }, {.show_debug_overlay = false, .application_hooks = {office::Install, InstallFileActivation}});
@@ -400,6 +412,10 @@ TEST_CASE("Shell shortcuts follow the active format and respect modal dialogs",
   const auto session = actions.session;
   const auto first = session.Tabs().front();
   REQUIRE(first.controller.Word().AddParagraph("Kept across tabs"));
+  ui.PressKey(Key::O, {.control = true});
+  ui.Pump();
+  CHECK(opens == 1);
+  REQUIRE(session.Tabs().size() == 1);
   for (auto format : {DocumentFormat::Docx, DocumentFormat::Xlsx, DocumentFormat::Pptx}) {
     if (format != DocumentFormat::Docx) actions.Create(format);
     ui.Pump();
@@ -470,6 +486,17 @@ TEST_CASE("An idle workspace creates its localized tabs once across resize, them
     CHECK(session.ActiveIndex() == 0);
     CHECK_FALSE(ctrl.IsDirty());
   }
+  ui.SetWindowMetrics({.viewport = {390, 800}});
+  ui.Pump();
+  session.Activate(before[1].id);
+  ui.Pump();
+  CHECK(session.ActiveIndex() == 1);
+  REQUIRE(before[1].controller.Spreadsheet().EditCell(1, 1, "Only Excel"));
+  CHECK_FALSE(before[0].controller.IsDirty());
+  ui.SetWindowMetrics({.viewport = {1380, 800}});
+  ui.Pump();
+  REQUIRE(before[1].controller.Undo());
+  session.Activate(before[0].id);
   panels->inspector = false;
   ui.Pump();
   for (bool shift : {false, true}) {
