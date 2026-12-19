@@ -15,6 +15,14 @@ enum class WordRulerHandle {
   LeftMargin, RightMargin, TopMargin, BottomMargin, FirstLine, LeftIndent, RightIndent,
 };
 
+enum class SlideTextToggle { None, Bold, Italic, Underline, Bullets };
+
+struct SlideTextStyle {
+  OfficeRun run;
+  ParagraphAlign align = ParagraphAlign::Left;
+  bool bullets = false;
+};
+
 struct SlideTextEdit {
   std::size_t slide = 0;
   std::size_t element = 0;
@@ -33,7 +41,12 @@ struct ControllerAccess {
   static const std::vector<OfficeParagraph>* SlideParagraphs(const OfficeController& ctrl);
 
   static bool ReplaceSlideText(const OfficeController& ctrl, TextRange range, std::string_view text,
-                               bool soft_break = false, bool typing = false);
+                               bool soft_break = false, bool typing = false, bool rich = false);
+
+  static SlideTextStyle ActiveSlideStyle(const OfficeController& ctrl);
+
+  static bool FormatSlideText(const OfficeController& ctrl, SlideTextToggle toggle,
+                              const SlideElementStyle& style = {});
 
   static void BindEvents(const OfficeController& ctrl, EventEmitter events);
 

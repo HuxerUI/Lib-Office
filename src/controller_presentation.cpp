@@ -147,6 +147,30 @@ bool PresentationController::AddTable(std::size_t rows, std::size_t cols) const 
   return true;
 }
 
+namespace {
+
+void ReplaceParagraphText(std::vector<OfficeParagraph>& paragraphs, std::string_view text) {
+  std::string old;
+  for (std::size_t i = 0; i < paragraphs.size(); ++i) {
+    if (i) old += '\n';
+    old += paragraphs[i].PlainText();
+  }
+  if (old == text && !paragraphs.empty()) return;
+  std::size_t prefix = 0;
+  while (prefix < old.size() && prefix < text.size() && old[prefix] == text[prefix]) ++prefix;
+  const auto continuation = [](char c) { return (static_cast<unsigned char>(c) & 0xC0) == 0x80; };
+  while (prefix && prefix < old.size() && continuation(old[prefix])) --prefix;
+  std::size_t a = old.size(), b = text.size();
+  while (a > prefix && b > prefix && old[a - 1] == text[b - 1]) { --a; --b; }
+  while (a < old.size() && continuation(old[a])) { ++a; ++b; }
+  const std::string_view before(old);
+  internal::ReplaceNestedRange(paragraphs, internal::ParagraphBreakStyle::Inherit,
+                               internal::Utf8ToUtf16Len(before.substr(0, prefix)),
+                               internal::Utf8ToUtf16Len(before.substr(0, a)), text.substr(prefix, b - prefix), {});
+}
+
+} // namespace
+
 bool PresentationController::EditActiveTableCell(std::size_t element_index, std::size_t row, std::size_t col,
                                                  std::string text) const {
   if (!impl_->doc || !impl_->doc->AsPresentation()) return false;
@@ -156,14 +180,11 @@ bool PresentationController::EditActiveTableCell(std::size_t element_index, std:
   if (element_index >= cur_els.size() || !cur_els[element_index].table) return false;
   const auto& cur_tbl = *cur_els[element_index].table;
   if (row >= cur_tbl.rows.size() || col >= cur_tbl.rows[row].cells.size()) return false;
-  if (cur_tbl.rows[row].cells[col].PlainText() == text) return false;
+  const auto& original = cur_tbl.rows[row].cells[col];
+  if (original.is_merged_continuation || original.PlainText() == text) return false;
   impl_->PushUndoAndDetach();
   auto& cell = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index].table->rows[row].cells[col];
-  if (cell.paragraphs.empty()) cell.paragraphs.emplace_back();
-  cell.paragraphs.resize(1);
-  OfficeRun base = cell.paragraphs[0].runs.empty() ? OfficeRun{} : cell.paragraphs[0].runs.front();
-  base.text = std::move(text);
-  cell.paragraphs[0].runs = {std::move(base)};
+  ReplaceParagraphText(cell.paragraphs, text);
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;
@@ -1102,6 +1123,11 @@ void ControllerAccess::SetSlideEdit(const OfficeController& ctrl, std::optional<
   state.NotifyUiChanged();
 }
 
+static auto& EditParagraphs(auto& element, const SlideTextEdit& edit) {
+  if (edit.cell) return element.table->rows[edit.cell->first].cells[edit.cell->second].paragraphs;
+  return element.paragraphs;
+}
+
 const std::vector<OfficeParagraph>* ControllerAccess::SlideParagraphs(const OfficeController& ctrl) {
   const auto& edit = SlideEdit(ctrl);
   const auto* doc = ctrl.Document();
@@ -1109,11 +1135,18 @@ const std::vector<OfficeParagraph>* ControllerAccess::SlideParagraphs(const Offi
   if (!edit || !deck || edit->slide >= deck->slides.size()) return nullptr;
   const auto& elements = deck->slides[edit->slide].elements;
   if (edit->element >= elements.size()) return nullptr;
-  return &elements[edit->element].paragraphs;
+  const auto& element = elements[edit->element];
+  if (edit->cell) {
+    const auto [r, c] = *edit->cell;
+    if (!element.table || r >= element.table->rows.size()) return nullptr;
+    const auto& cells = element.table->rows[r].cells;
+    if (c >= cells.size() || cells[c].is_merged_continuation) return nullptr;
+  }
+  return &EditParagraphs(element, *edit);
 }
 
 bool ControllerAccess::ReplaceSlideText(const OfficeController& ctrl, TextRange range, std::string_view text,
-                                        bool soft_break, bool typing) {
+                                        bool soft_break, bool typing, bool rich) {
   auto& state = *ctrl.impl_;
   if (!SlideParagraphs(ctrl) || range.start < 0 || range.start > range.end) return false;
   if (range.start == range.end && text.empty()) return true;
@@ -1124,11 +1157,99 @@ bool ControllerAccess::ReplaceSlideText(const OfficeController& ctrl, TextRange 
   auto& slide = state.doc->AsPresentation()->slides[edit.slide];
   auto& element = slide.elements[edit.element];
   const auto style = soft_break ? ParagraphBreakStyle::SoftBreak : ParagraphBreakStyle::Inherit;
-  ReplaceNestedRange(element.paragraphs, style, range.start, range.end, text, edit.typing_style);
+  std::span<const std::vector<OfficeRun>> runs;
+  if (rich) runs = state.rich_clipboard_lines;
+  ReplaceNestedRange(EditParagraphs(element, edit), style, range.start, range.end, text, edit.typing_style, runs);
+  if (rich) edit.typing_style.reset();
   if (element.kind == SlideElementKind::Title) slide.title = element.PlainText();
   const auto caret = range.start + static_cast<TextOffset>(WordReplacementUtf16Length(text));
   edit.selection = {caret, caret};
   if (typing) state.MarkTyping(edit.element, caret);
+  state.dirty = true;
+  state.NotifyDocChanged();
+  return true;
+}
+
+SlideTextStyle ControllerAccess::ActiveSlideStyle(const OfficeController& ctrl) {
+  SlideTextStyle result;
+  const auto* doc = ctrl.Document();
+  const auto* deck = doc ? doc->AsPresentation() : nullptr;
+  const auto slide = ctrl.Presentation().ActiveSlideIndex();
+  const auto index = ctrl.Presentation().SelectedElementIndex();
+  if (!index || !deck || slide >= deck->slides.size() || *index >= deck->slides[slide].elements.size()) return result;
+  const auto& element = deck->slides[slide].elements[*index];
+  result.align = element.align;
+  const auto& edit = SlideEdit(ctrl);
+  const auto* paragraphs = edit ? SlideParagraphs(ctrl) : &element.paragraphs;
+  if (paragraphs && !paragraphs->empty()) {
+    const auto [i, offset] = LocateParagraph(*paragraphs, edit ? edit->selection.Range().start : 0);
+    const auto& paragraph = (*paragraphs)[i];
+    if (edit && paragraph.align != ParagraphAlign::Default) result.align = paragraph.align;
+    result.bullets = paragraph.list.has_value();
+    const auto probe = edit && edit->selection.IsCollapsed() && offset ? offset - 1 : offset;
+    result.run = SampleRunAtParagraphOffset(paragraph, probe);
+  }
+  if (edit && edit->typing_style) result.run = *edit->typing_style;
+  if (result.run.color_rgb.empty()) result.run.color_rgb = element.text_rgb;
+  if (!result.run.font_size_pt) result.run.font_size_pt = element.font_size_pt;
+  return result;
+}
+
+bool ControllerAccess::FormatSlideText(const OfficeController& ctrl, SlideTextToggle toggle,
+                                       const SlideElementStyle& style) {
+  auto& state = *ctrl.impl_;
+  if (!state.slide_edit) {
+    const auto ppt = ctrl.Presentation();
+    switch (toggle) {
+      case SlideTextToggle::Bold: return ppt.ToggleSelectedElementBold();
+      case SlideTextToggle::Italic: return ppt.ToggleSelectedElementItalic();
+      case SlideTextToggle::Underline: return ppt.ToggleSelectedElementUnderline();
+      case SlideTextToggle::Bullets: return ppt.ToggleSelectedElementBullets(false);
+      case SlideTextToggle::None:
+        const auto index = ppt.SelectedElementIndex();
+        return index && ppt.StyleElement(*index, style);
+    }
+  }
+  if (!SlideParagraphs(ctrl)) return false;
+  const auto current = ActiveSlideStyle(ctrl);
+  auto change = [&](OfficeRun& run) {
+    if (toggle == SlideTextToggle::Bold) run.bold = !current.run.bold;
+    if (toggle == SlideTextToggle::Italic) run.italic = !current.run.italic;
+    if (toggle == SlideTextToggle::Underline) run.underline = !current.run.underline;
+    if (style.text_rgb) run.color_rgb = *style.text_rgb;
+    if (style.font_size_pt) run.font_size_pt = std::clamp(*style.font_size_pt, 1.0, 400.0);
+  };
+  auto edit = *state.slide_edit;
+  const auto range = edit.selection.Range();
+  const bool paragraph_style = style.align || toggle == SlideTextToggle::Bullets;
+  if (!paragraph_style && edit.selection.IsCollapsed()) {
+    edit.typing_style = current.run;
+    edit.typing_style->text.clear();
+    change(*edit.typing_style);
+    SetSlideEdit(ctrl, std::move(edit));
+    return true;
+  }
+
+  state.PushUndoAndDetach(true);
+  auto& element = state.doc->AsPresentation()->slides[edit.slide].elements[edit.element];
+  auto& paragraphs = EditParagraphs(element, edit);
+  if (paragraphs.empty()) paragraphs.emplace_back();
+  const auto [first, start] = LocateParagraph(paragraphs, range.start);
+  const auto [last, end] = LocateParagraph(paragraphs, range.end);
+  for (auto i = first; i <= last; ++i) {
+    if (first != last && i == last && !end) break;
+    auto& paragraph = paragraphs[i];
+    if (style.align) paragraph.align = *style.align;
+    if (toggle == SlideTextToggle::Bullets) {
+      if (current.bullets) paragraph.list.reset();
+      else paragraph.list = ListInfo{.marker = "\xE2\x80\xA2"};
+    }
+    if (!paragraph_style) {
+      const auto from = i == first ? start : 0;
+      const auto to = i == last ? end : Utf8ToUtf16Len(paragraph.PlainText());
+      if (from < to) MutateRunRange(paragraph, from, to, true, change);
+    }
+  }
   state.dirty = true;
   state.NotifyDocChanged();
   return true;
@@ -1169,34 +1290,7 @@ bool PresentationController::EditElementText(std::size_t element_index, std::str
   if (el.kind == SlideElementKind::Title) {
     sl.title = text;
   }
-  const std::vector<OfficeParagraph> prev_paras = std::move(el.paragraphs);
-  const OfficeRun fallback_run = (!prev_paras.empty() && !prev_paras.front().runs.empty())
-      ? prev_paras.front().runs.front()
-      : OfficeRun{};
-  const auto prev_list = !prev_paras.empty() ? prev_paras.front().list : std::nullopt;
-  el.paragraphs.clear();
-  std::size_t p = 0;
-  std::size_t line_idx = 0;
-  while (p <= text.size()) {
-    const std::size_t nl = text.find('\n', p);
-    std::string line = (nl == std::string::npos) ? text.substr(p) : text.substr(p, nl - p);
-    if (!line.empty() && line.back() == '\r') line.pop_back();
-    if (line_idx < prev_paras.size()) {
-      OfficeParagraph para = prev_paras[line_idx];
-      internal::ApplyDeltaEditPreservingRuns(para, line);
-      el.paragraphs.push_back(std::move(para));
-    } else {
-      OfficeParagraph para;
-      para.list = prev_list;
-      OfficeRun nr = fallback_run;
-      nr.text = std::move(line);
-      para.runs.push_back(std::move(nr));
-      el.paragraphs.push_back(std::move(para));
-    }
-    ++line_idx;
-    if (nl == std::string::npos) break;
-    p = nl + 1;
-  }
+  ReplaceParagraphText(el.paragraphs, text);
   impl_->dirty = true;
   impl_->NotifyDocChanged();
   return true;

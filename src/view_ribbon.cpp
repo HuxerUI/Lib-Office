@@ -1226,6 +1226,7 @@ View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks 
           *sel_el < doc->AsPresentation()->slides[controller.Presentation().ActiveSlideIndex()].elements.size()) {
         const auto& el = doc->AsPresentation()->slides[controller.Presentation().ActiveSlideIndex()].elements[*sel_el];
         const std::size_t ei = *sel_el;
+        const auto text_style = ControllerAccess::ActiveSlideStyle(controller);
         groups.Add(RibbonGroup(
             Column {
               Row {
@@ -1241,23 +1242,23 @@ View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks 
                                            });
                     }),
                 FontColorSplitBtn(
-                    el.text_rgb.empty() ? pal.ink : ParseHexColor(el.text_rgb, pal.ink),
+                    text_style.run.color_rgb.empty() ? pal.ink : ParseHexColor(text_style.run.color_rgb, pal.ink),
                     pal, shape_stroke_anchor,
-                    [popup, shape_stroke_anchor, pal, cur = el.text_rgb, controller, ei,
+                    [popup, shape_stroke_anchor, pal, cur = text_style.run.color_rgb, controller,
                      clr = Tr(strings::menu_auto_color), th = Tr(strings::color_theme), st = Tr(strings::color_standard)] {
                       ShowOfficeColorPopup(popup, shape_stroke_anchor, pal, cur, clr, th, st,
-                                           [controller, ei](std::string hex) {
-                                             controller.Presentation().StyleElement(ei, {.text_rgb = std::move(hex)});
+                                           [controller](std::string hex) {
+                                             ControllerAccess::FormatSlideText(controller, SlideTextToggle::None, {.text_rgb = std::move(hex)});
                                            });
                     }),
-                MiniToggle("B", pal, !el.paragraphs.empty() && !el.paragraphs.front().runs.empty() && el.paragraphs.front().runs.front().bold,
+                MiniToggle("B", pal, text_style.run.bold,
                            true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                           [controller] { controller.Presentation().ToggleSelectedElementBold(); }, 22.0F),
-                MiniToggle("I", pal, !el.paragraphs.empty() && !el.paragraphs.front().runs.empty() && el.paragraphs.front().runs.front().italic,
+                           [controller] { ControllerAccess::FormatSlideText(controller, SlideTextToggle::Bold); }, 22.0F),
+                MiniToggle("I", pal, text_style.run.italic,
                            true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
-                           [controller] { controller.Presentation().ToggleSelectedElementItalic(); }, 22.0F),
-                MiniIconToggle(IconKind::BulletList, pal, !el.paragraphs.empty() && el.paragraphs.front().list.has_value(), true,
-                               [controller] { controller.Presentation().ToggleSelectedElementBullets(false); }, 22.0F),
+                           [controller] { ControllerAccess::FormatSlideText(controller, SlideTextToggle::Italic); }, 22.0F),
+                MiniIconToggle(IconKind::BulletList, pal, text_style.bullets, true,
+                               [controller] { ControllerAccess::FormatSlideText(controller, SlideTextToggle::Bullets); }, 22.0F),
                 MiniToggle(Tr(strings::btn_shadow), pal, el.has_shadow, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
                            [controller, next = !el.has_shadow] { controller.Presentation().SetSelectedElementAppearance({.has_shadow = next}); }, 44.0F),
                 MiniToggle(Tr(strings::btn_dashed), pal, el.dashed_stroke, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
@@ -1274,22 +1275,22 @@ View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks 
                            }, 54.0F),
               }.With(Spacing(3.0F)),
               Row {
-                MiniIconToggle(IconKind::AlignLeft, pal, el.align == ParagraphAlign::Left, true,
-                               [controller, ei] { controller.Presentation().StyleElement(ei, {.align = ParagraphAlign::Left}); }, 22.0F),
-                MiniIconToggle(IconKind::AlignCenter, pal, el.align == ParagraphAlign::Center, true,
-                               [controller, ei] { controller.Presentation().StyleElement(ei, {.align = ParagraphAlign::Center}); }, 22.0F),
-                MiniIconToggle(IconKind::AlignRight, pal, el.align == ParagraphAlign::Right, true,
-                               [controller, ei] { controller.Presentation().StyleElement(ei, {.align = ParagraphAlign::Right}); }, 22.0F),
+                MiniIconToggle(IconKind::AlignLeft, pal, text_style.align == ParagraphAlign::Left, true,
+                               [controller] { ControllerAccess::FormatSlideText(controller, SlideTextToggle::None, {.align = ParagraphAlign::Left}); }, 22.0F),
+                MiniIconToggle(IconKind::AlignCenter, pal, text_style.align == ParagraphAlign::Center, true,
+                               [controller] { ControllerAccess::FormatSlideText(controller, SlideTextToggle::None, {.align = ParagraphAlign::Center}); }, 22.0F),
+                MiniIconToggle(IconKind::AlignRight, pal, text_style.align == ParagraphAlign::Right, true,
+                               [controller] { ControllerAccess::FormatSlideText(controller, SlideTextToggle::None, {.align = ParagraphAlign::Right}); }, 22.0F),
                 MiniToggle("A+", pal, false, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-                           [controller, ei, cur_fs = el.font_size_pt.value_or(15.0)] {
-                             controller.Presentation().StyleElement(ei, {.font_size_pt = cur_fs + 2.0});
+                           [controller, cur_fs = text_style.run.font_size_pt.value_or(15.0)] {
+                             ControllerAccess::FormatSlideText(controller, SlideTextToggle::None, {.font_size_pt = cur_fs + 2.0});
                            }, 24.0F),
                 MiniToggle("A-", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
-                           [controller, ei, cur_fs = el.font_size_pt.value_or(15.0)] {
-                             controller.Presentation().StyleElement(ei, {.font_size_pt = cur_fs - 2.0});
+                           [controller, cur_fs = text_style.run.font_size_pt.value_or(15.0)] {
+                             ControllerAccess::FormatSlideText(controller, SlideTextToggle::None, {.font_size_pt = cur_fs - 2.0});
                            }, 24.0F),
               }.With(Spacing(2.0F)),
-            }.With(Spacing(4.0F)),
+            }.With(PreventFocusChange{}, Spacing(4.0F)),
             Tr(strings::btn_shapes), pal));
 
         groups.Add(RibbonGroup(

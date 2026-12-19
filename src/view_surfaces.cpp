@@ -2008,7 +2008,7 @@ View SlideStageView(OfficeController controller, bool editable) {
     }});
     items.push_back({.label = l_paste, .shortcut = "Ctrl+V", .icon = IconKind::Paste, .on_select = [controller, app_handle] {
       if (auto cb = app_handle.Clipboard(); cb && cb->SupportsSynchronousText()) {
-        if (auto sys = cb->ReadText(); sys && !sys->empty()) controller.PasteTextAtSelection(*sys);
+        if (auto sys = cb->ReadText(); sys && !sys->empty()) controller.PasteRichAtSelection(*sys, false);
       }
     }});
     items.push_back({.is_divider = true});

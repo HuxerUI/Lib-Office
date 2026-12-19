@@ -3,6 +3,8 @@
 #include "internal/rich_text.h"
 #include "internal/text_util.h"
 
+#include <huxerui/clipboard.h>
+
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -374,7 +376,10 @@ TextInputConfiguration SlideTextClient::Configuration() const {
 }
 
 TextInputState SlideTextClient::State() const {
-  return {session_, revision_, content_revision_, Selection(), composition_ ? std::optional{composition_->current} : std::nullopt};
+  // Commands from the toolbar can change the document before the next geometry pass.
+  // Publish a selection and composition from the same layout snapshot as the text.
+  if (!layout_) return {session_, revision_, content_revision_};
+  return {session_, revision_, content_revision_, layout_->selection.value_or(TextSelection{}), layout_->composition};
 }
 
 TextInputState SlideTextClient::BeginTextInput(TextInputSessionId session) {
@@ -397,7 +402,7 @@ TextInputContext SlideTextClient::QueryTextInputContext(TextInputSessionId id, T
   const auto& text = layout_->Text();
   const auto first = Utf16OffsetToUtf8Byte(text, start);
   return {TextInputResultCode::Ok, id, start, layout_->Length(),
-          text.substr(first, Utf16OffsetToUtf8Byte(text, end) - first), Selection(), State().composition};
+          text.substr(first, Utf16OffsetToUtf8Byte(text, end) - first), State().selection, State().composition};
 }
 
 TextInputGeometry SlideTextClient::QueryTextInputGeometry(TextInputSessionId id, TextRange range) const {
@@ -547,6 +552,12 @@ TextInputKeyResult SlideTextClient::HandleTextKey(const KeyEvent& event) {
   auto range = sel.Range();
   const bool ctrl = event.modifiers.control || event.modifiers.meta;
   const bool shift = event.modifiers.shift;
+  if (ctrl && (event.key == Key::B || event.key == Key::I || event.key == Key::U)) {
+    const auto toggle = event.key == Key::B ? SlideTextToggle::Bold :
+                        event.key == Key::I ? SlideTextToggle::Italic : SlideTextToggle::Underline;
+    ControllerAccess::FormatSlideText(controller_, toggle);
+    return Result::Handled;
+  }
   if (ctrl && event.key == Key::A) {
     Select({0, layout_->Length()});
     return Result::Handled;
@@ -599,6 +610,34 @@ TextInputKeyResult SlideTextClient::HandleTextKey(const KeyEvent& event) {
   }
   Select({shift ? sel.anchor : pos.offset, pos.offset, pos.affinity});
   return Result::Handled;
+}
+
+TextEditingActionStatus SlideTextClient::GetTextEditingActionStatus(TextEditingAction action, const Clipboard& cb) const {
+  using Status = TextEditingActionStatus;
+  if (!Active() || composition_) return Status::Disabled;
+  if (action == TextEditingAction::SelectAll) return layout_->Length() ? Status::Handle : Status::Disabled;
+  if (action == TextEditingAction::Paste) return cb.SupportsSynchronousText() ? Status::Handle : Status::UseDefault;
+  return Selection().IsCollapsed() ? Status::Disabled : Status::Handle;
+}
+
+void SlideTextClient::PerformTextEditingAction(TextEditingAction action, const Clipboard& cb) {
+  if (GetTextEditingActionStatus(action, cb) != TextEditingActionStatus::Handle) return;
+  if (action == TextEditingAction::SelectAll) {
+    Select({0, layout_->Length()});
+    return;
+  }
+  if (action == TextEditingAction::Paste) {
+    const auto text = cb.ReadText();
+    if (!text || text->empty() || !controller_.PasteRichAtSelection(*text, false)) return;
+  } else {
+    const auto text = controller_.CopySelectionText();
+    if (text.empty() || !cb.WriteText(text) || action != TextEditingAction::Cut) return;
+    Replace(Selection().Range(), {});
+    return;
+  }
+  if (const auto* paragraphs = ControllerAccess::SlideParagraphs(controller_)) layout_->Reflow(*paragraphs);
+  ++content_revision_;
+  Update();
 }
 
 bool SlideTextClient::ClearSelection() {

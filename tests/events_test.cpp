@@ -1105,6 +1105,117 @@ TEST_CASE("In-place slide editing preserves runs, IME state and undo selection",
   CHECK(slide().elements.empty());
 }
 
+TEST_CASE("Slide run formatting follows the selection and rich clipboard", "[ui][presentation][slide_text]") {
+  Application app(RichSlideStage);
+  UiTest ui(app, {.viewport = {1020, 620}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const auto bounds = ui.Find(UiSelector::Key("office.slide.stage")).One().bounds;
+  const float scale = bounds.width / static_cast<float>(editor.Document()->AsPresentation()->slide_width_pt);
+  ui.TapAt({bounds.x + 370 * scale, bounds.y + 210 * scale}, {.device_kind = PointerDeviceKind::Mouse});
+  ui.PressKey(Key::F2);
+  ui.Pump();
+  auto select = [&](TextSelection selection) {
+    REQUIRE(ui.ActiveTextInput());
+    const auto result = ui.SendTextInput({ui.ActiveTextInput()->session_id,
+        {{.kind = TextInputCommandKind::SetSelection, .selection_after = selection}}});
+    REQUIRE(result.result_code == TextInputResultCode::Ok);
+    ui.Pump();
+  };
+  auto paragraph = []() -> const OfficeParagraph& {
+    return editor.Document()->AsPresentation()->slides.front().elements.front().paragraphs.front();
+  };
+  select({4, 1});
+  ui.PressKey(Key::U, {.control = true});
+  ui.Pump();
+  REQUIRE(paragraph().runs.size() == 4);
+  CHECK_FALSE(paragraph().runs.front().underline);
+  CHECK(paragraph().runs[1].underline);
+  CHECK(paragraph().runs[1].text == "lph");
+  CHECK_FALSE(paragraph().runs[2].underline);
+  CHECK(paragraph().runs.back().hyperlink == "#guide");
+  CHECK(editor.CopySelectionText() == "lph");
+  select({10, 10});
+  REQUIRE(editor.PasteRichAtSelection("lph", false));
+  ui.Pump();
+  CHECK(paragraph().runs.back().underline);
+  CHECK(paragraph().runs.back().bold);
+  CHECK(paragraph().runs.back().hyperlink.empty());
+  select({10, 13});
+  CHECK(editor.CutSelectionText() == "lph");
+  ui.Pump();
+  CHECK(paragraph().PlainText() == "Alpha Beta");
+  select({0, 0});
+  ui.PressKey(Key::I, {.control = true});
+  ui.Pump();
+  CHECK_FALSE(paragraph().runs.front().italic);
+  REQUIRE(editor.PasteTextAtSelection("A"));
+  ui.Pump();
+  CHECK(paragraph().runs.front().italic);
+  CHECK(paragraph().runs.front().text == "A");
+  CHECK(paragraph().runs.back().hyperlink == "#guide");
+}
+
+TEST_CASE("Merged slide cells edit in place without flattening runs", "[ui][presentation][slide_text]") {
+  Application app([]() -> View {
+    editor = UseOfficeController();
+    if (!editor.Document()) {
+      auto deck = OfficeDocument::CreatePresentation();
+      auto& slide = deck.AsPresentation()->slides.front();
+      SlideElement table;
+      table.kind = SlideElementKind::Table;
+      table.x_pt = 80;
+      table.y_pt = 100;
+      table.width_pt = 640;
+      table.height_pt = 220;
+      auto& rows = table.table.emplace().rows;
+      rows.resize(2);
+      for (auto& row : rows) {
+        row.min_height_pt = 110;
+        row.cells.resize(2);
+      }
+      rows[0].cells[0].col_span = 2;
+      rows[0].cells[0].paragraphs = {{.runs = {{.text = "One", .bold = true}, {.text = " Two", .italic = true}}}};
+      rows[0].cells[1].is_merged_continuation = true;
+      rows[1].cells[1].paragraphs = {{.runs = {{.text = "Keep"}}}};
+      slide.elements = {std::move(table)};
+      editor.Load(std::move(deck));
+    }
+    return SlideStageView(editor);
+  });
+  UiTest ui(app, {.viewport = {1020, 620}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const auto bounds = ui.Find(UiSelector::Key("office.slide.stage")).One().bounds;
+  const float scale = bounds.width / static_cast<float>(editor.Document()->AsPresentation()->slide_width_pt);
+  const Point point{bounds.x + 600 * scale, bounds.y + 155 * scale};
+  ui.TapAt(point, {.device_kind = PointerDeviceKind::Mouse});
+  ui.TapAt(point, {.device_kind = PointerDeviceKind::Mouse});
+  ui.Pump();
+  REQUIRE(ui.ActiveTextInput());
+  CHECK_FALSE(ui.Find(UiSelector::Type<TextField>()).Exists());
+  CHECK(ui.ActiveTextInput()->selection.active == 7);
+  REQUIRE(editor.PasteTextAtSelection("!"));
+  ui.Pump();
+  ui.PressKey(Key::Enter);
+  ui.Pump();
+  REQUIRE(editor.PasteTextAtSelection("More"));
+  ui.Pump();
+  auto table = []() -> const OfficeTable& {
+    return *editor.Document()->AsPresentation()->slides.front().elements.front().table;
+  };
+  const auto& cell = table().rows.front().cells.front();
+  REQUIRE(cell.paragraphs.size() == 2);
+  CHECK(cell.paragraphs.front().PlainText() == "One Two!");
+  CHECK(cell.paragraphs.front().runs.front().bold);
+  CHECK(cell.paragraphs.front().runs.back().italic);
+  CHECK(cell.paragraphs.back().PlainText() == "More");
+  CHECK(table().rows[1].cells[1].PlainText() == "Keep");
+  CHECK(table().rows[0].cells[1].is_merged_continuation);
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  REQUIRE(ui.ActiveTextInput());
+  CHECK(table().rows.front().cells.front().paragraphs.back().PlainText().empty());
+}
+
 void TestPptInlineEditCaretClickAndTypingRegression() {
   auto deck = OfficeDocument::CreatePresentation("InlineDeck");
   auto& pres = *deck.AsPresentation();

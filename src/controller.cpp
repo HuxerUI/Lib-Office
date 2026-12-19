@@ -244,6 +244,7 @@ OfficeResult<void> OfficeController::LoadStreamingPackage(std::shared_ptr<Office
 }
 
 void OfficeController::Clear() const {
+  impl_->slide_edit.reset();
   impl_->doc.reset();
   impl_->streaming_pkg.reset();
   impl_->display_name.clear();
@@ -919,6 +920,23 @@ std::size_t OfficeController::ReplaceAll(std::string_view find_text, std::string
 
 std::string OfficeController::CopySelectionText() const {
   if (!impl_->doc) return {};
+  if (impl_->slide_edit) {
+    const auto* paragraphs = internal::ControllerAccess::SlideParagraphs(*this);
+    if (!paragraphs || paragraphs->empty() || impl_->slide_edit->selection.IsCollapsed()) return {};
+    const auto range = impl_->slide_edit->selection.Range();
+    const auto [first, start] = internal::LocateParagraph(*paragraphs, range.start);
+    const auto [last, end] = internal::LocateParagraph(*paragraphs, range.end);
+    impl_->rich_clipboard_lines.clear();
+    impl_->rich_clipboard_plain.clear();
+    for (auto i = first; i <= last; ++i) {
+      if (i != first) impl_->rich_clipboard_plain += '\n';
+      const auto& p = (*paragraphs)[i];
+      auto runs = ExtractRunsUtf16Slice(p, i == first ? start : 0, i == last ? end : Utf8ToUtf16Len(p.PlainText()));
+      for (const auto& run : runs) impl_->rich_clipboard_plain += run.text;
+      impl_->rich_clipboard_lines.push_back(std::move(runs));
+    }
+    return impl_->rich_clipboard_plain;
+  }
   if (const WordDocument* w = impl_->doc->AsWord()) {
     impl_->rich_clipboard_lines.clear();
     impl_->rich_clipboard_plain.clear();
@@ -1081,6 +1099,10 @@ std::string OfficeController::CopySelectionText() const {
 std::string OfficeController::CutSelectionText() const {
   std::string copied = CopySelectionText();
   if (!impl_->doc || copied.empty()) return copied;
+  if (impl_->slide_edit) {
+    internal::ControllerAccess::ReplaceSlideText(*this, impl_->slide_edit->selection.Range(), {});
+    return copied;
+  }
   if (const WordDocument* w = impl_->doc->AsWord()) {
     if (impl_->word_selection.in_table_cell && impl_->word_selection.HasRange() &&
         impl_->word_selection.anchor_block == impl_->word_selection.focus_block &&
@@ -1143,6 +1165,9 @@ std::string OfficeController::CutSelectionText() const {
 
 bool OfficeController::PasteTextAtSelection(std::string_view text) const {
   if (!impl_->doc || text.empty()) return false;
+  if (impl_->slide_edit) {
+    return internal::ControllerAccess::ReplaceSlideText(*this, impl_->slide_edit->selection.Range(), text);
+  }
   if (const WordDocument* w = impl_->doc->AsWord()) {
     if (impl_->selected_block < w->blocks.size()) {
       const auto& blk = w->blocks[impl_->selected_block];
@@ -1230,11 +1255,15 @@ bool OfficeController::HasRichClipboard() const {
 
 bool OfficeController::PasteRichAtSelection(std::string_view fallback_plain_text, bool plain_only) const {
   if (!impl_->doc) return false;
-  const bool use_rich = !plain_only && impl_->doc->AsWord() != nullptr &&
+  const bool use_rich = !plain_only && (impl_->doc->AsWord() || impl_->slide_edit) &&
                         !impl_->rich_clipboard_lines.empty() &&
                         (fallback_plain_text.empty() || fallback_plain_text == impl_->rich_clipboard_plain);
   if (!use_rich) {
     return PasteTextAtSelection(fallback_plain_text);
+  }
+  if (impl_->slide_edit) {
+    return internal::ControllerAccess::ReplaceSlideText(*this, impl_->slide_edit->selection.Range(),
+                                                        impl_->rich_clipboard_plain, false, false, true);
   }
   const auto& cur_blocks = impl_->doc->AsWord()->blocks;
   if (impl_->selected_block >= cur_blocks.size()) return false;

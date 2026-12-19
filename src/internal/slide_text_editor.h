@@ -6,6 +6,7 @@
 #include <huxerui/paint.h>
 #include <huxerui/text_input.h>
 
+#include <map>
 #include <span>
 
 namespace huxerui::office::internal {
@@ -78,11 +79,22 @@ private:
   std::vector<std::pair<Rect, std::string>> links_;
 };
 
-struct SlideTextScene {
-  std::vector<std::shared_ptr<SlideTextLayout>> elements;
+using SlideCell = std::pair<std::size_t, std::size_t>;
 
-  std::shared_ptr<SlideTextLayout> Find(std::size_t index) const {
-    return index < elements.size() ? elements[index] : nullptr;
+struct SlideElementText {
+  std::shared_ptr<SlideTextLayout> body;
+  std::map<SlideCell, std::shared_ptr<SlideTextLayout>> cells;
+};
+
+struct SlideTextScene {
+  std::vector<SlideElementText> elements;
+
+  std::shared_ptr<SlideTextLayout> Find(std::size_t index, std::optional<SlideCell> cell = {}) const {
+    if (index >= elements.size()) return {};
+    const auto& item = elements[index];
+    if (!cell) return item.body;
+    const auto it = item.cells.find(*cell);
+    return it == item.cells.end() ? nullptr : it->second;
   }
 };
 
@@ -119,6 +131,10 @@ public:
   TextInputPositionResult QueryTextInputPosition(TextInputSessionId id, Point point) const override;
 
   TextInputKeyResult HandleTextKey(const KeyEvent& event) override;
+
+  TextEditingActionStatus GetTextEditingActionStatus(TextEditingAction action, const Clipboard& cb) const override;
+
+  void PerformTextEditingAction(TextEditingAction action, const Clipboard& cb) override;
 
   bool ClearSelection() override;
 

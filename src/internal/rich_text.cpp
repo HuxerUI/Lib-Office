@@ -274,16 +274,23 @@ std::pair<std::size_t, std::size_t> LocateParagraph(const std::vector<OfficePara
 }
 
 void ReplaceNestedRange(std::vector<OfficeParagraph>& paragraphs, ParagraphBreakStyle style_mode, std::size_t start,
-                        std::size_t end, std::string_view replacement, const std::optional<OfficeRun>& pending_style) {
+                        std::size_t end, std::string_view replacement, const std::optional<OfficeRun>& pending_style,
+                        std::span<const std::vector<OfficeRun>> rich) {
   if (paragraphs.empty()) paragraphs.emplace_back();
   const auto [first, from] = LocateParagraph(paragraphs, start);
   const auto [last, to] = LocateParagraph(paragraphs, end);
   const auto byte_offset = Utf16OffsetToUtf8Byte(paragraphs[first].PlainText(), from);
   auto [prefix, caret_style] = BuildRunPrefix(paragraphs[first], byte_offset, style_mode, pending_style);
+  if (start != end && !pending_style &&
+      (style_mode == ParagraphBreakStyle::Inherit || style_mode == ParagraphBreakStyle::SoftBreak)) {
+    caret_style = SampleRunAtParagraphOffset(paragraphs[first], from);
+    caret_style.text.clear();
+  }
   auto suffix = BuildRunSuffix(paragraphs[last], to);
   const auto lines = style_mode == ParagraphBreakStyle::SoftBreak
                          ? std::vector<std::string_view>{replacement} : SplitWordLines(replacement);
 
+  const auto count = rich.empty() ? lines.size() : rich.size();
   OfficeParagraph next;
   if (style_mode == ParagraphBreakStyle::Inherit) {
     next = paragraphs[first];
@@ -293,15 +300,17 @@ void ReplaceNestedRange(std::vector<OfficeParagraph>& paragraphs, ParagraphBreak
   }
   paragraphs.erase(paragraphs.begin() + static_cast<std::ptrdiff_t>(first + 1),
                    paragraphs.begin() + static_cast<std::ptrdiff_t>(last + 1));
-  paragraphs.insert(paragraphs.begin() + static_cast<std::ptrdiff_t>(first + 1), lines.size() - 1, next);
+  paragraphs.insert(paragraphs.begin() + static_cast<std::ptrdiff_t>(first + 1), count - 1, next);
   paragraphs[first].runs = std::move(prefix);
-  for (std::size_t i = 0; i < lines.size(); ++i) {
+  for (std::size_t i = 0; i < count; ++i) {
     auto& paragraph = paragraphs[first + i];
-    if (!lines[i].empty() || (style_mode == ParagraphBreakStyle::Inherit && paragraph.runs.empty())) {
+    if (!rich.empty()) {
+      paragraph.runs.insert(paragraph.runs.end(), rich[i].begin(), rich[i].end());
+    } else if (!lines[i].empty() || (style_mode == ParagraphBreakStyle::Inherit && paragraph.runs.empty())) {
       paragraph.runs.push_back(caret_style);
       paragraph.runs.back().text = lines[i];
     }
-    if (i + 1 == lines.size()) {
+    if (i + 1 == count) {
       for (auto& run : suffix) paragraph.runs.push_back(std::move(run));
     }
     CoalesceRuns(paragraph.runs);

@@ -977,13 +977,14 @@ View OfficeInspectorView(OfficeController controller) {
         if (sel_el && *sel_el < slide.elements.size()) {
           const auto& el = slide.elements[*sel_el];
           const std::size_t ei = *sel_el;
+          const auto text_style = ControllerAccess::ActiveSlideStyle(controller);
           prop_rows.Add(Row {
-            MiniToggle("B", pal, false, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
-                       [pctrl] { pctrl.ToggleSelectedElementBold(); }, 32.0F),
-            MiniToggle("I", pal, false, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
-                       [pctrl] { pctrl.ToggleSelectedElementItalic(); }, 32.0F),
-            MiniToggle("U", pal, false, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
-                       [pctrl] { pctrl.ToggleSelectedElementUnderline(); }, 32.0F),
+            MiniToggle("B", pal, text_style.run.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
+                       [controller] { ControllerAccess::FormatSlideText(controller, SlideTextToggle::Bold); }, 32.0F).With(PreventFocusChange{}),
+            MiniToggle("I", pal, text_style.run.italic, true, FontWeight::Regular, FontSlant::Italic, TextDecoration::None,
+                       [controller] { ControllerAccess::FormatSlideText(controller, SlideTextToggle::Italic); }, 32.0F).With(PreventFocusChange{}),
+            MiniToggle("U", pal, text_style.run.underline, true, FontWeight::Regular, FontSlant::Normal, TextDecoration::Underline,
+                       [controller] { ControllerAccess::FormatSlideText(controller, SlideTextToggle::Underline); }, 32.0F).With(PreventFocusChange{}),
             MiniToggle("-15°", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
                        [pctrl] { pctrl.RotateSelectedElementsBy(-15.0); }, 42.0F),
             MiniToggle("+15°", pal, false, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,

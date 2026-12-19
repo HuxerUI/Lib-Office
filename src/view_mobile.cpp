@@ -105,24 +105,11 @@ ActiveTextStyleState ReadActiveTextStyle(const OfficeController& ctrl) {
       }
     }
   } else if (fmt == DocumentFormat::Pptx) {
-    st.font_size_pt = 18.0;
-    const OfficeDocument* doc = ctrl.Document();
-    const Presentation* pres = doc ? doc->AsPresentation() : nullptr;
-    const std::size_t sli = ctrl.Presentation().ActiveSlideIndex();
-    const auto el_idx = ctrl.Presentation().SelectedElementIndex();
-    if (pres && sli < pres->slides.size() && el_idx.has_value() && *el_idx < pres->slides[sli].elements.size()) {
-      const SlideElement& el = pres->slides[sli].elements[*el_idx];
-      if (el.font_size_pt.has_value()) st.font_size_pt = *el.font_size_pt;
-      if (!el.paragraphs.empty() && !el.paragraphs[0].runs.empty()) {
-        const OfficeRun& r = el.paragraphs[0].runs[0];
-        st.bold = r.bold;
-        st.italic = r.italic;
-        st.underline = r.underline;
-        if (!el.font_size_pt.has_value() && r.font_size_pt.has_value()) {
-          st.font_size_pt = *r.font_size_pt;
-        }
-      }
-    }
+    const auto style = ControllerAccess::ActiveSlideStyle(ctrl);
+    st.font_size_pt = style.run.font_size_pt.value_or(18.0);
+    st.bold = style.run.bold;
+    st.italic = style.run.italic;
+    st.underline = style.run.underline;
   }
   return st;
 }
@@ -139,9 +126,9 @@ void ApplyTextFormatToggle(const OfficeController& ctrl, int kind) {
     else if (kind == 1) ctrl.Spreadsheet().ToggleActiveCellItalic();
     else if (kind == 2) ctrl.Spreadsheet().ToggleActiveCellUnderline();
   } else if (fmt == DocumentFormat::Pptx) {
-    if (kind == 0) ctrl.Presentation().ToggleSelectedElementBold();
-    else if (kind == 1) ctrl.Presentation().ToggleSelectedElementItalic();
-    else if (kind == 2) ctrl.Presentation().ToggleSelectedElementUnderline();
+    if (kind == 0) ControllerAccess::FormatSlideText(ctrl, SlideTextToggle::Bold);
+    else if (kind == 1) ControllerAccess::FormatSlideText(ctrl, SlideTextToggle::Italic);
+    else if (kind == 2) ControllerAccess::FormatSlideText(ctrl, SlideTextToggle::Underline);
   }
 }
 
@@ -153,9 +140,7 @@ void ApplyFontSizeDelta(const OfficeController& ctrl, double delta) {
   } else if (fmt == DocumentFormat::Xlsx) {
     ctrl.Spreadsheet().SetActiveCellFontSize(std::clamp(cur + delta, 8.0, 72.0));
   } else if (fmt == DocumentFormat::Pptx) {
-    if (const auto el = ctrl.Presentation().SelectedElementIndex()) {
-      ctrl.Presentation().StyleElement(*el, SlideElementStyle{.font_size_pt = std::clamp(cur + delta, 10.0, 96.0)});
-    }
+    ControllerAccess::FormatSlideText(ctrl, SlideTextToggle::None, {.font_size_pt = std::clamp(cur + delta, 10.0, 96.0)});
   }
 }
 
@@ -166,9 +151,7 @@ void ApplyTextColorHex(const OfficeController& ctrl, std::string rgb) {
   } else if (fmt == DocumentFormat::Xlsx) {
     ctrl.Spreadsheet().SetActiveCellTextColor(std::move(rgb));
   } else if (fmt == DocumentFormat::Pptx) {
-    if (const auto el = ctrl.Presentation().SelectedElementIndex()) {
-      ctrl.Presentation().StyleElement(*el, SlideElementStyle{.text_rgb = std::move(rgb)});
-    }
+    ControllerAccess::FormatSlideText(ctrl, SlideTextToggle::None, {.text_rgb = std::move(rgb)});
   }
 }
 
@@ -179,9 +162,7 @@ void ApplyAlign(const OfficeController& ctrl, ParagraphAlign align) {
   } else if (fmt == DocumentFormat::Xlsx) {
     ctrl.Spreadsheet().SetActiveCellAlign(align);
   } else if (fmt == DocumentFormat::Pptx) {
-    if (const auto el = ctrl.Presentation().SelectedElementIndex()) {
-      ctrl.Presentation().StyleElement(*el, SlideElementStyle{.align = align});
-    }
+    ControllerAccess::FormatSlideText(ctrl, SlideTextToggle::None, {.align = align});
   }
 }
 

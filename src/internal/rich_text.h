@@ -3,6 +3,7 @@
 #include <huxerui/office/model.h>
 
 #include <functional>
+#include <span>
 #include <utility>
 
 namespace huxerui::office::internal {
@@ -34,6 +35,7 @@ std::pair<std::size_t, std::size_t> LocateParagraph(const std::vector<OfficePara
 // Offsets refer to visible UTF-16 text, counting one separator between paragraphs.
 void ReplaceNestedRange(std::vector<OfficeParagraph>& paragraphs, ParagraphBreakStyle style_mode,
                         std::size_t start, std::size_t end, std::string_view replacement,
-                        const std::optional<OfficeRun>& pending_style);
+                        const std::optional<OfficeRun>& pending_style,
+                        std::span<const std::vector<OfficeRun>> rich = {});
 
 } // namespace huxerui::office::internal
