@@ -595,4 +595,37 @@ TEST_CASE("Fractional dates in either Excel epoch reopen on the same calendar da
   }
 }
 
+TEST_CASE("Array outputs respect merged cells on both recalculation passes", "[scenario][spreadsheet][X03-05]") {
+  OfficeController ctrl(OfficeDocument::CreateWorkbook());
+  const auto grid = ctrl.Spreadsheet();
+  const auto sheet = [&]() -> const Worksheet& { return ctrl.Document()->AsWorkbook()->sheets.front(); };
+  REQUIRE(grid.EditCell(1, 5, "=SEQUENCE(2,1)"));
+  grid.SelectRange({{2, 2}, {2, 3}});
+  REQUIRE(grid.ToggleMergeAndCenterSelection());
+  REQUIRE(grid.EditCell(1, 1, "=SEQUENCE(2,2)"));
+  const auto blocked = [&] {
+    REQUIRE(sheet().CellAt(1, 1));
+    CHECK(sheet().CellAt(1, 1)->raw_value == "#SPILL!");
+    CHECK(sheet().formula_error_count == 1);
+    CHECK_FALSE((sheet().CellAt(2, 2) && sheet().CellAt(2, 2)->is_spilled));
+    REQUIRE(sheet().CellAt(2, 5));
+    CHECK(sheet().CellAt(2, 5)->numeric_value == 2);
+  };
+  blocked();
+  grid.SelectCell(2, 2);
+  REQUIRE(grid.ToggleMergeAndCenterSelection());
+  REQUIRE(sheet().CellAt(2, 2));
+  CHECK(sheet().CellAt(2, 2)->numeric_value == 4);
+  CHECK(sheet().formula_error_count == 0);
+  REQUIRE(ctrl.Undo());
+  blocked();
+  REQUIRE(ctrl.Redo());
+  REQUIRE(grid.EditCell(2, 2, "Obstacle"));
+  blocked();
+  CHECK(sheet().CellAt(2, 2)->raw_value == "Obstacle");
+  REQUIRE(grid.EditCell(2, 2, ""));
+  REQUIRE(sheet().CellAt(2, 2));
+  CHECK(sheet().CellAt(2, 2)->numeric_value == 4);
+}
+
 } // namespace

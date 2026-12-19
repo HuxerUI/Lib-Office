@@ -3814,6 +3814,24 @@ void RecalculateSheetWithCache(Worksheet& ws, const Workbook* workbook, FormulaE
     std::uint32_t anchor_c = 0;
     std::vector<std::vector<FormulaVal>> matrix;
   };
+  const auto blocked = [&](const PendingSpill& spill) {
+    for (const auto& range : ws.merged_ranges) {
+      if (range.end_row < spill.anchor_r || range.end_col < spill.anchor_c) continue;
+      const auto first = std::max(range.start_row, spill.anchor_r) - spill.anchor_r;
+      for (std::size_t dr = first; dr < spill.matrix.size() && dr <= range.end_row - spill.anchor_r; ++dr) {
+        if (range.start_col < spill.anchor_c + spill.matrix[dr].size()) return true;
+      }
+    }
+    for (std::size_t dr = 0; dr < spill.matrix.size(); ++dr) {
+      for (std::size_t dc = 0; dc < spill.matrix[dr].size(); ++dc) {
+        if (dr == 0 && dc == 0) continue;
+        const auto* cell = ws.CellAt(spill.anchor_r + static_cast<std::uint32_t>(dr),
+                                     spill.anchor_c + static_cast<std::uint32_t>(dc));
+        if (cell && !cell->is_spilled && (!cell->formula.empty() || !cell->DisplayText().empty())) return true;
+      }
+    }
+    return false;
+  };
   std::vector<PendingSpill> pending_spills;
 
   for (auto& r : ws.rows) {
@@ -3848,21 +3866,7 @@ void RecalculateSheetWithCache(Worksheet& ws, const Workbook* workbook, FormulaE
 
   bool any_spilled = false;
   for (const auto& sp : pending_spills) {
-    bool blocked = false;
-    for (std::size_t dr = 0; dr < sp.matrix.size() && !blocked; ++dr) {
-      for (std::size_t dc = 0; dc < sp.matrix[dr].size(); ++dc) {
-        if (dr == 0 && dc == 0) continue;
-        const std::uint32_t tr = sp.anchor_r + static_cast<std::uint32_t>(dr);
-        const std::uint32_t tc = sp.anchor_c + static_cast<std::uint32_t>(dc);
-        if (const OfficeCell* ex = ws.CellAt(tr, tc)) {
-          if (!ex->is_spilled && (!ex->formula.empty() || !ex->DisplayText().empty())) {
-            blocked = true;
-            break;
-          }
-        }
-      }
-    }
-    if (blocked) {
+    if (blocked(sp)) {
       if (OfficeCell* anchor = ws.MutableCellAt(sp.anchor_r, sp.anchor_c)) {
         ApplyFormulaResult(*anchor, FormulaVal::FromErr("#SPILL!"), anchor->number_format);
         ++ws.formula_error_count;
@@ -3896,21 +3900,7 @@ void RecalculateSheetWithCache(Worksheet& ws, const Workbook* workbook, FormulaE
       }
     }
     for (const auto& sp : wave2_spills) {
-      bool blocked = false;
-      for (std::size_t dr = 0; dr < sp.matrix.size() && !blocked; ++dr) {
-        for (std::size_t dc = 0; dc < sp.matrix[dr].size(); ++dc) {
-          if (dr == 0 && dc == 0) continue;
-          const std::uint32_t tr = sp.anchor_r + static_cast<std::uint32_t>(dr);
-          const std::uint32_t tc = sp.anchor_c + static_cast<std::uint32_t>(dc);
-          if (const OfficeCell* ex = ws.CellAt(tr, tc)) {
-            if (!ex->is_spilled && (!ex->formula.empty() || !ex->DisplayText().empty())) {
-              blocked = true;
-              break;
-            }
-          }
-        }
-      }
-      if (blocked) {
+      if (blocked(sp)) {
         if (OfficeCell* anchor = ws.MutableCellAt(sp.anchor_r, sp.anchor_c)) {
           ApplyFormulaResult(*anchor, FormulaVal::FromErr("#SPILL!"), anchor->number_format);
         }

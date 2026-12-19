@@ -777,8 +777,8 @@ bool SpreadsheetController::ToggleMergeAndCenterSelection() const {
         .end_row = r1,
         .end_col = c1,
     });
-    impl_->doc->AsWorkbook()->RecalculateFormulas();
   }
+  impl_->doc->AsWorkbook()->RecalculateFormulas();
   impl_->NotifyDocChanged();
   return true;
 }
