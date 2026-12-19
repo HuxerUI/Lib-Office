@@ -30,4 +30,8 @@ ShellPalette ResolveShellPalette(huxerui::office::OfficeThemeMode mode, Document
 huxerui::View OfficeTitleBar(DocumentActions actions, ShellPanels panels, ShellPalette palette,
                              huxerui::ViewportClass viewport, std::string toast);
 
+huxerui::View OfficeShell(DocumentActions actions, ShellPanels panels);
+
+huxerui::View WithDocumentDialogs(huxerui::View content, DocumentActions actions, ShellPalette palette);
+
 } // namespace clear_office

@@ -177,6 +177,8 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPIL
                     # Only the example components need code generation. Test fixtures create their own UI roots.
                     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/tests/events_test.cpp>"
                     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/tests/clear_office_test.cpp>"
+                    examples/clear_office/src/workspace.cpp
+                    examples/clear_office/src/dialogs.cpp
                     examples/clear_office/src/title_bar.cpp
                     examples/clear_office/src/document_actions.cpp
                     examples/clear_office/src/document_session.cpp

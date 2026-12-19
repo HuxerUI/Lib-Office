@@ -16,10 +16,10 @@ namespace {
 
 OfficeTableCell HeaderCell(std::string text) {
   return OfficeTableCell{
-        .paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = std::move(text), .bold = true, .color_rgb = "FFFFFF"}}}},
-        .is_header = true,
-        .background_rgb = "2F5496",
-        .vertical_align = TableVerticalAlign::Center};
+      .paragraphs = {OfficeParagraph{.runs = {OfficeRun{.text = std::move(text), .bold = true, .color_rgb = "FFFFFF"}}}},
+      .is_header = true,
+      .background_rgb = "2F5496",
+      .vertical_align = TableVerticalAlign::Center};
 }
 
 struct Anchors {
@@ -153,7 +153,7 @@ void AddArchitecture(WordDocument& w, const Resources& res, Anchors& anchors) {
           .runs = {OfficeRun{.text = res.GetString(app::strings::demo_word_sub_3)}},
           .list = ListInfo{.is_ordered = true, .level = 1, .num_id = "2", .marker = "3.1."}}});
 
-  // 1.2 Embedded Architecture Diagram Image
+  // Embedded Architecture Diagram Image
   w.blocks.push_back(DocumentBlock{
       .kind = BlockKind::Paragraph,
       .paragraph = OfficeParagraph{
@@ -163,7 +163,7 @@ void AddArchitecture(WordDocument& w, const Resources& res, Anchors& anchors) {
           .space_after_pt = 4.0}});
   anchors.image = w.blocks.size() - 1;
 
-  // 1.3 Release Verification Checklist (5 interactive checkboxes)
+  // Release Verification Checklist (5 interactive checkboxes)
   w.blocks.push_back(DocumentBlock{
       .kind = BlockKind::Paragraph,
       .paragraph = OfficeParagraph{
@@ -223,7 +223,7 @@ void AddBenchmarks(WordDocument& w, const Resources& res, Anchors& anchors) {
           .runs = {OfficeRun{.text = res.GetString(app::strings::demo_word_math_extra)}}}});
   anchors.last_equation = w.blocks.size() - 1;
 
-  // 2.2 Three-Line Academic Benchmark Table
+  // Three-Line Academic Benchmark Table
   w.blocks.push_back(DocumentBlock{
       .kind = BlockKind::Paragraph,
       .paragraph = OfficeParagraph{
@@ -338,7 +338,7 @@ void AddCapabilities(WordDocument& w, const Resources& res) {
                  res.GetString(app::strings::demo_word_cap_rag), "F9FAFB", "0F766E");
   w.blocks.push_back(DocumentBlock{.kind = BlockKind::Table, .table = std::move(tbl)});
 
-  // 3.1 C++20 SDK Code Block
+  // C++20 SDK Code Block
   w.blocks.push_back(DocumentBlock{
       .kind = BlockKind::Paragraph,
       .paragraph = OfficeParagraph{
@@ -418,7 +418,7 @@ void AddCharts(WordDocument& w, const Resources& res) {
           .text = res.GetString(app::strings::demo_word_shape_callout),
           .text_rgb = "1E3A8A"}});
 
-  // 4.1 Memory Comparison Chart
+  // Memory Comparison Chart
   w.blocks.push_back(DocumentBlock{
       .kind = BlockKind::Paragraph,
       .paragraph = OfficeParagraph{
@@ -575,7 +575,7 @@ void AddReview(WordDocument& w, const Resources& res) {
       .anchor = "docx:block=" + std::to_string(rev_block_num),
       .replies = {res.GetString(app::strings::demo_word_comment_reply)}});
 
-  // 6.2 Risk & Rollback Plan + 2nd Threaded Comment
+  // Risk & Rollback Plan + 2nd Threaded Comment
   w.blocks.push_back(DocumentBlock{
       .kind = BlockKind::Paragraph,
       .paragraph = OfficeParagraph{

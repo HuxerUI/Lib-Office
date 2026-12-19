@@ -1,13 +1,12 @@
 #include "ui_test_support.h"
-#include "shell.h"
-
-#include <filesystem>
-#include <thread>
 #include "demo/documents.h"
+#include "shell.h"
 
 #include <app_resources.h>
 
 #include <algorithm>
+#include <filesystem>
+#include <thread>
 
 using namespace huxerui;
 using namespace huxerui::office;
@@ -223,6 +222,65 @@ TEST_CASE("Desktop and compact title menus create and select the same document k
     }
     host.reset();
   }
+}
+
+TEST_CASE("The shell shows a close request over a dirty presentation and resumes it on cancel", "[clear][shell]") {
+  static std::optional<DocumentActions> host;
+  Application application([]() -> View {
+    host = UseDocumentActions();
+    if (host->session.Tabs().empty()) host->Create(DocumentFormat::Pptx);
+    return OfficeShell(*host, ShellPanels{UseState(false), UseState(false), UseState(false)});
+  }, {.show_debug_overlay = false, .application_hooks = {office::Install, InstallFileActivation}});
+  UiTest ui(application, {.viewport = {1260, 720}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const auto session = host->session;
+  const auto controller = session.Tabs().front().controller;
+  controller.Presentation().EditActiveSlideNotes("Unsaved notes");
+  REQUIRE(controller.IsDirty());
+  ui.Pump();
+  ui.PressKey(Key::F5);
+  ui.Pump();
+  REQUIRE(controller.Presentation().IsPresenting());
+  REQUIRE(session.InterceptWindowClose());
+  ui.Pump();
+  ui.Pump(std::chrono::milliseconds(250));
+  REQUIRE(ui.Find(UiSelector::Key("clear.dialog.unsaved")).Exists());
+  CHECK(ui.Find(UiSelector::Key("clear.presenting")).Exists());
+  ui.Find(UiSelector::Text("Cancel")).Tap();
+  ui.Pump();
+  CHECK(session.Closing().target == CloseTarget::None);
+  CHECK(controller.Presentation().IsPresenting());
+  CHECK(controller.IsDirty());
+  host.reset();
+}
+
+TEST_CASE("A protected document can be unlocked before the first tab exists", "[clear][shell]") {
+  static std::optional<DocumentActions> host;
+  Application application([]() -> View {
+    host = UseDocumentActions();
+    return OfficeShell(*host, ShellPanels{UseState(false), UseState(false), UseState(false)});
+  }, {.show_debug_overlay = false, .application_hooks = {office::Install, InstallFileActivation}});
+  UiTest ui(application, {.viewport = {380, 640}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  auto actions = *host;
+  actions.pending_unlock = PendingUnlock{.name = "Protected.docx"};
+  ui.Pump();
+  ui.Pump(std::chrono::milliseconds(250));
+  CHECK(actions.session.Tabs().empty());
+  REQUIRE(ui.Find(UiSelector::Key("clear.dialog.unlock")).Exists());
+  ui.Find(UiSelector::Text("Cancel")).Tap();
+  ui.Pump();
+  CHECK_FALSE(actions.WaitingForFile());
+  actions.Create(DocumentFormat::Docx);
+  ui.Pump();
+  CHECK(ui.Find(UiSelector::Key("clear.mobile.doc_switcher")).Exists());
+  ui.PressKey(Key::N, {.control = true});
+  ui.Pump();
+  CHECK(actions.session.Tabs().size() == 2);
+  ui.PressKey(Key::W, {.control = true});
+  ui.Pump();
+  CHECK(actions.session.Tabs().size() == 1);
+  host.reset();
 }
 
 } // namespace

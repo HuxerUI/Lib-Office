@@ -408,6 +408,19 @@ void DocumentActions::Save(TabId id, bool save_as, CloseTarget close_after) cons
   tasks.Launch(SaveDocument(*this, tab, in_place, close_after));
 }
 
+std::uint64_t DocumentActions::CellEditRevision(const OfficeController& controller) {
+  return internal::ControllerAccess::CellEditRevision(controller);
+}
+
+bool DocumentActions::CanCancelCellEdit(const OfficeController& controller) {
+  const auto* edit = internal::ControllerAccess::CellEdit(controller);
+  return edit && !edit->value.composition;
+}
+
+void DocumentActions::CancelCellEdit(const OfficeController& controller) {
+  internal::ControllerAccess::CancelCellEdit(controller);
+}
+
 bool DocumentActions::CanStepHistory(const OfficeController& controller, bool redo) {
   return internal::ControllerAccess::CanStepHistory(controller, redo);
 }

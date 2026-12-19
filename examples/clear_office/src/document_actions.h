@@ -74,6 +74,12 @@ struct DocumentActions {
 
   void Save(TabId id, bool save_as = false, CloseTarget close_after = CloseTarget::None) const;
 
+  static std::uint64_t CellEditRevision(const OfficeController& controller);
+
+  static bool CanCancelCellEdit(const OfficeController& controller);
+
+  static void CancelCellEdit(const OfficeController& controller);
+
   static bool CanStepHistory(const OfficeController& controller, bool redo);
 
   static void StepHistory(const OfficeController& controller, bool redo);
