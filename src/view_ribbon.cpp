@@ -201,7 +201,7 @@ View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks 
                              lbl_sample = Tr(strings::menu_sample_image)] {
     ShowOfficeMenuPopup(popup, picture_anchor, pal, {
         {.label = lbl_pick, .icon = IconKind::Picture, .on_select = [file_picker, tasks, controller, fmt] {
-          if (!file_picker || !file_picker->CanOpenFiles()) return;
+          if (!file_picker->CanOpenFiles()) return;
           tasks.Launch([file_picker, controller, fmt]() -> Task<void> {
             FilePickerFilter f{.name = ActionText(strings::filter_images), .extensions = {"png", "jpg", "jpeg"}};
             auto picked = co_await file_picker->OpenFileAsync(f);
@@ -229,7 +229,7 @@ View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks 
                            lbl_sample = Tr(strings::menu_sample_video)] {
     ShowOfficeMenuPopup(popup, video_anchor, pal, {
         {.label = lbl_pick, .icon = IconKind::Video, .on_select = [file_picker, tasks, controller, fmt] {
-          if (!file_picker || !file_picker->CanOpenFiles()) return;
+          if (!file_picker->CanOpenFiles()) return;
           tasks.Launch([file_picker, controller, fmt]() -> Task<void> {
             FilePickerFilter f{.name = ActionText(strings::filter_videos), .extensions = {"mp4", "mov", "webm", "mkv"}};
             auto picked = co_await file_picker->OpenFileAsync(f);
@@ -270,7 +270,7 @@ View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks 
       callbacks.on_export_pdf();
       return;
     }
-    if (!file_picker || !file_picker->CanSaveFiles()) return;
+    if (!file_picker->CanSaveFiles()) return;
     tasks.Launch([file_picker, controller, app_handle]() -> Task<void> {
       std::string base = controller.DisplayName().empty() ? std::string("document") : controller.DisplayName();
       if (const std::size_t dot = base.find_last_of('.'); dot != std::string::npos) base = base.substr(0, dot);

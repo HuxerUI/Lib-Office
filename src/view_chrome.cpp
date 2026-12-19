@@ -3803,11 +3803,7 @@ View OfficePrintPreviewView(OfficeController controller, OfficePalette pal) {
   auto tasks = UseTaskScope();
   auto app_handle = UseApplication();
   auto owner_win = UseWindow();
-  std::shared_ptr<FilePicker> file_picker;
-  try {
-    file_picker = UseService<FilePicker>();
-  } catch (...) {
-  }
+  auto file_picker = UseService<FilePicker>();
   std::shared_ptr<print::PrintService> print_service;
   try {
     print_service = UseService<print::PrintService>();
@@ -3883,7 +3879,7 @@ View OfficePrintPreviewView(OfficeController controller, OfficePalette pal) {
            MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center),
            PointerCursor(PointerCursorKind::Hand))
         .OnClick([controller, file_picker, tasks, portrait_sz, cur_land, eff_m, app_handle] {
-          if (!file_picker || !file_picker->CanSaveFiles()) return;
+          if (!file_picker->CanSaveFiles()) return;
           PdfExportOptions pdf_opts{
               .landscape = cur_land,
               .page_width_pt = static_cast<double>(portrait_sz.width),

@@ -2529,7 +2529,7 @@ View App() {
   };
 
   auto open_file_in_new_tab = [file_picker, tasks, resources, open_queue, status_toast] {
-    if (!file_picker || !file_picker->CanOpenFiles()) {
+    if (!file_picker->CanOpenFiles()) {
       status_toast = StatusToast{app::strings::toast_picker_unavailable};
       return;
     }
@@ -2586,7 +2586,7 @@ View App() {
     const auto format = tab.controller.Format();
     const bool in_place = !save_as && tab.source && clear_office::CanSaveInPlace(
         ResolveOfficeExtension(*tab.source), format, tab.source->CanWrite(), tab.LocalSource(), tab.saved_as_format);
-    if (!in_place && (!file_picker || !file_picker->CanSaveFiles())) {
+    if (!in_place && !file_picker->CanSaveFiles()) {
       status_toast = StatusToast{app::strings::toast_picker_unavailable};
       return;
     }
@@ -2691,7 +2691,7 @@ View App() {
     std::string base = current.DisplayName().empty() ? std::string("document") : current.DisplayName();
     if (const std::size_t dot = base.find_last_of('.'); dot != std::string::npos) base = base.substr(0, dot);
     const std::string pdf_name = base + ".pdf";
-    if (file_picker && file_picker->CanSaveFiles()) {
+    if (file_picker->CanSaveFiles()) {
       tasks.Launch([file_picker, current, status_toast, pdf_name, application]() -> Task<void> {
         internal::TemporaryFile temporary(application.Directories().temporary_directory, "pdf");
         const auto& tmp_file = temporary.file;
