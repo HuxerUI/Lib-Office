@@ -499,4 +499,208 @@ TEST_CASE_METHOD(FileActions, "PDF export follows its initiating tab without mov
   CHECK(calls == 3);
 }
 
+TEST_CASE_METHOD(FileActions, "Recovery coalesces edits and restores only unsaved tabs after restart",
+                 "[scenario][clear][A06-01][A06-02][A06-03][A08-07][A11-04]") {
+  const auto first = New();
+  const auto second = New(DocumentFormat::Xlsx);
+  const auto third = New(DocumentFormat::Pptx);
+  for (auto text : {"old", "revised", "latest"}) {
+    REQUIRE(first.controller.Word().EditParagraphText(0, text));
+    actions.ScheduleDraft(first);
+    ui.Pump(400ms);
+  }
+  CHECK_FALSE(first.files->draft);
+  internal::ControllerAccess::UpdateCellEdit(second.controller, TextEditingValue::FromText("312"));
+  actions.ScheduleDraft(second);
+  REQUIRE(third.controller.Presentation().EditActiveSlideNotes("speaker"));
+  actions.ScheduleDraft(third);
+  ui.Pump();
+  ui.Pump(2100ms);
+  auto scan = [&] { return FindDrafts(actions.recovery_directory, std::nullopt); };
+  Wait([&] { return scan().size() == 3; });
+  REQUIRE(first.files->draft);
+  REQUIRE(second.files->draft);
+  REQUIRE(third.files->draft);
+  const auto check = OfficeDocument::Open(*second.files->draft);
+  REQUIRE(check.Succeeded());
+  const auto* cell = check->AsWorkbook()->sheets.at(0).CellAt(1, 1);
+  REQUIRE(cell);
+  CHECK(cell->numeric_value == 312);
+  const auto slides = OfficeDocument::Open(*third.files->draft);
+  REQUIRE(slides.Succeeded());
+  CHECK(slides->AsPresentation()->slides.front().NotesText() == "speaker");
+  REQUIRE(second.controller.Save(root.Child("saved.xlsx")).Succeeded());
+  actions.ScheduleDraft(second);
+  CHECK_FALSE(second.files->draft);
+  REQUIRE(third.controller.Undo());
+  actions.ScheduleDraft(third);
+  ui.Pump(2200ms);
+  auto available = scan();
+  REQUIRE(available.size() == 1);
+  CHECK(available.front().file == *first.files->draft);
+  actions.recovery_drafts = available;
+  third.controller.SetThemeMode(OfficeThemeMode::Dark);
+  actions.Restore(available.front());
+  Wait([&] { return !actions.WaitingForFile(); });
+  REQUIRE(actions.session.Tabs().size() == 4);
+  const auto recovered = actions.session.Tabs().back();
+  CHECK(recovered.controller.Document()->AsWord()->blocks.front().paragraph.PlainText() == "latest");
+  CHECK(recovered.controller.ThemeMode() == OfficeThemeMode::Dark);
+  CHECK(recovered.controller.IsDirty());
+  CHECK_FALSE(recovered.source);
+  CHECK(actions.recovery_drafts->empty());
+  CHECK_FALSE(actions.session.RequestClose(recovered.id));
+  CHECK_FALSE(actions.session.DiscardChanges());
+  CHECK(scan().empty());
+}
+
+TEST_CASE_METHOD(FileActions, "An abandoned tab cannot recreate a deleted draft after the timer fires",
+                 "[scenario][clear][A06-04][A05-06]") {
+  auto first = New();
+  New();
+  REQUIRE(first.controller.Word().AddParagraph("transient"));
+  actions.ScheduleDraft(first);
+  ui.Pump();
+  REQUIRE(first.controller.Undo());
+  actions.ScheduleDraft(first);
+  ui.Pump(2200ms);
+  CHECK_FALSE(first.files->draft);
+  REQUIRE(first.controller.Word().AddParagraph("discard me"));
+  actions.ScheduleDraft(first);
+  ui.Pump();
+  ui.Pump(2100ms);
+  CHECK_FALSE(actions.session.RequestClose(first.id));
+  REQUIRE(actions.session.Closing().id == first.id);
+  CHECK_FALSE(actions.session.DiscardChanges());
+  CHECK_FALSE(actions.session.Find(first.id));
+  ui.Pump(2200ms);
+  CHECK(FindDrafts(actions.recovery_directory, std::nullopt).empty());
+  const auto last = actions.session.Tabs().front();
+  REQUIRE(last.controller.Word().AddParagraph("dirty"));
+  CHECK(actions.session.InterceptWindowClose());
+  CHECK(actions.session.DiscardChanges());
+  CHECK_FALSE(actions.session.InterceptWindowClose());
+  CHECK(actions.session.InterceptWindowClose());
+}
+
+TEST_CASE_METHOD(FileActions, "A failed draft can be retried and same-name drafts are dismissed by path",
+                 "[scenario][clear][A06-05][A06-07][A06-08]") {
+  auto bad = root.Child("blocked");
+  REQUIRE(bad.WriteString("not a directory"));
+  actions.recovery_directory = bad;
+  auto a = New();
+  REQUIRE(a.controller.Word().AddParagraph("first"));
+  actions.ScheduleDraft(a);
+  ui.Pump();
+  ui.Pump(2100ms);
+  Wait([&] { return actions.status_toast->has_value(); });
+  CHECK(actions.status_toast->value().label == app::strings::toast_recovery_failed);
+  CHECK_FALSE(a.files->draft);
+  actions.recovery_directory = root.Child("drafts");
+  auto b = New();
+  REQUIRE(a.controller.Word().AddParagraph("second"));
+  REQUIRE(b.controller.Word().AddParagraph("another"));
+  actions.ScheduleDraft(a);
+  actions.ScheduleDraft(b);
+  ui.Pump();
+  ui.Pump(2100ms);
+  Wait([&] { return FindDrafts(actions.recovery_directory, std::nullopt).size() == 2; });
+  const auto legacy = root.Child("clear_office_recovery.docx");
+  REQUIRE(a.controller.SaveRecoveryDraft(legacy).Succeeded());
+  const auto all = FindDrafts(actions.recovery_directory, root);
+  REQUIRE(all.size() == 3);
+  CHECK(all[0].name == all[1].name);
+  CHECK(all[0].file != all[1].file);
+  actions.recovery_drafts = all;
+  actions.Dismiss(all[1]);
+  CHECK_FALSE(all[1].file.Exists());
+  CHECK(all[0].file.Exists());
+  CHECK(legacy.Exists());
+  CHECK(actions.recovery_drafts->size() == 2);
+  const auto busy = root.Child("busy.docx");
+  REQUIRE(busy.CreateDirectories());
+  REQUIRE(busy.Child("held").WriteString("held"));
+  const RecoveryDraft invalid{busy, busy.Name()};
+  actions.recovery_drafts = RecoveryQueue{invalid};
+  actions.Dismiss(invalid);
+  CHECK(actions.recovery_drafts->size() == 1);
+  REQUIRE(actions.status_toast->has_value());
+  CHECK(actions.status_toast->value().label == app::strings::toast_discard_failed);
+  REQUIRE(busy.Child("held").Delete());
+  REQUIRE(busy.Delete());
+  REQUIRE(a.controller.SaveRecoveryDraft(busy).Succeeded());
+  actions.Dismiss(invalid);
+  CHECK(actions.recovery_drafts->empty());
+}
+
+TEST_CASE_METHOD(FileActions, "Window close saves, discards or cancels one named document at a time",
+                 "[scenario][clear][A05-02][A05-05][A05-07]") {
+  const auto word = New();
+  CHECK(actions.session.RequestClose(word.id));
+  auto book = New(DocumentFormat::Xlsx);
+  auto deck = New(DocumentFormat::Pptx);
+  REQUIRE(word.controller.Word().AddParagraph("keep"));
+  REQUIRE(book.controller.Spreadsheet().EditCell(1, 1, "discard"));
+  REQUIRE(deck.controller.Presentation().AddSlide("save"));
+  REQUIRE(actions.session.InterceptWindowClose());
+  REQUIRE(actions.session.Closing().id == deck.id);
+  actions.session.CancelClose();
+  actions.save_file = [](File, SaveFileOptions) -> Task<SaveFileResult> { co_return SaveFileResult{.saved = true}; };
+  actions.Save(deck.id);
+  Finish(deck);
+  CHECK_FALSE(deck.controller.IsDirty());
+  actions.session.Activate(book.id);
+  REQUIRE(actions.session.InterceptWindowClose());
+  CHECK(actions.session.Closing().id == book.id);
+  CHECK(actions.session.DiscardChanges());
+  REQUIRE_FALSE(actions.session.Find(book.id));
+  for (int i = 0; i < 2; ++i) {
+    REQUIRE(actions.session.InterceptWindowClose());
+    CHECK(actions.session.Closing().id == word.id);
+    actions.session.CancelClose();
+  }
+  CHECK(word.controller.IsDirty());
+  CHECK(actions.session.Tabs().size() == 2);
+}
+
+TEST_CASE_METHOD(FileActions, "Recovery retains password protection through Save As and removes the draft only after success",
+                 "[scenario][clear][A06-06][C04-03]") {
+  const auto file = root.Child("draft.docx");
+  const auto copy = root.Child("copy.docx");
+  REQUIRE(OfficeDocument::CreateWord("Protected").Save(file, {.password = "correct"}).Succeeded());
+  RecoveryDraft draft{file, "restored.docx"};
+  actions.recovery_drafts = RecoveryQueue{draft};
+  actions.Restore(draft);
+  Wait([&] { return !actions.opening; });
+  REQUIRE(actions.pending_unlock->has_value());
+  actions.unlock_pw = TextEditingValue::FromText("correct");
+  actions.Unlock();
+  Wait([&] { return !actions.opening; });
+  REQUIRE(actions.session.Tabs().size() == 1);
+  const auto tab = actions.session.Tabs().front();
+  REQUIRE(tab.controller.IsDirty());
+  int attempts = 0;
+  actions.save_file = [&](File source, SaveFileOptions) -> Task<SaveFileResult> {
+    if (++attempts == 1) co_return SaveFileResult{};
+    co_return SaveFileResult{.saved = source.CopyTo(copy)};
+  };
+  actions.Save(tab.id);
+  Finish(tab);
+  CHECK(file.Exists());
+  CHECK(tab.controller.IsDirty());
+  actions.Save(tab.id);
+  Finish(tab);
+  CHECK_FALSE(file.Exists());
+  CHECK_FALSE(tab.controller.IsDirty());
+  CHECK_FALSE(OfficeDocument::Open(copy).Succeeded());
+  CHECK(OfficeDocument::Open(copy, {.open = {.password = "correct"}}).Succeeded());
+  tab.controller.SetDocumentPassword("changed");
+  REQUIRE(tab.controller.Save(copy).Succeeded());
+  CHECK_FALSE(OfficeDocument::Open(copy, {.open = {.password = "correct"}}).Succeeded());
+  CHECK(OfficeDocument::Open(copy, {.open = {.password = "changed"}}).Succeeded());
+  tab.controller.SetDocumentPassword({});
+  REQUIRE(tab.controller.Save(copy).Succeeded());
+  CHECK(OfficeDocument::Open(copy).Succeeded());
+}
+
 } // namespace
