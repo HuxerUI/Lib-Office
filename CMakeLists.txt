@@ -176,6 +176,7 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPIL
             add_executable(huxerui_office_event_tests
                     tests/events_test.cpp
                     tests/clear_office_test.cpp
+                    examples/clear_office/src/document_session.cpp
                     examples/clear_office/src/demo/word.cpp
                     examples/clear_office/src/demo/spreadsheet.cpp
                     examples/clear_office/src/demo/presentation.cpp)

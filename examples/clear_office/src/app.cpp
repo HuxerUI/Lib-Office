@@ -1,5 +1,5 @@
 #include <app_resources.h>
-#include "document_files.h"
+#include "document_session.h"
 #include "demo/documents.h"
 #include <huxerui/file_drop.h>
 #include <huxerui/huxerui.h>
@@ -20,6 +20,7 @@
 
 using namespace huxerui;
 using namespace huxerui::office;
+using namespace clear_office;
 
 namespace {
 
@@ -98,18 +99,6 @@ ShellPalette ResolveShellPalette(OfficeThemeMode mode, DocumentFormat fmt) {
       .chip_active_border = Color::Rgb(203, 210, 219),
   };
 }
-
-using clear_office::DocumentTab;
-
-using DocumentTabs = std::vector<DocumentTab>;
-
-enum class CloseTarget { None, Tab, Window };
-
-struct PendingClose {
-  std::size_t index = 0;
-  CloseTarget target = CloseTarget::None;
-  bool operator==(const PendingClose&) const = default;
-};
 
 struct OpenQueue {
   std::deque<FileReference> files;
@@ -233,9 +222,8 @@ struct PendingUnlock {
   bool operator==(const PendingUnlock&) const = default;
 };
 
-Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController session_anchor,
-                            State<DocumentTabs> tabs,
-                            State<std::size_t> active_tab, State<std::optional<StatusToast>> status,
+Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, DocumentSession session,
+                            State<std::optional<StatusToast>> status,
                             State<std::optional<PendingUnlock>> pending_unlock) {
   if (queue->opening) co_return;
   queue->opening = true;
@@ -245,14 +233,9 @@ Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController s
     queue->files.pop_front();
     const auto source = file.AsFile();
     const std::string name = file.Name();
-    if (source) {
-      const DocumentTabs& list = tabs;
-      const auto existing = std::ranges::find(list, source, &DocumentTab::LocalSource);
-      if (existing != list.end()) {
-        active_tab = static_cast<std::size_t>(existing - list.begin());
-        status = StatusToast{app::strings::toast_opened, name};
-        continue;
-      }
+    if (source && session.ActivateFile(*source)) {
+      status = StatusToast{app::strings::toast_opened, name};
+      continue;
     }
 
     status = StatusToast{app::strings::toast_opening, name};
@@ -287,15 +270,9 @@ Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController s
       continue;
     }
 
-    OfficeController controller = session_anchor.CreateSession();
+    OfficeController controller = session.NewController();
     controller.Load(std::move(loaded.Value()), name);
-    const std::string rec_path = source ? source->Path() : name;
-    controller.RecordRecentDocument(name, rec_path, controller.Format());
-    tabs.Update([&](DocumentTabs& list) {
-      for (const auto& t : list) t.controller.RecordRecentDocument(name, rec_path, controller.Format());
-      list.push_back({std::move(controller), std::make_shared<FileReference>(std::move(file))});
-    });
-    active_tab = tabs->size() - 1;
+    session.Add({std::move(controller), std::make_shared<FileReference>(std::move(file))});
     status = StatusToast{app::strings::toast_opened, name};
   }
   if (first_error) status = std::move(first_error);
@@ -423,9 +400,9 @@ Indication AppTouchRipple(const ShellPalette& pal) {
 
 [[huxerui::composable]]
 View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, ShellPalette pal,
-                          DocumentTabs tabs_snap, std::size_t safe_idx, State<std::size_t> active_tab,
+                          DocumentTabs tabs_snap, std::size_t safe_idx, DocumentSession session,
                           State<bool> show_search, State<bool> show_word_outline, State<bool> show_inspector,
-                          std::function<void(std::size_t)> request_close_tab,
+                          std::function<void(TabId)> request_close_tab,
                           std::function<void(DocumentFormat)> create_blank_tab,
                           std::function<void()> open_file_in_new_tab,
                           std::function<void()> save_as_current,
@@ -563,7 +540,7 @@ View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, Sh
             CrossAlign(CrossAxisAlignment::Center),
             AppTouchRipple(pal),
             PointerCursor(PointerCursorKind::Hand))
-        .OnClick([popup, doc_switcher_anchor, scene, pal, tabs_snap = std::move(tabs_snap), safe_idx, active_tab,
+        .OnClick([popup, doc_switcher_anchor, scene, pal, tabs_snap = std::move(tabs_snap), safe_idx, session,
                   request_close_tab = std::move(request_close_tab),
                   create_blank_tab = std::move(create_blank_tab),
                   open_file_in_new_tab = std::move(open_file_in_new_tab),
@@ -571,13 +548,14 @@ View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, Sh
                   lbl_new_slide = std::move(lbl_new_slide), lbl_open_file = std::move(lbl_open_file)] {
           popup.Show(
               doc_switcher_anchor,
-              [scene, pal, tabs_snap, safe_idx, active_tab, request_close_tab, create_blank_tab,
+              [scene, pal, tabs_snap, safe_idx, session, request_close_tab, create_blank_tab,
                open_file_in_new_tab, lbl_new_word, lbl_new_sheet, lbl_new_slide,
                lbl_open_file](PopupContext ctx) -> View {
                 Views items;
                 for (std::size_t ti = 0; ti < tabs_snap.size(); ++ti) {
                   const OfficeController& tc = tabs_snap[ti].controller;
                   const bool is_cur = (ti == safe_idx);
+                  const auto id = tabs_snap[ti].id;
                   Views row_items;
                   row_items.Add(Image(BadgeForFormat(tc.Format())).Fit(ImageFit::Contain).With(Frame{.width = 18.0F, .height = 18.0F}));
                   row_items.Add(Text(tc.DisplayName())
@@ -596,13 +574,13 @@ View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, Sh
                                CornerRadius(7.0F),
                                AppTouchRipple(pal),
                                PointerCursor(PointerCursorKind::Hand))
-                            .OnClick([ctx, request_close_tab, ti] {
+                            .OnClick([ctx, request_close_tab, id] {
                               ctx.Dismiss();
-                              request_close_tab(ti);
+                              request_close_tab(id);
                             }));
                   }
                   items.Add(
-                      Row { std::move(row_items) }.With(
+                      Row { std::move(row_items) }.Key(id).With(
                           Frame{.height = 40.0F},
                           Spacing(10.0F),
                           Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
@@ -611,10 +589,10 @@ View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, Sh
                           CrossAlign(CrossAxisAlignment::Center),
                           AppTouchRipple(pal),
                           PointerCursor(PointerCursorKind::Hand))
-                          .OnClick([ctx, scene, active_tab, ti] {
+                          .OnClick([ctx, scene, session, id] {
                             ctx.Dismiss();
                             scene.Run(TransitionSpec{FadeTransition{}, TweenSpec{.duration = 0.18}},
-                                      [active_tab, ti] { active_tab = ti; });
+                                      [session, id] { session.Activate(id); });
                           }));
                 }
                 items.Add(Row {}.With(Frame{.height = 1.0F}, Background(pal.border)));
@@ -676,8 +654,7 @@ View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, Sh
 } // namespace
 
 View App() {
-  auto session_anchor = UseOfficeController();
-  auto doc_tabs = UseState<DocumentTabs>({});
+  DocumentSession session(UseOfficeController(), UseState(SessionState{}));
   auto open_queue = UseService<OpenQueue>();
   auto resources = UseService<Resources>();
   auto file_picker = UseService<FilePicker>();
@@ -693,42 +670,25 @@ View App() {
   } catch (...) {
   }
 
-  if (doc_tabs->empty() && !open_queue->pending) {
-    OfficeController w_ctrl = session_anchor.CreateSession();
+  if (session.Tabs().empty() && !open_queue->pending) {
+    OfficeController w_ctrl = session.NewController();
     w_ctrl.Load(clear_office::BuildDemoWordDoc(*resources), resources->GetString(app::strings::tab_word_file));
-    OfficeController x_ctrl = session_anchor.CreateSession();
+    OfficeController x_ctrl = session.NewController();
     x_ctrl.Load(clear_office::BuildDemoWorkbook(*resources), resources->GetString(app::strings::tab_sheet_file));
-    OfficeController p_ctrl = session_anchor.CreateSession();
+    OfficeController p_ctrl = session.NewController();
     p_ctrl.Load(clear_office::BuildDemoDeck(*resources), resources->GetString(app::strings::tab_slide_file));
-    doc_tabs = DocumentTabs{{std::move(w_ctrl)}, {std::move(x_ctrl)}, {std::move(p_ctrl)}};
+    session.Add({std::move(w_ctrl)});
+    session.Add({std::move(x_ctrl)}, false);
+    session.Add({std::move(p_ctrl)}, false);
   }
 
-  auto active_tab = UseState<std::size_t>(0);
   auto show_word_outline = UseState(false);
   auto show_inspector = UseState(false);
   auto show_search = UseState(false);
   auto status_toast = UseState(std::optional<StatusToast>{});
   auto pending_unlock = UseState(std::optional<PendingUnlock>{});
   auto unlock_pw = UseState(TextEditingValue::FromText(""));
-  auto pending_close = UseState(PendingClose{});
-  auto closing_last_tab = UseState(false);
-  owner_win.OnCloseRequest([doc_tabs, active_tab, pending_close, closing_last_tab] {
-    if (closing_last_tab) {
-      closing_last_tab = false;
-      return false;
-    }
-    const DocumentTabs& list = doc_tabs;
-    if (pending_close->target != CloseTarget::None ||
-        std::ranges::any_of(list, [](const DocumentTab& tab) { return tab.files->saving; })) return true;
-    for (std::size_t offset = 0; offset < list.size(); ++offset) {
-      const auto index = (static_cast<std::size_t>(active_tab) + offset) % list.size();
-      if (!list[index].controller.IsDirty()) continue;
-      active_tab = index;
-      pending_close = PendingClose{index, CloseTarget::Window};
-      return true;
-    }
-    return false;
-  });
+  owner_win.OnCloseRequest([session] { return session.InterceptWindowClose(); });
   auto unlocking = UseState(false);
   auto recovery_checked = UseState(false);
   auto recovery_drafts = UseState(clear_office::RecoveryQueue{});
@@ -766,22 +726,23 @@ View App() {
   }, owner_win);
 
   const bool waiting = unlocking || pending_unlock->has_value();
-  Lifecycle([open_queue, tasks, session_anchor, doc_tabs, active_tab, status_toast, pending_unlock, waiting] {
+  Lifecycle([open_queue, tasks, session, status_toast, pending_unlock, waiting] {
     if (!waiting && !open_queue->files.empty()) {
-      tasks.Launch(OpenPendingFiles(open_queue, session_anchor, doc_tabs, active_tab, status_toast, pending_unlock));
+      tasks.Launch(OpenPendingFiles(open_queue, session, status_toast, pending_unlock));
     }
   }, static_cast<bool>(open_queue->pending), waiting);
 
-  const DocumentTabs& tabs_snap = doc_tabs;
+  const auto& tabs_snap = session.Tabs();
   if (tabs_snap.empty()) {
     return Column {
       WindowTitleBar { Text(toast) },
     }.With(Grow(), Background(Color::White()));
   }
-  const std::size_t safe_idx = std::min<std::size_t>(active_tab, tabs_snap.size() - 1);
+  const std::size_t safe_idx = session.ActiveIndex();
   OfficeController current = tabs_snap[safe_idx].controller;
+  Lifecycle([session] { session.SyncRecent(); }, current, current.RecentDocuments());
   const DocumentFormat fmt = current.Format();
-  const bool presenting = current.Presentation().IsPresenting();
+  const bool presenting = current.Presentation().IsPresenting() && session.Closing().target == CloseTarget::None;
   const OfficeThemeMode theme_mode = current.ThemeMode();
   const ShellPalette pal = ResolveShellPalette(theme_mode, fmt);
 
@@ -830,8 +791,8 @@ View App() {
     });
   };
 
-  auto create_blank_tab = [session_anchor, resources, doc_tabs, active_tab, theme_mode](DocumentFormat target_fmt) {
-    OfficeController next_ctrl = session_anchor.CreateSession();
+  auto create_blank_tab = [session, resources](DocumentFormat target_fmt) {
+    OfficeController next_ctrl = session.NewController();
     if (target_fmt == DocumentFormat::Xlsx) {
       next_ctrl.Load(OfficeDocument::CreateWorkbook(resources->GetString(app::strings::untitled_sheet_title)),
                      resources->GetString(app::strings::untitled_sheet_file));
@@ -842,36 +803,14 @@ View App() {
       next_ctrl.Load(OfficeDocument::CreateWord(resources->GetString(app::strings::untitled_word_title)),
                      resources->GetString(app::strings::untitled_word_file));
     }
-    next_ctrl.SetThemeMode(theme_mode);
-    doc_tabs.Update([&](DocumentTabs& list) { list.push_back({std::move(next_ctrl)}); });
-    active_tab = doc_tabs->size() - 1;
+    session.Add({std::move(next_ctrl)});
   };
 
-  auto close_tab_immediately = [doc_tabs, active_tab](std::size_t idx) {
-    DocumentTabs list = doc_tabs;
-    if (list.size() <= 1 || idx >= list.size() || list[idx].files->saving) return;
-    list[idx].files->DiscardDraft();
-    list.erase(list.begin() + static_cast<std::ptrdiff_t>(idx));
-    const std::size_t cur = active_tab;
-    doc_tabs = std::move(list);
-    if (cur >= idx && cur > 0) active_tab = cur - 1;
+  auto request_close_tab = [session, owner_win](TabId id) {
+    if (session.RequestClose(id)) owner_win.Close();
   };
 
-  auto request_close_tab = [doc_tabs, pending_close, close_tab_immediately, owner_win](std::size_t idx) {
-    const DocumentTabs& list = doc_tabs;
-    if (idx >= list.size() || list[idx].files->saving || pending_close->target != CloseTarget::None) return;
-    if (list.size() == 1) {
-      owner_win.Close();
-      return;
-    }
-    if (list[idx].controller.IsDirty()) {
-      pending_close = PendingClose{idx, CloseTarget::Tab};
-      return;
-    }
-    close_tab_immediately(idx);
-  };
-
-  auto save_tab = [tasks, file_picker, application, resources, doc_tabs, status_toast, close_tab_immediately,
+  auto save_tab = [tasks, file_picker, application, resources, session, status_toast,
                    owner_win, schedule_recovery_draft](DocumentTab tab, bool save_as, CloseTarget close_after) {
     if (tab.files->saving) return;
     const auto format = tab.controller.Format();
@@ -881,8 +820,8 @@ View App() {
       status_toast = StatusToast{app::strings::toast_picker_unavailable};
       return;
     }
-    tasks.Launch([tab, in_place, format, close_after, file_picker, application, resources, doc_tabs,
-                  status_toast, close_tab_immediately, owner_win, schedule_recovery_draft]() -> Task<void> {
+    tasks.Launch([tab, in_place, format, close_after, file_picker, application, resources, session,
+                  status_toast, owner_win, schedule_recovery_draft]() -> Task<void> {
       using internal::ControllerAccess;
       const auto& ctrl = tab.controller;
       if (tab.files->saving) co_return;
@@ -930,31 +869,21 @@ View App() {
             status_toast = StatusToast{app::strings::toast_save_incomplete};
             co_return;
           }
-          bool applied = false;
-          doc_tabs.Update([&](DocumentTabs& list) {
-            const auto found = std::ranges::find(list, ctrl, &DocumentTab::controller);
-            if (found != list.end()) applied = found->FinishSaveAs(result, name, snapshot);
-          });
-          if (!applied) co_return;
+          if (!session.FinishSaveAs(tab.id, result, name, snapshot)) co_return;
         }
       } catch (const std::exception&) {
         status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(OfficeErrorCode::IoError)};
         co_return;
       }
-      const DocumentTabs& list = doc_tabs;
-      const auto found = std::ranges::find(list, ctrl, &DocumentTab::controller);
-      if (found == list.end()) co_return;
+      const auto* found = session.Find(tab.id);
+      if (!found) co_return;
       name = ctrl.DisplayName();
-      if (found->source) {
-        const auto local = found->LocalSource();
-        const auto path = local ? local->Path() : name;
-        for (const auto& item : list) item.controller.RecordRecentDocument(name, path, format);
-      }
+      session.RecordRecent(tab.id);
       status_toast = StatusToast{app::strings::toast_saved, name};
       // Undo may have returned to the previous save point while the new version was being written.
       schedule_recovery_draft(*found);
       if (ctrl.IsDirty()) co_return;
-      if (close_after == CloseTarget::Tab) close_tab_immediately(static_cast<std::size_t>(found - list.begin()));
+      if (close_after == CloseTarget::Tab) session.CloseSaved(tab.id);
       if (close_after == CloseTarget::Window) owner_win.Close();
     });
   };
@@ -1033,14 +962,15 @@ View App() {
   Views tab_strip_items;
   for (std::size_t i = 0; i < tabs_snap.size(); ++i) {
     const OfficeController& tab_ctrl = tabs_snap[i].controller;
+    const auto id = tabs_snap[i].id;
     std::function<void()> close;
     if (tabs_snap.size() > 1) {
-      close = [request_close_tab, i] { request_close_tab(i); };
+      close = [request_close_tab, id] { request_close_tab(id); };
     }
     tab_strip_items.Add(
         TitleTab(BadgeForFormat(tab_ctrl.Format()), tab_ctrl.DisplayName(), i == safe_idx, tab_ctrl.IsDirty(), pal,
-                 [active_tab, i] { active_tab = i; }, std::move(close))
-            .Key(i));
+                 [session, id] { session.Activate(id); }, std::move(close))
+            .Key(id));
   }
 
   const std::string lbl_new_word = UseString(app::strings::menu_tab_new_word);
@@ -1111,7 +1041,7 @@ View App() {
                                          ? UseString(app::strings::app_name)
                                          : current.DisplayName();
     title_items.Add(
-        CompactTopActionsBar(current, cur_doc_name, pal, tabs_snap, safe_idx, active_tab, show_search,
+        CompactTopActionsBar(current, cur_doc_name, pal, tabs_snap, safe_idx, session, show_search,
                              show_word_outline, show_inspector, request_close_tab, create_blank_tab,
                              open_file_in_new_tab, save_as_current, export_pdf_current, print_current,
                              lbl_new_word, lbl_new_sheet, lbl_new_slide, lbl_open_file,
@@ -1240,12 +1170,12 @@ View App() {
     app_rows.Add(OfficeRibbonView(current, std::move(ribbon_cbs)).Key("ribbon"));
   }
 
-  auto open_protected_or_draft = [tasks, session_anchor, doc_tabs, active_tab, status_toast, pending_unlock,
-                                  unlock_pw, unlocking, theme_mode](PendingUnlock req, std::string password) {
+  auto open_protected_or_draft = [tasks, session, status_toast, pending_unlock,
+                                  unlock_pw, unlocking](PendingUnlock req, std::string password) {
     if (unlocking) return;
     unlocking = true;
-    tasks.Launch([session_anchor, doc_tabs, active_tab, status_toast, pending_unlock, unlock_pw, unlocking,
-                  theme_mode, req, password]() -> Task<void> {
+    tasks.Launch([session, status_toast, pending_unlock, unlock_pw, unlocking,
+                  req, password]() -> Task<void> {
       status_toast = StatusToast{app::strings::toast_opening, req.name};
       ParseOptions opts;
       opts.open.password = password;
@@ -1266,22 +1196,11 @@ View App() {
         status_toast = StatusToast{app::strings::toast_open_failed, req.name, OfficeErrorText(loaded.Error().code)};
         co_return;
       }
-      DocumentTab tab{session_anchor.CreateSession(), req.file};
+      DocumentTab tab{session.NewController(), req.file};
       internal::ControllerAccess::LoadDocument(tab.controller, std::move(loaded.Value()), req.name,
                                                password, req.draft.has_value());
-      tab.controller.SetThemeMode(theme_mode);
       tab.files->draft = req.draft;
-      doc_tabs.Update([&](DocumentTabs& list) {
-        if (!req.draft) {
-          const auto local = tab.LocalSource();
-          const auto path = local ? local->Path() : req.name;
-          const auto format = tab.controller.Format();
-          tab.controller.RecordRecentDocument(req.name, path, format);
-          for (const auto& item : list) item.controller.RecordRecentDocument(req.name, path, format);
-        }
-        list.push_back(std::move(tab));
-      });
-      active_tab = doc_tabs->size() - 1;
+      session.Add(std::move(tab));
       status_toast = StatusToast{req.draft ? app::strings::toast_recovered : app::strings::toast_opened, req.name};
     });
   };
@@ -1382,7 +1301,7 @@ View App() {
   View shell = Stack { Theme { MakeAppPopupTheme(), std::move(content) } }.With(Grow())
       .On<ViewEvents::KeyIntercept>([open_file_in_new_tab, save_current, save_as_current, print_current,
                                      create_blank_tab, request_close_tab, show_search, handle_shell_back,
-                                     current, fmt, safe_idx](const KeyEvent& ev) {
+                                     current, fmt, id = tabs_snap[safe_idx].id](const KeyEvent& ev) {
         if (ev.type != KeyEventType::Down) return false;
         if (ev.key == Key::Escape &&
             !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt) {
@@ -1403,7 +1322,7 @@ View App() {
         if (ev.key == Key::P) { print_current(); return true; }
         if (ev.key == Key::F || ev.key == Key::H) { show_search = !show_search; return true; }
         if (ev.key == Key::N) { create_blank_tab(fmt); return true; }
-        if (ev.key == Key::W) { request_close_tab(safe_idx); return true; }
+        if (ev.key == Key::W) { request_close_tab(id); return true; }
         return false;
       });
   if (any_back_state) {
@@ -1411,10 +1330,9 @@ View App() {
   }
 
   // Unsaved-changes close confirmation dialog
-  const PendingClose request = pending_close;
-  if (request.target != CloseTarget::None && request.index < tabs_snap.size()) {
-    const std::size_t target_i = request.index;
-    const std::string target_name = tabs_snap[target_i].controller.DisplayName();
+  const auto request = session.Closing();
+  if (const auto* target = session.Find(request.id)) {
+    const std::string target_name = target->controller.DisplayName();
     const std::string unsaved_title = UseString(app::strings::dlg_unsaved_title);
     const std::string unsaved_desc = UseString(app::strings::dlg_unsaved_desc, target_name);
     const std::string unsaved_save = UseString(app::strings::dlg_unsaved_save);
@@ -1430,27 +1348,20 @@ View App() {
           Text(unsaved_cancel).Style(TextStyle{Font::System(12.0F), pal.ink_secondary}),
         }.With(Padding(EdgeInsets::Symmetric(12.0F, 6.0F)), Background(pal.chrome_bg), Border(pal.border, 1.0F),
                CornerRadius(5.0F), PointerCursor(PointerCursorKind::Hand))
-            .OnClick([pending_close] { pending_close = PendingClose{}; }),
+            .OnClick([session] { session.CancelClose(); }),
         Row {
           Text(unsaved_discard).Style(TextStyle{Font::System(12.0F), Color::Rgb(196, 43, 28)}),
         }.With(Padding(EdgeInsets::Symmetric(12.0F, 6.0F)), Background(pal.surface), Border(pal.border, 1.0F),
                CornerRadius(5.0F), PointerCursor(PointerCursorKind::Hand))
-            .OnClick([pending_close, close_tab_immediately, request, doc_tabs, closing_last_tab, owner_win] {
-              pending_close = PendingClose{};
-              if (request.target == CloseTarget::Window && doc_tabs->size() == 1) {
-                doc_tabs->front().files->DiscardDraft();
-                closing_last_tab = true;
-              } else {
-                close_tab_immediately(request.index);
-              }
-              if (request.target == CloseTarget::Window) owner_win.Close();
+            .OnClick([session, owner_win] {
+              if (session.DiscardChanges()) owner_win.Close();
             }),
         Row {
           Text(unsaved_save).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
         }.With(Padding(EdgeInsets::Symmetric(16.0F, 6.0F)), Background(pal.accent), CornerRadius(5.0F),
                PointerCursor(PointerCursorKind::Hand))
-            .OnClick([pending_close, save_tab, tab = tabs_snap[target_i], request] {
-              pending_close = PendingClose{};
+            .OnClick([session, save_tab, tab = *target, request] {
+              session.CancelClose();
               save_tab(tab, false, request.target);
             }),
       }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
@@ -1475,7 +1386,7 @@ View App() {
           CrossAlign(CrossAxisAlignment::Center),
           Background(Color::Rgb(15, 23, 42, 0.45F))),
     }.With(Grow())
-        .On<ViewEvents::BackRequested>([pending_close] { pending_close = PendingClose{}; });
+        .On<ViewEvents::BackRequested>([session] { session.CancelClose(); });
   }
 
   const std::optional<PendingUnlock> unlock_snap = pending_unlock;

@@ -1,4 +1,5 @@
 #include "ui_test_support.h"
+#include "document_session.h"
 #include "demo/documents.h"
 
 #include <app_resources.h>
@@ -46,6 +47,67 @@ TEST_CASE("ClearOffice demos build with localized formulas, media and editable s
     CHECK(std::ranges::count(slides[6].elements, SlideShapeKind::Connector, &SlideElement::shape_kind) == 2);
   }
   resources.reset();
+}
+
+TEST_CASE("Tab identities survive asynchronous closes and keep window prompts on the right document", "[clear][tabs]") {
+  static std::optional<DocumentSession> host;
+  Application application([]() -> View {
+    host.emplace(UseOfficeController(), UseState(SessionState{}));
+    return Text("Session");
+  });
+  UiTest ui(application, {.viewport = {640, 480}});
+  ui.Pump();
+  const auto session = *host;
+  host.reset();
+  const auto first = session.Add({session.NewController()});
+  auto word = session.NewController();
+  word.Load(OfficeDocument::CreateWord("Draft"));
+  word.SetThemeMode(OfficeThemeMode::Dark);
+  REQUIRE(word.Word().EditParagraphText(0, "changed"));
+  const auto draft = session.Add({word});
+  auto other = session.NewController();
+  CHECK(other.ThemeMode() == OfficeThemeMode::Dark);
+  const auto last = session.Add({other});
+  CHECK_FALSE(session.RequestClose(draft));
+  CHECK(session.Closing().id == draft);
+  session.CloseSaved(first);
+  session.Activate(first);
+  CHECK(session.Tabs()[session.ActiveIndex()].id == last);
+  CHECK(session.Closing().id == draft);
+  session.CancelClose();
+  REQUIRE(session.InterceptWindowClose());
+  CHECK(session.Closing().id == draft);
+  CHECK(session.Closing().target == CloseTarget::Window);
+  CHECK(session.DiscardChanges());
+  CHECK_FALSE(session.InterceptWindowClose());
+  REQUIRE(session.Tabs().size() == 1);
+  CHECK(session.Tabs().front().id == last);
+  CHECK(session.RequestClose(last));
+}
+
+TEST_CASE("ClearOffice synchronizes recent files and respects active save guards", "[clear][tabs]") {
+  static std::optional<DocumentSession> host;
+  Application application([]() -> View {
+    host.emplace(UseOfficeController(), UseState(SessionState{}));
+    return Text("Session");
+  });
+  UiTest ui(application, {.viewport = {640, 480}});
+  ui.Pump();
+  const auto session = *host;
+  host.reset();
+  auto ctrl = session.NewController();
+  ctrl.Load(OfficeDocument::CreateWord("Test"));
+  const auto first = session.Add({ctrl});
+  ctrl.RecordRecentDocument("Test", "Test.docx", DocumentFormat::Docx);
+  const auto next = session.Add({session.NewController()});
+  REQUIRE(session.Find(next)->controller.RecentDocuments().size() == 1);
+  session.Find(next)->controller.ClearRecentDocuments();
+  session.Activate(first);
+  CHECK(ctrl.RecentDocuments().empty());
+  SaveGuard writing(*session.Find(next)->files);
+  CHECK(session.InterceptWindowClose());
+  CHECK_FALSE(session.RequestClose(next));
+  CHECK(session.Find(next));
 }
 
 } // namespace

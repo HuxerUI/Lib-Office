@@ -37,11 +37,14 @@ inline std::string SavedFileName(const huxerui::SaveFileResult& result, const st
   return fallback;
 }
 
+using TabId = std::uint64_t;
+
 struct DocumentTab {
   OfficeController controller;
   std::shared_ptr<const huxerui::FileReference> source;
   std::shared_ptr<TabFiles> files = std::make_shared<TabFiles>();
   DocumentFormat saved_as_format = DocumentFormat::Unknown;
+  TabId id = 0;
 
   std::optional<File> LocalSource() const {
     return source ? source->AsFile() : std::nullopt;
