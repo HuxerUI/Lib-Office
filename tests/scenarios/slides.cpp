@@ -1,5 +1,7 @@
 #include "../test_support.h"
 
+#include <algorithm>
+
 using namespace huxerui::office;
 
 namespace {
@@ -193,6 +195,71 @@ TEST_CASE("Writer repairs invalid and duplicate IDs without taking a later page'
   CHECK(reopened[0].slide_id != reopened[1].slide_id);
   CHECK(reopened[2].slide_id != reopened[1].slide_id);
   CHECK(reopened[2].slide_id != reopened[0].slide_id);
+}
+
+TEST_CASE("Connector endpoints remain bound to their shapes after deletion, stacking and reopen", "[scenario][presentation][P03-01]") {
+  OfficeController ctrl(OfficeDocument::CreatePresentation());
+  auto deck = ctrl.Presentation();
+  const auto first = ctrl.Document()->AsPresentation()->slides.front().elements.size();
+  REQUIRE(deck.AddShape(SlideShapeKind::Rectangle, "Delete"));
+  REQUIRE(deck.AddShape(SlideShapeKind::Ellipse, "Left"));
+  REQUIRE(deck.AddShape(SlideShapeKind::Rectangle, "Right"));
+  REQUIRE(deck.ConnectElements(first + 1, first + 2));
+  REQUIRE(deck.RemoveElement(first));
+  REQUIRE(deck.ReorderElementZ(first, true));
+  const auto bytes = ctrl.SaveToBytes();
+  REQUIRE(bytes.Succeeded());
+  const auto copy = OfficeDocument::Open(bytes.Value());
+  REQUIRE(copy.Succeeded());
+  const auto& shapes = copy->AsPresentation()->slides.at(0).elements;
+  const auto link = std::ranges::find(shapes, SlideShapeKind::Connector, &SlideElement::shape_kind);
+  REQUIRE(link != shapes.end());
+  REQUIRE(link->connect_start_element);
+  REQUIRE(link->connect_end_element);
+  CHECK(shapes.at(*link->connect_start_element).PlainText() == "Left");
+  CHECK(shapes.at(*link->connect_end_element).PlainText() == "Right");
+}
+
+TEST_CASE("Hidden slides and speaker notes are opt-in across export and chunk readers", "[scenario][presentation][O01-01][O02-05][C05-06]") {
+  auto doc = OfficeDocument::CreatePresentation("Intro");
+  REQUIRE(doc.AddSlide("Private", "Token body"));
+  REQUIRE(doc.SetSlideNotes(1, "Token notes"));
+  auto& last = doc.AsPresentation()->slides.back();
+  last.hidden = true;
+  last.comments.push_back({.author = "Reviewer", .text = "Token comment", .replies = {"Token reply"}});
+  CHECK(doc.Search("Token", {.search_notes = false, .search_comments = false}).size() == 1);
+  const auto review = doc.Search("Token", {.search_notes = true, .search_comments = true});
+  REQUIRE(review.size() >= 3);
+  CHECK(review.back().kind == SearchMatchKind::CommentReply);
+  CHECK(review.back().slide_index == 1);
+  const auto data = doc.SaveToBytes();
+  REQUIRE(data.Succeeded());
+  auto pkg = OfficePackage::Open(data.Value());
+  REQUIRE(pkg.Succeeded());
+  auto imported = pkg->ReadDocument();
+  REQUIRE(imported.Succeeded());
+  for (bool hidden : {false, true}) {
+    for (bool notes : {false, true}) {
+      CAPTURE(hidden, notes);
+      const auto md = OfficeExporter::ToMarkdown(imported.Value(), {.include_speaker_notes = notes, .include_hidden_slides = hidden});
+      CHECK((md.find("Token body") != md.npos) == hidden);
+      CHECK((md.find("Token notes") != md.npos) == (hidden && notes));
+      DocumentChunker chunker({.include_speaker_notes = notes, .include_comments = true, .include_hidden_content = hidden});
+      const auto chunks = chunker.Chunk(imported.Value());
+      std::string streamed;
+      std::size_t count = 0;
+      const auto result = chunker.StreamChunks(pkg.Value(), [&](const DocumentChunk& chunk) {
+        CHECK(chunk.source_locator == chunks.at(count).source_locator);
+        streamed += chunk.markdown;
+        ++count;
+        return true;
+      });
+      REQUIRE(result.Succeeded());
+      CHECK(count == chunks.size());
+      CHECK((streamed.find("Token notes") != streamed.npos) == (notes && hidden));
+      CHECK((streamed.find("Token reply") != streamed.npos) == hidden);
+    }
+  }
 }
 
 } // namespace

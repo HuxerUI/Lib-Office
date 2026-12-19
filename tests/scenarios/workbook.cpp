@@ -566,4 +566,33 @@ TEST_CASE("Pasted formulas preserve quoted sheet names and invalidate references
   CHECK(ctrl.Document()->AsWorkbook()->sheets[0].CellAt(1, 2)->formula.find("#REF!") != std::string::npos);
 }
 
+TEST_CASE("Fractional dates in either Excel epoch reopen on the same calendar day", "[scenario][spreadsheet][X03-07][C03-02]") {
+  for (bool epoch : {false, true}) {
+    auto doc = OfficeDocument::CreateWorkbook();
+    auto& book = *doc.AsWorkbook();
+    book.date_system_1904 = epoch;
+    const double serial = epoch ? 24106.5 : 25568.5;
+    REQUIRE(doc.SetCellInput(0, 1, 1, std::to_string(serial)));
+    book.sheets.front().MutableCellAt(1, 1)->number_format = "yyyy-mm-dd hh:mm";
+    const auto bytes = doc.SaveToBytes();
+    REQUIRE(bytes.Succeeded());
+    const auto package = OfficePackage::Open(bytes.Value());
+    REQUIRE(package.Succeeded());
+    for (bool format : {true, false}) {
+      const auto reopened = package->ReadDocument({.evaluate_number_formats = format});
+      REQUIRE(reopened.Succeeded());
+      CHECK(reopened->AsWorkbook()->date_system_1904 == epoch);
+      const auto* date = reopened->AsWorkbook()->sheets.at(0).CellAt(1, 1);
+      REQUIRE(date);
+      CHECK(date->numeric_value == serial);
+      if (format) {
+        CHECK(date->formatted_value.find("1969-12-31") != std::string::npos);
+        CHECK(date->formatted_value.find("12:00") != std::string::npos);
+      } else {
+        CHECK(date->formatted_value.find("1969") == std::string::npos);
+      }
+    }
+  }
+}
+
 } // namespace
