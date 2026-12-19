@@ -12,14 +12,14 @@ namespace huxerui::office::internal {
 
 OfficeResult<void> ParseDocxPackage(const PackageImpl& pkg,
                                     const ParseOptions& options,
-                                    OfficeDocument& doc);
+                                    OfficeDocument& doc, bool& truncated);
 
 OfficeResult<void> StreamDocxBlocks(const PackageImpl& pkg,
                                     std::function<bool(const DocumentBlock&)> on_block);
 
 OfficeResult<void> ParseXlsxPackage(const PackageImpl& pkg,
                                     const ParseOptions& options,
-                                    OfficeDocument& doc);
+                                    OfficeDocument& doc, bool& truncated);
 
 bool MatchesSourceChart(const PackageImpl& pkg, const Slide& slide, const SlideElement& element);
 

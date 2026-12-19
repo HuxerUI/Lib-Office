@@ -85,6 +85,7 @@ struct DocxCtx {
   std::unordered_map<std::string, std::size_t> footnote_blocks;
   std::unordered_map<std::string, std::size_t> endnote_blocks;
   ListCounterTracker list_tracker;
+  bool truncated = false;
 
   pugi::xml_document style_sheet;
   pugi::xml_node paragraph_defaults;
@@ -1144,7 +1145,10 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
 
     for (pugi::xml_node tc_node : tr_node.children()) {
       if (tc_node.type() != pugi::node_element || NodeLocalName(tc_node) != "tc") continue;
-      if (++ctx.cell_counter > ctx.opts.max_cells) break;
+      if (++ctx.cell_counter > ctx.opts.max_cells) {
+        ctx.truncated = true;
+        break;
+      }
 
       OfficeTableCell cell;
       cell.is_header = row.is_header_row;
@@ -1243,6 +1247,7 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
       const std::size_t remaining = (ctx.cell_counter < ctx.opts.max_cells)
                                         ? (ctx.opts.max_cells - ctx.cell_counter) : 0;
       const auto extra = std::min<std::size_t>({cell.col_span > 0 ? cell.col_span - 1 : 0, 16383, remaining});
+      if (extra + 1 < cell.col_span) ctx.truncated = true;
       cell.col_span = static_cast<std::uint32_t>(extra + 1);
       logical_col += cell.col_span;
       row.cells.push_back(std::move(cell));
@@ -1614,7 +1619,7 @@ void PrepareAuxiliaryPaths(const RelationshipMap& rels, std::string& styles, std
 
 OfficeResult<void> ParseDocxPackage(const PackageImpl& pkg,
                                     const ParseOptions& options,
-                                    OfficeDocument& doc) {
+                                    OfficeDocument& doc, bool& truncated) {
   const std::string main_path = pkg.MainPartPath();
   auto xml = pkg.ReadXmlPart(main_path);
   if (!xml.Succeeded()) return OfficeResult<void>::Failure(std::move(xml.Error()));
@@ -1719,6 +1724,7 @@ OfficeResult<void> ParseDocxPackage(const PackageImpl& pkg,
   LoadComments(ctx, comments);
   LoadNotes(ctx, footnotes, false);
   LoadNotes(ctx, endnotes, true);
+  truncated = ctx.truncated;
   return OfficeResult<void>::Success();
 }
 

@@ -182,15 +182,16 @@ OfficeResult<OfficeDocument> OfficePackage::ReadDocument(ParseOptions options) c
   doc.Producer() = impl_->Producer();
   doc.Metadata() = impl_->Metadata();
 
+  bool truncated = false;
   OfficeResult<void> res = OfficeResult<void>::Success();
   switch (impl_->Format()) {
     case DocumentFormat::Docx:
       doc.content_.emplace<WordDocument>();
-      res = internal::ParseDocxPackage(*impl_, options, doc);
+      res = internal::ParseDocxPackage(*impl_, options, doc, truncated);
       break;
     case DocumentFormat::Xlsx:
       doc.content_.emplace<Workbook>();
-      res = internal::ParseXlsxPackage(*impl_, options, doc);
+      res = internal::ParseXlsxPackage(*impl_, options, doc, truncated);
       break;
     case DocumentFormat::Pptx:
       doc.content_.emplace<Presentation>();
@@ -201,7 +202,7 @@ OfficeResult<OfficeDocument> OfficePackage::ReadDocument(ParseOptions options) c
           {OfficeErrorCode::UnsupportedFormat, "Unknown document format", {}, std::nullopt});
   }
   if (!res.Succeeded()) return OfficeResult<OfficeDocument>::Failure(std::move(res.Error()));
-  doc.media_source_ = impl_;
+  doc.media_source_ = truncated ? impl_->TruncatedSource() : impl_;
   return OfficeResult<OfficeDocument>::Success(std::move(doc));
 }
 

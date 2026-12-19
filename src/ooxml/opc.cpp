@@ -79,7 +79,14 @@ std::optional<std::uint64_t> ParseU64(std::string_view s) {
 } // namespace
 
 PackageImpl::PackageImpl(ZipStore store, OpenOptions options)
-    : store_(std::move(store)), options_(options) {}
+    : store_(std::make_shared<ZipStore>(std::move(store))), options_(options) {}
+
+std::shared_ptr<PackageImpl> PackageImpl::TruncatedSource() const {
+  // Readers can materialize the same package with different limits.
+  auto source = std::make_shared<PackageImpl>(*this);
+  source->truncated_ = true;
+  return source;
+}
 
 std::string PackageImpl::ResolveTarget(std::string_view source_part, std::string_view target) {
   std::string decoded = PercentDecode(target);
@@ -104,7 +111,7 @@ std::string PackageImpl::ResolveTarget(std::string_view source_part, std::string
 OfficeResult<std::shared_ptr<PackageImpl>> PackageImpl::Create(ZipStore store, OpenOptions options) {
   auto impl = std::shared_ptr<PackageImpl>(new PackageImpl(std::move(store), options));
 
-  auto ct_str = impl->store_.ReadEntryAsString(
+  auto ct_str = impl->Store().ReadEntryAsString(
       "[Content_Types].xml", options.max_part_bytes, options.wps_compatibility_mode);
   if (ct_str.Succeeded()) {
     auto xml = LoadXmlDocument(ct_str.Value(), "[Content_Types].xml");
@@ -146,7 +153,7 @@ OfficeResult<std::shared_ptr<PackageImpl>> PackageImpl::Create(ZipStore store, O
 RelationshipMap PackageImpl::LoadRelationships(std::string_view part_path) const {
   RelationshipMap map;
   const std::string rels_path = RelsPathForPart(part_path);
-  auto rels_str = store_.ReadEntryAsString(
+  auto rels_str = Store().ReadEntryAsString(
       rels_path, options_.max_part_bytes, options_.wps_compatibility_mode);
   if (!rels_str.Succeeded()) return map;
   auto xml = LoadXmlDocument(rels_str.Value(), rels_path);
@@ -208,16 +215,16 @@ DocumentFormat PackageImpl::DetectFormat() const noexcept {
     if (lct.find("spreadsheetml.sheet.main") != std::string::npos) return DocumentFormat::Xlsx;
     if (lct.find("presentationml.presentation.main") != std::string::npos) return DocumentFormat::Pptx;
   }
-  if (store_.FindEntry("word/document.xml", true)) return DocumentFormat::Docx;
-  if (store_.FindEntry("xl/workbook.xml", true)) return DocumentFormat::Xlsx;
-  if (store_.FindEntry("ppt/presentation.xml", true)) return DocumentFormat::Pptx;
+  if (Store().FindEntry("word/document.xml", true)) return DocumentFormat::Docx;
+  if (Store().FindEntry("xl/workbook.xml", true)) return DocumentFormat::Xlsx;
+  if (Store().FindEntry("ppt/presentation.xml", true)) return DocumentFormat::Pptx;
   return DocumentFormat::Unknown;
 }
 
 std::string PackageImpl::MainPartPath() const {
   for (const auto& [id, rel] : root_rels_) {
     if (IsMainDocumentRelationship(rel) &&
-        store_.FindEntry(rel.resolved_target, options_.wps_compatibility_mode)) {
+        Store().FindEntry(rel.resolved_target, options_.wps_compatibility_mode)) {
       return rel.resolved_target;
     }
   }
@@ -231,7 +238,7 @@ std::string PackageImpl::MainPartPath() const {
 }
 
 OfficeResult<pugi::xml_document> PackageImpl::ReadXmlPart(std::string_view part_path) const {
-  auto str = store_.ReadEntryAsString(
+  auto str = Store().ReadEntryAsString(
       part_path, options_.max_part_bytes, options_.wps_compatibility_mode);
   if (!str.Succeeded()) return OfficeResult<pugi::xml_document>::Failure(std::move(str.Error()));
   return LoadXmlDocument(str.Value(), part_path);
@@ -248,7 +255,7 @@ void PackageImpl::LoadProperties() {
     else if (ContainsCI(rel.type, "custom-properties")) custom_path = rel.resolved_target;
   }
 
-  if (store_.FindEntry(core_path, options_.wps_compatibility_mode)) {
+  if (Store().FindEntry(core_path, options_.wps_compatibility_mode)) {
     if (auto xml = ReadXmlPart(core_path); xml.Succeeded()) {
       for (pugi::xml_node c : xml->document_element().children()) {
         if (c.type() != pugi::node_element) continue;
@@ -269,7 +276,7 @@ void PackageImpl::LoadProperties() {
     }
   }
 
-  if (store_.FindEntry(app_path, options_.wps_compatibility_mode)) {
+  if (Store().FindEntry(app_path, options_.wps_compatibility_mode)) {
     if (auto xml = ReadXmlPart(app_path); xml.Succeeded()) {
       for (pugi::xml_node c : xml->document_element().children()) {
         if (c.type() != pugi::node_element) continue;
@@ -294,7 +301,7 @@ void PackageImpl::LoadProperties() {
     }
   }
 
-  if (store_.FindEntry(custom_path, options_.wps_compatibility_mode)) {
+  if (Store().FindEntry(custom_path, options_.wps_compatibility_mode)) {
     if (auto xml = ReadXmlPart(custom_path); xml.Succeeded()) {
       for (pugi::xml_node c : xml->document_element().children()) {
         if (c.type() != pugi::node_element || NodeLocalName(c) != "property") continue;
@@ -394,10 +401,10 @@ std::string PackageImpl::FindOrRegisterMedia(std::vector<MediaAsset>& media,
   asset.width_pt = width_pt;
   asset.height_pt = height_pt;
 
-  if (const ZipEntryMeta* entry = store_.FindEntry(norm, options_.wps_compatibility_mode)) {
+  if (const ZipEntryMeta* entry = Store().FindEntry(norm, options_.wps_compatibility_mode)) {
     asset.byte_size = entry->uncompressed_size;
     if (extract_bytes) {
-      if (auto bytes = store_.ReadEntry(*entry, options_.max_part_bytes); bytes.Succeeded()) {
+      if (auto bytes = Store().ReadEntry(*entry, options_.max_part_bytes); bytes.Succeeded()) {
         asset.bytes = std::move(bytes.Value());
       }
     }

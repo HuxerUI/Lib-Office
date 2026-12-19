@@ -29,7 +29,11 @@ class PackageImpl final {
 public:
   static OfficeResult<std::shared_ptr<PackageImpl>> Create(ZipStore store, OpenOptions options);
 
-  const ZipStore& Store() const noexcept { return store_; }
+  const ZipStore& Store() const noexcept { return *store_; }
+
+  bool Truncated() const noexcept { return truncated_; }
+
+  std::shared_ptr<PackageImpl> TruncatedSource() const;
 
   const OpenOptions& Options() const noexcept { return options_; }
 
@@ -74,7 +78,8 @@ private:
 
   void LoadProperties();
 
-  ZipStore store_;
+  std::shared_ptr<const ZipStore> store_;
+  bool truncated_ = false;
   OpenOptions options_;
   DocumentFormat format_ = DocumentFormat::Unknown;
   ProducerInfo producer_;

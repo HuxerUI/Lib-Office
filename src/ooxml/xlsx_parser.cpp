@@ -963,7 +963,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
                                            const SheetReadOptions& opts,
                                            std::size_t max_cells,
                                            bool include_comments, std::vector<MediaAsset>* media = nullptr,
-                                           bool extract_media = false) {
+                                           bool extract_media = false, bool* truncated = nullptr) {
   if (sheet_index >= ctx.sheets.size()) {
     return OfficeResult<Worksheet>::Failure(
         {OfficeErrorCode::InvalidArgument, "Sheet index out of range", {}, std::nullopt});
@@ -994,30 +994,41 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
     sheet.comments = OrderedComments(comment_map);
   }
 
+  std::size_t remaining = max_cells;
+  const auto append = [&](SheetRow row) {
+    const bool clipped = row.cells.size() > remaining;
+    if (clipped) {
+      if (truncated) *truncated = true;
+      if (!remaining) return false;
+      row.cells.resize(remaining);
+    }
+    remaining -= row.cells.size();
+    for (const auto& cell : row.cells) {
+      if (!cell.formula.empty()) ++sheet.formula_count;
+      if (cell.type == CellValueType::Error) ++sheet.formula_error_count;
+      sheet.max_row = std::max(sheet.max_row, cell.row);
+      sheet.max_col = std::max(sheet.max_col, cell.col);
+    }
+    sheet.rows.push_back(std::move(row));
+    return !clipped;
+  };
+
   pugi::xml_document markup;
   const bool stream = entry->uncompressed_size > (16ull << 20) || opts.max_rows > 0 || opts.start_row > 1;
   if (stream) {
-    std::size_t cell_count = 0;
     auto sres = StreamWorksheetRowsImpl(ctx, sheet_index, opts.evaluate_number_formats,
                                         [&](const SheetRow& row) -> bool {
       if (row.hidden && !opts.include_hidden_rows) return true;
       if (row.row_index < opts.start_row) return true;
       if (opts.max_rows > 0 && sheet.rows.size() >= opts.max_rows) return false;
-      for (const auto& c : row.cells) {
-        if (!c.formula.empty()) ++sheet.formula_count;
-        if (c.type == CellValueType::Error) ++sheet.formula_error_count;
-        sheet.max_row = std::max(sheet.max_row, c.row);
-        sheet.max_col = std::max(sheet.max_col, c.col);
-        if (++cell_count > max_cells) return false;
-      }
-      sheet.rows.push_back(row);
+      auto copy = row;
       if (!comment_map.empty()) {
-        for (auto& cell : sheet.rows.back().cells) {
+        for (auto& cell : copy.cells) {
           auto it = comment_map.find(cell.ref);
           if (it != comment_map.end()) cell.comment = it->second.text;
         }
       }
-      return true;
+      return append(std::move(copy));
     }, &markup);
     if (!sres.Succeeded()) return OfficeResult<Worksheet>::Failure(std::move(sres.Error()));
   } else {
@@ -1317,22 +1328,13 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
   if (auto data = FindChildLocal(root, "sheetData")) {
     std::uint32_t implicit_row = 0;
     SharedFormulas formulas;
-    std::size_t cell_count = 0;
     for (pugi::xml_node rnode : data.children()) {
       if (rnode.type() != pugi::node_element || NodeLocalName(rnode) != "row") continue;
       SheetRow row = ParseRowNode(ctx, formulas, rnode, implicit_row, opts.evaluate_number_formats,
                                   &hyperlink_map, &comment_map, &column_styles);
       if (row.hidden && !opts.include_hidden_rows) continue;
       if (row.cells.empty() && !row.hidden && !row.height_pt) continue;
-      for (const auto& c : row.cells) {
-        if (!c.formula.empty()) ++sheet.formula_count;
-        if (c.type == CellValueType::Error) ++sheet.formula_error_count;
-        sheet.max_row = std::max(sheet.max_row, c.row);
-        sheet.max_col = std::max(sheet.max_col, c.col);
-        ++cell_count;
-      }
-      sheet.rows.push_back(std::move(row));
-      if (cell_count >= max_cells) break;
+      if (!append(std::move(row))) break;
     }
   }
   if (!std::is_sorted(sheet.rows.begin(), sheet.rows.end(),
@@ -1654,7 +1656,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
 
 OfficeResult<void> ParseXlsxPackage(const PackageImpl& pkg,
                                     const ParseOptions& options,
-                                    OfficeDocument& doc) {
+                                    OfficeDocument& doc, bool& truncated) {
   // Borrow non-owning shared_ptr for synchronous parse
   auto shared_pkg = std::shared_ptr<PackageImpl>(const_cast<PackageImpl*>(&pkg), [](PackageImpl*) {});
   auto ctx_res = LoadXlsxContext(std::move(shared_pkg));
@@ -1676,7 +1678,7 @@ OfficeResult<void> ParseXlsxPackage(const PackageImpl& pkg,
       continue;
     }
     auto ws = ReadWorksheetSlice(ctx, i, sopt, options.max_cells, options.include_comments,
-                                 &doc.Media(), options.extract_media_bytes);
+                                 &doc.Media(), options.extract_media_bytes, &truncated);
     if (!ws.Succeeded()) return OfficeResult<void>::Failure(std::move(ws.Error()));
     wb.sheets.push_back(std::move(ws.Value()));
   }

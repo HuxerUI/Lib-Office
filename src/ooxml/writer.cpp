@@ -702,6 +702,10 @@ void PreserveUnknownSourceParts(const PackageImpl* source,
 namespace huxerui::office {
 
 OfficeResult<Bytes> OfficeDocument::SaveToBytes(WriteOptions options) const {
+  if (media_source_ && media_source_->Truncated()) {
+    return OfficeResult<Bytes>::Failure(
+        {OfficeErrorCode::LimitExceeded, "Cannot save a document truncated by the cell limit", {}, std::nullopt});
+  }
   OfficeResult<Bytes> zip = OfficeResult<Bytes>::Failure(
       {OfficeErrorCode::UnsupportedFormat, "Unsupported format", {}, std::nullopt});
   switch (Format()) {
