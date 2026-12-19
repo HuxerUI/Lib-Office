@@ -9,6 +9,7 @@
 #include "core/document_save.h"
 #include "core/document_text.h"
 #include "spreadsheet/number_format.h"
+#include "spreadsheet/references.h"
 #include "formula/formula_engine.h"
 #include "editor/rich_text.h"
 #include "core/temporary_file.h"
@@ -1012,8 +1013,15 @@ bool OfficeDocument::SetCellInput(std::size_t sheet_index, std::uint32_t row, st
 std::optional<std::size_t> OfficeDocument::AddWorksheet(std::string name) {
   if (!AsWorkbook()) return std::nullopt;
   auto& wb = *AsWorkbook();
-  if (name.empty()) name = DefaultSheetName(wb.sheets.size() + 1);
-  wb.sheets.push_back(Worksheet{.name = std::move(name), .sheet_id = std::to_string(wb.sheets.size() + 1)});
+  if (name.empty()) {
+    std::size_t suffix = wb.sheets.size() + 1;
+    do {
+      name = DefaultSheetName(suffix++);
+    } while (!internal::AvailableSheetName(wb, name));
+  }
+  auto id = wb.sheets.size() + 1;
+  while (std::ranges::find(wb.sheets, std::to_string(id), &Worksheet::sheet_id) != wb.sheets.end()) ++id;
+  wb.sheets.push_back(Worksheet{.name = std::move(name), .sheet_id = std::to_string(id)});
   return wb.sheets.size() - 1;
 }
 
@@ -1021,8 +1029,12 @@ bool OfficeDocument::RenameWorksheet(std::size_t sheet_index, std::string new_na
   auto* workbook = AsWorkbook();
   if (!workbook || sheet_index >= workbook->sheets.size() || new_name.empty()) return false;
   auto& sheet = workbook->sheets[sheet_index];
+  if (!internal::AvailableSheetName(*workbook, new_name, &sheet)) return false;
+  if (sheet.name == new_name) return true;
+  internal::RetargetSheet(*workbook, sheet_index, new_name);
   sheet.name = std::move(new_name);
   internal::RemapSheetComments(sheet, [](CellPosition pos) { return pos; });
+  workbook->RecalculateFormulas();
   return true;
 }
 

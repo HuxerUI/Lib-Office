@@ -380,6 +380,14 @@ private:
       sname.remove_prefix(1);
       sname.remove_suffix(1);
     }
+    std::string decoded;
+    if (sname.find("''") != sname.npos) {
+      for (std::size_t i = 0; i < sname.size(); ++i) {
+        decoded += sname[i];
+        if (sname[i] == '\'' && i + 1 < sname.size() && sname[i + 1] == '\'') ++i;
+      }
+      sname = decoded;
+    }
     if (workbook_) {
       for (std::size_t i = 0; i < workbook_->sheets.size(); ++i) {
         if (workbook_->sheets[i].name == sname) {
@@ -402,7 +410,7 @@ private:
   }
 
   const Worksheet* ResolveSheetPrefix(std::string_view& token) {
-    const std::size_t bang = token.find('!');
+    const std::size_t bang = token.rfind('!');
     if (bang == std::string_view::npos) return &sheet_;
     std::string_view sname = TrimSv(token.substr(0, bang));
     token = TrimSv(token.substr(bang + 1));
@@ -468,7 +476,7 @@ private:
 
   std::vector<CellRangeSpec> ParseRangeSpecs3D(std::string_view raw) {
     std::string_view tok = TrimSv(raw);
-    const std::size_t bang = tok.find('!');
+    const std::size_t bang = tok.rfind('!');
     if (bang != std::string_view::npos && workbook_) {
       std::string_view prefix = TrimSv(tok.substr(0, bang));
       const std::string_view ref_part = TrimSv(tok.substr(bang + 1));
@@ -3601,8 +3609,11 @@ private:
     // Quoted cross-sheet cell / range / spill ref: 'Sheet Name'!A1, 'Sheet Name'!A1:B5, 'Sheet Name'!A1#
     if (src_[pos_] == '\'') {
       const std::size_t start = pos_++;
-      while (pos_ < src_.size() && src_[pos_] != '\'') ++pos_;
-      if (pos_ < src_.size()) ++pos_;
+      while (pos_ < src_.size()) {
+        if (src_[pos_++] != '\'') continue;
+        if (pos_ == src_.size() || src_[pos_] != '\'') break;
+        ++pos_;
+      }
       if (pos_ < src_.size() && src_[pos_] == '!') {
         ++pos_;
         while (pos_ < src_.size() &&

@@ -3,6 +3,7 @@
 #include "core/comments.h"
 #include "controller/controller_impl.h"
 #include "core/document_text.h"
+#include "spreadsheet/references.h"
 #include "formula/formula_engine.h"
 #include "spreadsheet/number_format.h"
 #include "output/print_area.h"
@@ -288,13 +289,20 @@ bool SpreadsheetController::MoveSheet(std::size_t from_index, std::size_t to_ind
   Worksheet moved = std::move(sheets[from_index]);
   sheets.erase(sheets.begin() + static_cast<std::ptrdiff_t>(from_index));
   sheets.insert(sheets.begin() + static_cast<std::ptrdiff_t>(to_index), std::move(moved));
-  if (impl_->active_sheet == from_index) {
-    impl_->active_sheet = to_index;
-  } else if (from_index < impl_->active_sheet && impl_->active_sheet <= to_index) {
-    --impl_->active_sheet;
-  } else if (to_index <= impl_->active_sheet && impl_->active_sheet < from_index) {
-    ++impl_->active_sheet;
+  auto remap = [=](std::size_t value) {
+    if (value == from_index) return to_index;
+    if (from_index < value && value <= to_index) return value - 1;
+    if (to_index <= value && value < from_index) return value + 1;
+    return value;
+  };
+  impl_->active_sheet = remap(impl_->active_sheet);
+  for (auto& sheet : sheets) {
+    for (auto& pt : sheet.pivot_tables) pt.source_sheet_index = remap(pt.source_sheet_index);
   }
+  for (auto& entry : impl_->doc->AsWorkbook()->defined_names) {
+    if (entry.local_sheet_id) entry.local_sheet_id = static_cast<std::uint32_t>(remap(*entry.local_sheet_id));
+  }
+  impl_->doc->AsWorkbook()->RecalculateFormulas();
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1396,6 +1404,8 @@ bool SpreadsheetController::InsertRowAtSelection() const {
   if (impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection.enabled) return false;
   impl_->PushUndoAndDetach();
   impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].InsertRow(impl_->active_cell.anchor_row);
+  internal::ShiftReferences(*impl_->doc->AsWorkbook(), impl_->active_sheet, internal::SheetAxis::Row,
+                            impl_->active_cell.anchor_row, 1);
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1421,7 +1431,8 @@ bool SpreadsheetController::DeleteRowAtSelection() const {
   }
   internal::ShiftSheetComments(ws, &CellPosition::row, target, -1);
   if (ws.max_row > 0) --ws.max_row;
-  impl_->doc->AsWorkbook()->RecalculateFormulas();
+  internal::ShiftReferences(*impl_->doc->AsWorkbook(), impl_->active_sheet, internal::SheetAxis::Row,
+                            target, -1);
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1443,7 +1454,8 @@ bool SpreadsheetController::InsertColumnAtSelection() const {
   }
   internal::ShiftSheetComments(ws, &CellPosition::col, target, 1);
   ++ws.max_col;
-  impl_->doc->AsWorkbook()->RecalculateFormulas();
+  internal::ShiftReferences(*impl_->doc->AsWorkbook(), impl_->active_sheet, internal::SheetAxis::Column,
+                            target, 1);
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1997,11 +2009,29 @@ std::optional<std::size_t> SpreadsheetController::DuplicateActiveSheet() const {
   if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return std::nullopt;
   impl_->PushUndoAndDetach();
   auto& sheets = impl_->doc->AsWorkbook()->sheets;
+  auto& book = *impl_->doc->AsWorkbook();
   Worksheet copy = sheets[impl_->active_sheet];
-  copy.name += " (2)";
+  const std::string base = copy.name;
+  std::size_t suffix = 2;
+  do {
+    copy.name = base + " (" + std::to_string(suffix++) + ")";
+  } while (std::ranges::any_of(sheets, [&](const Worksheet& other) {
+    return internal::ToLowerAscii(other.name) == internal::ToLowerAscii(copy.name);
+  }));
+  auto id = sheets.size() + 1;
+  while (std::ranges::find(sheets, std::to_string(id), &Worksheet::sheet_id) != sheets.end()) ++id;
+  copy.sheet_id = std::to_string(id);
   internal::RemapSheetComments(copy, [](CellPosition pos) { return pos; });
   const std::size_t pos = impl_->active_sheet + 1;
   sheets.insert(sheets.begin() + static_cast<std::ptrdiff_t>(pos), std::move(copy));
+  for (auto& sheet : sheets) {
+    for (auto& pt : sheet.pivot_tables) {
+      if (pt.source_sheet_index >= pos) ++pt.source_sheet_index;
+    }
+  }
+  for (auto& item : book.defined_names) {
+    if (item.local_sheet_id && *item.local_sheet_id >= pos) ++*item.local_sheet_id;
+  }
   impl_->active_sheet = pos;
   impl_->NotifyDocChanged();
   return pos;
@@ -2014,17 +2044,25 @@ bool SpreadsheetController::DeleteActiveSheet() const {
   if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return false;
   impl_->PushUndoAndDetach();
   const std::size_t removed_idx = impl_->active_sheet;
-  auto& sheets = impl_->doc->AsWorkbook()->sheets;
+  auto& book = *impl_->doc->AsWorkbook();
+  internal::RetargetSheet(book, removed_idx, {});
+  auto& sheets = book.sheets;
   sheets.erase(sheets.begin() + static_cast<std::ptrdiff_t>(removed_idx));
-  for (auto& s : sheets) {
-    for (auto& pt : s.pivot_tables) {
-      if (pt.source_sheet_index > removed_idx) {
+  for (auto& sheet : sheets) {
+    for (auto& pt : sheet.pivot_tables) {
+      if (pt.source_sheet_index == removed_idx) {
+        pt.source_range = "#REF!";
+        pt.source_sheet_index = 0;
+      } else if (pt.source_sheet_index > removed_idx) {
         --pt.source_sheet_index;
-      } else if (pt.source_sheet_index == removed_idx && !sheets.empty()) {
-        pt.source_sheet_index = std::min(removed_idx, sheets.size() - 1);
       }
     }
   }
+  std::erase_if(book.defined_names, [removed_idx](const auto& item) { return item.local_sheet_id == removed_idx; });
+  for (auto& item : book.defined_names) {
+    if (item.local_sheet_id && *item.local_sheet_id > removed_idx) --*item.local_sheet_id;
+  }
+  book.RecalculateFormulas();
   if (impl_->active_sheet >= sheets.size()) impl_->active_sheet = sheets.size() - 1;
   impl_->active_cell = {1, 1, 1, 1};
   impl_->NotifyDocChanged();
@@ -2053,7 +2091,8 @@ bool SpreadsheetController::DeleteColumnAtSelection() const {
   }
   internal::ShiftSheetComments(ws, &CellPosition::col, target_col, -1);
   if (ws.max_col > 1) --ws.max_col;
-  impl_->doc->AsWorkbook()->RecalculateFormulas();
+  internal::ShiftReferences(*impl_->doc->AsWorkbook(), impl_->active_sheet, internal::SheetAxis::Column,
+                            target_col, -1);
   impl_->NotifyDocChanged();
   return true;
 }
