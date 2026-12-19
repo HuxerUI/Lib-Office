@@ -1,3 +1,4 @@
+#include "internal/controller_access.h"
 #include "internal/comments.h"
 #include "internal/controller_impl.h"
 #include "internal/document_text.h"
@@ -87,10 +88,10 @@ CellSelection SpreadsheetController::ActiveCellSelection() const { (void)impl_->
 void SpreadsheetController::SelectCell(std::uint32_t row, std::uint32_t col) const {
   const CellSelection next{std::max<std::uint32_t>(1, row), std::max<std::uint32_t>(1, col),
                            std::max<std::uint32_t>(1, row), std::max<std::uint32_t>(1, col)};
-  const bool clear_formula_draft = !impl_->formula_pick_active && !impl_->formula_draft.empty();
+  const bool clear_formula_draft = !impl_->formula_pick_active && impl_->cell_draft.has_value();
   if (impl_->active_cell != next || clear_formula_draft) {
     impl_->active_cell = next;
-    if (clear_formula_draft) impl_->formula_draft.clear();
+    if (clear_formula_draft) impl_->cell_draft.reset();
     impl_->NotifyUiChanged();
   }
 }
@@ -100,10 +101,10 @@ void SpreadsheetController::SelectRange(CellRange range) const {
   const auto [end_row, end_col] = range.end;
   const CellSelection next{std::max<std::uint32_t>(1, start_row), std::max<std::uint32_t>(1, start_col),
                            std::max<std::uint32_t>(1, end_row), std::max<std::uint32_t>(1, end_col)};
-  const bool clear_formula_draft = !impl_->formula_pick_active && !impl_->formula_draft.empty();
+  const bool clear_formula_draft = !impl_->formula_pick_active && impl_->cell_draft.has_value();
   if (impl_->active_cell != next || clear_formula_draft) {
     impl_->active_cell = next;
-    if (clear_formula_draft) impl_->formula_draft.clear();
+    if (clear_formula_draft) impl_->cell_draft.reset();
     impl_->NotifyUiChanged();
   }
 }
@@ -1579,16 +1580,48 @@ bool SpreadsheetController::UnhideAllColumns() const {
   return true;
 }
 
+const std::optional<TextEditingValue>& internal::ControllerAccess::CellDraft(const OfficeController& ctrl) {
+  (void)ctrl.impl_->ObserveUi();
+  return ctrl.impl_->cell_draft;
+}
+
+void internal::ControllerAccess::SetCellDraft(const OfficeController& ctrl, const TextEditingValue& value) {
+  auto& state = *ctrl.impl_;
+  const bool formula = !value.text.empty() && value.text.front() == '=';
+  if (state.cell_draft == value && state.formula_pick_active == formula) return;
+  state.cell_draft = value;
+  state.formula_pick_active = formula;
+  state.NotifyUiChanged();
+}
+
+bool internal::ControllerAccess::CommitCellDraft(const OfficeController& ctrl) {
+  const auto& draft = ctrl.impl_->cell_draft;
+  if (!draft) return true;
+  auto sheet = ctrl.Spreadsheet();
+  if (draft->text != sheet.ActiveFormulaBarText()) {
+    const auto sel = sheet.ActiveCellSelection();
+    const std::string text = draft->text;
+    if (!sheet.ValidateCellValue(sel.anchor_row, sel.anchor_col, text) || !sheet.CommitFormulaBar(text)) {
+      return false;
+    }
+    if (text.find('\n') != std::string::npos) sheet.AutoFitSheetRow(sel.anchor_row);
+  }
+  sheet.SetFormulaEditingDraft(false, {});
+  return true;
+}
+
 void SpreadsheetController::SetFormulaEditingDraft(bool active, std::string draft) const {
-  const bool changed = (impl_->formula_pick_active != active || impl_->formula_draft != draft);
+  std::optional<TextEditingValue> next;
+  if (active || !draft.empty()) next = TextEditingValue::FromText(std::move(draft));
+  if (impl_->formula_pick_active == active && impl_->cell_draft == next) return;
   impl_->formula_pick_active = active;
-  impl_->formula_draft = std::move(draft);
-  if (changed) impl_->NotifyUiChanged();
+  impl_->cell_draft = std::move(next);
+  impl_->NotifyUiChanged();
 }
 
 bool SpreadsheetController::IsFormulaReferencePickActive() const {
-  if (!impl_->formula_pick_active) return false;
-  const std::string& d = impl_->formula_draft;
+  if (!impl_->formula_pick_active || !impl_->cell_draft || impl_->cell_draft->composition) return false;
+  const std::string& d = impl_->cell_draft->text;
   if (d.empty() || d.front() != '=') return false;
   const char last = d.back();
   return last == '=' || last == '(' || last == ',' || last == '+' || last == '-' ||
@@ -1597,12 +1630,12 @@ bool SpreadsheetController::IsFormulaReferencePickActive() const {
 
 std::string SpreadsheetController::ActiveFormulaDraft() const {
   (void)impl_->ObserveUi();
-  return impl_->formula_draft;
+  return impl_->cell_draft ? impl_->cell_draft->text : std::string{};
 }
 
 bool SpreadsheetController::AppendFormulaReference(std::string_view ref) const {
   if (!IsFormulaReferencePickActive() || ref.empty()) return false;
-  impl_->formula_draft.append(ref);
+  impl_->cell_draft = TextEditingValue::FromText(impl_->cell_draft->text + std::string(ref));
   impl_->NotifyUiChanged();
   return true;
 }

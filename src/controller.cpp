@@ -59,7 +59,11 @@ void ControllerImpl::PublishNavigation() {
   const bool sheet_changed = std::exchange(last_sheet, sheet) != sheet;
   const bool slide_changed = std::exchange(last_slide, slide) != slide;
   const bool cell_changed = std::exchange(last_cell, cell) != cell;
-  if (sheet_changed) Emit<OfficeEvents::SheetChanged>(sheet);
+  if (sheet_changed) {
+    cell_draft.reset();
+    formula_pick_active = false;
+    Emit<OfficeEvents::SheetChanged>(sheet);
+  }
   if (cell_changed && doc && doc->AsWorkbook()) Emit<OfficeEvents::CellSelected>(cell);
   if (slide_changed) Emit<OfficeEvents::SlideChanged>(slide);
 }
@@ -200,6 +204,8 @@ void internal::ControllerAccess::LoadDocument(const OfficeController& ctrl, Offi
   impl_->selected_table_col = 0;
   impl_->word_selection = {};
   impl_->pending_typing_style.reset();
+  impl_->formula_pick_active = false;
+  impl_->cell_draft.reset();
   impl_->active_sheet = 0;
   if (auto* wb = impl_->doc->AsWorkbook(); wb && !wb->sheets.empty()) {
     impl_->zoom = wb->sheets.front().zoom_percent / 100.0F;

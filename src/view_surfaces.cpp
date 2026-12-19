@@ -691,26 +691,20 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
       }
     }
   }
-  const std::string active_draft = controller.Spreadsheet().ActiveFormulaDraft();
-  const std::uint64_t doc_rev = internal::ControllerAccess::DocRevision(controller);
-
+  const auto& draft = ControllerAccess::CellDraft(controller);
   auto input_val = UseState(TextEditingValue::FromText(formula_text));
   auto name_box_val = UseState(TextEditingValue::FromText(addr));
   auto synced_addr = UseState(std::string(addr));
-  auto synced_doc_rev = UseState(std::uint64_t{doc_rev});
-  auto synced_draft = UseState(std::string{});
-
+  const TextEditingValue& displayed = input_val;
   const std::string& prev_addr = synced_addr;
-  const std::string& prev_draft = synced_draft;
-  if (!active_draft.empty() && active_draft != prev_draft) {
-    input_val = TextEditingValue::FromText(active_draft);
-    synced_draft = active_draft;
-  } else if (prev_addr != addr || synced_doc_rev != doc_rev) {
+  if (draft) {
+    if (displayed != *draft) input_val = *draft;
+  } else if (displayed.text != formula_text || prev_addr != addr) {
     input_val = TextEditingValue::FromText(formula_text);
+  }
+  if (prev_addr != addr) {
     name_box_val = TextEditingValue::FromText(addr);
     synced_addr = addr;
-    synced_doc_rev = doc_rev;
-    synced_draft = std::string{};
   }
 
   auto fx_theme = CompactInputTheme(pal.accent, true, 12.5F, FontWeight::Regular,
@@ -934,9 +928,8 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
                   Border(pal.accent_border, 1.0F),
                   CornerRadius(4.0F),
                   PointerCursor(PointerCursorKind::Hand))
-                  .OnClick([controller, input_val, synced_draft, completed] {
+                  .OnClick([controller, input_val, completed] {
                     input_val = TextEditingValue::FromText(completed);
-                    synced_draft = completed;
                     controller.Spreadsheet().SetFormulaEditingDraft(true, completed);
                   }));
           if (++shown >= 5) break;
@@ -945,28 +938,27 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
     }
   }
 
+  auto cancel = [controller, input_val, formula_text] {
+    controller.Spreadsheet().SetFormulaEditingDraft(false, {});
+    input_val = TextEditingValue::FromText(formula_text);
+  };
   View bar = Row {
     Theme(nb_theme,
           TextField(name_box_val)
               .Align(TextAlign::Center)
               .OnChanged([name_box_val](const TextEditingValue& v) { name_box_val = v; })
               .OnSubmitted([controller, name_box_val, addr] {
-                if (!controller.Spreadsheet().SelectCellByAddress(name_box_val->text)) {
+                if (!ControllerAccess::CommitCellDraft(controller) ||
+                    !controller.Spreadsheet().SelectCellByAddress(name_box_val->text)) {
                   name_box_val = TextEditingValue::FromText(addr);
                 }
               })
               .With(Frame{.width = 86.0F, .height = 26.0F})),
     Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(pal.hairline)),
     Row {
-      MiniIconToggle(IconKind::Close, pal, false, editable, [controller, input_val, synced_draft, formula_text] {
-        controller.Spreadsheet().SetFormulaEditingDraft(false, {});
-        synced_draft = std::string{};
-        input_val = TextEditingValue::FromText(formula_text);
-      }, 22.0F),
-      MiniIconToggle(IconKind::Check, pal, false, editable, [controller, input_val, synced_draft] {
-        controller.Spreadsheet().SetFormulaEditingDraft(false, {});
-        synced_draft = std::string{};
-        controller.Spreadsheet().CommitFormulaBar(input_val->text);
+      MiniIconToggle(IconKind::Close, pal, false, editable, cancel, 22.0F),
+      MiniIconToggle(IconKind::Check, pal, false, editable, [controller] {
+        ControllerAccess::CommitCellDraft(controller);
       }, 22.0F),
       Text("fx")
           .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold).WithSlant(FontSlant::Italic),
@@ -976,17 +968,19 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
     Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(pal.hairline)),
     Theme(fx_theme,
           TextField(input_val)
-              .OnChanged([controller, input_val, synced_draft](const TextEditingValue& v) {
+              .OnChanged([controller, input_val](const TextEditingValue& v) {
                 input_val = v;
-                synced_draft = v.text;
-                const bool is_formula = (!v.text.empty() && v.text.front() == '=');
-                controller.Spreadsheet().SetFormulaEditingDraft(is_formula, is_formula ? v.text : std::string{});
+                ControllerAccess::SetCellDraft(controller, v);
               })
-              .OnSubmitted([controller, input_val, synced_draft] {
-                controller.Spreadsheet().SetFormulaEditingDraft(false, {});
-                synced_draft = std::string{};
-                controller.Spreadsheet().CommitFormulaBar(input_val->text);
-                controller.Spreadsheet().MoveCellSelection(1, 0);
+              .OnSubmitted([controller] {
+                if (ControllerAccess::CommitCellDraft(controller)) {
+                  controller.Spreadsheet().MoveCellSelection(1, 0);
+                }
+              })
+              .On<ViewEvents::KeyIntercept>([cancel, input_val](const KeyEvent& ev) {
+                if (ev.type != KeyEventType::Down || ev.key != Key::Escape || input_val->composition) return false;
+                cancel();
+                return true;
               })
               .With(Grow(), Padding(EdgeInsets::Symmetric(6.0F, 0.0F)), Enabled{editable})),
   }.With(
@@ -1392,6 +1386,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
                                                     ? *hov
                                                     : i;
                 if (!is_touch && from.has_value() && *from != drop_target) {
+                  if (!ControllerAccess::CommitCellDraft(controller)) return;
                   controller.Spreadsheet().MoveSheet(*from, drop_target);
                 } else if (pressed.has_value() && pressed->pointer_id == ev.pointer_id && pressed->index == i) {
                   if (is_touch) {
@@ -1399,6 +1394,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
                     const float dy = ev.position.y - pressed->down_pos.y;
                     if (dx * dx + dy * dy >= 64.0F) return;
                   }
+                  if (!ControllerAccess::CommitCellDraft(controller)) return;
                   controller.Spreadsheet().SetActiveSheet(i);
                 }
               }
@@ -1408,6 +1404,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
                  l_new = Tr(strings::btn_new_sheet), l_dup = Tr(strings::btn_dup_sheet),
                  l_ren = Tr(strings::menu_rename_sheet), l_del = Tr(strings::btn_del_sheet),
                  l_clr = Tr(strings::menu_tab_color)](Point pos) {
+                  if (!ControllerAccess::CommitCellDraft(controller)) return;
                   controller.Spreadsheet().SetActiveSheet(i);
                   auto color_row = [pal, controller](const PopupContext& ctx) -> View {
                     Views dots;
@@ -1474,6 +1471,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
             CornerRadius(12.0F),
             PointerCursor(PointerCursorKind::Hand))
             .OnClick([controller] {
+              if (!ControllerAccess::CommitCellDraft(controller)) return;
               controller.Spreadsheet().AddSheet({});
             }));
   }

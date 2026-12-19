@@ -6,6 +6,7 @@
 #include <unordered_map>
 
 #include <huxerui/event.h>
+#include <huxerui/text_input.h>
 #include <huxerui/office/controller.h>
 
 namespace huxerui::office::internal {
@@ -31,6 +32,12 @@ struct ControllerAccess {
 
   static std::shared_ptr<const std::unordered_map<std::uint32_t, std::size_t>>
   SheetRowLookup(const OfficeController& ctrl, std::size_t sheet_index);
+
+  static const std::optional<TextEditingValue>& CellDraft(const OfficeController& ctrl);
+
+  static void SetCellDraft(const OfficeController& ctrl, const TextEditingValue& value);
+
+  static bool CommitCellDraft(const OfficeController& ctrl);
 
   static std::uint64_t MetaRevision(const OfficeController& ctrl);
 

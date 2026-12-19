@@ -2,6 +2,7 @@
 
 #include <huxerui/office/view.h>
 #include <huxerui/state.h>
+#include <huxerui/text_input.h>
 
 #include <algorithm>
 #include <chrono>
@@ -109,7 +110,7 @@ struct ControllerImpl {
   bool show_formula_bar = true;
   bool show_formulas = false;
   bool formula_pick_active = false;
-  std::string formula_draft;
+  std::optional<TextEditingValue> cell_draft;
   std::optional<CellPosition> formula_trace_cell;
   bool page_break_preview = false;
 

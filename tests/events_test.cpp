@@ -598,6 +598,199 @@ void TestGridScroll() {
   check(0, -180, true, "A2");
 }
 
+TEST_CASE("Grid editing follows the cell and preserves selection while scrolling", "[ui][spreadsheet][grid_edit]") {
+  session.Load(OfficeDocument::CreateWorkbook());
+  session.ResetZoom();
+  Application app(CustomGrid);
+  UiTest ui(app, {.viewport = {800, 480}, .resource_provider = std::make_shared<OfficeResources>()});
+  const Point b4{360, 198};
+  ui.TapAt(b4);
+  ui.TapAt(b4);
+  ui.Pump();
+  const auto input = ui.ActiveTextInput();
+  REQUIRE(input);
+  const auto result = ui.SendTextInput({input->session_id, {
+      {.kind = TextInputCommandKind::CommitText, .text = "draft"},
+      {.kind = TextInputCommandKind::SetSelection, .selection_after = TextSelection{1, 4}},
+  }});
+  REQUIRE(result.result_code == TextInputResultCode::Ok);
+  ui.Pump();
+
+  auto field = ui.Find(UiSelector::Key("office.sheet.editor"));
+  auto bounds = field.One().bounds;
+  CHECK(office_test::Near(bounds.x, 270));
+  CHECK(office_test::Near(bounds.y, 176));
+  ui.SendScroll({.position = b4, .delta_y = 88});
+  ui.Pump();
+  CHECK(office_test::Near(field.One().bounds.y, 88));
+  ui.SendScroll({.position = {580, 320}, .delta_y = 220});
+  ui.Pump();
+  CHECK(session.Spreadsheet().ActiveCellSelection().Address() == "B4");
+  CHECK(session.Spreadsheet().ActiveFormulaBarText().empty());
+  CHECK(session.Spreadsheet().ActiveFormulaDraft() == "draft");
+  ui.SendScroll({.position = {580, 320}, .delta_y = -308});
+  ui.Pump();
+  CHECK(office_test::Near(field.One().bounds.y, 176));
+  const auto restored = ui.ActiveTextInput();
+  REQUIRE(restored);
+  CHECK(restored->session_id == input->session_id);
+  CHECK(restored->selection == TextSelection{1, 4});
+  ui.TapAt({565, 240});
+  ui.Pump();
+  CHECK(session.Spreadsheet().ActiveCellSelection().Address() == "C5");
+  CHECK_FALSE(ui.ActiveTextInput());
+  const auto* cell = session.Document()->AsWorkbook()->sheets.front().CellAt(4, 2);
+  REQUIRE(cell);
+  CHECK(cell->FormulaBarText() == "draft");
+  session.Undo();
+  CHECK_FALSE(session.Document()->AsWorkbook()->sheets.front().CellAt(4, 2));
+}
+
+TEST_CASE("Grid editing shares references with the formula bar", "[ui][spreadsheet][grid_edit]") {
+  Application app([]() -> View {
+    editor = UseOfficeController();
+    if (!editor.Document()) editor.Load(OfficeDocument::CreateWorkbook());
+    return Column {
+      SpreadsheetFormulaBar(editor),
+      SpreadsheetGridView(editor, {.row_height = 44.0F, .default_col_width = 180.0F, .row_header_width = 90.0F}),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+  });
+  UiTest ui(app, {.viewport = {800, 510}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.TapAt({180, 94});
+  ui.PressKey(Key::F2);
+  ui.Pump();
+  auto input = ui.ActiveTextInput();
+  REQUIRE(input);
+  ui.SendTextInput({input->session_id, {{.kind = TextInputCommandKind::CommitText, .text = "="}}});
+  ui.Pump();
+  ui.TapAt({360, 138});
+  ui.Pump();
+  CHECK(editor.Spreadsheet().ActiveCellSelection().Address() == "A1");
+  CHECK(editor.Spreadsheet().ActiveFormulaDraft() == "=B2");
+  REQUIRE(ui.ActiveTextInput());
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{3, 3});
+  ui.PressKey(Key::Tab);
+  ui.Pump();
+  CHECK(editor.Spreadsheet().ActiveCellSelection().Address() == "B1");
+  const auto* cell = editor.Document()->AsWorkbook()->sheets.front().CellAt(1, 1);
+  REQUIRE(cell);
+  CHECK(cell->formula == "B2");
+  ui.PressKey(Key::F2);
+  ui.Pump();
+  REQUIRE(ui.ActiveTextInput());
+  ui.PressKey(Key::Escape);
+  ui.Pump();
+  CHECK_FALSE(ui.ActiveTextInput());
+  CHECK(editor.Spreadsheet().ActiveCellSelection().Address() == "B1");
+  CHECK(editor.Spreadsheet().ActiveFormulaDraft().empty());
+}
+
+TEST_CASE("Touch panning and scrollbars keep an edit on its original worksheet", "[ui][spreadsheet][grid_edit]") {
+  Application app([]() -> View {
+    editor = UseOfficeController();
+    if (!editor.Document()) {
+      editor.Load(OfficeDocument::CreateWorkbook());
+      editor.Spreadsheet().AddSheet("Extras");
+      editor.Spreadsheet().SetActiveSheet(0);
+    }
+    return Column {
+      SpreadsheetGridView(editor, {.row_height = 44.0F, .default_col_width = 180.0F, .row_header_width = 90.0F}),
+      SpreadsheetTabBar(editor),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+  });
+  UiTest ui(app, {.viewport = {800, 510}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.TapAt({180, 66});
+  ui.SendKey(KeyEvent{.type = KeyEventType::Down, .key = Key::Digit5, .text = "5"});
+  ui.Pump();
+  REQUIRE(ui.ActiveTextInput());
+  ui.Drag({520, 340}, {520, 160}, {.segments = 5, .pointer = {.device_kind = PointerDeviceKind::Touch}});
+  ui.Pump();
+  CHECK(editor.Spreadsheet().ActiveFormulaDraft() == "5");
+  CHECK(editor.Spreadsheet().ActiveFormulaBarText().empty());
+  ui.TapAt({794, 310});
+  ui.Pump();
+  CHECK(editor.Spreadsheet().ActiveFormulaDraft() == "5");
+  CHECK(editor.Spreadsheet().ActiveFormulaBarText().empty());
+  ui.Find(UiSelector::Text("Extras")).Tap();
+  ui.Pump();
+  CHECK(editor.Spreadsheet().ActiveSheetIndex() == 1);
+  CHECK(editor.Spreadsheet().ActiveFormulaDraft().empty());
+  CHECK(editor.Spreadsheet().ActiveFormulaBarText().empty());
+  const auto* cell = editor.Document()->AsWorkbook()->sheets.front().CellAt(1, 1);
+  REQUIRE(cell);
+  CHECK(cell->FormulaBarText() == "5");
+}
+
+TEST_CASE("A merged cell editor stays in its frozen pane at different zooms", "[ui][spreadsheet][grid_edit]") {
+  Application app([]() -> View {
+    editor = UseOfficeController();
+    if (!editor.Document()) {
+      auto book = OfficeDocument::CreateWorkbook();
+      auto& sheet = book.AsWorkbook()->sheets.front();
+      sheet.merged_ranges.push_back({"A1:B2", 1, 1, 2, 2});
+      sheet.frozen_cols = 2;
+      sheet.frozen_rows = 2;
+      sheet.col_widths_pt[1] = 120;
+      sheet.rows.push_back({.row_index = 1, .height_pt = 45});
+      editor.Load(std::move(book));
+    }
+    return SpreadsheetGridView(editor, {.row_height = 44.0F, .default_col_width = 180.0F, .row_header_width = 90.0F});
+  });
+  UiTest ui(app, {.viewport = {800, 480}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.TapAt({300, 120});
+  ui.PressKey(Key::F2);
+  ui.Pump();
+  REQUIRE(ui.ActiveTextInput());
+  const auto field = ui.Find(UiSelector::Key("office.sheet.editor"));
+  auto check = [&](float zoom) {
+    const auto rect = field.One().bounds;
+    CHECK(office_test::Near(rect.x, 90 * zoom));
+    CHECK(office_test::Near(rect.y, 44 * zoom));
+    CHECK(office_test::Near(rect.width, 300 * zoom));
+    CHECK(office_test::Near(rect.height, 104 * zoom));
+  };
+  check(1);
+  ui.SendScroll({.position = {560, 330}, .delta_y = 160});
+  ui.SendScroll({.position = {560, 330}, .delta_x = 200});
+  ui.Pump();
+  check(1);
+  ui.SendScroll({.position = {170, 90}, .delta_y = -120, .modifiers = {.control = true}});
+  ui.Pump();
+  REQUIRE(editor.Zoom() > 1);
+  check(editor.Zoom());
+  ui.PressKey(Key::Escape);
+  ui.Pump();
+  CHECK_FALSE(ui.ActiveTextInput());
+}
+
+TEST_CASE("An invalid cell draft survives a click away and can be corrected", "[ui][spreadsheet][grid_edit]") {
+  auto book = OfficeDocument::CreateWorkbook();
+  book.AsWorkbook()->sheets.front().validations.push_back({.allowed_values = {"Yes", "No"}});
+  session.Load(std::move(book));
+  session.ResetZoom();
+  Application app(CustomGrid);
+  UiTest ui(app, {.viewport = {800, 480}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.TapAt({180, 66});
+  ui.PressKey(Key::F2);
+  ui.Pump();
+  auto input = ui.ActiveTextInput();
+  REQUIRE(input);
+  ui.SendTextInput({input->session_id, {{.kind = TextInputCommandKind::CommitText, .text = "Maybe"}}});
+  ui.Pump();
+  ui.TapAt({565, 240});
+  ui.Pump();
+  CHECK(session.Spreadsheet().ActiveCellSelection().Address() == "A1");
+  CHECK(session.Spreadsheet().ActiveFormulaDraft() == "Maybe");
+  CHECK(session.Spreadsheet().ActiveFormulaBarText().empty());
+  REQUIRE(ui.ActiveTextInput());
+  ui.Find(UiSelector::Text("Yes")).Tap();
+  ui.Pump();
+  CHECK_FALSE(ui.ActiveTextInput());
+  const auto* cell = session.Document()->AsWorkbook()->sheets.front().CellAt(1, 1);
+  REQUIRE(cell);
+  CHECK(cell->FormulaBarText() == "Yes");
+}
+
 void TestScrollZoom() {
   for (auto doc : {OfficeDocument::CreateWord(), OfficeDocument::CreateWorkbook(), OfficeDocument::CreatePresentation()}) {
     session.Load(std::move(doc));

@@ -427,6 +427,7 @@ View NavBottomSheetBody(BottomSheetContext sheet, OfficeController controller) {
         has_items = true;
         const bool active = (si == active_sh);
         list.Add(TouchListRow(wb->sheets[si].name, IconKind::Grid, pal, [controller, si, sheet] {
+          if (!ControllerAccess::CommitCellDraft(controller)) return;
           controller.Spreadsheet().SetActiveSheet(si);
           sheet.Dismiss();
         }, active));
@@ -1411,7 +1412,10 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
               opts.push_back({.label = lbl_chart, .icon = IconKind::Chart,
                               .on_select = [controller] { controller.Spreadsheet().InsertChartFromSelection(ChartKind::Bar); }});
               opts.push_back({.label = lbl_new_sheet, .icon = IconKind::SheetPlus,
-                              .on_select = [controller] { controller.Spreadsheet().AddSheet(""); }});
+                              .on_select = [controller] {
+                                if (!ControllerAccess::CommitCellDraft(controller)) return;
+                                controller.Spreadsheet().AddSheet("");
+                              }});
             } else if (fmt == DocumentFormat::Pptx) {
               opts.push_back({.label = lbl_new_slide, .icon = IconKind::SlidePlus,
                               .on_select = [controller] { AddDefaultSlide(controller); }});
@@ -1726,19 +1730,17 @@ View BuildCompactFormulaBarView(OfficeController controller) {
   const CellSelection sel = controller.Spreadsheet().ActiveCellSelection();
   const std::string addr = sel.Address();
   const bool pick_active = controller.Spreadsheet().IsFormulaReferencePickActive();
-  const std::string live_text = pick_active
-                                    ? controller.Spreadsheet().ActiveFormulaDraft()
-                                    : controller.Spreadsheet().ActiveFormulaBarText();
-  auto synced_key = UseState<std::string>("");
+  const auto& draft = ControllerAccess::CellDraft(controller);
+  const std::string live_text = controller.Spreadsheet().ActiveFormulaBarText();
   auto draft_val = UseState(TextEditingValue::FromText(live_text));
   auto fx_focused = UseState(false);
   auto fx_input_handle = UseViewHandle();
   auto win = UseWindow();
 
-  const std::string sync_sig = addr + "|" + live_text;
-  const std::string prev_sync = synced_key;
-  if (prev_sync != sync_sig) {
-    synced_key = sync_sig;
+  const TextEditingValue& shown = draft_val;
+  if (draft) {
+    if (shown != *draft) draft_val = *draft;
+  } else if (shown.text != live_text) {
     draft_val = TextEditingValue::FromText(live_text);
   }
 
@@ -1748,9 +1750,8 @@ View BuildCompactFormulaBarView(OfficeController controller) {
       "=", "SUM(", "AVERAGE(", "IF(", "XLOOKUP(", "$", ":", ",",
   };
 
-  auto commit = [controller, draft_val, fx_focused, win] {
-    controller.Spreadsheet().CommitFormulaBar(draft_val->text);
-    controller.Spreadsheet().SetFormulaEditingDraft(false, {});
+  auto commit = [controller, fx_focused, win] {
+    if (!ControllerAccess::CommitCellDraft(controller)) return;
     fx_focused = false;
     win.HideKeyboard();
   };
@@ -1779,7 +1780,7 @@ View BuildCompactFormulaBarView(OfficeController controller) {
                   CornerRadius(14.0F),
                   TouchRipple(pal),
                   PointerCursor(PointerCursorKind::Hand))
-              .OnClick([controller, draft_val, synced_key, addr, token, fx_input_handle] {
+              .OnClick([controller, draft_val, token, fx_input_handle] {
                 std::string cur = draft_val->text;
                 if (token == "=" && cur.empty()) {
                   cur = "=";
@@ -1789,10 +1790,7 @@ View BuildCompactFormulaBarView(OfficeController controller) {
                   cur += token;
                 }
                 draft_val = TextEditingValue::FromText(cur);
-                synced_key = addr + "|" + cur;
-                if (!cur.empty() && cur.front() == '=') {
-                  controller.Spreadsheet().SetFormulaEditingDraft(true, cur);
-                }
+                ControllerAccess::SetCellDraft(controller, draft_val);
                 fx_input_handle.RequestFocus();
               }));
     }
@@ -1828,14 +1826,9 @@ View BuildCompactFormulaBarView(OfficeController controller) {
               TextField(draft_val)
                   .Key("office.mobile.fx.input")
                   .Placeholder("fx")
-                  .OnChanged([controller, draft_val, synced_key, addr](const TextEditingValue& v) {
+                  .OnChanged([controller, draft_val](const TextEditingValue& v) {
                     draft_val = v;
-                    synced_key = addr + "|" + v.text;
-                    if (!v.text.empty() && v.text.front() == '=') {
-                      controller.Spreadsheet().SetFormulaEditingDraft(true, v.text);
-                    } else {
-                      controller.Spreadsheet().SetFormulaEditingDraft(false, {});
-                    }
+                    ControllerAccess::SetCellDraft(controller, v);
                   })
                   .OnSubmitted(commit)
                   .With(fx_input_handle, Grow())
