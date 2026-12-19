@@ -3632,6 +3632,9 @@ public:
 
     const bool scroll_changed = (std::fabs(observed_scroll_ - cur_scroll) > 0.25F) ||
                                 (std::fabs(observed_scroll_x_ - cur_scroll_x) > 0.25F);
+    if ((scroll_changed || view_relayout) && shared_->callbacks.on_dismiss_selection_toolbar) {
+      shared_->callbacks.on_dismiss_selection_toolbar();
+    }
     const bool changed = needs_layout || observed_doc_rev_ != d_rev || observed_ui_rev_ != u_rev ||
                          observed_local_rev_ != l_rev || scroll_changed;
     if (observed_doc_rev_ != d_rev || observed_ui_rev_ != u_rev || observed_local_rev_ != l_rev) {
@@ -4231,6 +4234,7 @@ public:
     caret_visible_ = focused;
     shared_->controller.Word().SetTypingCaretMode(focused && shared_->options.editable);
     if (!focused) {
+      if (shared_->callbacks.on_dismiss_selection_toolbar) shared_->callbacks.on_dismiss_selection_toolbar();
       pending_tap_.reset();
       resize_drag_.reset();
       visual_resize_drag_.reset();

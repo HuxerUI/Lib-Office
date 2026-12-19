@@ -223,6 +223,39 @@ TEST_CASE("Saving with a focused Word editor keeps cross-tab revisions increasin
   CHECK_FALSE(editor.IsDirty());
 }
 
+TEST_CASE("Word selection tools preserve focus and let the first wheel event scroll", "[ui][word][scroll]") {
+  auto doc = OfficeDocument::CreateWord();
+  for (int i = 0; i < 150; ++i) {
+    doc.AsWord()->blocks.push_back(DocumentBlock{
+        .kind = BlockKind::Paragraph,
+        .paragraph = OfficeParagraph{.runs = {OfficeRun{.text = "A line of text long enough for a mouse selection."}}}});
+  }
+  session.Load(std::move(doc));
+  session.ResetZoom();
+  Application app([]() -> View { return WordCanvasView(session, {.page_width = 520}); });
+  UiTest ui(app, {.viewport = {820, 540}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  ui.Drag({248, 172}, {462, 223}, {.segments = 4, .pointer = {.device_kind = PointerDeviceKind::Mouse}});
+  ui.Pump(std::chrono::milliseconds(250));
+  const auto selected = session.CopySelectionText();
+  REQUIRE_FALSE(selected.empty());
+  const auto bold = ui.Find(UiSelector::Text("B"));
+  REQUIRE(bold.Exists());
+  bold.Tap();
+  REQUIRE(ui.ActiveTextInput());
+  CHECK(session.CopySelectionText() == selected);
+  REQUIRE(bold.Exists());
+
+  const auto delta = ui.SendScroll({.position = {532, 390}, .delta_y = 980});
+  ui.Pump();
+  ui.Pump(std::chrono::milliseconds(250));
+  CHECK(delta.y > 0);
+  CHECK(session.Word().ActivePage() > 1);
+  CHECK_FALSE(bold.Exists());
+  CHECK(session.CopySelectionText() == selected);
+  CHECK(ui.ActiveTextInput().has_value());
+}
+
 void TestWordRuler() {
   Application app(RulerEditor);
   UiTest ui(app, {.viewport = {724, 896}, .resource_provider = std::make_shared<OfficeResources>()});

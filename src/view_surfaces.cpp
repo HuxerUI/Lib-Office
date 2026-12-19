@@ -127,14 +127,14 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
 
   auto ctx_popup = UsePopup();
   auto mini_popup = UsePopup();
-  auto mini_layer = UseState(std::make_shared<std::optional<LayerId>>());
+  const std::shared_ptr<std::optional<LayerId>> mini_layer = UseState(std::make_shared<std::optional<LayerId>>());
   auto dismiss_mini = [mini_popup, mini_layer] {
-    auto holder = static_cast<std::shared_ptr<std::optional<LayerId>>>(mini_layer);
-    if (holder && holder->has_value()) {
-      (void)mini_popup.Dismiss(**holder);
-      holder->reset();
+    if (*mini_layer) {
+      (void)mini_popup.Dismiss(**mini_layer);
+      mini_layer->reset();
     }
   };
+  Lifecycle([dismiss_mini] { return dismiss_mini; }, controller);
   auto app_handle = UseApplication();
 
   auto copy_to_clip = [controller, app_handle](bool cut) {
@@ -155,8 +155,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
 
   auto open_selection_mini_bar = [mini_popup, mini_layer, dismiss_mini, pal, controller, copy_to_clip](Point pos) {
     dismiss_mini();
-    auto holder = static_cast<std::shared_ptr<std::optional<LayerId>>>(mini_layer);
-    const LayerId id = mini_popup.ShowAt(pos, [pal, controller, copy_to_clip](PopupContext ctx) -> View {
+    *mini_layer = mini_popup.ShowAt(pos, [pal, controller, copy_to_clip](PopupContext ctx) -> View {
       const OfficeRun run_st = controller.Word().ActiveRunStyle();
       return OfficePopoverShell(
           Row {
@@ -194,9 +193,8 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
                              ctx.Dismiss();
                            }, 24.0F),
           }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center)),
-          362.0F, pal);
-    }, PopupOptions{});
-    if (holder) *holder = id;
+          362.0F, pal).With(PreventFocusChange{});
+    }, PopupOptions{.dismiss_on_outside_press = false});
   };
 
   auto open_word_para_ctx = [ctx_popup, pal, controller, copy_to_clip, paste_from_clip,
