@@ -94,7 +94,7 @@ huxerui run windows --build-system cmake --config release
 
 ## Library Integration
 
-Requires the **HuxerUI SDK**, **CMake 3.20+**, and a **C / C++20** toolchain. Link `HuxerUI::Office`, include [`<huxerui/office.h>`](include/huxerui/office.h), and use `namespace huxerui::office`.
+Requires the **HuxerUI SDK 0.8.0**, **CMake 3.20+**, and a **C / C++20** toolchain. Link `HuxerUI::Office`, include [`<huxerui/office.h>`](include/huxerui/office.h), and use `namespace huxerui::office`.
 
 Add after `huxerui_add_app()` in your `CMakeLists.txt`:
 

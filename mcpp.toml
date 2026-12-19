@@ -20,7 +20,7 @@ namespace = "huxerui::office"
 
 [dependencies]
 # The pinned Charts revision still requests SDK 0.5.5.
-huxerui.huxerui = { version = "0.6.0", override = true }
+huxerui.huxerui = { version = "0.8.0", override = true }
 huxerui.charts = { git = "https://github.com/HuxerUI/Lib-Charts.git", rev = "9189dd06828030e7cf20a46d9a6457f205df4bc5" }
 
 [targets.huxerui_office]
