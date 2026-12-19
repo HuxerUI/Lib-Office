@@ -1,5 +1,8 @@
 #include "ui_test_support.h"
-#include "document_session.h"
+#include "document_actions.h"
+
+#include <filesystem>
+#include <thread>
 #include "demo/documents.h"
 
 #include <app_resources.h>
@@ -108,6 +111,74 @@ TEST_CASE("ClearOffice synchronizes recent files and respects active save guards
   CHECK(session.InterceptWindowClose());
   CHECK_FALSE(session.RequestClose(next));
   CHECK(session.Find(next));
+}
+
+TEST_CASE("Draft recovery can be retried after failure, cancellation or a wrong password", "[clear][recovery]") {
+  static std::optional<DocumentActions> host;
+  Application application([]() -> View {
+    host = UseDocumentActions();
+    return Text("Recovery");
+  }, {.application_hooks = {InstallFileActivation}});
+  UiTest ui(application, {.viewport = {640, 480}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const auto actions = *host;
+  const auto file = File((std::filesystem::temp_directory_path() / (internal::UniqueFileId() + ".docx")).u8string());
+  const RecoveryDraft draft{file, "Example.docx"};
+  actions.recovery_drafts = RecoveryQueue{draft};
+  auto wait = [&] {
+    ui.PumpUntil([&] {
+      if (actions.opening) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      return !actions.opening;
+    }, {.timeout = std::chrono::seconds(12), .step = std::chrono::milliseconds(2)});
+  };
+  actions.Restore(draft);
+  wait();
+  CHECK(actions.recovery_drafts->size() == 1);
+  CHECK(actions.session.Tabs().empty());
+  REQUIRE(OfficeDocument::CreateWord("Secret").Save(file, WriteOptions{.password = "correct"}).Succeeded());
+  actions.Restore(draft);
+  wait();
+  REQUIRE(actions.pending_unlock->has_value());
+  CHECK(actions.WaitingForFile());
+  actions.CancelUnlock();
+  CHECK(actions.recovery_drafts->size() == 1);
+  actions.Restore(draft);
+  wait();
+  actions.unlock_pw = TextEditingValue::FromText("wrong");
+  actions.Unlock();
+  wait();
+  REQUIRE(actions.pending_unlock->has_value());
+  CHECK(actions.pending_unlock->value().wrong_password);
+  CHECK(actions.recovery_drafts->size() == 1);
+  actions.unlock_pw = TextEditingValue::FromText("correct");
+  actions.Unlock();
+  wait();
+  REQUIRE(actions.session.Tabs().size() == 1);
+  CHECK(actions.session.Tabs().front().controller.IsDirty());
+  CHECK(actions.recovery_drafts->empty());
+  CHECK_FALSE(actions.WaitingForFile());
+  REQUIRE(file.Delete());
+  host.reset();
+}
+
+TEST_CASE("Print and PDF preparation commit the active spreadsheet draft", "[clear][output]") {
+  static std::optional<DocumentActions> host;
+  Application application([]() -> View {
+    host = UseDocumentActions();
+    return Text("Output");
+  }, {.application_hooks = {InstallFileActivation}});
+  UiTest ui(application, {.viewport = {640, 480}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const auto actions = *host;
+  actions.Create(DocumentFormat::Xlsx);
+  const auto ctrl = actions.session.Tabs().front().controller;
+  internal::ControllerAccess::UpdateCellEdit(ctrl, TextEditingValue::FromText("312"));
+  REQUIRE(actions.PrepareOutput(ctrl));
+  REQUIRE(ctrl.Document()->AsWorkbook()->sheets.front().CellAt(1, 1));
+  CHECK(ctrl.Document()->AsWorkbook()->sheets.front().CellAt(1, 1)->numeric_value == 312.0);
+  CHECK_FALSE(internal::ControllerAccess::CellEdit(ctrl));
+  CHECK(ctrl.ExportPdfToBytes().Succeeded());
+  host.reset();
 }
 
 } // namespace

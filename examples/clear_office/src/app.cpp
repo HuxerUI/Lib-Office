@@ -1,5 +1,5 @@
 #include <app_resources.h>
-#include "document_session.h"
+#include "document_actions.h"
 #include "demo/documents.h"
 #include <huxerui/file_drop.h>
 #include <huxerui/huxerui.h>
@@ -23,8 +23,6 @@ using namespace huxerui::office;
 using namespace clear_office;
 
 namespace {
-
-const std::vector<std::string> kOfficeExtensions{"docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "csv", "tsv", "md", "markdown"};
 
 struct ShellPalette {
   Color accent;
@@ -98,186 +96,6 @@ ShellPalette ResolveShellPalette(OfficeThemeMode mode, DocumentFormat fmt) {
       .chip_active_bg = Color::White(),
       .chip_active_border = Color::Rgb(203, 210, 219),
   };
-}
-
-struct OpenQueue {
-  std::deque<FileReference> files;
-  State<bool> pending{false};
-  bool opening = false;
-  std::optional<WindowHandle> window;
-
-  void Add(FileReference file) {
-    files.push_back(std::move(file));
-    pending = true;
-  }
-};
-
-std::string ExtensionFromMimeType(std::string_view mime) {
-  const auto semi = mime.find(';');
-  if (semi != std::string_view::npos) mime = mime.substr(0, semi);
-  while (!mime.empty() && std::isspace(static_cast<unsigned char>(mime.front()))) mime.remove_prefix(1);
-  while (!mime.empty() && std::isspace(static_cast<unsigned char>(mime.back()))) mime.remove_suffix(1);
-  std::string lower(mime);
-  std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  if (lower == "application/vnd.openxmlformats-officedocument.wordprocessingml.document") return "docx";
-  if (lower == "application/vnd.ms-word.document.macroenabled.12") return "docm";
-  if (lower == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") return "xlsx";
-  if (lower == "application/vnd.ms-excel.sheet.macroenabled.12") return "xlsm";
-  if (lower == "application/vnd.openxmlformats-officedocument.presentationml.presentation") return "pptx";
-  if (lower == "application/vnd.ms-powerpoint.presentation.macroenabled.12") return "pptm";
-  if (lower == "text/csv" || lower == "text/comma-separated-values" || lower == "application/csv") return "csv";
-  if (lower == "text/tab-separated-values") return "tsv";
-  if (lower == "text/markdown" || lower == "text/x-markdown") return "md";
-  return {};
-}
-
-std::string ResolveOfficeExtension(const FileReference& file) {
-  const auto ext = clear_office::LowerExtension(file.Name());
-  if (std::ranges::find(kOfficeExtensions, ext) != kOfficeExtensions.end()) return ext;
-  if (const auto mime = file.ContentType(); mime && !mime->empty()) {
-    return ExtensionFromMimeType(*mime);
-  }
-  return {};
-}
-
-bool IsOfficeFile(const FileReference& file) {
-  if (file.Type() != FileType::File) return false;
-  return !ResolveOfficeExtension(file).empty();
-}
-
-void InstallFileActivation(ApplicationContext& context) {
-  auto queue = std::make_shared<OpenQueue>();
-  context.Provide(queue);
-  auto activate = [queue](const ApplicationActivation& activation) {
-    const auto* opened = std::get_if<FileActivation>(&activation);
-    if (!opened) return;
-    const auto previous_size = queue->files.size();
-    for (const auto& file : opened->files) {
-      if (IsOfficeFile(file)) queue->Add(file);
-    }
-    if (queue->files.size() != previous_size && queue->window) queue->window->Activate();
-  };
-  const auto& startup = UseApplication().StartupActivation();
-  if (startup) activate(*startup);
-  context.OnActivation(activate);
-}
-
-StringResource OfficeErrorText(OfficeErrorCode code) {
-  switch (code) {
-    case OfficeErrorCode::InvalidArgument: return app::strings::error_argument;
-    case OfficeErrorCode::FileNotFound: return app::strings::error_missing;
-    case OfficeErrorCode::IoError: return app::strings::error_io;
-    case OfficeErrorCode::InvalidArchive: return app::strings::error_archive;
-    case OfficeErrorCode::UnsupportedCompression: return app::strings::error_compression;
-    case OfficeErrorCode::EncryptedDocument: return app::strings::error_encrypted;
-    case OfficeErrorCode::LegacyBinaryFormat: return app::strings::error_legacy;
-    case OfficeErrorCode::UnsupportedFormat: return app::strings::error_format;
-    case OfficeErrorCode::InvalidXml: return app::strings::error_xml;
-    case OfficeErrorCode::MissingRequiredPart: return app::strings::error_part;
-    case OfficeErrorCode::LimitExceeded: return app::strings::error_limit;
-    case OfficeErrorCode::SerializationError: return app::strings::error_serialize;
-  }
-  return app::strings::error_io;
-}
-
-struct StatusToast {
-  StringResource label;
-  std::optional<StringVariant> first, second;
-  bool operator==(const StatusToast&) const = default;
-};
-
-std::string UseStatusText(const std::optional<StatusToast>& toast) {
-  if (!toast) return {};
-  if (!toast->first) return UseString(toast->label);
-  const auto first = UseString(*toast->first);
-  if (!toast->second) return UseString(toast->label, first);
-  return UseString(toast->label, first, UseString(*toast->second));
-}
-
-StatusToast PrintFailure(print::PrintErrorCode code) {
-  using print::PrintErrorCode;
-  const auto failed = app::strings::toast_print_failed;
-  switch (code) {
-    case PrintErrorCode::Unsupported: return {failed, app::strings::error_print_unsupported};
-    case PrintErrorCode::Unavailable: return {app::strings::toast_print_unavailable};
-    case PrintErrorCode::Busy: return {failed, app::strings::error_print_busy};
-    case PrintErrorCode::InvalidSettings: return {failed, app::strings::error_print_settings};
-    case PrintErrorCode::InvalidPageRange: return {failed, app::strings::error_print_range};
-    case PrintErrorCode::ReadFailed: return {failed, app::strings::error_print_read};
-    case PrintErrorCode::UnsupportedFormat: return {failed, app::strings::error_format};
-    case PrintErrorCode::InvalidDocument: return {failed, app::strings::error_print_document};
-    case PrintErrorCode::RenderFailed: return {failed, app::strings::error_print_render};
-    case PrintErrorCode::Cancelled: return {app::strings::toast_print_cancelled};
-    case PrintErrorCode::PlatformFailure: return {failed, app::strings::error_print_system};
-  }
-  return {failed, app::strings::error_print_system};
-}
-
-struct PendingUnlock {
-  std::shared_ptr<const FileReference> file;
-  std::string name;
-  bool wrong_password = false;
-  std::optional<File> draft;
-
-  bool operator==(const PendingUnlock&) const = default;
-};
-
-Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, DocumentSession session,
-                            State<std::optional<StatusToast>> status,
-                            State<std::optional<PendingUnlock>> pending_unlock) {
-  if (queue->opening) co_return;
-  queue->opening = true;
-  std::optional<StatusToast> first_error;
-  while (!queue->files.empty()) {
-    FileReference file = std::move(queue->files.front());
-    queue->files.pop_front();
-    const auto source = file.AsFile();
-    const std::string name = file.Name();
-    if (source && session.ActivateFile(*source)) {
-      status = StatusToast{app::strings::toast_opened, name};
-      continue;
-    }
-
-    status = StatusToast{app::strings::toast_opening, name};
-    const std::string lower_ext = ResolveOfficeExtension(file);
-    OfficeResult<OfficeDocument> loaded = OfficeResult<OfficeDocument>::Failure(
-        {OfficeErrorCode::UnsupportedFormat, "Unsupported format", {}, std::nullopt});
-    if (lower_ext == "csv" || lower_ext == "tsv") {
-      loaded = co_await OfficeDocument::OpenCsvAsync(file);
-    } else if (lower_ext == "md" || lower_ext == "markdown") {
-      auto raw = co_await file.ReadBytesAsync();
-      if (!raw.Succeeded()) {
-        loaded = OfficeResult<OfficeDocument>::Failure(
-            {OfficeErrorCode::IoError, raw.Error().message, {}, raw.Error()});
-      } else {
-        std::string stem = name;
-        if (const auto dot = stem.find_last_of('.'); dot != std::string::npos) stem = stem.substr(0, dot);
-        const std::string_view sv(reinterpret_cast<const char*>(raw->data()), raw->size());
-        loaded = OfficeDocument::CreateWordFromMarkdown(sv, MarkdownImportOptions{.title = std::move(stem)});
-      }
-    } else {
-      loaded = co_await OfficeDocument::OpenAsync(file);
-    }
-    if (!loaded.Succeeded()) {
-      if (loaded.Error().code == OfficeErrorCode::EncryptedDocument) {
-        pending_unlock = PendingUnlock{std::make_shared<FileReference>(std::move(file)), name};
-        status = std::optional<StatusToast>{};
-        break;
-      }
-      if (!first_error) {
-        first_error = StatusToast{app::strings::toast_open_failed, name, OfficeErrorText(loaded.Error().code)};
-      }
-      continue;
-    }
-
-    OfficeController controller = session.NewController();
-    controller.Load(std::move(loaded.Value()), name);
-    session.Add({std::move(controller), std::make_shared<FileReference>(std::move(file))});
-    status = StatusToast{app::strings::toast_opened, name};
-  }
-  if (first_error) status = std::move(first_error);
-  queue->opening = false;
-  queue->pending = !queue->files.empty() && !pending_unlock->has_value();
 }
 
 ImageResource BadgeForFormat(DocumentFormat fmt) {
@@ -651,26 +469,89 @@ View CompactTopActionsBar(OfficeController current, std::string cur_doc_name, Sh
   }.With(PreventFocusChange{}, Grow(), Spacing(2.0F), Padding(EdgeInsets{.right = 2.0F}), CrossAlign(CrossAxisAlignment::Center));
 }
 
+[[huxerui::composable]]
+View WithUnlockDialog(View shell, DocumentActions actions, ShellPalette pal) {
+  const auto pending_unlock = actions.pending_unlock;
+  const auto unlock_pw = actions.unlock_pw;
+  const std::optional<PendingUnlock> unlock_snap = pending_unlock;
+  if (!unlock_snap.has_value()) return shell;
+
+  const std::string unlock_desc = UseString(app::strings::dlg_unlock_desc, unlock_snap->name);
+  const std::string unlock_placeholder = UseString(app::strings::dlg_unlock_placeholder);
+  const std::string unlock_title = UseString(app::strings::dlg_unlock_title);
+  const std::string unlock_btn = UseString(app::strings::dlg_unlock_btn);
+  const std::string unlock_cancel = UseString(app::strings::dlg_unlock_cancel);
+  const std::string unlock_wrong = UseString(app::strings::dlg_unlock_wrong);
+
+  auto submit_unlock = [actions] { actions.Unlock(); };
+  auto cancel_unlock = [actions] { actions.CancelUnlock(); };
+
+  Views modal_items;
+  modal_items.Add(Text(unlock_title)
+                      .Style(TextStyle{Font::System(14.5F).WithWeight(FontWeight::SemiBold), pal.ink}));
+  modal_items.Add(Text(unlock_desc).Style(TextStyle{Font::System(12.0F), pal.ink_secondary}));
+  modal_items.Add(TextField(unlock_pw)
+                      .Secure(true)
+                      .Placeholder(unlock_placeholder)
+                      .OnChanged([unlock_pw](const TextEditingValue& v) { unlock_pw = v; })
+                      .OnSubmitted(submit_unlock));
+  if (unlock_snap->wrong_password) {
+    modal_items.Add(Text(unlock_wrong).Style(TextStyle{Font::System(11.5F), Color::Rgb(196, 43, 28)}));
+  }
+  modal_items.Add(
+      Row {
+        Spacer(),
+        Row {
+          Text(unlock_cancel).Style(TextStyle{Font::System(12.0F), pal.ink_secondary}),
+        }.With(Padding(EdgeInsets::Symmetric(12.0F, 6.0F)), Background(pal.chrome_bg),
+               Border(pal.border, 1.0F), CornerRadius(5.0F), PointerCursor(PointerCursorKind::Hand))
+            .OnClick(cancel_unlock),
+        Row {
+          Text(unlock_btn).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
+        }.With(Padding(EdgeInsets::Symmetric(16.0F, 6.0F)), Background(pal.accent), CornerRadius(5.0F),
+               PointerCursor(PointerCursorKind::Hand))
+            .OnClick(submit_unlock),
+      }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)));
+
+  View modal_card = Column { std::move(modal_items) }.With(
+      Frame{.width = 400.0F},
+      Spacing(10.0F),
+      Padding(20.0F),
+      Background(pal.surface),
+      Border(pal.border, 1.0F),
+      CornerRadius(10.0F),
+      Shadow{.color = Color::Rgb(15, 23, 42, 0.28F), .blur_radius = 24.0F},
+      CrossAlign(CrossAxisAlignment::Stretch),
+      Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
+          .Opacity(0.0F, 1.0F)
+          .Scale(0.94F, 1.0F));
+
+  return Stack {
+    std::move(shell),
+    Column { std::move(modal_card) }.With(
+        Grow(),
+        MainAlign(MainAxisAlignment::Center),
+        CrossAlign(CrossAxisAlignment::Center),
+        Background(Color::Rgb(15, 23, 42, 0.45F))),
+  }.With(Grow())
+      .On<ViewEvents::BackRequested>(cancel_unlock);
+}
+
 } // namespace
 
 View App() {
-  DocumentSession session(UseOfficeController(), UseState(SessionState{}));
-  auto open_queue = UseService<OpenQueue>();
-  auto resources = UseService<Resources>();
-  auto file_picker = UseService<FilePicker>();
-  auto tasks = UseTaskScope();
-  auto owner_win = UseWindow();
+  const auto actions = UseDocumentActions();
+  const auto& session = actions.session;
+  const auto& open_queue = actions.open_queue;
+  const auto& resources = actions.resources;
+  const auto& owner_win = actions.owner_win;
+  const auto& recovery_drafts = actions.recovery_drafts;
   const std::string localized_app_name = UseString(app::strings::app_name);
   Lifecycle([owner_win, localized_app_name] {
     if (!localized_app_name.empty()) owner_win.SetTitle(localized_app_name);
   }, owner_win, localized_app_name);
-  std::shared_ptr<print::PrintService> print_service;
-  try {
-    print_service = UseService<print::PrintService>();
-  } catch (...) {
-  }
 
-  if (session.Tabs().empty() && !open_queue->pending) {
+  if (session.Tabs().empty() && !open_queue->pending && !actions.WaitingForFile()) {
     OfficeController w_ctrl = session.NewController();
     w_ctrl.Load(clear_office::BuildDemoWordDoc(*resources), resources->GetString(app::strings::tab_word_file));
     OfficeController x_ctrl = session.NewController();
@@ -685,25 +566,12 @@ View App() {
   auto show_word_outline = UseState(false);
   auto show_inspector = UseState(false);
   auto show_search = UseState(false);
-  auto status_toast = UseState(std::optional<StatusToast>{});
-  auto pending_unlock = UseState(std::optional<PendingUnlock>{});
-  auto unlock_pw = UseState(TextEditingValue::FromText(""));
   owner_win.OnCloseRequest([session] { return session.InterceptWindowClose(); });
-  auto unlocking = UseState(false);
-  auto recovery_checked = UseState(false);
-  auto recovery_drafts = UseState(clear_office::RecoveryQueue{});
-  const auto application = UseApplication();
-  std::optional<File> recovery_directory;
-  try {
-    recovery_directory = application.Directories().data_directory.Child("recovery");
-  } catch (const std::logic_error&) {
-    // Hosts without application storage can still offer legacy drafts.
-  }
   auto tab_menu_popup = UsePopup();
   auto add_tab_anchor = UseViewHandle();
   auto toast_handle = UseToast();
   const ViewportClass viewport = UseViewportClass();
-  const std::string toast = UseStatusText(status_toast);
+  const std::string toast = UseStatusText(actions.status_toast);
 
   Lifecycle([toast_handle, toast, compact_toast = (viewport != ViewportClass::Expanded)] {
     if (compact_toast && !toast.empty()) {
@@ -711,239 +579,34 @@ View App() {
     }
   }, toast, viewport != ViewportClass::Expanded);
 
-  if (!recovery_checked) {
-    recovery_checked = true;
-    std::error_code ec;
-    const auto temporary = std::filesystem::temp_directory_path(ec);
-    std::optional<File> legacy;
-    if (!ec) legacy.emplace(temporary.u8string());
-    recovery_drafts = clear_office::FindDrafts(recovery_directory, legacy);
-  }
-
-  Lifecycle([open_queue, owner_win] {
-    open_queue->window = owner_win;
-    return [open_queue] { open_queue->window.reset(); };
-  }, owner_win);
-
-  const bool waiting = unlocking || pending_unlock->has_value();
-  Lifecycle([open_queue, tasks, session, status_toast, pending_unlock, waiting] {
-    if (!waiting && !open_queue->files.empty()) {
-      tasks.Launch(OpenPendingFiles(open_queue, session, status_toast, pending_unlock));
-    }
-  }, static_cast<bool>(open_queue->pending), waiting);
-
   const auto& tabs_snap = session.Tabs();
   if (tabs_snap.empty()) {
-    return Column {
-      WindowTitleBar { Text(toast) },
-    }.With(Grow(), Background(Color::White()));
+    View placeholder = Column { WindowTitleBar { Text(toast) } }.With(Grow(), Background(Color::White()));
+    return WithUnlockDialog(std::move(placeholder), actions, ResolveShellPalette(OfficeThemeMode::Light, DocumentFormat::Unknown));
   }
   const std::size_t safe_idx = session.ActiveIndex();
   OfficeController current = tabs_snap[safe_idx].controller;
   Lifecycle([session] { session.SyncRecent(); }, current, current.RecentDocuments());
   const DocumentFormat fmt = current.Format();
-  const bool presenting = current.Presentation().IsPresenting() && session.Closing().target == CloseTarget::None;
+  const bool presenting = current.Presentation().IsPresenting() && session.Closing().target == CloseTarget::None &&
+                          !actions.pending_unlock->has_value();
   const OfficeThemeMode theme_mode = current.ThemeMode();
   const ShellPalette pal = ResolveShellPalette(theme_mode, fmt);
 
-  auto schedule_recovery_draft = [tasks, recovery_directory, status_toast](const DocumentTab& tab) {
-    if (!tab.controller.IsDirty()) {
-      tab.files->DiscardDraft();
-      return;
-    }
-    tab.files->pending.Cancel();
-    tab.files->pending = tasks.Launch([tab, recovery_directory, status_toast]() -> Task<void> {
-      co_await Delay(std::chrono::milliseconds(2000));
-      const auto& ctrl = tab.controller;
-      if (!ctrl.IsDirty()) co_return;
-      const auto snapshot = internal::ControllerAccess::SnapshotWithCellEdit(ctrl);
-      if (!snapshot) co_return;
-      if (!tab.files->draft && recovery_directory && recovery_directory->CreateDirectories()) {
-        tab.files->draft = clear_office::NewDraft(*recovery_directory, ctrl);
-      }
-      if (tab.files->draft) {
-        WriteOptions options{.password = ctrl.DocumentPassword()};
-        auto result = co_await snapshot->SaveAsync(*tab.files->draft, options);
-        if (result.Succeeded()) co_return;
-      }
-      status_toast = StatusToast{app::strings::toast_recovery_failed, ctrl.DisplayName()};
-    });
-  };
-
-  auto schedule_current_draft = [schedule_recovery_draft, tab = tabs_snap[safe_idx]] { schedule_recovery_draft(tab); };
+  auto schedule_current_draft = [actions, tab = tabs_snap[safe_idx]] { actions.ScheduleDraft(tab); };
   const auto edit_revision = internal::ControllerAccess::CellEditRevision(current);
   Lifecycle([schedule_current_draft, edit_revision] {
     if (edit_revision != 0) schedule_current_draft();
   }, current, edit_revision);
 
-  auto open_file_in_new_tab = [file_picker, tasks, resources, open_queue, status_toast] {
-    if (!file_picker->CanOpenFiles()) {
-      status_toast = StatusToast{app::strings::toast_picker_unavailable};
-      return;
-    }
-    tasks.Launch([file_picker, resources, open_queue]() -> Task<void> {
-      FilePickerFilter filter{
-          .name = resources->GetString(app::strings::filter_office_documents),
-          .extensions = kOfficeExtensions,
-      };
-      auto picked = co_await file_picker->OpenFileAsync(filter);
-      if (picked) open_queue->Add(std::move(*picked));
-    });
-  };
-
-  auto create_blank_tab = [session, resources](DocumentFormat target_fmt) {
-    OfficeController next_ctrl = session.NewController();
-    if (target_fmt == DocumentFormat::Xlsx) {
-      next_ctrl.Load(OfficeDocument::CreateWorkbook(resources->GetString(app::strings::untitled_sheet_title)),
-                     resources->GetString(app::strings::untitled_sheet_file));
-    } else if (target_fmt == DocumentFormat::Pptx) {
-      next_ctrl.Load(OfficeDocument::CreatePresentation(resources->GetString(app::strings::untitled_slide_title)),
-                     resources->GetString(app::strings::untitled_slide_file));
-    } else {
-      next_ctrl.Load(OfficeDocument::CreateWord(resources->GetString(app::strings::untitled_word_title)),
-                     resources->GetString(app::strings::untitled_word_file));
-    }
-    session.Add({std::move(next_ctrl)});
-  };
-
-  auto request_close_tab = [session, owner_win](TabId id) {
-    if (session.RequestClose(id)) owner_win.Close();
-  };
-
-  auto save_tab = [tasks, file_picker, application, resources, session, status_toast,
-                   owner_win, schedule_recovery_draft](DocumentTab tab, bool save_as, CloseTarget close_after) {
-    if (tab.files->saving) return;
-    const auto format = tab.controller.Format();
-    const bool in_place = !save_as && tab.source && clear_office::CanSaveInPlace(
-        ResolveOfficeExtension(*tab.source), format, tab.source->CanWrite(), tab.LocalSource(), tab.saved_as_format);
-    if (!in_place && !file_picker->CanSaveFiles()) {
-      status_toast = StatusToast{app::strings::toast_picker_unavailable};
-      return;
-    }
-    tasks.Launch([tab, in_place, format, close_after, file_picker, application, resources, session,
-                  status_toast, owner_win, schedule_recovery_draft]() -> Task<void> {
-      using internal::ControllerAccess;
-      const auto& ctrl = tab.controller;
-      if (tab.files->saving) co_return;
-      if (!ControllerAccess::CommitCellEdit(ctrl)) {
-        status_toast = StatusToast{app::strings::toast_cell_edit_invalid};
-        co_return;
-      }
-      std::string name = ctrl.DisplayName();
-      try {
-        clear_office::SaveGuard guard(*tab.files);
-        if (in_place) {
-          const auto saved = co_await ctrl.SaveAsync(*tab.source);
-          if (!saved.Succeeded()) {
-            status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(saved.Error().code)};
-            co_return;
-          }
-        } else {
-          const auto snapshot = ControllerAccess::BeginSave(ctrl);
-          if (!snapshot.document) co_return;
-          if (name.empty()) {
-            name = resources->GetString(format == DocumentFormat::Xlsx ? app::strings::untitled_sheet_file
-                                        : format == DocumentFormat::Pptx ? app::strings::untitled_slide_file
-                                                                         : app::strings::untitled_word_file);
-          }
-          name = clear_office::SaveName(name, format);
-          const auto ext = clear_office::NativeExtension(format, name);
-          const auto directory = application.Directories().temporary_directory;
-          if (!directory.CreateDirectories()) {
-            status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(OfficeErrorCode::IoError)};
-            co_return;
-          }
-          internal::TemporaryFile tmp(directory, ext);
-          const auto saved = co_await snapshot.document->SaveAsync(tmp.file, WriteOptions{.password = snapshot.password});
-          if (!saved.Succeeded()) {
-            status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(saved.Error().code)};
-            co_return;
-          }
-          SaveFileOptions opts{
-              .suggested_name = name,
-              .filter = FilePickerFilter{.name = resources->GetString(app::strings::filter_office_document),
-                                         .extensions = {ext}},
-          };
-          const auto result = co_await file_picker->SaveFileAsync(tmp.file, opts);
-          if (!result.saved) {
-            status_toast = StatusToast{app::strings::toast_save_incomplete};
-            co_return;
-          }
-          if (!session.FinishSaveAs(tab.id, result, name, snapshot)) co_return;
-        }
-      } catch (const std::exception&) {
-        status_toast = StatusToast{app::strings::toast_save_failed, OfficeErrorText(OfficeErrorCode::IoError)};
-        co_return;
-      }
-      const auto* found = session.Find(tab.id);
-      if (!found) co_return;
-      name = ctrl.DisplayName();
-      session.RecordRecent(tab.id);
-      status_toast = StatusToast{app::strings::toast_saved, name};
-      // Undo may have returned to the previous save point while the new version was being written.
-      schedule_recovery_draft(*found);
-      if (ctrl.IsDirty()) co_return;
-      if (close_after == CloseTarget::Tab) session.CloseSaved(tab.id);
-      if (close_after == CloseTarget::Window) owner_win.Close();
-    });
-  };
-
-  auto save_current = [save_tab, tab = tabs_snap[safe_idx]] { save_tab(tab, false, CloseTarget::None); };
-  auto save_as_current = [save_tab, tab = tabs_snap[safe_idx]] { save_tab(tab, true, CloseTarget::None); };
-
-  auto print_current = [print_service, tasks, owner_win, current, status_toast] {
-    if (!print_service) {
-      status_toast = StatusToast{app::strings::toast_print_unavailable};
-      return;
-    }
-    status_toast = StatusToast{app::strings::toast_printing};
-    tasks.Launch([print_service, owner_win, current, status_toast]() -> Task<void> {
-      try {
-        auto result = co_await print_service->ShowDialogAsync(
-            owner_win, current.BuildPrintableDocument(), current.DefaultPrintOptions());
-        if (!result.Succeeded()) {
-          status_toast = PrintFailure(result.Error().code);
-        } else if (result->outcome == print::SubmissionOutcome::Cancelled) {
-          status_toast = StatusToast{app::strings::toast_print_cancelled};
-        } else {
-          status_toast = StatusToast{app::strings::toast_printed};
-        }
-      } catch (const std::exception&) {
-        status_toast = PrintFailure(print::PrintErrorCode::PlatformFailure);
-      }
-    });
-  };
-
-  auto export_pdf_current = [file_picker, tasks, current, status_toast, application, resources] {
-    std::string base = current.DisplayName().empty() ? std::string("document") : current.DisplayName();
-    if (const std::size_t dot = base.find_last_of('.'); dot != std::string::npos) base = base.substr(0, dot);
-    const std::string pdf_name = base + ".pdf";
-    if (file_picker->CanSaveFiles()) {
-      tasks.Launch([file_picker, current, status_toast, pdf_name, application, resources]() -> Task<void> {
-        internal::TemporaryFile temporary(application.Directories().temporary_directory, "pdf");
-        const auto& tmp_file = temporary.file;
-        auto res = current.ExportPdf(tmp_file);
-        if (!res.Succeeded()) {
-          status_toast = StatusToast{app::strings::toast_export_failed, OfficeErrorText(res.Error().code)};
-          co_return;
-        }
-        SaveFileOptions opts{
-            .suggested_name = pdf_name,
-            .filter = FilePickerFilter{.name = resources->GetString(app::strings::filter_pdf_document), .extensions = {"pdf"}},
-        };
-        const auto result = co_await file_picker->SaveFileAsync(tmp_file, opts);
-        status_toast = result.saved ? StatusToast{app::strings::toast_saved, clear_office::SavedFileName(result, pdf_name)}
-                                    : StatusToast{app::strings::toast_save_incomplete};
-      });
-    } else {
-      auto bytes = current.ExportPdfToBytes();
-      if (bytes.Succeeded()) {
-        status_toast = StatusToast{app::strings::toast_exported, pdf_name, std::to_string(bytes->size())};
-      } else {
-        status_toast = StatusToast{app::strings::toast_export_failed, OfficeErrorText(bytes.Error().code)};
-      }
-    }
-  };
+  const auto active_id = tabs_snap[safe_idx].id;
+  auto open_file_in_new_tab = [actions] { actions.OpenPicker(); };
+  auto create_blank_tab = [actions](DocumentFormat format) { actions.Create(format); };
+  auto request_close_tab = [actions](TabId id) { actions.RequestClose(id); };
+  auto save_current = [actions, active_id] { actions.Save(active_id); };
+  auto save_as_current = [actions, active_id] { actions.Save(active_id, true); };
+  auto print_current = [actions, current] { actions.Print(current); };
+  auto export_pdf_current = [actions, current] { actions.ExportPdf(current); };
 
   auto tab_scroll = UseScrollController();
   // Keep manual scrolling independent of selection and layout changes.
@@ -1170,41 +833,6 @@ View App() {
     app_rows.Add(OfficeRibbonView(current, std::move(ribbon_cbs)).Key("ribbon"));
   }
 
-  auto open_protected_or_draft = [tasks, session, status_toast, pending_unlock,
-                                  unlock_pw, unlocking](PendingUnlock req, std::string password) {
-    if (unlocking) return;
-    unlocking = true;
-    tasks.Launch([session, status_toast, pending_unlock, unlock_pw, unlocking,
-                  req, password]() -> Task<void> {
-      status_toast = StatusToast{app::strings::toast_opening, req.name};
-      ParseOptions opts;
-      opts.open.password = password;
-      auto loaded = co_await (req.draft ? OfficeDocument::OpenAsync(*req.draft, opts)
-                                        : OfficeDocument::OpenAsync(*req.file, opts));
-      unlocking = false;
-      if (!password.empty() && !pending_unlock->has_value()) co_return;
-      if (!loaded.Succeeded() && loaded.Error().code == OfficeErrorCode::EncryptedDocument) {
-        auto retry = req;
-        retry.wrong_password = !password.empty();
-        pending_unlock = std::move(retry);
-        status_toast = std::optional<StatusToast>{};
-        co_return;
-      }
-      pending_unlock = std::optional<PendingUnlock>{};
-      unlock_pw = TextEditingValue::FromText("");
-      if (!loaded.Succeeded()) {
-        status_toast = StatusToast{app::strings::toast_open_failed, req.name, OfficeErrorText(loaded.Error().code)};
-        co_return;
-      }
-      DocumentTab tab{session.NewController(), req.file};
-      internal::ControllerAccess::LoadDocument(tab.controller, std::move(loaded.Value()), req.name,
-                                               password, req.draft.has_value());
-      tab.files->draft = req.draft;
-      session.Add(std::move(tab));
-      status_toast = StatusToast{req.draft ? app::strings::toast_recovered : app::strings::toast_opened, req.name};
-    });
-  };
-
   if (!recovery_drafts->empty()) {
     const auto draft = recovery_drafts->front();
     const std::string rec_prompt = UseString(app::strings::banner_recovery_prompt, draft.name);
@@ -1217,22 +845,12 @@ View App() {
             Text(rec_restore).Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
           }.With(Padding(EdgeInsets::Symmetric(10.0F, 4.0F)), Background(pal.accent), CornerRadius(4.0F),
                  PointerCursor(PointerCursorKind::Hand))
-              .OnClick([open_protected_or_draft, recovery_drafts, draft, unlocking, open_queue] {
-                if (unlocking || open_queue->opening || open_queue->pending) return;
-                recovery_drafts.Update([](auto& drafts) { drafts.pop_front(); });
-                open_protected_or_draft(PendingUnlock{.name = draft.name, .draft = draft.file}, {});
-              }),
+              .OnClick([actions, draft] { actions.Restore(draft); }),
           Row {
             Text(rec_dismiss).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}),
           }.With(Padding(EdgeInsets::Symmetric(8.0F, 4.0F)), Background(pal.surface), Border(pal.border, 1.0F),
                  CornerRadius(4.0F), PointerCursor(PointerCursorKind::Hand))
-              .OnClick([recovery_drafts, draft, status_toast] {
-                if (!OfficeController::ClearRecoveryDraft(draft.file) && draft.file.Exists()) {
-                  status_toast = StatusToast{app::strings::toast_discard_failed, draft.name};
-                  return;
-                }
-                recovery_drafts.Update([](auto& drafts) { drafts.pop_front(); });
-              }),
+              .OnClick([actions, draft] { actions.Dismiss(draft); }),
         }.Key("recovery")
             .With(Spacing(8.0F),
                   Padding(EdgeInsets::Symmetric(14.0F, 6.0F)),
@@ -1360,9 +978,9 @@ View App() {
           Text(unsaved_save).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
         }.With(Padding(EdgeInsets::Symmetric(16.0F, 6.0F)), Background(pal.accent), CornerRadius(5.0F),
                PointerCursor(PointerCursorKind::Hand))
-            .OnClick([session, save_tab, tab = *target, request] {
-              session.CancelClose();
-              save_tab(tab, false, request.target);
+            .OnClick([actions, request] {
+              actions.session.CancelClose();
+              actions.Save(request.id, false, request.target);
             }),
       }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
     }.With(
@@ -1389,75 +1007,7 @@ View App() {
         .On<ViewEvents::BackRequested>([session] { session.CancelClose(); });
   }
 
-  const std::optional<PendingUnlock> unlock_snap = pending_unlock;
-  if (!unlock_snap.has_value()) return shell;
-
-  const std::string unlock_desc = UseString(app::strings::dlg_unlock_desc, unlock_snap->name);
-  const std::string unlock_placeholder = UseString(app::strings::dlg_unlock_placeholder);
-  const std::string unlock_title = UseString(app::strings::dlg_unlock_title);
-  const std::string unlock_btn = UseString(app::strings::dlg_unlock_btn);
-  const std::string unlock_cancel = UseString(app::strings::dlg_unlock_cancel);
-  const std::string unlock_wrong = UseString(app::strings::dlg_unlock_wrong);
-
-  auto submit_unlock = [open_protected_or_draft, unlock_pw, unlock_snap] {
-    if (!unlock_pw->text.empty()) open_protected_or_draft(*unlock_snap, unlock_pw->text);
-  };
-
-  auto cancel_unlock = [pending_unlock, unlock_pw, status_toast] {
-    pending_unlock = std::optional<PendingUnlock>{};
-    unlock_pw = TextEditingValue::FromText("");
-    status_toast = std::optional<StatusToast>{};
-  };
-
-  Views modal_items;
-  modal_items.Add(Text(unlock_title)
-                      .Style(TextStyle{Font::System(14.5F).WithWeight(FontWeight::SemiBold), pal.ink}));
-  modal_items.Add(Text(unlock_desc).Style(TextStyle{Font::System(12.0F), pal.ink_secondary}));
-  modal_items.Add(TextField(unlock_pw)
-                      .Secure(true)
-                      .Placeholder(unlock_placeholder)
-                      .OnChanged([unlock_pw](const TextEditingValue& v) { unlock_pw = v; })
-                      .OnSubmitted(submit_unlock));
-  if (unlock_snap->wrong_password) {
-    modal_items.Add(Text(unlock_wrong).Style(TextStyle{Font::System(11.5F), Color::Rgb(196, 43, 28)}));
-  }
-  modal_items.Add(
-      Row {
-        Spacer(),
-        Row {
-          Text(unlock_cancel).Style(TextStyle{Font::System(12.0F), pal.ink_secondary}),
-        }.With(Padding(EdgeInsets::Symmetric(12.0F, 6.0F)), Background(pal.chrome_bg),
-               Border(pal.border, 1.0F), CornerRadius(5.0F), PointerCursor(PointerCursorKind::Hand))
-            .OnClick(cancel_unlock),
-        Row {
-          Text(unlock_btn).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
-        }.With(Padding(EdgeInsets::Symmetric(16.0F, 6.0F)), Background(pal.accent), CornerRadius(5.0F),
-               PointerCursor(PointerCursorKind::Hand))
-            .OnClick(submit_unlock),
-      }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)));
-
-  View modal_card = Column { std::move(modal_items) }.With(
-      Frame{.width = 400.0F},
-      Spacing(10.0F),
-      Padding(20.0F),
-      Background(pal.surface),
-      Border(pal.border, 1.0F),
-      CornerRadius(10.0F),
-      Shadow{.color = Color::Rgb(15, 23, 42, 0.28F), .blur_radius = 24.0F},
-      CrossAlign(CrossAxisAlignment::Stretch),
-      Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
-          .Opacity(0.0F, 1.0F)
-          .Scale(0.94F, 1.0F));
-
-  return Stack {
-    std::move(shell),
-    Column { std::move(modal_card) }.With(
-        Grow(),
-        MainAlign(MainAxisAlignment::Center),
-        CrossAlign(CrossAxisAlignment::Center),
-        Background(Color::Rgb(15, 23, 42, 0.45F))),
-  }.With(Grow())
-      .On<ViewEvents::BackRequested>(cancel_unlock);
+  return WithUnlockDialog(std::move(shell), actions, pal);
 }
 
 const Application application{
