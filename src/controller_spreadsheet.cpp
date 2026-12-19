@@ -6,6 +6,7 @@
 #include "internal/number_format.h"
 #include "internal/print_area.h"
 #include "internal/rich_text.h"
+#include "internal/sheet_chart_binding.h"
 #include "internal/text_util.h"
 
 #include <mbedtls/sha256.h>
@@ -2109,69 +2110,18 @@ bool SpreadsheetController::InsertChartFromSelection(ChartKind kind) const {
   chart.title = DocumentText(StringVariant::Format(strings::sheet_chart_name, ws.name), ws.name + " Chart");
   const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
   const bool multi = (r1 > r0 || c1 > c0);
-  const std::uint32_t scan_r0 = multi ? r0 : 2;
-  const std::uint32_t scan_r1 = multi ? std::min(r1, r0 + 11) : std::min<std::uint32_t>(ws.max_row, 8);
-  const std::uint32_t label_col = (multi && c1 > c0) ? c0 : 1;
-  const std::uint32_t search_c0 = (multi && c1 > c0) ? (c0 + 1) : (c0 == 1 ? 2 : c0);
-  const std::uint32_t search_c1 = (multi && c1 > c0) ? std::min(c1, c0 + 8U) : search_c0;
-  chart.source_range = CellAddress::Format(scan_r0, label_col) + ":" + CellAddress::Format(scan_r1, search_c1);
+  const auto first = multi ? CellAddress::Format(r0, c0) : std::string("A2");
+  const auto last = multi ? CellAddress::Format(r1, c1)
+                          : CellAddress::Format(std::clamp(ws.max_row, 2U, 8U), std::max(c0, 2U));
+  chart.source_range = first + ":" + last;
   const std::size_t existing = ws.charts.size();
   chart.anchor_x_pt = 420.0 + static_cast<double>(existing % 3) * 28.0;
   chart.anchor_y_pt = 56.0 + static_cast<double>(existing % 4) * 28.0;
   chart.width_pt = 340.0;
   chart.height_pt = 210.0;
 
-  // Collect columns containing at least one numeric value in [scan_r0..scan_r1]
-  std::vector<std::uint32_t> num_cols;
-  for (std::uint32_t col = search_c0; col <= search_c1; ++col) {
-    bool has_num = false;
-    for (std::uint32_t r = scan_r0; r <= scan_r1; ++r) {
-      if (const OfficeCell* vc = ws.CellAt(r, col); vc && vc->numeric_value.has_value()) {
-        has_num = true;
-        break;
-      }
-    }
-    if (has_num) num_cols.push_back(col);
-  }
-  if (!num_cols.empty()) {
-    const std::uint32_t first_val_col = num_cols.front();
-    std::uint32_t data_r0 = scan_r0;
-    if (scan_r1 > scan_r0) {
-      if (const OfficeCell* hdr = ws.CellAt(scan_r0, first_val_col);
-          hdr && !hdr->numeric_value.has_value() && !hdr->DisplayText().empty()) {
-        chart.series_name = std::string(hdr->DisplayText());
-        data_r0 = scan_r0 + 1;
-      }
-    }
-    for (std::uint32_t r = data_r0; r <= scan_r1; ++r) {
-      const OfficeCell* vc = ws.CellAt(r, first_val_col);
-      if (!vc || !vc->numeric_value.has_value()) continue;
-      const OfficeCell* lc = ws.CellAt(r, label_col);
-      chart.categories.push_back((lc && !lc->DisplayText().empty()) ? std::string(lc->DisplayText())
-                                                                    : ("R" + std::to_string(r)));
-      chart.values.push_back(*vc->numeric_value);
-    }
-    for (std::size_t ni = 1; ni < num_cols.size(); ++ni) {
-      const std::uint32_t col = num_cols[ni];
-      ChartSeries extra;
-      if (data_r0 > scan_r0) {
-        if (const OfficeCell* h = ws.CellAt(scan_r0, col); h && !h->DisplayText().empty()) {
-          extra.name = std::string(h->DisplayText());
-        }
-      }
-      if (extra.name.empty()) extra.name = DefaultSeriesName(ni + 1);
-      for (std::uint32_t r = data_r0; r <= scan_r1; ++r) {
-        const OfficeCell* vc0 = ws.CellAt(r, first_val_col);
-        if (!vc0 || !vc0->numeric_value.has_value()) continue;
-        const OfficeCell* vc = ws.CellAt(r, col);
-        extra.values.push_back((vc && vc->numeric_value.has_value()) ? *vc->numeric_value : 0.0);
-      }
-      if (kind == ChartKind::Combo) {
-        extra.kind_override = ChartKind::Line;
-        extra.secondary_axis = true;
-      }
-      if (!extra.values.empty()) chart.extra_series.push_back(std::move(extra));
-    }
+  if (auto binding = internal::SheetChartBinding::Read(ws, chart.source_range)) {
+    std::move(*binding).Apply(chart);
   }
   if (chart.values.empty()) {
     chart.categories = {DocumentText(strings::doc_apac, "APAC"), DocumentText(strings::doc_emea, "EMEA"),
@@ -2256,77 +2206,12 @@ bool SpreadsheetController::RefreshSheetChartFromRange(std::size_t chart_index, 
   const auto& ws_ro = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
   if (chart_index >= ws_ro.charts.size()) return false;
 
-  const auto range = CellAddress::ParseRange(
-      range_ref.empty() ? std::string_view(ws_ro.charts[chart_index].source_range) : range_ref);
-  if (!range) return false;
-  const auto r0 = std::min(range->start.row, range->end.row);
-  const auto c0 = std::min(range->start.col, range->end.col);
-  const auto r1 = std::max(range->start.row, range->end.row);
-  const auto c1 = std::max(range->start.col, range->end.col);
-
-  const std::uint32_t label_col = c0;
-  const std::uint32_t search_c0 = (c1 > c0) ? (c0 + 1) : c0;
-  const std::uint32_t search_c1 = std::min(c1, search_c0 + 7U);
-  const std::uint32_t r_end = std::min(r1, r0 + 64U);
-  std::vector<std::uint32_t> num_cols;
-  for (std::uint32_t col = search_c0; col <= search_c1; ++col) {
-    for (std::uint32_t r = r0; r <= r_end; ++r) {
-      if (const OfficeCell* vc = ws_ro.CellAt(r, col); vc && vc->numeric_value.has_value()) {
-        num_cols.push_back(col);
-        break;
-      }
-    }
-  }
-  if (num_cols.empty()) return false;
-  const std::uint32_t first_val_col = num_cols.front();
-  std::uint32_t data_r0 = r0;
-  std::string primary_name;
-  if (r_end > r0) {
-    if (const OfficeCell* h = ws_ro.CellAt(r0, first_val_col);
-        h && !h->numeric_value.has_value() && !h->DisplayText().empty()) {
-      primary_name = std::string(h->DisplayText());
-      data_r0 = r0 + 1;
-    }
-  }
-  std::vector<std::string> cats;
-  std::vector<double> vals;
-  for (std::uint32_t r = data_r0; r <= r_end; ++r) {
-    const OfficeCell* vc = ws_ro.CellAt(r, first_val_col);
-    if (!vc || !vc->numeric_value.has_value()) continue;
-    const OfficeCell* lc = (label_col != first_val_col) ? ws_ro.CellAt(r, label_col) : nullptr;
-    cats.push_back((lc && !lc->DisplayText().empty()) ? std::string(lc->DisplayText()) : ("R" + std::to_string(r)));
-    vals.push_back(*vc->numeric_value);
-  }
-  if (vals.empty()) return false;
-  std::vector<ChartSeries> extras;
-  for (std::size_t ni = 1; ni < num_cols.size(); ++ni) {
-    const std::uint32_t col = num_cols[ni];
-    ChartSeries s;
-    if (data_r0 > r0) {
-      if (const OfficeCell* h = ws_ro.CellAt(r0, col); h && !h->DisplayText().empty()) s.name = std::string(h->DisplayText());
-    }
-    if (s.name.empty()) s.name = DefaultSeriesName(ni + 1);
-    for (std::uint32_t r = data_r0; r <= r_end; ++r) {
-      const OfficeCell* vc0 = ws_ro.CellAt(r, first_val_col);
-      if (!vc0 || !vc0->numeric_value.has_value()) continue;
-      const OfficeCell* vc = ws_ro.CellAt(r, col);
-      s.values.push_back((vc && vc->numeric_value.has_value()) ? *vc->numeric_value : 0.0);
-    }
-    if (!s.values.empty()) extras.push_back(std::move(s));
-  }
-
+  auto binding = internal::SheetChartBinding::Read(
+      ws_ro, range_ref.empty() ? std::string_view(ws_ro.charts[chart_index].source_range) : range_ref);
+  if (!binding) return false;
   impl_->PushUndoAndDetach();
   auto& ch = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].charts[chart_index];
-  for (std::size_t i = 0; i < extras.size() && i < ch.extra_series.size(); ++i) {
-    extras[i].color_rgb = ch.extra_series[i].color_rgb;
-    extras[i].kind_override = ch.extra_series[i].kind_override;
-    extras[i].secondary_axis = ch.extra_series[i].secondary_axis;
-  }
-  ch.source_range = CellAddress::Format(r0, c0) + ":" + CellAddress::Format(r1, c1);
-  if (!primary_name.empty()) ch.series_name = std::move(primary_name);
-  ch.categories = std::move(cats);
-  ch.values = std::move(vals);
-  ch.extra_series = std::move(extras);
+  std::move(*binding).Apply(ch);
   impl_->NotifyDocChanged();
   return true;
 }

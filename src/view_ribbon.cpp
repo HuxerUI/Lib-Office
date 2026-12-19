@@ -1549,8 +1549,7 @@ View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks 
             FlatToolBtn(OfficeIcon(IconKind::Link, pal.accent, 16.0F), Tr(strings::btn_hyperlink), pal, false, true,
                         [popup, link_anchor, pal, controller] {
                           const OfficeRun run_st = controller.Word().ActiveRunStyle();
-                          const std::string cur_txt = controller.Word().Selection().HasRange()
-                                                          ? controller.CopySelectionText() : std::string{};
+                          const std::string cur_txt = ControllerAccess::ReadWordSelectionText(controller);
                           popup.Show(link_anchor, [controller, pal, u = run_st.hyperlink, l = cur_txt](PopupContext ctx) -> View {
                             return OfficePopoverShell(HyperlinkPopoverBody(controller, pal, ctx, u, l), 276.0F, pal);
                           }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});

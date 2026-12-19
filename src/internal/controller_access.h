@@ -98,6 +98,8 @@ struct SaveSnapshot {
 };
 
 struct ControllerAccess {
+  static std::string ReadWordSelectionText(const OfficeController& ctrl);
+
   static const std::optional<SlideTextEdit>& SlideEdit(const OfficeController& ctrl);
 
   static void SetSlideEdit(const OfficeController& ctrl, std::optional<SlideTextEdit> edit);

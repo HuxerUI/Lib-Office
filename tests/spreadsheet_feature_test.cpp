@@ -1517,6 +1517,22 @@ void TestComboChartAndSecondaryAxisAcrossFormatsAndPdf() {
 
   // RefreshSheetChartFromRange preserves combo config
   EXPECT(sh.EditCell(5, 2, "2250"));
+  {
+    const auto& chart = ctrl.Document()->AsWorkbook()->sheets[0].charts[0];
+    REQUIRE(chart.extra_series.size() == 1);
+    CHECK(Near(chart.values.at(3), 2250.0));
+    CHECK(Near(chart.extra_series.front().values.at(3), 24.8));
+    auto sheet = ctrl.Document()->AsWorkbook()->sheets[0];
+    sheet.MutableCellAt(5, 3)->numeric_value = 30.5;
+    sheet.RecalculateCellDependents(5, 3);
+    CHECK(Near(sheet.charts[0].values.at(3), 2250.0));
+    CHECK(Near(sheet.charts[0].extra_series.at(0).values.at(3), 30.5));
+    CHECK(sheet.charts[0].extra_series.at(0).secondary_axis);
+    const ChartSeries manual{.name = "Manual", .values = {1, 2, 3, 4}};
+    sheet.charts[0].extra_series.push_back(manual);
+    sheet.RecalculateFormulas();
+    CHECK(sheet.charts[0].extra_series.at(1) == manual);
+  }
   EXPECT(sh.RefreshSheetChartFromRange(0, "A1:C5"));
   {
     const auto& ch = ctrl.Document()->AsWorkbook()->sheets[0].charts[0];

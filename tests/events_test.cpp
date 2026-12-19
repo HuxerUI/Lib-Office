@@ -270,6 +270,21 @@ TEST_CASE("Async save preserves the exact Word snapshot while typing continues",
   CHECK(editor.IsDirty());
 }
 
+TEST_CASE("Reading a hyperlink label leaves the copied Word runs intact", "[word][clipboard]") {
+  auto doc = OfficeDocument::CreateWord("AB");
+  doc.AsWord()->blocks[0].paragraph.runs = {OfficeRun{.text = "A", .bold = true}, OfficeRun{.text = "B"}};
+  OfficeController editor(std::move(doc));
+  editor.Word().SetSelection(0, 0, 1);
+  REQUIRE(editor.CopySelectionText() == "A");
+  editor.Word().SetSelection(0, 1, 2);
+  CHECK(internal::ControllerAccess::ReadWordSelectionText(editor) == "B");
+  editor.Word().SetSelection(0, 2, 2);
+  REQUIRE(editor.PasteRichAtSelection("A"));
+  const auto& p = editor.Document()->AsWord()->blocks[0].paragraph;
+  CHECK(p.PlainText() == "ABA");
+  CHECK(p.runs.back().bold);
+}
+
 TEST_CASE("Word selection tools preserve focus and let the first wheel event scroll", "[ui][word][scroll]") {
   auto doc = OfficeDocument::CreateWord();
   for (int i = 0; i < 150; ++i) {

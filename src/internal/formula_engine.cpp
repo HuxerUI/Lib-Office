@@ -1,4 +1,5 @@
 #include "internal/formula_engine.h"
+#include "internal/sheet_chart_binding.h"
 
 #include <algorithm>
 #include <cctype>
@@ -3840,68 +3841,7 @@ void RecalculateSheetWithCache(Worksheet& ws, const Workbook* workbook, FormulaE
     }
   }
 
-  auto refresh_charts = [&]() {
-    for (auto& ch : ws.charts) {
-      if (ch.source_range.empty()) continue;
-      const std::size_t colon = ch.source_range.find(':');
-      if (colon == std::string::npos) continue;
-      auto a = CellAddress::Parse(std::string_view(ch.source_range).substr(0, colon));
-      auto b = CellAddress::Parse(std::string_view(ch.source_range).substr(colon + 1));
-      if (!a || !b) continue;
-      const std::uint32_t r0 = std::min(a->row, b->row);
-      const std::uint32_t r1 = std::max(a->row, b->row);
-      const std::uint32_t c0 = std::min(a->col, b->col);
-      const std::uint32_t c1 = std::max(a->col, b->col);
-      const std::uint32_t val_col = (c1 > c0) ? c1 : c0;
-      const std::uint32_t label_col = (c1 > c0) ? c0 : (val_col > 1 ? 1U : val_col);
-      std::vector<std::string> cats;
-      std::vector<double> vals;
-      for (std::uint32_t r = r0; r <= r1; ++r) {
-        const OfficeCell* vc = ws.CellAt(r, val_col);
-        if (!vc || !vc->numeric_value.has_value()) continue;
-        const OfficeCell* lc = ws.CellAt(r, label_col);
-        cats.push_back((lc && !lc->DisplayText().empty()) ? std::string(lc->DisplayText())
-                                                          : ("R" + std::to_string(r)));
-        vals.push_back(*vc->numeric_value);
-      }
-      if (!vals.empty()) {
-        ch.categories = std::move(cats);
-        ch.values = std::move(vals);
-      }
-    }
-  };
-  refresh_charts();
-}
-
-static void RefreshWorksheetBoundCharts(Worksheet& ws) {
-  for (auto& ch : ws.charts) {
-    if (ch.source_range.empty()) continue;
-    const std::size_t colon = ch.source_range.find(':');
-    if (colon == std::string::npos) continue;
-    auto a = CellAddress::Parse(std::string_view(ch.source_range).substr(0, colon));
-    auto b = CellAddress::Parse(std::string_view(ch.source_range).substr(colon + 1));
-    if (!a || !b) continue;
-    const std::uint32_t r0 = std::min(a->row, b->row);
-    const std::uint32_t r1 = std::max(a->row, b->row);
-    const std::uint32_t c0 = std::min(a->col, b->col);
-    const std::uint32_t c1 = std::max(a->col, b->col);
-    const std::uint32_t val_col = (c1 > c0) ? c1 : c0;
-    const std::uint32_t label_col = (c1 > c0) ? c0 : (val_col > 1 ? 1U : val_col);
-    std::vector<std::string> cats;
-    std::vector<double> vals;
-    for (std::uint32_t r = r0; r <= r1; ++r) {
-      const OfficeCell* vc = ws.CellAt(r, val_col);
-      if (!vc || !vc->numeric_value.has_value()) continue;
-      const OfficeCell* lc = ws.CellAt(r, label_col);
-      cats.push_back((lc && !lc->DisplayText().empty()) ? std::string(lc->DisplayText())
-                                                        : ("R" + std::to_string(r)));
-      vals.push_back(*vc->numeric_value);
-    }
-    if (!vals.empty()) {
-      ch.categories = std::move(cats);
-      ch.values = std::move(vals);
-    }
-  }
+  internal::SheetChartBinding::Refresh(ws);
 }
 
 } // namespace
@@ -4056,7 +3996,7 @@ std::size_t Worksheet::RecalculateCellDependents(std::uint32_t edited_row, std::
       }
     }
   }
-  RefreshWorksheetBoundCharts(*this);
+  internal::SheetChartBinding::Refresh(*this);
   return eval_count;
 }
 

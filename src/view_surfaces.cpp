@@ -500,7 +500,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
     }});
     opts.push_back({.label = l_link, .icon = IconKind::Link, .on_select = [ctx_popup, pal, controller, pos] {
       const OfficeRun cur_r = controller.Word().ActiveRunStyle();
-      const std::string sel_t = controller.Word().Selection().HasRange() ? controller.CopySelectionText() : std::string{};
+      const std::string sel_t = ControllerAccess::ReadWordSelectionText(controller);
       ctx_popup.ShowAt(pos, [controller, pal, u = cur_r.hyperlink, l = sel_t](PopupContext ctx) -> View {
         return OfficePopoverShell(HyperlinkPopoverBody(controller, pal, ctx, u, l), 276.0F, pal);
       }, PopupOptions{});
