@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <optional>
 #include <set>
 #include <unordered_map>
@@ -184,6 +185,28 @@ void EmitDrawingParagraphs(pugi::xml_node tx_body, const std::vector<OfficeParag
   }
 }
 
+ZipWriteEntry ThemeEntry(std::string path, Bytes data, bool compress) {
+  // PowerPoint rejects a style matrix with fewer than three entries per list.
+  // Older exports and the built-in template provide one default of each kind.
+  pugi::xml_document xml;
+  if (xml.load_buffer(data.data(), data.size(), pugi::parse_default | pugi::parse_declaration)) {
+    const auto theme = FindChildLocal(xml.document_element(), "themeElements");
+    const auto scheme = FindChildLocal(theme, "fmtScheme");
+    bool changed = false;
+    for (const auto* name : {"fillStyleLst", "lnStyleLst", "effectStyleLst", "bgFillStyleLst"}) {
+      auto list = FindChildLocal(scheme, name);
+      const auto first = list.first_child();
+      if (!first) continue;
+      for (auto n = std::distance(list.begin(), list.end()); n < 3; ++n) {
+        list.append_copy(first);
+        changed = true;
+      }
+    }
+    if (changed) return MakeXmlEntry(std::move(path), xml, compress);
+  }
+  return {std::move(path), std::move(data), compress};
+}
+
 // Preserve native effects (including curved motion paths) while their targets and timing are unchanged.
 class SourceTimings {
 public:
@@ -337,7 +360,11 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       auto copy_part = [&](const ZipEntryMeta& entry) -> OfficeResult<void> {
         auto bytes = store.ReadEntry(entry, source->Options().max_part_bytes);
         if (!bytes.Succeeded()) return OfficeResult<void>::Failure(std::move(bytes.Error()));
-        entries.push_back({entry.normalized_name, std::move(bytes.Value()), opts.compress});
+        if (entry.normalized_name.starts_with("ppt/theme/") && entry.normalized_name.ends_with(".xml")) {
+          entries.push_back(ThemeEntry(entry.normalized_name, std::move(bytes.Value()), opts.compress));
+        } else {
+          entries.push_back({entry.normalized_name, std::move(bytes.Value()), opts.compress});
+        }
         return OfficeResult<void>::Success();
       };
       auto entry = store.FindEntry(part);
@@ -397,11 +424,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
         "</a:fmtScheme>"
         "</a:themeElements>"
         "</a:theme>";
-    entries.push_back(ZipWriteEntry{
-        .path = "ppt/theme/theme1.xml",
-        .data = StrToBytes(kThemeXml),
-        .compress = opts.compress,
-    });
+    entries.push_back(ThemeEntry("ppt/theme/theme1.xml", StrToBytes(kThemeXml), opts.compress));
 
     pugi::xml_document mdoc;
     AddXmlDecl(mdoc);

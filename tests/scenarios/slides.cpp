@@ -262,4 +262,37 @@ TEST_CASE("Hidden slides and speaker notes are opt-in across export and chunk re
   }
 }
 
+TEST_CASE("New presentations supply the complete PowerPoint theme style matrix", "[scenario][presentation][P04-05][O04-08]") {
+  auto deck = OfficeDocument::CreatePresentation("Presentation");
+  REQUIRE(deck.AddSlide("Second", "Confirmed slide"));
+  REQUIRE(deck.SetSlideNotes(1, "Notes"));
+  for (int pass = 0; pass < 2; ++pass) {
+    auto bytes = deck.SaveToBytes();
+    REQUIRE(bytes.Succeeded());
+    auto pkg = OfficePackage::Open(bytes.Value());
+    REQUIRE(pkg.Succeeded());
+    const auto theme = pkg->ReadPart("ppt/theme/theme1.xml");
+    REQUIRE(theme.Succeeded());
+    const std::string_view xml(reinterpret_cast<const char*>(theme->data()), theme->size());
+    auto check = [&](std::string list, std::string_view item) {
+      CAPTURE(pass, list);
+      const auto begin = xml.find("<a:" + list + ">");
+      REQUIRE(begin != xml.npos);
+      const auto end = xml.find("</a:" + list + ">", begin);
+      REQUIRE(end != xml.npos);
+      const auto styles = xml.substr(begin, end - begin);
+      std::size_t count = 0;
+      for (auto pos = styles.find(item); pos != styles.npos; pos = styles.find(item, pos + item.size())) ++count;
+      CHECK(count >= 3);
+    };
+    check("fillStyleLst", "<a:solidFill>");
+    check("lnStyleLst", "<a:ln ");
+    check("effectStyleLst", "<a:effectStyle>");
+    check("bgFillStyleLst", "<a:solidFill>");
+    auto reopened = pkg->ReadDocument();
+    REQUIRE(reopened.Succeeded());
+    deck = std::move(reopened.Value());
+  }
+}
+
 } // namespace
