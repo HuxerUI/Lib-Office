@@ -1,4 +1,5 @@
 #include <app_resources.h>
+#include "document_files.h"
 #include <huxerui/file_drop.h>
 #include <huxerui/huxerui.h>
 #include <huxerui/office.h>
@@ -2512,7 +2513,7 @@ View ClearOfficeAppRoot() {
   }
   const std::size_t safe_idx = std::min<std::size_t>(active_tab, tabs_snap.size() - 1);
   OfficeController current = tabs_snap[safe_idx].controller;
-  const std::optional<File> current_source = tabs_snap[safe_idx].source;
+  const auto current_source = clear_office::InPlaceTarget(tabs_snap[safe_idx].source, current.Format());
   const DocumentFormat fmt = current.Format();
   const bool presenting = current.Presentation().IsPresenting();
   const OfficeThemeMode theme_mode = current.ThemeMode();
@@ -2578,10 +2579,8 @@ View ClearOfficeAppRoot() {
     if (file_picker && file_picker->CanSaveFiles()) {
       tasks.Launch([file_picker, resources, current, fmt, status_toast, doc_tabs]() -> Task<void> {
         const std::string fallback = resources->GetString(app::strings::untitled_word_file);
-        const std::string name = current.DisplayName().empty() ? fallback : current.DisplayName();
-        const std::string ext = (fmt == DocumentFormat::Xlsx)
-                                    ? "xlsx"
-                                    : (fmt == DocumentFormat::Pptx ? "pptx" : "docx");
+        const auto name = clear_office::SaveName(current.DisplayName().empty() ? fallback : current.DisplayName(), fmt);
+        const auto ext = clear_office::NativeExtension(fmt, name);
         std::error_code ec;
         auto temp_path = std::filesystem::temp_directory_path(ec) / ("huxerui_office_" + name);
         File temp_file(temp_path.string());
@@ -3103,8 +3102,8 @@ View ClearOfficeAppRoot() {
                       target_ctrl = tabs_snap[target_i].controller, target_src = tabs_snap[target_i].source] {
               pending_close_tab = std::optional<std::size_t>{};
               const DocumentFormat tfmt = target_ctrl.Format();
-              if (target_src.has_value()) {
-                const File dst = *target_src;
+              if (const auto target = clear_office::InPlaceTarget(target_src, tfmt)) {
+                const File dst = *target;
                 tasks.Launch([target_ctrl, dst, tfmt, status_toast, close_tab_immediately, target_i]() -> Task<void> {
                   auto res = co_await target_ctrl.SaveAsync(dst);
                   if (res.Succeeded()) {
@@ -3117,12 +3116,9 @@ View ClearOfficeAppRoot() {
                 });
               } else if (file_picker && file_picker->CanSaveFiles()) {
                 tasks.Launch([file_picker, resources, target_ctrl, tfmt, status_toast, close_tab_immediately, target_i]() -> Task<void> {
-                  const std::string name = target_ctrl.DisplayName().empty()
-                                               ? resources->GetString(app::strings::untitled_word_file)
-                                               : target_ctrl.DisplayName();
-                  const std::string ext = (tfmt == DocumentFormat::Xlsx)
-                                              ? "xlsx"
-                                              : (tfmt == DocumentFormat::Pptx ? "pptx" : "docx");
+                  const auto fallback = resources->GetString(app::strings::untitled_word_file);
+                  const auto name = clear_office::SaveName(target_ctrl.DisplayName().empty() ? fallback : target_ctrl.DisplayName(), tfmt);
+                  const auto ext = clear_office::NativeExtension(tfmt, name);
                   std::error_code ec;
                   File temp_file((std::filesystem::temp_directory_path(ec) / ("huxerui_office_" + name)).string());
                   auto saved = co_await target_ctrl.SaveAsync(temp_file);

@@ -1,4 +1,5 @@
 #include "test_support.h"
+#include "../examples/clear_office/src/document_files.h"
 #include "internal/paint.h"
 #include "internal/video.h"
 #include "internal/view_chrome.h"
@@ -452,6 +453,25 @@ void TestRunTransactionCommitRollbackNestedAndExceptions() {
 }
 
 } // namespace
+
+TEST_CASE("ClearOffice saves imports as native documents without overwriting their sources", "[shell][save]") {
+  using namespace clear_office;
+  for (const auto* input : {"data.csv", "data.TSV"}) {
+    CHECK_FALSE(InPlaceTarget(File(input), DocumentFormat::Xlsx));
+    CHECK(SaveName(input, DocumentFormat::Xlsx) == "data.xlsx");
+  }
+  for (const auto* input : {"notes.md", "notes.MARKDOWN"}) {
+    CHECK_FALSE(InPlaceTarget(File(input), DocumentFormat::Docx));
+    CHECK(SaveName(input, DocumentFormat::Docx) == "notes.docx");
+  }
+  CHECK_FALSE(InPlaceTarget(File("report.xlsx"), DocumentFormat::Docx));
+  CHECK_FALSE(InPlaceTarget(std::nullopt, DocumentFormat::Pptx));
+  CHECK(InPlaceTarget(File("report.DOCX"), DocumentFormat::Docx));
+  CHECK(InPlaceTarget(File("report.xlsm"), DocumentFormat::Xlsx));
+  CHECK(InPlaceTarget(File("report.PPTM"), DocumentFormat::Pptx));
+  CHECK(SaveName("../report.Q1.PPTM", DocumentFormat::Pptx) == "report.Q1.pptm");
+  CHECK(SaveName("book", DocumentFormat::Xlsx) == "book.xlsx");
+}
 
 TEST_CASE("Saving replaces a complete file and cleans up a failed replacement", "[shell][save]") {
   const auto root = std::filesystem::temp_directory_path() /
