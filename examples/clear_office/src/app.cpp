@@ -6,7 +6,6 @@
 #include <huxerui/print.h>
 
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -1776,21 +1775,6 @@ OfficeDocument BuildDemoDeck(const Resources& res) {
 
 const std::vector<std::string> kOfficeExtensions{"docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "csv", "tsv", "md", "markdown"};
 
-File RecoveryDraftFileForFormat(DocumentFormat fmt) {
-  std::error_code ec;
-  const char* ext = (fmt == DocumentFormat::Xlsx) ? "xlsx" : (fmt == DocumentFormat::Pptx ? "pptx" : "docx");
-  auto p = std::filesystem::temp_directory_path(ec) / (std::string("clear_office_recovery.") + ext);
-  return File(p.string());
-}
-
-std::optional<std::pair<DocumentFormat, File>> FindExistingRecoveryDraft() {
-  for (const DocumentFormat f : {DocumentFormat::Docx, DocumentFormat::Xlsx, DocumentFormat::Pptx}) {
-    File draft = RecoveryDraftFileForFormat(f);
-    if (OfficeController::HasRecoveryDraft(draft)) return std::make_pair(f, std::move(draft));
-  }
-  return std::nullopt;
-}
-
 struct ShellPalette {
   Color accent;
   Color chrome_bg;
@@ -1872,6 +1856,7 @@ using DocumentTabs = std::vector<DocumentTab>;
 struct OpenQueue {
   std::deque<FileReference> files;
   State<bool> pending{false};
+  bool opening = false;
   std::optional<WindowHandle> window;
 
   void Add(FileReference file) {
@@ -1986,13 +1971,14 @@ StatusToast PrintFailure(print::PrintErrorCode code) {
 }
 
 struct PendingUnlock {
-  FileReference file;
+  std::optional<FileReference> file;
   std::optional<File> source;
   std::string name;
   bool wrong_password = false;
+  std::optional<File> draft;
 
   bool operator==(const PendingUnlock& other) const {
-    return name == other.name && wrong_password == other.wrong_password && source == other.source;
+    return name == other.name && wrong_password == other.wrong_password && source == other.source && draft == other.draft;
   }
 };
 
@@ -2000,6 +1986,8 @@ Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController s
                             State<DocumentTabs> tabs,
                             State<std::size_t> active_tab, State<std::optional<StatusToast>> status,
                             State<std::optional<PendingUnlock>> pending_unlock) {
+  if (queue->opening) co_return;
+  queue->opening = true;
   std::optional<StatusToast> first_error;
   while (!queue->files.empty()) {
     FileReference file = std::move(queue->files.front());
@@ -2060,7 +2048,8 @@ Task<void> OpenPendingFiles(std::shared_ptr<OpenQueue> queue, OfficeController s
     status = StatusToast{app::strings::toast_opened, name};
   }
   if (first_error) status = std::move(first_error);
-  queue->pending = !queue->files.empty();
+  queue->opening = false;
+  queue->pending = !queue->files.empty() && !pending_unlock->has_value();
 }
 
 ImageResource BadgeForFormat(DocumentFormat fmt) {
@@ -2468,10 +2457,16 @@ View ClearOfficeAppRoot() {
   auto pending_unlock = UseState(std::optional<PendingUnlock>{});
   auto unlock_pw = UseState(TextEditingValue::FromText(""));
   auto pending_close_tab = UseState(std::optional<std::size_t>{});
+  auto unlocking = UseState(false);
   auto recovery_checked = UseState(false);
-  auto recovery_draft = UseState(std::optional<std::pair<DocumentFormat, File>>{});
-  auto recovery_tasks = UseState(std::make_shared<std::array<std::optional<TaskHandle>, 4>>());
-  auto recovery_gens = UseState(std::make_shared<std::array<std::uint64_t, 4>>());
+  auto recovery_drafts = UseState(clear_office::RecoveryQueue{});
+  const auto application = UseApplication();
+  std::optional<File> recovery_directory;
+  try {
+    recovery_directory = application.Directories().data_directory.Child("recovery");
+  } catch (const std::logic_error&) {
+    // Hosts without application storage can still offer legacy drafts.
+  }
   auto tab_menu_popup = UsePopup();
   auto add_tab_anchor = UseViewHandle();
   auto toast_handle = UseToast();
@@ -2486,7 +2481,11 @@ View ClearOfficeAppRoot() {
 
   if (!recovery_checked) {
     recovery_checked = true;
-    recovery_draft = FindExistingRecoveryDraft();
+    std::error_code ec;
+    const auto temporary = std::filesystem::temp_directory_path(ec);
+    std::optional<File> legacy;
+    if (!ec) legacy.emplace(temporary.u8string());
+    recovery_drafts = clear_office::FindDrafts(recovery_directory, legacy);
   }
 
   Lifecycle([open_queue, owner_win] {
@@ -2494,11 +2493,12 @@ View ClearOfficeAppRoot() {
     return [open_queue] { open_queue->window.reset(); };
   }, owner_win);
 
-  Lifecycle([open_queue, tasks, session_anchor, doc_tabs, active_tab, status_toast, pending_unlock] {
-    if (open_queue->pending) {
+  const bool waiting = unlocking || pending_unlock->has_value();
+  Lifecycle([open_queue, tasks, session_anchor, doc_tabs, active_tab, status_toast, pending_unlock, waiting] {
+    if (!waiting && !open_queue->files.empty()) {
       tasks.Launch(OpenPendingFiles(open_queue, session_anchor, doc_tabs, active_tab, status_toast, pending_unlock));
     }
-  }, open_queue->pending);
+  }, static_cast<bool>(open_queue->pending), waiting);
 
   const DocumentTabs& tabs_snap = doc_tabs;
   if (tabs_snap.empty()) {
@@ -2508,33 +2508,29 @@ View ClearOfficeAppRoot() {
   }
   const std::size_t safe_idx = std::min<std::size_t>(active_tab, tabs_snap.size() - 1);
   OfficeController current = tabs_snap[safe_idx].controller;
-  const auto application = UseApplication();
   const DocumentFormat fmt = current.Format();
   const bool presenting = current.Presentation().IsPresenting();
   const OfficeThemeMode theme_mode = current.ThemeMode();
   const ShellPalette pal = ResolveShellPalette(theme_mode, fmt);
 
-  // Debounce auto-recovery draft persistence per format off the UI thread so typing never stalls on disk/ZIP I/O.
-  auto schedule_recovery_draft = [tasks, recovery_tasks, recovery_gens](OfficeController ctrl, DocumentFormat doc_fmt) {
-    auto handle_arr = static_cast<std::shared_ptr<std::array<std::optional<TaskHandle>, 4>>>(recovery_tasks);
-    auto gen_arr = static_cast<std::shared_ptr<std::array<std::uint64_t, 4>>>(recovery_gens);
-    if (!handle_arr || !gen_arr) return;
-    const std::size_t slot = static_cast<std::size_t>(doc_fmt) < 4 ? static_cast<std::size_t>(doc_fmt) : 0;
-    if ((*handle_arr)[slot].has_value()) {
-      (*handle_arr)[slot]->Cancel();
-      (*handle_arr)[slot].reset();
-    }
-    const std::uint64_t token = ++((*gen_arr)[slot]);
-    (*handle_arr)[slot] = tasks.Launch([ctrl, doc_fmt, gen_arr, slot, token]() -> Task<void> {
+  auto schedule_recovery_draft = [tasks, recovery_directory, tab = tabs_snap[safe_idx], status_toast] {
+    tab.files->pending.Cancel();
+    if (!tab.controller.IsDirty()) return;
+    tab.files->pending = tasks.Launch([tab, recovery_directory, status_toast]() -> Task<void> {
       co_await Delay(std::chrono::milliseconds(2000));
-      if ((*gen_arr)[slot] != token) co_return;
-      if (!ctrl.IsDirty() || ctrl.UndoCount() == 0) co_return;
-      if (const OfficeDocument* doc = ctrl.Document()) {
-        OfficeDocument snap = *doc;
-        WriteOptions opts;
-        if (const std::string pw = ctrl.DocumentPassword(); !pw.empty()) opts.password = pw;
-        (void)co_await snap.SaveAsync(RecoveryDraftFileForFormat(doc_fmt), opts);
+      const auto& ctrl = tab.controller;
+      if (!ctrl.IsDirty()) co_return;
+      const auto snapshot = internal::ControllerAccess::SharedDoc(ctrl);
+      if (!snapshot) co_return;
+      if (!tab.files->draft && recovery_directory && recovery_directory->CreateDirectories()) {
+        tab.files->draft = clear_office::NewDraft(*recovery_directory, ctrl);
       }
+      if (tab.files->draft) {
+        WriteOptions options{.password = ctrl.DocumentPassword()};
+        auto result = co_await snapshot->SaveAsync(*tab.files->draft, options);
+        if (result.Succeeded()) co_return;
+      }
+      status_toast = StatusToast{app::strings::toast_recovery_failed, ctrl.DisplayName()};
     });
   };
 
@@ -2573,6 +2569,7 @@ View ClearOfficeAppRoot() {
   auto close_tab_immediately = [doc_tabs, active_tab](std::size_t idx) {
     DocumentTabs list = doc_tabs;
     if (list.size() <= 1 || idx >= list.size() || list[idx].files->saving) return;
+    list[idx].files->DiscardDraft();
     list.erase(list.begin() + static_cast<std::ptrdiff_t>(idx));
     const std::size_t cur = active_tab;
     doc_tabs = std::move(list);
@@ -2661,7 +2658,7 @@ View ClearOfficeAppRoot() {
       }
       status_toast = StatusToast{app::strings::toast_saved, name};
       if (ctrl.IsDirty()) co_return;
-      (void)OfficeController::ClearRecoveryDraft(RecoveryDraftFileForFormat(format));
+      tab.files->DiscardDraft();
       const auto found = std::ranges::find(list, ctrl, &DocumentTab::controller);
       if (close_after && found != list.end()) close_tab_immediately(static_cast<std::size_t>(found - list.begin()));
     });
@@ -2902,9 +2899,7 @@ View ClearOfficeAppRoot() {
   view_opts.presentation.show_thumbnails = true;
   auto build_doc_view = [&]() -> View {
     return OfficeView(current, view_opts)
-        .On<OfficeEvents::DocumentChanged>([schedule_recovery_draft, current, fmt] {
-          schedule_recovery_draft(current, fmt);
-        });
+        .On<OfficeEvents::DocumentChanged>(schedule_recovery_draft);
   };
   View workspace_view = [&]() -> View {
     if (viewport == ViewportClass::Expanded) {
@@ -2951,10 +2946,54 @@ View ClearOfficeAppRoot() {
     app_rows.Add(OfficeRibbonView(current, std::move(ribbon_cbs)).Key("ribbon"));
   }
 
-  const std::optional<std::pair<DocumentFormat, File>> rec_snap = recovery_draft;
-  if (rec_snap.has_value()) {
-    const auto [rec_fmt, rec_file] = *rec_snap;
-    const std::string rec_prompt = UseString(app::strings::banner_recovery_prompt);
+  auto open_protected_or_draft = [tasks, session_anchor, doc_tabs, active_tab, status_toast, pending_unlock,
+                                  unlock_pw, unlocking, theme_mode](PendingUnlock req, std::string password) {
+    if (unlocking) return;
+    unlocking = true;
+    tasks.Launch([session_anchor, doc_tabs, active_tab, status_toast, pending_unlock, unlock_pw, unlocking,
+                  theme_mode, req, password]() -> Task<void> {
+      status_toast = StatusToast{app::strings::toast_opening, req.name};
+      ParseOptions opts;
+      opts.open.password = password;
+      auto loaded = co_await (req.draft ? OfficeDocument::OpenAsync(*req.draft, opts)
+                                        : OfficeDocument::OpenAsync(*req.file, opts));
+      unlocking = false;
+      if (!password.empty() && !pending_unlock->has_value()) co_return;
+      if (!loaded.Succeeded() && loaded.Error().code == OfficeErrorCode::EncryptedDocument) {
+        auto retry = req;
+        retry.wrong_password = !password.empty();
+        pending_unlock = std::move(retry);
+        status_toast = std::optional<StatusToast>{};
+        co_return;
+      }
+      pending_unlock = std::optional<PendingUnlock>{};
+      unlock_pw = TextEditingValue::FromText("");
+      if (!loaded.Succeeded()) {
+        status_toast = StatusToast{app::strings::toast_open_failed, req.name, OfficeErrorText(loaded.Error().code)};
+        co_return;
+      }
+      DocumentTab tab{session_anchor.CreateSession(), req.source};
+      internal::ControllerAccess::LoadDocument(tab.controller, std::move(loaded.Value()), req.name,
+                                               password, req.draft.has_value());
+      tab.controller.SetThemeMode(theme_mode);
+      tab.files->draft = req.draft;
+      doc_tabs.Update([&](DocumentTabs& list) {
+        if (!req.draft) {
+          const auto path = req.source ? req.source->Path() : req.name;
+          const auto format = tab.controller.Format();
+          tab.controller.RecordRecentDocument(req.name, path, format);
+          for (const auto& item : list) item.controller.RecordRecentDocument(req.name, path, format);
+        }
+        list.push_back(std::move(tab));
+      });
+      active_tab = doc_tabs->size() - 1;
+      status_toast = StatusToast{req.draft ? app::strings::toast_recovered : app::strings::toast_opened, req.name};
+    });
+  };
+
+  if (!recovery_drafts->empty()) {
+    const auto draft = recovery_drafts->front();
+    const std::string rec_prompt = UseString(app::strings::banner_recovery_prompt, draft.name);
     const std::string rec_restore = UseString(app::strings::banner_recovery_restore);
     const std::string rec_dismiss = UseString(app::strings::banner_recovery_dismiss);
     app_rows.Add(
@@ -2964,28 +3003,21 @@ View ClearOfficeAppRoot() {
             Text(rec_restore).Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
           }.With(Padding(EdgeInsets::Symmetric(10.0F, 4.0F)), Background(pal.accent), CornerRadius(4.0F),
                  PointerCursor(PointerCursorKind::Hand))
-              .OnClick([session_anchor, doc_tabs, active_tab, recovery_draft, status_toast, theme_mode, rec_fmt, rec_file] {
-                const std::string name = (rec_fmt == DocumentFormat::Xlsx)
-                                             ? "Recovered.xlsx"
-                                             : (rec_fmt == DocumentFormat::Pptx ? "Recovered.pptx" : "Recovered.docx");
-                OfficeController next_ctrl = session_anchor.CreateSession();
-                auto restored = next_ctrl.RestoreRecoveryDraft(rec_file, name);
-                if (restored.Succeeded()) {
-                  next_ctrl.SetThemeMode(theme_mode);
-                  doc_tabs.Update([&](DocumentTabs& list) { list.push_back({std::move(next_ctrl)}); });
-                  active_tab = doc_tabs->size() - 1;
-                  status_toast = StatusToast{app::strings::toast_recovered, name};
-                }
-                (void)OfficeController::ClearRecoveryDraft(rec_file);
-                recovery_draft = std::optional<std::pair<DocumentFormat, File>>{};
+              .OnClick([open_protected_or_draft, recovery_drafts, draft, unlocking, open_queue] {
+                if (unlocking || open_queue->opening || open_queue->pending) return;
+                recovery_drafts.Update([](auto& drafts) { drafts.pop_front(); });
+                open_protected_or_draft(PendingUnlock{.name = draft.name, .draft = draft.file}, {});
               }),
           Row {
             Text(rec_dismiss).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}),
           }.With(Padding(EdgeInsets::Symmetric(8.0F, 4.0F)), Background(pal.surface), Border(pal.border, 1.0F),
                  CornerRadius(4.0F), PointerCursor(PointerCursorKind::Hand))
-              .OnClick([recovery_draft, rec_file] {
-                (void)OfficeController::ClearRecoveryDraft(rec_file);
-                recovery_draft = std::optional<std::pair<DocumentFormat, File>>{};
+              .OnClick([recovery_drafts, draft, status_toast] {
+                if (!OfficeController::ClearRecoveryDraft(draft.file) && draft.file.Exists()) {
+                  status_toast = StatusToast{app::strings::toast_discard_failed, draft.name};
+                  return;
+                }
+                recovery_drafts.Update([](auto& drafts) { drafts.pop_front(); });
               }),
         }.Key("recovery")
             .With(Spacing(8.0F),
@@ -3152,51 +3184,14 @@ View ClearOfficeAppRoot() {
   const std::string unlock_cancel = UseString(app::strings::dlg_unlock_cancel);
   const std::string unlock_wrong = UseString(app::strings::dlg_unlock_wrong);
 
-  auto resume_pending_queue = [tasks, open_queue, session_anchor, doc_tabs, active_tab, status_toast, pending_unlock] {
-    if (open_queue && !open_queue->files.empty()) {
-      tasks.Launch(OpenPendingFiles(open_queue, session_anchor, doc_tabs, active_tab, status_toast, pending_unlock));
-    }
+  auto submit_unlock = [open_protected_or_draft, unlock_pw, unlock_snap] {
+    if (!unlock_pw->text.empty()) open_protected_or_draft(*unlock_snap, unlock_pw->text);
   };
 
-  auto submit_unlock = [tasks, session_anchor, doc_tabs, active_tab, status_toast, pending_unlock, unlock_pw, unlock_snap,
-                        resume_pending_queue] {
-    const std::string pw = unlock_pw->text;
-    if (pw.empty() || !unlock_snap.has_value()) return;
-    const PendingUnlock req = *unlock_snap;
-    tasks.Launch([session_anchor, doc_tabs, active_tab, status_toast, pending_unlock, unlock_pw, req, pw,
-                  resume_pending_queue]() -> Task<void> {
-      status_toast = StatusToast{app::strings::toast_opening, req.name};
-      ParseOptions opts;
-      opts.open.password = pw;
-      auto loaded = co_await OfficeDocument::OpenAsync(req.file, opts);
-      if (!loaded.Succeeded()) {
-        if (loaded.Error().code == OfficeErrorCode::EncryptedDocument) {
-          PendingUnlock retry = req;
-          retry.wrong_password = true;
-          pending_unlock = std::move(retry);
-          status_toast = std::optional<StatusToast>{};
-        } else {
-          pending_unlock = std::optional<PendingUnlock>{};
-          unlock_pw = TextEditingValue::FromText("");
-          status_toast = StatusToast{app::strings::toast_open_failed, req.name, OfficeErrorText(loaded.Error().code)};
-          resume_pending_queue();
-        }
-        co_return;
-      }
-      OfficeController controller = session_anchor.CreateSession();
-      internal::ControllerAccess::LoadDocument(controller, std::move(loaded.Value()), req.name, pw, false);
-      const std::string rec_path = req.source ? req.source->Path() : req.name;
-      controller.RecordRecentDocument(req.name, rec_path, controller.Format());
-      doc_tabs.Update([&](DocumentTabs& list) {
-        for (const auto& t : list) t.controller.RecordRecentDocument(req.name, rec_path, controller.Format());
-        list.push_back({std::move(controller), req.source});
-      });
-      active_tab = doc_tabs->size() - 1;
-      pending_unlock = std::optional<PendingUnlock>{};
-      unlock_pw = TextEditingValue::FromText("");
-      status_toast = StatusToast{app::strings::toast_opened, req.name};
-      resume_pending_queue();
-    });
+  auto cancel_unlock = [pending_unlock, unlock_pw, status_toast] {
+    pending_unlock = std::optional<PendingUnlock>{};
+    unlock_pw = TextEditingValue::FromText("");
+    status_toast = std::optional<StatusToast>{};
   };
 
   Views modal_items;
@@ -3218,11 +3213,7 @@ View ClearOfficeAppRoot() {
           Text(unlock_cancel).Style(TextStyle{Font::System(12.0F), pal.ink_secondary}),
         }.With(Padding(EdgeInsets::Symmetric(12.0F, 6.0F)), Background(pal.chrome_bg),
                Border(pal.border, 1.0F), CornerRadius(5.0F), PointerCursor(PointerCursorKind::Hand))
-            .OnClick([pending_unlock, unlock_pw, resume_pending_queue] {
-              pending_unlock = std::optional<PendingUnlock>{};
-              unlock_pw = TextEditingValue::FromText("");
-              resume_pending_queue();
-            }),
+            .OnClick(cancel_unlock),
         Row {
           Text(unlock_btn).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
         }.With(Padding(EdgeInsets::Symmetric(16.0F, 6.0F)), Background(pal.accent), CornerRadius(5.0F),
@@ -3251,11 +3242,7 @@ View ClearOfficeAppRoot() {
         CrossAlign(CrossAxisAlignment::Center),
         Background(Color::Rgb(15, 23, 42, 0.45F))),
   }.With(Grow())
-      .On<ViewEvents::BackRequested>([pending_unlock, unlock_pw, resume_pending_queue] {
-        pending_unlock = std::optional<PendingUnlock>{};
-        unlock_pw = TextEditingValue::FromText("");
-        resume_pending_queue();
-      });
+      .On<ViewEvents::BackRequested>(cancel_unlock);
 }
 
 } // namespace

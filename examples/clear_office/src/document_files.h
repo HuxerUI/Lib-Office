@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <deque>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -18,6 +20,13 @@ using huxerui::office::OfficeController;
 
 struct TabFiles {
   bool saving = false;
+  huxerui::TaskHandle pending;
+  std::optional<File> draft;
+
+  void DiscardDraft() {
+    pending.Cancel();
+    if (draft && OfficeController::ClearRecoveryDraft(*draft)) draft.reset();
+  }
 };
 
 struct DocumentTab {
@@ -59,6 +68,51 @@ inline std::string SaveName(std::string name, DocumentFormat format) {
   if (const auto dot = name.rfind('.'); dot != std::string::npos) name.resize(dot);
   if (name.empty() || name == "." || name == "..") name = "document";
   return name + "." + ext;
+}
+
+struct RecoveryDraft {
+  File file;
+  std::string name;
+
+  bool operator==(const RecoveryDraft&) const = default;
+};
+
+using RecoveryQueue = std::deque<RecoveryDraft>;
+
+inline File NewDraft(const File& directory, const OfficeController& ctrl) {
+  auto name = SaveName(ctrl.DisplayName(), ctrl.Format());
+  for (auto& c : name) {
+    if (std::string_view("<>:\"|?*").find(c) != std::string_view::npos ||
+        static_cast<unsigned char>(c) < 32) c = '_';
+  }
+  if (name.size() > 120) name = "document." + NativeExtension(ctrl.Format(), name);
+  return directory.Child("draft-" + huxerui::office::internal::UniqueFileId() + "_" + name);
+}
+
+inline RecoveryQueue FindDrafts(const std::optional<File>& directory, const std::optional<File>& legacy_directory) {
+  RecoveryQueue result;
+  if (directory) {
+    const auto children = directory->ListChildren();
+    if (children.Succeeded()) {
+      for (const auto& file : children.Value()) {
+        const auto name = file.Name();
+        const auto separator = name.find('_');
+        if (!name.starts_with("draft-") || separator == std::string::npos || separator + 1 == name.size()) continue;
+        const auto ext = file.Extension();
+        if (ext != ".docx" && ext != ".docm" && ext != ".xlsx" && ext != ".xlsm" &&
+            ext != ".pptx" && ext != ".pptm") continue;
+        if (OfficeController::HasRecoveryDraft(file)) result.push_back({file, name.substr(separator + 1)});
+      }
+      std::ranges::sort(result, std::greater{}, [](const RecoveryDraft& draft) { return draft.file.Name(); });
+    }
+  }
+  if (legacy_directory) {
+    for (const auto* ext : {".docx", ".xlsx", ".pptx"}) {
+      const auto file = legacy_directory->Child(std::string("clear_office_recovery") + ext);
+      if (OfficeController::HasRecoveryDraft(file)) result.push_back({file, std::string("Recovered") + ext});
+    }
+  }
+  return result;
 }
 
 } // namespace clear_office

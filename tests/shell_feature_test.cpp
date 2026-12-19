@@ -473,6 +473,43 @@ TEST_CASE("ClearOffice saves imports as native documents without overwriting the
   CHECK(SaveName("book", DocumentFormat::Xlsx) == "book.xlsx");
 }
 
+TEST_CASE("Drafts belong to individual tabs and survive failed recovery", "[shell][recovery]") {
+  using namespace clear_office;
+  const auto root = std::filesystem::temp_directory_path() / internal::UniqueFileId();
+  const File directory(root.u8string());
+  REQUIRE(directory.CreateDirectory());
+  DocumentTab first, second;
+  for (auto* tab : {&first, &second}) {
+    tab->controller.Load(OfficeDocument::CreateWord("Draft"), "same.docx");
+    tab->files->draft = NewDraft(directory, tab->controller);
+    REQUIRE(tab->controller.SaveRecoveryDraft(*tab->files->draft).Succeeded());
+  }
+  REQUIRE(first.files->draft != second.files->draft);
+  const auto legacy = directory.Child("clear_office_recovery.xlsx");
+  REQUIRE(OfficeDocument::CreateWorkbook("Legacy").Save(legacy).Succeeded());
+  const auto broken = directory.Child("draft-1_broken.docx");
+  REQUIRE(broken.WriteString("bad input"));
+  const auto unrelated = directory.Child("other.docx");
+  REQUIRE(unrelated.WriteString("unrelated"));
+  const auto entries = FindDrafts(directory, directory);
+  REQUIRE(entries.size() == 4);
+  CHECK(entries.back().file == legacy);
+  CHECK(std::ranges::count(entries, "same.docx", &RecoveryDraft::name) == 2);
+  OfficeController restored;
+  REQUIRE_FALSE(restored.RestoreRecoveryDraft(broken).Succeeded());
+  CHECK(broken.Exists());
+  first.files->DiscardDraft();
+  CHECK(FindDrafts(directory, std::nullopt).size() == 2);
+  REQUIRE(restored.RestoreRecoveryDraft(*second.files->draft).Succeeded());
+  CHECK(restored.IsDirty());
+  CHECK(second.files->draft->Exists());
+  second.files->DiscardDraft();
+  CHECK(unrelated.Delete());
+  CHECK(broken.Delete());
+  CHECK(legacy.Delete());
+  CHECK(std::filesystem::remove(root));
+}
+
 TEST_CASE("Protected recovery retains the password and a failed restore leaves the session intact", "[shell][recovery]") {
   const auto root = std::filesystem::temp_directory_path() / (u8"\u8349\u7a3f-" +
                     std::filesystem::path(internal::UniqueFileId()).u8string());
