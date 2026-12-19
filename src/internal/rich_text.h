@@ -1,6 +1,7 @@
 #pragma once
 
 #include <huxerui/office/model.h>
+#include <huxerui/text.h>
 
 #include <functional>
 #include <span>
@@ -10,12 +11,19 @@ namespace huxerui::office::internal {
 
 enum class ParagraphBreakStyle { Word, Inherit, SoftBreak };
 
+struct TextEditHint {
+  TextRange target;
+  TextRange selection_after;
+};
+
 void CoalesceRuns(std::vector<OfficeRun>& runs);
 
 void ApplyDeltaEditPreservingRuns(OfficeParagraph& p, std::string_view new_text);
 
 void ApplyDeltaEditPreservingRuns(std::vector<OfficeParagraph>& paragraphs, std::string_view new_text,
-                                  ParagraphBreakStyle mode);
+                                  ParagraphBreakStyle mode, std::optional<TextEditHint> hint = {});
+
+void SetNotesText(std::vector<OfficeParagraph>& notes, std::string_view text, std::optional<TextEditHint> hint = {});
 
 // Ordered, non-overlapping byte ranges in the concatenated run text.
 void ReplaceRunMatches(std::vector<OfficeRun>& runs, std::span<const std::pair<std::size_t, std::size_t>> matches,

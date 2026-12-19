@@ -52,13 +52,16 @@ inline std::string PageFieldText(PageField field, std::size_t page, std::size_t 
   return result;
 }
 
+inline auto& RunningTextValue(auto& word, bool footer, HeaderFooterVariant kind) {
+  if (kind == HeaderFooterVariant::First) return footer ? word.first_page_footer_text : word.first_page_header_text;
+  if (kind == HeaderFooterVariant::Even) return footer ? word.even_page_footer_text : word.even_page_header_text;
+  return footer ? word.footer_text : word.header_text;
+}
+
 // Resolve the same field positions and variants on screen and in the saved package.
 inline std::vector<OfficeParagraph> RunningParagraphs(const WordDocument& word, bool footer, HeaderFooterVariant kind) {
   const bool first = kind == HeaderFooterVariant::First;
-  const bool even = kind == HeaderFooterVariant::Even;
-  const auto& text = footer
-      ? (first ? word.first_page_footer_text : even ? word.even_page_footer_text : word.footer_text)
-      : (first ? word.first_page_header_text : even ? word.even_page_header_text : word.header_text);
+  const auto& text = RunningTextValue(word, footer, kind);
   std::vector<OfficeParagraph> paragraphs;
   bool has_fields = false;
   for (const auto& part : word.headers_footers) {

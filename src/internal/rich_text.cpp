@@ -28,8 +28,8 @@ void CoalesceRuns(std::vector<OfficeRun>& runs) {
   std::vector<OfficeRun> out;
   out.reserve(runs.size());
   for (auto& r : runs) {
-    if (r.text.empty()) continue;
-    if (!out.empty() && SameRunStyle(out.back(), r)) {
+    if (r.text.empty() && !r.page_field) continue;
+    if (!r.page_field && !out.empty() && SameRunStyle(out.back(), r)) {
       out.back().text += r.text;
     } else {
       out.push_back(std::move(r));
@@ -54,7 +54,18 @@ struct TextDelta {
   std::string_view inserted;
 };
 
-TextDelta FindTextDelta(std::string_view old_text, std::string_view new_text) {
+TextDelta FindTextDelta(std::string_view old_text, std::string_view new_text, std::optional<TextRange> target = {}) {
+  // A known selection distinguishes identical text on opposite sides of a style boundary.
+  if (target && target->IsValid()) {
+    const auto from = static_cast<std::size_t>(target->start);
+    const auto to = static_cast<std::size_t>(target->end);
+    const auto prefix = old_text.substr(0, Utf16OffsetToUtf8Byte(old_text, from));
+    const auto suffix = old_text.substr(Utf16OffsetToUtf8Byte(old_text, to));
+    if (new_text.size() >= prefix.size() + suffix.size() && new_text.starts_with(prefix) && new_text.ends_with(suffix)) {
+      return {from, to, new_text.substr(prefix.size(), new_text.size() - prefix.size() - suffix.size())};
+    }
+  }
+
   // Find longest valid UTF-8 common prefix.
   std::size_t pref = 0;
   while (pref < old_text.size() && pref < new_text.size()) {
@@ -93,15 +104,40 @@ void ApplyDeltaEditPreservingRuns(OfficeParagraph& p, std::string_view new_text)
 }
 
 void ApplyDeltaEditPreservingRuns(std::vector<OfficeParagraph>& paragraphs, std::string_view new_text,
-                                  ParagraphBreakStyle mode) {
+                                  ParagraphBreakStyle mode, std::optional<TextEditHint> hint) {
   std::string old;
   for (std::size_t i = 0; i < paragraphs.size(); ++i) {
     if (i) old += '\n';
     old += paragraphs[i].PlainText();
   }
   if (old == new_text && !paragraphs.empty()) return;
-  const auto [from, to, inserted] = FindTextDelta(old, new_text);
+  // DeleteSurrounding can remove two disjoint ranges. Keep the selection's original runs in place.
+  if (hint && old.size() > new_text.size()) {
+    const auto before = hint->target;
+    const auto after = hint->selection_after;
+    if (before.IsValid() && after.IsValid() && after.Length() == before.Length() && after.start <= before.start) {
+      const auto removed = static_cast<TextOffset>(Utf8ToUtf16Len(old)) -
+                           static_cast<TextOffset>(Utf8ToUtf16Len(new_text));
+      const auto end = after.end + removed;
+      const auto left = Utf16OffsetToUtf8Byte(new_text, after.start);
+      const auto right = Utf16OffsetToUtf8Byte(new_text, after.end);
+      const auto start = Utf16OffsetToUtf8Byte(old, before.start);
+      const auto stop = Utf16OffsetToUtf8Byte(old, before.end);
+      if (end >= before.end && old.starts_with(new_text.substr(0, left)) && old.ends_with(new_text.substr(right)) &&
+          std::string_view(old).substr(start, stop - start) == new_text.substr(left, right - left)) {
+        if (end > before.end) ReplaceNestedRange(paragraphs, mode, before.end, end, {}, {});
+        if (before.start > after.start) ReplaceNestedRange(paragraphs, mode, after.start, before.start, {}, {});
+        return;
+      }
+    }
+  }
+  const auto [from, to, inserted] = FindTextDelta(old, new_text, hint ? std::optional{hint->target} : std::nullopt);
   ReplaceNestedRange(paragraphs, mode, from, to, inserted, {});
+}
+
+void SetNotesText(std::vector<OfficeParagraph>& notes, std::string_view text, std::optional<TextEditHint> hint) {
+  if (text.empty()) notes.clear();
+  else ApplyDeltaEditPreservingRuns(notes, text, ParagraphBreakStyle::Inherit, hint);
 }
 
 void ReplaceRunMatches(std::vector<OfficeRun>& runs, std::span<const std::pair<std::size_t, std::size_t>> matches,
@@ -139,7 +175,7 @@ void PartitionRuns(const OfficeParagraph& paragraph, std::size_t from, std::size
                    const std::function<void(OfficeRun&)>& change = {}) {
   std::size_t pos = 0;
   for (const auto& run : paragraph.runs) {
-    if (run.is_deletion || run.hidden) {
+    if (run.is_deletion || run.hidden || run.page_field) {
       auto* side = prefix && (pos <= from || !suffix) ? prefix : suffix;
       side->push_back(run);
       continue;
@@ -188,7 +224,7 @@ OfficeRun ResolveRunStyle(std::span<const OfficeRun> runs, std::size_t offset, b
   if (!has_range && offset) --offset;
   const OfficeRun* fallback = nullptr;
   for (const auto& run : runs) {
-    if (run.is_deletion || run.hidden) continue;
+    if (run.is_deletion || run.hidden || run.page_field) continue;
     if (!fallback || !run.text.empty()) fallback = &run;
     const auto length = Utf8ToUtf16Len(run.text);
     if (offset < length) return run;
@@ -270,7 +306,7 @@ std::vector<OfficeParagraph> ReplaceRunRange(OfficeParagraph& first, std::size_t
     }
     CoalesceRuns(runs);
     // Keep a typing style even when all visible text was removed under change tracking.
-    if (runs.size() == 1 && runs.front().text.empty()) {
+    if (runs.size() == 1 && runs.front().text.empty() && !runs.front().page_field) {
       if (rich.empty() || rich[i].empty()) runs.front() = EmptyRunStyle(style);
     } else if (std::none_of(runs.begin(), runs.end(), [](const auto& run) { return !run.hidden && !run.is_deletion; })) {
       runs.push_back(EmptyRunStyle(style));

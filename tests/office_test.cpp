@@ -2119,6 +2119,103 @@ void TestStressLargeXlsxAndResilience() {
   EXPECT(OfficeExporter::ToPlainText(big_reopened.Value()).find("Verified multi-sector DIFAT encrypted payload") != std::string::npos);
 }
 
+TEST_CASE("Running text edits preserve paragraph formatting, page fields and variants", "[word][running_text]") {
+  auto doc = OfficeDocument::CreateWord();
+  auto& w = *doc.AsWord();
+  w.different_first_page = w.different_odd_even = w.show_page_numbers = true;
+  const OfficeParagraph original{.runs = {{.text = "abc", .bold = true}, {.text = "DEF", .italic = true},
+                                          {.page_field = PageField::Current}}};
+  w.header_text = w.first_page_footer_text = w.even_page_header_text = "abcDEF";
+  w.headers_footers = {{.paragraphs = {original}},
+                       {.is_footer = true, .kind = HeaderFooterVariant::First, .paragraphs = {original}},
+                       {.kind = HeaderFooterVariant::Even, .paragraphs = {original}}};
+  OfficeController ctrl(std::move(doc));
+  const auto word = ctrl.Word();
+  REQUIRE(word.SetHeaderFooter("abcDEF", "", true));
+  REQUIRE(word.SetVariantHeaderFooter(HeaderFooterVariant::First, "", "abcDEF"));
+  CHECK_FALSE(ctrl.IsDirty());
+  CHECK_FALSE(ctrl.CanUndo());
+  REQUIRE(word.SetHeaderFooter("aXF", "", true));
+  REQUIRE(word.SetVariantHeaderFooter(HeaderFooterVariant::First, "", "abcYF"));
+  REQUIRE(word.SetVariantHeaderFooter(HeaderFooterVariant::Even, "aXF", ""));
+  CHECK(ctrl.UndoCount() == 3);
+  auto verify = [](const WordDocument& current) {
+    CHECK(current.header_text == "aXF");
+    CHECK(current.first_page_footer_text == "abcYF");
+    CHECK(current.even_page_header_text == "aXF");
+    for (const auto& part : current.headers_footers) {
+      if (part.PlainText().empty()) continue;
+      REQUIRE(part.paragraphs.size() == 1);
+      const auto& runs = part.paragraphs[0].runs;
+      REQUIRE(runs.size() == 3);
+      CHECK(runs[0].text == (part.is_footer ? "abc" : "aX"));
+      CHECK(runs[0].bold);
+      CHECK(runs[1].text == (part.is_footer ? "YF" : "F"));
+      CHECK(runs[1].italic);
+      CHECK(runs[2].page_field == PageField::Current);
+    }
+  };
+  verify(*ctrl.Document()->AsWord());
+  REQUIRE(ctrl.Undo());
+  CHECK(ctrl.Document()->AsWord()->headers_footers.back().paragraphs[0] == original);
+  REQUIRE(ctrl.Redo());
+  auto bytes = ctrl.SaveToBytes();
+  REQUIRE(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  REQUIRE(reopened.Succeeded());
+  verify(*reopened->AsWord());
+  REQUIRE(word.SetHeaderFooter("aXF", "", false));
+  CHECK_FALSE(ctrl.Document()->AsWord()->show_page_numbers);
+  REQUIRE(ctrl.Undo());
+  CHECK(ctrl.Document()->AsWord()->show_page_numbers);
+}
+
+TEST_CASE("Speaker notes retain styled ranges, hyperlinks and blank lines through PPTX", "[presentation][running_text]") {
+  auto deck = OfficeDocument::CreatePresentation();
+  auto& notes = deck.AsPresentation()->slides[0].notes;
+  notes = {OfficeParagraph{.runs = {{.text = "abc", .bold = true}, {.text = "DEF", .italic = true}}},
+           OfficeParagraph{.runs = {{.text = "link", .underline = true, .hyperlink = "https://example.com/"}}}};
+  notes[0].align = ParagraphAlign::Center;
+  REQUIRE(deck.SetSlideNotes(0, "aXF\nlink"));
+  REQUIRE(notes[0].runs.size() == 2);
+  CHECK(notes[0].runs[0].bold);
+  CHECK(notes[0].runs[1].italic);
+  OfficeController ctrl(std::move(deck));
+  const auto ppt = ctrl.Presentation();
+  REQUIRE(ppt.EditActiveSlideNotes("aXF\nlink"));
+  CHECK_FALSE(ctrl.IsDirty());
+  CHECK_FALSE(ctrl.CanUndo());
+  REQUIRE(ppt.EditActiveSlideNotes("aXF\n\nlink"));
+  CHECK(ctrl.UndoCount() == 1);
+  auto verify = [](const Slide& slide) {
+    REQUIRE(slide.NotesText() == "aXF\n\nlink");
+    REQUIRE(slide.notes.size() == 3);
+    CHECK(slide.notes[0].align == ParagraphAlign::Center);
+    const auto& runs = slide.notes[0].runs;
+    REQUIRE(runs.size() == 2);
+    CHECK(runs[0].text == "aX");
+    CHECK(runs[0].bold);
+    CHECK(runs[1].text == "F");
+    CHECK(runs[1].italic);
+    REQUIRE(slide.notes[2].runs.size() == 1);
+    CHECK(slide.notes[2].runs[0].underline);
+    CHECK(slide.notes[2].runs[0].hyperlink == "https://example.com/");
+  };
+  verify(ctrl.Document()->AsPresentation()->slides[0]);
+  REQUIRE(ctrl.Undo());
+  CHECK(ctrl.Document()->AsPresentation()->slides[0].NotesText() == "aXF\nlink");
+  REQUIRE(ctrl.Redo());
+  auto bytes = ctrl.SaveToBytes();
+  REQUIRE(bytes.Succeeded());
+  auto reopened = OfficeDocument::Open(bytes.Value());
+  REQUIRE(reopened.Succeeded());
+  verify(reopened->AsPresentation()->slides[0]);
+  REQUIRE(ppt.EditActiveSlideNotes(""));
+  CHECK(ctrl.Document()->AsPresentation()->slides[0].notes.empty());
+  REQUIRE(ctrl.Undo());
+  verify(ctrl.Document()->AsPresentation()->slides[0]);
+}
+
 TEST_CASE("Core: Document and session contracts", "[core]") { TestDocumentAndSessionContracts(); }
 TEST_CASE("Core: Streaming load failure preserves session", "[core]") { TestStreamingLoadFailurePreservesSession(); }
 TEST_CASE("Core: OLE2 and encrypted container probe", "[core][crypto]") { TestOle2AndEncryptedProbe(); }

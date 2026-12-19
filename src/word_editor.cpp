@@ -311,6 +311,7 @@ struct LaidOutPage {
   EdgeInsets margins{};
   std::size_t section = 0;
   Rect content_rect{};
+  HeaderFooterVariant running_variant = HeaderFooterVariant::Default;
   RunningText header;
   RunningText footer;
   std::vector<LaidOutColumnBand> column_bands;
@@ -2006,11 +2007,11 @@ struct WordLayoutEngine {
       total_height = next_page_y + 32.0F;
       for (auto& page : pages) {
         const auto& setup = page.section < word.sections.size() ? word.sections[page.section] : PageSetup{};
-        const auto kind = page.page_number == 1 && word.different_first_page ? HeaderFooterVariant::First :
+        page.running_variant = page.page_number == 1 && word.different_first_page ? HeaderFooterVariant::First :
             page.page_number % 2 == 0 && word.different_odd_even ? HeaderFooterVariant::Even : HeaderFooterVariant::Default;
         for (bool footer : {false, true}) {
           auto& part = footer ? page.footer : page.header;
-          auto paragraphs = RunningParagraphs(word, footer, kind);
+          auto paragraphs = RunningParagraphs(word, footer, page.running_variant);
           float after = 0;
           const Color hf_ink = Color::Rgb(118, 126, 138);
           if (paragraphs.size() == 1) {
@@ -2661,9 +2662,6 @@ public:
     return {TextInputResultCode::Ok, id, layout_.HitTest(NodeToDoc(point))};
   }
 
-  enum class HeaderFooterEditMode : std::uint8_t { None = 0, Header, Footer };
-  HeaderFooterEditMode HeaderFooterMode() const noexcept { return hf_mode_; }
-
   void FinishPendingInput() {
     if (!composition_) return;
     if (composition_->owner != shared_->controller || !IsAttached() || !composition_->IsCurrent()) {
@@ -2700,53 +2698,12 @@ public:
     }
   }
 
-  void SetHeaderFooterMode(HeaderFooterEditMode mode) {
-    if (hf_mode_ != mode) {
-      FinishPendingInput();
-      hf_mode_ = mode;
-      ++local_rev_;
-    }
-  }
-
-  bool EditHeaderFooterText(std::string_view insert, bool backspace) {
-    if (hf_mode_ == HeaderFooterEditMode::None || !shared_->options.editable) return false;
-    auto doc = ControllerAccess::SharedDoc(shared_->controller);
-    if (!doc || !doc->AsWord()) return false;
-    std::string h = doc->AsWord()->header_text;
-    std::string f = doc->AsWord()->footer_text;
-    const bool show_pn = doc->AsWord()->show_page_numbers;
-    std::string& target = (hf_mode_ == HeaderFooterEditMode::Header) ? h : f;
-    if (backspace) {
-      if (!target.empty()) {
-        std::size_t i = target.size() - 1;
-        while (i > 0 && (static_cast<unsigned char>(target[i]) & 0xC0U) == 0x80U) --i;
-        target.erase(i);
-      }
-    } else if (!insert.empty()) {
-      target.append(insert);
-    }
-    shared_->controller.Word().SetHeaderFooter(std::move(h), std::move(f), show_pn);
-    ++local_rev_;
-    return true;
-  }
-
   TextInputKeyResult HandleTextKey(const KeyEvent& event) override {
     if (!IsAttached() || event.type != KeyEventType::Down || !layout_.valid || layout_.slots.empty()) {
       return TextInputKeyResult::Unhandled;
     }
     if (shared_->callbacks.on_dismiss_selection_toolbar) {
       shared_->callbacks.on_dismiss_selection_toolbar();
-    }
-    if (hf_mode_ != HeaderFooterEditMode::None) {
-      if (event.key == Key::Escape || event.key == Key::Enter) {
-        SetHeaderFooterMode(HeaderFooterEditMode::None);
-        return TextInputKeyResult::Handled;
-      }
-      if (event.key == Key::Backspace || event.key == Key::Delete) {
-        EditHeaderFooterText({}, true);
-        return TextInputKeyResult::Handled;
-      }
-      return TextInputKeyResult::Handled;
     }
     if (composition_) {
       const bool shortcut = (event.modifiers.control || event.modifiers.meta) && !event.modifiers.alt;
@@ -3049,10 +3006,27 @@ public:
     return true;
   }
 
+  // Mouse double-clicks arrive via SelectWord, while touch double-taps use the pointer handler.
+  bool OpenRunningTextAt(Point doc_pt) {
+    if (!shared_->options.editable || !layout_.page_mode) return false;
+    for (const auto& pg : layout_.pages) {
+      if (!pg.paper_rect.Contains(doc_pt)) continue;
+      const bool header = doc_pt.y < pg.content_rect.y;
+      if (!header && doc_pt.y <= pg.content_rect.y + pg.content_rect.height) return false;
+      if (shared_->callbacks.on_running_variant) shared_->callbacks.on_running_variant(pg.running_variant);
+      const auto target = header ? HeaderFooterEditTarget::Header : HeaderFooterEditTarget::Footer;
+      shared_->controller.Word().SetHeaderFooterEditMode(target);
+      return true;
+    }
+    return false;
+  }
+
   bool SelectWord(Point position) override {
     FinishPendingInput();
     if (!IsAttached() || !layout_.valid || layout_.slots.empty()) return false;
-    const TextPosition hit = layout_.HitTest(NodeToDoc(position));
+    const auto point = NodeToDoc(position);
+    if (OpenRunningTextAt(point)) return true;
+    const TextPosition hit = layout_.HitTest(point);
     const TextRange wr = WordRangeAt(hit.offset);
     SetDocSelection(TextSelection{wr.start, wr.end, TextAffinity::Downstream});
     return true;
@@ -3368,11 +3342,6 @@ private:
                                                cmd.delete_unit != TextInputUnit::Utf16CodeUnit)) return false;
     if (cmd.target && !update && !commit && cmd.kind != Kind::BeginComposition) return false;
     if (cmd.selection_after && !update && !commit && cmd.kind != Kind::SetSelection) return false;
-    if (hf_mode_ != HeaderFooterEditMode::None) {
-      if (commit) return EditHeaderFooterText(cmd.text, false);
-      return cmd.kind == Kind::CancelComposition || cmd.kind == Kind::FinishComposition;
-    }
-
     auto target = cmd.target.value_or(composition_ ? composition_->current : CurrentDocSelection().Range());
     if (cmd.coordinate_space == TextInputCoordinateSpace::Composition) {
       if (!update || !composition_ || !cmd.target || target.start < 0 || target.start > target.end ||
@@ -3570,7 +3539,6 @@ private:
   std::pair<std::size_t, std::size_t> synced_table_cell_{0, 0};
   std::optional<WordComposition> composition_;
   std::optional<float> preferred_x_;
-  HeaderFooterEditMode hf_mode_ = HeaderFooterEditMode::None;
 };
 
 void PaintChartInCanvas(PaintContext& p, const std::string& series_label, const OfficeChart& ch, Rect bounds, float zoom) {
@@ -4053,32 +4021,14 @@ public:
 
       const Point doc_pt = client_->NodeToDoc(pos);
 
-      // Double-click in page Header or Footer zone toggles Header/Footer edit mode on controller
-      if (shared_->options.editable && client_->Layout().page_mode && click_count_ == 2) {
-        for (const auto& pg : client_->Layout().pages) {
-          if (!pg.paper_rect.Contains(doc_pt)) continue;
-          if (doc_pt.y < pg.content_rect.y) {
-            client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::Header);
-            shared_->controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::Header);
-            InvalidatePaint();
-            return PointerResult::Handled;
-          }
-          if (doc_pt.y > pg.content_rect.y + pg.content_rect.height) {
-            client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::Footer);
-            shared_->controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::Footer);
-            InvalidatePaint();
-            return PointerResult::Handled;
-          }
-          if (shared_->controller.Word().HeaderFooterEditMode() != HeaderFooterEditTarget::None ||
-              client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None) {
-            client_->SetHeaderFooterMode(WordRichClient::HeaderFooterEditMode::None);
-            shared_->controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::None);
-            InvalidatePaint();
-            return PointerResult::Handled;
-          }
-        }
+      if (click_count_ == 2 && client_->OpenRunningTextAt(doc_pt)) {
+        InvalidatePaint();
+        return PointerResult::Handled;
       }
-      if (client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None) {
+      const auto word = shared_->controller.Word();
+      if (word.HeaderFooterEditMode() != HeaderFooterEditTarget::None) {
+        word.SetHeaderFooterEditMode(HeaderFooterEditTarget::None);
+        InvalidatePaint();
         return PointerResult::Handled;
       }
 
@@ -4327,7 +4277,7 @@ public:
         const bool is_click_target = [&]() -> bool {
           if (client_->HandleChecklistOrLinkClick(event.position, event.modifiers.control || event.modifiers.meta, false) ||
               client_->HandleTableEdgeButtonClick(event.position, false) ||
-              client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None) {
+              shared_->controller.Word().HeaderFooterEditMode() != HeaderFooterEditTarget::None) {
             return true;
           }
           if (shared_->options.editable && client_->Layout().page_mode) {
@@ -4613,8 +4563,8 @@ public:
       const HeaderFooterEditTarget hf_target = shared_->controller.Word().HeaderFooterEditMode();
       const bool editing_hdr = (hf_target == HeaderFooterEditTarget::Header);
       const bool editing_ftr = (hf_target == HeaderFooterEditTarget::Footer);
-      const bool is_first_pg = (pg.page_number == 1 && word.different_first_page);
-      const bool is_even_pg = (!is_first_pg && (pg.page_number % 2 == 0) && word.different_odd_even);
+      const bool is_first_pg = pg.running_variant == HeaderFooterVariant::First;
+      const bool is_even_pg = pg.running_variant == HeaderFooterVariant::Even;
       if (layout.page_mode && (pg.header.layout || editing_hdr)) {
         const float hy = pg.header.y;
         if (editing_hdr) {
@@ -5250,17 +5200,14 @@ public:
     // 7. Paint live blinking rich-text caret! (Suppressed while a Word Equation Content Control is selected)
     if (shared_->options.editable && node.IsFocused() && sel.IsCollapsed() &&
         !shared_->selected_equation.has_value() &&
-        client_->HeaderFooterMode() == WordRichClient::HeaderFooterEditMode::None &&
+        shared_->controller.Word().HeaderFooterEditMode() == HeaderFooterEditTarget::None &&
         (caret_visible_ || client_->CompositionRange().has_value())) {
       Rect caret = layout.CaretRect({sel.active, sel.affinity});
       caret.width = 1.8F;
       paint.DrawRect(caret, accent);
     }
 
-    // Dim document body subtly when editing Header or Footer in-place
-    if (layout.page_mode &&
-        (shared_->controller.Word().HeaderFooterEditMode() != HeaderFooterEditTarget::None ||
-         client_->HeaderFooterMode() != WordRichClient::HeaderFooterEditMode::None)) {
+    if (layout.page_mode && shared_->controller.Word().HeaderFooterEditMode() != HeaderFooterEditTarget::None) {
       for (const auto& pg : layout.pages) {
         if (pg.content_rect.Intersects(visible)) {
           paint.DrawRect(pg.content_rect, Color{paper_bg.red, paper_bg.green, paper_bg.blue, 0.48F});

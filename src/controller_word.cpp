@@ -4,6 +4,7 @@
 #include "internal/document_text.h"
 #include "internal/text_util.h"
 #include "internal/video.h"
+#include "internal/word_fields.h"
 
 #include <dtl/dtl.hpp>
 #include <rapidcsv.h>
@@ -2434,41 +2435,48 @@ bool WordController::SetPageColor(std::string page_color_rgb) const {
 
 namespace {
 
-void SetRunningText(WordDocument& word, HeaderFooterVariant variant, std::string header, std::string footer) {
-  auto update = [&](bool is_footer, std::string& field, std::string text) {
+bool SetRunningText(internal::ControllerImpl& impl, HeaderFooterVariant variant,
+                    std::optional<std::string_view> header, std::optional<std::string_view> footer,
+                    std::optional<bool> page_numbers = {}, std::optional<internal::TextEditHint> hint = {}) {
+  const auto* current = impl.doc ? impl.doc->AsWord() : nullptr;
+  if (!current) return false;
+  if ((!header || *header == internal::RunningTextValue(*current, false, variant)) &&
+      (!footer || *footer == internal::RunningTextValue(*current, true, variant)) &&
+      (!page_numbers || *page_numbers == current->show_page_numbers)) return true;
+
+  impl.PushUndoAndDetach();
+  auto& word = *impl.doc->AsWord();
+  auto update = [&](bool is_footer, std::string_view text) {
+    auto& field = internal::RunningTextValue(word, is_footer, variant);
     if (field == text) return;
-    field = std::move(text);
     for (auto& part : word.headers_footers) {
       if (part.is_footer != is_footer || part.kind != variant) continue;
-      part.paragraphs.clear();
-      if (!field.empty()) part.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = field}}});
+      ApplyDeltaEditPreservingRuns(part.paragraphs, text, ParagraphBreakStyle::Inherit, hint);
+      if (text.empty() && part.paragraphs.size() == 1 && part.paragraphs.front().IsEmpty()) part.paragraphs.clear();
       break;
     }
+    field = text;
   };
-  if (variant == HeaderFooterVariant::First) {
-    update(false, word.first_page_header_text, std::move(header));
-    update(true, word.first_page_footer_text, std::move(footer));
-  } else if (variant == HeaderFooterVariant::Even) {
-    update(false, word.even_page_header_text, std::move(header));
-    update(true, word.even_page_footer_text, std::move(footer));
-  } else {
-    update(false, word.header_text, std::move(header));
-    update(true, word.footer_text, std::move(footer));
-  }
+  if (header) update(false, *header);
+  if (footer) update(true, *footer);
+  if (page_numbers) word.show_page_numbers = *page_numbers;
+  impl.dirty = true;
+  impl.NotifyDocChanged();
+  return true;
 }
 
 } // namespace
 
+bool internal::ControllerAccess::EditRunningText(const OfficeController& ctrl, HeaderFooterVariant variant,
+                                                bool footer, const TextEditingValue& value, TextRange target) {
+  const std::optional<std::string_view> text = value.text;
+  return SetRunningText(*ctrl.impl_, variant, footer ? std::nullopt : text, footer ? text : std::nullopt,
+                        {}, TextEditHint{target, value.selection.Range()});
+}
+
 bool WordController::SetHeaderFooter(std::string header_text, std::string footer_text,
                                      bool show_page_numbers) const {
-  if (!impl_->doc || !impl_->doc->AsWord()) return false;
-  impl_->PushUndoAndDetach();
-  auto& w = *impl_->doc->AsWord();
-  SetRunningText(w, HeaderFooterVariant::Default, std::move(header_text), std::move(footer_text));
-  w.show_page_numbers = show_page_numbers;
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
-  return true;
+  return SetRunningText(*impl_, HeaderFooterVariant::Default, header_text, footer_text, show_page_numbers);
 }
 
 HeaderFooterEditTarget WordController::HeaderFooterEditMode() const {
@@ -2500,13 +2508,7 @@ bool WordController::SetHeaderFooterOptions(HeaderFooterOptions options) const {
 
 bool WordController::SetVariantHeaderFooter(HeaderFooterVariant variant, std::string header_text,
                                             std::string footer_text) const {
-  if (!impl_->doc || !impl_->doc->AsWord()) return false;
-  impl_->PushUndoAndDetach();
-  auto& w = *impl_->doc->AsWord();
-  SetRunningText(w, variant, std::move(header_text), std::move(footer_text));
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
-  return true;
+  return SetRunningText(*impl_, variant, header_text, footer_text);
 }
 
 bool WordController::SetColumns(std::uint32_t columns) const {

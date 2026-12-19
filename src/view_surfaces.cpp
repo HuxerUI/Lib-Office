@@ -3,6 +3,8 @@
 #include "internal/controller_access.h"
 #include "internal/document_text.h"
 #include "internal/paint.h"
+#include "internal/text_util.h"
+#include "internal/word_fields.h"
 #include "internal/view_chrome.h"
 #include "internal/view_surfaces.h"
 
@@ -110,6 +112,129 @@ View WordOutlineView(OfficeController controller) {
       Border(pal.hairline, 1.0F),
       CrossAlign(CrossAxisAlignment::Stretch));
 }
+
+namespace {
+
+struct PartTextTarget {
+  HeaderFooterVariant variant = HeaderFooterVariant::Default;
+  bool footer = false;
+  std::optional<std::size_t> slide;
+
+  bool operator==(const PartTextTarget&) const = default;
+};
+
+struct PartTextEdit {
+  OfficeController owner;
+  PartTextTarget part;
+  std::weak_ptr<const OfficeDocument> document;
+  std::uint64_t key;
+  TextEditingValue confirmed;
+  std::optional<TextEditingValue> preview;
+
+  bool Current() const {
+    const auto doc = document.lock();
+    return doc && doc.get() == owner.Document();
+  }
+
+  void Apply(const TextEditingValue& next) {
+    if (next.composition) {
+      preview = next;
+      return;
+    }
+    if (confirmed.text != next.text) {
+      auto range = confirmed.selection.Range();
+      if (preview) {
+        // The IME may explicitly target text outside the selection.
+        range = *preview->composition;
+        range.end += static_cast<TextOffset>(Utf8ToUtf16Len(confirmed.text)) -
+                     static_cast<TextOffset>(Utf8ToUtf16Len(preview->text));
+      }
+      if (part.slide) ControllerAccess::EditSlideNotes(owner, *part.slide, next, range);
+      else ControllerAccess::EditRunningText(owner, part.variant, part.footer, next, range);
+      document = ControllerAccess::SharedDoc(owner);
+    }
+    preview.reset();
+    confirmed = next;
+  }
+
+  // A field can leave the tree before its input session sends a final value.
+  void Finish() {
+    if (!preview || !Current()) return;
+    auto next = *preview;
+    next.composition.reset();
+    Apply(next);
+  }
+};
+
+[[huxerui::composable]]
+View PartTextField(OfficeController controller, PartTextTarget part, bool editable) {
+  const auto doc = ControllerAccess::SharedDoc(controller);
+  const bool notes = part.slide.has_value();
+  if (!doc || (notes ? !doc->AsPresentation() || *part.slide >= doc->AsPresentation()->slides.size() : !doc->AsWord())) {
+    return Column {};
+  }
+  auto value = UseState(TextEditingValue{});
+  auto binding = UseState(std::shared_ptr<PartTextEdit>{});
+  std::shared_ptr<PartTextEdit> edit = binding;
+  const bool switched = !edit || edit->owner != controller || edit->part != part;
+  if (switched || !edit->Current()) {
+    const auto text = notes ? doc->AsPresentation()->slides[*part.slide].NotesText()
+                            : RunningTextValue(*doc->AsWord(), part.footer, part.variant);
+    const auto key = edit ? edit->key + (switched || edit->preview.has_value()) : 1;
+    edit = std::make_shared<PartTextEdit>(PartTextEdit{controller, part, doc, key, TextEditingValue::FromText(text)});
+    binding = edit;
+    value = edit->confirmed;
+  }
+  Lifecycle([edit] { return [edit] { edit->Finish(); }; }, edit);
+
+  auto handle = UseViewHandle();
+  const auto mode = part.footer ? HeaderFooterEditTarget::Footer : HeaderFooterEditTarget::Header;
+  const bool focus = !notes && controller.Word().HeaderFooterEditMode() == mode;
+  Lifecycle([handle, focus] {
+    if (focus) (void)handle.RequestFocus();
+  }, controller, part, focus);
+
+  const auto placeholder = notes ? Tr(strings::ppt_notes_placeholder)
+                                 : part.footer ? Tr(strings::hf_footer_placeholder) : Tr(strings::hf_header_placeholder);
+  return TextField(value)
+      .Key(edit->key)
+      .With(handle)
+      .Placeholder(placeholder)
+      .LineLimits(notes ? TextFieldLineLimits::MultiLine(2, 4) : TextFieldLineLimits::SingleLine())
+      .OnChanged([edit, value, editable](const TextEditingValue& next) {
+        if (!editable || !edit->Current()) return;
+        edit->Apply(next);
+        value = next;
+      })
+      .On<ViewEvents::FocusChanged>([edit, value, mode](bool focused) {
+        if (!edit->Current()) return;
+        if (focused && !edit->part.slide) edit->owner.Word().SetHeaderFooterEditMode(mode);
+        if (!focused && edit->preview) {
+          edit->Finish();
+          value = edit->confirmed;
+        }
+      })
+      .On<ViewEvents::KeyIntercept>([edit, value, editable](const KeyEvent& ev) {
+        if (!editable || ev.type != KeyEventType::Down || !edit->Current()) return false;
+        const bool history = (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt &&
+                             (ev.key == Key::Z || ev.key == Key::Y);
+        if (edit->preview && (ev.key == Key::Escape || history)) {
+          edit->preview.reset();
+          value = edit->confirmed;
+          return true;
+        }
+        if (!edit->part.slide && !edit->preview && (ev.key == Key::Escape || ev.key == Key::Enter)) {
+          edit->owner.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::None);
+          return true;
+        }
+        if (!history) return false;
+        ControllerAccess::StepHistory(edit->owner, ev.key == Key::Y || ev.modifiers.shift);
+        return true;
+      })
+      .With(Grow(), Enabled{editable});
+}
+
+} // namespace
 
 [[huxerui::composable]]
 View WordCanvasView(OfficeController controller, WordViewOptions options) {
@@ -510,8 +635,26 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
     }, 244.0F);
   };
 
+  const HeaderFooterEditTarget hf_mode = controller.Word().HeaderFooterEditMode();
+  const std::uint64_t cur_meta_rev = internal::ControllerAccess::MetaRevision(controller);
+  auto last_meta_rev = UseState<std::uint64_t>(std::uint64_t{cur_meta_rev});
+  auto hf_owner = UseState(controller);
+  auto hf_variant = UseState(HeaderFooterVariant::Default);
+  const HeaderFooterVariant selected_variant = hf_variant;
+  if (hf_owner != controller || last_meta_rev != cur_meta_rev ||
+      (selected_variant == HeaderFooterVariant::First && !word.different_first_page) ||
+      (selected_variant == HeaderFooterVariant::Even && !word.different_odd_even)) {
+    hf_owner = controller;
+    last_meta_rev = cur_meta_rev;
+    hf_variant = HeaderFooterVariant::Default;
+    dismiss_mini();
+  } else if (hf_mode != HeaderFooterEditTarget::None) {
+    dismiss_mini();
+  }
+
   auto ruler_page = UseState(WordRulerPage{});
   internal::WordEditorCallbacks editor_cbs{
+      .on_running_variant = [hf_variant](HeaderFooterVariant variant) { hf_variant = variant; },
       .on_paragraph_context_menu = [open_word_para_ctx, dismiss_mini](std::size_t idx, Point pos) {
         dismiss_mini();
         open_word_para_ctx(idx, pos);
@@ -559,38 +702,11 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
                               : internal::WordRichDocumentSurface(controller, options, std::move(editor_cbs));
 
   Views root;
-  const HeaderFooterEditTarget hf_mode = controller.Word().HeaderFooterEditMode();
-  const std::uint64_t cur_meta_rev = internal::ControllerAccess::MetaRevision(controller);
-  auto last_meta_rev = UseState<std::uint64_t>(std::uint64_t{cur_meta_rev});
-  auto hf_variant = UseState(HeaderFooterVariant::Default);
-  auto hf_hdr_val = UseState(TextEditingValue::FromText(word.header_text));
-  auto hf_ftr_val = UseState(TextEditingValue::FromText(word.footer_text));
-  auto hf_synced_key = UseState<std::string>("");
-  if (last_meta_rev != cur_meta_rev) {
-    last_meta_rev = cur_meta_rev;
-    hf_variant = HeaderFooterVariant::Default;
-    dismiss_mini();
-  } else if (hf_mode != HeaderFooterEditTarget::None) {
-    dismiss_mini();
-  }
-
   if (page_mode && show_ruler) {
     root.Add(Scope(WordRuler, controller, ruler_page, Axis::Horizontal, pal, options.editable));
   }
   if (page_mode && options.editable && hf_mode != HeaderFooterEditTarget::None) {
     const HeaderFooterVariant cur_var = hf_variant;
-    const std::string cur_h = (cur_var == HeaderFooterVariant::First) ? word.first_page_header_text
-                                                   : (cur_var == HeaderFooterVariant::Even ? word.even_page_header_text : word.header_text);
-    const std::string cur_f = (cur_var == HeaderFooterVariant::First) ? word.first_page_footer_text
-                                                   : (cur_var == HeaderFooterVariant::Even ? word.even_page_footer_text : word.footer_text);
-    const std::string doc_tag = std::to_string(cur_meta_rev) + "|";
-    const std::string sync_k = doc_tag + std::to_string(static_cast<int>(cur_var)) + "|" + cur_h + "|" + cur_f;
-    const std::string prev_sk = hf_synced_key;
-    if (prev_sk != sync_k) {
-      hf_hdr_val = TextEditingValue::FromText(cur_h);
-      hf_ftr_val = TextEditingValue::FromText(cur_f);
-      hf_synced_key = sync_k;
-    }
     auto hf_in_theme = CompactInputTheme(pal.accent, false, 11.5F, FontWeight::Regular, pal.ink, 24.0F);
     root.Add(
         Row {
@@ -605,24 +721,9 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
               ? MiniToggle(Tr(strings::hf_even_badge), pal, cur_var == HeaderFooterVariant::Even, true, FontWeight::Medium,
                            FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = HeaderFooterVariant::Even; }, 58.0F)
               : View(Column {}.With(Frame{.width = 1.0F})),
+          Theme(hf_in_theme, Scope(PartTextField, controller, PartTextTarget{.variant = cur_var}, true).With(Grow())),
           Theme(hf_in_theme,
-                TextField(hf_hdr_val)
-                    .Placeholder(Tr(strings::hf_header_placeholder))
-                    .OnChanged([controller, hf_hdr_val, hf_ftr_val, hf_synced_key, cur_var, doc_tag](const TextEditingValue& v) {
-                      hf_hdr_val = v;
-                      hf_synced_key = doc_tag + std::to_string(static_cast<int>(cur_var)) + "|" + v.text + "|" + hf_ftr_val->text;
-                      controller.Word().SetVariantHeaderFooter(cur_var, v.text, hf_ftr_val->text);
-                    })
-                    .With(Grow())),
-          Theme(hf_in_theme,
-                TextField(hf_ftr_val)
-                    .Placeholder(Tr(strings::hf_footer_placeholder))
-                    .OnChanged([controller, hf_hdr_val, hf_ftr_val, hf_synced_key, cur_var, doc_tag](const TextEditingValue& v) {
-                      hf_ftr_val = v;
-                      hf_synced_key = doc_tag + std::to_string(static_cast<int>(cur_var)) + "|" + hf_hdr_val->text + "|" + v.text;
-                      controller.Word().SetVariantHeaderFooter(cur_var, hf_hdr_val->text, v.text);
-                    })
-                    .With(Grow())),
+                Scope(PartTextField, controller, PartTextTarget{.variant = cur_var, .footer = true}, true).With(Grow())),
           Row {
             Text(Tr(strings::btn_close_hf))
                 .Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
@@ -2086,22 +2187,6 @@ View SlideNotesView(OfficeController controller, bool editable) {
     return Column {}.With(Frame{.height = 0.0F});
   }
   const std::size_t idx = std::min(controller.Presentation().ActiveSlideIndex(), doc->AsPresentation()->slides.size() - 1);
-  const std::string cur_notes = doc->AsPresentation()->slides[idx].NotesText();
-  const std::uint64_t cur_meta_rev = internal::ControllerAccess::MetaRevision(controller);
-  const std::uint64_t doc_rev = internal::ControllerAccess::DocRevision(controller);
-
-  auto notes_val = UseState(TextEditingValue::FromText(cur_notes));
-  auto synced_idx = UseState(std::size_t{idx});
-  auto synced_meta_rev = UseState<std::uint64_t>(std::uint64_t{cur_meta_rev});
-  auto synced_doc_rev = UseState<std::uint64_t>(std::uint64_t{doc_rev});
-  if (synced_idx != idx || synced_meta_rev != cur_meta_rev ||
-      (synced_doc_rev != doc_rev && notes_val->text != cur_notes)) {
-    notes_val = TextEditingValue::FromText(cur_notes);
-    synced_idx = idx;
-    synced_meta_rev = cur_meta_rev;
-    synced_doc_rev = doc_rev;
-  }
-
   auto theme = CompactInputTheme(pal.accent, true, 12.0F, FontWeight::Regular, pal.ink, 46.0F, {}, pal.surface);
   return Column {
     Row {
@@ -2113,17 +2198,8 @@ View SlideNotesView(OfficeController controller, bool editable) {
           .With(Padding(EdgeInsets{.top = 6.0F, .right = 10.0F, .bottom = 0.0F, .left = 12.0F})),
       Column {}.With(Frame{.width = 1.0F, .height = 46.0F}, Background(pal.hairline)),
       Theme(theme,
-            TextField(notes_val)
-                .Placeholder(Tr(strings::ppt_notes_placeholder))
-                .LineLimits(TextFieldLineLimits::MultiLine(2, 4))
-                .OnChanged([controller, notes_val](const TextEditingValue& v) {
-                  const bool text_changed = notes_val->text != v.text;
-                  notes_val = v;
-                  if (text_changed) {
-                    controller.Presentation().EditActiveSlideNotes(v.text);
-                  }
-                })
-                .With(Grow(), Padding(EdgeInsets::Symmetric(8.0F, 2.0F)), Enabled{editable})),
+            Scope(PartTextField, controller, PartTextTarget{.slide = idx}, editable)
+                .With(Grow(), Padding(EdgeInsets::Symmetric(8.0F, 2.0F)))),
     }.With(Grow(), CrossAlign(CrossAxisAlignment::Start)),
   }.With(
       Frame{.height = 72.0F},

@@ -873,6 +873,311 @@ TEST_CASE("Word preedit spans paragraphs and ignores stale targets after reload"
   CHECK_FALSE(editor.CanUndo());
 }
 
+OfficeDocument PartDocument(bool notes) {
+  const OfficeParagraph p{.runs = {{.text = "abc", .bold = true}, {.text = "DEF", .italic = true}}};
+  if (notes) {
+    auto deck = OfficeDocument::CreatePresentation();
+    deck.AddSlide("Second");
+    for (auto& slide : deck.AsPresentation()->slides) slide.notes = {p};
+    return deck;
+  }
+  auto doc = OfficeDocument::CreateWord();
+  auto& w = *doc.AsWord();
+  w.different_first_page = w.different_odd_even = true;
+  w.header_text = w.footer_text = w.first_page_header_text = w.even_page_header_text = "abcDEF";
+  w.headers_footers = {{.paragraphs = {p}}, {.is_footer = true, .paragraphs = {p}},
+                       {.kind = HeaderFooterVariant::First, .paragraphs = {p}},
+                       {.kind = HeaderFooterVariant::Even, .paragraphs = {p}}};
+  return doc;
+}
+
+View RunningTextEditor() {
+  editor = UseOfficeController();
+  if (!editor.Document()) {
+    editor.Load(PartDocument(false));
+    editor.Word().SetLayoutMode(WordLayoutMode::PageLayout);
+    editor.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::Header);
+  }
+  return WordCanvasView(editor, {.page_width = 520});
+}
+
+View NotesEditor() {
+  editor = UseOfficeController();
+  if (!editor.Document()) {
+    editor.Load(PartDocument(true));
+    editor.SetThemeMode(OfficeThemeMode::Dark);
+  }
+  return Column { SlideNotesView(editor), TextField(TextEditingValue{}).Key("other").With(Frame{.height = 40.0F}) };
+}
+
+void FocusPartField(UiTest& ui, std::size_t index = 0) {
+  const auto fields = ui.Find(UiSelector::Type<TextField>()).All();
+  REQUIRE(index < fields.size());
+  const auto b = fields[index].bounds;
+  ui.TapAt({b.x + 10, b.y + b.height / 2});
+  ui.Pump();
+  REQUIRE(ui.ActiveTextInput());
+}
+
+void SendFieldInput(UiTest& ui, TextInputCommand cmd) {
+  REQUIRE(ui.ActiveTextInput());
+  REQUIRE(ui.SendTextInput({ui.ActiveTextInput()->session_id, {std::move(cmd)}}).result_code == TextInputResultCode::Ok);
+  ui.Pump();
+}
+
+TEST_CASE("Headers, footers and notes isolate IME edits, snapshots and history", "[ui][part_input]") {
+  using Kind = TextInputCommandKind;
+  for (int part = 0; part < 3; ++part) {
+    CAPTURE(part);
+    const bool notes = part == 2;
+    Application app(notes ? NotesEditor : RunningTextEditor);
+    UiTest ui(app, {.viewport = {notes ? 410.0F : 1020.0F, 500}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    const auto index = part == 1 ? 1U : 0U;
+    FocusPartField(ui, index);
+    auto runs = [&](const OfficeDocument& doc) -> const auto& {
+      if (notes) return doc.AsPresentation()->slides[0].notes[0].runs;
+      return doc.AsWord()->headers_footers.at(index).paragraphs.at(0).runs;
+    };
+    const auto original = runs(*editor.Document());
+    const auto revision = internal::ControllerAccess::DocRevision(editor);
+    const TextSelection selection{5, 1};
+    SendFieldInput(ui, {.kind = Kind::SetSelection, .selection_after = selection});
+    SendFieldInput(ui, {.kind = Kind::BeginComposition, .target = TextRange{1, 5}});
+    SendFieldInput(ui, {.kind = Kind::UpdateComposition, .text = "n"});
+    SendFieldInput(ui, {.kind = Kind::UpdateComposition, .text = "ni"});
+    REQUIRE(ui.ActiveTextInput()->composition == TextRange{1, 3});
+    CHECK(ui.Find(UiSelector::Type<TextField>()).All()[index].value == "aniF");
+    CHECK_FALSE(editor.IsDirty());
+    CHECK_FALSE(editor.CanUndo());
+    CHECK(internal::ControllerAccess::DocRevision(editor) == revision);
+    CHECK(runs(*editor.Document()) == original);
+    const File directory(std::filesystem::temp_directory_path().u8string());
+    internal::TemporaryFile draft(directory, notes ? "pptx" : "docx");
+    REQUIRE(editor.SaveRecoveryDraft(draft.file).Succeeded());
+    auto restored = OfficeDocument::Open(draft.file);
+    REQUIRE(restored.Succeeded());
+    const auto& saved = runs(restored.Value());
+    REQUIRE(saved.size() == 2);
+    CHECK(saved[0].text == "abc");
+    CHECK(saved[0].bold);
+    CHECK(saved[1].text == "DEF");
+    CHECK(saved[1].italic);
+    SendFieldInput(ui, {.kind = Kind::CancelComposition});
+    REQUIRE(ui.ActiveTextInput()->selection == selection);
+    CHECK_FALSE(editor.IsDirty());
+    CHECK_FALSE(editor.CanUndo());
+    SendFieldInput(ui, {.kind = Kind::UpdateComposition, .text = "ni"});
+    ui.PressKey(Key::Escape);
+    ui.Pump();
+    CHECK_FALSE(ui.ActiveTextInput()->composition);
+    CHECK(ui.ActiveTextInput()->selection == selection);
+    CHECK_FALSE(editor.IsDirty());
+    SendFieldInput(ui, {.kind = Kind::UpdateComposition, .text = "\u4F60"});
+    SendFieldInput(ui, {.kind = Kind::FinishComposition});
+    const auto edited = runs(*editor.Document());
+    REQUIRE(edited.size() == 2);
+    CHECK(edited[0].text == "a\u4F60");
+    CHECK(edited[0].bold);
+    CHECK(edited[1].text == "F");
+    CHECK(edited[1].italic);
+    CHECK(editor.UndoCount() == 1);
+    ui.PressKey(Key::Z, {.control = true});
+    ui.Pump();
+    CHECK(runs(*editor.Document()) == original);
+    CHECK(ui.Find(UiSelector::Type<TextField>()).All()[index].value == "abcDEF");
+    ui.PressKey(Key::Y, {.control = true});
+    ui.Pump();
+    CHECK(runs(*editor.Document()) == edited);
+    CHECK(ui.Find(UiSelector::Type<TextField>()).All()[index].value == "a\u4F60F");
+
+    SendFieldInput(ui, {.kind = Kind::UpdateComposition, .target = TextRange{1, 2}, .text = "x"});
+    FocusPartField(ui, 1 - index);
+    CHECK(editor.UndoCount() == 2);
+    CHECK(runs(*editor.Document())[0].text == "ax");
+    if (!notes) CHECK(editor.Document()->AsWord()->headers_footers[1 - index].PlainText() == "abcDEF");
+  }
+}
+
+TEST_CASE("Speaker notes bind IME edits to the original slide and discard stale edits after reload", "[ui][part_input]") {
+  using Kind = TextInputCommandKind;
+  Application app(NotesEditor);
+  UiTest ui(app, {.viewport = {450, 560}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  FocusPartField(ui);
+  SendFieldInput(ui, {.kind = Kind::UpdateComposition, .target = TextRange{3, 5}, .text = "Z"});
+  editor.Presentation().SetActiveSlide(1);
+  ui.Pump();
+  const auto& slides = editor.Document()->AsPresentation()->slides;
+  CHECK(slides[0].NotesText() == "abcZF");
+  CHECK(slides[1].NotesText() == "abcDEF");
+  CHECK(editor.UndoCount() == 1);
+  CHECK(ui.Find(UiSelector::Type<TextField>()).All()[0].value == "abcDEF");
+  FocusPartField(ui);
+  SendFieldInput(ui, {.kind = Kind::UpdateComposition, .target = TextRange{3, 5}, .text = "X"});
+  editor.Load(PartDocument(true));
+  ui.Pump();
+  CHECK_FALSE(editor.IsDirty());
+  CHECK_FALSE(editor.CanUndo());
+  CHECK(editor.Document()->AsPresentation()->slides[0].NotesText() == "abcDEF");
+  CHECK(editor.Document()->AsPresentation()->slides[1].NotesText() == "abcDEF");
+  CHECK(ui.Find(UiSelector::Type<TextField>()).All()[0].value == "abcDEF");
+}
+
+TEST_CASE("Word running text switches variants without sharing selection or preedit", "[ui][word][part_input]") {
+  using Kind = TextInputCommandKind;
+  Application app(RunningTextEditor);
+  UiTest ui(app, {.viewport = {1060, 560}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  FocusPartField(ui);
+  SendFieldInput(ui, {.kind = Kind::UpdateComposition, .target = TextRange{1, 5}, .text = "x"});
+  ui.Find(UiSelector::Text("First Page")).Tap();
+  ui.Pump();
+  CHECK(editor.Document()->AsWord()->header_text == "axF");
+  CHECK(editor.Document()->AsWord()->first_page_header_text == "abcDEF");
+  FocusPartField(ui);
+  SendFieldInput(ui, {.kind = Kind::SetSelection, .selection_after = TextSelection{3, 4}});
+  SendFieldInput(ui, {.kind = Kind::CommitText, .text = "X"});
+  CHECK(editor.Document()->AsWord()->first_page_header_text == "abcXEF");
+  ui.Find(UiSelector::Text("Even Page")).Tap();
+  ui.Pump();
+  FocusPartField(ui);
+  SendFieldInput(ui, {.kind = Kind::UpdateComposition, .target = TextRange{3, 5}, .text = "q"});
+  editor.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::None);
+  ui.Pump();
+  CHECK(editor.Document()->AsWord()->even_page_header_text == "abcqF");
+  CHECK(editor.Document()->AsWord()->header_text == "axF");
+  CHECK(editor.UndoCount() == 3);
+  editor.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::Header);
+  ui.Pump();
+  REQUIRE(editor.Word().SetHeaderFooterOptions({}));
+  ui.Pump();
+  CHECK(ui.Find(UiSelector::Type<TextField>()).All()[0].value == "axF");
+}
+
+TEST_CASE("Notes use the original tab and selection even when the text repeats", "[ui][part_input]") {
+  using Kind = TextInputCommandKind;
+  static std::function<void()> switch_tab;
+  Application app([]() -> View {
+    auto second = UseState(false);
+    auto a = UseOfficeController();
+    auto b = UseOfficeController();
+    if (!a.Document()) {
+      auto deck = PartDocument(true);
+      auto& p = deck.AsPresentation()->slides[0].notes[0];
+      p.runs[0].text = "\U0001F600a";
+      p.runs[1].text = "aa";
+      a.Load(deck);
+      b.Load(std::move(deck));
+    }
+    switch_tab = [second] { second = !static_cast<bool>(second); };
+    editor = second ? b : a;
+    return SlideNotesView(editor);
+  });
+  UiTest ui(app, {.viewport = {560, 250}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  FocusPartField(ui);
+  const auto first = editor;
+  const auto runs = [&]() -> const auto& { return first.Document()->AsPresentation()->slides[0].notes[0].runs; };
+  SendFieldInput(ui, {.kind = Kind::SetSelection, .selection_after = TextSelection{3, 3}});
+  SendFieldInput(ui, {.kind = Kind::CommitText, .text = "a"});
+  REQUIRE(runs().size() == 2);
+  CHECK(runs()[0].text == "\U0001F600aa");
+  CHECK(runs()[1].text == "aa");
+  SendFieldInput(ui, {.kind = Kind::DeleteSurrounding, .delete_before = 1});
+  REQUIRE(runs().size() == 2);
+  CHECK(runs()[0].text == "\U0001F600a");
+  CHECK(runs()[1].text == "aa");
+  SendFieldInput(ui, {.kind = Kind::UpdateComposition, .target = TextRange{3, 4}, .text = "xx"});
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  CHECK_FALSE(ui.ActiveTextInput()->composition);
+  CHECK(first.UndoCount() == 2);
+  SendFieldInput(ui, {.kind = Kind::UpdateComposition, .target = TextRange{3, 4}, .text = "x"});
+  switch_tab();
+  ui.Pump();
+  CHECK(first.UndoCount() == 3);
+  REQUIRE(runs().size() == 2);
+  CHECK(runs()[1].italic);
+  CHECK(runs()[1].text == "xa");
+  CHECK_FALSE(editor.IsDirty());
+  CHECK(ui.Find(UiSelector::Type<TextField>()).All()[0].value == "\U0001F600aaa");
+  switch_tab();
+  ui.Pump();
+  CHECK(ui.Find(UiSelector::Type<TextField>()).All()[0].value == "\U0001F600axa");
+  switch_tab = {};
+}
+
+TEST_CASE("Surrounding deletion preserves the selected rich text in notes", "[ui][part_input]") {
+  using Kind = TextInputCommandKind;
+  Application app(NotesEditor);
+  UiTest ui(app, {.viewport = {540, 320}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  FocusPartField(ui);
+  SendFieldInput(ui, {.kind = Kind::SetSelection, .selection_after = TextSelection{5, 1}});
+  SendFieldInput(ui, {.kind = Kind::DeleteSurrounding, .delete_before = 1, .delete_after = 1});
+  const auto& runs = editor.Document()->AsPresentation()->slides[0].notes[0].runs;
+  CHECK(editor.UndoCount() == 1);
+  REQUIRE(runs.size() == 2);
+  CHECK(runs[0].text == "bc");
+  CHECK(runs[0].bold);
+  CHECK(runs[1].text == "DE");
+  CHECK(runs[1].italic);
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{4, 0});
+}
+
+TEST_CASE("Double clicking a page margin focuses the matching Word field and releases the body", "[ui][word][part_input]") {
+  using Kind = TextInputCommandKind;
+  for (const auto device : {PointerDeviceKind::Mouse, PointerDeviceKind::Touch}) {
+    CAPTURE(device);
+    Application app([]() -> View {
+      editor = UseOfficeController();
+      if (!editor.Document()) {
+        auto doc = OfficeDocument::CreateWord("Body");
+        auto& w = *doc.AsWord();
+        w.different_first_page = true;
+        w.first_page_header_text = "First";
+        w.first_page_footer_text = "Last";
+        w.header_text = "Normal";
+        editor.Load(std::move(doc));
+        editor.Word().SetLayoutMode(WordLayoutMode::PageLayout);
+      }
+      return WordCanvasView(editor, {.show_ruler = false, .page_width = 520});
+    });
+    UiTest ui(app, {.viewport = {1000, 1000}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    auto open = [&](float y, HeaderFooterEditTarget target) {
+      ui.TapAt({460, y}, {.device_kind = device});
+      ui.TapAt({460, y}, {.device_kind = device});
+      ui.Pump();
+      REQUIRE(editor.Word().HeaderFooterEditMode() == target);
+      const auto fields = ui.Find(UiSelector::Type<TextField>()).All();
+      REQUIRE(fields.size() == 2);
+      REQUIRE(fields[target == HeaderFooterEditTarget::Footer ? 1 : 0].focused);
+    };
+    open(38, HeaderFooterEditTarget::Header);
+    SendFieldInput(ui, {.kind = Kind::UpdateComposition, .text = "X"});
+    CHECK_FALSE(editor.IsDirty());
+    SendFieldInput(ui, {.kind = Kind::FinishComposition});
+    CHECK(editor.Document()->AsWord()->first_page_header_text == "FirstX");
+    CHECK(editor.Document()->AsWord()->header_text == "Normal");
+    ui.PressKey(Key::Escape);
+    ui.Pump();
+    CHECK(editor.Word().HeaderFooterEditMode() == HeaderFooterEditTarget::None);
+    open(730, HeaderFooterEditTarget::Footer);
+    SendFieldInput(ui, {.kind = Kind::CommitText, .text = "Z"});
+    CHECK(editor.Document()->AsWord()->first_page_footer_text == "LastZ");
+    editor.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::None);
+    ui.Pump();
+    ui.TapAt({460, 175}, {.device_kind = PointerDeviceKind::Mouse});
+    ui.Pump();
+    SendFieldInput(ui, {.kind = Kind::CommitText, .text = "Y"});
+    CHECK(editor.Document()->AsWord()->blocks[0].paragraph.PlainText() == "BodyY");
+    CHECK(editor.Document()->AsWord()->footer_text.empty());
+    CHECK(editor.UndoCount() == 3);
+  }
+}
+
 void TestWordOverflow() {
   for (bool table : {false, true}) {
     auto doc = OfficeDocument::CreateWord();

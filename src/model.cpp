@@ -9,6 +9,7 @@
 #include "internal/document_text.h"
 #include "internal/number_format.h"
 #include "internal/formula_engine.h"
+#include "internal/rich_text.h"
 #include "internal/temporary_file.h"
 #include "internal/text_util.h"
 
@@ -1179,11 +1180,7 @@ bool OfficeDocument::SetSlideBodyText(std::size_t slide_index, std::string body_
 bool OfficeDocument::SetSlideNotes(std::size_t slide_index, std::string notes_text) {
   auto* presentation = AsPresentation();
   if (!presentation || slide_index >= presentation->slides.size()) return false;
-  auto& sl = presentation->slides[slide_index];
-  sl.notes.clear();
-  if (!notes_text.empty()) {
-    sl.notes.push_back(OfficeParagraph{.runs = {OfficeRun{.text = std::move(notes_text)}}});
-  }
+  internal::SetNotesText(presentation->slides[slide_index].notes, notes_text);
   return true;
 }
 

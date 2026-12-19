@@ -1400,16 +1400,29 @@ bool PresentationController::EditActiveSlideBody(std::string body_text) const {
   return true;
 }
 
-bool PresentationController::EditActiveSlideNotes(std::string notes_text) const {
-  if (!impl_->doc) return false;
-  impl_->PushUndoAndDetach();
-  if (!impl_->doc->SetSlideNotes(impl_->active_slide, std::move(notes_text))) {
-    impl_->RollbackUndoDetach();
-    return false;
-  }
-  impl_->dirty = true;
-  impl_->NotifyDocChanged();
+namespace {
+
+bool EditNotes(internal::ControllerImpl& impl, std::size_t index, std::string_view text,
+               std::optional<internal::TextEditHint> hint = {}) {
+  const auto* deck = impl.doc ? impl.doc->AsPresentation() : nullptr;
+  if (!deck || index >= deck->slides.size()) return false;
+  if (deck->slides[index].NotesText() == text) return true;
+  impl.PushUndoAndDetach();
+  internal::SetNotesText(impl.doc->AsPresentation()->slides[index].notes, text, hint);
+  impl.dirty = true;
+  impl.NotifyDocChanged();
   return true;
+}
+
+} // namespace
+
+bool PresentationController::EditActiveSlideNotes(std::string notes_text) const {
+  return EditNotes(*impl_, impl_->active_slide, notes_text);
+}
+
+bool internal::ControllerAccess::EditSlideNotes(const OfficeController& ctrl, std::size_t slide,
+                                               const TextEditingValue& value, TextRange target) {
+  return EditNotes(*ctrl.impl_, slide, value.text, TextEditHint{target, value.selection.Range()});
 }
 
 bool PresentationController::StepElementZ(std::size_t element_index, bool forward) const {

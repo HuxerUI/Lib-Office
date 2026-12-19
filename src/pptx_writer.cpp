@@ -7,7 +7,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <functional>
 #include <optional>
 #include <set>
 #include <unordered_map>
@@ -71,8 +70,8 @@ void EmitDrawingXfrm(pugi::xml_node parent, double x_pt, double y_pt, double w_p
   ext.append_attribute("cy") = static_cast<long long>(std::llround(std::max(0.0, h_pt) * 12700.0));
 }
 
-void EmitDrawingParagraphs(pugi::xml_node tx_body, const SlideElement& el,
-                           const std::function<std::string(const std::string&)>& add_hyperlink = {}) {
+void EmitDrawingParagraphs(pugi::xml_node tx_body, const std::vector<OfficeParagraph>& paragraphs,
+                           const SlideElement& el, pugi::xml_node relationships, std::uint32_t& next_id) {
   auto body = tx_body.append_child("a:bodyPr");
   if (el.text_frame) {
     const auto& frame = *el.text_frame;
@@ -90,11 +89,11 @@ void EmitDrawingParagraphs(pugi::xml_node tx_body, const SlideElement& el,
   }
   tx_body.append_child("a:lstStyle");
   const std::string el_text_rgb = NormalizeRgb6(el.text_rgb);
-  if (el.paragraphs.empty()) {
+  if (paragraphs.empty()) {
     tx_body.append_child("a:p").append_child("a:endParaRPr").append_attribute("lang") = "en-US";
     return;
   }
-  for (const auto& p : el.paragraphs) {
+  for (const auto& p : paragraphs) {
     auto ap = tx_body.append_child("a:p");
     const ParagraphAlign eff_align = (p.align != ParagraphAlign::Default) ? p.align : el.align;
     {
@@ -147,11 +146,14 @@ void EmitDrawingParagraphs(pugi::xml_node tx_body, const SlideElement& el,
       if (!run.east_asia_font.empty()) {
         rpr.append_child("a:ea").append_attribute("typeface") = run.east_asia_font.c_str();
       }
-      if (!run.hyperlink.empty() && add_hyperlink) {
-        const std::string hl_rid = add_hyperlink(run.hyperlink);
-        if (!hl_rid.empty()) {
-          rpr.append_child("a:hlinkClick").append_attribute("r:id") = hl_rid.c_str();
-        }
+      if (!run.hyperlink.empty()) {
+        const std::string id = "rHl" + std::to_string(next_id++);
+        auto link = relationships.append_child("Relationship");
+        link.append_attribute("Id") = id.c_str();
+        link.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+        link.append_attribute("Target") = run.hyperlink.c_str();
+        link.append_attribute("TargetMode") = "External";
+        rpr.append_child("a:hlinkClick").append_attribute("r:id") = id.c_str();
       }
       if (run.text.find('\n') == std::string::npos) {
         ar.append_child("a:t").text().set(run.text.c_str());
@@ -864,15 +866,6 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
             }
           }
         }
-        auto add_slide_hlink = [&](const std::string& url) -> std::string {
-          const std::string hrid = "rHl" + std::to_string(next_srel++);
-          auto hr = sr.append_child("Relationship");
-          hr.append_attribute("Id") = hrid.c_str();
-          hr.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
-          hr.append_attribute("Target") = url.c_str();
-          hr.append_attribute("TargetMode") = "External";
-          return hrid;
-        };
         for (std::size_t ri = 0; ri < table.rows.size(); ++ri) {
           const auto& row = table.rows[ri];
           auto tr = tbl.append_child("a:tr");
@@ -891,9 +884,8 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
             }
             auto txb = tc.append_child("a:txBody");
             SlideElement contents;
-            contents.paragraphs = cell.paragraphs;
             contents.align = cell.align;
-            EmitDrawingParagraphs(txb, contents, add_slide_hlink);
+            EmitDrawingParagraphs(txb, cell.paragraphs, contents, sr, next_srel);
             auto tc_pr = tc.append_child("a:tcPr");
             tc_pr.append_attribute("anchor") = cell.vertical_align == TableVerticalAlign::Center ? "ctr" :
                                                cell.vertical_align == TableVerticalAlign::Bottom ? "b" : "t";
@@ -1213,15 +1205,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
           sh.append_attribute("dir") = "2700000";
         }
         auto txb = sp.append_child("p:txBody");
-        EmitDrawingParagraphs(txb, el, [&](const std::string& url) -> std::string {
-          const std::string hrid = "rHl" + std::to_string(next_srel++);
-          auto hr = sr.append_child("Relationship");
-          hr.append_attribute("Id") = hrid.c_str();
-          hr.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
-          hr.append_attribute("Target") = url.c_str();
-          hr.append_attribute("TargetMode") = "External";
-          return hrid;
-        });
+        EmitDrawingParagraphs(txb, el.paragraphs, el, sr, next_srel);
       }
       return OfficeResult<void>::Success();
     };
@@ -1350,6 +1334,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       auto nroot = ndoc.append_child("p:notes");
       nroot.append_attribute("xmlns:p") = "http://schemas.openxmlformats.org/presentationml/2006/main";
       nroot.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
+      nroot.append_attribute("xmlns:r") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
       auto ntree = nroot.append_child("p:cSld").append_child("p:spTree");
       auto nnvg = ntree.append_child("p:nvGrpSpPr");
       auto ngcnv = nnvg.append_child("p:cNvPr");
@@ -1367,15 +1352,12 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
       nv.append_child("p:nvPr").append_child("p:ph").append_attribute("type") = "body";
       sp.append_child("p:spPr");
       auto txb = sp.append_child("p:txBody");
-      txb.append_child("a:bodyPr");
-      txb.append_child("a:lstStyle");
-      for (const auto& p : slide.notes) {
-        txb.append_child("a:p").append_child("a:r").append_child("a:t").text().set(p.PlainText().c_str());
-      }
-      entries.push_back(MakeXmlEntry(npath, ndoc, opts.compress));
       pugi::xml_document notes_rels;
       auto links = notes_rels.append_child("Relationships");
       links.append_attribute("xmlns") = "http://schemas.openxmlformats.org/package/2006/relationships";
+      std::uint32_t next_note_id = 1;
+      EmitDrawingParagraphs(txb, slide.notes, {}, links, next_note_id);
+      entries.push_back(MakeXmlEntry(npath, ndoc, opts.compress));
       auto slide_link = links.append_child("Relationship");
       slide_link.append_attribute("Id") = "rSlide";
       slide_link.append_attribute("Type") = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";

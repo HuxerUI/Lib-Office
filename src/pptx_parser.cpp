@@ -118,12 +118,12 @@ OfficeParagraph ParseDrawingParagraph(pugi::xml_node p_node,
 
 std::vector<OfficeParagraph> ParseTextBody(pugi::xml_node tx_body,
                                            const RelationshipMap& rels,
-                                           std::vector<std::string>* fonts_used) {
+                                           std::vector<std::string>* fonts_used, bool keep_blank_lines = false) {
   std::vector<OfficeParagraph> out;
   for (pugi::xml_node c : tx_body.children()) {
     if (c.type() == pugi::node_element && NodeLocalName(c) == "p") {
       auto p = ParseDrawingParagraph(c, rels, fonts_used);
-      if (!p.IsEmpty()) out.push_back(std::move(p));
+      if (keep_blank_lines || !p.IsEmpty()) out.push_back(std::move(p));
     }
   }
   return out;
@@ -1597,7 +1597,7 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
               }
               if (skip) continue;
               if (auto txb = FindChildLocal(sp, "txBody")) {
-                auto paras = ParseTextBody(txb, nrels, fonts_used);
+                auto paras = ParseTextBody(txb, nrels, fonts_used, true);
                 for (auto& p : paras) slide.notes.push_back(std::move(p));
               }
             }

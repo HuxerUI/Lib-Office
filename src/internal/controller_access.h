@@ -83,6 +83,8 @@ struct ControllerAccess {
   static bool ReplaceSlideText(const OfficeController& ctrl, TextRange range, std::string_view text,
                                bool soft_break = false, bool typing = false, bool rich = false);
 
+  static bool EditSlideNotes(const OfficeController& ctrl, std::size_t slide, const TextEditingValue& value, TextRange target);
+
   static SlideTextStyle ActiveSlideStyle(const OfficeController& ctrl);
 
   static bool FormatSlideText(const OfficeController& ctrl, SlideTextToggle toggle,
@@ -137,6 +139,9 @@ struct ControllerAccess {
   // The edit target may differ from the selection that undo should restore.
   static bool ReplaceWordRange(const OfficeController& ctrl, WordPosition start, WordPosition end,
                                std::string_view replacement);
+
+  static bool EditRunningText(const OfficeController& ctrl, HeaderFooterVariant variant, bool footer,
+                              const TextEditingValue& value, TextRange target);
 
   static void SetWordRulerValue(const OfficeController& ctrl, WordRulerHandle handle, std::size_t section, double value);
 
