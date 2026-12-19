@@ -65,11 +65,7 @@ void ControllerImpl::PublishNavigation() {
   const bool sheet_changed = std::exchange(last_sheet, sheet) != sheet;
   const bool slide_changed = std::exchange(last_slide, slide) != slide;
   const bool cell_changed = std::exchange(last_cell, cell) != cell;
-  if (sheet_changed) {
-    cell_draft.reset();
-    formula_pick_active = false;
-    Emit<OfficeEvents::SheetChanged>(sheet);
-  }
+  if (sheet_changed) Emit<OfficeEvents::SheetChanged>(sheet);
   if (cell_changed && doc && doc->AsWorkbook()) Emit<OfficeEvents::CellSelected>(cell);
   if (slide_changed) Emit<OfficeEvents::SlideChanged>(slide);
 }
@@ -210,8 +206,8 @@ void internal::ControllerAccess::LoadDocument(const OfficeController& ctrl, Offi
   impl_->selected_table_col = 0;
   impl_->word_selection = {};
   impl_->pending_typing_style.reset();
-  impl_->formula_pick_active = false;
-  impl_->cell_draft.reset();
+  impl_->cell_edit.reset();
+  impl_->cell_edit_revision = 0;
   impl_->active_sheet = 0;
   if (auto* wb = impl_->doc->AsWorkbook(); wb && !wb->sheets.empty()) {
     impl_->zoom = wb->sheets.front().zoom_percent / 100.0F;
@@ -244,6 +240,8 @@ OfficeResult<void> OfficeController::LoadStreamingPackage(std::shared_ptr<Office
 }
 
 void OfficeController::Clear() const {
+  impl_->cell_edit.reset();
+  impl_->cell_edit_revision = 0;
   impl_->slide_edit.reset();
   impl_->doc.reset();
   impl_->streaming_pkg.reset();
@@ -258,7 +256,13 @@ void OfficeController::Clear() const {
 
 bool OfficeController::HasDocument() const { (void)impl_->ObserveMeta(); return impl_->doc != nullptr; }
 
-bool OfficeController::IsDirty() const { (void)impl_->ObserveDoc(); return impl_->dirty; }
+bool OfficeController::IsDirty() const {
+  (void)impl_->ObserveDoc();
+  if (impl_->dirty) return true;
+  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  const auto* edit = internal::ControllerAccess::CellEdit(*this);
+  return edit && edit->Changed();
+}
 
 bool OfficeController::IsStreamingMode() const { (void)impl_->ObserveMeta(); return impl_->streaming_pkg != nullptr; }
 
@@ -343,6 +347,14 @@ bool OfficeController::RunTransaction(const std::function<bool()>& fn) const {
   return true;
 }
 
+namespace {
+
+OfficeError PendingCellError() {
+  return {OfficeErrorCode::InvalidArgument, "Finish composing and check the cell value before saving", {}, std::nullopt};
+}
+
+} // namespace
+
 OfficeResult<Bytes> OfficeController::SaveToBytes(WriteOptions options) const {
   if (!impl_->doc) {
     return OfficeResult<Bytes>::Failure(
@@ -351,7 +363,9 @@ OfficeResult<Bytes> OfficeController::SaveToBytes(WriteOptions options) const {
   if (options.password.empty() && !impl_->document_password.empty()) {
     options.password = impl_->document_password;
   }
-  return impl_->doc->SaveToBytes(options);
+  const auto snapshot = internal::ControllerAccess::SnapshotWithCellEdit(*this);
+  if (!snapshot) return OfficeResult<Bytes>::Failure(PendingCellError());
+  return snapshot->SaveToBytes(options);
 }
 
 OfficeResult<void> OfficeController::Save(const File& destination, WriteOptions options) const {
@@ -362,6 +376,7 @@ OfficeResult<void> OfficeController::Save(const File& destination, WriteOptions 
   if (options.password.empty() && !impl_->document_password.empty()) {
     options.password = impl_->document_password;
   }
+  if (!internal::ControllerAccess::CommitCellEdit(*this)) return OfficeResult<void>::Failure(PendingCellError());
   auto res = impl_->doc->Save(destination, options);
   if (res.Succeeded()) {
     impl_->dirty = false;
@@ -374,6 +389,7 @@ namespace {
 
 template <class Destination>
 Task<OfficeResult<void>> SaveSessionAsync(OfficeController session, Destination destination, WriteOptions options) {
+  if (!internal::ControllerAccess::CommitCellEdit(session)) co_return OfficeResult<void>::Failure(PendingCellError());
   const auto snapshot = internal::ControllerAccess::SharedDoc(session);
   if (!snapshot) {
     co_return OfficeResult<void>::Failure(
@@ -664,6 +680,7 @@ std::string OfficeController::SearchQuery() const { (void)impl_->ObserveUi(); re
 SearchOptions OfficeController::ActiveSearchOptions() const { (void)impl_->ObserveUi(); return impl_->search_opts; }
 
 void OfficeController::SetSearchQuery(std::string query, SearchOptions options) const {
+  if (!query.empty() && !internal::ControllerAccess::CommitCellEdit(*this)) return;
   impl_->search_query = std::move(query);
   impl_->search_opts = options;
   impl_->active_match = 0;
@@ -677,14 +694,14 @@ std::vector<SearchMatch> OfficeController::SearchMatches() const { (void)impl_->
 std::size_t OfficeController::ActiveSearchMatchIndex() const { (void)impl_->ObserveUi(); return impl_->active_match; }
 
 void OfficeController::NextSearchMatch() const {
-  if (impl_->search_matches.empty()) return;
+  if (!internal::ControllerAccess::CommitCellEdit(*this) || impl_->search_matches.empty()) return;
   impl_->active_match = (impl_->active_match + 1) % impl_->search_matches.size();
   impl_->ApplySearchFocus();
   impl_->NotifyUiChanged();
 }
 
 void OfficeController::PrevSearchMatch() const {
-  if (impl_->search_matches.empty()) return;
+  if (!internal::ControllerAccess::CommitCellEdit(*this) || impl_->search_matches.empty()) return;
   impl_->active_match =
       (impl_->active_match + impl_->search_matches.size() - 1) % impl_->search_matches.size();
   impl_->ApplySearchFocus();
@@ -828,6 +845,7 @@ bool ReplaceCommentMatch(OfficeDocument& doc, const SearchMatch& match, std::str
 } // namespace
 
 bool OfficeController::ReplaceCurrentSearchMatch(std::string_view replacement) const {
+  if (!internal::ControllerAccess::CommitCellEdit(*this)) return false;
   if (!impl_->doc || impl_->search_query.empty() || impl_->search_matches.empty()) return false;
   const std::size_t idx = std::min(impl_->active_match, impl_->search_matches.size() - 1);
   const SearchMatch match = impl_->search_matches[idx];
@@ -865,7 +883,7 @@ bool OfficeController::ReplaceCurrentSearchMatch(std::string_view replacement) c
 
 std::size_t OfficeController::ReplaceAll(std::string_view find_text, std::string_view replacement,
                                          SearchOptions options) const {
-  if (!impl_->doc || find_text.empty()) return 0;
+  if (!impl_->doc || find_text.empty() || !internal::ControllerAccess::CommitCellEdit(*this)) return 0;
   impl_->PushUndoAndDetach();
   std::size_t replaced = 0;
   auto replace_comment = [&](OfficeComment& comment) {
@@ -1097,6 +1115,7 @@ std::string OfficeController::CopySelectionText() const {
 }
 
 std::string OfficeController::CutSelectionText() const {
+  if (!internal::ControllerAccess::CommitCellEdit(*this)) return {};
   std::string copied = CopySelectionText();
   if (!impl_->doc || copied.empty()) return copied;
   if (impl_->slide_edit) {
@@ -1164,7 +1183,7 @@ std::string OfficeController::CutSelectionText() const {
 }
 
 bool OfficeController::PasteTextAtSelection(std::string_view text) const {
-  if (!impl_->doc || text.empty()) return false;
+  if (!impl_->doc || text.empty() || !internal::ControllerAccess::CommitCellEdit(*this)) return false;
   if (impl_->slide_edit) {
     return internal::ControllerAccess::ReplaceSlideText(*this, impl_->slide_edit->selection.Range(), text);
   }
@@ -1468,9 +1487,9 @@ OfficeResult<void> OfficeController::SaveRecoveryDraft(const File& draft_file) c
   }
   WriteOptions opts;
   if (!impl_->document_password.empty()) opts.password = impl_->document_password;
-  auto res = impl_->doc->Save(draft_file, opts);
-  // Intentionally preserve impl_->dirty so the real destination remains unsaved
-  return res;
+  const auto snapshot = internal::ControllerAccess::SnapshotWithCellEdit(*this);
+  if (!snapshot) return OfficeResult<void>::Failure(PendingCellError());
+  return snapshot->Save(draft_file, opts);
 }
 
 OfficeResult<void> OfficeController::RestoreRecoveryDraft(const File& draft_file, std::string display_name) const {

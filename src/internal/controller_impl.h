@@ -108,8 +108,8 @@ struct ControllerImpl {
   bool show_grid_lines = true;
   bool show_formula_bar = true;
   bool show_formulas = false;
-  bool formula_pick_active = false;
-  std::optional<TextEditingValue> cell_draft;
+  std::optional<CellEditSession> cell_edit;
+  std::uint64_t cell_edit_revision = 0;
   std::optional<CellPosition> formula_trace_cell;
   bool page_break_preview = false;
 

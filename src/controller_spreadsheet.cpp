@@ -15,12 +15,19 @@
 namespace huxerui::office {
 
 namespace strings = huxerui_office::strings;
+using internal::ControllerAccess;
 using internal::DocumentText;
 
 namespace {
 
 std::string DefaultSeriesName(std::size_t number) {
   return DocumentText(StringVariant::Format(strings::chart_series_fmt, number), "Series " + std::to_string(number));
+}
+
+bool CanWriteCell(const Worksheet& sheet, std::uint32_t row, std::uint32_t col) {
+  if (!sheet.protection.enabled) return true;
+  const auto* cell = sheet.CellAt(row, col);
+  return cell && !cell->locked;
 }
 
 struct SelectionBounds {
@@ -74,6 +81,7 @@ void SpreadsheetController::SetActiveSheet(std::size_t sheet_index) const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return;
   if (sheet_index >= impl_->doc->AsWorkbook()->sheets.size()) return;
   if (impl_->active_sheet != sheet_index) {
+    if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return;
     impl_->active_sheet = sheet_index;
     const auto& sheet = impl_->doc->AsWorkbook()->sheets[sheet_index];
     impl_->show_grid_lines = sheet.show_grid_lines;
@@ -88,10 +96,9 @@ CellSelection SpreadsheetController::ActiveCellSelection() const { (void)impl_->
 void SpreadsheetController::SelectCell(std::uint32_t row, std::uint32_t col) const {
   const CellSelection next{std::max<std::uint32_t>(1, row), std::max<std::uint32_t>(1, col),
                            std::max<std::uint32_t>(1, row), std::max<std::uint32_t>(1, col)};
-  const bool clear_formula_draft = !impl_->formula_pick_active && impl_->cell_draft.has_value();
-  if (impl_->active_cell != next || clear_formula_draft) {
+  if (impl_->active_cell != next) {
+    if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return;
     impl_->active_cell = next;
-    if (clear_formula_draft) impl_->cell_draft.reset();
     impl_->NotifyUiChanged();
   }
 }
@@ -101,10 +108,9 @@ void SpreadsheetController::SelectRange(CellRange range) const {
   const auto [end_row, end_col] = range.end;
   const CellSelection next{std::max<std::uint32_t>(1, start_row), std::max<std::uint32_t>(1, start_col),
                            std::max<std::uint32_t>(1, end_row), std::max<std::uint32_t>(1, end_col)};
-  const bool clear_formula_draft = !impl_->formula_pick_active && impl_->cell_draft.has_value();
-  if (impl_->active_cell != next || clear_formula_draft) {
+  if (impl_->active_cell != next) {
+    if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return;
     impl_->active_cell = next;
-    if (clear_formula_draft) impl_->cell_draft.reset();
     impl_->NotifyUiChanged();
   }
 }
@@ -274,6 +280,7 @@ bool SpreadsheetController::MoveSheet(std::size_t from_index, std::size_t to_ind
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   const std::size_t count = impl_->doc->AsWorkbook()->sheets.size();
   if (from_index >= count || to_index >= count || from_index == to_index) return false;
+  if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return false;
   impl_->PushUndoAndDetach();
   auto& sheets = impl_->doc->AsWorkbook()->sheets;
   Worksheet moved = std::move(sheets[from_index]);
@@ -390,6 +397,7 @@ bool SpreadsheetController::AutoFill(CellRange source, CellRange destination) co
   if (!src_r0 || !src_c0 || !src_r1 || !src_c1 || !dst_r0 || !dst_c0 || !dst_r1 || !dst_c1) return false;
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return false;
   if (src_r0 > src_r1) std::swap(src_r0, src_r1);
   if (src_c0 > src_c1) std::swap(src_c0, src_c1);
   if (dst_r0 > dst_r1) std::swap(dst_r0, dst_r1);
@@ -1143,29 +1151,38 @@ bool SpreadsheetController::SetActiveSheetTabColor(std::string rgb) const {
   return true;
 }
 
+namespace {
+
+bool WriteCell(internal::ControllerImpl& state, std::uint32_t row, std::uint32_t col, std::string_view input) {
+  state.PushUndoAndDetach();
+  if (!state.doc->SetCellInput(state.active_sheet, row, col, input)) {
+    state.RollbackUndoDetach();
+    return false;
+  }
+  state.dirty = true;
+  std::string committed(input);
+  state.NotifyDocChanged();
+  if (state.transaction_depth > 0) {
+    state.transaction_cell_edits.push_back({row, col, std::move(committed)});
+  } else {
+    state.Emit<OfficeEvents::CellEdited>(row, col, std::string_view(committed));
+  }
+  return true;
+}
+
+} // namespace
+
 bool SpreadsheetController::EditCell(std::uint32_t row, std::uint32_t col, std::string_view input) const {
   const auto* wb = impl_->doc ? impl_->doc->AsWorkbook() : nullptr;
   if (!wb || impl_->active_sheet >= wb->sheets.size() || row == 0 || col == 0) return false;
-  const auto& ws0 = wb->sheets[impl_->active_sheet];
-  if (ws0.protection.enabled) {
-    const OfficeCell* existing = ws0.CellAt(row, col);
-    const bool is_locked = existing ? existing->locked : true;
-    if (is_locked) return false;
+  if (!CanWriteCell(wb->sheets[impl_->active_sheet], row, col)) return false;
+  if (impl_->cell_edit && impl_->cell_edit->position == CellPosition{row, col}) {
+    const OfficeController ctrl(impl_);
+    if (impl_->cell_edit->value.composition) return false;
+    ControllerAccess::UpdateCellEdit(ctrl, TextEditingValue::FromText(std::string(input)), impl_->cell_edit->in_grid);
+    return ControllerAccess::CommitCellEdit(ctrl);
   }
-  impl_->PushUndoAndDetach();
-  if (!impl_->doc->SetCellInput(impl_->active_sheet, row, col, input)) {
-    impl_->RollbackUndoDetach();
-    return false;
-  }
-  impl_->dirty = true;
-  std::string committed(input);
-  impl_->NotifyDocChanged();
-  if (impl_->transaction_depth > 0) {
-    impl_->transaction_cell_edits.push_back({row, col, std::move(committed)});
-  } else {
-    impl_->Emit<OfficeEvents::CellEdited>(row, col, std::string_view(committed));
-  }
-  return true;
+  return WriteCell(*impl_, row, col, input);
 }
 
 bool SpreadsheetController::CommitFormulaBar(std::string_view input) const {
@@ -1320,6 +1337,7 @@ bool SpreadsheetController::FormatNumber(NumberFormatPreset preset) const {
 
 std::optional<std::size_t> SpreadsheetController::AddSheet(std::string name) const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return std::nullopt;
+  if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return std::nullopt;
   impl_->PushUndoAndDetach();
   const std::size_t idx = impl_->doc->AddWorksheet(std::move(name)).value();
   impl_->active_sheet = idx;
@@ -1580,48 +1598,112 @@ bool SpreadsheetController::UnhideAllColumns() const {
   return true;
 }
 
-const std::optional<TextEditingValue>& internal::ControllerAccess::CellDraft(const OfficeController& ctrl) {
+const internal::CellEditSession* ControllerAccess::CellEdit(const OfficeController& ctrl) {
   (void)ctrl.impl_->ObserveUi();
-  return ctrl.impl_->cell_draft;
+  return ctrl.impl_->cell_edit ? &*ctrl.impl_->cell_edit : nullptr;
 }
 
-void internal::ControllerAccess::SetCellDraft(const OfficeController& ctrl, const TextEditingValue& value) {
+std::uint64_t ControllerAccess::CellEditRevision(const OfficeController& ctrl) {
+  (void)ctrl.impl_->ObserveUi();
+  return ctrl.impl_->cell_edit_revision;
+}
+
+void ControllerAccess::UpdateCellEdit(const OfficeController& ctrl, TextEditingValue value, bool in_grid,
+                                      bool pick_references) {
   auto& state = *ctrl.impl_;
-  const bool formula = !value.text.empty() && value.text.front() == '=';
-  if (state.cell_draft == value && state.formula_pick_active == formula) return;
-  state.cell_draft = value;
-  state.formula_pick_active = formula;
+  if (!state.doc || !state.doc->AsWorkbook()) return;
+  if (!state.cell_edit) {
+    auto& edit = state.cell_edit.emplace();
+    edit.sheet = state.active_sheet;
+    edit.position = {state.active_cell.anchor_row, state.active_cell.anchor_col};
+    edit.original_text = ctrl.Spreadsheet().ActiveFormulaBarText();
+    edit.value = TextEditingValue::FromText(edit.original_text);
+  } else if (state.cell_edit->value == value && state.cell_edit->in_grid == in_grid &&
+             state.cell_edit->pick_references == pick_references) {
+    return;
+  }
+  auto& edit = *state.cell_edit;
+  if (value.composition) {
+    if (!edit.before_composition) edit.before_composition = edit.value;
+  } else {
+    if (edit.Confirmed().text != value.text) ++state.cell_edit_revision;
+    edit.before_composition.reset();
+  }
+  edit.value = std::move(value);
+  edit.in_grid = in_grid;
+  edit.pick_references = pick_references;
   state.NotifyUiChanged();
 }
 
-bool internal::ControllerAccess::CommitCellDraft(const OfficeController& ctrl) {
-  const auto& draft = ctrl.impl_->cell_draft;
-  if (!draft) return true;
-  auto sheet = ctrl.Spreadsheet();
-  if (draft->text != sheet.ActiveFormulaBarText()) {
-    const auto sel = sheet.ActiveCellSelection();
-    const std::string text = draft->text;
-    if (!sheet.ValidateCellValue(sel.anchor_row, sel.anchor_col, text) || !sheet.CommitFormulaBar(text)) {
-      return false;
-    }
-    if (text.find('\n') != std::string::npos) sheet.AutoFitSheetRow(sel.anchor_row);
+bool ControllerAccess::CellEditValid(const OfficeController& ctrl) {
+  const auto* edit = CellEdit(ctrl);
+  if (!edit || !edit->Changed()) return true;
+  const auto& state = *ctrl.impl_;
+  const auto* book = state.doc ? state.doc->AsWorkbook() : nullptr;
+  if (!book || edit->sheet != state.active_sheet || edit->sheet >= book->sheets.size()) return false;
+  const auto [row, col] = edit->position;
+  return CanWriteCell(book->sheets[edit->sheet], row, col) &&
+         ctrl.Spreadsheet().ValidateCellValue(row, col, edit->Confirmed().text);
+}
+
+void ControllerAccess::CancelCellEdit(const OfficeController& ctrl) {
+  auto& state = *ctrl.impl_;
+  if (!state.cell_edit) return;
+  if (state.cell_edit->Changed()) ++state.cell_edit_revision;
+  state.cell_edit.reset();
+  state.NotifyUiChanged();
+}
+
+bool ControllerAccess::CommitCellEdit(const OfficeController& ctrl) {
+  auto& state = *ctrl.impl_;
+  if (!state.cell_edit) return true;
+  const auto& edit = *state.cell_edit;
+  if (edit.value.composition || !CellEditValid(ctrl)) return false;
+  if (!edit.Changed()) {
+    CancelCellEdit(ctrl);
+    return true;
   }
-  sheet.SetFormulaEditingDraft(false, {});
-  return true;
+  const auto [row, col] = edit.position;
+  auto sheet = ctrl.Spreadsheet();
+  // Publish one edit, including any row height change. A rejected write retains the draft.
+  return ctrl.RunTransaction([&] {
+    const auto text = std::move(state.cell_edit->value.text);
+    state.cell_edit.reset();
+    if (!WriteCell(state, row, col, text)) return false;
+    if (text.find('\n') != std::string::npos) sheet.AutoFitSheetRow(row);
+    return true;
+  });
+}
+
+std::shared_ptr<const OfficeDocument> ControllerAccess::SnapshotWithCellEdit(const OfficeController& ctrl) {
+  const auto* edit = CellEdit(ctrl);
+  if (!edit || !edit->Changed()) return SharedDoc(ctrl);
+
+  // A detached session uses the same validation and copy-on-write path without publishing events or history.
+  OfficeController snapshot;
+  snapshot.impl_->doc = ctrl.impl_->doc;
+  snapshot.impl_->active_sheet = ctrl.impl_->active_sheet;
+  snapshot.impl_->active_cell = ctrl.impl_->active_cell;
+  snapshot.impl_->cell_edit = *edit;
+  snapshot.impl_->cell_edit->value = edit->Confirmed();
+  snapshot.impl_->cell_edit->before_composition.reset();
+  if (!CommitCellEdit(snapshot)) return {};
+  return snapshot.impl_->doc;
 }
 
 void SpreadsheetController::SetFormulaEditingDraft(bool active, std::string draft) const {
-  std::optional<TextEditingValue> next;
-  if (active || !draft.empty()) next = TextEditingValue::FromText(std::move(draft));
-  if (impl_->formula_pick_active == active && impl_->cell_draft == next) return;
-  impl_->formula_pick_active = active;
-  impl_->cell_draft = std::move(next);
-  impl_->NotifyUiChanged();
+  const OfficeController ctrl(impl_);
+  if (!active && draft.empty()) {
+    ControllerAccess::CancelCellEdit(ctrl);
+    return;
+  }
+  ControllerAccess::UpdateCellEdit(ctrl, TextEditingValue::FromText(std::move(draft)), false, active);
 }
 
 bool SpreadsheetController::IsFormulaReferencePickActive() const {
-  if (!impl_->formula_pick_active || !impl_->cell_draft || impl_->cell_draft->composition) return false;
-  const std::string& d = impl_->cell_draft->text;
+  const auto* edit = ControllerAccess::CellEdit(OfficeController(impl_));
+  if (!edit || !edit->pick_references || edit->value.composition) return false;
+  const std::string& d = edit->value.text;
   if (d.empty() || d.front() != '=') return false;
   const char last = d.back();
   return last == '=' || last == '(' || last == ',' || last == '+' || last == '-' ||
@@ -1629,19 +1711,21 @@ bool SpreadsheetController::IsFormulaReferencePickActive() const {
 }
 
 std::string SpreadsheetController::ActiveFormulaDraft() const {
-  (void)impl_->ObserveUi();
-  return impl_->cell_draft ? impl_->cell_draft->text : std::string{};
+  const auto* edit = ControllerAccess::CellEdit(OfficeController(impl_));
+  return edit ? edit->value.text : std::string{};
 }
 
 bool SpreadsheetController::AppendFormulaReference(std::string_view ref) const {
   if (!IsFormulaReferencePickActive() || ref.empty()) return false;
-  impl_->cell_draft = TextEditingValue::FromText(impl_->cell_draft->text + std::string(ref));
-  impl_->NotifyUiChanged();
+  const auto& edit = *impl_->cell_edit;
+  ControllerAccess::UpdateCellEdit(OfficeController(impl_), TextEditingValue::FromText(edit.value.text + std::string(ref)),
+                                   edit.in_grid);
   return true;
 }
 
 bool SpreadsheetController::ClearActiveCell() const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   const auto [r0, r1, c0, c1] = BoundsOf(impl_->active_cell);
   if (r0 == r1 && c0 == c1) {
@@ -1717,6 +1801,7 @@ std::optional<std::size_t> SpreadsheetController::DuplicateActiveSheet() const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return std::nullopt;
   auto& cur = impl_->doc->AsWorkbook()->sheets;
   if (impl_->active_sheet >= cur.size()) return std::nullopt;
+  if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return std::nullopt;
   impl_->PushUndoAndDetach();
   auto& sheets = impl_->doc->AsWorkbook()->sheets;
   Worksheet copy = sheets[impl_->active_sheet];
@@ -1734,6 +1819,7 @@ bool SpreadsheetController::DeleteActiveSheet() const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->doc->AsWorkbook()->sheets.size() <= 1) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return false;
   impl_->PushUndoAndDetach();
   const std::size_t removed_idx = impl_->active_sheet;
   auto& sheets = impl_->doc->AsWorkbook()->sheets;
@@ -2147,6 +2233,7 @@ bool SpreadsheetController::SetSheetChartAxisTitles(std::size_t chart_index, std
 
 bool SpreadsheetController::SelectCellByAddress(std::string_view a1_or_range) const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return false;
   auto trim = [](std::string_view sv) {
     while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '$')) sv.remove_prefix(1);
     while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
@@ -2319,6 +2406,7 @@ std::vector<std::vector<std::string>> SplitTsvGrid(std::string_view text) {
 
 bool SpreadsheetController::PasteSpecial(std::string_view clipboard_text, PasteMode mode) const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
+  if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
   const auto& ws_prot = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection;
   if (ws_prot.enabled && (mode == PasteMode::Format ? !ws_prot.allow_format_cells : true)) {
@@ -2492,6 +2580,7 @@ std::optional<std::size_t> SpreadsheetController::ImportCsv(std::string_view csv
     return std::nullopt;
   }
   Worksheet imported = std::move(parsed->AsWorkbook()->sheets[0]);
+  if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return std::nullopt;
 
   impl_->PushUndoAndDetach();
   auto& wb = *impl_->doc->AsWorkbook();
@@ -3282,6 +3371,7 @@ std::optional<std::size_t> SpreadsheetController::CreatePivotTable(PivotTable sp
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return std::nullopt;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return std::nullopt;
   if (spec.source_range.empty() || spec.value_fields.empty()) return std::nullopt;
+  if (!ControllerAccess::CommitCellEdit(OfficeController(impl_))) return std::nullopt;
   impl_->PushUndoAndDetach();
   auto& wb = *impl_->doc->AsWorkbook();
   std::size_t dst_idx = impl_->active_sheet;

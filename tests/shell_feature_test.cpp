@@ -614,6 +614,67 @@ TEST_CASE("Save As changes the tab name without resetting history or losing late
   CHECK_FALSE(CanSaveInPlace("", DocumentFormat::Xlsx, true, std::nullopt, DocumentFormat::Docx));
 }
 
+TEST_CASE("Save As keeps a newer worksheet draft dirty until the next save", "[shell][save][spreadsheet]") {
+  using internal::ControllerAccess;
+  clear_office::DocumentTab tab;
+  auto book = OfficeDocument::CreateWorkbook();
+  book.AddWorksheet("Second");
+  const auto& ctrl = tab.controller;
+  ctrl.Load(std::move(book), "original.xlsx");
+  const auto sheet = ctrl.Spreadsheet();
+  sheet.SetFormulaEditingDraft(true, "=1+2");
+  REQUIRE(ctrl.IsDirty());
+  REQUIRE(ControllerAccess::CommitCellEdit(ctrl));
+  const auto snapshot = ControllerAccess::SharedDoc(ctrl);
+  sheet.SetActiveSheet(1);
+  sheet.SelectCell(2, 3);
+  sheet.SetFormulaEditingDraft(false, "after picker opened");
+  tab.FinishSaveAs(SaveFileResult{.saved = true}, "renamed.xlsx", snapshot, {});
+  CHECK(ctrl.DisplayName() == "renamed.xlsx");
+  CHECK(ctrl.IsDirty());
+  CHECK(ctrl.UndoCount() == 1);
+  CHECK(sheet.ActiveFormulaBarText().empty());
+  CHECK(sheet.ActiveFormulaDraft() == "after picker opened");
+  CHECK_FALSE(snapshot->AsWorkbook()->sheets.at(1).CellAt(2, 3));
+
+  internal::TemporaryFile destination(File(std::filesystem::temp_directory_path().u8string()), "xlsx");
+  REQUIRE(ctrl.Save(destination.file).Succeeded());
+  CHECK_FALSE(ctrl.IsDirty());
+  CHECK(ctrl.UndoCount() == 2);
+  const auto opened = OfficeDocument::Open(destination.file);
+  REQUIRE(opened.Succeeded());
+  const auto& sheets = opened->AsWorkbook()->sheets;
+  REQUIRE(sheets.at(0).CellAt(1, 1));
+  REQUIRE(sheets.at(1).CellAt(2, 3));
+  CHECK(sheets.at(0).CellAt(1, 1)->formula == "1+2");
+  CHECK(sheets.at(1).CellAt(2, 3)->FormulaBarText() == "after picker opened");
+}
+
+TEST_CASE("Protected cell drafts cannot move to a different sheet or overwrite a snapshot", "[shell][save][spreadsheet]") {
+  using internal::ControllerAccess;
+  auto book = OfficeDocument::CreateWorkbook();
+  book.AddWorksheet("Second");
+  book.AsWorkbook()->sheets.front().protection.enabled = true;
+  book.AsWorkbook()->sheets.back().SetCellInput(2, 2, "target");
+  OfficeController ctrl(std::move(book));
+  const auto sheet = ctrl.Spreadsheet();
+  sheet.SetFormulaEditingDraft(false, "locked");
+  CHECK_FALSE(ControllerAccess::CellEditValid(ctrl));
+  sheet.SetActiveSheet(1);
+  ctrl.SetSearchQuery("target");
+  CHECK(sheet.ActiveSheetIndex() == 0);
+  CHECK(sheet.ActiveFormulaDraft() == "locked");
+  CHECK_FALSE(sheet.SelectCellByAddress("B2"));
+  CHECK_FALSE(sheet.AddSheet("Third"));
+  CHECK_FALSE(ctrl.SaveToBytes().Succeeded());
+  CHECK_FALSE(ctrl.CanUndo());
+  sheet.SetFormulaEditingDraft(false, {});
+  CHECK_FALSE(ctrl.IsDirty());
+  ctrl.SetSearchQuery("target");
+  CHECK(sheet.ActiveSheetIndex() == 1);
+  CHECK(sheet.ActiveCellSelection().Address() == "B2");
+}
+
 TEST_CASE("Picker cancellation and concurrent edits preserve the unsaved state", "[shell][save]") {
   using internal::ControllerAccess;
   clear_office::DocumentTab tab;

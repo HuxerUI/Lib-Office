@@ -686,6 +686,130 @@ TEST_CASE("Grid editing shares references with the formula bar", "[ui][spreadshe
   CHECK(editor.Spreadsheet().ActiveFormulaDraft().empty());
 }
 
+TEST_CASE("Workbook tabs resume independent grid and formula edits", "[ui][spreadsheet][grid_edit]") {
+  static std::function<void()> switch_tab;
+  Application app([]() -> View {
+    auto second = UseState(false);
+    auto a = UseOfficeController();
+    auto b = UseOfficeController();
+    if (!a.Document()) a.Load(OfficeDocument::CreateWorkbook());
+    if (!b.Document()) b.Load(OfficeDocument::CreateWorkbook());
+    switch_tab = [second] { second = !static_cast<bool>(second); };
+    editor = second ? b : a;
+    return Column {
+      SpreadsheetFormulaBar(editor),
+      SpreadsheetGridView(editor, {.row_height = 44.0F, .default_col_width = 180.0F, .row_header_width = 90.0F}),
+    }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+  });
+  UiTest ui(app, {.viewport = {800, 510}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.TapAt({180, 94});
+  ui.PressKey(Key::F2);
+  ui.Pump();
+  auto edit = [&](std::string text, TextSelection selection) {
+    REQUIRE(ui.ActiveTextInput());
+    const auto result = ui.SendTextInput({ui.ActiveTextInput()->session_id, {
+        {.kind = TextInputCommandKind::CommitText, .text = std::move(text)},
+        {.kind = TextInputCommandKind::SetSelection, .selection_after = selection},
+    }});
+    REQUIRE(result.result_code == TextInputResultCode::Ok);
+    ui.Pump();
+    CHECK(editor.IsDirty());
+    CHECK_FALSE(editor.CanUndo());
+  };
+  edit("first", {1, 4});
+  switch_tab();
+  ui.Pump();
+  CHECK_FALSE(editor.IsDirty());
+  CHECK(editor.Spreadsheet().ActiveFormulaDraft().empty());
+  ui.Find(UiSelector::Key("office.sheet.formula")).Tap();
+  ui.Pump();
+  edit("second", {3, 3});
+  switch_tab();
+  ui.Pump();
+  CHECK(editor.Spreadsheet().ActiveFormulaDraft() == "first");
+  REQUIRE(ui.ActiveTextInput());
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{1, 4});
+  ui.PressKey(Key::Escape);
+  ui.Pump();
+  CHECK_FALSE(editor.IsDirty());
+  CHECK_FALSE(editor.CanUndo());
+  switch_tab();
+  ui.Pump();
+  switch_tab = {};
+  CHECK(editor.Spreadsheet().ActiveFormulaDraft() == "second");
+  REQUIRE(ui.ActiveTextInput());
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{3, 3});
+  ui.PressKey(Key::Tab);
+  ui.Pump();
+  CHECK(editor.Spreadsheet().ActiveCellSelection().Address() == "B1");
+  const auto* cell = editor.Document()->AsWorkbook()->sheets.front().CellAt(1, 1);
+  REQUIRE(cell);
+  CHECK(cell->FormulaBarText() == "second");
+}
+
+TEST_CASE("Cell snapshots exclude preedit and saves commit one multiline edit", "[ui][spreadsheet][grid_edit][save]") {
+  static TaskScope tasks;
+  Application app([]() -> View {
+    tasks = UseTaskScope();
+    editor = UseOfficeController();
+    if (!editor.Document()) editor.Load(OfficeDocument::CreateWorkbook());
+    return SpreadsheetGridView(editor, {.row_height = 44.0F, .default_col_width = 180.0F, .row_header_width = 90.0F});
+  });
+  UiTest ui(app, {.viewport = {800, 480}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.TapAt({360, 198});
+  ui.PressKey(Key::F2);
+  ui.Pump();
+  using Kind = TextInputCommandKind;
+  auto send = [&](std::vector<TextInputCommand> commands) {
+    REQUIRE(ui.ActiveTextInput());
+    const auto result = ui.SendTextInput({ui.ActiveTextInput()->session_id, std::move(commands)});
+    REQUIRE(result.result_code == TextInputResultCode::Ok);
+    ui.Pump();
+  };
+  send({{.kind = Kind::CommitText, .text = "first"}});
+  ui.PressKey(Key::Enter, {.alt = true});
+  ui.Pump();
+  send({{.kind = Kind::CommitText, .text = "second"}});
+  send({{.kind = Kind::BeginComposition, .target = TextRange{12, 12}},
+        {.kind = Kind::UpdateComposition, .text = "ni"}});
+  const File directory(std::filesystem::temp_directory_path().u8string());
+  internal::TemporaryFile recovery(directory, "xlsx");
+  internal::TemporaryFile destination(directory, "xlsx");
+  auto check_cell = [](const OfficeResult<OfficeDocument>& doc, const std::string& text) {
+    REQUIRE(doc.Succeeded());
+    const auto* cell = doc->AsWorkbook()->sheets.front().CellAt(4, 2);
+    REQUIRE(cell);
+    CHECK(cell->FormulaBarText() == text);
+  };
+  const auto bytes = editor.SaveToBytes();
+  REQUIRE(bytes.Succeeded());
+  check_cell(OfficeDocument::Open(bytes.Value()), "first\nsecond");
+  REQUIRE(editor.SaveRecoveryDraft(recovery.file).Succeeded());
+  check_cell(OfficeDocument::Open(recovery.file), "first\nsecond");
+  CHECK_FALSE(editor.Save(destination.file).Succeeded());
+  CHECK_FALSE(destination.file.Exists());
+  CHECK(editor.IsDirty());
+  CHECK_FALSE(editor.CanUndo());
+  CHECK(editor.Spreadsheet().ActiveFormulaBarText().empty());
+  CHECK(editor.Spreadsheet().ActiveFormulaDraft() == "first\nsecondni");
+  send({{.kind = Kind::CommitText, .text = "\u4f60"}});
+  std::optional<OfficeResult<void>> result;
+  tasks.Launch([&]() -> Task<void> {
+    result = co_await editor.SaveAsync(destination.file);
+  });
+  ui.PumpUntil([&] {
+    if (!result) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return result.has_value();
+  }, {.timeout = std::chrono::seconds(10), .step = std::chrono::milliseconds(2)});
+  REQUIRE(result->Succeeded());
+  check_cell(OfficeDocument::Open(destination.file), "first\nsecond\u4f60");
+  CHECK_FALSE(editor.IsDirty());
+  CHECK(editor.Spreadsheet().ActiveFormulaDraft().empty());
+  REQUIRE(editor.UndoCount() == 1);
+  REQUIRE(editor.Undo());
+  CHECK(editor.Document()->AsWorkbook()->sheets.front().rows.empty());
+}
+
 TEST_CASE("Touch panning and scrollbars keep an edit on its original worksheet", "[ui][spreadsheet][grid_edit]") {
   Application app([]() -> View {
     editor = UseOfficeController();
@@ -782,6 +906,15 @@ TEST_CASE("An invalid cell draft survives a click away and can be corrected", "[
   ui.Pump();
   CHECK(session.Spreadsheet().ActiveCellSelection().Address() == "A1");
   CHECK(session.Spreadsheet().ActiveFormulaDraft() == "Maybe");
+  CHECK(session.IsDirty());
+  CHECK_FALSE(session.SaveToBytes().Succeeded());
+  internal::TemporaryFile destination(File(std::filesystem::temp_directory_path().u8string()), "xlsx");
+  REQUIRE(destination.file.WriteString("original"));
+  CHECK_FALSE(session.Save(destination.file).Succeeded());
+  CHECK_FALSE(session.SaveRecoveryDraft(destination.file).Succeeded());
+  CHECK(destination.file.ReadString().Value() == "original");
+  session.Spreadsheet().SelectCell(3, 2);
+  CHECK(session.Spreadsheet().ActiveCellSelection().Address() == "A1");
   CHECK(session.Spreadsheet().ActiveFormulaBarText().empty());
   REQUIRE(ui.ActiveTextInput());
   ui.Find(UiSelector::Text("Yes")).Tap();

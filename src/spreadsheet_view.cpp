@@ -84,8 +84,7 @@ struct SpreadsheetSharedState {
   SpreadsheetSurfaceCallbacks callbacks;
   std::shared_ptr<Clipboard> clipboard;
   ViewHandle grid_handle;
-  State<std::optional<CellPosition>> editing;
-  State<TextEditingValue> editor_value;
+  State<std::uint64_t> edit_revision;
   State<Size> viewport_size;
   State<float> scroll_x;
   State<float> scroll_y;
@@ -97,19 +96,24 @@ struct SpreadsheetSharedState {
   const OfficeDocument* drawing_cache_doc = nullptr;
   std::unordered_map<std::string, ImageAsset> drawing_image_cache;
 
-  void BeginEdit(std::uint32_t row, std::uint32_t col, std::string seed) {
-    ControllerAccess::SetCellDraft(controller, TextEditingValue::FromText(std::move(seed)));
-    editing = std::optional{CellPosition{row, col}};
+  // A standalone OfficeController has no reactive UI revision.
+  void RefreshEdit() {
+    edit_revision.Update([](std::uint64_t& revision) { ++revision; });
+  }
+
+  void BeginEdit(std::string seed) {
+    ControllerAccess::UpdateCellEdit(controller, TextEditingValue::FromText(std::move(seed)), true);
+    RefreshEdit();
   }
 
   bool FinishEdit(bool commit) {
+    if (!ControllerAccess::CellEdit(controller)) return true;
     if (commit) {
-      if (!options.editable) return true;
-      if (!ControllerAccess::CommitCellDraft(controller)) return false;
+      if (!ControllerAccess::CommitCellEdit(controller)) return false;
     } else {
-      controller.Spreadsheet().SetFormulaEditingDraft(false, {});
+      ControllerAccess::CancelCellEdit(controller);
     }
-    if (editing->has_value()) editing = std::optional<CellPosition>{};
+    RefreshEdit();
     return true;
   }
 };
@@ -525,7 +529,7 @@ public:
       last_click_c_ = target_c;
       if (is_double && shared_->options.editable) {
         shared_->controller.Spreadsheet().SelectCell(target_r, target_c);
-        shared_->BeginEdit(target_r, target_c, shared_->controller.Spreadsheet().ActiveFormulaBarText());
+        shared_->BeginEdit(shared_->controller.Spreadsheet().ActiveFormulaBarText());
         return true;
       }
 
@@ -563,7 +567,7 @@ public:
     };
 
     auto try_start_fill_drag = [&](std::int64_t pointer_id, Point pos, float fill_slop) -> bool {
-      if (ControllerAccess::CellDraft(shared_->controller)) return false;
+      if (ControllerAccess::CellEdit(shared_->controller)) return false;
       const CellSelection cur = shared_->controller.Spreadsheet().ActiveCellSelection();
       const std::uint32_t r0 = std::min(cur.anchor_row, cur.end_row);
       const std::uint32_t r1 = std::max(cur.anchor_row, cur.end_row);
@@ -657,9 +661,7 @@ public:
       if (shared_->options.editable && shared_->controller.Spreadsheet().IsFormulaReferencePickActive()) {
         if (auto cell = HitTestCell(pos, m, sx, sy)) {
           const std::string ref = CellAddress::Format(cell->first, cell->second);
-          if (shared_->controller.Spreadsheet().AppendFormulaReference(ref) && shared_->editing->has_value()) {
-            shared_->editor_value = *ControllerAccess::CellDraft(shared_->controller);
-          }
+          if (shared_->controller.Spreadsheet().AppendFormulaReference(ref)) shared_->RefreshEdit();
           dirty_paint_ = true;
           InvalidatePaint();
           return PointerResult::Handled;
@@ -3143,6 +3145,7 @@ public:
 
 private:
   ViewHandle handle_;
+  OfficeController controller_;
   std::uint64_t token_ = 0;
   bool done_ = false;
 };
@@ -3150,16 +3153,18 @@ private:
 struct AutoFocusOnceModifier {
   using Extension = AutoFocusOnceExtension;
   ViewHandle handle;
+  OfficeController controller;
   std::uint64_t token = 0;
   bool operator==(const AutoFocusOnceModifier&) const = default;
 };
 
 AutoFocusOnceExtension::AutoFocusOnceExtension(ViewNode&, const AutoFocusOnceModifier& mod)
-    : handle_(mod.handle), token_(mod.token) {}
+    : handle_(mod.handle), controller_(mod.controller), token_(mod.token) {}
 
 void AutoFocusOnceExtension::Update(ViewNode&, const AutoFocusOnceModifier& mod) {
   handle_ = mod.handle;
-  if (token_ != mod.token) {
+  if (controller_ != mod.controller || token_ != mod.token) {
+    controller_ = mod.controller;
     token_ = mod.token;
     done_ = false;
   }
@@ -3168,11 +3173,12 @@ void AutoFocusOnceExtension::Update(ViewNode&, const AutoFocusOnceModifier& mod)
 [[huxerui::composable]]
 View CellEditor(std::shared_ptr<SpreadsheetSharedState> shared, CellPosition position, Rect rect) {
   const auto [row, col] = position;
-  const auto& draft = ControllerAccess::CellDraft(shared->controller);
-  if (!draft) return {};
-  auto val = shared->editor_value;
+  const auto controller = shared->controller;
+  const auto* edit = ControllerAccess::CellEdit(controller);
+  if (!edit) return {};
+  auto val = UseState(edit->value);
   const TextEditingValue& shown = val;
-  if (shown != *draft) val = *draft;
+  if (shown != edit->value) val = edit->value;
   auto tf_handle = UseViewHandle();
   const std::uint64_t cur_key = (static_cast<std::uint64_t>(row) << 32) | col;
 
@@ -3188,7 +3194,7 @@ View CellEditor(std::shared_ptr<SpreadsheetSharedState> shared, CellPosition pos
   tf.border_width = 2.0F;
   tf.focused_border_width = 2.0F;
   tf.padding = EdgeInsets::Symmetric(5.0F, 1.0F);
-  const bool valid_ok = shared->controller.Spreadsheet().ValidateCellValue(row, col, draft->text);
+  const bool valid_ok = ControllerAccess::CellEditValid(controller);
   const Color edit_border = valid_ok ? edit_accent : Color::Rgb(217, 48, 37);
   tf.outlined.background = is_dark ? Color::Rgb(30, 34, 42) : Color::White();
   tf.outlined.border = edit_border;
@@ -3198,12 +3204,15 @@ View CellEditor(std::shared_ptr<SpreadsheetSharedState> shared, CellPosition pos
   ThemeDefinition def;
   def.Set(std::move(tf));
 
-  auto update = [val, shared](const TextEditingValue& v) {
+  auto update = [val, controller](const TextEditingValue& v) {
+    const auto* current = ControllerAccess::CellEdit(controller);
+    if (!current || !current->in_grid) return;
     val = v;
-    ControllerAccess::SetCellDraft(shared->controller, v);
+    ControllerAccess::UpdateCellEdit(controller, v, true);
   };
-  auto finish = [shared](bool commit, int move_dr, int move_dc) {
-    if (!shared->editing->has_value() || !shared->FinishEdit(commit)) return;
+  auto finish = [shared, controller](bool commit, int move_dr, int move_dc) {
+    const auto* current = ControllerAccess::CellEdit(controller);
+    if (shared->controller != controller || !current || !current->in_grid || !shared->FinishEdit(commit)) return;
     if (move_dr != 0 || move_dc != 0) {
       shared->controller.Spreadsheet().MoveCellSelection(move_dr, move_dc);
     }
@@ -3220,7 +3229,7 @@ View CellEditor(std::shared_ptr<SpreadsheetSharedState> shared, CellPosition pos
                     .With(Frame{.width = std::max(24.0F, rect.width),
                                 .height = std::max(24.0F, rect.height)},
                           tf_handle,
-                          AutoFocusOnceModifier{tf_handle, cur_key})
+                          AutoFocusOnceModifier{tf_handle, controller, cur_key})
                     .On<ViewEvents::KeyIntercept>([finish, val, update](const KeyEvent& ev) {
                       if (ev.type != KeyEventType::Down || val->composition) return false;
                       if (ev.key == Key::Enter && ev.modifiers.alt) {
@@ -3287,8 +3296,8 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
   auto cursor_kind = UseState<PointerCursorKind>(PointerCursorKind::Default);
   auto last_sheet = UseState<std::size_t>(std::size_t{active_sheet});
   auto grid_handle = UseViewHandle();
-  auto editing = UseState(std::optional<CellPosition>{});
-  auto editor_value = UseState(TextEditingValue{});
+  auto edit_revision = UseState(std::uint64_t{});
+  (void)static_cast<std::uint64_t>(edit_revision);
   auto viewport_size = UseState(Size{});
   auto app_handle = UseApplication();
 
@@ -3298,8 +3307,7 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
       .callbacks = callbacks,
       .clipboard = app_handle.Clipboard(),
       .grid_handle = grid_handle,
-      .editing = editing,
-      .editor_value = editor_value,
+      .edit_revision = edit_revision,
       .viewport_size = viewport_size,
       .scroll_x = scroll_x,
       .scroll_y = scroll_y,
@@ -3307,7 +3315,6 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
   }));
   std::shared_ptr<SpreadsheetSharedState> shared = shared_state;
   const bool switched = shared->controller != controller;
-  if (switched && editing->has_value()) shared->FinishEdit(false);
   shared->controller = controller;
   shared->options = options;
   shared->callbacks = std::move(callbacks);
@@ -3325,19 +3332,7 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
     last_sheet = active_sheet;
     last_meta_rev = meta_rev;
   }
-  const auto& draft = ControllerAccess::CellDraft(controller);
-  if (editing->has_value()) {
-    const auto sel = controller.Spreadsheet().ActiveCellSelection();
-    if (!draft || !options.editable || editing->value() != CellPosition{sel.anchor_row, sel.anchor_col}) {
-      shared->FinishEdit(false);
-    }
-  }
-  Lifecycle([shared] {
-    return [shared] {
-      if (shared->editing->has_value()) shared->FinishEdit(false);
-    };
-  });
-
+  const auto* edit = ControllerAccess::CellEdit(controller);
   const float sx = scroll_x;
   const float sy = scroll_y;
   const PointerCursorKind cur_cursor = cursor_kind;
@@ -3346,7 +3341,7 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
       Grow(),
       CrossAlign(CrossAxisAlignment::Stretch),
       Focusable{},
-      PreventFocusChange{draft.has_value()},
+      PreventFocusChange{edit != nullptr},
       grid_handle,
       PointerCursor(cur_cursor),
       SpreadsheetGridModifier{shared, SheetChartLabels{
@@ -3361,7 +3356,7 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
         }
       })
       .On<ViewEvents::KeyDown>([shared, controller](const KeyEvent& ev) {
-        if (shared->editing->has_value()) return false;
+        if (ControllerAccess::CellEdit(controller)) return false;
         auto doc = ControllerAccess::SharedDoc(controller);
         if (!doc || !doc->AsWorkbook() || doc->AsWorkbook()->sheets.empty()) return false;
         const auto& sheets = doc->AsWorkbook()->sheets;
@@ -3510,7 +3505,7 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
             return false;
           case Key::F2:
             if (shared->options.editable) {
-              shared->BeginEdit(sel.anchor_row, sel.anchor_col, controller.Spreadsheet().ActiveFormulaBarText());
+              shared->BeginEdit(controller.Spreadsheet().ActiveFormulaBarText());
               return true;
             }
             return false;
@@ -3520,7 +3515,7 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
         if (shared->options.editable && !ctrl && !ev.modifiers.alt && !ev.text.empty()) {
           const unsigned char c0 = static_cast<unsigned char>(ev.text[0]);
           if (c0 >= 32U && c0 != 127U) {
-            shared->BeginEdit(sel.anchor_row, sel.anchor_col, ev.text);
+            shared->BeginEdit(ev.text);
             return true;
           }
         }
@@ -3529,8 +3524,8 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
 
   Views layers;
   layers.Add(std::move(surface));
-  if (editing->has_value()) {
-    const auto [cell, clip] = SpreadsheetGridExtension::EditorGeometry(*shared, editing->value());
+  if (options.editable && edit && edit->in_grid) {
+    const auto [cell, clip] = SpreadsheetGridExtension::EditorGeometry(*shared, edit->position);
     // Keep the text input mounted when its cell scrolls behind a frozen pane or out of view.
     const bool visible = cell.width > 0 && cell.height > 0 &&
                          cell.x + cell.width > clip.x && cell.y + cell.height > clip.y &&
@@ -3538,7 +3533,7 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
     const Point offset = visible ? Point{cell.x - clip.x, cell.y - clip.y} : Point{clip.width, clip.height};
     layers.Add(Stack {
       Stack {
-        CellEditor(shared, editing->value(), cell).With(Offset(offset)),
+        CellEditor(shared, edit->position, cell).With(Offset(offset)),
       }.With(Frame{.width = clip.width, .height = clip.height}, Offset(Point{clip.x, clip.y}),
              ClipChildren{}, Align(HorizontalAlignment::Start, VerticalAlignment::Start)),
     }.With(Align(HorizontalAlignment::Start, VerticalAlignment::Start)));

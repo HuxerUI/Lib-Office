@@ -1853,6 +1853,14 @@ using clear_office::DocumentTab;
 
 using DocumentTabs = std::vector<DocumentTab>;
 
+enum class CloseTarget { None, Tab, Window };
+
+struct PendingClose {
+  std::size_t index = 0;
+  CloseTarget target = CloseTarget::None;
+  bool operator==(const PendingClose&) const = default;
+};
+
 struct OpenQueue {
   std::deque<FileReference> files;
   State<bool> pending{false};
@@ -2450,7 +2458,25 @@ View App() {
   auto status_toast = UseState(std::optional<StatusToast>{});
   auto pending_unlock = UseState(std::optional<PendingUnlock>{});
   auto unlock_pw = UseState(TextEditingValue::FromText(""));
-  auto pending_close_tab = UseState(std::optional<std::size_t>{});
+  auto pending_close = UseState(PendingClose{});
+  auto closing_last_tab = UseState(false);
+  owner_win.OnCloseRequest([doc_tabs, active_tab, pending_close, closing_last_tab] {
+    if (closing_last_tab) {
+      closing_last_tab = false;
+      return false;
+    }
+    const DocumentTabs& list = doc_tabs;
+    if (pending_close->target != CloseTarget::None ||
+        std::ranges::any_of(list, [](const DocumentTab& tab) { return tab.files->saving; })) return true;
+    for (std::size_t offset = 0; offset < list.size(); ++offset) {
+      const auto index = (static_cast<std::size_t>(active_tab) + offset) % list.size();
+      if (!list[index].controller.IsDirty()) continue;
+      active_tab = index;
+      pending_close = PendingClose{index, CloseTarget::Window};
+      return true;
+    }
+    return false;
+  });
   auto unlocking = UseState(false);
   auto recovery_checked = UseState(false);
   auto recovery_drafts = UseState(clear_office::RecoveryQueue{});
@@ -2508,13 +2534,16 @@ View App() {
   const ShellPalette pal = ResolveShellPalette(theme_mode, fmt);
 
   auto schedule_recovery_draft = [tasks, recovery_directory, tab = tabs_snap[safe_idx], status_toast] {
+    if (!tab.controller.IsDirty()) {
+      tab.files->DiscardDraft();
+      return;
+    }
     tab.files->pending.Cancel();
-    if (!tab.controller.IsDirty()) return;
     tab.files->pending = tasks.Launch([tab, recovery_directory, status_toast]() -> Task<void> {
       co_await Delay(std::chrono::milliseconds(2000));
       const auto& ctrl = tab.controller;
       if (!ctrl.IsDirty()) co_return;
-      const auto snapshot = internal::ControllerAccess::SharedDoc(ctrl);
+      const auto snapshot = internal::ControllerAccess::SnapshotWithCellEdit(ctrl);
       if (!snapshot) co_return;
       if (!tab.files->draft && recovery_directory && recovery_directory->CreateDirectories()) {
         tab.files->draft = clear_office::NewDraft(*recovery_directory, ctrl);
@@ -2527,6 +2556,11 @@ View App() {
       status_toast = StatusToast{app::strings::toast_recovery_failed, ctrl.DisplayName()};
     });
   };
+
+  const auto edit_revision = internal::ControllerAccess::CellEditRevision(current);
+  Lifecycle([schedule_recovery_draft, edit_revision] {
+    if (edit_revision != 0) schedule_recovery_draft();
+  }, current, edit_revision);
 
   auto open_file_in_new_tab = [file_picker, tasks, resources, open_queue, status_toast] {
     if (!file_picker->CanOpenFiles()) {
@@ -2570,18 +2604,22 @@ View App() {
     if (cur >= idx && cur > 0) active_tab = cur - 1;
   };
 
-  auto request_close_tab = [doc_tabs, pending_close_tab, close_tab_immediately](std::size_t idx) {
+  auto request_close_tab = [doc_tabs, pending_close, close_tab_immediately, owner_win](std::size_t idx) {
     const DocumentTabs& list = doc_tabs;
-    if (list.size() <= 1 || idx >= list.size() || list[idx].files->saving) return;
+    if (idx >= list.size() || list[idx].files->saving || pending_close->target != CloseTarget::None) return;
+    if (list.size() == 1) {
+      owner_win.Close();
+      return;
+    }
     if (list[idx].controller.IsDirty()) {
-      pending_close_tab = idx;
+      pending_close = PendingClose{idx, CloseTarget::Tab};
       return;
     }
     close_tab_immediately(idx);
   };
 
-  auto save_tab = [tasks, file_picker, application, resources, doc_tabs, status_toast, close_tab_immediately](
-                      DocumentTab tab, bool save_as, bool close_after) {
+  auto save_tab = [tasks, file_picker, application, resources, doc_tabs, status_toast, close_tab_immediately, owner_win](
+                      DocumentTab tab, bool save_as, CloseTarget close_after) {
     if (tab.files->saving) return;
     const auto format = tab.controller.Format();
     const bool in_place = !save_as && tab.source && clear_office::CanSaveInPlace(
@@ -2591,10 +2629,14 @@ View App() {
       return;
     }
     tasks.Launch([tab, in_place, format, close_after, file_picker, application, resources, doc_tabs,
-                  status_toast, close_tab_immediately]() -> Task<void> {
+                  status_toast, close_tab_immediately, owner_win]() -> Task<void> {
       using internal::ControllerAccess;
       const auto& ctrl = tab.controller;
       if (tab.files->saving) co_return;
+      if (!ControllerAccess::CommitCellEdit(ctrl)) {
+        status_toast = StatusToast{app::strings::toast_cell_edit_invalid};
+        co_return;
+      }
       std::string name = ctrl.DisplayName();
       try {
         clear_office::SaveGuard guard(*tab.files);
@@ -2657,12 +2699,13 @@ View App() {
       status_toast = StatusToast{app::strings::toast_saved, name};
       if (ctrl.IsDirty()) co_return;
       tab.files->DiscardDraft();
-      if (close_after) close_tab_immediately(static_cast<std::size_t>(found - list.begin()));
+      if (close_after == CloseTarget::Tab) close_tab_immediately(static_cast<std::size_t>(found - list.begin()));
+      if (close_after == CloseTarget::Window) owner_win.Close();
     });
   };
 
-  auto save_current = [save_tab, tab = tabs_snap[safe_idx]] { save_tab(tab, false, false); };
-  auto save_as_current = [save_tab, tab = tabs_snap[safe_idx]] { save_tab(tab, true, false); };
+  auto save_current = [save_tab, tab = tabs_snap[safe_idx]] { save_tab(tab, false, CloseTarget::None); };
+  auto save_as_current = [save_tab, tab = tabs_snap[safe_idx]] { save_tab(tab, true, CloseTarget::None); };
 
   auto print_current = [print_service, tasks, owner_win, current, status_toast] {
     if (!print_service) {
@@ -3033,9 +3076,10 @@ View App() {
   const bool search_open_now = show_search;
   const bool outline_open_now = static_cast<bool>(show_word_outline) && fmt == DocumentFormat::Docx;
   const bool inspector_open_now = show_inspector;
+  const auto* cell_edit = internal::ControllerAccess::CellEdit(current);
   const bool any_back_state = search_open_now || outline_open_now || inspector_open_now ||
                               current.PrintPreviewOpen() || current.BackstageOpen() ||
-                              (fmt == DocumentFormat::Xlsx && current.Spreadsheet().IsFormulaReferencePickActive());
+                              (cell_edit && !cell_edit->value.composition);
 
   auto handle_shell_back = [current, fmt, owner_win, show_search, show_word_outline, show_inspector]() -> bool {
     if (current.PrintPreviewOpen()) {
@@ -3060,8 +3104,8 @@ View App() {
       show_word_outline = false;
       return true;
     }
-    if (fmt == DocumentFormat::Xlsx && current.Spreadsheet().IsFormulaReferencePickActive()) {
-      current.Spreadsheet().SetFormulaEditingDraft(false, {});
+    if (const auto* edit = internal::ControllerAccess::CellEdit(current); edit && !edit->value.composition) {
+      internal::ControllerAccess::CancelCellEdit(current);
       owner_win.HideKeyboard();
       return true;
     }
@@ -3112,9 +3156,9 @@ View App() {
   }
 
   // Unsaved-changes close confirmation dialog
-  const std::optional<std::size_t> close_idx_snap = pending_close_tab;
-  if (close_idx_snap.has_value() && *close_idx_snap < tabs_snap.size()) {
-    const std::size_t target_i = *close_idx_snap;
+  const PendingClose request = pending_close;
+  if (request.target != CloseTarget::None && request.index < tabs_snap.size()) {
+    const std::size_t target_i = request.index;
     const std::string target_name = tabs_snap[target_i].controller.DisplayName();
     const std::string unsaved_title = UseString(app::strings::dlg_unsaved_title);
     const std::string unsaved_desc = UseString(app::strings::dlg_unsaved_desc, target_name);
@@ -3131,22 +3175,28 @@ View App() {
           Text(unsaved_cancel).Style(TextStyle{Font::System(12.0F), pal.ink_secondary}),
         }.With(Padding(EdgeInsets::Symmetric(12.0F, 6.0F)), Background(pal.chrome_bg), Border(pal.border, 1.0F),
                CornerRadius(5.0F), PointerCursor(PointerCursorKind::Hand))
-            .OnClick([pending_close_tab] { pending_close_tab = std::optional<std::size_t>{}; }),
+            .OnClick([pending_close] { pending_close = PendingClose{}; }),
         Row {
           Text(unsaved_discard).Style(TextStyle{Font::System(12.0F), Color::Rgb(196, 43, 28)}),
         }.With(Padding(EdgeInsets::Symmetric(12.0F, 6.0F)), Background(pal.surface), Border(pal.border, 1.0F),
                CornerRadius(5.0F), PointerCursor(PointerCursorKind::Hand))
-            .OnClick([pending_close_tab, close_tab_immediately, target_i] {
-              pending_close_tab = std::optional<std::size_t>{};
-              close_tab_immediately(target_i);
+            .OnClick([pending_close, close_tab_immediately, request, doc_tabs, closing_last_tab, owner_win] {
+              pending_close = PendingClose{};
+              if (request.target == CloseTarget::Window && doc_tabs->size() == 1) {
+                doc_tabs->front().files->DiscardDraft();
+                closing_last_tab = true;
+              } else {
+                close_tab_immediately(request.index);
+              }
+              if (request.target == CloseTarget::Window) owner_win.Close();
             }),
         Row {
           Text(unsaved_save).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
         }.With(Padding(EdgeInsets::Symmetric(16.0F, 6.0F)), Background(pal.accent), CornerRadius(5.0F),
                PointerCursor(PointerCursorKind::Hand))
-            .OnClick([pending_close_tab, save_tab, tab = tabs_snap[target_i]] {
-              pending_close_tab = std::optional<std::size_t>{};
-              save_tab(tab, false, true);
+            .OnClick([pending_close, save_tab, tab = tabs_snap[target_i], request] {
+              pending_close = PendingClose{};
+              save_tab(tab, false, request.target);
             }),
       }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
     }.With(
@@ -3170,7 +3220,7 @@ View App() {
           CrossAlign(CrossAxisAlignment::Center),
           Background(Color::Rgb(15, 23, 42, 0.45F))),
     }.With(Grow())
-        .On<ViewEvents::BackRequested>([pending_close_tab] { pending_close_tab = std::optional<std::size_t>{}; });
+        .On<ViewEvents::BackRequested>([pending_close] { pending_close = PendingClose{}; });
   }
 
   const std::optional<PendingUnlock> unlock_snap = pending_unlock;

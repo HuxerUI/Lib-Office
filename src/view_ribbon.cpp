@@ -347,7 +347,11 @@ View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks 
               }});
             } else if (fmt == DocumentFormat::Xlsx) {
               items.push_back({.label = l_recalc, .icon = IconKind::FormulaFx, .on_select = [controller] {
-                controller.Spreadsheet().CommitFormulaBar(controller.Spreadsheet().ActiveFormulaBarText());
+                if (ControllerAccess::CellEdit(controller)) {
+                  ControllerAccess::CommitCellEdit(controller);
+                } else {
+                  controller.Spreadsheet().CommitFormulaBar(controller.Spreadsheet().ActiveFormulaBarText());
+                }
               }});
             } else if (fmt == DocumentFormat::Pptx) {
               items.push_back({.label = l_pres, .icon = IconKind::Play, .on_select = [controller] {

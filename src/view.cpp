@@ -1699,9 +1699,9 @@ View OfficeView(OfficeController controller, OfficeViewOptions options) {
       bottom.Add(SpreadsheetTabBar(controller, sheet_opts.editable));
       View v = BuildCompactDocumentViewport(controller, SpreadsheetGridView(controller, sheet_opts),
                                             std::move(bottom), "office.view.sheet.compact");
-      if (controller.Spreadsheet().IsFormulaReferencePickActive()) {
+      if (const auto* edit = ControllerAccess::CellEdit(controller); edit && !edit->value.composition) {
         v = std::move(v).On<ViewEvents::BackRequested>([controller, win] {
-          controller.Spreadsheet().SetFormulaEditingDraft(false, {});
+          ControllerAccess::CancelCellEdit(controller);
           win.HideKeyboard();
         });
       }

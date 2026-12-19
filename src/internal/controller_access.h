@@ -33,6 +33,22 @@ struct SlideTextEdit {
   bool operator==(const SlideTextEdit&) const = default;
 };
 
+struct CellEditSession {
+  std::size_t sheet = 0;
+  CellPosition position;
+  std::string original_text;
+  TextEditingValue value;
+  std::optional<TextEditingValue> before_composition;
+  bool in_grid = false;
+  bool pick_references = false;
+
+  const TextEditingValue& Confirmed() const {
+    return before_composition ? *before_composition : value;
+  }
+
+  bool Changed() const { return Confirmed().text != original_text; }
+};
+
 struct ControllerAccess {
   static const std::optional<SlideTextEdit>& SlideEdit(const OfficeController& ctrl);
 
@@ -65,11 +81,20 @@ struct ControllerAccess {
   static std::shared_ptr<const std::unordered_map<std::uint32_t, std::size_t>>
   SheetRowLookup(const OfficeController& ctrl, std::size_t sheet_index);
 
-  static const std::optional<TextEditingValue>& CellDraft(const OfficeController& ctrl);
+  static const CellEditSession* CellEdit(const OfficeController& ctrl);
 
-  static void SetCellDraft(const OfficeController& ctrl, const TextEditingValue& value);
+  static void UpdateCellEdit(const OfficeController& ctrl, TextEditingValue value, bool in_grid = false,
+                             bool pick_references = true);
 
-  static bool CommitCellDraft(const OfficeController& ctrl);
+  static bool CellEditValid(const OfficeController& ctrl);
+
+  static bool CommitCellEdit(const OfficeController& ctrl);
+
+  static void CancelCellEdit(const OfficeController& ctrl);
+
+  static std::uint64_t CellEditRevision(const OfficeController& ctrl);
+
+  static std::shared_ptr<const OfficeDocument> SnapshotWithCellEdit(const OfficeController& ctrl);
 
   static std::uint64_t MetaRevision(const OfficeController& ctrl);
 
