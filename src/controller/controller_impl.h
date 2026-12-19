@@ -238,9 +238,20 @@ struct ControllerImpl {
     ResetWordTyping();
   }
 
+  void FocusSlide(std::size_t index) {
+    active_slide = index;
+    selected_slide_element.reset();
+    selected_slide_elements.clear();
+    anim_preview_playing = false;
+    anim_preview_elapsed_ms = 0.0;
+    slide_edit.reset();
+    history.StopTyping();
+  }
+
   DocumentHistory::HistoryEntry Snapshot() const {
     return {doc, history.content_version, word_selection, word_affinity, selected_block, selected_table_row,
-            selected_table_col, slide_edit, pending_typing_style};
+            selected_table_col, slide_edit, pending_typing_style, active_slide, selected_slide_element,
+            selected_slide_elements};
   }
 
   bool RestoreHistory(bool redo) {
@@ -255,6 +266,9 @@ struct ControllerImpl {
       selected_table_col = entry->col;
       pending_typing_style = std::move(entry->pending_typing_style);
     } else if (doc->AsPresentation()) {
+      FocusSlide(entry->active_slide);
+      selected_slide_element = entry->primary_element;
+      selected_slide_elements = std::move(entry->selected_elements);
       slide_edit = std::move(entry->slide_edit);
       if (slide_edit) {
         active_slide = slide_edit->slide;
@@ -313,11 +327,7 @@ struct ControllerImpl {
       active_sheet = m.sheet_index;
       if (m.row && m.col) active_cell = CellSelection{m.row, m.col, m.row, m.col};
     } else if (doc->Format() == DocumentFormat::Pptx) {
-      if (active_slide != m.slide_index) {
-        selected_slide_element.reset();
-        selected_slide_elements.clear();
-      }
-      active_slide = m.slide_index;
+      if (active_slide != m.slide_index) FocusSlide(m.slide_index);
     }
   }
 };

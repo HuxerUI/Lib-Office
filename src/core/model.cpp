@@ -4,6 +4,7 @@
 #include <huxerui/office/package.h>
 
 #include "spreadsheet/cell_value.h"
+#include "core/slide_ids.h"
 #include "core/comments.h"
 #include "core/document_save.h"
 #include "core/document_text.h"
@@ -1030,7 +1031,7 @@ std::optional<std::size_t> OfficeDocument::AddSlide(std::string title, std::stri
   auto& pres = *AsPresentation();
   Slide s;
   s.index = static_cast<std::uint32_t>(pres.slides.size() + 1);
-  s.slide_id = std::to_string(256 + pres.slides.size());
+  s.slide_id = std::to_string(internal::SlideIds(pres).Next());
   s.title = title.empty() ? DocumentText(StringVariant::Format(strings::ppt_numbered_slide, s.index),
                                          "Slide " + std::to_string(s.index))
                           : std::move(title);
@@ -1109,8 +1110,9 @@ bool OfficeDocument::SetSlideBodyText(std::size_t slide_index, std::string body_
   std::size_t pos = 0;
   while (pos <= body_text.size()) {
     const std::size_t nl = body_text.find('\n', pos);
-    const std::string line = (nl == std::string::npos) ? body_text.substr(pos) : body_text.substr(pos, nl - pos);
-    if (!line.empty()) paras.push_back(OfficeParagraph{.runs = {OfficeRun{.text = line}}});
+    std::string line = (nl == std::string::npos) ? body_text.substr(pos) : body_text.substr(pos, nl - pos);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    paras.push_back(OfficeParagraph{.runs = {OfficeRun{.text = line}}});
     if (nl == std::string::npos) break;
     pos = nl + 1;
   }

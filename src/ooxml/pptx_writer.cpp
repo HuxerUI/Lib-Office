@@ -1,5 +1,6 @@
 #include "ooxml/format_writers.h"
 #include "ooxml/format_parsers.h"
+#include "core/slide_ids.h"
 #include "ooxml/opc.h"
 
 #include <algorithm>
@@ -677,6 +678,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
   };
   std::size_t next_ppt_chart = 1;
 
+  SlideIds slide_ids(*pres);
   for (std::size_t i = 0; i < pres->slides.size(); ++i) {
     const auto& slide = pres->slides[i];
     const std::string num = std::to_string(i + 1);
@@ -685,7 +687,7 @@ OfficeResult<Bytes> SerializePptx(const OfficeDocument& doc, const WriteOptions&
     add_ovr("/" + spath, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml");
 
     auto sid = sld_list.append_child("p:sldId");
-    sid.append_attribute("id") = static_cast<unsigned long long>(256 + i);
+    sid.append_attribute("id") = slide_ids.At(i);
     sid.append_attribute("r:id") = rid.c_str();
 
     auto r = pr.append_child("Relationship");

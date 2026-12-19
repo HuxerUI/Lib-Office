@@ -24,6 +24,9 @@ public:
     std::size_t col;
     std::optional<SlideTextEdit> slide_edit;
     std::optional<OfficeRun> pending_typing_style;
+    std::size_t active_slide = 0;
+    std::optional<std::size_t> primary_element;
+    std::vector<std::size_t> selected_elements;
   };
 
   struct Changes {

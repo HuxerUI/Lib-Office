@@ -1,5 +1,6 @@
 #include "controller/controller_impl.h"
 #include "editor/rich_text.h"
+#include "core/slide_ids.h"
 #include "core/text_util.h"
 #include "core/document_text.h"
 #include "core/video.h"
@@ -17,25 +18,25 @@ void PresentationController::SetActiveSlide(std::size_t slide_index) const {
   if (!impl_->doc || !impl_->doc->AsPresentation()) return;
   if (slide_index >= impl_->doc->AsPresentation()->slides.size()) return;
   if (impl_->active_slide != slide_index) {
-    impl_->active_slide = slide_index;
-    impl_->selected_slide_element.reset();
-    impl_->selected_slide_elements.clear();
-    impl_->anim_preview_playing = false;
-    impl_->anim_preview_elapsed_ms = 0.0;
+    impl_->FocusSlide(slide_index);
     impl_->NotifyUiChanged();
   }
 }
 
 void PresentationController::NextSlide() const {
   if (!impl_->doc || !impl_->doc->AsPresentation()) return;
-  if (impl_->active_slide + 1 < impl_->doc->AsPresentation()->slides.size()) {
-    impl_->active_slide += 1;
-    impl_->NotifyUiChanged();
+  const auto& slides = impl_->doc->AsPresentation()->slides;
+  for (auto i = impl_->active_slide + 1; i < slides.size(); ++i) {
+    if (!impl_->is_presenting || !slides[i].hidden) return SetActiveSlide(i);
   }
 }
 
 void PresentationController::PrevSlide() const {
-  if (impl_->active_slide > 0) { impl_->active_slide -= 1; impl_->NotifyUiChanged(); }
+  if (!impl_->doc || !impl_->doc->AsPresentation()) return;
+  const auto& slides = impl_->doc->AsPresentation()->slides;
+  for (auto i = std::min(impl_->active_slide, slides.size()); i > 0; --i) {
+    if (!impl_->is_presenting || !slides[i - 1].hidden) return SetActiveSlide(i - 1);
+  }
 }
 
 bool PresentationController::ShowSpeakerNotes() const { (void)impl_->ObserveUi(); return impl_->show_speaker_notes; }
@@ -48,7 +49,7 @@ std::optional<std::size_t> PresentationController::AddSlide(std::string title, s
   if (!impl_->doc || !impl_->doc->AsPresentation()) return std::nullopt;
   impl_->PushUndoAndDetach();
   const std::size_t idx = impl_->doc->AddSlide(std::move(title), std::move(body)).value();
-  impl_->active_slide = idx;
+  impl_->FocusSlide(idx);
   impl_->NotifyDocChanged();
   return idx;
 }
@@ -60,10 +61,11 @@ std::optional<std::size_t> PresentationController::DuplicateActiveSlide() const 
   impl_->PushUndoAndDetach();
   auto& slides = impl_->doc->AsPresentation()->slides;
   Slide copy = slides[impl_->active_slide];
+  copy.slide_id = std::to_string(internal::SlideIds(*impl_->doc->AsPresentation()).Next());
   const std::size_t insert_pos = impl_->active_slide + 1;
   slides.insert(slides.begin() + static_cast<std::ptrdiff_t>(insert_pos), std::move(copy));
   for (std::size_t i = 0; i < slides.size(); ++i) slides[i].index = static_cast<std::uint32_t>(i + 1);
-  impl_->active_slide = insert_pos;
+  impl_->FocusSlide(insert_pos);
   impl_->NotifyDocChanged();
   return insert_pos;
 }
@@ -1269,8 +1271,7 @@ bool PresentationController::MoveSlideTo(std::size_t from_index, std::size_t to_
     impl_->RollbackUndoDetach();
     return false;
   }
-  impl_->active_slide = to_index;
-  impl_->selected_slide_element.reset();
+  impl_->FocusSlide(to_index);
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1314,7 +1315,7 @@ bool PresentationController::DeleteActiveSlide() const {
   impl_->PushUndoAndDetach();
   if (!impl_->doc->DeleteSlide(impl_->active_slide)) { impl_->RollbackUndoDetach(); return false; }
   const std::size_t count = impl_->doc->AsPresentation()->slides.size();
-  if (impl_->active_slide >= count) impl_->active_slide = count - 1;
+  impl_->FocusSlide(std::min(impl_->active_slide, count - 1));
   impl_->NotifyDocChanged();
   return true;
 }
@@ -1329,7 +1330,7 @@ bool PresentationController::MoveActiveSlide(int delta) const {
     impl_->RollbackUndoDetach();
     return false;
   }
-  impl_->active_slide = static_cast<std::size_t>(target);
+  impl_->FocusSlide(static_cast<std::size_t>(target));
   impl_->NotifyDocChanged();
   return true;
 }
