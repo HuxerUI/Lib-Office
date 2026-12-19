@@ -1,6 +1,7 @@
 #include "internal/comments.h"
 #include "internal/controller_access.h"
 #include "internal/controller_impl.h"
+#include "internal/rich_text.h"
 #include "internal/document_text.h"
 #include "internal/number_format.h"
 #include "internal/text_util.h"

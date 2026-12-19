@@ -1,5 +1,6 @@
 #include "internal/controller_access.h"
 #include "internal/controller_impl.h"
+#include "internal/rich_text.h"
 #include "internal/document_text.h"
 #include "internal/text_util.h"
 #include "internal/video.h"
@@ -21,79 +22,21 @@ using internal::DocumentText;
 
 using internal::ApplyDeltaEditPreservingRuns;
 using internal::CoalesceRuns;
+using internal::BuildRunPrefix;
+using internal::BuildRunSuffix;
+using internal::MutateRunRange;
+using internal::ParagraphBreakStyle;
+using internal::ReplaceNestedRange;
+using internal::SampleRunAtParagraphOffset;
 using internal::Utf16OffsetToUtf8Byte;
 using internal::Utf8ToUtf16Len;
 
 namespace {
 
-bool SameRunStyle(const OfficeRun& a, const OfficeRun& b) noexcept {
-  return a.bold == b.bold && a.italic == b.italic && a.underline == b.underline &&
-         a.strikethrough == b.strikethrough && a.superscript == b.superscript &&
-         a.subscript == b.subscript && a.monospace == b.monospace && a.hidden == b.hidden &&
-         a.font_family == b.font_family && a.font_size_pt == b.font_size_pt &&
-         a.color_rgb == b.color_rgb && a.highlight == b.highlight &&
-         a.hyperlink == b.hyperlink && a.is_insertion == b.is_insertion &&
-         a.is_deletion == b.is_deletion && a.revision_author == b.revision_author &&
-         a.merge_field == b.merge_field && a.dynamic_field == b.dynamic_field;
-}
-
-template <class Fn>
-void MutateWordRangeRuns(OfficeParagraph& p, std::size_t u16_start, std::size_t u16_end, bool has_range, Fn&& fn) {
-  if (p.runs.empty()) p.runs.push_back(OfficeRun{});
-  const std::string plain = p.PlainText();
-  if (!has_range || plain.empty()) {
-    for (auto& r : p.runs) {
-      if (!r.is_deletion && !r.hidden) fn(r);
-    }
-    CoalesceRuns(p.runs);
-    return;
-  }
-  const std::size_t b_start = Utf16OffsetToUtf8Byte(plain, u16_start);
-  const std::size_t b_end = Utf16OffsetToUtf8Byte(plain, u16_end);
-  if (b_start >= b_end) {
-    return;
-  }
-  std::vector<OfficeRun> next_runs;
-  std::size_t pos = 0;
-  for (const auto& r : p.runs) {
-    if (r.is_deletion || r.hidden) {
-      next_runs.push_back(r);
-      continue;
-    }
-    const std::size_t r_start = pos;
-    const std::size_t r_end = pos + r.text.size();
-    pos = r_end;
-    if (r_end <= b_start || r_start >= b_end) {
-      next_runs.push_back(r);
-      continue;
-    }
-    const std::size_t cut_l = (b_start > r_start) ? (b_start - r_start) : 0;
-    const std::size_t cut_r = (b_end < r_end) ? (b_end - r_start) : r.text.size();
-    if (cut_l > 0) {
-      OfficeRun left = r;
-      left.text = r.text.substr(0, cut_l);
-      next_runs.push_back(std::move(left));
-    }
-    if (cut_r > cut_l) {
-      OfficeRun mid = r;
-      mid.text = r.text.substr(cut_l, cut_r - cut_l);
-      fn(mid);
-      next_runs.push_back(std::move(mid));
-    }
-    if (cut_r < r.text.size()) {
-      OfficeRun right = r;
-      right.text = r.text.substr(cut_r);
-      next_runs.push_back(std::move(right));
-    }
-  }
-  p.runs = std::move(next_runs);
-  CoalesceRuns(p.runs);
-}
-
 template <class Fn>
 void MutateWordRangeRuns(OfficeParagraph& p, const WordSelection& sel, std::size_t block_idx, Fn&& fn) {
   if (!sel.HasRange()) {
-    MutateWordRangeRuns(p, 0, 0, false, std::forward<Fn>(fn));
+    MutateRunRange(p, 0, 0, false, std::forward<Fn>(fn));
     return;
   }
   const auto [sb, so] = sel.OrderedStart();
@@ -102,7 +45,7 @@ void MutateWordRangeRuns(OfficeParagraph& p, const WordSelection& sel, std::size
   const std::size_t u16_len = Utf8ToUtf16Len(p.PlainText());
   const std::size_t local_s = (block_idx == sb) ? std::min(so, u16_len) : 0;
   const std::size_t local_e = (block_idx == eb) ? std::min(eo, u16_len) : u16_len;
-  MutateWordRangeRuns(p, local_s, local_e, true, std::forward<Fn>(fn));
+  MutateRunRange(p, local_s, local_e, true, std::forward<Fn>(fn));
 }
 
 template <class Fn>
@@ -111,7 +54,7 @@ void MutateTableCellUtf16Range(OfficeTableCell& cell, std::size_t u16_start, std
   if (cell.paragraphs.empty()) cell.paragraphs.emplace_back();
   if (!has_range || u16_start >= u16_end) {
     for (auto& p : cell.paragraphs) {
-      MutateWordRangeRuns(p, 0, 0, false, fn);
+      MutateRunRange(p, 0, 0, false, fn);
     }
     return;
   }
@@ -123,29 +66,11 @@ void MutateTableCellUtf16Range(OfficeTableCell& cell, std::size_t u16_start, std
       const std::size_t ls = (u16_start > cursor) ? (u16_start - cursor) : 0;
       const std::size_t le = std::min(u16_end, pend) - cursor;
       if (le > ls) {
-        MutateWordRangeRuns(p, ls, le, true, fn);
+        MutateRunRange(p, ls, le, true, fn);
       }
     }
     cursor = pend + 1;
   }
-}
-
-OfficeRun SampleRunAtParagraphOffset(const OfficeParagraph& p, std::size_t u16_probe) {
-  if (p.runs.empty()) return OfficeRun{};
-  const std::string plain = p.PlainText();
-  const std::size_t probe = Utf16OffsetToUtf8Byte(plain, u16_probe);
-  std::size_t pos = 0;
-  const OfficeRun* last_visible = nullptr;
-  for (const auto& r : p.runs) {
-    if (r.is_deletion || r.hidden) continue;
-    last_visible = &r;
-    const std::size_t r_end = pos + r.text.size();
-    if (probe < r_end) {
-      return r;
-    }
-    pos = r_end;
-  }
-  return last_visible ? *last_visible : p.runs.back();
 }
 
 OfficeRun SampleRunInTableCell(const OfficeTableCell& cell, std::size_t u16_offset) {
@@ -212,7 +137,7 @@ bool MutateSelectedWordBlocks(WordDocument& w, const WordSelection& sel, std::si
         for (auto& row : w.blocks[bi].table.rows) {
           for (auto& cell : row.cells) {
             for (auto& p : cell.paragraphs) {
-              MutateWordRangeRuns(p, 0, 0, false, fn);
+              MutateRunRange(p, 0, 0, false, fn);
               touched = true;
             }
           }
@@ -223,7 +148,7 @@ bool MutateSelectedWordBlocks(WordDocument& w, const WordSelection& sel, std::si
   }
   if (fallback_block >= w.blocks.size()) return false;
   if (w.blocks[fallback_block].kind == BlockKind::Paragraph) {
-    MutateWordRangeRuns(w.blocks[fallback_block].paragraph, 0, 0, false, fn);
+    MutateRunRange(w.blocks[fallback_block].paragraph, 0, 0, false, fn);
     return true;
   }
   if (w.blocks[fallback_block].kind == BlockKind::TextBox) {
@@ -265,224 +190,7 @@ OfficeRun SampleRunAtWordSelection(const OfficeParagraph& p, const WordSelection
   return last_visible ? *last_visible : p.runs.back();
 }
 
-struct RunPrefix {
-  std::vector<OfficeRun> runs;
-  OfficeRun caret_style;
-};
-
-RunPrefix BuildRunPrefix(const OfficeParagraph& paragraph, std::size_t byte_offset, BlockKind kind,
-                         const std::optional<OfficeRun>& pending_style) {
-  RunPrefix prefix;
-  const OfficeRun* style = paragraph.runs.empty() ? nullptr : &paragraph.runs.front();
-  if (kind != BlockKind::TextBox) {
-    for (const auto& run : paragraph.runs) {
-      if (!run.is_deletion && !run.hidden) {
-        style = &run;
-        break;
-      }
-    }
-  }
-
-  std::size_t pos = 0;
-  for (const auto& run : paragraph.runs) {
-    if (run.is_deletion || run.hidden) {
-      prefix.runs.push_back(run);
-      continue;
-    }
-    const auto end = pos + run.text.size();
-    if (end <= byte_offset) {
-      style = &run;
-      prefix.runs.push_back(run);
-    } else if (pos < byte_offset) {
-      style = &run;
-      prefix.runs.push_back(run);
-      prefix.runs.back().text.resize(byte_offset - pos);
-    }
-    pos = end;
-  }
-  if (pending_style) style = &*pending_style;
-  if (style) prefix.caret_style = *style;
-  prefix.caret_style.text.clear();
-  return prefix;
-}
-
-std::vector<OfficeRun> BuildRunSuffix(const OfficeParagraph& paragraph, std::size_t utf16_offset) {
-  const auto byte_offset = Utf16OffsetToUtf8Byte(paragraph.PlainText(), utf16_offset);
-  std::vector<OfficeRun> suffix;
-  std::size_t pos = 0;
-  for (const auto& run : paragraph.runs) {
-    if (run.is_deletion || run.hidden) continue;
-    const auto end = pos + run.text.size();
-    if (pos >= byte_offset) {
-      suffix.push_back(run);
-    } else if (end > byte_offset) {
-      suffix.push_back(run);
-      suffix.back().text.erase(0, byte_offset - pos);
-    }
-    pos = end;
-  }
-  return suffix;
-}
-
-std::pair<std::size_t, std::size_t> LocateParagraph(const std::vector<OfficeParagraph>& paragraphs,
-                                                   std::size_t utf16_offset) {
-  for (std::size_t i = 0; i < paragraphs.size(); ++i) {
-    const auto length = Utf8ToUtf16Len(paragraphs[i].PlainText());
-    if (utf16_offset <= length || i + 1 == paragraphs.size()) return {i, std::min(utf16_offset, length)};
-    utf16_offset -= length + 1;
-  }
-  return {0, 0};
-}
-
-void ReplaceNestedRange(std::vector<OfficeParagraph>& paragraphs, BlockKind kind, std::size_t start,
-                        std::size_t end, std::string_view replacement, const std::optional<OfficeRun>& pending_style) {
-  if (paragraphs.empty()) paragraphs.emplace_back();
-  const auto [first, from] = LocateParagraph(paragraphs, start);
-  const auto [last, to] = LocateParagraph(paragraphs, end);
-  const auto byte_offset = Utf16OffsetToUtf8Byte(paragraphs[first].PlainText(), from);
-  auto [prefix, caret_style] = BuildRunPrefix(paragraphs[first], byte_offset, kind, pending_style);
-  auto suffix = BuildRunSuffix(paragraphs[last], to);
-  const auto lines = internal::SplitWordLines(replacement);
-
-  const auto align = paragraphs[first].align;
-  paragraphs.erase(paragraphs.begin() + static_cast<std::ptrdiff_t>(first + 1),
-                   paragraphs.begin() + static_cast<std::ptrdiff_t>(last + 1));
-  paragraphs.insert(paragraphs.begin() + static_cast<std::ptrdiff_t>(first + 1), lines.size() - 1, OfficeParagraph{});
-  paragraphs[first].runs = std::move(prefix);
-  for (std::size_t i = 0; i < lines.size(); ++i) {
-    auto& paragraph = paragraphs[first + i];
-    if (i > 0 && kind == BlockKind::Table) paragraph.align = align;
-    if (!lines[i].empty()) {
-      paragraph.runs.push_back(caret_style);
-      paragraph.runs.back().text = lines[i];
-    }
-    if (i + 1 == lines.size()) {
-      for (auto& run : suffix) paragraph.runs.push_back(std::move(run));
-    }
-    CoalesceRuns(paragraph.runs);
-  }
-}
-
 } // namespace
-
-namespace internal {
-
-void CoalesceRuns(std::vector<OfficeRun>& runs) {
-  std::vector<OfficeRun> out;
-  out.reserve(runs.size());
-  for (auto& r : runs) {
-    if (r.text.empty()) continue;
-    if (!out.empty() && SameRunStyle(out.back(), r)) {
-      out.back().text += r.text;
-    } else {
-      out.push_back(std::move(r));
-    }
-  }
-  if (out.empty()) {
-    OfficeRun empty_run;
-    if (!runs.empty()) {
-      empty_run = runs.front();
-      empty_run.text.clear();
-    }
-    out.push_back(std::move(empty_run));
-  }
-  runs = std::move(out);
-}
-
-void ApplyDeltaEditPreservingRuns(OfficeParagraph& p, std::string_view new_text) {
-  if (p.runs.empty()) {
-    p.runs.push_back(OfficeRun{.text = std::string(new_text)});
-    return;
-  }
-  if (p.runs.size() == 1) {
-    p.runs.front().text = std::string(new_text);
-    return;
-  }
-  const std::string old_text = p.PlainText();
-  if (old_text == new_text) return;
-
-  // Find longest valid UTF-8 common prefix.
-  std::size_t pref = 0;
-  while (pref < old_text.size() && pref < new_text.size()) {
-    const std::size_t len = Utf8CharLen(static_cast<unsigned char>(old_text[pref]));
-    if (pref + len > old_text.size() || pref + len > new_text.size()) break;
-    if (std::string_view(old_text).substr(pref, len) != new_text.substr(pref, len)) break;
-    pref += len;
-  }
-  // Find longest valid UTF-8 common suffix after prefix.
-  std::size_t old_suf = old_text.size();
-  std::size_t new_suf = new_text.size();
-  while (old_suf > pref && new_suf > pref) {
-    std::size_t ob = old_suf - 1;
-    while (ob > pref && (static_cast<unsigned char>(old_text[ob]) & 0xC0U) == 0x80U) --ob;
-    std::size_t nb = new_suf - 1;
-    while (nb > pref && (static_cast<unsigned char>(new_text[nb]) & 0xC0U) == 0x80U) --nb;
-    const std::size_t olen = old_suf - ob;
-    const std::size_t nlen = new_suf - nb;
-    if (olen != nlen || std::string_view(old_text).substr(ob, olen) != new_text.substr(nb, nlen)) break;
-    old_suf = ob;
-    new_suf = nb;
-  }
-
-  const std::string_view inserted = new_text.substr(pref, new_suf - pref);
-  std::vector<OfficeRun> next_runs;
-  bool inserted_done = false;
-  OfficeRun inherit_style = p.runs.front();
-  for (const auto& r : p.runs) {
-    if (!r.is_deletion && !r.hidden) { inherit_style = r; break; }
-  }
-  std::size_t pos = 0;
-  for (const auto& r : p.runs) {
-    if (r.is_deletion || r.hidden) {
-      next_runs.push_back(r);
-      continue;
-    }
-    const std::size_t r_start = pos;
-    const std::size_t r_end = pos + r.text.size();
-    pos = r_end;
-    if (r_end < pref || (r_end == pref && old_suf > pref)) {
-      inherit_style = r;
-      next_runs.push_back(r);
-      continue;
-    }
-    if (r_start >= old_suf) {
-      if (!inserted_done && !inserted.empty()) {
-        OfficeRun ins = inherit_style;
-        ins.text = std::string(inserted);
-        next_runs.push_back(std::move(ins));
-        inserted_done = true;
-      }
-      next_runs.push_back(r);
-      continue;
-    }
-    inherit_style = r;
-    if (r_start < pref) {
-      OfficeRun left = r;
-      left.text = r.text.substr(0, pref - r_start);
-      next_runs.push_back(std::move(left));
-    }
-    if (!inserted_done && !inserted.empty()) {
-      OfficeRun ins = r;
-      ins.text = std::string(inserted);
-      next_runs.push_back(std::move(ins));
-      inserted_done = true;
-    }
-    if (r_end > old_suf) {
-      OfficeRun right = r;
-      right.text = r.text.substr(old_suf - r_start);
-      next_runs.push_back(std::move(right));
-    }
-  }
-  if (!inserted_done && !inserted.empty()) {
-    OfficeRun ins = inherit_style;
-    ins.text = std::string(inserted);
-    next_runs.push_back(std::move(ins));
-  }
-  p.runs = std::move(next_runs);
-  CoalesceRuns(p.runs);
-}
-
-} // namespace internal
 
 WordLayoutMode WordController::LayoutMode() const { (void)impl_->ObserveUi(); return impl_->word_mode; }
 
@@ -579,7 +287,7 @@ bool ReplaceParagraphRange(internal::ControllerImpl& impl, const WordSelection& 
   const std::string s_plain = p_start.PlainText();
   const std::size_t b_start = Utf16OffsetToUtf8Byte(s_plain, so_raw);
 
-  auto [prefix_runs, caret_style] = BuildRunPrefix(p_start, b_start, BlockKind::Paragraph, impl.pending_typing_style);
+  auto [prefix_runs, caret_style] = BuildRunPrefix(p_start, b_start, ParagraphBreakStyle::Alignment, impl.pending_typing_style);
   std::vector<OfficeRun> suffix_runs;
   if (blocks[eb].kind == BlockKind::Paragraph) {
     suffix_runs = BuildRunSuffix(blocks[eb].paragraph, eo_raw);
@@ -949,7 +657,7 @@ bool WordController::ReplaceTableCellRange(std::size_t block_index, std::size_t 
 
   impl_->PushUndoAndDetach();
   auto& paragraphs = impl_->doc->AsWord()->blocks[block_index].table.rows[row].cells[col].paragraphs;
-  ReplaceNestedRange(paragraphs, BlockKind::Table, u16_s, u16_e, replacement, impl_->pending_typing_style);
+  ReplaceNestedRange(paragraphs, ParagraphBreakStyle::Alignment, u16_s, u16_e, replacement, impl_->pending_typing_style);
   const std::size_t final_u16 = u16_s + internal::WordReplacementUtf16Length(replacement);
   impl_->selected_block = block_index;
   impl_->selected_table_row = row;
@@ -2649,7 +2357,7 @@ bool WordController::ReplaceTextBoxRange(std::size_t block_index, std::size_t ut
 
   impl_->PushUndoAndDetach();
   auto& paragraphs = impl_->doc->AsWord()->blocks[block_index].textbox_paragraphs;
-  ReplaceNestedRange(paragraphs, BlockKind::TextBox, u16_s, u16_e, replacement, impl_->pending_typing_style);
+  ReplaceNestedRange(paragraphs, ParagraphBreakStyle::Default, u16_s, u16_e, replacement, impl_->pending_typing_style);
   const std::size_t final_u16 = u16_s + internal::WordReplacementUtf16Length(replacement);
   impl_->selected_block = block_index;
   impl_->word_selection = WordSelection{block_index, final_u16, final_u16, block_index, final_u16, block_index, final_u16};

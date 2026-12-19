@@ -1,5 +1,6 @@
 #include "test_support.h"
 
+#include "internal/rich_text.h"
 #include "internal/zip.h"
 
 #include <huxerui/paint.h>
@@ -16,6 +17,26 @@ namespace {
 
 const Slide& ActiveSlide(const OfficeController& c) {
   return c.Document()->AsPresentation()->slides[c.Presentation().ActiveSlideIndex()];
+}
+
+TEST_CASE("Paragraph editing preserves mixed runs and inherits slide list formatting", "[presentation][text]") {
+  using namespace huxerui::office::internal;
+  OfficeParagraph original;
+  original.list = ListInfo{.is_ordered = true, .level = 2};
+  original.indent_left_pt = 30;
+  original.runs = {{.text = "A", .east_asia_font = "First"},
+                   {.text = "\U0001F600B", .east_asia_font = "Second"}};
+  std::vector<OfficeParagraph> paragraphs{original};
+  ReplaceNestedRange(paragraphs, ParagraphBreakStyle::Inherit, 3, 3, "\n", {});
+  REQUIRE(paragraphs.size() == 2);
+  CHECK(paragraphs.front().runs.size() == 2);
+  CHECK(paragraphs.back().runs.front().east_asia_font == "Second");
+  CHECK(paragraphs.back().list == original.list);
+  CHECK(paragraphs.back().indent_left_pt == 30);
+  ReplaceNestedRange(paragraphs, ParagraphBreakStyle::SoftBreak, 1, 4, "\n", {});
+  REQUIRE(paragraphs.size() == 1);
+  CHECK(paragraphs.front().PlainText() == "A\nB");
+  CHECK(paragraphs.front().runs.back().east_asia_font == "Second");
 }
 
 void TestSlideDrawingStyles() {

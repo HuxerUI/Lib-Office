@@ -33,10 +33,6 @@ struct UiRev {
   bool operator==(const UiRev&) const = default;
 };
 
-void CoalesceRuns(std::vector<OfficeRun>& runs);
-
-void ApplyDeltaEditPreservingRuns(OfficeParagraph& p, std::string_view new_text);
-
 struct ControllerImpl {
   std::shared_ptr<OfficeDocument> doc;
   std::shared_ptr<OfficePackage> streaming_pkg;

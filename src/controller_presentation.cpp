@@ -1,4 +1,5 @@
 #include "internal/controller_impl.h"
+#include "internal/rich_text.h"
 #include "internal/document_text.h"
 #include "internal/video.h"
 
