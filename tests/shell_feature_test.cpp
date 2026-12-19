@@ -569,6 +569,25 @@ TEST_CASE("Picker cancellation and concurrent edits preserve the unsaved state",
   CHECK(ctrl.IsDirty());
 }
 
+TEST_CASE("PDF and PNG exports replace files atomically on UTF-8 paths", "[shell][save]") {
+  const auto root = std::filesystem::temp_directory_path() / internal::UniqueFileId() / u8"\u56fe\u7247";
+  const File directory(root.u8string());
+  const auto pdf = directory.Child("slides.pdf");
+  const auto png = directory.Child("slide.png");
+  const auto doc = OfficeDocument::CreatePresentation("Slides");
+  REQUIRE(OfficeExporter::ExportPdf(doc, pdf).Succeeded());
+  REQUIRE(png.WriteString("original"));
+  REQUIRE(OfficeExporter::ExportSlideToPng(doc, 0, png, 320, 180).Succeeded());
+  CHECK(pdf.Stat()->size > 100);
+  CHECK(png.Stat()->size > 100);
+  CHECK_FALSE(OfficeExporter::ExportSlideToPng(doc, 0, directory, 320, 180).Succeeded());
+  CHECK_FALSE(OfficeExporter::ExportPdf(doc, directory).Succeeded());
+  CHECK(png.Delete());
+  CHECK(pdf.Delete());
+  CHECK(std::filesystem::remove(root));
+  CHECK(std::filesystem::remove(root.parent_path()));
+}
+
 TEST_CASE("Saving replaces a complete file and cleans up a failed replacement", "[shell][save]") {
   const auto root = std::filesystem::temp_directory_path() /
                     ("office-save-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));

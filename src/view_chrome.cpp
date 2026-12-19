@@ -2,6 +2,7 @@
 
 #include "internal/comments.h"
 #include "internal/controller_access.h"
+#include "internal/temporary_file.h"
 #include "internal/document_text.h"
 #include "internal/paint.h"
 #include "internal/text_util.h"
@@ -30,7 +31,6 @@
 
 #include <algorithm>
 #include <array>
-#include <filesystem>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -3801,6 +3801,7 @@ View OfficePrintPreviewView(OfficeController controller, OfficePalette pal) {
   auto page_idx = UseState<std::size_t>(0);
   auto preview_zoom = UseState<float>(0.85F);
   auto tasks = UseTaskScope();
+  auto app_handle = UseApplication();
   auto owner_win = UseWindow();
   std::shared_ptr<FilePicker> file_picker;
   try {
@@ -3881,7 +3882,7 @@ View OfficePrintPreviewView(OfficeController controller, OfficePalette pal) {
            Border(pal.accent, 1.0F), CornerRadius(6.0F),
            MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center),
            PointerCursor(PointerCursorKind::Hand))
-        .OnClick([controller, file_picker, tasks, portrait_sz, cur_land, eff_m] {
+        .OnClick([controller, file_picker, tasks, portrait_sz, cur_land, eff_m, app_handle] {
           if (!file_picker || !file_picker->CanSaveFiles()) return;
           PdfExportOptions pdf_opts{
               .landscape = cur_land,
@@ -3889,13 +3890,12 @@ View OfficePrintPreviewView(OfficeController controller, OfficePalette pal) {
               .page_height_pt = static_cast<double>(portrait_sz.height),
               .margin_pt = static_cast<double>(eff_m),
           };
-          tasks.Launch([file_picker, controller, pdf_opts]() -> Task<void> {
+          tasks.Launch([file_picker, controller, pdf_opts, app_handle]() -> Task<void> {
             std::string base = controller.DisplayName().empty() ? std::string("document") : controller.DisplayName();
             if (const std::size_t dot = base.find_last_of('.'); dot != std::string::npos) base = base.substr(0, dot);
             const std::string pdf_name = base + ".pdf";
-            std::error_code ec;
-            const auto tmp_path = std::filesystem::temp_directory_path(ec) / ("huxerui_office_pdf_" + pdf_name);
-            File tmp_file(tmp_path.string());
+            TemporaryFile temporary(app_handle.Directories().temporary_directory, "pdf");
+            const auto& tmp_file = temporary.file;
             if (!controller.ExportPdf(tmp_file, pdf_opts).Succeeded()) co_return;
             SaveFileOptions opts{
                 .suggested_name = pdf_name,

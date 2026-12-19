@@ -2690,15 +2690,14 @@ View ClearOfficeAppRoot() {
     });
   };
 
-  auto export_pdf_current = [file_picker, tasks, current, status_toast] {
+  auto export_pdf_current = [file_picker, tasks, current, status_toast, application] {
     std::string base = current.DisplayName().empty() ? std::string("document") : current.DisplayName();
     if (const std::size_t dot = base.find_last_of('.'); dot != std::string::npos) base = base.substr(0, dot);
     const std::string pdf_name = base + ".pdf";
     if (file_picker && file_picker->CanSaveFiles()) {
-      tasks.Launch([file_picker, current, status_toast, pdf_name]() -> Task<void> {
-        std::error_code ec;
-        const auto tmp_path = std::filesystem::temp_directory_path(ec) / ("huxerui_office_pdf_" + pdf_name);
-        File tmp_file(tmp_path.string());
+      tasks.Launch([file_picker, current, status_toast, pdf_name, application]() -> Task<void> {
+        internal::TemporaryFile temporary(application.Directories().temporary_directory, "pdf");
+        const auto& tmp_file = temporary.file;
         auto res = current.ExportPdf(tmp_file);
         if (!res.Succeeded()) {
           status_toast = StatusToast{app::strings::toast_export_failed, OfficeErrorText(res.Error().code)};

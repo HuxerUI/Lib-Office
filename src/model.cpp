@@ -6,12 +6,11 @@
 #include "internal/document_text.h"
 #include "internal/number_format.h"
 #include "internal/formula_engine.h"
+#include "internal/temporary_file.h"
 #include "internal/text_util.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cctype>
-#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <ctime>
@@ -40,35 +39,6 @@ using internal::Utf8CodepointSubstr;
 std::filesystem::path Utf8ToFsPath(const std::string& utf8) {
   return std::filesystem::path(reinterpret_cast<const char8_t*>(utf8.c_str()));
 }
-
-std::string MakeTempSiblingPath(const std::string& dest_path) {
-  static std::atomic<std::uint64_t> seq{0};
-  const auto tick = static_cast<std::uint64_t>(
-      std::chrono::steady_clock::now().time_since_epoch().count());
-  return dest_path + ".huxtmp." + std::to_string(tick) + "." +
-         std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
-}
-
-class PendingWrite {
- public:
-  explicit PendingWrite(const File& destination) : file(MakeTempSiblingPath(destination.Path())) {}
-
-  ~PendingWrite() {
-    if (!committed_) (void)file.Delete();
-  }
-
-  bool Commit(const File& destination) {
-    std::error_code ec;
-    std::filesystem::rename(Utf8ToFsPath(file.Path()), Utf8ToFsPath(destination.Path()), ec);
-    committed_ = !ec;
-    return committed_;
-  }
-
-  const File file;
-
- private:
-  bool committed_ = false;
-};
 
 } // namespace
 
@@ -1340,8 +1310,7 @@ Slide Slide::InterpolateMorph(const Slide& from, const Slide& to, double progres
 OfficeResult<void> OfficeDocument::Save(const File& destination, WriteOptions options) const {
   auto bytes = SaveToBytes(options);
   if (!bytes.Succeeded()) return OfficeResult<void>::Failure(std::move(bytes.Error()));
-  PendingWrite pending(destination);
-  if (destination.Path().empty() || !pending.file.WriteBytes(bytes.Value()) || !pending.Commit(destination)) {
+  if (!internal::WriteAtomically(destination, bytes.Value())) {
     return OfficeResult<void>::Failure(
         {OfficeErrorCode::IoError, "Failed writing OOXML file: " + destination.Path(), {}, std::nullopt});
   }
@@ -1355,9 +1324,13 @@ Task<OfficeResult<void>> OfficeDocument::SaveAsync(File destination,
     return doc.SaveToBytes(opts);
   });
   if (!bytes.Succeeded()) co_return OfficeResult<void>::Failure(std::move(bytes.Error()));
-  PendingWrite pending(destination);
-  if (destination.Path().empty() || !(co_await pending.file.WriteBytesAsync(bytes.Value())) ||
-      !pending.Commit(destination)) {
+  const auto directory = destination.Parent();
+  if (!directory || !(co_await directory->CreateDirectoriesAsync())) {
+    co_return OfficeResult<void>::Failure(
+        {OfficeErrorCode::IoError, "Cannot access destination directory", {}, std::nullopt});
+  }
+  internal::TemporaryFile pending(*directory, "tmp");
+  if (!(co_await pending.file.WriteBytesAsync(bytes.Value())) || !pending.Commit(destination)) {
     co_return OfficeResult<void>::Failure(
         {OfficeErrorCode::IoError, "Failed writing OOXML file asynchronously: " + destination.Path(),
          {}, std::nullopt});

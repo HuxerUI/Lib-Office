@@ -1,6 +1,7 @@
 #include <huxerui/office/view.h>
 
 #include "internal/controller_access.h"
+#include "internal/temporary_file.h"
 #include "internal/document_text.h"
 #include "internal/paint.h"
 #include "internal/video.h"
@@ -29,7 +30,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -265,19 +265,18 @@ View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks 
     });
   };
 
-  auto trigger_export_pdf = [callbacks, file_picker, tasks, controller] {
+  auto trigger_export_pdf = [callbacks, file_picker, tasks, controller, app_handle] {
     if (callbacks.on_export_pdf) {
       callbacks.on_export_pdf();
       return;
     }
     if (!file_picker || !file_picker->CanSaveFiles()) return;
-    tasks.Launch([file_picker, controller]() -> Task<void> {
+    tasks.Launch([file_picker, controller, app_handle]() -> Task<void> {
       std::string base = controller.DisplayName().empty() ? std::string("document") : controller.DisplayName();
       if (const std::size_t dot = base.find_last_of('.'); dot != std::string::npos) base = base.substr(0, dot);
       const std::string pdf_name = base + ".pdf";
-      std::error_code ec;
-      const auto tmp_path = std::filesystem::temp_directory_path(ec) / ("huxerui_office_pdf_" + pdf_name);
-      File tmp_file(tmp_path.string());
+      TemporaryFile temporary(app_handle.Directories().temporary_directory, "pdf");
+      const auto& tmp_file = temporary.file;
       if (!controller.ExportPdf(tmp_file).Succeeded()) co_return;
       SaveFileOptions opts{
           .suggested_name = pdf_name,

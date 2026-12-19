@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <string>
 
 namespace huxerui::office::internal {
@@ -19,9 +20,31 @@ struct TemporaryFile {
       : file(directory.Child("office-" + UniqueFileId() + "." + extension)) {}
   TemporaryFile(const TemporaryFile&) = delete;
   TemporaryFile& operator=(const TemporaryFile&) = delete;
-  ~TemporaryFile() { (void)file.Delete(); }
+  ~TemporaryFile() {
+    if (!committed_) (void)file.Delete();
+  }
+
+  bool Commit(const File& destination) {
+    const auto path = [](const File& value) {
+      return std::filesystem::path(reinterpret_cast<const char8_t*>(value.Path().c_str()));
+    };
+    std::error_code ec;
+    std::filesystem::rename(path(file), path(destination), ec);
+    committed_ = !ec;
+    return committed_;
+  }
 
   const File file;
+
+ private:
+  bool committed_ = false;
 };
+
+inline bool WriteAtomically(const File& destination, const Bytes& bytes) {
+  const auto directory = destination.Parent();
+  if (!directory || !directory->CreateDirectories()) return false;
+  TemporaryFile pending(*directory, "tmp");
+  return pending.file.WriteBytes(bytes) && pending.Commit(destination);
+}
 
 } // namespace huxerui::office::internal

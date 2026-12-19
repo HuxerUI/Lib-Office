@@ -3,6 +3,7 @@
 #include "internal/microtex_backend.h"
 #include "internal/opc.h"
 #include "internal/pdf_assets.h"
+#include "internal/temporary_file.h"
 #include "internal/text_util.h"
 
 #include <mbedtls/aes.h>
@@ -23,13 +24,10 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <iomanip>
 #include <random>
 #include <sstream>
@@ -2959,44 +2957,9 @@ OfficeResult<void> OfficeExporter::ExportPdf(const OfficeDocument& doc,
   auto pdf = ToPdf(doc, options);
   if (!pdf.Succeeded()) return OfficeResult<void>::Failure(pdf.Error());
 
-  const std::filesystem::path target = destination.Path();
-  std::error_code ec;
-  if (target.has_parent_path()) std::filesystem::create_directories(target.parent_path(), ec);
-  const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
-  const std::filesystem::path tmp = target.parent_path() /
-      (target.filename().string() + ".huxpdf." + std::to_string(tick) + ".tmp");
-  {
-    std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-    if (!ofs) {
-      return OfficeResult<void>::Failure(OfficeError{
-          .code = OfficeErrorCode::IoError,
-          .message = "Failed to open temporary file for PDF export",
-      });
-    }
-    if (!pdf.Value().empty()) {
-      ofs.write(reinterpret_cast<const char*>(pdf.Value().data()),
-                static_cast<std::streamsize>(pdf.Value().size()));
-    }
-    ofs.flush();
-    if (!ofs.good()) {
-      std::filesystem::remove(tmp, ec);
-      return OfficeResult<void>::Failure(OfficeError{
-          .code = OfficeErrorCode::IoError,
-          .message = "Failed writing PDF bytes",
-      });
-    }
-  }
-  std::filesystem::rename(tmp, target, ec);
-  if (ec) {
-    std::filesystem::copy_file(tmp, target, std::filesystem::copy_options::overwrite_existing, ec);
-    std::error_code rm_ec;
-    std::filesystem::remove(tmp, rm_ec);
-    if (ec) {
-      return OfficeResult<void>::Failure(OfficeError{
-          .code = OfficeErrorCode::IoError,
-          .message = "Failed committing exported PDF file: " + ec.message(),
-      });
-    }
+  if (!internal::WriteAtomically(destination, pdf.Value())) {
+    return OfficeResult<void>::Failure(
+        {OfficeErrorCode::IoError, "Failed writing PDF file: " + destination.Path(), {}, std::nullopt});
   }
   return OfficeResult<void>::Success();
 }
@@ -3116,24 +3079,9 @@ OfficeResult<void> OfficeExporter::ExportSlideToPng(const OfficeDocument& doc,
                                                     std::uint32_t height_px) {
   auto png = SlideToPng(doc, slide_index, width_px, height_px);
   if (!png.Succeeded()) return OfficeResult<void>::Failure(png.Error());
-  const std::filesystem::path target = destination.Path();
-  std::error_code ec;
-  if (target.has_parent_path()) std::filesystem::create_directories(target.parent_path(), ec);
-  std::ofstream ofs(target, std::ios::binary | std::ios::trunc);
-  if (!ofs) {
-    return OfficeResult<void>::Failure(OfficeError{
-        .code = OfficeErrorCode::IoError,
-        .message = "Failed to open destination PNG file",
-    });
-  }
-  ofs.write(reinterpret_cast<const char*>(png.Value().data()),
-            static_cast<std::streamsize>(png.Value().size()));
-  ofs.flush();
-  if (!ofs.good()) {
-    return OfficeResult<void>::Failure(OfficeError{
-        .code = OfficeErrorCode::IoError,
-        .message = "Failed writing PNG bytes",
-    });
+  if (!internal::WriteAtomically(destination, png.Value())) {
+    return OfficeResult<void>::Failure(
+        {OfficeErrorCode::IoError, "Failed writing PNG file: " + destination.Path(), {}, std::nullopt});
   }
   return OfficeResult<void>::Success();
 }
