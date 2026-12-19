@@ -396,6 +396,123 @@ TEST_CASE_METHOD(FileActions, "A cancelled picker retains the source, while a co
     CHECK(exported->AsWord()->blocks.size() == 2);
   }
 }
+
+TEST_CASE_METHOD(FileActions, "An imported contract, a CSV report and a presentation keep independent save histories",
+                 "[scenario][clear][A11-01][A11-02][A11-03][A11-07]") {
+  const auto original = root.Child("terms.docx");
+  const auto csv = root.Child("table.csv");
+  const auto deck = root.Child("slides.pptx");
+  const auto contract = root.Child("new.docx");
+  const auto report = root.Child("new.xlsx");
+  REQUIRE(OfficeDocument::CreateWord("Old contract").Save(original).Succeeded());
+  REQUIRE(csv.WriteString("Item,Sales\nA,2\nB,4\n"));
+  REQUIRE(OfficeDocument::CreatePresentation("Start").Save(deck).Succeeded());
+  Open(original);
+  Open(csv);
+  Open(deck);
+  Drain();
+  REQUIRE(actions.session.Tabs().size() == 3);
+  const auto a = actions.session.Tabs().at(0);
+  const auto b = actions.session.Tabs().at(1);
+  const auto c = actions.session.Tabs().at(2);
+  int dialogs = 0;
+  actions.save_file = [&](File staged, SaveFileOptions opts) -> Task<SaveFileResult> {
+    ++dialogs;
+    const auto target = opts.suggested_name.ends_with(".docx") ? contract : report;
+    REQUIRE(staged.CopyTo(target));
+    co_return SaveFileResult{true, io::MakeLocalFileReference(target, true)};
+  };
+
+  actions.session.Activate(a.id);
+  const auto word = a.controller.Word();
+  word.SetSelection(0, 0, 3);
+  REQUIRE(word.ReplaceSelection("New"));
+  REQUIRE(word.AddComment("Legal", "Approved"));
+  actions.Save(a.id, true);
+  Finish(a);
+  REQUIRE(word.AddParagraph("Signed"));
+  actions.Save(a.id);
+  Finish(a);
+
+  actions.session.Activate(b.id);
+  const auto sheet = b.controller.Spreadsheet();
+  sheet.SelectRange({{1, 1}, {3, 2}});
+  REQUIRE(sheet.InsertChartFromSelection(ChartKind::Bar));
+  actions.Save(b.id);
+  Finish(b);
+  REQUIRE(sheet.EditCell(3, 2, "37"));
+  actions.Save(b.id);
+  Finish(b);
+
+  actions.session.Activate(c.id);
+  const auto slides = c.controller.Presentation();
+  REQUIRE(slides.DuplicateActiveSlide());
+  REQUIRE(slides.EditActiveSlideTitle("Final"));
+  REQUIRE(slides.EditActiveSlideNotes("Reminder"));
+  slides.SetPresenting(true);
+  Open(report);
+  Drain();
+  REQUIRE(actions.session.Tabs().size() == 3);
+  CHECK(actions.session.Tabs().at(actions.session.ActiveIndex()).id == b.id);
+  actions.session.Activate(c.id);
+  CHECK(slides.IsPresenting());
+  slides.SetPresenting(false);
+  actions.Save(c.id);
+  Finish(c);
+  CHECK(dialogs == 2);
+  for (const auto& tab : actions.session.Tabs()) CHECK_FALSE(tab.controller.IsDirty());
+
+  const auto signed_doc = OfficeDocument::Open(contract);
+  REQUIRE(signed_doc.Succeeded());
+  CHECK(signed_doc->AsWord()->blocks.front().paragraph.PlainText() == "New contract");
+  CHECK(signed_doc->AsWord()->blocks.back().paragraph.PlainText() == "Signed");
+  CHECK(signed_doc->AsWord()->comments.at(0).text == "Approved");
+  const auto original_doc = OfficeDocument::Open(original);
+  REQUIRE(original_doc.Succeeded());
+  CHECK(original_doc->AsWord()->blocks.front().paragraph.PlainText() == "Old contract");
+  const auto book = OfficeDocument::Open(report);
+  REQUIRE(book.Succeeded());
+  const auto& result = book->AsWorkbook()->sheets.at(0);
+  CHECK(result.CellAt(3, 2)->numeric_value == 37);
+  CHECK(result.charts.at(0).values.back() == 37);
+  CHECK(csv.ReadString().Value() == "Item,Sales\nA,2\nB,4\n");
+  const auto pages = OfficeDocument::Open(deck);
+  REQUIRE(pages.Succeeded());
+  REQUIRE(pages->AsPresentation()->slides.size() == 2);
+  CHECK(pages->AsPresentation()->slides.back().title == "Final");
+  CHECK(pages->AsPresentation()->slides.back().NotesText() == "Reminder");
+}
+
+TEST_CASE_METHOD(FileActions, "A password-protected workbook supports unprotecting cells and exporting before direct save",
+                 "[scenario][clear][A11-06]") {
+  auto file = root.Child("locked.xlsx");
+  OfficeController editor(OfficeDocument::CreateWorkbook("Locked"));
+  REQUIRE(editor.Spreadsheet().EditCell(1, 1, "10"));
+  REQUIRE(editor.Spreadsheet().ProtectActiveSheet("sheet"));
+  editor.SetDocumentPassword("file");
+  REQUIRE(editor.Save(file).Succeeded());
+  Open(file);
+  Drain();
+  REQUIRE(actions.pending_unlock->has_value());
+  actions.unlock_pw = TextEditingValue::FromText("file");
+  actions.Unlock();
+  Drain();
+  REQUIRE(actions.session.Tabs().size() == 1);
+  const auto tab = actions.session.Tabs().front();
+  auto grid = tab.controller.Spreadsheet();
+  CHECK_FALSE(grid.EditCell(1, 1, "25"));
+  REQUIRE(grid.UnprotectActiveSheet("sheet"));
+  REQUIRE(grid.EditCell(1, 1, "25"));
+  REQUIRE(tab.controller.ExportPdfToBytes().Succeeded());
+  CHECK(tab.controller.IsDirty());
+  actions.Save(tab.id);
+  Finish(tab);
+  REQUIRE_FALSE(tab.controller.IsDirty());
+  CHECK_FALSE(OfficeDocument::Open(file).Succeeded());
+  const auto opened = OfficeDocument::Open(file, {.open = {.password = "file"}});
+  REQUIRE(opened.Succeeded());
+  CHECK(opened->AsWorkbook()->sheets.at(0).CellAt(1, 1)->numeric_value == 25);
+}
 #endif
 
 TEST_CASE_METHOD(FileActions, "Concurrent Save As completions resolve by tab even when undo intervenes",

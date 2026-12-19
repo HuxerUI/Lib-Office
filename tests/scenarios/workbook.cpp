@@ -450,7 +450,7 @@ TEST_CASE("Quoted TSV survives plain and transposed paste without overwriting th
   CHECK(pasted.CellByRef("B6")->raw_value == "end");
 }
 
-TEST_CASE("CSV import retains padded identifiers without treating a trailing blank as a formula", "[scenario][A02-05][X06-08]") {
+TEST_CASE("CSV import retains padded identifiers without treating a trailing blank as a formula", "[scenario][A02-05][X06-01]") {
   const auto doc = OfficeDocument::OpenCsv("0012,0.25,=1+2,\n", {.interpret_formulas = true});
   REQUIRE(doc.Succeeded());
   const auto& sheet = doc->AsWorkbook()->sheets.at(0);

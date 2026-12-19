@@ -1,4 +1,5 @@
 #include "ui_test_support.h"
+#include "core/temporary_file.h"
 #include "demo/documents.h"
 #include "shell.h"
 
@@ -280,6 +281,158 @@ TEST_CASE("A protected document can be unlocked before the first tab exists", "[
   ui.PressKey(Key::W, {.control = true});
   ui.Pump();
   CHECK(actions.session.Tabs().size() == 1);
+  host.reset();
+}
+
+TEST_CASE("Both locales keep the demo files editable after saving and reopening", "[scenario][clear][A10-01][A10-02][A10-03][A10-04][A10-05][A10-06]") {
+  static std::shared_ptr<Resources> resources;
+  Application application([]() -> View {
+    resources = UseService<Resources>();
+    return Text("Demo files");
+  });
+  const File scratch(std::filesystem::temp_directory_path().u8string());
+  for (auto locale : {"en-US", "zh-CN"}) {
+    CAPTURE(locale);
+    UiTest ui(application, {.viewport = {640, 480}, .resources = {.locale = Locale::FromLanguageTag(locale)},
+                            .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    {
+      internal::TemporaryFile file(scratch, "docx");
+      OfficeController ctrl(BuildDemoWordDoc(*resources));
+      auto word = ctrl.Word();
+      const auto blocks = ctrl.Document()->AsWord()->blocks;
+      const auto control = std::ranges::find_if(blocks, [](const DocumentBlock& block) {
+        return block.kind == BlockKind::ContentControl && block.content_control.kind == ContentControlKind::CheckBox;
+      });
+      const auto math = std::ranges::find_if(blocks, [](const DocumentBlock& block) {
+        return !block.paragraph.math_expressions.empty();
+      });
+      REQUIRE(control != blocks.end());
+      REQUIRE(math != blocks.end());
+      REQUIRE(word.ToggleContentControlCheck(control - blocks.begin()));
+      REQUIRE(word.EditEquation(math - blocks.begin(), 0, "x+2"));
+      REQUIRE(word.ReplyToComment(0, "Review", "Approved"));
+      for (int i = 0; i < 3; ++i) REQUIRE(ctrl.Undo());
+      CHECK(ctrl.Document()->AsWord()->blocks == blocks);
+      REQUIRE(ctrl.Save(file.file).Succeeded());
+      auto copy = OfficeDocument::Open(file.file);
+      REQUIRE(copy.Succeeded());
+      CHECK(copy->Media().size() == 1);
+      auto& reopened = copy->AsWord()->blocks;
+      const auto body = std::ranges::find_if(reopened, [](const DocumentBlock& block) {
+        return block.kind == BlockKind::Paragraph && !block.paragraph.runs.empty() && !block.paragraph.heading_level;
+      });
+      REQUIRE(body != reopened.end());
+      REQUIRE(copy->SetParagraphText(body - reopened.begin(), "Edited"));
+      CHECK(body->paragraph.PlainText() == "Edited");
+    }
+    {
+      internal::TemporaryFile file(scratch, "xlsx");
+      OfficeController ctrl(BuildDemoWorkbook(*resources));
+      auto sheet = ctrl.Spreadsheet();
+      const auto total = [](const Workbook& book) {
+        const auto& pivot = book.sheets.at(4);
+        const auto& report = pivot.pivot_tables.at(0);
+        const auto* value = pivot.CellAt(report.target_row + report.last_row_count - 1,
+                                         report.target_col + report.last_col_count - 1);
+        REQUIRE(value);
+        return value->numeric_value.value();
+      };
+      const auto& initial = *ctrl.Document()->AsWorkbook();
+      const auto before = total(initial);
+      const auto amount = initial.sheets.at(3).CellAt(5001, 4)->numeric_value.value();
+      const auto status = resources->GetString(app::strings::demo_sheet_exceed);
+      unsigned row = 4;
+      while (row <= 13 && initial.sheets.at(0).CellAt(row, 10)->raw_value == status) ++row;
+      REQUIRE(row <= 13);
+      sheet.SetActiveSheet(0);
+      REQUIRE(sheet.EditCell(row, 10, status));
+      CHECK(ctrl.Document()->AsWorkbook()->sheets.at(0).CellAt(21, 2)->numeric_value == 6);
+      sheet.SetActiveSheet(3);
+      REQUIRE(sheet.EditCell(5001, 4, std::to_string(amount + 100)));
+      REQUIRE(sheet.RefreshAllPivotTables() == 1);
+      CHECK(total(*ctrl.Document()->AsWorkbook()) == before + 100);
+      REQUIRE(ctrl.Save(file.file).Succeeded());
+      const auto opened = OfficeDocument::Open(file.file);
+      REQUIRE(opened.Succeeded());
+      CHECK(total(*opened->AsWorkbook()) == before + 100);
+      CHECK(opened->AsWorkbook()->sheets.at(0).CellAt(21, 2)->numeric_value == 6);
+    }
+    {
+      internal::TemporaryFile file(scratch, "pptx");
+      OfficeController ctrl(BuildDemoDeck(*resources));
+      auto deck = ctrl.Presentation();
+      deck.SetActiveSlide(2);
+      const auto& elements = ctrl.Document()->AsPresentation()->slides.at(2).elements;
+      const auto found = std::ranges::find_if(elements, [](const SlideElement& el) { return el.smart_art.has_value(); });
+      REQUIRE(found != elements.end());
+      const auto index = found - elements.begin();
+      REQUIRE(deck.EditSmartArtNode(index, 0, "Edited node"));
+      REQUIRE(deck.EditActiveSlideNotes("New notes"));
+      REQUIRE(ctrl.Save(file.file).Succeeded());
+      const auto opened = OfficeDocument::Open(file.file);
+      REQUIRE(opened.Succeeded());
+      const auto& page = opened->AsPresentation()->slides.at(2);
+      CHECK(page.NotesText() == "New notes");
+      REQUIRE(page.elements.at(index).smart_art);
+      CHECK(page.elements.at(index).smart_art->nodes.at(0).text == "Edited node");
+      ctrl.Load(opened.Value());
+      deck.SetActiveSlide(2);
+      REQUIRE(deck.EditSmartArtNode(index, 0, "Edited again"));
+      REQUIRE(ctrl.Undo());
+      CHECK_FALSE(ctrl.IsDirty());
+    }
+    resources.reset();
+  }
+}
+
+TEST_CASE("Shell shortcuts follow the active format and respect modal dialogs",
+          "[scenario][clear][A05-07][A07-01][A07-02][A07-04][A10-07]") {
+  static std::optional<DocumentActions> host;
+  Application application([]() -> View {
+    host = UseDocumentActions();
+    if (host->session.Tabs().empty()) host->Create(DocumentFormat::Docx);
+    return OfficeShell(*host, ShellPanels{UseState(false), UseState(false), UseState(false)});
+  }, {.show_debug_overlay = false, .application_hooks = {office::Install, InstallFileActivation}});
+  UiTest ui(application, {.viewport = {1280, 740}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const auto actions = *host;
+  const auto session = actions.session;
+  const auto first = session.Tabs().front();
+  REQUIRE(first.controller.Word().AddParagraph("Kept across tabs"));
+  for (auto format : {DocumentFormat::Docx, DocumentFormat::Xlsx, DocumentFormat::Pptx}) {
+    if (format != DocumentFormat::Docx) actions.Create(format);
+    ui.Pump();
+    const auto count = session.Tabs().size();
+    ui.PressKey(Key::N, {.control = true});
+    ui.Pump();
+    REQUIRE(session.Tabs().size() == count + 1);
+    CHECK(session.Tabs().at(session.ActiveIndex()).controller.Format() == format);
+    ui.PressKey(Key::W, {.control = true});
+    ui.Pump();
+    REQUIRE(session.Tabs().size() == count);
+  }
+  actions.pending_unlock = PendingUnlock{.name = "locked.docx"};
+  ui.Pump();
+  for (auto key : {Key::N, Key::W, Key::F5}) {
+    ui.PressKey(key, {.control = key != Key::F5});
+    ui.Pump();
+    REQUIRE(session.Tabs().size() == 3);
+    CHECK_FALSE(session.Tabs().back().controller.Presentation().IsPresenting());
+  }
+  ui.PressKey(Key::Escape);
+  ui.Pump();
+  CHECK_FALSE(actions.WaitingForFile());
+  session.Activate(first.id);
+  ui.Pump();
+  ui.PressKey(Key::W, {.control = true});
+  ui.Pump();
+  CHECK(session.Closing().target == CloseTarget::Tab);
+  ui.PressKey(Key::Escape);
+  ui.Pump();
+  CHECK(session.Closing().target == CloseTarget::None);
+  REQUIRE(first.controller.Undo());
+  CHECK_FALSE(first.controller.IsDirty());
   host.reset();
 }
 
