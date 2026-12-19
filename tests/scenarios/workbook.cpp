@@ -207,6 +207,7 @@ TEST_CASE("Sort and filter permissions are independent", "[scenario][X02-06]") {
     grid.SelectCell(1, 1);
     REQUIRE(grid.ProtectActiveSheet("guard", sort, !sort));
     CHECK(grid.SortActiveSheetByColumn(true) == sort);
+    CHECK(grid.SortActiveSheetMultiColumn(1, true, 2, false) == sort);
     CHECK(grid.ApplyColumnFilter(1, {"A"}) == !sort);
     CHECK_FALSE(grid.UnprotectActiveSheet("wrong"));
     REQUIRE(grid.UnprotectActiveSheet("guard"));
@@ -500,6 +501,69 @@ TEST_CASE("Filtering skips hidden rows for copy and cut without shifting formula
   CHECK_FALSE(cut.CellAt(2, 2));
   REQUIRE(ctrl.Undo());
   CHECK(ctrl.Document()->AsWorkbook()->sheets.at(0).CellAt(2, 2)->numeric_value == 1);
+}
+
+TEST_CASE("Sorted records retain relative formulas, fixed references, comments and stable duplicate keys",
+          "[scenario][spreadsheet][X02-03][C05-07]") {
+  auto data = OfficeDocument::OpenCsv("Key,Amount\nB,10\nA,20\nA,30\n,50\n");
+  REQUIRE(data.Succeeded());
+  OfficeController ctrl(data.Value());
+  auto grid = ctrl.Spreadsheet();
+  for (unsigned row = 2; row <= 5; ++row) REQUIRE(grid.EditCell(row, 3, "=B" + std::to_string(row) + "+$B$5"));
+  grid.SelectCell(2, 1);
+  REQUIRE(grid.SetActiveCellComment("User", "B comment"));
+  REQUIRE(grid.SetActiveCellFillColor("123456"));
+  REQUIRE(grid.SortActiveSheetByColumn(true));
+  REQUIRE(grid.RenameActiveSheet("Sorted"));
+  const auto bytes = ctrl.SaveToBytes();
+  REQUIRE(bytes.Succeeded());
+  const auto copy = OfficeDocument::Open(bytes.Value());
+  REQUIRE(copy.Succeeded());
+  const auto& sheet = copy->AsWorkbook()->sheets.at(0);
+  CHECK(sheet.CellAt(2, 2)->numeric_value == 20);
+  CHECK(sheet.CellAt(3, 2)->numeric_value == 30);
+  CHECK(sheet.CellAt(4, 2)->numeric_value == 10);
+  CHECK(sheet.CellAt(4, 1)->comment == "B comment");
+  CHECK(sheet.CellAt(4, 1)->fill_rgb == "123456");
+  CHECK(sheet.CellAt(4, 3)->formula == "B4+$B$5");
+  CHECK(sheet.CellAt(4, 3)->numeric_value == 60);
+}
+
+TEST_CASE("Filtering, sorting and deduplication undo as separate operations", "[scenario][spreadsheet][X02-04]") {
+  auto data = OfficeDocument::OpenCsv("Key,Amount\nB,3\nA,2\nA,2\nB,4\n");
+  REQUIRE(data.Succeeded());
+  OfficeController ctrl(data.Value());
+  auto grid = ctrl.Spreadsheet();
+  REQUIRE(grid.ApplyColumnFilter(1, {"A"}));
+  const auto filtered = ctrl.Document()->AsWorkbook()->sheets.front().rows;
+  REQUIRE(grid.SortActiveSheetMultiColumn(1, true, 2, false));
+  const auto sorted = ctrl.Document()->AsWorkbook()->sheets.front().rows;
+  REQUIRE(grid.RemoveDuplicateRows() == 1);
+  CHECK(ctrl.Document()->AsWorkbook()->sheets.front().rows.size() == 4);
+  REQUIRE(ctrl.Undo());
+  CHECK(ctrl.Document()->AsWorkbook()->sheets.front().rows == sorted);
+  REQUIRE(ctrl.Undo());
+  CHECK(ctrl.Document()->AsWorkbook()->sheets.front().rows == filtered);
+  REQUIRE(ctrl.Undo());
+  CHECK(ctrl.Document()->AsWorkbook()->sheets.front().rows == data->AsWorkbook()->sheets.front().rows);
+  CHECK_FALSE(ctrl.IsDirty());
+}
+
+TEST_CASE("Pasted formulas preserve quoted sheet names and invalidate references beyond the first row",
+          "[scenario][spreadsheet][X02-02]") {
+  OfficeController ctrl(OfficeDocument::CreateWorkbook());
+  auto grid = ctrl.Spreadsheet();
+  REQUIRE(grid.RenameActiveSheet("Q1"));
+  REQUIRE(grid.EditCell(1, 1, "10"));
+  REQUIRE(grid.EditCell(2, 2, "='Q1'!A1+$A$1"));
+  grid.SelectCell(2, 2);
+  const auto formula = ctrl.CopySelectionText();
+  grid.SelectCell(3, 2);
+  REQUIRE(grid.PasteSpecial(formula, PasteMode::Formulas));
+  CHECK(ctrl.Document()->AsWorkbook()->sheets[0].CellAt(3, 2)->formula == "'Q1'!A2+$A$1");
+  grid.SelectCell(1, 2);
+  REQUIRE(grid.PasteSpecial(formula, PasteMode::Formulas));
+  CHECK(ctrl.Document()->AsWorkbook()->sheets[0].CellAt(1, 2)->formula.find("#REF!") != std::string::npos);
 }
 
 } // namespace

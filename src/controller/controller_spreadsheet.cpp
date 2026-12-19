@@ -327,8 +327,10 @@ void ReindexRows(Worksheet& sheet, std::vector<SheetRow>& rows, std::uint32_t fi
   for (auto& row : rows) {
     while (blank_rows.contains(next)) ++next;
     if (auto it = destinations.find(row.row_index); it != destinations.end()) it->second = next;
+    const int offset = static_cast<int>(next) - static_cast<int>(row.row_index);
     row.row_index = next++;
     for (auto& cell : row.cells) {
+      if (offset && !cell.formula.empty()) cell.formula = internal::ShiftFormulaReferences(cell.formula, offset, 0);
       cell.row = row.row_index;
       cell.ref = CellAddress::Format(cell.row, cell.col);
     }
@@ -1458,66 +1460,15 @@ bool SpreadsheetController::InsertColumnAtSelection() const {
 }
 
 bool SpreadsheetController::SortActiveSheetByColumn(bool ascending) const {
-  if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
-  if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
-  const auto& prot = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection;
-  if (prot.enabled && !prot.allow_sort) return false;
-  impl_->PushUndoAndDetach();
-  auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
-  const std::uint32_t sort_col = impl_->active_cell.anchor_col;
-
-  std::vector<SheetRow> header_rows;
-  std::vector<SheetRow> data_rows;
-  for (auto& r : ws.rows) {
-    if (r.row_index <= 1) header_rows.push_back(std::move(r));
-    else data_rows.push_back(std::move(r));
-  }
-  auto cell_of = [sort_col](const SheetRow& r) -> const OfficeCell* {
-    for (const auto& c : r.cells) if (c.col == sort_col) return &c;
-    return nullptr;
-  };
-  auto compare_cells = [](const OfficeCell* ca, const OfficeCell* cb, bool asc) -> int {
-    const auto cell_rank = [](const OfficeCell* c) -> int {
-      if (!c) return 3;
-      if (c->numeric_value.has_value()) return std::isnan(*c->numeric_value) ? 2 : 0;
-      if (c->DisplayText().empty()) return 3;
-      return 1;
-    };
-    const int ra = cell_rank(ca);
-    const int rb = cell_rank(cb);
-    if (ra != rb) {
-      if (ra == 3) return 1;
-      if (rb == 3) return -1;
-      return asc ? (ra < rb ? -1 : 1) : (ra < rb ? 1 : -1);
-    }
-    if (ra == 3 || ra == 2) return 0;
-    if (ra == 0) {
-      if (*ca->numeric_value < *cb->numeric_value) return asc ? -1 : 1;
-      if (*ca->numeric_value > *cb->numeric_value) return asc ? 1 : -1;
-      return 0;
-    }
-    const std::string_view sa = ca->DisplayText();
-    const std::string_view sb = cb->DisplayText();
-    if (sa < sb) return asc ? -1 : 1;
-    if (sa > sb) return asc ? 1 : -1;
-    return 0;
-  };
-  std::stable_sort(data_rows.begin(), data_rows.end(), [&](const SheetRow& a, const SheetRow& b) {
-    return compare_cells(cell_of(a), cell_of(b), ascending) < 0;
-  });
-  ReindexRows(ws, data_rows, 2);
-  ws.rows.clear();
-  for (auto& hr : header_rows) ws.rows.push_back(std::move(hr));
-  for (auto& dr : data_rows) ws.rows.push_back(std::move(dr));
-  ws.RecalculateFormulas(impl_->doc->AsWorkbook());
-  impl_->NotifyDocChanged();
-  return true;
+  return SortActiveSheetMultiColumn(impl_->active_cell.anchor_col, ascending, 0, false);
 }
 
 bool SpreadsheetController::SortActiveSheetMultiColumn(std::uint32_t primary_col, bool primary_asc,
                                                        std::uint32_t secondary_col, bool secondary_asc) const {
   if (!impl_->doc || !impl_->doc->AsWorkbook()) return false;
   if (impl_->active_sheet >= impl_->doc->AsWorkbook()->sheets.size()) return false;
+  const auto& protection = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet].protection;
+  if (protection.enabled && !protection.allow_sort) return false;
   if (primary_col == 0) return false;
   impl_->PushUndoAndDetach();
   auto& ws = impl_->doc->AsWorkbook()->sheets[impl_->active_sheet];
@@ -1569,7 +1520,7 @@ bool SpreadsheetController::SortActiveSheetMultiColumn(std::uint32_t primary_col
   ws.rows.clear();
   for (auto& hr : header_rows) ws.rows.push_back(std::move(hr));
   for (auto& dr : data_rows) ws.rows.push_back(std::move(dr));
-  ws.RecalculateFormulas(impl_->doc->AsWorkbook());
+  impl_->doc->AsWorkbook()->RecalculateFormulas();
   impl_->NotifyDocChanged();
   return true;
 }
@@ -2392,57 +2343,6 @@ bool SpreadsheetController::SetActiveCellComment(std::string author, std::string
 
 namespace {
 
-std::string ShiftFormulaForPaste(std::string_view formula, int dr, int dc) {
-  if (dr == 0 && dc == 0) return std::string(formula);
-  std::string out;
-  out.reserve(formula.size() + 8);
-  bool in_str = false;
-  std::size_t i = 0;
-  while (i < formula.size()) {
-    if (formula[i] == '"') {
-      in_str = !in_str;
-      out.push_back(formula[i++]);
-      continue;
-    }
-    if (in_str) {
-      out.push_back(formula[i++]);
-      continue;
-    }
-    const bool prev_ident = (i > 0 && (std::isalnum(static_cast<unsigned char>(formula[i - 1])) ||
-                                       formula[i - 1] == '_' || formula[i - 1] == '.'));
-    if (!prev_ident && (std::isalpha(static_cast<unsigned char>(formula[i])) || formula[i] == '$')) {
-      std::size_t p = i;
-      const bool abs_col = (p < formula.size() && formula[p] == '$');
-      if (abs_col) ++p;
-      const std::size_t col_start = p;
-      while (p < formula.size() && std::isalpha(static_cast<unsigned char>(formula[p]))) ++p;
-      const std::size_t col_len = p - col_start;
-      const bool abs_row = (p < formula.size() && formula[p] == '$');
-      if (abs_row) ++p;
-      const std::size_t row_start = p;
-      while (p < formula.size() && std::isdigit(static_cast<unsigned char>(formula[p]))) ++p;
-      const std::size_t row_len = p - row_start;
-      const bool is_func = (p < formula.size() && formula[p] == '(');
-      const bool next_ident = (p < formula.size() && (std::isalnum(static_cast<unsigned char>(formula[p])) ||
-                                                      formula[p] == '_'));
-      if (col_len >= 1 && col_len <= 3 && row_len >= 1 && !is_func && !next_ident) {
-        if (auto parsed = CellAddress::Parse(formula.substr(i, p - i))) {
-          const int nr = abs_row ? static_cast<int>(parsed->row) : std::max(1, static_cast<int>(parsed->row) + dr);
-          const int nc = abs_col ? static_cast<int>(parsed->col) : std::max(1, static_cast<int>(parsed->col) + dc);
-          if (abs_col) out.push_back('$');
-          out += CellAddress::ColumnToLetters(static_cast<std::uint32_t>(nc));
-          if (abs_row) out.push_back('$');
-          out += std::to_string(nr);
-          i = p;
-          continue;
-        }
-      }
-    }
-    out.push_back(formula[i++]);
-  }
-  return out;
-}
-
 std::vector<std::vector<std::string>> SplitTsvGrid(std::string_view text) {
   std::vector<std::vector<std::string>> rows;
   std::vector<std::string> fields;
@@ -2511,7 +2411,7 @@ bool internal::ControllerImpl::PasteCopiedSheetRange(std::optional<PasteMode> mo
         if (mode != PasteMode::Values && !src->formula.empty()) {
           const int dr = static_cast<int>(row) - static_cast<int>(src->row);
           const int dc = static_cast<int>(col) - static_cast<int>(src->col);
-          ws.SetCellInput(row, col, "=" + ShiftFormulaForPaste(src->formula, dr, dc));
+          ws.SetCellInput(row, col, "=" + ShiftFormulaReferences(src->formula, dr, dc));
         } else if (src->type == CellValueType::String ||
                    (!src->formula.empty() && !src->numeric_value && !src->bool_value)) {
           auto* dst = EnsureSheetCell(ws, row, col);
