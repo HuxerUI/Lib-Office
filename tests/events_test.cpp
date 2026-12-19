@@ -1210,10 +1210,147 @@ TEST_CASE("Merged slide cells edit in place without flattening runs", "[ui][pres
   CHECK(cell.paragraphs.back().PlainText() == "More");
   CHECK(table().rows[1].cells[1].PlainText() == "Keep");
   CHECK(table().rows[0].cells[1].is_merged_continuation);
+  const auto bytes = editor.SaveToBytes();
+  REQUIRE(bytes.Succeeded());
+  const auto reopened = OfficeDocument::Open(bytes.Value());
+  REQUIRE(reopened.Succeeded());
+  const auto& elements = reopened->AsPresentation()->slides.front().elements;
+  auto it = std::find_if(elements.begin(), elements.end(), [](const auto& el) { return el.table.has_value(); });
+  REQUIRE(it != elements.end());
+  const auto& restored = it->table->rows.front().cells.front();
+  CHECK(restored.col_span == 2);
+  REQUIRE(restored.paragraphs.size() == 2);
+  CHECK(restored.paragraphs.front().PlainText() == "One Two!");
+  CHECK(restored.paragraphs.front().runs.front().bold);
+  CHECK(restored.paragraphs.front().runs.back().italic);
+  CHECK(restored.paragraphs.back().PlainText() == "More");
   ui.PressKey(Key::Z, {.control = true});
   ui.Pump();
   REQUIRE(ui.ActiveTextInput());
   CHECK(table().rows.front().cells.front().paragraphs.back().PlainText().empty());
+}
+
+TEST_CASE("Touch editing near resize handles survives pan and zoom", "[ui][presentation][slide_text]") {
+  Application app(RichSlideStage);
+  UiTest ui(app, {.viewport = {440, 360}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  editor.SetThemeMode(OfficeThemeMode::Dark);
+  ui.Pump();
+  auto point = [&](float x) {
+    const auto bounds = ui.Find(UiSelector::Key("office.slide.stage")).One().bounds;
+    const auto scale = bounds.width / static_cast<float>(editor.Document()->AsPresentation()->slide_width_pt);
+    return Point{bounds.x + x * scale, bounds.y + 210 * scale};
+  };
+  auto tap = [&](float x) {
+    INFO("Touch at " << point(x).x << ", " << point(x).y);
+    ui.TapAt(point(x), {.device_kind = PointerDeviceKind::Touch});
+    ui.Pump();
+  };
+  tap(91);
+  tap(91);
+  REQUIRE(ui.ActiveTextInput());
+  CHECK(ui.ActiveTextInput()->selection.active == 0);
+  tap(500);
+  REQUIRE(ui.ActiveTextInput());
+  CHECK(ui.ActiveTextInput()->selection.active == 10);
+  editor.SetZoom(1.4F);
+  ui.Pump();
+  // The viewport applies its scroll anchor once the resized stage has been measured.
+  ui.Pump(std::chrono::milliseconds(16));
+  REQUIRE(ui.ActiveTextInput());
+  CHECK(ui.ActiveTextInput()->selection.active == 10);
+  tap(118);
+  REQUIRE(ui.ActiveTextInput());
+  const auto first_tap = ui.ActiveTextInput()->selection;
+  CHECK(first_tap.active > 0);
+  CHECK(first_tap.active < 5);
+  tap(118);
+  REQUIRE(ui.ActiveTextInput());
+  CAPTURE(first_tap.anchor, first_tap.active, ui.ActiveTextInput()->selection.anchor, ui.ActiveTextInput()->selection.active);
+  CHECK(ui.ActiveTextInput()->selection.Range() == TextRange{0, 5});
+  const auto before_pan = point(400);
+  ui.Drag(point(400), point(200), {.segments = 5, .pointer = {.device_kind = PointerDeviceKind::Touch}});
+  ui.Pump();
+  REQUIRE(ui.ActiveTextInput());
+  CHECK_FALSE(editor.CanUndo());
+  CHECK(point(400).x < before_pan.x);
+  CHECK(editor.Document()->AsPresentation()->slides.front().elements.front().x_pt == 80);
+  CHECK_FALSE(ui.CaptureSnapshot().ToString().empty());
+  editor.Presentation().SetPresenting(true);
+  ui.Pump();
+  CHECK_FALSE(ui.ActiveTextInput());
+}
+
+TEST_CASE("Slide input batches preserve scalar boundaries, composition and history", "[ui][presentation][slide_text]") {
+  Application app(RichSlideStage);
+  UiTest ui(app, {.viewport = {1020, 620}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const auto bounds = ui.Find(UiSelector::Key("office.slide.stage")).One().bounds;
+  const float scale = bounds.width / static_cast<float>(editor.Document()->AsPresentation()->slide_width_pt);
+  ui.TapAt({bounds.x + 200 * scale, bounds.y + 210 * scale});
+  ui.PressKey(Key::F2);
+  ui.Pump();
+  auto title = [] { return editor.Document()->AsPresentation()->slides.front().title; };
+  auto send = [&](std::vector<TextInputCommand> commands, TextInputResultCode expected = TextInputResultCode::Ok) {
+    REQUIRE(ui.ActiveTextInput());
+    const auto result = ui.SendTextInput({ui.ActiveTextInput()->session_id, std::move(commands)});
+    REQUIRE(result.result_code == expected);
+    ui.Pump();
+  };
+  using Kind = TextInputCommandKind;
+  send({{.kind = Kind::CommitText, .text = "invalid"},
+        {.kind = Kind::SetSelection, .selection_after = TextSelection{99, 99}}}, TextInputResultCode::Rejected);
+  CHECK(title() == "Alpha Beta");
+  CHECK_FALSE(editor.CanUndo());
+  send({{.kind = Kind::SetSelection, .selection_after = TextSelection{2, 2}},
+        {.kind = Kind::CommitText, .text = "\U0001F600"}});
+  CHECK(title() == "Al\U0001F600pha Beta");
+  send({{.kind = Kind::DeleteSurrounding, .delete_before = 1}}, TextInputResultCode::Rejected);
+  CHECK(title() == "Al\U0001F600pha Beta");
+  send({{.kind = Kind::DeleteSurrounding, .delete_before = 1, .delete_unit = TextInputUnit::UnicodeCodePoint}});
+  CHECK(title() == "Alpha Beta");
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  send({{.kind = Kind::DeleteSurrounding, .delete_before = 2}});
+  CHECK(title() == "Alpha Beta");
+  send({{.kind = Kind::SetSelection, .selection_after = TextSelection{4, 2}},
+        {.kind = Kind::DeleteSurrounding, .delete_before = 1, .delete_after = 1}});
+  CHECK(title() == "Aph Beta");
+  CHECK(ui.ActiveTextInput()->selection == TextSelection{3, 1});
+  ui.PressKey(Key::Z, {.control = true});
+  ui.Pump();
+  CHECK(title() == "Alpha Beta");
+  send({{.kind = Kind::UpdateComposition, .target = TextRange{0, 5}, .text = "zhong"}});
+  CHECK(title() == "Alpha Beta");
+  send({{.kind = Kind::UpdateComposition, .coordinate_space = TextInputCoordinateSpace::Composition,
+         .target = TextRange{0, 5}, .text = "\u4e2d"},
+        {.kind = Kind::FinishComposition}});
+  CHECK(title() == "\u4e2d Beta");
+  REQUIRE(editor.PasteTextAtSelection("A"));
+  ui.Pump();
+  ui.PressKey(Key::Enter, {.shift = true});
+  ui.Pump();
+  REQUIRE(internal::ControllerAccess::FormatSlideText(editor, internal::SlideTextToggle::Bullets));
+  REQUIRE(internal::ControllerAccess::FormatSlideText(editor, internal::SlideTextToggle::None,
+                                                       {.align = ParagraphAlign::Right}));
+  ui.Pump();
+  const auto bytes = editor.SaveToBytes();
+  REQUIRE(bytes.Succeeded());
+  const auto reopened = OfficeDocument::Open(bytes.Value());
+  REQUIRE(reopened.Succeeded());
+  REQUIRE(reopened->AsPresentation());
+  const auto& slide = reopened->AsPresentation()->slides.front();
+  REQUIRE_FALSE(slide.elements.empty());
+  const auto& paragraphs = slide.elements.front().paragraphs;
+  REQUIRE(paragraphs.size() == 1);
+  CHECK(paragraphs.front().PlainText() == "\u4e2dA\n Beta");
+  CHECK(paragraphs.front().list.has_value());
+  CHECK(paragraphs.front().align == ParagraphAlign::Right);
+  REQUIRE_FALSE(paragraphs.front().runs.empty());
+  CHECK(paragraphs.front().runs.front().bold);
+  CHECK(paragraphs.front().runs.front().color_rgb == "115599");
+  CHECK(paragraphs.front().runs.back().italic);
+  CHECK(paragraphs.front().runs.back().hyperlink == "#guide");
 }
 
 void TestPptInlineEditCaretClickAndTypingRegression() {

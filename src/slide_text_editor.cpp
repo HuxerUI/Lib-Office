@@ -6,6 +6,7 @@
 #include <huxerui/clipboard.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <numbers>
 
@@ -269,6 +270,7 @@ TextOffset SlideTextLayout::AdjacentOffset(TextOffset offset, bool forward) cons
 TextRange SlideTextLayout::LineRange(TextPosition position) const {
   const auto& p = At(position.offset);
   position.offset = std::clamp(position.offset, p.start, p.end) - p.start + p.marker;
+  if (p.layout.Lines().empty()) return {p.start, p.end};
   const auto line = p.layout.Lines()[p.layout.LineIndex(position)].range;
   return {std::max(p.start, line.start + p.start - p.marker), line.end + p.start - p.marker};
 }
@@ -439,6 +441,10 @@ void SlideTextClient::CancelComposition() {
 bool SlideTextClient::Apply(const TextInputCommand& cmd) {
   const auto sel = Selection();
   auto target = cmd.target.value_or(composition_ ? composition_->current : sel.Range());
+  if (cmd.kind == TextInputCommandKind::BeginComposition && composition_) return false;
+  if (cmd.kind == TextInputCommandKind::CommitText && composition_ && cmd.target) return false;
+  if (cmd.kind == TextInputCommandKind::UpdateComposition && composition_ && cmd.target &&
+      cmd.coordinate_space != TextInputCoordinateSpace::Composition) return false;
   if (cmd.target && cmd.coordinate_space == TextInputCoordinateSpace::Composition) {
     if (!composition_ || target.start < 0 || target.end > composition_->current.end - composition_->current.start) return false;
     target.start += composition_->current.start;
@@ -462,7 +468,7 @@ bool SlideTextClient::Apply(const TextInputCommand& cmd) {
                            cmd.text, ControllerAccess::SlideEdit(controller_)->typing_style);
         const auto end = target.start + static_cast<TextOffset>(WordReplacementUtf16Length(cmd.text));
         composition_->current.end += end - target.end;
-        composition_->selection = {end, end};
+        composition_->selection = {composition_->current.end, composition_->current.end};
         layout_->Reflow(composition_->paragraphs);
         ++content_revision_;
       }
@@ -479,25 +485,61 @@ bool SlideTextClient::Apply(const TextInputCommand& cmd) {
       if (composition_) {
         const auto range = composition_->original;
         const auto current = composition_->current;
-        const auto preview = QueryTextInputContext(session_, current.start, current.end - current.start);
-        composition_.reset();
-        if (!Replace(range, finish ? preview.text : cmd.text)) return false;
+        if (finish) {
+          const auto preview = QueryTextInputContext(session_, current.start, current.end - current.start);
+          composition_.reset();
+          if (!Replace(range, preview.text)) return false;
+          Select(sel);
+        } else {
+          composition_.reset();
+          if (!Replace(range, cmd.text)) return false;
+        }
       } else if (!Replace(target, cmd.text, false, true)) return false;
       break;
     }
     case TextInputCommandKind::DeleteSurrounding: {
       if (cmd.delete_before < 0 || cmd.delete_after < 0) return false;
-      CancelComposition();
-      auto range = Selection().Range();
-      if (range.start == range.end) {
-        for (TextOffset i = 0; i < cmd.delete_before && range.start > 0; ++i) {
-          range.start = layout_->AdjacentOffset(range.start, false);
+      const auto range = sel.Range();
+      auto start = range.start;
+      auto end = range.end;
+      if (cmd.delete_unit == TextInputUnit::Utf16CodeUnit) {
+        start -= std::min(start, cmd.delete_before);
+        end += std::min(layout_->Length() - end, cmd.delete_after);
+        if (!Valid(start) || !Valid(end)) return false;
+      } else {
+        const auto& text = layout_->Text();
+        auto left = Utf16OffsetToUtf8Byte(text, start);
+        auto right = Utf16OffsetToUtf8Byte(text, end);
+        const auto continuation = [&](std::size_t i) { return (text[i] & 0xC0) == 0x80; };
+        for (auto n = cmd.delete_before; n && left; --n) {
+          do { --left; } while (left && continuation(left));
         }
-        for (TextOffset i = 0; i < cmd.delete_after && range.end < layout_->Length(); ++i) {
-          range.end = layout_->AdjacentOffset(range.end, true);
+        for (auto n = cmd.delete_after; n && right < text.size(); --n) {
+          do { ++right; } while (right < text.size() && continuation(right));
         }
+        start = static_cast<TextOffset>(Utf8ToUtf16Len(std::string_view(text).substr(0, left)));
+        end = static_cast<TextOffset>(Utf8ToUtf16Len(std::string_view(text).substr(0, right)));
       }
-      if (!Replace(range, {})) return false;
+      if (start == range.start && end == range.end) break;
+      auto next = sel;
+      next.anchor -= range.start - start;
+      next.active -= range.start - start;
+      if (composition_) {
+        if (start < composition_->current.start || end > composition_->current.end) return false;
+        auto erase = [&](TextOffset first, TextOffset last) {
+          if (first == last) return;
+          ReplaceNestedRange(composition_->paragraphs, ParagraphBreakStyle::Inherit, first, last, {}, {});
+          composition_->current.end -= last - first;
+        };
+        erase(range.end, end);
+        erase(start, range.start);
+        layout_->Reflow(composition_->paragraphs);
+        ++content_revision_;
+      } else {
+        if (end != range.end && !Replace({range.end, end}, {})) return false;
+        if (start != range.start && !Replace({start, range.start}, {})) return false;
+      }
+      Select(next);
       break;
     }
   }
@@ -510,9 +552,30 @@ bool SlideTextClient::Apply(const TextInputCommand& cmd) {
 
 TextInputApplyResult SlideTextClient::ApplyTextInput(const TextInputCommandBatch& batch) {
   if (!Active() || !session_ || session_ != batch.session_id) return {TextInputResultCode::SessionMismatch};
-  for (const auto& cmd : batch.commands) {
-    if (!Apply(cmd)) return {TextInputResultCode::Rejected};
+  if (batch.commands.empty()) return {TextInputResultCode::Rejected};
+  const auto& first = batch.commands.front();
+  // Keep ordinary typing coalesced. A multi-command callback must commit or roll back as a unit.
+  const bool atomic = batch.commands.size() > 1 || first.kind == TextInputCommandKind::DeleteSurrounding ||
+                      (first.selection_after && first.kind != TextInputCommandKind::SetSelection);
+  if (!atomic) return {Apply(first) ? TextInputResultCode::Ok : TextInputResultCode::Rejected};
+  auto preview = composition_;
+  const auto revision = revision_;
+  const auto content = content_revision_;
+  if (!controller_.RunTransaction([&] {
+        for (const auto& command : batch.commands) {
+          if (!Apply(command)) return false;
+        }
+        return true;
+      })) {
+    composition_ = std::move(preview);
+    if (composition_) layout_->Reflow(composition_->paragraphs);
+    else if (const auto* paragraphs = ControllerAccess::SlideParagraphs(controller_)) layout_->Reflow(*paragraphs);
+    Update();
+    revision_ = revision;
+    content_revision_ = content;
+    return {TextInputResultCode::Rejected};
   }
+  if (composition_) composition_->revision = ControllerAccess::DocRevision(controller_);
   return {TextInputResultCode::Ok};
 }
 
@@ -528,10 +591,15 @@ TextPosition SlideTextLayout::Vertical(TextPosition position, bool down) const {
     else return {Length()};
   } else {
     if (line > 0) --target;
-    else if (index > 0) target = paragraphs_[--index].layout.Lines().size() - 1;
+    else if (index > 0) {
+      const auto& previous = paragraphs_[--index];
+      if (previous.layout.Lines().empty()) return {previous.end};
+      target = previous.layout.Lines().size() - 1;
+    }
     else return {};
   }
   const auto& next = paragraphs_[index];
+  if (next.layout.Lines().empty()) return {next.start};
   const auto bounds = next.layout.Lines()[target].bounds;
   auto hit = next.layout.HitTest({caret.x - next.origin.x - LineOffset(next.line_offsets, target).x,
                                   bounds.y + bounds.height * 0.5F});
@@ -643,7 +711,7 @@ void SlideTextClient::PerformTextEditingAction(TextEditingAction action, const C
 bool SlideTextClient::ClearSelection() {
   if (!Active() || Selection().IsCollapsed()) return false;
   const auto pos = Selection().active;
-  Select({pos, pos});
+  Select({pos, pos, Selection().affinity});
   return true;
 }
 
@@ -660,8 +728,16 @@ bool SlideTextClient::SelectWord(Point position) {
     return std::isalnum(ch) || ch == '_';
   };
   if (word(start)) {
-    while (start > 0 && word(start - 1)) --start;
-    while (end < layout_->Length() && word(end)) end = layout_->AdjacentOffset(end, true);
+    while (start > 0) {
+      const auto previous = layout_->AdjacentOffset(start, false);
+      if (previous == start || !word(previous)) break;
+      start = previous;
+    }
+    while (end < layout_->Length() && word(end)) {
+      const auto next = layout_->AdjacentOffset(end, true);
+      if (next == end) break;
+      end = next;
+    }
   }
   Select({start, end});
   return true;
@@ -671,13 +747,15 @@ bool SlideTextClient::ExtendSelection(Point position, bool start_handle) {
   if (!Active()) return false;
   const auto hit = layout_->HitTest(Local(position));
   const auto range = Selection().Range();
-  Select({start_handle ? range.end : range.start, hit.offset, hit.affinity});
+  if (start_handle) Select({range.end, std::min(range.end, hit.offset), hit.affinity});
+  else Select({range.start, std::max(range.start, hit.offset), hit.affinity});
   return true;
 }
 
 std::optional<TextSelectionGeometry> SlideTextClient::QuerySelectionGeometry() const {
   if (!Active()) return {};
-  const auto range = Selection().Range();
+  const auto range = State().selection.Range();
+  if (range.start == range.end) return {};
   TextSelectionGeometry geometry;
   geometry.start = NodeRect(layout_->CaretRect({range.start}));
   geometry.end = NodeRect(layout_->CaretRect({range.end, TextAffinity::Upstream}));

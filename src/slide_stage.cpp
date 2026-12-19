@@ -290,8 +290,6 @@ SlideTextBox BuildSlideText(const Slide& slide, const SlideElement& el, Rect r, 
   const bool is_title_layout = slide.layout_name == "Title Slide" || slide.layout_name == "Section Header";
   float fsize = 15.0F;
   FontWeight fw = FontWeight::Regular;
-  FontSlant fs = FontSlant::Normal;
-  TextDecoration dec = TextDecoration::None;
   Color ink = theme.body_ink;
   TextAlign ta = TextAlign::Leading;
   TextVerticalAlign tva = TextVerticalAlign::Top;
@@ -326,13 +324,6 @@ SlideTextBox BuildSlideText(const Slide& slide, const SlideElement& el, Rect r, 
   else if (el.align == ParagraphAlign::Center) ta = TextAlign::Center;
   else if (el.align == ParagraphAlign::Right) ta = TextAlign::Trailing;
 
-  if (!el.paragraphs.empty() && !el.paragraphs.front().runs.empty()) {
-    const auto& r0 = el.paragraphs.front().runs.front();
-    if (r0.bold) fw = FontWeight::Bold;
-    if (r0.italic) fs = FontSlant::Italic;
-    if (r0.underline) dec = TextDecoration::Underline;
-  }
-
   auto frame = el.text_frame.value_or(SlideTextFrame{});
   if (!el.text_frame) frame.insets = {8, 8, 6, 6};
   if (el.text_frame) {
@@ -342,7 +333,7 @@ SlideTextBox BuildSlideText(const Slide& slide, const SlideElement& el, Rect r, 
   }
   const auto& margin = frame.insets;
   const auto font_scale = static_cast<float>(frame.font_scale) * scale;
-  TextStyle style{Font::System(std::max(1.0F, fsize * font_scale)).WithWeight(fw).WithSlant(fs), ink, dec};
+  TextStyle style{Font::System(std::max(1.0F, fsize * font_scale)).WithWeight(fw), ink};
   return {clip,
           {r.x + static_cast<float>(margin.left) * scale, r.y + static_cast<float>(margin.top) * scale,
            std::max(0.0F, r.width - static_cast<float>(margin.left + margin.right) * scale),
@@ -926,6 +917,7 @@ struct StageSharedState {
   bool editable = true;
   SlideStageCallbacks callbacks;
   ViewHandle stage_handle;
+  WindowHandle window;
   State<PointerCursorKind> cursor_kind;
   StageText text;
   std::shared_ptr<SlideTextClient> client;
@@ -1020,7 +1012,9 @@ public:
     obs_ui_rev_ = u_rev;
     dirty_paint_ = false;
     if (changed && !drag_pointer_id_ && last_hover_pos_) {
-      if (!shared_->editable) {
+      if (shared_->client->Contains(*last_hover_pos_)) {
+        SetCursor(PointerCursorKind::Text);
+      } else if (!shared_->editable) {
         SetCursor(PointerCursorKind::Default);
       } else if (auto doc = ControllerAccess::SharedDoc(shared_->controller);
                  doc && doc->AsPresentation() && !doc->AsPresentation()->slides.empty()) {
@@ -1045,11 +1039,12 @@ public:
       return {.needs_frame = still_playing};
     }
     if (shared_->client->Tick(frame.delta_time, focused_)) InvalidatePaint();
-    return {.needs_frame = focused_ && shared_->client->Active()};
+    return {.needs_frame = focused_ && shared_->client->Active() && shared_->client->State().selection.IsCollapsed()};
   }
 
   void OnFocusChanged(ViewNode&, bool focused, bool) override {
     focused_ = focused;
+    if (shared_->client->Tick(0, focused)) InvalidatePaint();
     if (!focused) text_drag_.reset();
     if (!focused && drag_pointer_id_) {
       drag_mode_ = StageDragMode::None;
@@ -1123,12 +1118,27 @@ public:
       return std::nullopt;
     };
 
+    const bool is_touch = event.device_kind == PointerDeviceKind::Touch;
+    auto& client = *shared_->client;
+    auto place_text_caret = [&](Point position, bool extend) {
+      const auto now = std::chrono::steady_clock::now();
+      const auto distance = std::hypot(position.x - last_text_point_.x, position.y - last_text_point_.y);
+      if (!extend && now - last_text_click_ < std::chrono::milliseconds(420) && distance < (is_touch ? 12 : 5)) {
+        client.SelectWord(position);
+        last_text_click_ = {};
+      } else {
+        client.PlaceCaret(position, extend);
+        last_text_click_ = now;
+        last_text_point_ = position;
+      }
+    };
     auto open_element_editor = [&](std::size_t el_idx, Point pos, const RectPt& rp) {
       const auto& el = slide.elements[el_idx];
       if (el.kind == SlideElementKind::Table && el_idx < shared_->text.Scene().elements.size()) {
         for (const auto& [cell, layout] : shared_->text.Scene().elements[el_idx].cells) {
           if (layout->Contains({pos.x - bounds.x, pos.y - bounds.y})) {
             shared_->BeginText(el_idx, pos, cell);
+            last_text_click_ = {};
             last_click_el_.reset();
             return;
           }
@@ -1137,6 +1147,7 @@ public:
       }
       if (IsTextEditableSlideElement(el.kind)) {
         shared_->BeginText(el_idx, pos);
+        last_text_click_ = {};
         last_click_el_.reset();
         return;
       }
@@ -1149,12 +1160,15 @@ public:
                                    std::vector<std::size_t>* out_group = nullptr,
                                    RectPt* out_rp = nullptr) -> bool {
       if (!hit) {
+        last_click_el_.reset();
         shared_->controller.Presentation().SelectElement(std::nullopt);
         return false;
       }
       const auto now = std::chrono::steady_clock::now();
       const double ms = std::chrono::duration<double, std::milli>(now - last_click_time_).count();
-      const bool is_double = (ms < 420.0 && last_click_el_ == hit && !shift);
+      const auto distance = std::hypot(pos.x - last_click_pos_.x, pos.y - last_click_pos_.y);
+      const bool is_double = ms < 420.0 && last_click_el_ == hit && !shift && distance < (is_touch ? 16 : 6);
+      last_click_pos_ = pos;
       last_click_time_ = now;
       last_click_el_ = hit;
 
@@ -1182,8 +1196,6 @@ public:
       return false;
     };
 
-    const bool is_touch = (event.device_kind == PointerDeviceKind::Touch);
-    auto& client = *shared_->client;
     if (text_drag_ && event.pointer_id == *text_drag_) {
       if (event.type == PointerEventType::Move) {
         client.PlaceCaret(event.position, true);
@@ -1196,16 +1208,7 @@ public:
       if (client.Contains(event.position) && !event.modifiers.control && !event.modifiers.meta) {
         (void)shared_->stage_handle.RequestFocus(false);
         if (event.changed_button == PointerButton::Secondary) return PointerResult::Ignored;
-        const auto now = std::chrono::steady_clock::now();
-        const auto distance = std::hypot(event.position.x - last_text_point_.x, event.position.y - last_text_point_.y);
-        if (now - last_text_click_ < std::chrono::milliseconds(420) && distance < 5) {
-          client.SelectWord(event.position);
-          last_text_click_ = {};
-        } else {
-          client.PlaceCaret(event.position, event.modifiers.shift);
-          last_text_click_ = now;
-          last_text_point_ = event.position;
-        }
+        place_text_caret(event.position, event.modifiers.shift);
         text_drag_ = event.pointer_id;
         InvalidatePaint();
         return PointerResult::Capture;
@@ -1242,7 +1245,7 @@ public:
           touch_stage_pending_.reset();
           return PointerResult::Ignored;
         }
-        if (touch_stage_pending_->stop_preview) {
+        if (touch_stage_pending_->stop_preview || client.Contains(touch_stage_pending_->down_pos)) {
           touch_stage_pending_.reset();
           return PointerResult::Ignored;
         }
@@ -1310,17 +1313,22 @@ public:
         }
         (void)shared_->stage_handle.RequestFocus(false);
         if (client.Contains(p.down_pos) && !p.ctrl_or_meta) {
-          client.PlaceCaret(p.down_pos, p.shift);
+          place_text_caret(p.down_pos, p.shift);
+          if (is_touch) shared_->window.ShowKeyboard();
           InvalidatePaint();
           return PointerResult::Handled;
         }
-        if (client.Active()) client.Close();
+        if (client.Active()) {
+          client.Close();
+          if (is_touch) shared_->window.HideKeyboard();
+        }
         if (p.ctrl_or_meta && shared_->text.Activate(shared_->controller, p.down_pos)) {
           return PointerResult::Handled;
         }
         if (!shared_->editable) return PointerResult::Handled;
 
         (void)apply_element_click(hit_test_element(p.down_pos), p.down_pos, p.shift);
+        if (is_touch && client.Active()) shared_->window.ShowKeyboard();
         dirty_paint_ = true;
         InvalidatePaint();
         return PointerResult::Handled;
@@ -1351,9 +1359,12 @@ public:
         return PointerResult::Ignored;
       }
       if (event.changed_button == PointerButton::Primary || event.changed_button == PointerButton::None) {
-        // 1. Check rotation handle & 8 resize handles on currently selected element first
-        // (commits only on Up; Cancel discards with zero document mutation).
-        if (shared_->editable) {
+        // The touch margin around a resize handle can cover the first glyphs of a text frame.
+        const bool second_tap = is_touch && last_click_el_ &&
+            std::chrono::steady_clock::now() - last_click_time_ < std::chrono::milliseconds(420) &&
+            std::hypot(event.position.x - last_click_pos_.x, event.position.y - last_click_pos_.y) < 16 &&
+            hit_test_element(event.position) == last_click_el_;
+        if (shared_->editable && !client.Contains(event.position) && !second_tap) {
           if (auto sel = shared_->controller.Presentation().SelectedElementIndex(); sel && *sel < slide.elements.size()) {
             const RectPt rp = ResolveElementRectPt(slide, *sel, slide_w, slide_h, &pres.master);
             const Rect r = to_px(rp);
@@ -1429,7 +1440,6 @@ public:
         (void)shared_->stage_handle.RequestFocus(false);
         if (!shared_->editable) return PointerResult::Handled;
 
-        // 2. Mouse: hit-test elements or empty canvas (shares selection/double-click with Touch Up)
         const auto hit = hit_test_element(event.position);
         std::vector<std::size_t> cur_sel;
         RectPt rp{};
@@ -1932,6 +1942,7 @@ private:
   double live_rot_deg_ = 0.0;
   std::chrono::steady_clock::time_point last_click_time_{};
   std::optional<std::size_t> last_click_el_;
+  Point last_click_pos_{};
   std::optional<Point> last_hover_pos_;
   struct TouchStagePending {
     std::int64_t pointer_id = 0;
@@ -2148,6 +2159,7 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
   const std::uint64_t d_rev = ControllerAccess::DocRevision(controller);
   const std::uint64_t u_rev = ControllerAccess::UiRevision(controller);
   auto stage_handle = UseViewHandle();
+  auto window = UseWindow();
   auto cursor_kind = UseState<PointerCursorKind>(PointerCursorKind::Default);
 
   auto shared_state = UseState(std::make_shared<StageSharedState>(StageSharedState{
@@ -2155,6 +2167,7 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
       .editable = editable,
       .callbacks = callbacks,
       .stage_handle = stage_handle,
+      .window = window,
       .cursor_kind = cursor_kind,
   }));
   std::shared_ptr<StageSharedState> shared = shared_state;
@@ -2167,6 +2180,7 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
   shared->editable = editable;
   shared->callbacks = std::move(callbacks);
   shared->stage_handle = stage_handle;
+  shared->window = window;
   shared->cursor_kind = cursor_kind;
 
   Lifecycle([client = shared->client] {
@@ -2240,9 +2254,17 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
           controller.Presentation().SelectElement(std::nullopt);
           return true;
         }
-        if ((ev.key == Key::Enter || ev.key == Key::F2) && IsTextEditableSlideElement(sl.elements[*sel].kind)) {
-          shared->BeginText(*sel, std::nullopt);
-          return true;
+        if (ev.key == Key::Enter || ev.key == Key::F2) {
+          if (IsTextEditableSlideElement(sl.elements[*sel].kind)) {
+            shared->BeginText(*sel, std::nullopt);
+            return true;
+          }
+          if (sl.elements[*sel].table && *sel < shared->text.Scene().elements.size()) {
+            const auto& cells = shared->text.Scene().elements[*sel].cells;
+            if (cells.empty()) return false;
+            shared->BeginText(*sel, std::nullopt, cells.begin()->first);
+            return true;
+          }
         }
         if (ev.key == Key::Delete || ev.key == Key::Backspace) {
           controller.Presentation().RemoveSelectedElements();

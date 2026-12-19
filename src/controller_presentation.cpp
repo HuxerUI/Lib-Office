@@ -208,7 +208,13 @@ bool PresentationController::SetTheme(SlideTheme theme) const {
 bool PresentationController::IsPresenting() const { (void)impl_->ObserveMeta(); return impl_->is_presenting; }
 
 void PresentationController::SetPresenting(bool presenting) const {
-  if (impl_->is_presenting != presenting) { impl_->is_presenting = presenting; impl_->NotifyMetaChanged(); }
+  if (impl_->is_presenting == presenting) return;
+  impl_->is_presenting = presenting;
+  if (presenting) {
+    impl_->slide_edit.reset();
+    impl_->typing_coalesce_active = false;
+  }
+  impl_->NotifyMetaChanged();
 }
 
 bool PresentationController::SetSelectedElementAnimation(EntranceAnimation anim) const {
