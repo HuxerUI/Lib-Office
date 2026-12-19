@@ -642,9 +642,14 @@ TEST_CASE("Saving replaces a complete file and cleans up a failed replacement", 
   CHECK(target.ReadString().Value() == "original");
   CHECK(std::filesystem::remove(blocked));
   controller.SetDocumentPassword("");
-  REQUIRE(controller.Save(target).Succeeded());
-  CHECK_FALSE(controller.IsDirty());
-  CHECK(OfficeDocument::Open(target).Succeeded());
+  {
+    // A picker reference keeps a handle to the original file during replacement.
+    const auto retained = target.OpenRandomAccess();
+    REQUIRE(retained.Succeeded());
+    REQUIRE(controller.Save(target).Succeeded());
+    CHECK_FALSE(controller.IsDirty());
+    CHECK(OfficeDocument::Open(target).Succeeded());
+  }
   CHECK(target.Delete());
   CHECK(std::filesystem::is_empty(root));
   CHECK(std::filesystem::remove(root));

@@ -1,6 +1,7 @@
 #include "test_support.h"
 #include "../src/internal/document_save.h"
 
+#include <filesystem>
 #include <thread>
 
 #include <huxerui/huxerui.h>

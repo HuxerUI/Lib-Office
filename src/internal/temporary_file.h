@@ -4,7 +4,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <filesystem>
 #include <string>
 
 namespace huxerui::office::internal {
@@ -24,15 +23,7 @@ struct TemporaryFile {
     if (!committed_) (void)file.Delete();
   }
 
-  bool Commit(const File& destination) {
-    const auto path = [](const File& value) {
-      return std::filesystem::path(reinterpret_cast<const char8_t*>(value.Path().c_str()));
-    };
-    std::error_code ec;
-    std::filesystem::rename(path(file), path(destination), ec);
-    committed_ = !ec;
-    return committed_;
-  }
+  bool Commit(const File& destination);
 
   const File file;
 
