@@ -3352,14 +3352,16 @@ std::vector<OfficeDocument> WordController::MailMergeFromCsv(const OfficeDocumen
   try {
     std::string buf(csv_text);
     std::istringstream iss(buf);
-    rapidcsv::Document csv(iss, rapidcsv::LabelParams(0, -1));
+    rapidcsv::Document csv(iss, rapidcsv::LabelParams(0, -1),
+                           rapidcsv::SeparatorParams(',', false, false, true, true));
     const std::vector<std::string> headers = csv.GetColumnNames();
     const std::size_t row_count = csv.GetRowCount();
     records.reserve(row_count);
     for (std::size_t r = 0; r < row_count; ++r) {
       std::unordered_map<std::string, std::string> row_map;
+      const auto values = csv.GetRow<std::string>(r);
       for (std::size_t c = 0; c < headers.size(); ++c) {
-        row_map[headers[c]] = csv.GetCell<std::string>(c, r);
+        row_map[headers[c]] = c < values.size() ? values[c] : std::string{};
       }
       records.push_back(std::move(row_map));
     }
