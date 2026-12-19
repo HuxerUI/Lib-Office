@@ -8,6 +8,9 @@ OfficeCell* EnsureSheetCell(Worksheet& sheet, std::uint32_t row, std::uint32_t c
 
 void ClearCellValue(OfficeCell& cell);
 
+// Keep the typed value consistent with the edited literal text.
+void UpdateCellLiteral(OfficeCell& cell, std::string_view input);
+
 void SetCellString(OfficeCell& cell, std::string text, std::vector<OfficeRun> runs = {});
 
 // Direct model edits can leave obsolete text runs. Only render or persist runs matching the current value.

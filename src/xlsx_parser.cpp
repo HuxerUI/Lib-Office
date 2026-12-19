@@ -4,6 +4,7 @@
 #include "internal/format_parsers.h"
 #include "internal/comment_threads.h"
 
+#include "internal/formula_engine.h"
 #include "internal/number_format.h"
 #include "internal/print_area.h"
 #include "internal/text_util.h"

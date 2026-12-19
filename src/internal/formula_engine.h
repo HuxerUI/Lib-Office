@@ -18,6 +18,9 @@
 
 namespace huxerui::office::internal {
 
+// Translate relative A1 references for fills and shared SpreadsheetML formulas.
+std::string ShiftFormulaReferences(std::string_view formula, int dr, int dc);
+
 struct FormulaVal;
 
 struct LambdaDef {

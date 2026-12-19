@@ -1042,104 +1042,170 @@ public:
     const std::size_t s_idx = std::min(shared_->controller.Presentation().ActiveSlideIndex(), pres.slides.size() - 1);
     const Slide& slide = pres.slides[s_idx];
 
-    const Rect bounds = node.ContentBounds();
-    const double slide_w = std::max(100.0, pres.slide_width_pt);
-    const double slide_h = std::max(100.0, pres.slide_height_pt);
-    const float scale = static_cast<float>(bounds.width / slide_w);
+    const StageViewport viewport{pres, slide, node.ContentBounds()};
+    if (auto result = HandleTextPointer(event)) return *result;
+    if (auto result = HandleTouchPointer(viewport, event)) return *result;
+    if (event.type == PointerEventType::Down) return BeginStageGesture(viewport, event);
+    if (drag_pointer_id_ && (*drag_pointer_id_ == event.pointer_id || event.type == PointerEventType::Cancel)) {
+      if (event.type == PointerEventType::Move) return MoveStageDrag(viewport, event);
+      if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
+        return FinishStageDrag(viewport, event);
+      }
+    }
+    return PointerResult::Ignored;
+  }
 
-    auto to_px = [&](const RectPt& rp) -> Rect {
+  void PaintAboveContent(const ViewNode& node, PaintContext& paint) const override {
+    auto doc = ControllerAccess::SharedDoc(shared_->controller);
+    if (!doc || !doc->AsPresentation() || doc->AsPresentation()->slides.empty()) return;
+    const auto& pres = *doc->AsPresentation();
+    const std::size_t s_idx = std::min(shared_->controller.Presentation().ActiveSlideIndex(), pres.slides.size() - 1);
+    const Slide& slide = pres.slides[s_idx];
+
+    const Rect bounds = node.ContentBounds();
+    const StageViewport viewport{pres, slide, bounds};
+    const bool active_el_drag = (drag_mode_ != StageDragMode::None && drag_mode_ != StageDragMode::Marquee);
+    const std::optional<std::size_t> skip_live = active_el_drag
+                                                     ? std::optional<std::size_t>(drag_el_) : std::nullopt;
+    const bool anim_preview = shared_->controller.Presentation().IsAnimationPreviewPlaying();
+    if (anim_preview) {
+      PaintAnimationPreview(paint, viewport, doc);
+      return;
+    }
+    PaintSlideContentWithAnim(labels_, paint, *doc, slide, pres, bounds, skip_live, std::nullopt, -1.0F,
+                              &shared_->text.Scene());
+
+    paint.PushClip(bounds);
+    paint.PushTransform({.translate_x = bounds.x, .translate_y = bounds.y});
+
+    PaintStageGuides(paint, viewport, doc, active_el_drag);
+    PaintStageSelection(paint, viewport, active_el_drag);
+    PaintSearchHighlights(paint, viewport);
+    paint.PopTransform();
+    paint.PopClip();
+  }
+
+  void BuildSemantics(SemanticBuilder& builder) const override {
+    if (!shared_) return;
+    const std::size_t idx = shared_->controller.Presentation().ActiveSlideIndex();
+    builder.SetOwner(Semantics{
+        .role = SemanticRole::Generic,
+        .label = "Slide " + std::to_string(idx + 1),
+    });
+  }
+
+private:
+  struct StageViewport {
+    const Presentation& pres;
+    const Slide& slide;
+    Rect bounds;
+    double slide_w = std::max(100.0, pres.slide_width_pt);
+    double slide_h = std::max(100.0, pres.slide_height_pt);
+    float scale = static_cast<float>(bounds.width / slide_w);
+
+    Rect Pixels(const RectPt& rp) const {
       return {static_cast<float>(rp.x) * scale, static_cast<float>(rp.y) * scale,
               static_cast<float>(rp.w) * scale, static_cast<float>(rp.h) * scale};
-    };
+    }
 
-    auto hit_test_element = [&](Point pt) -> std::optional<std::size_t> {
+    std::optional<std::size_t> HitTest(Point pt) const {
       for (std::size_t i = slide.elements.size(); i-- > 0;) {
-        const Rect r = to_px(ResolveElementRectPt(slide, i, slide_w, slide_h, &pres.master));
+        const Rect r = Pixels(ResolveElementRectPt(slide, i, slide_w, slide_h, &pres.master));
         const auto& el = slide.elements[i];
         const auto point = SlideTransform(r, el.rotation_deg, el.flip_horizontal, el.flip_vertical).Inverse(pt);
         if (point && r.Contains(*point)) return i;
       }
       return std::nullopt;
-    };
+    }
+  };
 
-    const bool is_touch = event.device_kind == PointerDeviceKind::Touch;
+  void PlaceTextCaret(bool is_touch, Point position, bool extend) {
     auto& client = *shared_->client;
-    auto place_text_caret = [&](Point position, bool extend) {
-      const auto now = std::chrono::steady_clock::now();
-      const auto distance = std::hypot(position.x - last_text_point_.x, position.y - last_text_point_.y);
-      if (!extend && now - last_text_click_ < std::chrono::milliseconds(420) && distance < (is_touch ? 12 : 5)) {
-        client.SelectWord(position);
-        last_text_click_ = {};
-      } else {
-        client.PlaceCaret(position, extend);
-        last_text_click_ = now;
-        last_text_point_ = position;
-      }
-    };
-    auto open_element_editor = [&](std::size_t el_idx, Point pos, const RectPt& rp) {
-      const auto& el = slide.elements[el_idx];
-      if (el.kind == SlideElementKind::Table && el_idx < shared_->text.Scene().elements.size()) {
-        for (const auto& [cell, layout] : shared_->text.Scene().elements[el_idx].cells) {
-          if (layout->Contains({pos.x - bounds.x, pos.y - bounds.y})) {
-            shared_->BeginText(el_idx, pos, cell);
-            last_text_click_ = {};
-            last_click_el_.reset();
-            return;
-          }
+    const auto now = std::chrono::steady_clock::now();
+    const auto distance = std::hypot(position.x - last_text_point_.x, position.y - last_text_point_.y);
+    if (!extend && now - last_text_click_ < std::chrono::milliseconds(420) && distance < (is_touch ? 12 : 5)) {
+      client.SelectWord(position);
+      last_text_click_ = {};
+    } else {
+      client.PlaceCaret(position, extend);
+      last_text_click_ = now;
+      last_text_point_ = position;
+    }
+  }
+
+  void OpenElementEditor(const StageViewport& viewport, std::size_t el_idx, Point pos, const RectPt& rp) {
+    const auto& slide = viewport.slide;
+    const auto& bounds = viewport.bounds;
+    const auto& el = slide.elements[el_idx];
+    if (el.kind == SlideElementKind::Table && el_idx < shared_->text.Scene().elements.size()) {
+      for (const auto& [cell, layout] : shared_->text.Scene().elements[el_idx].cells) {
+        if (layout->Contains({pos.x - bounds.x, pos.y - bounds.y})) {
+          shared_->BeginText(el_idx, pos, cell);
+          last_text_click_ = {};
+          last_click_el_.reset();
+          return;
         }
-        return;
       }
-      if (IsTextEditableSlideElement(el.kind)) {
-        shared_->BeginText(el_idx, pos);
-        last_text_click_ = {};
-        last_click_el_.reset();
-        return;
-      }
-      if (shared_->callbacks.on_double_click_element) {
-        shared_->callbacks.on_double_click_element(el_idx, to_px(rp));
-      }
-    };
+      return;
+    }
+    if (IsTextEditableSlideElement(el.kind)) {
+      shared_->BeginText(el_idx, pos);
+      last_text_click_ = {};
+      last_click_el_.reset();
+      return;
+    }
+    if (shared_->callbacks.on_double_click_element) {
+      shared_->callbacks.on_double_click_element(el_idx, viewport.Pixels(rp));
+    }
+  }
 
-    auto apply_element_click = [&](std::optional<std::size_t> hit, Point pos, bool shift,
-                                   std::vector<std::size_t>* out_group = nullptr,
-                                   RectPt* out_rp = nullptr) -> bool {
-      if (!hit) {
-        last_click_el_.reset();
-        shared_->controller.Presentation().SelectElement(std::nullopt);
-        return false;
-      }
-      const auto now = std::chrono::steady_clock::now();
-      const double ms = std::chrono::duration<double, std::milli>(now - last_click_time_).count();
-      const auto distance = std::hypot(pos.x - last_click_pos_.x, pos.y - last_click_pos_.y);
-      const bool is_double = ms < 420.0 && last_click_el_ == hit && !shift && distance < (is_touch ? 16 : 6);
-      last_click_pos_ = pos;
-      last_click_time_ = now;
-      last_click_el_ = hit;
-
-      std::vector<std::size_t> cur_sel = shared_->controller.Presentation().SelectedElements();
-      if (shift) {
-        auto it = std::find(cur_sel.begin(), cur_sel.end(), *hit);
-        if (it != cur_sel.end()) cur_sel.erase(it);
-        else cur_sel.push_back(*hit);
-        shared_->controller.Presentation().SetSelectedElements(cur_sel);
-        return true;
-      }
-      const bool already_in_multi = (cur_sel.size() > 1 &&
-                                     std::find(cur_sel.begin(), cur_sel.end(), *hit) != cur_sel.end());
-      if (!already_in_multi) {
-        shared_->controller.Presentation().SelectElement(hit);
-        cur_sel = {*hit};
-      }
-      const RectPt rp = ResolveElementRectPt(slide, *hit, slide_w, slide_h, &pres.master);
-      if (out_group) *out_group = std::move(cur_sel);
-      if (out_rp) *out_rp = rp;
-      if (is_double) {
-        open_element_editor(*hit, pos, rp);
-        return true;
-      }
+  bool ApplyElementClick(const StageViewport& viewport, bool is_touch, std::optional<std::size_t> hit,
+                         Point pos, bool shift, std::vector<std::size_t>* out_group = nullptr,
+                         RectPt* out_rp = nullptr) {
+    const auto& slide = viewport.slide;
+    const auto& pres = viewport.pres;
+    const auto& slide_w = viewport.slide_w;
+    const auto& slide_h = viewport.slide_h;
+    if (!hit) {
+      last_click_el_.reset();
+      shared_->controller.Presentation().SelectElement(std::nullopt);
       return false;
-    };
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(now - last_click_time_).count();
+    const auto distance = std::hypot(pos.x - last_click_pos_.x, pos.y - last_click_pos_.y);
+    const bool is_double = ms < 420.0 && last_click_el_ == hit && !shift && distance < (is_touch ? 16 : 6);
+    last_click_pos_ = pos;
+    last_click_time_ = now;
+    last_click_el_ = hit;
 
+    std::vector<std::size_t> cur_sel = shared_->controller.Presentation().SelectedElements();
+    if (shift) {
+      auto it = std::find(cur_sel.begin(), cur_sel.end(), *hit);
+      if (it != cur_sel.end()) cur_sel.erase(it);
+      else cur_sel.push_back(*hit);
+      shared_->controller.Presentation().SetSelectedElements(cur_sel);
+      return true;
+    }
+    const bool already_in_multi = (cur_sel.size() > 1 &&
+                                   std::find(cur_sel.begin(), cur_sel.end(), *hit) != cur_sel.end());
+    if (!already_in_multi) {
+      shared_->controller.Presentation().SelectElement(hit);
+      cur_sel = {*hit};
+    }
+    const RectPt rp = ResolveElementRectPt(slide, *hit, slide_w, slide_h, &pres.master);
+    if (out_group) *out_group = std::move(cur_sel);
+    if (out_rp) *out_rp = rp;
+    if (is_double) {
+      OpenElementEditor(viewport, *hit, pos, rp);
+      return true;
+    }
+    return false;
+  }
+
+  std::optional<PointerResult> HandleTextPointer(const PointerEvent& event) {
+    auto& client = *shared_->client;
+    const bool is_touch = event.device_kind == PointerDeviceKind::Touch;
     if (text_drag_ && event.pointer_id == *text_drag_) {
       if (event.type == PointerEventType::Move) {
         client.PlaceCaret(event.position, true);
@@ -1152,7 +1218,7 @@ public:
       if (client.Contains(event.position) && !event.modifiers.control && !event.modifiers.meta) {
         (void)shared_->stage_handle.RequestFocus(false);
         if (event.changed_button == PointerButton::Secondary) return PointerResult::Ignored;
-        place_text_caret(event.position, event.modifiers.shift);
+        PlaceTextCaret(is_touch, event.position, event.modifiers.shift);
         text_drag_ = event.pointer_id;
         InvalidatePaint();
         return PointerResult::Capture;
@@ -1160,6 +1226,13 @@ public:
       client.Close();
       last_click_el_.reset();
     }
+    return std::nullopt;
+  }
+
+  std::optional<PointerResult> HandleTouchPointer(const StageViewport& viewport, const PointerEvent& event) {
+    const auto& slide = viewport.slide;
+    auto& client = *shared_->client;
+    const bool is_touch = event.device_kind == PointerDeviceKind::Touch;
     if (is_touch && event.type == PointerEventType::Down) {
       const bool second_finger =
           (touch_stage_pending_.has_value() && touch_stage_pending_->pointer_id != event.pointer_id) ||
@@ -1257,7 +1330,7 @@ public:
         }
         (void)shared_->stage_handle.RequestFocus(false);
         if (client.Contains(p.down_pos) && !p.ctrl_or_meta) {
-          place_text_caret(p.down_pos, p.shift);
+          PlaceTextCaret(is_touch, p.down_pos, p.shift);
           if (is_touch) shared_->window.ShowKeyboard();
           InvalidatePaint();
           return PointerResult::Handled;
@@ -1271,302 +1344,305 @@ public:
         }
         if (!shared_->editable) return PointerResult::Handled;
 
-        (void)apply_element_click(hit_test_element(p.down_pos), p.down_pos, p.shift);
+        (void)ApplyElementClick(viewport, is_touch, viewport.HitTest(p.down_pos), p.down_pos, p.shift);
         if (is_touch && client.Active()) shared_->window.ShowKeyboard();
         dirty_paint_ = true;
         InvalidatePaint();
         return PointerResult::Handled;
       }
     }
+    return std::nullopt;
+  }
 
-    if (event.type == PointerEventType::Down) {
-      drag_mode_ = StageDragMode::None;
-      drag_pointer_id_.reset();
-      touch_stage_pending_.reset();
-      if (shared_->controller.Presentation().IsAnimationPreviewPlaying()) {
-        if (event.changed_button == PointerButton::Primary || event.changed_button == PointerButton::None) {
-          touch_stage_pending_ = TouchStagePending{
-              .pointer_id = event.pointer_id,
-              .down_pos = event.position,
-              .is_touch = is_touch,
-              .stop_preview = true,
-          };
-          return PointerResult::Observe;
-        }
-        return PointerResult::Ignored;
-      }
-      if (event.changed_button == PointerButton::Secondary) {
-        if (auto hit = hit_test_element(event.position)) {
-          shared_->controller.Presentation().SelectElement(hit);
-        }
-        InvalidatePaint();
-        return PointerResult::Ignored;
-      }
+  PointerResult BeginStageGesture(const StageViewport& viewport, const PointerEvent& event) {
+    const auto& slide = viewport.slide;
+    const auto& pres = viewport.pres;
+    const auto& slide_w = viewport.slide_w;
+    const auto& slide_h = viewport.slide_h;
+    auto& client = *shared_->client;
+    const bool is_touch = event.device_kind == PointerDeviceKind::Touch;
+    drag_mode_ = StageDragMode::None;
+    drag_pointer_id_.reset();
+    touch_stage_pending_.reset();
+    if (shared_->controller.Presentation().IsAnimationPreviewPlaying()) {
       if (event.changed_button == PointerButton::Primary || event.changed_button == PointerButton::None) {
-        // The touch margin around a resize handle can cover the first glyphs of a text frame.
-        const bool second_tap = is_touch && last_click_el_ &&
-            std::chrono::steady_clock::now() - last_click_time_ < std::chrono::milliseconds(420) &&
-            std::hypot(event.position.x - last_click_pos_.x, event.position.y - last_click_pos_.y) < 16 &&
-            hit_test_element(event.position) == last_click_el_;
-        if (shared_->editable && !client.Contains(event.position) && !second_tap) {
-          if (auto sel = shared_->controller.Presentation().SelectedElementIndex(); sel && *sel < slide.elements.size()) {
-            const RectPt rp = ResolveElementRectPt(slide, *sel, slide_w, slide_h, &pres.master);
-            const Rect r = to_px(rp);
-            const float rot_slop = is_touch ? 14.0F : 8.0F;
-            const float handle_slop = is_touch ? 14.0F : 7.0F;
-            const Point rot_hp{r.x + r.width * 0.5F, std::max(8.0F, r.y - 20.0F)};
-            if (std::fabs(event.position.x - rot_hp.x) <= rot_slop && std::fabs(event.position.y - rot_hp.y) <= rot_slop) {
-              drag_mode_ = StageDragMode::Rotate;
+        touch_stage_pending_ = TouchStagePending{
+            .pointer_id = event.pointer_id,
+            .down_pos = event.position,
+            .is_touch = is_touch,
+            .stop_preview = true,
+        };
+        return PointerResult::Observe;
+      }
+      return PointerResult::Ignored;
+    }
+    if (event.changed_button == PointerButton::Secondary) {
+      if (auto hit = viewport.HitTest(event.position)) {
+        shared_->controller.Presentation().SelectElement(hit);
+      }
+      InvalidatePaint();
+      return PointerResult::Ignored;
+    }
+    if (event.changed_button == PointerButton::Primary || event.changed_button == PointerButton::None) {
+      // The touch margin around a resize handle can cover the first glyphs of a text frame.
+      const bool second_tap = is_touch && last_click_el_ &&
+          std::chrono::steady_clock::now() - last_click_time_ < std::chrono::milliseconds(420) &&
+          std::hypot(event.position.x - last_click_pos_.x, event.position.y - last_click_pos_.y) < 16 &&
+          viewport.HitTest(event.position) == last_click_el_;
+      if (shared_->editable && !client.Contains(event.position) && !second_tap) {
+        if (auto sel = shared_->controller.Presentation().SelectedElementIndex(); sel && *sel < slide.elements.size()) {
+          const RectPt rp = ResolveElementRectPt(slide, *sel, slide_w, slide_h, &pres.master);
+          const Rect r = viewport.Pixels(rp);
+          const float rot_slop = is_touch ? 14.0F : 8.0F;
+          const float handle_slop = is_touch ? 14.0F : 7.0F;
+          const Point rot_hp{r.x + r.width * 0.5F, std::max(8.0F, r.y - 20.0F)};
+          if (std::fabs(event.position.x - rot_hp.x) <= rot_slop && std::fabs(event.position.y - rot_hp.y) <= rot_slop) {
+            drag_mode_ = StageDragMode::Rotate;
+            drag_pointer_id_ = event.pointer_id;
+            drag_el_ = *sel;
+            drag_start_pt_ = event.position;
+            orig_rect_pt_ = rp;
+            live_rect_pt_ = rp;
+            orig_rot_deg_ = slide.elements[*sel].rotation_deg;
+            live_rot_deg_ = orig_rot_deg_;
+            SetCursor(PointerCursorKind::Hand);
+            dirty_paint_ = true;
+            InvalidatePaint();
+            return PointerResult::Capture;
+          }
+          const auto handles = HandlePoints(r);
+          for (std::size_t hi = 0; hi < handles.size(); ++hi) {
+            if (std::fabs(event.position.x - handles[hi].x) <= handle_slop &&
+                std::fabs(event.position.y - handles[hi].y) <= handle_slop) {
+              drag_mode_ = static_cast<StageDragMode>(static_cast<int>(StageDragMode::ResizeNW) + static_cast<int>(hi));
               drag_pointer_id_ = event.pointer_id;
               drag_el_ = *sel;
               drag_start_pt_ = event.position;
               orig_rect_pt_ = rp;
               live_rect_pt_ = rp;
-              orig_rot_deg_ = slide.elements[*sel].rotation_deg;
-              live_rot_deg_ = orig_rot_deg_;
-              SetCursor(PointerCursorKind::Hand);
+              active_guides_.clear();
+              SetCursor(CursorForDragMode(drag_mode_));
               dirty_paint_ = true;
               InvalidatePaint();
               return PointerResult::Capture;
             }
-            const auto handles = HandlePoints(r);
-            for (std::size_t hi = 0; hi < handles.size(); ++hi) {
-              if (std::fabs(event.position.x - handles[hi].x) <= handle_slop &&
-                  std::fabs(event.position.y - handles[hi].y) <= handle_slop) {
-                drag_mode_ = static_cast<StageDragMode>(static_cast<int>(StageDragMode::ResizeNW) + static_cast<int>(hi));
-                drag_pointer_id_ = event.pointer_id;
-                drag_el_ = *sel;
-                drag_start_pt_ = event.position;
-                orig_rect_pt_ = rp;
-                live_rect_pt_ = rp;
-                active_guides_.clear();
-                SetCursor(CursorForDragMode(drag_mode_));
-                dirty_paint_ = true;
-                InvalidatePaint();
-                return PointerResult::Capture;
-              }
-            }
           }
         }
-
-        // Touch: never steal focus, alter selection, or open/close inline editors on Down so SDK momentum
-        // interruption (Down -> Cancel), scroll takeover, and pinch zoom remain completely side-effect-free.
-        if (is_touch) {
-          const auto hit = hit_test_element(event.position);
-          const auto cur_sel = shared_->controller.Presentation().SelectedElements();
-          const bool already_sel = hit.has_value() &&
-                                   std::find(cur_sel.begin(), cur_sel.end(), *hit) != cur_sel.end();
-          touch_stage_pending_ = TouchStagePending{
-              .pointer_id = event.pointer_id,
-              .down_pos = event.position,
-              .hit_el = hit,
-              .orig_rect_pt = hit ? ResolveElementRectPt(slide, *hit, slide_w, slide_h, &pres.master) : RectPt{},
-              .shift = event.modifiers.shift,
-              .ctrl_or_meta = event.modifiers.control || event.modifiers.meta,
-              .is_touch = true,
-              .already_selected = already_sel,
-          };
-          return PointerResult::Observe;
-        }
-
-        // Mouse: Ctrl/Cmd+Click hyperlink defers to Up so Down -> Cancel does not navigate.
-        if ((event.modifiers.control || event.modifiers.meta) && shared_->text.HitTest(event.position) != nullptr) {
-          touch_stage_pending_ = TouchStagePending{
-              .pointer_id = event.pointer_id,
-              .down_pos = event.position,
-              .shift = event.modifiers.shift,
-              .ctrl_or_meta = true,
-              .is_touch = false,
-          };
-          return PointerResult::Observe;
-        }
-
-        (void)shared_->stage_handle.RequestFocus(false);
-        if (!shared_->editable) return PointerResult::Handled;
-
-        const auto hit = hit_test_element(event.position);
-        std::vector<std::size_t> cur_sel;
-        RectPt rp{};
-        if (apply_element_click(hit, event.position, event.modifiers.shift, &cur_sel, &rp)) {
-          dirty_paint_ = true;
-          InvalidatePaint();
-          return PointerResult::Handled;
-        }
-        drag_pointer_id_ = event.pointer_id;
-        drag_start_pt_ = event.position;
-        if (hit) {
-          drag_mode_ = StageDragMode::Move;
-          drag_el_ = *hit;
-          drag_group_ = std::move(cur_sel);
-          orig_rect_pt_ = live_rect_pt_ = rp;
-          drag_delta_pt_ = {0.0, 0.0};
-          active_guides_.clear();
-          SetCursor(PointerCursorKind::Move);
-        } else {
-          drag_mode_ = StageDragMode::Marquee;
-          marquee_cur_pt_ = event.position;
-          SetCursor(PointerCursorKind::Crosshair);
-        }
-        dirty_paint_ = true;
-        InvalidatePaint();
-        return PointerResult::Capture;
       }
-    }
 
-    if (drag_pointer_id_ &&
-        (*drag_pointer_id_ == event.pointer_id || event.type == PointerEventType::Cancel)) {
-      if (event.type == PointerEventType::Move) {
-        if (drag_mode_ == StageDragMode::Marquee) {
-          marquee_cur_pt_ = event.position;
-          dirty_paint_ = true;
-          InvalidatePaint();
-          return PointerResult::Handled;
-        }
-        if (drag_mode_ == StageDragMode::Rotate) {
-          const Rect r = to_px(orig_rect_pt_);
-          const float cx = r.x + r.width * 0.5F;
-          const float cy = r.y + r.height * 0.5F;
-          double deg = std::atan2(static_cast<double>(event.position.y - cy),
-                                  static_cast<double>(event.position.x - cx)) * (180.0 / 3.14159265358979323846) + 90.0;
-          if (deg < 0.0) deg += 360.0;
-          if (event.modifiers.shift) deg = std::round(deg / 15.0) * 15.0;
-          live_rot_deg_ = deg;
-          dirty_paint_ = true;
-          InvalidatePaint();
-          return PointerResult::Handled;
-        }
-        const double dx_pt = static_cast<double>(event.position.x - drag_start_pt_.x) / std::max(0.05, static_cast<double>(scale));
-        const double dy_pt = static_cast<double>(event.position.y - drag_start_pt_.y) / std::max(0.05, static_cast<double>(scale));
-        active_guides_.clear();
-        if (drag_mode_ == StageDragMode::Move) {
-          RectPt next = orig_rect_pt_;
-          next.x += dx_pt;
-          next.y += dy_pt;
-          if (drag_group_.size() <= 1) {
-            ApplySmartSnap(slide, drag_el_, slide_w, slide_h, next, active_guides_, &pres.master);
-          }
-          drag_delta_pt_ = {next.x - orig_rect_pt_.x, next.y - orig_rect_pt_.y};
-          live_rect_pt_ = next;
-        } else {
-          live_rect_pt_ = ApplyResizeDrag(drag_mode_, orig_rect_pt_, dx_pt, dy_pt, slide_w, slide_h);
-        }
-        dirty_paint_ = true;
-        InvalidatePaint();
-        return PointerResult::Handled;
-      }
-      if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
-        const StageDragMode finished = drag_mode_;
-        const bool commit = (event.type == PointerEventType::Up && finished != StageDragMode::None);
-        const std::size_t el_idx = drag_el_;
-        const RectPt final_r = live_rect_pt_;
-        const std::vector<std::size_t> group = drag_group_;
-        const std::pair<double, double> delta = drag_delta_pt_;
-        const double final_rot = live_rot_deg_;
-        const Rect mrect{
-            std::min(drag_start_pt_.x, marquee_cur_pt_.x),
-            std::min(drag_start_pt_.y, marquee_cur_pt_.y),
-            std::fabs(marquee_cur_pt_.x - drag_start_pt_.x),
-            std::fabs(marquee_cur_pt_.y - drag_start_pt_.y),
+      // Touch: never steal focus, alter selection, or open/close inline editors on Down so SDK momentum
+      // interruption (Down -> Cancel), scroll takeover, and pinch zoom remain completely side-effect-free.
+      if (is_touch) {
+        const auto hit = viewport.HitTest(event.position);
+        const auto cur_sel = shared_->controller.Presentation().SelectedElements();
+        const bool already_sel = hit.has_value() &&
+                                 std::find(cur_sel.begin(), cur_sel.end(), *hit) != cur_sel.end();
+        touch_stage_pending_ = TouchStagePending{
+            .pointer_id = event.pointer_id,
+            .down_pos = event.position,
+            .hit_el = hit,
+            .orig_rect_pt = hit ? ResolveElementRectPt(slide, *hit, slide_w, slide_h, &pres.master) : RectPt{},
+            .shift = event.modifiers.shift,
+            .ctrl_or_meta = event.modifiers.control || event.modifiers.meta,
+            .is_touch = true,
+            .already_selected = already_sel,
         };
-        drag_mode_ = StageDragMode::None;
-        drag_pointer_id_.reset();
-        drag_group_.clear();
-        active_guides_.clear();
-        if (commit) {
-          if (finished == StageDragMode::Marquee) {
-            if (mrect.width > 4.0F || mrect.height > 4.0F) {
-              std::vector<std::size_t> hits;
-              for (std::size_t i = 0; i < slide.elements.size(); ++i) {
-                if (to_px(ResolveElementRectPt(slide, i, slide_w, slide_h, &pres.master)).Intersects(mrect)) {
-                  hits.push_back(i);
-                }
-              }
-              shared_->controller.Presentation().SetSelectedElements(std::move(hits));
-            }
-          } else if (finished == StageDragMode::Rotate) {
-            if (std::fabs(final_rot - orig_rot_deg_) > 0.2) {
-              shared_->controller.Presentation().RotateElement(el_idx, final_rot);
-            }
-          } else if (finished == StageDragMode::Move && group.size() > 1) {
-            if (std::fabs(delta.first) > 0.5 || std::fabs(delta.second) > 0.5) {
-              shared_->controller.Presentation().MoveElementsBy(group, delta.first, delta.second);
-            }
-          } else {
-            const bool moved = (std::fabs(final_r.x - orig_rect_pt_.x) > 0.5 ||
-                                std::fabs(final_r.y - orig_rect_pt_.y) > 0.5 ||
-                                std::fabs(final_r.w - orig_rect_pt_.w) > 0.5 ||
-                                std::fabs(final_r.h - orig_rect_pt_.h) > 0.5);
-            if (moved) {
-              shared_->controller.Presentation().SetElementBounds(el_idx, {final_r.x, final_r.y, final_r.w, final_r.h});
-            }
-          }
-        }
-        if (event.type == PointerEventType::Cancel) {
-          SetCursor(PointerCursorKind::Default);
-        } else {
-          SetCursor(ResolveHoverCursor(event.position, slide, slide_w, slide_h, scale, &pres.master));
-        }
+        return PointerResult::Observe;
+      }
+
+      // Mouse: Ctrl/Cmd+Click hyperlink defers to Up so Down -> Cancel does not navigate.
+      if ((event.modifiers.control || event.modifiers.meta) && shared_->text.HitTest(event.position) != nullptr) {
+        touch_stage_pending_ = TouchStagePending{
+            .pointer_id = event.pointer_id,
+            .down_pos = event.position,
+            .shift = event.modifiers.shift,
+            .ctrl_or_meta = true,
+            .is_touch = false,
+        };
+        return PointerResult::Observe;
+      }
+
+      (void)shared_->stage_handle.RequestFocus(false);
+      if (!shared_->editable) return PointerResult::Handled;
+
+      const auto hit = viewport.HitTest(event.position);
+      std::vector<std::size_t> cur_sel;
+      RectPt rp{};
+      if (ApplyElementClick(viewport, is_touch, hit, event.position, event.modifiers.shift, &cur_sel, &rp)) {
         dirty_paint_ = true;
         InvalidatePaint();
         return PointerResult::Handled;
       }
+      drag_pointer_id_ = event.pointer_id;
+      drag_start_pt_ = event.position;
+      if (hit) {
+        drag_mode_ = StageDragMode::Move;
+        drag_el_ = *hit;
+        drag_group_ = std::move(cur_sel);
+        orig_rect_pt_ = live_rect_pt_ = rp;
+        drag_delta_pt_ = {0.0, 0.0};
+        active_guides_.clear();
+        SetCursor(PointerCursorKind::Move);
+      } else {
+        drag_mode_ = StageDragMode::Marquee;
+        marquee_cur_pt_ = event.position;
+        SetCursor(PointerCursorKind::Crosshair);
+      }
+      dirty_paint_ = true;
+      InvalidatePaint();
+      return PointerResult::Capture;
     }
     return PointerResult::Ignored;
   }
 
-  void PaintAboveContent(const ViewNode& node, PaintContext& paint) const override {
-    auto doc = ControllerAccess::SharedDoc(shared_->controller);
-    if (!doc || !doc->AsPresentation() || doc->AsPresentation()->slides.empty()) return;
-    const auto& pres = *doc->AsPresentation();
-    const std::size_t s_idx = std::min(shared_->controller.Presentation().ActiveSlideIndex(), pres.slides.size() - 1);
-    const Slide& slide = pres.slides[s_idx];
+  PointerResult MoveStageDrag(const StageViewport& viewport, const PointerEvent& event) {
+    const auto& slide = viewport.slide;
+    const auto& pres = viewport.pres;
+    const auto& slide_w = viewport.slide_w;
+    const auto& slide_h = viewport.slide_h;
+    const auto& scale = viewport.scale;
+    if (drag_mode_ == StageDragMode::Marquee) {
+      marquee_cur_pt_ = event.position;
+      dirty_paint_ = true;
+      InvalidatePaint();
+      return PointerResult::Handled;
+    }
+    if (drag_mode_ == StageDragMode::Rotate) {
+      const Rect r = viewport.Pixels(orig_rect_pt_);
+      const float cx = r.x + r.width * 0.5F;
+      const float cy = r.y + r.height * 0.5F;
+      double deg = std::atan2(static_cast<double>(event.position.y - cy),
+                              static_cast<double>(event.position.x - cx)) * (180.0 / 3.14159265358979323846) + 90.0;
+      if (deg < 0.0) deg += 360.0;
+      if (event.modifiers.shift) deg = std::round(deg / 15.0) * 15.0;
+      live_rot_deg_ = deg;
+      dirty_paint_ = true;
+      InvalidatePaint();
+      return PointerResult::Handled;
+    }
+    const double dx_pt = static_cast<double>(event.position.x - drag_start_pt_.x) / std::max(0.05, static_cast<double>(scale));
+    const double dy_pt = static_cast<double>(event.position.y - drag_start_pt_.y) / std::max(0.05, static_cast<double>(scale));
+    active_guides_.clear();
+    if (drag_mode_ == StageDragMode::Move) {
+      RectPt next = orig_rect_pt_;
+      next.x += dx_pt;
+      next.y += dy_pt;
+      if (drag_group_.size() <= 1) {
+        ApplySmartSnap(slide, drag_el_, slide_w, slide_h, next, active_guides_, &pres.master);
+      }
+      drag_delta_pt_ = {next.x - orig_rect_pt_.x, next.y - orig_rect_pt_.y};
+      live_rect_pt_ = next;
+    } else {
+      live_rect_pt_ = ApplyResizeDrag(drag_mode_, orig_rect_pt_, dx_pt, dy_pt, slide_w, slide_h);
+    }
+    dirty_paint_ = true;
+    InvalidatePaint();
+    return PointerResult::Handled;
+  }
 
-    const Rect bounds = node.ContentBounds();
-    const double slide_w = std::max(100.0, pres.slide_width_pt);
-    const double slide_h = std::max(100.0, pres.slide_height_pt);
-    const float scale = static_cast<float>(bounds.width / slide_w);
-
-    const bool active_el_drag = (drag_mode_ != StageDragMode::None && drag_mode_ != StageDragMode::Marquee);
-    const std::optional<std::size_t> skip_live = active_el_drag
-                                                     ? std::optional<std::size_t>(drag_el_) : std::nullopt;
-    const bool anim_preview = shared_->controller.Presentation().IsAnimationPreviewPlaying();
-    if (anim_preview) {
-      const SlideAnimationPlan plan = BuildSlideAnimationPlan(slide);
-      const float elapsed = static_cast<float>(shared_->controller.Presentation().AnimationPreviewElapsedMs());
-      constexpr float kStepGapMs = 250.0F;
-      std::size_t cur_step = plan.total_click_steps;
-      float local_ms = -1.0F;
-      float cursor = 0.0F;
-      for (std::size_t st = 1; st <= plan.total_click_steps; ++st) {
-        const float st_dur = (st < plan.step_total_ms.size()) ? plan.step_total_ms[st] : 500.0F;
-        if (elapsed <= cursor + st_dur) {
-          cur_step = st;
-          local_ms = std::max(0.0F, elapsed - cursor);
-          break;
-        }
-        cursor += st_dur;
-        if (st < plan.total_click_steps) {
-          if (elapsed < cursor + kStepGapMs) {
-            cur_step = st;
-            local_ms = st_dur;
-            break;
+  PointerResult FinishStageDrag(const StageViewport& viewport, const PointerEvent& event) {
+    const auto& slide = viewport.slide;
+    const auto& pres = viewport.pres;
+    const auto& slide_w = viewport.slide_w;
+    const auto& slide_h = viewport.slide_h;
+    const auto& scale = viewport.scale;
+    const StageDragMode finished = drag_mode_;
+    const bool commit = (event.type == PointerEventType::Up && finished != StageDragMode::None);
+    const std::size_t el_idx = drag_el_;
+    const RectPt final_r = live_rect_pt_;
+    const std::vector<std::size_t> group = drag_group_;
+    const std::pair<double, double> delta = drag_delta_pt_;
+    const double final_rot = live_rot_deg_;
+    const Rect mrect{
+        std::min(drag_start_pt_.x, marquee_cur_pt_.x),
+        std::min(drag_start_pt_.y, marquee_cur_pt_.y),
+        std::fabs(marquee_cur_pt_.x - drag_start_pt_.x),
+        std::fabs(marquee_cur_pt_.y - drag_start_pt_.y),
+    };
+    drag_mode_ = StageDragMode::None;
+    drag_pointer_id_.reset();
+    drag_group_.clear();
+    active_guides_.clear();
+    if (commit) {
+      if (finished == StageDragMode::Marquee) {
+        if (mrect.width > 4.0F || mrect.height > 4.0F) {
+          std::vector<std::size_t> hits;
+          for (std::size_t i = 0; i < slide.elements.size(); ++i) {
+            if (viewport.Pixels(ResolveElementRectPt(slide, i, slide_w, slide_h, &pres.master)).Intersects(mrect)) {
+              hits.push_back(i);
+            }
           }
-          cursor += kStepGapMs;
+          shared_->controller.Presentation().SetSelectedElements(std::move(hits));
+        }
+      } else if (finished == StageDragMode::Rotate) {
+        if (std::fabs(final_rot - orig_rot_deg_) > 0.2) {
+          shared_->controller.Presentation().RotateElement(el_idx, final_rot);
+        }
+      } else if (finished == StageDragMode::Move && group.size() > 1) {
+        if (std::fabs(delta.first) > 0.5 || std::fabs(delta.second) > 0.5) {
+          shared_->controller.Presentation().MoveElementsBy(group, delta.first, delta.second);
+        }
+      } else {
+        const bool moved = (std::fabs(final_r.x - orig_rect_pt_.x) > 0.5 ||
+                            std::fabs(final_r.y - orig_rect_pt_.y) > 0.5 ||
+                            std::fabs(final_r.w - orig_rect_pt_.w) > 0.5 ||
+                            std::fabs(final_r.h - orig_rect_pt_.h) > 0.5);
+        if (moved) {
+          shared_->controller.Presentation().SetElementBounds(el_idx, {final_r.x, final_r.y, final_r.w, final_r.h});
         }
       }
-      PaintSlideContentWithAnim(labels_, paint, *doc, slide, pres, bounds, std::nullopt, cur_step, local_ms);
-      const float total_ms = std::max(1.0F, static_cast<float>(shared_->controller.Presentation().AnimationTimelineTotalMs()));
-      const float ratio = std::clamp(elapsed / total_ms, 0.0F, 1.0F);
-      paint.DrawRect({bounds.x, bounds.y + bounds.height - 4.0F, bounds.width, 4.0F}, Color::Rgb(15, 23, 42, 0.18F));
-      paint.DrawRect({bounds.x, bounds.y + bounds.height - 4.0F, bounds.width * ratio, 4.0F}, Color::Rgb(210, 71, 38));
-      return;
     }
-    PaintSlideContentWithAnim(labels_, paint, *doc, slide, pres, bounds, skip_live, std::nullopt, -1.0F,
-                              &shared_->text.Scene());
+    if (event.type == PointerEventType::Cancel) {
+      SetCursor(PointerCursorKind::Default);
+    } else {
+      SetCursor(ResolveHoverCursor(event.position, slide, slide_w, slide_h, scale, &pres.master));
+    }
+    dirty_paint_ = true;
+    InvalidatePaint();
+    return PointerResult::Handled;
+  }
 
-    paint.PushClip(bounds);
-    paint.PushTransform({.translate_x = bounds.x, .translate_y = bounds.y});
+  void PaintAnimationPreview(PaintContext& paint, const StageViewport& viewport,
+                             const std::shared_ptr<const OfficeDocument>& doc) const {
+    const auto& slide = viewport.slide;
+    const auto& pres = viewport.pres;
+    const auto& bounds = viewport.bounds;
+    const SlideAnimationPlan plan = BuildSlideAnimationPlan(slide);
+    const float elapsed = static_cast<float>(shared_->controller.Presentation().AnimationPreviewElapsedMs());
+    constexpr float kStepGapMs = 250.0F;
+    std::size_t cur_step = plan.total_click_steps;
+    float local_ms = -1.0F;
+    float cursor = 0.0F;
+    for (std::size_t st = 1; st <= plan.total_click_steps; ++st) {
+      const float st_dur = (st < plan.step_total_ms.size()) ? plan.step_total_ms[st] : 500.0F;
+      if (elapsed <= cursor + st_dur) {
+        cur_step = st;
+        local_ms = std::max(0.0F, elapsed - cursor);
+        break;
+      }
+      cursor += st_dur;
+      if (st < plan.total_click_steps) {
+        if (elapsed < cursor + kStepGapMs) {
+          cur_step = st;
+          local_ms = st_dur;
+          break;
+        }
+        cursor += kStepGapMs;
+      }
+    }
+    PaintSlideContentWithAnim(labels_, paint, *doc, slide, pres, bounds, std::nullopt, cur_step, local_ms);
+    const float total_ms = std::max(1.0F, static_cast<float>(shared_->controller.Presentation().AnimationTimelineTotalMs()));
+    const float ratio = std::clamp(elapsed / total_ms, 0.0F, 1.0F);
+    paint.DrawRect({bounds.x, bounds.y + bounds.height - 4.0F, bounds.width, 4.0F}, Color::Rgb(15, 23, 42, 0.18F));
+    paint.DrawRect({bounds.x, bounds.y + bounds.height - 4.0F, bounds.width * ratio, 4.0F}, Color::Rgb(210, 71, 38));
+  }
 
+  void PaintStageGuides(PaintContext& paint, const StageViewport& viewport,
+                        const std::shared_ptr<const OfficeDocument>& doc, bool active_el_drag) const {
+    const auto& slide = viewport.slide;
+    const auto& pres = viewport.pres;
+    const auto& bounds = viewport.bounds;
+    const auto& scale = viewport.scale;
     // Optional alignment gridlines & center crosshairs when ShowSlideGrid() is enabled
     if (shared_->controller.Presentation().ShowSlideGrid()) {
       const float step_px = std::max(16.0F, 48.0F * scale);
@@ -1612,7 +1688,14 @@ public:
         }
       }
     }
+  }
 
+  void PaintStageSelection(PaintContext& paint, const StageViewport& viewport, bool active_el_drag) const {
+    const auto& slide = viewport.slide;
+    const auto& pres = viewport.pres;
+    const auto& slide_w = viewport.slide_w;
+    const auto& slide_h = viewport.slide_h;
+    const auto& scale = viewport.scale;
     // Marquee rubber-band selection box (PowerPoint accent)
     const Color ppt_sel = Color::Rgb(210, 71, 38);
     if (drag_mode_ == StageDragMode::Marquee) {
@@ -1692,7 +1775,14 @@ public:
         }
       }
     }
+  }
 
+  void PaintSearchHighlights(PaintContext& paint, const StageViewport& viewport) const {
+    const auto& slide = viewport.slide;
+    const auto& pres = viewport.pres;
+    const auto& slide_w = viewport.slide_w;
+    const auto& slide_h = viewport.slide_h;
+    const auto& scale = viewport.scale;
     // Highlight slide elements matching active search query
     const std::string sq = shared_->controller.SearchQuery();
     if (!sq.empty()) {
@@ -1706,21 +1796,8 @@ public:
         paint.DrawBorder(hr, Color::Rgb(234, 88, 12), StrokeStyle{.width = 2.0F});
       }
     }
-
-    paint.PopTransform();
-    paint.PopClip();
   }
 
-  void BuildSemantics(SemanticBuilder& builder) const override {
-    if (!shared_) return;
-    const std::size_t idx = shared_->controller.Presentation().ActiveSlideIndex();
-    builder.SetOwner(Semantics{
-        .role = SemanticRole::Generic,
-        .label = "Slide " + std::to_string(idx + 1),
-    });
-  }
-
-private:
   static std::array<Point, 8> HandlePoints(const Rect& r) {
     const float mx = r.x + r.width * 0.5F;
     const float my = r.y + r.height * 0.5F;

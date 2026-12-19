@@ -1,11 +1,5 @@
 #include "internal/number_format.h"
 
-#include "internal/cell_value.h"
-#include "internal/text_util.h"
-
-#include <huxerui/office/spreadsheet/model.h>
-
-#include <charconv>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -13,73 +7,6 @@
 #include <ctime>
 
 namespace huxerui::office::internal {
-
-std::string ShiftFormulaReferences(std::string_view formula, int dr, int dc) {
-  auto ident = [](unsigned char ch) { return std::isalnum(ch) || ch == '_' || ch == '.' || ch >= 128; };
-  auto letter = [](char ch) { return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'); };
-  std::string out;
-  out.reserve(formula.size());
-  for (std::size_t i = 0; i < formula.size();) {
-    const char ch = formula[i];
-    if (ch == '"' || ch == '\'' || ch == '[') {
-      const auto start = i++;
-      int depth = 1;
-      while (i < formula.size() && depth) {
-        const auto c = formula[i++];
-        if (ch == '[') {
-          if (c == '[') ++depth;
-          if (c == ']') --depth;
-        } else if (c == ch) {
-          if (i < formula.size() && formula[i] == ch) ++i;
-          else break;
-        }
-      }
-      out.append(formula.substr(start, i - start));
-      continue;
-    }
-    if ((i && ident(formula[i - 1])) || !(ch == '$' || letter(ch) || std::isdigit(static_cast<unsigned char>(ch)))) {
-      out += formula[i++];
-      continue;
-    }
-    auto p = i;
-    const bool absolute = formula[p] == '$';
-    if (absolute) ++p;
-    const auto letters = p;
-    std::uint32_t col = 0;
-    while (p < formula.size() && letter(formula[p]) && p - letters < 3) {
-      col = col * 26 + std::toupper(static_cast<unsigned char>(formula[p++])) - 'A' + 1;
-    }
-    const bool fixed_row = col ? p < formula.size() && formula[p] == '$' : absolute;
-    if (col && fixed_row) ++p;
-    const auto digits = p;
-    std::uint32_t row = 0;
-    auto parsed = std::from_chars(formula.data() + p, formula.data() + formula.size(), row);
-    p = static_cast<std::size_t>(parsed.ptr - formula.data());
-    const bool range = (i && formula[i - 1] == ':') || (p < formula.size() && formula[p] == ':');
-    const bool end = p == formula.size() || (!ident(formula[p]) && formula[p] != '(' && formula[p] != '!' && formula[p] != '[');
-    if (!end || col > 16384 || row > 1048576 || (!row && p != digits) ||
-        (!(col && row) && !(range && (col || row)))) {
-      out += formula[i++];
-      continue;
-    }
-    const auto x = static_cast<std::int64_t>(col) + (absolute ? 0 : dc);
-    const auto y = static_cast<std::int64_t>(row) + (fixed_row ? 0 : dr);
-    if ((col && (x < 1 || x > 16384)) || (row && (y < 1 || y > 1048576))) {
-      out += "#REF!";
-    } else {
-      if (col) {
-        if (absolute) out += '$';
-        out += CellAddress::ColumnToLetters(static_cast<std::uint32_t>(x));
-      }
-      if (row) {
-        if (fixed_row) out += '$';
-        out += std::to_string(y);
-      }
-    }
-    i = p;
-  }
-  return out;
-}
 
 namespace {
 
@@ -174,34 +101,6 @@ std::string FormatWithCommas(double value, int decimals) {
   auto formatted = AddThousandsSeparators(buf);
   if (value < 0.0) formatted.insert(formatted.begin(), '-');
   return formatted;
-}
-
-void UpdateCellLiteral(OfficeCell& cell, std::string_view input) {
-  // The caller may be passing a view of the cell's current value.
-  std::string tmp(input);
-  ClearCellValue(cell);
-  if (tmp.empty()) return;
-  const auto lower = ToLowerAscii(tmp);
-  if (lower == "true" || lower == "false") {
-    const bool b = lower == "true";
-    cell.type = CellValueType::Boolean;
-    cell.bool_value = b;
-    cell.raw_value = b ? "TRUE" : "FALSE";
-    cell.formatted_value = cell.raw_value;
-  } else {
-    char* end = nullptr;
-    const double v = std::strtod(tmp.c_str(), &end);
-    if (end != tmp.c_str() && *end == '\0' && std::isfinite(v)) {
-      cell.type = CellValueType::Number;
-      cell.numeric_value = v;
-      cell.raw_value = FormatCleanDouble(v);
-      cell.formatted_value = cell.raw_value;
-    } else {
-      cell.type = CellValueType::String;
-      cell.raw_value = std::move(tmp);
-      cell.formatted_value = cell.raw_value;
-    }
-  }
 }
 
 std::string BuiltInNumberFormat(std::uint32_t id) {

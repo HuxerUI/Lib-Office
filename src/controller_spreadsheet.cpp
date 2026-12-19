@@ -3,6 +3,7 @@
 #include "internal/comments.h"
 #include "internal/controller_impl.h"
 #include "internal/document_text.h"
+#include "internal/formula_engine.h"
 #include "internal/number_format.h"
 #include "internal/print_area.h"
 #include "internal/rich_text.h"

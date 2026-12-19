@@ -263,57 +263,6 @@ const OfficeCell* Worksheet::CellByRef(std::string_view a1_ref) const noexcept {
   return nullptr;
 }
 
-OfficeCell* internal::EnsureSheetCell(Worksheet& sheet, std::uint32_t row, std::uint32_t col) {
-  if (row == 0 || col == 0) return nullptr;
-  auto& rows = sheet.rows;
-  auto row_it = std::lower_bound(rows.begin(), rows.end(), row,
-                                 [](const SheetRow& r, std::uint32_t idx) { return r.row_index < idx; });
-  if (row_it == rows.end() || row_it->row_index != row) {
-    row_it = rows.insert(row_it, SheetRow{.row_index = row});
-  }
-  auto& cells = row_it->cells;
-  auto cell_it = std::lower_bound(cells.begin(), cells.end(), col,
-                                  [](const OfficeCell& c, std::uint32_t ci) { return c.col < ci; });
-  if (cell_it == cells.end() || cell_it->col != col) {
-    cell_it = cells.insert(cell_it, OfficeCell{.row = row, .col = col, .ref = CellAddress::Format(row, col)});
-  }
-  sheet.max_row = std::max(sheet.max_row, row);
-  sheet.max_col = std::max(sheet.max_col, col);
-  return &*cell_it;
-}
-
-void internal::ClearCellValue(OfficeCell& cell) {
-  cell.type = CellValueType::Empty;
-  cell.raw_value.clear();
-  cell.formatted_value.clear();
-  cell.formula.clear();
-  cell.numeric_value.reset();
-  cell.bool_value.reset();
-  cell.has_cached_value = false;
-  cell.is_spilled = false;
-  cell.rich_runs.clear();
-}
-
-void internal::SetCellString(OfficeCell& cell, std::string text, std::vector<OfficeRun> runs) {
-  ClearCellValue(cell);
-  if (text.empty()) return;
-  cell.type = CellValueType::String;
-  cell.raw_value = std::move(text);
-  cell.formatted_value = cell.raw_value;
-  cell.rich_runs = std::move(runs);
-}
-
-bool internal::HasCellRichText(const OfficeCell& cell) {
-  if (cell.rich_runs.empty() || cell.type != CellValueType::String || !cell.formula.empty() ||
-      cell.raw_value.empty() || cell.DisplayText() != cell.raw_value) return false;
-  std::string_view remaining = cell.raw_value;
-  for (const auto& run : cell.rich_runs) {
-    if (!remaining.starts_with(run.text)) return false;
-    remaining.remove_prefix(run.text.size());
-  }
-  return remaining.empty();
-}
-
 bool Worksheet::SetCellInput(std::uint32_t row, std::uint32_t col, std::string_view input) {
   if (row == 0 || col == 0) return false;
   if (input.empty()) {

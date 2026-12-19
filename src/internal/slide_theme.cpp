@@ -50,6 +50,7 @@ SlidePalette ResolveSlidePalette(const Presentation& pres) {
   theme.master_font_family = pres.master.font_family;
   return theme;
 }
+
 SlidePalette ResolveSlidePalette(const Presentation& pres, const Slide& slide) {
   auto theme = ResolveSlidePalette(pres);
   const auto inherited = ParseHexColor(slide.inherited_background_rgb, theme.slide_bg);

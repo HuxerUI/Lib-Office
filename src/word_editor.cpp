@@ -633,35 +633,25 @@ struct WordLayoutEngine {
     }
   }
 
-  void Rebuild(TextMeasurer& measurer, const OfficeDocument& doc, const WordDocument& word,
-               float viewport_width, float z, bool is_page_mode, bool show_tracked,
-               const WordViewOptions& opts, const std::unordered_set<std::size_t>& hit_set,
-               std::uint64_t d_rev, std::uint64_t u_rev, const WordComposition* preview) {
-    ++cache_gen_;
-    pages.clear();
-    slots.clear();
-    tables.clear();
-    repeat_headers.clear();
-    visuals.clear();
-    equations.clear();
-    total_length = 0;
-    zoom = z;
-    point_scale = WordPointScale(opts) * z;
-    page_mode = is_page_mode;
-    canvas_width = std::max(360.0F, viewport_width);
-    doc_rev = d_rev;
-    ui_rev = u_rev;
+  struct LayoutPass {
+    WordLayoutEngine& engine;
+    TextMeasurer& measurer;
+    const OfficeDocument& doc;
+    const WordDocument& word;
+    float z;
+    bool show_tracked;
+    const std::unordered_set<std::size_t>& hit_set;
+    const WordComposition* preview;
+    const float top_pad = engine.page_mode ? 22.0F : 0.0F;
+    const float page_gap = engine.page_mode ? 22.0F * z : 0.0F;
 
-    const float top_pad = page_mode ? 22.0F : 0.0F;
-    const float page_gap = page_mode ? 22.0F * z : 0.0F;
-
-    const bool narrow_web = (!page_mode && canvas_width < 600.0F);
-    float cur_paper_w = narrow_web ? canvas_width : (std::max(420.0F, canvas_width / std::max(0.5F, z)) * z);
+    const bool narrow_web = (!engine.page_mode && engine.canvas_width < 600.0F);
+    float cur_paper_w = narrow_web ? engine.canvas_width : (std::max(420.0F, engine.canvas_width / std::max(0.5F, z)) * z);
     float cur_paper_h = 1'000'000.0F * z;
     float cur_page_x = 0.0F;
     EdgeInsets margins = narrow_web ? EdgeInsets::Symmetric(16.0F, 18.0F) : EdgeInsets::Symmetric(36.0F, 28.0F);
     std::size_t section = 0;
-    float full_content_w = std::max(240.0F, cur_paper_w - (margins.left + margins.right) * point_scale);
+    float full_content_w = std::max(240.0F, cur_paper_w - (margins.left + margins.right) * engine.point_scale);
     std::uint32_t col_n = 1;
     float col_gutter = 0.0F;
     bool col_sep = false;
@@ -671,28 +661,47 @@ struct WordLayoutEngine {
     float band_top_y = 0.0F;
     float band_max_y = 0.0F;
 
-    auto apply_section = [&](std::size_t sec_idx) {
-      if (!page_mode) return;
+    float next_page_y = top_pad;
+    std::uint32_t cur_col = 0;
+    float cursor_y = 0.0F;
+    const Color ink = Color::Rgb(28, 33, 41);
+    std::unordered_map<std::size_t, std::vector<std::size_t>> block_footnotes;
+    std::vector<bool> fn_placed = std::vector<bool>(word.footnotes.size(), false);
+    ListCounterTracker list_tracker;
+
+    struct FloatWrap {
+      bool active = false;
+      bool on_left = true;
+      std::size_t page = 0;
+      float bottom = 0.0F;
+      float left_edge = 0.0F;
+      float right_edge = 0.0F;
+    } float_wrap;
+    // Spans and layout slots are both in document order. Keep the containers between them in the layout.
+    std::size_t span_index = 0;
+
+    void ApplySection(std::size_t sec_idx) {
+      if (!engine.page_mode) return;
       section = word.sections.empty() ? 0 : std::min(sec_idx, word.sections.size() - 1);
       const PageSetup& sec = word.sections.empty() ? PageSetup{} : word.sections[section];
       const float width_pt = static_cast<float>(std::clamp(sec.width_pt, 36.0, 3168.0));
       const float height_pt = static_cast<float>(std::clamp(sec.height_pt, 36.0, 3168.0));
-      cur_paper_w = width_pt * point_scale;
-      cur_paper_h = height_pt * point_scale;
+      cur_paper_w = width_pt * engine.point_scale;
+      cur_paper_h = height_pt * engine.point_scale;
       margins = {
           .top = std::clamp(static_cast<float>(sec.margin_top_pt), 0.0F, height_pt),
           .right = std::clamp(static_cast<float>(sec.margin_right_pt), 0.0F, width_pt),
           .bottom = std::clamp(static_cast<float>(sec.margin_bottom_pt), 0.0F, height_pt),
           .left = std::clamp(static_cast<float>(sec.margin_left_pt), 0.0F, width_pt),
       };
-      cur_page_x = std::max(20.0F, (canvas_width - cur_paper_w) * 0.5F);
-      full_content_w = std::max(80.0F, cur_paper_w - (margins.left + margins.right) * point_scale);
+      cur_page_x = std::max(20.0F, (engine.canvas_width - cur_paper_w) * 0.5F);
+      full_content_w = std::max(80.0F, cur_paper_w - (margins.left + margins.right) * engine.point_scale);
       const std::uint32_t sc = (sec_idx == 0 && word.sections.size() <= 1 && sec.columns <= 1)
                                    ? std::max(sec.columns, word.columns)
                                    : sec.columns;
       col_n = std::clamp<std::uint32_t>(sc, 1, 4);
       col_gutter = (col_n > 1)
-                       ? std::clamp(static_cast<float>(sec.column_spacing_pt) * point_scale, 4.0F * z,
+                       ? std::clamp(static_cast<float>(sec.column_spacing_pt) * engine.point_scale, 4.0F * z,
                                     full_content_w * 0.25F)
                        : 0.0F;
       col_sep = (col_n > 1) && sec.column_separator;
@@ -721,75 +730,43 @@ struct WordLayoutEngine {
           rx += each_w + col_gutter;
         }
       }
-    };
+    }
 
-    auto flush_col_band = [&](float cur_y_val) {
-      if (!page_mode || pages.empty() || !col_sep || col_sep_rel_xs.empty()) return;
+    void FlushColBand(float cur_y_val) {
+      if (!engine.page_mode || engine.pages.empty() || !col_sep || col_sep_rel_xs.empty()) return;
       const float bot = std::min(std::max(band_max_y, cur_y_val),
-                                 pages.back().content_rect.y + pages.back().content_rect.height);
+                                 engine.pages.back().content_rect.y + engine.pages.back().content_rect.height);
       if (bot <= band_top_y + 4.0F) return;
       LaidOutColumnBand band;
       band.top_y = band_top_y;
       band.bottom_y = bot;
-      const float ox = pages.back().content_rect.x;
+      const float ox = engine.pages.back().content_rect.x;
       for (float rx : col_sep_rel_xs) band.sep_xs.push_back(ox + rx);
-      pages.back().column_bands.push_back(std::move(band));
-    };
+      engine.pages.back().column_bands.push_back(std::move(band));
+    }
 
-    float next_page_y = top_pad;
-    auto start_new_page = [&]() -> LaidOutPage& {
-      const std::size_t idx = pages.size();
+    LaidOutPage& StartNewPage() {
+      const std::size_t idx = engine.pages.size();
       const float py = next_page_y;
       LaidOutPage pg;
       pg.page_number = idx + 1;
       pg.paper_rect = {cur_page_x, py, cur_paper_w, cur_paper_h};
       pg.margins = margins;
       pg.section = section;
-      const float body_h = cur_paper_h - (margins.top + margins.bottom) * point_scale;
-      pg.content_rect = {cur_page_x + margins.left * point_scale, py + margins.top * point_scale,
+      const float body_h = cur_paper_h - (margins.top + margins.bottom) * engine.point_scale;
+      pg.content_rect = {cur_page_x + margins.left * engine.point_scale, py + margins.top * engine.point_scale,
                          full_content_w, std::max(120.0F, body_h)};
       next_page_y = py + cur_paper_h + page_gap;
-      pages.push_back(std::move(pg));
-      band_top_y = pages.back().content_rect.y;
+      engine.pages.push_back(std::move(pg));
+      band_top_y = engine.pages.back().content_rect.y;
       band_max_y = band_top_y;
-      return pages.back();
-    };
-
-    apply_section(0);
-    start_new_page();
-    std::uint32_t cur_col = 0;
-    float cursor_y = pages.back().content_rect.y;
-    const Color ink = Color::Rgb(28, 33, 41);
-
-    // Map each Word block index to footnotes anchored there (via anchor_block or inline footnote_ref_id)
-    std::unordered_map<std::size_t, std::vector<std::size_t>> block_footnotes;
-    std::unordered_map<std::string, std::size_t> fn_id_to_index;
-    for (std::size_t fi = 0; fi < word.footnotes.size(); ++fi) {
-      const std::string fid = word.footnotes[fi].id.empty() ? std::to_string(fi + 1) : word.footnotes[fi].id;
-      fn_id_to_index.try_emplace(fid, fi);
-    }
-    std::vector<bool> fn_mapped(word.footnotes.size(), false);
-    for (std::size_t bi = 0; bi < word.blocks.size(); ++bi) {
-      if (word.blocks[bi].kind != BlockKind::Paragraph) continue;
-      for (const auto& r : word.blocks[bi].paragraph.runs) {
-        if (r.footnote_ref_id.empty()) continue;
-        if (auto it = fn_id_to_index.find(r.footnote_ref_id); it != fn_id_to_index.end() && !fn_mapped[it->second]) {
-          block_footnotes[bi].push_back(it->second);
-          fn_mapped[it->second] = true;
-        }
-      }
-    }
-    for (std::size_t fi = 0; fi < word.footnotes.size(); ++fi) {
-      if (fn_mapped[fi]) continue;
-      const std::size_t ab = word.blocks.empty() ? 0 : std::min(word.footnotes[fi].anchor_block, word.blocks.size() - 1);
-      block_footnotes[ab].push_back(fi);
-      fn_mapped[fi] = true;
+      return engine.pages.back();
     }
 
-    auto build_note_layout = [&](const Footnote& note, std::size_t idx, bool is_end, float max_w) -> LaidOutPageNote {
+    LaidOutPageNote BuildNoteLayout(const Footnote& note, std::size_t idx, bool is_end, float max_w) {
       const std::string nid = note.id.empty() ? std::to_string(idx + 1) : note.id;
       const Color body_col = Color::Rgb(54, 62, 74);
-      const float fn_sz = 9.0F * point_scale;
+      const float fn_sz = 9.0F * engine.point_scale;
       std::vector<TextSpan> spans;
       {
         TextSpanStyle st;
@@ -815,87 +792,74 @@ struct WordLayoutEngine {
       ln.bounds = {0.0F, 0.0F, max_w, nh};
       ln.layout = ParagraphLayout(std::move(tl));
       return ln;
-    };
+    }
 
-    std::vector<bool> fn_placed(word.footnotes.size(), false);
-    auto attach_block_footnotes = [&](std::size_t bi) {
-      if (!page_mode || word.footnotes.empty()) return;
+    void AttachBlockFootnotes(std::size_t bi) {
+      if (!engine.page_mode || word.footnotes.empty()) return;
       auto it = block_footnotes.find(bi);
       if (it == block_footnotes.end()) return;
       std::vector<LaidOutPageNote> pending;
       float extra_h = 0.0F;
       for (std::size_t fi : it->second) {
         if (fi >= word.footnotes.size() || fn_placed[fi]) continue;
-        auto ln = build_note_layout(word.footnotes[fi], fi, false, full_content_w);
+        auto ln = BuildNoteLayout(word.footnotes[fi], fi, false, full_content_w);
         extra_h += ln.bounds.height + 3.0F * z;
         pending.push_back(std::move(ln));
         fn_placed[fi] = true;
       }
       if (pending.empty()) return;
-      auto& pg = pages.back();
+      auto& pg = engine.pages.back();
       const float rule_gap = pg.footnotes.empty() ? (14.0F * z) : 0.0F;
       const float reserve = rule_gap + extra_h;
       if (cursor_y > band_top_y + 4.0F && cursor_y + reserve > pg.content_rect.y + pg.content_rect.height) {
-        flush_col_band(cursor_y);
-        start_new_page();
+        FlushColBand(cursor_y);
+        StartNewPage();
         cur_col = 0;
-        cursor_y = pages.back().content_rect.y;
+        cursor_y = engine.pages.back().content_rect.y;
       }
-      auto& target_pg = pages.back();
+      auto& target_pg = engine.pages.back();
       const float t_rule = target_pg.footnotes.empty() ? (14.0F * z) : 0.0F;
       const float max_shrink = std::max(0.0F, target_pg.content_rect.height - 90.0F * z);
       target_pg.content_rect.height -= std::min(t_rule + extra_h, max_shrink);
       for (auto& ln : pending) target_pg.footnotes.push_back(std::move(ln));
-    };
+    }
 
-    auto active_col_x = [&]() -> float {
+    float ActiveColX() {
       const std::size_t ci = std::min<std::size_t>(cur_col, col_xs.size() - 1);
-      return pages.back().content_rect.x + col_xs[ci];
-    };
+      return engine.pages.back().content_rect.x + col_xs[ci];
+    }
 
-    auto active_col_w = [&]() -> float {
+    float ActiveColW() {
       const std::size_t ci = std::min<std::size_t>(cur_col, col_ws.size() - 1);
       return col_ws[ci];
-    };
+    }
 
-    auto advance_column = [&]() {
+    void AdvanceColumn() {
       band_max_y = std::max(band_max_y, cursor_y);
       if (cur_col + 1 < col_n) {
         ++cur_col;
         cursor_y = band_top_y;
       } else {
-        flush_col_band(cursor_y);
-        start_new_page();
+        FlushColBand(cursor_y);
+        StartNewPage();
         cur_col = 0;
-        cursor_y = pages.back().content_rect.y;
+        cursor_y = engine.pages.back().content_rect.y;
       }
-    };
+    }
 
-    auto ensure_fits = [&](float needed_h) {
-      if (!page_mode) return;
-      const Rect& cr = pages.back().content_rect;
-      if (cursor_y > band_top_y + 4.0F && cursor_y + needed_h > cr.y + cr.height) advance_column();
-    };
+    void EnsureFits(float needed_h) {
+      if (!engine.page_mode) return;
+      const Rect& cr = engine.pages.back().content_rect;
+      if (cursor_y > band_top_y + 4.0F && cursor_y + needed_h > cr.y + cr.height) AdvanceColumn();
+    }
 
-    ListCounterTracker list_tracker;
-
-    struct FloatWrap {
-      bool active = false;
-      bool on_left = true;
-      std::size_t page = 0;
-      float bottom = 0.0F;
-      float left_edge = 0.0F;
-      float right_edge = 0.0F;
-    } float_wrap;
-    auto clear_float = [&]() {
+    void ClearFloat() {
       if (!float_wrap.active) return;
-      if (float_wrap.page + 1 == pages.size()) cursor_y = std::max(cursor_y, float_wrap.bottom);
+      if (float_wrap.page + 1 == engine.pages.size()) cursor_y = std::max(cursor_y, float_wrap.bottom);
       float_wrap.active = false;
-    };
+    }
 
-    // Spans and layout slots are both in document order. Keep the containers between them in the layout.
-    std::size_t span_index = 0;
-    auto preview_at = [&](std::size_t bi, std::size_t row = 0, std::size_t col = 0) -> const WordEditSpan* {
+    const WordEditSpan* PreviewAt(std::size_t bi, std::size_t row = 0, std::size_t col = 0) {
       if (!preview) return nullptr;
       while (span_index < preview->spans.size()) {
         const auto& part = preview->spans[span_index];
@@ -908,1169 +872,1242 @@ struct WordLayoutEngine {
         return &part;
       }
       return nullptr;
-    };
-    for (std::size_t bi = 0; bi < word.blocks.size(); ++bi) {
-      const auto* composing = preview_at(bi);
-      if (composing && bi > composing->first.block) continue;
-      const auto& blk = word.blocks[bi];
-      if (blk.kind != BlockKind::Paragraph) clear_float();
-      attach_block_footnotes(bi);
+    }
 
-      if (blk.kind == BlockKind::PageBreak) {
-        LaidOutBlockVisual vis;
-        vis.kind = BlockKind::PageBreak;
-        vis.block_index = bi;
-        vis.page_index = pages.size() - 1;
-        vis.bounds = {pages.back().content_rect.x, cursor_y, full_content_w, 20.0F * z};
-        visuals.push_back(std::move(vis));
-        if (page_mode) {
-          flush_col_band(cursor_y);
-          start_new_page();
-          cur_col = 0;
-          cursor_y = pages.back().content_rect.y;
-        } else {
-          cursor_y += 26.0F * z;
-        }
-        list_tracker.ResetAnonymous();
-        continue;
+    void MapFootnotes() {
+      std::unordered_map<std::string, std::size_t> fn_id_to_index;
+      for (std::size_t fi = 0; fi < word.footnotes.size(); ++fi) {
+        const std::string fid = word.footnotes[fi].id.empty() ? std::to_string(fi + 1) : word.footnotes[fi].id;
+        fn_id_to_index.try_emplace(fid, fi);
       }
-
-      if (blk.kind == BlockKind::ColumnBreak) {
-        LaidOutBlockVisual vis;
-        vis.kind = BlockKind::ColumnBreak;
-        vis.block_index = bi;
-        vis.page_index = pages.size() - 1;
-        vis.bounds = {active_col_x(), cursor_y, active_col_w(), 18.0F * z};
-        visuals.push_back(std::move(vis));
-        if (page_mode) {
-          advance_column();
-        } else {
-          cursor_y += 22.0F * z;
+      std::vector<bool> fn_mapped(word.footnotes.size(), false);
+      for (std::size_t bi = 0; bi < word.blocks.size(); ++bi) {
+        if (word.blocks[bi].kind != BlockKind::Paragraph) continue;
+        for (const auto& r : word.blocks[bi].paragraph.runs) {
+          if (r.footnote_ref_id.empty()) continue;
+          if (auto it = fn_id_to_index.find(r.footnote_ref_id); it != fn_id_to_index.end() && !fn_mapped[it->second]) {
+            block_footnotes[bi].push_back(it->second);
+            fn_mapped[it->second] = true;
+          }
         }
-        list_tracker.ResetAnonymous();
-        continue;
       }
-
-      if (blk.kind == BlockKind::SectionBreak) {
-        const float break_y = std::max(cursor_y, band_max_y);
-        LaidOutBlockVisual vis;
-        vis.kind = BlockKind::SectionBreak;
-        vis.block_index = bi;
-        vis.page_index = pages.size() - 1;
-        vis.section_continuous = blk.section_continuous;
-        vis.bounds = {pages.back().content_rect.x, break_y, full_content_w, 20.0F * z};
-        visuals.push_back(std::move(vis));
-        flush_col_band(break_y);
-        apply_section(blk.section_index);
-        if (page_mode && !blk.section_continuous) {
-          start_new_page();
-          cur_col = 0;
-          cursor_y = pages.back().content_rect.y;
-        } else {
-          cur_col = 0;
-          cursor_y = break_y + 22.0F * z;
-          band_top_y = cursor_y;
-          band_max_y = cursor_y;
-        }
-        list_tracker.ResetAnonymous();
-        continue;
+      for (std::size_t fi = 0; fi < word.footnotes.size(); ++fi) {
+        if (fn_mapped[fi]) continue;
+        const std::size_t ab = word.blocks.empty() ? 0 : std::min(word.footnotes[fi].anchor_block, word.blocks.size() - 1);
+        block_footnotes[ab].push_back(fi);
+        fn_mapped[fi] = true;
       }
+    }
 
-      if (blk.kind == BlockKind::Paragraph) {
-        std::optional<OfficeParagraph> provisional;
-        if (composing) provisional = preview->PreviewParagraph(word, *composing);
-        const auto& para = provisional ? *provisional : blk.paragraph;
-        if (page_mode && para.page_break_before && cursor_y > pages.back().content_rect.y + 4.0F) {
-          start_new_page();
-          cur_col = 0;
-          cursor_y = pages.back().content_rect.y;
-        }
-        const float base_sz = ParagraphBaseFontSize(para) * point_scale;
-        const FontWeight base_w = ParagraphBaseWeight(para);
-        const double previous_after = bi ? word.blocks[bi - 1].paragraph.space_after_pt : 0.0;
-        const float top_gap = static_cast<float>(std::max(0.0, para.space_before_pt - previous_after)) * point_scale;
-        const float bot_gap = static_cast<float>(std::max(0.0, para.space_after_pt)) * point_scale;
-        const float base_left = static_cast<float>(std::max(0.0, para.indent_left_pt)) * point_scale;
-        const float first_delta = static_cast<float>(para.first_line_indent_pt) * point_scale;
-        const float right_indent = static_cast<float>(std::max(0.0, para.indent_right_pt)) * point_scale;
-
-        std::string marker;
-        bool is_checklist = false;
-        bool checklist_checked = false;
-        float marker_w = 0.0F;
-        if (para.list.has_value()) {
-          const std::string& lm = para.list->marker;
-          is_checklist = (lm == "[ ]" || lm == "[x]" || lm == "\xE2\x98\x90" || lm == "\xE2\x98\x91");
-          checklist_checked = (lm == "[x]" || lm == "\xE2\x98\x91");
-          marker = list_tracker.NextMarker(*para.list);
-          const float glyph_w = static_cast<float>(Utf8ToUtf16Len(marker)) * base_sz * 0.62F + 10.0F * z;
-          marker_w = std::max((22.0F + static_cast<float>(std::min<std::uint32_t>(para.list->level, 6)) * 18.0F) * z,
-                              glyph_w + static_cast<float>(std::min<std::uint32_t>(para.list->level, 6)) * 14.0F * z);
-        } else {
-          list_tracker.ResetAnonymous();
-        }
-
-        const bool is_quote = (para.style_id == "Quote");
-        const bool is_code_blk = (para.style_id == "Code");
-        const float quote_pad = is_quote ? (12.0F * z) : (is_code_blk ? (8.0F * z) : 0.0F);
-        const float lead_w = marker_w + quote_pad;
-        const ParagraphIndentGeometry ig = ComputeParagraphIndentGeometry(
-            std::max(80.0F, active_col_w() - lead_w - (is_code_blk ? 8.0F * z : 0.0F)),
-            base_left, right_indent, first_delta, 80.0F);
-        const float left_indent = ig.origin_shift;
-        const float text_x_rel = left_indent + lead_w;
-
-        const std::string font_family =
-            para.runs.empty() ? std::string{} : para.runs.front().font_family;
-        const TextStyle base_style{MakeRunFont(font_family, base_sz, base_w, FontSlant::Normal), ink};
-        ParagraphLayoutParams plp;
-        plp.indent = ig;
-        plp.line_spacing = para.line_spacing;
-        plp.height = para.line_height;
-        plp.align = para.align;
-        plp.tab_stops = para.tab_stops;
-        plp.zoom = point_scale;
-        if (float_wrap.active && (float_wrap.page + 1 != pages.size() || cursor_y >= float_wrap.bottom)) {
-          float_wrap.active = false;
-        }
-        if (float_wrap.active) {
-          const float x0 = active_col_x() + text_x_rel;
-          const float gap = 10.0F * z;
-          plp.exclusion.until_y = float_wrap.bottom - (cursor_y + top_gap);
-          if (float_wrap.on_left) {
-            plp.exclusion.left_cut = std::max(0.0F, float_wrap.right_edge + gap - x0);
-          } else {
-            plp.exclusion.right_cut = std::max(0.0F, (active_col_x() + active_col_w()) - (float_wrap.left_edge - gap));
-          }
-        }
-        std::shared_ptr<const ParagraphLayout> tl =
-            GetOrBuildParagraphLayout(measurer, para, base_style, plp, point_scale, show_tracked, ink);
-        const float text_h = tl->Metrics().size.height > 0 ? tl->Metrics().size.height : base_sz;
-        const auto lines = tl->Lines();
-        const auto count = std::max<std::size_t>(1, lines.size());
-        auto line_y = [&](std::size_t index) {
-          if (index == 0) return 0.0F;
-          return index < lines.size() ? lines[index].bounds.y : text_h;
-        };
-        WordSlot slot;
-        slot.block_index = bi;
-        if (!slots.empty()) total_length += 1;
-        slot.doc_start = total_length;
-        slot.plain_text = EditableText(std::span(&para, 1));
-        total_length += static_cast<TextOffset>(Utf8ToUtf16Len(slot.plain_text));
-        slot.doc_end = total_length;
-        slot.marker_text = std::move(marker);
-
-        float keep_extra = 0;
-        if (para.keep_with_next && bi + 1 < word.blocks.size()) {
-          const auto& next = word.blocks[bi + 1];
-          if (next.kind == BlockKind::Paragraph && !next.paragraph.page_break_before) {
-            const auto& p = next.paragraph;
-            keep_extra = std::max(bot_gap, static_cast<float>(p.space_before_pt) * point_scale) +
-                ResolveLineAdvance(ParagraphBaseFontSize(p) * point_scale * 1.25F, p.line_spacing,
-                                   p.line_height, point_scale);
-          } else if (next.kind == BlockKind::Table && !next.table.rows.empty()) {
-            keep_extra = bot_gap + std::max(base_sz, static_cast<float>(next.table.rows.front().min_height_pt) * point_scale);
-          }
-        }
-        // Pre-build cached MicroTeX TextLayout batches once during layout (ZERO MicroTeX / CoreText work during Paint or unrelated edits!)
-        struct BuiltEquation {
-          std::size_t expr_index = 0;
-          std::string expression;
-          std::shared_ptr<const MicroTeXLayoutBatch> batch;
-          float box_h = 0.0F;
-        };
-        std::vector<BuiltEquation> built_eqs;
-        float math_extra_h = 0.0F;
-        const float eq_avail_w = std::max(80.0F, active_col_w() - left_indent - right_indent);
-        const float eq_pad_v = 10.0F * z;
-        const float eq_gap = 8.0F * z;
-        if (!para.math_expressions.empty()) {
-          const float mfs = std::max(12.0F, 15.5F * z);
-          const float max_mw = std::max(80.0F, eq_avail_w - 44.0F * z);
-          const Color math_ink = Color::Rgb(28, 33, 41);
-          built_eqs.reserve(para.math_expressions.size());
-          for (std::size_t mi = 0; mi < para.math_expressions.size(); ++mi) {
-            const auto& me = para.math_expressions[mi];
-            auto batch = GetOrBuildEquationBatch(measurer, me, mfs, max_mw, math_ink);
-            const float bh = (batch && batch->ok) ? std::max(30.0F * z, batch->height + eq_pad_v * 2.0F) : (30.0F * z);
-            math_extra_h += bh + eq_gap;
-            built_eqs.push_back(BuiltEquation{
-                .expr_index = mi,
-                .expression = me,
-                .batch = std::move(batch),
-                .box_h = bh,
-            });
-          }
-        }
-        const bool eq_only_para = !built_eqs.empty() && slot.plain_text.empty();
-
-        std::size_t first = 0;
-        while (first < count) {
-          const auto cr = pages.back().content_rect;
-          const bool automatic_break = page_mode && !para.page_break_before && cursor_y <= cr.y + 0.01F;
-          const float before = first || automatic_break ? 0.0F : top_gap;
-          auto height = [&](std::size_t n) {
-            const float text_span = eq_only_para ? 0.0F : (line_y(first + n) - line_y(first));
-            return before + text_span + (first + n == count ? (math_extra_h + keep_extra) : 0.0F);
-          };
-          const auto n = page_mode ? FitWordLines(count - first, cr.y + cr.height - cursor_y, cr.height,
-              cursor_y <= cr.y + 0.01F, para.keep_lines_together || para.keep_with_next || eq_only_para,
-              para.widow_control, height)
-              : count;
-          if (!n) {
-            advance_column();
-            continue;
-          }
-          const float cx = active_col_x();
-          const float y = cursor_y + before;
-          const float h = eq_only_para ? 0.0F : (line_y(first + n) - line_y(first));
-          WordFragment& part = first ? slot.continuations.emplace_back() : static_cast<WordFragment&>(slot);
-          part.page_index = pages.size() - 1;
-          part.text_origin = {cx + text_x_rel, y - line_y(first)};
-          const float pad_top = first ? 0.0F : 2.0F;
-          const float pad_bottom = first + n == count ? 2.0F : 0.0F;
-          const float tail_math_h = (first + n == count) ? math_extra_h : 0.0F;
-          part.box_rect = {cx + left_indent, y - pad_top, eq_avail_w,
-                           h + pad_top + pad_bottom + tail_math_h};
-          if (first + n == count && !built_eqs.empty()) {
-            const float handle_l = 13.0F * z;
-            const float handle_r = 18.0F * z;
-            const float inner_pad_x = 12.0F * z;
-            float my = y + (eq_only_para ? 0.0F : (h + 4.0F * z));
-            for (auto& beq : built_eqs) {
-              const bool eq_ok = (beq.batch && beq.batch->ok);
-              const float content_w_eq = eq_ok ? beq.batch->width : (120.0F * z);
-              const float bw = std::min(eq_avail_w,
-                                        std::max(108.0F * z, content_w_eq + handle_l + handle_r + inner_pad_x * 2.0F));
-              float bx = cx + left_indent;
-              if (para.align == ParagraphAlign::Right) {
-                bx = cx + left_indent + std::max(0.0F, eq_avail_w - bw);
-              } else if (para.align == ParagraphAlign::Center || eq_only_para) {
-                bx = cx + left_indent + std::max(0.0F, (eq_avail_w - bw) * 0.5F);
-              }
-              const Rect mb{bx, my, bw, beq.box_h};
-              const float inner_w = std::max(0.0F, bw - handle_l - handle_r);
-              const float rx = mb.x + handle_l + std::max(0.0F, (inner_w - content_w_eq) * 0.5F);
-              const float ry = mb.y + std::max(2.0F * z, (mb.height - (eq_ok ? beq.batch->height : 16.0F * z)) * 0.5F);
-              equations.push_back(LaidOutEquation{
-                  .block_index = bi,
-                  .expr_index = beq.expr_index,
-                  .page_index = part.page_index,
-                  .bounds = mb,
-                  .dropdown_rect = Rect{mb.x + mb.width - handle_r, mb.y, handle_r, mb.height},
-                  .content_origin = Point{rx, ry},
-                  .expression = std::move(beq.expression),
-                  .batch = std::move(beq.batch),
-              });
-              my += beq.box_h + eq_gap;
-            }
-          }
-          if (!first) {
-            slot.marker_rect = {cx + left_indent + ig.first_offset, y, std::max(0.0F, marker_w - 4.0F * z), base_sz * 1.4F};
-          }
-          cursor_y = y + h + tail_math_h + bot_gap;
-          band_max_y = std::max(band_max_y, cursor_y);
-          first += n;
-          if (first < count) advance_column();
-        }
-        slot.marker_font_px = base_sz;
-        slot.is_checklist = is_checklist;
-        slot.checklist_checked = checklist_checked;
-        slot.is_quote = is_quote;
-        slot.has_tracked_changes = std::any_of(para.runs.begin(), para.runs.end(),
-                                               [](const OfficeRun& r) { return r.is_insertion || r.is_deletion; });
-        slot.is_hit = hit_set.contains(bi);
-        if (!para.shading_rgb.empty()) {
-          slot.shading = ParseHexColor(para.shading_rgb, Color::Transparent());
-        }
-        slot.layout = std::move(tl);
-        slots.push_back(std::move(slot));
-
-        continue;
+    void LayoutPageBreak(std::size_t bi) {
+      LaidOutBlockVisual vis;
+      vis.kind = BlockKind::PageBreak;
+      vis.block_index = bi;
+      vis.page_index = engine.pages.size() - 1;
+      vis.bounds = {engine.pages.back().content_rect.x, cursor_y, full_content_w, 20.0F * z};
+      engine.visuals.push_back(std::move(vis));
+      if (engine.page_mode) {
+        FlushColBand(cursor_y);
+        StartNewPage();
+        cur_col = 0;
+        cursor_y = engine.pages.back().content_rect.y;
+      } else {
+        cursor_y += 26.0F * z;
       }
-
       list_tracker.ResetAnonymous();
+    }
 
-      if (blk.kind == BlockKind::Table) {
-        const auto& tbl = blk.table;
-        const std::size_t col_count = std::max<std::size_t>(1, tbl.ColCount());
-        const double pad = std::clamp(tbl.cell_padding_pt, 0.0, 36.0);
-        const auto defaults = tbl.cell_margins.value_or(TableCellMargins{.left = pad, .right = pad, .top = 3.5, .bottom = 3.5});
-        const auto sides = tbl.EffectiveBorders();
-        const float border = static_cast<float>(std::clamp(tbl.border_width_pt, 0.0, 12.0)) * point_scale;
-        const float target_tbl_w = tbl.width_pt ? std::max(1.0F, static_cast<float>(*tbl.width_pt) * point_scale)
-            : active_col_w() * static_cast<float>(std::clamp(tbl.width_percent, 10.0, 100.0) / 100.0);
-        std::vector<float> col_widths(col_count, target_tbl_w / static_cast<float>(col_count));
-        if (tbl.col_widths_pt.size() == col_count) {
-          double sum_pt = 0.0;
-          for (double w_pt : tbl.col_widths_pt) sum_pt += std::max(0.1, w_pt);
-          for (std::size_t c = 0; c < col_count; ++c) {
-            col_widths[c] = target_tbl_w * static_cast<float>(std::max(0.1, tbl.col_widths_pt[c]) / sum_pt);
-          }
-        }
-        std::vector<float> col_offsets(col_count + 1, 0.0F);
-        for (std::size_t c = 0; c < col_count; ++c) {
-          col_offsets[c + 1] = col_offsets[c] + col_widths[c];
-        }
-        const float total_tbl_w = col_offsets.back();
-        const Color border_col = tbl.border_color_rgb.empty()
-                                     ? Color::Rgb(208, 214, 224)
-                                     : ParseHexColor(tbl.border_color_rgb, Color::Rgb(208, 214, 224));
+    void LayoutColumnBreak(std::size_t bi) {
+      LaidOutBlockVisual vis;
+      vis.kind = BlockKind::ColumnBreak;
+      vis.block_index = bi;
+      vis.page_index = engine.pages.size() - 1;
+      vis.bounds = {ActiveColX(), cursor_y, ActiveColW(), 18.0F * z};
+      engine.visuals.push_back(std::move(vis));
+      if (engine.page_mode) {
+        AdvanceColumn();
+      } else {
+        cursor_y += 22.0F * z;
+      }
+      list_tracker.ResetAnonymous();
+    }
 
-        struct CellPrep {
-          std::uint32_t row_span = 1;
-          std::uint32_t col_span = 1;
-          bool skip = false;
-          std::string plain;
-          std::shared_ptr<const ParagraphLayout> layout;
-          bool is_hdr = false;
-          Color fill = Color::White();
-          TableVerticalAlign valign = TableVerticalAlign::Top;
-          float left = 0.0F;
-          float top = 0.0F;
-          float needed_h = 0.0F;
+    void LayoutSectionBreak(std::size_t bi, const DocumentBlock& blk) {
+      const float break_y = std::max(cursor_y, band_max_y);
+      LaidOutBlockVisual vis;
+      vis.kind = BlockKind::SectionBreak;
+      vis.block_index = bi;
+      vis.page_index = engine.pages.size() - 1;
+      vis.section_continuous = blk.section_continuous;
+      vis.bounds = {engine.pages.back().content_rect.x, break_y, full_content_w, 20.0F * z};
+      engine.visuals.push_back(std::move(vis));
+      FlushColBand(break_y);
+      ApplySection(blk.section_index);
+      if (engine.page_mode && !blk.section_continuous) {
+        StartNewPage();
+        cur_col = 0;
+        cursor_y = engine.pages.back().content_rect.y;
+      } else {
+        cur_col = 0;
+        cursor_y = break_y + 22.0F * z;
+        band_top_y = cursor_y;
+        band_max_y = cursor_y;
+      }
+      list_tracker.ResetAnonymous();
+    }
 
-          float Inset(float height) const {
-            const float extra = std::max(0.0F, height - needed_h);
-            if (valign == TableVerticalAlign::Center) return top + extra * 0.5F;
-            if (valign == TableVerticalAlign::Bottom) return top + extra;
-            return top;
-          }
-        };
-        std::vector<std::vector<CellPrep>> grid;
-        std::vector<float> row_heights(tbl.rows.size());
+    void LayoutParagraph(std::size_t bi, const DocumentBlock& blk, const WordEditSpan* composing) {
+      std::optional<OfficeParagraph> provisional;
+      if (composing) provisional = preview->PreviewParagraph(word, *composing);
+      const auto& para = provisional ? *provisional : blk.paragraph;
+      if (engine.page_mode && para.page_break_before && cursor_y > engine.pages.back().content_rect.y + 4.0F) {
+        StartNewPage();
+        cur_col = 0;
+        cursor_y = engine.pages.back().content_rect.y;
+      }
+      const float base_sz = ParagraphBaseFontSize(para) * engine.point_scale;
+      const FontWeight base_w = ParagraphBaseWeight(para);
+      const double previous_after = bi ? word.blocks[bi - 1].paragraph.space_after_pt : 0.0;
+      const float top_gap = static_cast<float>(std::max(0.0, para.space_before_pt - previous_after)) * engine.point_scale;
+      const float bot_gap = static_cast<float>(std::max(0.0, para.space_after_pt)) * engine.point_scale;
+      const float base_left = static_cast<float>(std::max(0.0, para.indent_left_pt)) * engine.point_scale;
+      const float first_delta = static_cast<float>(para.first_line_indent_pt) * engine.point_scale;
+      const float right_indent = static_cast<float>(std::max(0.0, para.indent_right_pt)) * engine.point_scale;
 
-        for (std::size_t r = 0; r < tbl.rows.size(); ++r) {
-          const auto& row = tbl.rows[r];
-          std::vector<CellPrep> row_prep;
-          float rh = std::max(1.0F, static_cast<float>(std::min(row.min_height_pt, 1584.0)) * point_scale);
-          for (std::size_t c = 0; c < col_count; ++c) {
-            CellPrep cp;
-            const bool has_cell = c < row.cells.size();
-            if (has_cell && row.cells[c].is_merged_continuation) {
-              cp.skip = true;
-              row_prep.push_back(std::move(cp));
-              continue;
-            }
-            const std::uint32_t cs = has_cell ? std::max<std::uint32_t>(1, row.cells[c].col_span) : 1;
-            const std::uint32_t rs = has_cell ? std::max<std::uint32_t>(1, row.cells[c].row_span) : 1;
-            const std::size_t c_end = std::min(col_count, c + static_cast<std::size_t>(cs));
-            cp.col_span = static_cast<std::uint32_t>(std::max<std::size_t>(1, c_end - c));
-            cp.row_span = static_cast<std::uint32_t>(std::min<std::size_t>(tbl.rows.size() - r, rs));
-            const float span_w = std::max(1.0F, col_offsets[c_end] - col_offsets[c]);
-
-            const bool hdr = row.is_header_row || (has_cell && row.cells[c].is_header);
-            cp.is_hdr = hdr;
-            std::optional<OfficeTableCell> provisional;
-            if (const auto* part = preview_at(bi, r, c); part && has_cell) {
-              provisional = row.cells[c];
-              preview->PreviewNested(provisional->paragraphs, *part);
-            }
-            const auto* cell = provisional ? &*provisional : (has_cell ? &row.cells[c] : nullptr);
-            if (cell) cp.plain = EditableText(cell->paragraphs);
-            cp.valign = has_cell ? row.cells[c].vertical_align : TableVerticalAlign::Top;
-            const Color def_bg = hdr ? Color::Rgb(241, 245, 251)
-                                     : ((tbl.banded_rows && (r % 2 == 0)) ? Color::Rgb(250, 251, 253) : Color::White());
-            cp.fill = (has_cell && !row.cells[c].background_rgb.empty())
-                          ? ParseHexColor(row.cells[c].background_rgb, def_bg) : def_bg;
-            const auto padding = has_cell ? row.cells[c].margins.value_or(defaults) : defaults;
-            cp.left = static_cast<float>(padding.left) * point_scale;
-            cp.top = static_cast<float>(padding.top) * point_scale;
-            const float width = std::max(1.0F, span_w - cp.left - static_cast<float>(padding.right) * point_scale);
-            const auto count = cell ? cell->paragraphs.size() : 0;
-            const OfficeParagraph empty;
-            float after = 0;
-            if (count <= 1) {
-              const auto& p = count ? cell->paragraphs[0] : empty;
-              const auto fallback = has_cell ? row.cells[c].align : ParagraphAlign::Left;
-              cp.top += static_cast<float>(p.space_before_pt) * point_scale;
-              cp.layout = GetOrBuildInsetParagraphLayout(measurer, p, width, point_scale, ink, show_tracked, false, fallback);
-              after = static_cast<float>(p.space_after_pt) * point_scale;
-            } else {
-              std::optional<ParagraphLayout> combined;
-              for (std::size_t pi = 0; pi < count; ++pi) {
-                const auto& p = cell->paragraphs[pi];
-                const auto fallback = has_cell ? row.cells[c].align : ParagraphAlign::Left;
-                auto sub = GetOrBuildInsetParagraphLayout(measurer, p, width, point_scale, ink, show_tracked, true, fallback);
-                const float before = static_cast<float>(p.space_before_pt) * point_scale;
-                if (combined) {
-                  combined->Append(*sub, std::max(before, after));
-                } else {
-                  cp.top += before;
-                  combined = *sub;
-                }
-                after = static_cast<float>(p.space_after_pt) * point_scale;
-              }
-              cp.layout = std::make_shared<const ParagraphLayout>(std::move(*combined));
-            }
-            cp.needed_h = cp.top + cp.layout->Metrics().size.height + after + static_cast<float>(padding.bottom) * point_scale;
-            if (has_cell && !row.cells[c].nested_tables.empty()) {
-              for (const auto& nt : row.cells[c].nested_tables) {
-                cp.needed_h += static_cast<float>(std::max<std::size_t>(1, nt.rows.size())) * (18.0F * point_scale) + 8.0F * point_scale;
-              }
-            }
-            if (cp.row_span == 1 && !(row.exact_height && row.min_height_pt > 0)) rh = std::max(rh, cp.needed_h);
-            row_prep.push_back(std::move(cp));
-          }
-          // Adjacent rows share one horizontal border. A fixed height already includes it.
-          if (!(row.exact_height && row.min_height_pt > 0)) {
-            if (r == 0 ? sides.top : sides.inside_h) rh += border;
-            if (r + 1 == tbl.rows.size() && sides.bottom) rh += border;
-          }
-          row_heights[r] = rh;
-          grid.push_back(std::move(row_prep));
-        }
-
-        // Ensure multi-row merged cells fit vertically across their spanned rows
-        for (std::size_t r = 0; r < grid.size(); ++r) {
-          for (const auto& cp : grid[r]) {
-            if (cp.skip || cp.row_span <= 1) continue;
-            float sum_h = 0.0F;
-            for (std::size_t k = 0; k < cp.row_span && r + k < row_heights.size(); ++k) {
-              sum_h += row_heights[r + k];
-            }
-            if (cp.needed_h > sum_h && r + cp.row_span - 1 < row_heights.size()) {
-              for (auto k = r + cp.row_span; k > r; --k) {
-                if (tbl.rows[k - 1].exact_height && tbl.rows[k - 1].min_height_pt > 0) continue;
-                row_heights[k - 1] += cp.needed_h - sum_h;
-                break;
-              }
-            }
-          }
-        }
-
-        std::size_t hdr_row_count = 0;
-        float hdr_total_h = 0.0F;
-        while (hdr_row_count < tbl.rows.size() && tbl.rows[hdr_row_count].is_header_row) {
-          hdr_total_h += row_heights[hdr_row_count];
-          ++hdr_row_count;
-        }
-        const bool has_hdr_row = (hdr_row_count > 0);
-        auto calc_tx = [&]() -> float {
-          float x = active_col_x();
-          if (tbl.table_align == ParagraphAlign::Center) x += std::max(0.0F, (active_col_w() - total_tbl_w) * 0.5F);
-          else if (tbl.table_align == ParagraphAlign::Right) x += std::max(0.0F, active_col_w() - total_tbl_w);
-          return x;
-        };
-
-        if (page_mode && !row_heights.empty() && (has_hdr_row || tbl.rows.front().cant_split)) {
-          ensure_fits(std::min(row_heights.front(), pages.back().content_rect.height));
-        }
-
-        std::size_t seg_page_idx = pages.size() - 1;
-        float seg_tx = calc_tx();
-        float seg_top_y = cursor_y;
-        float cur_row_y = seg_top_y;
-        std::vector<float> seg_row_y{seg_top_y};
-        std::vector<float> seg_row_heights;
-        struct RowPart {
-          std::size_t page;
-          float x;
-          float y;
-          float height;
-        };
-        std::vector<std::vector<RowPart>> row_parts(grid.size());
-
-        auto flush_table_segment = [&](bool is_last_seg) {
-          if (seg_row_heights.empty()) return;
-          const float seg_h = cur_row_y - seg_top_y;
-          LaidOutTableMeta meta;
-          meta.block_index = bi;
-          meta.page_index = seg_page_idx;
-          meta.bounds = {seg_tx, seg_top_y, total_tbl_w, seg_h};
-          meta.add_col_btn = {meta.bounds.x + meta.bounds.width + 6.0F,
-                              meta.bounds.y + meta.bounds.height * 0.5F - 9.0F, 18.0F, 18.0F};
-          meta.add_row_btn = {meta.bounds.x + meta.bounds.width * 0.5F - 9.0F,
-                              meta.bounds.y + meta.bounds.height + 5.0F, 18.0F, 18.0F};
-          meta.row_count = tbl.rows.size();
-          meta.col_count = col_count;
-          meta.show_borders = tbl.show_borders;
-          meta.has_header_row = has_hdr_row;
-          meta.border_preset = tbl.border_preset;
-          meta.border_sides = sides;
-          meta.border_width = border;
-          meta.border_color = border_col;
-          meta.col_widths = col_widths;
-          meta.row_heights = seg_row_heights;
-          meta.row_y = seg_row_y;
-          meta.col_x.resize(col_offsets.size());
-          for (std::size_t c = 0; c < col_offsets.size(); ++c) meta.col_x[c] = seg_tx + col_offsets[c];
-          if (!is_last_seg) {
-            meta.add_row_btn = {};
-          }
-          tables.push_back(std::move(meta));
-        };
-
-        auto continue_table = [&](std::size_t row, float minimum) {
-          flush_table_segment(false);
-          advance_column();
-          seg_page_idx = pages.size() - 1;
-          seg_tx = calc_tx();
-          seg_top_y = cur_row_y = cursor_y;
-          seg_row_y = {seg_top_y};
-          seg_row_heights.clear();
-          if (row < hdr_row_count || !has_hdr_row || hdr_total_h + minimum > pages.back().content_rect.height) return;
-          for (std::size_t hr = 0; hr < hdr_row_count; ++hr) {
-            const float hrh = row_heights[hr];
-            for (std::size_t c = 0; c < grid[hr].size(); ++c) {
-              const auto& hcp = grid[hr][c];
-              if (hcp.skip) continue;
-              const std::size_t c_end = std::min(col_count, c + static_cast<std::size_t>(hcp.col_span));
-              const float cx0 = seg_tx + col_offsets[c];
-              const float cw0 = col_offsets[c_end] - col_offsets[c];
-              repeat_headers.push_back(LaidOutRepeatHeaderCell{
-                  .page_index = seg_page_idx,
-                  .box_rect = {cx0, cur_row_y, cw0, hrh},
-                  .text_origin = {cx0 + hcp.left, cur_row_y + hcp.Inset(hrh)},
-                  .fill = hcp.fill,
-                  .border_color = border_col,
-                  .border_width = border,
-                  .border_preset = tbl.border_preset,
-                  .show_borders = tbl.show_borders,
-                  .layout = hcp.layout,
-              });
-            }
-            cur_row_y += hrh;
-            seg_row_y.push_back(cur_row_y);
-            seg_row_heights.push_back(hrh);
-          }
-        };
-
-        for (std::size_t r = 0; r < grid.size(); ++r) {
-          const float rh = row_heights[r];
-          const bool keep = tbl.rows[r].cant_split || (r == 0 && has_hdr_row);
-          const auto capacity = pages.back().content_rect.height;
-          float first_line = 1.0F;
-          for (const auto& cell : grid[r]) {
-            if (!cell.layout || cell.layout->Lines().empty() || cell.row_span > 1) continue;
-            first_line = std::max(first_line, cell.top + cell.layout->Lines().front().bounds.height);
-          }
-          const float minimum = std::min(capacity, keep ? rh : std::min(rh, first_line));
-          float used = 0.0F;
-          bool fresh = false;
-          while (used < rh) {
-            const auto cr = pages.back().content_rect;
-            const float room = cr.y + cr.height - cur_row_y;
-            float part_h = rh - used;
-            if (page_mode && part_h > room + 0.01F) {
-              if (!fresh && ((used == 0.0F && keep && rh <= capacity) || room < minimum)) {
-                fresh = true;
-                continue_table(r, minimum);
-                continue;
-              }
-              if (room <= 0.05F) {
-                part_h = rh - used;
-              } else {
-                // Break at a line boundary shared by the cells whenever the row can be split.
-                float cut = used + room;
-                float last_cut;
-                do {
-                  last_cut = cut;
-                  for (const auto& cell : grid[r]) {
-                    if (!cell.layout || cell.skip || cell.row_span > 1) continue;
-                    const float inset = cell.Inset(rh);
-                    const auto lines = cell.layout->Lines();
-                    const auto next = std::lower_bound(lines.begin(), lines.end(), cut - inset - 0.01F,
-                        [](const auto& line, float y) { return line.bounds.y < y; });
-                    if (next == lines.begin()) continue;
-                    const auto& line = (next - 1)->bounds;
-                    if (inset + line.y + line.height > cut + 0.01F) cut = inset + line.y;
-                  }
-                } while (cut < last_cut && cut > used + 0.01F);
-                if (cut <= used + 0.01F && !fresh) {
-                  fresh = true;
-                  continue_table(r, std::min(capacity, rh));
-                  continue;
-                }
-                part_h = cut > used + 0.01F ? cut - used : std::max(0.5F, room);
-              }
-            }
-            row_parts[r].push_back({seg_page_idx, seg_tx, cur_row_y, part_h});
-            cur_row_y += part_h;
-            seg_row_y.push_back(cur_row_y);
-            seg_row_heights.push_back(part_h);
-            used += part_h;
-            fresh = true;
-            if (used + 0.01F < rh) continue_table(r, minimum);
-            else break;
-          }
-        }
-        flush_table_segment(true);
-
-        for (std::size_t r = 0; r < grid.size(); ++r) {
-          for (std::size_t c = 0; c < grid[r].size(); ++c) {
-            auto& cp = grid[r][c];
-            if (cp.skip || c >= tbl.rows[r].cells.size()) continue;
-            WordSlot slot;
-            slot.is_table_cell = true;
-            slot.block_index = bi;
-            slot.row = r;
-            slot.col = c;
-            slot.page_index = row_parts[r].front().page;
-            if (!slots.empty()) total_length += 1;
-            slot.doc_start = total_length;
-            slot.plain_text = std::move(cp.plain);
-            slot.doc_end = slot.doc_start + static_cast<TextOffset>(Utf8ToUtf16Len(slot.plain_text));
-            total_length = slot.doc_end;
-
-            const std::size_t c_end = std::min(col_count, c + static_cast<std::size_t>(cp.col_span));
-            const float cell_w = col_offsets[c_end] - col_offsets[c];
-            float cell_h = 0.0F;
-            const auto end_row = std::min(grid.size(), r + cp.row_span);
-            for (auto i = r; i < end_row; ++i) cell_h += row_heights[i];
-            const float inset = cp.Inset(cell_h);
-            float offset = 0.0F;
-            WordFragment* last = nullptr;
-            for (auto i = r; i < end_row; ++i) {
-              for (const auto& part : row_parts[i]) {
-                const float x = part.x + col_offsets[c];
-                if (last && last->page_index == part.page && last->box_rect.x == x) {
-                  last->box_rect.height += part.height;
-                } else {
-                  last = last ? &slot.continuations.emplace_back() : static_cast<WordFragment*>(&slot);
-                  last->page_index = part.page;
-                  last->box_rect = {x, part.y, cell_w, part.height};
-                  last->text_origin = {x + cp.left, part.y + inset - offset};
-                }
-                offset += part.height;
-              }
-            }
-            slot.cell_fill = cp.fill;
-            slot.cell_is_header = cp.is_hdr;
-            slot.table_show_borders = tbl.show_borders;
-            slot.table_border_preset = tbl.border_preset;
-            slot.table_border_color = border_col;
-            slot.table_border_width = border;
-            {
-              const auto& src_c = tbl.rows[r].cells[c];
-              slot.cell_border_top = src_c.border_top_style;
-              slot.cell_border_bottom = src_c.border_bottom_style;
-              slot.cell_border_left = src_c.border_left_style;
-              slot.cell_border_right = src_c.border_right_style;
-              slot.cell_border_diag_down = src_c.border_diag_down_style;
-              slot.cell_border_diag_up = src_c.border_diag_up_style;
-              slot.cell_border_color = src_c.border_rgb.empty()
-                                           ? border_col
-                                           : ParseHexColor(src_c.border_rgb, border_col);
-              slot.cell_nested_tables = src_c.nested_tables;
-            }
-            slot.cell_text_h = cp.layout ? (cp.top + cp.layout->Metrics().size.height + 4.0F * point_scale) : 0.0F;
-            slot.layout = std::move(cp.layout);
-            slots.push_back(std::move(slot));
-          }
-        }
-
-        cursor_y = cur_row_y + 8.0F * z;
-        continue;
+      std::string marker;
+      bool is_checklist = false;
+      bool checklist_checked = false;
+      float marker_w = 0.0F;
+      if (para.list.has_value()) {
+        const std::string& lm = para.list->marker;
+        is_checklist = (lm == "[ ]" || lm == "[x]" || lm == "\xE2\x98\x90" || lm == "\xE2\x98\x91");
+        checklist_checked = (lm == "[x]" || lm == "\xE2\x98\x91");
+        marker = list_tracker.NextMarker(*para.list);
+        const float glyph_w = static_cast<float>(Utf8ToUtf16Len(marker)) * base_sz * 0.62F + 10.0F * z;
+        marker_w = std::max((22.0F + static_cast<float>(std::min<std::uint32_t>(para.list->level, 6)) * 18.0F) * z,
+                            glyph_w + static_cast<float>(std::min<std::uint32_t>(para.list->level, 6)) * 14.0F * z);
+      } else {
+        list_tracker.ResetAnonymous();
       }
 
-      if (blk.kind == BlockKind::Image) {
-        std::optional<ImageAsset> decoded;
-        const auto* asset = doc.FindMedia(blk.image_id);
-        const std::size_t expected_sz = asset ? asset->bytes.size() : 0;
-        if (const auto it = image_cache.find(blk.image_id);
-            it != image_cache.end() && it->second.byte_size == expected_sz) {
-          it->second.last_gen = cache_gen_;
-          decoded = it->second.asset;
-        } else if (asset) {
-          auto bytes = PackageImpl::ReadMedia(doc, blk.image_id);
-          if (bytes.Succeeded() && !bytes->empty()) {
-            try {
-              decoded = ImageAsset::CopyEncoded(bytes.Value());
-              image_cache.insert_or_assign(blk.image_id, CachedImage{
-                  .byte_size = expected_sz,
-                  .asset = *decoded,
-                  .last_gen = cache_gen_,
-              });
-            } catch (const std::exception&) {
-              // Leave a placeholder for unsupported or corrupt image formats.
-            }
-          }
-        }
-        float img_w = active_col_w() * static_cast<float>(std::clamp(blk.image_width_percent, 0.01, 100.0) / 100.0);
-        float aspect = 0.5625F;
-        if (asset && asset->width_pt.value_or(0) > 0 && asset->height_pt.value_or(0) > 0) {
-          aspect = static_cast<float>(*asset->height_pt / *asset->width_pt);
-        } else if (decoded) {
-          const Size size = decoded->IntrinsicSize();
-          if (size.width > 0 && size.height > 0) aspect = size.height / size.width;
-        }
-        const float caption_h = blk.image_caption.empty() ? 0.0F : 19.0F * z;
-        if (page_mode) img_w = std::min(img_w, std::max(1.0F, pages.back().content_rect.height - caption_h) / aspect);
-        const float card_h = img_w * aspect + caption_h;
-        const bool overlay = blk.image_wrap == ImageWrapMode::BehindText || blk.image_wrap == ImageWrapMode::InFrontOfText;
-        const auto& p = blk.paragraph;
-        const bool inline_image = blk.image_wrap == ImageWrapMode::Inline;
-        const double previous_after = bi ? word.blocks[bi - 1].paragraph.space_after_pt : 0.0;
-        const float before = inline_image ? static_cast<float>(std::max(0.0, p.space_before_pt - previous_after)) * point_scale : 0.0F;
-        if (inline_image && page_mode && p.page_break_before && cursor_y > pages.back().content_rect.y + 0.01F) {
-          start_new_page();
-          cur_col = 0;
-          cursor_y = pages.back().content_rect.y;
-        }
-        if (!overlay) ensure_fits(card_h + before);
-        if (!page_mode || p.page_break_before || cursor_y > pages.back().content_rect.y + 0.01F) cursor_y += before;
-        LaidOutBlockVisual vis;
-        vis.kind = BlockKind::Image;
-        vis.block_index = bi;
-        vis.page_index = pages.size() - 1;
-        float img_x = active_col_x() + (active_col_w() - img_w) * 0.5F;
-        if (blk.image_wrap == ImageWrapMode::SquareLeft) {
-          img_x = active_col_x();
-        } else if (blk.image_wrap == ImageWrapMode::SquareRight) {
-          img_x = active_col_x() + std::max(0.0F, active_col_w() - img_w);
-        }
-        vis.bounds = {img_x, cursor_y, img_w, card_h};
-        vis.caption = blk.image_caption;
-        vis.image = std::move(decoded);
-        vis.wrap = blk.image_wrap;
-        const bool square = (blk.image_wrap == ImageWrapMode::SquareLeft || blk.image_wrap == ImageWrapMode::SquareRight);
-        const Rect placed = vis.bounds;
-        visuals.push_back(std::move(vis));
-        if (square && img_w < active_col_w() - 120.0F * z) {
-          float_wrap.active = true;
-          float_wrap.on_left = (blk.image_wrap == ImageWrapMode::SquareLeft);
-          float_wrap.page = pages.size() - 1;
-          float_wrap.bottom = placed.y + placed.height + 8.0F * z;
-          float_wrap.left_edge = placed.x;
-          float_wrap.right_edge = placed.x + placed.width;
-          continue;
-        }
-        if (overlay) {
-          continue;
-        }
-        cursor_y += card_h;
-        if (inline_image) cursor_y += static_cast<float>(std::max(0.0, p.space_after_pt)) * point_scale;
-        continue;
-      }
+      const bool is_quote = (para.style_id == "Quote");
+      const bool is_code_blk = (para.style_id == "Code");
+      const float quote_pad = is_quote ? (12.0F * z) : (is_code_blk ? (8.0F * z) : 0.0F);
+      const float lead_w = marker_w + quote_pad;
+      const ParagraphIndentGeometry ig = ComputeParagraphIndentGeometry(
+          std::max(80.0F, ActiveColW() - lead_w - (is_code_blk ? 8.0F * z : 0.0F)),
+          base_left, right_indent, first_delta, 80.0F);
+      const float left_indent = ig.origin_shift;
+      const float text_x_rel = left_indent + lead_w;
 
-      if (blk.kind == BlockKind::Shape) {
-        const float cw = active_col_w();
-        const float sw = std::min(cw, std::max(28.0F, static_cast<float>(blk.shape.width_pt) * point_scale));
-        const float sh_h = std::max(20.0F, static_cast<float>(blk.shape.height_pt) * point_scale);
-        const bool overlay = (blk.shape.wrap == ImageWrapMode::BehindText ||
-                              blk.shape.wrap == ImageWrapMode::InFrontOfText);
-        if (!overlay) ensure_fits(sh_h + 14.0F * z);
-        LaidOutBlockVisual vis;
-        vis.kind = BlockKind::Shape;
-        vis.block_index = bi;
-        vis.page_index = pages.size() - 1;
-        float sx = active_col_x() + (active_col_w() - sw) * 0.5F;
-        if (blk.shape.wrap == ImageWrapMode::SquareLeft) sx = active_col_x();
-        else if (blk.shape.wrap == ImageWrapMode::SquareRight) sx = active_col_x() + std::max(0.0F, active_col_w() - sw);
-        else if (overlay) sx = active_col_x() + static_cast<float>(blk.shape.offset_x_pt) * point_scale;
-        const float sy = overlay ? (cursor_y + static_cast<float>(blk.shape.offset_y_pt) * point_scale) : (cursor_y + 4.0F * z);
-        vis.bounds = {sx, sy, sw, sh_h};
-        vis.shape = blk.shape;
-        vis.wrap = blk.shape.wrap;
-        const bool square = (blk.shape.wrap == ImageWrapMode::SquareLeft || blk.shape.wrap == ImageWrapMode::SquareRight);
-        const Rect placed = vis.bounds;
-        visuals.push_back(std::move(vis));
-        if (square && sw < active_col_w() - 90.0F * z) {
-          float_wrap.active = true;
-          float_wrap.on_left = (blk.shape.wrap == ImageWrapMode::SquareLeft);
-          float_wrap.page = pages.size() - 1;
-          float_wrap.bottom = placed.y + placed.height + 8.0F * z;
-          float_wrap.left_edge = placed.x;
-          float_wrap.right_edge = placed.x + placed.width;
-          continue;
-        }
-        if (overlay) continue;
-        cursor_y += sh_h + 14.0F * z;
-        band_max_y = std::max(band_max_y, cursor_y);
-        continue;
+      const std::string font_family =
+          para.runs.empty() ? std::string{} : para.runs.front().font_family;
+      const TextStyle base_style{MakeRunFont(font_family, base_sz, base_w, FontSlant::Normal), ink};
+      ParagraphLayoutParams plp;
+      plp.indent = ig;
+      plp.line_spacing = para.line_spacing;
+      plp.height = para.line_height;
+      plp.align = para.align;
+      plp.tab_stops = para.tab_stops;
+      plp.zoom = engine.point_scale;
+      if (float_wrap.active && (float_wrap.page + 1 != engine.pages.size() || cursor_y >= float_wrap.bottom)) {
+        float_wrap.active = false;
       }
-
-      if (blk.kind == BlockKind::ContentControl) {
-        const float cc_h = 24.0F * z;
-        ensure_fits(cc_h + 6.0F * z);
-        const auto& cc = blk.content_control;
-        std::string measure_txt;
-        if (cc.kind == ContentControlKind::CheckBox) {
-          measure_txt = cc.value.empty() ? cc.alias : cc.value;
+      if (float_wrap.active) {
+        const float x0 = ActiveColX() + text_x_rel;
+        const float gap = 10.0F * z;
+        plp.exclusion.until_y = float_wrap.bottom - (cursor_y + top_gap);
+        if (float_wrap.on_left) {
+          plp.exclusion.left_cut = std::max(0.0F, float_wrap.right_edge + gap - x0);
         } else {
-          if (!cc.alias.empty()) measure_txt = cc.alias + ": ";
-          if (cc.kind == ContentControlKind::DropDownList) {
-            measure_txt += (cc.value.empty() ? (cc.options.empty() ? "Select..." : cc.options.front()) : cc.value) + "  ";
-          } else if (cc.kind == ContentControlKind::DatePicker) {
-            measure_txt += cc.value.empty() ? cc.date_format : cc.value;
-          } else {
-            measure_txt += cc.value.empty() ? "[Click to enter text]" : cc.value;
+          plp.exclusion.right_cut = std::max(0.0F, (ActiveColX() + ActiveColW()) - (float_wrap.left_edge - gap));
+        }
+      }
+      std::shared_ptr<const ParagraphLayout> tl =
+          engine.GetOrBuildParagraphLayout(measurer, para, base_style, plp, engine.point_scale, show_tracked, ink);
+      const float text_h = tl->Metrics().size.height > 0 ? tl->Metrics().size.height : base_sz;
+      const auto lines = tl->Lines();
+      const auto count = std::max<std::size_t>(1, lines.size());
+      auto line_y = [&](std::size_t index) {
+        if (index == 0) return 0.0F;
+        return index < lines.size() ? lines[index].bounds.y : text_h;
+      };
+      WordSlot slot;
+      slot.block_index = bi;
+      if (!engine.slots.empty()) engine.total_length += 1;
+      slot.doc_start = engine.total_length;
+      slot.plain_text = EditableText(std::span(&para, 1));
+      engine.total_length += static_cast<TextOffset>(Utf8ToUtf16Len(slot.plain_text));
+      slot.doc_end = engine.total_length;
+      slot.marker_text = std::move(marker);
+
+      float keep_extra = 0;
+      if (para.keep_with_next && bi + 1 < word.blocks.size()) {
+        const auto& next = word.blocks[bi + 1];
+        if (next.kind == BlockKind::Paragraph && !next.paragraph.page_break_before) {
+          const auto& p = next.paragraph;
+          keep_extra = std::max(bot_gap, static_cast<float>(p.space_before_pt) * engine.point_scale) +
+              ResolveLineAdvance(ParagraphBaseFontSize(p) * engine.point_scale * 1.25F, p.line_spacing,
+                                 p.line_height, engine.point_scale);
+        } else if (next.kind == BlockKind::Table && !next.table.rows.empty()) {
+          keep_extra = bot_gap + std::max(base_sz, static_cast<float>(next.table.rows.front().min_height_pt) * engine.point_scale);
+        }
+      }
+      // Pre-build cached MicroTeX TextLayout batches once during layout (ZERO MicroTeX / CoreText work during Paint or unrelated edits!)
+      struct BuiltEquation {
+        std::size_t expr_index = 0;
+        std::string expression;
+        std::shared_ptr<const MicroTeXLayoutBatch> batch;
+        float box_h = 0.0F;
+      };
+      std::vector<BuiltEquation> built_eqs;
+      float math_extra_h = 0.0F;
+      const float eq_avail_w = std::max(80.0F, ActiveColW() - left_indent - right_indent);
+      const float eq_pad_v = 10.0F * z;
+      const float eq_gap = 8.0F * z;
+      if (!para.math_expressions.empty()) {
+        const float mfs = std::max(12.0F, 15.5F * z);
+        const float max_mw = std::max(80.0F, eq_avail_w - 44.0F * z);
+        const Color math_ink = Color::Rgb(28, 33, 41);
+        built_eqs.reserve(para.math_expressions.size());
+        for (std::size_t mi = 0; mi < para.math_expressions.size(); ++mi) {
+          const auto& me = para.math_expressions[mi];
+          auto batch = engine.GetOrBuildEquationBatch(measurer, me, mfs, max_mw, math_ink);
+          const float bh = (batch && batch->ok) ? std::max(30.0F * z, batch->height + eq_pad_v * 2.0F) : (30.0F * z);
+          math_extra_h += bh + eq_gap;
+          built_eqs.push_back(BuiltEquation{
+              .expr_index = mi,
+              .expression = me,
+              .batch = std::move(batch),
+              .box_h = bh,
+          });
+        }
+      }
+      const bool eq_only_para = !built_eqs.empty() && slot.plain_text.empty();
+
+      std::size_t first = 0;
+      while (first < count) {
+        const auto cr = engine.pages.back().content_rect;
+        const bool automatic_break = engine.page_mode && !para.page_break_before && cursor_y <= cr.y + 0.01F;
+        const float before = first || automatic_break ? 0.0F : top_gap;
+        auto height = [&](std::size_t n) {
+          const float text_span = eq_only_para ? 0.0F : (line_y(first + n) - line_y(first));
+          return before + text_span + (first + n == count ? (math_extra_h + keep_extra) : 0.0F);
+        };
+        const auto n = engine.page_mode ? FitWordLines(count - first, cr.y + cr.height - cursor_y, cr.height,
+            cursor_y <= cr.y + 0.01F, para.keep_lines_together || para.keep_with_next || eq_only_para,
+            para.widow_control, height)
+            : count;
+        if (!n) {
+          AdvanceColumn();
+          continue;
+        }
+        const float cx = ActiveColX();
+        const float y = cursor_y + before;
+        const float h = eq_only_para ? 0.0F : (line_y(first + n) - line_y(first));
+        WordFragment& part = first ? slot.continuations.emplace_back() : static_cast<WordFragment&>(slot);
+        part.page_index = engine.pages.size() - 1;
+        part.text_origin = {cx + text_x_rel, y - line_y(first)};
+        const float pad_top = first ? 0.0F : 2.0F;
+        const float pad_bottom = first + n == count ? 2.0F : 0.0F;
+        const float tail_math_h = (first + n == count) ? math_extra_h : 0.0F;
+        part.box_rect = {cx + left_indent, y - pad_top, eq_avail_w,
+                         h + pad_top + pad_bottom + tail_math_h};
+        if (first + n == count && !built_eqs.empty()) {
+          const float handle_l = 13.0F * z;
+          const float handle_r = 18.0F * z;
+          const float inner_pad_x = 12.0F * z;
+          float my = y + (eq_only_para ? 0.0F : (h + 4.0F * z));
+          for (auto& beq : built_eqs) {
+            const bool eq_ok = (beq.batch && beq.batch->ok);
+            const float content_w_eq = eq_ok ? beq.batch->width : (120.0F * z);
+            const float bw = std::min(eq_avail_w,
+                                      std::max(108.0F * z, content_w_eq + handle_l + handle_r + inner_pad_x * 2.0F));
+            float bx = cx + left_indent;
+            if (para.align == ParagraphAlign::Right) {
+              bx = cx + left_indent + std::max(0.0F, eq_avail_w - bw);
+            } else if (para.align == ParagraphAlign::Center || eq_only_para) {
+              bx = cx + left_indent + std::max(0.0F, (eq_avail_w - bw) * 0.5F);
+            }
+            const Rect mb{bx, my, bw, beq.box_h};
+            const float inner_w = std::max(0.0F, bw - handle_l - handle_r);
+            const float rx = mb.x + handle_l + std::max(0.0F, (inner_w - content_w_eq) * 0.5F);
+            const float ry = mb.y + std::max(2.0F * z, (mb.height - (eq_ok ? beq.batch->height : 16.0F * z)) * 0.5F);
+            engine.equations.push_back(LaidOutEquation{
+                .block_index = bi,
+                .expr_index = beq.expr_index,
+                .page_index = part.page_index,
+                .bounds = mb,
+                .dropdown_rect = Rect{mb.x + mb.width - handle_r, mb.y, handle_r, mb.height},
+                .content_origin = Point{rx, ry},
+                .expression = std::move(beq.expression),
+                .batch = std::move(beq.batch),
+            });
+            my += beq.box_h + eq_gap;
           }
         }
-        const float tw = measurer.CreateTextLayout(
-            AttributedText(measure_txt), TextStyle{Font::System(11.0F * z), ink},
-            std::max(40.0F, active_col_w() - 32.0F * z), TextLayoutOptions{.wrap = TextWrap::NoWrap}).Metrics().size.width;
-        const float box_w = std::min(active_col_w(), std::max(96.0F * z, tw + (cc.kind == ContentControlKind::CheckBox ? 30.0F : 36.0F) * z));
-        LaidOutBlockVisual vis;
-        vis.kind = BlockKind::ContentControl;
-        vis.block_index = bi;
-        vis.page_index = pages.size() - 1;
-        vis.bounds = {active_col_x(), cursor_y + 2.0F * z, box_w, cc_h};
-        vis.content_control = cc;
-        vis.cc_inline_width = box_w;
-        visuals.push_back(std::move(vis));
-        cursor_y += cc_h + 6.0F * z;
-        band_max_y = std::max(band_max_y, cursor_y);
-        continue;
-      }
-
-      if (blk.kind == BlockKind::Chart) {
-        const float ch_h = std::max(165.0F * z, static_cast<float>(blk.chart.height_pt) * point_scale);
-        ensure_fits(ch_h + 16.0F * z);
-        LaidOutBlockVisual vis;
-        vis.kind = BlockKind::Chart;
-        vis.block_index = bi;
-        vis.page_index = pages.size() - 1;
-        vis.bounds = {active_col_x(), cursor_y + 6.0F * z, active_col_w(), ch_h};
-        vis.chart = blk.chart;
-        visuals.push_back(std::move(vis));
-        cursor_y += ch_h + 16.0F * z;
-        band_max_y = std::max(band_max_y, cursor_y);
-        continue;
-      }
-
-      if (blk.kind == BlockKind::Video) {
-        const float cw = active_col_w();
-        const float width = std::max(1.0F, static_cast<float>(blk.video.width_pt));
-        const float height = std::max(1.0F, static_cast<float>(blk.video.height_pt));
-        const float scale = std::min(point_scale, cw / width);
-        const float vw = width * scale;
-        const float vh = height * scale + 28.0F * z;
-        ensure_fits(vh + 16.0F * z);
-        LaidOutBlockVisual vis;
-        vis.kind = BlockKind::Video;
-        vis.block_index = bi;
-        vis.page_index = pages.size() - 1;
-        vis.bounds = {active_col_x() + (active_col_w() - vw) * 0.5F, cursor_y + 6.0F * z, vw, vh};
-        vis.video = blk.video;
-        visuals.push_back(std::move(vis));
-        cursor_y += vh + 16.0F * z;
-        band_max_y = std::max(band_max_y, cursor_y);
-        continue;
-      }
-
-      if (blk.kind == BlockKind::TextBox) {
-        std::vector<OfficeParagraph> provisional;
-        if (composing) {
-          provisional = blk.textbox_paragraphs;
-          preview->PreviewNested(provisional, *composing);
+        if (!first) {
+          slot.marker_rect = {cx + left_indent + ig.first_offset, y, std::max(0.0F, marker_w - 4.0F * z), base_sz * 1.4F};
         }
-        const auto& paragraphs = composing ? provisional : blk.textbox_paragraphs;
-        std::string txt;
-        std::vector<TextSpan> tb_spans;
-        const TextStyle tb_base{Font::System(12.0F * z), ink};
-        for (std::size_t pi = 0; pi < paragraphs.size(); ++pi) {
-          if (pi > 0) {
-            txt += '\n';
-            TextSpanStyle sep;
-            sep.font = tb_base.font;
-            sep.foreground = ink;
-            tb_spans.push_back(TextSpan("\n").Style(std::move(sep)));
-          }
-          for (const auto& run : paragraphs[pi].runs) {
-            if (run.text.empty() || run.is_deletion || run.hidden) continue;
-            txt += run.text;
-            const float rsz = run.font_size_pt.has_value()
-                                  ? std::clamp(static_cast<float>(*run.font_size_pt), 1.0F, 1638.0F) * point_scale
-                                  : 12.0F * z;
-            TextSpanStyle sst;
-            sst.font = MakeRunFont(run.font_family, rsz, run.bold ? FontWeight::Bold : FontWeight::Regular,
-                                   run.italic ? FontSlant::Italic : FontSlant::Normal);
-            sst.foreground = !run.color_rgb.empty() ? ParseHexColor(run.color_rgb, ink) : ink;
-            if (!run.highlight.empty()) sst.background = ParseHexColor(run.highlight, Color::Rgb(255, 245, 157));
-            TextDecoration deco = TextDecoration::None;
-            if (run.underline) deco = deco | TextDecoration::Underline;
-            if (run.strikethrough) deco = deco | TextDecoration::StrikeThrough;
-            if (deco != TextDecoration::None) sst.decoration = deco;
-            tb_spans.push_back(TextSpan(run.text).Style(std::move(sst)));
-          }
+        cursor_y = y + h + tail_math_h + bot_gap;
+        band_max_y = std::max(band_max_y, cursor_y);
+        first += n;
+        if (first < count) AdvanceColumn();
+      }
+      slot.marker_font_px = base_sz;
+      slot.is_checklist = is_checklist;
+      slot.checklist_checked = checklist_checked;
+      slot.is_quote = is_quote;
+      slot.has_tracked_changes = std::any_of(para.runs.begin(), para.runs.end(),
+                                             [](const OfficeRun& r) { return r.is_insertion || r.is_deletion; });
+      slot.is_hit = hit_set.contains(bi);
+      if (!para.shading_rgb.empty()) {
+        slot.shading = ParseHexColor(para.shading_rgb, Color::Transparent());
+      }
+      slot.layout = std::move(tl);
+      engine.slots.push_back(std::move(slot));
+    }
+
+    void LayoutTable(std::size_t bi, const DocumentBlock& blk) {
+      const auto& tbl = blk.table;
+      const std::size_t col_count = std::max<std::size_t>(1, tbl.ColCount());
+      const double pad = std::clamp(tbl.cell_padding_pt, 0.0, 36.0);
+      const auto defaults = tbl.cell_margins.value_or(TableCellMargins{.left = pad, .right = pad, .top = 3.5, .bottom = 3.5});
+      const auto sides = tbl.EffectiveBorders();
+      const float border = static_cast<float>(std::clamp(tbl.border_width_pt, 0.0, 12.0)) * engine.point_scale;
+      const float target_tbl_w = tbl.width_pt ? std::max(1.0F, static_cast<float>(*tbl.width_pt) * engine.point_scale)
+          : ActiveColW() * static_cast<float>(std::clamp(tbl.width_percent, 10.0, 100.0) / 100.0);
+      std::vector<float> col_widths(col_count, target_tbl_w / static_cast<float>(col_count));
+      if (tbl.col_widths_pt.size() == col_count) {
+        double sum_pt = 0.0;
+        for (double w_pt : tbl.col_widths_pt) sum_pt += std::max(0.1, w_pt);
+        for (std::size_t c = 0; c < col_count; ++c) {
+          col_widths[c] = target_tbl_w * static_cast<float>(std::max(0.1, tbl.col_widths_pt[c]) / sum_pt);
         }
-        const float tb_px = 12.0F * z;
-        const float tb_py = 10.0F * z;
-        AttributedText tb_at = tb_spans.empty() ? AttributedText(txt) : AttributedText(std::move(tb_spans));
-        TextLayout tbl_tl = measurer.CreateTextLayout(
-            tb_at, tb_base, std::max(80.0F, active_col_w() - 2.0F * tb_px),
-            TextLayoutOptions{.align = TextAlign::Leading, .wrap = TextWrap::Word});
-        const float tbh = std::max(46.0F * z, tbl_tl.Metrics().size.height + 2.0F * tb_py);
-        ensure_fits(tbh + 12.0F * z);
-        const std::size_t p_idx = pages.size() - 1;
-        const float bx = active_col_x();
-        const float by = cursor_y + 6.0F * z;
-
-        WordSlot slot;
-        slot.is_table_cell = false;
-        slot.is_textbox = true;
-        slot.block_index = bi;
-        slot.page_index = p_idx;
-        if (!slots.empty()) total_length += 1;
-        slot.doc_start = total_length;
-        slot.plain_text = std::move(txt);
-        slot.doc_end = slot.doc_start + static_cast<TextOffset>(Utf8ToUtf16Len(slot.plain_text));
-        total_length = slot.doc_end;
-        slot.box_rect = {bx, by, active_col_w(), tbh};
-        slot.text_origin = {bx + tb_px, by + tb_py};
-        slot.layout = std::make_shared<const ParagraphLayout>(std::move(tbl_tl));
-        slots.push_back(std::move(slot));
-        cursor_y += tbh + 12.0F * z;
-        band_max_y = std::max(band_max_y, cursor_y);
-        continue;
       }
-
-      if (blk.kind == BlockKind::HorizontalRule) {
-        ensure_fits(16.0F * z);
-        LaidOutBlockVisual vis;
-        vis.kind = BlockKind::HorizontalRule;
-        vis.block_index = bi;
-        vis.page_index = pages.size() - 1;
-        vis.bounds = {active_col_x(), cursor_y + 8.0F * z, active_col_w(), 1.0F};
-        visuals.push_back(std::move(vis));
-        cursor_y += 17.0F * z;
-        band_max_y = std::max(band_max_y, cursor_y);
-        continue;
+      std::vector<float> col_offsets(col_count + 1, 0.0F);
+      for (std::size_t c = 0; c < col_count; ++c) {
+        col_offsets[c + 1] = col_offsets[c] + col_widths[c];
       }
+      const float total_tbl_w = col_offsets.back();
+      const Color border_col = tbl.border_color_rgb.empty()
+                                   ? Color::Rgb(208, 214, 224)
+                                   : ParseHexColor(tbl.border_color_rgb, Color::Rgb(208, 214, 224));
 
-      if (blk.kind == BlockKind::Toc) {
-        const std::size_t rows_n = std::max<std::size_t>(1, blk.toc.entries.size());
-        const float toc_h = (32.0F + static_cast<float>(rows_n) * 20.0F + 6.0F) * z;
-        ensure_fits(toc_h + 12.0F * z);
-        LaidOutBlockVisual vis;
-        vis.kind = BlockKind::Toc;
-        vis.block_index = bi;
-        vis.page_index = pages.size() - 1;
-        vis.bounds = {active_col_x(), cursor_y + 2.0F * z, active_col_w(), toc_h};
-        vis.toc = blk.toc;
-        vis.toc_entry_widths.reserve(blk.toc.entries.size());
-        const int z_q = static_cast<int>(std::lround(z * 100.0F));
-        for (const auto& entry : blk.toc.entries) {
-          const std::string tkey = entry.title + "|" + std::to_string(entry.level) + "|" + std::to_string(z_q);
-          if (const auto it = toc_width_cache.find(tkey); it != toc_width_cache.end()) {
-            vis.toc_entry_widths.push_back(it->second);
+      struct CellPrep {
+        std::uint32_t row_span = 1;
+        std::uint32_t col_span = 1;
+        bool skip = false;
+        std::string plain;
+        std::shared_ptr<const ParagraphLayout> layout;
+        bool is_hdr = false;
+        Color fill = Color::White();
+        TableVerticalAlign valign = TableVerticalAlign::Top;
+        float left = 0.0F;
+        float top = 0.0F;
+        float needed_h = 0.0F;
+
+        float Inset(float height) const {
+          const float extra = std::max(0.0F, height - needed_h);
+          if (valign == TableVerticalAlign::Center) return top + extra * 0.5F;
+          if (valign == TableVerticalAlign::Bottom) return top + extra;
+          return top;
+        }
+      };
+      std::vector<std::vector<CellPrep>> grid;
+      std::vector<float> row_heights(tbl.rows.size());
+
+      for (std::size_t r = 0; r < tbl.rows.size(); ++r) {
+        const auto& row = tbl.rows[r];
+        std::vector<CellPrep> row_prep;
+        float rh = std::max(1.0F, static_cast<float>(std::min(row.min_height_pt, 1584.0)) * engine.point_scale);
+        for (std::size_t c = 0; c < col_count; ++c) {
+          CellPrep cp;
+          const bool has_cell = c < row.cells.size();
+          if (has_cell && row.cells[c].is_merged_continuation) {
+            cp.skip = true;
+            row_prep.push_back(std::move(cp));
             continue;
           }
-          const float fsz = (entry.level <= 1 ? 11.0F : 10.5F) * z;
-          const FontWeight fw = (entry.level <= 1) ? FontWeight::Medium : FontWeight::Regular;
-          const float measured_w = measurer.CreateTextLayout(
-              AttributedText(entry.title), TextStyle{Font::System(fsz).WithWeight(fw), ink},
-              10000.0F, TextLayoutOptions{.wrap = TextWrap::NoWrap}).Metrics().size.width;
-          toc_width_cache.emplace(tkey, measured_w);
-          vis.toc_entry_widths.push_back(measured_w);
-        }
-        visuals.push_back(std::move(vis));
-        cursor_y += toc_h + 12.0F * z;
-        band_max_y = std::max(band_max_y, cursor_y);
-        continue;
-      }
-    }
-    clear_float();
-    flush_col_band(cursor_y);
+          const std::uint32_t cs = has_cell ? std::max<std::uint32_t>(1, row.cells[c].col_span) : 1;
+          const std::uint32_t rs = has_cell ? std::max<std::uint32_t>(1, row.cells[c].row_span) : 1;
+          const std::size_t c_end = std::min(col_count, c + static_cast<std::size_t>(cs));
+          cp.col_span = static_cast<std::uint32_t>(std::max<std::size_t>(1, c_end - c));
+          cp.row_span = static_cast<std::uint32_t>(std::min<std::size_t>(tbl.rows.size() - r, rs));
+          const float span_w = std::max(1.0F, col_offsets[c_end] - col_offsets[c]);
 
-    // Finalize page-bottom footnote coordinates cleanly above each page's bottom margin
-    if (page_mode) {
-      for (auto& pg : pages) {
-        if (pg.footnotes.empty()) continue;
-        float total_fn_h = 10.0F * z;
-        for (const auto& fn : pg.footnotes) total_fn_h += fn.bounds.height + 3.0F * z;
-        const float bottom_edge = pg.paper_rect.y + pg.paper_rect.height - pg.margins.bottom * point_scale;
-        pg.footnote_rule_y = std::max(pg.content_rect.y + pg.content_rect.height + 4.0F * z,
-                                      bottom_edge - total_fn_h);
-        float ny = pg.footnote_rule_y + 6.0F * z;
-        for (auto& fn : pg.footnotes) {
-          fn.bounds.x = pg.content_rect.x;
-          fn.bounds.y = ny;
-          fn.text_origin = {pg.content_rect.x, ny};
-          ny += fn.bounds.height + 3.0F * z;
-        }
-      }
-
-      // Flow endnotes cleanly after the final body block (spilling onto new pages if needed; zero body overlap)
-      if (!word.endnotes.empty()) {
-        float en_y = std::max(cursor_y, band_max_y) + 14.0F * z;
-        const float min_rule_room = 24.0F * z;
-        if (en_y + min_rule_room > pages.back().content_rect.y + pages.back().content_rect.height) {
-          start_new_page();
-          en_y = pages.back().content_rect.y;
-        }
-        pages.back().endnote_rule_y = en_y;
-        en_y += 8.0F * z;
-        for (std::size_t ei = 0; ei < word.endnotes.size(); ++ei) {
-          auto ln = build_note_layout(word.endnotes[ei], ei, true, full_content_w);
-          const Rect& cr = pages.back().content_rect;
-          if (en_y + ln.bounds.height > cr.y + cr.height && en_y > cr.y + 4.0F) {
-            start_new_page();
-            en_y = pages.back().content_rect.y;
+          const bool hdr = row.is_header_row || (has_cell && row.cells[c].is_header);
+          cp.is_hdr = hdr;
+          std::optional<OfficeTableCell> provisional;
+          if (const auto* part = PreviewAt(bi, r, c); part && has_cell) {
+            provisional = row.cells[c];
+            preview->PreviewNested(provisional->paragraphs, *part);
           }
-          ln.bounds.x = pages.back().content_rect.x;
-          ln.bounds.y = en_y;
-          ln.text_origin = {pages.back().content_rect.x, en_y};
-          en_y += ln.bounds.height + 3.5F * z;
-          pages.back().endnotes.push_back(std::move(ln));
-        }
-        cursor_y = en_y;
-      }
-    }
-
-    // Resolve exact live physical page numbers on all laid-out TOC blocks
-    for (auto& vis : visuals) {
-      if (vis.kind == BlockKind::Toc && vis.toc) {
-        for (auto& entry : vis.toc->entries) {
-          if (auto ps = FindParagraphSlot(entry.target_block_index)) {
-            entry.page_number = slots[*ps].page_index + 1;
-          }
-        }
-      }
-    }
-
-    if (page_mode && dual_page_ && pages.size() >= 2 && canvas_width >= 680.0F) {
-      const float col_gap = 22.0F * z;
-      float row_y = top_pad;
-      std::vector<Point> page_deltas(pages.size(), Point{0.0F, 0.0F});
-      for (std::size_t pi = 0; pi < pages.size(); pi += 2) {
-        const float w0 = pages[pi].paper_rect.width;
-        const float h0 = pages[pi].paper_rect.height;
-        if (pi + 1 < pages.size()) {
-          const float w1 = pages[pi + 1].paper_rect.width;
-          const float h1 = pages[pi + 1].paper_rect.height;
-          const float pair_w = w0 + col_gap + w1;
-          const float left_x = std::max(16.0F, (canvas_width - pair_w) * 0.5F);
-          page_deltas[pi] = {left_x - pages[pi].paper_rect.x, row_y - pages[pi].paper_rect.y};
-          page_deltas[pi + 1] = {left_x + w0 + col_gap - pages[pi + 1].paper_rect.x, row_y - pages[pi + 1].paper_rect.y};
-          row_y += std::max(h0, h1) + page_gap;
-        } else {
-          const float left_x = std::max(16.0F, (canvas_width - w0) * 0.5F);
-          page_deltas[pi] = {left_x - pages[pi].paper_rect.x, row_y - pages[pi].paper_rect.y};
-          row_y += h0 + page_gap;
-        }
-      }
-      for (std::size_t pi = 0; pi < pages.size(); ++pi) {
-        const Point d = page_deltas[pi];
-        pages[pi].paper_rect.x += d.x; pages[pi].paper_rect.y += d.y;
-        pages[pi].content_rect.x += d.x; pages[pi].content_rect.y += d.y;
-        for (auto& band : pages[pi].column_bands) {
-          band.top_y += d.y;
-          band.bottom_y += d.y;
-          for (float& sx : band.sep_xs) sx += d.x;
-        }
-        if (!pages[pi].footnotes.empty()) {
-          pages[pi].footnote_rule_y += d.y;
-          for (auto& fn : pages[pi].footnotes) {
-            fn.bounds.x += d.x; fn.bounds.y += d.y;
-            fn.text_origin.x += d.x; fn.text_origin.y += d.y;
-          }
-        }
-        if (!pages[pi].endnotes.empty()) {
-          pages[pi].endnote_rule_y += d.y;
-          for (auto& en : pages[pi].endnotes) {
-            en.bounds.x += d.x; en.bounds.y += d.y;
-            en.text_origin.x += d.x; en.text_origin.y += d.y;
-          }
-        }
-      }
-      for (auto& sl : slots) {
-        if (sl.page_index < page_deltas.size()) {
-          const Point d = page_deltas[sl.page_index];
-          sl.box_rect.x += d.x; sl.box_rect.y += d.y;
-          sl.text_origin.x += d.x; sl.text_origin.y += d.y;
-          sl.marker_rect.x += d.x; sl.marker_rect.y += d.y;
-          for (auto& part : sl.continuations) {
-            const auto shift = page_deltas[part.page_index];
-            part.text_origin.x += shift.x;
-            part.text_origin.y += shift.y;
-            part.box_rect.x += shift.x;
-            part.box_rect.y += shift.y;
-          }
-        }
-      }
-      for (auto& header : repeat_headers) {
-        const auto d = page_deltas[header.page_index];
-        header.box_rect.x += d.x;
-        header.box_rect.y += d.y;
-        header.text_origin.x += d.x;
-        header.text_origin.y += d.y;
-      }
-      for (auto& tbl : tables) {
-        if (tbl.page_index < page_deltas.size()) {
-          const Point d = page_deltas[tbl.page_index];
-          tbl.bounds.x += d.x; tbl.bounds.y += d.y;
-          tbl.add_row_btn.x += d.x; tbl.add_row_btn.y += d.y;
-          tbl.add_col_btn.x += d.x; tbl.add_col_btn.y += d.y;
-          for (auto& cx : tbl.col_x) cx += d.x;
-          for (auto& ry : tbl.row_y) ry += d.y;
-        }
-      }
-      for (auto& vis : visuals) {
-        if (vis.page_index < page_deltas.size()) {
-          const Point d = page_deltas[vis.page_index];
-          vis.bounds.x += d.x; vis.bounds.y += d.y;
-        }
-      }
-      for (auto& eq : equations) {
-        if (eq.page_index < page_deltas.size()) {
-          const Point d = page_deltas[eq.page_index];
-          eq.bounds.x += d.x; eq.bounds.y += d.y;
-          eq.dropdown_rect.x += d.x; eq.dropdown_rect.y += d.y;
-          eq.content_origin.x += d.x; eq.content_origin.y += d.y;
-        }
-      }
-      next_page_y = row_y;
-    }
-
-    if (page_mode) {
-      total_height = next_page_y + 32.0F;
-      for (auto& page : pages) {
-        const auto& setup = page.section < word.sections.size() ? word.sections[page.section] : PageSetup{};
-        page.running_variant = page.page_number == 1 && word.different_first_page ? HeaderFooterVariant::First :
-            page.page_number % 2 == 0 && word.different_odd_even ? HeaderFooterVariant::Even : HeaderFooterVariant::Default;
-        for (bool footer : {false, true}) {
-          auto& part = footer ? page.footer : page.header;
-          auto paragraphs = RunningParagraphs(word, footer, page.running_variant);
+          const auto* cell = provisional ? &*provisional : (has_cell ? &row.cells[c] : nullptr);
+          if (cell) cp.plain = EditableText(cell->paragraphs);
+          cp.valign = has_cell ? row.cells[c].vertical_align : TableVerticalAlign::Top;
+          const Color def_bg = hdr ? Color::Rgb(241, 245, 251)
+                                   : ((tbl.banded_rows && (r % 2 == 0)) ? Color::Rgb(250, 251, 253) : Color::White());
+          cp.fill = (has_cell && !row.cells[c].background_rgb.empty())
+                        ? ParseHexColor(row.cells[c].background_rgb, def_bg) : def_bg;
+          const auto padding = has_cell ? row.cells[c].margins.value_or(defaults) : defaults;
+          cp.left = static_cast<float>(padding.left) * engine.point_scale;
+          cp.top = static_cast<float>(padding.top) * engine.point_scale;
+          const float width = std::max(1.0F, span_w - cp.left - static_cast<float>(padding.right) * engine.point_scale);
+          const auto count = cell ? cell->paragraphs.size() : 0;
+          const OfficeParagraph empty;
           float after = 0;
-          const Color hf_ink = Color::Rgb(118, 126, 138);
-          if (paragraphs.size() == 1) {
-            auto& p = paragraphs[0];
-            for (auto& run : p.runs) {
-              if (run.page_field) {
-                run.text = PageFieldText(*run.page_field, page.page_number, pages.size(), word.page_number_format);
-              }
-            }
-            part.layout = GetOrBuildInsetParagraphLayout(measurer, p, page.content_rect.width, point_scale,
-                                                         hf_ink, show_tracked, false, ParagraphAlign::Left);
-          } else if (paragraphs.size() > 1) {
+          if (count <= 1) {
+            const auto& p = count ? cell->paragraphs[0] : empty;
+            const auto fallback = has_cell ? row.cells[c].align : ParagraphAlign::Left;
+            cp.top += static_cast<float>(p.space_before_pt) * engine.point_scale;
+            cp.layout = engine.GetOrBuildInsetParagraphLayout(measurer, p, width, engine.point_scale, ink, show_tracked, false, fallback);
+            after = static_cast<float>(p.space_after_pt) * engine.point_scale;
+          } else {
             std::optional<ParagraphLayout> combined;
-            for (auto& p : paragraphs) {
-              for (auto& run : p.runs) {
-                if (run.page_field) {
-                  run.text = PageFieldText(*run.page_field, page.page_number, pages.size(), word.page_number_format);
-                }
-              }
-              auto sub = GetOrBuildInsetParagraphLayout(measurer, p, page.content_rect.width, point_scale,
-                                                        hf_ink, show_tracked, true, ParagraphAlign::Left);
+            for (std::size_t pi = 0; pi < count; ++pi) {
+              const auto& p = cell->paragraphs[pi];
+              const auto fallback = has_cell ? row.cells[c].align : ParagraphAlign::Left;
+              auto sub = engine.GetOrBuildInsetParagraphLayout(measurer, p, width, engine.point_scale, ink, show_tracked, true, fallback);
+              const float before = static_cast<float>(p.space_before_pt) * engine.point_scale;
               if (combined) {
-                combined->Append(*sub, std::max(after, static_cast<float>(p.space_before_pt) * point_scale));
+                combined->Append(*sub, std::max(before, after));
               } else {
+                cp.top += before;
                 combined = *sub;
               }
-              after = static_cast<float>(p.space_after_pt) * point_scale;
+              after = static_cast<float>(p.space_after_pt) * engine.point_scale;
             }
-            if (combined) {
-              part.layout = std::make_shared<const ParagraphLayout>(std::move(*combined));
+            cp.layout = std::make_shared<const ParagraphLayout>(std::move(*combined));
+          }
+          cp.needed_h = cp.top + cp.layout->Metrics().size.height + after + static_cast<float>(padding.bottom) * engine.point_scale;
+          if (has_cell && !row.cells[c].nested_tables.empty()) {
+            for (const auto& nt : row.cells[c].nested_tables) {
+              cp.needed_h += static_cast<float>(std::max<std::size_t>(1, nt.rows.size())) * (18.0F * engine.point_scale) + 8.0F * engine.point_scale;
             }
           }
-          const float height = part.layout ? part.layout->Metrics().size.height : 14.0F * point_scale;
-          part.y = page.paper_rect.y + (footer
-              ? page.paper_rect.height - static_cast<float>(setup.footer_distance_pt) * point_scale - height
-              : static_cast<float>(setup.header_distance_pt) * point_scale);
+          if (cp.row_span == 1 && !(row.exact_height && row.min_height_pt > 0)) rh = std::max(rh, cp.needed_h);
+          row_prep.push_back(std::move(cp));
+        }
+        // Adjacent rows share one horizontal border. A fixed height already includes it.
+        if (!(row.exact_height && row.min_height_pt > 0)) {
+          if (r == 0 ? sides.top : sides.inside_h) rh += border;
+          if (r + 1 == tbl.rows.size() && sides.bottom) rh += border;
+        }
+        row_heights[r] = rh;
+        grid.push_back(std::move(row_prep));
+      }
+
+      // Ensure multi-row merged cells fit vertically across their spanned rows
+      for (std::size_t r = 0; r < grid.size(); ++r) {
+        for (const auto& cp : grid[r]) {
+          if (cp.skip || cp.row_span <= 1) continue;
+          float sum_h = 0.0F;
+          for (std::size_t k = 0; k < cp.row_span && r + k < row_heights.size(); ++k) {
+            sum_h += row_heights[r + k];
+          }
+          if (cp.needed_h > sum_h && r + cp.row_span - 1 < row_heights.size()) {
+            for (auto k = r + cp.row_span; k > r; --k) {
+              if (tbl.rows[k - 1].exact_height && tbl.rows[k - 1].min_height_pt > 0) continue;
+              row_heights[k - 1] += cp.needed_h - sum_h;
+              break;
+            }
+          }
         }
       }
-    } else {
-      pages.back().paper_rect.height = std::max(600.0F, cursor_y + 80.0F);
-      total_height = pages.back().paper_rect.height;
+
+      std::size_t hdr_row_count = 0;
+      float hdr_total_h = 0.0F;
+      while (hdr_row_count < tbl.rows.size() && tbl.rows[hdr_row_count].is_header_row) {
+        hdr_total_h += row_heights[hdr_row_count];
+        ++hdr_row_count;
+      }
+      const bool has_hdr_row = (hdr_row_count > 0);
+      auto calc_tx = [&]() -> float {
+        float x = ActiveColX();
+        if (tbl.table_align == ParagraphAlign::Center) x += std::max(0.0F, (ActiveColW() - total_tbl_w) * 0.5F);
+        else if (tbl.table_align == ParagraphAlign::Right) x += std::max(0.0F, ActiveColW() - total_tbl_w);
+        return x;
+      };
+
+      if (engine.page_mode && !row_heights.empty() && (has_hdr_row || tbl.rows.front().cant_split)) {
+        EnsureFits(std::min(row_heights.front(), engine.pages.back().content_rect.height));
+      }
+
+      std::size_t seg_page_idx = engine.pages.size() - 1;
+      float seg_tx = calc_tx();
+      float seg_top_y = cursor_y;
+      float cur_row_y = seg_top_y;
+      std::vector<float> seg_row_y{seg_top_y};
+      std::vector<float> seg_row_heights;
+      struct RowPart {
+        std::size_t page;
+        float x;
+        float y;
+        float height;
+      };
+      std::vector<std::vector<RowPart>> row_parts(grid.size());
+
+      auto flush_table_segment = [&](bool is_last_seg) {
+        if (seg_row_heights.empty()) return;
+        const float seg_h = cur_row_y - seg_top_y;
+        LaidOutTableMeta meta;
+        meta.block_index = bi;
+        meta.page_index = seg_page_idx;
+        meta.bounds = {seg_tx, seg_top_y, total_tbl_w, seg_h};
+        meta.add_col_btn = {meta.bounds.x + meta.bounds.width + 6.0F,
+                            meta.bounds.y + meta.bounds.height * 0.5F - 9.0F, 18.0F, 18.0F};
+        meta.add_row_btn = {meta.bounds.x + meta.bounds.width * 0.5F - 9.0F,
+                            meta.bounds.y + meta.bounds.height + 5.0F, 18.0F, 18.0F};
+        meta.row_count = tbl.rows.size();
+        meta.col_count = col_count;
+        meta.show_borders = tbl.show_borders;
+        meta.has_header_row = has_hdr_row;
+        meta.border_preset = tbl.border_preset;
+        meta.border_sides = sides;
+        meta.border_width = border;
+        meta.border_color = border_col;
+        meta.col_widths = col_widths;
+        meta.row_heights = seg_row_heights;
+        meta.row_y = seg_row_y;
+        meta.col_x.resize(col_offsets.size());
+        for (std::size_t c = 0; c < col_offsets.size(); ++c) meta.col_x[c] = seg_tx + col_offsets[c];
+        if (!is_last_seg) {
+          meta.add_row_btn = {};
+        }
+        engine.tables.push_back(std::move(meta));
+      };
+
+      auto continue_table = [&](std::size_t row, float minimum) {
+        flush_table_segment(false);
+        AdvanceColumn();
+        seg_page_idx = engine.pages.size() - 1;
+        seg_tx = calc_tx();
+        seg_top_y = cur_row_y = cursor_y;
+        seg_row_y = {seg_top_y};
+        seg_row_heights.clear();
+        if (row < hdr_row_count || !has_hdr_row || hdr_total_h + minimum > engine.pages.back().content_rect.height) return;
+        for (std::size_t hr = 0; hr < hdr_row_count; ++hr) {
+          const float hrh = row_heights[hr];
+          for (std::size_t c = 0; c < grid[hr].size(); ++c) {
+            const auto& hcp = grid[hr][c];
+            if (hcp.skip) continue;
+            const std::size_t c_end = std::min(col_count, c + static_cast<std::size_t>(hcp.col_span));
+            const float cx0 = seg_tx + col_offsets[c];
+            const float cw0 = col_offsets[c_end] - col_offsets[c];
+            engine.repeat_headers.push_back(LaidOutRepeatHeaderCell{
+                .page_index = seg_page_idx,
+                .box_rect = {cx0, cur_row_y, cw0, hrh},
+                .text_origin = {cx0 + hcp.left, cur_row_y + hcp.Inset(hrh)},
+                .fill = hcp.fill,
+                .border_color = border_col,
+                .border_width = border,
+                .border_preset = tbl.border_preset,
+                .show_borders = tbl.show_borders,
+                .layout = hcp.layout,
+            });
+          }
+          cur_row_y += hrh;
+          seg_row_y.push_back(cur_row_y);
+          seg_row_heights.push_back(hrh);
+        }
+      };
+
+      for (std::size_t r = 0; r < grid.size(); ++r) {
+        const float rh = row_heights[r];
+        const bool keep = tbl.rows[r].cant_split || (r == 0 && has_hdr_row);
+        const auto capacity = engine.pages.back().content_rect.height;
+        float first_line = 1.0F;
+        for (const auto& cell : grid[r]) {
+          if (!cell.layout || cell.layout->Lines().empty() || cell.row_span > 1) continue;
+          first_line = std::max(first_line, cell.top + cell.layout->Lines().front().bounds.height);
+        }
+        const float minimum = std::min(capacity, keep ? rh : std::min(rh, first_line));
+        float used = 0.0F;
+        bool fresh = false;
+        while (used < rh) {
+          const auto cr = engine.pages.back().content_rect;
+          const float room = cr.y + cr.height - cur_row_y;
+          float part_h = rh - used;
+          if (engine.page_mode && part_h > room + 0.01F) {
+            if (!fresh && ((used == 0.0F && keep && rh <= capacity) || room < minimum)) {
+              fresh = true;
+              continue_table(r, minimum);
+              continue;
+            }
+            if (room <= 0.05F) {
+              part_h = rh - used;
+            } else {
+              // Break at a line boundary shared by the cells whenever the row can be split.
+              float cut = used + room;
+              float last_cut;
+              do {
+                last_cut = cut;
+                for (const auto& cell : grid[r]) {
+                  if (!cell.layout || cell.skip || cell.row_span > 1) continue;
+                  const float inset = cell.Inset(rh);
+                  const auto lines = cell.layout->Lines();
+                  const auto next = std::lower_bound(lines.begin(), lines.end(), cut - inset - 0.01F,
+                      [](const auto& line, float y) { return line.bounds.y < y; });
+                  if (next == lines.begin()) continue;
+                  const auto& line = (next - 1)->bounds;
+                  if (inset + line.y + line.height > cut + 0.01F) cut = inset + line.y;
+                }
+              } while (cut < last_cut && cut > used + 0.01F);
+              if (cut <= used + 0.01F && !fresh) {
+                fresh = true;
+                continue_table(r, std::min(capacity, rh));
+                continue;
+              }
+              part_h = cut > used + 0.01F ? cut - used : std::max(0.5F, room);
+            }
+          }
+          row_parts[r].push_back({seg_page_idx, seg_tx, cur_row_y, part_h});
+          cur_row_y += part_h;
+          seg_row_y.push_back(cur_row_y);
+          seg_row_heights.push_back(part_h);
+          used += part_h;
+          fresh = true;
+          if (used + 0.01F < rh) continue_table(r, minimum);
+          else break;
+        }
+      }
+      flush_table_segment(true);
+
+      for (std::size_t r = 0; r < grid.size(); ++r) {
+        for (std::size_t c = 0; c < grid[r].size(); ++c) {
+          auto& cp = grid[r][c];
+          if (cp.skip || c >= tbl.rows[r].cells.size()) continue;
+          WordSlot slot;
+          slot.is_table_cell = true;
+          slot.block_index = bi;
+          slot.row = r;
+          slot.col = c;
+          slot.page_index = row_parts[r].front().page;
+          if (!engine.slots.empty()) engine.total_length += 1;
+          slot.doc_start = engine.total_length;
+          slot.plain_text = std::move(cp.plain);
+          slot.doc_end = slot.doc_start + static_cast<TextOffset>(Utf8ToUtf16Len(slot.plain_text));
+          engine.total_length = slot.doc_end;
+
+          const std::size_t c_end = std::min(col_count, c + static_cast<std::size_t>(cp.col_span));
+          const float cell_w = col_offsets[c_end] - col_offsets[c];
+          float cell_h = 0.0F;
+          const auto end_row = std::min(grid.size(), r + cp.row_span);
+          for (auto i = r; i < end_row; ++i) cell_h += row_heights[i];
+          const float inset = cp.Inset(cell_h);
+          float offset = 0.0F;
+          WordFragment* last = nullptr;
+          for (auto i = r; i < end_row; ++i) {
+            for (const auto& part : row_parts[i]) {
+              const float x = part.x + col_offsets[c];
+              if (last && last->page_index == part.page && last->box_rect.x == x) {
+                last->box_rect.height += part.height;
+              } else {
+                last = last ? &slot.continuations.emplace_back() : static_cast<WordFragment*>(&slot);
+                last->page_index = part.page;
+                last->box_rect = {x, part.y, cell_w, part.height};
+                last->text_origin = {x + cp.left, part.y + inset - offset};
+              }
+              offset += part.height;
+            }
+          }
+          slot.cell_fill = cp.fill;
+          slot.cell_is_header = cp.is_hdr;
+          slot.table_show_borders = tbl.show_borders;
+          slot.table_border_preset = tbl.border_preset;
+          slot.table_border_color = border_col;
+          slot.table_border_width = border;
+          {
+            const auto& src_c = tbl.rows[r].cells[c];
+            slot.cell_border_top = src_c.border_top_style;
+            slot.cell_border_bottom = src_c.border_bottom_style;
+            slot.cell_border_left = src_c.border_left_style;
+            slot.cell_border_right = src_c.border_right_style;
+            slot.cell_border_diag_down = src_c.border_diag_down_style;
+            slot.cell_border_diag_up = src_c.border_diag_up_style;
+            slot.cell_border_color = src_c.border_rgb.empty()
+                                         ? border_col
+                                         : ParseHexColor(src_c.border_rgb, border_col);
+            slot.cell_nested_tables = src_c.nested_tables;
+          }
+          slot.cell_text_h = cp.layout ? (cp.top + cp.layout->Metrics().size.height + 4.0F * engine.point_scale) : 0.0F;
+          slot.layout = std::move(cp.layout);
+          engine.slots.push_back(std::move(slot));
+        }
+      }
+
+      cursor_y = cur_row_y + 8.0F * z;
     }
-    total_width = canvas_width;
-    for (const auto& pg : pages) {
-      total_width = std::max(total_width, pg.paper_rect.x + pg.paper_rect.width + (page_mode ? 20.0F : 0.0F));
+
+    void LayoutImage(std::size_t bi, const DocumentBlock& blk) {
+      std::optional<ImageAsset> decoded;
+      const auto* asset = doc.FindMedia(blk.image_id);
+      const std::size_t expected_sz = asset ? asset->bytes.size() : 0;
+      if (const auto it = engine.image_cache.find(blk.image_id);
+          it != engine.image_cache.end() && it->second.byte_size == expected_sz) {
+        it->second.last_gen = engine.cache_gen_;
+        decoded = it->second.asset;
+      } else if (asset) {
+        auto bytes = PackageImpl::ReadMedia(doc, blk.image_id);
+        if (bytes.Succeeded() && !bytes->empty()) {
+          try {
+            decoded = ImageAsset::CopyEncoded(bytes.Value());
+            engine.image_cache.insert_or_assign(blk.image_id, CachedImage{
+                .byte_size = expected_sz,
+                .asset = *decoded,
+                .last_gen = engine.cache_gen_,
+            });
+          } catch (const std::exception&) {
+            // Leave a placeholder for unsupported or corrupt image formats.
+          }
+        }
+      }
+      float img_w = ActiveColW() * static_cast<float>(std::clamp(blk.image_width_percent, 0.01, 100.0) / 100.0);
+      float aspect = 0.5625F;
+      if (asset && asset->width_pt.value_or(0) > 0 && asset->height_pt.value_or(0) > 0) {
+        aspect = static_cast<float>(*asset->height_pt / *asset->width_pt);
+      } else if (decoded) {
+        const Size size = decoded->IntrinsicSize();
+        if (size.width > 0 && size.height > 0) aspect = size.height / size.width;
+      }
+      const float caption_h = blk.image_caption.empty() ? 0.0F : 19.0F * z;
+      if (engine.page_mode) img_w = std::min(img_w, std::max(1.0F, engine.pages.back().content_rect.height - caption_h) / aspect);
+      const float card_h = img_w * aspect + caption_h;
+      const bool overlay = blk.image_wrap == ImageWrapMode::BehindText || blk.image_wrap == ImageWrapMode::InFrontOfText;
+      const auto& p = blk.paragraph;
+      const bool inline_image = blk.image_wrap == ImageWrapMode::Inline;
+      const double previous_after = bi ? word.blocks[bi - 1].paragraph.space_after_pt : 0.0;
+      const float before = inline_image ? static_cast<float>(std::max(0.0, p.space_before_pt - previous_after)) * engine.point_scale : 0.0F;
+      if (inline_image && engine.page_mode && p.page_break_before && cursor_y > engine.pages.back().content_rect.y + 0.01F) {
+        StartNewPage();
+        cur_col = 0;
+        cursor_y = engine.pages.back().content_rect.y;
+      }
+      if (!overlay) EnsureFits(card_h + before);
+      if (!engine.page_mode || p.page_break_before || cursor_y > engine.pages.back().content_rect.y + 0.01F) cursor_y += before;
+      LaidOutBlockVisual vis;
+      vis.kind = BlockKind::Image;
+      vis.block_index = bi;
+      vis.page_index = engine.pages.size() - 1;
+      float img_x = ActiveColX() + (ActiveColW() - img_w) * 0.5F;
+      if (blk.image_wrap == ImageWrapMode::SquareLeft) {
+        img_x = ActiveColX();
+      } else if (blk.image_wrap == ImageWrapMode::SquareRight) {
+        img_x = ActiveColX() + std::max(0.0F, ActiveColW() - img_w);
+      }
+      vis.bounds = {img_x, cursor_y, img_w, card_h};
+      vis.caption = blk.image_caption;
+      vis.image = std::move(decoded);
+      vis.wrap = blk.image_wrap;
+      const bool square = (blk.image_wrap == ImageWrapMode::SquareLeft || blk.image_wrap == ImageWrapMode::SquareRight);
+      const Rect placed = vis.bounds;
+      engine.visuals.push_back(std::move(vis));
+      if (square && img_w < ActiveColW() - 120.0F * z) {
+        float_wrap.active = true;
+        float_wrap.on_left = (blk.image_wrap == ImageWrapMode::SquareLeft);
+        float_wrap.page = engine.pages.size() - 1;
+        float_wrap.bottom = placed.y + placed.height + 8.0F * z;
+        float_wrap.left_edge = placed.x;
+        float_wrap.right_edge = placed.x + placed.width;
+        return;
+      }
+      if (overlay) {
+        return;
+      }
+      cursor_y += card_h;
+      if (inline_image) cursor_y += static_cast<float>(std::max(0.0, p.space_after_pt)) * engine.point_scale;
     }
+
+    void LayoutShape(std::size_t bi, const DocumentBlock& blk) {
+      const float cw = ActiveColW();
+      const float sw = std::min(cw, std::max(28.0F, static_cast<float>(blk.shape.width_pt) * engine.point_scale));
+      const float sh_h = std::max(20.0F, static_cast<float>(blk.shape.height_pt) * engine.point_scale);
+      const bool overlay = (blk.shape.wrap == ImageWrapMode::BehindText ||
+                            blk.shape.wrap == ImageWrapMode::InFrontOfText);
+      if (!overlay) EnsureFits(sh_h + 14.0F * z);
+      LaidOutBlockVisual vis;
+      vis.kind = BlockKind::Shape;
+      vis.block_index = bi;
+      vis.page_index = engine.pages.size() - 1;
+      float sx = ActiveColX() + (ActiveColW() - sw) * 0.5F;
+      if (blk.shape.wrap == ImageWrapMode::SquareLeft) sx = ActiveColX();
+      else if (blk.shape.wrap == ImageWrapMode::SquareRight) sx = ActiveColX() + std::max(0.0F, ActiveColW() - sw);
+      else if (overlay) sx = ActiveColX() + static_cast<float>(blk.shape.offset_x_pt) * engine.point_scale;
+      const float sy = overlay ? (cursor_y + static_cast<float>(blk.shape.offset_y_pt) * engine.point_scale) : (cursor_y + 4.0F * z);
+      vis.bounds = {sx, sy, sw, sh_h};
+      vis.shape = blk.shape;
+      vis.wrap = blk.shape.wrap;
+      const bool square = (blk.shape.wrap == ImageWrapMode::SquareLeft || blk.shape.wrap == ImageWrapMode::SquareRight);
+      const Rect placed = vis.bounds;
+      engine.visuals.push_back(std::move(vis));
+      if (square && sw < ActiveColW() - 90.0F * z) {
+        float_wrap.active = true;
+        float_wrap.on_left = (blk.shape.wrap == ImageWrapMode::SquareLeft);
+        float_wrap.page = engine.pages.size() - 1;
+        float_wrap.bottom = placed.y + placed.height + 8.0F * z;
+        float_wrap.left_edge = placed.x;
+        float_wrap.right_edge = placed.x + placed.width;
+        return;
+      }
+      if (overlay) return;
+      cursor_y += sh_h + 14.0F * z;
+      band_max_y = std::max(band_max_y, cursor_y);
+    }
+
+    void LayoutContentControl(std::size_t bi, const DocumentBlock& blk) {
+      const float cc_h = 24.0F * z;
+      EnsureFits(cc_h + 6.0F * z);
+      const auto& cc = blk.content_control;
+      std::string measure_txt;
+      if (cc.kind == ContentControlKind::CheckBox) {
+        measure_txt = cc.value.empty() ? cc.alias : cc.value;
+      } else {
+        if (!cc.alias.empty()) measure_txt = cc.alias + ": ";
+        if (cc.kind == ContentControlKind::DropDownList) {
+          measure_txt += (cc.value.empty() ? (cc.options.empty() ? "Select..." : cc.options.front()) : cc.value) + "  ";
+        } else if (cc.kind == ContentControlKind::DatePicker) {
+          measure_txt += cc.value.empty() ? cc.date_format : cc.value;
+        } else {
+          measure_txt += cc.value.empty() ? "[Click to enter text]" : cc.value;
+        }
+      }
+      const float tw = measurer.CreateTextLayout(
+          AttributedText(measure_txt), TextStyle{Font::System(11.0F * z), ink},
+          std::max(40.0F, ActiveColW() - 32.0F * z), TextLayoutOptions{.wrap = TextWrap::NoWrap}).Metrics().size.width;
+      const float box_w = std::min(ActiveColW(), std::max(96.0F * z, tw + (cc.kind == ContentControlKind::CheckBox ? 30.0F : 36.0F) * z));
+      LaidOutBlockVisual vis;
+      vis.kind = BlockKind::ContentControl;
+      vis.block_index = bi;
+      vis.page_index = engine.pages.size() - 1;
+      vis.bounds = {ActiveColX(), cursor_y + 2.0F * z, box_w, cc_h};
+      vis.content_control = cc;
+      vis.cc_inline_width = box_w;
+      engine.visuals.push_back(std::move(vis));
+      cursor_y += cc_h + 6.0F * z;
+      band_max_y = std::max(band_max_y, cursor_y);
+    }
+
+    void LayoutChart(std::size_t bi, const DocumentBlock& blk) {
+      const float ch_h = std::max(165.0F * z, static_cast<float>(blk.chart.height_pt) * engine.point_scale);
+      EnsureFits(ch_h + 16.0F * z);
+      LaidOutBlockVisual vis;
+      vis.kind = BlockKind::Chart;
+      vis.block_index = bi;
+      vis.page_index = engine.pages.size() - 1;
+      vis.bounds = {ActiveColX(), cursor_y + 6.0F * z, ActiveColW(), ch_h};
+      vis.chart = blk.chart;
+      engine.visuals.push_back(std::move(vis));
+      cursor_y += ch_h + 16.0F * z;
+      band_max_y = std::max(band_max_y, cursor_y);
+    }
+
+    void LayoutVideo(std::size_t bi, const DocumentBlock& blk) {
+      const float cw = ActiveColW();
+      const float width = std::max(1.0F, static_cast<float>(blk.video.width_pt));
+      const float height = std::max(1.0F, static_cast<float>(blk.video.height_pt));
+      const float scale = std::min(engine.point_scale, cw / width);
+      const float vw = width * scale;
+      const float vh = height * scale + 28.0F * z;
+      EnsureFits(vh + 16.0F * z);
+      LaidOutBlockVisual vis;
+      vis.kind = BlockKind::Video;
+      vis.block_index = bi;
+      vis.page_index = engine.pages.size() - 1;
+      vis.bounds = {ActiveColX() + (ActiveColW() - vw) * 0.5F, cursor_y + 6.0F * z, vw, vh};
+      vis.video = blk.video;
+      engine.visuals.push_back(std::move(vis));
+      cursor_y += vh + 16.0F * z;
+      band_max_y = std::max(band_max_y, cursor_y);
+    }
+
+    void LayoutTextBox(std::size_t bi, const DocumentBlock& blk, const WordEditSpan* composing) {
+      std::vector<OfficeParagraph> provisional;
+      if (composing) {
+        provisional = blk.textbox_paragraphs;
+        preview->PreviewNested(provisional, *composing);
+      }
+      const auto& paragraphs = composing ? provisional : blk.textbox_paragraphs;
+      std::string txt;
+      std::vector<TextSpan> tb_spans;
+      const TextStyle tb_base{Font::System(12.0F * z), ink};
+      for (std::size_t pi = 0; pi < paragraphs.size(); ++pi) {
+        if (pi > 0) {
+          txt += '\n';
+          TextSpanStyle sep;
+          sep.font = tb_base.font;
+          sep.foreground = ink;
+          tb_spans.push_back(TextSpan("\n").Style(std::move(sep)));
+        }
+        for (const auto& run : paragraphs[pi].runs) {
+          if (run.text.empty() || run.is_deletion || run.hidden) continue;
+          txt += run.text;
+          const float rsz = run.font_size_pt.has_value()
+                                ? std::clamp(static_cast<float>(*run.font_size_pt), 1.0F, 1638.0F) * engine.point_scale
+                                : 12.0F * z;
+          TextSpanStyle sst;
+          sst.font = MakeRunFont(run.font_family, rsz, run.bold ? FontWeight::Bold : FontWeight::Regular,
+                                 run.italic ? FontSlant::Italic : FontSlant::Normal);
+          sst.foreground = !run.color_rgb.empty() ? ParseHexColor(run.color_rgb, ink) : ink;
+          if (!run.highlight.empty()) sst.background = ParseHexColor(run.highlight, Color::Rgb(255, 245, 157));
+          TextDecoration deco = TextDecoration::None;
+          if (run.underline) deco = deco | TextDecoration::Underline;
+          if (run.strikethrough) deco = deco | TextDecoration::StrikeThrough;
+          if (deco != TextDecoration::None) sst.decoration = deco;
+          tb_spans.push_back(TextSpan(run.text).Style(std::move(sst)));
+        }
+      }
+      const float tb_px = 12.0F * z;
+      const float tb_py = 10.0F * z;
+      AttributedText tb_at = tb_spans.empty() ? AttributedText(txt) : AttributedText(std::move(tb_spans));
+      TextLayout tbl_tl = measurer.CreateTextLayout(
+          tb_at, tb_base, std::max(80.0F, ActiveColW() - 2.0F * tb_px),
+          TextLayoutOptions{.align = TextAlign::Leading, .wrap = TextWrap::Word});
+      const float tbh = std::max(46.0F * z, tbl_tl.Metrics().size.height + 2.0F * tb_py);
+      EnsureFits(tbh + 12.0F * z);
+      const std::size_t p_idx = engine.pages.size() - 1;
+      const float bx = ActiveColX();
+      const float by = cursor_y + 6.0F * z;
+
+      WordSlot slot;
+      slot.is_table_cell = false;
+      slot.is_textbox = true;
+      slot.block_index = bi;
+      slot.page_index = p_idx;
+      if (!engine.slots.empty()) engine.total_length += 1;
+      slot.doc_start = engine.total_length;
+      slot.plain_text = std::move(txt);
+      slot.doc_end = slot.doc_start + static_cast<TextOffset>(Utf8ToUtf16Len(slot.plain_text));
+      engine.total_length = slot.doc_end;
+      slot.box_rect = {bx, by, ActiveColW(), tbh};
+      slot.text_origin = {bx + tb_px, by + tb_py};
+      slot.layout = std::make_shared<const ParagraphLayout>(std::move(tbl_tl));
+      engine.slots.push_back(std::move(slot));
+      cursor_y += tbh + 12.0F * z;
+      band_max_y = std::max(band_max_y, cursor_y);
+    }
+
+    void LayoutHorizontalRule(std::size_t bi) {
+      EnsureFits(16.0F * z);
+      LaidOutBlockVisual vis;
+      vis.kind = BlockKind::HorizontalRule;
+      vis.block_index = bi;
+      vis.page_index = engine.pages.size() - 1;
+      vis.bounds = {ActiveColX(), cursor_y + 8.0F * z, ActiveColW(), 1.0F};
+      engine.visuals.push_back(std::move(vis));
+      cursor_y += 17.0F * z;
+      band_max_y = std::max(band_max_y, cursor_y);
+    }
+
+    void LayoutToc(std::size_t bi, const DocumentBlock& blk) {
+      const std::size_t rows_n = std::max<std::size_t>(1, blk.toc.entries.size());
+      const float toc_h = (32.0F + static_cast<float>(rows_n) * 20.0F + 6.0F) * z;
+      EnsureFits(toc_h + 12.0F * z);
+      LaidOutBlockVisual vis;
+      vis.kind = BlockKind::Toc;
+      vis.block_index = bi;
+      vis.page_index = engine.pages.size() - 1;
+      vis.bounds = {ActiveColX(), cursor_y + 2.0F * z, ActiveColW(), toc_h};
+      vis.toc = blk.toc;
+      vis.toc_entry_widths.reserve(blk.toc.entries.size());
+      const int z_q = static_cast<int>(std::lround(z * 100.0F));
+      for (const auto& entry : blk.toc.entries) {
+        const std::string tkey = entry.title + "|" + std::to_string(entry.level) + "|" + std::to_string(z_q);
+        if (const auto it = engine.toc_width_cache.find(tkey); it != engine.toc_width_cache.end()) {
+          vis.toc_entry_widths.push_back(it->second);
+          continue;
+        }
+        const float fsz = (entry.level <= 1 ? 11.0F : 10.5F) * z;
+        const FontWeight fw = (entry.level <= 1) ? FontWeight::Medium : FontWeight::Regular;
+        const float measured_w = measurer.CreateTextLayout(
+            AttributedText(entry.title), TextStyle{Font::System(fsz).WithWeight(fw), ink},
+            10000.0F, TextLayoutOptions{.wrap = TextWrap::NoWrap}).Metrics().size.width;
+        engine.toc_width_cache.emplace(tkey, measured_w);
+        vis.toc_entry_widths.push_back(measured_w);
+      }
+      engine.visuals.push_back(std::move(vis));
+      cursor_y += toc_h + 12.0F * z;
+      band_max_y = std::max(band_max_y, cursor_y);
+    }
+
+    void LayoutBlocks() {
+      for (std::size_t bi = 0; bi < word.blocks.size(); ++bi) {
+        const auto* composing = PreviewAt(bi);
+        if (composing && bi > composing->first.block) continue;
+        const auto& blk = word.blocks[bi];
+        if (blk.kind != BlockKind::Paragraph) ClearFloat();
+        AttachBlockFootnotes(bi);
+
+        if (blk.kind != BlockKind::Paragraph && blk.kind != BlockKind::PageBreak &&
+            blk.kind != BlockKind::ColumnBreak && blk.kind != BlockKind::SectionBreak) {
+          list_tracker.ResetAnonymous();
+        }
+        switch (blk.kind) {
+          case BlockKind::PageBreak: LayoutPageBreak(bi); break;
+          case BlockKind::ColumnBreak: LayoutColumnBreak(bi); break;
+          case BlockKind::SectionBreak: LayoutSectionBreak(bi, blk); break;
+          case BlockKind::Paragraph: LayoutParagraph(bi, blk, composing); break;
+          case BlockKind::Table: LayoutTable(bi, blk); break;
+          case BlockKind::Image: LayoutImage(bi, blk); break;
+          case BlockKind::Shape: LayoutShape(bi, blk); break;
+          case BlockKind::ContentControl: LayoutContentControl(bi, blk); break;
+          case BlockKind::Chart: LayoutChart(bi, blk); break;
+          case BlockKind::Video: LayoutVideo(bi, blk); break;
+          case BlockKind::TextBox: LayoutTextBox(bi, blk, composing); break;
+          case BlockKind::HorizontalRule: LayoutHorizontalRule(bi); break;
+          case BlockKind::Toc: LayoutToc(bi, blk); break;
+          default: break;
+        }
+      }
+    }
+
+    void FinishNotes() {
+      if (engine.page_mode) {
+        for (auto& pg : engine.pages) {
+          if (pg.footnotes.empty()) continue;
+          float total_fn_h = 10.0F * z;
+          for (const auto& fn : pg.footnotes) total_fn_h += fn.bounds.height + 3.0F * z;
+          const float bottom_edge = pg.paper_rect.y + pg.paper_rect.height - pg.margins.bottom * engine.point_scale;
+          pg.footnote_rule_y = std::max(pg.content_rect.y + pg.content_rect.height + 4.0F * z,
+                                        bottom_edge - total_fn_h);
+          float ny = pg.footnote_rule_y + 6.0F * z;
+          for (auto& fn : pg.footnotes) {
+            fn.bounds.x = pg.content_rect.x;
+            fn.bounds.y = ny;
+            fn.text_origin = {pg.content_rect.x, ny};
+            ny += fn.bounds.height + 3.0F * z;
+          }
+        }
+
+        // Flow endnotes cleanly after the final body block (spilling onto new pages if needed; zero body overlap)
+        if (!word.endnotes.empty()) {
+          float en_y = std::max(cursor_y, band_max_y) + 14.0F * z;
+          const float min_rule_room = 24.0F * z;
+          if (en_y + min_rule_room > engine.pages.back().content_rect.y + engine.pages.back().content_rect.height) {
+            StartNewPage();
+            en_y = engine.pages.back().content_rect.y;
+          }
+          engine.pages.back().endnote_rule_y = en_y;
+          en_y += 8.0F * z;
+          for (std::size_t ei = 0; ei < word.endnotes.size(); ++ei) {
+            auto ln = BuildNoteLayout(word.endnotes[ei], ei, true, full_content_w);
+            const Rect& cr = engine.pages.back().content_rect;
+            if (en_y + ln.bounds.height > cr.y + cr.height && en_y > cr.y + 4.0F) {
+              StartNewPage();
+              en_y = engine.pages.back().content_rect.y;
+            }
+            ln.bounds.x = engine.pages.back().content_rect.x;
+            ln.bounds.y = en_y;
+            ln.text_origin = {engine.pages.back().content_rect.x, en_y};
+            en_y += ln.bounds.height + 3.5F * z;
+            engine.pages.back().endnotes.push_back(std::move(ln));
+          }
+          cursor_y = en_y;
+        }
+      }
+    }
+
+    void ResolveTocPages() {
+      for (auto& vis : engine.visuals) {
+        if (vis.kind == BlockKind::Toc && vis.toc) {
+          for (auto& entry : vis.toc->entries) {
+            if (auto ps = engine.FindParagraphSlot(entry.target_block_index)) {
+              entry.page_number = engine.slots[*ps].page_index + 1;
+            }
+          }
+        }
+      }
+    }
+
+    void ArrangeFacingPages() {
+      if (engine.page_mode && engine.dual_page_ && engine.pages.size() >= 2 && engine.canvas_width >= 680.0F) {
+        const float col_gap = 22.0F * z;
+        float row_y = top_pad;
+        std::vector<Point> page_deltas(engine.pages.size(), Point{0.0F, 0.0F});
+        for (std::size_t pi = 0; pi < engine.pages.size(); pi += 2) {
+          const float w0 = engine.pages[pi].paper_rect.width;
+          const float h0 = engine.pages[pi].paper_rect.height;
+          if (pi + 1 < engine.pages.size()) {
+            const float w1 = engine.pages[pi + 1].paper_rect.width;
+            const float h1 = engine.pages[pi + 1].paper_rect.height;
+            const float pair_w = w0 + col_gap + w1;
+            const float left_x = std::max(16.0F, (engine.canvas_width - pair_w) * 0.5F);
+            page_deltas[pi] = {left_x - engine.pages[pi].paper_rect.x, row_y - engine.pages[pi].paper_rect.y};
+            page_deltas[pi + 1] = {left_x + w0 + col_gap - engine.pages[pi + 1].paper_rect.x, row_y - engine.pages[pi + 1].paper_rect.y};
+            row_y += std::max(h0, h1) + page_gap;
+          } else {
+            const float left_x = std::max(16.0F, (engine.canvas_width - w0) * 0.5F);
+            page_deltas[pi] = {left_x - engine.pages[pi].paper_rect.x, row_y - engine.pages[pi].paper_rect.y};
+            row_y += h0 + page_gap;
+          }
+        }
+        for (std::size_t pi = 0; pi < engine.pages.size(); ++pi) {
+          const Point d = page_deltas[pi];
+          engine.pages[pi].paper_rect.x += d.x; engine.pages[pi].paper_rect.y += d.y;
+          engine.pages[pi].content_rect.x += d.x; engine.pages[pi].content_rect.y += d.y;
+          for (auto& band : engine.pages[pi].column_bands) {
+            band.top_y += d.y;
+            band.bottom_y += d.y;
+            for (float& sx : band.sep_xs) sx += d.x;
+          }
+          if (!engine.pages[pi].footnotes.empty()) {
+            engine.pages[pi].footnote_rule_y += d.y;
+            for (auto& fn : engine.pages[pi].footnotes) {
+              fn.bounds.x += d.x; fn.bounds.y += d.y;
+              fn.text_origin.x += d.x; fn.text_origin.y += d.y;
+            }
+          }
+          if (!engine.pages[pi].endnotes.empty()) {
+            engine.pages[pi].endnote_rule_y += d.y;
+            for (auto& en : engine.pages[pi].endnotes) {
+              en.bounds.x += d.x; en.bounds.y += d.y;
+              en.text_origin.x += d.x; en.text_origin.y += d.y;
+            }
+          }
+        }
+        for (auto& sl : engine.slots) {
+          if (sl.page_index < page_deltas.size()) {
+            const Point d = page_deltas[sl.page_index];
+            sl.box_rect.x += d.x; sl.box_rect.y += d.y;
+            sl.text_origin.x += d.x; sl.text_origin.y += d.y;
+            sl.marker_rect.x += d.x; sl.marker_rect.y += d.y;
+            for (auto& part : sl.continuations) {
+              const auto shift = page_deltas[part.page_index];
+              part.text_origin.x += shift.x;
+              part.text_origin.y += shift.y;
+              part.box_rect.x += shift.x;
+              part.box_rect.y += shift.y;
+            }
+          }
+        }
+        for (auto& header : engine.repeat_headers) {
+          const auto d = page_deltas[header.page_index];
+          header.box_rect.x += d.x;
+          header.box_rect.y += d.y;
+          header.text_origin.x += d.x;
+          header.text_origin.y += d.y;
+        }
+        for (auto& tbl : engine.tables) {
+          if (tbl.page_index < page_deltas.size()) {
+            const Point d = page_deltas[tbl.page_index];
+            tbl.bounds.x += d.x; tbl.bounds.y += d.y;
+            tbl.add_row_btn.x += d.x; tbl.add_row_btn.y += d.y;
+            tbl.add_col_btn.x += d.x; tbl.add_col_btn.y += d.y;
+            for (auto& cx : tbl.col_x) cx += d.x;
+            for (auto& ry : tbl.row_y) ry += d.y;
+          }
+        }
+        for (auto& vis : engine.visuals) {
+          if (vis.page_index < page_deltas.size()) {
+            const Point d = page_deltas[vis.page_index];
+            vis.bounds.x += d.x; vis.bounds.y += d.y;
+          }
+        }
+        for (auto& eq : engine.equations) {
+          if (eq.page_index < page_deltas.size()) {
+            const Point d = page_deltas[eq.page_index];
+            eq.bounds.x += d.x; eq.bounds.y += d.y;
+            eq.dropdown_rect.x += d.x; eq.dropdown_rect.y += d.y;
+            eq.content_origin.x += d.x; eq.content_origin.y += d.y;
+          }
+        }
+        next_page_y = row_y;
+      }
+    }
+
+    void FinishPageLayout() {
+      if (engine.page_mode) {
+        engine.total_height = next_page_y + 32.0F;
+        for (auto& page : engine.pages) {
+          const auto& setup = page.section < word.sections.size() ? word.sections[page.section] : PageSetup{};
+          page.running_variant = page.page_number == 1 && word.different_first_page ? HeaderFooterVariant::First :
+              page.page_number % 2 == 0 && word.different_odd_even ? HeaderFooterVariant::Even : HeaderFooterVariant::Default;
+          for (bool footer : {false, true}) {
+            auto& part = footer ? page.footer : page.header;
+            auto paragraphs = RunningParagraphs(word, footer, page.running_variant);
+            float after = 0;
+            const Color hf_ink = Color::Rgb(118, 126, 138);
+            if (paragraphs.size() == 1) {
+              auto& p = paragraphs[0];
+              for (auto& run : p.runs) {
+                if (run.page_field) {
+                  run.text = PageFieldText(*run.page_field, page.page_number, engine.pages.size(), word.page_number_format);
+                }
+              }
+              part.layout = engine.GetOrBuildInsetParagraphLayout(measurer, p, page.content_rect.width, engine.point_scale,
+                                                           hf_ink, show_tracked, false, ParagraphAlign::Left);
+            } else if (paragraphs.size() > 1) {
+              std::optional<ParagraphLayout> combined;
+              for (auto& p : paragraphs) {
+                for (auto& run : p.runs) {
+                  if (run.page_field) {
+                    run.text = PageFieldText(*run.page_field, page.page_number, engine.pages.size(), word.page_number_format);
+                  }
+                }
+                auto sub = engine.GetOrBuildInsetParagraphLayout(measurer, p, page.content_rect.width, engine.point_scale,
+                                                          hf_ink, show_tracked, true, ParagraphAlign::Left);
+                if (combined) {
+                  combined->Append(*sub, std::max(after, static_cast<float>(p.space_before_pt) * engine.point_scale));
+                } else {
+                  combined = *sub;
+                }
+                after = static_cast<float>(p.space_after_pt) * engine.point_scale;
+              }
+              if (combined) {
+                part.layout = std::make_shared<const ParagraphLayout>(std::move(*combined));
+              }
+            }
+            const float height = part.layout ? part.layout->Metrics().size.height : 14.0F * engine.point_scale;
+            part.y = page.paper_rect.y + (footer
+                ? page.paper_rect.height - static_cast<float>(setup.footer_distance_pt) * engine.point_scale - height
+                : static_cast<float>(setup.header_distance_pt) * engine.point_scale);
+          }
+        }
+      } else {
+        engine.pages.back().paper_rect.height = std::max(600.0F, cursor_y + 80.0F);
+        engine.total_height = engine.pages.back().paper_rect.height;
+      }
+      engine.total_width = engine.canvas_width;
+      for (const auto& pg : engine.pages) {
+        engine.total_width = std::max(engine.total_width, pg.paper_rect.x + pg.paper_rect.width + (engine.page_mode ? 20.0F : 0.0F));
+      }
+    }
+
+    void Run() {
+      ApplySection(0);
+      StartNewPage();
+      cursor_y = engine.pages.back().content_rect.y;
+      MapFootnotes();
+      LayoutBlocks();
+      ClearFloat();
+      FlushColBand(cursor_y);
+      FinishNotes();
+      ResolveTocPages();
+      ArrangeFacingPages();
+      FinishPageLayout();
+    }
+  };
+
+  void Rebuild(TextMeasurer& measurer, const OfficeDocument& doc, const WordDocument& word,
+               float viewport_width, float z, bool is_page_mode, bool show_tracked,
+               const WordViewOptions& opts, const std::unordered_set<std::size_t>& hit_set,
+               std::uint64_t d_rev, std::uint64_t u_rev, const WordComposition* preview) {
+    ++cache_gen_;
+    pages.clear();
+    slots.clear();
+    tables.clear();
+    repeat_headers.clear();
+    visuals.clear();
+    equations.clear();
+    total_length = 0;
+    zoom = z;
+    point_scale = WordPointScale(opts) * z;
+    page_mode = is_page_mode;
+    canvas_width = std::max(360.0F, viewport_width);
+    doc_rev = d_rev;
+    ui_rev = u_rev;
+
+    LayoutPass{*this, measurer, doc, word, z, show_tracked, hit_set, preview}.Run();
     PruneStaleCaches();
     valid = true;
   }
@@ -4419,7 +4456,76 @@ public:
     paint.PushClip(bounds);
     paint.PushTransform({.translate_x = bounds.x - scroll_x, .translate_y = bounds.y - scroll_y});
 
-    // 1. Paint physical A4 / Letter pages (shadow + crisp paper + watermark + header + footer + dynamic page num)
+    const TextSelection sel = client_->CurrentDocSelection();
+    const auto search_matches = shared_->controller.SearchMatches();
+    const std::size_t active_match_idx = shared_->controller.ActiveSearchMatchIndex();
+    const auto* active = active_match_idx < search_matches.size() ? &search_matches[active_match_idx] : nullptr;
+    const PaintFrame frame{layout, word, bounds, visible, accent, paper_bg, z, sel, node.IsFocused(), active};
+    PaintPages(paint, frame);
+    PaintObjects(paint, frame);
+    PaintTables(paint, frame);
+    PaintParagraphs(paint, frame);
+    PaintEquations(paint, frame);
+    PaintInput(paint, frame);
+    PaintComments(paint, frame);
+
+    paint.PopTransform();
+    paint.PopClip();
+  }
+
+private:
+  struct PaintFrame {
+    const WordLayoutEngine& layout;
+    const WordDocument& word;
+    Rect bounds;
+    Rect visible;
+    Color accent;
+    Color paper_bg;
+    float z;
+    TextSelection sel;
+    bool focused;
+    const SearchMatch* active;
+    const TextRange sel_range = sel.Range();
+    const bool has_range_sel = !sel.IsCollapsed();
+    const std::size_t sel_start_slot = has_range_sel ? layout.SlotIndexForDocOffset(sel_range.start) : 0;
+    const std::size_t sel_end_slot = has_range_sel ? layout.SlotIndexForDocOffset(sel_range.end) : 0;
+    const bool multi_slot_sel = has_range_sel && (sel_start_slot != sel_end_slot);
+    const Color sel_fill = focused ? Color::Rgb(43, 87, 154, 0.22F) : Color::Rgb(43, 87, 154, 0.12F);
+
+    bool FullySelected(std::size_t si, const WordSlot& sl) const {
+      if (!multi_slot_sel || !sl.is_table_cell) return false;
+      if (si > sel_start_slot && si < sel_end_slot) return true;
+      if (si == sel_start_slot && sel_range.start <= sl.doc_start) return true;
+      if (si == sel_end_slot && sel_range.end >= sl.doc_end) return true;
+      return false;
+    }
+  };
+
+  static void PaintBlockImage(PaintContext& paint, const LaidOutBlockVisual& vis, float z) {
+    Rect img_r = vis.bounds;
+    if (!vis.caption.empty()) img_r.height -= 19.0F * z;
+    if (vis.image && vis.image->HasValue()) {
+      paint.DrawImage(*vis.image, img_r);
+    } else {
+      paint.DrawRect(img_r, Color::Rgb(242, 245, 250), CornerRadii{3.0F});
+    }
+    if (!vis.caption.empty()) {
+      paint.DrawText({vis.bounds.x + 8.0F, vis.bounds.y + vis.bounds.height - 19.0F * z, vis.bounds.width - 16.0F, 16.0F * z},
+                     vis.caption, TextStyle{Font::System(10.5F * z).WithSlant(FontSlant::Italic), Color::Rgb(96, 106, 120)},
+                     TextLayoutOptions{.align = TextAlign::Center});
+    }
+    if (vis.wrap == ImageWrapMode::BehindText) {
+      paint.DrawRect(vis.bounds, Color::Rgb(255, 255, 255, 0.38F), CornerRadii{4.0F});
+    }
+  }
+
+  void PaintPages(PaintContext& paint, const PaintFrame& frame) const {
+    const auto& layout = frame.layout;
+    const auto& word = frame.word;
+    const auto& visible = frame.visible;
+    const auto& accent = frame.accent;
+    const auto& paper_bg = frame.paper_bg;
+    const auto& z = frame.z;
     const bool is_dark_desk = (shared_->controller.ThemeMode() == OfficeThemeMode::Dark);
     for (const auto& pg : layout.pages) {
       if (!pg.paper_rect.Intersects(visible)) continue;
@@ -4518,30 +4624,19 @@ public:
         if (pg.footer.layout) pg.footer.layout->Paint(paint, {pg.content_rect.x, fy});
       }
     }
+  }
 
-    // 2. Paint non-text blocks (Images, Charts, Videos, HorizontalRules, Web PageBreaks) + 8-handle selection
+  void PaintObjects(PaintContext& paint, const PaintFrame& frame) const {
+    const auto& layout = frame.layout;
+    const auto& visible = frame.visible;
+    const auto& accent = frame.accent;
+    const auto& paper_bg = frame.paper_bg;
+    const auto& z = frame.z;
     const std::size_t cur_sel_blk = shared_->controller.Word().SelectedBlockIndex();
-    auto paint_image = [&](const LaidOutBlockVisual& vis) {
-      Rect img_r = vis.bounds;
-      if (!vis.caption.empty()) img_r.height -= 19.0F * z;
-      if (vis.image && vis.image->HasValue()) {
-        paint.DrawImage(*vis.image, img_r);
-      } else {
-        paint.DrawRect(img_r, Color::Rgb(242, 245, 250), CornerRadii{3.0F});
-      }
-      if (!vis.caption.empty()) {
-        paint.DrawText({vis.bounds.x + 8.0F, vis.bounds.y + vis.bounds.height - 19.0F * z, vis.bounds.width - 16.0F, 16.0F * z},
-                       vis.caption, TextStyle{Font::System(10.5F * z).WithSlant(FontSlant::Italic), Color::Rgb(96, 106, 120)},
-                       TextLayoutOptions{.align = TextAlign::Center});
-      }
-      if (vis.wrap == ImageWrapMode::BehindText) {
-        paint.DrawRect(vis.bounds, Color::Rgb(255, 255, 255, 0.38F), CornerRadii{4.0F});
-      }
-    };
     for (const auto& vis : layout.visuals) {
       if (!vis.bounds.Intersects(visible)) continue;
       if (vis.kind == BlockKind::Image) {
-        if (vis.wrap != ImageWrapMode::InFrontOfText) paint_image(vis);
+        if (vis.wrap != ImageWrapMode::InFrontOfText) PaintBlockImage(paint, vis, z);
       } else if (vis.kind == BlockKind::Chart && vis.chart) {
         PaintChartInCanvas(paint, labels_.series, *vis.chart, vis.bounds, z);
       } else if (vis.kind == BlockKind::Video && vis.video) {
@@ -4730,34 +4825,24 @@ public:
       paint.DrawRect(visual_resize_drag_->cur_bounds, Color::Rgb(43, 87, 154, 0.08F));
       paint.DrawBorder(visual_resize_drag_->cur_bounds, accent, StrokeStyle{.width = 1.6F});
     }
+  }
 
-    // 3. Paint Table Cell backgrounds + borders + active-table '+' edge buttons
-    const TextSelection sel = client_->CurrentDocSelection();
-    const TextRange sel_range = sel.Range();
-    const bool has_range_sel = !sel.IsCollapsed();
-    const std::size_t sel_start_slot = has_range_sel ? layout.SlotIndexForDocOffset(sel_range.start) : 0;
-    const std::size_t sel_end_slot = has_range_sel ? layout.SlotIndexForDocOffset(sel_range.end) : 0;
-    const bool multi_slot_sel = has_range_sel && (sel_start_slot != sel_end_slot);
-    const Color sel_fill = node.IsFocused() ? Color::Rgb(43, 87, 154, 0.22F) : Color::Rgb(43, 87, 154, 0.12F);
-
-    auto is_full_cell_highlighted = [&](std::size_t si, const WordSlot& sl) -> bool {
-      if (!multi_slot_sel || !sl.is_table_cell) return false;
-      if (si > sel_start_slot && si < sel_end_slot) return true;
-      if (si == sel_start_slot && sel_range.start <= sl.doc_start) return true;
-      if (si == sel_end_slot && sel_range.end >= sl.doc_end) return true;
-      return false;
-    };
-
+  void PaintTables(PaintContext& paint, const PaintFrame& frame) const {
+    const auto& layout = frame.layout;
+    const auto& visible = frame.visible;
+    const auto& accent = frame.accent;
+    const auto& z = frame.z;
+    const auto& sel_fill = frame.sel_fill;
     const std::size_t sel_blk = shared_->controller.Word().SelectedBlockIndex();
     const auto [sel_tr, sel_tc] = shared_->controller.Word().SelectedTableCell();
     for (std::size_t si = 0; si < layout.slots.size(); ++si) {
       const auto& sl = layout.slots[si];
       if (!sl.is_table_cell || !sl.Intersects(visible)) continue;
-      const bool active_cell = !multi_slot_sel && (sl.block_index == sel_blk && sl.row == sel_tr && sl.col == sel_tc);
+      const bool active_cell = !frame.multi_slot_sel && (sl.block_index == sel_blk && sl.row == sel_tr && sl.col == sel_tc);
       sl.ForEachFragment([&](const WordFragment& part) {
         if (!part.box_rect.Intersects(visible)) return;
         paint.DrawRect(part.box_rect, sl.cell_fill);
-        if (is_full_cell_highlighted(si, sl)) {
+        if (frame.FullySelected(si, sl)) {
           paint.DrawRect(part.box_rect, sel_fill);
         }
         if (sl.table_show_borders && sl.table_border_preset == TableBorderPreset::All) {
@@ -4897,7 +4982,7 @@ public:
                        accent, StrokeStyle{.width = 1.8F});
       }
     }
-    if (shared_->options.editable && !multi_slot_sel) {
+    if (shared_->options.editable && !frame.multi_slot_sel) {
       for (const auto& tm : layout.tables) {
         if (tm.block_index != sel_blk || !tm.bounds.Intersects(visible)) continue;
         auto draw_plus = [&](Rect r) {
@@ -4912,18 +4997,27 @@ public:
         draw_plus(tm.add_row_btn);
       }
     }
+  }
 
-    // 4. Paint Paragraph backgrounds, Quote accent bars, list markers, exact word-level search hits, and selection
+  void PaintParagraphs(PaintContext& paint, const PaintFrame& frame) const {
+    const auto& layout = frame.layout;
+    const auto& word = frame.word;
+    const auto& visible = frame.visible;
+    const auto& accent = frame.accent;
+    const auto& paper_bg = frame.paper_bg;
+    const auto& z = frame.z;
+    const auto& active = frame.active;
+    const auto& sel_range = frame.sel_range;
+    const auto& has_range_sel = frame.has_range_sel;
+    const auto& sel_fill = frame.sel_fill;
+    const std::size_t sel_blk = shared_->controller.Word().SelectedBlockIndex();
     const std::string search_q = shared_->controller.SearchQuery();
-    const auto search_matches = shared_->controller.SearchMatches();
-    const std::size_t active_match_idx = shared_->controller.ActiveSearchMatchIndex();
-    const auto* active = active_match_idx < search_matches.size() ? &search_matches[active_match_idx] : nullptr;
     const auto active_match_blk = active && active->kind == SearchMatchKind::Content ? active->block_index : std::nullopt;
 
     // Collect unresolved comment anchor block indices for in-body comment highlighting
     std::unordered_set<std::size_t> commented_blocks;
-    if (shared_->controller.Word().ShowComments() && doc && doc->AsWord()) {
-      for (const auto& cm : doc->AsWord()->comments) {
+    if (shared_->controller.Word().ShowComments()) {
+      for (const auto& cm : word.comments) {
         if (cm.resolved) continue;
         if (auto block = internal::WordCommentBlock(cm.anchor)) {
           commented_blocks.insert(*block);
@@ -5017,7 +5111,7 @@ public:
         const auto& sl = layout.slots[si];
         if (!sl.layout || !sl.Intersects(visible)) continue;
         if (sel_range.end <= sl.doc_start || sel_range.start >= sl.doc_end) continue;
-        if (is_full_cell_highlighted(si, sl)) continue;
+        if (frame.FullySelected(si, sl)) continue;
         const TextOffset ls = std::max<TextOffset>(0, sel_range.start - sl.doc_start);
         const TextOffset le = std::min<TextOffset>(sl.Length(), sel_range.end - sl.doc_start);
         if (ls >= le) continue;
@@ -5045,11 +5139,15 @@ public:
       if (vis.kind == BlockKind::Image && vis.wrap == ImageWrapMode::InFrontOfText && vis.bounds.Intersects(visible)) {
         paint.DrawRect({vis.bounds.x + 2.0F, vis.bounds.y + 4.0F, vis.bounds.width, vis.bounds.height},
                        Color::Rgb(15, 23, 42, 0.16F), CornerRadii{5.0F});
-        paint_image(vis);
+        PaintBlockImage(paint, vis, z);
       }
     }
+  }
 
-    // 5b. Paint pre-shaped MicroTeX Equations (O(1) cached TextLayout replay; mainstream Word visual states)
+  void PaintEquations(PaintContext& paint, const PaintFrame& frame) const {
+    const auto& layout = frame.layout;
+    const auto& visible = frame.visible;
+    const auto& z = frame.z;
     for (const auto& eq : layout.equations) {
       if (!eq.bounds.Intersects(visible)) continue;
       const auto key = std::make_pair(eq.block_index, eq.expr_index);
@@ -5088,16 +5186,22 @@ public:
                        TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
       }
     }
+  }
 
-    // 6. Paint IME composition underline
+  void PaintInput(PaintContext& paint, const PaintFrame& frame) const {
+    const auto& layout = frame.layout;
+    const auto& visible = frame.visible;
+    const auto& accent = frame.accent;
+    const auto& paper_bg = frame.paper_bg;
+    const auto& sel = frame.sel;
     if (const auto comp = client_->CompositionRange()) {
       for (const Rect& cr : layout.RangeRects(*comp)) {
         paint.DrawRect({cr.x, cr.y + cr.height - 1.5F, cr.width, 1.5F}, accent);
       }
     }
 
-    // 7. Paint live blinking rich-text caret! (Suppressed while a Word Equation Content Control is selected)
-    if (shared_->options.editable && node.IsFocused() && sel.IsCollapsed() &&
+    // Paint the caret (suppressed while a Word Equation Content Control is selected)
+    if (shared_->options.editable && frame.focused && sel.IsCollapsed() &&
         !shared_->selected_equation.has_value() &&
         shared_->controller.Word().HeaderFooterEditMode() == HeaderFooterEditTarget::None &&
         (caret_visible_ || client_->CompositionRange().has_value())) {
@@ -5113,8 +5217,15 @@ public:
         }
       }
     }
+  }
 
-    // 8. Paint anchored modern Word / WPS Margin Comment Cards beside A4 pages when Comments view is enabled
+  void PaintComments(PaintContext& paint, const PaintFrame& frame) const {
+    const auto& layout = frame.layout;
+    const auto& word = frame.word;
+    const auto& bounds = frame.bounds;
+    const auto& visible = frame.visible;
+    const auto& accent = frame.accent;
+    const auto& active = frame.active;
     if (layout.page_mode && shared_->controller.Word().ShowComments() && !word.comments.empty() && !layout.pages.empty()) {
       auto estimate_wrapped_h = [](std::string_view text, float max_w, float font_px) -> float {
         if (text.empty()) return 0.0F;
@@ -5197,12 +5308,8 @@ public:
         }
       }
     }
-
-    paint.PopTransform();
-    paint.PopClip();
   }
 
-private:
   void SetCursor(PointerCursorKind next) {
     const PointerCursorKind cur = shared_->cursor_kind;
     if (cur != next) {
@@ -5234,7 +5341,7 @@ private:
     if (shared_->options.editable) {
       const std::size_t sel_blk = shared_->controller.Word().SelectedBlockIndex();
 
-      // 1. Table edge "+" add-row / add-col buttons
+      // Table edge "+" add-row / add-col buttons
       for (const auto& tm : layout.tables) {
         if (tm.block_index == sel_blk &&
             (tm.add_row_btn.Contains(doc_pt) || tm.add_col_btn.Contains(doc_pt))) {
@@ -5242,7 +5349,7 @@ private:
         }
       }
 
-      // 2. Table column dividers (ResizeHorizontal) and row bottom edges (ResizeVertical)
+      // Table column dividers (ResizeHorizontal) and row bottom edges (ResizeVertical)
       constexpr float kHitSlop = 4.5F;
       for (const auto& tm : layout.tables) {
         if (doc_pt.y >= tm.bounds.y && doc_pt.y <= tm.bounds.y + tm.bounds.height) {
@@ -5268,7 +5375,7 @@ private:
         }
       }
 
-      // 3. Visual object (Image / Chart / Video / TOC / Break markers) 8 resize handles & body
+      // Visual object (Image / Chart / Video / TOC / Break markers) 8 resize handles & body
       for (const auto& vis : layout.visuals) {
         if (vis.kind == BlockKind::Toc || vis.kind == BlockKind::Shape || vis.kind == BlockKind::ContentControl) {
           if (vis.bounds.Contains(doc_pt)) return PointerCursorKind::Hand;
@@ -5301,7 +5408,7 @@ private:
         }
       }
 
-      // 4. Checklist checkboxes
+      // Checklist checkboxes
       for (const auto& sl : layout.slots) {
         if (!sl.is_table_cell && sl.is_checklist && sl.marker_rect.Contains(doc_pt)) {
           return PointerCursorKind::Hand;
@@ -5309,7 +5416,7 @@ private:
       }
     }
 
-    // 5. Paper content area vs outer grey background
+    // Paper content area vs outer grey background
     if (!shared_->options.editable) {
       return PointerCursorKind::Default;
     }
