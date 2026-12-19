@@ -119,10 +119,7 @@ void ControllerAccess::SetWordPageMetrics(const OfficeController& ctrl, std::siz
   if (ctrl.impl_->word_active_page != ap || ctrl.impl_->word_page_count != tp) {
     ctrl.impl_->word_active_page = ap;
     ctrl.impl_->word_page_count = tp;
-    ++ctrl.impl_->plain_ui_rev;
-    if (ctrl.impl_->ui_rev_state.has_value()) {
-      *ctrl.impl_->ui_rev_state = UiRev{ctrl.impl_->plain_ui_rev};
-    }
+    ctrl.impl_->PublishUiRevision();
   }
 }
 

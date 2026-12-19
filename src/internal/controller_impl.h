@@ -185,15 +185,25 @@ struct ControllerImpl {
     sheet_row_maps.clear();
   }
 
+  // CreateSession shares the reactive counters across tabs. A tab-local counter
+  // could move a focused editor's input revision backwards when another tab publishes.
+  void PublishUiRevision() {
+    if (ui_rev_state) ui_rev_state->Update([](UiRev& rev) { ++rev.value; });
+    else ++plain_ui_rev;
+  }
+
+  void PublishDocRevision() {
+    if (doc_rev_state) doc_rev_state->Update([](DocRev& rev) { ++rev.value; });
+    else ++plain_doc_rev;
+    PublishUiRevision();
+  }
+
   void NotifyUiChanged() {
     if (transaction_depth > 0) {
       transaction_ui_mutated = true;
       return;
     }
-    ++plain_ui_rev;
-    if (ui_rev_state.has_value()) {
-      *ui_rev_state = UiRev{plain_ui_rev};
-    }
+    PublishUiRevision();
     PublishNavigation();
   }
 
@@ -214,21 +224,14 @@ struct ControllerImpl {
         ApplySearchFocus();
       }
     }
-    ++plain_doc_rev;
-    ++plain_ui_rev;
-    if (doc_rev_state.has_value()) {
-      *doc_rev_state = DocRev{plain_doc_rev};
-    }
-    if (ui_rev_state.has_value()) {
-      *ui_rev_state = UiRev{plain_ui_rev};
-    }
+    PublishDocRevision();
     PublishNavigation();
     if (content_changed) Emit<OfficeEvents::DocumentChanged>();
   }
 
   void PublishMetaRevision() {
-    ++plain_meta_rev;
-    if (meta_rev_state.has_value()) *meta_rev_state = MetaRev{plain_meta_rev};
+    if (meta_rev_state) meta_rev_state->Update([](MetaRev& rev) { ++rev.value; });
+    else ++plain_meta_rev;
   }
 
   void NotifyMetaChanged() {
@@ -238,14 +241,7 @@ struct ControllerImpl {
       return;
     }
     PublishMetaRevision();
-    ++plain_doc_rev;
-    ++plain_ui_rev;
-    if (doc_rev_state.has_value()) {
-      *doc_rev_state = DocRev{plain_doc_rev};
-    }
-    if (ui_rev_state.has_value()) {
-      *ui_rev_state = UiRev{plain_ui_rev};
-    }
+    PublishDocRevision();
   }
 
   std::uint64_t ObserveMeta() const {

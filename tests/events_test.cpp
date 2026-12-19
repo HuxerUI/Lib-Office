@@ -1,4 +1,5 @@
 #include "test_support.h"
+#include "../src/internal/controller_access.h"
 #include "../src/internal/document_save.h"
 
 #include <filesystem>
@@ -197,6 +198,29 @@ View RulerEditor() {
   }
   return Column{WordCanvasView(editor, {.page_width = 420})}
       .With(Grow(), CrossAlign(CrossAxisAlignment::Stretch), Padding(EdgeInsets::Symmetric(32, 48)));
+}
+
+TEST_CASE("Saving with a focused Word editor keeps cross-tab revisions increasing", "[save][tabs]") {
+  using internal::ControllerAccess;
+  Application app(RulerEditor);
+  UiTest ui(app, {.viewport = {724, 896}, .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const auto other = editor.CreateSession();
+  other.Load(OfficeDocument::CreateWorkbook());
+  ui.Pump();
+  ui.TapAt({252, 150});
+  REQUIRE(editor.Word().AddParagraph("edit").has_value());
+  ui.Pump();
+
+  const auto doc_rev = ControllerAccess::DocRevision(editor);
+  const auto ui_rev = ControllerAccess::UiRevision(editor);
+  REQUIRE(ControllerAccess::MarkSaved(editor, ControllerAccess::SharedDoc(editor), {}));
+  editor.RecordRecentDocument("saved.docx", "saved.docx", DocumentFormat::Docx);
+  other.RecordRecentDocument("saved.docx", "saved.docx", DocumentFormat::Docx);
+  CHECK(ControllerAccess::DocRevision(editor) > doc_rev);
+  CHECK(ControllerAccess::UiRevision(editor) > ui_rev);
+  ui.Pump();
+  CHECK_FALSE(editor.IsDirty());
 }
 
 void TestWordRuler() {
