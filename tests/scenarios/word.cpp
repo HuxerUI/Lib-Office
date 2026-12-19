@@ -192,4 +192,71 @@ TEST_CASE("Accepting or rejecting a comparison affects only the changed repeated
   }
 }
 
+TEST_CASE("Tracked replacement retains removed text across a paragraph boundary after save", "[scenario][word][W04-01]") {
+  auto doc = OfficeDocument::CreateWord("Report");
+  REQUIRE(doc.AppendParagraph("A😀old"));
+  REQUIRE(doc.AppendParagraph("前文B"));
+  OfficeController ctrl(std::move(doc));
+  auto word = ctrl.Word();
+  word.SetTrackChangesRecording(true);
+  word.SetRangeSelection({2, 2}, {1, 3});
+  REQUIRE(word.ReplaceSelection("new"));
+  auto saved = ReloadWord(*ctrl.Document());
+  const auto& changes = saved.AsWord()->tracked_changes;
+  REQUIRE(changes.size() == 2);
+  CHECK(changes[0].kind == TrackedChange::Kind::Deletion);
+  CHECK(changes[0].text == "old\n前文");
+  CHECK(changes[1].kind == TrackedChange::Kind::Insertion);
+  CHECK(changes[1].text == "new");
+  CHECK(changes[0].author == changes[1].author);
+  for (bool accept : {true, false}) {
+    ctrl.Load(saved);
+    REQUIRE((accept ? word.AcceptTrackedChange(1) : word.RejectTrackedChange(1)));
+    REQUIRE(ctrl.Document()->AsWord()->tracked_changes.size() == 1);
+    CHECK(ctrl.Document()->AsWord()->tracked_changes.front() == changes.front());
+    REQUIRE((accept ? word.AcceptTrackedChange(0) : word.RejectTrackedChange(0)));
+    const auto& result = *ctrl.Document()->AsWord();
+    CHECK(result.tracked_changes.empty());
+    CHECK(result.blocks.at(1).paragraph.PlainText() == (accept ? "A😀newB" : "A😀old\n前文B"));
+    REQUIRE(ctrl.Undo());
+    REQUIRE(ctrl.Undo());
+    CHECK(ctrl.Document()->AsWord()->tracked_changes == changes);
+  }
+}
+
+TEST_CASE("Bulk revision decisions apply equally to body, table, text box and footer text", "[scenario][word][W04-03]") {
+  auto doc = OfficeDocument::CreateWord();
+  auto& word = *doc.AsWord();
+  const OfficeParagraph edit{.runs = {{.text = "old", .is_deletion = true}, {.text = "new", .is_insertion = true}}};
+  word.blocks.front().paragraph = edit;
+  auto& table = word.blocks.emplace_back();
+  table.kind = BlockKind::Table;
+  table.table.rows.emplace_back().cells.emplace_back().paragraphs.push_back(edit);
+  auto& box = word.blocks.emplace_back();
+  box.kind = BlockKind::TextBox;
+  box.textbox_paragraphs.push_back(edit);
+  word.headers_footers.push_back({.is_footer = true, .paragraphs = {edit}});
+  for (int i = 0; i < 4; ++i) {
+    word.tracked_changes.push_back({.kind = TrackedChange::Kind::Deletion, .text = "old"});
+    word.tracked_changes.push_back({.kind = TrackedChange::Kind::Insertion, .text = "new"});
+  }
+  OfficeController ctrl(doc);
+  for (bool accept : {true, false}) {
+    REQUIRE((accept ? ctrl.Word().AcceptAllTrackedChanges() : ctrl.Word().RejectAllTrackedChanges()));
+    const auto& resolved = *ctrl.Document()->AsWord();
+    CHECK(resolved.tracked_changes.empty());
+    for (const auto* p : {&resolved.blocks.at(0).paragraph, &resolved.blocks.at(1).table.rows.at(0).cells.at(0).paragraphs.at(0),
+                          &resolved.blocks.at(2).textbox_paragraphs.at(0), &resolved.headers_footers.at(0).paragraphs.at(0)}) {
+      REQUIRE(p->runs.size() == 1);
+      CHECK(p->PlainText() == (accept ? "new" : "old"));
+      CHECK_FALSE(p->runs.front().is_insertion);
+      CHECK_FALSE(p->runs.front().is_deletion);
+    }
+    REQUIRE(ctrl.Undo());
+    CHECK(ctrl.Document()->AsWord()->blocks == word.blocks);
+    CHECK(ctrl.Document()->AsWord()->headers_footers == word.headers_footers);
+    CHECK(ctrl.Document()->AsWord()->tracked_changes == word.tracked_changes);
+  }
+}
+
 } // namespace

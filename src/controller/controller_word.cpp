@@ -267,16 +267,21 @@ WordPosition ApplyParagraphRange(internal::ControllerImpl& impl, const WordEditS
     const auto author = creator.empty() ? DocumentText(strings::author_user, "User") : creator;
     const auto locator = "docx:block=" + std::to_string(sb + 1);
     auto& changes = impl.doc->AsWord()->tracked_changes;
-    if (sb == eb && start < end) {
-      std::string plain;
-      for (const auto& run : p_start.runs) {
-        if (!run.is_deletion && !run.hidden) plain += run.text;
+    if (sb != eb || start < end) {
+      std::string removed;
+      for (auto i = sb; i <= eb; ++i) {
+        std::string plain;
+        for (const auto& run : blocks[i].paragraph.runs) {
+          if (!run.is_deletion && !run.hidden) plain += run.text;
+        }
+        const auto begin = i == sb ? Utf16OffsetToUtf8Byte(plain, start) : 0;
+        const auto stop = i == eb ? Utf16OffsetToUtf8Byte(plain, end) : plain.size();
+        if (i != sb) removed += '\n';
+        if (begin < stop) removed.append(plain, begin, stop - begin);
       }
-      const auto begin = Utf16OffsetToUtf8Byte(plain, start);
-      const auto stop = Utf16OffsetToUtf8Byte(plain, end);
-      if (begin < stop) {
+      if (!removed.empty()) {
         auto& del = tracked.emplace_back(caret_style);
-        del.text = plain.substr(begin, stop - begin);
+        del.text = std::move(removed);
         del.is_deletion = true;
         del.is_insertion = false;
         del.revision_author = author;
