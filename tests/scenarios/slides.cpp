@@ -63,7 +63,7 @@ TEST_CASE("Rejected page commands do not enter the undo stack", "[scenario][P01-
   CHECK(deck.ActiveSlideIndex() == 0);
 }
 
-TEST_CASE("Slide order changes keep notes and animation with their original page", "[scenario][P01-05][P01-06]") {
+TEST_CASE("Slide order changes keep notes and animation with their original page", "[scenario][P01-05][P01-06][P01-07]") {
   OfficeController ctrl(OfficeDocument::CreatePresentation());
   auto deck = ctrl.Presentation();
   REQUIRE(deck.AddSlide("Topic", "One"));
@@ -75,6 +75,16 @@ TEST_CASE("Slide order changes keep notes and animation with their original page
   REQUIRE(deck.EditActiveSlideNotes("Rehearse"));
   const auto id = ctrl.Document()->AsPresentation()->slides.back().slide_id;
   REQUIRE(deck.MoveSlideTo(2, 0));
+  for (bool overview : {true, false}) {
+    deck.SetSlideSorterMode(overview);
+    CHECK(deck.SlideSorterMode() == overview);
+    CHECK(deck.ActiveSlideIndex() == 0);
+    CHECK(ctrl.Document()->AsPresentation()->slides.at(deck.ActiveSlideIndex()).slide_id == id);
+  }
+  deck.SetPresenting(true);
+  CHECK(deck.ActiveSlideIndex() == 0);
+  CHECK(ctrl.Document()->AsPresentation()->slides.at(deck.ActiveSlideIndex()).NotesText() == "Rehearse");
+  deck.SetPresenting(false);
   deck.SetActiveSlide(2);
   REQUIRE(deck.DeleteActiveSlide());
   auto bytes = ctrl.Document()->SaveToBytes();
