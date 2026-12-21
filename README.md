@@ -9,6 +9,18 @@ This repository also ships **ClearOffice / 清办** ([`examples/clear_office`](e
 [Public C++20 API](include/huxerui/office) ·
 [MIT License](LICENSE)
 
+## Showcase
+
+In [ClearOffice](examples/clear_office), changing the Q4 forecast in cell **E4** from 212,000 to 324,000 updates the annual total in **F4** from 700,500 to 812,500. The data bars, growth rates, and sparklines update with it.
+
+![Editing a quarterly forecast in Financials.xlsx and inspecting the recalculated SUM formula](docs/showcase/forecast.webp)
+
+| DOCX · Document outline and table of contents | PPTX · Slide thumbnails, chart, and speaker notes |
+| :---: | :---: |
+| [![Spec.docx with its navigation pane open beside the first page](docs/showcase/document.png)](docs/showcase/document.png) | [![Roadmap.pptx showing a slide with a dual-axis chart and speaker notes](docs/showcase/presentation.png)](docs/showcase/presentation.png) |
+
+All three files are sample documents bundled with ClearOffice. Select either screenshot to open it at full size.
+
 ---
 
 ## Highlights
