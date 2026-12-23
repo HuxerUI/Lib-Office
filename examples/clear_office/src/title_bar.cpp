@@ -269,7 +269,7 @@ View CompactTitleBar(DocumentActions actions, ShellPanels panels, ShellPalette p
           items.Add(menu.Item(app::images::inspector, app::strings::action_inspector, [panels] { panels.inspector = true; }));
           if (fmt == DocumentFormat::Pptx) {
             items.Add(menu.Item(app::images::doc_slide, app::strings::action_present, [current, scene] {
-              scene.Run(TransitionSpec{ScaleFadeTransition{.incoming_scale = 0.96F}, TweenSpec{.duration = 0.22}},
+              scene.Run(Transition{ScaleFadeTransition{.incoming_scale = 0.96F}, TweenSpec{.duration = 0.22}},
                         [current] { current.Presentation().SetPresenting(true); });
             }, false));
           }
@@ -353,7 +353,7 @@ View CompactTitleBar(DocumentActions actions, ShellPanels panels, ShellPalette p
                           PointerCursor(PointerCursorKind::Hand))
                           .OnClick([ctx, scene, session, id] {
                             ctx.Dismiss();
-                            scene.Run(TransitionSpec{FadeTransition{}, TweenSpec{.duration = 0.18}},
+                            scene.Run(Transition{FadeTransition{}, TweenSpec{.duration = 0.18}},
                                       [session, id] { session.Activate(id); });
                           }));
                 }

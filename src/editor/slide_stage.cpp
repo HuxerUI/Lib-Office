@@ -7,7 +7,7 @@
 #include "ooxml/opc.h"
 #include "core/text_util.h"
 
-#include <huxerui/file_drop.h>
+#include <huxerui/external_drop.h>
 #include <huxerui_office_resources.h>
 
 #include <algorithm>
@@ -2219,7 +2219,7 @@ View SlideStageSurface(OfficeController controller, bool editable, SlideStageCal
       PointerCursor(cur_cursor),
       FileDropTarget::Accepts(FileDropOptions{.extensions = {"png", "jpg", "jpeg"}, .allows_multiple = false}),
       SlideStageModifier{shared, UseSlidePaintLabels(), d_rev, u_rev})
-      .On<FileDropEvents::Dropped>([controller, drop_tasks, editable](const std::vector<FileReference>& files, const FileDropEvent&) {
+      .On<FileDropEvents::Dropped>([controller, drop_tasks, editable](const std::vector<FileReference>& files, const ExternalDropEvent&) {
         if (!editable || files.empty()) return;
         FileReference ref = files.front();
         drop_tasks.Launch([controller, ref = std::move(ref)]() -> Task<void> {

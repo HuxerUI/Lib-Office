@@ -22,13 +22,13 @@
 #include <vector>
 
 #include <huxerui/app.h>
-#include <huxerui/clipboard.h>
 #include <huxerui/event.h>
 #include <huxerui/huxerui.h>
 #include <huxerui/paint.h>
 #include <huxerui/text.h>
 #include <huxerui/text_input.h>
 #include <huxerui/theme.h>
+#include <huxerui/transfer.h>
 
 namespace huxerui::office::internal {
 
@@ -3528,18 +3528,36 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
   return Stack { std::move(layers) }
       .With(Grow(), ClipChildren{}, Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch))
       .On<ViewEvents::ScrollInput>([shared, controller](const ScrollInputEvent& ev) {
+        if (ev.phase == ScrollPhase::Cancel) return false;
         if (HandleScrollZoom(controller, ev)) return true;
         auto doc = ControllerAccess::SharedDoc(controller);
         if (!doc || !doc->AsWorkbook() || doc->AsWorkbook()->sheets.empty()) return false;
+        if (ev.delta_x == 0.0F && ev.delta_y == 0.0F) return true;
         const float max_sx = shared->scroll_extent.width;
         const float max_sy = shared->scroll_extent.height;
-        if (ev.modifiers.shift || std::fabs(ev.delta_x) > std::fabs(ev.delta_y)) {
-          const float dx = (std::fabs(ev.delta_x) > 0.01F) ? ev.delta_x : ev.delta_y;
-          const float cur_x = shared->scroll_x;
-          shared->scroll_x = std::clamp(cur_x + dx, 0.0F, max_sx);
+        if (ev.kind == ScrollInputKind::Wheel) {
+          if (ev.modifiers.shift || std::fabs(ev.delta_x) > std::fabs(ev.delta_y)) {
+            const float dx = (std::fabs(ev.delta_x) > 0.01F) ? ev.delta_x : ev.delta_y;
+            const float cur_x = shared->scroll_x;
+            shared->scroll_x = std::clamp(cur_x + dx, 0.0F, max_sx);
+          } else {
+            const float cur_y = shared->scroll_y;
+            shared->scroll_y = std::clamp(cur_y + ev.delta_y, 0.0F, max_sy);
+          }
         } else {
-          const float cur_y = shared->scroll_y;
-          shared->scroll_y = std::clamp(cur_y + ev.delta_y, 0.0F, max_sy);
+          if (ev.modifiers.shift && std::fabs(ev.delta_x) <= 0.01F) {
+            const float cur_x = shared->scroll_x;
+            shared->scroll_x = std::clamp(cur_x + ev.delta_y, 0.0F, max_sx);
+          } else {
+            if (ev.delta_x != 0.0F) {
+              const float cur_x = shared->scroll_x;
+              shared->scroll_x = std::clamp(cur_x + ev.delta_x, 0.0F, max_sx);
+            }
+            if (ev.delta_y != 0.0F) {
+              const float cur_y = shared->scroll_y;
+              shared->scroll_y = std::clamp(cur_y + ev.delta_y, 0.0F, max_sy);
+            }
+          }
         }
         return true;
       });

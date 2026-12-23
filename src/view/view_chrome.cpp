@@ -15,7 +15,6 @@
 #include <huxerui/animation.h>
 #include <huxerui/app.h>
 #include <huxerui/bitmap.h>
-#include <huxerui/clipboard.h>
 #include <huxerui/color.h>
 #include <huxerui/event.h>
 #include <huxerui/file.h>
@@ -28,6 +27,7 @@
 #include <huxerui/text.h>
 #include <huxerui/text_input.h>
 #include <huxerui/theme.h>
+#include <huxerui/transfer.h>
 #include <huxerui/virtual_layout.h>
 
 #include <algorithm>
@@ -146,7 +146,7 @@ ThemeDefinition CompactInputTheme(Color accent, bool borderless, float font_size
                                   std::string_view family, Color bg) {
   TextFieldStyle tf = TextFieldStyle::Default();
   tf.variant = TextFieldVariant::Outlined;
-  tf.show_label = false;
+  tf.label_placement = TextFieldLabelPlacement::Hidden;
   tf.text_style = TextStyle{MakeRunFont(family, font_size, weight, FontSlant::Normal), text_color};
   tf.placeholder_style = TextStyle{MakeRunFont(family, font_size, FontWeight::Regular, FontSlant::Normal),
                                    Color::Rgb(150, 158, 168)};
@@ -163,6 +163,7 @@ ThemeDefinition CompactInputTheme(Color accent, bool borderless, float font_size
   tf.outlined.border = borderless ? Color::Transparent() : def_border;
   tf.outlined.hovered_border = borderless ? Color::Transparent() : def_hover_border;
   tf.outlined.focused_border = borderless ? Color::Transparent() : accent;
+  tf.outlined.focused_shadow.reset();
   tf.outlined.corner_radii = CornerRadii{borderless ? 2.0F : 4.0F};
   tf.outlined.minimum_height = min_height;
   ThemeDefinition def;

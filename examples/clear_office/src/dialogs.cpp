@@ -40,7 +40,7 @@ View Dialog(View content, const ShellPalette& pal, std::string key, StringResour
       CornerRadius(10.0F),
       Shadow{.color = Color::Rgb(15, 23, 42, 0.28F), .blur_radius = 24.0F},
       CrossAlign(CrossAxisAlignment::Stretch),
-      Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
+      ViewMotion{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
           .Opacity(0.0F, 1.0F)
           .Scale(0.94F, 1.0F));
   return Stack {

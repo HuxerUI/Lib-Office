@@ -1,7 +1,7 @@
 #include "shell.h"
 
 #include <app_resources.h>
-#include <huxerui/file_drop.h>
+#include <huxerui/external_drop.h>
 
 namespace clear_office {
 
@@ -13,10 +13,14 @@ namespace {
 ThemeDefinition MakeAppPopupTheme() {
   PopupStyle style = PopupStyle::Default();
   style.motion = PresentationMotion{
-      .initial_scale = 0.94F,
-      .slide_distance = 6.0F,
-      .enter = TweenSpec{.duration = 0.17, .easing = Easing::EaseOut},
-      .exit = TweenSpec{.duration = 0.13, .easing = Easing::EaseIn},
+      .enter = PresentationEffect{TweenSpec{.duration = 0.17, .easing = Easing::EaseOut}}
+                   .Opacity(0.0F)
+                   .Offset({0.0F, 6.0F})
+                   .Scale(0.94F),
+      .exit = PresentationEffect{TweenSpec{.duration = 0.13, .easing = Easing::EaseIn}}
+                  .Opacity(0.0F)
+                  .Offset({0.0F, 6.0F})
+                  .Scale(0.94F),
   };
   ThemeDefinition def;
   def.Set(std::move(style));
@@ -25,7 +29,10 @@ ThemeDefinition MakeAppPopupTheme() {
 
 ThemeDefinition MakeAppDrawerTheme(const ShellPalette& pal) {
   DrawerStyle style = DrawerStyle::Default();
-  style.background = pal.surface;
+  style.surface = SurfaceStyle{
+      .background = pal.surface,
+      .shadow = style.surface.shadow,
+  };
   style.scrim = Color::Rgb(15, 23, 42, 0.40F);
   style.preferred_width = 292.0F;
   style.minimum_width = 248.0F;
@@ -219,7 +226,7 @@ View DocumentWorkspace(DocumentActions actions, DocumentTab tab, ShellPanels pan
       Background(pal.shell_bg),
       CrossAlign(CrossAxisAlignment::Stretch),
       FileDropTarget::Accepts(FileDropOptions{.extensions = kOfficeExtensions, .allows_multiple = true}))
-      .On<FileDropEvents::Dropped>([open_queue = actions.open_queue](const std::vector<FileReference>& files, const FileDropEvent&) {
+      .On<FileDropEvents::Dropped>([open_queue = actions.open_queue](const std::vector<FileReference>& files, const ExternalDropEvent&) {
         if (!open_queue || files.empty()) return;
         for (const auto& f : files) {
           if (IsOfficeFile(f)) open_queue->Add(f);

@@ -8,7 +8,6 @@
 
 #include <huxerui/animation.h>
 #include <huxerui/app.h>
-#include <huxerui/clipboard.h>
 #include <huxerui/color.h>
 #include <huxerui/gesture.h>
 #include <huxerui/huxerui.h>
@@ -20,6 +19,7 @@
 #include <huxerui/text.h>
 #include <huxerui/text_input.h>
 #include <huxerui/theme.h>
+#include <huxerui/transfer.h>
 #include <huxerui/window.h>
 
 #include <algorithm>
@@ -58,8 +58,11 @@ Indication TouchRipple(const OfficePalette& pal, bool accented = false) {
 ThemeDefinition MakeSheetTheme(const OfficePalette& pal) {
   BottomSheetStyle style = BottomSheetStyle::Default();
   style.scrim = Color::Rgb(15, 23, 42, 0.44F);
-  style.background = pal.surface;
-  style.corner_radii = CornerRadii::Top(18.0F);
+  style.surface = SurfaceStyle{
+      .background = pal.surface,
+      .corner_radii = CornerRadii::Top(18.0F),
+      .shadow = style.surface.shadow,
+  };
   style.drag_handle = pal.border_strong;
   style.drag_handle_size = Size{40.0F, 4.0F};
   style.drag_handle_padding = EdgeInsets{.top = 10.0F, .bottom = 4.0F};
@@ -70,10 +73,14 @@ ThemeDefinition MakeSheetTheme(const OfficePalette& pal) {
   def.Set(std::move(style));
   PopupStyle popup_style = PopupStyle::Default();
   popup_style.motion = PresentationMotion{
-      .initial_scale = 0.94F,
-      .slide_distance = 6.0F,
-      .enter = TweenSpec{.duration = 0.17, .easing = Easing::EaseOut},
-      .exit = TweenSpec{.duration = 0.13, .easing = Easing::EaseIn},
+      .enter = PresentationEffect{TweenSpec{.duration = 0.17, .easing = Easing::EaseOut}}
+                   .Opacity(0.0F)
+                   .Offset({0.0F, 6.0F})
+                   .Scale(0.94F),
+      .exit = PresentationEffect{TweenSpec{.duration = 0.13, .easing = Easing::EaseIn}}
+                  .Opacity(0.0F)
+                  .Offset({0.0F, 6.0F})
+                  .Scale(0.94F),
   };
   def.Set(std::move(popup_style));
   return def;
@@ -382,12 +389,12 @@ View ViewBottomSheetBody(BottomSheetContext sheet, OfficeController controller) 
     body.Add(Row {
       TouchActionTile(Tr(strings::mob_reflow), IconKind::WebLayout, pal,
                       [controller, scene] {
-                        scene.Run(TransitionSpec{FadeTransition{}, TweenSpec{.duration = 0.18}},
+                        scene.Run(Transition{FadeTransition{}, TweenSpec{.duration = 0.18}},
                                   [controller] { controller.Word().SetLayoutMode(WordLayoutMode::WebFlow); });
                       }, is_web),
       TouchActionTile(Tr(strings::mob_a4_page), IconKind::PageLayout, pal,
                       [controller, scene] {
-                        scene.Run(TransitionSpec{FadeTransition{}, TweenSpec{.duration = 0.18}},
+                        scene.Run(Transition{FadeTransition{}, TweenSpec{.duration = 0.18}},
                                   [controller] { controller.Word().SetLayoutMode(WordLayoutMode::PageLayout); });
                       }, !is_web),
     }.With(Spacing(8.0F)));
@@ -683,7 +690,7 @@ View CompactTopBarInner(OfficeController controller, OfficeRibbonCallbacks callb
                 TouchRipple(pal),
                 PointerCursor(PointerCursorKind::Hand))
             .OnClick([controller, is_web, scene] {
-              scene.Run(TransitionSpec{FadeTransition{}, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut}},
+              scene.Run(Transition{FadeTransition{}, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut}},
                         [controller, is_web] {
                           controller.Word().SetLayoutMode(is_web ? WordLayoutMode::PageLayout : WordLayoutMode::WebFlow);
                         });
@@ -705,7 +712,7 @@ View CompactTopBarInner(OfficeController controller, OfficeRibbonCallbacks callb
             PointerCursor(PointerCursorKind::Hand))
             .OnClick([controller, scene, win] {
               win.HideKeyboard();
-              scene.Run(TransitionSpec{ScaleFadeTransition{.incoming_scale = 0.96F}, TweenSpec{.duration = 0.22}},
+              scene.Run(Transition{ScaleFadeTransition{.incoming_scale = 0.96F}, TweenSpec{.duration = 0.22}},
                         [controller] {
                           controller.Presentation().SetPresenting(!controller.Presentation().IsPresenting());
                         });
@@ -881,7 +888,7 @@ View CompactImeAccessoryBarInner(OfficeController controller) {
           PreventFocusChange{},
           Background(pal.surface),
           CrossAlign(CrossAxisAlignment::Stretch),
-          Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.16, .easing = Easing::EaseOut})}
+          ViewMotion{AnimateTo(1.0F, TweenSpec{.duration = 0.16, .easing = Easing::EaseOut})}
               .Opacity(0.0F, 1.0F)
               .Offset({0.0F, 10.0F}, {}));
 }
@@ -951,7 +958,7 @@ View CompactBottomBarInner(OfficeController controller) {
       .With(
           Background(pal.surface),
           CrossAlign(CrossAxisAlignment::Stretch),
-          Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.16, .easing = Easing::EaseOut})}
+          ViewMotion{AnimateTo(1.0F, TweenSpec{.duration = 0.16, .easing = Easing::EaseOut})}
               .Opacity(0.0F, 1.0F)
               .Offset({0.0F, 8.0F}, {}));
 }
@@ -1148,7 +1155,7 @@ View CompactDocumentViewportInner(OfficeController controller, View surface, Vie
                     Border(Color::Rgb(255, 255, 255, 0.16F), 1.0F),
                     CornerRadius(16.0F),
                     Shadow{.color = Color::Rgb(0, 0, 0, 0.25F), .blur_radius = 10.0F},
-                    Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.16, .easing = Easing::EaseOut})}
+                    ViewMotion{AnimateTo(1.0F, TweenSpec{.duration = 0.16, .easing = Easing::EaseOut})}
                         .Opacity(0.0F, 1.0F)
                         .Scale(0.92F, 1.0F)),
             Spacer(),
@@ -1329,7 +1336,7 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
     bar.Add(MiniToggle(is_web ? Tr(strings::mob_a4_page) : Tr(strings::mob_reflow), pal, is_web, true, FontWeight::Medium,
                        FontSlant::Normal, TextDecoration::None,
                        [controller, is_web, scene] {
-                         scene.Run(TransitionSpec{FadeTransition{}, TweenSpec{.duration = 0.18}},
+                         scene.Run(Transition{FadeTransition{}, TweenSpec{.duration = 0.18}},
                                    [controller, is_web] {
                                      controller.Word().SetLayoutMode(is_web ? WordLayoutMode::PageLayout : WordLayoutMode::WebFlow);
                                    });
@@ -1344,7 +1351,7 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
     bar.Add(MiniToggle(Tr(strings::btn_present), pal, controller.Presentation().IsPresenting(), true, FontWeight::SemiBold,
                        FontSlant::Normal, TextDecoration::None,
                        [controller, scene] {
-                         scene.Run(TransitionSpec{ScaleFadeTransition{.incoming_scale = 0.96F}, TweenSpec{.duration = 0.22}},
+                         scene.Run(Transition{ScaleFadeTransition{.incoming_scale = 0.96F}, TweenSpec{.duration = 0.22}},
                                    [controller] {
                                      controller.Presentation().SetPresenting(!controller.Presentation().IsPresenting());
                                    });
@@ -1593,7 +1600,7 @@ View BuildCompactSearchBarView(OfficeController controller, std::function<void()
             .With(
                 Spacing(6.0F),
                 CrossAlign(CrossAxisAlignment::Stretch),
-                Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
+                ViewMotion{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
                     .Opacity(0.0F, 1.0F)
                     .Offset({0.0F, -6.0F}, {})));
   }
@@ -1606,7 +1613,7 @@ View BuildCompactSearchBarView(OfficeController controller, std::function<void()
           Background(pal.surface),
           Border(pal.hairline, 1.0F),
           CrossAlign(CrossAxisAlignment::Stretch),
-          Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.2, .easing = Easing::EaseOut})}
+          ViewMotion{AnimateTo(1.0F, TweenSpec{.duration = 0.2, .easing = Easing::EaseOut})}
               .Opacity(0.0F, 1.0F)
               .Offset({0.0F, -10.0F}, {}))
       .On<ViewEvents::BackRequested>(close_search)
@@ -1705,7 +1712,7 @@ View BuildCompactFormulaBarView(OfficeController controller) {
                 PreventFocusChange{},
                 Frame{.height = 36.0F},
                 Background(pal.chrome_bg),
-                Transition{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
+                ViewMotion{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
                     .Opacity(0.0F, 1.0F)
                     .Offset({0.0F, 10.0F}, {})));
   }

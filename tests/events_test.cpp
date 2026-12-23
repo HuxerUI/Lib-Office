@@ -298,7 +298,7 @@ TEST_CASE("Word selection tools preserve focus and let the first wheel event scr
 
   const auto delta = ui.SendScroll({.position = {532, 390}, .delta_y = 980});
   ui.Pump();
-  ui.Pump(std::chrono::milliseconds(250));
+  ui.PumpAndSettle();
   CHECK(delta.y > 0);
   CHECK(session.Word().ActivePage() > 1);
   CHECK_FALSE(bold.Exists());
@@ -1468,7 +1468,7 @@ void TestEmbeddedCharts() {
     session.Load(std::move(doc));
     session.ResetZoom();
     for (bool compact : {false, true}) {
-      Application app(compact ? +[]() -> View { return FlatDarkTheme(Workspace()); } : Workspace);
+      Application app(compact ? +[]() -> View { return HuxerDarkTheme(Workspace()); } : Workspace);
       UiTest ui(app, {.viewport = compact ? Size{560, 640} : Size{1200, 800},
                       .resource_provider = std::make_shared<OfficeResources>()});
       ui.Pump();
@@ -1525,6 +1525,20 @@ void TestGridScroll() {
   check(180, 0, false, "B3");
   check(0, -44, false, "B2");
   check(0, -180, true, "A2");
+
+  // 2D trackpad gesture + momentum + Cancel (Cancel must discard remaining movement)
+  ui.SendScroll({.position = cell, .kind = ScrollInputKind::Gesture, .phase = ScrollPhase::Begin});
+  ui.SendScroll({.position = cell, .delta_x = 180, .delta_y = 44,
+                 .kind = ScrollInputKind::Gesture, .phase = ScrollPhase::Update});
+  ui.SendScroll({.position = cell, .kind = ScrollInputKind::Gesture, .phase = ScrollPhase::End,
+                 .platform_momentum = true});
+  ui.SendScroll({.position = cell, .delta_y = 44,
+                 .kind = ScrollInputKind::Momentum, .phase = ScrollPhase::Begin});
+  ui.SendScroll({.position = cell, .delta_y = 440,
+                 .kind = ScrollInputKind::Momentum, .phase = ScrollPhase::Cancel});
+  ui.Pump();
+  ui.TapAt(cell);
+  EXPECT(session.Spreadsheet().ActiveCellSelection().Address() == "B4");
 }
 
 TEST_CASE("Rich cell layout measures mixed runs and wraps at the displayed width", "[ui][spreadsheet][cell_layout]") {
@@ -2351,6 +2365,19 @@ void TestScrollZoom() {
     ui.SendScroll({.position = {480, 320}, .delta_y = -120, .modifiers = {.control = true}});
     EXPECT(session.Zoom() > 1.0F);
     ui.SendScroll({.position = {480, 320}, .delta_y = 120, .modifiers = {.control = true}});
+    EXPECT(office_test::Near(session.Zoom(), 1.0));
+    ui.SendScroll({.position = {480, 320}, .modifiers = {.control = true},
+                   .kind = ScrollInputKind::Gesture, .phase = ScrollPhase::Begin});
+    ui.SendScroll({.position = {480, 320}, .delta_y = -120, .modifiers = {.control = true},
+                   .kind = ScrollInputKind::Gesture, .phase = ScrollPhase::Cancel});
+    EXPECT(office_test::Near(session.Zoom(), 1.0));
+    ui.SendScroll({.position = {480, 320}, .modifiers = {.control = true},
+                   .kind = ScrollInputKind::Gesture, .phase = ScrollPhase::Begin});
+    ui.SendScroll({.position = {480, 320}, .modifiers = {.control = true},
+                   .kind = ScrollInputKind::Gesture, .phase = ScrollPhase::End,
+                   .platform_momentum = true});
+    ui.SendScroll({.position = {480, 320}, .delta_y = -120, .modifiers = {.control = true},
+                   .kind = ScrollInputKind::Momentum, .phase = ScrollPhase::Begin});
     EXPECT(office_test::Near(session.Zoom(), 1.0));
   }
 }
@@ -3382,7 +3409,7 @@ void TestPptSlideshowLiveMediaPlaybackUi() {
 
   // Dismiss popover with Escape, then tap an empty corner -> advances to slide 2
   ui.PressKey(Key::Escape);
-  ui.Pump();
+  ui.PumpUntil([&] { return !ui.Find(UiSelector::Text("Live Keynote Clip")).Exists(); });
   ui.TapAt({80.0F, 80.0F});
   ui.Pump();
   EXPECT(ppt_media_ctrl.Presentation().ActiveSlideIndex() == 1);
@@ -3412,22 +3439,22 @@ void TestPhase57RibbonAndInspectorControlsUi() {
   phase57_ui_ctrl.Word().SelectBlock(0);
   ui.Pump();
   ui.Find(UiSelector::Text("1.1")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   ui.Find(UiSelector::Text("I. II. III. (Roman)")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   EXPECT(phase57_ui_ctrl.Document()->AsWord()->blocks[0].paragraph.list.has_value());
   EXPECT(phase57_ui_ctrl.Document()->AsWord()->blocks[0].paragraph.list->format == "upperRoman");
 
   ui.Find(UiSelector::Text("Insert")).Tap();
   ui.Pump();
   ui.Find(UiSelector::Text("Controls")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   ui.Find(UiSelector::Text("Check Box Control")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   ui.Find(UiSelector::Text("Shape")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   ui.Find(UiSelector::Text("Floating Callout")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   bool has_cc = false, has_shape = false;
   for (const auto& blk : phase57_ui_ctrl.Document()->AsWord()->blocks) {
     if (blk.kind == BlockKind::ContentControl) has_cc = true;
@@ -3567,21 +3594,21 @@ void TestPhase8to10RibbonAndInspectorUi() {
   ui.Find(UiSelector::Text("Insert")).Tap();
   ui.Pump();
   ui.Find(UiSelector::Text("Fields")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   ui.Find(UiSelector::Text("Insert Merge Field (\xC2\xAB" "CustomerName\xC2\xBB)")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   const auto fields = WordController::ExtractMergeFields(*phase810_ui_ctrl.Document());
   EXPECT(std::find(fields.begin(), fields.end(), "CustomerName") != fields.end());
 
   ui.Find(UiSelector::Text("Fields")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   ui.Find(UiSelector::Text("Dynamic Field: Title")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
 
   ui.Find(UiSelector::Text("Fields")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   ui.Find(UiSelector::Text("Insert Figure Caption")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   bool has_caption = false;
   for (const auto& blk : phase810_ui_ctrl.Document()->AsWord()->blocks) {
     if (blk.kind == BlockKind::Paragraph && blk.paragraph.PlainText().find("Figure 1:") != std::string::npos) {
@@ -3591,9 +3618,9 @@ void TestPhase8to10RibbonAndInspectorUi() {
   EXPECT(has_caption);
 
   ui.Find(UiSelector::Text("Fields")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   ui.Find(UiSelector::Text("Update All Fields")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
 
   // 2. Excel: Structured Table Inspector (Totals Row + Convert to Range) & Cond. Format TopN
   auto wb = OfficeDocument::CreateWorkbook("SalesSheet");
@@ -3618,9 +3645,9 @@ void TestPhase8to10RibbonAndInspectorUi() {
   ui.Find(UiSelector::Text("Data")).Tap();
   ui.Pump();
   ui.Find(UiSelector::Text("Cond. Format")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   ui.Find(UiSelector::Text("Top 3 Values")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   bool has_topn = false;
   for (const auto& rule : phase810_ui_ctrl.Document()->AsWorkbook()->sheets[0].conditional_rules) {
     if (rule.kind == ConditionalRuleKind::TopN) has_topn = true;
@@ -3760,13 +3787,13 @@ void TestP2RibbonAndInspectorExposuresUi() {
   ui.Find(UiSelector::Text("Insert")).Tap();
   ui.Pump();
   ui.Find(UiSelector::Text("Fields")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   ui.Find(UiSelector::Text("Insert Figure Caption")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   ui.Find(UiSelector::Text("Fields")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   ui.Find(UiSelector::Text("Insert Cross-Reference")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   bool has_xref = false;
   for (const auto& blk : phase810_ui_ctrl.Document()->AsWord()->blocks) {
     if (blk.cross_ref_target == "_Ref_Figure_1") has_xref = true;
@@ -3792,9 +3819,9 @@ void TestP2RibbonAndInspectorExposuresUi() {
   ui.Find(UiSelector::Text("Insert")).Tap();
   ui.Pump();
   ui.Find(UiSelector::Text("Sparkline")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   ui.Find(UiSelector::Text("Line Sparkline")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   EXPECT(phase810_ui_ctrl.Document()->AsWorkbook()->sheets[0].sparklines.size() == 1);
 
   ui.Find(UiSelector::Text("Formulas")).Tap();
@@ -3818,9 +3845,9 @@ void TestP2RibbonAndInspectorExposuresUi() {
   ui.Find(UiSelector::Text("Insert")).Tap();
   ui.Pump();
   ui.Find(UiSelector::Text("Audio")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   ui.Find(UiSelector::Text("Insert Background Audio (Across Slides)")).Tap();
-  ui.Pump();
+  ui.PumpAndSettle();
   bool has_audio = false;
   for (const auto& el : phase810_ui_ctrl.Document()->AsPresentation()->slides[0].elements) {
     if (el.kind == SlideElementKind::Audio && el.audio && el.audio->play_across_slides) has_audio = true;

@@ -10,7 +10,6 @@
 
 #include <huxerui/app.h>
 #include <huxerui/bitmap.h>
-#include <huxerui/clipboard.h>
 #include <huxerui/color.h>
 #include <huxerui/event.h>
 #include <huxerui/file.h>
@@ -23,6 +22,7 @@
 #include <huxerui/text.h>
 #include <huxerui/text_input.h>
 #include <huxerui/theme.h>
+#include <huxerui/transfer.h>
 #include <huxerui/virtual_layout.h>
 
 #include <algorithm>

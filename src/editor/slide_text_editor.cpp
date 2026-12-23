@@ -3,7 +3,7 @@
 #include "editor/rich_text.h"
 #include "core/text_util.h"
 
-#include <huxerui/clipboard.h>
+#include <huxerui/transfer.h>
 
 #include <algorithm>
 #include <cctype>

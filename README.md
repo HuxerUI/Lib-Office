@@ -63,7 +63,7 @@ Prebuilt installers and [`SHA256SUMS.txt`](https://github.com/HuxerUI/Lib-Office
 
 ### Run from Source
 
-To build ClearOffice and run its save tests, use a [HuxerUI source checkout](https://github.com/HuxerUI/HuxerUI) or SDK that provides `Task<SaveFileResult>` as the return type of `FilePicker::SaveFileAsync()`.
+To build ClearOffice and run its save tests, use **HuxerUI SDK 0.9.0** or a [HuxerUI source checkout](https://github.com/HuxerUI/HuxerUI).
 
 Replace `windows` with `macos`, `linux`, or `android` for your target platform:
 
@@ -115,7 +115,7 @@ huxerui run windows --build-system cmake --config release
 
 ## Library Integration
 
-Requires the **HuxerUI SDK 0.8.0**, **CMake 3.20+**, and a **C / C++20** toolchain. Link `HuxerUI::Office`, include [`<huxerui/office.h>`](include/huxerui/office.h), and use `namespace huxerui::office`.
+Requires the **HuxerUI SDK 0.9.0**, **CMake 3.20+**, and a **C / C++20** toolchain. Link `HuxerUI::Office`, include [`<huxerui/office.h>`](include/huxerui/office.h), and use `namespace huxerui::office`.
 
 Add after `huxerui_add_app()` in your `CMakeLists.txt`:
 

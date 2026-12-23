@@ -10,6 +10,13 @@ endif ()
 
 project(office VERSION 0.3.0 LANGUAGES NONE)
 
+if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPILING
+        AND NOT HUXERUI_PROJECT_PLAN_ONLY AND NOT HUXERUI_LIBRARY_GRAPH_ONLY)
+    if ((NOT DEFINED BUILD_TESTING OR BUILD_TESTING) AND NOT DEFINED HUXERUI_BUILD_TESTING_LIBRARY)
+        set(HUXERUI_BUILD_TESTING_LIBRARY ON)
+    endif ()
+endif ()
+
 include("${CMAKE_CURRENT_SOURCE_DIR}/HuxerUIProject.cmake")
 
 file(GLOB_RECURSE LIBRARY_SOURCE_FILES CONFIGURE_DEPENDS
@@ -43,7 +50,7 @@ if (NOT TARGET HuxerUI::Archive)
     huxerui_use_library(huxerui_office
             TARGET HuxerUI::Archive
             URL "https://github.com/HuxerUI/Lib-Archive.git"
-            COMMIT "c010b7e7a5cef5711bccedcedf3f75bced109207"
+            COMMIT "4029f14a25294cc371d315767297dea4e65cd416"
     )
 else ()
     huxerui_use_library(huxerui_office TARGET HuxerUI::Archive)
@@ -54,7 +61,7 @@ if (NOT TARGET HuxerUI::Print)
     huxerui_use_library(huxerui_office
             TARGET HuxerUI::Print
             URL "https://github.com/HuxerUI/Lib-Print.git"
-            COMMIT "d9d127a74f49702a784f87f4288db0b3ca391254"
+            COMMIT "64b229053c037fe88a51134007a0b4ff6799da70"
     )
 else ()
     huxerui_use_library(huxerui_office TARGET HuxerUI::Print)
@@ -65,7 +72,7 @@ if (NOT TARGET HuxerUI::Charts)
     huxerui_use_library(huxerui_office
             TARGET HuxerUI::Charts
             URL "https://github.com/HuxerUI/Lib-Charts.git"
-            COMMIT "9189dd06828030e7cf20a46d9a6457f205df4bc5"
+            COMMIT "d6306b2eef8b39add9b964452e2a7f02e558537e"
     )
 else ()
     huxerui_use_library(huxerui_office TARGET HuxerUI::Charts)
@@ -78,7 +85,7 @@ if (NOT TARGET HuxerUI::Markdown)
     huxerui_use_library(huxerui_office
             TARGET HuxerUI::Markdown
             URL "https://github.com/HuxerUI/Lib-Markdown.git"
-            COMMIT "b54503358c70eb0dbe0376ea99af7a8bb5db060d"
+            COMMIT "f1984ad166b187d7c4911860d3dfb51413afd703"
     )
 else ()
     huxerui_use_library(huxerui_office TARGET HuxerUI::Markdown)
@@ -89,7 +96,7 @@ if (NOT TARGET HuxerUI::Media)
     huxerui_use_library(huxerui_office
             TARGET HuxerUI::Media
             URL "https://github.com/HuxerUI/Lib-Media.git"
-            COMMIT "4c394ad1a912d26abc6f98c095abb3aef157f8be"
+            COMMIT "331d4ca0931e06fbe393d073ac0443c199838a7e"
     )
 else ()
     huxerui_use_library(huxerui_office TARGET HuxerUI::Media)

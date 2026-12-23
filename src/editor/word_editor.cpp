@@ -9,7 +9,7 @@
 #include "core/word_fields.h"
 #include "core/text_util.h"
 
-#include <huxerui/file_drop.h>
+#include <huxerui/external_drop.h>
 #include <huxerui/huxerui.h>
 #include <huxerui_office_resources.h>
 
@@ -4085,8 +4085,7 @@ public:
         pending_tap_.reset();
         const float dx = event.position.x - tap.down_pos.x;
         const float dy = event.position.y - tap.down_pos.y;
-        const double held_ms = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - tap.down_time).count();
+        const double held_ms = (last_frame_time_ - tap.down_frame_time) * 1000.0;
         const bool clean_tap = (dx * dx + dy * dy < slop_sq) &&
                                (sdx < 1.0F && sdy < 1.0F) &&
                                (!tap.is_touch || held_ms < 360.0);
@@ -4151,7 +4150,7 @@ public:
               .down_pos = event.position,
               .down_scroll_x = shared_->scroll_x.Metrics().offset,
               .down_scroll_y = shared_->scroll.Metrics().offset,
-              .down_time = std::chrono::steady_clock::now(),
+              .down_frame_time = last_frame_time_,
               .shift = event.modifiers.shift,
               .ctrl_or_meta = event.modifiers.control || event.modifiers.meta,
               .is_touch = touch,
@@ -4371,6 +4370,7 @@ public:
   }
 
   FrameResult OnFrame(ViewNode& node, const FrameInfo& frame) override {
+    last_frame_time_ = frame.timestamp;
     bool scrolling = false;
     if (drag_pointer_id_ && client_->Layout().valid) {
       const ScrollMetrics sm = shared_->scroll.Metrics();
@@ -5481,13 +5481,14 @@ private:
   Point last_click_pos_{};
   int click_count_ = 0;
   std::optional<double> blink_start_;
+  double last_frame_time_ = 0.0;
   bool caret_visible_ = true;
   struct PendingTap {
     std::int64_t pointer_id = 0;
     Point down_pos{};
     float down_scroll_x = 0.0F;
     float down_scroll_y = 0.0F;
-    std::chrono::steady_clock::time_point down_time{};
+    double down_frame_time = 0.0;
     bool shift = false;
     bool ctrl_or_meta = false;
     bool is_touch = false;
@@ -5601,7 +5602,7 @@ View WordRichDocumentSurface(OfficeController controller, WordViewOptions option
           UseString(strings::toc_title), UseString(strings::toc_update), UseString(strings::reviewer),
           UseString(strings::comment_resolved, "{0}"), UseString(strings::chart_series_fmt, "{0}")}, d_rev, u_rev})
       .On<FileDropEvents::Dropped>([controller, drop_tasks, editable = options.editable](
-                                       const std::vector<FileReference>& files, const FileDropEvent&) {
+                                       const std::vector<FileReference>& files, const ExternalDropEvent&) {
         if (!editable || files.empty()) return;
         FileReference ref = files.front();
         drop_tasks.Launch([controller, ref = std::move(ref)]() -> Task<void> {
