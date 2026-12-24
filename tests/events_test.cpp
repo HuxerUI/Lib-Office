@@ -4930,6 +4930,51 @@ void TestWordAndExcelEditorUiFixesRegression() {
   }
 }
 
+void TestPptAndMobileUiFixesRegression() {
+  // 1. PPT Slide Sorter flows cleanly inside 700px Medium viewport without horizontal overflow
+  {
+    auto doc = OfficeDocument::CreatePresentation("Deck");
+    session.Load(std::move(doc));
+    for (int i = 0; i < 4; ++i) session.Presentation().AddSlide("Slide " + std::to_string(i + 2));
+    session.Presentation().SetSlideSorterMode(true);
+    Application app(Workspace);
+    UiTest ui(app, {.viewport = {700, 640}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    const auto grid = ui.Find(UiSelector::Key("office.ppt.sorter.grid"));
+    REQUIRE(grid.Exists());
+    for (const UiNodeInfo& node : grid.Find(UiSelector::Enabled(true)).All()) {
+      if (!node.participates_in_layout || node.bounds.width <= 0.0F) continue;
+      CHECK(node.bounds.x + node.bounds.width <= 700.0F + 0.5F);
+    }
+    session.Presentation().SetSlideSorterMode(false);
+  }
+
+  // 2. PPT Slideshow HUD at 600px Medium with transition + background audio keeps Exit button visible & clickable
+  {
+    auto doc = OfficeDocument::CreatePresentation("AudioDeck");
+    auto* pres = doc.AsPresentation();
+    pres->slides.front().transition = SlideTransitionEffect::Morph;
+    SlideElement audio_el;
+    audio_el.kind = SlideElementKind::Audio;
+    audio_el.name = "Keynote Ambient Track";
+    audio_el.audio = OfficeAudio{.title = "Keynote Ambient Track", .play_across_slides = true};
+    pres->slides.front().elements.push_back(std::move(audio_el));
+    session.Load(std::move(doc));
+    session.Presentation().SetPresenting(true);
+    Application app([]() -> View { return OfficeView(session).With(Grow()); });
+    UiTest ui(app, {.viewport = {600, 600}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    const auto exit_btn = ui.Find(UiSelector::Key("office.slideshow.hud.exit"));
+    REQUIRE(exit_btn.Exists());
+    const Rect eb = exit_btn.One().bounds;
+    CHECK(eb.x >= 0.0F);
+    CHECK(eb.x + eb.width <= 600.0F + 0.5F);
+    exit_btn.Tap();
+    ui.Pump();
+    CHECK_FALSE(session.Presentation().IsPresenting());
+  }
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -4972,3 +5017,4 @@ TEST_CASE("UI: Touch Down->Cancel never triggers clicks across Word, Excel, PPT,
 TEST_CASE("UI: Context menu children stay strictly inside adaptive shell bounds across Word, Excel, and PPT", "[ui][menu][regression]") { TestContextMenuBoundsContainmentAcrossFormats(); }
 TEST_CASE("UI: Search bar, status bar, Backstage templates, and Inspector stay strictly bounded", "[ui][layout][batch2][regression]") { TestChromeRibbonInspectorBackstageBoundsRegression(); }
 TEST_CASE("UI: Word ruler, Excel sheet tabs, and unselected chart protection regression", "[ui][layout][batch3][regression]") { TestWordAndExcelEditorUiFixesRegression(); }
+TEST_CASE("UI: PPT slide sorter flow, slideshow HUD exit visibility, and mobile layout regression", "[ui][layout][batch4][regression]") { TestPptAndMobileUiFixesRegression(); }

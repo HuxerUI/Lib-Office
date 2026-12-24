@@ -1639,7 +1639,7 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
   ControllerAccess::BindEvents(controller, UseEvents());
   const OfficePalette pal = PaletteFor(DocumentFormat::Pptx, controller.ThemeMode());
   const OfficeDocument* doc = controller.Document();
-  if (!doc || !doc->AsPresentation()) return Column {}.With(Frame{.width = 192.0F});
+  if (!doc || !doc->AsPresentation()) return Column {}.With(Frame{.width = 198.0F});
 
   const auto& pres = *doc->AsPresentation();
   const std::size_t active = controller.Presentation().ActiveSlideIndex();
@@ -1667,7 +1667,7 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
         const bool clear = (hex[0] == '\0');
         dots.Add(Column {}.With(
                      Frame{.width = 18.0F, .height = 18.0F},
-                     Background(clear ? Color::White() : ParseHexColor(hex, Color::White())),
+                     Background(clear ? pal.surface : ParseHexColor(hex, Color::White())),
                      Border(clear ? pal.danger : pal.border_strong, 1.0F),
                      CornerRadius(9.0F),
                      PointerCursor(PointerCursorKind::Hand))
@@ -1740,8 +1740,8 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
     drag_from = std::nullopt;
     if (auto pb = static_cast<std::shared_ptr<std::optional<ThumbPress>>>(press_box)) pb->reset();
   }
-  const float thumb_w = 154.0F;
-  const float thumb_h = std::clamp(thumb_w * static_cast<float>(pres.slide_height_pt / std::max(1.0, pres.slide_width_pt)), 76.0F, 118.0F);
+  const float thumb_w = 144.0F;
+  const float thumb_h = std::clamp(thumb_w * static_cast<float>(pres.slide_height_pt / std::max(1.0, pres.slide_width_pt)), 72.0F, 112.0F);
 
   Views thumbs;
   for (std::size_t i = 0; i < pres.slides.size(); ++i) {
@@ -1755,10 +1755,10 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
           Column {
             Text(std::to_string(i + 1))
                 .Style(TextStyle{Font::System(11.0F).WithWeight(is_cur ? FontWeight::Bold : FontWeight::Regular),
-                                 slide.hidden ? pal.danger : (is_cur ? pal.accent : pal.ink_muted),
+                                 slide.hidden ? pal.danger : (is_cur ? pal.accent_ink : pal.ink_muted),
                                  slide.hidden ? TextDecoration::StrikeThrough : TextDecoration::None}),
             (slide.transition != SlideTransitionEffect::None)
-                ? OfficeIcon(IconKind::Sparkle, pal.accent, 10.0F)
+                ? OfficeIcon(IconKind::Sparkle, pal.accent_ink, 10.0F)
                 : View(Column {}.With(Frame{.height = 1.0F})),
           }.With(Frame{.width = 18.0F}, Spacing(3.0F), Padding(EdgeInsets{.top = 4.0F}),
                  CrossAlign(CrossAxisAlignment::Center)),
@@ -1773,6 +1773,7 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
               Frame{.width = thumb_w, .height = thumb_h},
               Border(is_cur ? pal.accent : pal.border_strong, is_cur ? 2.0F : 1.0F),
               CornerRadius(3.0F),
+              ClipChildren(),
               Shadow{.color = Color::Rgb(15, 23, 42, 0.08F), .blur_radius = 4.0F}),
         }.Key(i).With(
             Spacing(4.0F),
@@ -1780,6 +1781,7 @@ View SlideThumbnailListView(OfficeController controller, bool editable) {
             Background(is_dragging_this ? Color{pal.accent.red, pal.accent.green, pal.accent.blue, 0.16F}
                                         : (is_cur ? pal.accent_soft : Color::Transparent())),
             CornerRadius(4.0F),
+            ClipChildren(),
             PointerCursor(PointerCursorKind::Hand))
             .On<ViewEvents::Pointer>([controller, editable, i, drag_from, press_box](const PointerEvent& ev) {
               if (ev.changed_button == PointerButton::Secondary) return;
@@ -1946,64 +1948,60 @@ View SlideStageView(OfficeController controller, bool editable) {
     auto doc_sp = internal::ControllerAccess::SharedDoc(controller);
     const auto labels = UseSlidePaintLabels();
     auto sorter_ctx = UsePopup();
-    Views grid_rows;
-    const std::size_t per_row = 3;
-    for (std::size_t r0 = 0; r0 < pres.slides.size(); r0 += per_row) {
-      Views row_cards;
-      for (std::size_t i = r0; i < std::min(pres.slides.size(), r0 + per_row); ++i) {
-        const bool is_cur = (i == controller.Presentation().ActiveSlideIndex());
-        const auto& sl = pres.slides[i];
-        const std::string caption = std::to_string(i + 1) + ". " + (sl.title.empty() ? Tr(strings::ppt_slide) : sl.title);
-        row_cards.Add(
-            Column {
-              Canvas([doc_sp, i, labels](PaintContext& p, Size s) {
-                if (!doc_sp || !doc_sp->AsPresentation() || i >= doc_sp->AsPresentation()->slides.size()) return;
-                const auto& pr = *doc_sp->AsPresentation();
-                internal::PaintSlideContent(labels, p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
-              }).With(Frame{.width = 260.0F, .height = 146.0F}),
-              Row {
-                Text(caption)
-                    .LineLimit(1)
-                    .Overflow(TextOverflow::Ellipsis)
-                    .Style(TextStyle{Font::System(11.0F).WithWeight(is_cur ? FontWeight::SemiBold : FontWeight::Regular),
-                                     sl.hidden ? pal.danger : pal.ink_secondary,
-                                     sl.hidden ? TextDecoration::StrikeThrough : TextDecoration::None})
-                    .With(Grow()),
-              }.With(Frame{.height = 24.0F}, Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
-                     Background(pal.surface), CrossAlign(CrossAxisAlignment::Center)),
-            }.Key(i).With(
-                Frame{.width = 262.0F, .height = 172.0F},
-                Border(is_cur ? pal.accent : pal.border_strong, is_cur ? 2.5F : 1.0F),
-                CornerRadius(6.0F),
-                CrossAlign(CrossAxisAlignment::Stretch),
-                PointerCursor(PointerCursorKind::Hand))
-                .OnClick([controller, i] {
-                  controller.Presentation().SetActiveSlide(i);
-                  controller.Presentation().SetSlideSorterMode(false);
-                })
-                .On<ViewEvents::ContextMenuRequested>(
-                    [sorter_ctx, pal, controller, i, is_hid = sl.hidden,
-                     l_new = Tr(strings::ctx_new_slide), l_dup = Tr(strings::ctx_dup_slide),
-                     l_hide = Tr(strings::ctx_hide_slide), l_del = Tr(strings::ctx_delete_slide),
-                     l_play = Tr(strings::ctx_present_from_here)](Point pos) {
-                      controller.Presentation().SetActiveSlide(i);
-                      ShowOfficeContextMenuAt(sorter_ctx, pos, pal, {}, {
-                          {.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { AddDefaultSlide(controller); }},
-                          {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.Presentation().DuplicateActiveSlide(); }},
-                          {.label = l_hide, .icon = IconKind::Close, .checked = is_hid,
-                           .on_select = [controller] { controller.Presentation().ToggleActiveSlideHidden(); }},
-                          {.is_divider = true},
-                          {.label = l_play, .icon = IconKind::Play, .on_select = [controller] {
-                            controller.Presentation().SetSlideSorterMode(false);
-                            controller.Presentation().SetPresenting(true);
-                          }},
-                          {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.Presentation().DeleteActiveSlide(); }},
-                      }, 200.0F);
-                    }));
-      }
-      grid_rows.Add(Row { std::move(row_cards) }.With(Spacing(16.0F)));
+    Views cards;
+    for (std::size_t i = 0; i < pres.slides.size(); ++i) {
+      const bool is_cur = (i == controller.Presentation().ActiveSlideIndex());
+      const auto& sl = pres.slides[i];
+      const std::string caption = std::to_string(i + 1) + ". " + (sl.title.empty() ? Tr(strings::ppt_slide) : sl.title);
+      cards.Add(
+          Column {
+            Canvas([doc_sp, i, labels](PaintContext& p, Size s) {
+              if (!doc_sp || !doc_sp->AsPresentation() || i >= doc_sp->AsPresentation()->slides.size()) return;
+              const auto& pr = *doc_sp->AsPresentation();
+              internal::PaintSlideContent(labels, p, *doc_sp, pr.slides[i], pr, {0.0F, 0.0F, s.width, s.height});
+            }).With(Frame{.width = 262.0F, .height = 146.0F}),
+            Row {
+              Text(caption)
+                  .LineLimit(1)
+                  .Overflow(TextOverflow::Ellipsis)
+                  .Style(TextStyle{Font::System(11.0F).WithWeight(is_cur ? FontWeight::SemiBold : FontWeight::Regular),
+                                   sl.hidden ? pal.danger : (is_cur ? pal.accent_ink : pal.ink_secondary),
+                                   sl.hidden ? TextDecoration::StrikeThrough : TextDecoration::None})
+                  .With(Grow()),
+            }.With(Frame{.height = 24.0F}, Padding(EdgeInsets::Symmetric(8.0F, 0.0F)),
+                   Background(pal.surface), CrossAlign(CrossAxisAlignment::Center)),
+          }.Key(i).With(
+              Frame{.width = 262.0F, .height = 170.0F},
+              Border(is_cur ? pal.accent : pal.border_strong, is_cur ? 2.5F : 1.0F),
+              CornerRadius(6.0F),
+              ClipChildren(),
+              CrossAlign(CrossAxisAlignment::Stretch),
+              PointerCursor(PointerCursorKind::Hand))
+              .OnClick([controller, i] {
+                controller.Presentation().SetActiveSlide(i);
+                controller.Presentation().SetSlideSorterMode(false);
+              })
+              .On<ViewEvents::ContextMenuRequested>(
+                  [sorter_ctx, pal, controller, i, is_hid = sl.hidden,
+                   l_new = Tr(strings::ctx_new_slide), l_dup = Tr(strings::ctx_dup_slide),
+                   l_hide = Tr(strings::ctx_hide_slide), l_del = Tr(strings::ctx_delete_slide),
+                   l_play = Tr(strings::ctx_present_from_here)](Point pos) {
+                    controller.Presentation().SetActiveSlide(i);
+                    ShowOfficeContextMenuAt(sorter_ctx, pos, pal, {}, {
+                        {.label = l_new, .icon = IconKind::SlidePlus, .on_select = [controller] { AddDefaultSlide(controller); }},
+                        {.label = l_dup, .icon = IconKind::Duplicate, .on_select = [controller] { controller.Presentation().DuplicateActiveSlide(); }},
+                        {.label = l_hide, .icon = IconKind::Close, .checked = is_hid,
+                         .on_select = [controller] { controller.Presentation().ToggleActiveSlideHidden(); }},
+                        {.is_divider = true},
+                        {.label = l_play, .icon = IconKind::Play, .on_select = [controller] {
+                          controller.Presentation().SetSlideSorterMode(false);
+                          controller.Presentation().SetPresenting(true);
+                        }},
+                        {.label = l_del, .icon = IconKind::Trash, .on_select = [controller] { controller.Presentation().DeleteActiveSlide(); }},
+                    }, 200.0F);
+                  }));
     }
-    return ScrollView(Column { std::move(grid_rows) }.With(Spacing(16.0F), Padding(24.0F)))
+    return ScrollView(Flow { std::move(cards) }.Key("office.ppt.sorter.grid").With(Spacing(16.0F), Padding(24.0F)))
         .With(Grow(), Background(pal.desk_bg), ScrollBar());
   }
 
@@ -2039,7 +2037,7 @@ View SlideStageView(OfficeController controller, bool editable) {
           const bool clear = (hex[0] == '\0');
           dots.Add(Column {}.With(
                        Frame{.width = 16.0F, .height = 16.0F},
-                       Background(clear ? Color::White() : ParseHexColor(hex, pal.accent)),
+                       Background(clear ? pal.surface : ParseHexColor(hex, pal.accent)),
                        Border(clear ? pal.danger : pal.border_strong, 1.0F),
                        CornerRadius(8.0F),
                        PointerCursor(PointerCursorKind::Hand))
@@ -2230,6 +2228,7 @@ View SlideNotesView(OfficeController controller, bool editable) {
       Frame{.height = 72.0F},
       Background(pal.surface),
       Border(pal.hairline, 1.0F),
+      ClipChildren(),
       CrossAlign(CrossAxisAlignment::Stretch));
 }
 

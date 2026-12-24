@@ -104,7 +104,9 @@ View SheetContentContainer(const BottomSheetContext& sheet, std::string title, s
           .OnClick([sheet] { sheet.Dismiss(); }),
     }.With(CrossAlign(CrossAxisAlignment::Center)),
     Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
-    std::move(body),
+    ScrollView(std::move(body))
+        .ScrollAxis(Axis::Vertical)
+        .With(Frame{.max_height = 420.0F}, ScrollBar()),
   }.With(
       Spacing(10.0F),
       Padding(EdgeInsets{.top = 6.0F, .right = 16.0F, .bottom = 18.0F, .left = 16.0F}),
@@ -115,7 +117,7 @@ View SheetContentContainer(const BottomSheetContext& sheet, std::string title, s
 View TouchActionTile(std::string label, IconKind icon, const OfficePalette& pal,
                      std::function<void()> on_tap, bool active = false) {
   return Row {
-    OfficeIcon(icon, active ? pal.accent_ink : pal.accent, 16.0F),
+    OfficeIcon(icon, active ? pal.accent_ink : pal.accent_ink, 16.0F),
     Text(std::move(label))
         .LineLimit(1)
         .Overflow(TextOverflow::Ellipsis)
@@ -147,7 +149,7 @@ View TouchListRow(std::string label, IconKind icon, const OfficePalette& pal,
                                  checked ? pal.accent_ink : pal.ink})
                 .With(Grow()));
   if (checked) {
-    items.Add(OfficeIcon(IconKind::Check, pal.accent, 14.0F));
+    items.Add(OfficeIcon(IconKind::Check, pal.accent_ink, 14.0F));
   }
   return Row { std::move(items) }.With(
       Frame{.height = 44.0F},
@@ -215,7 +217,7 @@ View FormatBottomSheetBody(BottomSheetContext sheet, OfficeController controller
         Column {}.With(
             Frame{.width = 28.0F, .height = 28.0F},
             Background(col),
-            Border(pal.hairline, 1.5F),
+            Border(pal.border_strong, 1.5F),
             CornerRadius(14.0F),
             TouchRipple(pal, true),
             PointerCursor(PointerCursorKind::Hand))
@@ -507,7 +509,7 @@ View FormatPopupCard(PopupContext ctx, OfficeController controller) {
         Column {}.With(
             Frame{.width = 24.0F, .height = 24.0F},
             Background(col),
-            Border(pal.hairline, 1.5F),
+            Border(pal.border_strong, 1.5F),
             CornerRadius(12.0F),
             TouchRipple(pal, true),
             PointerCursor(PointerCursorKind::Hand))
@@ -550,18 +552,22 @@ View FormatPopupCard(PopupContext ctx, OfficeController controller) {
     }.With(Spacing(6.0F)));
   }
 
-  return Column { std::move(body) }
+  return ScrollView(
+      Column { std::move(body) }.With(
+          Spacing(8.0F),
+          Padding(12.0F),
+          CrossAlign(CrossAxisAlignment::Stretch)))
+      .ScrollAxis(Axis::Vertical)
       .Key("office.mobile.popup.format")
       .With(
           PreventFocusChange{},
-          Frame{.width = 304.0F},
-          Spacing(8.0F),
-          Padding(12.0F),
+          Frame{.width = 304.0F, .max_height = 240.0F},
           Background(pal.surface),
           Border(pal.hairline, 1.0F),
           CornerRadius(14.0F),
-          Shadow{.color = Color::Rgb(15, 23, 42, 0.22F), .blur_radius = 18.0F},
-          CrossAlign(CrossAxisAlignment::Stretch));
+          ClipChildren(),
+          ScrollBar(),
+          Shadow{.color = Color::Rgb(15, 23, 42, 0.22F), .blur_radius = 18.0F});
 }
 
 [[huxerui::composable]]
@@ -619,18 +625,22 @@ View InsertPopupCard(PopupContext ctx, OfficeController controller) {
                       [controller, ctx] { controller.Presentation().AddTable(3, 3); ctx.Dismiss(); }),
     }.With(Spacing(6.0F)));
   }
-  return Column { std::move(body) }
+  return ScrollView(
+      Column { std::move(body) }.With(
+          Spacing(8.0F),
+          Padding(12.0F),
+          CrossAlign(CrossAxisAlignment::Stretch)))
+      .ScrollAxis(Axis::Vertical)
       .Key("office.mobile.popup.insert")
       .With(
           PreventFocusChange{},
-          Frame{.width = 296.0F},
-          Spacing(8.0F),
-          Padding(12.0F),
+          Frame{.width = 296.0F, .max_height = 240.0F},
           Background(pal.surface),
           Border(pal.hairline, 1.0F),
           CornerRadius(14.0F),
-          Shadow{.color = Color::Rgb(15, 23, 42, 0.22F), .blur_radius = 18.0F},
-          CrossAlign(CrossAxisAlignment::Stretch));
+          ClipChildren(),
+          ScrollBar(),
+          Shadow{.color = Color::Rgb(15, 23, 42, 0.22F), .blur_radius = 18.0F});
 }
 
 [[huxerui::composable]]
@@ -1059,6 +1069,7 @@ View FloatingContextPillBody(PopupContext ctx, OfficeController controller) {
           Background(pal.surface),
           Border(pal.border_strong, 1.0F),
           CornerRadius(20.0F),
+          ClipChildren(),
           Shadow{.color = Color::Rgb(15, 23, 42, 0.24F), .blur_radius = 16.0F});
 }
 
@@ -1340,7 +1351,7 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
                                    [controller, is_web] {
                                      controller.Word().SetLayoutMode(is_web ? WordLayoutMode::PageLayout : WordLayoutMode::WebFlow);
                                    });
-                       }, 74.0F));
+                       }, 92.0F));
   } else if (fmt == DocumentFormat::Xlsx) {
     bar.Add(MiniToggle("fx", pal, controller.Spreadsheet().ShowFormulaBar(), true, FontWeight::Bold,
                        FontSlant::Italic, TextDecoration::None,
@@ -1404,16 +1415,21 @@ View BuildMediumRibbonView(OfficeController controller, OfficeRibbonCallbacks ca
             ShowOfficeMenuPopup(popup, more_anchor, pal, std::move(opts), 210.0F, AnchorSide::Below);
           }));
 
-  return Row { std::move(bar) }
+  return ScrollView(
+      Row { std::move(bar) }.With(
+          Frame{.height = 40.0F},
+          Spacing(6.0F),
+          Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
+          CrossAlign(CrossAxisAlignment::Center)))
+      .ScrollAxis(Axis::Horizontal)
+      .FillViewport()
       .Key("office.ribbon.medium")
       .With(
           PreventFocusChange{},
           Frame{.height = 42.0F},
-          Spacing(6.0F),
-          Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
           Background(pal.surface),
           Border(pal.hairline, 1.0F),
-          CrossAlign(CrossAxisAlignment::Center));
+          ClipChildren());
 }
 
 [[huxerui::composable]]
@@ -1548,8 +1564,12 @@ View BuildCompactSearchBarView(OfficeController controller, std::function<void()
                 .OnSubmitted([controller] { controller.NextSearchMatch(); })
                 .With(query_handle, Grow())));
   if (!badge.empty()) {
-    top_items.Add(Text(badge).Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::Medium),
-                                              matches.empty() ? pal.ink_muted : pal.accent_ink}));
+    top_items.Add(Text(badge)
+                      .LineLimit(1)
+                      .Overflow(TextOverflow::Ellipsis)
+                      .Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::Medium),
+                                       matches.empty() ? pal.ink_muted : pal.accent_ink})
+                      .With(Frame{.max_width = 72.0F}));
   }
   top_items.Add(MiniIconToggle(IconKind::ChevronLeft, pal, false, !matches.empty(),
                                [controller] { controller.PrevSearchMatch(); }, 28.0F));
@@ -1750,7 +1770,7 @@ View BuildCompactFormulaBarView(OfficeController controller) {
                   })
                   .With(fx_input_handle, Grow())
                   .On<ViewEvents::FocusChanged>([fx_focused](bool focused) {
-                    if (focused) fx_focused = true;
+                    fx_focused = focused;
                   })),
         Row {
           OfficeIcon(IconKind::Check, Color::White(), 14.0F),

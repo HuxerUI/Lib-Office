@@ -74,6 +74,7 @@ private:
 
   SlideTextBox box_;
   Transform2D object_;
+  Color caret_color_;
   std::string text_;
   std::vector<Paragraph> paragraphs_;
   std::vector<std::pair<Rect, std::string>> links_;

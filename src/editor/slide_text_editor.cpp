@@ -64,9 +64,20 @@ Transform2D SlideTransform(Rect box, double degrees, bool flip_x, bool flip_y) {
 
 SlideTextLayout::SlideTextLayout(TextMeasurer& measurer, const SlideTextBox& box,
                                  std::span<const OfficeParagraph> paragraphs, Transform2D object_transform)
-    : box_(box), object_(object_transform) {
+    : box_(box), object_(object_transform), caret_color_(box.style.foreground) {
   const OfficeParagraph empty;
   if (paragraphs.empty()) paragraphs = std::span(&empty, 1);
+  for (const auto& p : paragraphs) {
+    bool found_color = false;
+    for (const auto& r : p.runs) {
+      if (!r.color_rgb.empty()) {
+        caret_color_ = ParseHexColor(r.color_rgb, box.style.foreground);
+        found_color = true;
+        break;
+      }
+    }
+    if (found_color) break;
+  }
   float y = box.bounds.y;
   std::size_t ordinal = 1;
   TextOffset start = 0;
@@ -138,21 +149,22 @@ void SlideTextLayout::Paint(PaintContext& paint) const {
     for (std::size_t i = 0; i < lines.size(); ++i) {
       const auto& line = lines[i];
       const Point origin{p.origin.x + p.line_offsets[i].x, p.origin.y + p.line_offsets[i].y};
-      paint.PushClip({p.origin.x, origin.y + line.bounds.y, std::max(box_.bounds.width, line.bounds.width),
-                      line.bounds.height});
+      const float clip_x = std::min(p.origin.x, origin.x + line.bounds.x);
+      const float clip_right = std::max(p.origin.x + box_.bounds.width, origin.x + line.bounds.x + line.bounds.width);
+      paint.PushClip({clip_x, origin.y + line.bounds.y, std::max(0.0F, clip_right - clip_x), line.bounds.height});
       paint.DrawText(origin, p.layout);
       paint.PopClip();
     }
   }
   if (composition) {
     for (auto rect : RangeRects(*composition)) {
-      paint.DrawRect({rect.x, rect.y + rect.height - 1, rect.width, 1}, box_.style.foreground);
+      paint.DrawRect({rect.x, rect.y + rect.height - 1, rect.width, 1}, caret_color_);
     }
   }
   if (selection && selection->IsCollapsed() && show_caret) {
     auto rect = CaretRect({selection->active, selection->affinity});
     rect.width = std::max(rect.width, 1.5F);
-    paint.DrawRect(rect, box_.style.foreground);
+    paint.DrawRect(rect, caret_color_);
   }
   paint.PopTransform();
   paint.PopClip();
