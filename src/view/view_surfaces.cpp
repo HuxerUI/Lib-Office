@@ -283,7 +283,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
     dismiss_mini();
     *mini_layer = mini_popup.ShowAt(pos, [pal, controller, copy_to_clip](PopupContext ctx) -> View {
       const OfficeRun run_st = TextFormatActions(controller).ActiveRun();
-      return OfficePopoverShell(
+      return OfficeAdaptivePopoverShell(
           Row {
             MiniToggle("B", pal, run_st.bold, true, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
                        [controller] { TextFormatActions(controller).Toggle(TextToggle::Bold); }),
@@ -319,7 +319,7 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
                              ctx.Dismiss();
                            }, 24.0F),
           }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 3.0F)), CrossAlign(CrossAxisAlignment::Center)),
-          362.0F, pal).With(PreventFocusChange{});
+          0.0F, pal, 420.0F).Key("office.selection_mini_bar").With(PreventFocusChange{});
     }, PopupOptions{.dismiss_on_outside_press = false});
   };
 

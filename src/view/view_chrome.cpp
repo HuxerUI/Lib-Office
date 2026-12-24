@@ -296,8 +296,63 @@ View OfficePopoverShell(View content, float width, const OfficePalette& pal) {
       Background(pal.surface),
       Border(pal.border_strong, 1.0F),
       CornerRadius(7.0F),
+      ClipChildren(),
       Shadow{.color = Color::Rgb(15, 23, 42, 0.14F), .blur_radius = 14.0F},
       CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+View OfficeAdaptivePopoverShell(View content, float min_width, const OfficePalette& pal, float max_width) {
+  return Column { std::move(content) }.With(
+      Frame{.min_width = min_width, .max_width = std::max(min_width, max_width)},
+      Padding(5.0F),
+      Background(pal.surface),
+      Border(pal.border_strong, 1.0F),
+      CornerRadius(7.0F),
+      ClipChildren(),
+      Shadow{.color = Color::Rgb(15, 23, 42, 0.14F), .blur_radius = 14.0F},
+      CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+class OfficeMenuRowLayout final : public Layout<OfficeMenuRowLayout> {
+public:
+  using Layout::Layout;
+
+  static LayoutResult Measure(LayoutContext& context, ViewNode& node, Constraints constraints) {
+    const Constraints loose = constraints.Loose();
+    if (node.ChildCount() == 1) {
+      ViewNode& content = node.ChildAt(0);
+      const Size content_size = context.Measure(content, loose);
+      const Size size = constraints.Constrain(content_size);
+      LayoutResult result;
+      result.Place(content, {0.0F, (size.height - content_size.height) * 0.5F});
+      result.SetSize(size);
+      return result;
+    }
+    ViewNode& content = node.ChildAt(0);
+    ViewNode& trailing = node.ChildAt(1);
+    const Size trailing_size = context.Measure(trailing, loose);
+    const float spacing = node.Spacing();
+    Constraints content_constraints = loose;
+    if (content_constraints.HasBoundedWidth()) {
+      content_constraints.max_width = std::max(0.0F, content_constraints.max_width - trailing_size.width - spacing);
+    }
+    const Size content_size = context.Measure(content, content_constraints);
+    const Size size = constraints.Constrain({
+        content_size.width + spacing + trailing_size.width,
+        std::max(content_size.height, trailing_size.height),
+    });
+    LayoutResult result;
+    result.Place(content, {0.0F, (size.height - content_size.height) * 0.5F});
+    result.Place(trailing, {std::max(0.0F, size.width - trailing_size.width), (size.height - trailing_size.height) * 0.5F});
+    result.SetSize(size);
+    return result;
+  }
+};
+
+static View OfficeMenuDivider(const OfficePalette& pal, float inset_x) {
+  return Column {
+    Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline)),
+  }.With(Padding(EdgeInsets::Symmetric(inset_x, 3.0F)), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 static View BuildOfficeMenuRows(const PopupContext& ctx, const OfficePalette& pal,
@@ -306,48 +361,57 @@ static View BuildOfficeMenuRows(const PopupContext& ctx, const OfficePalette& pa
   for (std::size_t i = 0; i < options.size(); ++i) {
     const auto& opt = options[i];
     if (opt.is_divider) {
-      rows.Add(Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline))
-                   .With(Padding(EdgeInsets::Symmetric(6.0F, 3.0F))));
+      rows.Add(OfficeMenuDivider(pal, 6.0F));
       continue;
     }
-    Views line;
+    Views leading;
     if (opt.icon.has_value()) {
-      line.Add(OfficeIcon(*opt.icon, opt.checked ? pal.accent : pal.ink_secondary, 14.0F));
+      leading.Add(OfficeIcon(*opt.icon, opt.checked ? pal.accent_ink : pal.ink_secondary, 14.0F));
     }
     if (opt.subtitle.empty()) {
-      line.Add(Text(opt.label)
-                   .LineLimit(1)
-                   .Overflow(TextOverflow::Ellipsis)
-                   .Style(TextStyle{
-                       Font::System(12.0F).WithWeight(opt.checked ? FontWeight::SemiBold : FontWeight::Regular),
-                       opt.checked ? pal.accent_ink : pal.ink})
-                   .With(Grow()));
+      leading.Add(Text(opt.label)
+                      .LineLimit(1)
+                      .Overflow(TextOverflow::Ellipsis)
+                      .Style(TextStyle{
+                          Font::System(12.0F).WithWeight(opt.checked ? FontWeight::SemiBold : FontWeight::Regular),
+                          opt.checked ? pal.accent_ink : pal.ink}));
     } else {
-      line.Add(Column {
+      leading.Add(Column {
         Text(opt.label)
             .LineLimit(1)
+            .Overflow(TextOverflow::Ellipsis)
             .Style(TextStyle{
                 Font::System(12.0F).WithWeight(opt.checked ? FontWeight::SemiBold : FontWeight::Medium),
                 opt.checked ? pal.accent_ink : pal.ink}),
         Text(opt.subtitle)
             .LineLimit(1)
+            .Overflow(TextOverflow::Ellipsis)
             .Style(TextStyle{Font::System(10.0F), pal.ink_muted}),
-      }.With(Grow(), Spacing(1.0F), CrossAlign(CrossAxisAlignment::Stretch)));
+      }.With(Spacing(1.0F), CrossAlign(CrossAxisAlignment::Start)));
     }
+    View leading_view = Row { std::move(leading) }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center));
+
+    Views trailing;
     if (!opt.shortcut.empty()) {
-      line.Add(Text(opt.shortcut)
-                   .Style(TextStyle{Font::System(10.5F), pal.ink_muted}));
+      trailing.Add(Text(opt.shortcut)
+                       .LineLimit(1)
+                       .Style(TextStyle{Font::System(10.5F), pal.ink_muted}));
     }
     if (opt.checked) {
-      line.Add(OfficeIcon(IconKind::Check, pal.accent, 13.0F));
+      trailing.Add(OfficeIcon(IconKind::Check, pal.accent_ink, 13.0F));
     }
+
     const float row_h = opt.subtitle.empty() ? 28.0F : 40.0F;
+    Views row_parts;
+    row_parts.Add(std::move(leading_view));
+    if (trailing.Size() > 0) {
+      row_parts.Add(Row { std::move(trailing) }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)));
+    }
     rows.Add(
-        Row { std::move(line) }.With(
+        OfficeMenuRowLayout(std::move(row_parts)).With(
             Frame{.height = row_h},
-            Spacing(8.0F),
+            Spacing(12.0F),
             Padding(EdgeInsets::Symmetric(9.0F, 0.0F)),
-            CrossAlign(CrossAxisAlignment::Center),
             Background(opt.checked ? pal.accent_soft : Color::Transparent()),
             CornerRadius(4.0F),
             PointerCursor(PointerCursorKind::Hand))
@@ -364,7 +428,12 @@ void ShowOfficeMenuPopup(const PopupHandle& popup, const ViewHandle& anchor, con
                          AnchorSide side) {
   auto shared_opts = std::make_shared<std::vector<OfficeMenuOption>>(std::move(options));
   popup.Show(anchor, [pal, shared_opts, width](PopupContext ctx) -> View {
-    return OfficePopoverShell(BuildOfficeMenuRows(ctx, pal, *shared_opts), width, pal);
+    return OfficeAdaptivePopoverShell(
+               ScrollView(BuildOfficeMenuRows(ctx, pal, *shared_opts))
+                   .ScrollAxis(Axis::Vertical)
+                   .With(Frame{.max_height = 500.0F}, ScrollBar()),
+               width, pal)
+        .Key("office.menu_popup");
   }, PopupOptions{.placement = {side, AnchorAlignment::Start}, .gap = 4.0F});
 }
 
@@ -377,13 +446,14 @@ void ShowOfficeContextMenuAt(const PopupHandle& popup, Point window_pos, const O
     Views body;
     if (shared_mini && *shared_mini) {
       body.Add((*shared_mini)(ctx));
-      body.Add(Column {}.With(Frame{.height = 1.0F}, Background(pal.hairline))
-                   .With(Padding(EdgeInsets::Symmetric(4.0F, 3.0F))));
+      body.Add(OfficeMenuDivider(pal, 4.0F));
     }
-    body.Add(BuildOfficeMenuRows(ctx, pal, *shared_opts));
-    return OfficePopoverShell(
+    body.Add(ScrollView(BuildOfficeMenuRows(ctx, pal, *shared_opts))
+                 .ScrollAxis(Axis::Vertical)
+                 .With(Frame{.max_height = 480.0F}, ScrollBar()));
+    return OfficeAdaptivePopoverShell(
         Column { std::move(body) }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)),
-        width, pal);
+        width, pal).Key("office.context_menu");
   }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 2.0F});
 }
 

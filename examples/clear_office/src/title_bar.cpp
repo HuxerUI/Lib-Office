@@ -164,10 +164,12 @@ struct MenuRows {
     auto image = Image(std::move(icon)).Fit(ImageFit::Contain);
     if (tint) image = std::move(image).Tint(palette.ink_secondary);
     const float size = touch ? (tint ? 17.0F : 19.0F) : 15.0F;
+    View label_view = Text(std::move(label)).LineLimit(1).Overflow(TextOverflow::Ellipsis)
+        .Style(TextStyle{Font::System(touch ? 13.0F : 12.0F), palette.ink});
+    if (touch) label_view = std::move(label_view).With(Grow());
     View row = Row {
       std::move(image).With(Frame{.width = size, .height = size}),
-      Text(std::move(label)).LineLimit(1).Overflow(TextOverflow::Ellipsis)
-          .Style(TextStyle{Font::System(touch ? 13.0F : 12.0F), palette.ink}).With(Grow()),
+      std::move(label_view),
     }.With(Spacing(touch ? 10.0F : 8.0F),
            Padding(EdgeInsets::Symmetric(10.0F, touch ? 0.0F : 7.0F)),
            CrossAlign(CrossAxisAlignment::Center),
@@ -435,12 +437,13 @@ View DesktopTitleBar(DocumentActions actions, ShellPanels panels, ShellPalette p
               Views items;
               MenuRows{ctx, pal, false}.AddDocuments(items, actions);
               return Column { std::move(items) }.With(
-                  Frame{.width = 216.0F},
+                  Frame{.min_width = 216.0F, .max_width = 320.0F},
                   Spacing(2.0F),
                   Padding(6.0F),
                   Background(pal.surface),
                   Border(pal.border, 1.0F),
                   CornerRadius(8.0F),
+                  ClipChildren(),
                   Shadow{.color = Color::Rgb(15, 23, 42, 0.18F), .blur_radius = 16.0F},
                   CrossAlign(CrossAxisAlignment::Stretch));
             },

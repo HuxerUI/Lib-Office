@@ -4701,6 +4701,102 @@ void TestTouchDownCancelNeverTriggersClickAcrossSurfaces() {
   }
 }
 
+void AssertMenuDescendantsInsideShell(UiTest& ui, const char* shell_key, float max_expected_width) {
+  const auto shell_q = ui.Find(UiSelector::Key(shell_key));
+  REQUIRE(shell_q.Exists());
+  const Rect shell = shell_q.One().bounds;
+  CAPTURE(shell_key, shell.x, shell.y, shell.width, shell.height);
+  CHECK(shell.width > 100.0F);
+  CHECK(shell.width <= max_expected_width);
+  CHECK(shell.height <= 560.0F);
+  const auto descendants = shell_q.Find(UiSelector::Enabled(true)).All();
+  REQUIRE(!descendants.empty());
+  for (const UiNodeInfo& node : descendants) {
+    if (!node.participates_in_layout || node.bounds.width <= 0.0F || node.bounds.height <= 0.0F) continue;
+    CAPTURE(node.type, node.bounds.x, node.bounds.y, node.bounds.width, node.bounds.height);
+    // Every laid-out child (including mini-toolbar hover targets) must stay strictly inside the 1px border horizontally.
+    CHECK(node.bounds.x >= shell.x + 1.0F - 0.05F);
+    CHECK(node.bounds.x + node.bounds.width <= shell.x + shell.width - 1.0F + 0.05F);
+  }
+}
+
+void SendRightClickAt(UiTest& ui, Point pt) {
+  ui.SendPointer({.type = PointerEventType::Down,
+                  .pointer_id = 1,
+                  .position = pt,
+                  .changed_button = PointerButton::Secondary,
+                  .pressed_buttons = PointerButton::Secondary});
+  ui.SendPointer({.type = PointerEventType::Up,
+                  .pointer_id = 1,
+                  .position = pt,
+                  .changed_button = PointerButton::Secondary});
+  ui.PumpAndSettle();
+}
+
+void TestContextMenuBoundsContainmentAcrossFormats() {
+  // 1. Word paragraph context menu (10-button mini-toolbar must never overflow right border)
+  {
+    auto doc = OfficeDocument::CreateWord("Paragraph context menu layout verification");
+    session.Load(std::move(doc));
+    session.ResetZoom();
+    REQUIRE(session.Word().InsertParagraphAfter(0));
+    REQUIRE(session.Word().EditParagraphText(1, "Second paragraph for right-click target."));
+    Application app(Workspace);
+    UiTest ui(app, {.viewport = {1200, 820}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    SendRightClickAt(ui, {540.0F, 300.0F});
+    AssertMenuDescendantsInsideShell(ui, "office.context_menu", 340.0F);
+    // Also verify the mini-toolbar actually caused adaptive expansion (>= 280dp) instead of clipping at 266dp.
+    const Rect shell = ui.Find(UiSelector::Key("office.context_menu")).One().bounds;
+    CHECK(shell.width >= 280.0F);
+    ui.PressKey(Key::Escape);
+    ui.Pump();
+  }
+
+  // 2. Word table cell context menu
+  {
+    auto doc = OfficeDocument::CreateWord("Table context menu test");
+    session.Load(std::move(doc));
+    session.ResetZoom();
+    REQUIRE(session.Word().InsertTable(2, 2));
+    Application app(Workspace);
+    UiTest ui(app, {.viewport = {1200, 820}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    SendRightClickAt(ui, {460.0F, 360.0F});
+    AssertMenuDescendantsInsideShell(ui, "office.context_menu", 340.0F);
+    ui.PressKey(Key::Escape);
+    ui.Pump();
+  }
+
+  // 3. Excel cell context menu
+  {
+    auto doc = OfficeDocument::CreateWorkbook("Sheet1");
+    session.Load(std::move(doc));
+    session.ResetZoom();
+    Application app(Workspace);
+    UiTest ui(app, {.viewport = {1200, 820}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    SendRightClickAt(ui, {300.0F, 320.0F});
+    AssertMenuDescendantsInsideShell(ui, "office.context_menu", 320.0F);
+    ui.PressKey(Key::Escape);
+    ui.Pump();
+  }
+
+  // 4. Presentation stage element context menu
+  {
+    auto doc = OfficeDocument::CreatePresentation("StageMenu");
+    session.Load(std::move(doc));
+    session.ResetZoom();
+    Application app(Workspace);
+    UiTest ui(app, {.viewport = {1200, 820}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    SendRightClickAt(ui, {620.0F, 360.0F});
+    AssertMenuDescendantsInsideShell(ui, "office.context_menu", 320.0F);
+    ui.PressKey(Key::Escape);
+    ui.Pump();
+  }
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -4740,3 +4836,4 @@ TEST_CASE("UI: Mobile Stage B pinch-zoom HUD, touch pan, LongPress floating pill
 TEST_CASE("UI: Mobile keyboard accessory bar, anchored popups, and Compact DrawerLayout format switching", "[ui][responsive][ime]") { TestMobileKeyboardAccessoryBarAndDrawerSwitchUi(); }
 TEST_CASE("UI: Pinch zoom preserves viewport center anchor across Word, Excel, and PPT", "[ui][responsive][zoom_anchor]") { TestZoomPreservesViewportAnchorAcrossWordExcelAndPptUi(); }
 TEST_CASE("UI: Touch Down->Cancel never triggers clicks across Word, Excel, PPT, tabs, and thumbnails", "[ui][gestures][regression]") { TestTouchDownCancelNeverTriggersClickAcrossSurfaces(); }
+TEST_CASE("UI: Context menu children stay strictly inside adaptive shell bounds across Word, Excel, and PPT", "[ui][menu][regression]") { TestContextMenuBoundsContainmentAcrossFormats(); }

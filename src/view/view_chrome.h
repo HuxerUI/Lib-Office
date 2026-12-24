@@ -103,6 +103,9 @@ View OfficeIcon(IconKind kind, Color color, float size = 16.0F);
 
 View OfficePopoverShell(View content, float width, const OfficePalette& pal);
 
+View OfficeAdaptivePopoverShell(View content, float min_width, const OfficePalette& pal,
+                                float max_width = 420.0F);
+
 void ShowOfficeMenuPopup(const PopupHandle& popup, const ViewHandle& anchor,
                          const OfficePalette& pal, std::vector<OfficeMenuOption> options,
                          float width = 200.0F, AnchorSide side = AnchorSide::Below);
