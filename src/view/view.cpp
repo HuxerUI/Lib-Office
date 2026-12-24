@@ -96,7 +96,7 @@ View BuildExpandedSearchBarView(OfficeController controller, std::function<void(
                 controller.SetSearchQuery(v.text, controller.ActiveSearchOptions());
               })
               .OnSubmitted([controller] { controller.NextSearchMatch(); })
-              .With(Frame{.width = 180.0F})),
+              .With(Frame{.width = 148.0F})),
     MiniToggle("Aa", pal, cur_opts.case_sensitive, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
                [toggle] { toggle(&SearchOptions::case_sensitive); }, 26.0F),
     MiniToggle("W", pal, cur_opts.whole_word, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
@@ -106,8 +106,12 @@ View BuildExpandedSearchBarView(OfficeController controller, std::function<void(
     MiniToggle("*?", pal, cur_opts.use_wildcards, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
                [toggle] { toggle(&SearchOptions::use_wildcards); }, 26.0F),
     MiniToggle(Tr(strings::grp_comments), pal, cur_opts.search_comments, true, FontWeight::Medium, FontSlant::Normal,
-               TextDecoration::None, [toggle] { toggle(&SearchOptions::search_comments); }, 76.0F),
-    Text(badge).Style(TextStyle{Font::System(11.0F), matches.empty() ? pal.ink_muted : pal.accent_ink}),
+               TextDecoration::None, [toggle] { toggle(&SearchOptions::search_comments); }, 64.0F),
+    Text(badge)
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis)
+        .Style(TextStyle{Font::System(11.0F), matches.empty() ? pal.ink_muted : pal.accent_ink})
+        .With(Frame{.max_width = 76.0F}),
     MiniIconToggle(IconKind::ChevronLeft, pal, false, !matches.empty(), [controller] { controller.PrevSearchMatch(); }, 22.0F),
     MiniIconToggle(IconKind::ChevronRight, pal, false, !matches.empty(), [controller] { controller.NextSearchMatch(); }, 22.0F),
     Column {}.With(Frame{.width = 1.0F, .height = 18.0F}, Background(pal.hairline)),
@@ -115,7 +119,7 @@ View BuildExpandedSearchBarView(OfficeController controller, std::function<void(
           TextField(replace_val)
               .Placeholder(Tr(strings::replace_placeholder))
               .OnChanged([replace_val](const TextEditingValue& v) { replace_val = v; })
-              .With(Frame{.width = 155.0F})),
+              .With(Frame{.width = 128.0F})),
     MiniToggle(Tr(strings::replace_one), pal, false, !query_val->text.empty() && !matches.empty(), FontWeight::Medium,
                FontSlant::Normal, TextDecoration::None,
                [controller, query_val, replace_val, replaced_count] {
@@ -124,7 +128,7 @@ View BuildExpandedSearchBarView(OfficeController controller, std::function<void(
                      replaced_count = std::size_t{1};
                    }
                  }
-               }, 54.0F),
+               }, 52.0F),
     MiniToggle(Tr(strings::replace_all), pal, false, !query_val->text.empty(), FontWeight::Medium,
                FontSlant::Normal, TextDecoration::None,
                [controller, query_val, replace_val, replaced_count] {
@@ -132,19 +136,20 @@ View BuildExpandedSearchBarView(OfficeController controller, std::function<void(
                    replaced_count = controller.ReplaceAll(
                        query_val->text, replace_val->text, controller.ActiveSearchOptions());
                  }
-               }, 78.0F),
-    MiniIconToggle(IconKind::Close, pal, false, true, close_search, 22.0F),
+               }, 72.0F),
     Text(comment_hit ? matches[active].snippet : std::string{})
         .LineLimit(1)
         .Overflow(TextOverflow::Ellipsis)
         .Style(TextStyle{Font::System(11.0F), pal.ink_secondary})
         .With(Grow()),
-  }.With(
+    MiniIconToggle(IconKind::Close, pal, false, true, close_search, 22.0F).Key("office.search.close"),
+  }.Key("office.search.bar").With(
       Frame{.height = 36.0F},
-      Spacing(6.0F),
-      Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
+      Spacing(5.0F),
+      Padding(EdgeInsets::Symmetric(10.0F, 0.0F)),
       Background(pal.surface),
       Border(pal.hairline, 1.0F),
+      ClipChildren(),
       CrossAlign(CrossAxisAlignment::Center))
       .On<ViewEvents::BackRequested>(close_search)
       .On<ViewEvents::KeyIntercept>([close_search](const KeyEvent& ev) {
@@ -363,10 +368,15 @@ View BuildExpandedStatusBarView(OfficeController controller) {
                                  : pal.accent_ink}),
     }.With(Spacing(5.0F), CrossAlign(CrossAxisAlignment::Center)),
     Row {
-      Text(left_summary).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
+      Text(left_summary)
+          .LineLimit(1)
+          .Overflow(TextOverflow::Ellipsis)
+          .Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
     }.With(wc_anchor,
+           Grow(),
            Padding(EdgeInsets::Symmetric(6.0F, 2.0F)),
            CornerRadius(3.0F),
+           ClipChildren(),
            PointerCursor(fmt == DocumentFormat::Docx ? PointerCursorKind::Hand : PointerCursorKind::Default))
         .OnClick([fmt, popup, wc_anchor, pal, st, n_pages, n_comments, n_revs,
                   t_wc = Tr(strings::word_count_title), l_pg = Tr(strings::word_count_pages),
@@ -396,14 +406,14 @@ View BuildExpandedStatusBarView(OfficeController controller) {
                 210.0F, pal);
           }, PopupOptions{.placement = {AnchorSide::Above, AnchorAlignment::Start}, .gap = 6.0F});
         }),
-    Spacer(),
     Row { std::move(right_items) }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)),
-  }.With(
+  }.Key("office.status.bar").With(
       Frame{.height = 26.0F},
       Spacing(12.0F),
       Padding(EdgeInsets::Symmetric(12.0F, 0.0F)),
       Background(pal.chrome_bg),
       Border(pal.hairline, 1.0F),
+      ClipChildren(),
       CrossAlign(CrossAxisAlignment::Center));
 }
 

@@ -1225,7 +1225,7 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
           {.is_divider = true},
           {.label = l_cw, .icon = IconKind::LineSpacing, .on_select = [ctx_popup, pal, controller, col, pos] {
             ctx_popup.ShowAt(pos, [controller, pal, col](PopupContext ctx) -> View {
-              return OfficePopoverShell(RowColSizePopoverBody(controller, pal, ctx, false, col), 248.0F, pal);
+              return OfficePopoverShell(RowColSizePopoverBody(controller, pal, ctx, false, col), 264.0F, pal);
             }, PopupOptions{});
           }},
           {.label = l_af, .icon = IconKind::Grid, .on_select = [controller, col] { controller.Spreadsheet().AutoFitSheetColumn(col); }},
@@ -1309,7 +1309,7 @@ View SpreadsheetGridView(OfficeController controller, SpreadsheetViewOptions opt
         {.is_divider = true},
         {.label = l_fmt_cells, .icon = IconKind::Palette, .on_select = [ctx_popup, pal, controller, pos] {
           ctx_popup.ShowAt(pos, [controller, pal](PopupContext ctx) -> View {
-            return OfficePopoverShell(CellFormatPopoverBody(controller, pal, ctx), 296.0F, pal);
+            return OfficePopoverShell(CellFormatPopoverBody(controller, pal, ctx), 320.0F, pal);
           }, PopupOptions{});
         }},
         {.label = l_cmt, .icon = IconKind::Comment, .on_select = [ctx_popup, pal, controller, pos] {

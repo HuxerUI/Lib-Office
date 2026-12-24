@@ -101,6 +101,7 @@ OfficePalette PaletteFor(DocumentFormat fmt, OfficeThemeMode mode) {
     p.ink_secondary = Color::Rgb(178, 190, 208);
     p.ink_muted = Color::Rgb(126, 139, 160);
     p.ink_disabled = Color::Rgb(84, 96, 116);
+    p.danger = Color::Rgb(248, 113, 113);
     if (fmt == DocumentFormat::Xlsx) {
       p.accent_soft = Color::Rgb(26, 62, 46);
       p.accent_border = Color::Rgb(54, 138, 96);
@@ -485,13 +486,15 @@ void ShowFontFamilyPopup(const PopupHandle& popup, const ViewHandle& anchor, con
           Row {
             Text(f.label)
                 .LineLimit(1)
+                .Overflow(TextOverflow::Ellipsis)
                 .Style(TextStyle{MakeRunFont(fid, 12.5F, active ? FontWeight::SemiBold : FontWeight::Regular, FontSlant::Normal),
                                  active ? pal.accent_ink : pal.ink})
                 .With(Grow()),
-            active ? OfficeIcon(IconKind::Check, pal.accent, 13.0F)
+            active ? OfficeIcon(IconKind::Check, pal.accent_ink, 13.0F)
                    : View(Column {}.With(Frame{.width = 13.0F})),
           }.With(
               Frame{.height = 27.0F},
+              Spacing(6.0F),
               Padding(EdgeInsets::Symmetric(9.0F, 0.0F)),
               CrossAlign(CrossAxisAlignment::Center),
               Background(active ? pal.accent_soft : Color::Transparent()),
@@ -614,7 +617,7 @@ void ShowOfficeColorPopup(const PopupHandle& popup, const ViewHandle& anchor, co
             p.DrawBorder(r, br, StrokeStyle{.width = 1.0F}, CornerRadii{2.0F});
           }).With(Frame{.width = 14.0F, .height = 14.0F}),
           Text(clear_label).Style(TextStyle{Font::System(11.5F), pal.ink}).With(Grow()),
-          current_hex.empty() ? OfficeIcon(IconKind::Check, pal.accent, 12.0F)
+          current_hex.empty() ? OfficeIcon(IconKind::Check, pal.accent_ink, 12.0F)
                               : View(Column {}.With(Frame{.width = 12.0F})),
         }.With(
             Frame{.height = 26.0F},
@@ -662,7 +665,7 @@ void ShowOfficeColorPopup(const PopupHandle& popup, const ViewHandle& anchor, co
           Column {}.With(
               Frame{.width = 18.0F, .height = 18.0F},
               Background(ParseHexColor(hs, Color::White())),
-              Border(sel ? pal.accent : Color::Rgb(198, 205, 214), sel ? 2.0F : 0.75F),
+              Border(sel ? pal.accent : pal.border_strong, sel ? 2.0F : 0.75F),
               CornerRadius(2.5F),
               PointerCursor(PointerCursorKind::Hand))
               .OnClick([ctx, on_pick, hs] {
@@ -723,12 +726,16 @@ void ShowSlideLayoutPopup(const PopupHandle& popup, const ViewHandle& anchor, co
                       CornerRadius(3.0F)),
               Text(labels[idx])
                   .LineLimit(1)
+                  .Overflow(TextOverflow::Ellipsis)
+                  .Align(TextAlign::Center)
                   .Style(TextStyle{Font::System(10.0F), active ? pal.accent_ink : pal.ink_secondary}),
             }.With(
+                Frame{.width = 90.0F},
                 Spacing(3.0F),
                 Padding(4.0F),
                 Background(active ? pal.accent_soft : Color::Transparent()),
                 CornerRadius(4.0F),
+                ClipChildren(),
                 CrossAlign(CrossAxisAlignment::Center),
                 PointerCursor(PointerCursorKind::Hand))
                 .OnClick([ctx, on_pick, id] {
@@ -738,7 +745,8 @@ void ShowSlideLayoutPopup(const PopupHandle& popup, const ViewHandle& anchor, co
       }
       grid_rows.Add(Row { std::move(row) }.With(Spacing(6.0F)));
     }
-    return OfficePopoverShell(Column { std::move(grid_rows) }.With(Spacing(6.0F), Padding(4.0F)), 278.0F, pal);
+    return OfficePopoverShell(Column { std::move(grid_rows) }.With(Spacing(6.0F), Padding(4.0F)), 304.0F, pal)
+        .Key("office.slide_layout_popup");
   }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
 }
 
@@ -786,17 +794,18 @@ View RibbonGroup(View content, std::string title, const OfficePalette& pal, bool
       Column {
         Row { std::move(content) }.With(Grow(), CrossAlign(CrossAxisAlignment::Center)),
         Text(std::move(title))
+            .LineLimit(1)
             .Align(TextAlign::Center)
             .Style(TextStyle{Font::System(10.0F), pal.ink_muted}),
       }.With(
           Padding(EdgeInsets{.top = 2.0F, .right = 8.0F, .bottom = 2.0F, .left = 8.0F}),
           CrossAlign(CrossAxisAlignment::Center)));
   if (divider) {
-    out.Add(Column {}.With(
-        Frame{.width = 1.0F, .height = 58.0F},
-        Background(pal.hairline)));
+    out.Add(Column {
+      Column {}.With(Frame{.width = 1.0F, .height = 58.0F}, Background(pal.hairline)),
+    }.With(MainAlign(MainAxisAlignment::Center)));
   }
-  return Row { std::move(out) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(out) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 View FlatToolBtn(View icon, std::string label, const OfficePalette& pal, bool active, bool enabled,
@@ -809,7 +818,7 @@ View FlatToolBtn(View icon, std::string label, const OfficePalette& pal, bool ac
   if (show_caret) {
     lbl_row.Add(OfficeIcon(IconKind::ChevronDown, fg, 9.0F));
   }
-  return Column {
+  View btn = Column {
     std::move(icon),
     Row { std::move(lbl_row) }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),
   }.With(
@@ -821,35 +830,42 @@ View FlatToolBtn(View icon, std::string label, const OfficePalette& pal, bool ac
       Background(active ? pal.accent_soft : Color::Transparent()),
       Border(active ? pal.accent_border : Color::Transparent(), 1.0F),
       CornerRadius(5.0F),
-      PointerCursor(enabled ? PointerCursorKind::Hand : PointerCursorKind::Default))
-      .OnClick([enabled, cb = std::move(on_click)] {
-        if (enabled && cb) cb();
-      });
+      PointerCursor(enabled ? PointerCursorKind::Hand : PointerCursorKind::Default));
+  if (enabled) {
+    btn = std::move(btn).OnClick(std::move(on_click));
+  }
+  return btn;
 }
 
 View MiniToggle(std::string label, const OfficePalette& pal, bool active, bool enabled,
                 FontWeight weight, FontSlant slant, TextDecoration deco,
                 std::function<void()> on_click, float width) {
   const Color fg = !enabled ? pal.ink_disabled : (active ? pal.accent_ink : pal.ink);
-  return Row {
-    Text(std::move(label)).Style(TextStyle{Font::System(11.5F).WithWeight(weight).WithSlant(slant), fg, deco}),
+  View btn = Row {
+    Text(std::move(label))
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis)
+        .Style(TextStyle{Font::System(11.5F).WithWeight(weight).WithSlant(slant), fg, deco}),
   }.With(
       Frame{.width = width, .height = 24.0F},
+      Padding(EdgeInsets::Symmetric(2.0F, 0.0F)),
       MainAlign(MainAxisAlignment::Center),
       CrossAlign(CrossAxisAlignment::Center),
       Background(active ? pal.accent_soft : Color::Transparent()),
       Border(active ? pal.accent_border : Color::Transparent(), 1.0F),
       CornerRadius(4.0F),
-      PointerCursor(enabled ? PointerCursorKind::Hand : PointerCursorKind::Default))
-      .OnClick([enabled, cb = std::move(on_click)] {
-        if (enabled && cb) cb();
-      });
+      ClipChildren(),
+      PointerCursor(enabled ? PointerCursorKind::Hand : PointerCursorKind::Default));
+  if (enabled) {
+    btn = std::move(btn).OnClick(std::move(on_click));
+  }
+  return btn;
 }
 
 View MiniIconToggle(IconKind icon, const OfficePalette& pal, bool active, bool enabled,
                     std::function<void()> on_click, float width) {
   const Color fg = !enabled ? pal.ink_disabled : (active ? pal.accent_ink : pal.ink_secondary);
-  return Row {
+  View btn = Row {
     OfficeIcon(icon, fg, 14.0F),
   }.With(
       Frame{.width = width, .height = 24.0F},
@@ -858,10 +874,11 @@ View MiniIconToggle(IconKind icon, const OfficePalette& pal, bool active, bool e
       Background(active ? pal.accent_soft : Color::Transparent()),
       Border(active ? pal.accent_border : Color::Transparent(), 1.0F),
       CornerRadius(4.0F),
-      PointerCursor(enabled ? PointerCursorKind::Hand : PointerCursorKind::Default))
-      .OnClick([enabled, cb = std::move(on_click)] {
-        if (enabled && cb) cb();
-      });
+      PointerCursor(enabled ? PointerCursorKind::Hand : PointerCursorKind::Default));
+  if (enabled) {
+    btn = std::move(btn).OnClick(std::move(on_click));
+  }
+  return btn;
 }
 
 View ComboBoxTrigger(std::string value, float width, const OfficePalette& pal, ViewHandle anchor,
@@ -1088,71 +1105,83 @@ View OfficeVideoPlayerPopoverBody(std::shared_ptr<const OfficeDocument> doc, Off
   const StringVariant error = notice;
   const std::string err_txt = UseString(error);
 
-  return Column {
-    Row {
-      OfficeIcon(IconKind::Video, pal.accent, 15.0F),
-      Text(video.title.empty() ? Tr(strings::btn_video) : video.title)
-          .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink})
-          .With(Grow()),
-      MiniIconToggle(IconKind::Close, pal, false, true, [ctx] { ctx.Dismiss(); }, 22.0F),
-    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
-    Column {
-      media::VideoSurface(player, media::VideoSurfaceProperties{.fit = ImageFit::Contain})
-          .With(Frame{.width = 420.0F, .height = 236.0F}),
-    }.With(Frame{.width = 420.0F, .height = 236.0F}, Background(Color::Rgb(14, 18, 26)),
-           Border(pal.hairline, 1.0F), CornerRadius(6.0F)),
-    Canvas([frac, pal](PaintContext& p, Size sz) {
-      const float cy = sz.height * 0.5F;
-      p.DrawRect({0.0F, cy - 2.0F, sz.width, 4.0F}, pal.hairline, CornerRadii{2.0F});
-      if (frac > 0.001F) {
-        p.DrawRect({0.0F, cy - 2.0F, sz.width * frac, 4.0F}, pal.accent, CornerRadii{2.0F});
-      }
-      p.DrawCircle({std::clamp(sz.width * frac, 4.0F, std::max(4.0F, sz.width - 4.0F)), cy}, 5.0F, pal.accent);
-    }).With(Frame{.height = 14.0F}, PointerCursor(PointerCursorKind::Hand))
-        .On<ViewEvents::Pointer>([player, dur_s, seek_pointer](const PointerEvent& ev) {
-          if (dur_s <= 0.05) return;
-          if (ev.type == PointerEventType::Cancel) {
-            seek_pointer = std::nullopt;
-            return;
+  auto seek_w = UseState<std::shared_ptr<float>>(std::make_shared<float>(412.0F));
+  std::shared_ptr<float> seek_width_ref = seek_w;
+  return ScrollView(
+      Column {
+        Row {
+          OfficeIcon(IconKind::Video, pal.accent_ink, 15.0F),
+          Text(video.title.empty() ? Tr(strings::btn_video) : video.title)
+              .LineLimit(1)
+              .Overflow(TextOverflow::Ellipsis)
+              .Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink})
+              .With(Grow()),
+          MiniIconToggle(IconKind::Close, pal, false, true, [ctx] { ctx.Dismiss(); }, 22.0F),
+        }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+        Column {
+          media::VideoSurface(player, media::VideoSurfaceProperties{.fit = ImageFit::Contain})
+              .With(Grow()),
+        }.With(Frame{.height = 224.0F}, Background(Color::Rgb(14, 18, 26)),
+               Border(pal.hairline, 1.0F), CornerRadius(6.0F), ClipChildren(),
+               CrossAlign(CrossAxisAlignment::Stretch)),
+        Canvas([frac, pal, seek_width_ref](PaintContext& p, Size sz) {
+          if (sz.width > 1.0F) *seek_width_ref = sz.width;
+          const float cy = sz.height * 0.5F;
+          p.DrawRect({0.0F, cy - 2.0F, sz.width, 4.0F}, pal.hairline, CornerRadii{2.0F});
+          if (frac > 0.001F) {
+            p.DrawRect({0.0F, cy - 2.0F, sz.width * frac, 4.0F}, pal.accent, CornerRadii{2.0F});
           }
-          if (ev.type == PointerEventType::Down &&
-              (ev.changed_button == PointerButton::Primary || ev.changed_button == PointerButton::None)) {
-            seek_pointer = ev.pointer_id;
-            return;
-          }
-          const std::optional<std::int64_t> active_id = seek_pointer;
-          if (!active_id.has_value() || *active_id != ev.pointer_id) return;
-          const float f = std::clamp(ev.position.x / 420.0F, 0.0F, 1.0F);
-          if (ev.type == PointerEventType::Move) {
-            (void)player.SeekTo(media::MediaTime{dur_s * static_cast<double>(f)}, media::MediaSeekMode::Fast);
-          } else if (ev.type == PointerEventType::Up) {
-            seek_pointer = std::nullopt;
-            (void)player.SeekTo(media::MediaTime{dur_s * static_cast<double>(f)}, media::MediaSeekMode::Default);
-          }
-        }),
-    Row {
-      MiniToggle(is_playing ? Tr(strings::video_pause) : Tr(strings::video_play), pal, is_playing, true,
-                 FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
-                 [player, is_playing, retry, st_phase = st.phase] {
-                   if (is_playing) {
-                     (void)player.Pause();
-                   } else if (st_phase == media::MediaPlaybackPhase::Empty || st_phase == media::MediaPlaybackPhase::Failed) {
-                     retry = static_cast<unsigned>(retry) + 1;
-                   } else {
-                     (void)player.Play();
-                   }
-                 }, 62.0F),
-      MiniToggle(is_muted ? Tr(strings::video_unmute) : Tr(strings::video_mute), pal, is_muted, true,
-                 FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
-                 [player, is_muted] { (void)player.SetMuted(!is_muted); }, 68.0F),
-      Spacer(),
-      Text(time_lbl).Style(TextStyle{Font::Monospace(11.0F), pal.ink_secondary}),
-    }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
-    !err_txt.empty()
-        ? View(Text(err_txt).Style(TextStyle{Font::System(11.0F), pal.danger}))
-        : View(Text(!video.media_id.empty() ? video.title : video.source_path.empty() ? Tr(strings::video_no_source) : video.source_path)
-                   .Style(TextStyle{Font::System(10.5F), pal.ink_muted})),
-  }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+          p.DrawCircle({std::clamp(sz.width * frac, 4.0F, std::max(4.0F, sz.width - 4.0F)), cy}, 5.0F, pal.accent);
+        }).With(Frame{.height = 14.0F}, PointerCursor(PointerCursorKind::Hand))
+            .On<ViewEvents::Pointer>([player, dur_s, seek_pointer, seek_width_ref](const PointerEvent& ev) {
+              if (dur_s <= 0.05) return;
+              if (ev.type == PointerEventType::Cancel) {
+                seek_pointer = std::nullopt;
+                return;
+              }
+              if (ev.type == PointerEventType::Down &&
+                  (ev.changed_button == PointerButton::Primary || ev.changed_button == PointerButton::None)) {
+                seek_pointer = ev.pointer_id;
+                return;
+              }
+              const std::optional<std::int64_t> active_id = seek_pointer;
+              if (!active_id.has_value() || *active_id != ev.pointer_id) return;
+              const float denom = std::max(1.0F, *seek_width_ref);
+              const float f = std::clamp(ev.position.x / denom, 0.0F, 1.0F);
+              if (ev.type == PointerEventType::Move) {
+                (void)player.SeekTo(media::MediaTime{dur_s * static_cast<double>(f)}, media::MediaSeekMode::Fast);
+              } else if (ev.type == PointerEventType::Up) {
+                seek_pointer = std::nullopt;
+                (void)player.SeekTo(media::MediaTime{dur_s * static_cast<double>(f)}, media::MediaSeekMode::Default);
+              }
+            }),
+        Row {
+          MiniToggle(is_playing ? Tr(strings::video_pause) : Tr(strings::video_play), pal, is_playing, true,
+                     FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
+                     [player, is_playing, retry, st_phase = st.phase] {
+                       if (is_playing) {
+                         (void)player.Pause();
+                       } else if (st_phase == media::MediaPlaybackPhase::Empty || st_phase == media::MediaPlaybackPhase::Failed) {
+                         retry = static_cast<unsigned>(retry) + 1;
+                       } else {
+                         (void)player.Play();
+                       }
+                     }, 62.0F),
+          MiniToggle(is_muted ? Tr(strings::video_unmute) : Tr(strings::video_mute), pal, is_muted, true,
+                     FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
+                     [player, is_muted] { (void)player.SetMuted(!is_muted); }, 68.0F),
+          Spacer(),
+          Text(time_lbl).LineLimit(1).Style(TextStyle{Font::Monospace(11.0F), pal.ink_secondary}),
+        }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+        !err_txt.empty()
+            ? View(Text(err_txt).LineLimit(1).Overflow(TextOverflow::Ellipsis).Style(TextStyle{Font::System(11.0F), pal.danger}))
+            : View(Text(!video.media_id.empty() ? video.title : video.source_path.empty() ? Tr(strings::video_no_source) : video.source_path)
+                       .LineLimit(1)
+                       .Overflow(TextOverflow::Ellipsis)
+                       .Style(TextStyle{Font::System(10.5F), pal.ink_muted})),
+      }.With(Spacing(8.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+      .ScrollAxis(Axis::Vertical)
+      .With(Frame{.max_height = 380.0F}, ScrollBar());
 }
 
 #undef Tr

@@ -137,7 +137,7 @@ View BuildHeaderFooterRibbon(const RibbonContext& ribbon) {
                      TextDecoration::None,
                      [controller, dfp, doe, pnf, ha, fa, pna] {
                        controller.Word().SetHeaderFooterOptions({dfp, !doe, pnf, ha, fa, pna});
-                     }, 126.0F),
+                     }, 138.0F),
         },
       }.With(Spacing(4.0F)),
       Tr(strings::grp_hf_options), pal));
@@ -171,7 +171,7 @@ View BuildHeaderFooterRibbon(const RibbonContext& ribbon) {
                      FontSlant::Normal, TextDecoration::None,
                      [controller, dfp, doe, ha, fa, pna] {
                        controller.Word().SetHeaderFooterOptions({dfp, doe, PageNumberFormat::ChinesePageOf, ha, fa, pna});
-                     }, 96.0F),
+                     }, 116.0F),
         }.With(Spacing(3.0F)),
       }.With(Spacing(4.0F)),
       Tr(strings::grp_hf_pagenum), pal));
@@ -199,7 +199,7 @@ View BuildHeaderFooterRibbon(const RibbonContext& ribbon) {
                     [controller] { controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::None); }),
       },
       Tr(strings::grp_hf_close), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -238,7 +238,7 @@ View BuildPictureToolsRibbon(const RibbonContext& ribbon) {
                        popup.Show(picture_anchor, [controller, pal, sel_block](PopupContext ctx) -> View {
                          return OfficePopoverShell(ImagePropsPopoverBody(controller, pal, ctx, sel_block), 278.0F, pal);
                        }, PopupOptions{.placement = {AnchorSide::Below, AnchorAlignment::Start}, .gap = 4.0F});
-                     }, 96.0F).With(picture_anchor),
+                     }, 120.0F).With(picture_anchor),
         }.With(Spacing(3.0F)),
       }.With(Spacing(4.0F)),
       Tr(strings::grp_picture_arrange), pal));
@@ -248,7 +248,7 @@ View BuildPictureToolsRibbon(const RibbonContext& ribbon) {
                     [controller] { controller.Word().DeleteSelectedBlock(); }),
       },
       Tr(strings::grp_editing), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -300,7 +300,7 @@ View BuildChartToolsRibbon(const RibbonContext& ribbon) {
                     [controller] { controller.Word().DeleteSelectedBlock(); }),
       },
       Tr(strings::grp_editing), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -423,7 +423,7 @@ View BuildTableToolsRibbon(const RibbonContext& ribbon) {
                     }),
       },
       Tr(strings::grp_editing), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -491,7 +491,7 @@ View BuildHomeRibbon(const RibbonContext& ribbon) {
                     }),
       }.With(Spacing(1.0F)),
       Tr(strings::grp_clipboard), pal));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -730,7 +730,7 @@ View BuildWordHomeRibbon(const RibbonContext& ribbon) {
                   heading == 3, pal, [controller] { controller.Word().SetHeading(3); }),
         StyleCard("\"Aa\"", Tr(strings::style_quote), 12.0F, FontWeight::Regular, FontSlant::Italic, pal.ink_secondary,
                   cur_style == "Quote", pal, [controller] { controller.Word().SetQuoteStyle(); }),
-        StyleCard("</>", Tr(strings::style_code), 11.5F, FontWeight::Medium, FontSlant::Normal, pal.accent,
+        StyleCard("</>", Tr(strings::style_code), 11.5F, FontWeight::Medium, FontSlant::Normal, pal.accent_ink,
                   cur_style == "Code", pal, [controller] { controller.Word().SetCodeStyle(); }, true),
       }.With(Spacing(3.0F), Padding(3.0F), Background(pal.surface_alt), Border(pal.hairline, 1.0F), CornerRadius(6.0F)),
       Tr(strings::grp_styles), pal));
@@ -743,7 +743,7 @@ View BuildWordHomeRibbon(const RibbonContext& ribbon) {
                     [controller] { controller.Word().DeleteSelectedBlock(); }),
       }.With(Spacing(1.0F)),
       Tr(strings::grp_editing), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -947,7 +947,7 @@ View BuildSheetHomeRibbon(const RibbonContext& ribbon) {
                     [controller] { controller.Spreadsheet().SortActiveSheetByColumn(false); }),
       }.With(Spacing(1.0F)),
       Tr(strings::grp_editing), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -1162,7 +1162,7 @@ View BuildSlideHomeRibbon(const RibbonContext& ribbon) {
                     [controller] { controller.Presentation().SetPresenting(!controller.Presentation().IsPresenting()); }),
       }.With(Spacing(2.0F)),
       Tr(strings::grp_slide_show), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -1408,7 +1408,7 @@ View BuildWordInsertRibbon(const RibbonContext& ribbon) {
                     [controller] { controller.Word().AddComment(ActionText(strings::reviewer), ActionText(strings::comment_review)); }),
       }.With(Spacing(2.0F)),
       Tr(strings::grp_links_header), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -1473,7 +1473,7 @@ View BuildSheetInsertRibbon(const RibbonContext& ribbon) {
                     }, true).With(sparkline_anchor),
       }.With(Spacing(3.0F)),
       Tr(strings::grp_charts), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -1608,7 +1608,7 @@ View BuildSlideInsertRibbon(const RibbonContext& ribbon) {
                     }, true).With(shape_anchor),
       }.With(Spacing(2.0F)),
       Tr(strings::grp_slide_insert), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -1788,7 +1788,7 @@ View BuildLayoutRibbon(const RibbonContext& ribbon) {
                     }, true).With(page_color_anchor),
       }.With(Spacing(3.0F)),
       Tr(strings::grp_page_bg), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -1860,7 +1860,7 @@ View BuildFormulasRibbon(const RibbonContext& ribbon) {
                     }),
       }.With(Spacing(2.0F)),
       Tr(strings::grp_formula_audit), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -1920,7 +1920,7 @@ View BuildDesignRibbon(const RibbonContext& ribbon) {
                     }).With(hf_anchor),
       }.With(Spacing(2.0F)),
       Tr(strings::grp_slide_setup), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -1978,7 +1978,7 @@ View BuildReferencesRibbon(const RibbonContext& ribbon) {
                     [controller] { controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::Header); }),
       }.With(Spacing(3.0F)),
       Tr(strings::grp_footnotes), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -2011,7 +2011,7 @@ View BuildReviewRibbon(const RibbonContext& ribbon) {
                     false, true, [controller] { controller.Word().AddComment(ActionText(strings::reviewer), ActionText(strings::comment_approved)); }),
       },
       Tr(strings::grp_comments), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -2178,7 +2178,7 @@ View BuildDataRibbon(const RibbonContext& ribbon) {
                     }, true).With(outline_ungrp_anchor),
       }.With(Spacing(3.0F)),
       Tr(strings::grp_outline), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -2240,7 +2240,7 @@ View BuildTransitionsRibbon(const RibbonContext& ribbon) {
                     [controller] { controller.Presentation().SetSelectedElementAnimation(EntranceAnimation::MotionPath); }),
       }.With(Spacing(3.0F)),
       Tr(strings::grp_animations), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -2268,7 +2268,7 @@ View BuildSlideshowRibbon(const RibbonContext& ribbon) {
                     }),
       }.With(Spacing(6.0F)),
       Tr(strings::grp_slide_show), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -2389,7 +2389,7 @@ View BuildViewRibbon(const RibbonContext& ribbon) {
                     [controller] { controller.SetThemeMode(OfficeThemeMode::EyeCare); }),
       }.With(Spacing(3.0F)),
       Tr(strings::bs_theme), pal, false));
-  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Center));
+  return Row { std::move(groups) }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
@@ -2781,15 +2781,18 @@ View BuildExpandedRibbonView(OfficeController controller, OfficeRibbonCallbacks 
     ribbon_col.Add(Column {
       ScrollView(
           Row { std::move(groups) }.With(
-              Frame{.height = 78.0F},
+              Frame{.height = 76.0F},
               Padding(EdgeInsets::Symmetric(6.0F, 2.0F)),
-              CrossAlign(CrossAxisAlignment::Center)))
+              CrossAlign(CrossAxisAlignment::Stretch)))
           .ScrollAxis(Axis::Horizontal)
           .With(
               Frame{.height = 80.0F},
+              Padding(1.0F),
               Background(pal.surface),
               Border(pal.border_strong, 1.0F),
               CornerRadius(8.0F),
+              ClipChildren(),
+              ScrollBar(),
               Shadow{.color = Color::Rgb(15, 23, 42, 0.06F), .blur_radius = 4.0F}),
     }.With(
         Padding(EdgeInsets{.top = 0.0F, .right = 8.0F, .bottom = 7.0F, .left = 8.0F}),

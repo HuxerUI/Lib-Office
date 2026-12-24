@@ -56,7 +56,7 @@ View InspectorSection(const OfficePalette& pal, std::string heading, Views rows)
         .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), pal.ink_secondary}),
     Column { std::move(rows) }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Stretch)),
   }.With(Spacing(6.0F), Padding(10.0F), Background(pal.surface), Border(pal.hairline, 1.0F),
-         CornerRadius(6.0F), CrossAlign(CrossAxisAlignment::Stretch));
+         CornerRadius(6.0F), ClipChildren(), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 View InspectorSwatches(const OfficePalette& pal, std::function<void(std::string)> on_pick) {
@@ -261,28 +261,28 @@ View BuildSheetInspector(OfficeController controller, const OfficePalette& pal,
         std::string ctitle = ch.title.empty() ? ("Chart " + std::to_string(ci + 1)) : ch.title;
         SafeTruncateUtf8(ctitle, 22);
         chart_rows.Add(Row {
-          Text(std::move(ctitle)).LineLimit(1)
+          Text(std::move(ctitle)).LineLimit(1).Overflow(TextOverflow::Ellipsis)
               .Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::SemiBold), pal.ink}).With(Grow()),
           MiniToggle(Tr(strings::btn_combo_chart), pal, ch.kind == ChartKind::Combo, true, FontWeight::Medium,
                      FontSlant::Normal, TextDecoration::None,
                      [sctrl, ci, cur = ch.kind] {
                        sctrl.SetSheetChartKind(ci, cur == ChartKind::Combo ? ChartKind::Bar : ChartKind::Combo);
-                     }, 54.0F),
+                     }, 82.0F),
         }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)));
         chart_rows.Add(Row {
           MiniToggle(Tr(strings::btn_data_labels), pal, ch.show_data_labels, true, FontWeight::Regular,
                      FontSlant::Normal, TextDecoration::None,
                      [sctrl, ci, cur = ch.show_data_labels, leg = ch.show_legend] {
                        sctrl.SetSheetChartDisplayOptions(ci, !cur, leg);
-                     }, 56.0F),
+                     }, 54.0F),
           MiniToggle(Tr(strings::btn_trendline), pal, ch.show_trendline, true, FontWeight::Regular,
                      FontSlant::Normal, TextDecoration::None,
                      [sctrl, ci, cur = ch.show_trendline] {
                        sctrl.SetSheetChartTrendline(ci, !cur);
-                     }, 64.0F),
+                     }, 60.0F),
           MiniToggle(Tr(strings::btn_doughnut_chart), pal, ch.kind == ChartKind::Doughnut, true, FontWeight::Regular,
                      FontSlant::Normal, TextDecoration::None,
-                     [sctrl, ci] { sctrl.SetSheetChartKind(ci, ChartKind::Doughnut); }, 64.0F),
+                     [sctrl, ci] { sctrl.SetSheetChartKind(ci, ChartKind::Doughnut); }, 60.0F),
           MiniToggle(Tr(strings::btn_radar_chart), pal, ch.kind == ChartKind::Radar, true, FontWeight::Regular,
                      FontSlant::Normal, TextDecoration::None,
                      [sctrl, ci] { sctrl.SetSheetChartKind(ci, ChartKind::Radar); }, 48.0F),
@@ -375,18 +375,20 @@ View BuildSheetInspector(OfficeController controller, const OfficePalette& pal,
                                  FontSlant::Normal, TextDecoration::None,
                                  [pivot_idx_st, i] { pivot_idx_st = i; }, 68.0F));
         }
-        pivot_rows.Add(Row(std::move(pt_tabs)).With(Spacing(4.0F)));
+        pivot_rows.Add(ScrollView(Row(std::move(pt_tabs)).With(Spacing(4.0F)))
+                           .ScrollAxis(Axis::Horizontal)
+                           .With(Frame{.height = 28.0F}, ClipChildren()));
       }
 
       // Top toolbar: name + Refresh + Totals + Delete
       std::string pt_title = pt.name.empty() ? "PivotTable" : pt.name;
       SafeTruncateUtf8(pt_title, 14);
       pivot_rows.Add(Row {
-        Text(std::move(pt_title)).LineLimit(1)
+        Text(std::move(pt_title)).LineLimit(1).Overflow(TextOverflow::Ellipsis)
             .Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::SemiBold), pal.accent_ink}).With(Grow()),
         MiniToggle(Tr(strings::btn_pivot_refresh), pal, false, true, FontWeight::Medium,
                    FontSlant::Normal, TextDecoration::None,
-                   [sctrl] { sctrl.RefreshAllPivotTables(); }, 46.0F),
+                   [sctrl] { sctrl.RefreshAllPivotTables(); }, 54.0F),
         MiniToggle(Tr(strings::btn_pivot_totals), pal, pt.show_grand_totals, true, FontWeight::Medium,
                    FontSlant::Normal, TextDecoration::None,
                    [sctrl, pidx, cur = pt.show_grand_totals] { sctrl.SetPivotShowGrandTotals(pidx, !cur); }, 44.0F),
@@ -707,13 +709,13 @@ View BuildSlideInspector(OfficeController controller, const OfficePalette& pal,
       sa_rows.Add(Row {
         MiniToggle(Tr(strings::smartart_hierarchy), pal, sa.layout == SmartArtLayout::Hierarchy, true, FontWeight::Medium,
                    FontSlant::Normal, TextDecoration::None,
-                   [pctrl, ei] { pctrl.SetSmartArtLayout(ei, SmartArtLayout::Hierarchy); }, 72.0F),
+                   [pctrl, ei] { pctrl.SetSmartArtLayout(ei, SmartArtLayout::Hierarchy); }, 68.0F),
         MiniToggle(Tr(strings::smartart_pyramid), pal, sa.layout == SmartArtLayout::Pyramid, true, FontWeight::Medium,
                    FontSlant::Normal, TextDecoration::None,
-                   [pctrl, ei] { pctrl.SetSmartArtLayout(ei, SmartArtLayout::Pyramid); }, 64.0F),
+                   [pctrl, ei] { pctrl.SetSmartArtLayout(ei, SmartArtLayout::Pyramid); }, 60.0F),
         MiniToggle(Tr(strings::btn_smartart_add_node), pal, true, true, FontWeight::SemiBold,
                    FontSlant::Normal, TextDecoration::None,
-                   [pctrl, ei, n = sa.nodes.size()] { pctrl.AddSmartArtNode(ei, "Step " + std::to_string(n + 1)); }, 72.0F),
+                   [pctrl, ei, n = sa.nodes.size()] { pctrl.AddSmartArtNode(ei, "Step " + std::to_string(n + 1)); }, 84.0F),
       }.With(Spacing(4.0F)));
 
       const std::optional<std::size_t> cur_edit_ni = smartart_edit_idx;
@@ -781,9 +783,9 @@ View BuildSlideInspector(OfficeController controller, const OfficePalette& pal,
         SafeTruncateUtf8(lname, 18);
         const bool is_cur = (slide.layout_name == lt.name && !lt.name.empty());
         layout_rows.Add(Row {
-          Text(std::move(lname)).LineLimit(1)
+          Text(std::move(lname)).LineLimit(1).Overflow(TextOverflow::Ellipsis)
               .Style(TextStyle{Font::System(11.0F).WithWeight(is_cur ? FontWeight::SemiBold : FontWeight::Regular),
-                               is_cur ? pal.accent : pal.ink})
+                               is_cur ? pal.accent_ink : pal.ink})
               .With(Grow()),
           MiniToggle(Tr(strings::btn_apply_layout), pal, is_cur, true, FontWeight::Medium,
                      FontSlant::Normal, TextDecoration::None,
@@ -909,10 +911,10 @@ View BuildSlideInspector(OfficeController controller, const OfficePalette& pal,
               .Style(TextStyle{Font::System(9.5F).WithWeight(FontWeight::Bold), Color::White()})
               .With(Padding(EdgeInsets::Symmetric(5.0F, 1.5F)), Background(cat_col), CornerRadius(8.0F)),
           Column {
-            Text(std::move(ename)).LineLimit(1)
+            Text(std::move(ename)).LineLimit(1).Overflow(TextOverflow::Ellipsis)
                 .Style(TextStyle{Font::System(11.0F).WithWeight(selected ? FontWeight::SemiBold : FontWeight::Medium),
                                  selected ? pal.accent_ink : pal.ink}),
-            Text(std::move(meta_sub)).LineLimit(1)
+            Text(std::move(meta_sub)).LineLimit(1).Overflow(TextOverflow::Ellipsis)
                 .Style(TextStyle{Font::System(9.5F), pal.ink_muted}),
           }.With(Spacing(1.0F), Grow()),
           MiniToggle("↑", pal, false, pos > 0, FontWeight::Bold, FontSlant::Normal, TextDecoration::None,
@@ -1043,7 +1045,7 @@ View BuildPropertiesInspector(OfficeController controller, const OfficePalette& 
                 }.With(Spacing(4.0F), Padding(EdgeInsets{.top = 3.0F})),
               }.With(Grow(), Spacing(2.0F), Padding(EdgeInsets::Symmetric(8.0F, 6.0F))),
             }.With(Background(pal.surface), Border(pal.hairline, 1.0F), CornerRadius(5.0F),
-                   CrossAlign(CrossAxisAlignment::Stretch)));
+                   ClipChildren(), CrossAlign(CrossAxisAlignment::Stretch)));
       }
     }
 
@@ -1091,11 +1093,13 @@ View BuildPropertiesInspector(OfficeController controller, const OfficePalette& 
                 Background(c.resolved ? pal.ink_muted : pal.accent),
                 CornerRadius(10.0F)),
             Text(author)
+                .LineLimit(1)
+                .Overflow(TextOverflow::Ellipsis)
                 .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), pal.ink})
                 .With(Grow()),
             MiniToggle(c.resolved ? Tr(strings::btn_resolved) : Tr(strings::btn_resolve), pal, c.resolved, true,
                        FontWeight::Regular, FontSlant::Normal, TextDecoration::None,
-                       [controller, ci] { controller.Word().ToggleCommentResolved(ci); }, 48.0F),
+                       [controller, ci] { controller.Word().ToggleCommentResolved(ci); }, 60.0F),
             MiniIconToggle(IconKind::Close, pal, false, true,
                            [controller, ci, reply_open_idx, reply_val] {
                              reply_open_idx = std::nullopt;
@@ -1297,6 +1301,7 @@ View OfficeInspectorView(OfficeController controller) {
     tab_bar.Add(
         Column {
           Text(tab_labels[i])
+              .LineLimit(1)
               .Align(TextAlign::Center)
               .Style(TextStyle{
                   Font::System(11.0F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Regular),
@@ -1306,20 +1311,19 @@ View OfficeInspectorView(OfficeController controller) {
         }.With(CrossAlign(CrossAxisAlignment::Stretch), PointerCursor(PointerCursorKind::Hand))
             .OnClick([tab, i] { tab = i; }));
   }
-  tab_bar.Add(Spacer());
 
   return Column {
-    Row { std::move(tab_bar) }.With(
-        Padding(EdgeInsets::Symmetric(6.0F, 0.0F)),
-        Background(pal.surface),
-        Border(pal.hairline, 1.0F)),
+    ScrollView(Row { std::move(tab_bar) }.With(Padding(EdgeInsets::Symmetric(6.0F, 0.0F))))
+        .ScrollAxis(Axis::Horizontal)
+        .With(Background(pal.surface), Border(pal.hairline, 1.0F), ClipChildren()),
     ScrollView(Column { std::move(body) }.With(
         Spacing(8.0F), Padding(12.0F), CrossAlign(CrossAxisAlignment::Stretch)))
         .With(Grow(), ScrollBar()),
-  }.With(
+  }.Key("office.inspector").With(
       Frame{.width = 284.0F},
       Background(pal.chrome_bg),
       Border(pal.hairline, 1.0F),
+      ClipChildren(),
       CrossAlign(CrossAxisAlignment::Stretch));
 }
 

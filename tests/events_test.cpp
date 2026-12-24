@@ -4797,6 +4797,86 @@ void TestContextMenuBoundsContainmentAcrossFormats() {
   }
 }
 
+void TestChromeRibbonInspectorBackstageBoundsRegression() {
+  // 1. Expanded search bar and status bar at minimum Expanded width (840dp) stay strictly inside viewport
+  {
+    auto doc = OfficeDocument::CreateWorkbook("Sheet1");
+    session.Load(std::move(doc));
+    REQUIRE(session.Spreadsheet().EditCell(1, 1, "125000.5"));
+    REQUIRE(session.Spreadsheet().EditCell(1, 2, "250000.75"));
+    REQUIRE(session.Spreadsheet().EditCell(1, 3, "375000.25"));
+    session.Spreadsheet().SelectRange(CellRange{1, 1, 1, 3});
+    Application app([]() -> View {
+      return Column {
+        OfficeSearchBar(session, [] {}),
+        OfficeView(session),
+        OfficeStatusBar(session),
+      }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+    });
+    UiTest ui(app, {.viewport = {840, 700}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    const auto close_btn = ui.Find(UiSelector::Key("office.search.close"));
+    REQUIRE(close_btn.Exists());
+    CHECK(close_btn.One().bounds.x + close_btn.One().bounds.width <= 840.0F - 4.0F);
+    const auto status_bar = ui.Find(UiSelector::Key("office.status.bar"));
+    REQUIRE(status_bar.Exists());
+    const auto zoom_lbl = status_bar.Find(UiSelector::Text("100%"));
+    REQUIRE(zoom_lbl.Exists());
+    CHECK(zoom_lbl.One().bounds.x + zoom_lbl.One().bounds.width <= 840.0F);
+  }
+
+  // 2. Backstage template cards flow cleanly inside Medium 760dp viewport without horizontal clipping
+  {
+    session.Load(OfficeDocument::CreateWord("Backstage Flow Test"));
+    session.SetBackstageOpen(true);
+    Application app(Workspace);
+    UiTest ui(app, {.viewport = {760, 700}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    const auto tpl = ui.Find(UiSelector::Key("office.backstage.templates"));
+    REQUIRE(tpl.Exists());
+    const Rect tb = tpl.One().bounds;
+    CHECK(tb.x + tb.width <= 760.0F);
+    for (const UiNodeInfo& node : tpl.Find(UiSelector::Enabled(true)).All()) {
+      if (!node.participates_in_layout || node.bounds.width <= 0.0F) continue;
+      CHECK(node.bounds.x + node.bounds.width <= 760.0F + 0.5F);
+    }
+    session.SetBackstageOpen(false);
+  }
+
+  // 3. Excel Inspector with 4 PivotTables & Chart stays strictly inside 284px panel bounds
+  {
+    auto doc = OfficeDocument::CreateWorkbook("Analytics");
+    auto* sheet = &doc.AsWorkbook()->sheets.front();
+    for (int i = 0; i < 4; ++i) {
+      auto& pt = sheet->pivot_tables.emplace_back();
+      pt.name = "PivotTable" + std::to_string(i + 1);
+      pt.source_range = "A1:C5";
+    }
+    OfficeChart ch;
+    ch.title = "Revenue Trend";
+    ch.kind = ChartKind::Combo;
+    sheet->charts.push_back(std::move(ch));
+    session.Load(std::move(doc));
+    Application app([]() -> View {
+      return Row {
+        OfficeView(session),
+        OfficeInspectorView(session),
+      }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch));
+    });
+    UiTest ui(app, {.viewport = {1200, 800}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    const auto insp = ui.Find(UiSelector::Key("office.inspector"));
+    REQUIRE(insp.Exists());
+    const Rect ib = insp.One().bounds;
+    CHECK(ib.width <= 284.5F);
+    // All non-scrolled quick control rows must stay inside the inspector horizontal bounds
+    const auto combo_btn = insp.Find(UiSelector::Text("Combo"));
+    if (combo_btn.Exists()) {
+      CHECK(combo_btn.One().bounds.x + combo_btn.One().bounds.width <= ib.x + ib.width + 0.5F);
+    }
+  }
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -4837,3 +4917,4 @@ TEST_CASE("UI: Mobile keyboard accessory bar, anchored popups, and Compact Drawe
 TEST_CASE("UI: Pinch zoom preserves viewport center anchor across Word, Excel, and PPT", "[ui][responsive][zoom_anchor]") { TestZoomPreservesViewportAnchorAcrossWordExcelAndPptUi(); }
 TEST_CASE("UI: Touch Down->Cancel never triggers clicks across Word, Excel, PPT, tabs, and thumbnails", "[ui][gestures][regression]") { TestTouchDownCancelNeverTriggersClickAcrossSurfaces(); }
 TEST_CASE("UI: Context menu children stay strictly inside adaptive shell bounds across Word, Excel, and PPT", "[ui][menu][regression]") { TestContextMenuBoundsContainmentAcrossFormats(); }
+TEST_CASE("UI: Search bar, status bar, Backstage templates, and Inspector stay strictly bounded", "[ui][layout][batch2][regression]") { TestChromeRibbonInspectorBackstageBoundsRegression(); }

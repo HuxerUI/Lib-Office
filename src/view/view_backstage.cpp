@@ -115,12 +115,12 @@ View OfficeBackstageView(OfficeController controller, OfficePalette pal) {
             controller.SetBackstageOpen(false);
           });
     };
-    content.Add(Row {
+    content.Add(Flow {
       tpl_card(DocumentTemplate::BlankWord, "blank_word", Tr(strings::tpl_blank_word), ".docx", Color::Rgb(43, 87, 154), "W"),
       tpl_card(DocumentTemplate::BusinessReport, "business_report", Tr(strings::tpl_report), ".docx", Color::Rgb(37, 99, 235), "W"),
       tpl_card(DocumentTemplate::BudgetSheet, "budget_sheet", Tr(strings::tpl_budget), ".xlsx", Color::Rgb(33, 115, 70), "X"),
       tpl_card(DocumentTemplate::PitchDeck, "pitch_deck", Tr(strings::tpl_pitch), ".pptx", Color::Rgb(210, 71, 38), "P"),
-    }.With(Spacing(12.0F)));
+    }.Key("office.backstage.templates").With(Spacing(12.0F)));
   } else if (cur_nav == 1) {
     content.Add(Row {
       Text(Tr(strings::bs_recent))
@@ -155,7 +155,11 @@ View OfficeBackstageView(OfficeController controller, OfficePalette pal) {
     auto info_row = [&](std::string k, std::string v) -> View {
       return Row {
         Text(std::move(k)).Style(TextStyle{Font::System(12.0F), pal.ink_muted}).With(Frame{.width = 120.0F}),
-        Text(std::move(v)).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), pal.ink}),
+        Text(std::move(v))
+            .LineLimit(1)
+            .Overflow(TextOverflow::Ellipsis)
+            .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), pal.ink})
+            .With(Grow()),
       }.With(Padding(EdgeInsets::Symmetric(10.0F, 6.0F)), Background(pal.surface), Border(pal.hairline, 1.0F), CornerRadius(5.0F));
     };
     content.Add(info_row(Tr(strings::insp_title), controller.DisplayName()));
@@ -166,7 +170,38 @@ View OfficeBackstageView(OfficeController controller, OfficePalette pal) {
     content.Add(info_row(Tr(strings::word_count_words), std::to_string(st.word_count)));
     content.Add(info_row(Tr(strings::word_count_paragraphs), std::to_string(st.paragraph_count)));
 
-    auto pw_theme = CompactInputTheme(pal.accent, false, 12.0F, FontWeight::Regular, pal.ink, 28.0F);
+    auto pw_theme = CompactInputTheme(pal.accent, false, 12.0F, FontWeight::Regular, pal.ink, 28.0F, {}, pal.surface);
+    Views protect_row;
+    protect_row.Add(Theme(pw_theme,
+                          TextField(pw_input)
+                              .Placeholder(Tr(strings::bs_protect_placeholder))
+                              .OnChanged([pw_input](const TextEditingValue& v) { pw_input = v; })
+                              .OnSubmitted([controller, pw_input] {
+                                if (!pw_input->text.empty()) {
+                                  controller.SetDocumentPassword(pw_input->text);
+                                  pw_input = TextEditingValue::FromText("");
+                                }
+                              })
+                              .With(Grow())));
+    protect_row.Add(Row {
+      Text(Tr(strings::bs_protect_set))
+          .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+    }.With(Padding(EdgeInsets::Symmetric(12.0F, 6.0F)), Background(pal.accent), CornerRadius(4.0F),
+           PointerCursor(PointerCursorKind::Hand))
+        .OnClick([controller, pw_input] {
+          if (!pw_input->text.empty()) {
+            controller.SetDocumentPassword(pw_input->text);
+            pw_input = TextEditingValue::FromText("");
+          }
+        }));
+    if (is_protected) {
+      protect_row.Add(MiniToggle(Tr(strings::bs_protect_remove), pal, false, true, FontWeight::Medium,
+                                 FontSlant::Normal, TextDecoration::None,
+                                 [controller, pw_input] {
+                                   controller.SetDocumentPassword({});
+                                   pw_input = TextEditingValue::FromText("");
+                                 }, 72.0F));
+    }
     content.Add(
         Column {
           Row {
@@ -184,38 +219,7 @@ View OfficeBackstageView(OfficeController controller, OfficePalette pal) {
           }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
           Text(Tr(strings::bs_protect_hint))
               .Style(TextStyle{Font::System(11.0F), pal.ink_muted}),
-          Row {
-            Theme(pw_theme,
-                  TextField(pw_input)
-                      .Placeholder(Tr(strings::bs_protect_placeholder))
-                      .OnChanged([pw_input](const TextEditingValue& v) { pw_input = v; })
-                      .OnSubmitted([controller, pw_input] {
-                        if (!pw_input->text.empty()) {
-                          controller.SetDocumentPassword(pw_input->text);
-                          pw_input = TextEditingValue::FromText("");
-                        }
-                      })
-                      .With(Grow())),
-            Row {
-              Text(Tr(strings::bs_protect_set))
-                  .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
-            }.With(Padding(EdgeInsets::Symmetric(12.0F, 6.0F)), Background(pal.accent), CornerRadius(4.0F),
-                   PointerCursor(PointerCursorKind::Hand))
-                .OnClick([controller, pw_input] {
-                  if (!pw_input->text.empty()) {
-                    controller.SetDocumentPassword(pw_input->text);
-                    pw_input = TextEditingValue::FromText("");
-                  }
-                }),
-            is_protected
-                ? MiniToggle(Tr(strings::bs_protect_remove), pal, false, true, FontWeight::Medium,
-                             FontSlant::Normal, TextDecoration::None,
-                             [controller, pw_input] {
-                               controller.SetDocumentPassword({});
-                               pw_input = TextEditingValue::FromText("");
-                             }, 72.0F)
-                : View(Column {}.With(Frame{.width = 1.0F})),
-          }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
+          Row { std::move(protect_row) }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center)),
         }.With(Spacing(8.0F), Padding(14.0F), Background(pal.surface), Border(pal.hairline, 1.0F),
                CornerRadius(6.0F), CrossAlign(CrossAxisAlignment::Stretch)));
   }
@@ -278,14 +282,15 @@ View OfficePrintPreviewView(OfficeController controller, OfficePalette pal) {
 
   print::PagePainter active_painter = cur_page < painters.size() ? painters[cur_page] : print::PagePainter{};
 
-  View controls = Column {
-    Row {
-      OfficeIcon(IconKind::ChevronLeft, pal.ink, 14.0F),
-      Text(Tr(strings::pp_close)).Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
-    }.With(Spacing(6.0F), Padding(EdgeInsets::Symmetric(10.0F, 8.0F)), Background(pal.surface),
-           Border(pal.hairline, 1.0F), CornerRadius(6.0F), CrossAlign(CrossAxisAlignment::Center),
-           PointerCursor(PointerCursorKind::Hand))
-        .OnClick([controller] { controller.SetPrintPreviewOpen(false); }),
+  View controls = ScrollView(
+      Column {
+        Row {
+          OfficeIcon(IconKind::ChevronLeft, pal.ink, 14.0F),
+          Text(Tr(strings::pp_close)).Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+        }.With(Spacing(6.0F), Padding(EdgeInsets::Symmetric(10.0F, 8.0F)), Background(pal.surface),
+               Border(pal.hairline, 1.0F), CornerRadius(6.0F), CrossAlign(CrossAxisAlignment::Center),
+               PointerCursor(PointerCursorKind::Hand))
+            .OnClick([controller] { controller.SetPrintPreviewOpen(false); }),
     Row {
       OfficeIcon(IconKind::Printer, Color::White(), 14.0F),
       Text(Tr(strings::pp_print_now)).Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
@@ -306,10 +311,10 @@ View OfficePrintPreviewView(OfficeController controller, OfficePalette pal) {
           });
         }),
     Row {
-      OfficeIcon(IconKind::FileMenu, pal.accent, 14.0F),
+      OfficeIcon(IconKind::FileMenu, pal.accent_ink, 14.0F),
       Text(Tr(strings::btn_export_pdf)).Style(TextStyle{Font::System(12.5F).WithWeight(FontWeight::SemiBold), pal.accent_ink}),
     }.With(Spacing(8.0F), Padding(EdgeInsets::Symmetric(12.0F, 8.0F)), Background(pal.accent_soft),
-           Border(pal.accent, 1.0F), CornerRadius(6.0F),
+           Border(pal.accent_border, 1.0F), CornerRadius(6.0F),
            MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center),
            PointerCursor(PointerCursorKind::Hand))
         .OnClick([controller, file_picker, tasks, portrait_sz, cur_land, eff_m, app_handle] {
@@ -377,9 +382,9 @@ View OfficePrintPreviewView(OfficeController controller, OfficePalette pal) {
       MiniToggle("125%", pal, std::fabs(cur_zoom - 1.25F) < 0.02F, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
                  [preview_zoom] { preview_zoom = 1.25F; }, 48.0F),
     }.With(Spacing(4.0F)),
-    Spacer(),
-  }.With(Frame{.width = 232.0F}, Spacing(10.0F), Padding(16.0F), Background(pal.chrome_bg),
-         Border(pal.hairline, 1.0F), CrossAlign(CrossAxisAlignment::Stretch));
+  }.With(Spacing(10.0F), Padding(16.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+      .ScrollAxis(Axis::Vertical)
+      .With(Frame{.width = 232.0F}, Background(pal.chrome_bg), Border(pal.hairline, 1.0F), ClipChildren(), ScrollBar());
 
   View page_stage = ScrollView(
       Column {
@@ -387,17 +392,22 @@ View OfficePrintPreviewView(OfficeController controller, OfficePalette pal) {
           const Rect b{0.0F, 0.0F, sz.width, sz.height};
           paint.DrawRect(b, Color::White());
           if (active_painter) {
+            paint.PushClip(b);
             paint.PushTransform(Transform2D{.m11 = cur_zoom, .m22 = cur_zoom});
             paint.PushClip(geom.printable_area);
             active_painter(paint);
             paint.PopClip();
             paint.PopTransform();
+            paint.PopClip();
           }
           paint.DrawBorder(b, Color::Rgb(186, 194, 206), StrokeStyle{.width = 1.0F});
         }).With(
             Frame{.width = canvas_w, .height = canvas_h},
             Shadow{.color = Color::Rgb(15, 23, 42, 0.16F), .blur_radius = 16.0F}),
       }.With(Padding(28.0F), MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center)))
+      .ScrollBothAxes()
+      .FillViewport()
+      .Key("office.print_preview.stage")
       .With(Grow(), Background(pal.desk_bg), ScrollBar());
 
   return Row {

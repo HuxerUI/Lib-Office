@@ -458,7 +458,9 @@ View ParagraphSettingsPopoverBody(OfficeController controller, OfficePalette pal
             }),
       }.With(Spacing(6.0F), Padding(EdgeInsets{.top = 2.0F}), CrossAlign(CrossAxisAlignment::Center)));
 
-  return Column { std::move(body) }.With(Spacing(6.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch));
+  return ScrollView(Column { std::move(body) }.With(Spacing(6.0F), Padding(10.0F), CrossAlign(CrossAxisAlignment::Stretch)))
+      .ScrollAxis(Axis::Vertical)
+      .With(Frame{.max_height = 460.0F}, ScrollBar());
 }
 
 [[huxerui::composable]]
@@ -918,17 +920,17 @@ View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, Popup
     Text(Tr(strings::dlg_cell_num_fmt)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
     Row {
       MiniToggle(Tr(strings::menu_num_general), pal, cur_num == NumberFormatPreset::General, true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::General; }, 82.0F),
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::General; }, 88.0F),
       MiniToggle(Tr(strings::menu_num_usd), pal, cur_num == NumberFormatPreset::Currency, true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::Currency; }, 86.0F),
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::Currency; }, 96.0F),
       MiniToggle(Tr(strings::menu_num_cny), pal, cur_num == NumberFormatPreset::Cny, true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::Cny; }, 86.0F),
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::Cny; }, 94.0F),
     }.With(Spacing(4.0F)),
     Row {
       MiniToggle(Tr(strings::menu_num_percent), pal, cur_num == NumberFormatPreset::Percent, true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::Percent; }, 82.0F),
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::Percent; }, 94.0F),
       MiniToggle(Tr(strings::menu_num_comma), pal, cur_num == NumberFormatPreset::Comma, true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::Comma; }, 86.0F),
+                 FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::Comma; }, 98.0F),
       MiniToggle(Tr(strings::menu_num_fixed2), pal, cur_num == NumberFormatPreset::Fixed2, true, FontWeight::Regular,
                  FontSlant::Normal, TextDecoration::None, [num_st] { num_st = NumberFormatPreset::Fixed2; }, 86.0F),
     }.With(Spacing(4.0F)),
@@ -944,34 +946,34 @@ View CellFormatPopoverBody(OfficeController controller, OfficePalette pal, Popup
     Row {
       Text(Tr(strings::dlg_cell_valign)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
       MiniToggle(Tr(strings::tbl_valign_top), pal, cur_va == TableVerticalAlign::Top, true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [va_st] { va_st = TableVerticalAlign::Top; }, 54.0F),
+                 FontSlant::Normal, TextDecoration::None, [va_st] { va_st = TableVerticalAlign::Top; }, 58.0F),
       MiniToggle(Tr(strings::tbl_valign_mid), pal, cur_va == TableVerticalAlign::Center, true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [va_st] { va_st = TableVerticalAlign::Center; }, 54.0F),
+                 FontSlant::Normal, TextDecoration::None, [va_st] { va_st = TableVerticalAlign::Center; }, 58.0F),
       MiniToggle(Tr(strings::tbl_valign_bot), pal, cur_va == TableVerticalAlign::Bottom, true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [va_st] { va_st = TableVerticalAlign::Bottom; }, 54.0F),
+                 FontSlant::Normal, TextDecoration::None, [va_st] { va_st = TableVerticalAlign::Bottom; }, 58.0F),
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Text(Tr(strings::dlg_cell_borders)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
     Row {
-      Text(Tr(strings::dlg_cell_borders)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
       MiniToggle(Tr(strings::tbl_border_all), pal, cur_border == CellBorderPreset::All, true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [border_st] { border_st = CellBorderPreset::All; }, 54.0F),
+                 FontSlant::Normal, TextDecoration::None, [border_st] { border_st = CellBorderPreset::All; }, 92.0F),
       MiniToggle(Tr(strings::tbl_border_outer), pal, cur_border == CellBorderPreset::Outer, true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [border_st] { border_st = CellBorderPreset::Outer; }, 54.0F),
+                 FontSlant::Normal, TextDecoration::None, [border_st] { border_st = CellBorderPreset::Outer; }, 92.0F),
       MiniToggle(Tr(strings::tbl_border_none), pal, cur_border == CellBorderPreset::None, true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [border_st] { border_st = CellBorderPreset::None; }, 54.0F),
+                 FontSlant::Normal, TextDecoration::None, [border_st] { border_st = CellBorderPreset::None; }, 92.0F),
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Text(Tr(strings::dlg_cell_border_style)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
     Row {
-      Text(Tr(strings::dlg_cell_border_style)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}).With(Grow()),
       MiniToggle(Tr(strings::border_thin), pal, cur_bstyle == CellBorderStyle::Thin, true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [bstyle_st] { bstyle_st = CellBorderStyle::Thin; }, 38.0F),
+                 FontSlant::Normal, TextDecoration::None, [bstyle_st] { bstyle_st = CellBorderStyle::Thin; }, 52.0F),
       MiniToggle(Tr(strings::border_medium), pal, cur_bstyle == CellBorderStyle::Medium, true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [bstyle_st] { bstyle_st = CellBorderStyle::Medium; }, 42.0F),
+                 FontSlant::Normal, TextDecoration::None, [bstyle_st] { bstyle_st = CellBorderStyle::Medium; }, 58.0F),
       MiniToggle(Tr(strings::border_thick), pal, cur_bstyle == CellBorderStyle::Thick, true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [bstyle_st] { bstyle_st = CellBorderStyle::Thick; }, 38.0F),
+                 FontSlant::Normal, TextDecoration::None, [bstyle_st] { bstyle_st = CellBorderStyle::Thick; }, 52.0F),
       MiniToggle(Tr(strings::border_dashed), pal, cur_bstyle == CellBorderStyle::Dashed, true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [bstyle_st] { bstyle_st = CellBorderStyle::Dashed; }, 42.0F),
+                 FontSlant::Normal, TextDecoration::None, [bstyle_st] { bstyle_st = CellBorderStyle::Dashed; }, 56.0F),
       MiniToggle(Tr(strings::border_double), pal, cur_bstyle == CellBorderStyle::Double, true, FontWeight::Regular,
-                 FontSlant::Normal, TextDecoration::None, [bstyle_st] { bstyle_st = CellBorderStyle::Double; }, 42.0F),
-    }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)),
+                 FontSlant::Normal, TextDecoration::None, [bstyle_st] { bstyle_st = CellBorderStyle::Double; }, 56.0F),
+    }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)),
     Row {
       Text(Tr(strings::dlg_cell_diagonal)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}).With(Grow()),
       MiniToggle("\\", pal, cur_diag_dn, true, FontWeight::SemiBold, FontSlant::Normal, TextDecoration::None,
@@ -1182,7 +1184,7 @@ View RowColSizePopoverBody(OfficeController controller, OfficePalette pal, Popup
                            [controller, index, ctx] {
                              controller.Spreadsheet().AutoFitSheetColumn(index);
                              ctx.Dismiss();
-                           }, 106.0F)
+                           }, 134.0F)
               : View(Column {}.With(Frame{.width = 1.0F})),
       Spacer(),
       Row {
@@ -1283,17 +1285,17 @@ View TocSettingsPopoverBody(OfficeController controller, OfficePalette pal, Popu
           TextField(title_val)
               .OnChanged([title_val](const TextEditingValue& v) { title_val = v; })
               .With(CrossAlign(CrossAxisAlignment::Stretch))),
+    Text(Tr(strings::dlg_toc_levels)).Style(TextStyle{Font::System(11.0F), pal.ink_secondary}),
     Row {
-      Text(Tr(strings::dlg_toc_levels)).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}).With(Grow()),
       MiniToggle("H1", pal, cur_lvl == 1, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                 [lvl_st] { lvl_st = 1U; }, 32.0F),
+                 [lvl_st] { lvl_st = 1U; }, 52.0F),
       MiniToggle("H1-2", pal, cur_lvl == 2, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                 [lvl_st] { lvl_st = 2U; }, 40.0F),
+                 [lvl_st] { lvl_st = 2U; }, 60.0F),
       MiniToggle("H1-3", pal, cur_lvl == 3, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                 [lvl_st] { lvl_st = 3U; }, 40.0F),
+                 [lvl_st] { lvl_st = 3U; }, 60.0F),
       MiniToggle("H1-4", pal, cur_lvl >= 4, true, FontWeight::Medium, FontSlant::Normal, TextDecoration::None,
-                 [lvl_st] { lvl_st = 4U; }, 40.0F),
-    }.With(Spacing(3.0F), CrossAlign(CrossAxisAlignment::Center)),
+                 [lvl_st] { lvl_st = 4U; }, 60.0F),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
     Row {
       Row {
         cur_pn ? OfficeIcon(IconKind::Check, Color::White(), 11.0F)
@@ -1402,8 +1404,8 @@ View ColumnFilterPopoverBody(OfficeController controller, OfficePalette pal, Pop
     const bool checked = std::find(selected->begin(), selected->end(), v) != selected->end();
     check_rows.Add(Row {
       Text(checked ? "\xE2\x98\x91" : "\xE2\x98\x90")
-          .Style(TextStyle{Font::System(12.0F), checked ? pal.accent : pal.ink_muted}),
-      Text(v.empty() ? "(Blanks)" : v).LineLimit(1)
+          .Style(TextStyle{Font::System(12.0F), checked ? pal.accent_ink : pal.ink_muted}),
+      Text(v.empty() ? "(Blanks)" : v).LineLimit(1).Overflow(TextOverflow::Ellipsis)
           .Style(TextStyle{Font::System(11.5F), pal.ink}).With(Grow()),
     }.With(
         Spacing(6.0F),
@@ -1448,7 +1450,7 @@ View ColumnFilterPopoverBody(OfficeController controller, OfficePalette pal, Pop
     }.With(Spacing(6.0F)),
     ScrollView(Column { std::move(check_rows) }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch)))
         .With(Frame{.height = 148.0F}, Padding(2.0F), Background(pal.surface), Border(pal.hairline, 1.0F),
-              CornerRadius(4.0F)),
+              CornerRadius(4.0F), ClipChildren(), ScrollBar()),
     Row {
       Spacer(),
       MiniToggle(Tr(strings::btn_cancel), pal, false, true, FontWeight::Regular, FontSlant::Normal,
@@ -1728,8 +1730,8 @@ View TablePropertiesPopoverBody(OfficeController controller, OfficePalette pal, 
       toggle_chip(Tr(strings::dlg_tbl_edge_right), cr, e_right, 64.0F),
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
     Row {
-      toggle_chip(Tr(strings::dlg_tbl_edge_ih), cih, e_ih, 84.0F),
-      toggle_chip(Tr(strings::dlg_tbl_edge_iv), civ, e_iv, 84.0F),
+      toggle_chip(Tr(strings::dlg_tbl_edge_ih), cih, e_ih, 76.0F),
+      toggle_chip(Tr(strings::dlg_tbl_edge_iv), civ, e_iv, 76.0F),
       Spacer(),
       Row { std::move(swatches) }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
     }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Center)),
