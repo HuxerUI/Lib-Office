@@ -3844,7 +3844,7 @@ public:
         !resize_drag_ && !visual_resize_drag_ && !drag_pointer_id_) {
       SetCursor(ResolveHoverCursor(*last_hover_pos_));
     }
-    return changed ? PaintInvalidation::Foreground : PaintInvalidation::None;
+    return changed ? PaintInvalidation::Content : PaintInvalidation::None;
   }
 
   bool HitTest(ViewNode& node, Point point) const override {
@@ -3867,7 +3867,7 @@ public:
         hovered_visual_block_.reset();
         need_repaint = true;
       }
-      if (need_repaint) InvalidatePaint();
+      if (need_repaint) InvalidatePaint(PaintInvalidation::Content);
       if (!resize_drag_ && !visual_resize_drag_ && !drag_pointer_id_) {
         SetCursor(PointerCursorKind::Default);
       }
@@ -3895,7 +3895,7 @@ public:
       if (hit_eq != hovered_equation_ || hit_vis != hovered_visual_block_) {
         hovered_equation_ = hit_eq;
         hovered_visual_block_ = hit_vis;
-        InvalidatePaint();
+        InvalidatePaint(PaintInvalidation::Content);
       }
     }
     if (resize_drag_) {
@@ -3952,11 +3952,11 @@ public:
         shared_->callbacks.on_dismiss_selection_toolbar();
       }
       if (client_->HandleChecklistOrLinkClick(pos, ctrl_or_meta)) {
-        InvalidatePaint();
+        InvalidatePaint(PaintInvalidation::Content);
         return PointerResult::Handled;
       }
       if (client_->HandleTableEdgeButtonClick(pos)) {
-        InvalidatePaint();
+        InvalidatePaint(PaintInvalidation::Content);
         return PointerResult::Handled;
       }
       record_click_count(pos, touch);
@@ -3964,13 +3964,13 @@ public:
       const Point doc_pt = client_->NodeToDoc(pos);
 
       if (click_count_ == 2 && client_->OpenRunningTextAt(doc_pt)) {
-        InvalidatePaint();
+        InvalidatePaint(PaintInvalidation::Content);
         return PointerResult::Handled;
       }
       const auto word = shared_->controller.Word();
       if (word.HeaderFooterEditMode() != HeaderFooterEditTarget::None) {
         word.SetHeaderFooterEditMode(HeaderFooterEditTarget::None);
-        InvalidatePaint();
+        InvalidatePaint(PaintInvalidation::Content);
         return PointerResult::Handled;
       }
 
@@ -3989,7 +3989,7 @@ public:
           const Point anchor_local = client_->DocToNode(Point{eq_bounds.x, eq_bounds.y + eq_bounds.height + 4.0F});
           shared_->callbacks.on_edit_equation(eq_blk, eq_idx, eq_expr, node.LocalToWindow(anchor_local));
         }
-        InvalidatePaint();
+        InvalidatePaint(PaintInvalidation::Content);
         return PointerResult::Handled;
       }
       if (shared_->selected_equation.has_value()) {
@@ -4010,7 +4010,7 @@ public:
                                62.0F * z, 19.0F * z};
             if (shared_->options.editable && upd_btn.Contains(doc_pt)) {
               shared_->controller.Word().UpdateTableOfContents();
-              InvalidatePaint();
+              InvalidatePaint(PaintInvalidation::Content);
               return PointerResult::Handled;
             }
             const float entries_top = vis.bounds.y + 30.0F * z;
@@ -4022,7 +4022,7 @@ public:
                 if (auto ps = cur_lay.FindParagraphSlot(target_blk)) {
                   (void)shared_->scroll.ScrollTo(std::max(0.0F, cur_lay.slots[*ps].box_rect.y - 40.0F));
                 }
-                InvalidatePaint();
+                InvalidatePaint(PaintInvalidation::Content);
                 return PointerResult::Handled;
               }
             }
@@ -4042,7 +4042,7 @@ public:
               shared_->callbacks.on_play_video(*vis.video, node.LocalToWindow(pos));
             }
           }
-          InvalidatePaint();
+          InvalidatePaint(PaintInvalidation::Content);
           return PointerResult::Handled;
         }
       }
@@ -4056,11 +4056,11 @@ public:
           }
           blink_start_.reset();
           caret_visible_ = true;
-          InvalidatePaint();
+          InvalidatePaint(PaintInvalidation::Content);
           return PointerResult::Handled;
         }
         shared_->window.HideKeyboard();
-        InvalidatePaint();
+        InvalidatePaint(PaintInvalidation::Content);
         return PointerResult::Handled;
       }
       return PointerResult::Handled;
@@ -4109,7 +4109,7 @@ public:
       pending_tap_.reset();
       if (event.changed_button == PointerButton::Secondary) {
         client_->PrepareRightClickTarget(event.position);
-        InvalidatePaint();
+        InvalidatePaint(PaintInvalidation::Content);
         return PointerResult::Ignored;
       }
       if (event.changed_button == PointerButton::Primary || event.changed_button == PointerButton::None) {
@@ -4143,7 +4143,7 @@ public:
                     .cur_bounds = b,
                 };
                 SetCursor(CursorForVisualHandle(hi));
-                InvalidatePaint();
+                InvalidatePaint(PaintInvalidation::Content);
                 return PointerResult::Capture;
               }
             }
@@ -4186,7 +4186,7 @@ public:
                       .table_bounds = tm.bounds,
                   };
                   SetCursor(PointerCursorKind::ResizeHorizontal);
-                  InvalidatePaint();
+                  InvalidatePaint(PaintInvalidation::Content);
                   return PointerResult::Capture;
                 }
               }
@@ -4205,7 +4205,7 @@ public:
                       .table_bounds = tm.bounds,
                   };
                   SetCursor(PointerCursorKind::ResizeVertical);
-                  InvalidatePaint();
+                  InvalidatePaint(PaintInvalidation::Content);
                   return PointerResult::Capture;
                 }
               }
@@ -4257,7 +4257,7 @@ public:
         client_->SelectAtPoint(event.position, event.modifiers.shift, click_count_);
         blink_start_.reset();
         caret_visible_ = true;
-        InvalidatePaint();
+        InvalidatePaint(PaintInvalidation::Content);
         return PointerResult::Capture;
       }
     }
@@ -4282,7 +4282,7 @@ public:
       }
       if (event.type == PointerEventType::Move) {
         visual_resize_drag_->cur_bounds = nb;
-        InvalidatePaint();
+        InvalidatePaint(PaintInvalidation::Content);
         return PointerResult::Handled;
       }
       if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
@@ -4305,7 +4305,7 @@ public:
           last_hover_pos_ = event.position;
           SetCursor(ResolveHoverCursor(event.position));
         }
-        InvalidatePaint();
+        InvalidatePaint(PaintInvalidation::Content);
         return PointerResult::Handled;
       }
     }
@@ -4314,7 +4314,7 @@ public:
       const Point doc_pt = client_->NodeToDoc(event.position);
       if (event.type == PointerEventType::Move) {
         resize_drag_->cur_doc_pos = resize_drag_->is_col ? doc_pt.x : doc_pt.y;
-        InvalidatePaint();
+        InvalidatePaint(PaintInvalidation::Content);
         return PointerResult::Handled;
       }
       if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
@@ -4334,7 +4334,7 @@ public:
           last_hover_pos_ = event.position;
           SetCursor(ResolveHoverCursor(event.position));
         }
-        InvalidatePaint();
+        InvalidatePaint(PaintInvalidation::Content);
         return PointerResult::Handled;
       }
     }
@@ -4343,7 +4343,7 @@ public:
       if (event.type == PointerEventType::Move) {
         drag_pos_ = event.position;
         client_->SelectAtPoint(event.position, true, 1);
-        InvalidatePaint();
+        InvalidatePaint(PaintInvalidation::Content);
         return PointerResult::Handled;
       }
       if (event.type == PointerEventType::Up || event.type == PointerEventType::Cancel) {
@@ -4386,7 +4386,7 @@ public:
         const float delta = std::clamp(over * 7.0F, -560.0F, 560.0F) * static_cast<float>(frame.delta_time);
         scrolling = shared_->scroll.ScrollBy(delta);
         client_->SelectAtPoint(drag_pos_, true, 1);
-        InvalidatePaint();
+        InvalidatePaint(PaintInvalidation::Content);
       }
     }
     const TextSelection sel = client_->CurrentDocSelection();
@@ -4400,7 +4400,7 @@ public:
     const bool next = std::fmod(elapsed, kInterval * 2.0) < kInterval;
     if (caret_visible_ != next) {
       caret_visible_ = next;
-      InvalidatePaint();
+      InvalidatePaint(PaintInvalidation::Content);
     }
     return {.needs_frame = scrolling, .wake_after = kInterval - std::fmod(elapsed, kInterval)};
   }
@@ -4422,7 +4422,7 @@ public:
         SetCursor(ResolveHoverCursor(*last_hover_pos_));
       }
     }
-    InvalidatePaint();
+    InvalidatePaint(PaintInvalidation::Content);
   }
 
   void PaintBehindContent(const ViewNode& node, PaintContext& paint) const override {
@@ -5552,7 +5552,7 @@ void WordRichExtension::Update(ViewNode& node, const WordRichSurfaceModifier& mo
     client_->AttachNode(node);
     client_->UpdateShared(mod.shared);
   }
-  InvalidatePaint();
+  InvalidatePaint(PaintInvalidation::Content);
 }
 
 } // namespace
