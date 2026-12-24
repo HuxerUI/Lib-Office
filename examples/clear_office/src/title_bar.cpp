@@ -17,6 +17,10 @@ ShellPalette ResolveShellPalette(OfficeThemeMode mode, DocumentFormat fmt) {
         .accent = (fmt == DocumentFormat::Xlsx)
                       ? Color::Rgb(52, 211, 153)
                       : (fmt == DocumentFormat::Pptx ? Color::Rgb(251, 146, 60) : Color::Rgb(96, 165, 250)),
+        .accent_fill = (fmt == DocumentFormat::Xlsx)
+                           ? Color::Rgb(21, 128, 61)
+                           : (fmt == DocumentFormat::Pptx ? Color::Rgb(194, 65, 12) : Color::Rgb(37, 99, 235)),
+        .danger = Color::Rgb(248, 113, 113),
         .chrome_bg = Color::Rgb(26, 32, 44),
         .active_tab_bg = Color::Rgb(42, 51, 68),
         .inactive_tab_bg = Color::Rgb(20, 25, 34),
@@ -33,6 +37,8 @@ ShellPalette ResolveShellPalette(OfficeThemeMode mode, DocumentFormat fmt) {
   if (mode == OfficeThemeMode::EyeCare) {
     return ShellPalette{
         .accent = accent,
+        .accent_fill = accent,
+        .danger = Color::Rgb(196, 43, 28),
         .chrome_bg = Color::Rgb(216, 232, 218),
         .active_tab_bg = Color::Rgb(243, 249, 242),
         .inactive_tab_bg = Color::Rgb(201, 221, 204),
@@ -48,6 +54,8 @@ ShellPalette ResolveShellPalette(OfficeThemeMode mode, DocumentFormat fmt) {
   }
   return ShellPalette{
       .accent = accent,
+      .accent_fill = accent,
+      .danger = Color::Rgb(196, 43, 28),
       .chrome_bg = (fmt == DocumentFormat::Xlsx)
                        ? Color::Rgb(238, 244, 240)
                        : (fmt == DocumentFormat::Pptx ? Color::Rgb(247, 240, 238) : Color::Rgb(239, 243, 249)),
@@ -75,20 +83,22 @@ ImageResource BadgeForFormat(DocumentFormat fmt) {
 }
 
 View TitleActionChip(ImageResource icon, StringVariant label, bool active, const ShellPalette& pal,
-                     std::function<void()> on_click) {
+                     std::function<void()> on_click, bool show_label = true) {
   const Color fg = active ? pal.accent : pal.ink_secondary;
-  return Row {
-    Image(std::move(icon))
-        .Fit(ImageFit::Contain)
-        .Tint(fg)
-        .With(Frame{.width = 13.5F, .height = 13.5F}),
-    Text(std::move(label)).Style(TextStyle{
+  Views chip_items;
+  chip_items.Add(Image(std::move(icon))
+                     .Fit(ImageFit::Contain)
+                     .Tint(fg)
+                     .With(Frame{.width = 13.5F, .height = 13.5F}));
+  if (show_label) {
+    chip_items.Add(Text(std::move(label)).Style(TextStyle{
         Font::System(11.5F).WithWeight(active ? FontWeight::SemiBold : FontWeight::Regular),
-        fg}),
-  }.With(
+        fg}));
+  }
+  return Row { std::move(chip_items) }.With(
       Frame{.height = 24.0F},
       Spacing(5.0F),
-      Padding(EdgeInsets::Symmetric(7.0F, 0.0F)),
+      Padding(EdgeInsets::Symmetric(show_label ? 7.0F : 6.0F, 0.0F)),
       CrossAlign(CrossAxisAlignment::Center),
       Background(active ? pal.chip_active_bg : Color::Transparent()),
       Border(active ? pal.chip_active_border : Color::Transparent(), 1.0F),
@@ -204,6 +214,7 @@ struct MenuRows {
               Background(palette.surface),
               Border(palette.border, 1.0F),
               CornerRadius(12.0F),
+              ClipChildren(),
               Shadow{.color = Color::Rgb(15, 23, 42, 0.20F), .blur_radius = 20.0F},
               ScrollBar());
   }
@@ -231,14 +242,14 @@ View CompactTitleBar(DocumentActions actions, ShellPanels panels, ShellPalette p
     const Color fg = !enabled ? Color{pal.ink_secondary.red, pal.ink_secondary.green, pal.ink_secondary.blue, 0.30F}
                               : (active ? pal.accent : pal.ink_secondary);
     View btn = Row {
-      Image(std::move(icon)).Fit(ImageFit::Contain).Tint(fg).With(Frame{.width = 18.0F, .height = 18.0F}),
+      Image(std::move(icon)).Fit(ImageFit::Contain).Tint(fg).With(Frame{.width = 17.0F, .height = 17.0F}),
     }.Key(std::move(key))
         .With(
-            Frame{.width = 36.0F, .height = 36.0F},
+            Frame{.width = 30.0F, .height = 32.0F},
             MainAlign(MainAxisAlignment::Center),
             CrossAlign(CrossAxisAlignment::Center),
             Background(active ? pal.chip_active_bg : Color::Transparent()),
-            CornerRadius(10.0F),
+            CornerRadius(8.0F),
             AppTouchRipple(pal),
             PointerCursor(enabled ? PointerCursorKind::Hand : PointerCursorKind::Default));
     if (anchor.has_value()) {
@@ -290,21 +301,21 @@ View CompactTitleBar(DocumentActions actions, ShellPanels panels, ShellPalette p
 
   return Row {
     Row {
-      Image(BadgeForFormat(fmt)).Fit(ImageFit::Contain).With(Frame{.width = 20.0F, .height = 20.0F}),
+      Image(BadgeForFormat(fmt)).Fit(ImageFit::Contain).With(Frame{.width = 18.0F, .height = 18.0F}),
       Text(std::move(cur_doc_name))
           .LineLimit(1)
           .Overflow(TextOverflow::Ellipsis)
-          .Style(TextStyle{Font::System(14.5F).WithWeight(FontWeight::SemiBold), pal.ink})
+          .Style(TextStyle{Font::System(14.0F).WithWeight(FontWeight::SemiBold), pal.ink})
           .With(Grow()),
       Text("▾").Style(TextStyle{Font::System(12.0F), pal.ink_muted}),
     }.Key("clear.mobile.doc_switcher")
         .With(
             doc_switcher_anchor,
             Grow(),
-            Frame{.height = 38.0F},
-            Spacing(7.0F),
-            Padding(EdgeInsets::Symmetric(6.0F, 0.0F)),
-            CornerRadius(10.0F),
+            Frame{.height = 34.0F},
+            Spacing(5.0F),
+            Padding(EdgeInsets::Symmetric(4.0F, 0.0F)),
+            CornerRadius(8.0F),
             CrossAlign(CrossAxisAlignment::Center),
             AppTouchRipple(pal),
             PointerCursor(PointerCursorKind::Hand))
@@ -467,29 +478,33 @@ View DesktopTitleBar(DocumentActions actions, ShellPanels panels, ShellPalette p
   if (!toast.empty() && viewport == ViewportClass::Expanded) {
     title_items.Add(
         Text(toast)
+            .LineLimit(1)
+            .Overflow(TextOverflow::Ellipsis)
             .Style(TextStyle{Font::System(11.0F), pal.accent})
-            .With(Padding(EdgeInsets::Symmetric(8.0F, 2.0F)),
+            .With(Frame{.max_width = 160.0F},
+                  Padding(EdgeInsets::Symmetric(8.0F, 2.0F)),
                   Background(pal.surface),
                   Border(pal.border, 1.0F),
                   CornerRadius(4.0F)));
   }
 
+  const bool show_chip_labels = (viewport == ViewportClass::Expanded);
   Views action_chips;
-  if (viewport == ViewportClass::Expanded) {
+  if (show_chip_labels) {
     action_chips.Add(TitleActionChip(app::images::print, app::strings::action_print, false, pal, [actions, current] { actions.Print(current); }));
     action_chips.Add(TitleActionChip(app::images::file_save, app::strings::action_save_as, false, pal, [actions, id = tabs_snap[safe_idx].id] { actions.Save(id, true); }));
   }
   action_chips.Add(TitleActionChip(app::images::search, app::strings::action_find_replace, show_search, pal,
-                                   [show_search] { show_search = !show_search; }));
+                                   [show_search] { show_search = !show_search; }, show_chip_labels));
   if (fmt == DocumentFormat::Docx) {
     action_chips.Add(TitleActionChip(app::images::outline, app::strings::action_outline, show_word_outline, pal,
-                                     [show_word_outline] { show_word_outline = !show_word_outline; }));
+                                     [show_word_outline] { show_word_outline = !show_word_outline; }, show_chip_labels));
   }
   action_chips.Add(TitleActionChip(app::images::inspector, app::strings::action_inspector, show_inspector, pal,
-                                   [show_inspector] { show_inspector = !show_inspector; }));
+                                   [show_inspector] { show_inspector = !show_inspector; }, show_chip_labels));
   title_items.Add(Row { std::move(action_chips) }.With(Spacing(3.0F), Padding(EdgeInsets{.right = 8.0F})));
   return WindowTitleBar { std::move(title_items) }.With(
-      Padding(EdgeInsets{.left = 12.0F}), Spacing(kTitleTabGap), Background(pal.chrome_bg));
+      Padding(EdgeInsets{.left = 12.0F}), Spacing(kTitleTabGap), Background(pal.chrome_bg), ClipChildren());
 }
 
 } // namespace
@@ -502,8 +517,8 @@ View OfficeTitleBar(DocumentActions actions, ShellPanels panels, ShellPalette pa
   }
   return Column {
     WindowTitleBar { CompactTitleBar(actions, panels, pal) }.With(
-        Frame{.min_height = 49.0F}, Padding(EdgeInsets{.right = 6.0F, .left = 8.0F}),
-        Spacing(2.0F), Background(pal.surface)),
+        Frame{.min_height = 40.0F}, Padding(EdgeInsets{.right = 6.0F, .left = 6.0F}),
+        Spacing(2.0F), Background(pal.surface), ClipChildren()),
     Column {}.With(Frame{.height = 1.0F}, Background(pal.border)),
   }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }

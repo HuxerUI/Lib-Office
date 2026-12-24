@@ -532,4 +532,118 @@ TEST_CASE("An idle workspace creates its localized tabs once across resize, them
   host.reset();
 }
 
+TEST_CASE("Modal dialogs center over full-viewport scrim, block background clicks, and title bars stay bounded",
+          "[clear][dialog][layout][regression]") {
+  static std::optional<DocumentActions> host;
+  Application application([]() -> View {
+    host = UseDocumentActions();
+    return OfficeShell(*host, ShellPanels{UseState(false), UseState(false), UseState(false)});
+  }, {.show_debug_overlay = false, .application_hooks = {office::Install, InstallFileActivation}});
+  auto near_val = [](float actual, float expected, float tol = 2.0F) {
+    return std::fabs(actual - expected) <= tol;
+  };
+  auto tap_at = [](UiTest& ui, Point pt) {
+    ui.SendPointer({.type = PointerEventType::Down,
+                    .pointer_id = 1,
+                    .position = pt,
+                    .changed_button = PointerButton::Primary,
+                    .pressed_buttons = PointerButton::Primary});
+    ui.SendPointer({.type = PointerEventType::Up,
+                    .pointer_id = 1,
+                    .position = pt,
+                    .changed_button = PointerButton::Primary});
+    ui.Pump();
+  };
+
+  // 1. Empty-tab placeholder + unlock dialog must cover full viewport (not collapse to 40px)
+  {
+    UiTest ui(application, {.viewport = {380, 640}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    const auto placeholder = ui.Find(UiSelector::Key("clear.empty.placeholder"));
+    REQUIRE(placeholder.Exists());
+    CHECK(near_val(placeholder.One().bounds.width, 380.0F, 1.0F));
+    CHECK(near_val(placeholder.One().bounds.height, 640.0F, 1.0F));
+
+    host->pending_unlock = PendingUnlock{.name = "Locked.docx"};
+    ui.PumpAndSettle();
+    const auto scrim = ui.Find(UiSelector::Key("clear.dialog.scrim"));
+    const auto card = ui.Find(UiSelector::Key("clear.dialog.unlock"));
+    REQUIRE(scrim.Exists());
+    REQUIRE(card.Exists());
+    CHECK(near_val(scrim.One().bounds.width, 380.0F, 1.0F));
+    CHECK(near_val(scrim.One().bounds.height, 640.0F, 1.0F));
+    const Rect cb = card.One().bounds;
+    CHECK(cb.x >= 10.0F);
+    CHECK(cb.x + cb.width <= 370.0F);
+    CHECK(near_val(cb.x + cb.width * 0.5F, 190.0F));
+    CHECK(near_val(cb.y + cb.height * 0.5F, 320.0F));
+    host->CancelUnlock();
+    ui.Pump();
+  }
+
+  // 2. Unsaved-changes dialog at desktop 1440x880 must fill scrim, center card, and block clicks to underlying tabs
+  {
+    UiTest ui(application, {.viewport = {1440, 880}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    host->OpenDemosIfIdle();
+    ui.Pump();
+    REQUIRE(host->session.Tabs().size() == 3);
+    REQUIRE(host->session.Tabs()[0].controller.Word().AddParagraph("Dirty edit"));
+    ui.Pump();
+
+    // Find second tab position before opening modal
+    const auto tab2_node = ui.Find(UiSelector::Text(host->session.Tabs()[1].controller.DisplayName()));
+    REQUIRE(tab2_node.Exists());
+    const Rect tab2_bounds = tab2_node.One().bounds;
+    const Point tab2_center{tab2_bounds.x + tab2_bounds.width * 0.5F, tab2_bounds.y + tab2_bounds.height * 0.5F};
+
+    REQUIRE(host->session.InterceptWindowClose());
+    ui.Pump(std::chrono::milliseconds(250));
+
+    const auto scrim = ui.Find(UiSelector::Key("clear.dialog.scrim"));
+    const auto card = ui.Find(UiSelector::Key("clear.dialog.unsaved"));
+    REQUIRE(scrim.Exists());
+    REQUIRE(card.Exists());
+    const Rect sb = scrim.One().bounds;
+    const Rect cb = card.One().bounds;
+    CHECK(near_val(sb.x, 0.0F, 1.0F));
+    CHECK(near_val(sb.y, 0.0F, 1.0F));
+    CHECK(near_val(sb.width, 1440.0F, 1.0F));
+    CHECK(near_val(sb.height, 880.0F, 1.0F));
+    CHECK(near_val(cb.x + cb.width * 0.5F, 720.0F));
+    CHECK(near_val(cb.y + cb.height * 0.5F, 440.0F));
+
+    // Clicking on scrim right over tab 2 must NOT switch active tab!
+    tap_at(ui, tab2_center);
+    CHECK(host->session.ActiveIndex() == 0);
+    CHECK(ui.Find(UiSelector::Key("clear.dialog.unsaved")).Exists());
+
+    // Narrow Compact viewport: dialog card must stay inside 360x520
+    ui.SetWindowMetrics({.viewport = {360, 520}});
+    ui.Pump(std::chrono::milliseconds(250));
+    const Rect ncb = ui.Find(UiSelector::Key("clear.dialog.unsaved")).One().bounds;
+    CHECK(ncb.x >= 10.0F);
+    CHECK(ncb.x + ncb.width <= 350.0F);
+    CHECK(near_val(ncb.x + ncb.width * 0.5F, 180.0F));
+
+    host->session.CancelClose();
+    ui.Pump();
+
+    // 3. Title bar responsiveness at Expanded 840, Medium 600, Compact 360
+    for (float w : {840.0F, 600.0F}) {
+      ui.SetWindowMetrics({.viewport = {w, 700}});
+      ui.Pump();
+      const auto add_btn = ui.Find(UiSelector::Key("clear.tabs.new"));
+      REQUIRE(add_btn.Exists());
+      CHECK(add_btn.One().bounds.x + add_btn.One().bounds.width <= w - 10.0F);
+    }
+    ui.SetWindowMetrics({.viewport = {360, 640}});
+    ui.Pump();
+    const auto switcher = ui.Find(UiSelector::Key("clear.mobile.doc_switcher"));
+    REQUIRE(switcher.Exists());
+    CHECK(switcher.One().bounds.width >= 80.0F);
+  }
+  host.reset();
+}
+
 } // namespace

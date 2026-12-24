@@ -10,7 +10,8 @@ using namespace huxerui::office;
 
 namespace {
 
-ThemeDefinition MakeAppPopupTheme() {
+ThemeDefinition MakeAppShellTheme(OfficeThemeMode mode) {
+  ThemeDefinition def = (mode == OfficeThemeMode::Dark) ? HuxerDarkThemeDefinition() : HuxerThemeDefinition();
   PopupStyle style = PopupStyle::Default();
   style.motion = PresentationMotion{
       .enter = PresentationEffect{TweenSpec{.duration = 0.17, .easing = Easing::EaseOut}}
@@ -22,7 +23,6 @@ ThemeDefinition MakeAppPopupTheme() {
                   .Offset({0.0F, 6.0F})
                   .Scale(0.94F),
   };
-  ThemeDefinition def;
   def.Set(std::move(style));
   return def;
 }
@@ -167,14 +167,22 @@ View RecoveryBanner(DocumentActions actions, RecoveryDraft draft, ShellPalette p
   const std::string rec_restore = UseString(app::strings::banner_recovery_restore);
   const std::string rec_dismiss = UseString(app::strings::banner_recovery_dismiss);
   return Row {
-    Text(rec_prompt).Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), pal.ink}).With(Grow()),
+    Text(rec_prompt)
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis)
+        .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), pal.ink})
+        .With(Grow()),
     Row {
-      Text(rec_restore).Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
-    }.With(Padding(EdgeInsets::Symmetric(10.0F, 4.0F)), Background(pal.accent), CornerRadius(4.0F),
+      Text(rec_restore)
+          .LineLimit(1)
+          .Style(TextStyle{Font::System(11.5F).WithWeight(FontWeight::SemiBold), Color::White()}),
+    }.With(Padding(EdgeInsets::Symmetric(10.0F, 4.0F)), Background(pal.accent_fill), CornerRadius(4.0F),
            PointerCursor(PointerCursorKind::Hand))
         .OnClick([actions, draft] { actions.Restore(draft); }),
     Row {
-      Text(rec_dismiss).Style(TextStyle{Font::System(11.5F), pal.ink_secondary}),
+      Text(rec_dismiss)
+          .LineLimit(1)
+          .Style(TextStyle{Font::System(11.5F), pal.ink_secondary}),
     }.With(Padding(EdgeInsets::Symmetric(8.0F, 4.0F)), Background(pal.surface), Border(pal.border, 1.0F),
            CornerRadius(4.0F), PointerCursor(PointerCursorKind::Hand))
         .OnClick([actions, draft] { actions.Dismiss(draft); }),
@@ -190,16 +198,29 @@ View RecoveryBanner(DocumentActions actions, RecoveryDraft draft, ShellPalette p
 View DocumentWorkspace(DocumentActions actions, DocumentTab tab, ShellPanels panels, ShellPalette pal,
                        ViewportClass viewport, std::string toast) {
   const auto current = tab.controller;
-  View title_bar = OfficeTitleBar(actions, panels, pal, viewport, toast);
   if (current.Presentation().IsPresenting()) {
-    return Column {
-      std::move(title_bar),
-      OfficeView(current),
-    }.Key("clear.presenting")
+    Views presenting_rows;
+    if (viewport != ViewportClass::Compact) {
+      presenting_rows.Add(
+          WindowTitleBar {
+            Row {
+              Image(app::images::doc_slide).Fit(ImageFit::Contain).With(Frame{.width = 16.0F, .height = 16.0F}),
+              Text(current.DisplayName())
+                  .LineLimit(1)
+                  .Overflow(TextOverflow::Ellipsis)
+                  .Style(TextStyle{Font::System(12.0F).WithWeight(FontWeight::Medium), Color::Rgb(210, 218, 232)}),
+            }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
+          }.Key("clear.presenting.title")
+              .With(Padding(EdgeInsets{.left = 12.0F}), Background(Color::Rgb(16, 18, 22))));
+    }
+    presenting_rows.Add(OfficeView(current));
+    return Column { std::move(presenting_rows) }
+        .Key("clear.presenting")
         .With(Grow(), Background(Color::Rgb(16, 18, 22)), CrossAlign(CrossAxisAlignment::Stretch))
         .On<ViewEvents::BackRequested>([current] { current.Presentation().SetPresenting(false); });
   }
 
+  View title_bar = OfficeTitleBar(actions, panels, pal, viewport, toast);
   Views app_rows;
   app_rows.Add(std::move(title_bar).Key("title"));
   if (viewport != ViewportClass::Compact) {
@@ -232,7 +253,8 @@ View DocumentWorkspace(DocumentActions actions, DocumentTab tab, ShellPanels pan
           if (IsOfficeFile(f)) open_queue->Add(f);
         }
       });
-  View shell = Stack { Theme { MakeAppPopupTheme(), std::move(content) } }.With(Grow());
+  View shell = Stack { std::move(content) }
+                   .With(Grow(), Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch));
   if (ActiveBackAction(current, panels) != BackAction::None) {
     shell = std::move(shell).On<ViewEvents::BackRequested>([current, panels, window = actions.owner_win] {
       HandleBack(current, panels, window);
@@ -247,31 +269,55 @@ View ShellContent(DocumentActions actions, ShellPanels panels) {
   auto toast_handle = UseToast();
   const ViewportClass viewport = UseViewportClass();
   const std::string toast = UseStatusText(actions.status_toast);
+  const auto toast_snapshot = static_cast<std::optional<StatusToast>>(actions.status_toast);
 
-  Lifecycle([toast_handle, toast, compact_toast = (viewport != ViewportClass::Expanded)] {
-    if (compact_toast && !toast.empty()) {
-      toast_handle.Show(toast, ToastOptions{.duration = 2.2});
+  Lifecycle([toast_handle, toast, toast_snapshot, tasks = actions.tasks, status_toast = actions.status_toast] {
+    std::optional<TaskHandle> clear_task;
+    if (!toast.empty()) {
+      toast_handle.Show(toast, ToastOptions{.duration = 2.6});
+      clear_task = tasks.Launch([status_toast, toast_snapshot]() -> Task<void> {
+        co_await Delay(std::chrono::milliseconds(2800));
+        if (static_cast<std::optional<StatusToast>>(status_toast) == toast_snapshot) {
+          status_toast = std::optional<StatusToast>{};
+        }
+      });
     }
-  }, toast, viewport != ViewportClass::Expanded);
+    return [clear_task = std::move(clear_task)]() mutable {
+      if (clear_task) clear_task->Cancel();
+    };
+  }, toast, toast_snapshot);
 
   if (session.Tabs().empty()) {
-    View placeholder = Column { WindowTitleBar { Text(toast) } }.With(Grow(), Background(Color::White()));
-    return WithDocumentDialogs(std::move(placeholder), actions,
-                               ResolveShellPalette(OfficeThemeMode::Light, DocumentFormat::Unknown));
+    const auto pal = ResolveShellPalette(OfficeThemeMode::Light, DocumentFormat::Unknown);
+    View placeholder = Column {
+      WindowTitleBar {
+        Text(toast).LineLimit(1).Overflow(TextOverflow::Ellipsis).Style(TextStyle{Font::System(12.0F), pal.ink_secondary}),
+      }.With(Padding(EdgeInsets{.left = 12.0F}), Background(pal.chrome_bg)),
+      Spacer(),
+    }.Key("clear.empty.placeholder").With(Grow(), Background(pal.surface), CrossAlign(CrossAxisAlignment::Stretch));
+    return Theme {
+        MakeAppShellTheme(OfficeThemeMode::Light),
+        WithDocumentDialogs(std::move(placeholder), actions, pal),
+    };
   }
   const auto& tab = session.Tabs()[session.ActiveIndex()];
   const auto& current = tab.controller;
+  const OfficeThemeMode mode = current.ThemeMode();
   Lifecycle([session] { session.SyncRecent(); }, current, current.RecentDocuments());
-  const auto pal = ResolveShellPalette(current.ThemeMode(), current.Format());
-  auto content = DocumentWorkspace(actions, tab, panels, pal, viewport, toast);
-  return WithDocumentDialogs(std::move(content), actions, pal);
+  const auto pal = ResolveShellPalette(mode, current.Format());
+  auto content = DocumentWorkspace(actions, tab, panels, pal, viewport, {});
+  return Theme {
+      MakeAppShellTheme(mode),
+      WithDocumentDialogs(std::move(content), actions, pal),
+  };
 }
 
 } // namespace
 
 View OfficeShell(DocumentActions actions, ShellPanels panels) {
   // Unfocused key events reach the application root only, outside the generated composition scopes.
-  return Stack { ShellContent(actions, panels) }.With(Grow())
+  return Stack { ShellContent(actions, panels) }
+      .With(Grow(), Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch))
       .On<ViewEvents::KeyIntercept>([actions, panels](const KeyEvent& event) {
         const auto& session = actions.session;
         if (session.Closing().target != CloseTarget::None || actions.pending_unlock->has_value()) {

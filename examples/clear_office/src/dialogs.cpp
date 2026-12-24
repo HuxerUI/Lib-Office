@@ -13,10 +13,13 @@ enum class DialogButtonStyle { Cancel, Discard, Primary };
 
 View DialogButton(const ShellPalette& pal, StringResource label, DialogButtonStyle style, std::function<void()> on_click) {
   const bool primary = style == DialogButtonStyle::Primary;
-  const auto ink = primary ? Color::White() : style == DialogButtonStyle::Discard ? Color::Rgb(196, 43, 28) : pal.ink_secondary;
-  const auto fill = primary ? pal.accent : style == DialogButtonStyle::Discard ? pal.surface : pal.chrome_bg;
+  const auto ink = primary ? Color::White() : style == DialogButtonStyle::Discard ? pal.danger : pal.ink_secondary;
+  const auto fill = primary ? pal.accent_fill : style == DialogButtonStyle::Discard ? pal.surface : pal.chrome_bg;
   View button = Row {
-    Text(label).Style(TextStyle{Font::System(12.0F).WithWeight(primary ? FontWeight::SemiBold : FontWeight::Regular), ink}),
+    Text(label)
+        .LineLimit(1)
+        .Overflow(TextOverflow::Ellipsis)
+        .Style(TextStyle{Font::System(12.0F).WithWeight(primary ? FontWeight::SemiBold : FontWeight::Regular), ink}),
   }.With(Padding(EdgeInsets::Symmetric(primary ? 16.0F : 12.0F, 6.0F)), Background(fill),
          CornerRadius(5.0F), PointerCursor(PointerCursorKind::Hand))
       .OnClick(std::move(on_click));
@@ -26,29 +29,46 @@ View DialogButton(const ShellPalette& pal, StringResource label, DialogButtonSty
 
 View Dialog(View content, const ShellPalette& pal, std::string key, StringResource title,
             std::string description, Views fields, Views buttons, std::function<void()> cancel) {
-  View card = Column {
-    Text(title).Style(TextStyle{Font::System(14.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
-    Text(std::move(description)).Style(TextStyle{Font::System(12.0F), pal.ink_secondary}),
-    std::move(fields),
-    Row { Spacer(), std::move(buttons) }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
-  }.Key(std::move(key)).With(
-      Frame{.width = 410.0F},
-      Spacing(12.0F),
-      Padding(20.0F),
-      Background(pal.surface),
-      Border(pal.border, 1.0F),
-      CornerRadius(10.0F),
-      Shadow{.color = Color::Rgb(15, 23, 42, 0.28F), .blur_radius = 24.0F},
-      CrossAlign(CrossAxisAlignment::Stretch),
-      ViewMotion{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
-          .Opacity(0.0F, 1.0F)
-          .Scale(0.94F, 1.0F));
+  View card = ScrollView(
+      Column {
+        Text(title).Style(TextStyle{Font::System(14.5F).WithWeight(FontWeight::SemiBold), pal.ink}),
+        Text(std::move(description)).Style(TextStyle{Font::System(12.0F), pal.ink_secondary}),
+        std::move(fields),
+        Row { Spacer(), std::move(buttons) }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
+      }.With(
+          Spacing(12.0F),
+          Padding(20.0F),
+          CrossAlign(CrossAxisAlignment::Stretch)))
+      .ScrollAxis(Axis::Vertical)
+      .Key(std::move(key))
+      .With(
+          Frame{.width = 410.0F},
+          Background(pal.surface),
+          Border(pal.border, 1.0F),
+          CornerRadius(10.0F),
+          ClipChildren(),
+          ScrollBar(),
+          Shadow{.color = Color::Rgb(15, 23, 42, 0.28F), .blur_radius = 24.0F},
+          ViewMotion{AnimateTo(1.0F, TweenSpec{.duration = 0.18, .easing = Easing::EaseOut})}
+              .Opacity(0.0F, 1.0F)
+              .Scale(0.94F, 1.0F))
+      .On<ViewEvents::Pointer>([](const PointerEvent&) {})
+      .On<ViewEvents::ScrollInput>([](const ScrollInputEvent&) { return true; })
+      .On<ViewEvents::ContextMenuRequested>([](Point) {});
+  View scrim = Column { std::move(card) }
+                   .Key("clear.dialog.scrim")
+                   .With(Padding(12.0F),
+                         MainAlign(MainAxisAlignment::Center),
+                         CrossAlign(CrossAxisAlignment::Center),
+                         Background(Color::Rgb(15, 23, 42, 0.45F)))
+                   .On<ViewEvents::Pointer>([](const PointerEvent&) {})
+                   .On<ViewEvents::ScrollInput>([](const ScrollInputEvent&) { return true; })
+                   .On<ViewEvents::ContextMenuRequested>([](Point) {});
   return Stack {
     std::move(content),
-    Column { std::move(card) }.With(
-        Grow(), Padding(12.0F), MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Center),
-        Background(Color::Rgb(15, 23, 42, 0.45F))),
-  }.With(Grow()).On<ViewEvents::BackRequested>(std::move(cancel));
+    std::move(scrim),
+  }.With(Grow(), Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch))
+      .On<ViewEvents::BackRequested>(std::move(cancel));
 }
 
 } // namespace
@@ -85,7 +105,7 @@ View WithDocumentDialogs(View content, DocumentActions actions, ShellPalette pal
                  .OnChanged([password](const TextEditingValue& value) { password = value; })
                  .OnSubmitted(submit));
   if (unlock->wrong_password) {
-    fields.Add(Text(app::strings::dlg_unlock_wrong).Style(TextStyle{Font::System(11.5F), Color::Rgb(196, 43, 28)}));
+    fields.Add(Text(app::strings::dlg_unlock_wrong).Style(TextStyle{Font::System(11.5F), pal.danger}));
   }
   Views buttons;
   buttons.Add(DialogButton(pal, app::strings::dlg_unlock_cancel, DialogButtonStyle::Cancel, cancel));

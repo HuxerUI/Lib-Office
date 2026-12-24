@@ -6,6 +6,8 @@ namespace clear_office {
 
 struct ShellPalette {
   huxerui::Color accent;
+  huxerui::Color accent_fill;
+  huxerui::Color danger;
   huxerui::Color chrome_bg;
   huxerui::Color active_tab_bg;
   huxerui::Color inactive_tab_bg;
