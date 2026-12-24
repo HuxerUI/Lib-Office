@@ -18,7 +18,7 @@ namespace {
 
 using office_test::OfficeResources;
 
-TEST_CASE("ClearOffice demos build with localized formulas, media and editable slides", "[clear][demo]") {
+TEST_CASE("ClearOffice demos load localized OOXML raw resources with formulas, media and editable slides", "[clear][demo]") {
   static std::shared_ptr<Resources> resources;
   Application application([]() -> View {
     resources = UseService<Resources>();
@@ -26,26 +26,29 @@ TEST_CASE("ClearOffice demos build with localized formulas, media and editable s
   });
   for (const auto* locale : {"en-US", "zh-CN"}) {
     CAPTURE(locale);
+    const bool is_zh = (std::string(locale) == "zh-CN");
     UiTest ui(application, {.viewport = {640, 480},
                             .resources = {.locale = Locale::FromLanguageTag(locale)},
                             .resource_provider = std::make_shared<OfficeResources>()});
     ui.Pump();
-    const auto word = BuildDemoWordDoc(*resources);
+    const auto word = LoadDemoWordDoc(*resources);
     REQUIRE(word.Media().size() == 1);
     CHECK(word.Media().front().bytes.size() > 8);
-    const auto excel = BuildDemoWorkbook(*resources);
+    CHECK(word.AsWord()->header_text.find(is_zh ? "清办" : "ClearOffice") != std::string::npos);
+    const auto excel = LoadDemoWorkbook(*resources);
     const auto& sheets = excel.AsWorkbook()->sheets;
     REQUIRE(sheets.size() == 5);
-    CHECK(sheets[3].name == (std::string(locale) == "zh-CN" ? "明细台账（5,000 行）" : "Ledger (5,000 Rows)"));
+    CHECK(sheets[3].name == (is_zh ? "明细台账（5,000 行）" : "Ledger (5,000 Rows)"));
     REQUIRE(sheets[4].pivot_tables.size() == 1);
     CHECK(sheets[4].pivot_tables.front().source_range == sheets[3].auto_filter_ref);
     CHECK(sheets[3].rows.size() == 5001);
     const auto* count = sheets.front().CellAt(21, 2);
     REQUIRE(count);
     CHECK(count->numeric_value == 5.0);
-    const auto ppt = BuildDemoDeck(*resources);
+    const auto ppt = LoadDemoDeck(*resources);
     const auto& slides = ppt.AsPresentation()->slides;
     REQUIRE(slides.size() == 10);
+    CHECK(ppt.AsPresentation()->master.footer_text.find(is_zh ? "清办" : "ClearOffice") != std::string::npos);
     CHECK(slides[4].transition == SlideTransitionEffect::Morph);
     CHECK(std::ranges::any_of(slides[2].elements, [](const auto& e) { return e.smart_art.has_value(); }));
     CHECK(std::ranges::count(slides[6].elements, SlideShapeKind::Connector, &SlideElement::shape_kind) == 2);
@@ -323,7 +326,7 @@ TEST_CASE("Both locales keep the demo files editable after saving and reopening"
     ui.Pump();
     {
       internal::TemporaryFile file(scratch, "docx");
-      OfficeController ctrl(BuildDemoWordDoc(*resources));
+      OfficeController ctrl(LoadDemoWordDoc(*resources));
       auto word = ctrl.Word();
       const auto blocks = ctrl.Document()->AsWord()->blocks;
       const auto control = std::ranges::find_if(blocks, [](const DocumentBlock& block) {
@@ -353,7 +356,7 @@ TEST_CASE("Both locales keep the demo files editable after saving and reopening"
     }
     {
       internal::TemporaryFile file(scratch, "xlsx");
-      OfficeController ctrl(BuildDemoWorkbook(*resources));
+      OfficeController ctrl(LoadDemoWorkbook(*resources));
       auto sheet = ctrl.Spreadsheet();
       const auto total = [](const Workbook& book) {
         const auto& pivot = book.sheets.at(4);
@@ -366,7 +369,9 @@ TEST_CASE("Both locales keep the demo files editable after saving and reopening"
       const auto& initial = *ctrl.Document()->AsWorkbook();
       const auto before = total(initial);
       const auto amount = initial.sheets.at(3).CellAt(5001, 4)->numeric_value.value();
-      const auto status = resources->GetString(app::strings::demo_sheet_exceed);
+      const auto* exceed_cell = initial.sheets.at(0).CellAt(4, 10);
+      REQUIRE(exceed_cell);
+      const auto status = exceed_cell->raw_value;
       unsigned row = 4;
       while (row <= 13 && initial.sheets.at(0).CellAt(row, 10)->raw_value == status) ++row;
       REQUIRE(row <= 13);
@@ -385,7 +390,7 @@ TEST_CASE("Both locales keep the demo files editable after saving and reopening"
     }
     {
       internal::TemporaryFile file(scratch, "pptx");
-      OfficeController ctrl(BuildDemoDeck(*resources));
+      OfficeController ctrl(LoadDemoDeck(*resources));
       auto deck = ctrl.Presentation();
       deck.SetActiveSlide(2);
       const auto& elements = ctrl.Document()->AsPresentation()->slides.at(2).elements;

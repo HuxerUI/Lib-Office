@@ -406,9 +406,9 @@ void DocumentActions::OpenDemosIfIdle() const {
     controller.Load(std::move(document), resources->GetString(name));
     session.Add({std::move(controller)}, false);
   };
-  add(BuildDemoWordDoc(*resources), app::strings::tab_word_file);
-  add(BuildDemoWorkbook(*resources), app::strings::tab_sheet_file);
-  add(BuildDemoDeck(*resources), app::strings::tab_slide_file);
+  add(LoadDemoWordDoc(*resources), app::strings::tab_word_file);
+  add(LoadDemoWorkbook(*resources), app::strings::tab_sheet_file);
+  add(LoadDemoDeck(*resources), app::strings::tab_slide_file);
 }
 
 void DocumentActions::Create(DocumentFormat target_fmt) const {

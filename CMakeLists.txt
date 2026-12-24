@@ -195,10 +195,7 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPIL
                     examples/clear_office/src/dialogs.cpp
                     examples/clear_office/src/title_bar.cpp
                     examples/clear_office/src/document_actions.cpp
-                    examples/clear_office/src/document_session.cpp
-                    examples/clear_office/src/demo/word.cpp
-                    examples/clear_office/src/demo/spreadsheet.cpp
-                    examples/clear_office/src/demo/presentation.cpp)
+                    examples/clear_office/src/document_session.cpp)
             target_include_directories(huxerui_office_event_tests PRIVATE examples/clear_office/src)
             # The SDK's provider factory is only available in a source SDK.
             if (EXISTS "${HUXERUI_HOME}/src/io/file_internal.h")
