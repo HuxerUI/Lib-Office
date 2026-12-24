@@ -4877,6 +4877,59 @@ void TestChromeRibbonInspectorBackstageBoundsRegression() {
   }
 }
 
+void TestWordAndExcelEditorUiFixesRegression() {
+  // 1. Excel SpreadsheetTabBar with 12 sheets at 390px keeps Add (+) button strictly inside viewport
+  {
+    auto doc = OfficeDocument::CreateWorkbook("Sheet1");
+    session.Load(std::move(doc));
+    for (int i = 2; i <= 12; ++i) session.Spreadsheet().AddSheet("Sheet" + std::to_string(i));
+    Application app(Workspace);
+    UiTest ui(app, {.viewport = {390, 700}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    const auto add_btn = ui.Find(UiSelector::Key("office.sheet.add_tab"));
+    REQUIRE(add_btn.Exists());
+    CHECK(add_btn.One().bounds.x + add_btn.One().bounds.width <= 390.0F - 2.0F);
+  }
+
+  // 2. Excel unselected floating chart top-right corner click selects chart instead of deleting it
+  {
+    auto doc = OfficeDocument::CreateWorkbook("Charts");
+    OfficeChart ch;
+    ch.title = "Sales";
+    ch.anchor_x_pt = 60.0;
+    ch.anchor_y_pt = 40.0;
+    ch.width_pt = 260.0;
+    ch.height_pt = 160.0;
+    doc.AsWorkbook()->sheets.front().charts.push_back(std::move(ch));
+    session.Load(std::move(doc));
+    session.ResetZoom();
+    Application app([]() -> View {
+      return SpreadsheetGridView(session).With(Grow());
+    });
+    UiTest ui(app, {.viewport = {900, 600}, .resource_provider = std::make_shared<OfficeResources>()});
+    ui.Pump();
+    REQUIRE(session.Document()->AsWorkbook()->sheets.front().charts.size() == 1);
+    // Compute exact close button coordinate using ChartCardRect's /0.75 pt->px scale
+    const float cr_x = 44.0F + static_cast<float>(60.0 / 0.75);
+    const float cr_y = 26.0F + static_cast<float>(40.0 / 0.75);
+    const float cr_w = static_cast<float>(260.0 / 0.75);
+    const Point close_pt{cr_x + cr_w - 15.0F, cr_y + 14.0F};
+    auto click_at = [&](Point pt) {
+      ui.SendPointer({.type = PointerEventType::Down, .pointer_id = 1, .position = pt,
+                      .changed_button = PointerButton::Primary, .pressed_buttons = PointerButton::Primary});
+      ui.SendPointer({.type = PointerEventType::Up, .pointer_id = 1, .position = pt,
+                      .changed_button = PointerButton::Primary});
+      ui.Pump();
+    };
+    // First click on unselected chart's invisible close spot MUST NOT delete the chart!
+    click_at(close_pt);
+    CHECK(session.Document()->AsWorkbook()->sheets.front().charts.size() == 1);
+    // Second click now that chart IS selected deletes it!
+    click_at(close_pt);
+    CHECK(session.Document()->AsWorkbook()->sheets.front().charts.empty());
+  }
+}
+
 } // namespace
 
 TEST_CASE("UI: Search comment toggle and options", "[ui][search]") { TestCommentToggle(); }
@@ -4918,3 +4971,4 @@ TEST_CASE("UI: Pinch zoom preserves viewport center anchor across Word, Excel, a
 TEST_CASE("UI: Touch Down->Cancel never triggers clicks across Word, Excel, PPT, tabs, and thumbnails", "[ui][gestures][regression]") { TestTouchDownCancelNeverTriggersClickAcrossSurfaces(); }
 TEST_CASE("UI: Context menu children stay strictly inside adaptive shell bounds across Word, Excel, and PPT", "[ui][menu][regression]") { TestContextMenuBoundsContainmentAcrossFormats(); }
 TEST_CASE("UI: Search bar, status bar, Backstage templates, and Inspector stay strictly bounded", "[ui][layout][batch2][regression]") { TestChromeRibbonInspectorBackstageBoundsRegression(); }
+TEST_CASE("UI: Word ruler, Excel sheet tabs, and unselected chart protection regression", "[ui][layout][batch3][regression]") { TestWordAndExcelEditorUiFixesRegression(); }

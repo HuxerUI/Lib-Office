@@ -815,9 +815,11 @@ private:
         const Rect cr = ChartCardRect(ws.charts[ci], m, sx, sy);
         if (!cr.Contains(pos)) continue;
         if (!shared_->FinishEdit(true)) return PointerResult::Handled;
+        const bool was_selected = selected_chart_index_.has_value() && *selected_chart_index_ == ci;
         selected_chart_index_ = ci;
+        const bool show_full_btns = cr.width >= 128.0F;
         const Rect close_btn{cr.x + cr.width - 24.0F, cr.y + 5.0F, 18.0F, 18.0F};
-        if (shared_->options.editable && close_btn.Contains(pos)) {
+        if (was_selected && shared_->options.editable && close_btn.Contains(pos)) {
           selected_chart_index_.reset();
           shared_->controller.Spreadsheet().RemoveSheetChart(ci);
           dirty_paint_ = true;
@@ -825,7 +827,7 @@ private:
           return PointerResult::Handled;
         }
         const Rect kind_btn{cr.x + cr.width - 74.0F, cr.y + 5.0F, 46.0F, 18.0F};
-        if (shared_->options.editable && kind_btn.Contains(pos)) {
+        if (was_selected && show_full_btns && shared_->options.editable && kind_btn.Contains(pos)) {
           const ChartKind cur = ws.charts[ci].kind;
           ChartKind next = ChartKind::Bar;
           switch (cur) {
@@ -844,7 +846,7 @@ private:
           return PointerResult::Handled;
         }
         const Rect edit_btn{cr.x + cr.width - 116.0F, cr.y + 5.0F, 38.0F, 18.0F};
-        if (shared_->options.editable && edit_btn.Contains(pos)) {
+        if (was_selected && show_full_btns && shared_->options.editable && edit_btn.Contains(pos)) {
           if (shared_->callbacks.on_edit_chart) {
             shared_->callbacks.on_edit_chart(
                 ci, node.LocalToWindow(Point{std::max(m.row_hdr_w, cr.x), std::max(m.col_hdr_h, cr.y + 30.0F)}));
@@ -945,16 +947,29 @@ private:
       return PointerResult::Handled;
     }
 
-    // Row 1 AutoFilter dropdown badge
-    if (!ws.auto_filter_ref.empty() && shared_->callbacks.on_filter_column) {
-      if (auto cell = HitTestCell(pos, m, sx, sy);
-          cell && cell->first == 1 && cell->second <= std::max<std::uint32_t>(ws.max_col, 1U)) {
-        const float cx_r = CellRightX(cell->second, m, sx, cell->second <= m.frozen_cols);
-        const float cy_b = CellBottomY(1, m, sy, m.frozen_rows >= 1);
-        if (pos.x >= cx_r - 20.0F && pos.x <= cx_r) {
-          shared_->controller.Spreadsheet().SelectCell(1, cell->second);
-          shared_->callbacks.on_filter_column(cell->second, node.LocalToWindow(Point{cx_r - 18.0F, cy_b + 2.0F}));
-          return PointerResult::Handled;
+    // Sheet AutoFilter or Excel Table header filter dropdown badge
+    if (shared_->callbacks.on_filter_column) {
+      if (auto cell = HitTestCell(pos, m, sx, sy)) {
+        bool has_filter_btn = !ws.auto_filter_ref.empty() && cell->first == 1 &&
+                              cell->second <= std::max<std::uint32_t>(ws.max_col, 1U);
+        if (!has_filter_btn) {
+          for (const auto& table : ws.tables) {
+            if (table.header && cell->first == table.range.start.row &&
+                cell->second >= table.range.start.col && cell->second <= table.range.end.col) {
+              has_filter_btn = true;
+              break;
+            }
+          }
+        }
+        if (has_filter_btn) {
+          const float cx_r = CellRightX(cell->second, m, sx, cell->second <= m.frozen_cols);
+          const float cy_b = CellBottomY(cell->first, m, sy, cell->first <= m.frozen_rows);
+          const float hit_w = std::max(18.0F, 20.0F * m.zoom);
+          if (pos.x >= cx_r - hit_w && pos.x <= cx_r) {
+            shared_->controller.Spreadsheet().SelectCell(cell->first, cell->second);
+            shared_->callbacks.on_filter_column(cell->second, node.LocalToWindow(Point{cx_r - hit_w, cy_b + 2.0F}));
+            return PointerResult::Handled;
+          }
         }
       }
     }
@@ -1103,11 +1118,13 @@ private:
         for (std::size_t ci = ws.charts.size(); ci-- > 0;) {
           const Rect cr = ChartCardRect(ws.charts[ci], m, sx, sy);
           if (!cr.Contains(event.position)) continue;
+          const bool is_sel = selected_chart_index_.has_value() && *selected_chart_index_ == ci;
+          const bool show_full_btns = cr.width >= 128.0F;
           const Rect close_btn{cr.x + cr.width - 24.0F, cr.y + 5.0F, 18.0F, 18.0F};
           const Rect kind_btn{cr.x + cr.width - 74.0F, cr.y + 5.0F, 46.0F, 18.0F};
           const Rect edit_btn{cr.x + cr.width - 116.0F, cr.y + 5.0F, 38.0F, 18.0F};
-          const bool on_btn = close_btn.Contains(event.position) || kind_btn.Contains(event.position) ||
-                              edit_btn.Contains(event.position);
+          const bool on_btn = is_sel && (close_btn.Contains(event.position) ||
+                                         (show_full_btns && (kind_btn.Contains(event.position) || edit_btn.Contains(event.position))));
           if (is_touch) {
             if (shared_->options.editable && !on_btn && selected_chart_index_.has_value() &&
                 *selected_chart_index_ == ci &&
@@ -2287,6 +2304,10 @@ private:
                                : (is_dark ? Color::Rgb(100, 114, 134, 0.72F) : Color::Rgb(148, 163, 184, 0.78F));
         paint.DrawRect({hthumb.x, hthumb.y + 2.0F, hthumb.width, hthumb.height - 4.0F}, tcol, CornerRadii{4.0F});
       }
+      if (m.max_scroll_y > 1.0F && m.max_scroll_x > 1.0F &&
+          bounds.width > m.row_hdr_w + 36.0F && bounds.height > m.col_hdr_h + 36.0F) {
+        paint.DrawRect({bounds.width - 12.0F, bounds.height - 12.0F, 12.0F, 12.0F}, sb_track);
+      }
     }
 
     void Paint() {
@@ -2556,25 +2577,27 @@ private:
     if (selected) {
       const Color btn_bg = is_dark ? Color::Rgb(42, 50, 62) : Color::Rgb(243, 246, 250);
       const Color btn_br = is_dark ? Color::Rgb(70, 80, 96) : Color::Rgb(203, 213, 225);
-      // Edit button
-      const Rect eb{r.x + r.width - 116.0F, r.y + 5.0F, 38.0F, 18.0F};
-      paint.DrawRect(eb, btn_bg, CornerRadii{2.0F});
-      paint.DrawBorder(eb, btn_br, StrokeStyle{.width = 0.8F}, CornerRadii{2.0F});
-      paint.DrawText(eb, labels_.edit, TextStyle{Font::System(9.5F).WithWeight(FontWeight::Medium), accent},
-                     TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
-      // Chart kind switcher badge
-      const Rect kb{r.x + r.width - 74.0F, r.y + 5.0F, 46.0F, 18.0F};
-      paint.DrawRect(kb, btn_bg, CornerRadii{2.0F});
-      paint.DrawBorder(kb, btn_br, StrokeStyle{.width = 0.8F}, CornerRadii{2.0F});
-      const std::string klabel = (ch.kind == ChartKind::Line) ? labels_.line
-                               : (ch.kind == ChartKind::Area) ? labels_.area
-                               : (ch.kind == ChartKind::Scatter) ? labels_.scatter
-                               : (ch.kind == ChartKind::Pie) ? labels_.pie
-                               : (ch.kind == ChartKind::Doughnut) ? std::string("Donut")
-                               : (ch.kind == ChartKind::Radar) ? std::string("Radar")
-                               : (ch.kind == ChartKind::Combo) ? labels_.combo : labels_.bar;
-      paint.DrawText(kb, klabel, TextStyle{Font::System(9.0F).WithWeight(FontWeight::Medium), ink_sec},
-                     TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+      if (r.width >= 128.0F) {
+        // Edit button
+        const Rect eb{r.x + r.width - 116.0F, r.y + 5.0F, 38.0F, 18.0F};
+        paint.DrawRect(eb, btn_bg, CornerRadii{2.0F});
+        paint.DrawBorder(eb, btn_br, StrokeStyle{.width = 0.8F}, CornerRadii{2.0F});
+        paint.DrawText(eb, labels_.edit, TextStyle{Font::System(9.5F).WithWeight(FontWeight::Medium), accent},
+                       TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+        // Chart kind switcher badge
+        const Rect kb{r.x + r.width - 74.0F, r.y + 5.0F, 46.0F, 18.0F};
+        paint.DrawRect(kb, btn_bg, CornerRadii{2.0F});
+        paint.DrawBorder(kb, btn_br, StrokeStyle{.width = 0.8F}, CornerRadii{2.0F});
+        const std::string klabel = (ch.kind == ChartKind::Line) ? labels_.line
+                                 : (ch.kind == ChartKind::Area) ? labels_.area
+                                 : (ch.kind == ChartKind::Scatter) ? labels_.scatter
+                                 : (ch.kind == ChartKind::Pie) ? labels_.pie
+                                 : (ch.kind == ChartKind::Doughnut) ? std::string("Donut")
+                                 : (ch.kind == ChartKind::Radar) ? std::string("Radar")
+                                 : (ch.kind == ChartKind::Combo) ? labels_.combo : labels_.bar;
+        paint.DrawText(kb, klabel, TextStyle{Font::System(9.0F).WithWeight(FontWeight::Medium), ink_sec},
+                       TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+      }
       // Close "×" button
       const Rect cb{r.x + r.width - 24.0F, r.y + 5.0F, 18.0F, 18.0F};
       paint.DrawRect(cb, btn_bg, CornerRadii{2.0F});
@@ -2639,10 +2662,14 @@ private:
       for (std::size_t ci = ws.charts.size(); ci-- > 0;) {
         const Rect cr = ChartCardRect(ws.charts[ci], m, sx, sy);
         if (!cr.Contains(pt)) continue;
+        const bool is_sel = selected_chart_index_.has_value() && *selected_chart_index_ == ci;
+        const bool show_full_btns = cr.width >= 128.0F;
         const Rect close_btn{cr.x + cr.width - 24.0F, cr.y + 5.0F, 18.0F, 18.0F};
         const Rect kind_btn{cr.x + cr.width - 74.0F, cr.y + 5.0F, 46.0F, 18.0F};
         const Rect edit_btn{cr.x + cr.width - 116.0F, cr.y + 5.0F, 38.0F, 18.0F};
-        if (close_btn.Contains(pt) || kind_btn.Contains(pt) || edit_btn.Contains(pt)) return PointerCursorKind::Hand;
+        if (is_sel && (close_btn.Contains(pt) || (show_full_btns && (kind_btn.Contains(pt) || edit_btn.Contains(pt))))) {
+          return PointerCursorKind::Hand;
+        }
         if (shared_->options.editable) {
           const bool near_r = (cr.x + cr.width - pt.x) <= 9.0F;
           const bool near_b = (cr.y + cr.height - pt.y) <= 9.0F;
@@ -2679,11 +2706,25 @@ private:
         return PointerCursorKind::Crosshair;
       }
     }
-    if (!ws.auto_filter_ref.empty() && shared_->callbacks.on_filter_column) {
-      if (auto cell = HitTestCell(pt, m, sx, sy); cell && cell->first == 1 && cell->second <= std::max<std::uint32_t>(ws.max_col, 1U)) {
-        const float cx_r = CellRightX(cell->second, m, sx, cell->second <= m.frozen_cols);
-        if (pt.x >= cx_r - 20.0F && pt.x <= cx_r) {
-          return PointerCursorKind::Hand;
+    if (shared_->callbacks.on_filter_column) {
+      if (auto cell = HitTestCell(pt, m, sx, sy)) {
+        bool has_filter_btn = !ws.auto_filter_ref.empty() && cell->first == 1 &&
+                              cell->second <= std::max<std::uint32_t>(ws.max_col, 1U);
+        if (!has_filter_btn) {
+          for (const auto& table : ws.tables) {
+            if (table.header && cell->first == table.range.start.row &&
+                cell->second >= table.range.start.col && cell->second <= table.range.end.col) {
+              has_filter_btn = true;
+              break;
+            }
+          }
+        }
+        if (has_filter_btn) {
+          const float cx_r = CellRightX(cell->second, m, sx, cell->second <= m.frozen_cols);
+          const float hit_w = std::max(18.0F, 20.0F * m.zoom);
+          if (pt.x >= cx_r - hit_w && pt.x <= cx_r) {
+            return PointerCursorKind::Hand;
+          }
         }
       }
     }
@@ -2952,10 +2993,15 @@ private:
     Color txt_c = is_err ? pal.danger : (!cell->text_rgb.empty() ? ParseHexColor(cell->text_rgb, pal.ink) : pal.ink);
     if (!is_err && cf_text_override.has_value()) {
       txt_c = *cf_text_override;
-    } else if (!is_err && pal.is_dark && cell->text_rgb.empty()) {
-      // Ensure readability when a light/pastel cell fill or ColorScale is rendered in Dark Mode
-      const float lum = 0.299F * out.bg_col.red + 0.587F * out.bg_col.green + 0.114F * out.bg_col.blue;
-      if (lum > 0.62F) txt_c = Color::Rgb(24, 30, 38);
+    } else if (!is_err && pal.is_dark) {
+      // Ensure readability in Dark Mode for both pastel fills and explicit black text on dark surfaces
+      const float bg_lum = 0.299F * out.bg_col.red + 0.587F * out.bg_col.green + 0.114F * out.bg_col.blue;
+      const float fg_lum = 0.299F * txt_c.red + 0.587F * txt_c.green + 0.114F * txt_c.blue;
+      if (bg_lum > 0.62F && cell->text_rgb.empty()) {
+        txt_c = Color::Rgb(24, 30, 38);
+      } else if (bg_lum < 0.30F && fg_lum < 0.22F) {
+        txt_c = pal.ink;
+      }
     }
     float csz = static_cast<float>(cell->font_size_pt.value_or(ws.normal_font_size_pt) / 0.75) * m.zoom;
     const float indent_px = static_cast<float>(cell->indent_level) * 10.0F * m.zoom;
@@ -3197,7 +3243,8 @@ void AutoFocusOnceExtension::Update(ViewNode&, const AutoFocusOnceModifier& mod)
 }
 
 [[huxerui::composable]]
-View CellEditor(std::shared_ptr<SpreadsheetSharedState> shared, CellPosition position, Rect rect) {
+View CellEditor(std::shared_ptr<SpreadsheetSharedState> shared, CellPosition position, Rect rect,
+                bool flip_dropdown = false) {
   const auto [row, col] = position;
   const auto controller = shared->controller;
   const auto* edit = ControllerAccess::CellEdit(controller);
@@ -3220,8 +3267,7 @@ View CellEditor(std::shared_ptr<SpreadsheetSharedState> shared, CellPosition pos
   };
 
   const std::vector<std::string> valid_opts = shared->controller.Spreadsheet().CellValidationOptions(row, col);
-  Views box;
-  box.Add(CellTextField(controller, position, tf_handle)
+  View field = CellTextField(controller, position, tf_handle)
       .With(Frame{.width = std::max(24.0F, rect.width), .height = std::max(24.0F, rect.height)},
             AutoFocusOnceModifier{tf_handle, controller, cur_key})
       .On<ViewEvents::KeyIntercept>([finish, controller](const KeyEvent& ev) {
@@ -3240,7 +3286,8 @@ View CellEditor(std::shared_ptr<SpreadsheetSharedState> shared, CellPosition pos
           return true;
         }
         return false;
-      }));
+      });
+  std::optional<View> dropdown;
   if (!valid_opts.empty()) {
     const Color dd_bg = is_dark ? Color::Rgb(34, 41, 55) : Color::White();
     const Color dd_ink = is_dark ? Color::Rgb(229, 234, 242) : Color::Rgb(31, 35, 40);
@@ -3248,7 +3295,10 @@ View CellEditor(std::shared_ptr<SpreadsheetSharedState> shared, CellPosition pos
     Views items;
     for (const std::string& opt : valid_opts) {
       items.Add(Row {
-        Text(opt).Style(TextStyle{Font::System(11.5F), dd_ink}),
+        Text(opt)
+            .LineLimit(1)
+            .Overflow(TextOverflow::Ellipsis)
+            .Style(TextStyle{Font::System(11.5F), dd_ink}),
       }.With(Padding(EdgeInsets::Symmetric(8.0F, 4.0F)),
              Background(dd_bg),
              PointerCursor(PointerCursorKind::Hand))
@@ -3257,13 +3307,20 @@ View CellEditor(std::shared_ptr<SpreadsheetSharedState> shared, CellPosition pos
             finish(true, 1, 0);
           }));
     }
-    box.Add(Column { std::move(items) }.With(
-        Frame{.width = std::max(24.0F, rect.width)},
-        Background(dd_bg),
-        Border(dd_br, 1.0F),
-        CornerRadius(4.0F),
-        CrossAlign(CrossAxisAlignment::Stretch)));
+    const float dd_w = std::max(110.0F, rect.width);
+    dropdown = ScrollView(Column { std::move(items) }.With(CrossAlign(CrossAxisAlignment::Stretch)))
+                   .ScrollAxis(Axis::Vertical)
+                   .With(Frame{.width = dd_w, .max_height = 160.0F},
+                         Background(dd_bg),
+                         Border(dd_br, 1.0F),
+                         CornerRadius(4.0F),
+                         ClipChildren(),
+                         ScrollBar());
   }
+  Views box;
+  if (dropdown && flip_dropdown) box.Add(std::move(*dropdown));
+  box.Add(std::move(field));
+  if (dropdown && !flip_dropdown) box.Add(std::move(*dropdown));
   return Column { std::move(box) }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
@@ -3517,10 +3574,25 @@ View SpreadsheetGridSurface(OfficeController controller, SpreadsheetViewOptions 
     const bool visible = cell.width > 0 && cell.height > 0 &&
                          cell.x + cell.width > clip.x && cell.y + cell.height > clip.y &&
                          cell.x < clip.x + clip.width && cell.y < clip.y + clip.height;
-    const Point offset = visible ? Point{cell.x - clip.x, cell.y - clip.y} : Point{clip.width, clip.height};
+    // Clamp editor rectangle to the visible clip intersection so scrolled wide merged cells stay covered.
+    Rect vis_cell = cell;
+    if (visible) {
+      const float vis_x0 = std::max(cell.x, clip.x);
+      const float vis_x1 = std::min(cell.x + cell.width, clip.x + clip.width);
+      vis_cell.x = vis_x0;
+      vis_cell.width = std::max(24.0F, vis_x1 - vis_x0);
+    }
+    const bool flip_dropdown = visible &&
+                               !shared->controller.Spreadsheet().CellValidationOptions(edit->position.row, edit->position.col).empty() &&
+                               (vis_cell.y + vis_cell.height + 164.0F > clip.y + clip.height) &&
+                               (vis_cell.y - clip.y > clip.y + clip.height - (vis_cell.y + vis_cell.height));
+    const float dd_est_h = flip_dropdown ? std::min(162.0F, static_cast<float>(shared->controller.Spreadsheet().CellValidationOptions(edit->position.row, edit->position.col).size()) * 24.0F + 4.0F) : 0.0F;
+    const Point offset = visible
+                             ? Point{vis_cell.x - clip.x, std::max(0.0F, vis_cell.y - clip.y - dd_est_h)}
+                             : Point{clip.width, clip.height};
     layers.Add(Stack {
       Stack {
-        CellEditor(shared, edit->position, cell).With(Offset(offset)),
+        CellEditor(shared, edit->position, vis_cell, flip_dropdown).With(Offset(offset)),
       }.With(Frame{.width = clip.width, .height = clip.height}, Offset(Point{clip.x, clip.y}),
              ClipChildren{}, Align(HorizontalAlignment::Start, VerticalAlignment::Start)),
     }.With(Align(HorizontalAlignment::Start, VerticalAlignment::Start)));

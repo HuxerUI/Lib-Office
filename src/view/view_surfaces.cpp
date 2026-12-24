@@ -694,11 +694,13 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
     editor_cbs.on_ruler_page = [ruler_page](WordRulerPage page) { ruler_page = page; };
   }
   const bool split_view = controller.Word().SplitView();
+  auto bottom_cbs = editor_cbs;
+  bottom_cbs.on_ruler_page = nullptr;
   View document_surface = split_view
                               ? View(Column {
-                                    internal::WordRichDocumentSurface(controller, options, editor_cbs),
-                                    Row {}.With(Frame{.height = 2.0F}, Background(pal.hairline)),
                                     internal::WordRichDocumentSurface(controller, options, std::move(editor_cbs)),
+                                    Row {}.With(Frame{.height = 2.0F}, Background(pal.hairline)),
+                                    internal::WordRichDocumentSurface(controller, options, std::move(bottom_cbs)),
                                 }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)))
                               : internal::WordRichDocumentSurface(controller, options, std::move(editor_cbs));
 
@@ -708,33 +710,33 @@ View WordCanvasView(OfficeController controller, WordViewOptions options) {
   }
   if (page_mode && options.editable && hf_mode != HeaderFooterEditTarget::None) {
     const HeaderFooterVariant cur_var = hf_variant;
-    auto hf_in_theme = CompactInputTheme(pal.accent, false, 11.5F, FontWeight::Regular, pal.ink, 24.0F);
+    auto hf_in_theme = CompactInputTheme(pal.accent, false, 11.5F, FontWeight::Regular, pal.ink, 24.0F, {}, pal.surface);
+    Views hf_items;
+    hf_items.Add(OfficeIcon(IconKind::HeaderFooter, pal.accent_ink, 15.0F));
+    hf_items.Add(MiniToggle(Tr(strings::hf_header_label), pal, cur_var == HeaderFooterVariant::Default, true, FontWeight::Medium,
+                            FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = HeaderFooterVariant::Default; }, 64.0F));
+    if (word.different_first_page) {
+      hf_items.Add(MiniToggle(Tr(strings::hf_first_badge), pal, cur_var == HeaderFooterVariant::First, true, FontWeight::Medium,
+                              FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = HeaderFooterVariant::First; }, 74.0F));
+    }
+    if (word.different_odd_even) {
+      hf_items.Add(MiniToggle(Tr(strings::hf_even_badge), pal, cur_var == HeaderFooterVariant::Even, true, FontWeight::Medium,
+                              FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = HeaderFooterVariant::Even; }, 74.0F));
+    }
+    hf_items.Add(Theme(hf_in_theme, Scope(PartTextField, controller, PartTextTarget{.variant = cur_var}, true).With(Grow())));
+    hf_items.Add(Theme(hf_in_theme,
+                       Scope(PartTextField, controller, PartTextTarget{.variant = cur_var, .footer = true}, true).With(Grow())));
+    hf_items.Add(Row {
+      Text(Tr(strings::btn_close_hf))
+          .Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
+    }.With(
+        Padding(EdgeInsets::Symmetric(10.0F, 4.0F)),
+        Background(pal.accent),
+        CornerRadius(4.0F),
+        PointerCursor(PointerCursorKind::Hand))
+        .OnClick([controller] { controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::None); }));
     root.Add(
-        Row {
-          OfficeIcon(IconKind::HeaderFooter, pal.accent, 15.0F),
-          MiniToggle(Tr(strings::hf_header_label), pal, cur_var == HeaderFooterVariant::Default, true, FontWeight::Medium,
-                     FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = HeaderFooterVariant::Default; }, 54.0F),
-          word.different_first_page
-              ? MiniToggle(Tr(strings::hf_first_badge), pal, cur_var == HeaderFooterVariant::First, true, FontWeight::Medium,
-                           FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = HeaderFooterVariant::First; }, 58.0F)
-              : View(Column {}.With(Frame{.width = 1.0F})),
-          word.different_odd_even
-              ? MiniToggle(Tr(strings::hf_even_badge), pal, cur_var == HeaderFooterVariant::Even, true, FontWeight::Medium,
-                           FontSlant::Normal, TextDecoration::None, [hf_variant] { hf_variant = HeaderFooterVariant::Even; }, 58.0F)
-              : View(Column {}.With(Frame{.width = 1.0F})),
-          Theme(hf_in_theme, Scope(PartTextField, controller, PartTextTarget{.variant = cur_var}, true).With(Grow())),
-          Theme(hf_in_theme,
-                Scope(PartTextField, controller, PartTextTarget{.variant = cur_var, .footer = true}, true).With(Grow())),
-          Row {
-            Text(Tr(strings::btn_close_hf))
-                .Style(TextStyle{Font::System(11.0F).WithWeight(FontWeight::SemiBold), Color::White()}),
-          }.With(
-              Padding(EdgeInsets::Symmetric(10.0F, 4.0F)),
-              Background(pal.accent),
-              CornerRadius(4.0F),
-              PointerCursor(PointerCursorKind::Hand))
-              .OnClick([controller] { controller.Word().SetHeaderFooterEditMode(HeaderFooterEditTarget::None); }),
-        }.With(
+        Row { std::move(hf_items) }.With(
             Frame{.height = 34.0F},
             Spacing(6.0F),
             Padding(EdgeInsets::Symmetric(10.0F, 4.0F)),
@@ -1110,12 +1112,18 @@ View SpreadsheetFormulaBar(OfficeController controller, bool editable) {
   if (hints_row.Size() == 0) return bar;
   return Column {
     std::move(bar),
-    Row { std::move(hints_row) }.With(
-        Spacing(6.0F),
-        Padding(EdgeInsets::Symmetric(10.0F, 4.0F)),
-        Background(pal.chrome_bg),
-        Border(pal.hairline, 1.0F),
-        CrossAlign(CrossAxisAlignment::Center)),
+    ScrollView(
+        Row { std::move(hints_row) }.With(
+            Spacing(6.0F),
+            Padding(EdgeInsets::Symmetric(10.0F, 4.0F)),
+            CrossAlign(CrossAxisAlignment::Center)))
+        .ScrollAxis(Axis::Horizontal)
+        .Key("office.formula.hints")
+        .With(
+            Frame{.height = 28.0F},
+            Background(pal.chrome_bg),
+            Border(pal.hairline, 1.0F),
+            ClipChildren()),
   }.With(CrossAlign(CrossAxisAlignment::Stretch));
 }
 
@@ -1408,15 +1416,11 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
     Point down_pos{};
   };
   auto tab_popup = UsePopup();
+  auto tab_scroll = UseScrollController();
   auto drag_from = UseState<std::optional<std::size_t>>(std::nullopt);
   auto drag_hover = UseState<std::optional<std::size_t>>(std::nullopt);
   auto press_box = UseState(std::make_shared<std::optional<TabPress>>());
   Views tabs;
-  tabs.Add(
-      Row {
-        OfficeIcon(IconKind::ChevronLeft, pal.ink_muted, 13.0F),
-        OfficeIcon(IconKind::ChevronRight, pal.ink_muted, 13.0F),
-      }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(6.0F, 0.0F)), CrossAlign(CrossAxisAlignment::Center)));
 
   const auto& sheets = doc->AsWorkbook()->sheets;
   const std::optional<std::size_t> cur_drag = drag_from;
@@ -1452,6 +1456,7 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
             Background(is_dragging ? pal.accent_soft : (is_cur ? pal.surface : Color::Transparent())),
             Border(is_dragging ? pal.accent_border : (is_cur ? pal.hairline : Color::Transparent()), 1.0F),
             CornerRadius(CornerRadii{0.0F, 0.0F, 3.0F, 3.0F}),
+            ClipChildren(),
             CrossAlign(CrossAxisAlignment::Stretch)));
     if (show_drop_after) {
       tab_row_parts.Add(Column {}.With(Frame{.width = 2.5F, .height = 24.0F}, Background(pal.accent), CornerRadius(1.25F)));
@@ -1578,11 +1583,28 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
                 }));
   }
 
+  Views bar_items;
+  bar_items.Add(
+      Row {
+        MiniIconToggle(IconKind::ChevronLeft, pal, false, true, [tab_scroll] {
+          const auto m = tab_scroll.Metrics();
+          tab_scroll.ScrollTo(std::max(0.0F, m.offset - 120.0F));
+        }, 22.0F),
+        MiniIconToggle(IconKind::ChevronRight, pal, false, true, [tab_scroll] {
+          const auto m = tab_scroll.Metrics();
+          tab_scroll.ScrollTo(std::min(m.maximum_offset, m.offset + 120.0F));
+        }, 22.0F),
+      }.With(Spacing(2.0F), Padding(EdgeInsets::Symmetric(4.0F, 0.0F)), CrossAlign(CrossAxisAlignment::Center)));
+  bar_items.Add(
+      ScrollView(Row { std::move(tabs) }.With(Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center)))
+          .ScrollAxis(Axis::Horizontal)
+          .Controller(tab_scroll)
+          .With(Grow(), Frame{.height = 29.0F}, ClipChildren()));
   if (allow_add) {
-    tabs.Add(
+    bar_items.Add(
         Row {
           OfficeIcon(IconKind::ZoomPlus, pal.ink_secondary, 13.0F),
-        }.With(
+        }.Key("office.sheet.add_tab").With(
             Frame{.width = 24.0F, .height = 24.0F},
             MainAlign(MainAxisAlignment::Center),
             CrossAlign(CrossAxisAlignment::Center),
@@ -1595,15 +1617,15 @@ View SpreadsheetTabBar(OfficeController controller, bool allow_add) {
               controller.Spreadsheet().AddSheet({});
             }));
   }
-  tabs.Add(Spacer());
 
-  return Row { std::move(tabs) }.With(
+  return Row { std::move(bar_items) }.Key("office.sheet.tab_bar").With(
       Frame{.height = 30.0F},
-      Spacing(2.0F),
+      Spacing(4.0F),
       Padding(EdgeInsets::Symmetric(4.0F, 0.0F)),
       Background(pal.chrome_bg),
       Border(pal.hairline, 1.0F),
-      CrossAlign(CrossAxisAlignment::Start))
+      ClipChildren(),
+      CrossAlign(CrossAxisAlignment::Center))
       .On<ViewEvents::Hover>([drag_from, drag_hover](const HoverEvent& hev) {
         if (hev.type == HoverEventType::Leave) {
           drag_from = std::nullopt;

@@ -105,8 +105,12 @@ public:
   }
 
   bool HitTest(ViewNode& node, Point point) const override {
-    return config_.editable && node.IsEnabled() && node.ContentBounds().Contains(point) &&
-           config_.page->paper.width > 0.0F;
+    if (!config_.editable || !node.IsEnabled() || !node.ContentBounds().Contains(point) ||
+        config_.page->paper.width <= 0.0F) {
+      return false;
+    }
+    if (!Vertical() && point.x < kRulerThickness) return false;
+    return true;
   }
 
   bool HoverHitTest(ViewNode& node, Point point) const override {
@@ -164,16 +168,21 @@ public:
     const float extent = Vertical() ? paper.height : paper.width;
     const float origin = Vertical() ? paper.y : paper.x + kRulerThickness;
     const float thickness = kRulerThickness;
+    const float inner_t = thickness - 1.0F;
     const StrokeStyle tick{.width = 1.0F};
     const auto strip = [&](float pos, float length) {
-      return Vertical() ? Rect{0, pos, thickness, length} : Rect{pos, 0, length, thickness};
+      return Vertical() ? Rect{0, pos, inner_t, length} : Rect{pos, 0, length, inner_t};
     };
     const auto line = [&](float pos, float length, Color color) {
-      if (Vertical()) paint.DrawLine({thickness - length, pos}, {thickness, pos}, color, tick);
-      else paint.DrawLine({pos, thickness - length}, {pos, thickness}, color, tick);
+      if (Vertical()) paint.DrawLine({inner_t - length, pos}, {inner_t, pos}, color, tick);
+      else paint.DrawLine({pos, inner_t - length}, {pos, inner_t}, color, tick);
     };
-    paint.PushClip(node.ContentBounds());
-    paint.DrawRect(strip(origin, extent), pal.chrome_bg);
+    const Rect cb = node.ContentBounds();
+    const Rect clip = Vertical()
+                          ? Rect{cb.x, cb.y, std::max(0.0F, inner_t), cb.height}
+                          : Rect{cb.x + kRulerThickness, cb.y, std::max(0.0F, cb.width - kRulerThickness), inner_t};
+    paint.PushClip(clip);
+    paint.DrawRect(strip(origin, extent), pal.desk_bg);
     paint.DrawRect(strip(start, std::max(0.0F, end - start)), pal.surface);
     const float step = (72.0F / 2.54F) * config_.page->point_scale;
     for (int i = 1; start + i * step < end; ++i) {
@@ -190,8 +199,8 @@ public:
                        TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
       }
     }
-    line(start, thickness, Vertical() ? pal.accent : pal.ink_muted);
-    line(end, thickness, Vertical() ? pal.accent : pal.ink_muted);
+    line(start, inner_t, Vertical() ? pal.accent_ink : pal.ink_muted);
+    line(end, inner_t, Vertical() ? pal.accent_ink : pal.ink_muted);
     if (!Vertical()) {
       auto draw_down_marker = [&](float cx, float top_y, Color fill, Color stroke) {
         Path p;
@@ -217,14 +226,14 @@ public:
       };
       if (marks.paragraph) {
         PaintTabs(paint, marks.paragraph->tab_stops, start, end);
-        // Word / WPS classic hourglass indent pointers (white fill + crisp slate/accent outline)
-        const Color m_fill = pal.surface;
-        const Color m_stroke = pal.ink_secondary;
+        // Word / WPS classic hourglass indent pointers (high-contrast fill + crisp ink outline across themes)
+        const Color m_fill = pal.surface_alt;
+        const Color m_stroke = pal.ink;
         draw_down_marker(marks.first.position, 2.0F, m_fill, m_stroke);
-        draw_up_marker(marks.left.position, 17.0F, m_fill, m_stroke);
-        paint.DrawRect({marks.left.position - 4.0F, 17.5F, 8.0F, 3.0F}, m_fill);
-        paint.DrawBorder({marks.left.position - 4.0F, 17.5F, 8.0F, 3.0F}, m_stroke, StrokeStyle{.width = 0.85F});
-        draw_up_marker(marks.right.position, 19.5F, m_fill, m_stroke);
+        draw_up_marker(marks.left.position, 17.5F, m_fill, m_stroke);
+        paint.DrawRect({marks.left.position - 4.0F, 18.0F, 8.0F, 2.5F}, m_fill);
+        paint.DrawBorder({marks.left.position - 4.0F, 18.0F, 8.0F, 2.5F}, m_stroke, StrokeStyle{.width = 0.85F});
+        draw_up_marker(marks.right.position, 14.5F, m_fill, m_stroke);
       }
     }
     paint.PopClip();
@@ -283,12 +292,13 @@ private:
   }
 
   std::optional<RulerMark> HitMark(const RulerMarks& marks, Point pt) const {
+    if (!Vertical() && pt.x < kRulerThickness) return std::nullopt;
     const float axis = Vertical() ? pt.y : pt.x;
     const auto near = [axis](RulerMark mark) { return std::fabs(axis - mark.position) <= 5.0F; };
     if (marks.paragraph) {
-      if (pt.y < 9 && near(marks.first)) return marks.first;
-      if (pt.y >= 14 && near(marks.left)) return marks.left;
-      if (pt.y >= 9 && pt.y < 14 && near(marks.right)) return marks.right;
+      if (pt.y < 9.0F && near(marks.first)) return marks.first;
+      if (pt.y >= 14.0F && near(marks.left)) return marks.left;
+      if (pt.y >= 9.0F && pt.y < 14.0F && near(marks.right)) return marks.right;
     }
     if (near(marks.start)) return marks.start;
     if (near(marks.end)) return marks.end;
@@ -354,6 +364,7 @@ View WordRuler(OfficeController controller, State<WordRulerPage> page, Axis axis
   return std::move(ruler).On<ViewEvents::Pointer>([controller, page](const PointerEvent& ev) {
     if (ev.type != PointerEventType::Down || ev.changed_button != PointerButton::Secondary ||
         ev.IsButtonPressed(PointerButton::Primary)) return;
+    if (ev.position.x < kRulerThickness) return;
     const double x = (ev.position.x - page->window_x) / page->point_scale;
     if (x < page->margins.left || x > page->paper.width / page->point_scale - page->margins.right) return;
     const double pt = x - page->margins.left;

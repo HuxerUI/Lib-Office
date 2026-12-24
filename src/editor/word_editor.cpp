@@ -1175,8 +1175,11 @@ struct WordLayoutEngine {
       const auto defaults = tbl.cell_margins.value_or(TableCellMargins{.left = pad, .right = pad, .top = 3.5, .bottom = 3.5});
       const auto sides = tbl.EffectiveBorders();
       const float border = static_cast<float>(std::clamp(tbl.border_width_pt, 0.0, 12.0)) * engine.point_scale;
-      const float target_tbl_w = tbl.width_pt ? std::max(1.0F, static_cast<float>(*tbl.width_pt) * engine.point_scale)
+      float target_tbl_w = tbl.width_pt ? std::max(1.0F, static_cast<float>(*tbl.width_pt) * engine.point_scale)
           : ActiveColW() * static_cast<float>(std::clamp(tbl.width_percent, 10.0, 100.0) / 100.0);
+      if (!engine.page_mode) {
+        target_tbl_w = std::min(target_tbl_w, std::max(1.0F, ActiveColW()));
+      }
       std::vector<float> col_widths(col_count, target_tbl_w / static_cast<float>(col_count));
       if (tbl.col_widths_pt.size() == col_count) {
         double sum_pt = 0.0;
@@ -2070,6 +2073,9 @@ struct WordLayoutEngine {
       engine.total_width = engine.canvas_width;
       for (const auto& pg : engine.pages) {
         engine.total_width = std::max(engine.total_width, pg.paper_rect.x + pg.paper_rect.width + (engine.page_mode ? 20.0F : 0.0F));
+      }
+      for (const auto& tbl : engine.tables) {
+        engine.total_width = std::max(engine.total_width, tbl.bounds.x + tbl.bounds.width + 24.0F);
       }
     }
 
@@ -4433,9 +4439,7 @@ public:
       web_bg = Color::Rgb(236, 246, 233);
     }
     paint.DrawRect(b, page_mode ? desk : web_bg);
-  }
 
-  void PaintAboveContent(const ViewNode& node, PaintContext& paint) const override {
     const auto& layout = client_->Layout();
     if (!layout.valid) return;
     auto doc = ControllerAccess::SharedDoc(shared_->controller);
@@ -4572,6 +4576,10 @@ private:
       const bool is_even_pg = pg.running_variant == HeaderFooterVariant::Even;
       if (layout.page_mode && (pg.header.layout || editing_hdr)) {
         const float hy = pg.header.y;
+        const Rect hdr_clip{pg.paper_rect.x, pg.paper_rect.y, pg.paper_rect.width,
+                            std::max(0.0F, pg.content_rect.y - pg.paper_rect.y)};
+        paint.PushClip(hdr_clip);
+        if (pg.header.layout) pg.header.layout->Paint(paint, {pg.content_rect.x, hy});
         if (editing_hdr) {
           const float line_y = pg.content_rect.y - 4.0F * z;
           for (float dx = pg.paper_rect.x; dx < pg.paper_rect.x + pg.paper_rect.width; dx += 8.0F * z) {
@@ -4579,12 +4587,13 @@ private:
                            accent, StrokeStyle{.width = 1.0F});
           }
           const auto& badge = is_first_pg ? labels_.header_first : (is_even_pg ? labels_.header_even : labels_.header);
-          const Rect tab{pg.content_rect.x, line_y, 92.0F * z, 16.0F * z};
+          const float badge_y = std::max(pg.paper_rect.y + 2.0F, line_y - 16.0F * z);
+          const Rect tab{pg.content_rect.x, badge_y, 92.0F * z, 16.0F * z};
           paint.DrawRect(tab, accent);
           paint.DrawText(tab, badge, TextStyle{Font::System(8.5F * z).WithWeight(FontWeight::SemiBold), Color::White()},
                          TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
         }
-        if (pg.header.layout) pg.header.layout->Paint(paint, {pg.content_rect.x, hy});
+        paint.PopClip();
       }
 
       if (layout.page_mode && !pg.footnotes.empty()) {
@@ -4609,19 +4618,25 @@ private:
 
       if (layout.page_mode && (pg.footer.layout || editing_ftr)) {
         const float fy = pg.footer.y;
+        const float ftr_top = pg.content_rect.y + pg.content_rect.height;
+        const Rect ftr_clip{pg.paper_rect.x, ftr_top, pg.paper_rect.width,
+                            std::max(0.0F, pg.paper_rect.y + pg.paper_rect.height - ftr_top)};
+        paint.PushClip(ftr_clip);
+        if (pg.footer.layout) pg.footer.layout->Paint(paint, {pg.content_rect.x, fy});
         if (editing_ftr) {
-          const float line_y = pg.content_rect.y + pg.content_rect.height + 4.0F * z;
+          const float line_y = ftr_top + 4.0F * z;
           for (float dx = pg.paper_rect.x; dx < pg.paper_rect.x + pg.paper_rect.width; dx += 8.0F * z) {
             paint.DrawLine({dx, line_y}, {std::min(dx + 4.5F * z, pg.paper_rect.x + pg.paper_rect.width), line_y},
                            accent, StrokeStyle{.width = 1.0F});
           }
           const auto& badge = is_first_pg ? labels_.footer_first : (is_even_pg ? labels_.footer_even : labels_.footer);
-          const Rect tab{pg.content_rect.x, line_y - 16.0F * z, 92.0F * z, 16.0F * z};
+          const float max_by = pg.paper_rect.y + pg.paper_rect.height - 16.0F * z - 2.0F;
+          const Rect tab{pg.content_rect.x, std::min(line_y, std::max(ftr_top, max_by)), 92.0F * z, 16.0F * z};
           paint.DrawRect(tab, accent);
           paint.DrawText(tab, badge, TextStyle{Font::System(8.5F * z).WithWeight(FontWeight::SemiBold), Color::White()},
                          TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
         }
-        if (pg.footer.layout) pg.footer.layout->Paint(paint, {pg.content_rect.x, fy});
+        paint.PopClip();
       }
     }
   }
@@ -5265,7 +5280,19 @@ private:
         }
         const float right_edge = layout.pages[target_page].paper_rect.x + layout.pages[target_page].paper_rect.width;
         const float avail_w = bounds.width - right_edge - 18.0F;
-        if (avail_w < 130.0F) continue;
+        if (avail_w < 130.0F) {
+          // Compact comment indicator pill on the paper edge when right margin space is narrow
+          const float py = std::max(anchor_y + 2.0F, last_bottom + 4.0F);
+          const Rect pill{right_edge - 24.0F, py, 20.0F, 15.0F};
+          last_bottom = py + 15.0F;
+          if (!pill.Intersects(visible)) continue;
+          const Color bar_col = c.resolved ? Color::Rgb(148, 163, 184) : Color::Rgb(217, 119, 6);
+          paint.DrawRect(pill, selected ? accent : bar_col, CornerRadii{3.5F});
+          paint.DrawText(pill, std::to_string(i + 1),
+                         TextStyle{Font::System(8.5F).WithWeight(FontWeight::Bold), Color::White()},
+                         TextLayoutOptions{.align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+          continue;
+        }
         const float card_w = std::min(204.0F, avail_w);
         const float card_x = right_edge + 12.0F;
         const float inner_w = std::max(40.0F, card_w - 20.0F);

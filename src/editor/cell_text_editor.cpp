@@ -186,13 +186,21 @@ public:
     const auto* cell = sheet.CellAt(position_.row, position_.col);
     const float zoom = controller_.Zoom();
     const bool dark = controller_.ThemeMode() == OfficeThemeMode::Dark;
-    const auto ink = dark ? Color::Rgb(229, 234, 242) : Color::Rgb(31, 35, 40);
+    const Color default_bg = dark ? Color::Rgb(30, 34, 42) : Color::White();
+    const Color cell_bg = (cell && !cell->fill_rgb.empty()) ? ParseHexColor(cell->fill_rgb, default_bg) : default_bg;
+    const float bg_lum = 0.299F * cell_bg.red + 0.587F * cell_bg.green + 0.114F * cell_bg.blue;
+    const Color fallback_ink = (bg_lum < 0.45F) ? Color::Rgb(229, 234, 242) : Color::Rgb(31, 35, 40);
+    Color resolved_ink = (cell && !cell->text_rgb.empty()) ? ParseHexColor(cell->text_rgb, fallback_ink) : fallback_ink;
+    const float fg_lum = 0.299F * resolved_ink.red + 0.587F * resolved_ink.green + 0.114F * resolved_ink.blue;
+    if (std::fabs(fg_lum - bg_lum) < 0.24F) {
+      resolved_ink = fallback_ink;
+    }
     const float size = static_cast<float>((cell && cell->font_size_pt ? *cell->font_size_pt :
                                             sheet.normal_font_size_pt) / 0.75) * zoom;
     const auto& family = cell && !cell->font_family.empty() ? cell->font_family : sheet.normal_font_family;
     const auto font = MakeCellFont(family, size, cell && cell->bold ? FontWeight::Bold : FontWeight::Regular,
                                    cell && cell->italic ? FontSlant::Italic : FontSlant::Normal);
-    const TextStyle base{font, cell ? ParseHexColor(cell->text_rgb, ink) : ink,
+    const TextStyle base{font, resolved_ink,
                          cell && cell->underline ? TextDecoration::Underline : TextDecoration::None};
     const auto align = cell && cell->align != ParagraphAlign::Default ? ToTextAlign(cell->align) : TextAlign::Leading;
     const auto wrap = cell && cell->wrap_text ? TextWrap::Word : TextWrap::NoWrap;
@@ -627,9 +635,20 @@ View CellTextField(OfficeController controller, CellPosition position, ViewHandl
   const bool dark = controller.ThemeMode() == OfficeThemeMode::Dark;
   const Color accent = dark ? Color::Rgb(52, 168, 108) : Color::Rgb(33, 115, 70);
   const Color border = ControllerAccess::CellEditValid(controller) ? accent : Color::Rgb(217, 48, 37);
+  Color bg = dark ? Color::Rgb(30, 34, 42) : Color::White();
+  if (const auto doc = ControllerAccess::SharedDoc(controller); doc && doc->AsWorkbook()) {
+    const auto* edit = ControllerAccess::CellEdit(controller);
+    const std::size_t si = edit ? edit->sheet : controller.Spreadsheet().ActiveSheetIndex();
+    if (si < doc->AsWorkbook()->sheets.size()) {
+      if (const auto* cell = doc->AsWorkbook()->sheets[si].CellAt(position.row, position.col);
+          cell && !cell->fill_rgb.empty()) {
+        bg = ParseHexColor(cell->fill_rgb, bg);
+      }
+    }
+  }
   return Column {}.Key("office.sheet.editor").With(
       Focusable{}, handle, PointerCursor(PointerCursorKind::Text),
-      Background(dark ? Color::Rgb(30, 34, 42) : Color::White()), Border(border, 2.0F),
+      Background(bg), Border(border, 2.0F),
       CellTextModifier{controller, position, handle, ControllerAccess::DocRevision(controller),
                        ControllerAccess::UiRevision(controller)});
 }
