@@ -2,13 +2,57 @@ name: Desktop tests
 
 on:
   workflow_dispatch:
+    inputs:
+      sdk_version:
+        description: "HuxerUI SDK version without leading 'v', or 'latest'"
+        required: false
+        default: 'latest'
+        type: string
 
 permissions:
   contents: read
 
 jobs:
+  resolve-sdk:
+    name: Resolve HuxerUI SDK
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Resolve SDK version
+        id: resolve
+        shell: bash
+        env:
+          REQUESTED: ${{ inputs.sdk_version || 'latest' }}
+        run: |
+          set -euo pipefail
+          version=$(printf '%s' "$REQUESTED" | tr -d '[:space:]')
+          version="${version#v}"
+          if [[ -z "$version" || "$version" == "latest" ]]; then
+            effective_url=$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' \
+              https://github.com/HuxerUI/HuxerUI/releases/latest)
+            effective_url="${effective_url%%\?*}"
+            effective_url="${effective_url%/}"
+            tag="${effective_url##*/}"
+            case "$effective_url" in
+              https://*/tag/"$tag") ;;
+              *)
+                echo "::error::Latest HuxerUI release did not redirect to a tag: $effective_url"
+                exit 1
+                ;;
+            esac
+            version="${tag#v}"
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid HuxerUI SDK version: '$version'"
+            exit 1
+          fi
+          echo "Resolved HuxerUI SDK version: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   tests:
     name: Test (${{ matrix.runner }} / ${{ matrix.build_type }})
+    needs: resolve-sdk
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -33,6 +77,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-desktop
+        with:
+          sdk-version: ${{ needs.resolve-sdk.outputs.version }}
 
       - name: Build and test
         run: |

@@ -1,7 +1,11 @@
 name: Set up desktop
-description: Configure the native toolchain and install the pinned HuxerUI SDK
+description: Configure the native toolchain and install the requested or latest HuxerUI SDK
 
 inputs:
+  sdk-version:
+    description: HuxerUI SDK version without the leading 'v', or 'latest'
+    required: false
+    default: 'latest'
   linux-desktop-deps:
     description: Install Linux desktop GUI/media dependencies and export gcc-14/g++-14
     required: false
@@ -40,47 +44,69 @@ runs:
       shell: bash
       working-directory: ${{ runner.temp }}
       env:
-        SDK_VERSION: 0.8.0
+        REQUESTED_SDK_VERSION: ${{ inputs.sdk-version }}
       run: |
+        set -euo pipefail
+        SDK_VERSION=$(printf '%s' "$REQUESTED_SDK_VERSION" | tr -d '[:space:]')
+        SDK_VERSION="${SDK_VERSION#v}"
+        if [[ -z "$SDK_VERSION" || "$SDK_VERSION" == "latest" ]]; then
+          effective_url=$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' \
+            https://github.com/HuxerUI/HuxerUI/releases/latest)
+          effective_url="${effective_url%%\?*}"
+          effective_url="${effective_url%/}"
+          tag="${effective_url##*/}"
+          case "$effective_url" in
+            https://*/tag/"$tag") ;;
+            *)
+              echo "Latest HuxerUI release did not redirect to a tag: $effective_url" >&2
+              exit 1
+              ;;
+          esac
+          SDK_VERSION="${tag#v}"
+        fi
+        if [[ ! "$SDK_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+          echo "Invalid HuxerUI SDK version: '$SDK_VERSION'" >&2
+          exit 1
+        fi
+        echo "Installing HuxerUI SDK $SDK_VERSION"
+
         case "$RUNNER_OS-$RUNNER_ARCH" in
-          Windows-X64)
-            target=windows-x86_64
-            sha256=0ad96b22f3f6b10c1c1b16cb9f70d82dabf5454e53e20eec53616756f3cafa43
-            ;;
-          macOS-ARM64)
-            target=macos-arm64
-            sha256=84ef20eb9cba99c543f512386550b7a1173a585f5538bf03b259b9e8438f74f5
-            ;;
-          macOS-X64)
-            target=macos-x86_64
-            sha256=3a77e887e65ac3af7663b40c4e234273170bb66c6165ed56b017184951bbff34
-            ;;
-          Linux-X64)
-            target=linux-x86_64
-            sha256=498ff187b05e742dfb24e10e152c734fcd33052f4b8fec0d5e0c7b680631e9c2
-            ;;
+          Windows-X64) target=windows-x86_64; ext=zip ;;
+          macOS-ARM64) target=macos-arm64; ext=tar.gz ;;
+          macOS-X64)   target=macos-x86_64; ext=tar.gz ;;
+          Linux-X64)   target=linux-x86_64; ext=tar.gz ;;
           *)
             echo "Unsupported runner: $RUNNER_OS-$RUNNER_ARCH" >&2
             exit 1
             ;;
         esac
 
-        sdk="huxerui-sdk-$SDK_VERSION-$target"
-        archive="$sdk.tar.gz"
         if [[ "$RUNNER_OS" == Windows ]]; then
-          archive="$sdk.zip"
           git config --global core.longpaths true
         fi
-        curl -fsSL --retry 3 -o "$archive" \
-          "https://github.com/HuxerUI/HuxerUI/releases/download/v$SDK_VERSION/$archive"
-        checksum=$(cmake -E sha256sum "$archive")
-        if [[ "${checksum%% *}" != "$sha256" ]]; then
-          echo "Checksum mismatch for $archive" >&2
+
+        sdk="huxerui-sdk-$SDK_VERSION-$target"
+        archive="$sdk.$ext"
+        base_url="https://github.com/HuxerUI/HuxerUI/releases/download/v$SDK_VERSION"
+        curl -fsSL --retry 3 -o "$archive" "$base_url/$archive"
+        curl -fsSL --retry 3 -o "$archive.sha256" "$base_url/$archive.sha256"
+
+        expected=$(awk '{print $1}' "$archive.sha256" | tr -d '\r\n' | tr '[:upper:]' '[:lower:]')
+        actual=$(cmake -E sha256sum "$archive" | awk '{print $1}' | tr -d '\r\n' | tr '[:upper:]' '[:lower:]')
+        if [[ -z "$expected" || "$actual" != "$expected" ]]; then
+          echo "Checksum mismatch for $archive: expected '$expected', got '$actual'" >&2
           exit 1
         fi
+
+        rm -rf "$sdk"
         cmake -E tar xf "$archive"
-        echo "HUXERUI_HOME=$RUNNER_TEMP/$sdk" >> "$GITHUB_ENV"
-        echo "$RUNNER_TEMP/$sdk/bin" >> "$GITHUB_PATH"
+        sdk_root="$RUNNER_TEMP/$sdk"
+        if [[ ! -f "$sdk_root/lib/cmake/HuxerUI/HuxerUIConfig.cmake" ]]; then
+          echo "Expected SDK root not found at $sdk_root" >&2
+          exit 1
+        fi
+        echo "HUXERUI_HOME=$sdk_root" >> "$GITHUB_ENV"
+        echo "$sdk_root/bin" >> "$GITHUB_PATH"
         echo "OFFICE_TARGET=$target" >> "$GITHUB_ENV"
         echo "OFFICE_PLATFORM=${target%%-*}" >> "$GITHUB_ENV"
         echo "CMAKE_BUILD_PARALLEL_LEVEL=3" >> "$GITHUB_ENV"
