@@ -301,6 +301,71 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     copy_vba_part("xl/vbaProject.bin");
     copy_vba_part("xl/_rels/vbaProject.bin.rels");
   }
+  if (!theme.document_element()) {
+    DrawingTheme custom_theme;
+    bool has_custom_accent = false;
+    for (const auto& sheet : wb->sheets) {
+      for (const auto& table : sheet.tables) {
+        const std::string rgb = NormalizeRgb6(table.accent_rgb);
+        if (rgb.empty()) continue;
+        for (std::string_view prefix : {"TableStyleLight", "TableStyleMedium", "TableStyleDark"}) {
+          if (!table.style_name.starts_with(prefix)) continue;
+          const std::string_view suffix = std::string_view(table.style_name).substr(prefix.size());
+          unsigned int n = 0;
+          const auto [ptr, ec] = std::from_chars(suffix.data(), suffix.data() + suffix.size(), n);
+          if (ec != std::errc{} || ptr != suffix.data() + suffix.size()) n = 0;
+          const std::size_t slot = (n && (n - 1) % 7 != 0) ? (3 + (n - 1) % 7) : 1;
+          if (custom_theme.colors[slot] != rgb) {
+            custom_theme.colors[slot] = rgb;
+            has_custom_accent = true;
+          }
+          break;
+        }
+      }
+    }
+    if (has_custom_accent) {
+      AddXmlDecl(theme);
+      auto tr = theme.append_child("a:theme");
+      tr.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
+      tr.append_attribute("name") = "HuxerUI";
+      auto te = tr.append_child("a:themeElements");
+      auto cs = te.append_child("a:clrScheme");
+      cs.append_attribute("name") = "Office";
+      for (std::size_t i = 0; i < DrawingTheme::keys.size(); ++i) {
+        const std::string tag = "a:" + std::string(DrawingTheme::keys[i]);
+        cs.append_child(tag.c_str()).append_child("a:srgbClr").append_attribute("val") =
+            custom_theme.colors[i].c_str();
+      }
+      auto fs = te.append_child("a:fontScheme");
+      fs.append_attribute("name") = "Office";
+      for (const char* ftag : {"a:majorFont", "a:minorFont"}) {
+        auto fn = fs.append_child(ftag);
+        fn.append_child("a:latin").append_attribute("typeface") = "Calibri";
+        fn.append_child("a:ea").append_attribute("typeface") = "";
+        fn.append_child("a:cs").append_attribute("typeface") = "";
+      }
+      auto fmt = te.append_child("a:fmtScheme");
+      fmt.append_attribute("name") = "Office";
+      auto fills_lst = fmt.append_child("a:fillStyleLst");
+      for (int i = 0; i < 3; ++i) {
+        fills_lst.append_child("a:solidFill").append_child("a:schemeClr").append_attribute("val") = "phClr";
+      }
+      auto ln_lst = fmt.append_child("a:lnStyleLst");
+      for (int i = 0; i < 3; ++i) {
+        auto ln = ln_lst.append_child("a:ln");
+        ln.append_attribute("w") = "9525";
+        ln.append_child("a:solidFill").append_child("a:schemeClr").append_attribute("val") = "phClr";
+      }
+      auto ef_lst = fmt.append_child("a:effectStyleLst");
+      for (int i = 0; i < 3; ++i) {
+        ef_lst.append_child("a:effectStyle").append_child("a:effectLst");
+      }
+      auto bg_lst = fmt.append_child("a:bgFillStyleLst");
+      for (int i = 0; i < 3; ++i) {
+        bg_lst.append_child("a:solidFill").append_child("a:schemeClr").append_attribute("val") = "phClr";
+      }
+    }
+  }
   if (theme.document_element()) {
     add_ovr("/xl/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml");
     add_wrel("rTheme", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme", "theme/theme1.xml");

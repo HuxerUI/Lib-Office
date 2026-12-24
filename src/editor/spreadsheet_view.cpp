@@ -329,6 +329,30 @@ struct CellText {
   int rotation_deg = 0;
 };
 
+struct AutoFilterHeader {
+  bool active = false;
+  std::uint32_t row = 1;
+  std::uint32_t col_start = 1;
+  std::uint32_t col_end = 1;
+
+  bool Matches(std::uint32_t r, std::uint32_t c) const noexcept {
+    return active && r == row && c >= col_start && c <= col_end;
+  }
+};
+
+AutoFilterHeader ResolveAutoFilterHeader(const Worksheet& ws) {
+  if (ws.auto_filter_ref.empty()) return {};
+  if (auto rng = CellAddress::ParseRange(ws.auto_filter_ref)) {
+    return AutoFilterHeader{
+        .active = true,
+        .row = std::min(rng->start.row, rng->end.row),
+        .col_start = std::min(rng->start.col, rng->end.col),
+        .col_end = std::max(rng->start.col, rng->end.col),
+    };
+  }
+  return AutoFilterHeader{.active = true, .row = 1, .col_start = 1, .col_end = std::max<std::uint32_t>(ws.max_col, 1U)};
+}
+
 struct ResolvedCellVisual {
   Color bg_col{};
   bool show_af_btn = false;
@@ -950,8 +974,8 @@ private:
     // Sheet AutoFilter or Excel Table header filter dropdown badge
     if (shared_->callbacks.on_filter_column) {
       if (auto cell = HitTestCell(pos, m, sx, sy)) {
-        bool has_filter_btn = !ws.auto_filter_ref.empty() && cell->first == 1 &&
-                              cell->second <= std::max<std::uint32_t>(ws.max_col, 1U);
+        const AutoFilterHeader af = ResolveAutoFilterHeader(ws);
+        bool has_filter_btn = af.Matches(cell->first, cell->second);
         if (!has_filter_btn) {
           for (const auto& table : ws.tables) {
             if (table.header && cell->first == table.range.start.row &&
@@ -1174,11 +1198,23 @@ private:
           (event.position.x < m.row_hdr_w && event.position.y < m.col_hdr_h)) {
         return defer_click(false);
       }
-      if (!ws.auto_filter_ref.empty() && shared_->callbacks.on_filter_column) {
-        if (auto cell = HitTestCell(event.position, m, sx, sy);
-            cell && cell->first == 1 && cell->second <= std::max<std::uint32_t>(ws.max_col, 1U)) {
-          const float cx_r = CellRightX(cell->second, m, sx, cell->second <= m.frozen_cols);
-          if (event.position.x >= cx_r - 20.0F && event.position.x <= cx_r) return defer_click(false);
+      if (shared_->callbacks.on_filter_column) {
+        if (auto cell = HitTestCell(event.position, m, sx, sy)) {
+          const AutoFilterHeader af = ResolveAutoFilterHeader(ws);
+          bool has_filter_btn = af.Matches(cell->first, cell->second);
+          if (!has_filter_btn) {
+            for (const auto& table : ws.tables) {
+              if (table.header && cell->first == table.range.start.row &&
+                  cell->second >= table.range.start.col && cell->second <= table.range.end.col) {
+                has_filter_btn = true;
+                break;
+              }
+            }
+          }
+          if (has_filter_btn) {
+            const float cx_r = CellRightX(cell->second, m, sx, cell->second <= m.frozen_cols);
+            if (event.position.x >= cx_r - 20.0F && event.position.x <= cx_r) return defer_click(false);
+          }
         }
       }
 
@@ -1460,8 +1496,8 @@ private:
     std::unordered_map<std::uint32_t, std::uint8_t> row_outline_map;
     const bool has_cf_precomp = (grid.cf_precomp_.doc_ptr == doc.get() && grid.cf_precomp_.sheet_idx == s_idx &&
                                  grid.cf_precomp_.rule_minmax.size() == ws.conditional_rules.size());
-    const bool has_autofilter = !ws.auto_filter_ref.empty();
-    const std::uint32_t af_max_col = std::max<std::uint32_t>(ws.max_col, 1U);
+    const AutoFilterHeader af_hdr = ResolveAutoFilterHeader(ws);
+    const bool has_autofilter = af_hdr.active;
 
     std::vector<CellText> cell_text;
     const float body_x = m.row_hdr_w + m.frozen_w;
@@ -1524,7 +1560,7 @@ private:
       if (w <= 0 || h <= 0) return;
       const OfficeCell* cell = Lookup(r, c);
       ResolvedCellVisual vis = grid.ResolveCellVisual(ws, m, pal, row_lookup.get(), grid.cf_precomp_, has_cf_precomp,
-                                                 show_formulas, has_autofilter, af_max_col, r, c, x, y, w, h,
+                                                 show_formulas, af_hdr, r, c, x, y, w, h,
                                                  is_merged, cell);
 
       const bool custom_bg = (vis.bg_col != surface_bg);
@@ -2708,8 +2744,8 @@ private:
     }
     if (shared_->callbacks.on_filter_column) {
       if (auto cell = HitTestCell(pt, m, sx, sy)) {
-        bool has_filter_btn = !ws.auto_filter_ref.empty() && cell->first == 1 &&
-                              cell->second <= std::max<std::uint32_t>(ws.max_col, 1U);
+        const AutoFilterHeader af = ResolveAutoFilterHeader(ws);
+        bool has_filter_btn = af.Matches(cell->first, cell->second);
         if (!has_filter_btn) {
           for (const auto& table : ws.tables) {
             if (table.header && cell->first == table.range.start.row &&
@@ -2868,7 +2904,7 @@ private:
       const Worksheet& ws, const GridMetrics& m, const GridPalette& pal,
       const std::unordered_map<std::uint32_t, std::size_t>* row_lookup,
       const SheetCfPrecomp& cf_precomp, bool has_cf_precomp, bool show_formulas,
-      bool has_autofilter, std::uint32_t af_max_col,
+      AutoFilterHeader af_hdr,
       std::uint32_t r, std::uint32_t c, float x, float y, float w, float h,
       bool is_merged, const OfficeCell* cell) const {
     ResolvedCellVisual out;
@@ -2977,7 +3013,7 @@ private:
       }
     }
 
-    out.show_af_btn = (table_header || (has_autofilter && r == 1 && c <= af_max_col)) && w >= 28.0F;
+    out.show_af_btn = (table_header || af_hdr.Matches(r, c)) && w >= 28.0F;
     if (!cell) return out;
 
     const std::string disp = (show_formulas && !cell->formula.empty())
@@ -3087,8 +3123,7 @@ private:
     const std::uint32_t sel_c0 = std::min(sel.anchor_col, sel.end_col);
     const std::uint32_t sel_c1 = std::max(sel.anchor_col, sel.end_col);
     const bool has_cf_precomp = (cf_precomp_.rule_minmax.size() == ws.conditional_rules.size());
-    const bool has_autofilter = !ws.auto_filter_ref.empty();
-    const std::uint32_t af_max_col = std::max<std::uint32_t>(ws.max_col, 1U);
+    const AutoFilterHeader af_hdr = ResolveAutoFilterHeader(ws);
 
     const float body_x = m.row_hdr_w + m.frozen_w;
     const float body_y = m.col_hdr_h + m.frozen_h;
@@ -3131,7 +3166,7 @@ private:
       const OfficeCell* cell = LookupCell(ws, row_lookup.get(), r, c);
       if (!cell) return;
       const ResolvedCellVisual vis = ResolveCellVisual(
-          ws, m, pal, row_lookup.get(), cf_precomp_, has_cf_precomp, show_formulas, has_autofilter, af_max_col,
+          ws, m, pal, row_lookup.get(), cf_precomp_, has_cf_precomp, show_formulas, af_hdr,
           r, c, 0.0F, 0.0F, w, h, is_merged, cell);
       if (vis.text) {
         WarmText(measurer, vis.text->key, vis.text->style, vis.text->rect.width,

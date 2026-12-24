@@ -38,6 +38,10 @@ TEST_CASE("ClearOffice demos load localized OOXML raw resources with formulas, m
     const auto excel = LoadDemoWorkbook(*resources);
     const auto& sheets = excel.AsWorkbook()->sheets;
     REQUIRE(sheets.size() == 5);
+    CHECK_FALSE(sheets[0].default_row_height_pt.has_value());
+    CHECK_FALSE(sheets[0].default_col_width_px.has_value());
+    REQUIRE(sheets[0].tables.size() == 1);
+    CHECK(sheets[0].tables[0].accent_rgb == "217346");
     CHECK(sheets[3].name == (is_zh ? "明细台账（5,000 行）" : "Ledger (5,000 Rows)"));
     REQUIRE(sheets[4].pivot_tables.size() == 1);
     CHECK(sheets[4].pivot_tables.front().source_range == sheets[3].auto_filter_ref);
@@ -649,6 +653,44 @@ TEST_CASE("Modal dialogs center over full-viewport scrim, block background click
     CHECK(switcher.One().bounds.width >= 80.0F);
   }
   host.reset();
+}
+
+TEST_CASE("Spreadsheet AutoFilter badge targets auto_filter_ref start row rather than merged banner row 1",
+          "[clear][spreadsheet][autofilter]") {
+  static std::shared_ptr<Resources> resources;
+  static OfficeController ctrl;
+  Application application([]() -> View {
+    resources = UseService<Resources>();
+    ctrl = UseOfficeController();
+    if (!ctrl.HasDocument()) {
+      ctrl.Load(LoadDemoWorkbook(*resources), "Financials.xlsx");
+    }
+    return SpreadsheetGridView(ctrl).With(Grow());
+  });
+  UiTest ui(application, {.viewport = {1280, 760},
+                          .resources = {.locale = Locale::FromLanguageTag("en-US")},
+                          .resource_provider = std::make_shared<OfficeResources>()});
+  ui.Pump();
+  const auto& ws = ctrl.Document()->AsWorkbook()->sheets.front();
+  CHECK(ws.auto_filter_ref == "A3:J14");
+  CHECK_FALSE(ws.default_row_height_pt.has_value());
+  CHECK_FALSE(ws.default_col_width_px.has_value());
+  REQUIRE(ws.tables.size() == 1);
+  CHECK(ws.tables[0].accent_rgb == "217346");
+
+  // Col header (30px) + row 1 (~37.3px) + row 2 (~26.7px) + row 3 (30px);
+  // Row header (52px) + cols A..J (196+116+96+96+112+120+90+90+110+104 = 1130px) = 1182px.
+  const Point j1_right{52.0F + 1130.0F - 8.0F, 30.0F + 18.0F};
+  ui.TapAt(j1_right, {.device_kind = PointerDeviceKind::Mouse});
+  ui.Pump();
+  CHECK_FALSE(ui.Find(UiSelector::Text("Sort A-Z")).Exists());
+
+  // Click the filter dropdown badge on row 3 column J: MUST open the column filter popover.
+  const Point j3_badge{52.0F + 1130.0F - 8.0F, 30.0F + 37.3F + 26.7F + 15.0F};
+  ui.TapAt(j3_badge, {.device_kind = PointerDeviceKind::Mouse});
+  ui.Pump();
+  CHECK(ui.Find(UiSelector::Text("Sort A-Z")).Exists());
+  resources.reset();
 }
 
 } // namespace

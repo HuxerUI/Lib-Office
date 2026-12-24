@@ -1109,14 +1109,25 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
   auto column_styles = stream ? ColumnStyles{} : ReadColumnStyles(root);
   const double raw_digit = DigitWidthPx(sheet);
   const double digit = (std::isfinite(raw_digit) && raw_digit > 0.5) ? std::clamp(raw_digit, 1.0, 64.0) : 7.0;
-  const auto format = FindChildLocal(root, "sheetFormatPr");
-  const double raw_rh = format.attribute("defaultRowHeight").as_double(15);
-  sheet.default_row_height_pt = std::isfinite(raw_rh) ? std::clamp(raw_rh, 1.0, 409.5) : 15.0;
-  const double raw_dcw = format.attribute("defaultColWidth").as_double(8.0);
-  const double raw_bcw = format.attribute("baseColWidth").as_double(8.0);
-  sheet.default_col_width_px = format.attribute("defaultColWidth")
-      ? (std::isfinite(raw_dcw) ? std::clamp(raw_dcw * digit, 1.0, 255.0 * digit) : 64.0)
-      : (std::isfinite(raw_bcw) ? std::clamp(std::round(raw_bcw * digit + 5.0), 1.0, 255.0 * digit) : 64.0);
+  if (const auto format = FindChildLocal(root, "sheetFormatPr")) {
+    if (const auto rh_attr = format.attribute("defaultRowHeight")) {
+      const double raw_rh = rh_attr.as_double(15.0);
+      if (std::isfinite(raw_rh) && raw_rh > 0.0) {
+        sheet.default_row_height_pt = std::clamp(raw_rh, 1.0, 409.5);
+      }
+    }
+    if (const auto dcw_attr = format.attribute("defaultColWidth")) {
+      const double raw_dcw = dcw_attr.as_double(8.0);
+      if (std::isfinite(raw_dcw) && raw_dcw > 0.0) {
+        sheet.default_col_width_px = std::clamp(raw_dcw * digit, 1.0, 255.0 * digit);
+      }
+    } else if (const auto bcw_attr = format.attribute("baseColWidth")) {
+      const double raw_bcw = bcw_attr.as_double(8.0);
+      if (std::isfinite(raw_bcw) && raw_bcw > 0.0) {
+        sheet.default_col_width_px = std::clamp(std::round(raw_bcw * digit + 5.0), 1.0, 255.0 * digit);
+      }
+    }
+  }
   if (auto cols = FindChildLocal(root, "cols")) {
     for (pugi::xml_node cn : cols.children()) {
       if (NodeLocalName(cn) != "col") continue;
