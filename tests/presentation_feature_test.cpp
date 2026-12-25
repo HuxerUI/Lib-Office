@@ -1484,6 +1484,230 @@ void TestPptPictureCropControllerClampingAndRoundTrip() {
   EXPECT(found_cropped_pic);
 }
 
+void TestPptxRoundTripFidelity() {
+  std::cout << "Running TestPptxRoundTripFidelity...\n";
+  OfficeDocument doc = OfficeDocument::CreatePresentation("RoundTripFidelity");
+  auto* pres = doc.AsPresentation();
+  EXPECT(pres != nullptr && !pres->slides.empty());
+  pres->theme = SlideTheme::Midnight;
+
+  // Multi-layout master: dark Hero Cover + light Title & Content
+  SlideLayoutTemplate cover;
+  cover.name = "Hero Cover";
+  cover.kind = SlideLayout::TitleSlide;
+  cover.background_rgb = "0F172A";
+  SlideLayoutTemplate content;
+  content.name = "Title and Content";
+  content.kind = SlideLayout::TitleAndContent;
+  content.background_rgb = "FFFFFF";
+  pres->master.layouts = {cover, content};
+  pres->master.footer_text = "Original Footer";
+  pres->master.show_slide_number = true;
+
+  auto& s0 = pres->slides[0];
+  s0.layout_name = "Hero Cover";
+  s0.elements.clear();
+
+  // 1. Badge shape with NO explicit text_frame + shape hyperlink
+  SlideElement badge;
+  badge.kind = SlideElementKind::Shape;
+  badge.shape_kind = SlideShapeKind::Badge;
+  badge.name = "Badge1";
+  badge.x_pt = 40.0;
+  badge.y_pt = 40.0;
+  badge.width_pt = 160.0;
+  badge.height_pt = 36.0;
+  badge.fill_rgb = "2563EB";
+  badge.text_rgb = "FFFFFF";
+  badge.hyperlink = "https://clearoffice.example/badge";
+  badge.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "RELEASE 2.0", .bold = true}}});
+  s0.elements.push_back(badge);
+
+  // 2. Mixed-run textbox (must NOT hoist run 0 color/size over run 1)
+  SlideElement mixed;
+  mixed.kind = SlideElementKind::TextBox;
+  mixed.name = "MixedText";
+  mixed.x_pt = 40.0;
+  mixed.y_pt = 100.0;
+  mixed.width_pt = 400.0;
+  mixed.height_pt = 60.0;
+  mixed.paragraphs.push_back(OfficeParagraph{
+      .runs = {
+          OfficeRun{.text = "Alert: ", .bold = true, .font_size_pt = 18.0, .color_rgb = "DC2626"},
+          OfficeRun{.text = "nominal status", .font_size_pt = 12.0},
+      }});
+  s0.elements.push_back(mixed);
+
+  // 3. Picture with hyperlink
+  const Bytes png_stub = {
+      std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47},
+      std::byte{0x0D}, std::byte{0x0A}, std::byte{0x1A}, std::byte{0x0A},
+  };
+  doc.Media().push_back(MediaAsset{.id = "pic_hl", .content_type = "image/png", .bytes = png_stub});
+  SlideElement pic;
+  pic.kind = SlideElementKind::Picture;
+  pic.name = "LinkedPic";
+  pic.x_pt = 460.0;
+  pic.y_pt = 40.0;
+  pic.width_pt = 140.0;
+  pic.height_pt = 80.0;
+  pic.image_id = "pic_hl";
+  pic.hyperlink = "https://clearoffice.example/pic";
+  s0.elements.push_back(pic);
+
+  // 4. Audio with embedded media_id payload
+  const Bytes mp3_stub = {std::byte{0x49}, std::byte{0x44}, std::byte{0x33}, std::byte{0x03}, std::byte{0x00}};
+  doc.Media().push_back(MediaAsset{.id = "aud_clip", .content_type = "audio/mpeg", .bytes = mp3_stub});
+  SlideElement aud;
+  aud.kind = SlideElementKind::Audio;
+  aud.name = "Voiceover";
+  aud.x_pt = 460.0;
+  aud.y_pt = 140.0;
+  aud.width_pt = 180.0;
+  aud.height_pt = 48.0;
+  auto& audio_meta = aud.audio.emplace();
+  audio_meta.title = "Intro Track";
+  audio_meta.duration_text = "00:30";
+  audio_meta.mime_type = "audio/mpeg";
+  audio_meta.media_id = "aud_clip";
+  audio_meta.loop = true;
+  s0.elements.push_back(aud);
+
+  // 5. Empty omitted textbox right before an animated shape (must NOT shift animation)
+  SlideElement empty_tb;
+  empty_tb.kind = SlideElementKind::TextBox;
+  empty_tb.name = "EmptyOmitted";
+  empty_tb.entrance_animation = EntranceAnimation::Fade;
+  s0.elements.push_back(empty_tb);
+
+  SlideElement anim_card;
+  anim_card.kind = SlideElementKind::Shape;
+  anim_card.shape_kind = SlideShapeKind::RoundedRect;
+  anim_card.name = "AnimCard";
+  anim_card.x_pt = 40.0;
+  anim_card.y_pt = 200.0;
+  anim_card.width_pt = 220.0;
+  anim_card.height_pt = 70.0;
+  anim_card.fill_rgb = "10B981";
+  anim_card.entrance_animation = EntranceAnimation::FlyIn;
+  anim_card.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "Animated"}}});
+  s0.elements.push_back(anim_card);
+
+  // 6. Unpositioned title placeholder (must NOT get fabricated 320x80 xfrm)
+  SlideElement unpos_ph;
+  unpos_ph.kind = SlideElementKind::Title;
+  unpos_ph.placeholder_type = "title";
+  unpos_ph.name = "UnposTitle";
+  unpos_ph.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "Inherited Title"}}});
+  s0.elements.push_back(unpos_ph);
+
+  // 7. Table without explicit margins + centered cell align + transparent cell
+  SlideElement tbl_el;
+  tbl_el.kind = SlideElementKind::Table;
+  tbl_el.name = "CleanTable";
+  tbl_el.x_pt = 40.0;
+  tbl_el.y_pt = 300.0;
+  tbl_el.width_pt = 420.0;
+  tbl_el.height_pt = 120.0;
+  OfficeTable tbl;
+  tbl.rows.resize(1);
+  tbl.rows[0].cells.resize(2);
+  tbl.rows[0].cells[0].align = ParagraphAlign::Center;
+  tbl.rows[0].cells[0].paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "Centered"}}});
+  tbl.rows[0].cells[1].paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "Transparent"}}});
+  tbl_el.table = std::move(tbl);
+  s0.elements.push_back(tbl_el);
+
+  // Slide 2 with NO explicit layout_name (must link to Title and Content, NOT dark Hero Cover)
+  doc.AddSlide("Agenda", "Second slide body");
+
+  auto saved = doc.SaveToBytes();
+  EXPECT(saved.Succeeded());
+  auto reopened = OfficeDocument::Open(saved.Value(), ParseOptions{.extract_media_bytes = true});
+  EXPECT(reopened.Succeeded());
+  if (!reopened.Succeeded()) return;
+
+  const auto* rp = reopened->AsPresentation();
+  EXPECT(rp != nullptr && rp->slides.size() == 2);
+  EXPECT(rp->theme == SlideTheme::Midnight);
+  EXPECT(!rp->master.title_font_size_pt.has_value());
+  EXPECT(!rp->master.body_font_size_pt.has_value());
+  EXPECT(rp->slides[0].layout_name == "Hero Cover");
+  EXPECT(rp->slides[1].layout_name == "Title and Content");
+
+  bool checked_badge = false, checked_mixed = false, checked_pic = false, checked_aud = false;
+  bool checked_anim = false, checked_unpos = false, checked_tbl = false;
+  std::size_t badge_idx = 0;
+  for (std::size_t i = 0; i < rp->slides[0].elements.size(); ++i) {
+    const auto& el = rp->slides[0].elements[i];
+    if (el.name == "Badge1") {
+      checked_badge = true;
+      badge_idx = i;
+      EXPECT(!el.text_frame.has_value());
+      EXPECT(el.hyperlink == "https://clearoffice.example/badge");
+      EXPECT(el.text_rgb == "FFFFFF");
+    } else if (el.name == "MixedText") {
+      checked_mixed = true;
+      EXPECT(el.text_rgb.empty());
+      EXPECT(!el.font_size_pt.has_value());
+      EXPECT(el.paragraphs[0].runs.size() == 2);
+      if (el.paragraphs[0].runs.size() == 2) {
+        EXPECT(el.paragraphs[0].runs[0].color_rgb == "DC2626");
+        EXPECT(el.paragraphs[0].runs[1].color_rgb.empty());
+      }
+    } else if (el.name == "LinkedPic") {
+      checked_pic = true;
+      EXPECT(el.hyperlink == "https://clearoffice.example/pic");
+    } else if (el.name == "Voiceover") {
+      checked_aud = true;
+      EXPECT(el.audio.has_value() && !el.audio->media_id.empty());
+      if (el.audio && !el.audio->media_id.empty()) {
+        const auto* asset = reopened->FindMedia(el.audio->media_id);
+        EXPECT(asset != nullptr && asset->bytes == mp3_stub);
+      }
+    } else if (el.name == "AnimCard") {
+      checked_anim = true;
+      EXPECT(el.entrance_animation == EntranceAnimation::FlyIn);
+    } else if (el.name == "UnposTitle") {
+      checked_unpos = true;
+      EXPECT(Near(el.width_pt, 0.0) && Near(el.height_pt, 0.0));
+    } else if (el.name == "CleanTable") {
+      checked_tbl = true;
+      EXPECT(el.table.has_value() && !el.table->rows.empty());
+      if (el.table && !el.table->rows.empty()) {
+        EXPECT(!el.table->rows[0].cells[0].margins.has_value());
+        EXPECT(el.table->rows[0].cells[0].align == ParagraphAlign::Center);
+        EXPECT(el.table->rows[0].cells[1].background_rgb.empty());
+      }
+    }
+  }
+  EXPECT(checked_badge && checked_mixed && checked_pic && checked_aud && checked_anim && checked_unpos && checked_tbl);
+
+  // Verify StyleElement works on reopened slide & master footer/slideNum updates survive resave even with placeholders
+  OfficeController ctrl(std::move(reopened.Value()));
+  EXPECT(ctrl.Presentation().StyleElement(badge_idx, SlideElementStyle{.text_rgb = "FACC15", .font_size_pt = 16.0}));
+  {
+    const auto& styled = ctrl.Document()->AsPresentation()->slides[0].elements[badge_idx];
+    EXPECT(styled.text_rgb == "FACC15");
+    EXPECT(styled.font_size_pt.has_value() && Near(*styled.font_size_pt, 16.0));
+    EXPECT(styled.paragraphs[0].runs[0].color_rgb.empty());
+    EXPECT(!styled.paragraphs[0].runs[0].font_size_pt.has_value());
+  }
+  SlideMaster updated_master = ctrl.Document()->AsPresentation()->master;
+  updated_master.footer_text = "Updated Footer";
+  updated_master.show_slide_number = false;
+  EXPECT(ctrl.Presentation().UpdateSlideMaster(updated_master));
+  auto resaved = ctrl.Document()->SaveToBytes();
+  EXPECT(resaved.Succeeded());
+  auto pkg = OfficePackage::Open(resaved.Value());
+  EXPECT(pkg.Succeeded());
+  auto mpart = pkg->ReadPart("ppt/slideMasters/slideMaster1.xml");
+  EXPECT(mpart.Succeeded());
+  const std::string mxml(reinterpret_cast<const char*>(mpart->data()), mpart->size());
+  EXPECT(mxml.find("Updated Footer") != std::string::npos);
+  EXPECT(mxml.find("type=\"sldNum\"") == std::string::npos);
+}
+
 } // namespace
 
 TEST_CASE("Presentation: Slide drawing styles", "[presentation]") { TestSlideDrawingStyles(); }
@@ -1523,5 +1747,6 @@ TEST_CASE("Presentation: Gradient angle, snapping connectors, and media round-tr
 TEST_CASE("Presentation: Morph interpolation and multi-layout Slide Master round-trip", "[presentation][morph][master]") { TestPptMorphInterpolationAndMultiLayoutMasterRoundTrip(); }
 TEST_CASE("Presentation: Morph AlternateContent, notesSlide schema, and connector Z-order regressions", "[presentation][regression]") { TestPptMorphAlternateContentNotesAndConnectorZOrderRegressions(); }
 TEST_CASE("Presentation: Picture crop controller clamping, undo, and PPTX round-trip", "[presentation][crop]") { TestPptPictureCropControllerClampingAndRoundTrip(); }
+TEST_CASE("Presentation: PPTX round-trip fidelity (text_frame, theme, layouts, audio, hyperlinks, tables)", "[presentation][ooxml]") { TestPptxRoundTripFidelity(); }
 
 } // namespace office_test

@@ -2064,11 +2064,13 @@ void PaintSlideContentWithAnim(const SlidePaintLabels& labels, PaintContext& pai
                      TextLayoutOptions{.align = TextAlign::Leading, .vertical_align = TextVerticalAlign::Center});
     }
   }
-  for (const auto& mel : pres.master.elements) {
-    const Rect mr{static_cast<float>(mel.x_pt) * scale, static_cast<float>(mel.y_pt) * scale,
-                  static_cast<float>(mel.width_pt > 1.0 ? mel.width_pt : 120.0) * scale,
-                  static_cast<float>(mel.height_pt > 1.0 ? mel.height_pt : 32.0) * scale};
-    PaintSlideElementWithRotation(labels, paint, doc, slide, mel, mr, scale, theme, mel.rotation_deg);
+  if (slide.layout_part.empty()) {
+    for (const auto& mel : pres.master.elements) {
+      const Rect mr{static_cast<float>(mel.x_pt) * scale, static_cast<float>(mel.y_pt) * scale,
+                    static_cast<float>(mel.width_pt > 1.0 ? mel.width_pt : 120.0) * scale,
+                    static_cast<float>(mel.height_pt > 1.0 ? mel.height_pt : 32.0) * scale};
+      PaintSlideElementWithRotation(labels, paint, doc, slide, mel, mr, scale, theme, mel.rotation_deg);
+    }
   }
 
   // If legacy slide has slide.title but no Title element, draw its title & divider cleanly

@@ -158,7 +158,7 @@ std::optional<double> ParsePptDouble(std::string_view sv) {
   }
 }
 
-void ParseDescrMeta(std::string_view descr, SlideElement& el) {
+void ParseDescrMeta(std::string_view descr, SlideElement& el, std::string* out_audio_part = nullptr) {
   std::size_t pos = 0;
   while (pos < descr.size()) {
     const std::size_t semi = descr.find(';', pos);
@@ -190,6 +190,9 @@ void ParseDescrMeta(std::string_view descr, SlideElement& el) {
     } else if (tok.rfind("amime=", 0) == 0) {
       if (!el.audio) el.audio.emplace();
       el.audio->mime_type = std::string(tok.substr(6));
+    } else if (tok.rfind("amedia=", 0) == 0) {
+      if (!el.audio) el.audio.emplace();
+      if (out_audio_part) *out_audio_part = std::string(tok.substr(7));
     } else if (tok == "aloop=1") {
       if (!el.audio) el.audio.emplace();
       el.audio->loop = true;
@@ -437,19 +440,30 @@ OfficeTable ParseDrawingTable(pugi::xml_node tbl_node,
       }
       if (auto hm = AttrLocal(tc, "hMerge"); hm && (*hm == "1" || *hm == "true")) cell.is_merged_continuation = true;
       if (auto vm = AttrLocal(tc, "vMerge"); vm && (*vm == "1" || *vm == "true")) cell.is_merged_continuation = true;
-      if (auto txb = FindChildLocal(tc, "txBody")) cell.paragraphs = ParseTextBody(txb, rels, fonts_used);
+      if (auto txb = FindChildLocal(tc, "txBody")) {
+        cell.paragraphs = ParseTextBody(txb, rels, fonts_used);
+        if (!cell.paragraphs.empty()) {
+          const ParagraphAlign first_align = cell.paragraphs.front().align;
+          if (first_align != ParagraphAlign::Default &&
+              std::all_of(cell.paragraphs.begin(), cell.paragraphs.end(),
+                          [&](const OfficeParagraph& p) { return p.align == first_align; })) {
+            cell.align = first_align;
+          }
+        }
+      }
       if (auto tc_pr = FindChildLocal(tc, "tcPr")) {
-        cell.margins = TableCellMargins{tc_pr.attribute("marL").as_double(91440) / kEmuPerPoint,
-                                        tc_pr.attribute("marR").as_double(91440) / kEmuPerPoint,
-                                        tc_pr.attribute("marT").as_double(45720) / kEmuPerPoint,
-                                        tc_pr.attribute("marB").as_double(45720) / kEmuPerPoint};
+        if (tc_pr.attribute("marL") || tc_pr.attribute("marR") ||
+            tc_pr.attribute("marT") || tc_pr.attribute("marB")) {
+          cell.margins = TableCellMargins{tc_pr.attribute("marL").as_double(91440) / kEmuPerPoint,
+                                          tc_pr.attribute("marR").as_double(91440) / kEmuPerPoint,
+                                          tc_pr.attribute("marT").as_double(45720) / kEmuPerPoint,
+                                          tc_pr.attribute("marB").as_double(45720) / kEmuPerPoint};
+        }
         if (AttrLocal(tc_pr, "anchor") == "ctr") cell.vertical_align = TableVerticalAlign::Center;
         if (AttrLocal(tc_pr, "anchor") == "b") cell.vertical_align = TableVerticalAlign::Bottom;
-        if (FindChildLocal(tc_pr, "noFill")) cell.background_rgb = theme.colors[0];
         if (auto sf = FindChildLocal(tc_pr, "solidFill")) {
-          if (auto srgb = FindChildLocal(sf, "srgbClr")) {
-            if (auto v = AttrLocal(srgb, "val")) cell.background_rgb = std::string(*v);
-          }
+          const std::string rgb = theme.Resolve(sf);
+          if (!rgb.empty()) cell.background_rgb = rgb;
         }
       }
       row.cells.push_back(std::move(cell));
@@ -633,11 +647,12 @@ void ParseShapeTree(const PackageImpl& pkg,
       std::uint8_t cxn_st_site = 1;
       std::string cxn_end_id;
       std::uint8_t cxn_end_site = 3;
+      std::string audio_media_part;
       if (auto nv = FindChildLocal(c, ln == "cxnSp" ? "nvCxnSpPr" : "nvSpPr")) {
         if (auto cnv = FindChildLocal(nv, "cNvPr")) {
           if (auto id = AttrLocal(cnv, "id")) el.id = std::string(*id);
           if (auto nm = AttrLocal(cnv, "name")) el.name = std::string(*nm);
-          if (auto ds = AttrLocal(cnv, "descr")) ParseDescrMeta(*ds, el);
+          if (auto ds = AttrLocal(cnv, "descr")) ParseDescrMeta(*ds, el, &audio_media_part);
           if (auto hl = FindChildLocal(cnv, "hlinkClick")) {
             if (auto hrid = AttrRelId(hl)) {
               if (auto it = rels.find(std::string(*hrid)); it != rels.end()) {
@@ -673,36 +688,78 @@ void ParseShapeTree(const PackageImpl& pkg,
       pugi::xml_node sp_pr = FindChildLocal(c, "spPr");
       ParseTransform(sp_pr, el);
       ParseShapeStyle(sp_pr, is_placeholder, is_txbox, el);
-      if (is_audio_el) el.kind = SlideElementKind::Audio;
+      if (is_audio_el) {
+        el.kind = SlideElementKind::Audio;
+        if (!audio_media_part.empty() && media && el.audio) {
+          el.audio->media_id = pkg.FindOrRegisterMedia(
+              *media, audio_media_part, extract_media_bytes, el.audio->title);
+        }
+      }
       if (ln == "cxnSp") {
         el.kind = SlideElementKind::Shape;
         el.shape_kind = SlideShapeKind::Connector;
       }
       if (auto txb = FindChildLocal(c, "txBody")) {
         if (auto body = FindChildLocal(txb, "bodyPr")) {
-          auto& frame = el.text_frame.emplace();
-          frame.insets.left = body.attribute("lIns").as_double(91440) / kEmuPerPoint;
-          frame.insets.right = body.attribute("rIns").as_double(91440) / kEmuPerPoint;
-          frame.insets.top = body.attribute("tIns").as_double(45720) / kEmuPerPoint;
-          frame.insets.bottom = body.attribute("bIns").as_double(45720) / kEmuPerPoint;
-          auto anchor = AttrLocal(body, "anchor");
-          if (anchor == "ctr") frame.anchor = TableVerticalAlign::Center;
-          else if (anchor == "b") frame.anchor = TableVerticalAlign::Bottom;
-          auto vert = AttrLocal(body, "vert");
-          if (vert == "vert") frame.rotation_deg = 90;
-          else if (vert == "vert270") frame.rotation_deg = -90;
-          frame.wrap = AttrLocal(body, "wrap") != "none";
-          auto fit = FindChildLocal(body, "normAutofit");
-          frame.font_scale = std::clamp(fit.attribute("fontScale").as_double(100000) / 100000, 0.01, 1.0);
+          const bool has_explicit_frame =
+              body.attribute("lIns") || body.attribute("rIns") || body.attribute("tIns") || body.attribute("bIns") ||
+              AttrLocal(body, "anchor").has_value() || AttrLocal(body, "vert").has_value() ||
+              AttrLocal(body, "wrap").has_value() || static_cast<bool>(FindChildLocal(body, "normAutofit"));
+          if (has_explicit_frame) {
+            auto& frame = el.text_frame.emplace();
+            frame.insets.left = body.attribute("lIns").as_double(91440) / kEmuPerPoint;
+            frame.insets.right = body.attribute("rIns").as_double(91440) / kEmuPerPoint;
+            frame.insets.top = body.attribute("tIns").as_double(45720) / kEmuPerPoint;
+            frame.insets.bottom = body.attribute("bIns").as_double(45720) / kEmuPerPoint;
+            auto anchor = AttrLocal(body, "anchor");
+            if (anchor == "ctr") frame.anchor = TableVerticalAlign::Center;
+            else if (anchor == "b") frame.anchor = TableVerticalAlign::Bottom;
+            auto vert = AttrLocal(body, "vert");
+            if (vert == "vert") frame.rotation_deg = 90;
+            else if (vert == "vert270") frame.rotation_deg = -90;
+            frame.wrap = AttrLocal(body, "wrap") != "none";
+            auto fit = FindChildLocal(body, "normAutofit");
+            frame.font_scale = std::clamp(fit.attribute("fontScale").as_double(100000) / 100000, 0.01, 1.0);
+          }
         }
         el.paragraphs = ParseTextBody(txb, rels, fonts_used);
         if (!el.paragraphs.empty()) {
-          if (el.paragraphs.front().align != ParagraphAlign::Default) {
-            el.align = el.paragraphs.front().align;
+          const ParagraphAlign first_align = el.paragraphs.front().align;
+          if (first_align != ParagraphAlign::Default &&
+              std::all_of(el.paragraphs.begin(), el.paragraphs.end(),
+                          [&](const OfficeParagraph& p) { return p.align == first_align; })) {
+            el.align = first_align;
           }
-          for (const auto& r : el.paragraphs.front().runs) {
-            if (!r.color_rgb.empty() && el.text_rgb.empty()) el.text_rgb = r.color_rgb;
-            if (r.font_size_pt.has_value() && !el.font_size_pt.has_value()) el.font_size_pt = r.font_size_pt;
+          std::optional<std::string> uniform_color;
+          std::optional<double> uniform_size;
+          bool color_uniform = true;
+          bool size_uniform = true;
+          bool saw_run = false;
+          for (const auto& p : el.paragraphs) {
+            for (const auto& r : p.runs) {
+              if (r.text == "\n") continue;
+              saw_run = true;
+              if (r.color_rgb.empty()) {
+                color_uniform = false;
+              } else if (!uniform_color.has_value()) {
+                uniform_color = r.color_rgb;
+              } else if (*uniform_color != r.color_rgb) {
+                color_uniform = false;
+              }
+              if (!r.font_size_pt.has_value()) {
+                size_uniform = false;
+              } else if (!uniform_size.has_value()) {
+                uniform_size = *r.font_size_pt;
+              } else if (std::fabs(*uniform_size - *r.font_size_pt) > 0.01) {
+                size_uniform = false;
+              }
+            }
+          }
+          if (saw_run && color_uniform && uniform_color.has_value()) {
+            el.text_rgb = *uniform_color;
+          }
+          if (saw_run && size_uniform && uniform_size.has_value()) {
+            el.font_size_pt = *uniform_size;
           }
         }
       }
@@ -730,6 +787,13 @@ void ParseShapeTree(const PackageImpl& pkg,
           if (auto nm = AttrLocal(cnv, "name")) el.name = std::string(*nm);
           if (auto d = AttrLocal(cnv, "descr"); d && !d->empty()) el.alt_text = std::string(*d);
           else el.alt_text = el.name;
+          if (auto hl = FindChildLocal(cnv, "hlinkClick")) {
+            if (auto hrid = AttrRelId(hl)) {
+              if (auto it = rels.find(std::string(*hrid)); it != rels.end()) {
+                el.hyperlink = it->second.is_external ? it->second.raw_target : it->second.resolved_target;
+              }
+            }
+          }
         }
       }
       auto picture_props = FindChildLocal(c, "spPr");
@@ -1104,6 +1168,7 @@ struct PptxSharedContext {
   std::shared_ptr<PackageImpl> pkg;
   double width_pt = 960.0;
   double height_pt = 540.0;
+  SlideTheme theme = SlideTheme::WpsCoral;
   SlideMaster master;
   std::vector<SlideSummary> summaries;
   std::unordered_map<std::string, std::string> comment_authors;
@@ -1163,24 +1228,30 @@ OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr
           }
         }
         if (auto tree = FindChildLocal(csld, "spTree")) {
+          bool is_liboffice_master = false;
           if (auto nv = FindChildLocal(tree, "nvGrpSpPr")) {
             if (auto cnv = FindChildLocal(nv, "cNvPr")) {
               if (auto ds = AttrLocal(cnv, "descr")) {
                 std::size_t pos = 0;
                 const std::string_view sv = *ds;
+                is_liboffice_master = sv.starts_with("slideNum=");
                 while (pos < sv.size()) {
                   const std::size_t semi = sv.find(';', pos);
                   const std::string_view tok = (semi == std::string_view::npos) ? sv.substr(pos) : sv.substr(pos, semi - pos);
                   if (tok == "slideNum=0") ctx->master.show_slide_number = false;
                   else if (tok == "slideNum=1") ctx->master.show_slide_number = true;
-                  else if (tok.rfind("accent=", 0) == 0) ctx->master.accent_rgb = std::string(tok.substr(7));
+                  else if (tok.rfind("theme=", 0) == 0) {
+                    if (auto v = ParseInt(tok.substr(6)); v && *v >= 0 && *v <= 5) {
+                      ctx->theme = static_cast<SlideTheme>(*v);
+                    }
+                  } else if (tok.rfind("accent=", 0) == 0) ctx->master.accent_rgb = std::string(tok.substr(7));
                   else if (tok.rfind("bg=", 0) == 0) ctx->master.background_rgb = std::string(tok.substr(3));
                   else if (tok.rfind("font=", 0) == 0) ctx->master.font_family = std::string(tok.substr(5));
                   else if (tok.rfind("logo=", 0) == 0) ctx->master.logo_text = std::string(tok.substr(5));
                   else if (tok.rfind("header=", 0) == 0) ctx->master.header_text = std::string(tok.substr(7));
                   else if (tok.rfind("footer=", 0) == 0) ctx->master.footer_text = std::string(tok.substr(7));
                   else if (tok.rfind("titleSz=", 0) == 0) {
-                    if (auto v = ParsePptDouble(tok.substr(8)); v && *v >= 8.0 && *v <= 144.0) ctx->master.title_font_size_pt = *v;
+                    if (auto v = ParsePptDouble(tok.substr(8)); v && *v >= 6.0 && *v <= 144.0) ctx->master.title_font_size_pt = *v;
                   } else if (tok.rfind("bodySz=", 0) == 0) {
                     if (auto v = ParsePptDouble(tok.substr(7)); v && *v >= 6.0 && *v <= 144.0) ctx->master.body_font_size_pt = *v;
                   } else if (tok.rfind("titleRgb=", 0) == 0) ctx->master.title_color_rgb = std::string(tok.substr(9));
@@ -1191,40 +1262,42 @@ OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr
               }
             }
           }
-          // Parse standard OOXML <p:txStyles> titleStyle / bodyStyle defaults when not overridden
-          if (auto txstyles = FindChildLocal(mroot, "txStyles")) {
-            auto read_txstyle = [&](std::string_view style_name, std::optional<double>& sz_out,
-                                    std::string& rgb_out, bool capture_font) {
-              pugi::xml_node st = FindChildLocal(txstyles, style_name);
-              if (!st) return;
-              pugi::xml_node ppr = FindChildLocal(st, "lvl1pPr");
-              if (!ppr) ppr = FindChildLocal(st, "defPPr");
-              pugi::xml_node rpr = FindChildLocal(ppr, "defRPr");
-              if (!rpr) return;
-              if (!sz_out.has_value()) {
-                if (auto sz = AttrLocal(rpr, "sz")) {
-                  if (auto v = ParsePptDouble(*sz); v && *v >= 600.0 && *v <= 14400.0) sz_out = *v / 100.0;
-                }
-              }
-              if (rgb_out.empty()) {
-                if (auto sf = FindChildLocal(rpr, "solidFill")) {
-                  const std::string rgb = mtheme.Resolve(sf);
-                  if (!rgb.empty()) rgb_out = rgb;
-                }
-              }
-              if (capture_font && ctx->master.font_family.empty()) {
-                if (auto lat = FindChildLocal(rpr, "latin")) {
-                  if (auto tf = AttrLocal(lat, "typeface"); tf && !tf->empty()) {
-                    std::string face(*tf);
-                    if (face.starts_with("+mj-")) face = mtheme.major_font;
-                    else if (face.starts_with("+mn-")) face = mtheme.minor_font;
-                    if (!face.empty()) ctx->master.font_family = std::move(face);
+          // Parse standard OOXML <p:txStyles> titleStyle / bodyStyle defaults for external PPTX masters
+          if (!is_liboffice_master) {
+            if (auto txstyles = FindChildLocal(mroot, "txStyles")) {
+              auto read_txstyle = [&](std::string_view style_name, std::optional<double>& sz_out,
+                                      std::string& rgb_out, bool capture_font) {
+                pugi::xml_node st = FindChildLocal(txstyles, style_name);
+                if (!st) return;
+                pugi::xml_node ppr = FindChildLocal(st, "lvl1pPr");
+                if (!ppr) ppr = FindChildLocal(st, "defPPr");
+                pugi::xml_node rpr = FindChildLocal(ppr, "defRPr");
+                if (!rpr) return;
+                if (!sz_out.has_value()) {
+                  if (auto sz = AttrLocal(rpr, "sz")) {
+                    if (auto v = ParsePptDouble(*sz); v && *v >= 600.0 && *v <= 14400.0) sz_out = *v / 100.0;
                   }
                 }
-              }
-            };
-            read_txstyle("titleStyle", ctx->master.title_font_size_pt, ctx->master.title_color_rgb, true);
-            read_txstyle("bodyStyle", ctx->master.body_font_size_pt, ctx->master.body_color_rgb, true);
+                if (rgb_out.empty()) {
+                  if (auto sf = FindChildLocal(rpr, "solidFill")) {
+                    const std::string rgb = mtheme.Resolve(sf);
+                    if (!rgb.empty()) rgb_out = rgb;
+                  }
+                }
+                if (capture_font && ctx->master.font_family.empty()) {
+                  if (auto lat = FindChildLocal(rpr, "latin")) {
+                    if (auto tf = AttrLocal(lat, "typeface"); tf && !tf->empty()) {
+                      std::string face(*tf);
+                      if (face.starts_with("+mj-")) face = mtheme.major_font;
+                      else if (face.starts_with("+mn-")) face = mtheme.minor_font;
+                      if (!face.empty()) ctx->master.font_family = std::move(face);
+                    }
+                  }
+                }
+              };
+              read_txstyle("titleStyle", ctx->master.title_font_size_pt, ctx->master.title_color_rgb, true);
+              read_txstyle("bodyStyle", ctx->master.body_font_size_pt, ctx->master.body_color_rgb, true);
+            }
           }
           std::vector<SlideElement> parsed_master_els;
           ParseShapeTree(*ctx->pkg, nullptr, false, nullptr, tree, mrels, parsed_master_els, mtheme, 0, nullptr, true);
@@ -1246,7 +1319,20 @@ OfficeResult<std::shared_ptr<PptxSharedContext>> LoadPptxContext(std::shared_ptr
               layout_rels.emplace_back(lrel.resolved_target, lrid);
             }
           }
-          std::sort(layout_rels.begin(), layout_rels.end());
+          auto trailing_index = [](std::string_view path) -> int {
+            const std::size_t dot = path.rfind('.');
+            const std::size_t end = (dot == std::string_view::npos) ? path.size() : dot;
+            std::size_t start = end;
+            while (start > 0 && path[start - 1] >= '0' && path[start - 1] <= '9') --start;
+            if (start == end) return 0;
+            return ParseInt(path.substr(start, end - start)).value_or(0);
+          };
+          std::sort(layout_rels.begin(), layout_rels.end(), [&](const auto& a, const auto& b) {
+            const int na = trailing_index(a.first);
+            const int nb = trailing_index(b.first);
+            if (na != nb) return na < nb;
+            return a.first < b.first;
+          });
           for (const auto& [lpath, _] : layout_rels) {
             auto lxml = ctx->pkg->ReadXmlPart(lpath);
             if (!lxml.Succeeded()) continue;
@@ -1365,6 +1451,18 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
     }
   }
 
+  bool has_modern_comments = false;
+  if (include_comments) {
+    for (const auto& [rid, rel] : srels) {
+      if (rel.is_external) continue;
+      const std::string lt = ToLowerAscii(rel.type);
+      if (lt.ends_with("/comments") && lt.find("2018") != std::string::npos) {
+        has_modern_comments = true;
+        break;
+      }
+    }
+  }
+
   for (const auto& [rid, rel] : srels) {
     if (rel.is_external) continue;
     const std::string lt = ToLowerAscii(rel.type);
@@ -1396,6 +1494,7 @@ OfficeResult<Slide> ReadSingleSlide(const PptxSharedContext& ctx,
         }
       }
     } else if (include_comments && lt.ends_with("/comments")) {
+      if (has_modern_comments && lt.find("2018") == std::string::npos) continue;
       if (auto cxml = ctx.pkg->ReadXmlPart(rel.resolved_target); cxml.Succeeded()) {
         for (pugi::xml_node cm : cxml->document_element().children()) {
           if (cm.type() != pugi::node_element || NodeLocalName(cm) != "cm") continue;
@@ -1526,6 +1625,7 @@ OfficeResult<void> ParsePptxPackage(const PackageImpl& pkg,
   Presentation& pres = *doc.AsPresentation();
   pres.slide_width_pt = ctx.width_pt;
   pres.slide_height_pt = ctx.height_pt;
+  pres.theme = ctx.theme;
   pres.master = ctx.master;
 
   for (std::size_t i = 0; i < ctx.summaries.size(); ++i) {

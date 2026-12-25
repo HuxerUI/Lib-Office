@@ -1255,9 +1255,22 @@ bool PresentationController::StyleElement(std::size_t element_index, const Slide
   auto& el = impl_->doc->AsPresentation()->slides[impl_->active_slide].elements[element_index];
   if (fill_rgb.has_value()) el.fill_rgb = std::move(*fill_rgb);
   if (stroke_rgb.has_value()) el.stroke_rgb = std::move(*stroke_rgb);
-  if (text_rgb.has_value()) el.text_rgb = std::move(*text_rgb);
-  if (font_size_pt.has_value()) el.font_size_pt = std::clamp(*font_size_pt, 8.0, 72.0);
-  if (align.has_value()) el.align = *align;
+  if (text_rgb.has_value()) {
+    el.text_rgb = std::move(*text_rgb);
+    for (auto& p : el.paragraphs) {
+      for (auto& r : p.runs) r.color_rgb.clear();
+    }
+  }
+  if (font_size_pt.has_value()) {
+    el.font_size_pt = std::clamp(*font_size_pt, 8.0, 72.0);
+    for (auto& p : el.paragraphs) {
+      for (auto& r : p.runs) r.font_size_pt.reset();
+    }
+  }
+  if (align.has_value()) {
+    el.align = *align;
+    for (auto& p : el.paragraphs) p.align = ParagraphAlign::Default;
+  }
   impl_->NotifyDocChanged();
   return true;
 }
