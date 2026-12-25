@@ -1856,6 +1856,256 @@ void TestCreateWordFromMarkdownRoundTripAndFeatures() {
   EXPECT(!bad_res.Succeeded() && bad_res.Error().code == OfficeErrorCode::InvalidArgument);
 }
 
+void TestDocxRoundTripFidelity() {
+  std::cout << "Running TestDocxRoundTripFidelity...\n";
+  OfficeDocument doc = OfficeDocument::CreateWord("Spec Title");
+  auto* w = doc.AsWord();
+  EXPECT(w != nullptr && !w->blocks.empty());
+
+  // 1. Title stays Title (heading_level == 0) + WordStyleDef without space_after stays 0
+  w->blocks[0].paragraph.heading_level = 0;
+  w->blocks[0].paragraph.style_id = "Title";
+  w->styles.push_back(WordStyleDef{.style_id = "CompactNote", .name = "Compact Note", .space_after_pt = 0.0, .line_spacing = 1.0});
+
+  // 2. Watermark + multi-section header/footer with table + different first page
+  w->watermark_text = "CONFIDENTIAL DRAFT";
+  w->different_first_page = true;
+  w->first_page_footer_text = "Cover Page Footer";
+  w->footer_text = "Standard Footer";
+  HeaderFooter hdr;
+  hdr.is_footer = false;
+  hdr.kind = HeaderFooterVariant::Default;
+  hdr.paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "Header Line"}}});
+  OfficeTable htbl;
+  htbl.rows.resize(1);
+  htbl.rows[0].cells.resize(2);
+  htbl.rows[0].cells[0].paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "Doc ID"}}});
+  htbl.rows[0].cells[1].paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "REV-2026"}}});
+  hdr.tables.push_back(std::move(htbl));
+  w->headers_footers.push_back(std::move(hdr));
+
+  // 3. Headings + HorizontalRule + LaTeX equations (including bmatrix & spec equations)
+  w->blocks.push_back(DocumentBlock{.kind = BlockKind::Paragraph,
+                                    .paragraph = {.runs = {OfficeRun{.text = "1. Architecture"}}, .heading_level = 1}});
+  w->blocks.push_back(DocumentBlock{.kind = BlockKind::HorizontalRule});
+  w->blocks.push_back(DocumentBlock{
+      .kind = BlockKind::Paragraph,
+      .paragraph = {.math_expressions = {
+          R"(\mathcal{C}(\Delta G) = \mathcal{O}\!\left(|V_{\mathrm{dirty}}| + |E_{\mathrm{dirty}}|\log |V_{\mathrm{dirty}}|\right),\quad \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi})",
+          R"(R_{\mathrm{eff}} = \frac{1}{N}\sum_{i=1}^{N}\left(1 - \frac{t_i}{T_{\max}}\right)\sqrt{\frac{\mu_i^2 + \sigma_i^2}{2}})",
+          R"(M = \begin{bmatrix} a & b \\ c & d \end{bmatrix})",
+      }}});
+
+  // 4. Checklist items + default bullet list + merge/revision runs with distinct dates
+  w->blocks.push_back(DocumentBlock{
+      .kind = BlockKind::Paragraph,
+      .paragraph = {.runs = {OfficeRun{.text = "Open task"}},
+                    .list = ListInfo{.is_ordered = false, .level = 0, .marker = "[ ]"}}});
+  w->blocks.push_back(DocumentBlock{
+      .kind = BlockKind::Paragraph,
+      .paragraph = {.runs = {OfficeRun{.text = "Done task"}},
+                    .list = ListInfo{.is_ordered = false, .level = 0, .marker = "[x]"}}});
+  w->blocks.push_back(DocumentBlock{
+      .kind = BlockKind::Paragraph,
+      .paragraph = {.runs = {
+          OfficeRun{.text = "Alice", .merge_field = "Name"},
+          OfficeRun{.text = " logged in"},
+          OfficeRun{.text = " A", .is_insertion = true, .revision_author = "Bob", .revision_date = "2026-01-01T00:00:00Z"},
+          OfficeRun{.text = " B", .is_insertion = true, .revision_author = "Bob", .revision_date = "2026-01-02T00:00:00Z"},
+      }}});
+
+  // 5. Table with banded_rows=false, style_id, nested table, and inline image in cell
+  // Minimal valid 4x2 PNG (2:1 aspect ratio) to verify intrinsic aspect ratio preservation
+  const Bytes png_4x2 = {
+      std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47}, std::byte{0x0D}, std::byte{0x0A}, std::byte{0x1A}, std::byte{0x0A},
+      std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x0D}, std::byte{0x49}, std::byte{0x48}, std::byte{0x44}, std::byte{0x52},
+      std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x04}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x02},
+      std::byte{0x08}, std::byte{0x02}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x21}, std::byte{0xB6}, std::byte{0x38}, std::byte{0x6E},
+      std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x0E}, std::byte{0x49}, std::byte{0x44}, std::byte{0x41}, std::byte{0x54},
+      std::byte{0x78}, std::byte{0x9C}, std::byte{0x63}, std::byte{0x60}, std::byte{0x60}, std::byte{0x60}, std::byte{0x60}, std::byte{0x00},
+      std::byte{0x02}, std::byte{0x46}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x1B}, std::byte{0x00}, std::byte{0x01},
+      std::byte{0x0A}, std::byte{0x49}, std::byte{0xAC}, std::byte{0x4E},
+      std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x49}, std::byte{0x45}, std::byte{0x4E}, std::byte{0x44},
+      std::byte{0xAE}, std::byte{0x42}, std::byte{0x60}, std::byte{0x82},
+  };
+  doc.Media().push_back(MediaAsset{.id = "img_2to1", .content_type = "image/png", .bytes = png_4x2});
+  w->blocks.push_back(DocumentBlock{.kind = BlockKind::Image, .image_id = "img_2to1", .image_width_percent = 50.0});
+
+  OfficeTable tbl;
+  tbl.style_id = "AcademicThreeLine";
+  tbl.banded_rows = false;
+  tbl.rows.resize(1);
+  tbl.rows[0].cells.resize(1);
+  tbl.rows[0].cells[0].paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "Outer"}}, .image_ids = {"img_2to1"}});
+  OfficeTable nested;
+  nested.rows.resize(1);
+  nested.rows[0].cells.resize(1);
+  nested.rows[0].cells[0].paragraphs.push_back(OfficeParagraph{.runs = {OfficeRun{.text = "Inner"}}});
+  tbl.rows[0].cells[0].nested_tables.push_back(std::move(nested));
+  w->blocks.push_back(DocumentBlock{.kind = BlockKind::Table, .table = std::move(tbl)});
+
+  // 6. Shape with empty fill/stroke + ContentControls (checkbox with label + non-ISO date)
+  {
+    DocumentBlock sb;
+    sb.kind = BlockKind::Shape;
+    sb.shape.preset = "rect";
+    sb.shape.text = "Plain";
+    sb.shape.fill_rgb.clear();
+    sb.shape.stroke_rgb.clear();
+    sb.shape.text_rgb.clear();
+    w->blocks.push_back(std::move(sb));
+  }
+  {
+    DocumentBlock ccb;
+    ccb.kind = BlockKind::ContentControl;
+    ccb.content_control.kind = ContentControlKind::CheckBox;
+    ccb.content_control.alias = "SignOff";
+    ccb.content_control.value = "Security approved";
+    ccb.content_control.checked = true;
+    w->blocks.push_back(std::move(ccb));
+  }
+  {
+    DocumentBlock dpb;
+    dpb.kind = BlockKind::ContentControl;
+    dpb.content_control.kind = ContentControlKind::DatePicker;
+    dpb.content_control.alias = "Quarter";
+    dpb.content_control.value = "Q4 2026";
+    w->blocks.push_back(std::move(dpb));
+  }
+
+  // 7. Second section with heading + TOC inserted after Title
+  PageSetup sec2 = w->sections.front();
+  sec2.columns = 2;
+  w->sections.push_back(sec2);
+  w->blocks.push_back(DocumentBlock{.kind = BlockKind::SectionBreak, .section_index = 1});
+  w->blocks.push_back(DocumentBlock{.kind = BlockKind::Paragraph,
+                                    .paragraph = {.runs = {OfficeRun{.text = "2. Appendix"}}, .heading_level = 1}});
+
+  OfficeController ctrl(std::move(doc));
+  ctrl.Word().SelectBlock(0);
+  EXPECT(ctrl.Word().InsertTableOfContents("Contents", 2, true).has_value());
+
+  // First round-trip
+  auto bytes1 = ctrl.Document()->SaveToBytes();
+  EXPECT(bytes1.Succeeded());
+  auto pkg1 = OfficePackage::Open(bytes1.Value());
+  EXPECT(pkg1.Succeeded());
+  auto doc_xml1 = pkg1->ReadPart("word/document.xml");
+  EXPECT(doc_xml1.Succeeded());
+  const std::string dxml1(reinterpret_cast<const char*>(doc_xml1->data()), doc_xml1->size());
+  // Multi-section: headerReference & titlePg live on Section 0 sectPr (inside body paragraph), not only final sectPr
+  const std::size_t first_sect = dxml1.find("<w:sectPr>");
+  const std::size_t second_sect = dxml1.find("<w:sectPr>", first_sect + 10);
+  EXPECT(first_sect != std::string::npos && second_sect != std::string::npos);
+  if (first_sect != std::string::npos && second_sect != std::string::npos) {
+    const std::string s0_xml = dxml1.substr(first_sect, second_sect - first_sect);
+    EXPECT(s0_xml.find("w:headerReference") != std::string::npos);
+    EXPECT(s0_xml.find("<w:titlePg/>") != std::string::npos);
+  }
+  auto opened1 = OfficeDocument::Open(bytes1.Value());
+  EXPECT(opened1.Succeeded());
+  if (!opened1.Succeeded()) return;
+
+  // Second round-trip (verifies nested table doesn't grow trailing blank paragraphs & defaults stay clean)
+  auto bytes2 = opened1->SaveToBytes();
+  EXPECT(bytes2.Succeeded());
+  auto opened2 = OfficeDocument::Open(bytes2.Value());
+  EXPECT(opened2.Succeeded());
+  if (!opened2.Succeeded()) return;
+  const auto* rw = opened2->AsWord();
+  EXPECT(rw != nullptr);
+  EXPECT(rw->watermark_text == "CONFIDENTIAL DRAFT");
+  EXPECT(rw->different_first_page);
+  EXPECT(rw->sections.size() == 2);
+
+  // Title style intact and NOT turned into Heading1
+  EXPECT(rw->blocks[0].paragraph.style_id == "Title");
+  EXPECT(rw->blocks[0].paragraph.heading_level == 0);
+
+  // CompactNote style has space_after_pt == 0.0 (no fabricated 6.0)
+  bool checked_style = false;
+  for (const auto& sd : rw->styles) {
+    if (sd.style_id == "CompactNote") {
+      checked_style = true;
+      EXPECT(Near(sd.space_after_pt, 0.0));
+    }
+  }
+  EXPECT(checked_style);
+
+  // Header table survived without duplicating header parts
+  bool checked_hdr_tbl = false;
+  for (const auto& hf : rw->headers_footers) {
+    if (!hf.is_footer && hf.kind == HeaderFooterVariant::Default && !hf.tables.empty()) {
+      checked_hdr_tbl = true;
+      EXPECT(hf.tables[0].rows[0].cells[1].PlainText() == "REV-2026");
+    }
+  }
+  EXPECT(checked_hdr_tbl);
+
+  bool checked_toc = false, checked_hr = false, checked_math = false;
+  bool checked_chk_open = false, checked_chk_done = false, checked_runs = false;
+  bool checked_img_aspect = false, checked_tbl = false, checked_shape = false;
+  bool checked_cb = false, checked_dp = false;
+
+  for (const auto& b : rw->blocks) {
+    if (b.kind == BlockKind::Toc) {
+      checked_toc = true;
+      EXPECT(b.toc.entries.size() == 2);
+      if (b.toc.entries.size() == 2) {
+        EXPECT(b.toc.entries[0].target_block_index > 0);
+        EXPECT(b.toc.entries[1].target_block_index > b.toc.entries[0].target_block_index);
+        EXPECT(rw->blocks[b.toc.entries[0].target_block_index].paragraph.PlainText() == "1. Architecture");
+        EXPECT(rw->blocks[b.toc.entries[1].target_block_index].paragraph.PlainText() == "2. Appendix");
+      }
+    } else if (b.kind == BlockKind::HorizontalRule) {
+      checked_hr = true;
+    } else if (b.kind == BlockKind::Paragraph && b.paragraph.math_expressions.size() == 3) {
+      checked_math = true;
+      for (const auto& m : b.paragraph.math_expressions) {
+        EXPECT(m.find("mathrm") == std::string::npos);
+        EXPECT(m.find("mathcal") == std::string::npos);
+        EXPECT(m.find("quad") == std::string::npos);
+        EXPECT(m.find("left") == std::string::npos);
+        EXPECT(m.find("right") == std::string::npos);
+      }
+      EXPECT(b.paragraph.math_expressions[2].find("\\begin{bmatrix}") != std::string::npos);
+    } else if (b.kind == BlockKind::Paragraph && b.paragraph.list.has_value() && b.paragraph.PlainText() == "Open task") {
+      checked_chk_open = (b.paragraph.list->marker == "[ ]");
+    } else if (b.kind == BlockKind::Paragraph && b.paragraph.list.has_value() && b.paragraph.PlainText() == "Done task") {
+      checked_chk_done = (b.paragraph.list->marker == "[x]");
+    } else if (b.kind == BlockKind::Paragraph && b.paragraph.runs.size() >= 4 && b.paragraph.runs[0].merge_field == "Name") {
+      checked_runs = (b.paragraph.runs[2].revision_date == "2026-01-01T00:00:00Z" &&
+                      b.paragraph.runs[3].revision_date == "2026-01-02T00:00:00Z");
+    } else if (b.kind == BlockKind::Image) {
+      const auto* asset = opened2->FindMedia(b.image_id);
+      if (asset && asset->width_pt && asset->height_pt && *asset->height_pt > 0.0) {
+        // 4x2 PNG => width/height ratio == 2.0 (NOT 16:9 == 1.778)
+        checked_img_aspect = std::fabs((*asset->width_pt / *asset->height_pt) - 2.0) < 0.05;
+      }
+    } else if (b.kind == BlockKind::Table) {
+      checked_tbl = true;
+      EXPECT(b.table.style_id == "AcademicThreeLine");
+      EXPECT(!b.table.banded_rows);
+      // Nested table cell must still have 1 paragraph (NOT grown to 2 or 3 on double round-trip!)
+      EXPECT(b.table.rows[0].cells[0].paragraphs.size() == 1);
+      EXPECT(b.table.rows[0].cells[0].nested_tables.size() == 1);
+      EXPECT(!b.table.rows[0].cells[0].paragraphs[0].image_ids.empty());
+    } else if (b.kind == BlockKind::Shape) {
+      checked_shape = (b.shape.fill_rgb.empty() && b.shape.stroke_rgb.empty() && b.shape.text_rgb.empty());
+    } else if (b.kind == BlockKind::ContentControl && b.content_control.kind == ContentControlKind::CheckBox) {
+      checked_cb = (b.content_control.checked && b.content_control.value == "Security approved");
+    } else if (b.kind == BlockKind::ContentControl && b.content_control.kind == ContentControlKind::DatePicker) {
+      checked_dp = (b.content_control.value == "Q4 2026");
+    }
+  }
+  EXPECT(checked_toc && checked_hr && checked_math && checked_chk_open && checked_chk_done &&
+         checked_runs && checked_img_aspect && checked_tbl && checked_shape && checked_cb && checked_dp);
+
+  // Verify PDF export renders all round-tripped equations & watermark cleanly
+  auto pdf = OfficeExporter::ToPdf(opened2.Value());
+  EXPECT(pdf.Succeeded() && pdf->size() > 1000);
+}
+
 } // namespace
 
 TEST_CASE("Word: UTF-8 boundaries", "[word]") { TestUtf8Boundaries(); }
@@ -1881,5 +2131,6 @@ TEST_CASE("Word: Interactive SDT content controls and floating shape wrap", "[wo
 TEST_CASE("Word: Mail Merge, dynamic fields, CSV batch export, and combined PDF", "[word][mailmerge]") { TestWordMailMergeDynamicFieldsAndCsvBatchExport(); }
 TEST_CASE("Word: Highlight, bookmark anchor, margins, and Agile dataIntegrity regressions", "[word][regression]") { TestWordHighlightBookmarkDataIntegrityAndMarginsRegressions(); }
 TEST_CASE("Word: CreateWordFromMarkdown via Lib-Markdown AST and DOCX/PDF round-trip", "[word][markdown]") { TestCreateWordFromMarkdownRoundTripAndFeatures(); }
+TEST_CASE("Word: DOCX round-trip fidelity (TOC, OMML math, rules, styles, sections, tables, media)", "[word][ooxml]") { TestDocxRoundTripFidelity(); }
 
 } // namespace office_test

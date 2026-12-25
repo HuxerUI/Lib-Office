@@ -1,4 +1,5 @@
 #include "ooxml/chart_reader.h"
+#include "ooxml/drawing_theme.h"
 #include "ooxml/format_parsers.h"
 #include "ooxml/comment_threads.h"
 #include "core/text_util.h"
@@ -93,6 +94,7 @@ struct DocxCtx {
   std::string default_paragraph_style;
   std::string default_character_style;
   bool running_text = false;
+  DrawingTheme theme;
 
   void RecordCommentAnchor(pugi::xml_node node) {
     if (!word || !opts.include_comments) return;
@@ -125,7 +127,6 @@ std::uint32_t DetectHeadingLevel(std::string_view style_id, std::string_view sty
         return static_cast<std::uint32_t>(rest.front() - '0');
       }
     }
-    if (low == "title") return 1;
     return 0;
   };
   if (auto lv = check(style_name); lv > 0) return lv;
@@ -157,6 +158,8 @@ void LoadStyles(DocxCtx& ctx, const std::string& path) {
     }
     if (ctx.word && AttrLocal(child, "type").value_or("paragraph") == "paragraph") {
       WordStyleDef ws;
+      ws.space_after_pt = 0.0;
+      ws.line_spacing = 1.0;
       ws.style_id = std::string(*id);
       ws.name = def.name.empty() ? ws.style_id : def.name;
       if (auto rpr = FindChildLocal(child, "rPr")) {
@@ -269,48 +272,89 @@ void LoadNumbering(DocxCtx& ctx, const std::string& path) {
   }
 }
 
-std::string ExtractOmmlMath(pugi::xml_node node) {
+bool OmmlNeedsLatexMode(pugi::xml_node node) {
   const std::string_view ln = NodeLocalName(node);
+  if (ln == "m") return true;
+  if (ln == "rad") {
+    bool deg_hide = false;
+    if (auto rpr = FindChildLocal(node, "radPr")) {
+      if (auto dh = FindChildLocal(rpr, "degHide")) {
+        auto v = AttrLocal(dh, "val");
+        deg_hide = (!v || *v == "1" || *v == "true" || *v == "on");
+      }
+    }
+    if (!deg_hide) {
+      if (auto deg = FindChildLocal(node, "deg")) {
+        if (!InnerText(deg).empty()) return true;
+      }
+    }
+  }
+  for (pugi::xml_node c : node.children()) {
+    if (c.type() == pugi::node_element && OmmlNeedsLatexMode(c)) return true;
+  }
+  return false;
+}
+
+std::string ExtractOmmlMath(pugi::xml_node node, bool latex_mode = false) {
+  const std::string_view ln = NodeLocalName(node);
+  if (ln == "oMath" || ln == "oMathPara") {
+    latex_mode = latex_mode || OmmlNeedsLatexMode(node);
+  }
   if (ln == "t") return InnerText(node);
   if (ln == "f") {
     std::string num, den;
-    if (auto n = FindChildLocal(node, "num")) num = ExtractOmmlMath(n);
-    if (auto d = FindChildLocal(node, "den")) den = ExtractOmmlMath(d);
-    return "(" + num + ")/(" + den + ")";
+    if (auto n = FindChildLocal(node, "num")) num = ExtractOmmlMath(n, latex_mode);
+    if (auto d = FindChildLocal(node, "den")) den = ExtractOmmlMath(d, latex_mode);
+    return latex_mode ? ("\\frac{" + num + "}{" + den + "}") : ("(" + num + ")/(" + den + ")");
   }
   auto simple_script = [](const std::string& s) {
     return s.size() == 1 && ((s[0] >= '0' && s[0] <= '9') || (s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z'));
   };
   if (ln == "sSup") {
     std::string b, s;
-    if (auto e = FindChildLocal(node, "e")) b = ExtractOmmlMath(e);
-    if (auto sp = FindChildLocal(node, "sup")) s = ExtractOmmlMath(sp);
+    if (auto e = FindChildLocal(node, "e")) b = ExtractOmmlMath(e, latex_mode);
+    if (auto sp = FindChildLocal(node, "sup")) s = ExtractOmmlMath(sp, latex_mode);
+    if (latex_mode) return b + "^{" + s + "}";
     return b + (simple_script(s) ? ("^" + s) : ("^(" + s + ")"));
   }
   if (ln == "sSub") {
     std::string b, s;
-    if (auto e = FindChildLocal(node, "e")) b = ExtractOmmlMath(e);
-    if (auto sb = FindChildLocal(node, "sub")) s = ExtractOmmlMath(sb);
+    if (auto e = FindChildLocal(node, "e")) b = ExtractOmmlMath(e, latex_mode);
+    if (auto sb = FindChildLocal(node, "sub")) s = ExtractOmmlMath(sb, latex_mode);
+    if (latex_mode) return b + "_{" + s + "}";
     return b + (simple_script(s) ? ("_" + s) : ("_(" + s + ")"));
   }
   if (ln == "sSubSup") {
     std::string b, sb_s, sp_s;
-    if (auto e = FindChildLocal(node, "e")) b = ExtractOmmlMath(e);
-    if (auto sb = FindChildLocal(node, "sub")) sb_s = ExtractOmmlMath(sb);
-    if (auto sp = FindChildLocal(node, "sup")) sp_s = ExtractOmmlMath(sp);
+    if (auto e = FindChildLocal(node, "e")) b = ExtractOmmlMath(e, latex_mode);
+    if (auto sb = FindChildLocal(node, "sub")) sb_s = ExtractOmmlMath(sb, latex_mode);
+    if (auto sp = FindChildLocal(node, "sup")) sp_s = ExtractOmmlMath(sp, latex_mode);
+    if (latex_mode) return b + "_{" + sb_s + "}^{" + sp_s + "}";
     return b + (simple_script(sb_s) ? ("_" + sb_s) : ("_(" + sb_s + ")")) +
            (simple_script(sp_s) ? ("^" + sp_s) : ("^(" + sp_s + ")"));
   }
   if (ln == "rad") {
-    std::string e;
-    if (auto en = FindChildLocal(node, "e")) e = ExtractOmmlMath(en);
+    std::string e, deg;
+    if (auto en = FindChildLocal(node, "e")) e = ExtractOmmlMath(en, latex_mode);
+    bool deg_hide = false;
+    if (auto rpr = FindChildLocal(node, "radPr")) {
+      if (auto dh = FindChildLocal(rpr, "degHide")) {
+        auto v = AttrLocal(dh, "val");
+        deg_hide = (!v || *v == "1" || *v == "true" || *v == "on");
+      }
+    }
+    if (!deg_hide) {
+      if (auto dn = FindChildLocal(node, "deg")) deg = ExtractOmmlMath(dn, latex_mode);
+    }
+    if (latex_mode) {
+      return deg.empty() ? ("\\sqrt{" + e + "}") : ("\\sqrt[" + deg + "]{" + e + "}");
+    }
     return "sqrt(" + e + ")";
   }
-  if (ln == "m") {
-    // OMML matrix -> LaTeX \begin{pmatrix} ... \end{pmatrix}
-    std::string out = "\\begin{pmatrix}";
+  auto extract_matrix = [](pugi::xml_node mnode, std::string_view env) -> std::string {
+    std::string out = "\\begin{" + std::string(env) + "}";
     bool first_row = true;
-    for (pugi::xml_node ch : node.children()) {
+    for (pugi::xml_node ch : mnode.children()) {
       if (ch.type() != pugi::node_element || NodeLocalName(ch) != "mr") continue;
       if (!first_row) out += " \\\\ ";
       first_row = false;
@@ -319,29 +363,43 @@ std::string ExtractOmmlMath(pugi::xml_node node) {
         if (cell.type() != pugi::node_element || NodeLocalName(cell) != "e") continue;
         if (!first_col) out += " & ";
         first_col = false;
-        out += ExtractOmmlMath(cell);
+        out += ExtractOmmlMath(cell, true);
       }
     }
-    out += "\\end{pmatrix}";
+    out += "\\end{" + std::string(env) + "}";
     return out;
+  };
+  if (ln == "m") {
+    return extract_matrix(node, "matrix");
   }
   if (ln == "nary") {
-    std::string sym = "\\sum";
+    std::string raw_chr = "\xE2\x88\x91"; // ∑
     if (auto pr = FindChildLocal(node, "naryPr")) {
       if (auto chr = FindChildLocal(pr, "chr")) {
-        if (auto v = AttrLocal(chr, "val")) {
-          if (*v == "\xE2\x88\xAB") sym = "\\int";
-          else if (*v == "\xE2\x88\x8F") sym = "\\prod";
-        }
+        if (auto v = AttrLocal(chr, "val"); v && !v->empty()) raw_chr = std::string(*v);
       }
     }
     std::string sub, sup, body;
-    if (auto sb = FindChildLocal(node, "sub")) sub = ExtractOmmlMath(sb);
-    if (auto sp = FindChildLocal(node, "sup")) sup = ExtractOmmlMath(sp);
-    if (auto en = FindChildLocal(node, "e")) body = ExtractOmmlMath(en);
-    std::string out = sym;
-    if (!sub.empty()) out += "_{" + sub + "}";
-    if (!sup.empty()) out += "^{" + sup + "}";
+    if (auto sb = FindChildLocal(node, "sub")) sub = ExtractOmmlMath(sb, latex_mode);
+    if (auto sp = FindChildLocal(node, "sup")) sup = ExtractOmmlMath(sp, latex_mode);
+    if (auto en = FindChildLocal(node, "e")) body = ExtractOmmlMath(en, latex_mode);
+    if (latex_mode) {
+      std::string sym = "\\sum";
+      if (raw_chr == "\xE2\x88\xAB") sym = "\\int";
+      else if (raw_chr == "\xE2\x88\x8F") sym = "\\prod";
+      else if (raw_chr == "\xE2\x88\xAE") sym = "\\oint";
+      else if (raw_chr == "\xE2\x8B\x83") sym = "\\bigcup";
+      else if (raw_chr == "\xE2\x8B\x82") sym = "\\bigcap";
+      else if (raw_chr != "\xE2\x88\x91") sym = raw_chr;
+      std::string out = sym;
+      if (!sub.empty()) out += "_{" + sub + "}";
+      if (!sup.empty()) out += "^{" + sup + "}";
+      if (!body.empty()) out += " " + body;
+      return out;
+    }
+    std::string out = raw_chr;
+    if (!sub.empty()) out += (simple_script(sub) ? ("_" + sub) : ("_(" + sub + ")"));
+    if (!sup.empty()) out += (simple_script(sup) ? ("^" + sup) : ("^(" + sup + ")"));
     if (!body.empty()) out += " " + body;
     return out;
   }
@@ -351,20 +409,29 @@ std::string ExtractOmmlMath(pugi::xml_node node) {
       if (auto bc = FindChildLocal(pr, "begChr")) if (auto v = AttrLocal(bc, "val")) beg = std::string(*v);
       if (auto ec = FindChildLocal(pr, "endChr")) if (auto v = AttrLocal(ec, "val")) end = std::string(*v);
     }
+    if (auto first_e = FindChildLocal(node, "e")) {
+      if (auto mchild = FindChildLocal(first_e, "m")) {
+        std::string_view env = "pmatrix";
+        if (beg == "[") env = "bmatrix";
+        else if (beg == "{") env = "Bmatrix";
+        else if (beg == "|") env = "vmatrix";
+        else if (beg.empty() && end.empty()) env = "matrix";
+        return extract_matrix(mchild, env);
+      }
+    }
     std::string inner;
     bool first = true;
     for (pugi::xml_node ch : node.children()) {
       if (ch.type() != pugi::node_element || NodeLocalName(ch) != "e") continue;
       if (!first) inner += ", ";
       first = false;
-      inner += ExtractOmmlMath(ch);
+      inner += ExtractOmmlMath(ch, latex_mode);
     }
-    if (inner.find("\\begin{pmatrix}") != std::string::npos) return inner;
     return beg + inner + end;
   }
   std::string out;
   for (pugi::xml_node c : node.children()) {
-    if (c.type() == pugi::node_element) out.append(ExtractOmmlMath(c));
+    if (c.type() == pugi::node_element) out.append(ExtractOmmlMath(c, latex_mode));
   }
   return out;
 }
@@ -441,7 +508,7 @@ void InspectDrawing(DocxCtx& ctx, pugi::xml_node node, OfficeParagraph& para,
             OfficeChart ch;
             if (h_pt && *h_pt > 20.0) ch.height_pt = *h_pt;
             if (w_pt && *w_pt > 20.0) ch.width_pt = *w_pt;
-              ChartReader{croot}.Read(ch);
+              ChartReader{croot, &ctx.theme}.Read(ch);
             if (!ch.values.empty() || !ch.categories.empty() || !ch.title.empty()) {
               DocumentBlock cb;
               cb.kind = BlockKind::Chart;
@@ -572,7 +639,9 @@ void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para, const 
     if (!para.runs.empty()) {
       auto& prev = para.runs.back();
       const bool same = !prev.page_field && prev.footnote_ref_id.empty() && prev.endnote_ref_id.empty() &&
+                        prev.merge_field.empty() && prev.dynamic_field.empty() &&
                         piece.footnote_ref_id.empty() && piece.endnote_ref_id.empty() &&
+                        piece.merge_field.empty() && piece.dynamic_field.empty() &&
                         prev.bold == piece.bold && prev.italic == piece.italic &&
                         prev.underline == piece.underline && prev.strikethrough == piece.strikethrough &&
                         prev.superscript == piece.superscript && prev.subscript == piece.subscript &&
@@ -584,7 +653,8 @@ void ParseRun(DocxCtx& ctx, pugi::xml_node r_node, OfficeParagraph& para, const 
                         prev.font_size_pt == piece.font_size_pt && prev.color_rgb == piece.color_rgb &&
                         prev.highlight == piece.highlight && prev.hyperlink == piece.hyperlink &&
                         prev.is_insertion == piece.is_insertion && prev.is_deletion == piece.is_deletion &&
-                        prev.revision_author == piece.revision_author;
+                        prev.revision_author == piece.revision_author &&
+                        prev.revision_date == piece.revision_date;
       if (same) {
         prev.text.append(piece.text);
         return;
@@ -671,8 +741,10 @@ bool ReadPageField(DocxCtx& ctx, pugi::xml_node& node, const OfficeRun& base, Of
   ApplyRunStyle(ctx, props, run);
   run.page_field = name == "PAGE" ? PageField::Current : PageField::Total;
   paragraph.runs.push_back(std::move(run));
-  ctx.word->show_page_numbers = true;
-  if (instruction.find("roman") != std::string::npos) ctx.word->page_number_format = PageNumberFormat::RomanLower;
+  if (ctx.running_text && ctx.word) {
+    ctx.word->show_page_numbers = true;
+    if (instruction.find("roman") != std::string::npos) ctx.word->page_number_format = PageNumberFormat::RomanLower;
+  }
   if (end) node = end;
   return true;
 }
@@ -748,7 +820,7 @@ void ParseParagraphChildren(DocxCtx& ctx, pugi::xml_node container, OfficeParagr
   for (auto c = container.first_child(); c; c = c.next_sibling()) {
     if (c.type() != pugi::node_element) continue;
     const std::string_view ln = NodeLocalName(c);
-    if (ctx.running_text && (ln == "r" || ln == "fldSimple") && ReadPageField(ctx, c, base, para)) continue;
+    if ((ln == "r" || ln == "fldSimple") && ReadPageField(ctx, c, base, para)) continue;
     if ((ln == "r" || ln == "fldSimple") && ReadMergeOrDynamicField(ctx, c, base, para)) continue;
     if (ln == "fldSimple") {
       ParseParagraphChildren(ctx, c, para, base, extras, hyperlink, is_ins, is_del, author, date, breaks);
@@ -1027,7 +1099,15 @@ OfficeParagraph ParseParagraph(DocxCtx& ctx, pugi::xml_node p_node, std::vector<
     extras->push_back(DocumentBlock{.kind = BlockKind::ColumnBreak});
   }
   if (para.list.has_value() && !ctx.running_text) {
-    para.list->marker = ctx.list_tracker.NextMarker(*para.list);
+    if (!para.list->is_ordered &&
+        (para.list->level_text == "[ ]" || para.list->level_text == "\xE2\x98\x90")) {
+      para.list->marker = "[ ]";
+    } else if (!para.list->is_ordered &&
+               (para.list->level_text == "[x]" || para.list->level_text == "\xE2\x98\x91")) {
+      para.list->marker = "[x]";
+    } else {
+      para.list->marker = ctx.list_tracker.NextMarker(*para.list);
+    }
   }
   return para;
 }
@@ -1050,6 +1130,11 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
   OfficeTable table;
   if (auto pr = FindChildLocal(tbl_node, "tblPr")) {
     if (auto s = FindChildLocal(pr, "tblStyle")) if (auto v = AttrLocal(s, "val")) table.style_id = std::string(*v);
+    if (auto look = FindChildLocal(pr, "tblLook")) {
+      if (auto nhb = AttrLocal(look, "noHBand")) {
+        table.banded_rows = (*nhb == "0" || *nhb == "false");
+      }
+    }
     if (auto c = FindChildLocal(pr, "tblCaption")) if (auto v = AttrLocal(c, "val")) table.caption = std::string(*v);
     if (auto tb = FindChildLocal(pr, "tblBorders")) {
       TableBorderSides sides{false, false, false, false, false, false};
@@ -1169,7 +1254,7 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
           else vm_continue = true;
         }
         if (auto shd = FindChildLocal(tc_pr, "shd")) {
-          if (auto fill = AttrLocal(shd, "fill"); fill && *fill != "auto") {
+          if (auto fill = AttrLocal(shd, "fill"); fill && *fill != "auto" && *fill != "none") {
             cell.background_rgb = std::string(*fill);
           }
         }
@@ -1216,19 +1301,37 @@ OfficeTable ParseTable(DocxCtx& ctx, pugi::xml_node tbl_node) {
         }
       }
 
-      for (pugi::xml_node sub : tc_node.children()) {
-        if (sub.type() != pugi::node_element) continue;
-        const std::string_view sln = NodeLocalName(sub);
-        if (sln == "p") {
-          auto p = ParseParagraph(ctx, sub, nullptr);
-          if (cell.align == ParagraphAlign::Default && p.align != ParagraphAlign::Default) {
-            cell.align = p.align;
+      auto walk_tc_children = [&](auto&& self, pugi::xml_node container) -> void {
+        bool prev_was_tbl = false;
+        for (pugi::xml_node sub = container.first_child(); sub; sub = sub.next_sibling()) {
+          if (sub.type() != pugi::node_element) continue;
+          const std::string_view sln = NodeLocalName(sub);
+          if (sln == "p") {
+            auto p = ParseParagraph(ctx, sub, nullptr);
+            // Skip OOXML-mandatory trailing empty <w:p/> placed immediately after a nested <w:tbl>.
+            bool has_more_elements = false;
+            for (pugi::xml_node nxt = sub.next_sibling(); nxt; nxt = nxt.next_sibling()) {
+              if (nxt.type() == pugi::node_element) { has_more_elements = true; break; }
+            }
+            if (prev_was_tbl && !has_more_elements && p.IsEmpty() && p.style_id.empty() &&
+                !p.list.has_value() && p.shading_rgb.empty() && p.bookmarks.empty()) {
+              continue;
+            }
+            if (cell.align == ParagraphAlign::Default && p.align != ParagraphAlign::Default) {
+              cell.align = p.align;
+            }
+            cell.paragraphs.push_back(std::move(p));
+            prev_was_tbl = false;
+          } else if (sln == "tbl") {
+            cell.nested_tables.push_back(ParseTable(ctx, sub));
+            prev_was_tbl = true;
+          } else if (sln == "sdt") {
+            if (auto sc = FindChildLocal(sub, "sdtContent")) self(self, sc);
+            prev_was_tbl = false;
           }
-          cell.paragraphs.push_back(std::move(p));
-        } else if (sln == "tbl") {
-          cell.nested_tables.push_back(ParseTable(ctx, sub));
         }
-      }
+      };
+      walk_tc_children(walk_tc_children, tc_node);
 
       if (vm_continue) {
         cell.is_merged_continuation = true;
@@ -1275,9 +1378,9 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
         block.shape.preset = std::string(*sp_preset);
         block.shape.width_pt = c.attribute("hvo:width").as_double(block.shape.width_pt);
         block.shape.height_pt = c.attribute("hvo:height").as_double(block.shape.height_pt);
-        block.shape.fill_rgb = std::string(AttrLocal(c, "fill").value_or("DBEAFE"));
-        block.shape.stroke_rgb = std::string(AttrLocal(c, "stroke").value_or("2563EB"));
-        block.shape.text_rgb = std::string(AttrLocal(c, "textColor").value_or("1E3A8A"));
+        block.shape.fill_rgb = std::string(AttrLocal(c, "fill").value_or(""));
+        block.shape.stroke_rgb = std::string(AttrLocal(c, "stroke").value_or(""));
+        block.shape.text_rgb = std::string(AttrLocal(c, "textColor").value_or(""));
         block.shape.rotation_deg = c.attribute("hvo:rotation").as_double(0.0);
         block.shape.offset_x_pt = c.attribute("hvo:offsetX").as_double(0.0);
         block.shape.offset_y_pt = c.attribute("hvo:offsetY").as_double(0.0);
@@ -1313,8 +1416,22 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
         continue;
       }
       pugi::xml_node inline_sect;
+      bool is_horizontal_rule = false;
       if (auto ppr = FindChildLocal(c, "pPr")) {
         inline_sect = FindChildLocal(ppr, "sectPr");
+        if (para.IsEmpty() && extras.empty() && !inline_sect && ctx.comment_blocks.size() == anchors_before) {
+          if (auto pbdr = FindChildLocal(ppr, "pBdr")) {
+            if (auto btm = FindChildLocal(pbdr, "bottom")) {
+              const std::string_view bval = AttrLocal(btm, "val").value_or("single");
+              if (bval != "none" && bval != "nil") is_horizontal_rule = true;
+            }
+          }
+        }
+      }
+      if (is_horizontal_rule) {
+        ++ctx.block_counter;
+        if (!emit(DocumentBlock{.kind = BlockKind::HorizontalRule})) return false;
+        continue;
       }
       const bool empty_line = para.IsEmpty() && extras.empty() && !inline_sect;
       if (empty_line || !para.runs.empty() || !para.math_expressions.empty() ||
@@ -1436,10 +1553,21 @@ bool EmitBodyNodes(DocxCtx& ctx, pugi::xml_node container,
             }
           }
           if (form_cc->kind == ContentControlKind::CheckBox) {
-            if (content_text == "\xE2\x98\x92" || content_text == "\xE2\x98\x91") form_cc->checked = true;
-            if (form_cc->value.empty() && content_text != "\xE2\x98\x90" && content_text != "\xE2\x98\x91" &&
-                content_text != "\xE2\x98\x92") {
-              form_cc->value = content_text;
+            std::string trimmed = content_text;
+            auto strip_glyph = [&](std::string_view glyph, bool marks_checked) -> bool {
+              if (trimmed.rfind(glyph, 0) == 0) {
+                if (marks_checked) form_cc->checked = true;
+                trimmed.erase(0, glyph.size());
+                while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) trimmed.erase(0, 1);
+                return true;
+              }
+              return false;
+            };
+            if (!strip_glyph("\xE2\x98\x92", true) && !strip_glyph("\xE2\x98\x91", true)) {
+              strip_glyph("\xE2\x98\x90", false);
+            }
+            if (form_cc->value.empty() && !trimmed.empty()) {
+              form_cc->value = std::move(trimmed);
             }
           } else if (form_cc->value.empty()) {
             form_cc->value = content_text;
@@ -1631,10 +1759,21 @@ OfficeResult<void> ParseDocxPackage(const PackageImpl& pkg,
               comments = "word/comments.xml", footnotes = "word/footnotes.xml",
               endnotes = "word/endnotes.xml";
   PrepareAuxiliaryPaths(ctx.rels, styles, numbering, comments, footnotes, endnotes);
+  for (const auto& [rid, rel] : ctx.rels) {
+    if (!rel.is_external && ToLowerAscii(rel.type).ends_with("/theme")) {
+      if (auto txml = pkg.ReadXmlPart(rel.resolved_target); txml.Succeeded()) {
+        ctx.theme.Load(txml->document_element());
+      }
+      break;
+    }
+  }
   LoadStyles(ctx, styles);
   LoadNumbering(ctx, numbering);
 
   pugi::xml_node doc_root = xml->document_element();
+  if (auto wm = AttrLocal(doc_root, "watermark"); wm && !wm->empty()) {
+    word.watermark_text = std::string(*wm);
+  }
   if (auto bg = FindChildLocal(doc_root, "background")) {
     if (auto col = AttrLocal(bg, "color"); col && *col != "auto") {
       word.page_color_rgb = std::string(*col);
@@ -1651,6 +1790,31 @@ OfficeResult<void> ParseDocxPackage(const PackageImpl& pkg,
     return true;
   });
 
+  // Resolve parsed TOC entry target_block_index against document headings in reading order.
+  for (auto& blk : word.blocks) {
+    if (blk.kind != BlockKind::Toc) continue;
+    std::size_t cursor = 0;
+    for (auto& entry : blk.toc.entries) {
+      auto find_heading = [&](std::size_t start, bool match_level) -> std::optional<std::size_t> {
+        for (std::size_t bi = start; bi < word.blocks.size(); ++bi) {
+          const auto& hb = word.blocks[bi];
+          if (hb.kind != BlockKind::Paragraph || hb.paragraph.heading_level == 0) continue;
+          if (match_level && hb.paragraph.heading_level != entry.level) continue;
+          if (hb.paragraph.PlainText() == entry.title) return bi;
+        }
+        return std::nullopt;
+      };
+      auto found = find_heading(cursor, true);
+      if (!found) found = find_heading(cursor, false);
+      if (!found && cursor > 0) found = find_heading(0, true);
+      if (!found && cursor > 0) found = find_heading(0, false);
+      if (found) {
+        entry.target_block_index = *found;
+        cursor = *found + 1;
+      }
+    }
+  }
+
   std::size_t section = 0;
   for (auto& block : word.blocks) {
     if (block.kind == BlockKind::SectionBreak) section = block.section_index;
@@ -1665,7 +1829,9 @@ OfficeResult<void> ParseDocxPackage(const PackageImpl& pkg,
   word.show_page_numbers = false;
   word.page_number_format = PageNumberFormat::SimpleNumber;
   ctx.running_text = true;
+  std::unordered_set<std::string> seen_hf_rids;
   for (const auto& [rid, info] : ctx.hf_refs) {
+    if (!seen_hf_rids.insert(rid).second) continue;
     auto it = ctx.rels.find(rid);
     if (it == ctx.rels.end() || it->second.is_external) continue;
     auto hf_xml = pkg.ReadXmlPart(it->second.resolved_target);
@@ -1685,6 +1851,13 @@ OfficeResult<void> ParseDocxPackage(const PackageImpl& pkg,
     for (pugi::xml_node c : hf_xml->document_element().children()) {
       if (c.type() != pugi::node_element) continue;
       if (NodeLocalName(c) == "p") {
+        if (!hf.is_footer && word.watermark_text.empty()) {
+          if (auto tp = FindDescendantLocal(c, "textpath")) {
+            if (auto ws = AttrLocal(tp, "string"); ws && !ws->empty()) {
+              word.watermark_text = std::string(*ws);
+            }
+          }
+        }
         auto p = ParseParagraph(ctx, c, nullptr);
         if (p.style_id == "PageNumber" && std::any_of(p.runs.begin(), p.runs.end(),
             [](const auto& r) { return r.page_field.has_value(); })) {

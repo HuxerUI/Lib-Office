@@ -58,6 +58,7 @@ enum class TokKind {
 struct Token {
   TokKind kind = TokKind::End;
   std::string text;
+  bool is_cmd = false;
 };
 
 inline bool IsAsciiAlpha(char c) {
@@ -107,12 +108,41 @@ inline std::vector<Token> TokenizeMath(std::string_view s) {
       i += 2;
       continue;
     }
+    // Escaped LaTeX spacing and literal delimiter commands (\, \; \: \! \  \{ \} \| \%)
+    if (s[i] == '\\' && i + 1 < s.size() && !IsAsciiAlpha(s[i + 1])) {
+      const char next = s[i + 1];
+      if (next == ',' || next == ';' || next == ':' || next == '!' || next == ' ') {
+        i += 2;
+        continue;
+      }
+      if (next == '{' || next == '}' || next == '|' || next == '%') {
+        toks.push_back({TokKind::Symbol, std::string(1, next), false});
+        i += 2;
+        continue;
+      }
+    }
     // Optional leading backslash for LaTeX-like tokens (\frac, \sqrt, \pi, \sum, \int)
     if (s[i] == '\\' && i + 1 < s.size() && IsAsciiAlpha(s[i + 1])) {
       ++i;
       const std::size_t st = i;
       while (i < s.size() && IsAsciiAlpha(s[i])) ++i;
-      toks.push_back({TokKind::Ident, std::string(s.substr(st, i - st))});
+      const std::string_view cmd = s.substr(st, i - st);
+      if (cmd == "left" || cmd == "right") {
+        std::size_t j = i;
+        while (j < s.size() && static_cast<unsigned char>(s[j]) <= ' ') ++j;
+        if (j < s.size() && s[j] == '.') i = j + 1;
+        continue;
+      }
+      if (cmd == "displaystyle" || cmd == "textstyle" || cmd == "scriptstyle" || cmd == "scriptscriptstyle" ||
+          cmd == "limits" || cmd == "nolimits" || cmd == "big" || cmd == "Big" || cmd == "bigg" || cmd == "Bigg" ||
+          cmd == "bigl" || cmd == "bigr" || cmd == "Bigl" || cmd == "Bigr") {
+        continue;
+      }
+      if (cmd == "quad" || cmd == "qquad") {
+        toks.push_back({TokKind::Symbol, " ", false});
+        continue;
+      }
+      toks.push_back({TokKind::Ident, std::string(cmd), true});
       continue;
     }
     if (IsAsciiAlpha(s[i])) {
@@ -250,8 +280,42 @@ inline bool MapSpecialIdent(std::string_view id, std::string& out, bool& italic,
   if (id == "int") { out = "\xE2\x88\xAB"; italic = false; big_op = true; return true; }
   if (id == "prod") { out = "\xE2\x88\x8F"; italic = false; big_op = true; return true; }
   if (id == "pm") { out = "\xC2\xB1"; italic = false; return true; }
+  if (id == "mp") { out = "\xE2\x88\x93"; italic = false; return true; }
   if (id == "times") { out = "\xC3\x97"; italic = false; return true; }
+  if (id == "div") { out = "\xC3\xB7"; italic = false; return true; }
   if (id == "cdot") { out = "\xC2\xB7"; italic = false; return true; }
+  if (id == "leq" || id == "le") { out = "\xE2\x89\xA4"; italic = false; return true; }
+  if (id == "geq" || id == "ge") { out = "\xE2\x89\xA5"; italic = false; return true; }
+  if (id == "neq" || id == "ne") { out = "\xE2\x89\xA0"; italic = false; return true; }
+  if (id == "approx") { out = "\xE2\x89\x88"; italic = false; return true; }
+  if (id == "equiv") { out = "\xE2\x89\xA1"; italic = false; return true; }
+  if (id == "to" || id == "rightarrow") { out = "\xE2\x86\x92"; italic = false; return true; }
+  if (id == "leftarrow") { out = "\xE2\x86\x90"; italic = false; return true; }
+  if (id == "Rightarrow") { out = "\xE2\x87\x92"; italic = false; return true; }
+  if (id == "Leftarrow") { out = "\xE2\x87\x90"; italic = false; return true; }
+  if (id == "iff" || id == "Leftrightarrow") { out = "\xE2\x87\x94"; italic = false; return true; }
+  if (id == "in") { out = "\xE2\x88\x88"; italic = false; return true; }
+  if (id == "notin") { out = "\xE2\x88\x89"; italic = false; return true; }
+  if (id == "subset") { out = "\xE2\x8A\x82"; italic = false; return true; }
+  if (id == "subseteq") { out = "\xE2\x8A\x86"; italic = false; return true; }
+  if (id == "cup") { out = "\xE2\x88\xAA"; italic = false; return true; }
+  if (id == "cap") { out = "\xE2\x88\xA9"; italic = false; return true; }
+  if (id == "forall") { out = "\xE2\x88\x80"; italic = false; return true; }
+  if (id == "exists") { out = "\xE2\x88\x83"; italic = false; return true; }
+  if (id == "nabla") { out = "\xE2\x88\x87"; italic = false; return true; }
+  if (id == "dots" || id == "ldots" || id == "cdots") { out = "\xE2\x80\xA6"; italic = false; return true; }
+  if (id == "propto") { out = "\xE2\x88\x9D"; italic = false; return true; }
+  if (id == "sim") { out = "\xE2\x88\xBC"; italic = false; return true; }
+  if (id == "cong") { out = "\xE2\x89\x85"; italic = false; return true; }
+  if (id == "ell") { out = "\xE2\x84\x93"; return true; }
+  if (id == "hbar") { out = "\xE2\x84\x8F"; return true; }
+  if (id == "emptyset") { out = "\xE2\x88\x85"; italic = false; return true; }
+  if (id == "angle") { out = "\xE2\x88\xA0"; italic = false; return true; }
+  if (id == "perp") { out = "\xE2\x8A\xA5"; italic = false; return true; }
+  if (id == "parallel") { out = "\xE2\x88\xA5"; italic = false; return true; }
+  if (id == "oint") { out = "\xE2\x88\xAE"; italic = false; big_op = true; return true; }
+  if (id == "bigcup") { out = "\xE2\x8B\x83"; italic = false; big_op = true; return true; }
+  if (id == "bigcap") { out = "\xE2\x8B\x82"; italic = false; big_op = true; return true; }
   if (id == "dx" || id == "dy" || id == "dt") { out = std::string(id); italic = true; return true; }
   return false;
 }
@@ -367,6 +431,29 @@ private:
       return g;
     }
     if (t.kind == TokKind::Ident) {
+      if (t.is_cmd &&
+          (t.text == "mathrm" || t.text == "text" || t.text == "textrm" || t.text == "operatorname" ||
+           t.text == "mathbf" || t.text == "boldsymbol" || t.text == "mathit" || t.text == "mathcal" ||
+           t.text == "mathbb" || t.text == "mathfrak" || t.text == "mathsf" || t.text == "mathtt" ||
+           t.text == "rm" || t.text == "bf" || t.text == "it")) {
+        MathNode arg = UnwrapGroup(ParseAtom(depth + 1));
+        const bool force_upright = (t.text == "mathrm" || t.text == "text" || t.text == "textrm" ||
+                                    t.text == "operatorname" || t.text == "rm" || t.text == "mathbf" ||
+                                    t.text == "mathsf" || t.text == "mathtt");
+        if (force_upright) {
+          auto set_upright = [](auto&& self, MathNode& n) -> void {
+            if (n.kind == MathNodeKind::Text) n.italic = false;
+            for (auto& c : n.children) self(self, c);
+            if (n.num) self(self, *n.num);
+            if (n.den) self(self, *n.den);
+            if (n.body) self(self, *n.body);
+            if (n.sup) self(self, *n.sup);
+            if (n.sub) self(self, *n.sub);
+          };
+          set_upright(set_upright, arg);
+        }
+        return arg;
+      }
       if (t.text == "sqrt") {
         MathNode rad;
         rad.kind = MathNodeKind::Radical;
@@ -447,17 +534,24 @@ inline MathNode ParseMathExpression(std::string_view expr) {
 }
 
 inline void EmitOmmlNode(pugi::xml_node parent, const MathNode& node) {
-  auto emit_run = [&](const std::string& txt) {
+  auto emit_run = [&](const std::string& txt, bool normal_text = false) {
     if (txt.empty()) return;
     auto mr = parent.append_child("m:r");
+    if (normal_text) {
+      mr.append_child("m:rPr").append_child("m:nor");
+    }
     auto mt = mr.append_child("m:t");
     mt.append_attribute("xml:space") = "preserve";
     mt.text().set(txt.c_str());
   };
   switch (node.kind) {
-    case MathNodeKind::Text:
-      emit_run(node.text);
+    case MathNodeKind::Text: {
+      const bool has_alpha = std::any_of(node.text.begin(), node.text.end(), [](unsigned char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+      });
+      emit_run(node.text, !node.italic && !node.is_big_op && has_alpha);
       return;
+    }
     case MathNodeKind::Operator:
       emit_run(node.text == "," || node.text == ";" ? (node.text + " ") : (" " + node.text + " "));
       return;

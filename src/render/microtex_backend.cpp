@@ -605,7 +605,35 @@ std::string MathNodeToLaTeX(const MathNode& node) {
     if (s == "\xE2\x88\x91") return "\\sum";
     if (s == "\xE2\x88\xAB") return "\\int";
     if (s == "\xE2\x88\x8F") return "\\prod";
+    if (s == "\xE2\x88\xAE") return "\\oint";
+    if (s == "\xE2\x8B\x83") return "\\bigcup";
+    if (s == "\xE2\x8B\x82") return "\\bigcap";
     if (s == "\xE2\x88\x92") return "-";
+    if (s == "\xE2\x88\x93") return "\\mp ";
+    if (s == "\xE2\x89\x88") return "\\approx ";
+    if (s == "\xE2\x89\xA1") return "\\equiv ";
+    if (s == "\xE2\x86\x90") return "\\leftarrow ";
+    if (s == "\xE2\x87\x92") return "\\Rightarrow ";
+    if (s == "\xE2\x87\x90") return "\\Leftarrow ";
+    if (s == "\xE2\x87\x94") return "\\Leftrightarrow ";
+    if (s == "\xE2\x88\x88") return "\\in ";
+    if (s == "\xE2\x88\x89") return "\\notin ";
+    if (s == "\xE2\x8A\x82") return "\\subset ";
+    if (s == "\xE2\x8A\x86") return "\\subseteq ";
+    if (s == "\xE2\x88\xAA") return "\\cup ";
+    if (s == "\xE2\x88\xA9") return "\\cap ";
+    if (s == "\xE2\x88\x80") return "\\forall ";
+    if (s == "\xE2\x88\x83") return "\\exists ";
+    if (s == "\xE2\x88\x87") return "\\nabla ";
+    if (s == "\xE2\x88\x9D") return "\\propto ";
+    if (s == "\xE2\x88\xBC") return "\\sim ";
+    if (s == "\xE2\x89\x85") return "\\cong ";
+    if (s == "\xE2\x84\x93") return "\\ell ";
+    if (s == "\xE2\x84\x8F") return "\\hbar ";
+    if (s == "\xE2\x88\x85") return "\\emptyset ";
+    if (s == "\xE2\x88\xA0") return "\\angle ";
+    if (s == "\xE2\x8A\xA5") return "\\perp ";
+    if (s == "\xE2\x88\xA5") return "\\parallel ";
     if (s == "sin" || s == "cos" || s == "tan" || s == "cot" || s == "sec" || s == "csc" ||
         s == "log" || s == "ln" || s == "lim" || s == "exp" || s == "max" || s == "min" ||
         s == "det" || s == "gcd") {
@@ -614,7 +642,16 @@ std::string MathNodeToLaTeX(const MathNode& node) {
     return s;
   };
   switch (node.kind) {
-    case MathNodeKind::Text:
+    case MathNodeKind::Text: {
+      std::string out = map_sym(node.text);
+      if (!node.italic && !node.is_big_op && out == node.text && node.text.size() >= 2 &&
+          std::all_of(node.text.begin(), node.text.end(), [](unsigned char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+          })) {
+        return "\\mathrm{" + out + "}";
+      }
+      return out;
+    }
     case MathNodeKind::Operator:
       return map_sym(node.text);
     case MathNodeKind::Row: {
