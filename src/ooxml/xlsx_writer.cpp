@@ -172,7 +172,6 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         bd.left != CellBorderStyle::None || bd.right != CellBorderStyle::None ||
         bd.diag_down != CellBorderStyle::None || bd.diag_up != CellBorderStyle::None) {
       bd.color_rgb = NormalizeRgb6(c.border_rgb);
-      if (bd.color_rgb.empty()) bd.color_rgb = "374151";
     }
 
     XfDef xf;
@@ -301,8 +300,8 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     copy_vba_part("xl/vbaProject.bin");
     copy_vba_part("xl/_rels/vbaProject.bin.rels");
   }
-  if (!theme.document_element()) {
-    DrawingTheme custom_theme;
+  {
+    DrawingTheme custom_theme = theme.document_element() ? palette.theme : DrawingTheme{};
     bool has_custom_accent = false;
     for (const auto& sheet : wb->sheets) {
       for (const auto& table : sheet.tables) {
@@ -324,45 +323,57 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
       }
     }
     if (has_custom_accent) {
-      AddXmlDecl(theme);
-      auto tr = theme.append_child("a:theme");
-      tr.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
-      tr.append_attribute("name") = "HuxerUI";
-      auto te = tr.append_child("a:themeElements");
-      auto cs = te.append_child("a:clrScheme");
-      cs.append_attribute("name") = "Office";
-      for (std::size_t i = 0; i < DrawingTheme::keys.size(); ++i) {
-        const std::string tag = "a:" + std::string(DrawingTheme::keys[i]);
-        cs.append_child(tag.c_str()).append_child("a:srgbClr").append_attribute("val") =
-            custom_theme.colors[i].c_str();
-      }
-      auto fs = te.append_child("a:fontScheme");
-      fs.append_attribute("name") = "Office";
-      for (const char* ftag : {"a:majorFont", "a:minorFont"}) {
-        auto fn = fs.append_child(ftag);
-        fn.append_child("a:latin").append_attribute("typeface") = "Calibri";
-        fn.append_child("a:ea").append_attribute("typeface") = "";
-        fn.append_child("a:cs").append_attribute("typeface") = "";
-      }
-      auto fmt = te.append_child("a:fmtScheme");
-      fmt.append_attribute("name") = "Office";
-      auto fills_lst = fmt.append_child("a:fillStyleLst");
-      for (int i = 0; i < 3; ++i) {
-        fills_lst.append_child("a:solidFill").append_child("a:schemeClr").append_attribute("val") = "phClr";
-      }
-      auto ln_lst = fmt.append_child("a:lnStyleLst");
-      for (int i = 0; i < 3; ++i) {
-        auto ln = ln_lst.append_child("a:ln");
-        ln.append_attribute("w") = "9525";
-        ln.append_child("a:solidFill").append_child("a:schemeClr").append_attribute("val") = "phClr";
-      }
-      auto ef_lst = fmt.append_child("a:effectStyleLst");
-      for (int i = 0; i < 3; ++i) {
-        ef_lst.append_child("a:effectStyle").append_child("a:effectLst");
-      }
-      auto bg_lst = fmt.append_child("a:bgFillStyleLst");
-      for (int i = 0; i < 3; ++i) {
-        bg_lst.append_child("a:solidFill").append_child("a:schemeClr").append_attribute("val") = "phClr";
+      if (theme.document_element()) {
+        if (auto cs = FindDescendantLocal(theme.document_element(), "clrScheme")) {
+          for (std::size_t i = 0; i < DrawingTheme::keys.size(); ++i) {
+            if (custom_theme.colors[i] == palette.theme.colors[i]) continue;
+            if (auto slot_node = FindChildLocal(cs, DrawingTheme::keys[i])) {
+              while (slot_node.first_child()) slot_node.remove_child(slot_node.first_child());
+              slot_node.append_child("a:srgbClr").append_attribute("val") = custom_theme.colors[i].c_str();
+            }
+          }
+        }
+      } else {
+        AddXmlDecl(theme);
+        auto tr = theme.append_child("a:theme");
+        tr.append_attribute("xmlns:a") = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        tr.append_attribute("name") = "HuxerUI";
+        auto te = tr.append_child("a:themeElements");
+        auto cs = te.append_child("a:clrScheme");
+        cs.append_attribute("name") = "Office";
+        for (std::size_t i = 0; i < DrawingTheme::keys.size(); ++i) {
+          const std::string tag = "a:" + std::string(DrawingTheme::keys[i]);
+          cs.append_child(tag.c_str()).append_child("a:srgbClr").append_attribute("val") =
+              custom_theme.colors[i].c_str();
+        }
+        auto fs = te.append_child("a:fontScheme");
+        fs.append_attribute("name") = "Office";
+        for (const char* ftag : {"a:majorFont", "a:minorFont"}) {
+          auto fn = fs.append_child(ftag);
+          fn.append_child("a:latin").append_attribute("typeface") = "Calibri";
+          fn.append_child("a:ea").append_attribute("typeface") = "";
+          fn.append_child("a:cs").append_attribute("typeface") = "";
+        }
+        auto fmt = te.append_child("a:fmtScheme");
+        fmt.append_attribute("name") = "Office";
+        auto fills_lst = fmt.append_child("a:fillStyleLst");
+        for (int i = 0; i < 3; ++i) {
+          fills_lst.append_child("a:solidFill").append_child("a:schemeClr").append_attribute("val") = "phClr";
+        }
+        auto ln_lst = fmt.append_child("a:lnStyleLst");
+        for (int i = 0; i < 3; ++i) {
+          auto ln = ln_lst.append_child("a:ln");
+          ln.append_attribute("w") = "9525";
+          ln.append_child("a:solidFill").append_child("a:schemeClr").append_attribute("val") = "phClr";
+        }
+        auto ef_lst = fmt.append_child("a:effectStyleLst");
+        for (int i = 0; i < 3; ++i) {
+          ef_lst.append_child("a:effectStyle").append_child("a:effectLst");
+        }
+        auto bg_lst = fmt.append_child("a:bgFillStyleLst");
+        for (int i = 0; i < 3; ++i) {
+          bg_lst.append_child("a:solidFill").append_child("a:schemeClr").append_attribute("val") = "phClr";
+        }
       }
     }
   }
@@ -430,15 +441,19 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     const double digit = DigitWidthPx(wb->sheets.front());
     if (sheet.default_row_height_pt || sheet.default_col_width_px) {
       auto format = sroot.append_child("sheetFormatPr");
-      format.append_attribute("defaultRowHeight") = sheet.default_row_height_pt.value_or(15);
+      if (sheet.default_row_height_pt) format.append_attribute("defaultRowHeight") = *sheet.default_row_height_pt;
       if (sheet.default_col_width_px) format.append_attribute("defaultColWidth") = *sheet.default_col_width_px / digit;
     }
-    if (!sheet.col_widths_pt.empty() || !sheet.hidden_cols.empty() || !sheet.col_outline_levels.empty()) {
+    if (!sheet.col_widths_pt.empty() || !sheet.hidden_cols.empty() || !sheet.col_outline_levels.empty() ||
+        !sheet.col_collapsed.empty()) {
       std::map<std::uint32_t, double> widths(sheet.col_widths_pt.begin(), sheet.col_widths_pt.end());
       const std::set<std::uint32_t> hidden(sheet.hidden_cols.begin(), sheet.hidden_cols.end());
       for (const auto c : hidden) widths.try_emplace(c, 0.0);
       for (const auto& [c, lvl] : sheet.col_outline_levels) {
         if (lvl > 0) widths.try_emplace(c, 0.0);
+      }
+      for (const auto& [c, col_flag] : sheet.col_collapsed) {
+        if (col_flag) widths.try_emplace(c, 0.0);
       }
       auto cols_node = sroot.append_child("cols");
       for (const auto& [col_idx, w_px] : widths) {
@@ -470,6 +485,7 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
       return true;
     });
 
+    std::vector<std::string> spilled_refs;
     auto sdata = sroot.append_child("sheetData");
     for (const auto& row : sheet.rows) {
       auto rn = sdata.append_child("row");
@@ -498,25 +514,43 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         if (!c.formula.empty()) {
           if (c.type == CellValueType::Error) cn.append_attribute("t") = "e";
           else if (c.bool_value) cn.append_attribute("t") = "b";
-          else if (c.type == CellValueType::String || (c.type == CellValueType::Formula && !c.numeric_value))
+          else if (c.has_cached_value &&
+                   (c.type == CellValueType::String || (c.type == CellValueType::Formula && !c.numeric_value))) {
             cn.append_attribute("t") = "str";
+          }
           cn.append_child("f").text().set(c.formula.c_str());
-          if (c.bool_value) cn.append_child("v").text().set(*c.bool_value ? "1" : "0");
-          else if (!c.raw_value.empty() || (c.type == CellValueType::Formula && !c.numeric_value)) cn.append_child("v").text().set(c.raw_value.c_str());
-        } else if ((c.type == CellValueType::Number || c.type == CellValueType::Date) && c.numeric_value.has_value()) {
-          char buf[64];
-          std::snprintf(buf, sizeof(buf), "%.15g", *c.numeric_value);
-          cn.append_child("v").text().set(buf);
-        } else if (c.type == CellValueType::Boolean && c.bool_value.has_value()) {
-          cn.append_attribute("t") = "b";
-          cn.append_child("v").text().set(*c.bool_value ? "1" : "0");
-        } else if (c.type == CellValueType::Error) {
-          cn.append_attribute("t") = "e";
-          cn.append_child("v").text().set(c.raw_value.c_str());
-        } else if (!is_empty_val) {
-          cn.append_attribute("t") = "s";
-          cn.append_child("v").text().set(
-              static_cast<unsigned long long>(intern_rich(c)));
+          if (c.bool_value) {
+            cn.append_child("v").text().set(*c.bool_value ? "1" : "0");
+          } else if (c.numeric_value.has_value()) {
+            if (!c.raw_value.empty()) {
+              cn.append_child("v").text().set(c.raw_value.c_str());
+            } else {
+              char buf[64];
+              std::snprintf(buf, sizeof(buf), "%.15g", *c.numeric_value);
+              cn.append_child("v").text().set(buf);
+            }
+          } else if (c.type == CellValueType::Error || !c.raw_value.empty() || c.has_cached_value) {
+            cn.append_child("v").text().set(c.raw_value.c_str());
+          }
+        } else {
+          if (c.is_spilled) spilled_refs.push_back(ref);
+          if (c.type == CellValueType::Error) {
+            cn.append_attribute("t") = "e";
+            cn.append_child("v").text().set(c.raw_value.c_str());
+          } else if (c.bool_value.has_value()) {
+            cn.append_attribute("t") = "b";
+            cn.append_child("v").text().set(*c.bool_value ? "1" : "0");
+          } else if (c.numeric_value.has_value()) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.15g", *c.numeric_value);
+            cn.append_child("v").text().set(buf);
+          } else if (c.type == CellValueType::Date && !c.raw_value.empty()) {
+            cn.append_attribute("t") = "d";
+            cn.append_child("v").text().set(c.raw_value.c_str());
+          } else if (!is_empty_val) {
+            cn.append_attribute("t") = "s";
+            cn.append_child("v").text().set(static_cast<unsigned long long>(intern_rich(c)));
+          }
         }
         if (!c.hyperlink.empty()) sheet_links.emplace_back(ref, c.hyperlink);
       }
@@ -589,7 +623,7 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         auto db = cfr.append_child("dataBar");
         db.append_child("cfvo").append_attribute("type") = "min";
         db.append_child("cfvo").append_attribute("type") = "max";
-        const std::string bar_argb = ToArgb8(rule.fill_rgb.empty() ? "638EC6" : rule.fill_rgb);
+        const std::string bar_argb = ToArgb8(rule.fill_rgb.empty() ? "63C384" : rule.fill_rgb);
         db.append_child("color").append_attribute("rgb") = bar_argb.c_str();
       } else if (rule.kind == ConditionalRuleKind::ColorScale) {
         cfr.append_attribute("type") = "colorScale";
@@ -632,8 +666,8 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         cfr.append_attribute("dxfId") = dxf_id;
       } else if (rule.kind == ConditionalRuleKind::AboveAverage) {
         cfr.append_attribute("type") = "aboveAverage";
-        const std::uint32_t dxf_id = intern_dxf(rule.fill_rgb.empty() ? "DBEAFE" : rule.fill_rgb,
-                                                rule.text_rgb.empty() ? "1E40AF" : rule.text_rgb, rule.bold);
+        const std::uint32_t dxf_id = intern_dxf(rule.fill_rgb.empty() ? "DCFCE7" : rule.fill_rgb,
+                                                rule.text_rgb.empty() ? "166534" : rule.text_rgb, rule.bold);
         cfr.append_attribute("dxfId") = dxf_id;
       } else if (rule.kind == ConditionalRuleKind::TextContains) {
         cfr.append_attribute("type") = "containsText";
@@ -642,6 +676,13 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         const std::uint32_t dxf_id = intern_dxf(rule.fill_rgb.empty() ? "FEF3C7" : rule.fill_rgb,
                                                 rule.text_rgb.empty() ? "92400E" : rule.text_rgb, rule.bold);
         cfr.append_attribute("dxfId") = dxf_id;
+        std::string escaped;
+        for (char ch : rule.text_match) {
+          if (ch == '"') escaped += "\"\"";
+          else escaped.push_back(ch);
+        }
+        const std::string anchor = CellAddress::Format(rule.start_row, rule.start_col);
+        cfr.append_child("formula").text().set(("NOT(ISERROR(SEARCH(\"" + escaped + "\"," + anchor + ")))").c_str());
       } else {
         cfr.append_attribute("type") = "cellIs";
         cfr.append_attribute("operator") =
@@ -706,7 +747,10 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
                   : (CellAddress::Format(dv->start_row, dv->start_col) + ":" +
                      CellAddress::Format(dv->end_row, dv->end_col));
           dvn.append_attribute("sqref") = sqref.c_str();
-          if (dv->kind == ValidationKind::List && !dv->allowed_values.empty()) {
+          const bool has_range_formula =
+              !dv->formula1.empty() &&
+              !(dv->formula1.size() >= 2 && dv->formula1.front() == '"' && dv->formula1.back() == '"');
+          if (dv->kind == ValidationKind::List && !has_range_formula && !dv->allowed_values.empty()) {
             std::string csv = "\"";
             for (std::size_t vi = 0; vi < dv->allowed_values.size(); ++vi) {
               if (vi > 0) csv += ',';
@@ -820,7 +864,17 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
 
     if (sheet.chart_sheet) {
       while (sroot.first_child()) sroot.remove_child(sroot.first_child());
-      sroot.append_child("sheetViews").append_child("sheetView").append_attribute("workbookViewId") = "0";
+      if (const std::string tab_argb = ToArgb8(sheet.tab_color_rgb); !tab_argb.empty()) {
+        sroot.append_child("sheetPr").append_child("tabColor").append_attribute("rgb") = tab_argb.c_str();
+      }
+      auto csv = sroot.append_child("sheetViews").append_child("sheetView");
+      csv.append_attribute("workbookViewId") = "0";
+      if (sheet.zoom_percent != 100) csv.append_attribute("zoomScale") = sheet.zoom_percent;
+      if (sheet.protection.enabled) {
+        auto csp = sroot.append_child("sheetProtection");
+        csp.append_attribute("content") = "1";
+        csp.append_attribute("objects") = "1";
+      }
     }
     if (!sheet.charts.empty() || !sheet.drawings.empty()) {
       const std::string dnum = std::to_string(next_drawing_id++);
@@ -972,6 +1026,9 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         set(t, "name", table.name);
         set(t, "displayName", table.display_name.empty() ? table.name : table.display_name);
         set(t, "ref", PrintAreaRef(table.range));
+        if (auto taf = FindChildLocal(t, "autoFilter")) {
+          set(taf, "ref", PrintAreaRef(table.range));
+        }
         set(t, "headerRowCount", table.header ? "1" : "0");
         set(t, "totalsRowCount", table.totals ? "1" : "0");
         auto cols = FindChildLocal(t, "tableColumns");
@@ -1017,7 +1074,7 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
       out.push_back('\'');
       return out;
     };
-    if (!sheet.sparklines.empty() || !sheet.pivot_tables.empty()) {
+    if (!sheet.sparklines.empty() || !sheet.pivot_tables.empty() || !spilled_refs.empty()) {
       auto ext_lst = sroot.append_child("extLst");
       if (!sheet.sparklines.empty()) {
         auto ext = ext_lst.append_child("ext");
@@ -1025,7 +1082,7 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
         ext.append_attribute("xmlns:x14") = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
         auto sgs = ext.append_child("x14:sparklineGroups");
         sgs.append_attribute("xmlns:xm") = "http://schemas.microsoft.com/office/excel/2006/main";
-        const std::string qsheet = quote_sheet_name(sheet.name);
+        const std::string qsheet = quote_sheet_name(sheet.name.empty() ? ("Sheet" + num) : sheet.name);
         for (const auto& sg : sheet.sparklines) {
           auto g = sgs.append_child("x14:sparklineGroup");
           if (sg.kind == SparklineKind::Column) g.append_attribute("type") = "column";
@@ -1077,6 +1134,17 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
             for (const auto& v : vals) sf.append_child("hxp:val").text().set(v.c_str());
           }
         }
+      }
+      if (!spilled_refs.empty()) {
+        auto ext = ext_lst.append_child("ext");
+        ext.append_attribute("uri") = "{A7C9E1B4-3D82-4F56-91E0-2B4C8D6F3A19}";
+        ext.append_attribute("xmlns:hxp") = "http://huxerui.dev/office/spreadsheet/pivot/2026";
+        std::string joined;
+        for (std::size_t si_r = 0; si_r < spilled_refs.size(); ++si_r) {
+          if (si_r > 0) joined.push_back(' ');
+          joined += spilled_refs[si_r];
+        }
+        ext.append_child("hxp:spilledCells").append_attribute("refs") = joined.c_str();
       }
     }
     if (has_sheet_rels) {
@@ -1246,6 +1314,14 @@ OfficeResult<Bytes> SerializeXlsx(const OfficeDocument& doc, const WriteOptions&
     const CellBorderStyle diag_st = (b.diag_down != CellBorderStyle::None) ? b.diag_down : b.diag_up;
     emit_side("diagonal", diag_st);
   }
+
+  auto style_xfs = stroot.append_child("cellStyleXfs");
+  style_xfs.append_attribute("count") = "1";
+  auto sxf0 = style_xfs.append_child("xf");
+  sxf0.append_attribute("numFmtId") = "0";
+  sxf0.append_attribute("fontId") = "0";
+  sxf0.append_attribute("fillId") = "0";
+  sxf0.append_attribute("borderId") = "0";
 
   auto xfs_node = stroot.append_child("cellXfs");
   xfs_node.append_attribute("count") = static_cast<unsigned long long>(xfs.size());

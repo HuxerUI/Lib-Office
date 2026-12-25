@@ -68,13 +68,23 @@ bool ChartReader::Read(OfficeChart& ch) const {
   ch.show_legend = static_cast<bool>(FindChildLocal(croot, "legend"));
   pugi::xml_node plot = FindChildLocal(croot, "plotArea");
   if (!plot) return false;
+  bool has_scatter = false;
+  for (pugi::xml_node child : plot.children()) {
+    if (child.type() != pugi::node_element) continue;
+    const std::string_view cn = NodeLocalName(child);
+    if (cn == "scatterChart" || cn == "bubbleChart") {
+      has_scatter = true;
+      break;
+    }
+  }
   std::unordered_set<std::string> sec_ax_ids;
   std::size_t val_ax_seen = 0;
   for (pugi::xml_node child : plot.children()) {
     if (child.type() != pugi::node_element || NodeLocalName(child) != "valAx") continue;
     const std::string ax_id = std::string(AttrLocal(FindChildLocal(child, "axId"), "val").value_or(""));
     const std::string_view ax_pos = AttrLocal(FindChildLocal(child, "axPos"), "val").value_or("");
-    const bool is_sec = (ax_pos == "r" || ax_pos == "t" || val_ax_seen > 0);
+    const bool is_sec = (ax_pos == "r" || ax_pos == "t") ||
+                        (has_scatter ? (val_ax_seen > 1) : (val_ax_seen > 0));
     std::string ax_title;
     if (auto tn = FindChildLocal(child, "title")) {
       collect_local(collect_local, tn, "t", ax_title);
@@ -120,30 +130,54 @@ bool ChartReader::Read(OfficeChart& ch) const {
   bool mixed_kinds = false;
   for (const auto& pn : plot_nodes) {
     if (pn.kind != primary_kind) mixed_kinds = true;
+    if (AttrLocal(FindChildLocal(pn.node, "barDir"), "val") == "bar") ch.horizontal_bars = true;
+    const auto grouping = AttrLocal(FindChildLocal(pn.node, "grouping"), "val");
+    if (grouping == "percentStacked") {
+      ch.percent_stacked = true;
+      ch.stacked = true;
+    } else if (grouping == "stacked") {
+      ch.stacked = true;
+    }
   }
-  ch.horizontal_bars = AttrLocal(FindChildLocal(plot_nodes.front().node, "barDir"), "val") == "bar";
-  auto grouping = AttrLocal(FindChildLocal(plot_nodes.front().node, "grouping"), "val");
-  ch.percent_stacked = grouping == "percentStacked";
-  ch.stacked = grouping == "stacked" || ch.percent_stacked;
-  std::size_t si = 0;
-  for (const auto& pn : plot_nodes) {
-    if (auto dlbls = FindChildLocal(pn.node, "dLbls")) {
+  struct ParsedSeries {
+    std::size_t order = 0;
+    std::size_t seq = 0;
+    ChartKind kind = ChartKind::Bar;
+    bool secondary = false;
+    std::string name;
+    std::string color_rgb;
+    std::string range;
+    std::vector<double> vals;
+    pugi::xml_node ser_node;
+  };
+  std::vector<ParsedSeries> parsed;
+  std::size_t seq = 0;
+  auto check_dlbls = [&](pugi::xml_node parent) {
+    if (auto dlbls = FindChildLocal(parent, "dLbls")) {
       if (auto sv = FindChildLocal(dlbls, "showVal")) {
         const std::string_view val = AttrLocal(sv, "val").value_or("1");
         if (val != "0" && val != "false") ch.show_data_labels = true;
       }
     }
+  };
+  for (const auto& pn : plot_nodes) {
+    check_dlbls(pn.node);
     for (pugi::xml_node ser : pn.node.children()) {
       if (ser.type() != pugi::node_element || NodeLocalName(ser) != "ser") continue;
+      check_dlbls(ser);
       if (FindChildLocal(ser, "trendline")) ch.show_trendline = true;
+      std::size_t ord = seq;
+      if (auto ord_node = FindChildLocal(ser, "order")) {
+        ord = ord_node.attribute("val").as_uint(static_cast<unsigned int>(seq));
+      } else if (auto idx_node = FindChildLocal(ser, "idx")) {
+        ord = idx_node.attribute("val").as_uint(static_cast<unsigned int>(seq));
+      }
       std::string sname;
       if (auto tx = FindChildLocal(ser, "tx")) collect_local(collect_local, tx, "v", sname);
-      auto srgb = SeriesColor(ser, ch, si);
-      if (si == 0) ReadCategories(ser, ch);
       std::vector<double> vals;
       pugi::xml_node val = FindChildLocal(ser, "val");
       if (!val) val = FindChildLocal(ser, "yVal");
-      if (worksheet) ch.series_ranges.push_back(InnerText(FindDescendantLocal(val, "f")));
+      std::string srange = worksheet ? InnerText(FindDescendantLocal(val, "f")) : std::string{};
       if (val) {
         pugi::xml_node cache = FindChildLocal(val, "numLit");
         if (!cache) { if (auto nr = FindChildLocal(val, "numRef")) cache = FindChildLocal(nr, "numCache"); }
@@ -155,19 +189,42 @@ bool ChartReader::Read(OfficeChart& ch) const {
           }
         }
       }
-      if (si == 0) { ch.series_name = std::move(sname); ch.accent_rgb = std::move(srgb); ch.values = std::move(vals); }
-      else if (!vals.empty() || (worksheet && !ch.series_ranges.back().empty())) {
-        std::optional<ChartKind> ov;
-        if (mixed_kinds || pn.kind != primary_kind) ov = pn.kind;
-        ch.extra_series.push_back(ChartSeries{
-            .name = std::move(sname),
-            .values = std::move(vals),
-            .color_rgb = std::move(srgb),
-            .kind_override = ov,
-            .secondary_axis = pn.secondary,
-        });
-      }
-      ++si;
+      parsed.push_back(ParsedSeries{
+          .order = ord,
+          .seq = seq,
+          .kind = pn.kind,
+          .secondary = pn.secondary,
+          .name = std::move(sname),
+          .range = std::move(srange),
+          .vals = std::move(vals),
+          .ser_node = ser,
+      });
+      ++seq;
+    }
+  }
+  std::stable_sort(parsed.begin(), parsed.end(), [](const ParsedSeries& a, const ParsedSeries& b) {
+    if (a.order != b.order) return a.order < b.order;
+    return a.seq < b.seq;
+  });
+  for (std::size_t si = 0; si < parsed.size(); ++si) {
+    auto& ps = parsed[si];
+    ps.color_rgb = SeriesColor(ps.ser_node, ch, si);
+    if (si == 0) ReadCategories(ps.ser_node, ch);
+    if (worksheet) ch.series_ranges.push_back(ps.range);
+    if (si == 0) {
+      ch.series_name = std::move(ps.name);
+      ch.accent_rgb = std::move(ps.color_rgb);
+      ch.values = std::move(ps.vals);
+    } else if (!ps.vals.empty() || (worksheet && !ps.range.empty())) {
+      std::optional<ChartKind> ov;
+      if (mixed_kinds || ps.kind != primary_kind) ov = ps.kind;
+      ch.extra_series.push_back(ChartSeries{
+          .name = std::move(ps.name),
+          .values = std::move(ps.vals),
+          .color_rgb = std::move(ps.color_rgb),
+          .kind_override = ov,
+          .secondary_axis = ps.secondary,
+      });
     }
   }
   if (mixed_kinds) ch.kind = ChartKind::Combo;

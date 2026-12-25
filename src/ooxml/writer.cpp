@@ -237,7 +237,8 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch, bool include_sheet_
       chart_type_node.append_child("c:radarStyle").append_attribute("val") = "marker";
     } else if (g.kind == ChartKind::Line) {
       chart_type_node = plot.append_child("c:lineChart");
-      chart_type_node.append_child("c:grouping").append_attribute("val") = "standard";
+      chart_type_node.append_child("c:grouping").append_attribute("val") =
+          ch.stacked ? (ch.percent_stacked ? "percentStacked" : "stacked") : "standard";
     } else if (g.kind == ChartKind::Area) {
       chart_type_node = plot.append_child("c:areaChart");
       chart_type_node.append_child("c:grouping").append_attribute("val") =
@@ -259,8 +260,13 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch, bool include_sheet_
       if (sr->name && !sr->name->empty()) ser.append_child("c:tx").append_child("c:v").text().set(sr->name->c_str());
       const std::string norm_rgb = sr->rgb ? NormalizeRgb6(*sr->rgb) : std::string{};
       if (norm_rgb.size() == 6) {
-        ser.append_child("c:spPr").append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") =
-            norm_rgb.c_str();
+        auto sp = ser.append_child("c:spPr");
+        if (g.kind == ChartKind::Line || g.kind == ChartKind::Radar || g.kind == ChartKind::Scatter) {
+          sp.append_child("a:ln").append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") =
+              norm_rgb.c_str();
+        } else {
+          sp.append_child("a:solidFill").append_child("a:srgbClr").append_attribute("val") = norm_rgb.c_str();
+        }
       }
       const bool is_scatter = (g.kind == ChartKind::Scatter);
       const auto& vals = *sr->vals;
@@ -281,7 +287,14 @@ pugi::xml_document BuildChartSpaceXml(const OfficeChart& ch, bool include_sheet_
           }
         }
         const std::size_t xcnt = all_num ? xnums.size() : vals.size();
-        auto xcache = xval.append_child("c:numLit");
+        pugi::xml_node xcache;
+        if (sr->write_source_ref && !ch.source_range.empty()) {
+          auto xref = xval.append_child("c:numRef");
+          xref.append_child("c:f").text().set(ch.source_range.c_str());
+          xcache = xref.append_child("c:numCache");
+        } else {
+          xcache = xval.append_child("c:numLit");
+        }
         xcache.append_child("c:ptCount").append_attribute("val") = static_cast<unsigned long long>(xcnt);
         for (std::size_t k = 0; k < xcnt; ++k) {
           auto pt = xcache.append_child("c:pt");
@@ -421,6 +434,10 @@ const char* MimeForImageExt(std::string_view ext) {
   if (ext == "gif") return "image/gif";
   if (ext == "webp") return "image/webp";
   if (ext == "bmp") return "image/bmp";
+  if (ext == "svg") return "image/svg+xml";
+  if (ext == "emf") return "image/x-emf";
+  if (ext == "wmf") return "image/x-wmf";
+  if (ext == "tif" || ext == "tiff") return "image/tiff";
   return "image/png";
 }
 
@@ -471,7 +488,8 @@ bool IsWriterOwnedPart(std::string_view lower_path, DocumentFormat format) {
         lower_path == "xl/calcchain.xml") {
       return true;
     }
-    return lower_path.starts_with("xl/worksheets/") || lower_path.starts_with("xl/drawings/") ||
+    return lower_path.starts_with("xl/worksheets/") || lower_path.starts_with("xl/chartsheets/") ||
+           lower_path.starts_with("xl/drawings/") ||
            lower_path.starts_with("xl/charts/") || lower_path.starts_with("xl/tables/") ||
            lower_path.starts_with("xl/comments") || lower_path.starts_with("xl/threadedcomments/") ||
            lower_path.starts_with("xl/persons/") || lower_path.starts_with("xl/media/");

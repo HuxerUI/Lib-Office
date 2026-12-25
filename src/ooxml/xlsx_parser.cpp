@@ -552,17 +552,25 @@ SheetRow ParseRowNode(const XlsxSharedContext& ctx, SharedFormulas& formulas,
           if (auto it = ctx.styles.custom_num_fmts.find(num_fmt_id);
               it != ctx.styles.custom_num_fmts.end()) {
             cell.number_format = it->second;
-          } else {
+            if (!cell.number_format.empty() && cell.number_format != "General") has_visual_style = true;
+          } else if (num_fmt_id != 0) {
             cell.number_format = BuiltInNumberFormat(num_fmt_id);
+            if (!cell.number_format.empty() && cell.number_format != "General") has_visual_style = true;
           }
           if (xi.font_id < ctx.styles.fonts.size()) {
             const XlsxFontInfo& fi = ctx.styles.fonts[xi.font_id];
             cell.bold = fi.bold;
             cell.italic = fi.italic;
             cell.underline = fi.underline;
-            if (!fi.family.empty()) cell.font_family = fi.family;
-            if (fi.size_pt.has_value()) cell.font_size_pt = fi.size_pt;
-            if (!fi.color_rgb.empty()) cell.text_rgb = fi.color_rgb;
+            if (xi.font_id != 0) {
+              const XlsxFontInfo& def_fi = ctx.styles.fonts.front();
+              if (!fi.family.empty() && fi.family != def_fi.family) cell.font_family = fi.family;
+              if (fi.size_pt.has_value() && fi.size_pt != def_fi.size_pt) cell.font_size_pt = fi.size_pt;
+              if (!fi.color_rgb.empty()) cell.text_rgb = fi.color_rgb;
+              has_visual_style = true;
+            } else if (fi.bold || fi.italic || fi.underline) {
+              has_visual_style = true;
+            }
           }
           if (xi.fill_id >= 2 && xi.fill_id < ctx.styles.fills.size()) {
             if (!ctx.styles.fills[xi.fill_id].empty()) {
@@ -596,7 +604,10 @@ SheetRow ParseRowNode(const XlsxSharedContext& ctx, SharedFormulas& formulas,
           cell.indent_level = xi.indent_level;
           cell.locked = xi.locked;
           cell.formula_hidden = xi.formula_hidden;
-          if (!cell.locked || cell.formula_hidden) has_visual_style = true;
+          if (!cell.locked || cell.formula_hidden || cell.align != ParagraphAlign::Default ||
+              cell.wrap_text || cell.shrink_to_fit || cell.text_rotation_deg != 0 || cell.indent_level != 0) {
+            has_visual_style = true;
+          }
         }
       }
     }
@@ -694,7 +705,9 @@ SheetRow ParseRowNode(const XlsxSharedContext& ctx, SharedFormulas& formulas,
     } else if (f_node) {
       cell.type = CellValueType::Formula;
       cell.formatted_value = "=" + cell.formula;
-    } else if (has_visual_style) {
+    } else if (has_visual_style ||
+               (hyperlinks && hyperlinks->find(cell.ref) != hyperlinks->end()) ||
+               (comments && comments->find(cell.ref) != comments->end())) {
       cell.type = CellValueType::Empty;
     } else {
       continue;
@@ -858,7 +871,7 @@ OfficeResult<void> StreamWorksheetRowsImpl(const XlsxSharedContext& ctx,
                                 pugi::parse_default | pugi::parse_ws_pcdata_single)) {
           SheetRow row = ParseRowNode(ctx, formulas, row_doc.document_element(), implicit_row,
                                       evaluate_number_formats, nullptr, nullptr, &styles);
-          if (!row.cells.empty() || (metadata && (row.hidden || row.height_pt))) {
+          if (!row.cells.empty() || (metadata && (row.hidden || row.height_pt || row.outline_level > 0 || row.collapsed))) {
             keep_going = on_row(row);
           }
         }
@@ -1085,7 +1098,13 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
       if (target.empty()) {
         if (auto loc = AttrLocal(hl, "location")) target = "#" + std::string(*loc);
       }
-      if (!target.empty()) hyperlink_map[std::string(*ref)] = std::move(target);
+      if (!target.empty()) {
+        const std::string ref_str(*ref);
+        hyperlink_map[ref_str] = target;
+        if (const std::size_t colon = ref_str.find(':'); colon != std::string::npos) {
+          hyperlink_map.try_emplace(ref_str.substr(0, colon), target);
+        }
+      }
     }
   }
 
@@ -1213,139 +1232,175 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
     if (cf.type() != pugi::node_element || NodeLocalName(cf) != "conditionalFormatting") continue;
     auto sqref = AttrLocal(cf, "sqref");
     if (!sqref || sqref->empty()) continue;
-    std::string_view first_range = *sqref;
-    if (const std::size_t sp = first_range.find(' '); sp != std::string_view::npos) {
-      first_range = first_range.substr(0, sp);
+    std::vector<CellRange> cf_ranges;
+    std::string_view sv_cf = *sqref;
+    while (!sv_cf.empty()) {
+      while (!sv_cf.empty() && sv_cf.front() == ' ') sv_cf.remove_prefix(1);
+      if (sv_cf.empty()) break;
+      const std::size_t sp = sv_cf.find(' ');
+      const std::string_view tok = (sp == std::string_view::npos) ? sv_cf : sv_cf.substr(0, sp);
+      if (auto rr = CellAddress::ParseRange(tok)) {
+        cf_ranges.push_back(CellRange{
+            .start = {std::min(rr->start.row, rr->end.row), std::min(rr->start.col, rr->end.col)},
+            .end = {std::max(rr->start.row, rr->end.row), std::max(rr->start.col, rr->end.col)},
+        });
+      }
+      if (sp == std::string_view::npos) break;
+      sv_cf.remove_prefix(sp + 1);
     }
-    std::uint32_t r0 = 1, c0 = 1, r1 = 1, c1 = 1;
-    if (const std::size_t colon = first_range.find(':'); colon != std::string_view::npos) {
-      auto a = CellAddress::Parse(first_range.substr(0, colon));
-      auto b = CellAddress::Parse(first_range.substr(colon + 1));
-      if (!a || !b) continue;
-      r0 = a->row; c0 = a->col; r1 = b->row; c1 = b->col;
-    } else if (auto a = CellAddress::Parse(first_range)) {
-      r0 = r1 = a->row; c0 = c1 = a->col;
-    } else {
-      continue;
-    }
-    for (pugi::xml_node cfr : cf.children()) {
-      if (cfr.type() != pugi::node_element || NodeLocalName(cfr) != "cfRule") continue;
-      const std::string_view rtype = AttrLocal(cfr, "type").value_or("");
-      if (rtype == "dataBar") {
-        ConditionalRule rule;
-        rule.kind = ConditionalRuleKind::DataBar;
-        rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
-        if (auto db = FindChildLocal(cfr, "dataBar")) {
-          if (auto col = FindChildLocal(db, "color")) {
-            rule.fill_rgb = ctx.palette.Resolve(col);
+    if (cf_ranges.empty()) continue;
+    for (const auto& crng : cf_ranges) {
+      const std::uint32_t r0 = crng.start.row;
+      const std::uint32_t c0 = crng.start.col;
+      const std::uint32_t r1 = crng.end.row;
+      const std::uint32_t c1 = crng.end.col;
+      for (pugi::xml_node cfr : cf.children()) {
+        if (cfr.type() != pugi::node_element || NodeLocalName(cfr) != "cfRule") continue;
+        const std::string_view rtype = AttrLocal(cfr, "type").value_or("");
+        if (rtype == "dataBar") {
+          ConditionalRule rule;
+          rule.kind = ConditionalRuleKind::DataBar;
+          rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
+          if (auto db = FindChildLocal(cfr, "dataBar")) {
+            if (auto col = FindChildLocal(db, "color")) {
+              rule.fill_rgb = ctx.palette.Resolve(col);
+            }
           }
-        }
-        sheet.conditional_rules.push_back(std::move(rule));
-      } else if (rtype == "colorScale") {
-        ConditionalRule rule;
-        rule.kind = ConditionalRuleKind::ColorScale;
-        rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
-        sheet.conditional_rules.push_back(std::move(rule));
-      } else if (rtype == "duplicateValues") {
-        ConditionalRule rule;
-        rule.kind = ConditionalRuleKind::DuplicateValues;
-        rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
-        if (auto did_s = AttrLocal(cfr, "dxfId")) {
-          if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
-            rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
-            rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
-            rule.bold = ctx.styles.dxfs[*did].bold;
+          sheet.conditional_rules.push_back(std::move(rule));
+        } else if (rtype == "colorScale") {
+          ConditionalRule rule;
+          rule.kind = ConditionalRuleKind::ColorScale;
+          rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
+          sheet.conditional_rules.push_back(std::move(rule));
+        } else if (rtype == "duplicateValues") {
+          ConditionalRule rule;
+          rule.kind = ConditionalRuleKind::DuplicateValues;
+          rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
+          if (auto did_s = AttrLocal(cfr, "dxfId")) {
+            if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
+              rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
+              rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
+              rule.bold = ctx.styles.dxfs[*did].bold;
+            }
           }
-        }
-        sheet.conditional_rules.push_back(std::move(rule));
-      } else if (rtype == "iconSet") {
-        ConditionalRule rule;
-        rule.kind = ConditionalRuleKind::IconSet;
-        rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
-        sheet.conditional_rules.push_back(std::move(rule));
-      } else if (rtype == "expression") {
-        ConditionalRule rule;
-        rule.kind = ConditionalRuleKind::Formula;
-        rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
-        if (auto fm = FindChildLocal(cfr, "formula")) rule.formula_expr = InnerText(fm);
-        if (auto did_s = AttrLocal(cfr, "dxfId")) {
-          if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
-            rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
-            rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
-            rule.bold = ctx.styles.dxfs[*did].bold;
+          sheet.conditional_rules.push_back(std::move(rule));
+        } else if (rtype == "iconSet") {
+          ConditionalRule rule;
+          rule.kind = ConditionalRuleKind::IconSet;
+          rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
+          sheet.conditional_rules.push_back(std::move(rule));
+        } else if (rtype == "expression") {
+          ConditionalRule rule;
+          rule.kind = ConditionalRuleKind::Formula;
+          rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
+          if (auto fm = FindChildLocal(cfr, "formula")) rule.formula_expr = InnerText(fm);
+          if (auto did_s = AttrLocal(cfr, "dxfId")) {
+            if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
+              rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
+              rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
+              rule.bold = ctx.styles.dxfs[*did].bold;
+            }
           }
-        }
-        if (!rule.formula_expr.empty()) sheet.conditional_rules.push_back(std::move(rule));
-      } else if (rtype == "top10") {
-        ConditionalRule rule;
-        const bool is_bottom = (AttrLocal(cfr, "bottom").value_or("0") == "1");
-        rule.kind = is_bottom ? ConditionalRuleKind::BottomN : ConditionalRuleKind::TopN;
-        rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
-        rule.threshold = static_cast<double>(std::max<unsigned>(1U, cfr.attribute("rank").as_uint(10U)));
-        if (auto did_s = AttrLocal(cfr, "dxfId")) {
-          if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
-            rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
-            rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
-            rule.bold = ctx.styles.dxfs[*did].bold;
+          if (!rule.formula_expr.empty()) sheet.conditional_rules.push_back(std::move(rule));
+        } else if (rtype == "top10") {
+          ConditionalRule rule;
+          const bool is_bottom = cfr.attribute("bottom").as_bool(false);
+          rule.kind = is_bottom ? ConditionalRuleKind::BottomN : ConditionalRuleKind::TopN;
+          rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
+          rule.threshold = static_cast<double>(std::max<unsigned>(1U, cfr.attribute("rank").as_uint(10U)));
+          if (auto did_s = AttrLocal(cfr, "dxfId")) {
+            if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
+              rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
+              rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
+              rule.bold = ctx.styles.dxfs[*did].bold;
+            }
           }
-        }
-        sheet.conditional_rules.push_back(std::move(rule));
-      } else if (rtype == "aboveAverage") {
-        ConditionalRule rule;
-        rule.kind = ConditionalRuleKind::AboveAverage;
-        rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
-        if (auto did_s = AttrLocal(cfr, "dxfId")) {
-          if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
-            rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
-            rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
-            rule.bold = ctx.styles.dxfs[*did].bold;
+          sheet.conditional_rules.push_back(std::move(rule));
+        } else if (rtype == "aboveAverage") {
+          if (!cfr.attribute("aboveAverage").as_bool(true)) continue;
+          ConditionalRule rule;
+          rule.kind = ConditionalRuleKind::AboveAverage;
+          rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
+          if (auto did_s = AttrLocal(cfr, "dxfId")) {
+            if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
+              rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
+              rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
+              rule.bold = ctx.styles.dxfs[*did].bold;
+            }
           }
-        }
-        sheet.conditional_rules.push_back(std::move(rule));
-      } else if (rtype == "containsText") {
-        ConditionalRule rule;
-        rule.kind = ConditionalRuleKind::TextContains;
-        rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
-        if (auto tx = AttrLocal(cfr, "text")) rule.text_match = std::string(*tx);
-        if (auto did_s = AttrLocal(cfr, "dxfId")) {
-          if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
-            rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
-            rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
-            rule.bold = ctx.styles.dxfs[*did].bold;
+          sheet.conditional_rules.push_back(std::move(rule));
+        } else if (rtype == "containsText") {
+          ConditionalRule rule;
+          rule.kind = ConditionalRuleKind::TextContains;
+          rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
+          if (auto tx = AttrLocal(cfr, "text")) rule.text_match = std::string(*tx);
+          if (auto did_s = AttrLocal(cfr, "dxfId")) {
+            if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
+              rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
+              rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
+              rule.bold = ctx.styles.dxfs[*did].bold;
+            }
           }
-        }
-        if (!rule.text_match.empty()) sheet.conditional_rules.push_back(std::move(rule));
-      } else if (rtype == "cellIs") {
-        const std::string_view op = AttrLocal(cfr, "operator").value_or("");
-        if (op != "greaterThan" && op != "lessThan") continue;
-        ConditionalRule rule;
-        rule.kind = (op == "greaterThan") ? ConditionalRuleKind::GreaterThan : ConditionalRuleKind::LessThan;
-        rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
-        if (auto fm = FindChildLocal(cfr, "formula")) {
-          if (auto tv = ParseDouble(InnerText(fm))) rule.threshold = *tv;
-        }
-        if (auto did_s = AttrLocal(cfr, "dxfId")) {
-          if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
-            rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
-            rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
-            rule.bold = ctx.styles.dxfs[*did].bold;
+          if (!rule.text_match.empty()) sheet.conditional_rules.push_back(std::move(rule));
+        } else if (rtype == "cellIs") {
+          const std::string_view op = AttrLocal(cfr, "operator").value_or("");
+          if (op != "greaterThan" && op != "lessThan") continue;
+          ConditionalRule rule;
+          rule.kind = (op == "greaterThan") ? ConditionalRuleKind::GreaterThan : ConditionalRuleKind::LessThan;
+          rule.start_row = r0; rule.start_col = c0; rule.end_row = r1; rule.end_col = c1;
+          if (auto fm = FindChildLocal(cfr, "formula")) {
+            if (auto tv = ParseDouble(InnerText(fm))) rule.threshold = *tv;
           }
+          if (auto did_s = AttrLocal(cfr, "dxfId")) {
+            if (auto did = ParseU32(*did_s); did && *did < ctx.styles.dxfs.size()) {
+              rule.fill_rgb = ctx.styles.dxfs[*did].fill_rgb;
+              rule.text_rgb = ctx.styles.dxfs[*did].text_rgb;
+              rule.bold = ctx.styles.dxfs[*did].bold;
+            }
+          }
+          sheet.conditional_rules.push_back(std::move(rule));
         }
-        sheet.conditional_rules.push_back(std::move(rule));
       }
     }
   }
 
+  std::vector<CellRange> array_spill_ranges;
   if (auto data = FindChildLocal(root, "sheetData")) {
     std::uint32_t implicit_row = 0;
     SharedFormulas formulas;
     for (pugi::xml_node rnode : data.children()) {
       if (rnode.type() != pugi::node_element || NodeLocalName(rnode) != "row") continue;
+      for (pugi::xml_node cnode : rnode.children()) {
+        if (cnode.type() != pugi::node_element || NodeLocalName(cnode) != "c") continue;
+        if (auto fnode = FindChildLocal(cnode, "f")) {
+          if (AttrLocal(fnode, "t") == "array") {
+            if (auto aref = AttrLocal(fnode, "ref")) {
+              if (auto rr = CellAddress::ParseRange(*aref)) {
+                array_spill_ranges.push_back(CellRange{
+                    .start = {std::min(rr->start.row, rr->end.row), std::min(rr->start.col, rr->end.col)},
+                    .end = {std::max(rr->start.row, rr->end.row), std::max(rr->start.col, rr->end.col)},
+                });
+              }
+            }
+          }
+        }
+      }
       SheetRow row = ParseRowNode(ctx, formulas, rnode, implicit_row, opts.evaluate_number_formats,
                                   &hyperlink_map, &comment_map, &column_styles);
       if (row.hidden && !opts.include_hidden_rows) continue;
-      if (row.cells.empty() && !row.hidden && !row.height_pt) continue;
+      if (row.cells.empty() && !row.hidden && !row.height_pt && row.outline_level == 0 && !row.collapsed) continue;
       if (!append(std::move(row))) break;
+    }
+  }
+  for (const auto& ar : array_spill_ranges) {
+    for (auto& sr : sheet.rows) {
+      if (sr.row_index < ar.start.row || sr.row_index > ar.end.row) continue;
+      for (auto& c : sr.cells) {
+        if (c.col >= ar.start.col && c.col <= ar.end.col && c.formula.empty() &&
+            !(sr.row_index == ar.start.row && c.col == ar.start.col)) {
+          c.is_spilled = true;
+        }
+      }
     }
   }
   if (!std::is_sorted(sheet.rows.begin(), sheet.rows.end(),
@@ -1400,21 +1455,27 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
             if (comma == std::string::npos) break;
             pos = comma + 1;
           }
-        } else if (auto rng = CellAddress::ParseRange(f1)) {
-          const std::uint32_t r0 = std::min(rng->start.row, rng->end.row);
-          const std::uint32_t r1 = std::max(rng->start.row, rng->end.row);
-          const std::uint32_t c0 = std::min(rng->start.col, rng->end.col);
-          const std::uint32_t c1 = std::max(rng->start.col, rng->end.col);
-          std::size_t scanned = 0;
-          for (std::uint32_t r = r0; r <= r1 && scanned < 10000; ++r) {
-            for (std::uint32_t c = c0; c <= c1 && scanned < 10000; ++c, ++scanned) {
-              if (const OfficeCell* cc = sheet.CellAt(r, c); cc && !cc->DisplayText().empty()) {
-                allowed.emplace_back(cc->DisplayText());
+        } else {
+          std::string_view ref_expr = f1;
+          if (!ref_expr.empty() && ref_expr.front() == '=') ref_expr.remove_prefix(1);
+          if (const std::size_t bang = ref_expr.rfind('!'); bang == std::string_view::npos) {
+            if (auto rng = CellAddress::ParseRange(ref_expr)) {
+              const std::uint32_t r0 = std::min(rng->start.row, rng->end.row);
+              const std::uint32_t r1 = std::max(rng->start.row, rng->end.row);
+              const std::uint32_t c0 = std::min(rng->start.col, rng->end.col);
+              const std::uint32_t c1 = std::max(rng->start.col, rng->end.col);
+              std::size_t scanned = 0;
+              for (std::uint32_t r = r0; r <= r1 && scanned < 10000; ++r) {
+                for (std::uint32_t c = c0; c <= c1 && scanned < 10000; ++c, ++scanned) {
+                  if (const OfficeCell* cc = sheet.CellAt(r, c); cc && !cc->DisplayText().empty()) {
+                    allowed.emplace_back(cc->DisplayText());
+                  }
+                }
               }
             }
           }
         }
-        if (allowed.empty()) continue;
+        if (allowed.empty() && f1.empty()) continue;
       }
 
       const ValidationOperator vop = parse_dv_op(AttrLocal(dv, "operator").value_or("between"));
@@ -1453,7 +1514,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
   }
 
   if (auto sp = FindChildLocal(root, "sheetProtection")) {
-    sheet.protection.enabled = sp.attribute("sheet").as_bool(true);
+    sheet.protection.enabled = sp.attribute("sheet").as_bool(false);
     if (auto hv = AttrLocal(sp, "hashValue"); hv && !hv->empty()) {
       sheet.protection.password_hash = std::string(*hv);
     } else if (auto pw = AttrLocal(sp, "password"); pw && !pw->empty()) {
@@ -1490,7 +1551,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
               if (spk.type() != pugi::node_element || NodeLocalName(spk) != "sparkline") continue;
               std::string f = InnerText(FindChildLocal(spk, "f"));
               const std::string sq = InnerText(FindChildLocal(spk, "sqref"));
-              if (const std::size_t bang = f.find('!'); bang != std::string::npos) f = f.substr(bang + 1);
+              if (const std::size_t bang = f.rfind('!'); bang != std::string::npos) f = f.substr(bang + 1);
               if (!f.empty() && !sq.empty()) {
                 sheet.sparklines.push_back(SparklineGroup{sk, std::move(f), sq, col_rgb, neg_rgb, markers});
               }
@@ -1546,6 +1607,31 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
           }
         }
       }
+      if (auto sp_node = FindChildLocal(ext, "spilledCells")) {
+        if (auto refs = AttrLocal(sp_node, "refs")) {
+          std::string_view sv_sp = *refs;
+          while (!sv_sp.empty()) {
+            while (!sv_sp.empty() && sv_sp.front() == ' ') sv_sp.remove_prefix(1);
+            if (sv_sp.empty()) break;
+            const std::size_t sp_idx = sv_sp.find(' ');
+            const std::string_view tok = (sp_idx == std::string_view::npos) ? sv_sp : sv_sp.substr(0, sp_idx);
+            if (auto rr = CellAddress::ParseRange(tok)) {
+              const std::uint32_t sr0 = std::min(rr->start.row, rr->end.row);
+              const std::uint32_t sr1 = std::max(rr->start.row, rr->end.row);
+              const std::uint32_t sc0 = std::min(rr->start.col, rr->end.col);
+              const std::uint32_t sc1 = std::max(rr->start.col, rr->end.col);
+              for (auto& sr : sheet.rows) {
+                if (sr.row_index < sr0 || sr.row_index > sr1) continue;
+                for (auto& c : sr.cells) {
+                  if (c.col >= sc0 && c.col <= sc1 && c.formula.empty()) c.is_spilled = true;
+                }
+              }
+            }
+            if (sp_idx == std::string_view::npos) break;
+            sv_sp.remove_prefix(sp_idx + 1);
+          }
+        }
+      }
     }
   }
 
@@ -1592,7 +1678,8 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
       for (pugi::xml_node anch : dxml->document_element().children()) {
         if (anch.type() != pugi::node_element) continue;
         const std::string_view aname = NodeLocalName(anch);
-        if (aname != "oneCellAnchor" && aname != "twoCellAnchor" && aname != "absoluteAnchor") continue;
+        if (aname != "oneCellAnchor" && aname != "twoCellAnchor" && aname != "absoluteAnchor" &&
+            aname != "relSizeAnchor" && aname != "absSizeAnchor") continue;
         OfficeChart ch;
         if (auto pos = FindChildLocal(anch, "pos")) {
           ch.anchor_x_pt = pos.attribute("x").as_double() / 12700.0;
@@ -1642,7 +1729,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
           } else {
             collect_text_local(collect_text_local, shape, "t", drawing.text);
             auto fill = FindChildLocal(FindChildLocal(shape, "spPr"), "solidFill");
-            drawing.fill_rgb = AttrLocal(FindChildLocal(fill, "srgbClr"), "val").value_or("");
+            drawing.fill_rgb = ctx.palette.theme.Resolve(fill);
           }
           sheet.drawings.push_back(std::move(drawing));
           continue;
@@ -1654,7 +1741,7 @@ OfficeResult<Worksheet> ReadWorksheetSlice(const XlsxSharedContext& ctx,
         auto cxml = ctx.pkg->ReadXmlPart(rel_it->second.resolved_target);
         if (!cxml.Succeeded()) continue;
 
-        const ChartReader reader{.chart_space = cxml->document_element(), .worksheet = true};
+        const ChartReader reader{.chart_space = cxml->document_element(), .theme = &ctx.palette.theme, .worksheet = true};
         if (!reader.Read(ch)) continue;
         if (!ch.values.empty() || !ch.series_ranges.empty()) sheet.charts.push_back(std::move(ch));
       }

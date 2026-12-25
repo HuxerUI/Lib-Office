@@ -2702,6 +2702,133 @@ void TestFormulaEngineF5MathTextInfoDatabaseAndEngineering() {
   EXPECT(ws.CellAt(12, 11) && near_tol(ws.CellAt(12, 11)->numeric_value.value_or(0.0), 1024.0, 1e-6));
 }
 
+void TestXlsxAndSharedChartRoundTripFidelity() {
+  OfficeDocument doc = OfficeDocument::CreateWorkbook("RoundTrip");
+  auto& ws = doc.AsWorkbook()->sheets.front();
+  ws.SetCellInput(1, 1, "=SEQUENCE(4,1,10,5)");
+  ws.SetCellInput(1, 3, "Plain");
+  if (auto* b = ws.MutableCellAt(1, 3)) {
+    b->border_bottom_style = CellBorderStyle::Thin;
+  }
+  // Empty styled + hyperlinked cell + ISO date cell
+  ws.rows.push_back(SheetRow{.row_index = 6, .outline_level = 1, .collapsed = true});
+  ws.col_collapsed[4] = true;
+  {
+    SheetRow r5{.row_index = 5};
+    r5.cells.push_back(OfficeCell{.row = 5, .col = 1, .ref = "A5", .type = CellValueType::Empty,
+                                  .hyperlink = "https://huxerui.dev"});
+    r5.cells.push_back(OfficeCell{.row = 5, .col = 2, .ref = "B5", .type = CellValueType::Date,
+                                  .raw_value = "2026-12-25", .formatted_value = "2026-12-25"});
+    ws.rows.push_back(std::move(r5));
+  }
+  // Range-based list validation
+  DataValidationRule dv;
+  dv.start_row = 1; dv.end_row = 4; dv.start_col = 5; dv.end_col = 5;
+  dv.kind = ValidationKind::List;
+  dv.formula1 = "=$A$1:$A$4";
+  ws.validations.push_back(std::move(dv));
+  // Table with custom accent
+  SheetTable tbl;
+  tbl.name = "Metrics";
+  tbl.display_name = "Metrics";
+  tbl.range = {{1, 1}, {4, 3}};
+  tbl.columns = {"A", "B", "C"};
+  tbl.style_name = "TableStyleMedium9";
+  tbl.accent_rgb = "217346";
+  ws.tables.push_back(std::move(tbl));
+  // Scatter chart with primary Y title + 2 series (must NOT misclassify Y-axis as secondary)
+  OfficeChart sc;
+  sc.kind = ChartKind::Scatter;
+  sc.title = "XY";
+  sc.categories = {"1", "2", "3"};
+  sc.values = {10.0, 20.0, 30.0};
+  sc.primary_axis_title = "Primary Y";
+  sc.source_range = "Sheet1!$A$1:$A$3";
+  sc.extra_series.push_back(ChartSeries{.name = "S2", .values = {5.0, 15.0, 25.0}, .color_rgb = "DC2626", .secondary_axis = false});
+  ws.charts.push_back(std::move(sc));
+  // Stacked line chart
+  OfficeChart ln;
+  ln.kind = ChartKind::Line;
+  ln.categories = {"Q1", "Q2"};
+  ln.values = {10.0, 20.0};
+  ln.stacked = true;
+  ln.percent_stacked = true;
+  ln.accent_rgb = "2563EB";
+  ws.charts.push_back(std::move(ln));
+  // Interleaved combo chart (Bar0, Line1, Bar2)
+  OfficeChart combo;
+  combo.kind = ChartKind::Combo;
+  combo.categories = {"Q1", "Q2"};
+  combo.series_name = "Bar0";
+  combo.values = {10.0, 20.0};
+  combo.extra_series.push_back(ChartSeries{.name = "Line1", .values = {1.0, 2.0}, .kind_override = ChartKind::Line, .secondary_axis = true});
+  combo.extra_series.push_back(ChartSeries{.name = "Bar2", .values = {30.0, 40.0}, .kind_override = ChartKind::Bar, .secondary_axis = false});
+  ws.charts.push_back(std::move(combo));
+
+  auto bytes1 = doc.SaveToBytes();
+  REQUIRE(bytes1.Succeeded());
+  auto open1 = OfficeDocument::Open(bytes1.Value());
+  REQUIRE(open1.Succeeded());
+  const auto& ws1 = open1->AsWorkbook()->sheets.front();
+
+  // 1. Spilled cells remain numeric + is_spilled, and recalculation does not trigger #SPILL!
+  REQUIRE(ws1.CellAt(2, 1));
+  EXPECT(ws1.CellAt(2, 1)->is_spilled);
+  EXPECT(ws1.CellAt(2, 1)->numeric_value == 15.0);
+  EXPECT(ws1.CellAt(4, 1) && ws1.CellAt(4, 1)->is_spilled && ws1.CellAt(4, 1)->numeric_value == 25.0);
+  OfficeController ctrl(open1.Value());
+  REQUIRE(ctrl.Spreadsheet().EditCell(1, 2, "42"));
+  const auto& ws_recalc = ctrl.Document()->AsWorkbook()->sheets.front();
+  EXPECT(ws_recalc.CellAt(1, 1)->type != CellValueType::Error);
+  EXPECT(ws_recalc.CellAt(2, 1) && ws_recalc.CellAt(2, 1)->is_spilled && ws_recalc.CellAt(2, 1)->numeric_value == 15.0);
+
+  // 2. Default cell does not get stamped with font_family/font_size_pt/"General" or border_rgb="374151"
+  REQUIRE(ws1.CellAt(1, 3));
+  EXPECT(ws1.CellAt(1, 3)->font_family.empty());
+  EXPECT(!ws1.CellAt(1, 3)->font_size_pt.has_value());
+  EXPECT(ws1.CellAt(1, 3)->number_format.empty());
+  EXPECT(ws1.CellAt(1, 3)->border_rgb.empty());
+
+  // 3. Empty hyperlinked cell, ISO date cell, empty outline row, col_collapsed, range DV
+  EXPECT(ws1.CellAt(5, 1) && ws1.CellAt(5, 1)->hyperlink == "https://huxerui.dev");
+  EXPECT(ws1.CellAt(5, 2) && ws1.CellAt(5, 2)->type == CellValueType::Date && ws1.CellAt(5, 2)->raw_value == "2026-12-25");
+  EXPECT(ws1.col_collapsed.contains(4) && ws1.col_collapsed.at(4));
+  bool found_outline_row6 = false;
+  for (const auto& r : ws1.rows) {
+    if (r.row_index == 6 && r.outline_level == 1 && r.collapsed) found_outline_row6 = true;
+  }
+  EXPECT(found_outline_row6);
+  REQUIRE(ws1.validations.size() == 1);
+  EXPECT(ws1.validations[0].formula1 == "=$A$1:$A$4");
+
+  // 4. Charts: Scatter primary Y-axis, Line stacking, Combo interleaved series order
+  REQUIRE(ws1.charts.size() == 3);
+  EXPECT(ws1.charts[0].kind == ChartKind::Scatter);
+  EXPECT(ws1.charts[0].primary_axis_title == "Primary Y");
+  EXPECT(ws1.charts[0].secondary_axis_title.empty());
+  EXPECT(ws1.charts[0].source_range == "Sheet1!$A$1:$A$3");
+  REQUIRE(ws1.charts[0].extra_series.size() == 1);
+  EXPECT(!ws1.charts[0].extra_series[0].secondary_axis);
+
+  EXPECT(ws1.charts[1].kind == ChartKind::Line);
+  EXPECT(ws1.charts[1].stacked && ws1.charts[1].percent_stacked);
+
+  EXPECT(ws1.charts[2].kind == ChartKind::Combo);
+  EXPECT(ws1.charts[2].series_name == "Bar0");
+  REQUIRE(ws1.charts[2].extra_series.size() == 2);
+  EXPECT(ws1.charts[2].extra_series[0].name == "Line1");
+  EXPECT(ws1.charts[2].extra_series[1].name == "Bar2");
+
+  // 5. Updating table accent_rgb on an already-opened workbook updates theme1.xml
+  OfficeDocument doc2 = open1.Value();
+  doc2.AsWorkbook()->sheets.front().tables.front().accent_rgb = "7C3AED";
+  auto bytes2 = doc2.SaveToBytes();
+  REQUIRE(bytes2.Succeeded());
+  auto open2 = OfficeDocument::Open(bytes2.Value());
+  REQUIRE(open2.Succeeded());
+  EXPECT(open2->AsWorkbook()->sheets.front().tables.front().accent_rgb == "7C3AED");
+}
+
 } // namespace
 
 TEST_CASE("Spreadsheet: Structured sheets", "[spreadsheet]") { TestStructuredSheets(); }
@@ -2734,5 +2861,6 @@ TEST_CASE("Spreadsheet: F2 lookup, dynamic array, GROUPBY/PIVOTBY, AGGREGATE and
 TEST_CASE("Spreadsheet: F3 financial TVM/depreciation and date/time functions", "[spreadsheet][formula]") { TestFormulaEngineF3FinancialAndDateTime(); }
 TEST_CASE("Spreadsheet: F4 statistics, probability distributions, regression and matrix functions", "[spreadsheet][formula]") { TestFormulaEngineF4StatsDistributionsRegressionAndMatrix(); }
 TEST_CASE("Spreadsheet: F5 math/trig, text/info, database, base/bitwise and CONVERT functions", "[spreadsheet][formula]") { TestFormulaEngineF5MathTextInfoDatabaseAndEngineering(); }
+TEST_CASE("Spreadsheet: XLSX and shared chart round-trip fidelity", "[spreadsheet][chart][regression]") { TestXlsxAndSharedChartRoundTripFidelity(); }
 
 } // namespace office_test
