@@ -332,7 +332,50 @@ TEST_CASE("Both locales keep the demo files editable after saving and reopening"
       internal::TemporaryFile file(scratch, "docx");
       OfficeController ctrl(LoadDemoWordDoc(*resources));
       auto word = ctrl.Word();
-      const auto blocks = ctrl.Document()->AsWord()->blocks;
+      const auto& loaded_word = *ctrl.Document()->AsWord();
+      const auto blocks = loaded_word.blocks;
+      CHECK(blocks.front().paragraph.style_id == "Title");
+      CHECK(blocks.front().paragraph.heading_level == 0);
+      CHECK(loaded_word.sections.size() == 2);
+      CHECK(loaded_word.sections.back().columns == 2);
+      CHECK(loaded_word.different_first_page);
+      bool found_toc = false;
+      bool found_hr = false;
+      bool found_three_line = false;
+      std::size_t math_count = 0;
+      for (const auto& b : blocks) {
+        if (b.kind == BlockKind::Toc) {
+          found_toc = true;
+          CHECK(b.toc.entries.size() >= 10);
+          for (const auto& entry : b.toc.entries) {
+            CHECK(entry.target_block_index > 0);
+            CHECK(entry.target_block_index < blocks.size());
+          }
+        } else if (b.kind == BlockKind::HorizontalRule) {
+          found_hr = true;
+        } else if (b.kind == BlockKind::Table && b.table.border_preset == TableBorderPreset::ThreeLine) {
+          found_three_line = (b.table.col_widths_pt.size() == 5);
+        } else if (b.kind == BlockKind::Image) {
+          const auto* asset = ctrl.Document()->FindMedia(b.image_id);
+          REQUIRE(asset != nullptr);
+          REQUIRE(asset->width_pt.has_value());
+          REQUIRE(asset->height_pt.has_value());
+          CHECK(std::fabs((*asset->width_pt / *asset->height_pt) - 2.5) < 0.05);
+        } else if (b.kind == BlockKind::Paragraph) {
+          for (const auto& m : b.paragraph.math_expressions) {
+            ++math_count;
+            CHECK(m.find("mathrm") == std::string::npos);
+            CHECK(m.find("mathcal") == std::string::npos);
+            CHECK(m.find("quad") == std::string::npos);
+            CHECK(m.find("left") == std::string::npos);
+            CHECK(m.find("right") == std::string::npos);
+          }
+        }
+      }
+      CHECK(found_toc);
+      CHECK(found_hr);
+      CHECK(found_three_line);
+      CHECK(math_count == 3);
       const auto control = std::ranges::find_if(blocks, [](const DocumentBlock& block) {
         return block.kind == BlockKind::ContentControl && block.content_control.kind == ContentControlKind::CheckBox;
       });
@@ -371,6 +414,19 @@ TEST_CASE("Both locales keep the demo files editable after saving and reopening"
         return value->numeric_value.value();
       };
       const auto& initial = *ctrl.Document()->AsWorkbook();
+      CHECK(!initial.sheets.at(0).default_row_height_pt.has_value());
+      CHECK(!initial.sheets.at(0).default_col_width_px.has_value());
+      REQUIRE(!initial.sheets.at(0).tables.empty());
+      CHECK(initial.sheets.at(0).tables.front().accent_rgb == "217346");
+      bool found_spilled = false;
+      for (const auto& r : initial.sheets.at(2).rows) {
+        for (const auto& c : r.cells) {
+          if (c.is_spilled) found_spilled = true;
+          CHECK(c.raw_value != "#SPILL!");
+          CHECK(c.formatted_value != "#SPILL!");
+        }
+      }
+      CHECK(found_spilled);
       const auto before = total(initial);
       const auto amount = initial.sheets.at(3).CellAt(5001, 4)->numeric_value.value();
       const auto* exceed_cell = initial.sheets.at(0).CellAt(4, 10);
@@ -396,6 +452,31 @@ TEST_CASE("Both locales keep the demo files editable after saving and reopening"
       internal::TemporaryFile file(scratch, "pptx");
       OfficeController ctrl(LoadDemoDeck(*resources));
       auto deck = ctrl.Presentation();
+      const auto& loaded_pres = *ctrl.Document()->AsPresentation();
+      CHECK(loaded_pres.theme == SlideTheme::OfficeBlue);
+      CHECK(!loaded_pres.master.title_font_size_pt.has_value());
+      CHECK(!loaded_pres.master.body_font_size_pt.has_value());
+      CHECK(loaded_pres.slides.at(0).layout_name == "Hero Cover");
+      CHECK(loaded_pres.slides.at(1).layout_name != "Hero Cover");
+      bool checked_badge_frame = false;
+      for (const auto& el : loaded_pres.slides.at(0).elements) {
+        if (el.name == "EditionBadge" || el.name == "DecoOrb") {
+          CHECK(!el.text_frame.has_value());
+          checked_badge_frame = true;
+        }
+      }
+      CHECK(checked_badge_frame);
+      bool checked_slide_table = false;
+      for (const auto& sl : loaded_pres.slides) {
+        for (const auto& el : sl.elements) {
+          if (el.kind == SlideElementKind::Table && el.table && !el.table->rows.empty() &&
+              !el.table->rows.front().cells.empty()) {
+            CHECK(!el.table->rows.front().cells.front().margins.has_value());
+            checked_slide_table = true;
+          }
+        }
+      }
+      CHECK(checked_slide_table);
       deck.SetActiveSlide(2);
       const auto& elements = ctrl.Document()->AsPresentation()->slides.at(2).elements;
       const auto found = std::ranges::find_if(elements, [](const SlideElement& el) { return el.smart_art.has_value(); });
