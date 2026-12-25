@@ -125,11 +125,17 @@ AttributedText BuildEditableParagraphAttributedText(const OfficeParagraph& p, fl
       deco = deco | TextDecoration::StrikeThrough;
     }
 
-    std::optional<Color> bg;
+    std::optional<TextSpanBackground> bg;
     if (!r.highlight.empty()) {
-      bg = ParseHighlightColor(r.highlight);
+      bg = TextSpanBackground::Solid(ParseHighlightColor(r.highlight));
     } else if (r.monospace && p.style_id != "Code") {
-      bg = Color::Rgb(241, 244, 248);
+      bg = TextSpanBackground{
+          .color = Color::Rgb(241, 244, 248),
+          .border_color = Color::Rgb(208, 215, 222),
+          .border_width = 0.5F,
+          .corner_radius = 3.5F,
+          .outset = EdgeInsets::Symmetric(2.0F, 0.5F),
+      };
     }
 
     TextSpanStyle st;
@@ -1752,7 +1758,9 @@ struct WordLayoutEngine {
           sst.font = MakeRunFont(run.font_family, rsz, run.bold ? FontWeight::Bold : FontWeight::Regular,
                                  run.italic ? FontSlant::Italic : FontSlant::Normal);
           sst.foreground = !run.color_rgb.empty() ? ParseHexColor(run.color_rgb, ink) : ink;
-          if (!run.highlight.empty()) sst.background = ParseHexColor(run.highlight, Color::Rgb(255, 245, 157));
+          if (!run.highlight.empty()) {
+            sst.background = TextSpanBackground::Solid(ParseHexColor(run.highlight, Color::Rgb(255, 245, 157)));
+          }
           TextDecoration deco = TextDecoration::None;
           if (run.underline) deco = deco | TextDecoration::Underline;
           if (run.strikethrough) deco = deco | TextDecoration::StrikeThrough;

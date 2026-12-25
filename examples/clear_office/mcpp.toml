@@ -10,7 +10,7 @@ id   = "org.huxerui.clearoffice"
 
 [dependencies]
 # The pinned Charts revision still requests SDK 0.5.5.
-huxerui.huxerui = { version = "0.9.0", override = true }
+huxerui.huxerui = { version = "0.9.5", override = true }
 Office = { path = "../.." }
 
 # `app` is a program on the desktop and the Web and the application's shared library on Android.

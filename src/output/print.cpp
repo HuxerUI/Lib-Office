@@ -298,7 +298,9 @@ print::PrintResult<std::vector<print::PagePainter>> PaginateWord(
                                        bold || run.bold, run.italic);
               sst.foreground = !run.color_rgb.empty() ? internal::ParseHexColor(run.color_rgb, fg) : fg;
               if (run.is_deletion) sst.foreground = Color::Rgb(185, 28, 28);
-              if (!run.highlight.empty()) sst.background = internal::ParseHexColor(run.highlight, Color::Rgb(255, 245, 157));
+              if (!run.highlight.empty()) {
+                sst.background = TextSpanBackground::Solid(internal::ParseHexColor(run.highlight, Color::Rgb(255, 245, 157)));
+              }
               TextDecoration deco = TextDecoration::None;
               if (run.underline || !run.hyperlink.empty() || run.is_insertion) deco = deco | TextDecoration::Underline;
               if (run.strikethrough || run.is_deletion) deco = deco | TextDecoration::StrikeThrough;

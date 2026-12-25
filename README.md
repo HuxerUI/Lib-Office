@@ -22,7 +22,7 @@ Screenshots captured from [ClearOffice](examples/clear_office), the bundled mult
 
 ## Installation
 
-Requires **HuxerUI SDK 0.9.0**, **CMake 3.20+**, and a **C / C++20** toolchain. Add `huxerui_use_library()` after `huxerui_add_app()` in your application's `CMakeLists.txt`:
+Requires **HuxerUI SDK 0.9.5**, **CMake 3.20+**, and a **C / C++20** toolchain. Add `huxerui_use_library()` after `huxerui_add_app()` in your application's `CMakeLists.txt`:
 
 ```cmake
 huxerui_use_library(my_app

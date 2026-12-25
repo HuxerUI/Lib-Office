@@ -85,7 +85,7 @@ if (NOT TARGET HuxerUI::Markdown)
     huxerui_use_library(huxerui_office
             TARGET HuxerUI::Markdown
             URL "https://github.com/HuxerUI/Lib-Markdown.git"
-            COMMIT "f1984ad166b187d7c4911860d3dfb51413afd703"
+            COMMIT "77011ea2911ccae0ac0c22f3baba35fd5bd08fa6"
     )
 else ()
     huxerui_use_library(huxerui_office TARGET HuxerUI::Markdown)

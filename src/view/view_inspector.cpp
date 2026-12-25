@@ -1172,6 +1172,7 @@ View BuildPropertiesInspector(OfficeController controller, const OfficePalette& 
 [[huxerui::composable]]
 View OfficeInspectorView(OfficeController controller) {
   ControllerAccess::BindEvents(controller, UseEvents());
+  const ThemeSpec theme = UseTheme();
   const OfficePalette pal = PaletteFor(controller.Format(), controller.ThemeMode());
   auto tab = UseState<std::size_t>(0);
   auto cached_meta_rev = UseState<std::uint64_t>(static_cast<std::uint64_t>(-1));
@@ -1257,13 +1258,17 @@ View OfficeInspectorView(OfficeController controller) {
     body.Add(BuildPropertiesInspector(controller, pal, ControllerAccess::SharedDoc(controller), new_comment_val, reply_open_idx, reply_val));
   } else if (cur_tab == 2) {
     const std::string& text = cached_text;
-    markdown::MarkdownStyle md_style;
-    md_style.body = TextStyle{Font::System(12.0F), pal.ink};
-    md_style.code = TextStyle{Font::Monospace(11.0F), pal.ink};
+    markdown::MarkdownStyle md_style = markdown::MarkdownStyle::CompactFromTheme(theme);
+    md_style.body.font = Font::System(12.0F);
+    md_style.body.foreground = pal.ink;
+    md_style.code.font = Font::Monospace(11.0F);
+    md_style.code.foreground = pal.ink;
     md_style.link = pal.accent;
     md_style.muted = pal.ink_muted;
     md_style.code_background = pal.surface_alt;
+    md_style.inline_code_foreground = pal.ink;
     md_style.quote_background = pal.surface_alt;
+    md_style.quote_bar = pal.accent;
     md_style.table_header_background = pal.accent_soft;
     md_style.border = pal.hairline;
     md_style.heading_sizes = {18.0F, 15.5F, 14.0F, 13.0F, 12.0F, 11.5F};

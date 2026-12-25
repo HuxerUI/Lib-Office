@@ -7,11 +7,12 @@ standard = "c++23"
 # declaration does, so both declarations project the same library. `name`, `id`, and `namespace` are the
 # identity `huxerui platform add` gives to the platform packages it writes.
 [package.metadata.huxerui]
-library   = "HuxerUI::Office"
-resources = "resources"
-name      = "Lib-Office"
-id        = "org.huxerui.lib.office"
-namespace = "huxerui::office"
+library            = "HuxerUI::Office"
+resources          = "resources"
+resource_namespace = "huxerui_office"
+name               = "Lib-Office"
+id                 = "org.huxerui.lib.office"
+namespace          = "huxerui::office"
 # The headers are exported as the module `Office` too, named after the package: huxerui.rules
 # generates its interface, the [lib] path below, from the names they declare in `namespace`. Macros importers
 # need are mapped by hand in a `Office.macros` unit, modules/macros.cppm. `cpp_modules_gen = false`
@@ -19,7 +20,7 @@ namespace = "huxerui::office"
 # cpp_modules_gen = true
 
 [dependencies]
-huxerui.huxerui = { version = "0.9.0", override = true }
+huxerui.huxerui = { version = "0.9.5", override = true }
 huxerui.charts = { git = "https://github.com/HuxerUI/Lib-Charts.git", rev = "d6306b2eef8b39add9b964452e2a7f02e558537e" }
 
 [targets.huxerui_office]
