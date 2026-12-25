@@ -28,7 +28,7 @@ Requires **HuxerUI SDK 0.9.0**, **CMake 3.20+**, and a **C / C++20** toolchain. 
 huxerui_use_library(my_app
     TARGET HuxerUI::Office
     URL "https://github.com/HuxerUI/Lib-Office.git"
-    TAG "v0.3.0"
+    TAG "v0.4.0"
 )
 ```
 

@@ -1,6 +1,6 @@
 [package]
 name     = "Lib-Office"
-version  = "0.3.0"
+version  = "0.4.0"
 standard = "c++23"
 
 # The library's public identity. huxerui.rules derives the resource namespace from it the way the CMake
