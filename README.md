@@ -254,7 +254,7 @@ All views adapt across HuxerUI `ViewportClass` breakpoints (`Expanded` desktop, 
 
 ### Run from Source
 
-Requires **HuxerUI SDK 0.9.0** (replace `windows` with `macos`, `linux`, or `android`):
+Requires **HuxerUI SDK 0.9.5** (replace `windows` with `macos`, `linux`, or `android`):
 
 ```sh
 cd examples/clear_office

@@ -21,7 +21,7 @@ namespace          = "huxerui::office"
 
 [dependencies]
 huxerui.huxerui = { version = "0.9.5", override = true }
-huxerui.charts = { git = "https://github.com/HuxerUI/Lib-Charts.git", rev = "d6306b2eef8b39add9b964452e2a7f02e558537e" }
+huxerui.charts = { git = "https://github.com/HuxerUI/Lib-Charts.git", rev = "4f6b95399d74284829acbf5eec695b506dee92d2" }
 
 [targets.huxerui_office]
 kind = "lib"
