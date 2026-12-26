@@ -1,7 +1,7 @@
 [package]
 namespace   = "huxerui"
 name        = "office"
-version     = "0.4.0"
+version     = "0.1.0"
 standard    = "c++23"
 license     = "MIT"
 repo        = "https://github.com/HuxerUI/Lib-Office"
@@ -17,15 +17,24 @@ resource_namespace = "huxerui_office"
 name               = "Lib-Office"
 id                 = "org.huxerui.lib.office"
 namespace          = "huxerui::office"
-# The headers are exported as the module `Office` too, named after the package: huxerui.rules
-# generates its interface, the [lib] path below, from the names they declare in `namespace`. Macros importers
-# need are mapped by hand in a `Office.macros` unit, modules/macros.cppm. `cpp_modules_gen = false`
-# keeps a hand-written interface instead.
-# cpp_modules_gen = true
 
 [dependencies]
-huxerui.huxerui = { version = "0.9.6", override = true }
-huxerui.charts = { git = "https://github.com/HuxerUI/Lib-Charts.git", rev = "e946570049ce93da6633b452f7320935cc7f80e3" }
+huxerui.huxerui      = "0.9.6"
+huxerui.archive      = "0.1.2"
+huxerui.charts       = "0.1.2"
+huxerui.markdown     = "0.3.2"
+huxerui.media        = "0.1.0"
+huxerui.print        = "0.1.0"
+compat.pugixml       = "1.16"
+compat.nlohmann-json = "3.12.0"
+compat.mbedtls       = "3.6.8"
+compat.pcre2         = "10.44"
+compat.rapidcsv      = "9.07"
+compat.tinyxml2      = "11.0.0"
+compat.zlib          = "1.3.2"
+
+[build-dependencies.mcpp]
+plugins = { version = "0.26.1", features = ["deps-cmake"], host-module = true }
 
 [targets.huxerui_office]
 kind = "lib"
@@ -36,5 +45,9 @@ path = "modules/office.cppm"
 
 [build]
 # huxerui.rules selects the sources and transforms composables.
-sources      = []
-include_dirs = ["include", "src"]
+sources              = []
+include_dirs         = ["include", "src"]
+private_include_dirs = ["src"]
+
+[target.windows.build]
+defines = ["NOMINMAX", "WIN32_LEAN_AND_MEAN"]
