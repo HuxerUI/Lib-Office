@@ -11,7 +11,7 @@ resources = "resources"
 
 [dependencies]
 # The pinned Charts revision still requests SDK 0.5.5.
-huxerui.huxerui = { version = "0.9.6", override = true }
+huxerui.huxerui = { version = "0.9.7", override = true }
 huxerui.office = { path = "../.." }
 
 # `app` is a program on the desktop and the Web and the application's shared library on Android.

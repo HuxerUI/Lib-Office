@@ -19,7 +19,7 @@ id                 = "org.huxerui.lib.office"
 namespace          = "huxerui::office"
 
 [dependencies]
-huxerui.huxerui      = "0.9.6"
+huxerui.huxerui      = "0.9.7"
 huxerui.archive      = "0.1.2"
 huxerui.charts       = "0.1.2"
 huxerui.markdown     = "0.3.2"

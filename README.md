@@ -22,7 +22,7 @@ Screenshots captured from [ClearOffice](examples/clear_office), the bundled mult
 
 ## Installation
 
-Requires **HuxerUI SDK 0.9.6**, **CMake 3.20+**, and a **C / C++20** toolchain. Add `huxerui_use_library()` after `huxerui_add_app()` in your application's `CMakeLists.txt`:
+Requires **HuxerUI SDK 0.9.7**, **CMake 3.20+**, and a **C / C++20** toolchain. Add `huxerui_use_library()` after `huxerui_add_app()` in your application's `CMakeLists.txt`:
 
 ```cmake
 huxerui_use_library(my_app
@@ -254,7 +254,7 @@ All views adapt across HuxerUI `ViewportClass` breakpoints (`Expanded` desktop, 
 
 ### Run from Source
 
-Requires **HuxerUI SDK 0.9.6** (replace `windows` with `macos`, `linux`, or `android`):
+Requires **HuxerUI SDK 0.9.7** (replace `windows` with `macos`, `linux`, or `android`):
 
 ```sh
 cd examples/clear_office
