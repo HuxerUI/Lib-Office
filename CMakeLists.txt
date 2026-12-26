@@ -50,7 +50,7 @@ if (NOT TARGET HuxerUI::Archive)
     huxerui_use_library(huxerui_office
             TARGET HuxerUI::Archive
             URL "https://github.com/HuxerUI/Lib-Archive.git"
-            COMMIT "bd861363f8a7f9f3509d2e1889802edbe204e05d"
+            COMMIT "b2138fc71b15f3e8d25c21bc63b3befe7a80a4e1"
     )
 else ()
     huxerui_use_library(huxerui_office TARGET HuxerUI::Archive)
@@ -61,7 +61,7 @@ if (NOT TARGET HuxerUI::Print)
     huxerui_use_library(huxerui_office
             TARGET HuxerUI::Print
             URL "https://github.com/HuxerUI/Lib-Print.git"
-            COMMIT "7c8e1739d0db312d7cec7b2599b53bae14744df8"
+            COMMIT "dff84b30609aa2b45448bff2236c542e87f1daf3"
     )
 else ()
     huxerui_use_library(huxerui_office TARGET HuxerUI::Print)
@@ -72,7 +72,7 @@ if (NOT TARGET HuxerUI::Charts)
     huxerui_use_library(huxerui_office
             TARGET HuxerUI::Charts
             URL "https://github.com/HuxerUI/Lib-Charts.git"
-            COMMIT "4f6b95399d74284829acbf5eec695b506dee92d2"
+            COMMIT "e946570049ce93da6633b452f7320935cc7f80e3"
     )
 else ()
     huxerui_use_library(huxerui_office TARGET HuxerUI::Charts)
@@ -85,7 +85,7 @@ if (NOT TARGET HuxerUI::Markdown)
     huxerui_use_library(huxerui_office
             TARGET HuxerUI::Markdown
             URL "https://github.com/HuxerUI/Lib-Markdown.git"
-            COMMIT "94ccf35f1877a2a952f3f978bfde6d1e0f080227"
+            COMMIT "86943bdc7ec0220db5aad975d402e54d1a2a892d"
     )
 else ()
     huxerui_use_library(huxerui_office TARGET HuxerUI::Markdown)

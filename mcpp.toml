@@ -1,7 +1,11 @@
 [package]
-name     = "Lib-Office"
-version  = "0.4.0"
-standard = "c++23"
+namespace   = "huxerui"
+name        = "office"
+version     = "0.4.0"
+standard    = "c++23"
+license     = "MIT"
+repo        = "https://github.com/HuxerUI/Lib-Office"
+description = "Native zero-GPL office document engine and UI component kit for HuxerUI"
 
 # The library's public identity. huxerui.rules derives the resource namespace from it the way the CMake
 # declaration does, so both declarations project the same library. `name`, `id`, and `namespace` are the
@@ -20,15 +24,15 @@ namespace          = "huxerui::office"
 # cpp_modules_gen = true
 
 [dependencies]
-huxerui.huxerui = { version = "0.9.5", override = true }
-huxerui.charts = { git = "https://github.com/HuxerUI/Lib-Charts.git", rev = "4f6b95399d74284829acbf5eec695b506dee92d2" }
+huxerui.huxerui = { version = "0.9.6", override = true }
+huxerui.charts = { git = "https://github.com/HuxerUI/Lib-Charts.git", rev = "e946570049ce93da6633b452f7320935cc7f80e3" }
 
 [targets.huxerui_office]
 kind = "lib"
 
 # The module an mcpp consumer imports; a CMake consumer includes the headers.
 [lib]
-path = "modules/Office.cppm"
+path = "modules/office.cppm"
 
 [build]
 # huxerui.rules selects the sources and transforms composables.

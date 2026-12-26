@@ -5,7 +5,7 @@ module;
 #include <typeinfo>
 #include <huxerui/office.h>
 
-export module Office;
+export module huxerui.office;
 
 export import huxerui;
 
