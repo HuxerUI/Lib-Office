@@ -53,5 +53,9 @@ sources              = []
 include_dirs         = ["include", "src"]
 private_include_dirs = ["src"]
 
+# Catch2 suites are built by CMake. This standalone test imports the C++ module.
+[test]
+discover = ["tests/module_import.cpp"]
+
 [target.windows.build]
 defines = ["NOMINMAX", "WIN32_LEAN_AND_MEAN"]
