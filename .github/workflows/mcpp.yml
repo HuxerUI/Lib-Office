@@ -60,6 +60,17 @@ jobs:
             dpkg-deb --info "${package[0]}"
             dpkg-deb --contents "${package[0]}" | grep -F 'huxerui/resources.bin'
           else
-            unzip -tq "${package[0]}"
-            unzip -Z1 "${package[0]}" | grep -F 'huxerui/resources.bin'
+            python_bin=python3
+            if command -v python >/dev/null; then python_bin=python; fi
+            "$python_bin" - "${package[0]}" <<'PY'
+          import sys
+          from zipfile import ZipFile
+
+          with ZipFile(sys.argv[1]) as package:
+              bad_entry = package.testzip()
+              if bad_entry is not None:
+                  sys.exit(f"Corrupt ZIP entry: {bad_entry}")
+              if not any(f.filename.endswith("/huxerui/resources.bin") and f.file_size for f in package.infolist()):
+                  sys.exit("Missing or empty HuxerUI resource package")
+          PY
           fi
