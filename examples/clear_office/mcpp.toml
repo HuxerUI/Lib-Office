@@ -1,6 +1,6 @@
 [package]
 name     = "clear_office"
-version  = "0.4.0"
+version  = "0.1.0"
 standard = "c++23"
 
 # The project's identity, which `huxerui platform add` gives to the platform shells it writes.
@@ -10,7 +10,6 @@ id   = "org.huxerui.clearoffice"
 resources = "resources"
 
 [dependencies]
-# The pinned Charts revision still requests SDK 0.5.5.
 huxerui.huxerui = { version = "0.9.7", override = true }
 huxerui.office = { path = "../.." }
 

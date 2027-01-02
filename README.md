@@ -22,22 +22,22 @@ Screenshots captured from [ClearOffice](examples/clear_office), the bundled mult
 
 ## Installation
 
-Requires **HuxerUI SDK 0.9.7**, **CMake 3.20+**, and a **C / C++20** toolchain. Add `huxerui_use_library()` after `huxerui_add_app()` in your application's `CMakeLists.txt`:
-
-```cmake
-huxerui_use_library(my_app
-    TARGET HuxerUI::Office
-    URL "https://github.com/HuxerUI/Lib-Office.git"
-    TAG "v0.4.0"
-)
-```
-
-For a pinned revision, replace `TAG` with `COMMIT "<40-char-sha>"`. For a local sibling checkout:
+Requires **HuxerUI SDK 0.9.7**, **CMake 3.20+**, and a **C / C++20** toolchain. For a local checkout of Lib-Office 0.1.0, add `huxerui_use_library()` after `huxerui_add_app()` in your application's `CMakeLists.txt`:
 
 ```cmake
 huxerui_use_library(my_app
     TARGET HuxerUI::Office
     PATH "${CMAKE_CURRENT_SOURCE_DIR}/../Lib-Office"
+)
+```
+
+To pin a remote revision, set `LIB_OFFICE_COMMIT` to the full 40-character commit SHA and use:
+
+```cmake
+huxerui_use_library(my_app
+    TARGET HuxerUI::Office
+    URL "https://github.com/HuxerUI/Lib-Office.git"
+    COMMIT "${LIB_OFFICE_COMMIT}"
 )
 ```
 
@@ -263,7 +263,7 @@ huxerui run windows --build-system cmake --config release
 
 ### Prebuilt Downloads
 
-Installers and [`SHA256SUMS.txt`](https://github.com/HuxerUI/Lib-Office/releases/latest/download/SHA256SUMS.txt) are published on [GitHub Releases](https://github.com/HuxerUI/Lib-Office/releases):
+After a release, installers and [`SHA256SUMS.txt`](https://github.com/HuxerUI/Lib-Office/releases/latest/download/SHA256SUMS.txt) are published on [GitHub Releases](https://github.com/HuxerUI/Lib-Office/releases):
 
 | Platform | Package | Notes |
 | --- | --- | --- |
