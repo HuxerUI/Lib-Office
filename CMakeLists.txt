@@ -40,67 +40,31 @@ huxerui_add_resources(huxerui_office
         NAMESPACE huxerui_office
 )
 
-# Reuse HuxerUI::Archive (pinned remote commit with O(1) indexed ZIP, memory/stream I/O, and entry streams).
+function(huxerui_office_use_library name revision)
+    if (TARGET HuxerUI::${name})
+        huxerui_use_library(huxerui_office TARGET HuxerUI::${name})
+    else ()
+        huxerui_use_library(huxerui_office
+                TARGET HuxerUI::${name}
+                URL "https://github.com/HuxerUI/Lib-${name}.git"
+                COMMIT "${revision}"
+        )
+    endif ()
+endfunction()
+
 if (NOT TARGET HuxerUI::Archive)
     # Keep default build lean (ZIP only) unless the consuming app already configured Lib-Archive options.
     set(HUXERUI_ARCHIVE_ENABLE_ZIP ON CACHE BOOL "Enable ZIP archive format in Lib-Archive")
     set(HUXERUI_ARCHIVE_ENABLE_TAR OFF CACHE BOOL "Enable TAR archive format in Lib-Archive")
     set(HUXERUI_ARCHIVE_ENABLE_GZIP OFF CACHE BOOL "Enable gzip compression in Lib-Archive")
     set(HUXERUI_ARCHIVE_ENABLE_ZSTD OFF CACHE BOOL "Enable Zstandard compression in Lib-Archive")
-    huxerui_use_library(huxerui_office
-            TARGET HuxerUI::Archive
-            URL "https://github.com/HuxerUI/Lib-Archive.git"
-            COMMIT "bc5d289acd8b0b2e8fd67eca1a4f2cbbc9a413ca"
-    )
-else ()
-    huxerui_use_library(huxerui_office TARGET HuxerUI::Archive)
 endif ()
 
-# Reuse HuxerUI::Print (pinned remote commit for cross-platform PrintableDocument system printing).
-if (NOT TARGET HuxerUI::Print)
-    huxerui_use_library(huxerui_office
-            TARGET HuxerUI::Print
-            URL "https://github.com/HuxerUI/Lib-Print.git"
-            COMMIT "2eca4bebcd2c4c3620f78fb13914db83994666f0"
-    )
-else ()
-    huxerui_use_library(huxerui_office TARGET HuxerUI::Print)
-endif ()
-
-# ChartPainter shares the same offscreen rendering path across all document views.
-if (NOT TARGET HuxerUI::Charts)
-    huxerui_use_library(huxerui_office
-            TARGET HuxerUI::Charts
-            URL "https://github.com/HuxerUI/Lib-Charts.git"
-            COMMIT "ff12028abceac7e8cd633c232019fb6395c2da79"
-    )
-else ()
-    huxerui_use_library(huxerui_office TARGET HuxerUI::Charts)
-endif ()
-
-# Reuse HuxerUI::Markdown (pinned remote commit for native Markdown rendering in the Office Inspector).
-if (NOT TARGET HuxerUI::Markdown)
-    set(HUXERUI_MARKDOWN_BUILD_TESTS OFF CACHE BOOL "Build Markdown tests")
-    set(HUXERUI_MARKDOWN_BUILD_EXAMPLES OFF CACHE BOOL "Build Markdown examples")
-    huxerui_use_library(huxerui_office
-            TARGET HuxerUI::Markdown
-            URL "https://github.com/HuxerUI/Lib-Markdown.git"
-            COMMIT "642b3d24f402bab5e049db58e71ec172f80de1e1"
-    )
-else ()
-    huxerui_use_library(huxerui_office TARGET HuxerUI::Markdown)
-endif ()
-
-# Reuse HuxerUI::Media (pinned remote commit for cross-platform embedded video playback in Word and PPT).
-if (NOT TARGET HuxerUI::Media)
-    huxerui_use_library(huxerui_office
-            TARGET HuxerUI::Media
-            URL "https://github.com/HuxerUI/Lib-Media.git"
-            COMMIT "c95ebb07833cd6fc4c233e4c2a60c53ea4302b26"
-    )
-else ()
-    huxerui_use_library(huxerui_office TARGET HuxerUI::Media)
-endif ()
+huxerui_office_use_library(Archive "bc5d289acd8b0b2e8fd67eca1a4f2cbbc9a413ca")
+huxerui_office_use_library(Print "2eca4bebcd2c4c3620f78fb13914db83994666f0")
+huxerui_office_use_library(Charts "ff12028abceac7e8cd633c232019fb6395c2da79")
+huxerui_office_use_library(Markdown "642b3d24f402bab5e049db58e71ec172f80de1e1")
+huxerui_office_use_library(Media "c95ebb07833cd6fc4c233e4c2a60c53ea4302b26")
 
 if (HUXERUI_LIBRARY_GRAPH_ONLY)
     return()
