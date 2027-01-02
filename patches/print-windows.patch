@@ -4,3 +4,9 @@
  #include <windows.h>
 +#include <objbase.h>
  #include <commdlg.h>
+--- a/mcpp.toml
++++ b/mcpp.toml
+@@ -59,2 +59,2 @@
+ [target.windows.runtime]
+-libraries = ["comdlg32", "d2d1", "d3d11", "gdi32", "windows.data.pdf", "ole32", "windowscodecs", "windowsapp", "winspool"]
++libraries = ["comdlg32", "d2d1", "d3d11", "gdi32", "ole32", "windowscodecs", "windowsapp", "winspool", "-lwindows.data.pdf"]
