@@ -13,3 +13,4 @@ Thumbs.db
 
 /target/
 /.mcpp/
+/mcpp.lock

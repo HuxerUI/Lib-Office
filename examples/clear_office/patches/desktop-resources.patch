@@ -1,0 +1,20 @@
+--- a/buildtools/mcpp/huxerui-build-rules/src/application.cpp
++++ b/buildtools/mcpp/huxerui-build-rules/src/application.cpp
+@@ -22,3 +22,3 @@
+     for (const std::string& program : app.programs) {
+-        const std::string bundle = "${mcpp.bin_dir}/" + program + ".app/Contents";
++        const std::string bundle = "${mcpp.bin_dir}/" + app.name + ".app/Contents";
+         const auto copy = [&](const std::string& id, const std::string& from, const std::string& to) {
+@@ -115,3 +115,5 @@
+         deploy(package, {});
++    } else if (os == "linux") {
++        deploy(package, "HuxerUI");
+     } else {
+         for (const auto& program : app.programs) deploy(package, program + ".resources");
+--- a/platform/linux/linux_adapter.cpp
++++ b/platform/linux/linux_adapter.cpp
+@@ -1296,3 +1296,3 @@
+     std::filesystem::path root(ResolveLinuxExecutablePath());
+-    root.replace_extension(".resources");
++    root.replace_filename("HuxerUI");
+     return root;

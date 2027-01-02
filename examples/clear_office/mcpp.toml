@@ -1,7 +1,10 @@
 [package]
-name     = "clear_office"
-version  = "0.1.0"
-standard = "c++23"
+name        = "clear_office"
+version     = "0.1.0"
+standard    = "c++23"
+license     = "MIT"
+repo        = "https://github.com/HuxerUI/Lib-Office"
+description = "ClearOffice desktop editor for Word documents, Excel workbooks and PowerPoint presentations"
 
 # The project's identity, which `huxerui platform add` gives to the platform shells it writes.
 [package.metadata.huxerui]
@@ -9,8 +12,20 @@ name = "ClearOffice"
 id   = "org.huxerui.clearoffice"
 resources = "resources"
 
+[package.metadata.huxerui.package]
+maintainer = "org.huxerui.clearoffice"
+categories = ["Office"]
+depends = ["libgtk-4-1 (>= 4.14)", "librsvg2-common"]
+
+[toolchain]
+windows = "llvm@23.1.6"
+
+# Print and Media use the host GTK, Poppler, CUPS and GStreamer through pkg-config.
+[target.x86_64-linux-gnu]
+sysroot = "glibc@system"
+
 [dependencies]
-huxerui.huxerui = { git = "https://github.com/HuxerUI/HuxerUI.git", rev = "db19c1703c98196d5fcdba41f542a964e6dc285d", override = true }
+huxerui.huxerui = { git = "https://github.com/HuxerUI/HuxerUI.git", rev = "db19c1703c98196d5fcdba41f542a964e6dc285d", override = true, patches = ["patches/desktop-resources.patch"] }
 huxerui.office = { path = "../.." }
 
 # `app` is a program on the desktop and the Web and the application's shared library on Android.
