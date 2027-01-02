@@ -1,0 +1,65 @@
+name: Desktop modules
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mcpp:
+    name: mcpp (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            format: zip
+          - runner: macos-15
+            format: zip
+          - runner: ubuntu-24.04
+            format: deb
+    defaults:
+      run:
+        shell: bash
+    env:
+      MCPP_JOBS: '3'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-desktop
+
+      - name: Install pkg-config dependencies for CUPS
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends libgnutls28-dev libavahi-client-dev
+
+      - uses: mcpp-community/setup-mcpp@b068a77e33b1b1ce29a6e279bba186d2db16f26c # v1.2.2
+        with:
+          version: '2027.1.2.1'
+
+      - name: Test the library through import huxerui.office
+        run: |
+          huxerui --version
+          mcpp --version
+          mcpp test --profile release
+          git diff --exit-code -- modules/office.cppm
+
+      - name: Package ClearOffice
+        working-directory: examples/clear_office
+        env:
+          FORMAT: ${{ matrix.format }}
+        run: |
+          huxerui package "$OFFICE_PLATFORM" --build-system mcpp --config release --format "$FORMAT"
+          package=(dist/"$OFFICE_PLATFORM"/*."$FORMAT")
+          test "${#package[@]}" -eq 1
+          test -s "${package[0]}"
+          if [[ "$FORMAT" == "deb" ]]; then
+            dpkg-deb --info "${package[0]}"
+            dpkg-deb --contents "${package[0]}" | grep -F 'huxerui/resources.bin'
+          else
+            unzip -tq "${package[0]}"
+            unzip -Z1 "${package[0]}" | grep -F 'huxerui/resources.bin'
+          fi

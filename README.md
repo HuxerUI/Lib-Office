@@ -2,7 +2,7 @@
 
 Native, zero-GPL C++20 office document engine and embeddable UI component kit for [HuxerUI](https://github.com/HuxerUI/HuxerUI) applications. Reads, edits, lays out, renders, prints, and exports **DOCX**, **XLSX**, and **PPTX** documents with no WebView or external office runtime.
 
-C++20 · CMake target `HuxerUI::Office` · Header `<huxerui/office.h>` · Namespace `huxerui::office` · [MIT License](LICENSE)
+C++20 headers · C++23 module `huxerui.office` · CMake target `HuxerUI::Office` · Header `<huxerui/office.h>` · Namespace `huxerui::office` · [MIT License](LICENSE)
 
 [Installation](#installation) · [Quick Start](#quick-start) · [Views and Events](#views-and-events) · [Capabilities](#capabilities) · [Example Application](#example-application) · [Build & Test](#build--test)
 
@@ -277,7 +277,7 @@ After a release, installers and [`SHA256SUMS.txt`](https://github.com/HuxerUI/Li
 
 ## Dependencies
 
-**HuxerUI Ecosystem** (pinned in [`CMakeLists.txt`](CMakeLists.txt)):
+**HuxerUI Ecosystem** (pinned in [`CMakeLists.txt`](CMakeLists.txt) and [`mcpp.toml`](mcpp.toml)):
 - [`HuxerUI::Archive`](https://github.com/HuxerUI/Lib-Archive) — indexed ZIP & streaming I/O
 - [`HuxerUI::Charts`](https://github.com/HuxerUI/Lib-Charts) — offscreen & interactive chart painting
 - [`HuxerUI::Markdown`](https://github.com/HuxerUI/Lib-Markdown) — inspector rendering & Markdown-to-Word AST import
@@ -299,6 +299,8 @@ After a release, installers and [`SHA256SUMS.txt`](https://github.com/HuxerUI/Li
 
 ## Build & Test
 
+### CMake
+
 Run from the repository root with the HuxerUI SDK and Ninja available (see [`.github/actions/setup-desktop/action.yml`](.github/actions/setup-desktop/action.yml) for CI toolchain setup):
 
 ```sh
@@ -309,7 +311,28 @@ ctest --test-dir build --output-on-failure
 
 The Catch2 v3 test suite ([`tests/`](tests)) verifies OOXML round-trip fidelity, the 334-function formula engine, compatibility corpora, adversarial fuzzing, scale benchmarks, concurrency, PDF/export, and windowless UI interactions. See the [regression catalog](tests/scenarios/README.md) to browse scenarios by format and run targeted test cases.
 
-CI workflows:
+### mcpp
+
+The C++23 module exports the same Office API as `<huxerui/office.h>`. The [ClearOffice manifest](examples/clear_office/mcpp.toml) shows how to use a local checkout. Both projects use the HuxerUI 0.10.0 Git revision because the registry still resolves some dependencies against an older SDK.
+
+Use mcpp 2027.1.2.1 and the HuxerUI CLI. On Windows, mcpp uses Clang 23.1.6 with the Visual Studio C++ tools and Windows SDK. On Linux x64, it uses the system GTK, Poppler, CUPS and GStreamer development packages. See the [desktop setup](.github/actions/setup-desktop/action.yml) and [mcpp workflow](.github/workflows/mcpp.yml) for the package list.
+
+```sh
+mcpp build --release
+mcpp test --profile release
+cd examples/clear_office
+huxerui run windows --build-system mcpp --config release
+```
+
+Replace `windows` with `linux` or `macos` on those desktops. The [module test](tests/module_import.cpp) imports `huxerui.office`, edits all three document formats, saves them to memory, and verifies the reopened content. The Catch2 suites run through CMake.
+
+Both builds share the native dependency definitions in [OfficeDependencies.cmake](cmake/OfficeDependencies.cmake). The [mcpp adapter](cmake/CMakeLists.txt) installs the headers and static libraries for `build.mcpp`.
+
+The [dependency patches](patches) cover Windows printing, Clang inlining in Media and the Linux Vorbis build. The [ClearOffice patch](examples/clear_office/patches/desktop-resources.patch) keeps Linux resources and the macOS bundle distinct from the executable in mcpp's build graph. All three patches apply to mcpp's private copies of the pinned sources.
+
+### CI
+
+- [Desktop Modules](.github/workflows/mcpp.yml) — manual Windows, macOS and Linux module tests and ClearOffice packaging without publishing.
 - [Desktop Tests](.github/workflows/tests.yml) — Windows (Release & Debug), macOS (ARM64 & Intel), and Linux.
 - [Release](.github/workflows/release.yml) — builds desktop and Android packages on manual dispatch, `vMAJOR.MINOR.PATCH` tag push, or GitHub release publication.
 
