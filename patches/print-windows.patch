@@ -1,0 +1,6 @@
+--- a/platform/windows/src/print_windows.cpp
++++ b/platform/windows/src/print_windows.cpp
+@@ -4,2 +4,3 @@
+ #include <windows.h>
++#include <objbase.h>
+ #include <commdlg.h>

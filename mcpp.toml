@@ -18,13 +18,20 @@ name               = "Lib-Office"
 id                 = "org.huxerui.lib.office"
 namespace          = "huxerui::office"
 
+[toolchain]
+windows = "llvm@23.1.6"
+
+# Print and Media use the host GTK, Poppler, CUPS and GStreamer through pkg-config.
+[target.x86_64-linux-gnu]
+sysroot = "glibc@system"
+
 [dependencies]
 huxerui.huxerui      = { git = "https://github.com/HuxerUI/HuxerUI.git", rev = "db19c1703c98196d5fcdba41f542a964e6dc285d", override = true }
-huxerui.archive      = "0.1.2"
+huxerui.archive      = { version = "0.1.2", default-features = false, features = ["zip"] }
 huxerui.charts       = "0.1.2"
 huxerui.markdown     = "0.3.2"
-huxerui.media        = { git = "https://github.com/HuxerUI/Lib-Media.git", rev = "c95ebb07833cd6fc4c233e4c2a60c53ea4302b26" }
-huxerui.print        = { git = "https://github.com/HuxerUI/Lib-Print.git", rev = "2eca4bebcd2c4c3620f78fb13914db83994666f0" }
+huxerui.media        = { git = "https://github.com/HuxerUI/Lib-Media.git", rev = "c95ebb07833cd6fc4c233e4c2a60c53ea4302b26", patches = ["patches/media.patch"] }
+huxerui.print        = { git = "https://github.com/HuxerUI/Lib-Print.git", rev = "2eca4bebcd2c4c3620f78fb13914db83994666f0", patches = ["patches/print-windows.patch"] }
 compat.pugixml       = "1.16"
 compat.nlohmann-json = "3.12.0"
 compat.mbedtls       = "3.6.8"

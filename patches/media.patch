@@ -1,0 +1,18 @@
+--- a/src/container/media_muxer.cpp
++++ b/src/container/media_muxer.cpp
+@@ -188,3 +188,8 @@
+   bool sealed = false;
+-  auto result = ContainerCall<void>([&] {
++  auto result = ContainerCall<void>([&]()
++#if defined(_WIN32) && defined(__clang__)
++      // Clang 22 and 23 crash in InstCombine when this lambda is inlined into EndTrack.
++      __attribute__((noinline))
++#endif
++  {
+     if (!writer_) Fail(ContainerErrorCode::InvalidState, "Container output session is closed");
+--- a/mcpp.toml
++++ b/mcpp.toml
+@@ -158,2 +158,3 @@
+ [target.'cfg(all(os = "linux", not(env = "android")))'.build]
++defines = ["HAVE_ALLOCA_H"]
+ sources = [
