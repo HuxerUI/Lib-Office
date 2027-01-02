@@ -19,12 +19,12 @@ id                 = "org.huxerui.lib.office"
 namespace          = "huxerui::office"
 
 [dependencies]
-huxerui.huxerui      = "0.9.7"
+huxerui.huxerui      = { git = "https://github.com/HuxerUI/HuxerUI.git", rev = "db19c1703c98196d5fcdba41f542a964e6dc285d", override = true }
 huxerui.archive      = "0.1.2"
 huxerui.charts       = "0.1.2"
 huxerui.markdown     = "0.3.2"
-huxerui.media        = "0.1.0"
-huxerui.print        = "0.1.0"
+huxerui.media        = { git = "https://github.com/HuxerUI/Lib-Media.git", rev = "c95ebb07833cd6fc4c233e4c2a60c53ea4302b26" }
+huxerui.print        = { git = "https://github.com/HuxerUI/Lib-Print.git", rev = "2eca4bebcd2c4c3620f78fb13914db83994666f0" }
 compat.pugixml       = "1.16"
 compat.nlohmann-json = "3.12.0"
 compat.mbedtls       = "3.6.8"

@@ -10,7 +10,7 @@ id   = "org.huxerui.clearoffice"
 resources = "resources"
 
 [dependencies]
-huxerui.huxerui = { version = "0.9.7", override = true }
+huxerui.huxerui = { git = "https://github.com/HuxerUI/HuxerUI.git", rev = "db19c1703c98196d5fcdba41f542a964e6dc285d", override = true }
 huxerui.office = { path = "../.." }
 
 # `app` is a program on the desktop and the Web and the application's shared library on Android.
