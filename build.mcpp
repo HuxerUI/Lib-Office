@@ -9,6 +9,8 @@ int main() {
     dependencies.libraries = {
         "huxerui_office_dep_harfbuzz",
         "huxerui_office_dep_microtex",
+        "huxerui_office_dep_tinyxml2",
+        "huxerui_office_dep_pcre2",
     };
     if (!mcpp::deps::cmake::use(dependencies)) {
         return 1;

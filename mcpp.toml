@@ -28,9 +28,6 @@ huxerui.print        = { git = "https://github.com/HuxerUI/Lib-Print.git", rev =
 compat.pugixml       = "1.16"
 compat.nlohmann-json = "3.12.0"
 compat.mbedtls       = "3.6.8"
-compat.pcre2         = "10.44"
-compat.rapidcsv      = "9.07"
-compat.tinyxml2      = "11.0.0"
 compat.zlib          = "1.3.2"
 
 [build-dependencies.mcpp]

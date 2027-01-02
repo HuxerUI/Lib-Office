@@ -285,7 +285,7 @@ After a release, installers and [`SHA256SUMS.txt`](https://github.com/HuxerUI/Li
 - [`HuxerUI::Print`](https://github.com/HuxerUI/Lib-Print) — cross-platform system print dialogs
 
 **Private Permissive Dependencies** (zero GPL/AGPL, pinned in [`cmake/OfficeDependencies.cmake`](cmake/OfficeDependencies.cmake)):
-[pugixml 1.15](https://github.com/zeux/pugixml/tree/v1.15) (MIT) ·
+[pugixml 1.16](https://github.com/zeux/pugixml/tree/v1.16) (MIT) ·
 [nlohmann/json 3.12.0](https://github.com/nlohmann/json/tree/v3.12.0) (MIT) ·
 [mbedTLS 3.6.8 LTS](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8) (Apache-2.0) ·
 [HarfBuzz 11.0.1](https://github.com/harfbuzz/harfbuzz/releases/tag/11.0.1) (MIT) ·

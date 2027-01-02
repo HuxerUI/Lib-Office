@@ -7,7 +7,7 @@ endif ()
 
 # Permissive-licensed (MIT / Apache-2.0 / Zlib) private cross-platform dependencies
 # supporting macOS, Windows, Linux, iOS, Android, and WebAssembly (ZIP container is provided by HuxerUI::Archive):
-# - pugixml v1.15 (MIT): XML 1.0 DOM + XPath + Serialization
+# - pugixml v1.16 (MIT): XML 1.0 DOM + XPath + Serialization
 # - nlohmann/json v3.12.0 (MIT): RFC 8259 JSON, kept PRIVATE inside src/
 # - mbedTLS v3.6.8 LTS (Apache-2.0): mbedcrypto (AES-CBC, SHA-1/256/512, HMAC, Base64) for ECMA-376 encryption
 # - stb_image.h / stb_image_write.h (MIT/Public Domain): image decoding for PDF XObjects & PNG slide export
@@ -19,8 +19,8 @@ endif ()
 # - dtl v1.21 (BSD-3): Myers O(ND) diff algorithm for Word document comparison & redlining
 
 FetchContent_Declare(huxerui_office_pugixml
-    URL https://github.com/zeux/pugixml/releases/download/v1.15/pugixml-1.15.tar.gz
-    URL_HASH SHA256=655ade57fa703fb421c2eb9a0113b5064bddb145d415dd1f88c79353d90d511a
+    URL https://github.com/zeux/pugixml/archive/refs/tags/v1.16.tar.gz
+    URL_HASH SHA256=357bcab8877dc9943f355d3a72daba1b053238ba955f50fa81586afb65090219
 )
 
 FetchContent_Declare(huxerui_office_nlohmann_json
@@ -79,20 +79,9 @@ FetchContent_Declare(huxerui_office_dtl
     SOURCE_SUBDIR headers_only
 )
 
-function(huxerui_office_attach_dependencies target_name)
-    set(PUGIXML_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-    set(PUGIXML_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-    set(PUGIXML_INSTALL OFF CACHE BOOL "" FORCE)
-    set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
-    set(JSON_Install OFF CACHE BOOL "" FORCE)
-
-    set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
-    set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
-    set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
-    set(USE_STATIC_MBEDTLS_LIBRARY ON CACHE BOOL "" FORCE)
-    set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
-    set(INSTALL_MBEDTLS_HEADERS OFF CACHE BOOL "" FORCE)
-
+# The mcpp dependency project builds the same native engines and headers as CMake.
+function(huxerui_office_prepare_common_dependencies)
+    set(BUILD_SHARED_LIBS OFF)
     set(tinyxml2_BUILD_TESTING OFF CACHE BOOL "" FORCE)
     set(PCRE2_BUILD_PCRE2_8 ON CACHE BOOL "" FORCE)
     set(PCRE2_BUILD_PCRE2_16 OFF CACHE BOOL "" FORCE)
@@ -101,18 +90,7 @@ function(huxerui_office_attach_dependencies target_name)
     set(PCRE2_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     set(PCRE2_SUPPORT_JIT OFF CACHE BOOL "" FORCE)
     set(PCRE2_STATIC_PIC ON CACHE BOOL "" FORCE)
-    set(BUILD_SHARED_LIBS_SAVED "${BUILD_SHARED_LIBS}")
-    set(BUILD_SHARED_LIBS OFF)
 
-    if (NOT TARGET pugixml::static)
-        FetchContent_MakeAvailable(huxerui_office_pugixml)
-    endif ()
-    if (NOT TARGET nlohmann_json::nlohmann_json)
-        FetchContent_MakeAvailable(huxerui_office_nlohmann_json)
-    endif ()
-    if (NOT TARGET mbedcrypto)
-        FetchContent_MakeAvailable(huxerui_office_mbedtls)
-    endif ()
     if (NOT TARGET tinyxml2::tinyxml2)
         FetchContent_MakeAvailable(huxerui_office_tinyxml2)
     endif ()
@@ -126,12 +104,6 @@ function(huxerui_office_attach_dependencies target_name)
     FetchContent_MakeAvailable(huxerui_office_dtl)
     FetchContent_MakeAvailable(huxerui_office_harfbuzz)
     FetchContent_MakeAvailable(huxerui_office_microtex)
-
-    if (DEFINED BUILD_SHARED_LIBS_SAVED AND NOT "${BUILD_SHARED_LIBS_SAVED}" STREQUAL "")
-        set(BUILD_SHARED_LIBS "${BUILD_SHARED_LIBS_SAVED}")
-    else ()
-        unset(BUILD_SHARED_LIBS)
-    endif ()
 
     # Portable zero-dependency HarfBuzz + hb-subset static target (single amalgamated C++ unit)
     if (NOT TARGET huxerui_office_harfbuzz_static)
@@ -257,13 +229,38 @@ function(huxerui_office_attach_dependencies target_name)
             target_compile_options(huxerui_office_microtex_static PRIVATE -w)
         endif ()
     endif ()
+endfunction()
 
-    target_include_directories(${target_name} SYSTEM PRIVATE
-        "${huxerui_office_stb_SOURCE_DIR}"
-        "${huxerui_office_stb_write_SOURCE_DIR}"
-        "${huxerui_office_rapidcsv_SOURCE_DIR}"
-        "${huxerui_office_dtl_SOURCE_DIR}"
-    )
+function(huxerui_office_attach_dependencies target_name)
+    set(PUGIXML_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    set(PUGIXML_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(PUGIXML_INSTALL OFF CACHE BOOL "" FORCE)
+    set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
+    set(JSON_Install OFF CACHE BOOL "" FORCE)
+
+    set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
+    set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+    set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(USE_STATIC_MBEDTLS_LIBRARY ON CACHE BOOL "" FORCE)
+    set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+    set(INSTALL_MBEDTLS_HEADERS OFF CACHE BOOL "" FORCE)
+
+    set(BUILD_SHARED_LIBS OFF)
+    if (NOT TARGET pugixml::static)
+        FetchContent_MakeAvailable(huxerui_office_pugixml)
+    endif ()
+    if (NOT TARGET nlohmann_json::nlohmann_json)
+        FetchContent_MakeAvailable(huxerui_office_nlohmann_json)
+    endif ()
+    if (NOT TARGET mbedcrypto)
+        FetchContent_MakeAvailable(huxerui_office_mbedtls)
+    endif ()
+
+    huxerui_office_prepare_common_dependencies()
+    foreach(dep IN ITEMS stb stb_write rapidcsv dtl)
+        FetchContent_GetProperties(huxerui_office_${dep})
+        target_include_directories(${target_name} SYSTEM PRIVATE "${huxerui_office_${dep}_SOURCE_DIR}")
+    endforeach ()
     target_link_libraries(${target_name} PRIVATE
         pugixml::static
         nlohmann_json::nlohmann_json
